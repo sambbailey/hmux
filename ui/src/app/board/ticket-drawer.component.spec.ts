@@ -438,25 +438,52 @@ describe('TicketDrawerComponent', () => {
     });
   });
   describe('quick look', () => {
-    it('shows its place in the board and steps with the prev / next buttons', async () => {
-      const { f, el } = await setup(ticket());
+    const key = (el: HTMLElement, key: string, init: KeyboardEventInit = {}) =>
+      el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
+
+    it('the header is a field row: id chip, title, state and its place in the board; arrows step', async () => {
+      const { f, el } = await setup(ticket({ title: 'Fix it' }));
       f.componentRef.setInput('position', { index: 2, total: 9 });
       f.detectChanges();
       const steps: number[] = [];
       f.componentInstance.step.subscribe((d: number) => steps.push(d));
-      expect(el.querySelector('.pos')?.textContent?.trim()).toBe('3 of 9');
-      click(el.querySelector('button[aria-label="Previous ticket"]'));
-      click(el.querySelector('button[aria-label="Next ticket"]'));
+      expect(el.querySelector('.head .q-title')?.textContent?.trim()).toBe('Fix it');
+      expect(el.querySelector('.head .q-state')?.textContent?.replace(/\s+/g, ' ').trim()).toContain('3 of 9');
+      expect(el.querySelector('hmx-ticket-nav')).toBeNull();
+      key(el, 'ArrowLeft');
+      key(el, 'ArrowRight');
       expect(steps).toEqual([-1, 1]);
     });
 
-    it('Open in tab button and cmd-enter emit popOut with the ticket id', async () => {
+    it('cmd-enter emits popOut with the ticket id', async () => {
       const { f, el } = await setup(ticket({ id: 42 }));
       const out: number[] = [];
       f.componentInstance.popOut.subscribe((id: number) => out.push(id));
-      click(el.querySelector('button[aria-label="Open in tab"]'));
-      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
-      expect(out).toEqual([42, 42]);
+      key(el, 'Enter', { metaKey: true });
+      expect(out).toEqual([42]);
+    });
+
+    it('actions are rows: the first is highlighted, arrows move it, enter runs it, E edits, cmd-backspace asks to delete', async () => {
+      const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
+      await flush(f);
+      const active = () => el.querySelector('.rail-actions .btn.active')?.textContent?.trim();
+      expect(active()).toBe('Start');
+      key(el, 'ArrowDown');
+      f.detectChanges();
+      expect(active()).toBe('Plan with AI');
+      key(el, 'ArrowUp');
+      f.detectChanges();
+      expect(active()).toBe('Start');
+      key(el, 'Enter');
+      await flush(f);
+      expect(api.ticketStart).toHaveBeenCalledWith('w1', 4);
+      key(el, 'e');
+      f.detectChanges();
+      expect(el.querySelector('.edit-title')).toBeTruthy();
+      el.focus();
+      key(el, 'Backspace', { metaKey: true });
+      f.detectChanges();
+      expect(el.querySelector('hmx-confirm-dialog')).toBeTruthy();
     });
 
     it('arrow keys typed in a text field move the caret, not the ticket', async () => {
@@ -533,7 +560,7 @@ describe('TicketDrawerComponent', () => {
     beforeEach(() => {
       TestBed.overrideComponent(TicketDrawerComponent, { remove: { imports: [PlanPanelComponent] }, add: { imports: [StubPanel] } });
     });
-    const planBtn = (el: HTMLElement) => el.querySelector('.hmx-plan-btn') as HTMLButtonElement | undefined;
+    const planBtn = (el: HTMLElement) => el.querySelector('.plan-row') as HTMLButtonElement | undefined;
 
     it('a Backlog ticket offers Plan with AI; pressing it opens the planner beside the ticket', async () => {
       const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
@@ -593,13 +620,13 @@ describe('TicketDrawerComponent', () => {
       expect((again.nativeElement as HTMLElement).getAttribute('data-plan')).toBeNull();
     });
 
-    it('while planning, the header says so', async () => {
+    it('while planning, the plan row says so', async () => {
       const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
       (api as any).ticketPlanOpen = vi.fn(async () => 'pl');
       click(planBtn(el)!);
       await flush(f);
       expect(planBtn(el)!.getAttribute('aria-pressed')).toBe('true');
-      expect(planBtn(el)!.textContent?.trim()).toContain('Planning');
+      expect(planBtn(el)!.textContent?.trim()).toBe('Hide planning chat');
     });
 
     it('a started ticket with no planning chat has no button', async () => {
