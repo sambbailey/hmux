@@ -243,7 +243,7 @@ export class ChatDrafts {
           data-app-shortcuts
           rows="1"
           [attr.aria-label]="'Message ' + who()"
-          [attr.placeholder]="'Message ' + who() + '…'"
+          [attr.placeholder]="placeholder() ?? 'Message ' + who() + '…'"
           spellcheck="false"
           autocorrect="off"
           autocapitalize="off"
@@ -470,6 +470,8 @@ export class ChatPaneComponent implements OnInit {
    * and so is the model / mode / context footer.
    */
   readonly embedded = input(false);
+  /** Composer placeholder; null keeps "Message <who>…". */
+  readonly placeholder = input<string | null>(null);
   /** The tab isn't logged in and the user asked to log in. */
   readonly login = output<void>();
 

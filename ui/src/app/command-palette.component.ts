@@ -30,7 +30,7 @@ export interface PaletteEntry extends PaletteItem {
   imports: [AgentIconComponent],
   template: `
     <div class="backdrop hmx-cmd-backdrop" (pointerdown)="onBackdrop($event)">
-      <div class="dialog hmx-cmd" [class.capture]="capture()" role="dialog" aria-modal="true" [attr.aria-label]="capture() ? 'New ticket' : 'Command palette'">
+      <div class="dialog hmx-cmd" [class.capture]="capture()" [class.plan]="plan()" [class.wide]="wide()" role="dialog" aria-modal="true" [attr.aria-label]="capture() ? 'New ticket' : 'Command palette'">
         @if (capture()) {
           <ng-content />
         } @else {
@@ -138,6 +138,9 @@ export class CommandPaletteComponent {
 
   /** Showing the New ticket capture (projected) instead of the search and list. */
   readonly capture = input(false);
+  /** The capture is the plan-first dialog (720 wide), and `wide` once it has grown into the chat (1100×600). */
+  readonly plan = input(false);
+  readonly wide = input(false);
 
   private readonly inputRef = viewChild<ElementRef<HTMLInputElement>>('q');
   private readonly listRef = viewChild<ElementRef<HTMLElement>>('list');
