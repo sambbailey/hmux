@@ -24,7 +24,8 @@ Rules:
 - Subagents allowed: {{allow_subagents}}. Teams allowed: {{allow_teams}}.
 - For follow-up work outside this ticket's scope, call `ticket_create` rather than doing it here. If a follow-up needs this ticket's changes merged first, pass after_this=true so it waits.
 - When finished, call `ticket_submit_for_review` with a non-empty summary (required; an empty one is rejected) of what changed and how you verified it.
-";
+
+{{epic_scope}}";
 
 pub const DEFAULT_NUDGE: &str = "\
 You stopped without finishing {{label}}. Continue the work, or call \
@@ -81,7 +82,8 @@ Finish by calling exactly one of:
 
 Problems you find that are outside this ticket's scope: call `review_raise_ticket` \
 (title, description, acceptance) instead of sending the ticket back for them.
-";
+
+{{epic_scope}}";
 
 pub const DEFAULT_EPIC: &str = "\
 You are the lead of epic {{label}}: \"{{title}}\". You coordinate; other agents do the \
@@ -109,6 +111,7 @@ safest.
 conflicts here, commit, then call `epic_merge_resolved`.
 - Answer a sub-task's question with `epic_answer`, or ask the owner with `ticket_ask` \
 first if you cannot decide.
+- Call `epic_overview` any time for the live picture: each sub-task's state and what it must deliver.
 - Once every sub-task is merged, the board runs the checks on this branch. If they \
 fail, the fixes go here, on {{branch}}.
 ";
@@ -151,6 +154,9 @@ pub struct PromptVars {
     pub subtasks: String,
     /// A sub-task's epic: `T-n title: description` (`{{parent}}`).
     pub parent: String,
+    /// For a sub-task: who its siblings are and what not to redo, with the
+    /// live epic overview (`{{epic_scope}}`). Empty otherwise.
+    pub epic_scope: String,
     /// Extra `{{name}}` values for one-off prompts (hand-offs to the lead).
     pub extra: Vec<(String, String)>,
 }
@@ -179,6 +185,7 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
         "allow_teams" => yes_no(v.allow_teams).to_string(),
         "subtasks" => v.subtasks.clone(),
         "parent" => v.parent.clone(),
+        "epic_scope" => v.epic_scope.clone(),
         "screenshots" => v.screenshots.iter().map(|p| format!("\n- {p}")).collect(),
         other => {
             return v
@@ -229,6 +236,17 @@ pub fn render(template: &str, v: &PromptVars) -> String {
     out
 }
 
+/// Like [`render`], for the prompts a sub-task's agent and reviewer start
+/// with: a template without `{{epic_scope}}` gets the block appended anyway,
+/// and trailing blank lines are trimmed (a flat ticket's scope is empty).
+pub fn render_scoped(template: &str, v: &PromptVars) -> String {
+    let mut out = render(template, v);
+    if !v.epic_scope.is_empty() && !template.contains("{{epic_scope}}") {
+        out = format!("{}\n\n{}", out.trim_end(), v.epic_scope);
+    }
+    format!("{}\n", out.trim_end())
+}
+
 /// Branch-safe slug of a ticket title, at most 40 chars.
 pub fn slug(title: &str) -> String {
     let s = crate::acp_runtime::worktree::slug(title);
@@ -264,8 +282,29 @@ mod tests {
             screenshots: Vec::new(),
             subtasks: String::new(),
             parent: String::new(),
+            epic_scope: String::new(),
             extra: Vec::new(),
         }
+    }
+
+    #[test]
+    fn epic_prompt_mentions_overview() {
+        assert!(DEFAULT_EPIC.contains("`epic_overview`"));
+    }
+
+    #[test]
+    fn scope_is_placed_by_the_template_or_appended() {
+        let mut v = vars();
+        v.epic_scope = "SCOPE".into();
+        let out = render_scoped(DEFAULT_PROMPT, &v);
+        assert!(out.ends_with("verified it.\n\nSCOPE\n"), "{out}");
+        let out = render_scoped("Do {{label}}", &v);
+        assert_eq!(out, "Do T-7\n\nSCOPE\n");
+        let out = render_scoped("A {{epic_scope}} B", &v);
+        assert_eq!(out, "A SCOPE B\n");
+        v.epic_scope = String::new();
+        assert_eq!(render_scoped("Do {{label}}", &v), "Do T-7\n");
+        assert!(render_scoped(DEFAULT_REVIEWER, &v).ends_with("for them.\n"));
     }
 
     #[test]

@@ -267,15 +267,26 @@ pub fn effective(global: Option<&Value>, project: Option<&Value>) -> Result<Boar
             _ => bail!("board config must be a JSON object"),
         }
     }
-    // A saved template that is the previous default verbatim (`T-{{id}}` where
-    // the default now says `{{label}}`) was never customised: use the new one.
+    // A saved template that is an earlier default verbatim was never
+    // customised: use the current one. Earlier defaults: without the trailing
+    // `{{epic_scope}}` block, and with `T-{{id}}` where it now says `{{label}}`.
     if let (Some(base), Some(defs)) = (merged.as_object_mut(), defaults.as_object()) {
         for (k, d) in defs {
-            let Some(new) = d.as_str().filter(|d| d.contains("{{label}}")) else {
-                continue;
-            };
-            let old = new.replace("{{label}}", "T-{{id}}");
-            if base.get(k).and_then(Value::as_str) == Some(old.as_str()) {
+            let Some(new) = d.as_str() else { continue };
+            let bare = new.strip_suffix("\n{{epic_scope}}").unwrap_or(new);
+            let mut olds = Vec::new();
+            for s in [new, bare] {
+                if s.contains("{{label}}") {
+                    olds.push(s.replace("{{label}}", "T-{{id}}"));
+                }
+            }
+            if bare != new {
+                olds.push(bare.to_string());
+            }
+            if olds
+                .iter()
+                .any(|o| base.get(k).and_then(Value::as_str) == Some(o.as_str()))
+            {
                 base.insert(k.clone(), d.clone());
             }
         }
@@ -435,6 +446,24 @@ mod tests {
         assert_eq!(c.merge_message_template, "{{label}}: {{title}}");
         // A customised template is left alone.
         assert_eq!(c.nudge_prompt, "my own T-{{id}} nudge");
+    }
+
+    #[test]
+    fn saved_default_without_epic_scope_upgrades() {
+        for (key, cur) in [
+            ("prompt_template", prompt::DEFAULT_PROMPT),
+            ("reviewer_prompt", prompt::DEFAULT_REVIEWER),
+        ] {
+            let bare = cur.strip_suffix("\n{{epic_scope}}").unwrap();
+            for old in [bare.to_string(), bare.replace("{{label}}", "T-{{id}}")] {
+                let c = effective(Some(&json!({ key: old })), None).unwrap();
+                let got = serde_json::to_value(&c).unwrap();
+                assert_eq!(got[key], json!(cur), "{key}");
+            }
+            let own = format!("{bare}extra");
+            let c = effective(Some(&json!({ key: own })), None).unwrap();
+            assert_eq!(serde_json::to_value(&c).unwrap()[key], json!(own));
+        }
     }
 
     #[test]

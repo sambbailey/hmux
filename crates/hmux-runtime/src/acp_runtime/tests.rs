@@ -8765,9 +8765,25 @@ struct FakeTicketTools {
     reviewers: Mutex<Vec<String>>,
     /// Epic leads (ticket agents whose run is on an epic).
     leads: Mutex<Vec<String>>,
+    /// Sub-task agents (ticket agents whose ticket has an epic).
+    subtasks: Mutex<Vec<String>>,
 }
 
 impl super::TicketTools for FakeTicketTools {
+    fn is_subtask_agent(&self, agent_id: &str) -> bool {
+        lock(&self.subtasks).iter().any(|a| a == agent_id)
+    }
+    fn overview_call(&self, agent_id: &str) -> Result<String, String> {
+        if self.is_subtask_agent(agent_id)
+            || self.is_epic_lead(agent_id)
+            || self.is_reviewer_agent(agent_id)
+        {
+            lock(&self.calls).push((agent_id.into(), "epic_overview".into()));
+            Ok("overview".into())
+        } else {
+            Err("This tab is not working on a ticket.".into())
+        }
+    }
     fn is_epic_lead(&self, agent_id: &str) -> bool {
         lock(&self.leads).iter().any(|a| a == agent_id)
     }
@@ -8819,6 +8835,7 @@ fn ticket_tools_for(f: &Fx, agents: &[&str]) -> Arc<FakeTicketTools> {
         board_err: Mutex::new(None),
         reviewers: Mutex::new(Vec::new()),
         leads: Mutex::new(Vec::new()),
+        subtasks: Mutex::new(Vec::new()),
     });
     f.rt.set_ticket_tools(t.clone());
     t
@@ -8964,6 +8981,38 @@ fn ticket_agent_is_not_given_review_tools() {
         super::mcp::handle(&f.rt, &mcp_req(&f.id, "review_send_back", &tok, json!({}))).unwrap();
     assert_eq!(r.error.unwrap().code, "unsupported");
     assert!(lock(&tools.calls).is_empty());
+}
+
+#[test]
+fn epic_overview_routes_for_subtask_agent_reviewer_and_lead_only() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    let tools = ticket_tools_for(&f, &[&f.id]);
+    // Listing the features issues a fresh token, so each call takes the current one.
+    let ask = |tool: &str| {
+        let tok = f.rt.issue_token(&f.id);
+        super::mcp::handle(&f.rt, &mcp_req(&f.id, tool, &tok, json!({})))
+    };
+    // A flat ticket's agent is refused.
+    assert!(!ask("epic_overview").unwrap().ok);
+    assert!(lock(&tools.calls).is_empty());
+    // A sub-task's agent gets it, and the `epic_view` feature.
+    lock(&tools.subtasks).push(f.id.clone());
+    assert_eq!(mcp_text(&ask("epic_overview").unwrap()), "overview");
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some("tickets,epic_view")
+    );
+    // Its epic tools stay refused.
+    let r = ask("epic_status").unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported");
+    // A reviewer gets it too.
+    lock(&tools.subtasks).clear();
+    lock(&tools.reviewers).push(f.id.clone());
+    assert_eq!(mcp_text(&ask("epic_overview").unwrap()), "overview");
+    // A tab with no ticket is refused.
+    lock(&tools.reviewers).clear();
+    assert!(!ask("epic_overview").unwrap().ok);
 }
 
 #[test]

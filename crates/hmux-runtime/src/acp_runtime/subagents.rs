@@ -469,6 +469,8 @@ impl AcpRuntime {
                     f.push("tickets");
                     if t.is_epic_lead(agent_id) {
                         f.push("epic");
+                    } else if t.is_subtask_agent(agent_id) {
+                        f.push("epic_view");
                     }
                 } else if !t.has_ticket_history(agent_id) {
                     f.push("board");

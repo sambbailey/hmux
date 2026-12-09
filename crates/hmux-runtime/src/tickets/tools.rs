@@ -163,6 +163,40 @@ impl TicketEngine {
         }
     }
 
+    /// Whose overview `agent_id` may read: `(project, epic, you, is_reviewer)`.
+    /// An epic's lead and reviewer see their own epic; a sub-task's agent and
+    /// reviewer see the parent epic with the sub-task marked. A flat ticket's
+    /// reviewer gets `None` for the epic; anyone else is refused.
+    fn overview_target(
+        &self,
+        agent_id: &str,
+    ) -> Result<(String, Option<u32>, Option<u32>, bool), String> {
+        let found = self.with_db(|db| {
+            Ok::<_, anyhow::Error>(match db.run_by_agent(agent_id)? {
+                Some(r) => Some((r, false)),
+                None => db.run_by_review_agent(agent_id)?.map(|r| (r, true)),
+            })
+        });
+        let (run, reviewer) = match found {
+            Ok(Some(x)) => x,
+            Ok(None) => return Err("This tab is not working on a ticket.".into()),
+            Err(e) => {
+                eventlog::log(format!("epic_overview lookup {agent_id} failed: {e:#}"));
+                return Err("internal error".into());
+            }
+        };
+        let t = self
+            .with_db(|db| db.ticket(&run.project_id, run.ticket_id))
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "internal error".to_string())?;
+        let project = run.project_id;
+        Ok(match (t.kind, t.parent_id) {
+            (TicketKind::Epic, _) => (project, Some(t.id), None, reviewer),
+            (_, Some(p)) => (project, Some(p), Some(t.id), reviewer),
+            _ => (project, None, None, reviewer),
+        })
+    }
+
     fn epic_tool(&self, run: &Run, tool: &str, args: &Value) -> Result<String, String> {
         if tool == "epic_status" {
             return self.epic_status(run);
@@ -575,6 +609,11 @@ impl TicketEngine {
                 out.push_str(&format!("- {}\n", n.trim()));
             }
         }
+        if let Some(p) = t.parent_id {
+            if let Ok(o) = self.epic_overview(&run.project_id, p, Some(t.id)) {
+                out.push_str(&format!("\n{o}"));
+            }
+        }
         Ok(out)
     }
 
@@ -922,6 +961,22 @@ impl TicketTools for TicketEngine {
             ));
         }
         res
+    }
+
+    fn is_subtask_agent(&self, agent_id: &str) -> bool {
+        self.overview_target(agent_id)
+            .is_ok_and(|(_, _, you, reviewer)| you.is_some() && !reviewer)
+    }
+
+    fn overview_call(&self, agent_id: &str) -> Result<String, String> {
+        let (project, epic, you, reviewer) = self.overview_target(agent_id)?;
+        match epic {
+            Some(epic) => self
+                .epic_overview(&project, epic, you)
+                .map_err(|e| e.to_string()),
+            None if reviewer => Ok("This ticket is not part of an epic.".into()),
+            None => Err("This ticket is not part of an epic.".into()),
+        }
     }
 
     fn is_reviewer_agent(&self, agent_id: &str) -> bool {
