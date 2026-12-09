@@ -2847,6 +2847,27 @@ describe('AppComponent', () => {
     expect(h.api.stopAgent).toHaveBeenCalledWith('a2');
   });
 
+  it('command_tab_shows_restart_and_it_restarts', async () => {
+    const h = setup({
+      workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [{ id: 'a1', name: 'api', status: 'idle', kind: 'shell', runName: 'api' }] }],
+    });
+    const f = await render();
+    const btn = rows(f)[0].querySelector('button.restart') as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    expect(btn.getAttribute('aria-label')).toBe('Restart api');
+    btn.click();
+    await settle(f);
+    expect(h.api.restartAgent).toHaveBeenCalledWith('a1');
+  });
+
+  it('plain_terminal_tab_has_no_restart', async () => {
+    setup({
+      workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [{ id: 'a1', name: 'zsh', status: 'idle', kind: 'shell' }] }],
+    });
+    const f = await render();
+    expect(rows(f)[0].querySelector('button.restart')).toBeNull();
+  });
+
   it('restart_keeps_status_events_from_the_backend', async () => {
     // The backend emits idle itself; a newer event (a hook saying running)
     // that lands before the invoke resolves must not be clobbered.
