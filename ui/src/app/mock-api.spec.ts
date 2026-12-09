@@ -20,7 +20,7 @@ describe('mock board', () => {
     expect(steps.some((s) => s.newFiles.length > 0)).toBe(true);
     for (const s of steps) for (const f of s.newFiles) expect(s.files).toContain(f);
 
-    const building = tickets.find((t) => t.state === 'in_progress' && t.planStage === 'approved')!;
+    const building = tickets.find((t) => t.state === 'blocked' && t.planStage === 'approved')!;
     expect(building.plan.filter((s) => s.status === 'done').length).toBe(2);
     expect(building.plan.length).toBe(3);
     expect(building.planChange?.n).toBe(3);

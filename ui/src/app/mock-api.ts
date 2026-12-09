@@ -1082,7 +1082,7 @@ export class MockHmuxApi implements Api {
       step(5, 'MCP list / run / logs / stop', ['mcp.rs'], [], palette),
     ];
     const building = make('Runner', {
-      id: runner, parentId: epic.id, state: 'in_progress', planStage: 'approved', planApprovedMs: Date.now() - 3_600_000,
+      id: runner, parentId: epic.id, state: 'blocked', blockedKind: 'ask', blockedDetail: 'Plan change for step 3: terminal tabs are created in workspace.rs, not tabs.rs. Approve it, or reply.', planStage: 'approved', planApprovedMs: Date.now() - 3_600_000,
       design: epic.design,
       plan: [
         step(1, 'Load and validate commands.json', ['commands/config.rs'], ['commands/config.rs'], null, true),

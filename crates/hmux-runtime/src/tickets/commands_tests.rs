@@ -1594,6 +1594,22 @@ mod plan_steps {
     }
 
     #[test]
+    fn start_refuses_a_planned_ticket_until_it_is_approved() {
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _wt, _d, id) = setup();
+        ready(&eng, id);
+        let err = ticket_start(&eng, P, id).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("T-{id} has a plan; approve it to start")
+        );
+        assert_eq!(get(&eng, id).state, TicketState::Backlog);
+        // Approving sets the approval first, so its own start goes through.
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert_eq!(get(&eng, id).state, TicketState::InProgress);
+    }
+
+    #[test]
     fn approve_epic_copies_steps_to_subtasks() {
         use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
         let (eng, _wt, _d, id) = setup();

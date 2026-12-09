@@ -688,6 +688,12 @@ pub fn ticket_reorder(eng: &TicketEngine, project: &str, ids: &[u32]) -> Result<
 /// to show; the scheduler starts it when a slot frees. Proposed/wait flags are
 /// cleared either way so the scheduler will pick it up.
 pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<StartOutcome> {
+    // A planned ticket starts through plan approval, which records it first.
+    if let Some(t) = eng.with_db(|db| db.ticket(project, id))? {
+        if !t.plan.is_empty() && t.plan_approved_ms.is_none() {
+            bail!("{} has a plan; approve it to start", t.label());
+        }
+    }
     let outcome = eng.start_if_free(project, id)?;
     let now = eng.host().now_ms();
     eng.with_db(|db| {
