@@ -182,6 +182,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
     /* Expanded: the ⌘K command dialog (shared .hmx-cmd styles) with the title as its field; Tab grows it into the details. */
     .qc-title .d-title { font-size: calc(14px * var(--text-scale, 1)); }
     .qc-action:disabled { opacity: 0.45; }
+    .qc-ic { font-size: calc(15px * var(--text-scale, 1)); }
     .qc-ic.claude { color: var(--brand-claude); }
     .qc-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .qc-details { display: flex; flex-direction: column; gap: 14px; padding: 14px 16px 12px; }
@@ -201,7 +202,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
     .qc-primary:disabled { opacity: 0.4; }
     .qc-hints { display: flex; align-items: center; gap: 5px; padding: 8px 16px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .qc-error { margin: 0; padding: 8px 16px 0; }
-    .kbd { font-family: var(--font-mono); font-size: calc(11px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 5px; padding: 1px 6px; }
+    .kbd { font-family: var(--font-mono); font-size: calc(12.5px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 5px; padding: 1px 6px; }
     .qc-details .shots { margin: 0; }
     .shots { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
     .field .shots { margin-top: 0; }
