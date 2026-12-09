@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · ⌘K Add command… (mock)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). The dialog is the .hmx-cmd capture, as New ticket uses it. */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --surface: #141417; --hairline: #1c1c20; --border: #232328;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85; --primary-bg: #ededef; --primary-fg: #0a0a0b;
+  --hover: #141417; --selected: #1a1a1e; --hover-strong: #26262b; --field-border: #3a3a40; --input-bg: #0a0a0b;
+  --accent: #8b8bff; --accent-halo: color-mix(in srgb, var(--accent) 18%, transparent);
+  --danger: #ef6a6f; --danger-line: color-mix(in srgb, var(--danger) 30%, transparent);
+  --shade: #000000;
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 14px/1.5 var(--font-sans); }
+.mono { font-family: var(--font-mono); font-size: 12.5px; }
+.page { padding: 32px 40px 80px; display: flex; flex-direction: column; gap: 48px; }
+h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+.caption { color: var(--text-3); font-size: 13px; margin: 0 0 14px; max-width: 800px; }
+.caption b { color: var(--text-2); font-weight: 500; }
+
+.stage { position: relative; height: 640px; border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; background: var(--pane-bg); }
+.backdrop { position: absolute; inset: 0; display: grid; place-items: start center; padding: 40px 16px 16px; background: color-mix(in srgb, var(--shade) 50%, transparent); }
+
+/* .hmx-cmd: 600 wide, radius 14, sidebar-bg, border, shadow-pop. */
+.cmd { width: 600px; max-width: 100%; display: flex; flex-direction: column; overflow: hidden; background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-pop); }
+.head { flex: none; display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 0 16px; border-bottom: 1px solid var(--hairline); }
+.head .ttl { font-weight: 600; }
+.head .proj { color: var(--text-3); }
+.head .sp { flex: 1; }
+.head .esc { font-size: 11px; padding: 0 6px; line-height: 18px; border-radius: 5px; border: 1px solid var(--border); color: var(--text-3); }
+
+.form { display: flex; flex-direction: column; gap: 14px; padding: 16px; }
+.f { display: flex; flex-direction: column; gap: 5px; }
+.f label { display: flex; align-items: baseline; gap: 8px; font-size: 12px; font-weight: 500; color: var(--text-2); }
+.f label .opt { font-weight: 400; color: var(--text-3); }
+.in { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--input-bg); color: var(--text); font: inherit; font-size: 13.5px; outline: 0; }
+.in.mono { font-family: var(--font-mono); font-size: 12.5px; }
+.in::placeholder { color: var(--text-3); }
+/* Focus: the one place accent shows (a ring), never at rest. */
+.in.focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-halo); }
+.in.bad { border-color: var(--danger-line); }
+textarea.in { resize: none; min-height: 64px; line-height: 1.5; }
+.hint { font-size: 12px; color: var(--text-3); }
+.err { font-size: 12px; color: var(--danger); }
+
+.foot { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--hairline); }
+.foot .sp { flex: 1; }
+.foot .note { font-size: 12px; color: var(--text-3); }
+.btn { height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text-2); font: inherit; font-size: 13px; display: inline-flex; align-items: center; gap: 8px; }
+.btn.primary { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-bg); font-weight: 500; }
+kbd { font: 11px var(--font-mono); padding: 0 5px; line-height: 17px; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 5px; background: transparent; color: inherit; opacity: 0.8; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<section>
+  <h2>1 · ⌘K → Add command…</h2>
+  <p class="caption">The palette becomes this form, in the same capture dialog New ticket uses. <b>Name</b> and <b>Command</b> are required. <b>Folder</b> is relative to the project and optional (blank = project root). <b>Env</b> is optional, one <b>KEY=value</b> per line. <b>Add</b> appends to <span class="mono">.hmux/commands.json</span> and closes; it never edits or deletes. Focus is a ring on the field, nothing else is accent.</p>
+  <div class="stage"><div class="backdrop">
+    <div class="cmd" role="dialog" aria-label="Add command">
+      <div class="head"><span class="ttl">Add command</span><span class="proj">· Scran</span><span class="sp"></span><span class="esc">esc</span></div>
+      <div class="form">
+        <div class="f"><label>Name</label><input class="in focus" value="" placeholder="api" /></div>
+        <div class="f"><label>Command</label><input class="in mono" value="" placeholder="cargo run --release" /></div>
+        <div class="f"><label>Folder <span class="opt">optional · inside the project</span></label><input class="in mono" value="" placeholder="server" /></div>
+        <div class="f"><label>Env <span class="opt">optional · one KEY=value per line</span></label><textarea class="in mono" placeholder="PORT=8080&#10;RUST_LOG=debug"></textarea></div>
+      </div>
+      <div class="foot"><span class="note">Saved to .hmux/commands.json</span><span class="sp"></span><button class="btn">Cancel</button><button class="btn primary">Add <kbd>↵</kbd></button></div>
+    </div>
+  </div></div>
+</section>
+
+<section>
+  <h2>2 · Filled in, with a duplicate name</h2>
+  <p class="caption">An error that names the name shows under <b>Name</b> (and that field's border takes the danger line); one that names the command shows under <b>Command</b>; anything else (file unreadable, folder outside the project) shows at the bottom above the buttons. The dialog stays open with what was typed.</p>
+  <div class="stage"><div class="backdrop">
+    <div class="cmd" role="dialog" aria-label="Add command">
+      <div class="head"><span class="ttl">Add command</span><span class="proj">· Scran</span><span class="sp"></span><span class="esc">esc</span></div>
+      <div class="form">
+        <div class="f"><label>Name</label><input class="in bad" value="api" /><span class="err">A command named api already exists.</span></div>
+        <div class="f"><label>Command</label><input class="in mono" value="cargo run --release" /></div>
+        <div class="f"><label>Folder <span class="opt">optional · inside the project</span></label><input class="in mono" value="server" /></div>
+        <div class="f"><label>Env <span class="opt">optional · one KEY=value per line</span></label><textarea class="in mono">PORT=8080
+RUST_LOG=debug</textarea></div>
+      </div>
+      <div class="foot"><span class="note">Saved to .hmux/commands.json</span><span class="sp"></span><button class="btn">Cancel</button><button class="btn primary">Add <kbd>↵</kbd></button></div>
+    </div>
+  </div></div>
+</section>
+
+</div>
+</body>
+</html>

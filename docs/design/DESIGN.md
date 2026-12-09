@@ -48,6 +48,7 @@ Spacing steps 4 / 8 / 12 / 16 / 24. Radii: 3 tags, 6 chips and menu items, 8 tab
 
 - **Tab** — 30px tall, `radius-tab`, `text-2`; hover `hover`, selected `selected` + `text`. Agent icon, name, mono timer, status dot.
 - **Command tab** — a Terminal tab opened from ⌘K Commands, named after the command. On hover a 10px stroke ⟳ (Restart) sits left of the ×: `text-3`, `hover-strong` fill on hover, no accent. It reruns the same command, folder and env.
+- **Add command form** — the `.hmx-cmd` capture (as New ticket): title row, Name / Command (mono) / Folder / Env (mono, KEY=value per line) fields, Cancel / Add footer. Field errors sit under the field in `danger`. Mock: `docs/design/add-command-mock.html`.
 - **Grouped tabs (split)** — members fused in one pill: `surface` fill, `border` inset hairline, `radius-pop`, a 1px `border` line between members, led by a 16×12 glyph that draws the split's shape with the focused pane filled `text`. The selected member uses `hover-strong`. No accent, no label.
 - **Team tray** — a lead and its teammates in a rounded tray: `wash` at 3.5%, `hairline` inset.
 - **Focused split pane** — unfocused panes get a `shade` veil at 45% (70% of that on hover); the focused pane has none. No outline.
