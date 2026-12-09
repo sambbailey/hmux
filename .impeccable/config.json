@@ -35,6 +35,15 @@
         ],
         "createdAt": "2026-12-09T19:39:04.840Z",
         "reason": "hmux design system (docs/design/DESIGN.md 'Small, calm type') mandates a tight 11–15px scale; mock mirrors the app's real sizes"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "docs/design/add-command-mock.html"
+        ],
+        "createdAt": "2026-12-09T21:54:19.531Z",
+        "reason": "assistant judgment, not user confirmed: mock deliberately reuses the app's existing type sizes (DESIGN.md Type table, .hmx-cmd dialog) so it matches what will be built"
       }
     ]
   }

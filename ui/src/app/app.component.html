@@ -522,7 +522,9 @@
   </main>
   @if (paletteOpen()) {
     <hmx-command-palette [items]="paletteItems()" [capture]="paletteCapture()" [plan]="planMode()" [wide]="planWide()" (close)="closePalette()">
-      @if (paletteCapture() && workspace(); as w) {
+      @if (paletteCapture() && addingCommand() && workspace(); as w) {
+        <hmx-add-command [workspaceId]="w.id" [projectName]="w.name" (close)="closePalette()" />
+      } @else if (paletteCapture() && workspace(); as w) {
         @let d = boardSvc.draft(w.id);
         @if (d.mode === 'plan') {
           @defer (on immediate) {

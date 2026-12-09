@@ -116,6 +116,17 @@ Automated: group model and `set_groups` validation (cargo), layout logic, group 
 15. Open a subagent, teammate or ticket-reviewer tab of a grouped Claude tab (strip, Board, notification or ⌘K): the group stays on screen with the same number of cells and the child shows inside its lead's cell. Click the lead's tab to go back; clicking inside the cell keeps the child.
 16. Press Escape mid-drag, then release the mouse over the same tab: the tab is not selected by the release click.
 
+## Project commands (T-84), 2026-12-09
+Automated: file loading and merge, Zed variables, bad files, add/ensure (cargo `project_commands`); run, focus-existing, Restart rerun, cwd refusal (cargo `app_state`); API (cargo `api`); ⌘K rows, Restart button, Add form (UI specs). Not run in the app (ticket agents must not launch apps). Checks to run in hmux Dev, in a project with a `.hmux/commands.json` and a `.zed/tasks.json`:
+1. **Run from ⌘K:** ⌘K shows a Commands group first, rows tagged `hmux` / `zed`, command line as detail. Run one: a Terminal tab named after it opens in the command's folder with its env (`pwd`, `echo $VAR`), and stays open with its output after the command exits.
+2. **Focus existing:** run the same command again from ⌘K: the open tab is selected, no second tab or process starts (also after the command exited).
+3. **Restart:** hover a command tab: ⟳ shows left of ×, `text-3`, no accent at rest. Click it, and the tab menu's Restart: the command runs again in the same folder with the same env.
+4. **Restart after relaunch:** quit and relaunch hmux, then Restart a command tab: it reruns the saved command (not a plain shell).
+5. **Zed merge:** a Zed task with the same label as an hmux command shows once, tagged `hmux`. A Zed task using `$ZED_WORKTREE_ROOT` runs in the project; one using `$ZED_FILE` is not listed. Comments and trailing commas in `tasks.json` are fine.
+6. **Bad file:** break `.hmux/commands.json` (e.g. `[{`): ⌘K shows a row "`.hmux/commands.json: <error>`"; Zed tasks still list.
+7. **Edit commands…:** in a project without `.hmux/commands.json`, ⌘K Edit commands… creates it with one example and opens it in the default editor; a second run opens it unchanged. Not offered for a remote project.
+8. **Add command…:** ⌘K Add command… turns the palette into the form (compare with `docs/design/add-command-mock.html`). Add with folder and env appends to `.hmux/commands.json` and closes; the next ⌘K lists it. A duplicate name shows the error under Name; an env line without `=` shows it under Env; Esc / Cancel close without writing. Works on a remote project too.
+
 ## Fixed (re-verify on the next run)
 | ID | Fix |
 |---|---|

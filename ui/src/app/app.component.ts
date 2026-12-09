@@ -62,6 +62,7 @@ import { NotificationCenter } from './notifications.service';
 import { Toasts, type AgentToast } from './toasts.service';
 import { WorkspaceStore } from './workspace-store';
 import { paletteEntries, type PaletteActions } from './palette-entries';
+import { AddCommandComponent } from './add-command.component';
 import { dropRect, groupsAfterDrop, stripItems, type StripItem } from './strip';
 
 /** Matches the backend limit (hmux-core `MAX_AGENT_NAME`). */
@@ -89,7 +90,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -179,10 +180,12 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly paletteOpen = signal(false);
   /** ⌘K → New ticket: the palette shows the New ticket capture instead of its list. */
   readonly paletteCapture = signal(false);
+  /** The capture slot shows ⌘K Add command… (not New ticket). */
+  readonly addingCommand = signal(false);
   /** The capture shows the plan-first dialog (its last mode is Plan) rather than the manual form. */
   protected readonly planMode = computed(() => {
     const ws = this.workspace()?.id;
-    return this.paletteCapture() && !!ws && this.boardSvc.draft(ws).mode === 'plan';
+    return this.paletteCapture() && !this.addingCommand() && !!ws && this.boardSvc.draft(ws).mode === 'plan';
   });
   /** Once a ticket is being planned the dialog grows into chat + ticket. */
   protected readonly planWide = computed(() => {
@@ -668,6 +671,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.settingsOpen.set(false);
     this.usageHistoryOpen.set(false);
     this.paletteCapture.set(false);
+    this.addingCommand.set(false);
     this.paletteOpen.update((o) => !o);
     if (this.paletteOpen()) void this.loadPaletteCommands();
   }
@@ -708,12 +712,18 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** ⌘K Add command…: the form comes in a later step. */
-  addCommand(): void {}
+  /** ⌘K Add command…: the palette turns into the Add command form. */
+  addCommand(): void {
+    if (!this.workspace()) return;
+    this.addingCommand.set(true);
+    this.paletteCapture.set(true);
+    this.paletteOpen.set(true);
+  }
 
   closePalette(): void {
     this.paletteOpen.set(false);
     this.paletteCapture.set(false);
+    this.addingCommand.set(false);
   }
 
   /** Tab tooltip: name, status, its ⌘N shortcut (first nine only) and the agent that opened it. */
@@ -975,6 +985,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** ⌘K New ticket: the palette turns into the New ticket capture, over whatever is on screen. */
   newTicket(): void {
     if (!this.workspace() || !this.boardAvailable()) return;
+    this.addingCommand.set(false);
     this.paletteCapture.set(true);
     this.paletteOpen.set(true);
   }
