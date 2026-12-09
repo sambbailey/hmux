@@ -1490,6 +1490,9 @@ export class AppComponent implements OnInit, OnDestroy {
     e.preventDefault();
     if (s.kind === 'new') {
       void this.newAgent(s.agent);
+    } else if (this.ticketTabOpen() !== null && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {
+      // A ticket tab is in front: ⌘W closes it; agent-only shortcuts do nothing.
+      if (s.kind === 'close') this.closeTicketTab(this.ticketTabOpen()!);
     } else if (s.kind === 'teammate') {
       const agent = this.selectedAgent();
       if (agent?.teammates?.length) {

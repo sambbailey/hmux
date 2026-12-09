@@ -3,7 +3,7 @@ import { FileChangeDto, HmuxApi, TicketDetailDto, TicketDto } from '../api.servi
 import { FileView, fileRows } from './file-rows';
 import { FileDiffsComponent } from './file-diffs.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
-import { TicketLayout, TicketNavComponent, TicketPosition, quickKey } from './ticket-nav.component';
+import { TicketLayout, TicketNavComponent, TicketPosition, isTextField, quickKey } from './ticket-nav.component';
 import { DRAWER_STYLES, checkSummary, errText, eventLine, isBusy } from './ticket-drawer.component';
 
 const REVIEW_EVENTS = ['review_pass', 'review_send_back', 'review_gave_up', 'reviewer_failed', 'review_raised'];
@@ -283,6 +283,13 @@ export class ReviewDrawerComponent {
 
   protected onEscape(e: Event): void {
     e.stopPropagation();
+    // Esc in a text field only leaves the field: a second Esc closes.
+    const t = e.target as HTMLElement | null;
+    if (t && t !== this.host.nativeElement && isTextField(t)) {
+      t.blur();
+      this.host.nativeElement.focus();
+      return;
+    }
     this.closed.emit();
   }
 

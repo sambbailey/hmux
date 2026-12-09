@@ -1074,6 +1074,17 @@ describe('AppComponent', () => {
       expect(el(f).querySelector('hmx-ticket-page')).toBeNull();
     });
 
+    it('cmd-w on a ticket tab closes the ticket tab, not the agent under it', async () => {
+      const h = setup(twoAgents);
+      const f = await render();
+      await openFromBoard(f, 42);
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', metaKey: true, bubbles: true, cancelable: true }));
+      await settle(f);
+      expect(tabs(f).length).toBe(0);
+      expect(h.api.removeAgent).not.toHaveBeenCalled();
+      expect(el(f).querySelectorAll('.tab[data-tab]').length).toBe(2);
+    });
+
     it('ticket tabs belong to their workspace and come back active when switching back', async () => {
       setup(twoWs);
       const f = await render();

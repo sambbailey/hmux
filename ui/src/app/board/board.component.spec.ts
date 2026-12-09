@@ -157,6 +157,21 @@ describe('BoardComponent', () => {
     expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
   });
 
+  it('quick look: stepping to another ticket starts it fresh, without the last ticket\'s typed answer', async () => {
+    const ask = { blockedKind: 'ask', blockedDetail: 'Which?' };
+    const { fixture, el } = await setup(board([ticket(5, 'blocked', ask), ticket(6, 'blocked', ask)]), { ticketDetail: vi.fn(async () => ({ ticket: ticket(5, 'blocked'), run: null, checks: [], events: [] })), acpState: vi.fn(async () => ({ type: 'running' })) });
+    (el.querySelector('hmx-ticket-card[data-id="5"]') as HTMLElement).click();
+    fixture.detectChanges();
+    const ta = el.querySelector('textarea.answer') as HTMLTextAreaElement;
+    ta.value = 'for T-5 only';
+    ta.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    (el.querySelector('button[aria-label="Next ticket"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(el.querySelector('hmx-ticket-drawer')?.getAttribute('aria-label')).toBe('Ticket T-6');
+    expect((el.querySelector('textarea.answer') as HTMLTextAreaElement).value).toBe('');
+  });
+
   it('blocked card shows needs-you in progress column', async () => {
     const { el } = await setup(board([ticket(1, 'blocked', { blockedKind: 'question' }), ticket(2, 'in_progress')]));
     const cols = el.querySelectorAll('.col');

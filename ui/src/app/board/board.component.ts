@@ -126,10 +126,13 @@ function errText(e: unknown): string {
       }
       @if (selected(); as t) {
         <div class="modal-backdrop" (pointerdown)="onBackdrop($event)">
+          <!-- Keyed on the ticket: stepping to another ticket starts a fresh view, never carrying typed text over. -->
+          @for (k of [t.id]; track k) {
           @if (t.state === 'review') {
             <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" [position]="positionOf(t.id)" (step)="stepFrom(t.id, $event)" (popOut)="popOut($event)" [parent]="parentOf(t)" (openTicket)="svc.select(workspaceId(), $event)" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
           } @else {
             <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" [position]="positionOf(t.id)" (step)="stepFrom(t.id, $event)" (popOut)="popOut($event)" [subtasks]="subtasksOf(t)" [parent]="parentOf(t)" [noCheckCommand]="svc.noCheckCommand()" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
+          }
           }
         </div>
       }

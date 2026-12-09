@@ -4,7 +4,7 @@ import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
 import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
-import { TicketLayout, TicketNavComponent, TicketPosition, quickKey } from './ticket-nav.component';
+import { TicketLayout, TicketNavComponent, TicketPosition, isTextField, quickKey } from './ticket-nav.component';
 
 export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -550,6 +550,13 @@ export class TicketDrawerComponent {
 
   protected onEscape(e: Event): void {
     e.stopPropagation();
+    // Esc in a text field only leaves the field: a second Esc closes.
+    const t = e.target as HTMLElement | null;
+    if (t && t !== this.host.nativeElement && isTextField(t)) {
+      t.blur();
+      this.host.nativeElement.focus();
+      return;
+    }
     this.closed.emit();
   }
 

@@ -147,7 +147,8 @@ export class BoardService {
   }
 
   async open(workspaceId: string, onError?: (message: string) => void): Promise<void> {
-    if (workspaceId !== this.ws) {
+    // Reopening the board that is still loaded (board view ⇄ ticket tab) keeps it on screen while it refetches.
+    if (workspaceId !== (this.ws ?? this.loadedFor())) {
       this.board.set(null);
       this.loadedFor.set(null);
       this.maxRetries.set(null);

@@ -3,13 +3,16 @@ import { ChangeDetectionStrategy, Component, input, output } from '@angular/core
 export type TicketLayout = 'modal' | 'page';
 export interface TicketPosition { index: number; total: number }
 
-/** What a key pressed in the quick look asks for: step to a neighbour, or open the ticket in a tab. */
+export function isTextField(t: HTMLElement): boolean {
+  return t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable;
+}
+
+/** What a key pressed in the quick look asks for: step to a neighbour, or open the ticket in a tab. Keys typed in a field stay there. */
 export function quickKey(e: KeyboardEvent, layout: TicketLayout): -1 | 1 | 'pop' | null {
   const t = e.target as HTMLElement | null;
-  const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
-  if (layout !== 'modal') return null;
+  if (layout !== 'modal' || (t && isTextField(t))) return null;
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) return 'pop';
-  if (typing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return null;
+  if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return null;
   if (e.key === 'ArrowLeft') return -1;
   if (e.key === 'ArrowRight') return 1;
   return null;

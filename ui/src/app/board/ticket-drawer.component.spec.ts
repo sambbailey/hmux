@@ -496,4 +496,15 @@ describe('TicketDrawerComponent', () => {
       expect(el.querySelector('.main')?.textContent).not.toContain('Start');
     });
   });
+
+  it('Esc and cmd-enter typed in a text field neither close nor pop out', async () => {
+    const { f, el, out } = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Which?' }));
+    const popped: number[] = [];
+    f.componentInstance.popOut.subscribe((id: number) => popped.push(id));
+    const ta = el.querySelector('textarea.answer')!;
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+    expect(out.closed).toBe(0);
+    expect(popped).toEqual([]);
+  });
 });
