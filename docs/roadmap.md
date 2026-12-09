@@ -21,7 +21,7 @@ Status: built / part-built / not started. Size: S under a day, M a few days, L a
 | 3 | hmux remote daemon | spec 2026-12-06 | built (merge 585b862, installer, Remotes UI, `docs/remote-daemon.md`). Open questions in the spec are answered by the build. | n/a | none |
 | 4 | Epic pipeline Part 1: epics, sub-tasks, lead | spec 2026-12-08 | built (kind/parent, epic_* tools, UI, integrating) | n/a | none |
 | 5 | Ticket quick look, ticket tabs, plan with AI | plans 2026-12-09 | built (2699f3a and the commits before it) | n/a | none |
-| 6 | Epic pipeline Part 2: planning modes (`together`, `approve`, `auto`), plan doc import, `epic_plan_prompt` | spec build order | not started (no `plan_mode` in code) | M | Part 1 |
+| 6 | Epic pipeline Part 2: planning modes, plan doc import, `epic_plan_prompt` | spec build order | not started. Owner 2026-12-09: `together` and `approve` rejected, replaced by plan-first tickets (`2026-12-09-plan-first-tickets-design.md`); only `me` and `auto` remain, on hold | S–M | Part 1 |
 | 7 | Epic pipeline Part 3: QA stage (`qa_mode`, QA agent and tools, `me` sign-off) | spec build order | not started (no `qa_mode`) | M–L | Part 1; best after Part 2 so planning and QA share the mode settings |
 | 8 | Project commands (`.hmux/commands.json`, ⌘K run, MCP `list/run/logs/stop`) | untracked draft spec 2026-12-07; ideas "Run button" | not started; spec is a draft and the owner has not confirmed its "my calls" | M | Owner approval of the draft. Runner reuses PTYs; the ⌘K palette is built |
 | 9 | Per-project setup script on worktree create | ideas.md | not started | S–M | Ideally shares the per-project config file with item 8 |

@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · Plan-first New ticket (mock)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). Scale: quick-look / plan-with-AI (radius 20/12/10, body 14.5). */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --surface: #141417; --hairline: #1c1c20; --border: #232328; --divider: #26262b;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85; --primary-bg: #ededef; --primary-fg: #0a0a0b;
+  --hover: #141417; --selected: #1a1a1e; --hover-strong: #26262b; --row-active: #1f1f24; --field-border: #3a3a40;
+  --st-needs-you: #f5a524; --st-done: #45c46e; --st-idle: #4a4a52; --st-running: #ededef; --needs-you-bg: #15120b;
+  --shade: #000000; --wash: #ffffff; --brand-claude: #c96f50; --input-bg: #0a0a0b; --tool-ok: #6bb27b;
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 14.5px/1.5 var(--font-sans); }
+.mono { font-family: var(--font-mono); font-size: 12.5px; }
+.page { padding: 32px 40px 80px; display: flex; flex-direction: column; gap: 56px; }
+h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+.caption { color: var(--text-3); font-size: 13px; margin: 0 0 14px; max-width: 900px; }
+.caption b { color: var(--text-2); font-weight: 500; }
+
+.stage { position: relative; height: 700px; border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; background: var(--pane-bg); }
+.stage.short { height: 440px; }
+.board { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; padding: 48px 20px; }
+.col h4 { margin: 0 0 10px; font-size: 12px; font-weight: 500; color: var(--text-3); }
+.bcard { height: 64px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.backdrop { position: absolute; inset: 0; display: grid; place-items: start center; padding: 56px 16px 16px; background: color-mix(in srgb, var(--shade) 50%, transparent); }
+
+.cmd { width: 720px; max-width: 100%; display: flex; flex-direction: column; overflow: hidden; background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 20px; box-shadow: var(--shadow-pop); }
+.cmd.wide { width: 1100px; height: 600px; }
+.head { flex: none; display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 18px; border-bottom: 1px solid var(--hairline); }
+.head .lbl { color: var(--text-3); font-size: 13px; }
+.head .ttl { font-weight: 600; }
+.head .sp { flex: 1; }
+.mark { color: var(--brand-claude); }
+.chip { font-size: 12px; padding: 0 9px; line-height: 22px; border: 1px solid var(--border); border-radius: 14px; color: var(--text-3); }
+
+/* Stages: contrast, no accent. */
+.stages { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3); }
+.stages span { padding: 0 9px; line-height: 22px; border-radius: 14px; }
+.stages .done { color: var(--text-2); }
+.stages .now { background: var(--hover-strong); color: var(--text); }
+.stages i { font-style: normal; color: var(--st-idle); }
+
+.ask { display: flex; align-items: flex-start; gap: 12px; padding: 18px; }
+.ask textarea { flex: 1; min-height: 84px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 16px; }
+.ask textarea::placeholder { color: var(--text-3); }
+.hints { flex: none; display: flex; align-items: center; gap: 16px; height: 44px; padding: 0 18px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: 12px; }
+.hints .sp { flex: 1; }
+kbd { font: 11.5px var(--font-mono); padding: 1px 6px; border: 1px solid var(--border); border-radius: 6px; color: var(--text-2); background: var(--surface); }
+.rows { padding: 6px; border-top: 1px solid var(--hairline); }
+.row { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border-radius: 10px; color: var(--text-2); }
+.row.on { background: var(--row-active); color: var(--text); }
+.row .ic { width: 18px; text-align: center; color: var(--text-3); }
+.row .k { margin-left: auto; }
+
+.split { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 420px; }
+.chat { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--hairline); }
+.msgs { flex: 1; overflow: hidden; padding: 16px 22px; display: flex; flex-direction: column; justify-content: flex-end; gap: 12px; }
+.me { align-self: flex-end; max-width: 80%; padding: 9px 13px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.ai { max-width: 92%; color: var(--text); }
+.ai .who { font-size: 12px; color: var(--text-3); margin-bottom: 2px; }
+.ai ol { margin: 6px 0 0; padding-left: 20px; color: var(--text-2); }
+.tool { font-size: 12px; color: var(--text-3); }
+.tool .ok { color: var(--tool-ok); }
+.opts { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.opt { padding: 9px 12px; border: 1px solid var(--border); border-radius: 12px; color: var(--text-2); }
+.opt b { color: var(--text); font-weight: 500; }
+.opt .pick { float: right; font-size: 12px; color: var(--text-3); }
+.composer { flex: none; margin: 0 16px 14px; display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--field-border); border-radius: 12px; background: var(--input-bg); color: var(--text-3); }
+.composer .sp { flex: 1; }
+
+/* Ticket side card. */
+.side { min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--pane-bg); }
+.side .sc { flex: 1; overflow: hidden; padding: 18px 20px; display: flex; flex-direction: column; gap: 16px; }
+.t-id { font-size: 12px; color: var(--text-3); }
+.t-title { font-size: 19px; font-weight: 600; line-height: 1.3; margin-top: 2px; }
+.sec h5 { margin: 0 0 6px; font-size: 12px; font-weight: 500; color: var(--text-3); display: flex; align-items: center; gap: 8px; }
+.sec h5 .ok { color: var(--st-done); font-size: 11px; }
+.sec p { margin: 0; color: var(--text-2); font-size: 13.5px; }
+.pending { height: 10px; border-radius: 6px; background: var(--hover-strong); margin-top: 8px; }
+.pending.s { width: 60%; }
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.step { display: grid; grid-template-columns: 22px 1fr; gap: 6px; padding: 7px 8px; border-radius: 10px; }
+.step:hover { background: var(--hover); }
+.step .n { font: 12px var(--font-mono); color: var(--text-3); padding-top: 2px; }
+.step .st { color: var(--text); font-size: 13.5px; }
+.step .files { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.step .f { font: 11.5px var(--font-mono); color: var(--text-3); padding: 0 6px; line-height: 19px; background: var(--surface); border-radius: 6px; }
+.step .f.new { color: var(--text-2); }
+.step .chk { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+.step.done .st { color: var(--text-3); text-decoration: line-through; text-decoration-color: var(--st-idle); }
+.step.done .n { color: var(--st-done); }
+.step.cur { background: var(--row-active); }
+.sub { font-size: 12px; color: var(--text-3); margin: 10px 0 4px 8px; }
+.foot { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--hairline); }
+.foot .note { flex: 1; font-size: 12px; color: var(--text-3); }
+.btn { height: 38px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: var(--text-2); font: inherit; font-size: 13.5px; display: inline-flex; align-items: center; gap: 8px; }
+.btn.primary { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-bg); font-weight: 500; }
+.btn kbd { background: transparent; border-color: color-mix(in srgb, var(--primary-fg) 25%, transparent); color: var(--primary-fg); }
+
+/* Plan change banner: needs-you is the only status that tints. */
+.change { border: 1px solid color-mix(in srgb, var(--st-needs-you) 30%, transparent); background: var(--needs-you-bg); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.change .h { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
+.change .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--st-needs-you); }
+.change p { margin: 0; font-size: 13px; color: var(--text-2); }
+.diff { font: 12px/1.6 var(--font-mono); padding: 8px 10px; border-radius: 10px; background: var(--pane-bg); color: var(--text-2); }
+.diff .del { color: var(--text-3); text-decoration: line-through; }
+.change .acts { display: flex; gap: 8px; justify-content: flex-end; }
+.progress { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-3); }
+.bar { flex: 1; height: 4px; border-radius: 4px; background: var(--hover-strong); overflow: hidden; }
+.bar i { display: block; height: 100%; width: 50%; background: var(--text-2); }
+</style>
+</head>
+<body>
+<div class="page">
+
+<!-- 1 -->
+<section>
+  <h2>1 · ⌘K → New ticket starts as a question</h2>
+  <p class="caption">No title field. You type the thought; <b>↵</b> sends it to Claude and the dialog grows into frame 2. The manual form is one row below: <b>Write it myself</b> opens today's capture (title, description, done when, epic). Your last choice is remembered.</p>
+  <div class="stage short">
+    <div class="board"><div class="col"><h4>Backlog</h4><div class="bcard"></div><div class="bcard"></div></div><div class="col"><h4>In Progress</h4><div class="bcard"></div></div><div class="col"><h4>Review</h4></div><div class="col"><h4>Done</h4><div class="bcard"></div></div></div>
+    <div class="backdrop">
+      <div class="cmd">
+        <div class="head"><span class="mark">✻</span><span class="ttl">New ticket</span><span class="sp"></span><span class="chip">agmen</span></div>
+        <div class="ask"><textarea placeholder="What are you thinking? Claude reads the code, talks it through with you, and writes the plan.">add commands to the workspaces so it can run web, api, all the different commands to run stuff in the background</textarea></div>
+        <div class="rows">
+          <div class="row on"><span class="ic mark">✻</span>Plan it with Claude<span class="k"><kbd>↵</kbd></span></div>
+          <div class="row"><span class="ic">≡</span>Write it myself<span class="k"><kbd>⌘E</kbd></span></div>
+        </div>
+        <div class="hints"><span><kbd>↵</kbd> plan with Claude</span><span><kbd>⇧↵</kbd> new line</span><span class="sp"></span><span><kbd>Esc</kbd> close</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 2 -->
+<section>
+  <h2>2 · Talking it through (Talk → Design)</h2>
+  <p class="caption">Chat is the main column. Claude asks <b>one question at a time</b>, plays back what it understood, and offers approaches with its pick. The ticket on the right <b>fills in as Claude writes it</b>: title after its first reply, design once you agree. Grey bars are parts not written yet. The ticket exists in Backlog from the first message, so Esc loses nothing.</p>
+  <div class="stage">
+    <div class="backdrop">
+      <div class="cmd wide">
+        <div class="head"><span class="mark">✻</span><span class="ttl">Planning T-84</span>
+          <span class="sp"></span>
+          <div class="stages"><span class="done">Talk</span><i>›</i><span class="now">Design</span><i>›</i><span>Plan</span><i>›</i><span>Approve</span></div>
+        </div>
+        <div class="split">
+          <div class="chat">
+            <div class="msgs">
+              <div class="me">add commands to the workspaces so it can run web, api, all the different commands to run stuff in the background</div>
+              <div class="tool"><span class="ok">✓</span> Read <span class="mono">command-palette.component.ts</span>, <span class="mono">pty.rs</span>, <span class="mono">mcp.rs</span> · 9 files</div>
+              <div class="ai"><div class="who">Claude</div>You want named commands per project (web, api, migrate) you start from ⌘K that keep running in the background, and agents can run them too. hmux already has PTYs and ⌘K, so this is mostly a runner plus a list.<br><br>Should a command that dies restart on its own, or just show as stopped?</div>
+              <div class="me">just show stopped, I'll restart it</div>
+              <div class="ai"><div class="who">Claude</div>Two ways to build it:
+                <div class="opts">
+                  <div class="opt"><span class="pick">my pick</span><b>Run in hidden PTYs</b> · reuses the terminal backend; logs are a terminal you can open.</div>
+                  <div class="opt"><b>Plain child processes</b> · simpler, but logs need their own viewer.</div>
+                </div>
+              </div>
+            </div>
+            <div class="composer"><span>Reply…</span><span class="sp"></span><kbd>↵</kbd></div>
+          </div>
+          <div class="side">
+            <div class="sc">
+              <div><div class="t-id mono">T-84 · Backlog · epic</div><div class="t-title">Project commands: run web, api and more in the background</div></div>
+              <div class="sec"><h5>Design</h5><div class="pending"></div><div class="pending s"></div></div>
+              <div class="sec"><h5>Plan</h5><div class="pending s"></div></div>
+            </div>
+            <div class="foot"><span class="note">Approve unlocks once there's a plan</span><button class="btn" disabled>Approve</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 3 -->
+<section>
+  <h2>3 · The plan is ready: you read it and Approve</h2>
+  <p class="caption">Design agreed in chat (✓). The plan is numbered steps, each with the <b>files it touches</b> (checked against the repo; <b>new</b> marks a file to create) and <b>how to check it</b>. For an epic, steps are grouped by sub-task. Click any step to edit it, or ask Claude in chat. <b>Approve ⌘↵</b> locks the plan, creates the sub-tasks and starts the ticket (In Progress).</p>
+  <div class="stage">
+    <div class="backdrop">
+      <div class="cmd wide">
+        <div class="head"><span class="mark">✻</span><span class="ttl">Planning T-84</span>
+          <span class="sp"></span>
+          <div class="stages"><span class="done">Talk</span><i>›</i><span class="done">Design</span><i>›</i><span class="now">Plan</span><i>›</i><span>Approve</span></div>
+        </div>
+        <div class="split">
+          <div class="chat">
+            <div class="msgs">
+              <div class="ai"><div class="who">Claude</div>Design saved. Here's the plan: 2 sub-tasks, 5 steps. Every file it names exists, except the two marked new.</div>
+              <div class="me">step 3: put the log view in the existing terminal pane, not a new one</div>
+              <div class="ai"><div class="who">Claude</div>Changed step 3 to open the command's PTY as a normal terminal tab. <span class="tool">(undo)</span></div>
+            </div>
+            <div class="composer"><span>Ask for a change…</span><span class="sp"></span><kbd>↵</kbd></div>
+          </div>
+          <div class="side">
+            <div class="sc">
+              <div><div class="t-id mono">T-84 · Backlog · epic</div><div class="t-title">Project commands: run web, api and more in the background</div></div>
+              <div class="sec"><h5>Design <span class="ok">✓ agreed</span></h5><p>Commands in <span class="mono">.hmux/commands.json</span>, run in hidden PTYs, once or service. Dead services show stopped. ⌘K runs them; agents use MCP tools.</p></div>
+              <div class="sec"><h5>Plan · 5 steps</h5>
+                <div class="sub">T-85 · Runner</div>
+                <ol class="steps">
+                  <li class="step"><span class="n">1</span><div><div class="st">Load and validate commands.json</div><div class="files"><span class="f new">commands/config.rs · new</span></div><div class="chk">cargo test commands::config</div></div></li>
+                  <li class="step"><span class="n">2</span><div><div class="st">Start and stop commands in hidden PTYs</div><div class="files"><span class="f">pty.rs</span><span class="f new">commands/run.rs · new</span></div><div class="chk">one service per worktree test</div></div></li>
+                  <li class="step"><span class="n">3</span><div><div class="st">Open a command's PTY as a terminal tab</div><div class="files"><span class="f">tabs.rs</span></div></div></li>
+                </ol>
+                <div class="sub">T-86 · ⌘K and agents</div>
+                <ol class="steps">
+                  <li class="step"><span class="n">4</span><div><div class="st">Run, stop, restart rows in ⌘K</div><div class="files"><span class="f">command-palette.component.ts</span></div></div></li>
+                  <li class="step"><span class="n">5</span><div><div class="st">MCP list / run / logs / stop</div><div class="files"><span class="f">mcp.rs</span></div></div></li>
+                </ol>
+              </div>
+            </div>
+            <div class="foot"><span class="note">Starts T-84 with a fresh agent that follows these steps only</span><button class="btn primary">Approve <kbd>⌘↵</kbd></button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 4 -->
+<section>
+  <h2>4 · Building: progress against the plan, and a plan change</h2>
+  <p class="caption">The ticket's quick look after Approve. Steps tick off as the agent reports each one (<span class="mono">ticket_step_done</span>). When a step can't work as written, the agent stops and asks: the ticket goes <b>needs you</b> and shows the proposed change. <b>Approve change</b> edits the plan and the agent carries on; <b>Reply</b> answers instead.</p>
+  <div class="stage short" style="height:620px">
+    <div class="backdrop">
+      <div class="cmd" style="width:560px">
+        <div class="head"><span class="ttl">T-85 · Runner</span><span class="sp"></span><span class="chip">In Progress</span></div>
+        <div class="side" style="background:transparent">
+          <div class="sc">
+            <div class="progress"><span class="mono">2 / 3</span><div class="bar"><i style="width:66%"></i></div><span>steps</span></div>
+            <ol class="steps">
+              <li class="step done"><span class="n">✓</span><div><div class="st">Load and validate commands.json</div></div></li>
+              <li class="step done"><span class="n">✓</span><div><div class="st">Start and stop commands in hidden PTYs</div></div></li>
+              <li class="step cur"><span class="n">3</span><div><div class="st">Open a command's PTY as a terminal tab</div><div class="files"><span class="f">tabs.rs</span></div></div></li>
+            </ol>
+            <div class="change">
+              <div class="h"><span class="dot"></span>Plan change for step 3</div>
+              <p>Terminal tabs are created in <span class="mono">workspace.rs</span>, not <span class="mono">tabs.rs</span>; tabs.rs only renders them.</p>
+              <div class="diff"><div class="del">files: tabs.rs</div><div>files: workspace.rs, tabs.rs</div></div>
+              <div class="acts"><button class="btn">Reply</button><button class="btn primary">Approve change</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+</div>
+</body>
+</html>
