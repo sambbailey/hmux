@@ -150,8 +150,8 @@ describe('BoardComponent', () => {
     fixture.componentInstance.openTicketTab.subscribe((id: number) => tabs.push(id));
     (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
     fixture.detectChanges();
-    expect(el.querySelector('.modal-backdrop .hints')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Esc close · ← → prev / next · ⌘↵ open in tab');
-    (el.querySelector('button[aria-label="Open in tab"]') as HTMLElement).click();
+    expect(el.querySelector('.modal-backdrop .hints')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('↑↓ choose · ↵ do it · ← → prev / next · ⌘↵ open in tab · Esc close');
+    el.querySelector('hmx-ticket-drawer')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
     fixture.detectChanges();
     expect(tabs).toEqual([1]);
     expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
@@ -166,7 +166,7 @@ describe('BoardComponent', () => {
     ta.value = 'for T-5 only';
     ta.dispatchEvent(new Event('input'));
     fixture.detectChanges();
-    (el.querySelector('button[aria-label="Next ticket"]') as HTMLElement).click();
+    el.querySelector('hmx-ticket-drawer')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     fixture.detectChanges();
     expect(el.querySelector('hmx-ticket-drawer')?.getAttribute('aria-label')).toBe('Ticket T-6');
     expect((el.querySelector('textarea.answer') as HTMLTextAreaElement).value).toBe('');

@@ -519,3 +519,62 @@ hmx-ticket-drawer[data-plan='open'] .rail > .field, hmx-ticket-drawer[data-plan=
 hmx-ticket-drawer[data-plan='open'] .rail-actions { flex: 1; flex-direction: row; align-items: center; margin: 0; }
 hmx-ticket-drawer[data-plan='open'] .rail-actions > .btn.danger { margin-left: auto; }
 hmx-ticket-drawer[data-plan='open'][data-layout='page'] { grid-template-columns: minmax(0, 1fr) 520px; }
+
+/*
+ * The ticket quick look in the ⌘K style (docs/design/ticket-quick-look-mock.html):
+ * the shared command dialog's surface, a field-row header, actions as rows with
+ * keycaps, and the planning chat as a second column with a borderless composer.
+ * Here, not in the drawer, because its style budget is full.
+ */
+hmx-ticket-drawer[data-layout='modal'] {
+  width: min(680px, 100% - 48px); max-height: calc(100% - 128px);
+  background: var(--sidebar-bg); border-radius: 14px; font-size: calc(13.5px * var(--text-scale, 1));
+}
+hmx-ticket-drawer[data-layout='modal'][data-plan='open'] { width: min(1040px, 100% - 48px); height: calc(100% - 128px); grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+hmx-ticket-drawer[data-layout='modal'] > .head { min-height: 50px; gap: 10px; padding: 0 16px; border-bottom: 1px solid var(--hairline); }
+hmx-ticket-drawer[data-layout='modal'] .q-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(17px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
+hmx-ticket-drawer[data-layout='modal'] .q-state { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; }
+hmx-ticket-drawer[data-layout='modal'] > .hero { gap: 0; padding: 0 16px; }
+hmx-ticket-drawer[data-layout='modal'] > .hero .title { display: none; }
+hmx-ticket-drawer[data-layout='modal'] > .hero .tabs { margin-top: 10px; }
+hmx-ticket-drawer[data-layout='modal'] > .cols { flex-direction: column; }
+hmx-ticket-drawer[data-layout='modal'] .body { gap: 14px; padding: 10px 16px 14px; }
+hmx-ticket-drawer[data-layout='modal'] .sec-title { margin: 0 0 4px; font-size: calc(11px * var(--text-scale, 1)); }
+/* Details and actions: under the body, always in view. */
+hmx-ticket-drawer[data-layout='modal'] .rail {
+  flex: none; width: auto; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0; padding: 6px;
+  border-left: 0; border-top: 1px solid var(--hairline); overflow: visible;
+}
+hmx-ticket-drawer[data-layout='modal'] .rail > .field { display: inline-flex; flex-direction: row; align-items: baseline; gap: 6px; padding: 4px 10px; font-size: calc(12px * var(--text-scale, 1)); }
+hmx-ticket-drawer[data-layout='modal'] .rail > .field:first-child { display: none; }
+hmx-ticket-drawer[data-layout='modal'] .rail > .no-check { flex-basis: 100%; padding: 4px 10px; }
+hmx-ticket-drawer[data-layout='modal'] .rail-actions { flex: 1 1 100%; flex-direction: column; align-items: stretch; gap: 0; margin: 0; }
+hmx-ticket-drawer[data-layout='modal'] .rail-actions::before { content: 'Actions'; padding: 6px 10px 4px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
+hmx-ticket-drawer[data-layout='modal'] .rail-actions > .btn.btn.btn {
+  display: flex; align-items: center; gap: 10px; min-height: 34px; margin: 0; padding: 0 10px; border-radius: 8px;
+  background: transparent; color: var(--text-2); font-size: inherit; font-weight: 400; text-align: left;
+}
+hmx-ticket-drawer[data-layout='modal'] .rail-actions > .btn.btn.btn.active { background: var(--selected); color: var(--text); }
+hmx-ticket-drawer[data-layout='modal'] .rail-actions > .btn.btn.btn.danger { color: var(--danger); }
+hmx-ticket-drawer[data-layout='modal'] .rail-actions > .btn.btn.btn:disabled { opacity: 0.45; }
+hmx-ticket-drawer[data-layout='modal'] .rail-actions > .btn::before { content: attr(data-icon); flex: none; width: 18px; text-align: center; font-size: calc(14px * var(--text-scale, 1)); color: var(--text-3); }
+hmx-ticket-drawer[data-layout='modal'] .rail-actions > .btn.plan-row::before { color: var(--brand-claude); }
+hmx-ticket-drawer[data-layout='modal'] .rail-actions > .btn.danger::before { color: inherit; }
+hmx-ticket-drawer[data-layout='modal'] .rail-actions > .btn[data-key]::after {
+  content: attr(data-key); margin-left: auto; display: inline-grid; place-items: center; min-width: calc(22px * var(--text-scale, 1)); height: calc(22px * var(--text-scale, 1));
+  padding: 0 6px; box-sizing: border-box; border-radius: 6px; background: var(--selected); font: calc(13px * var(--text-scale, 1)) / 1 var(--font-mono); color: var(--text-2);
+}
+hmx-ticket-drawer[data-layout='modal'] .rail-actions > .btn.active[data-key]::after { background: var(--sidebar-bg); color: var(--text); }
+hmx-ticket-drawer[data-layout='modal'] > .hints { min-height: 0; padding: 8px 16px; font-size: calc(12px * var(--text-scale, 1)); }
+/* The planning chat: a column of the same dialog, its header a group label, the composer a field row. */
+hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel { background: transparent; }
+hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .plan-head { height: auto; padding: 10px 16px 4px; border-bottom: 0; font-size: calc(11px * var(--text-scale, 1)); font-weight: 500; }
+hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .plan-head .name { color: var(--text-3); }
+hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .plan-head .muted { font-size: inherit; font-weight: 400; }
+hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .plan-head .hide { display: none; }
+hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .chat { padding: 0 16px; background: transparent; }
+hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .box,
+hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .box:focus-within {
+  margin: 0 -16px; padding: 8px 10px 8px 16px; border: 0; border-top: 1px solid var(--hairline); border-radius: 0; background: transparent; box-shadow: none;
+}
+hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .box .row { min-height: 34px; }

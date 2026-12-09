@@ -1481,7 +1481,7 @@ describe('AppComponent', () => {
       await settle(f);
       el(f).querySelector<HTMLElement>('hmx-ticket-card')!.click();
       await settle(f);
-      const close = el(f).querySelector<HTMLButtonElement>('hmx-ticket-drawer .close')!;
+      const close = el(f).querySelector<HTMLButtonElement>('hmx-ticket-drawer .rail-actions button')!;
       close.focus();
       const esc = (target: EventTarget) => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
       esc(window);

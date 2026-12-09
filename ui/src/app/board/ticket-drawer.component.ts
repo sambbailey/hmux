@@ -163,12 +163,19 @@ export function stateLabel(state: string): string {
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()', '[attr.data-plan]': 'planOpen() ? "open" : null' },
   template: `
     <header class="head">
+      @if (layout() === 'modal') {
+        <span class="hmx-cmd-chip mono">{{ labelOf(ticket()) }}</span>
+        <span class="q-title">{{ ticket().title }}</span>
+        <span class="q-state">@if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }{{ label() }}@if (position(); as p) { · {{ p.index + 1 }} of {{ p.total }} }</span>
+        <span class="hmx-cmd-chip mono" aria-hidden="true">esc</span>
+      } @else {
       @if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }
       <span class="id mono">T-{{ ticket().id }} · {{ label() }}</span>
       @if (canPlan()) {
         <button type="button" class="hmx-plan-btn" [attr.aria-pressed]="planOpen()" [title]="planOpen() ? 'Hide the planning chat (⌘J)' : 'Plan with AI (⌘J)'" [disabled]="planBusy()" (click)="togglePlan()"><span class="mark" aria-hidden="true">✻</span>{{ planOpen() ? 'Planning' : 'Plan with AI' }}</button>
       }
       <hmx-ticket-nav [layout]="layout()" [position]="position()" closeLabel="Close ticket" (step)="step.emit($event)" (popOut)="popOut.emit(ticket().id)" (closed)="closed.emit()" />
+      }
     </header>
     <div class="hero">
       <h2 class="title">{{ ticket().title }}</h2>
@@ -347,19 +354,24 @@ export function stateLabel(state: string): string {
       @if (warnNoCheck()) {
         <div class="muted no-check">No check command: tests won't run automatically. Set one in board settings.</div>
       }
-    <footer class="foot rail-actions">
+    <footer class="foot rail-actions" (pointermove)="pointRow($event)">
       @if (isBacklog() && !editing()) {
-        <button type="button" class="btn" [disabled]="busy()" (click)="startEdit()">Edit</button>
+        <button type="button" class="btn primary" data-row="start" data-icon="▶" data-key="↵" [class.active]="row() === 'start'" [disabled]="busy() || noSubtasks()" [attr.title]="noSubtasks() ? 'Add sub-tasks first' : null" (click)="start()">Start</button>
+      }
+      @if (layout() === 'modal' && canPlan()) {
+        <button type="button" class="btn plan-row" data-row="plan" data-icon="✻" data-key="⌘J" [attr.aria-pressed]="planOpen()" [class.active]="row() === 'plan'" [disabled]="planBusy()" (click)="togglePlan()">{{ planOpen() ? 'Hide planning chat' : 'Plan with AI' }}</button>
+      }
+      @if (isBacklog() && !editing()) {
         @if (ticket().proposed) {
-          <button type="button" class="btn" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
+          <button type="button" class="btn" data-row="ready" data-icon="✓" title="Queue it: it can start without you pressing Start" [class.active]="row() === 'ready'" [disabled]="busy()" (click)="ready()">Mark ready</button>
         }
-        <button type="button" class="btn primary" [disabled]="busy() || noSubtasks()" [attr.title]="noSubtasks() ? 'Add sub-tasks first' : null" (click)="start()">Start</button>
+        <button type="button" class="btn" data-row="edit" data-icon="✎" data-key="E" [class.active]="row() === 'edit'" [disabled]="busy()" (click)="startEdit()">Edit</button>
       }
       @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
-        <button type="button" class="btn" (click)="confirming.set('reset')">Reset</button>
+        <button type="button" class="btn" data-row="reset" data-icon="↺" [class.active]="row() === 'reset'" (click)="confirming.set('reset')">Reset</button>
       }
       @if (canDelete()) {
-        <button type="button" class="btn danger" (click)="confirming.set('delete')">Delete</button>
+        <button type="button" class="btn danger" data-row="delete" data-icon="×" data-key="⌘⌫" [class.active]="row() === 'delete'" (click)="confirming.set('delete')">Delete</button>
       }
     </footer>
     </aside>
@@ -372,7 +384,7 @@ export function stateLabel(state: string): string {
         [confirmLabel]="c === 'delete' ? 'Delete' : 'Reset'" [danger]="true" (confirmed)="confirmed(c)" (cancelled)="confirming.set(null)" />
     }
     @if (layout() === 'modal') {
-      <footer class="hints"><span class="kbd">Esc</span> close · <span class="kbd">← →</span> prev / next · <span class="kbd">⌘↵</span> open in tab</footer>
+      <footer class="hints"><span class="kbd">↑↓</span> choose · <span class="kbd">↵</span> do it · <span class="kbd">← →</span> prev / next · <span class="kbd">⌘↵</span> open in tab · <span class="kbd">Esc</span> close</footer>
     }
   `,
   styles: `
@@ -497,6 +509,8 @@ export class TicketDrawerComponent {
   protected readonly warnNoCheck = computed(() => this.noCheckCommand() && this.ticket().kind === 'epic' && ['backlog', 'in_progress'].includes(this.ticket().state));
   protected readonly noSubtasks = computed(() => this.ticket().kind === 'epic' && !(this.ticket().subtaskIds?.length || this.subtasks().length));
   protected readonly adding = signal(false);
+  /** The highlighted action row in the quick look (↑↓ move it, ↵ runs it). */
+  protected readonly row = signal<string | null>(null);
   protected readonly subTitle = signal('');
   protected readonly subDesc = signal('');
   protected readonly subAcc = signal('');
@@ -511,7 +525,10 @@ export class TicketDrawerComponent {
   private deciding = false;
 
   constructor() {
-    afterNextRender(() => this.host.nativeElement.focus());
+    afterNextRender(() => {
+      this.host.nativeElement.focus();
+      this.row.set(this.rows()[0]?.dataset['row'] ?? null);
+    });
     // A planned ticket reopens with its chat, unless the owner hid it: once per view.
     let restored = false;
     effect(() => {
@@ -592,8 +609,51 @@ export class TicketDrawerComponent {
     this.planOpen.set(!!this.planAgent());
   }
 
+  /** The enabled action rows, in order. */
+  private rows(): HTMLButtonElement[] {
+    return [...this.host.nativeElement.querySelectorAll<HTMLButtonElement>('.rail-actions [data-row]:not(:disabled)')];
+  }
+
+  protected pointRow(e: PointerEvent): void {
+    const b = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-row]');
+    if (b && !b.disabled) this.row.set(b.dataset['row'] ?? null);
+  }
+
+  /** Quick look keys outside a text field: ↑↓ pick an action, ↵ runs it, E edits, ⌘⌫ deletes. */
+  private rowKey(e: KeyboardEvent): boolean {
+    const t = e.target as HTMLElement | null;
+    if (this.layout() !== 'modal' || (t && isTextField(t)) || e.altKey || e.ctrlKey) return false;
+    if (e.metaKey) {
+      if (e.key !== 'Backspace' || !this.canDelete()) return false;
+      this.confirming.set('delete');
+      return true;
+    }
+    if (e.shiftKey) return false;
+    const rows = this.rows();
+    const i = rows.findIndex((b) => b.dataset['row'] === this.row());
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!rows.length) return true;
+      const next = i < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)));
+      this.row.set(rows[next].dataset['row'] ?? null);
+      return true;
+    }
+    if (e.key === 'Enter') {
+      (rows[i] ?? rows[0])?.click();
+      return true;
+    }
+    if (e.key.toLowerCase() === 'e' && this.isBacklog() && !this.editing()) {
+      this.startEdit();
+      return true;
+    }
+    return false;
+  }
+
   protected onKey(e: KeyboardEvent): void {
     if (this.confirming()) return;
+    if (this.rowKey(e)) {
+      e.preventDefault();
+      return;
+    }
     if (isPlanKey(e) && this.canPlan()) {
       e.preventDefault();
       void this.togglePlan();
