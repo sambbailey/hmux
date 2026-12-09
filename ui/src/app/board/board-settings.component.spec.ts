@@ -177,8 +177,8 @@ describe('BoardSettingsComponent', () => {
   it('saves_planner_model', async () => {
     const { el, api, f } = await setup(undefined);
     const r = row(el, 'planner_model');
-    expect(r.textContent).toContain('Planner model');
-    expect(row(el, 'planner_effort').textContent).toContain('Planner effort');
+    expect(r.textContent).toContain('Planner: model');
+    expect(row(el, 'planner_effort').textContent).toContain('Planner: effort');
     r.querySelector<HTMLButtonElement>('button.trigger')!.click();
     f.detectChanges();
     const opt = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
@@ -186,6 +186,17 @@ describe('BoardSettingsComponent', () => {
     opt.click();
     await settle(f);
     expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { planner_model: 'claude-sonnet-5-5' });
+  });
+
+  it('saves_planner_effort', async () => {
+    const { el, api, f } = await setup(undefined);
+    row(el, 'planner_effort').querySelector<HTMLButtonElement>('button.trigger')!.click();
+    f.detectChanges();
+    const opt = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+      .find((o) => /High/.test(o.textContent ?? ''))!;
+    opt.click();
+    await settle(f);
+    expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { planner_effort: 'high' });
   });
 
   it('Model select is disabled while the advisor is on', async () => {

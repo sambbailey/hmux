@@ -1352,6 +1352,52 @@ mod plan_steps {
     }
 
     #[test]
+    fn plan_call_save_design_needs_markdown() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt, _d, id) = setup();
+        eng.with_db(|db| db.set_plan_agent(P, id, "planner"))
+            .unwrap();
+        plan_save_design(&eng, P, id, "keep".into()).unwrap();
+        assert_eq!(
+            eng.plan_call("planner", "plan_save_design", &json!({}))
+                .unwrap_err(),
+            "plan_save_design needs markdown"
+        );
+        assert_eq!(get(&eng, id).design, "keep");
+    }
+
+    #[test]
+    fn plan_ticket_get_shows_step_sub_task() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt, _d, id) = setup();
+        eng.with_db(|db| db.set_plan_agent(P, id, "planner"))
+            .unwrap();
+        let sub = eng
+            .plan_call("planner", "plan_add_subtask", &json!({"title": "Part"}))
+            .unwrap();
+        let sub: u32 = sub
+            .split("T-")
+            .nth(1)
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let steps = json!([
+            {"title": "own", "files": ["src/a.rs"], "change": "c", "check": "k", "sub": sub},
+            {"title": "loose", "files": ["src/a.rs"], "change": "c", "check": "k"}
+        ]);
+        eng.plan_call("planner", "plan_save_steps", &json!({"steps": steps}))
+            .unwrap();
+        let got = eng
+            .plan_call("planner", "plan_ticket_get", &json!({}))
+            .unwrap();
+        assert!(got.contains(&format!("1. [T-{sub}] own")), "{got}");
+        assert!(got.contains("\n2. loose\n"), "{got}");
+    }
+
+    #[test]
     fn save_steps_numbers_from_one() {
         let (eng, _wt, _d, id) = setup();
         let ev = plan_save_steps(

@@ -963,7 +963,12 @@ impl TicketTools for TicketEngine {
                 if !t.plan.is_empty() {
                     out.push_str("\nPlan steps:\n");
                     for st in &t.plan {
-                        out.push_str(&format!("{}. {}\n", st.n, st.title));
+                        match st.sub {
+                            Some(sub) => {
+                                out.push_str(&format!("{}. [T-{sub}] {}\n", st.n, st.title))
+                            }
+                            None => out.push_str(&format!("{}. {}\n", st.n, st.title)),
+                        }
                         if !st.files.is_empty() {
                             out.push_str(&format!("   Files: {}\n", st.files.join(", ")));
                         }
@@ -999,7 +1004,10 @@ impl TicketTools for TicketEngine {
             .map(|(sub, ev)| format!("Added sub-task T-{sub} under T-{id}.{}", undo(ev)))
             .map_err(|e| e.to_string()),
             "plan_save_design" => {
-                plan_save_design(self, &project, id, s("markdown").unwrap_or_default())
+                let Some(markdown) = s("markdown") else {
+                    return Err("plan_save_design needs markdown".into());
+                };
+                plan_save_design(self, &project, id, markdown)
                     .map(|ev| format!("Saved the design for T-{id}.{}", undo(ev)))
                     .map_err(|e| e.to_string())
             }
