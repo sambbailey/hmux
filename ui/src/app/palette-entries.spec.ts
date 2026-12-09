@@ -12,6 +12,7 @@ function actions() {
     newAgent: vi.fn<PaletteActions['newAgent']>(),
     addWorkspace: vi.fn<PaletteActions['addWorkspace']>(),
     toggleBoard: vi.fn<PaletteActions['toggleBoard']>(),
+    newTicket: vi.fn<PaletteActions['newTicket']>(),
     openUsageHistory: vi.fn<PaletteActions['openUsageHistory']>(),
     openSettings: vi.fn<PaletteActions['openSettings']>(),
     openGit: vi.fn<PaletteActions['openGit']>(),
@@ -76,5 +77,16 @@ describe('paletteEntries', () => {
     expect(run.openGit).toHaveBeenCalledWith('changes');
     // Git needs a project on screen.
     expect(paletteEntries(state({ git: true, current: null }), run).map((e) => e.id)).not.toContain('git');
+  });
+
+  it('new_ticket_row_needs_the_board_and_a_project', () => {
+    const run = actions();
+    const rows = paletteEntries(state({ board: true }), run);
+    const row = rows.find((e) => e.id === 'new:ticket')!;
+    expect(row.label).toBe('New ticket');
+    row.run();
+    expect(run.newTicket).toHaveBeenCalled();
+    expect(paletteEntries(state({ board: false }), run).map((e) => e.id)).not.toContain('new:ticket');
+    expect(paletteEntries(state({ board: true, current: null }), run).map((e) => e.id)).not.toContain('new:ticket');
   });
 });

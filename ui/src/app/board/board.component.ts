@@ -398,7 +398,7 @@ export class BoardComponent implements OnInit {
 
   /** New ticket opens as a modal; a closed one comes back with what was typed. */
   protected openDraft(): void {
-    this.patch({ open: true, expanded: true });
+    this.svc.openDraft(this.workspaceId());
   }
 
   protected patch(p: Partial<BoardDraft>): void {

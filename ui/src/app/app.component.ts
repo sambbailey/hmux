@@ -263,6 +263,7 @@ export class AppComponent implements OnInit, OnDestroy {
     newAgent: (kind) => void this.newAgent(kind),
     addWorkspace: () => void this.addWorkspace(),
     toggleBoard: () => this.toggleBoard(),
+    newTicket: () => this.newTicket(),
     openUsageHistory: () => this.openUsageHistory(),
     openSettings: () => this.openSettingsAt(undefined),
     openGit: (tab) => this.openGit(tab),
@@ -903,6 +904,14 @@ export class AppComponent implements OnInit, OnDestroy {
   /** ⌘B: Tabs ⇄ Board (from Settings it goes to the Board). */
   toggleBoard(): void {
     this.setView(this.settingsOpen() ? true : !this.boardOpen());
+  }
+
+  /** ⌘K New ticket: the board, with the quick capture bar open. */
+  newTicket(): void {
+    const ws = this.workspace()?.id;
+    if (!ws || !this.boardAvailable()) return;
+    this.setView(true);
+    this.boardSvc.openDraft(ws);
   }
 
   showTabs(): void {
