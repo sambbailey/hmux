@@ -61,6 +61,14 @@ pub enum OnRestart {
     AutoResume,
 }
 
+/// Who answers a sub-task's `ticket_ask`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EpicQuestionsTo {
+    Lead,
+    Owner,
+}
+
 /// Default model a ticket agent works on in advisor mode.
 pub const DEFAULT_ADVISOR_BASE_MODEL: &str = "claude-sonnet-5-5";
 /// Default model escalated to in advisor mode.
@@ -140,6 +148,17 @@ pub struct BoardConfig {
     /// Reviewer tabs running at once (separate from `max_concurrent`).
     pub reviewer_max_concurrent: u32,
     pub reviewer_prompt: String,
+    /// Epics in In Progress, Blocked or Review at once (the lead does not
+    /// count against `max_concurrent`; its sub-tasks do).
+    pub epic_max_concurrent: u32,
+    /// Merge-conflict hand-offs to the lead per sub-task run before the
+    /// sub-task is left for the owner.
+    pub epic_max_conflict_attempts: u32,
+    pub epic_questions_to: EpicQuestionsTo,
+    pub epic_prompt: String,
+    pub epic_ready_prompt: String,
+    pub epic_conflict_prompt: String,
+    pub epic_question_prompt: String,
 }
 
 impl Default for BoardConfig {
@@ -199,6 +218,13 @@ impl Default for BoardConfig {
             reviewer_max_raised: 3,
             reviewer_max_concurrent: 1,
             reviewer_prompt: prompt::DEFAULT_REVIEWER.to_string(),
+            epic_max_concurrent: 1,
+            epic_max_conflict_attempts: 3,
+            epic_questions_to: EpicQuestionsTo::Lead,
+            epic_prompt: prompt::DEFAULT_EPIC.to_string(),
+            epic_ready_prompt: prompt::DEFAULT_EPIC_READY.to_string(),
+            epic_conflict_prompt: prompt::DEFAULT_EPIC_CONFLICT.to_string(),
+            epic_question_prompt: prompt::DEFAULT_EPIC_QUESTION.to_string(),
         }
     }
 }
@@ -392,6 +418,24 @@ mod tests {
         assert_eq!(c.notify_on, vec![TicketState::Blocked, TicketState::Review]);
         assert_eq!(c.columns, ["Backlog", "In Progress", "Review", "Done"]);
         assert!(validate(&c).is_ok());
+    }
+
+    #[test]
+    fn epic_defaults() {
+        let c = BoardConfig::default();
+        assert_eq!(c.epic_max_concurrent, 1);
+        assert_eq!(c.epic_max_conflict_attempts, 3);
+        assert_eq!(c.epic_questions_to, EpicQuestionsTo::Lead);
+        for t in [
+            &c.epic_prompt,
+            &c.epic_ready_prompt,
+            &c.epic_conflict_prompt,
+            &c.epic_question_prompt,
+        ] {
+            assert!(!t.is_empty());
+        }
+        let c: BoardConfig = serde_json::from_value(json!({"epic_questions_to": "owner"})).unwrap();
+        assert_eq!(c.epic_questions_to, EpicQuestionsTo::Owner);
     }
 
     #[test]

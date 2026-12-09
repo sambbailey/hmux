@@ -485,6 +485,8 @@ pub fn ticket_create(
                 proposed: draft,
                 screenshots: stored.clone(),
                 starts_after: None,
+                kind: crate::tickets::TicketKind::Task,
+                parent_id: None,
             },
         )
         .inspect_err(|_| screenshots::remove(&root, &stored))?;

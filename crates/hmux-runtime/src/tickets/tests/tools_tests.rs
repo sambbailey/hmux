@@ -70,6 +70,8 @@ fn env(cfg: Value) -> Option<Env> {
             proposed: false,
             screenshots: Vec::new(),
             starts_after: None,
+            kind: crate::tickets::TicketKind::Task,
+            parent_id: None,
         },
     )
     .unwrap();

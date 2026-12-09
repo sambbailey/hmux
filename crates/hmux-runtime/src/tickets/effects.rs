@@ -53,6 +53,10 @@ pub(super) fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
         "rebase_prompt" => &cfg.rebase_prompt,
         "send_back_prompt" => &cfg.send_back_prompt,
         "reviewer_prompt" => &cfg.reviewer_prompt,
+        "epic_prompt" => &cfg.epic_prompt,
+        "epic_ready_prompt" => &cfg.epic_ready_prompt,
+        "epic_conflict_prompt" => &cfg.epic_conflict_prompt,
+        "epic_question_prompt" => &cfg.epic_question_prompt,
         other => bail!("unknown prompt template {other}"),
     })
 }
@@ -449,6 +453,7 @@ impl TicketEngine {
             review_rounds: 0,
             review_agent_id: None,
             review_raised: 0,
+            conflict_attempts: 0,
         };
         // The ticket may have been reset (or otherwise moved) while we were
         // busy. Check and insert under one lock so a reset either sees the run

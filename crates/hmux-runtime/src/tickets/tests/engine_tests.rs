@@ -10,7 +10,7 @@ use super::*;
 use crate::tickets::fake_host::{FakeHost, HostCall};
 use crate::tickets::machine::Input;
 use crate::tickets::{config, git};
-use crate::tickets::{CreatedBy, NewTicket, TicketState};
+use crate::tickets::{CreatedBy, NewTicket, TicketKind, TicketState};
 
 const P: &str = "p";
 
@@ -98,6 +98,8 @@ fn nt(title: &str, proposed: bool) -> NewTicket {
         proposed,
         screenshots: Vec::new(),
         starts_after: None,
+        kind: crate::tickets::TicketKind::Task,
+        parent_id: None,
     }
 }
 
@@ -1725,6 +1727,7 @@ fn reconcile_skips_ticket_started_concurrently() {
         review_rounds: 0,
         review_agent_id: None,
         review_raised: 0,
+        conflict_attempts: 0,
     };
     e.eng.with_db(|db| db.insert_run(&run)).unwrap();
     drop(guard);
@@ -2507,4 +2510,52 @@ fn loop_stops_at_round_cap_and_leaves_ticket_for_owner() {
     e.eng.approve(P, 1).unwrap();
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+// ---- epics: sub-tasks need an open epic parent ----
+
+#[test]
+fn subtask_needs_open_epic_parent() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    let child_of = |parent: u32| {
+        let mut t = nt("child", false);
+        t.parent_id = Some(parent);
+        t
+    };
+    let err = |r: anyhow::Result<Ticket>| r.unwrap_err().to_string();
+
+    // Missing parent.
+    assert!(err(e.eng.create(P, child_of(9))).contains("open epic"));
+
+    // Parent is a plain task.
+    e.eng.create(P, nt("task", false)).unwrap();
+    assert!(err(e.eng.create(P, child_of(1))).contains("open epic"));
+
+    // An epic cannot have a parent.
+    let mut epic = nt("epic", false);
+    epic.kind = TicketKind::Epic;
+    let epic_t = e.eng.create(P, epic.clone()).unwrap();
+    assert_eq!(epic_t.kind, TicketKind::Epic);
+    epic.parent_id = Some(2);
+    assert!(err(e.eng.create(P, epic)).contains("open epic"));
+
+    // Open epic parent is fine.
+    let sub = e.eng.create(P, child_of(2)).unwrap();
+    assert_eq!((sub.kind, sub.parent_id), (TicketKind::Task, Some(2)));
+
+    // One level only: a sub-task cannot be a parent.
+    assert!(err(e.eng.create(P, child_of(sub.id))).contains("open epic"));
+
+    // A Done epic is closed.
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 2, |t| {
+                t.state = TicketState::Done;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    assert!(err(e.eng.create(P, child_of(2))).contains("open epic"));
 }

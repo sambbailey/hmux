@@ -60,6 +60,33 @@ impl TicketState {
     }
 }
 
+/// What a ticket is: a plain task, or an epic that groups sub-tasks (tasks
+/// whose `parent_id` names it).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketKind {
+    #[default]
+    Task,
+    Epic,
+}
+
+impl TicketKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TicketKind::Task => "task",
+            TicketKind::Epic => "epic",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<TicketKind> {
+        Some(match s {
+            "task" => TicketKind::Task,
+            "epic" => TicketKind::Epic,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CreatedBy {
     User,
@@ -136,6 +163,12 @@ pub struct Ticket {
     /// When `rebase_status` last changed (ms).
     #[serde(default)]
     pub rebase_at: Option<u64>,
+    /// Task (default) or epic. Fixed at creation.
+    #[serde(default)]
+    pub kind: TicketKind,
+    /// The epic this is a sub-task of. Only tasks have one; epics never do.
+    #[serde(default)]
+    pub parent_id: Option<u32>,
 }
 
 pub const REBASE_QUEUED: &str = "queued";
@@ -177,6 +210,9 @@ pub struct Run {
     /// Follow-up tickets this run's reviews have raised.
     #[serde(default)]
     pub review_raised: u32,
+    /// Merge-conflict hand-offs to the lead in this run (epic sub-tasks).
+    #[serde(default)]
+    pub conflict_attempts: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -213,6 +249,12 @@ pub struct NewTicket {
     /// See [`Ticket::starts_after`].
     #[serde(default)]
     pub starts_after: Option<u32>,
+    /// See [`Ticket::kind`].
+    #[serde(default)]
+    pub kind: TicketKind,
+    /// See [`Ticket::parent_id`].
+    #[serde(default)]
+    pub parent_id: Option<u32>,
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ use super::confirm::Confirms;
 use super::db::Db;
 use super::host::TicketHost;
 use super::machine::{self, Input, BLOCK_ERROR};
-use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketState};
+use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
 use crate::eventlog;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,7 +143,22 @@ impl TicketEngine {
 
     pub fn create(&self, project: &str, t: NewTicket) -> Result<Ticket> {
         let now = self.host().now_ms();
-        let ticket = self.with_db(|db| db.create_ticket(project, t, now))?;
+        let ticket = self.with_db(|db| {
+            // One level only: a sub-task's parent is an open (not Done) epic
+            // that is not itself a sub-task; epics have no parent.
+            if let Some(pid) = t.parent_id {
+                let open_epic = t.kind == TicketKind::Task
+                    && db.ticket(project, pid)?.is_some_and(|p| {
+                        p.kind == TicketKind::Epic
+                            && p.parent_id.is_none()
+                            && p.state != TicketState::Done
+                    });
+                if !open_epic {
+                    bail!("sub-tasks need an open epic as parent");
+                }
+            }
+            db.create_ticket(project, t, now)
+        })?;
         self.after(project);
         Ok(ticket)
     }
@@ -271,6 +286,9 @@ impl TicketEngine {
                 let d = &step.run_delta;
                 if let Some(n) = d.review_rounds {
                     r2.review_rounds = n;
+                }
+                if let Some(n) = d.conflict_attempts {
+                    r2.conflict_attempts = n;
                 }
                 if let Some(n) = d.nudges {
                     r2.nudges = n;

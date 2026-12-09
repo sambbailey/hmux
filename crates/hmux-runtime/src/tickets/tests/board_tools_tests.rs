@@ -81,6 +81,8 @@ fn user_ticket(e: &Env, title: &str) -> Ticket {
                 proposed: false,
                 screenshots: Vec::new(),
                 starts_after: None,
+                kind: crate::tickets::TicketKind::Task,
+                parent_id: None,
             },
         )
         .unwrap();
@@ -232,6 +234,8 @@ fn parked(e: &Env, title: &str, by: CreatedBy) -> Ticket {
                 proposed: true,
                 screenshots: Vec::new(),
                 starts_after: None,
+                kind: crate::tickets::TicketKind::Task,
+                parent_id: None,
             },
         )
         .unwrap();

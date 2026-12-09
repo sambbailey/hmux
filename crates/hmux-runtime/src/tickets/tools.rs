@@ -232,6 +232,8 @@ impl TicketEngine {
                     proposed: true,
                     screenshots: Vec::new(),
                     starts_after: None,
+                    kind: crate::tickets::TicketKind::Task,
+                    parent_id: None,
                 },
                 now,
             )?;
@@ -350,6 +352,8 @@ impl TicketEngine {
                     proposed,
                     screenshots: Vec::new(),
                     starts_after: after_this.then_some(id),
+                    kind: crate::tickets::TicketKind::Task,
+                    parent_id: None,
                 },
                 now,
             )?;

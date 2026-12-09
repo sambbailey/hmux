@@ -416,6 +416,8 @@ impl TicketEngine {
                 proposed,
                 screenshots: Vec::new(),
                 starts_after: None,
+                kind: crate::tickets::TicketKind::Task,
+                parent_id: None,
             },
         )
     }

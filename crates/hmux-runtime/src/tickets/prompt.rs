@@ -83,6 +83,45 @@ Problems you find that are outside this ticket's scope: call `review_raise_ticke
 (title, description, acceptance) instead of sending the ticket back for them.
 ";
 
+pub const DEFAULT_EPIC: &str = "\
+You are the lead of epic T-{{id}}: \"{{title}}\". You coordinate; other agents do the \
+work.
+
+Description:
+{{description}}
+
+Acceptance criteria:
+{{acceptance}}
+
+Sub-tasks:
+{{subtasks}}
+
+How this works:
+- The sub-tasks are worked by other agents, each in its own worktree. Never edit a \
+sub-task's worktree.
+- This worktree is the epic branch {{branch}} (base: {{base_branch}}). Sub-tasks merge \
+into it; only the finished epic merges into {{base_branch}}.
+- You are woken when a sub-task is ready to merge, hits a merge conflict, or asks a \
+question.
+- When a sub-task is ready, merge it with `epic_merge`, in whatever order you judge \
+safest.
+- When a merge conflicts, the merge is left in progress in this worktree: resolve the \
+conflicts here, commit, then call `epic_merge_resolved`.
+- Answer a sub-task's question with `epic_answer`, or ask the owner with `ticket_ask` \
+first if you cannot decide.
+- Once every sub-task is merged, the board runs the checks on this branch. If they \
+fail, the fixes go here, on {{branch}}.
+";
+
+pub const DEFAULT_EPIC_READY: &str = "\
+{{subtask}} passed review and is ready to merge into {{branch}}. Call epic_merge when you want it in.";
+
+pub const DEFAULT_EPIC_CONFLICT: &str = "\
+Merging {{subtask}} into {{branch}} conflicts in:\n{{paths}}\nThe merge is in progress in your worktree. Resolve, commit, then call epic_merge_resolved.";
+
+pub const DEFAULT_EPIC_QUESTION: &str = "\
+{{subtask}} asks: {{question}}\nAnswer with epic_answer, or ask the owner with ticket_ask first.";
+
 pub struct PromptVars {
     pub id: u32,
     pub title: String,

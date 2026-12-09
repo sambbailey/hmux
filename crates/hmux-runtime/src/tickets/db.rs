@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::Value;
 
-use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketState};
+use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
 
 /// Ordered, forward-only. Index + 1 is the schema version.
 const MIGRATIONS: &[&str] = &[
@@ -102,6 +102,11 @@ ALTER TABLE ticket_runs ADD COLUMN review_raised INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tickets ADD COLUMN rebase_status TEXT;
 ALTER TABLE tickets ADD COLUMN rebase_at INTEGER;
 "#,
+    r#"
+ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'task';
+ALTER TABLE tickets ADD COLUMN parent_id INTEGER;
+ALTER TABLE ticket_runs ADD COLUMN conflict_attempts INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -109,11 +114,11 @@ const GLOBAL_CONFIG_KEY: &str = "";
 
 const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state, sub_status, \
      position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms, screenshots, \
-     base_conflicts, starts_after, rebase_status, rebase_at";
+     base_conflicts, starts_after, rebase_status, rebase_at, kind, parent_id";
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
-     reviewed_sha, review_rounds, review_agent_id, review_raised";
+     reviewed_sha, review_rounds, review_agent_id, review_raised, conflict_attempts";
 
 pub struct Db {
     conn: Connection,
@@ -132,6 +137,7 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
     let created_by: String = r.get(9)?;
     let shots: String = r.get(15)?;
     let conflicts: String = r.get(16)?;
+    let kind: String = r.get(20)?;
     Ok(Ticket {
         project_id: r.get(0)?,
         id: r.get(1)?,
@@ -154,6 +160,8 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
         starts_after: r.get(17)?,
         rebase_status: r.get(18)?,
         rebase_at: r.get(19)?,
+        kind: TicketKind::parse(&kind).ok_or_else(|| bad("kind", &kind))?,
+        parent_id: r.get(21)?,
     })
 }
 
@@ -178,6 +186,7 @@ fn row_run(r: &Row) -> rusqlite::Result<Run> {
         review_rounds: r.get(15)?,
         review_agent_id: r.get(16)?,
         review_raised: r.get(17)?,
+        conflict_attempts: r.get(18)?,
     })
 }
 
@@ -186,7 +195,8 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
         "UPDATE ticket_runs SET agent_id = ?2, branch = ?3, worktree_path = ?4, \
          base_sha = ?5, config_json = ?6, started_ms = ?7, ended_ms = ?8, outcome = ?9, \
          nudges = ?10, check_failures = ?11, created_count = ?12, reviewed_sha = ?13, \
-         review_rounds = ?14, review_agent_id = ?15, review_raised = ?16 \
+         review_rounds = ?14, review_agent_id = ?15, review_raised = ?16, \
+         conflict_attempts = ?17 \
          WHERE id = ?1",
         params![
             run.id,
@@ -204,7 +214,8 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
             run.reviewed_sha,
             run.review_rounds,
             run.review_agent_id,
-            run.review_raised
+            run.review_raised,
+            run.conflict_attempts
         ],
     )?;
     if n == 0 {
@@ -304,8 +315,8 @@ impl Db {
         tx.execute(
             "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
              sub_status, position, blocked_reason, created_by, proposed, progress, behind_base, \
-             created_ms, updated_ms, screenshots, starts_after) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 'backlog', NULL, ?6, NULL, ?7, ?8, NULL, 0, ?9, ?9, ?10, ?11)",
+             created_ms, updated_ms, screenshots, starts_after, kind, parent_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 'backlog', NULL, ?6, NULL, ?7, ?8, NULL, 0, ?9, ?9, ?10, ?11, ?12, ?13)",
             params![
                 project,
                 id,
@@ -317,7 +328,9 @@ impl Db {
                 t.proposed,
                 now_ms,
                 serde_json::to_string(&t.screenshots)?,
-                t.starts_after
+                t.starts_after,
+                t.kind.as_str(),
+                t.parent_id
             ],
         )?;
         insert_event(
@@ -332,6 +345,8 @@ impl Db {
                 "proposed": t.proposed,
                 "screenshots": t.screenshots.len(),
                 "starts_after": t.starts_after,
+                "kind": t.kind.as_str(),
+                "parent_id": t.parent_id,
             }),
         )?;
         let ticket = load_ticket(&tx, project, id)?
@@ -414,6 +429,16 @@ impl Db {
              CASE WHEN state = 'done' THEN -updated_ms ELSE position END, id"
         ))?;
         let rows = stmt.query_map([project], row_ticket)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Sub-tasks of an epic (archived ones included), in id order.
+    pub fn children(&self, project: &str, parent: u32) -> Result<Vec<Ticket>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {TICKET_COLS} FROM tickets WHERE project_id = ?1 AND parent_id = ?2 \
+             ORDER BY id"
+        ))?;
+        let rows = stmt.query_map(params![project, parent], row_ticket)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
@@ -556,8 +581,9 @@ impl Db {
         self.conn.execute(
             "INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, worktree_path, \
              base_sha, config_json, started_ms, ended_ms, outcome, nudges, check_failures, \
-             created_count, reviewed_sha, review_rounds, review_agent_id, review_raised) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             created_count, reviewed_sha, review_rounds, review_agent_id, review_raised, \
+             conflict_attempts) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 run.project_id,
                 run.ticket_id,
@@ -575,7 +601,8 @@ impl Db {
                 run.reviewed_sha,
                 run.review_rounds,
                 run.review_agent_id,
-                run.review_raised
+                run.review_raised,
+                run.conflict_attempts
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -787,6 +814,8 @@ mod tests {
             proposed: false,
             screenshots: Vec::new(),
             starts_after: None,
+            kind: TicketKind::Task,
+            parent_id: None,
         }
     }
 
@@ -861,6 +890,7 @@ mod tests {
             review_rounds: 0,
             review_agent_id: None,
             review_raised: 0,
+            conflict_attempts: 0,
         };
         run.id = db.insert_run(&run).unwrap();
         let mut bumped = run.clone();
@@ -972,6 +1002,71 @@ mod tests {
     }
 
     #[test]
+    fn old_db_migrates_kind_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+                .unwrap();
+            for m in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [(MIGRATIONS.len() - 1) as i64],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
+                 position, created_by, proposed, behind_base, created_ms, updated_ms) \
+                 VALUES ('A', 1, 'old', '', '', 'backlog', 1, 'user', 0, 0, 1, 1); \
+                 INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, worktree_path, \
+                 base_sha, config_json, started_ms, nudges, check_failures, created_count) \
+                 VALUES ('A', 1, 'old', 'b', '/w', 's', '{}', 1, 0, 0, 0);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        let t = db.ticket("A", 1).unwrap().unwrap();
+        assert_eq!(t.kind, TicketKind::Task);
+        assert_eq!(t.parent_id, None);
+        assert_eq!(db.last_run("A", 1).unwrap().unwrap().conflict_attempts, 0);
+    }
+
+    #[test]
+    fn children_lists_by_parent_in_id_order() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut epic = nt("epic");
+        epic.kind = TicketKind::Epic;
+        db.create_ticket("A", epic, 1).unwrap();
+        for (title, parent) in [("c1", Some(1)), ("loose", None), ("c2", Some(1))] {
+            let mut n = nt(title);
+            n.parent_id = parent;
+            db.create_ticket("A", n, 1).unwrap();
+        }
+        let mut other = nt("other project");
+        other.parent_id = Some(1);
+        db.create_ticket("B", other, 1).unwrap();
+        let kids = db.children("A", 1).unwrap();
+        assert_eq!(kids.iter().map(|t| t.id).collect::<Vec<_>>(), vec![2, 4]);
+        assert!(kids.iter().all(|t| t.parent_id == Some(1)));
+        assert_eq!(db.ticket("A", 1).unwrap().unwrap().kind, TicketKind::Epic);
+        assert!(db.children("A", 2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn conflict_attempts_roundtrips() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let mut run = run_for("A", 1, "ag");
+        run.id = db.insert_run(&run).unwrap();
+        run.conflict_attempts = 2;
+        db.update_run(&run).unwrap();
+        assert_eq!(db.last_run("A", 1).unwrap().unwrap().conflict_attempts, 2);
+    }
+
+    #[test]
     fn starts_after_roundtrips() {
         let mut db = Db::open_in_memory().unwrap();
         let mut n = nt("child");
@@ -1006,6 +1101,7 @@ mod tests {
             review_rounds: 0,
             review_agent_id: None,
             review_raised: 0,
+            conflict_attempts: 0,
         }
     }
 
@@ -1170,6 +1266,7 @@ mod tests {
             review_rounds: 0,
             review_agent_id: None,
             review_raised: 0,
+            conflict_attempts: 0,
         };
         run.id = db.insert_run(&run).unwrap();
         assert_eq!(db.active_run("A", 1).unwrap().unwrap(), run);

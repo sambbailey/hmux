@@ -433,6 +433,8 @@ mod tests {
             base_conflicts: vec![],
             rebase_status: None,
             rebase_at: None,
+            kind: crate::tickets::TicketKind::Task,
+            parent_id: None,
         }
     }
 

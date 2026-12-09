@@ -48,6 +48,8 @@ fn new_ticket(title: &str) -> NewTicket {
         proposed: false,
         screenshots: Vec::new(),
         starts_after: None,
+        kind: crate::tickets::TicketKind::Task,
+        parent_id: None,
     }
 }
 
@@ -157,6 +159,7 @@ fn changes_since_review_uses_reviewed_sha() {
         review_rounds: 0,
         review_agent_id: None,
         review_raised: 0,
+        conflict_attempts: 0,
     };
     let rid = eng.with_db(|db| db.insert_run(&run)).unwrap();
     run.id = rid;
@@ -225,6 +228,7 @@ fn commits_list_and_commit_changes() {
         review_rounds: 0,
         review_agent_id: None,
         review_raised: 0,
+        conflict_attempts: 0,
     };
     eng.with_db(|db| db.insert_run(&run)).unwrap();
 
@@ -322,6 +326,8 @@ fn dto_maps_blocked_kind_and_creator() {
         base_conflicts: Vec::new(),
         rebase_status: None,
         rebase_at: None,
+        kind: crate::tickets::TicketKind::Task,
+        parent_id: None,
     };
     let d = ticket_dto(&t, None, false, Some((2, 10, 3)));
     assert_eq!(d.state, "blocked");
@@ -645,6 +651,7 @@ fn moved_base_does_not_inflate_diff_or_stats() {
         review_rounds: 0,
         review_agent_id: None,
         review_raised: 0,
+        conflict_attempts: 0,
     };
     eng.with_db(|db| db.insert_run(&run)).unwrap();
     eng.with_db(|db| {
@@ -702,6 +709,7 @@ fn run_for(ticket_id: u32, branch: &str, base_sha: &str, config: &str, wt: &Path
         review_rounds: 0,
         review_agent_id: None,
         review_raised: 0,
+        conflict_attempts: 0,
     }
 }
 
@@ -843,6 +851,8 @@ fn ticket_dto_carries_review_round_and_cap() {
         base_conflicts: Vec::new(),
         rebase_status: None,
         rebase_at: None,
+        kind: crate::tickets::TicketKind::Task,
+        parent_id: None,
     };
     let none = ticket_dto(&t, None, false, None);
     assert_eq!((none.review_round, none.review_max_rounds), (0, 0));
@@ -866,6 +876,7 @@ fn ticket_dto_carries_review_round_and_cap() {
         review_rounds: 2,
         review_agent_id: None,
         review_raised: 0,
+        conflict_attempts: 0,
     };
     let d = ticket_dto(&t, Some(&run), false, None);
     assert_eq!((d.review_round, d.review_max_rounds), (2, 3));
@@ -892,6 +903,7 @@ fn review_queue_position_counts_only_runs_without_a_reviewer() {
         review_rounds: 0,
         review_agent_id: agent.map(String::from),
         review_raised: 0,
+        conflict_attempts: 0,
     };
     let runs = vec![run(1, Some("r")), run(2, None), run(3, None)];
     assert_eq!(review_queue_position(&runs, 1), None);

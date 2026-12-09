@@ -170,6 +170,7 @@ pub struct RunDelta {
     pub nudges: Option<u32>,
     pub check_failures: Option<u32>,
     pub review_rounds: Option<u32>,
+    pub conflict_attempts: Option<u32>,
     /// Run outcome to record when the run ends.
     pub ended: Option<String>,
 }
@@ -769,6 +770,8 @@ mod tests {
             base_conflicts: Vec::new(),
             rebase_status: None,
             rebase_at: None,
+            kind: crate::tickets::TicketKind::Task,
+            parent_id: None,
         }
     }
 
@@ -804,6 +807,7 @@ mod tests {
             review_rounds: 0,
             review_agent_id: None,
             review_raised: 0,
+            conflict_attempts: 0,
         }
     }
 
