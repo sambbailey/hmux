@@ -467,6 +467,9 @@ impl AcpRuntime {
                     f.push("review");
                 } else if t.is_ticket_agent(agent_id) {
                     f.push("tickets");
+                    if t.is_epic_lead(agent_id) {
+                        f.push("epic");
+                    }
                 } else if !t.has_ticket_history(agent_id) {
                     f.push("board");
                 }

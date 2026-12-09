@@ -501,24 +501,38 @@ pub fn merge_into_worktree(wt: &Path, branch: &str, message: &str) -> Result<Wor
     Ok(WorktreeMerge::Conflicts(paths))
 }
 
-/// True when the merge of `branch` into `wt`'s checkout is finished: no merge
-/// in progress, no unmerged paths, a clean tree, and `HEAD` contains the tip
-/// of `refs/heads/<branch>`.
-pub fn merge_completed(wt: &Path, branch: &str) -> Result<bool> {
+/// What is left before the merge of `branch` into `wt`'s checkout is
+/// finished, or `None` when it is: no merge in progress, no unmerged paths, a
+/// clean tree, and `HEAD` contains the tip of `refs/heads/<branch>`.
+pub fn merge_pending(wt: &Path, branch: &str) -> Result<Option<String>> {
+    let unmerged = git(wt, &["diff", "--name-only", "--diff-filter=U"])?;
+    if !unmerged.is_empty() {
+        return Ok(Some(format!(
+            "unmerged paths: {}",
+            unmerged.lines().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    let dirty = tracked_changes(wt)?;
+    if !dirty.is_empty() {
+        return Ok(Some(format!("uncommitted changes: {}", dirty.join(", "))));
+    }
     if raw(wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])?
         .status
         .success()
     {
-        return Ok(false);
-    }
-    if !git(wt, &["diff", "--name-only", "--diff-filter=U"])?.is_empty() {
-        return Ok(false);
-    }
-    if !tracked_changes(wt)?.is_empty() {
-        return Ok(false);
+        return Ok(Some("the merge is still in progress; commit it".into()));
     }
     let tip = rev(wt, &format!("refs/heads/{branch}"))?;
-    Ok(contains(wt, "HEAD", &tip))
+    if !contains(wt, "HEAD", &tip) {
+        return Ok(Some(format!("{branch} is not merged into this branch")));
+    }
+    Ok(None)
+}
+
+/// True when the merge of `branch` into `wt`'s checkout is finished (see
+/// [`merge_pending`]).
+pub fn merge_completed(wt: &Path, branch: &str) -> Result<bool> {
+    Ok(merge_pending(wt, branch)?.is_none())
 }
 
 /// Build the commit `base` should move to when `tip` is merged into `old`,
