@@ -159,10 +159,12 @@ rpc_commands! {
     ticket_update(TicketUpdateArgs) => ticket_update;
     ticket_plan_open(TicketArgs) => ticket_plan_open;
     ticket_plan_undo(TicketPlanUndoArgs) => ticket_plan_undo;
+    ticket_plan_approve(TicketArgs) => ticket_plan_approve;
     ticket_reorder(TicketReorderArgs) => ticket_reorder;
     ticket_start(TicketArgs) => ticket_start;
     ticket_move(TicketMoveArgs) => ticket_move;
     ticket_answer(TicketAnswerArgs) => ticket_answer;
+    ticket_plan_change_approve(TicketArgs) => ticket_plan_change_approve;
     ticket_resume(TicketResumeArgs) => ticket_resume;
     ticket_send_back(TicketSendBackArgs) => ticket_send_back;
     ticket_approve(TicketArgs) => ticket_approve;

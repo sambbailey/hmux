@@ -340,6 +340,10 @@ fn dto_maps_blocked_kind_and_creator() {
         kind: crate::tickets::TicketKind::Task,
         parent_id: None,
         sub_no: None,
+        design: String::new(),
+        plan: Vec::new(),
+        plan_approved_ms: None,
+        plan_change: None,
     };
     let d = ticket_dto(&t, None, false, Some((2, 10, 3)));
     assert_eq!(d.state, "blocked");
@@ -866,6 +870,10 @@ fn ticket_dto_carries_review_round_and_cap() {
         kind: crate::tickets::TicketKind::Task,
         parent_id: None,
         sub_no: None,
+        design: String::new(),
+        plan: Vec::new(),
+        plan_approved_ms: None,
+        plan_change: None,
     };
     let none = ticket_dto(&t, None, false, None);
     assert_eq!((none.review_round, none.review_max_rounds), (0, 0));
@@ -1242,5 +1250,713 @@ mod plan_edits {
             .unwrap();
         let d = serde_json::to_value(ticket_detail(&eng, P, id).unwrap()).unwrap();
         assert_eq!(d["planAgent"], "planner");
+    }
+}
+
+mod plan_steps {
+    use super::*;
+    use crate::tickets::plan::{plan_save_design, plan_save_steps, ticket_plan_undo, StepInput};
+    use crate::tickets::{StepStatus, TicketState};
+
+    /// An engine whose project folder holds `src/a.rs`.
+    fn setup() -> (TicketEngine, tempfile::TempDir, tempfile::TempDir, u32) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
+        let (eng, wt) = engine(Some(dir.path()));
+        let id = eng.create(P, new_ticket("T")).unwrap().id;
+        (eng, wt, dir, id)
+    }
+
+    fn step(title: &str, files: &[&str], new_files: &[&str]) -> StepInput {
+        StepInput {
+            title: title.into(),
+            files: files.iter().map(|s| s.to_string()).collect(),
+            new_files: new_files.iter().map(|s| s.to_string()).collect(),
+            change: "c".into(),
+            check: "k".into(),
+            sub: None,
+        }
+    }
+
+    fn get(eng: &TicketEngine, id: u32) -> crate::tickets::Ticket {
+        eng.with_db(|db| db.ticket(P, id)).unwrap().unwrap()
+    }
+
+    fn event(eng: &TicketEngine, id: u32, ev: i64) -> crate::tickets::EventRow {
+        eng.with_db(|db| db.events(P, id))
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == ev)
+            .unwrap()
+    }
+
+    #[test]
+    fn save_design_records_before_after() {
+        let (eng, _wt, _d, id) = setup();
+        plan_save_design(&eng, P, id, "one".into()).unwrap();
+        let ev = plan_save_design(&eng, P, id, "two".into()).unwrap();
+        assert_eq!(get(&eng, id).design, "two");
+        let e = event(&eng, id, ev);
+        assert_eq!(e.kind, "plan_design");
+        assert_eq!(e.payload, json!({"before": "one", "after": "two"}));
+    }
+
+    #[test]
+    fn plan_call_save_steps_ignores_other_ids() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt, _d, mine) = setup();
+        let other = eng.create(P, new_ticket("Other")).unwrap().id;
+        eng.with_db(|db| db.set_plan_agent(P, mine, "planner"))
+            .unwrap();
+        let steps = json!([{
+            "title": "a", "files": ["src/a.rs"], "change": "c", "check": "k"
+        }]);
+        let out = eng
+            .plan_call(
+                "planner",
+                "plan_save_steps",
+                &json!({"id": other, "steps": steps}),
+            )
+            .unwrap();
+        assert!(out.contains("(undo: event "), "{out}");
+        assert_eq!(get(&eng, mine).plan.len(), 1);
+        assert!(get(&eng, other).plan.is_empty());
+        let out = eng
+            .plan_call(
+                "planner",
+                "plan_save_design",
+                &json!({"id": other, "markdown": "D"}),
+            )
+            .unwrap();
+        assert!(out.contains("(undo: event "), "{out}");
+        assert_eq!(get(&eng, mine).design, "D");
+        assert_eq!(get(&eng, other).design, "");
+        // A plan error goes back to the planner unchanged.
+        let bad = json!([{"title": "b", "files": ["src/nope.rs"], "change": "c", "check": "k"}]);
+        assert_eq!(
+            eng.plan_call("planner", "plan_save_steps", &json!({"steps": bad}))
+                .unwrap_err(),
+            "step 1: src/nope.rs does not exist in the project; read the code and use a real path, or mark it new"
+        );
+        // Malformed steps are an error, not a silent empty plan.
+        assert!(eng
+            .plan_call("planner", "plan_save_steps", &json!({"steps": "x"}))
+            .is_err());
+        // The design and numbered steps show in plan_ticket_get.
+        let got = eng
+            .plan_call("planner", "plan_ticket_get", &json!({}))
+            .unwrap();
+        assert!(got.contains("Design:\nD"), "{got}");
+        assert!(got.contains("1. a"), "{got}");
+    }
+
+    #[test]
+    fn plan_call_save_design_needs_markdown() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt, _d, id) = setup();
+        eng.with_db(|db| db.set_plan_agent(P, id, "planner"))
+            .unwrap();
+        plan_save_design(&eng, P, id, "keep".into()).unwrap();
+        assert_eq!(
+            eng.plan_call("planner", "plan_save_design", &json!({}))
+                .unwrap_err(),
+            "plan_save_design needs markdown"
+        );
+        assert_eq!(get(&eng, id).design, "keep");
+    }
+
+    #[test]
+    fn plan_ticket_get_shows_step_sub_task() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt, _d, id) = setup();
+        eng.with_db(|db| db.set_plan_agent(P, id, "planner"))
+            .unwrap();
+        let sub = eng
+            .plan_call("planner", "plan_add_subtask", &json!({"title": "Part"}))
+            .unwrap();
+        let sub: u32 = sub
+            .split("T-")
+            .nth(1)
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let steps = json!([
+            {"title": "own", "files": ["src/a.rs"], "change": "c", "check": "k", "sub": sub},
+            {"title": "loose", "files": ["src/a.rs"], "change": "c", "check": "k"}
+        ]);
+        eng.plan_call("planner", "plan_save_steps", &json!({"steps": steps}))
+            .unwrap();
+        let got = eng
+            .plan_call("planner", "plan_ticket_get", &json!({}))
+            .unwrap();
+        assert!(got.contains(&format!("1. [T-{sub}] own")), "{got}");
+        assert!(got.contains("\n2. loose\n"), "{got}");
+    }
+
+    #[test]
+    fn save_steps_numbers_from_one() {
+        let (eng, _wt, _d, id) = setup();
+        let ev = plan_save_steps(
+            &eng,
+            P,
+            id,
+            vec![step("a", &["src/a.rs"], &[]), step("b", &["src/a.rs"], &[])],
+        )
+        .unwrap();
+        let plan = get(&eng, id).plan;
+        assert_eq!(plan.iter().map(|s| s.n).collect::<Vec<_>>(), [1, 2]);
+        assert!(plan.iter().all(|s| s.status == StepStatus::Todo));
+        let e = event(&eng, id, ev);
+        assert_eq!(e.kind, "plan_steps");
+        assert_eq!(e.payload["before"], json!([]));
+        assert_eq!(e.payload["after"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn save_steps_refuses_missing_file() {
+        let (eng, _wt, _d, id) = setup();
+        let err = plan_save_steps(
+            &eng,
+            P,
+            id,
+            vec![
+                step("a", &["src/a.rs"], &[]),
+                step("b", &["src/nope.rs"], &[]),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "step 2: src/nope.rs does not exist in the project; read the code and use a real path, or mark it new"
+        );
+        assert!(get(&eng, id).plan.is_empty());
+    }
+
+    #[test]
+    fn save_steps_allows_new_file_in_existing_dir() {
+        let (eng, _wt, _d, id) = setup();
+        plan_save_steps(
+            &eng,
+            P,
+            id,
+            vec![step("a", &["src/a.rs", "src/b.rs"], &["src/b.rs"])],
+        )
+        .unwrap();
+        let err = plan_save_steps(&eng, P, id, vec![step("a", &[], &["nodir/b.rs"])]).unwrap_err();
+        assert!(err
+            .to_string()
+            .starts_with("step 1: nodir/b.rs does not exist"));
+    }
+
+    #[test]
+    fn save_steps_refuses_escaping_paths() {
+        let (eng, _wt, _d, id) = setup();
+        for p in ["../x", "/etc/passwd", "src/../../x"] {
+            let err = plan_save_steps(&eng, P, id, vec![step("a", &[p], &[])]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("step 1: {p} is outside the project")
+            );
+            let err = plan_save_steps(&eng, P, id, vec![step("a", &[], &[p])]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("step 1: {p} is outside the project")
+            );
+        }
+        #[cfg(unix)]
+        {
+            let (eng, _wt, d, id) = setup();
+            std::os::unix::fs::symlink("/etc", d.path().join("link")).unwrap();
+            let err =
+                plan_save_steps(&eng, P, id, vec![step("a", &["link/hosts"], &[])]).unwrap_err();
+            assert_eq!(err.to_string(), "step 1: link/hosts is outside the project");
+        }
+    }
+
+    #[test]
+    fn save_steps_refuses_empty_and_dot_paths() {
+        let (eng, _wt, _d, id) = setup();
+        for p in ["", ".", "src/.."] {
+            for (files, new) in [(vec![p], vec![]), (vec![], vec![p])] {
+                let err = plan_save_steps(&eng, P, id, vec![step("a", &files, &new)]).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    format!("step 1: {p} does not exist in the project; read the code and use a real path, or mark it new")
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_steps_refuses_new_file_symlinked_out() {
+        let (eng, _wt, d, id) = setup();
+        std::os::unix::fs::symlink("/nonexistent-out/x", d.path().join("dangling")).unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", d.path().join("live")).unwrap();
+        for p in ["dangling", "live"] {
+            let err = plan_save_steps(&eng, P, id, vec![step("a", &[p], &[p])]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("step 1: {p} is outside the project")
+            );
+        }
+    }
+
+    #[test]
+    fn save_steps_refuses_foreign_sub() {
+        let (eng, _wt, _d, id) = setup();
+        let other = eng.create(P, new_ticket("other")).unwrap().id;
+        let mut s = step("a", &["src/a.rs"], &[]);
+        s.sub = Some(other);
+        let err = plan_save_steps(&eng, P, id, vec![s]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("step 1: T-{other} is not a sub-task of T-{id}")
+        );
+    }
+
+    #[test]
+    fn undo_steps_restores_previous_plan() {
+        let (eng, _wt, _d, id) = setup();
+        plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap();
+        let ev = plan_save_steps(&eng, P, id, vec![step("b", &["src/a.rs"], &[])]).unwrap();
+        ticket_plan_undo(&eng, P, id, ev).unwrap();
+        assert_eq!(get(&eng, id).plan[0].title, "a");
+        // Changed since: undo of the first save is refused.
+        let ev1 = plan_save_steps(&eng, P, id, vec![step("c", &["src/a.rs"], &[])]).unwrap();
+        plan_save_steps(&eng, P, id, vec![step("d", &["src/a.rs"], &[])]).unwrap();
+        let err = ticket_plan_undo(&eng, P, id, ev1).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("T-{id} changed since; undo it by hand")
+        );
+    }
+
+    #[test]
+    fn undo_design_restores_previous_design() {
+        let (eng, _wt, _d, id) = setup();
+        plan_save_design(&eng, P, id, "one".into()).unwrap();
+        let ev = plan_save_design(&eng, P, id, "two".into()).unwrap();
+        ticket_plan_undo(&eng, P, id, ev).unwrap();
+        assert_eq!(get(&eng, id).design, "one");
+    }
+
+    #[test]
+    fn save_refused_outside_backlog() {
+        let (eng, _wt, _d, id) = setup();
+        eng.with_db(|db| {
+            db.transition(P, id, |t| {
+                t.state = TicketState::InProgress;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+        let want =
+            format!("T-{id} is in_progress; planning edits stop once a ticket leaves Backlog");
+        let err = plan_save_design(&eng, P, id, "d".into()).unwrap_err();
+        assert_eq!(err.to_string(), want);
+        let err = plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap_err();
+        assert_eq!(err.to_string(), want);
+    }
+
+    fn ready(eng: &TicketEngine, id: u32) {
+        plan_save_design(eng, P, id, "the design".into()).unwrap();
+        plan_save_steps(eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap();
+    }
+
+    #[test]
+    fn approve_needs_design_and_steps() {
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _wt, _d, id) = setup();
+        let err = ticket_plan_approve(&eng, P, id).unwrap_err();
+        assert_eq!(err.to_string(), format!("T-{id} has no design yet"));
+        plan_save_design(&eng, P, id, "d".into()).unwrap();
+        let err = ticket_plan_approve(&eng, P, id).unwrap_err();
+        assert_eq!(err.to_string(), format!("T-{id} has no plan steps yet"));
+    }
+
+    #[test]
+    fn approve_starts_ticket() {
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _wt, _d, id) = setup();
+        ready(&eng, id);
+        ticket_plan_approve(&eng, P, id).unwrap();
+        let t = get(&eng, id);
+        assert_eq!(t.state, TicketState::InProgress);
+        assert!(t.plan_approved_ms.is_some());
+        let ev = eng.with_db(|db| db.events(P, id)).unwrap();
+        let e = ev.iter().find(|e| e.kind == "plan_approved").unwrap();
+        assert_eq!(e.payload, json!({"steps": 1}));
+    }
+
+    #[test]
+    fn start_refuses_a_planned_ticket_until_it_is_approved() {
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _wt, _d, id) = setup();
+        ready(&eng, id);
+        let err = ticket_start(&eng, P, id).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("T-{id} has a plan; approve it to start")
+        );
+        assert_eq!(get(&eng, id).state, TicketState::Backlog);
+        // Approving sets the approval first, so its own start goes through.
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert_eq!(get(&eng, id).state, TicketState::InProgress);
+    }
+
+    #[test]
+    fn approve_epic_copies_steps_to_subtasks() {
+        use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
+        let (eng, _wt, _d, id) = setup();
+        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        plan_save_design(&eng, P, id, "d".into()).unwrap();
+        let mut own = step("own", &["src/a.rs"], &[]);
+        own.sub = Some(sub);
+        plan_save_steps(&eng, P, id, vec![step("loose", &["src/a.rs"], &[]), own]).unwrap();
+        ticket_plan_approve(&eng, P, id).unwrap();
+        let s = get(&eng, sub);
+        assert_eq!(s.plan.len(), 1);
+        assert_eq!(s.plan[0].n, 2);
+        assert_eq!(s.plan[0].title, "own");
+        assert!(s.plan_approved_ms.is_some());
+        let e = get(&eng, id);
+        assert!(e.plan.iter().any(|p| p.sub.is_none() && p.n == 1));
+    }
+
+    #[test]
+    fn approve_refuses_step_for_missing_subtask() {
+        use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
+        let (eng, _wt, _d, id) = setup();
+        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        plan_save_design(&eng, P, id, "d".into()).unwrap();
+        let mut own = step("own", &["src/a.rs"], &[]);
+        own.sub = Some(sub);
+        plan_save_steps(&eng, P, id, vec![own]).unwrap();
+        eng.delete(P, sub).unwrap();
+        let err = ticket_plan_approve(&eng, P, id).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("step 1: sub-task T-{sub} no longer exists")
+        );
+        assert_eq!(get(&eng, id).state, TicketState::Backlog);
+        assert!(get(&eng, id).plan_approved_ms.is_none());
+    }
+
+    #[test]
+    fn save_after_approve_is_refused() {
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _wt, _d, id) = setup();
+        ready(&eng, id);
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert!(plan_save_design(&eng, P, id, "x".into()).is_err());
+        assert!(plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).is_err());
+    }
+
+    fn setup_fake(
+        cfg: serde_json::Value,
+    ) -> (
+        TicketEngine,
+        Arc<FakeHost>,
+        tempfile::TempDir,
+        tempfile::TempDir,
+        u32,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
+        let wt = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeHost::new(
+            Some(dir.path().to_path_buf()),
+            wt.path().to_path_buf(),
+        ));
+        let mut db = Db::open_in_memory().unwrap();
+        config::save_override(&mut db, Some(P), &json!({"auto_start": false})).unwrap();
+        config::save_override(&mut db, Some(P), &cfg).unwrap();
+        let eng = TicketEngine::new(db, fake.clone());
+        let id = eng.create(P, new_ticket("T")).unwrap().id;
+        (eng, fake, wt, dir, id)
+    }
+
+    fn approvals(eng: &TicketEngine, id: u32) -> usize {
+        eng.with_db(|db| db.events(P, id))
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "plan_approved")
+            .count()
+    }
+
+    #[test]
+    fn approve_of_an_epic_without_subtasks_is_refused_before_it_locks_the_plan() {
+        use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
+        use crate::tickets::TicketKind;
+        let (eng, _fake, _wt, _d, id) = setup_fake(json!({}));
+        eng.with_db(|db| db.set_kind(P, id, TicketKind::Epic))
+            .unwrap();
+        ready(&eng, id);
+        let err = ticket_plan_approve(&eng, P, id).unwrap_err();
+        assert_eq!(err.to_string(), "Add sub-tasks first");
+        assert!(get(&eng, id).plan_approved_ms.is_none());
+        assert_eq!(approvals(&eng, id), 0);
+        // Still planning: add the sub-task and its step, then approve.
+        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        let mut own = step("own", &["src/a.rs"], &[]);
+        own.sub = Some(sub);
+        plan_save_steps(&eng, P, id, vec![own]).unwrap();
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert_eq!(get(&eng, id).state, TicketState::InProgress);
+        assert_eq!(approvals(&eng, id), 1);
+    }
+
+    #[test]
+    fn approve_stops_the_planner() {
+        use crate::tickets::fake_host::HostCall;
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, fake, _wt, _d, id) = setup_fake(json!({}));
+        ready(&eng, id);
+        eng.with_db(|db| db.set_plan_agent(P, id, "pl1")).unwrap();
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert!(fake.calls().contains(&HostCall::Stop("pl1".into())));
+    }
+
+    #[test]
+    fn queued_approved_ticket_refuses_planner_saves() {
+        use crate::tickets::engine::StartOutcome;
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _fake, _wt, _d, first) = setup_fake(json!({"max_concurrent": 1}));
+        // Occupy the only slot directly: a real start races its own async
+        // worktree effect, which can free the slot again.
+        eng.with_db(|db| {
+            db.transition(P, first, |t| {
+                t.state = TicketState::InProgress;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+        let id = eng.create(P, new_ticket("second")).unwrap().id;
+        ready(&eng, id);
+        let out = ticket_plan_approve(&eng, P, id).unwrap();
+        assert!(matches!(out, StartOutcome::Queued(_)));
+        let t = get(&eng, id);
+        assert_eq!(t.state, TicketState::Backlog);
+        assert!(t.plan_approved_ms.is_some());
+        let want = format!("T-{id} has an approved plan; planning edits have stopped");
+        let err = plan_save_design(&eng, P, id, "x".into()).unwrap_err();
+        assert_eq!(err.to_string(), want);
+        let err = plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap_err();
+        assert_eq!(err.to_string(), want);
+        assert_eq!(get(&eng, id).design, "the design");
+    }
+
+    #[test]
+    fn approve_retry_rechecks_subtasks() {
+        use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
+        let (eng, _fake, _wt, _d, id) = setup_fake(json!({}));
+        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        plan_save_design(&eng, P, id, "d".into()).unwrap();
+        let mut own = step("own", &["src/a.rs"], &[]);
+        own.sub = Some(sub);
+        plan_save_steps(&eng, P, id, vec![own]).unwrap();
+        // The state a failed first attempt leaves: approved, still Backlog,
+        // the sub-task never got its steps.
+        eng.with_db(|db| {
+            db.transition(P, id, |t| {
+                t.plan_approved_ms = Some(1);
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+        // Retry copies the steps to the sub-task that still lacks them.
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert_eq!(get(&eng, sub).plan.len(), 1);
+        assert!(get(&eng, sub).plan_approved_ms.is_some());
+        assert_eq!(approvals(&eng, sub), 1);
+    }
+
+    #[test]
+    fn approve_retry_refuses_a_deleted_subtask() {
+        use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
+        let (eng, _fake, _wt, _d, id) = setup_fake(json!({}));
+        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        plan_save_design(&eng, P, id, "d".into()).unwrap();
+        let mut own = step("own", &["src/a.rs"], &[]);
+        own.sub = Some(sub);
+        plan_save_steps(&eng, P, id, vec![own]).unwrap();
+        eng.with_db(|db| {
+            db.transition(P, id, |t| {
+                t.plan_approved_ms = Some(1);
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+        eng.delete(P, sub).unwrap();
+        let err = ticket_plan_approve(&eng, P, id).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("step 1: sub-task T-{sub} no longer exists")
+        );
+        assert_eq!(get(&eng, id).state, TicketState::Backlog);
+    }
+    fn board_stage(eng: &TicketEngine, id: u32) -> String {
+        let b = board_state(eng, P).unwrap();
+        b.tickets
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .plan_stage
+    }
+
+    #[test]
+    fn ticket_dto_carries_plan_stage() {
+        use crate::tickets::plan::{plan_ticket_update, ticket_plan_approve};
+        let (eng, _wt, _d, id) = setup();
+        assert_eq!(board_stage(&eng, id), "talk");
+        plan_ticket_update(&eng, P, id, Some("New".into()), None, None).unwrap();
+        assert_eq!(board_stage(&eng, id), "design");
+        assert_eq!(
+            ticket_detail(&eng, P, id).unwrap().ticket.plan_stage,
+            "design"
+        );
+        plan_save_design(&eng, P, id, "the design".into()).unwrap();
+        plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap();
+        assert_eq!(board_stage(&eng, id), "plan");
+        let d = ticket_detail(&eng, P, id).unwrap().ticket;
+        assert_eq!(d.plan_stage, "plan");
+        assert_eq!((d.design.as_str(), d.plan.len()), ("the design", 1));
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert_eq!(board_stage(&eng, id), "approved");
+        let d = ticket_detail(&eng, P, id).unwrap().ticket;
+        assert_eq!(d.plan_stage, "approved");
+        assert!(d.plan_approved_ms.is_some());
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["planStage"], "approved");
+        assert!(v["planApprovedMs"].is_number());
+        assert!(v["planChange"].is_null());
+    }
+
+    fn auto_start(eng: &TicketEngine) {
+        eng.with_db(|db| {
+            config::save_override(
+                db,
+                Some(P),
+                &json!({"auto_start": true, "max_concurrent": 3}),
+            )
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn scheduler_skips_a_planned_ticket_until_it_is_approved() {
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _wt, _d, id) = setup();
+        ready(&eng, id);
+        auto_start(&eng);
+        eng.schedule(P);
+        assert_eq!(get(&eng, id).state, TicketState::Backlog);
+        // Mark ready (un-park) does not change that.
+        eng.with_db(|db| {
+            db.transition(P, id, |t| {
+                t.proposed = false;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+        eng.schedule(P);
+        assert_eq!(get(&eng, id).state, TicketState::Backlog);
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert_eq!(get(&eng, id).state, TicketState::InProgress);
+    }
+
+    #[test]
+    fn a_parked_plan_ticket_is_not_auto_started_and_approve_starts_it() {
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _wt, _d, _id) = setup();
+        auto_start(&eng);
+        let dto = ticket_create(&eng, P, "Idea", "", "", &[], true, "task", None).unwrap();
+        let id = dto.id;
+        assert_eq!(get(&eng, id).state, TicketState::Backlog);
+        assert!(get(&eng, id).proposed);
+        ready(&eng, id);
+        eng.schedule(P);
+        assert_eq!(get(&eng, id).state, TicketState::Backlog);
+        ticket_plan_approve(&eng, P, id).unwrap();
+        let t = get(&eng, id);
+        assert_eq!(t.state, TicketState::InProgress);
+        assert!(!t.proposed, "approve un-parks the ticket");
+    }
+
+    #[test]
+    fn approve_refuses_an_epic_with_a_subtask_that_has_no_steps() {
+        use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
+        let (eng, _wt, _d, id) = setup();
+        let (a, _) = plan_add_subtask(&eng, P, id, "a".into(), "".into(), "".into()).unwrap();
+        let (b, _) = plan_add_subtask(&eng, P, id, "b".into(), "".into(), "".into()).unwrap();
+        plan_save_design(&eng, P, id, "d".into()).unwrap();
+        let mut own = step("own", &["src/a.rs"], &[]);
+        own.sub = Some(a);
+        plan_save_steps(&eng, P, id, vec![own]).unwrap();
+        let err = ticket_plan_approve(&eng, P, id).unwrap_err();
+        assert_eq!(err.to_string(), format!("step plan has nothing for T-{b}"));
+        // Refused before any write.
+        assert!(get(&eng, id).plan_approved_ms.is_none());
+        assert!(get(&eng, a).plan_approved_ms.is_none());
+        assert!(get(&eng, a).plan.is_empty());
+    }
+
+    #[test]
+    fn reset_to_backlog_unlocks_planning_and_clears_progress() {
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _wt, _d, id) = setup();
+        plan_save_design(&eng, P, id, "d".into()).unwrap();
+        plan_save_steps(
+            &eng,
+            P,
+            id,
+            vec![step("a", &["src/a.rs"], &[]), step("b", &["src/a.rs"], &[])],
+        )
+        .unwrap();
+        ticket_plan_approve(&eng, P, id).unwrap();
+        let mut plan = get(&eng, id).plan;
+        plan[0].status = StepStatus::Done;
+        plan[0].note = "did it".into();
+        eng.with_db(|db| db.set_plan(P, id, &plan)).unwrap();
+        ticket_move(&eng, P, id, "backlog").unwrap();
+        let t = get(&eng, id);
+        assert_eq!(t.state, TicketState::Backlog);
+        assert!(t.plan_approved_ms.is_none());
+        assert_eq!(t.plan.len(), 2, "plan text kept");
+        assert_eq!(t.plan[0].title, "a");
+        assert!(t
+            .plan
+            .iter()
+            .all(|s| s.status == StepStatus::Todo && s.note.is_empty()));
+        // Planning is open again, and the owner can approve again.
+        plan_save_design(&eng, P, id, "d2".into()).unwrap();
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert!(get(&eng, id).plan_approved_ms.is_some());
+        assert_eq!(get(&eng, id).design, "d2");
+    }
+
+    #[test]
+    fn reset_epic_clears_its_subtasks_approval_too() {
+        use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
+        let (eng, _fake, _wt, _d, id) = setup_fake(json!({"max_concurrent": 1}));
+        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        plan_save_design(&eng, P, id, "d".into()).unwrap();
+        let mut own = step("own", &["src/a.rs"], &[]);
+        own.sub = Some(sub);
+        plan_save_steps(&eng, P, id, vec![own]).unwrap();
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert!(get(&eng, sub).plan_approved_ms.is_some());
+        ticket_move(&eng, P, id, "backlog").unwrap();
+        let (e, s) = (get(&eng, id), get(&eng, sub));
+        assert_eq!(e.state, TicketState::Backlog);
+        assert!(e.plan_approved_ms.is_none());
+        assert!(s.plan_approved_ms.is_none(), "re-approve copies again");
+        assert!(s.plan.iter().all(|p| p.status == StepStatus::Todo));
     }
 }

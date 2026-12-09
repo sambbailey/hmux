@@ -10,10 +10,11 @@ use super::confirm::{ConfirmAction, ConfirmRequest};
 use super::db::Db;
 use super::engine::{snapshot, StartOutcome, TicketEngine};
 use super::git::{self, FileChange};
-use super::machine::{block_kind, Input};
+use super::machine::{block_kind, Input, BLOCK_ASK};
 use super::screenshots;
 use super::{
-    is_waiting, CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState,
+    is_waiting, plan_stage, CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run,
+    StepStatus, Ticket, TicketKind, TicketState,
 };
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
@@ -85,6 +86,15 @@ pub struct TicketDto {
     pub subtasks_merged: u32,
     /// Sub-tasks: 1-based place among the parent's sub-tasks, for the `T-90.1` label.
     pub subtask_index: Option<u32>,
+    /// The planner's design (markdown); empty before planning.
+    pub design: String,
+    pub plan: Vec<PlanStep>,
+    /// When the owner approved the plan; `None` until then.
+    pub plan_approved_ms: Option<u64>,
+    /// A building agent's open request to change a step.
+    pub plan_change: Option<PlanChange>,
+    /// `talk`, `design`, `plan` or `approved` (see `plan_stage`).
+    pub plan_stage: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -267,6 +277,12 @@ fn ticket_dto(
         subtask_ids: Vec::new(),
         subtasks_merged: 0,
         subtask_index: t.sub_no,
+        design: t.design.clone(),
+        plan: t.plan.clone(),
+        plan_approved_ms: t.plan_approved_ms,
+        plan_change: t.plan_change.clone(),
+        // Callers that know the ticket's events refine this (`planner_edited`).
+        plan_stage: plan_stage(t, false).to_string(),
     }
 }
 
@@ -471,6 +487,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         let mut rows = Vec::new();
         let all = db.tickets(project)?;
         let reviewing = db.reviewing_runs(project)?;
+        let edited = db.planner_edited_ids(project)?;
         for t in all.iter().cloned() {
             let waiting = is_waiting(&t, &all);
             let run = db.active_run(project, t.id)?;
@@ -491,6 +508,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
             };
             let queue = review_queue_position(&reviewing, t.id);
             let fam = family(db, &t)?;
+            let stage = plan_stage(&t, edited.contains(&t.id));
             rows.push((
                 t,
                 run,
@@ -500,6 +518,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 waiting,
                 queue,
                 fam,
+                stage,
             ));
         }
         Ok((cfg, rows))
@@ -508,7 +527,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
     let tickets: Vec<TicketDto> = rows
         .iter()
         .map(
-            |(t, run, failing, last_error, active, waiting, queue, fam)| {
+            |(t, run, failing, last_error, active, waiting, queue, fam, stage)| {
                 let stat = match (&repo, run) {
                     (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
                         git::diff_stat(repo, &effective_base(repo, r), &r.branch).ok()
@@ -521,6 +540,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 dto.active_ms = *active;
                 dto.waiting = *waiting;
                 dto.review_queue_position = *queue;
+                dto.plan_stage = stage.to_string();
                 fam.clone().apply(&mut dto);
                 dto
             },
@@ -668,6 +688,12 @@ pub fn ticket_reorder(eng: &TicketEngine, project: &str, ids: &[u32]) -> Result<
 /// to show; the scheduler starts it when a slot frees. Proposed/wait flags are
 /// cleared either way so the scheduler will pick it up.
 pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<StartOutcome> {
+    // A planned ticket starts through plan approval, which records it first.
+    if let Some(t) = eng.with_db(|db| db.ticket(project, id))? {
+        if !t.plan.is_empty() && t.plan_approved_ms.is_none() {
+            bail!("{} has a plan; approve it to start", t.label());
+        }
+    }
     let outcome = eng.start_if_free(project, id)?;
     let now = eng.host().now_ms();
     eng.with_db(|db| {
@@ -702,6 +728,52 @@ pub fn ticket_move(eng: &TicketEngine, project: &str, id: u32, to: &str) -> Resu
 
 pub fn ticket_answer(eng: &TicketEngine, project: &str, id: u32, text: &str) -> Result<()> {
     eng.answer(project, id, text)
+}
+
+/// Approve the open plan change: the step becomes the agent's proposal and
+/// the agent's `ticket_plan_change` call is answered.
+pub fn ticket_plan_change_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    let now = eng.host().now_ms();
+    let n = eng.with_db(|db| {
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        let asking = t.state == TicketState::Blocked
+            && t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
+        if !asking {
+            bail!("{} is not waiting on a plan change", t.label());
+        }
+        let c = t
+            .plan_change
+            .clone()
+            .ok_or_else(|| anyhow!("{} has no plan change to approve", t.label()))?;
+        let mut plan = t.plan.clone();
+        let step = plan
+            .iter_mut()
+            .find(|s| s.n == c.n)
+            .ok_or_else(|| anyhow!("no step {}; the plan has {} steps", c.n, t.plan.len()))?;
+        *step = c.after.clone();
+        step.status = StepStatus::Changed;
+        db.set_plan(project, id, &plan)?;
+        db.set_plan_change(project, id, None)?;
+        db.transition(project, id, |t| {
+            t.updated_ms = now;
+            Ok(vec![(
+                "plan_change_approved".to_string(),
+                json!({"n": c.n}),
+            )])
+        })?;
+        Ok::<_, anyhow::Error>((c.n, c.after.title))
+    })?;
+    eng.host().board_changed(project);
+    eng.answer(
+        project,
+        id,
+        &format!(
+            "Plan change approved: step {} is now \"{}\". Carry on from step {}.",
+            n.0, n.1, n.0
+        ),
+    )
 }
 
 /// Carry on after a block (the agent's tab is told, with the optional note).
@@ -772,6 +844,8 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         ticket.review_queue_position = review_queue_position(&runs, d.ticket.id);
     }
     eng.with_db(|db| family(db, &d.ticket))?.apply(&mut ticket);
+    let edited = d.events.iter().any(|e| e.kind == "plan_edit");
+    ticket.plan_stage = plan_stage(&d.ticket, edited).to_string();
     if d.ticket.starts_after.is_some() {
         let all = eng.with_db(|db| db.tickets(project))?;
         ticket.waiting = is_waiting(&d.ticket, &all);

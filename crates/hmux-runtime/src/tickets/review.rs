@@ -119,8 +119,19 @@ impl TicketEngine {
             self.host().archive_tab(&agent);
             return Ok(());
         }
-        let v = self.with_epic_vars(&ticket, vars(&ticket, Some(&run), &cfg, &summary, ""));
-        let mut text = prompt::render_scoped(template(&cfg, "reviewer_prompt")?, &v);
+        let mut v = self.with_epic_vars(&ticket, vars(&ticket, Some(&run), &cfg, &summary, ""));
+        let tpl = template(&cfg, "reviewer_prompt")?;
+        let plan = ticket
+            .plan_approved_ms
+            .map(|_| prompt::review_plan_block(&ticket.plan));
+        if let Some(block) = &plan {
+            v.extra.push(("plan_block".into(), block.clone()));
+        }
+        let mut text = prompt::render_scoped(tpl, &v);
+        // A saved template from before plans has no `{{plan_block}}` slot.
+        if let Some(block) = plan.filter(|_| !tpl.contains("{{plan_block}}")) {
+            text = format!("{}\n{}", text.trim_end(), block);
+        }
         if ticket.kind == TicketKind::Epic {
             text.push_str("\nThis is the whole epic: all sub-tasks are merged here; check they work together. Call `epic_overview` for the plan.\n");
         }

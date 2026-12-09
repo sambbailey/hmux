@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use crate::acp_runtime::subagents::StartPicks;
 use crate::tickets::config::BoardConfig;
 use crate::tickets::confirm::ConfirmRequest;
 use crate::tickets::host::TicketHost;
@@ -27,6 +28,8 @@ pub enum HostCall {
         name: String,
         cwd: PathBuf,
         label: String,
+        model: Option<String>,
+        effort: Option<String>,
     },
     Prompt {
         agent: String,
@@ -198,11 +201,14 @@ impl TicketHost for FakeHost {
         name: &str,
         cwd: &Path,
         ticket_label: &str,
+        picks: StartPicks,
     ) -> anyhow::Result<String> {
         self.rec(HostCall::CreatePlannerTab {
             name: name.to_string(),
             cwd: cwd.to_path_buf(),
             label: ticket_label.to_string(),
+            model: picks.model,
+            effort: picks.effort,
         });
         Ok(format!(
             "planner-{}",

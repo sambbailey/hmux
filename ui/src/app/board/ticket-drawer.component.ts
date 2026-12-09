@@ -6,6 +6,8 @@ import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { TicketLayout, TicketNavComponent, TicketPosition, isPlanKey, isTextField, quickKey } from './ticket-nav.component';
 import { PlanPanelComponent } from './plan-panel.component';
+import { PlanStepsComponent } from './plan-steps.component';
+import { PlanCardComponent } from './plan-card.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { BoardService } from './board.service';
 
@@ -158,9 +160,9 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [TicketNavComponent, TicketCommitsComponent, PlanPanelComponent, ConfirmDialogComponent],
+  imports: [TicketNavComponent, TicketCommitsComponent, PlanPanelComponent, PlanStepsComponent, PlanCardComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()', '[attr.data-plan]': 'planOpen() ? "open" : null' },
+  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()', '[attr.data-plan]': 'planOpen() ? "open" : null', '[attr.data-card]': 'planCard() ? "" : null' },
   template: `
     <header class="head">
       @if (layout() === 'modal') {
@@ -200,10 +202,16 @@ export function stateLabel(state: string): string {
       @if (ticket().state === 'in_progress' && ticket().progress; as p) {
         <div class="now"><span class="dot" aria-hidden="true"></span>{{ p }}</div>
       }
+      @if (ticket().state !== 'backlog' && plan().length) {
+        <section class="plan-sec">
+          <h3 class="sec-title">Plan</h3>
+          <hmx-plan-steps mode="building" [steps]="livePlan()" [subtasks]="subtasks()" [change]="changeOpen() ? ticket().planChange : null" (approveChange)="approveChange()" (reply)="focusAnswer()" />
+        </section>
+      }
       @if (waitingFor(); as n) {
         <section class="waiting">
           <span>Starts after <button type="button" class="link mono" (click)="openTicket.emit(n)">T-{{ n }}</button></span>
-          <button type="button" class="btn" [disabled]="busy()" (click)="start()">Start now</button>
+          <button type="button" class="btn" [disabled]="busy()" (click)="startOrApprove()">Start now</button>
         </section>
       }
       @if (ticket().state === 'blocked') {
@@ -235,6 +243,9 @@ export function stateLabel(state: string): string {
           }
         </section>
       }
+      @if (planCard()) {
+        <hmx-plan-card [ticket]="ticket()" [subtasks]="subtasks()" [busy]="planApproving()" [queued]="planQueued()" [error]="planError()" (approve)="approvePlan()" />
+      } @else {
       @if (editing()) {
         <section class="edit">
           <h3 class="sec-title">Title</h3>
@@ -332,6 +343,11 @@ export function stateLabel(state: string): string {
           <div class="muted">Nothing yet.</div>
         }
       </section>
+            }
+      }
+      @if (!planCard()) {
+        @if (planQueued(); as q) { <div class="muted" role="status">{{ q }}</div> }
+        @if (planError(); as e) { <div class="error" role="alert">{{ e }}</div> }
       }
       @if (actionError(); as e) {
         <div class="error" role="alert">{{ e }}</div>
@@ -356,13 +372,13 @@ export function stateLabel(state: string): string {
       }
     <footer class="foot rail-actions" (pointermove)="pointRow($event)">
       @if (isBacklog() && !editing()) {
-        <button type="button" class="btn primary" data-row="start" data-icon="▶" data-key="↵" [class.active]="row() === 'start'" [disabled]="busy() || noSubtasks()" [attr.title]="noSubtasks() ? 'Add sub-tasks first' : null" (click)="start()">Start</button>
+        <button type="button" class="btn primary" data-row="start" data-icon="▶" data-key="↵" [class.active]="row() === 'start'" [disabled]="busy() || planApproving() || (noSubtasks() && !needsApproval())" [attr.title]="noSubtasks() && !needsApproval() ? 'Add sub-tasks first' : null" (click)="startOrApprove()">{{ needsApproval() ? 'Approve plan and start' : 'Start' }}</button>
       }
       @if (layout() === 'modal' && canPlan()) {
         <button type="button" class="btn plan-row" data-row="plan" data-icon="✻" data-key="⌘J" [attr.aria-pressed]="planOpen()" [class.active]="row() === 'plan'" [disabled]="planBusy()" (click)="togglePlan()">{{ planOpen() ? 'Hide planning chat' : 'Plan with AI' }}</button>
       }
       @if (isBacklog() && !editing()) {
-        @if (ticket().proposed) {
+        @if (ticket().proposed && !needsApproval()) {
           <button type="button" class="btn" data-row="ready" data-icon="✓" title="Queue it: it can start without you pressing Start" [class.active]="row() === 'ready'" [disabled]="busy()" (click)="ready()">Mark ready</button>
         }
         <button type="button" class="btn" data-row="edit" data-icon="✎" data-key="E" [class.active]="row() === 'edit'" [disabled]="busy()" (click)="startEdit()">Edit</button>
@@ -452,6 +468,21 @@ export class TicketDrawerComponent {
   readonly popOut = output<number>();
   /** Open the planning chat as soon as the view shows (New ticket → Plan with AI). */
   readonly openPlan = input(false);
+  /** The approved plan's steps (tickets from before plans have none). */
+  protected readonly plan = computed(() => this.ticket().plan ?? []);
+  /** An epic's steps as its sub-tasks built them: each sub-task keeps its own copy (status, notes, approved changes). */
+  protected readonly livePlan = computed(() =>
+    this.plan().map((s) => (s.sub === null ? s : (this.subtasks().find((t) => t.id === s.sub)?.plan ?? []).find((p) => p.n === s.n) ?? s)),
+  );
+  /** Planned but not approved: only approving starts it. */
+  protected readonly needsApproval = computed(() => this.isBacklog() && this.plan().length > 0 && !this.ticket().planApprovedMs);
+  /** The planning chat is open on a Backlog ticket: the plan card replaces the description column. */
+  protected readonly planCard = computed(() => this.planOpen() && !!this.planAgent() && this.isBacklog() && !this.editing());
+  protected readonly planApproving = signal(false);
+  protected readonly planQueued = signal('');
+  protected readonly planError = signal('');
+  /** Reply and Approve change act on the agent's open question, so the card shows only while it is blocked on one. */
+  protected readonly changeOpen = computed(() => this.ticket().state === 'blocked' && this.ticket().blockedKind === 'ask');
   protected readonly planOpen = signal(false);
   protected readonly planBusy = signal(false);
   private readonly planOpened = signal<string | null>(null);
@@ -688,6 +719,36 @@ export class TicketDrawerComponent {
       () => this.permission.set(null),
       (e) => this.actionError.set(errText(e)),
     ).finally(() => (this.deciding = false));
+  }
+
+  /** Approve the plan: the ticket starts, or queues (the queue message is shown as a status). */
+  protected async approvePlan(): Promise<void> {
+    if (this.planApproving() || this.planQueued()) return;
+    this.planApproving.set(true);
+    this.planError.set('');
+    try {
+      const msg = await this.api.ticketPlanApprove(this.workspaceId(), this.ticket().id);
+      if (msg) this.planQueued.set(msg);
+    } catch (e) {
+      this.planError.set(errText(e));
+    } finally {
+      this.planApproving.set(false);
+    }
+  }
+
+  /** Start, except a planned ticket: approving is what starts it. */
+  protected startOrApprove(): Promise<unknown> {
+    return this.needsApproval() ? this.approvePlan() : this.start();
+  }
+
+  /** The agent's proposed plan change is fine: it edits the plan and carries on. */
+  protected approveChange(): Promise<boolean> {
+    return this.act(() => this.api.ticketPlanChangeApprove(this.workspaceId(), this.ticket().id));
+  }
+
+  /** Reply on the plan-change card: answer in the Needs you field instead. */
+  protected focusAnswer(): void {
+    this.host.nativeElement.querySelector<HTMLTextAreaElement>('textarea.answer')?.focus();
   }
 
   protected sendAnswer(): Promise<boolean> {

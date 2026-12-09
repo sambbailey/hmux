@@ -1042,6 +1042,10 @@ mod tests {
             kind: crate::tickets::TicketKind::Task,
             parent_id: None,
             sub_no: None,
+            design: String::new(),
+            plan: Vec::new(),
+            plan_approved_ms: None,
+            plan_change: None,
         }
     }
 

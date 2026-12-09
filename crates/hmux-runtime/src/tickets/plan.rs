@@ -1,14 +1,30 @@
 //! Planning a Backlog ticket with Claude: the planner's edits, each recorded
 //! as a ticket event that holds enough to undo it.
 
+use std::path::{Component, Path, PathBuf};
+
 use anyhow::{anyhow, bail, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::engine::TicketEngine;
-use super::{CreatedBy, NewTicket, Ticket, TicketKind, TicketState};
+use super::engine::{StartOutcome, TicketEngine};
+use super::{CreatedBy, NewTicket, PlanStep, StepStatus, Ticket, TicketKind, TicketState};
+use crate::acp_runtime::subagents::StartPicks;
 
 /// The planner's edits stop once the ticket leaves Backlog.
 fn require_backlog(t: &Ticket) -> Result<()> {
+    require_backlog_state(t)?;
+    // A queued ticket is still Backlog, but its plan is no longer the planner's.
+    if t.plan_approved_ms.is_some() {
+        bail!(
+            "{} has an approved plan; planning edits have stopped",
+            t.label()
+        );
+    }
+    Ok(())
+}
+
+fn require_backlog_state(t: &Ticket) -> Result<()> {
     if t.state != TicketState::Backlog {
         bail!(
             "{} is {}; planning edits stop once a ticket leaves Backlog",
@@ -126,6 +142,174 @@ pub fn plan_add_subtask(
     Ok((sub.id, last_event(eng, project, parent, "plan_subtask")?))
 }
 
+/// One step as the planner sends it; numbering and status are set on save.
+#[derive(Debug, Clone, Deserialize)]
+pub struct StepInput {
+    pub title: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub new_files: Vec<String>,
+    pub change: String,
+    pub check: String,
+    #[serde(default)]
+    pub sub: Option<u32>,
+}
+
+/// `p` joined onto `root` with `.` and `..` resolved by name alone.
+fn lexical_join(root: &Path, p: &str) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in root.join(p).components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Check that every path in every step stays under `root` and is real: files
+/// must exist, `new_files` need only an existing parent folder. Errors name
+/// the step (1-based, in order) and the path as the planner wrote it.
+pub fn ground_steps(root: &Path, steps: &[StepInput]) -> Result<()> {
+    let root = root.canonicalize()?;
+    for (i, s) in steps.iter().enumerate() {
+        let n = i + 1;
+        let outside = |p: &str| anyhow!("step {n}: {p} is outside the project");
+        let missing = |p: &str| {
+            anyhow!(
+                "step {n}: {p} does not exist in the project; read the code and use a real path, or mark it new"
+            )
+        };
+        for p in s.files.iter().chain(&s.new_files) {
+            let joined = lexical_join(&root, p);
+            if !joined.starts_with(&root) {
+                return Err(outside(p));
+            }
+            // The project folder itself ("" or ".") is not a file.
+            if joined == root {
+                return Err(missing(p));
+            }
+            let is_new = s.new_files.contains(p);
+            match joined.canonicalize() {
+                // Resolves symlinks: one pointing out of the project is outside.
+                Ok(real) if real.starts_with(&root) => {}
+                Ok(_) => return Err(outside(p)),
+                // A dangling symlink: judge it by where it points.
+                Err(_) if joined.symlink_metadata().is_ok_and(|m| m.is_symlink()) => {
+                    let to = std::fs::read_link(&joined)?;
+                    let base = joined.parent().unwrap_or(&root);
+                    let target = lexical_join(base, &to.to_string_lossy());
+                    return Err(if target.starts_with(&root) {
+                        missing(p)
+                    } else {
+                        outside(p)
+                    });
+                }
+                Err(_) if is_new => {
+                    let parent = joined.parent().ok_or_else(|| missing(p))?;
+                    match parent.canonicalize() {
+                        Ok(real) if real.starts_with(&root) => {}
+                        Ok(_) => return Err(outside(p)),
+                        Err(_) => return Err(missing(p)),
+                    }
+                }
+                Err(_) => return Err(missing(p)),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Save the planner's design for a Backlog ticket. Returns the `plan_design` event id.
+pub fn plan_save_design(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    markdown: String,
+) -> Result<i64> {
+    let now = eng.host().now_ms();
+    eng.with_db(|db| {
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        require_backlog(&t)?;
+        db.set_design(project, id, &markdown)?;
+        db.add_event(
+            project,
+            id,
+            "plan_design",
+            &json!({"before": t.design, "after": markdown}),
+            now,
+        )
+    })?;
+    eng.after(project);
+    last_event(eng, project, id, "plan_design")
+}
+
+/// Replace a Backlog ticket's whole step plan after checking each step against
+/// the project's files. Returns the `plan_steps` event id.
+pub fn plan_save_steps(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    steps: Vec<StepInput>,
+) -> Result<i64> {
+    let t = eng
+        .with_db(|db| db.ticket(project, id))?
+        .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+    require_backlog(&t)?;
+    let root = eng
+        .host()
+        .project_dir(project)
+        .ok_or_else(|| anyhow!("no folder for this project"))?;
+    ground_steps(&root, &steps)?;
+    for (i, s) in steps.iter().enumerate() {
+        if let Some(sub) = s.sub {
+            let child = eng.with_db(|db| db.ticket(project, sub))?;
+            if child.and_then(|c| c.parent_id) != Some(id) {
+                bail!("step {}: T-{sub} is not a sub-task of T-{id}", i + 1);
+            }
+        }
+    }
+    let after: Vec<PlanStep> = steps
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| PlanStep {
+            n: i as u32 + 1,
+            title: s.title,
+            files: s.files,
+            new_files: s.new_files,
+            change: s.change,
+            check: s.check,
+            sub: s.sub,
+            status: StepStatus::Todo,
+            note: String::new(),
+        })
+        .collect();
+    let now = eng.host().now_ms();
+    eng.with_db(|db| {
+        // Re-read under the lock: the ticket may have left Backlog meanwhile.
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        require_backlog(&t)?;
+        db.set_plan(project, id, &after)?;
+        db.add_event(
+            project,
+            id,
+            "plan_steps",
+            &json!({"before": t.plan, "after": after}),
+            now,
+        )
+    })?;
+    eng.after(project);
+    last_event(eng, project, id, "plan_steps")
+}
+
 /// Reverse one planner edit (`plan_edit` or `plan_subtask`) on a ticket.
 pub fn ticket_plan_undo(eng: &TicketEngine, project: &str, id: u32, event: i64) -> Result<()> {
     let events = eng.with_db(|db| db.events(project, id))?;
@@ -201,6 +385,38 @@ pub fn ticket_plan_undo(eng: &TicketEngine, project: &str, id: u32, event: i64) 
                 db.add_event(project, id, "plan_undone", &json!({"event": event}), now)
             })?;
         }
+        "plan_design" => {
+            let s = |k: &str| ev.payload[k].as_str().unwrap_or_default().to_string();
+            let (before, after) = (s("before"), s("after"));
+            eng.with_db(|db| {
+                let t = db
+                    .ticket(project, id)?
+                    .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+                require_backlog(&t)?;
+                if t.design != after {
+                    bail!("{} changed since; undo it by hand", t.label());
+                }
+                db.set_design(project, id, &before)?;
+                db.add_event(project, id, "plan_undone", &json!({"event": event}), now)
+            })?;
+        }
+        "plan_steps" => {
+            let steps = |k: &str| -> Result<Vec<PlanStep>> {
+                Ok(serde_json::from_value(ev.payload[k].clone())?)
+            };
+            let (before, after) = (steps("before")?, steps("after")?);
+            eng.with_db(|db| {
+                let t = db
+                    .ticket(project, id)?
+                    .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+                require_backlog(&t)?;
+                if t.plan != after {
+                    bail!("{} changed since; undo it by hand", t.label());
+                }
+                db.set_plan(project, id, &before)?;
+                db.add_event(project, id, "plan_undone", &json!({"event": event}), now)
+            })?;
+        }
         k => bail!("{k} is not a planning change"),
     }
     eng.after(project);
@@ -231,6 +447,8 @@ pub fn planning_notes(lines: &[(bool, String)], cap: usize) -> String {
 
 /// Open (or reuse) a Backlog ticket's planning chat. Returns its agent id.
 pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<String> {
+    // One at a time: a second caller finds the first one's planner and reuses it.
+    let _open = super::engine::lock(&eng.inner.plan_open);
     let t = eng
         .with_db(|db| db.ticket(project, id))?
         .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
@@ -246,17 +464,140 @@ pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<St
         .host()
         .project_dir(project)
         .ok_or_else(|| anyhow!("no folder for this project"))?;
+    let cfg = eng.with_db(|db| super::config::load(db, project))?;
     let agent = eng.host().create_planner_tab(
         project,
         &format!("Plan {}", t.label()),
         &cwd,
         &format!("T-{id}"),
+        StartPicks {
+            model: cfg.planner_model.clone(),
+            effort: cfg.planner_effort.clone(),
+            mode: None,
+        },
     )?;
     // Recorded before the first prompt: the session's tools follow it.
     eng.with_db(|db| db.set_plan_agent(project, id, &agent))?;
-    let cfg = eng.with_db(|db| super::config::load(db, project))?;
     let v = super::effects::vars(&t, None, &cfg, "", "");
     let text = super::prompt::render(super::prompt::DEFAULT_PLAN_PROMPT, &v);
     eng.host().prompt(&agent, &text, &[])?;
     Ok(agent)
+}
+
+/// Back to an unapproved plan: every step `todo` with no notes, no open plan
+/// change, no approval. The plan text stays so the owner can revise or approve it.
+pub(super) fn reset_plan(db: &mut super::db::Db, project: &str, id: u32) -> Result<()> {
+    let t = db
+        .ticket(project, id)?
+        .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+    if !t.plan.is_empty() {
+        let plan: Vec<PlanStep> = t
+            .plan
+            .into_iter()
+            .map(|s| PlanStep {
+                status: StepStatus::Todo,
+                note: String::new(),
+                ..s
+            })
+            .collect();
+        db.set_plan(project, id, &plan)?;
+    }
+    db.set_plan_change(project, id, None)?;
+    if t.plan_approved_ms.is_some() {
+        db.transition(project, id, |t| {
+            t.plan_approved_ms = None;
+            Ok(vec![])
+        })?;
+    }
+    Ok(())
+}
+
+/// Approve a Backlog ticket's plan and start it. An epic's steps are copied
+/// onto their sub-tasks (keeping the plan-wide step numbers) so each sub-task
+/// builds from its own steps. Returns what `ticket_start` returned.
+///
+/// Safe to repeat: when the start fails or the ticket is queued, the approval
+/// stays and a second call re-checks the sub-tasks and retries the start.
+pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<StartOutcome> {
+    let now = eng.host().now_ms();
+    let planner = eng.with_db(|db| {
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        require_backlog_state(&t)?;
+        approve_plan(db, project, &t, now)?;
+        db.plan_agent(project, id)
+    })?;
+    if let Some(p) = planner {
+        eng.host().stop_agent(&p);
+    }
+    // No scheduling pass between the approval and the start: the scheduler
+    // would start it first and the start below would then be refused.
+    let started = super::commands::ticket_start(eng, project, id);
+    if started.is_err() {
+        eng.host().board_changed(project);
+    }
+    started
+}
+
+/// Validate the plan and record the approval. On a retry the sub-tasks are
+/// checked again and any still without their steps get them; nothing already
+/// approved is written twice.
+fn approve_plan(db: &mut super::db::Db, project: &str, t: &Ticket, now: u64) -> Result<()> {
+    let id = t.id;
+    if t.design.trim().is_empty() {
+        bail!("{} has no design yet", t.label());
+    }
+    if t.plan.is_empty() {
+        bail!("{} has no plan steps yet", t.label());
+    }
+    let kids = db.children(project, id)?;
+    for s in &t.plan {
+        if let Some(sub) = s.sub {
+            if !kids.iter().any(|k| k.id == sub) {
+                bail!("step {}: sub-task T-{sub} no longer exists", s.n);
+            }
+        }
+    }
+    // Refused before the approval is recorded, which would lock the plan with
+    // nothing for the owner to build from.
+    if t.kind == TicketKind::Epic && kids.is_empty() {
+        bail!("Add sub-tasks first");
+    }
+    // Before any write: a sub-task with no steps would build with no plan.
+    for k in &kids {
+        if k.state != TicketState::Done && !t.plan.iter().any(|s| s.sub == Some(k.id)) {
+            bail!("step plan has nothing for T-{}", k.id);
+        }
+    }
+    for k in &kids {
+        let own: Vec<PlanStep> = t
+            .plan
+            .iter()
+            .filter(|s| s.sub == Some(k.id))
+            .cloned()
+            .collect();
+        if own.is_empty() || k.plan_approved_ms.is_some() {
+            continue;
+        }
+        db.set_plan(project, k.id, &own)?;
+        db.transition(project, k.id, |k| {
+            k.plan_approved_ms = Some(now);
+            k.updated_ms = now;
+            Ok(vec![(
+                "plan_approved".to_string(),
+                json!({"steps": own.len()}),
+            )])
+        })?;
+    }
+    if t.plan_approved_ms.is_some() {
+        return Ok(());
+    }
+    let steps = t.plan.len();
+    db.transition(project, id, |t| {
+        t.plan_approved_ms = Some(now);
+        t.updated_ms = now;
+        Ok(vec![("plan_approved".to_string(), json!({"steps": steps}))])
+    })?;
+    Ok(())
 }

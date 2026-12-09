@@ -48,13 +48,15 @@ pub trait TicketHost: Send + Sync {
         parent: &str,
     ) -> anyhow::Result<String>;
     /// Create a Backlog ticket's planning chat: a read-only ACP tab in the
-    /// project folder, kept out of the tab strip (`plan_of`). Returns its id.
+    /// project folder, kept out of the tab strip (`plan_of`), on `picks`
+    /// (the planner model and effort). Returns its id.
     fn create_planner_tab(
         &self,
         project: &str,
         name: &str,
         cwd: &Path,
         ticket_label: &str,
+        picks: StartPicks,
     ) -> anyhow::Result<String>;
     /// The planning chat's conversation, oldest first: `(true, owner text)` or
     /// `(false, Claude's text)`. Tool calls, thinking and the opening brief are left out.
@@ -236,8 +238,9 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
         name: &str,
         cwd: &Path,
         ticket_label: &str,
+        picks: StartPicks,
     ) -> anyhow::Result<String> {
-        let id = self.create_tab(project, name, cwd, StartPicks::default())?;
+        let id = self.create_tab(project, name, cwd, picks)?;
         {
             let state = self.state();
             let mut store = lock(&state.store);
@@ -491,6 +494,10 @@ mod tests {
             kind: crate::tickets::TicketKind::Task,
             parent_id: None,
             sub_no: None,
+            design: String::new(),
+            plan: Vec::new(),
+            plan_approved_ms: None,
+            plan_change: None,
         }
     }
 

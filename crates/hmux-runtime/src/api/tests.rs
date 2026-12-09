@@ -868,3 +868,44 @@ fn fs_list_refuses_files_and_missing_paths_and_defaults_to_home() {
     let home = dispatch(&h, "fs_list", json!({"path": ""})).unwrap();
     assert!(home["path"].as_str().unwrap().starts_with('/'));
 }
+
+#[test]
+fn ticket_plan_approve_round_trip() {
+    let h = host_with_board();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "Fix it", "description": "", "acceptance": "", "draft": true}),
+    )
+    .unwrap();
+    let id = t["id"].as_u64().unwrap();
+    let err = dispatch(
+        &h,
+        "ticket_plan_approve",
+        json!({"workspaceId": "p", "id": id}),
+    )
+    .unwrap_err();
+    assert_eq!(err.message, format!("T-{id} has no design yet"));
+}
+
+#[test]
+fn ticket_plan_change_approve_without_change_is_an_error() {
+    let h = host_with_board();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "Fix it", "description": "", "acceptance": "", "draft": true}),
+    )
+    .unwrap();
+    let id = t["id"].as_u64().unwrap();
+    let err = dispatch(
+        &h,
+        "ticket_plan_change_approve",
+        json!({"workspaceId": "p", "id": id}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.message,
+        format!("T-{id} is not waiting on a plan change")
+    );
+}

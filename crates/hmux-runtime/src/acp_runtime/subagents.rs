@@ -477,6 +477,9 @@ impl AcpRuntime {
                     f.push("review");
                 } else if t.is_ticket_agent(agent_id) {
                     f.push("tickets");
+                    if t.has_approved_plan(agent_id) {
+                        f.push("planned");
+                    }
                     if t.is_epic_lead(agent_id) {
                         f.push("epic");
                     } else if t.is_subtask_agent(agent_id) {

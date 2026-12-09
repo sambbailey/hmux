@@ -1,5 +1,7 @@
 //! Default prompt templates for ticket agents. Placeholders use `{{name}}`.
 
+use super::{PlanStep, StepStatus};
+
 pub const DEFAULT_PROMPT: &str = "\
 Your single goal is ticket {{label}}: \"{{title}}\".
 
@@ -12,7 +14,7 @@ Screenshots from the owner (attached to this message as images):{{screenshots}}
 
 Notes from previous attempts or reviewers:
 {{notes}}
-{{planning_block}}
+{{planning_block}}{{plan_block}}
 Rules:
 - Work only in this worktree, on branch {{branch}} (base: {{base_branch}}).
 - Commit as you go, with clear messages.
@@ -27,16 +29,115 @@ Rules:
 
 {{epic_scope}}";
 
-/// The first message to a Backlog ticket's planning chat.
-pub const DEFAULT_PLAN_PROMPT: &str = "\
-You are planning ticket {{label}} (\"{{title}}\") with the owner before any agent starts on it. \
-You are read-only: read the code and run only commands that change nothing.
+/// The first message to a Backlog ticket's planning chat. Adapted from the
+/// superpowers brainstorming and writing-plans skills (MIT, see
+/// `prompts/LICENSE-superpowers`).
+pub const DEFAULT_PLAN_PROMPT: &str = include_str!("prompts/plan_chat.md");
 
-1. Call `plan_ticket_get`, then read the code the ticket touches.
-2. Reply with two lines on what you understood, then ask only the questions that block starting, numbered.
-3. As the owner answers, edit the ticket with `plan_ticket_update` (keep acceptance as a checklist, one `- ` line each) \
-and `plan_add_subtask` when the work splits. Say in one line what you changed; the owner can undo it.
-4. When nothing blocks starting, say so in one line. The agent that starts the ticket gets this chat as notes.";
+/// Rides in a planned ticket's first prompt, before its steps (adapted from
+/// the superpowers executing-plans skill).
+pub const EXECUTE_PLAN_PROMPT: &str = include_str!("prompts/execute_plan.md");
+
+/// Opens the plan section of a planned ticket's reviewer prompt.
+pub const REVIEW_PLAN_PROMPT: &str = include_str!("prompts/review_plan.md");
+
+fn steps_text(steps: &[PlanStep], progress: bool) -> String {
+    let mut out = String::new();
+    for s in steps {
+        out.push_str(&format!("\n{}. {}\n", s.n, s.title));
+        if !s.files.is_empty() {
+            let files = s.files.join(", ");
+            if s.new_files.is_empty() {
+                out.push_str(&format!("   Files: {files}\n"));
+            } else {
+                let new = s.new_files.join(", ");
+                out.push_str(&format!("   Files: {files} (new: {new})\n"));
+            }
+        }
+        out.push_str(&format!("   Change: {}\n   Check: {}\n", s.change, s.check));
+        if progress {
+            let status = match s.status {
+                StepStatus::Todo => "Not marked done",
+                StepStatus::Done => "Marked done",
+                StepStatus::Changed => "Changed with the owner's approval",
+            };
+            out.push_str(&format!("   Status: {status}\n"));
+            if !s.note.is_empty() {
+                out.push_str(&format!("   Agent's note: {}\n", s.note));
+            }
+        }
+    }
+    out
+}
+
+fn design_text(design: &str) -> String {
+    let design = design.trim();
+    if design.is_empty() {
+        String::new()
+    } else {
+        format!("\nDesign the owner agreed:\n{design}\n")
+    }
+}
+
+/// `{{plan_block}}` of an approved ticket's first prompt: how to follow the
+/// plan, the design it came from, and the numbered steps.
+pub fn execute_plan_block(design: &str, steps: &[PlanStep]) -> String {
+    format!(
+        "\n{}{}\nThe plan:\n{}",
+        EXECUTE_PLAN_PROMPT.trim_end(),
+        design_text(design),
+        steps_text(steps, false)
+    )
+}
+
+/// `{{plan_block}}` of an approved epic's lead: the design and every step
+/// grouped by the sub-task that carries it, as context; steps with no
+/// sub-task are the lead's own and come with the execution rules.
+pub fn epic_plan_block(
+    design: &str,
+    steps: &[PlanStep],
+    label_of: &dyn Fn(u32) -> String,
+) -> String {
+    let mut out = format!(
+        "\nThe owner approved a plan for this epic.{}\nYour sub-tasks carry these steps; coordinate, don't execute them yourself.\n",
+        design_text(design)
+    );
+    let mut subs: Vec<u32> = Vec::new();
+    for s in steps {
+        if let Some(id) = s.sub {
+            if !subs.contains(&id) {
+                subs.push(id);
+            }
+        }
+    }
+    for id in subs {
+        let own: Vec<PlanStep> = steps
+            .iter()
+            .filter(|s| s.sub == Some(id))
+            .cloned()
+            .collect();
+        out.push_str(&format!("\n{}:\n{}", label_of(id), steps_text(&own, false)));
+    }
+    let mine: Vec<PlanStep> = steps.iter().filter(|s| s.sub.is_none()).cloned().collect();
+    if !mine.is_empty() {
+        out.push_str(&format!(
+            "\nYour own steps:\n{}\n{}",
+            EXECUTE_PLAN_PROMPT.trim_end(),
+            steps_text(&mine, false)
+        ));
+    }
+    out
+}
+
+/// `{{plan_block}}` of an approved ticket's reviewer prompt: the steps with
+/// the agent's notes on each.
+pub fn review_plan_block(steps: &[PlanStep]) -> String {
+    format!(
+        "\n{}\n\nThe approved plan:\n{}",
+        REVIEW_PLAN_PROMPT.trim_end(),
+        steps_text(steps, true)
+    )
+}
 
 pub const DEFAULT_NUDGE: &str = "\
 You stopped without finishing {{label}}. Continue the work, or call \
@@ -86,7 +187,7 @@ Review the work in this worktree (branch {{branch}}, base: {{base_branch}}): rea
 diff against the base (`git diff {{base_branch}}...HEAD`), read the changed files and \
 their callers, and run `{{check_command}}` if useful. Check the acceptance criteria \
 are met, tests cover the change, and nothing unrelated was touched.
-
+{{plan_block}}
 Finish by calling exactly one of:
 - `review_pass` with a short summary, if the work is good to merge.
 - `review_send_back` with specific, actionable notes, if it needs changes.
@@ -108,7 +209,7 @@ Acceptance criteria:
 
 Sub-tasks:
 {{subtasks}}
-{{planning_block}}
+{{planning_block}}{{plan_block}}
 How this works:
 - The sub-tasks are worked by other agents, each in its own worktree. Never edit a \
 sub-task's worktree.
@@ -220,7 +321,7 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
         "epic_scope" => v.epic_scope.clone(),
         // Only a ticket's first prompt fills these (from its planning chat);
         // everywhere else they render empty rather than as a raw placeholder.
-        "planning" | "planning_block" => v
+        "planning" | "planning_block" | "plan_block" => v
             .extra
             .iter()
             .find(|(k, _)| k == name)
@@ -441,5 +542,143 @@ mod tests {
         v.notes = String::new();
         let out = render(DEFAULT_REBASE, &v);
         assert!(!out.contains("{{") && out.trim_end().ends_with("again."));
+    }
+
+    fn step(n: u32, title: &str) -> super::super::PlanStep {
+        super::super::PlanStep {
+            n,
+            title: title.into(),
+            files: vec!["src/a.rs".into(), "src/b.rs".into()],
+            new_files: vec!["src/b.rs".into()],
+            change: "add the thing".into(),
+            check: "cargo test a".into(),
+            sub: None,
+            status: super::super::StepStatus::Todo,
+            note: String::new(),
+        }
+    }
+
+    #[test]
+    fn plan_prompt_is_built_in() {
+        assert!(!DEFAULT_PLAN_PROMPT.trim().is_empty());
+        assert!(DEFAULT_PLAN_PROMPT.contains("plan_save_steps"));
+        assert!(DEFAULT_PLAN_PROMPT.contains("plan_save_design"));
+        assert!(DEFAULT_PLAN_PROMPT.contains("plan_ticket_get"));
+        assert!(DEFAULT_PLAN_PROMPT.contains("press Approve"));
+        for banned in [
+            "docs/superpowers",
+            "superpowers",
+            "subagent",
+            "human partner",
+        ] {
+            assert!(!DEFAULT_PLAN_PROMPT.contains(banned), "{banned}");
+        }
+    }
+
+    #[test]
+    fn executor_and_reviewer_prompts_name_their_tools() {
+        for banned in ["superpowers", "subagent", "human partner", "worktree"] {
+            assert!(!EXECUTE_PLAN_PROMPT.contains(banned), "{banned}");
+            assert!(!REVIEW_PLAN_PROMPT.contains(banned), "{banned}");
+        }
+        assert!(EXECUTE_PLAN_PROMPT.contains("ticket_step_done"));
+        assert!(EXECUTE_PLAN_PROMPT.contains("ticket_plan_change"));
+        assert!(REVIEW_PLAN_PROMPT.contains("review_raise_ticket"));
+    }
+
+    #[test]
+    fn ticket_prompt_has_plan_block_when_approved() {
+        let mut v = vars();
+        let block = execute_plan_block("Do it small.", &[step(1, "Add a"), step(2, "Wire b")]);
+        v.extra.push(("plan_block".into(), block));
+        let out = render(DEFAULT_PROMPT, &v);
+        assert!(
+            out.contains("1. Add a") && out.contains("2. Wire b"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Files: src/a.rs, src/b.rs (new: src/b.rs)"),
+            "{out}"
+        );
+        assert!(out.contains("Check: cargo test a"), "{out}");
+        assert!(out.contains("Do it small."), "{out}");
+        assert!(out.contains("ticket_step_done"), "{out}");
+        assert!(!out.contains("Planning chat with the owner"), "{out}");
+        assert!(!out.contains("{{"), "{out}");
+    }
+
+    #[test]
+    fn ticket_prompt_without_plan_is_unchanged() {
+        let out = render(DEFAULT_PROMPT, &vars());
+        assert!(
+            !out.contains("ticket_step_done") && !out.contains("{{"),
+            "{out}"
+        );
+        assert!(out.contains("Notes from previous attempts or reviewers:"));
+        assert!(!out.contains("{{plan_block}}"));
+    }
+
+    #[test]
+    fn reviewer_prompt_has_plan_steps() {
+        let mut done = step(1, "Add a");
+        done.status = super::super::StepStatus::Done;
+        done.note = "used a helper".into();
+        let mut v = vars();
+        v.extra.push((
+            "plan_block".into(),
+            review_plan_block(&[done, step(2, "Wire b")]),
+        ));
+        let out = render(DEFAULT_REVIEWER, &v);
+        assert!(out.contains("step by step"), "{out}");
+        assert!(
+            out.contains("1. Add a") && out.contains("2. Wire b"),
+            "{out}"
+        );
+        assert!(out.contains("Agent's note: used a helper"), "{out}");
+        assert!(out.contains("Not marked done"), "{out}");
+        assert!(!render(DEFAULT_REVIEWER, &vars()).contains("step by step"));
+    }
+
+    #[test]
+    fn license_file_present() {
+        let l = include_str!("prompts/LICENSE-superpowers");
+        assert!(l.contains("Jesse Vincent") && l.contains("MIT License"));
+    }
+    #[test]
+    fn epic_plan_block_groups_steps_by_sub_task() {
+        let steps = [step(1, "Part"), {
+            let mut s = step(2, "Own");
+            s.sub = None;
+            s
+        }];
+        let mut steps = steps;
+        steps[0].sub = Some(5);
+        let out = epic_plan_block("Design!", &steps, &|id| format!("T-1.{id}"));
+        assert!(
+            out.contains("Design!") && out.contains("coordinate, don't execute"),
+            "{out}"
+        );
+        assert!(out.contains("T-1.5") && out.contains("1. Part"), "{out}");
+        assert!(
+            out.contains("Your own steps") && out.contains("2. Own"),
+            "{out}"
+        );
+        assert!(out.contains("ticket_step_done"), "{out}");
+        let none = epic_plan_block("", &[steps[0].clone()], &|id| format!("T-1.{id}"));
+        assert!(
+            !none.contains("Your own steps") && !none.contains("ticket_step_done"),
+            "{none}"
+        );
+    }
+
+    #[test]
+    fn execute_prompt_routes_rework_through_plan_change() {
+        assert!(!EXECUTE_PLAN_PROMPT.contains("Revisit"));
+    }
+
+    #[test]
+    fn plan_prompt_keeps_the_how_and_shortcut_rules() {
+        assert!(DEFAULT_PLAN_PROMPT.contains("one sensible way"));
+        assert!(DEFAULT_PLAN_PROMPT.contains("How it gets made"));
     }
 }

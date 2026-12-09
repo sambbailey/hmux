@@ -15,13 +15,15 @@ use super::machine::{
     block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_CONFLICT, SUB_MERGING, SUB_READY,
     SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
-use super::{CreatedBy, NewTicket, Run, Ticket, TicketKind, TicketState};
+use super::plan::{ground_steps, StepInput};
+use super::{CreatedBy, NewTicket, PlanChange, Run, StepStatus, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::TicketTools;
 use crate::eventlog;
 
 const SUBMIT_WAIT_SLACK: Duration = Duration::from_secs(60);
 const SUBMIT_PENDING_TEXT: &str = "Still running checks; you'll be told the result.";
 const MERGE_PENDING_TEXT: &str = "Still merging; you'll be told the result.";
+const NO_PLAN_TEXT: &str = "This ticket has no approved plan.";
 const ASK_TIMEOUT_TEXT: &str = "No answer yet. End your turn; the answer will arrive as a message.";
 
 fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
@@ -107,6 +109,19 @@ impl TicketEngine {
         )
     }
 
+    /// Drop an open plan-change request: the step stays as it was.
+    pub(super) fn clear_plan_change(&self, project: &str, id: u32) -> Result<()> {
+        self.with_db(|db| {
+            if db
+                .ticket(project, id)?
+                .is_some_and(|t| t.plan_change.is_some())
+            {
+                db.set_plan_change(project, id, None)?;
+            }
+            Ok(())
+        })
+    }
+
     fn tool(&self, run: &Run, tool: &str, args: &Value) -> Result<String, String> {
         match tool {
             "ticket_get" => self.tool_get(run),
@@ -114,6 +129,11 @@ impl TicketEngine {
             "ticket_ask" => self.tool_ask(run, arg(args, "question")),
             "ticket_submit_for_review" => self.tool_submit(run, arg(args, "summary")),
             "ticket_create" => self.tool_create(run, args),
+            "ticket_step_done" | "ticket_plan_change" if !self.plan_approved(run) => {
+                Err(NO_PLAN_TEXT.into())
+            }
+            "ticket_step_done" => self.tool_step_done(run, args),
+            "ticket_plan_change" => self.tool_plan_change(run, args),
             other => Err(format!("unknown tool {other}")),
         }
     }
@@ -390,6 +410,11 @@ impl TicketEngine {
                     cfg.max_created_per_run
                 )));
             }
+            // An approved epic builds only what its plan covers: a sub-task the
+            // lead adds has no steps, so it waits parked for the owner.
+            let approved = db
+                .ticket(project, id)?
+                .is_some_and(|e| e.plan_approved_ms.is_some());
             let t = db.create_ticket(
                 project,
                 NewTicket {
@@ -397,7 +422,7 @@ impl TicketEngine {
                     description: arg(args, "description").trim().to_string(),
                     acceptance: arg(args, "acceptance").trim().to_string(),
                     created_by: CreatedBy::Ticket(id),
-                    proposed: false,
+                    proposed: approved,
                     screenshots: Vec::new(),
                     starts_after: after,
                     kind: TicketKind::Task,
@@ -407,7 +432,14 @@ impl TicketEngine {
             )?;
             r.created_count += 1;
             db.update_run(&r)?;
-            Ok::<_, anyhow::Error>(Ok(t.label()))
+            Ok::<_, anyhow::Error>(Ok(if approved {
+                format!(
+                    "{} (parked: this epic follows an approved plan, so the owner must plan and approve it before it starts)",
+                    t.label()
+                )
+            } else {
+                t.label()
+            }))
         });
         let label = created.map_err(|e| e.to_string())??;
         self.after(project);
@@ -634,6 +666,135 @@ impl TicketEngine {
         .map_err(|e| e.to_string())?;
         self.host().board_changed(project);
         Ok("Noted.".into())
+    }
+
+    fn plan_approved(&self, run: &Run) -> bool {
+        self.with_db(|db| db.ticket(&run.project_id, run.ticket_id))
+            .ok()
+            .flatten()
+            .is_some_and(|t| t.plan_approved_ms.is_some())
+    }
+
+    fn tool_step_done(&self, run: &Run, args: &Value) -> Result<String, String> {
+        let (project, id) = (run.project_id.as_str(), run.ticket_id);
+        let n = args.get("n").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let note = arg(args, "note").trim().to_string();
+        let now = self.host().now_ms();
+        let progress = self
+            .with_db(|db| {
+                let t = db
+                    .ticket(project, id)?
+                    .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+                let mut plan = t.plan.clone();
+                let Some(i) = plan.iter().position(|s| s.n == n) else {
+                    return Err(anyhow!("no step {n}; the plan has {} steps", plan.len()));
+                };
+                let done_before = plan[i].status == StepStatus::Done;
+                plan[i].status = StepStatus::Done;
+                if !done_before {
+                    plan[i].note = note.clone();
+                }
+                let done = plan.iter().filter(|s| s.status == StepStatus::Done).count();
+                let text = format!("step {done}/{}: {}", plan.len(), plan[i].title);
+                if done_before {
+                    return Ok(text);
+                }
+                db.set_plan(project, id, &plan)?;
+                db.transition(project, id, |t| {
+                    t.progress = Some(text.clone());
+                    t.updated_ms = now;
+                    Ok(vec![(
+                        "step_done".to_string(),
+                        json!({"n": n, "note": note}),
+                    )])
+                })?;
+                Ok(text)
+            })
+            .map_err(|e| e.to_string())?;
+        self.host().board_changed(project);
+        Ok(format!("Recorded. Progress: {progress}"))
+    }
+
+    fn tool_plan_change(&self, run: &Run, args: &Value) -> Result<String, String> {
+        let (project, id) = (run.project_id.as_str(), run.ticket_id);
+        let n = args.get("n").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let reason = arg(args, "reason").trim().to_string();
+        if reason.is_empty() {
+            return Err("ticket_plan_change needs a reason".into());
+        }
+        if lock(&self.inner.signal.0).asks.contains_key(&run.id) {
+            return Err("You already have a question open.".into());
+        }
+        let strings = |k: &str| -> Option<Vec<String>> {
+            args.get(k).and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+        };
+        let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+        let t = self
+            .with_db(|db| db.ticket(project, id))
+            .map_err(|e| e.to_string())?
+            .ok_or("no such ticket")?;
+        let before = t
+            .plan
+            .iter()
+            .find(|s| s.n == n)
+            .cloned()
+            .ok_or_else(|| format!("no step {n}; the plan has {} steps", t.plan.len()))?;
+        let mut after = before.clone();
+        if let Some(v) = text("title") {
+            after.title = v;
+        }
+        if let Some(v) = strings("files") {
+            after.files = v;
+        }
+        if let Some(v) = strings("new_files") {
+            after.new_files = v;
+        }
+        if let Some(v) = text("change") {
+            after.change = v;
+        }
+        if let Some(v) = text("check") {
+            after.check = v;
+        }
+        after.note = reason.clone();
+        let input = StepInput {
+            title: after.title.clone(),
+            files: after.files.clone(),
+            new_files: after.new_files.clone(),
+            change: after.change.clone(),
+            check: after.check.clone(),
+            sub: after.sub,
+        };
+        ground_steps(&run.worktree_path, &[input]).map_err(|e| {
+            // The lone step is numbered 1 there; name the real one.
+            e.to_string().replacen("step 1:", &format!("step {n}:"), 1)
+        })?;
+        let change = PlanChange {
+            n,
+            reason: reason.clone(),
+            after: after.clone(),
+        };
+        let payload = json!({"n": n, "reason": reason, "before": before, "after": after});
+        let now = self.host().now_ms();
+        self.with_db(|db| {
+            db.set_plan_change(project, id, Some(&change))?;
+            db.transition(project, id, |t| {
+                t.updated_ms = now;
+                Ok(vec![("plan_change".to_string(), payload)])
+            })
+            .map(|_| ())
+        })
+        .map_err(|e| e.to_string())?;
+        self.host().board_changed(project);
+        let res = self.tool_ask(run, &format!("Plan change for step {n}: {reason}"));
+        if res.is_err() {
+            let _ = self.clear_plan_change(project, id);
+        }
+        res
     }
 
     fn tool_create(&self, run: &Run, args: &Value) -> Result<String, String> {
@@ -923,7 +1084,9 @@ impl TicketTools for TicketEngine {
     }
 
     fn plan_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
-        use super::plan::{plan_add_subtask, plan_ticket_update};
+        use super::plan::{
+            plan_add_subtask, plan_save_design, plan_save_steps, plan_ticket_update, StepInput,
+        };
         // The ticket always comes from the store: any id in `args` is ignored.
         let (project, id) = match self.with_db(|db| db.plan_by_agent(agent_id)) {
             Ok(Some(p)) => p,
@@ -955,6 +1118,30 @@ impl TicketTools for TicketEngine {
                         out.push_str(&format!("- {} {}\n", k.label(), k.title));
                     }
                 }
+                if !t.design.is_empty() {
+                    out.push_str(&format!("\nDesign:\n{}\n", t.design));
+                }
+                if !t.plan.is_empty() {
+                    out.push_str("\nPlan steps:\n");
+                    for st in &t.plan {
+                        match st.sub {
+                            Some(sub) => {
+                                out.push_str(&format!("{}. [T-{sub}] {}\n", st.n, st.title))
+                            }
+                            None => out.push_str(&format!("{}. {}\n", st.n, st.title)),
+                        }
+                        if !st.files.is_empty() {
+                            out.push_str(&format!("   Files: {}\n", st.files.join(", ")));
+                        }
+                        if !st.new_files.is_empty() {
+                            out.push_str(&format!("   New: {}\n", st.new_files.join(", ")));
+                        }
+                        out.push_str(&format!(
+                            "   Change: {}\n   Check: {}\n",
+                            st.change, st.check
+                        ));
+                    }
+                }
                 Ok(out)
             }
             "plan_ticket_update" => plan_ticket_update(
@@ -977,6 +1164,25 @@ impl TicketTools for TicketEngine {
             )
             .map(|(sub, ev)| format!("Added sub-task T-{sub} under T-{id}.{}", undo(ev)))
             .map_err(|e| e.to_string()),
+            "plan_save_design" => {
+                let Some(markdown) = s("markdown") else {
+                    return Err("plan_save_design needs markdown".into());
+                };
+                plan_save_design(self, &project, id, markdown)
+                    .map(|ev| format!("Saved the design for T-{id}.{}", undo(ev)))
+                    .map_err(|e| e.to_string())
+            }
+            "plan_save_steps" => {
+                let steps: Vec<StepInput> =
+                    serde_json::from_value(args.get("steps").cloned().unwrap_or(Value::Null))
+                        .map_err(|e| {
+                            format!("steps must be a list of {{title, files, change, check}}: {e}")
+                        })?;
+                let n = steps.len();
+                plan_save_steps(self, &project, id, steps)
+                    .map(|ev| format!("Saved {n} plan steps for T-{id}.{}", undo(ev)))
+                    .map_err(|e| e.to_string())
+            }
             other => Err(format!("unknown tool {other}")),
         }
     }
@@ -1010,6 +1216,10 @@ impl TicketTools for TicketEngine {
             ));
         }
         res
+    }
+
+    fn has_approved_plan(&self, agent_id: &str) -> bool {
+        matches!(self.with_db(|db| db.run_by_agent(agent_id)), Ok(Some(r)) if self.plan_approved(&r))
     }
 
     fn is_epic_lead(&self, agent_id: &str) -> bool {

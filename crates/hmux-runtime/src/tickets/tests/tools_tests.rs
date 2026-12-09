@@ -1729,6 +1729,17 @@ mod planning {
     }
 
     #[test]
+    fn planner_tab_uses_planner_model() {
+        let Some(e) = backlog_env() else { return };
+        ticket_plan_open(&e.eng, P, 1).unwrap();
+        let picks = e.host.calls().into_iter().find_map(|c| match c {
+            HostCall::CreatePlannerTab { model, effort, .. } => Some((model, effort)),
+            _ => None,
+        });
+        assert_eq!(picks, Some((Some("claude-opus-5-5".to_string()), None)));
+    }
+
+    #[test]
     fn plan_open_resumes_a_disconnected_planner_instead_of_replacing_it() {
         let Some(e) = backlog_env() else { return };
         let a = ticket_plan_open(&e.eng, P, 1).unwrap();
@@ -1820,5 +1831,412 @@ mod planning {
             !text.contains("Planning chat") && !text.contains("{{planning"),
             "{text}"
         );
+    }
+}
+
+// ---- plan-first: agents follow the approved plan ----
+
+fn step(n: u32, title: &str) -> crate::tickets::PlanStep {
+    crate::tickets::PlanStep {
+        n,
+        title: title.into(),
+        files: vec!["a.txt".into()],
+        new_files: vec![],
+        change: "edit it".into(),
+        check: "cat a.txt".into(),
+        sub: None,
+        status: crate::tickets::StepStatus::Todo,
+        note: String::new(),
+    }
+}
+
+/// T-1 in progress with a two-step plan the owner approved.
+fn approved(e: &Env) {
+    wait_until("in progress", || {
+        ticket(e, 1).state == TicketState::InProgress
+    });
+    e.eng
+        .with_db(|db| {
+            db.set_plan(P, 1, &[step(1, "First"), step(2, "Second")])?;
+            db.transition(P, 1, |t| {
+                t.plan_approved_ms = Some(5);
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+}
+
+fn event_kinds(e: &Env) -> Vec<String> {
+    e.eng
+        .with_db(|db| db.events(P, 1))
+        .unwrap()
+        .into_iter()
+        .map(|ev| ev.kind)
+        .collect()
+}
+
+#[test]
+fn plan_tools_refused_without_approved_plan() {
+    let Some(e) = env(json!({})) else { return };
+    wait_until("in progress", || {
+        ticket(&e, 1).state == TicketState::InProgress
+    });
+    for t in ["ticket_step_done", "ticket_plan_change"] {
+        let err = call(&e, t, json!({"n": 1, "note": "x", "reason": "y"})).unwrap_err();
+        assert_eq!(err, "This ticket has no approved plan.");
+    }
+}
+
+#[test]
+fn step_done_marks_and_reports_progress() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    call(&e, "ticket_step_done", json!({"n": 1, "note": "did it"})).unwrap();
+    let t = ticket(&e, 1);
+    assert_eq!(t.plan[0].status, crate::tickets::StepStatus::Done);
+    assert_eq!(t.plan[0].note, "did it");
+    assert_eq!(t.plan[1].status, crate::tickets::StepStatus::Todo);
+    assert_eq!(t.progress.as_deref(), Some("step 1/2: First"));
+    let ev = e
+        .eng
+        .with_db(|db| db.events(P, 1))
+        .unwrap()
+        .into_iter()
+        .find(|ev| ev.kind == "step_done")
+        .unwrap();
+    assert_eq!(ev.payload, json!({"n": 1, "note": "did it"}));
+}
+
+#[test]
+fn step_done_twice_is_idempotent() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    call(&e, "ticket_step_done", json!({"n": 1, "note": "first"})).unwrap();
+    call(&e, "ticket_step_done", json!({"n": 1, "note": "again"})).unwrap();
+    let t = ticket(&e, 1);
+    assert_eq!(t.plan[0].note, "first");
+    assert_eq!(t.progress.as_deref(), Some("step 1/2: First"));
+    let n = event_kinds(&e).iter().filter(|k| *k == "step_done").count();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn step_done_out_of_range() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let err = call(&e, "ticket_step_done", json!({"n": 3, "note": "x"})).unwrap_err();
+    assert_eq!(err, "no step 3; the plan has 2 steps");
+}
+
+fn spawn_change(e: &Env, args: Value) -> std::thread::JoinHandle<Result<String, String>> {
+    let eng = e.eng.clone();
+    std::thread::spawn(move || eng.call(AGENT, "ticket_plan_change", &args))
+}
+
+#[test]
+fn plan_change_blocks_with_question() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let h = spawn_change(
+        &e,
+        json!({"n": 2, "reason": "no such API", "title": "Second, differently", "change": "use b"}),
+    );
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    let t = ticket(&e, 1);
+    assert!(t
+        .blocked_reason
+        .unwrap()
+        .contains("Plan change for step 2: no such API"));
+    let c = t.plan_change.unwrap();
+    assert_eq!((c.n, c.reason.as_str()), (2, "no such API"));
+    assert_eq!(c.after.title, "Second, differently");
+    assert_eq!(c.after.files, vec!["a.txt".to_string()]);
+    // The plan itself is untouched until the owner approves.
+    assert_eq!(t.plan[1].title, "Second");
+    let ev = e
+        .eng
+        .with_db(|db| db.events(P, 1))
+        .unwrap()
+        .into_iter()
+        .find(|ev| ev.kind == "plan_change")
+        .unwrap();
+    assert_eq!(ev.payload["before"]["title"], "Second");
+    assert_eq!(ev.payload["after"]["title"], "Second, differently");
+    e.eng.answer(P, 1, "no").unwrap();
+    assert_eq!(h.join().unwrap().unwrap(), "no");
+}
+
+#[test]
+fn plan_change_grounds_against_the_worktree() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let err = call(
+        &e,
+        "ticket_plan_change",
+        json!({"n": 2, "reason": "r", "files": ["nope.rs"]}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "step 2: nope.rs does not exist in the project; read the code and use a real path, or mark it new"
+    );
+    assert!(ticket(&e, 1).plan_change.is_none());
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn plan_change_approve_edits_step_and_answers() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let h = spawn_change(
+        &e,
+        json!({"n": 2, "reason": "r", "title": "Second v2", "check": "ls"}),
+    );
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    crate::tickets::commands::ticket_plan_change_approve(&e.eng, P, 1).unwrap();
+    assert_eq!(
+        h.join().unwrap().unwrap(),
+        "Plan change approved: step 2 is now \"Second v2\". Carry on from step 2."
+    );
+    let t = ticket(&e, 1);
+    assert_eq!(t.state, TicketState::InProgress);
+    assert!(t.plan_change.is_none());
+    assert_eq!(t.plan[1].title, "Second v2");
+    assert_eq!(t.plan[1].check, "ls");
+    assert_eq!(t.plan[1].status, crate::tickets::StepStatus::Changed);
+    assert_eq!(t.plan[0].title, "First");
+    assert!(event_kinds(&e).contains(&"plan_change_approved".to_string()));
+}
+
+#[test]
+fn answer_clears_plan_change_without_editing() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let h = spawn_change(&e, json!({"n": 1, "reason": "r", "title": "Other"}));
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    e.eng.answer(P, 1, "keep it").unwrap();
+    assert_eq!(h.join().unwrap().unwrap(), "keep it");
+    let t = ticket(&e, 1);
+    assert!(t.plan_change.is_none());
+    assert_eq!(t.plan[0].title, "First");
+    assert_eq!(t.plan[0].status, crate::tickets::StepStatus::Todo);
+}
+
+fn blocked_on_change(e: &Env, args: Value) -> std::thread::JoinHandle<Result<String, String>> {
+    approved(e);
+    let h = spawn_change(e, args);
+    wait_until("blocked on ask", || {
+        ticket(e, 1).state == TicketState::Blocked
+    });
+    h
+}
+
+#[test]
+fn plan_change_approve_when_not_blocked_edits_nothing() {
+    let Some(e) = env(json!({})) else { return };
+    let h = blocked_on_change(&e, json!({"n": 2, "reason": "r", "title": "Second v2"}));
+    // The owner resumes instead: the ticket moves on and the request is dropped.
+    e.eng.input(P, 1, Input::Resume { note: None }).unwrap();
+    let _ = h.join();
+    assert!(ticket(&e, 1).plan_change.is_none());
+    let err = crate::tickets::commands::ticket_plan_change_approve(&e.eng, P, 1).unwrap_err();
+    assert_eq!(err.to_string(), "T-1 is not waiting on a plan change");
+    assert_eq!(ticket(&e, 1).plan[1].title, "Second");
+    assert!(!event_kinds(&e).contains(&"plan_change_approved".to_string()));
+}
+
+#[test]
+fn stale_plan_change_cannot_be_approved() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    // A request left over in storage while the ticket works on.
+    let c = crate::tickets::PlanChange {
+        n: 2,
+        reason: "r".into(),
+        after: step(2, "Stale"),
+    };
+    e.eng
+        .with_db(|db| db.set_plan_change(P, 1, Some(&c)))
+        .unwrap();
+    let err = crate::tickets::commands::ticket_plan_change_approve(&e.eng, P, 1).unwrap_err();
+    assert_eq!(err.to_string(), "T-1 is not waiting on a plan change");
+    assert_eq!(ticket(&e, 1).plan[1].title, "Second");
+}
+
+#[test]
+fn plan_change_approve_after_reply_errors() {
+    let Some(e) = env(json!({})) else { return };
+    let h = blocked_on_change(&e, json!({"n": 2, "reason": "r", "title": "Second v2"}));
+    e.eng.answer(P, 1, "keep it").unwrap();
+    assert_eq!(h.join().unwrap().unwrap(), "keep it");
+    assert!(crate::tickets::commands::ticket_plan_change_approve(&e.eng, P, 1).is_err());
+    assert_eq!(ticket(&e, 1).plan[1].title, "Second");
+}
+
+#[test]
+fn plan_change_out_of_range() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let err = call(&e, "ticket_plan_change", json!({"n": 5, "reason": "r"})).unwrap_err();
+    assert_eq!(err, "no step 5; the plan has 2 steps");
+    assert!(ticket(&e, 1).plan_change.is_none());
+}
+
+#[test]
+fn new_proposal_right_after_an_answer_survives() {
+    let Some(e) = env(json!({})) else { return };
+    let h = blocked_on_change(&e, json!({"n": 1, "reason": "r1", "title": "One"}));
+    e.eng.answer(P, 1, "no").unwrap();
+    h.join().unwrap().unwrap();
+    // The agent proposes again at once.
+    let h2 = spawn_change(&e, json!({"n": 2, "reason": "r2", "title": "Two"}));
+    wait_until("blocked on second ask", || {
+        let t = ticket(&e, 1);
+        t.state == TicketState::Blocked && t.plan_change.as_ref().is_some_and(|c| c.n == 2)
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(ticket(&e, 1).plan_change.unwrap().after.title, "Two");
+    crate::tickets::commands::ticket_plan_change_approve(&e.eng, P, 1).unwrap();
+    h2.join().unwrap().unwrap();
+    assert_eq!(ticket(&e, 1).plan[1].title, "Two");
+}
+
+fn plan_step(n: u32, title: &str, sub: Option<u32>) -> crate::tickets::PlanStep {
+    crate::tickets::PlanStep {
+        n,
+        title: title.into(),
+        files: vec!["src/a.rs".into()],
+        new_files: Vec::new(),
+        change: "change it".into(),
+        check: "cargo test".into(),
+        sub,
+        status: crate::tickets::StepStatus::Todo,
+        note: String::new(),
+    }
+}
+
+fn approve_with_steps(e: &Env, id: u32, design: &str, steps: Vec<crate::tickets::PlanStep>) {
+    e.eng
+        .with_db(|db| {
+            db.set_design(P, id, design)?;
+            db.set_plan(P, id, &steps)?;
+            db.transition(P, id, |t| {
+                t.plan_approved_ms = Some(1);
+                Ok(Vec::new())
+            })
+        })
+        .unwrap();
+}
+
+#[test]
+fn approved_epic_lead_gets_design_and_grouped_steps_not_the_chat() {
+    let Some(e) = env_with(json!({"max_concurrent": 3}), false) else {
+        return;
+    };
+    let mut epic = new_ticket("Big", true, None);
+    epic.kind = TicketKind::Epic;
+    e.eng.create(P, epic).unwrap();
+    e.eng
+        .create(P, new_ticket("Part A", false, Some(1)))
+        .unwrap();
+    approve_with_steps(
+        &e,
+        1,
+        "One thing, two parts.",
+        vec![
+            plan_step(1, "Build part A", Some(2)),
+            plan_step(2, "Glue it together", None),
+        ],
+    );
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    let lead = prompts(&e)
+        .into_iter()
+        .find(|p| p.contains("You are the lead of epic"))
+        .expect("lead prompt");
+    assert!(lead.contains("One thing, two parts."), "{lead}");
+    assert!(
+        lead.contains("T-1.1") && lead.contains("1. Build part A"),
+        "{lead}"
+    );
+    assert!(lead.contains("coordinate, don't execute"), "{lead}");
+    assert!(
+        lead.contains("Your own steps") && lead.contains("2. Glue it together"),
+        "{lead}"
+    );
+    assert!(lead.contains("ticket_step_done"), "{lead}");
+    assert!(!lead.contains("Planning chat with the owner"), "{lead}");
+}
+
+#[test]
+fn reviewer_with_custom_template_gets_the_plan_appended() {
+    let Some(e) = epic_env(json!({
+        "max_concurrent": 3,
+        "reviewer_enabled": true,
+        "check_command": "true",
+        "reviewer_prompt": "Review {{label}} please.",
+    })) else {
+        return;
+    };
+    approve_with_steps(&e, 2, "d", vec![plan_step(1, "Build part A", None)]);
+    submit_subtask(&e, 2);
+    let p = prompts(&e)
+        .into_iter()
+        .find(|p| p.starts_with("Review T-1.1 please."))
+        .expect("reviewer prompt");
+    assert!(p.contains("1. Build part A"), "{p}");
+    assert!(p.contains("Not marked done"), "{p}");
+}
+
+#[test]
+fn epic_add_subtask_in_an_approved_epic_is_parked() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.plan_approved_ms = Some(1);
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    let out = ecall(&e, "epic_add_subtask", json!({"title": "Extra"})).unwrap();
+    assert!(out.starts_with("T-1.3"), "{out}");
+    assert!(out.contains("owner must plan and approve"), "{out}");
+    let t = ticket(&e, 4);
+    assert!(t.proposed, "parked, so the scheduler never starts it");
+    assert_eq!(t.state, TicketState::Backlog);
+}
+
+mod plan_open_race {
+    use super::*;
+    use crate::tickets::plan::ticket_plan_open;
+
+    #[test]
+    fn concurrent_opens_share_one_planner() {
+        let Some(e) = env_with(json!({"auto_start": false}), true) else {
+            return;
+        };
+        let agents: Vec<String> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..4)
+                .map(|_| s.spawn(|| ticket_plan_open(&e.eng, P, 1).unwrap()))
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(agents.iter().all(|a| a == &agents[0]), "{agents:?}");
+        let tabs = e
+            .host
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, HostCall::CreatePlannerTab { .. }))
+            .count();
+        assert_eq!(tabs, 1);
     }
 }

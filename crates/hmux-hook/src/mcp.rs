@@ -69,6 +69,34 @@ fn team_tools() -> Vec<Value> {
     ]
 }
 
+/// The tools an agent building from an approved plan gets (feature `planned`).
+fn planned_tools() -> Vec<Value> {
+    let paths = |d: &str| json!({"type": "array", "items": {"type": "string"}, "description": d});
+    vec![
+        json!({
+            "name": "ticket_step_done",
+            "description": "Mark a plan step done once its check passes. Call it after each step, in order.",
+            "inputSchema": {"type": "object", "properties": {
+                "n": {"type": "integer", "description": "The step's number."},
+                "note": {"type": "string", "description": "One line on what you did and how you checked it."}
+            }, "required": ["n", "note"]}
+        }),
+        json!({
+            "name": "ticket_plan_change",
+            "description": "The plan cannot be followed as written for step n. Propose the changed step with the reason and wait for the owner. Only the fields you pass change. Paths must exist in your worktree, or be listed in new_files. If no answer comes in time, end your turn; the answer arrives later as a message.",
+            "inputSchema": {"type": "object", "properties": {
+                "n": {"type": "integer", "description": "The step's number."},
+                "reason": {"type": "string", "description": "Why the step must change."},
+                "title": {"type": "string", "description": "The new title (optional)."},
+                "files": paths("The step's files, project-relative (optional)."),
+                "new_files": paths("The files the step creates (optional)."),
+                "change": {"type": "string", "description": "The new description of the change (optional)."},
+                "check": {"type": "string", "description": "The new check (optional)."}
+            }, "required": ["n", "reason"]}
+        }),
+    ]
+}
+
 /// The ticket tools a lead working a board ticket gets (feature `tickets`).
 fn ticket_tools() -> Vec<Value> {
     vec![
@@ -197,6 +225,31 @@ fn plan_tools() -> Vec<Value> {
                 "description": {"type": "string", "description": "What the sub-task does (optional)."},
                 "acceptance": {"type": "string", "description": "How to tell it is done (optional)."}
             }, "required": ["title"]}
+        }),
+        json!({
+            "name": "plan_save_design",
+            "description": "Save the agreed design to the ticket (replaces it). Call only after the owner agreed it in chat. The owner can undo it.",
+            "inputSchema": {"type": "object", "properties": {
+                "markdown": {"type": "string", "description": "The whole design (markdown)."}
+            }, "required": ["markdown"]}
+        }),
+        json!({
+            "name": "plan_save_steps",
+            "description": "Save the whole implementation plan (replaces it). Every path must be one you read, relative to the project; list files the step creates in new_files. sub is the id of a sub-task you added with plan_add_subtask.",
+            "inputSchema": {"type": "object", "properties": {
+                "steps": {"type": "array", "description": "The steps, in order.", "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "description": "A short title."},
+                        "files": {"type": "array", "items": {"type": "string"}, "description": "Every file the step reads or changes, relative to the project."},
+                        "new_files": {"type": "array", "items": {"type": "string"}, "description": "The files in `files` that the step creates (optional)."},
+                        "change": {"type": "string", "description": "What to change."},
+                        "check": {"type": "string", "description": "How to tell the step is done."},
+                        "sub": {"type": "integer", "description": "The sub-task this step belongs to (optional)."}
+                    },
+                    "required": ["title", "files", "change", "check"]
+                }}
+            }, "required": ["steps"]}
         }),
     ]
 }
@@ -404,6 +457,9 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     }
     if has("tickets") {
         tools.extend(ticket_tools());
+        if has("planned") {
+            tools.extend(planned_tools());
+        }
     }
     if has("epic") {
         tools.extend(epic_tools());
@@ -670,6 +726,21 @@ mod tests {
     }
 
     #[test]
+    fn plan_tools_hidden_without_approved_plan() {
+        const PLANNED: [&str; 2] = ["ticket_step_done", "ticket_plan_change"];
+        let with = listed("lead", "tickets,planned");
+        for n in PLANNED {
+            assert!(names(&with).contains(&n), "{n}");
+        }
+        for f in ["tickets", "", "planned"] {
+            let t = listed("lead", f);
+            for n in PLANNED {
+                assert!(!names(&t).contains(&n), "{n} listed for {f:?}");
+            }
+        }
+    }
+
+    #[test]
     fn epic_tools_only_with_feature() {
         const EPIC: [&str; 7] = [
             "epic_overview",
@@ -739,13 +810,43 @@ mod tests {
 
     #[test]
     fn plan_feature_lists_only_plan_tools() {
-        let want = ["plan_ticket_get", "plan_ticket_update", "plan_add_subtask"];
+        let want = [
+            "plan_ticket_get",
+            "plan_ticket_update",
+            "plan_add_subtask",
+            "plan_save_design",
+            "plan_save_steps",
+        ];
         assert_eq!(names(&listed("lead", "plan")), want);
         // A planner never gets more, whatever else is switched on.
         assert_eq!(
             names(&listed("lead", "plan,tickets,board,teams,epic")),
             want
         );
+    }
+
+    #[test]
+    fn tools_for_plan_lists_save_tools() {
+        let t = listed("lead", "plan");
+        assert_eq!(
+            names(&t),
+            [
+                "plan_ticket_get",
+                "plan_ticket_update",
+                "plan_add_subtask",
+                "plan_save_design",
+                "plan_save_steps"
+            ]
+        );
+        let steps = t.iter().find(|t| t["name"] == "plan_save_steps").unwrap();
+        assert_eq!(steps["inputSchema"]["required"], json!(["steps"]));
+        let item = &steps["inputSchema"]["properties"]["steps"]["items"];
+        assert_eq!(
+            item["required"],
+            json!(["title", "files", "change", "check"])
+        );
+        let design = t.iter().find(|t| t["name"] == "plan_save_design").unwrap();
+        assert_eq!(design["inputSchema"]["required"], json!(["markdown"]));
     }
 
     #[test]

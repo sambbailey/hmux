@@ -104,6 +104,16 @@ pub fn ticket_plan_open<H: Host>(host: &H, a: TicketArgs) -> Result<String, Stri
     crate::tickets::plan::ticket_plan_open(engine(host)?, &a.workspace_id, a.id).map_err(msg)
 }
 
+/// Approve the plan and start the ticket; `null` when started, else the queue message.
+pub fn ticket_plan_approve<H: Host>(host: &H, a: TicketArgs) -> Result<Option<String>, String> {
+    crate::tickets::plan::ticket_plan_approve(engine(host)?, &a.workspace_id, a.id)
+        .map(|o| match o {
+            StartOutcome::Started => None,
+            StartOutcome::Queued(m) => Some(m),
+        })
+        .map_err(msg)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketPlanUndoArgs {
@@ -157,6 +167,11 @@ pub struct TicketAnswerArgs {
     pub workspace_id: String,
     pub id: u32,
     pub text: String,
+}
+
+/// Approve the agent's open plan change; its `ticket_plan_change` call is answered.
+pub fn ticket_plan_change_approve<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {
+    c::ticket_plan_change_approve(engine(host)?, &a.workspace_id, a.id).map_err(msg)
 }
 
 pub fn ticket_answer<H: Host>(host: &H, a: TicketAnswerArgs) -> Result<(), String> {

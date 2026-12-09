@@ -8,7 +8,10 @@ use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::Value;
 
-use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
+use super::{
+    CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run, Ticket, TicketKind,
+    TicketState,
+};
 
 /// Ordered, forward-only. Index + 1 is the schema version.
 const MIGRATIONS: &[&str] = &[
@@ -133,6 +136,12 @@ CREATE TABLE ticket_plans (
 );
 CREATE INDEX ticket_plans_agent ON ticket_plans (agent_id);
 "#,
+    r#"
+ALTER TABLE tickets ADD COLUMN design TEXT NOT NULL DEFAULT '';
+ALTER TABLE tickets ADD COLUMN plan TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE tickets ADD COLUMN plan_approved_ms INTEGER;
+ALTER TABLE tickets ADD COLUMN plan_change TEXT;
+"#,
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -140,7 +149,7 @@ const GLOBAL_CONFIG_KEY: &str = "";
 
 const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state, sub_status, \
      position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms, screenshots, \
-     base_conflicts, starts_after, rebase_status, rebase_at, kind, parent_id, sub_no";
+     base_conflicts, starts_after, rebase_status, rebase_at, kind, parent_id, sub_no, design, plan, plan_approved_ms, plan_change";
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
@@ -164,6 +173,8 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
     let shots: String = r.get(15)?;
     let conflicts: String = r.get(16)?;
     let kind: String = r.get(20)?;
+    let plan: String = r.get(24)?;
+    let plan_change: Option<String> = r.get(26)?;
     Ok(Ticket {
         project_id: r.get(0)?,
         id: r.get(1)?,
@@ -189,6 +200,12 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
         kind: TicketKind::parse(&kind).ok_or_else(|| bad("kind", &kind))?,
         parent_id: r.get(21)?,
         sub_no: r.get(22)?,
+        design: r.get(23)?,
+        plan: serde_json::from_str(&plan).map_err(|_| bad("plan", &plan))?,
+        plan_approved_ms: r.get(25)?,
+        plan_change: plan_change
+            .map(|c| serde_json::from_str(&c).map_err(|_| bad("plan_change", &c)))
+            .transpose()?,
     })
 }
 
@@ -526,7 +543,7 @@ impl Db {
             "UPDATE tickets SET title = ?3, description = ?4, acceptance = ?5, state = ?6, \
              sub_status = ?7, position = ?8, blocked_reason = ?9, proposed = ?10, progress = ?11, \
              behind_base = ?12, updated_ms = ?13, base_conflicts = ?14, starts_after = ?15, \
-             rebase_status = ?16, rebase_at = ?17 \
+             rebase_status = ?16, rebase_at = ?17, plan_approved_ms = ?18 \
              WHERE project_id = ?1 AND id = ?2",
             params![
                 project,
@@ -545,7 +562,8 @@ impl Db {
                 serde_json::to_string(&t.base_conflicts)?,
                 t.starts_after,
                 t.rebase_status,
-                t.rebase_at
+                t.rebase_at,
+                t.plan_approved_ms
             ],
         )?;
         let run_id: Option<i64> = tx
@@ -739,6 +757,44 @@ impl Db {
         Ok(())
     }
 
+    /// Replace a ticket's design text. Storage only: the caller checks it may.
+    pub fn set_design(&self, project: &str, id: u32, design: &str) -> Result<()> {
+        self.update_plan_col(project, id, "design", design)
+    }
+
+    /// Replace a ticket's step plan (order is kept). Storage only.
+    pub fn set_plan(&self, project: &str, id: u32, plan: &[PlanStep]) -> Result<()> {
+        self.update_plan_col(project, id, "plan", &serde_json::to_string(plan)?)
+    }
+
+    /// Set or clear the open plan-change request. Storage only.
+    pub fn set_plan_change(
+        &self,
+        project: &str,
+        id: u32,
+        change: Option<&PlanChange>,
+    ) -> Result<()> {
+        let json = change.map(serde_json::to_string).transpose()?;
+        self.update_plan_col(project, id, "plan_change", json.as_deref())
+    }
+
+    fn update_plan_col(
+        &self,
+        project: &str,
+        id: u32,
+        col: &str,
+        v: impl rusqlite::ToSql,
+    ) -> Result<()> {
+        let n = self.conn.execute(
+            &format!("UPDATE tickets SET {col} = ?3 WHERE project_id = ?1 AND id = ?2"),
+            params![project, id, v],
+        )?;
+        if n == 0 {
+            bail!("no ticket T-{id}");
+        }
+        Ok(())
+    }
+
     /// Unended run whose live reviewer tab is `agent_id`.
     /// Change a ticket's kind (task ⇄ epic). Storage only: the caller checks it may.
     pub fn set_kind(&mut self, project: &str, id: u32, kind: TicketKind) -> Result<()> {
@@ -868,6 +924,19 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Ids of the project's tickets that have a `plan_edit` event (the planner
+    /// has edited them), in one query.
+    pub fn planner_edited_ids(&self, project: &str) -> Result<std::collections::HashSet<u32>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT ticket_id FROM ticket_events \
+             WHERE project_id = ?1 AND kind = 'plan_edit'",
+        )?;
+        let ids = stmt
+            .query_map(params![project], |r| r.get::<_, u32>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
     pub fn events(&self, project: &str, id: u32) -> Result<Vec<EventRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, ticket_id, run_id, ms, kind, payload_json FROM ticket_events \
@@ -926,6 +995,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tickets::StepStatus;
     use serde_json::json;
 
     fn nt(title: &str) -> NewTicket {
@@ -948,6 +1018,110 @@ mod tests {
             Ok(vec![])
         })
         .unwrap();
+    }
+
+    fn step(n: u32, title: &str) -> PlanStep {
+        PlanStep {
+            n,
+            title: title.into(),
+            files: vec!["src/a.rs".into(), "src/new.rs".into()],
+            new_files: vec!["src/new.rs".into()],
+            change: "do it".into(),
+            check: "cargo test".into(),
+            sub: None,
+            status: StepStatus::Todo,
+            note: String::new(),
+        }
+    }
+
+    #[test]
+    fn design_and_plan_round_trip() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let plan = vec![step(2, "second"), step(1, "first"), step(3, "third")];
+        db.set_design("A", 1, "the design").unwrap();
+        db.set_plan("A", 1, &plan).unwrap();
+        let t = db.ticket("A", 1).unwrap().unwrap();
+        assert_eq!(t.design, "the design");
+        assert_eq!(t.plan, plan);
+        assert!(db.set_design("A", 9, "x").is_err());
+    }
+
+    #[test]
+    fn plan_stage_order() {
+        use super::super::plan_stage;
+        let mut db = Db::open_in_memory().unwrap();
+        let mut t = db.create_ticket("A", nt("one"), 1).unwrap();
+        assert_eq!(plan_stage(&t, false), "talk");
+        assert_eq!(plan_stage(&t, true), "design");
+        t.design = "d".into();
+        assert_eq!(plan_stage(&t, false), "plan");
+        t.design.clear();
+        t.plan.push(step(1, "s"));
+        assert_eq!(plan_stage(&t, false), "plan");
+        t.plan_approved_ms = Some(1);
+        assert_eq!(plan_stage(&t, true), "approved");
+    }
+
+    #[test]
+    fn plan_change_round_trips_and_clears() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let c = PlanChange {
+            n: 2,
+            reason: "api differs".into(),
+            after: step(2, "revised"),
+        };
+        db.set_plan_change("A", 1, Some(&c)).unwrap();
+        assert_eq!(db.ticket("A", 1).unwrap().unwrap().plan_change, Some(c));
+        db.set_plan_change("A", 1, None).unwrap();
+        assert_eq!(db.ticket("A", 1).unwrap().unwrap().plan_change, None);
+    }
+
+    #[test]
+    fn plan_approved_ms_written_by_transition() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        db.transition("A", 1, |t| {
+            t.plan_approved_ms = Some(77);
+            Ok(vec![])
+        })
+        .unwrap();
+        assert_eq!(
+            db.ticket("A", 1).unwrap().unwrap().plan_approved_ms,
+            Some(77)
+        );
+    }
+
+    #[test]
+    fn old_rows_read_empty_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+                .unwrap();
+            for m in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [(MIGRATIONS.len() - 1) as i64],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
+                 position, created_by, proposed, behind_base, created_ms, updated_ms) \
+                 VALUES ('A', 1, 'old', '', '', 'backlog', 1, 'user', 0, 0, 1, 1);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        let t = db.ticket("A", 1).unwrap().unwrap();
+        assert_eq!(t.design, "");
+        assert!(t.plan.is_empty());
+        assert_eq!(t.plan_approved_ms, None);
+        assert_eq!(t.plan_change, None);
     }
 
     #[test]

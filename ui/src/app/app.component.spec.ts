@@ -3575,6 +3575,7 @@ describe('AppComponent', () => {
       const ticketCreate = vi.fn(async () => ({ id: 9 }));
       setup(multi, { ticketCreate });
       const f = await render();
+      TestBed.inject(BoardService).patchDraft('w1', { mode: 'manual' });
       press({ code: 'KeyK', key: 'k', metaKey: true });
       await settle(f);
       f.componentInstance.paletteItems().find((i) => i.id === 'new:ticket')!.run();
@@ -3596,6 +3597,47 @@ describe('AppComponent', () => {
       press({ code: 'KeyK', key: 'k', metaKey: true });
       await settle(f);
       expect(el(f).querySelector('hmx-command-palette #cp-list')).not.toBeNull();
+    });
+
+    it('cmd_k_new_ticket_starts_as_the_plan_first_dialog_and_grows_for_an_open_ticket', async () => {
+      setup(multi, { onBoardChanged: vi.fn(async () => () => {}), ticketDetail: vi.fn(async () => ({ ticket: { id: 4, title: 'T', state: 'backlog', design: '', plan: [], planStage: 'talk' }, planAgent: null })), ticketPlanOpen: vi.fn(() => new Promise<string>(() => {})) });
+      const f = await render();
+      TestBed.inject(BoardService).patchDraft('w1', { mode: 'plan', planTicket: null });
+      press({ code: 'KeyK', key: 'k', metaKey: true });
+      await settle(f);
+      f.componentInstance.paletteItems().find((i) => i.id === 'new:ticket')!.run();
+      await settle(f);
+      const pal = el(f).querySelector('hmx-command-palette')!;
+      expect(pal.querySelector('hmx-plan-dialog textarea')).not.toBeNull();
+      expect(pal.querySelector('hmx-ticket-draft')).toBeNull();
+      expect(pal.querySelector('.dialog')!.classList.contains('wide')).toBe(false);
+      // Esc closes but keeps the open planning ticket, which grows the dialog on reopen.
+      TestBed.inject(BoardService).patchDraft('w1', { planTicket: 4 });
+      await settle(f);
+      expect(pal.querySelector('.dialog')!.classList.contains('wide')).toBe(true);
+    });
+
+    it('manual_plan_action_opens_plan_dialog', async () => {
+      const ticketCreate = vi.fn(async () => ({ id: 9, title: 'From anywhere', design: '', plan: [], planStage: 'talk' }));
+      setup(multi, { ticketCreate, onBoardChanged: vi.fn(async () => () => {}), ticketDetail: vi.fn(async () => ({ ticket: { id: 9, title: 'From anywhere', state: 'backlog', design: '', plan: [], planStage: 'talk' }, planAgent: null })), ticketPlanOpen: vi.fn(() => new Promise<string>(() => {})) });
+      const f = await render();
+      TestBed.inject(BoardService).patchDraft('w1', { mode: 'manual', planTicket: null });
+      press({ code: 'KeyK', key: 'k', metaKey: true });
+      await settle(f);
+      f.componentInstance.paletteItems().find((i) => i.id === 'new:ticket')!.run();
+      await settle(f);
+      const pal = el(f).querySelector('hmx-command-palette')!;
+      const title = pal.querySelector('hmx-ticket-draft .d-title') as HTMLInputElement;
+      title.value = 'From anywhere';
+      title.dispatchEvent(new Event('input'));
+      await settle(f);
+      (pal.querySelector('.qc-action:nth-of-type(2)') as HTMLButtonElement).click();
+      await settle(f);
+      await settle(f);
+      expect(ticketCreate).toHaveBeenCalledWith('w1', 'From anywhere', '', '', [], true, 'task');
+      expect(TestBed.inject(BoardService).draft('w1').planTicket).toBe(9);
+      expect(el(f).querySelector('hmx-command-palette hmx-plan-dialog')).not.toBeNull();
+      expect(el(f).querySelector('hmx-command-palette hmx-ticket-draft')).toBeNull();
     });
 
     describe('git panel', () => {

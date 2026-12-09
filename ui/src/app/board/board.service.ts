@@ -12,6 +12,10 @@ export interface BoardDraft {
   screenshots: string[];
   /** Create an epic (split into sub-tasks, run by a lead) rather than a plain ticket. */
   epic: boolean;
+  /** ⌘K New ticket: start as a planning chat, or write the ticket by hand. The last choice sticks. */
+  mode: 'plan' | 'manual';
+  /** The Backlog ticket whose planning chat ⌘K New ticket reopens (null when none is open). */
+  planTicket: number | null;
 }
 
 /** Most screenshots one ticket may carry (the backend enforces it too). */
@@ -22,7 +26,7 @@ export function isScreenshot(path: string): boolean {
   return /\.(png|jpe?g|gif|webp)$/i.test(path);
 }
 
-const EMPTY_DRAFT: BoardDraft = { open: false, expanded: false, title: '', description: '', acceptance: '', screenshots: [], epic: false };
+const EMPTY_DRAFT: BoardDraft = { open: false, expanded: false, title: '', description: '', acceptance: '', screenshots: [], epic: false, mode: 'plan', planTicket: null };
 const DRAFT_KEY = 'hmux.boardDraft.';
 const SAVE_DELAY_MS = 300;
 const SHOW_SUBTASKS_KEY = 'hmux.board.showSubtasks';
@@ -37,6 +41,7 @@ function loadDraft(ws: string): BoardDraft {
     return {
       open: d.open === true, expanded: d.expanded === true, title: str(d.title), description: str(d.description), acceptance: str(d.acceptance),
       screenshots: shots, epic: d.epic === true,
+      mode: d.mode === 'manual' ? 'manual' : 'plan', planTicket: typeof d.planTicket === 'number' ? d.planTicket : null,
     };
   } catch {
     return EMPTY_DRAFT;
@@ -165,23 +170,40 @@ export class BoardService {
     }
   }
 
+  /** The ⌘K capture's Plan with AI: make the Backlog ticket and hand it to the planning dialog (the draft's `planTicket`). */
+  async planInDialog(ws: string): Promise<boolean> {
+    const d = this.draft(ws);
+    if (!d.title.trim() || this.draftBusy()) return false;
+    this.draftBusy.set(true);
+    this.draftError.set('');
+    try {
+      const t = await this.api.ticketCreate(ws, d.title.trim(), d.description, d.acceptance, d.screenshots, true, d.epic ? 'epic' : 'task');
+      this.discardDraft(ws);
+      this.patchDraft(ws, { mode: 'plan', planTicket: t.id });
+      return true;
+    } catch (e) {
+      this.draftError.set(errText(e));
+      return false;
+    } finally {
+      this.draftBusy.set(false);
+    }
+  }
+
   /** Drop the draft (after a create or cancel), in memory and in storage. */
   clearDraft(ws: string): void {
     clearTimeout(this.saveTimers.get(ws));
     this.saveTimers.delete(ws);
-    this.drafts.update((m) => ({ ...m, [ws]: EMPTY_DRAFT }));
-    try {
-      localStorage.removeItem(DRAFT_KEY + ws);
-    } catch {
-      /* storage unavailable: the draft just won't survive a reload */
-    }
+    // The chosen mode and an open planning chat outlive the typed fields.
+    const { mode, planTicket } = this.draft(ws);
+    this.drafts.update((m) => ({ ...m, [ws]: { ...EMPTY_DRAFT, mode, planTicket } }));
+    this.persistDraft(ws);
   }
 
   private persistDraft(ws: string): void {
     this.saveTimers.delete(ws);
     const d = this.drafts()[ws];
     try {
-      if (d?.open) localStorage.setItem(DRAFT_KEY + ws, JSON.stringify(d));
+      if (d && (d.open || d.mode !== 'plan' || d.planTicket !== null)) localStorage.setItem(DRAFT_KEY + ws, JSON.stringify(d));
       else localStorage.removeItem(DRAFT_KEY + ws);
     } catch {
       /* storage unavailable */

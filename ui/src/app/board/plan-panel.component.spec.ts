@@ -17,7 +17,7 @@ function ticket(over: Partial<TicketDto> = {}): TicketDto {
   return {
     id: 4, title: 'Fix it', description: '', acceptance: '', state: 'backlog', subStatus: null, position: 0,
     blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: false, progress: null, behindBase: false,
-    createdMs: 0, updatedMs: 0, agentId: null, branch: null, diffStat: null, checksFailing: false, retries: 0, ...over,
+    createdMs: 0, updatedMs: 0, agentId: null, branch: null, diffStat: null, checksFailing: false, retries: 0, design: '', plan: [], planApprovedMs: null, planChange: null, planStage: 'talk', ...over,
   };
 }
 

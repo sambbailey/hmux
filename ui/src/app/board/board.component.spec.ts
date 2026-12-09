@@ -8,7 +8,7 @@ function ticket(id: number, state: TicketState, over: Partial<TicketDto> = {}): 
     id, title: `Ticket ${id}`, description: '', acceptance: '', state, subStatus: null, position: id,
     blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: false, progress: null,
     behindBase: false, createdMs: 0, updatedMs: 0, agentId: null, branch: null, diffStat: null,
-    checksFailing: false, retries: 0, ...over,
+    checksFailing: false, retries: 0, design: '', plan: [], planApprovedMs: null, planChange: null, planStage: 'talk', ...over,
   };
 }
 

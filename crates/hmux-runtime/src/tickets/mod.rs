@@ -175,6 +175,75 @@ pub struct Ticket {
     /// reused after a delete. None for tickets that are not sub-tasks.
     #[serde(default)]
     pub sub_no: Option<u32>,
+    /// The agreed design (markdown). Empty until planning writes one.
+    #[serde(default)]
+    pub design: String,
+    /// Ordered step plan; empty until planning writes one.
+    #[serde(default)]
+    pub plan: Vec<PlanStep>,
+    /// When the owner approved the plan (ms). None until approved.
+    #[serde(default)]
+    pub plan_approved_ms: Option<u64>,
+    /// A step change the building agent asked for, awaiting the owner.
+    #[serde(default)]
+    pub plan_change: Option<PlanChange>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepStatus {
+    #[default]
+    Todo,
+    Done,
+    Changed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanStep {
+    /// 1-based, numbered across the whole plan.
+    pub n: u32,
+    pub title: String,
+    /// Project-relative paths.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Subset of `files` that the step creates.
+    #[serde(default)]
+    pub new_files: Vec<String>,
+    pub change: String,
+    pub check: String,
+    /// Sub-task id this step belongs to (epics).
+    #[serde(default)]
+    pub sub: Option<u32>,
+    #[serde(default)]
+    pub status: StepStatus,
+    /// The agent's note on done / change.
+    #[serde(default)]
+    pub note: String,
+}
+
+/// A building agent's request to change step `n`, awaiting the owner.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanChange {
+    pub n: u32,
+    pub reason: String,
+    pub after: PlanStep,
+}
+
+/// Where planning stands: `approved` once the owner approved; `plan` once a
+/// design or steps exist; `design` once the planner has edited the ticket;
+/// else `talk`.
+pub fn plan_stage(t: &Ticket, planner_edited: bool) -> &'static str {
+    if t.plan_approved_ms.is_some() {
+        "approved"
+    } else if !t.design.is_empty() || !t.plan.is_empty() {
+        "plan"
+    } else if planner_edited {
+        "design"
+    } else {
+        "talk"
+    }
 }
 
 impl Ticket {

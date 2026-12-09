@@ -131,6 +131,9 @@ pub struct BoardConfig {
     pub checks_failed_prompt: String,
     pub rebase_prompt: String,
     pub send_back_prompt: String,
+    /// Planner (the Backlog planning chat): `None` = hmux's Claude-tab default.
+    pub planner_model: Option<String>,
+    pub planner_effort: Option<String>,
     /// Reviewer agent: reviews tickets that pass checks, before the owner.
     pub reviewer_enabled: bool,
     /// `None` = hmux's Claude-tab default.
@@ -211,6 +214,8 @@ impl Default for BoardConfig {
             checks_failed_prompt: prompt::DEFAULT_CHECKS_FAILED.to_string(),
             rebase_prompt: prompt::DEFAULT_REBASE.to_string(),
             send_back_prompt: prompt::DEFAULT_SEND_BACK.to_string(),
+            planner_model: Some("claude-opus-5-5".to_string()),
+            planner_effort: None,
             reviewer_enabled: false,
             reviewer_model: None,
             reviewer_effort: None,
@@ -549,6 +554,24 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(validate(&bad).unwrap_err()[0].0, "reviewer_max_concurrent");
+    }
+
+    #[test]
+    fn planner_model_defaults_to_opus() {
+        let c = BoardConfig::default();
+        assert_eq!(c.planner_model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(c.planner_effort, None);
+        // An old config without the keys inherits the default.
+        let c: BoardConfig = serde_json::from_value(json!({"max_concurrent": 4})).unwrap();
+        assert_eq!(c.planner_model.as_deref(), Some("claude-opus-5-5"));
+        // Saved overrides load, and null clears the model.
+        let c = effective(
+            Some(&json!({"planner_model": "claude-sonnet-5-5", "planner_effort": "high"})),
+            None,
+        )
+        .unwrap();
+        assert_eq!(c.planner_model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(c.planner_effort.as_deref(), Some("high"));
     }
 
     #[test]

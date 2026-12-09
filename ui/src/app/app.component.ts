@@ -52,6 +52,7 @@ import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
 import { TicketDraftComponent } from './board/ticket-draft.component';
+import { PlanDialogComponent } from './board/plan-dialog.component';
 import { TicketPageComponent } from './board/ticket-page.component';
 import { TicketTabsService } from './board/ticket-tabs.service';
 import { DEFAULT_SETTINGS, uiTextScale } from './settings';
@@ -88,7 +89,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, TicketDraftComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -178,6 +179,16 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly paletteOpen = signal(false);
   /** ⌘K → New ticket: the palette shows the New ticket capture instead of its list. */
   readonly paletteCapture = signal(false);
+  /** The capture shows the plan-first dialog (its last mode is Plan) rather than the manual form. */
+  protected readonly planMode = computed(() => {
+    const ws = this.workspace()?.id;
+    return this.paletteCapture() && !!ws && this.boardSvc.draft(ws).mode === 'plan';
+  });
+  /** Once a ticket is being planned the dialog grows into chat + ticket. */
+  protected readonly planWide = computed(() => {
+    const ws = this.workspace()?.id;
+    return this.planMode() && !!ws && this.boardSvc.draft(ws).planTicket !== null;
+  });
   /** Wall clock for the running timers; ticks each second only while one is shown. */
   readonly now = signal(Date.now());
   /** Starts on the mirrored theme (not Dark) so the first settings-less frame keeps the pre-boot theme. */
@@ -927,11 +938,16 @@ export class AppComponent implements OnInit, OnDestroy {
     if (await this.boardSvc.submitDraft(ws, parked)) this.closePalette();
   }
 
-  /** The ⌘K capture's Plan with AI: the board opens on the new draft with its planning chat. */
+  /** The ⌘K capture's Plan with AI: the same dialog turns into the planning chat on the new ticket. */
   protected async capturePlan(ws: string): Promise<void> {
-    if (!(await this.boardSvc.planDraft(ws))) return;
+    await this.boardSvc.planInDialog(ws);
+  }
+
+  /** The plan-first dialog's Approve: ⌘K closes and the board shows the started ticket. */
+  protected capturePlanned(ws: string, id: number): void {
     this.closePalette();
     this.showBoard();
+    this.boardSvc.select(ws, id);
   }
 
   protected captureDiscard(ws: string): void {
