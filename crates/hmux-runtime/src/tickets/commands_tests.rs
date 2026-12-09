@@ -1252,3 +1252,190 @@ mod plan_edits {
         assert_eq!(d["planAgent"], "planner");
     }
 }
+
+mod plan_steps {
+    use super::*;
+    use crate::tickets::plan::{plan_save_design, plan_save_steps, ticket_plan_undo, StepInput};
+    use crate::tickets::{StepStatus, TicketState};
+
+    /// An engine whose project folder holds `src/a.rs`.
+    fn setup() -> (TicketEngine, tempfile::TempDir, tempfile::TempDir, u32) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
+        let (eng, wt) = engine(Some(dir.path()));
+        let id = eng.create(P, new_ticket("T")).unwrap().id;
+        (eng, wt, dir, id)
+    }
+
+    fn step(title: &str, files: &[&str], new_files: &[&str]) -> StepInput {
+        StepInput {
+            title: title.into(),
+            files: files.iter().map(|s| s.to_string()).collect(),
+            new_files: new_files.iter().map(|s| s.to_string()).collect(),
+            change: "c".into(),
+            check: "k".into(),
+            sub: None,
+        }
+    }
+
+    fn get(eng: &TicketEngine, id: u32) -> crate::tickets::Ticket {
+        eng.with_db(|db| db.ticket(P, id)).unwrap().unwrap()
+    }
+
+    fn event(eng: &TicketEngine, id: u32, ev: i64) -> crate::tickets::EventRow {
+        eng.with_db(|db| db.events(P, id))
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == ev)
+            .unwrap()
+    }
+
+    #[test]
+    fn save_design_records_before_after() {
+        let (eng, _wt, _d, id) = setup();
+        plan_save_design(&eng, P, id, "one".into()).unwrap();
+        let ev = plan_save_design(&eng, P, id, "two".into()).unwrap();
+        assert_eq!(get(&eng, id).design, "two");
+        let e = event(&eng, id, ev);
+        assert_eq!(e.kind, "plan_design");
+        assert_eq!(e.payload, json!({"before": "one", "after": "two"}));
+    }
+
+    #[test]
+    fn save_steps_numbers_from_one() {
+        let (eng, _wt, _d, id) = setup();
+        let ev = plan_save_steps(
+            &eng,
+            P,
+            id,
+            vec![step("a", &["src/a.rs"], &[]), step("b", &["src/a.rs"], &[])],
+        )
+        .unwrap();
+        let plan = get(&eng, id).plan;
+        assert_eq!(plan.iter().map(|s| s.n).collect::<Vec<_>>(), [1, 2]);
+        assert!(plan.iter().all(|s| s.status == StepStatus::Todo));
+        let e = event(&eng, id, ev);
+        assert_eq!(e.kind, "plan_steps");
+        assert_eq!(e.payload["before"], json!([]));
+        assert_eq!(e.payload["after"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn save_steps_refuses_missing_file() {
+        let (eng, _wt, _d, id) = setup();
+        let err = plan_save_steps(
+            &eng,
+            P,
+            id,
+            vec![
+                step("a", &["src/a.rs"], &[]),
+                step("b", &["src/nope.rs"], &[]),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "step 2: src/nope.rs does not exist in the project; read the code and use a real path, or mark it new"
+        );
+        assert!(get(&eng, id).plan.is_empty());
+    }
+
+    #[test]
+    fn save_steps_allows_new_file_in_existing_dir() {
+        let (eng, _wt, _d, id) = setup();
+        plan_save_steps(
+            &eng,
+            P,
+            id,
+            vec![step("a", &["src/a.rs", "src/b.rs"], &["src/b.rs"])],
+        )
+        .unwrap();
+        let err = plan_save_steps(&eng, P, id, vec![step("a", &[], &["nodir/b.rs"])]).unwrap_err();
+        assert!(err
+            .to_string()
+            .starts_with("step 1: nodir/b.rs does not exist"));
+    }
+
+    #[test]
+    fn save_steps_refuses_escaping_paths() {
+        let (eng, _wt, _d, id) = setup();
+        for p in ["../x", "/etc/passwd", "src/../../x"] {
+            let err = plan_save_steps(&eng, P, id, vec![step("a", &[p], &[])]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("step 1: {p} is outside the project")
+            );
+            let err = plan_save_steps(&eng, P, id, vec![step("a", &[], &[p])]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("step 1: {p} is outside the project")
+            );
+        }
+        #[cfg(unix)]
+        {
+            let (eng, _wt, d, id) = setup();
+            std::os::unix::fs::symlink("/etc", d.path().join("link")).unwrap();
+            let err =
+                plan_save_steps(&eng, P, id, vec![step("a", &["link/hosts"], &[])]).unwrap_err();
+            assert_eq!(err.to_string(), "step 1: link/hosts is outside the project");
+        }
+    }
+
+    #[test]
+    fn save_steps_refuses_foreign_sub() {
+        let (eng, _wt, _d, id) = setup();
+        let other = eng.create(P, new_ticket("other")).unwrap().id;
+        let mut s = step("a", &["src/a.rs"], &[]);
+        s.sub = Some(other);
+        let err = plan_save_steps(&eng, P, id, vec![s]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("step 1: T-{other} is not a sub-task of T-{id}")
+        );
+    }
+
+    #[test]
+    fn undo_steps_restores_previous_plan() {
+        let (eng, _wt, _d, id) = setup();
+        plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap();
+        let ev = plan_save_steps(&eng, P, id, vec![step("b", &["src/a.rs"], &[])]).unwrap();
+        ticket_plan_undo(&eng, P, id, ev).unwrap();
+        assert_eq!(get(&eng, id).plan[0].title, "a");
+        // Changed since: undo of the first save is refused.
+        let ev1 = plan_save_steps(&eng, P, id, vec![step("c", &["src/a.rs"], &[])]).unwrap();
+        plan_save_steps(&eng, P, id, vec![step("d", &["src/a.rs"], &[])]).unwrap();
+        let err = ticket_plan_undo(&eng, P, id, ev1).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("T-{id} changed since; undo it by hand")
+        );
+    }
+
+    #[test]
+    fn undo_design_restores_previous_design() {
+        let (eng, _wt, _d, id) = setup();
+        plan_save_design(&eng, P, id, "one".into()).unwrap();
+        let ev = plan_save_design(&eng, P, id, "two".into()).unwrap();
+        ticket_plan_undo(&eng, P, id, ev).unwrap();
+        assert_eq!(get(&eng, id).design, "one");
+    }
+
+    #[test]
+    fn save_refused_outside_backlog() {
+        let (eng, _wt, _d, id) = setup();
+        eng.with_db(|db| {
+            db.transition(P, id, |t| {
+                t.state = TicketState::InProgress;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+        let want =
+            format!("T-{id} is in_progress; planning edits stop once a ticket leaves Backlog");
+        let err = plan_save_design(&eng, P, id, "d".into()).unwrap_err();
+        assert_eq!(err.to_string(), want);
+        let err = plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap_err();
+        assert_eq!(err.to_string(), want);
+    }
+}

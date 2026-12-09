@@ -1,11 +1,14 @@
 //! Planning a Backlog ticket with Claude: the planner's edits, each recorded
 //! as a ticket event that holds enough to undo it.
 
+use std::path::{Component, Path, PathBuf};
+
 use anyhow::{anyhow, bail, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::engine::TicketEngine;
-use super::{CreatedBy, NewTicket, Ticket, TicketKind, TicketState};
+use super::{CreatedBy, NewTicket, PlanStep, StepStatus, Ticket, TicketKind, TicketState};
 
 /// The planner's edits stop once the ticket leaves Backlog.
 fn require_backlog(t: &Ticket) -> Result<()> {
@@ -126,6 +129,159 @@ pub fn plan_add_subtask(
     Ok((sub.id, last_event(eng, project, parent, "plan_subtask")?))
 }
 
+/// One step as the planner sends it; numbering and status are set on save.
+#[derive(Debug, Clone, Deserialize)]
+pub struct StepInput {
+    pub title: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub new_files: Vec<String>,
+    pub change: String,
+    pub check: String,
+    #[serde(default)]
+    pub sub: Option<u32>,
+}
+
+/// `p` joined onto `root` with `.` and `..` resolved by name alone.
+fn lexical_join(root: &Path, p: &str) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in root.join(p).components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Check that every path in every step stays under `root` and is real: files
+/// must exist, `new_files` need only an existing parent folder. Errors name
+/// the step (1-based, in order) and the path as the planner wrote it.
+pub fn ground_steps(root: &Path, steps: &[StepInput]) -> Result<()> {
+    let root = root.canonicalize()?;
+    for (i, s) in steps.iter().enumerate() {
+        let n = i + 1;
+        let outside = |p: &str| anyhow!("step {n}: {p} is outside the project");
+        let missing = |p: &str| {
+            anyhow!(
+                "step {n}: {p} does not exist in the project; read the code and use a real path, or mark it new"
+            )
+        };
+        for p in s.files.iter().chain(&s.new_files) {
+            let joined = lexical_join(&root, p);
+            if !joined.starts_with(&root) {
+                return Err(outside(p));
+            }
+            let is_new = s.new_files.contains(p);
+            match joined.canonicalize() {
+                // Resolves symlinks: one pointing out of the project is outside.
+                Ok(real) if real.starts_with(&root) => {}
+                Ok(_) => return Err(outside(p)),
+                Err(_) if is_new => {
+                    let parent = joined.parent().ok_or_else(|| missing(p))?;
+                    match parent.canonicalize() {
+                        Ok(real) if real.starts_with(&root) => {}
+                        Ok(_) => return Err(outside(p)),
+                        Err(_) => return Err(missing(p)),
+                    }
+                }
+                Err(_) => return Err(missing(p)),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Save the planner's design for a Backlog ticket. Returns the `plan_design` event id.
+pub fn plan_save_design(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    markdown: String,
+) -> Result<i64> {
+    let now = eng.host().now_ms();
+    eng.with_db(|db| {
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        require_backlog(&t)?;
+        db.set_design(project, id, &markdown)?;
+        db.add_event(
+            project,
+            id,
+            "plan_design",
+            &json!({"before": t.design, "after": markdown}),
+            now,
+        )
+    })?;
+    eng.after(project);
+    last_event(eng, project, id, "plan_design")
+}
+
+/// Replace a Backlog ticket's whole step plan after checking each step against
+/// the project's files. Returns the `plan_steps` event id.
+pub fn plan_save_steps(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    steps: Vec<StepInput>,
+) -> Result<i64> {
+    let t = eng
+        .with_db(|db| db.ticket(project, id))?
+        .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+    require_backlog(&t)?;
+    let root = eng
+        .host()
+        .project_dir(project)
+        .ok_or_else(|| anyhow!("no folder for this project"))?;
+    ground_steps(&root, &steps)?;
+    for (i, s) in steps.iter().enumerate() {
+        if let Some(sub) = s.sub {
+            let child = eng.with_db(|db| db.ticket(project, sub))?;
+            if child.and_then(|c| c.parent_id) != Some(id) {
+                bail!("step {}: T-{sub} is not a sub-task of T-{id}", i + 1);
+            }
+        }
+    }
+    let after: Vec<PlanStep> = steps
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| PlanStep {
+            n: i as u32 + 1,
+            title: s.title,
+            files: s.files,
+            new_files: s.new_files,
+            change: s.change,
+            check: s.check,
+            sub: s.sub,
+            status: StepStatus::Todo,
+            note: String::new(),
+        })
+        .collect();
+    let now = eng.host().now_ms();
+    eng.with_db(|db| {
+        // Re-read under the lock: the ticket may have left Backlog meanwhile.
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        require_backlog(&t)?;
+        db.set_plan(project, id, &after)?;
+        db.add_event(
+            project,
+            id,
+            "plan_steps",
+            &json!({"before": t.plan, "after": after}),
+            now,
+        )
+    })?;
+    eng.after(project);
+    last_event(eng, project, id, "plan_steps")
+}
+
 /// Reverse one planner edit (`plan_edit` or `plan_subtask`) on a ticket.
 pub fn ticket_plan_undo(eng: &TicketEngine, project: &str, id: u32, event: i64) -> Result<()> {
     let events = eng.with_db(|db| db.events(project, id))?;
@@ -198,6 +354,38 @@ pub fn ticket_plan_undo(eng: &TicketEngine, project: &str, id: u32, event: i64) 
                 eng.with_db(|db| db.set_kind(project, id, TicketKind::Task))?;
             }
             eng.with_db(|db| {
+                db.add_event(project, id, "plan_undone", &json!({"event": event}), now)
+            })?;
+        }
+        "plan_design" => {
+            let s = |k: &str| ev.payload[k].as_str().unwrap_or_default().to_string();
+            let (before, after) = (s("before"), s("after"));
+            eng.with_db(|db| {
+                let t = db
+                    .ticket(project, id)?
+                    .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+                require_backlog(&t)?;
+                if t.design != after {
+                    bail!("{} changed since; undo it by hand", t.label());
+                }
+                db.set_design(project, id, &before)?;
+                db.add_event(project, id, "plan_undone", &json!({"event": event}), now)
+            })?;
+        }
+        "plan_steps" => {
+            let steps = |k: &str| -> Result<Vec<PlanStep>> {
+                Ok(serde_json::from_value(ev.payload[k].clone())?)
+            };
+            let (before, after) = (steps("before")?, steps("after")?);
+            eng.with_db(|db| {
+                let t = db
+                    .ticket(project, id)?
+                    .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+                require_backlog(&t)?;
+                if t.plan != after {
+                    bail!("{} changed since; undo it by hand", t.label());
+                }
+                db.set_plan(project, id, &before)?;
                 db.add_event(project, id, "plan_undone", &json!({"event": event}), now)
             })?;
         }
