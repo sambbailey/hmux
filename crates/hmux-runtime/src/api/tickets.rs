@@ -56,10 +56,12 @@ pub struct TicketCreateArgs {
     /// `task` (default) or `epic`.
     pub kind: Option<String>,
     pub parent_id: Option<u32>,
+    /// The title is a stopgap the planner will replace.
+    pub naming: Option<bool>,
 }
 
 pub fn ticket_create<H: Host>(host: &H, a: TicketCreateArgs) -> Result<TicketDto, String> {
-    c::ticket_create(
+    let mut dto = c::ticket_create(
         engine(host)?,
         &a.workspace_id,
         &a.title,
@@ -70,7 +72,12 @@ pub fn ticket_create<H: Host>(host: &H, a: TicketCreateArgs) -> Result<TicketDto
         a.kind.as_deref().unwrap_or("task"),
         a.parent_id,
     )
-    .map_err(msg)
+    .map_err(msg)?;
+    if a.naming == Some(true) {
+        c::mark_naming(engine(host)?, &a.workspace_id, dto.id).map_err(msg)?;
+        dto.naming = true;
+    }
+    Ok(dto)
 }
 
 pub fn ticket_ready<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {

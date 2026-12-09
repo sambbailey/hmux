@@ -34,6 +34,7 @@ pub fn ticket_create(
     draft: Option<bool>,
     kind: Option<String>,
     parent_id: Option<u32>,
+    naming: Option<bool>,
 ) -> Result<TicketDto, String> {
     api::ticket_create(
         &TauriHost(app),
@@ -46,6 +47,7 @@ pub fn ticket_create(
             draft,
             kind,
             parent_id,
+            naming,
         },
     )
 }
