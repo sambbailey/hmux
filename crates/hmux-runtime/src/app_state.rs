@@ -1103,9 +1103,9 @@ impl AppState {
         Ok(())
     }
 
-    /// Run the project command `name` (from `.hmux/commands.json` or
-    /// `.zed/tasks.json`) in a Terminal tab named after it, in its folder with
-    /// its env. If a Shell tab of the project already runs that command,
+    /// Run the project command `name` (from `.hmux/commands.json`,
+    /// `.zed/tasks.json` or `.vscode/tasks.json`) in a Terminal tab named after
+    /// it, in its folder with its env. If a Shell tab of the project already runs that command,
     /// returns it unchanged: `(tab, false)`; otherwise `(new tab, true)`.
     pub fn run_project_command(
         &self,

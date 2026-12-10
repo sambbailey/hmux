@@ -15,13 +15,13 @@ export type AgentKind = 'claude' | 'shell' | 'acp';
 /** What the + menu can create: `cursor` is an `acp` tab running cursor-agent. */
 export type NewAgentKind = AgentKind | 'cursor';
 
-/** A saved project command (`.hmux/commands.json` or Zed's `.zed/tasks.json`). */
+/** A saved project command (`.hmux/commands.json`, Zed's `.zed/tasks.json` or VS Code's `.vscode/tasks.json`). */
 export interface ProjectCommandDto {
   name: string;
   line: string;
   cwd?: string;
   env: [string, string][];
-  source: 'hmux' | 'zed';
+  source: 'hmux' | 'zed' | 'vscode';
 }
 /** A project's commands and the files that failed to parse (`<file>: <error>`). */
 export interface CommandsDto {

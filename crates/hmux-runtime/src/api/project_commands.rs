@@ -1,4 +1,4 @@
-//! A project's saved commands (`.hmux/commands.json`, `.zed/tasks.json`).
+//! A project's saved commands (`.hmux/commands.json`, `.zed/tasks.json`, `.vscode/tasks.json`).
 
 use hmux_core::ids::WorkspaceId;
 use serde::{Deserialize, Serialize};

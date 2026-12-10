@@ -23,7 +23,7 @@ Status: built / part-built / not started. Size: S under a day, M a few days, L a
 | 5 | Ticket quick look, ticket tabs, plan with AI | plans 2026-12-09 | built (2699f3a and the commits before it) | n/a | none |
 | 6 | Epic pipeline Part 2: planning modes, plan doc import, `epic_plan_prompt` | spec build order | not started. Owner 2026-12-09: `together` and `approve` rejected, replaced by plan-first tickets (`2026-12-09-plan-first-tickets-design.md`); only `me` and `auto` remain, on hold | S–M | Part 1 |
 | 7 | Epic pipeline Part 3: QA stage (`qa_mode`, QA agent and tools, `me` sign-off) | spec build order | not started (no `qa_mode`) | M–L | Part 1; best after Part 2 so planning and QA share the mode settings |
-| 8 | Project commands (`.hmux/commands.json` + `.zed/tasks.json`, ⌘K run in named Terminal tabs with Restart, Edit / Add command) | T-84 (design on the ticket) | built on T-84; MCP tools, before-chains and service modes dropped by the owner | M | none |
+| 8 | Project commands (`.hmux/commands.json` + `.zed/tasks.json` + `.vscode/tasks.json`, ⌘K run in named Terminal tabs with Restart, Edit / Add command) | T-84 (design on the ticket) | built on T-84; MCP tools, before-chains and service modes dropped by the owner | M | none |
 | 9 | Per-project setup script on worktree create | ideas.md | not started | S–M | Ideally shares the per-project config file with item 8 |
 | 10 | Files to copy into new worktrees (`.env.local`) | ideas.md | not started | S | Same config as item 9 |
 | 11 | Unique port per worktree as an env var | ideas.md | not started | S | Item 9 (same worktree-create hook); project-commands lists it as a non-goal and a separate item |

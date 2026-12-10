@@ -1,6 +1,6 @@
 //! A project's saved commands: `.hmux/commands.json` (strict JSON) plus the
-//! project's existing `.zed/tasks.json` (JSON with comments). Zed-style:
-//! each runs in a Terminal tab named after the command.
+//! project's existing `.zed/tasks.json` and `.vscode/tasks.json` (JSON with
+//! comments). Zed-style: each runs in a Terminal tab named after the command.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 const HMUX_FILE: &str = ".hmux/commands.json";
 const ZED_FILE: &str = ".zed/tasks.json";
+const VSCODE_FILE: &str = ".vscode/tasks.json";
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -20,7 +21,7 @@ pub struct ProjectCommand {
     /// Relative to the project (or absolute, checked when run).
     pub cwd: Option<String>,
     pub env: Vec<(String, String)>,
-    /// `"hmux"` or `"zed"`.
+    /// `"hmux"`, `"zed"` or `"vscode"`.
     pub source: &'static str,
 }
 
@@ -52,6 +53,47 @@ struct ZedTask {
     cwd: Option<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct VscodeFile {
+    #[serde(default)]
+    tasks: Vec<VscodeTask>,
+}
+
+#[derive(Deserialize)]
+struct VscodeTask {
+    label: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    command: Option<VscodeArg>,
+    #[serde(default)]
+    args: Vec<VscodeArg>,
+    #[serde(default)]
+    options: VscodeOptions,
+}
+
+#[derive(Deserialize, Default)]
+struct VscodeOptions {
+    cwd: Option<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+/// A command or arg: a string, or `{ "value": ..., "quoting": ... }`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum VscodeArg {
+    Plain(String),
+    Quoted { value: String },
+}
+
+impl VscodeArg {
+    fn value(&self) -> &str {
+        match self {
+            VscodeArg::Plain(s) | VscodeArg::Quoted { value: s } => s,
+        }
+    }
 }
 
 fn shell_quote(s: &str) -> String {
@@ -121,24 +163,100 @@ fn zed_commands(project: &Path) -> Result<Vec<ProjectCommand>, String> {
     Ok(out)
 }
 
-/// Both files merged: hmux commands in file order, then zed commands whose
-/// name no hmux command has. Missing files give nothing; a file that fails to
-/// parse adds an error.
+/// VS Code variables hmux cannot fill: per-file/editor state, prompts,
+/// commands, settings and env lookups. A task using one is not listed.
+const VSCODE_UNFILLABLE: &[&str] = &[
+    "${file",
+    "${relativeFile",
+    "${lineNumber",
+    "${selectedText",
+    "${execPath",
+    "${cwd}",
+    "${defaultBuildTask}",
+    "${pathSeparator}",
+    "${/}",
+    "${userHome}",
+    "${env:",
+    "${config:",
+    "${command:",
+    "${input:",
+];
+
+fn vscode_commands(project: &Path) -> Result<Vec<ProjectCommand>, String> {
+    let Some(text) = read(project, VSCODE_FILE)? else {
+        return Ok(vec![]);
+    };
+    let file: VscodeFile = json5::from_str(&text).map_err(|e| format!("{VSCODE_FILE}: {e}"))?;
+    let root = project.to_string_lossy();
+    let base = project
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let sub = |s: &str| {
+        s.replace("${workspaceFolder}", &root)
+            .replace("${workspaceRoot}", &root)
+            .replace("${workspaceFolderBasename}", &base)
+    };
+    let has_other = |s: &str| VSCODE_UNFILLABLE.iter().any(|v| s.contains(v));
+    let mut out = Vec::new();
+    for t in file.tasks {
+        // Only tasks that are a plain command line: not dependsOn-only tasks
+        // and not provider tasks (npm, gulp, ...), which have no `command`.
+        let (Some(label), Some(command)) = (t.label, t.command) else {
+            continue;
+        };
+        if !matches!(t.kind.as_deref(), None | Some("shell") | Some("process")) {
+            continue;
+        }
+        let mut line = sub(command.value());
+        for a in &t.args {
+            line.push(' ');
+            line.push_str(&shell_quote(&sub(a.value())));
+        }
+        let cwd = t.options.cwd.as_deref().map(sub);
+        let env: Vec<(String, String)> = t
+            .options
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), sub(v)))
+            .collect();
+        let bad = has_other(&line)
+            || cwd.as_deref().is_some_and(has_other)
+            || env.iter().any(|(_, v)| has_other(v));
+        if bad {
+            continue;
+        }
+        out.push(ProjectCommand {
+            name: label,
+            line,
+            cwd,
+            env,
+            source: "vscode",
+        });
+    }
+    Ok(out)
+}
+
+/// All files merged: hmux commands in file order, then zed, then vscode
+/// commands whose name no earlier command has. Missing files give nothing; a
+/// file that fails to parse adds an error.
 pub fn load(project: &Path) -> Loaded {
     let mut out = Loaded::default();
     match hmux_commands(project) {
         Ok(c) => out.commands = c,
         Err(e) => out.errors.push(e),
     }
-    match zed_commands(project) {
-        Ok(zed) => {
-            for z in zed {
-                if !out.commands.iter().any(|c| c.name == z.name) {
-                    out.commands.push(z);
+    for other in [zed_commands(project), vscode_commands(project)] {
+        match other {
+            Ok(cmds) => {
+                for o in cmds {
+                    if !out.commands.iter().any(|c| c.name == o.name) {
+                        out.commands.push(o);
+                    }
                 }
             }
+            Err(e) => out.errors.push(e),
         }
-        Err(e) => out.errors.push(e),
     }
     out
 }
@@ -331,15 +449,108 @@ mod tests {
     }
 
     #[test]
+    fn vscode_tasks_parse_with_root_vars_options_and_comments() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            VSCODE_FILE,
+            r#"// VS Code tasks
+            {
+              "version": "2.0.0",
+              "tasks": [
+                { "label": "build", "type": "shell", "command": "cargo build", },
+                { "label": "serve", "type": "process", "command": "python",
+                  "args": ["-m", { "value": "http.server", "quoting": "strong" }, "it's"],
+                  "options": { "cwd": "${workspaceFolder}/site",
+                               "env": { "ROOT": "${workspaceRoot}/x" } } },
+              ],
+            }"#,
+        );
+        let l = load(d.path());
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        let root = d.path().to_string_lossy().to_string();
+        assert_eq!(l.commands.len(), 2);
+        assert_eq!(l.commands[0].name, "build");
+        assert_eq!(l.commands[0].line, "cargo build");
+        assert_eq!(l.commands[0].source, "vscode");
+        let c = &l.commands[1];
+        assert_eq!(c.line, "python '-m' 'http.server' 'it'\\''s'");
+        assert_eq!(c.cwd.as_deref(), Some(format!("{root}/site").as_str()));
+        assert_eq!(c.env, vec![("ROOT".into(), format!("{root}/x"))]);
+    }
+
+    #[test]
+    fn vscode_skips_unrunnable_tasks() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            VSCODE_FILE,
+            r#"{ "version": "2.0.0", "tasks": [
+                { "label": "all", "dependsOn": ["a", "b"] },
+                { "label": "npm", "type": "npm", "script": "build" },
+                { "label": "file", "type": "shell", "command": "cat ${file}" },
+                { "label": "ask", "type": "shell", "command": "echo ${input:name}" },
+                { "label": "cwd", "type": "shell", "command": "ls",
+                  "options": { "cwd": "${fileDirname}" } },
+                { "type": "shell", "command": "no label" },
+                { "label": "ok", "command": "ls ${workspaceFolderBasename}" }
+            ] }"#,
+        );
+        let l = load(d.path());
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        let names: Vec<_> = l.commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["ok"]);
+        let base = d.path().file_name().unwrap().to_string_lossy().to_string();
+        assert_eq!(l.commands[0].line, format!("ls {base}"));
+    }
+
+    #[test]
+    fn earlier_sources_win_on_same_name() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            HMUX_FILE,
+            r#"[{"name":"api","command":"hmux-api"}]"#,
+        );
+        write(
+            d.path(),
+            ZED_FILE,
+            r#"[{"label":"web","command":"zed-web"}]"#,
+        );
+        write(
+            d.path(),
+            VSCODE_FILE,
+            r#"{"tasks":[{"label":"api","command":"vs-api"},
+                         {"label":"web","command":"vs-web"},
+                         {"label":"lint","command":"vs-lint"}]}"#,
+        );
+        let got: Vec<_> = load(d.path())
+            .commands
+            .iter()
+            .map(|c| (c.name.clone(), c.source))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("api".to_string(), "hmux"),
+                ("web".to_string(), "zed"),
+                ("lint".to_string(), "vscode")
+            ]
+        );
+    }
+
+    #[test]
     fn bad_json_reports_file_and_error() {
         let d = tempfile::tempdir().unwrap();
         write(d.path(), HMUX_FILE, "[{oops");
         write(d.path(), ZED_FILE, "not json at all");
+        write(d.path(), VSCODE_FILE, "{ tasks: [");
         let l = load(d.path());
         assert!(l.commands.is_empty());
-        assert_eq!(l.errors.len(), 2);
+        assert_eq!(l.errors.len(), 3);
         assert!(l.errors[0].starts_with(".hmux/commands.json: "));
         assert!(l.errors[1].starts_with(".zed/tasks.json: "));
+        assert!(l.errors[2].starts_with(".vscode/tasks.json: "));
     }
 
     #[test]
