@@ -97,8 +97,8 @@ function segPath(s: GraphSeg): string {
               <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="b.name" (keydown.enter)="commitRename(b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
             } @else {
               <button type="button" class="br" [class.on]="selectedBranch() === b.name" [class.picked]="picked().has(b.name)" [title]="b.name" (click)="onBranchClick(b, $event)" (contextmenu)="onBranchContext(b, $event)">
-                <span class="bdot" [style.background]="branchColor(b)"></span>
-                <span class="bn mono">{{ b.name }}</span>
+                <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="branchColor(b)" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
+                <span class="bn">{{ b.name }}</span>
                 @if (b.current) { <span class="cur">HEAD</span> }
                 @if (mergeBadge(b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(b)">{{ mb }}</span> }
                 <span class="bc mono">{{ counts(b) }}</span>
@@ -117,8 +117,8 @@ function segPath(s: GraphSeg): string {
               <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="tb.b.name" (keydown.enter)="commitRename(tb.b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
             } @else {
             <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [class.picked]="picked().has(tb.b.name)" [title]="tb.b.name + ' · ' + tb.t.title" (click)="onBranchClick(tb.b, $event)" (contextmenu)="onBranchContext(tb.b, $event)">
-              <span class="bdot" [style.background]="branchColor(tb.b)"></span>
-              <span class="bn mono">T-{{ tb.t.id }}</span>
+              <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="branchColor(tb.b)" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
+              <span class="bn">T-{{ tb.t.id }}</span>
               <span class="bs">{{ state(tb.t) }}</span>
               @if (tb.b.current) { <span class="cur">HEAD</span> }
               @if (mergeBadge(tb.b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(tb.b)">{{ mb }}</span> }
@@ -138,8 +138,8 @@ function segPath(s: GraphSeg): string {
           @for (b of shownRemote(); track b.name) {
             <div class="brw">
               <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)" (contextmenu)="onRemoteContext(b, $event)">
-                <span class="bdot ring"></span>
-                <span class="bn mono">{{ b.name }}</span>
+                <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="'var(--text-3)'" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
+                <span class="bn">{{ b.name }}</span>
               </button>
             </div>
           }
@@ -309,9 +309,9 @@ function segPath(s: GraphSeg): string {
     .bbtn.danger { border-color: var(--danger-line); color: var(--danger); }
     .btoast { display: flex; align-items: center; gap: 8px; margin: 6px 0 2px; padding: 6px 10px; border-radius: 8px; background: var(--surface); color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); }
     .btoast span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-    .bdot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
-    .bdot.ring { background: transparent; border: 1.5px solid var(--text-3); box-sizing: border-box; }
-    .bn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--text-scale, 1)); }
+    .bg { flex: none; }
+    .bn { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bn + :is(.cur, .mbadge, .bc) { margin-left: auto; }
     .bs { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .cur { font-size: calc(10.5px * var(--text-scale, 1)); color: var(--text-3); }
     .bfilter { position: relative; display: flex; align-items: center; margin: 0 2px 4px; }
