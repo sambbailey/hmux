@@ -103,7 +103,7 @@ export function ticketTitle(thought: string): string {
     .row .k { margin-left: auto; }
     .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     kbd { font: calc(11px * var(--text-scale, 1)) var(--font-mono); color: var(--text-3); }
-    .split { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 420px; }
+    .split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(420px, 1fr); }
     .chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--hairline); }
     .pane { flex: 1; min-height: 0; padding: 0 16px 12px; }
     .side { min-height: 0; display: flex; flex-direction: column; background: var(--pane-bg); }
