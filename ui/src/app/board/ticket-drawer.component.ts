@@ -59,6 +59,7 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'checks_skipped': return { label: 'Checks skipped', detail: '' };
     case 'approve': return { label: 'Approved', detail: '' };
     case 'merge_error': return { label: 'Merge failed', detail: str(p, 'error') };
+    case 'merge_waiting': return { label: 'Waiting for main checkout', detail: str(p, 'error') };
     case 'merge_conflict': return { label: 'Merge conflict', detail: str(p, 'error') };
     case 'behind_base': return { label: 'Behind base branch', detail: '' };
     case 'base_conflict': return { label: 'Conflicts with base', detail: strs(p, 'paths') };
@@ -501,7 +502,11 @@ export class TicketDrawerComponent {
 
   protected readonly detail = signal<TicketDetailDto | null>(null);
   protected readonly tab = signal<'overview' | 'commits'>('overview');
-  protected readonly label = computed(() => stateLabel(this.ticket().state));
+  protected readonly label = computed(() => {
+    const t = this.ticket();
+    // A merge blocked by the main checkout says so instead of just "In review".
+    return t.state === 'review' && t.subStatus === 'waiting for main checkout' ? 'Waiting for main checkout' : stateLabel(t.state);
+  });
   protected readonly dot = computed(() => {
     const d = ticketDot(this.ticket());
     return d === 'running' || d === 'needs_you' ? d : null;

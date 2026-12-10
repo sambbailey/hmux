@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { AcpTabState, HmuxApi, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
 import { WorkspaceStore } from '../workspace-store';
-import { TicketDrawerComponent } from './ticket-drawer.component';
+import { TicketDrawerComponent, eventLine } from './ticket-drawer.component';
 import { PlanPanelComponent } from './plan-panel.component';
 
 function ticket(over: Partial<TicketDto> = {}): TicketDto {
@@ -269,6 +269,15 @@ describe('TicketDrawerComponent', () => {
       const { el } = await setup(ticket({ subStatus }));
       expect(btn(el, 'Delete')).toBeNull();
     }
+  });
+
+  it('shows a merge waiting for the main checkout', async () => {
+    expect(eventLine(ev(1, 'merge_waiting', { error: 'commit or stash your changes to a.txt' }))).toEqual({
+      label: 'Waiting for main checkout', detail: 'commit or stash your changes to a.txt',
+    });
+    const { el } = await setup(ticket({ state: 'review', subStatus: 'waiting for main checkout' }));
+    expect(el.textContent).toContain('Waiting for main checkout');
+    expect(btn(el, 'Delete')).not.toBeNull();
   });
 
   it('escape closes the drawer', async () => {
