@@ -49,7 +49,9 @@ async function setup(opts: { dirty?: boolean; graph?: GraphDto | null } = {}) {
     gitCommitFiles: vi.fn(async () => [{ path: 'src/a.ts', status: 'M', old: 'x\n', new: 'y\n' }]),
     gitDeleteBranches: vi.fn(async (_w: string, names: string[]) => names.map((name) => ({ name, hash: H(9) as string | null, error: null as string | null }))),
     gitRestoreBranch: vi.fn(async () => undefined),
-    gitLastCommit: vi.fn(async () => null),
+    gitLastCommit: vi.fn(async (_w: string) => null),
+    gitSwitchBranch: vi.fn(async (_w: string, _n: string, _c: boolean) => undefined),
+    gitUndoCommit: vi.fn(async (_w: string, _h: string) => ({ message: 'T-39: m', paths: ['a'] })),
     gitFetch: vi.fn(async () => undefined),
     gitMergePreview: vi.fn(async (_w: string, source: string) => ({ source, target: 'master', commits: 2, fastForward: false })),
     gitMergeBranch: vi.fn(async (_w: string, _s: string) => ({ conflicts: [] as string[] })),
@@ -191,16 +193,90 @@ describe('GitViewComponent', () => {
   const del = async (f: Parameters<typeof flush>[0], el: HTMLElement, name: string) => {
     rclick(el, name);
     f.detectChanges();
-    menuItem(el, 'Delete branch')!.click();
+    menuItem(el, 'Delete')!.click();
     f.detectChanges();
   };
 
   it('current and default branches cannot be selected or deleted', async () => {
-    const { el } = await setup({ graph: withFeature() });
+    const { f, el } = await setup({ graph: withFeature() });
     tick(el, 'master', { ctrlKey: true });
     rclick(el, 'master');
-    expect(el.querySelector('.bmenu')).toBeNull();
-    expect(el.querySelector('.bsel')).toBeNull();
+    f.detectChanges();
+    expect(el.querySelector('.br.picked')).toBeNull();
+    expect(menuItem(el, 'Delete')).toBeUndefined();
+  });
+
+  describe('right-click menus', () => {
+    const items = (el: HTMLElement) => [...el.querySelectorAll('.bmenu .mi')].map((b) => b.textContent!.trim());
+
+    it('a local branch offers Switch to, Merge into current, Rename and Delete', async () => {
+      const { f, el } = await setup({ graph: many() });
+      rclick(el, 'feature/x');
+      f.detectChanges();
+      expect(el.querySelector('.bmenu')!.classList).toContain('hmx-pop');
+      expect(items(el)).toEqual(['Switch to', 'Merge into master…', 'Rename', 'Delete']);
+    });
+
+    it('Switch to switches the checkout', async () => {
+      const { f, el, api, svc } = await setup({ graph: many() });
+      rclick(el, 'feature/x');
+      f.detectChanges();
+      menuItem(el, 'Switch to')!.click();
+      await flush(f);
+      expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'feature/x', false);
+      expect(el.querySelector('.bmenu')).toBeNull();
+      expect(svc.busy()).toBeNull();
+    });
+
+    it('the current branch offers New branch from here…, which creates and switches', async () => {
+      const { f, el, api } = await setup({ graph: many() });
+      rclick(el, 'master');
+      f.detectChanges();
+      expect(items(el)).toEqual(['New branch from here…']);
+      menuItem(el, 'New branch from here…')!.click();
+      await flush(f);
+      const input = el.querySelector('.bnew-in') as HTMLInputElement;
+      input.value = 'spike/new';
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await flush(f);
+      expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'spike/new', true);
+      expect(el.querySelector('.bnew-in')).toBeNull();
+    });
+
+    it('an origin branch offers only Delete from remote', async () => {
+      const { f, el } = await setup({ graph: { ...GRAPH, branches: [...GRAPH.branches, { name: 'origin/feat/x', hash: H(1), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }] } });
+      rclick(el, 'origin/feat/x');
+      f.detectChanges();
+      expect(items(el)).toEqual(['Delete from remote']);
+      rclick(el, 'origin/master');
+      f.detectChanges();
+      expect(el.querySelector('.bmenu')).toBeNull();
+    });
+
+    it('the HEAD commit row offers Undo commit, which undoes and shows the uncommitted row', async () => {
+      const { f, el, api, svc } = await setup();
+      api.gitLastCommit.mockResolvedValue({ hash: H(2), short: H(2).slice(-7), subject: 's', message: 'T-39: m', timeSecs: 1, pushed: false, merge: false, undoable: true } as never);
+      const headRow = () => [...el.querySelectorAll<HTMLElement>('.crow')].find((r) => r.textContent!.includes('T-39: notification'))!;
+      headRow().click();
+      await flush(f);
+      headRow().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5, button: 2 }));
+      await flush(f);
+      expect(items(el)).toEqual(['Undo commit']);
+      menuItem(el, 'Undo commit')!.click();
+      await flush(f);
+      expect(api.gitUndoCommit).toHaveBeenCalledWith('w1', H(2));
+      expect(svc.undone()?.hash).toBe(H(2));
+      expect(el.querySelector('.crow.sel')!.classList).toContain('working');
+      expect(el.querySelector('aside.detail hmx-git-changes')).toBeTruthy();
+    });
+
+    it('other commit rows have no menu', async () => {
+      const { f, el, api } = await setup();
+      const row0 = el.querySelectorAll<HTMLElement>('.crow:not(.working)')[0];
+      row0.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+      await flush(f);
+      expect(el.querySelector('.bmenu')).toBeNull();
+    });
   });
 
   it('cmd-click selection includes the open branch, top-to-bottom and bottom-to-top', async () => {
@@ -261,7 +337,7 @@ describe('GitViewComponent', () => {
     rclick(el, 'done/b');
     f.detectChanges();
     expect(el.querySelector('.bmenu')!.textContent).toContain('Delete 2 branches');
-    (el.querySelector('.bmenu button') as HTMLButtonElement).click();
+    menuItem(el, 'Delete 2 branches')!.click();
     f.detectChanges();
     const dlg = el.querySelector('hmx-confirm-dialog')!;
     expect(dlg.textContent).toContain('Delete 2 branches?');
@@ -298,7 +374,7 @@ describe('GitViewComponent', () => {
     tick(el, 'done/a', { ctrlKey: true });
     rclick(el, 'done/a');
     f.detectChanges();
-    (el.querySelector('.bmenu button') as HTMLButtonElement).click();
+    menuItem(el, 'Delete 2 branches')!.click();
     f.detectChanges();
     ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent === 'Cancel'))!.click();
     f.detectChanges();
@@ -318,7 +394,7 @@ describe('GitViewComponent', () => {
     tick(el, 'feature/x', { ctrlKey: true });
     rclick(el, 'done/a');
     f.detectChanges();
-    expect(el.querySelector('.bmenu')!.textContent).toContain('Delete branch');
+    expect(menuItem(el, 'Delete')).toBeTruthy();
     expect(el.querySelectorAll('.br.picked').length).toBe(1);
     tick(el, 'done/b');
     f.detectChanges();
@@ -336,7 +412,7 @@ describe('GitViewComponent', () => {
     tick(el, 'done/b', { ctrlKey: true });
     rclick(el, 'done/b');
     f.detectChanges();
-    (el.querySelector('.bmenu button') as HTMLButtonElement).click();
+    menuItem(el, 'Delete 2 branches')!.click();
     f.detectChanges();
     ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent === 'Delete'))!.click();
     await flush(f);
@@ -428,19 +504,24 @@ describe('GitViewComponent', () => {
     });
     const confirm = (el: HTMLElement, label: string) => ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent!.trim() === label))!;
 
-    const askRemote = (f: { componentInstance: GitViewComponent; detectChanges(): void }, name: string) => {
-      const c = f.componentInstance as unknown as { requestDeleteRemote(b: BranchDto): void };
-      c.requestDeleteRemote(withRemote().branches.find((b) => b.name === name)!);
+    const askRemote = (f: { detectChanges(): void; nativeElement: HTMLElement }, name: string) => {
+      const el = f.nativeElement;
+      rclick(el, name);
+      f.detectChanges();
+      menuItem(el, 'Delete from remote')!.click();
       f.detectChanges();
     };
 
     it('never offers to delete the default branch or the remote HEAD', async () => {
-      const { f } = await setup({ graph: withRemote() });
-      const c = f.componentInstance as unknown as { remoteDeletable(b: BranchDto): boolean };
-      const b = (n: string) => withRemote().branches.find((x) => x.name === n)!;
-      expect(c.remoteDeletable(b('origin/master'))).toBe(false);
-      expect(c.remoteDeletable(b('origin/HEAD'))).toBe(false);
-      expect(c.remoteDeletable(b('origin/feat/x'))).toBe(true);
+      const { f, el } = await setup({ graph: withRemote() });
+      for (const n of ['origin/master', 'origin/HEAD']) {
+        rclick(el, n);
+        f.detectChanges();
+        expect(el.querySelector('.bmenu')).toBeNull();
+      }
+      rclick(el, 'origin/feat/x');
+      f.detectChanges();
+      expect(menuItem(el, 'Delete from remote')).toBeTruthy();
     });
 
     it('a remote branch is deleted only after the modal confirms', async () => {
@@ -477,11 +558,21 @@ describe('GitViewComponent', () => {
   });
 
   describe('rename', () => {
-    const start = async (f: { componentInstance: GitViewComponent } & Parameters<typeof flush>[0], el: HTMLElement, name: string) => {
-      (f.componentInstance as unknown as { startRename(b: BranchDto): void }).startRename(many().branches.find((b) => b.name === name)!);
+    const start = async (f: Parameters<typeof flush>[0], el: HTMLElement, name: string) => {
+      rclick(el, name);
+      f.detectChanges();
+      menuItem(el, 'Rename')!.click();
       await flush(f);
       return el.querySelector('.bren-in') as HTMLInputElement;
     };
+
+    it('the default branch has no Rename', async () => {
+      const { f, el } = await setup({ graph: { ...many(), branches: many().branches.map((b) => (b.name === 'master' ? { ...b, current: false } : b.name === 'feature/x' ? { ...b, current: true } : b)) } });
+      rclick(el, 'master');
+      f.detectChanges();
+      expect(menuItem(el, 'Rename')).toBeUndefined();
+      expect(menuItem(el, 'Switch to')).toBeTruthy();
+    });
 
     it('Enter renames and reloads; Esc cancels', async () => {
       const { f, el, api } = await setup({ graph: many() });
@@ -511,10 +602,20 @@ describe('GitViewComponent', () => {
   });
 
   describe('merge', () => {
-    const ask = async (f: { componentInstance: GitViewComponent } & Parameters<typeof flush>[0], name: string) => {
-      await (f.componentInstance as unknown as { requestMerge(s: string): Promise<void> }).requestMerge(name);
+    const ask = async (f: Parameters<typeof flush>[0] & { nativeElement: HTMLElement }, name: string) => {
+      const el = f.nativeElement;
+      rclick(el, name);
+      f.detectChanges();
+      menuItem(el, 'Merge into master…')!.click();
       await flush(f);
     };
+
+    it('the checked-out branch offers no merge', async () => {
+      const { f, el } = await setup({ graph: many() });
+      rclick(el, 'master');
+      f.detectChanges();
+      expect([...el.querySelectorAll('.bmenu .mi')].some((b) => b.textContent!.includes('Merge'))).toBe(false);
+    });
     const confirm = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent!.trim() === 'Merge')!;
 
     it('the modal shows source, target and commit count before merging', async () => {

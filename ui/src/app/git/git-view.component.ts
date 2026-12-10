@@ -24,6 +24,12 @@ const PAD = 10;
 /** Pseudo-commit for the main checkout's uncommitted changes. */
 const WORKING = 'working-tree';
 
+interface MenuItem {
+  label: string;
+  danger?: boolean;
+  run: () => void;
+}
+
 interface LogRow {
   c: GraphCommitDto;
   lane: number;
@@ -99,9 +105,17 @@ function segPath(s: GraphSeg): string {
               </button>
             }
           </div>
+          @if (b.current && creating()) {
+            <div class="brw">
+              <input type="text" class="bnew-in bren-in mono" aria-label="New branch name" placeholder="New branch name" spellcheck="false" autocomplete="off" (keydown.enter)="commitNewBranch($any($event.target).value)" (keydown.escape)="cancelNewBranch($event)" (blur)="cancelNewBranch()" />
+            </div>
+          }
         }
         @for (tb of shownTickets(); track tb.b.name) {
           <div class="brw">
+            @if (renaming() === tb.b.name) {
+              <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="tb.b.name" (keydown.enter)="commitRename(tb.b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
+            } @else {
             <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [class.picked]="picked().has(tb.b.name)" [title]="tb.b.name + ' · ' + tb.t.title" (click)="onBranchClick(tb.b, $event)" (contextmenu)="onBranchContext(tb.b, $event)">
               <span class="bdot" [style.background]="branchColor(tb.b)"></span>
               <span class="bn mono">T-{{ tb.t.id }}</span>
@@ -110,11 +124,7 @@ function segPath(s: GraphSeg): string {
               @if (mergeBadge(tb.b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(tb.b)">{{ mb }}</span> }
               <span class="bc mono">{{ counts(tb.b) }}</span>
             </button>
-          </div>
-        }
-        @if (menu(); as m) {
-          <div class="bmenu" role="menu" [style.left.px]="m.x" [style.top.px]="m.y" (click)="$event.stopPropagation()">
-            <button type="button" role="menuitem" class="danger" [disabled]="busyDelete()" (click)="deletePicked()">{{ m.count === 1 ? 'Delete branch' : 'Delete ' + m.count + ' branches' }}</button>
+            }
           </div>
         }
         @if (deleted().length) {
@@ -127,7 +137,7 @@ function segPath(s: GraphSeg): string {
           <div class="sh">Origin</div>
           @for (b of shownRemote(); track b.name) {
             <div class="brw">
-              <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
+              <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)" (contextmenu)="onRemoteContext(b, $event)">
                 <span class="bdot ring"></span>
                 <span class="bn mono">{{ b.name }}</span>
               </button>
@@ -164,6 +174,7 @@ function segPath(s: GraphSeg): string {
               [class.working]="r.working"
               [attr.aria-selected]="selected() === r.c.hash"
               (click)="pick(r.c.hash)"
+              (contextmenu)="onCommitContext(r.c, $event)"
             >
               <svg class="g" [attr.width]="graphWidth()" height="32" aria-hidden="true">
                 @for (p of r.paths; track $index) {
@@ -260,6 +271,14 @@ function segPath(s: GraphSeg): string {
         </div>
       }
     </aside>
+    @if (menu(); as m) {
+      <div class="bmenu hmx-pop" role="menu" [style.left.px]="m.x" [style.top.px]="m.y" (click)="$event.stopPropagation()">
+        @for (it of m.items; track it.label) {
+          @if (it.danger && !$first) { <div class="msep"></div> }
+          <button type="button" role="menuitem" class="mi" [class.danger]="it.danger" (click)="runItem(it)">{{ it.label }}</button>
+        }
+      </div>
+    }
   `,
   styles: `
     :host { position: absolute; inset: 0; z-index: 21; display: grid; grid-template-columns: 224px minmax(0, 1fr) min(400px, 34%); grid-template-rows: auto minmax(0, 1fr); background: var(--pane-bg); outline: none; }
@@ -279,10 +298,11 @@ function segPath(s: GraphSeg): string {
     .br:hover { background: var(--hover-strong); }
     .br.on, .br.picked { background: var(--selected); color: var(--text); }
     .br.picked { background: var(--row-active); }
-    .bmenu { position: fixed; z-index: 50; min-width: 150px; padding: 4px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 20px color-mix(in srgb, var(--shade) 35%, transparent); }
-    .bmenu button { display: block; width: 100%; min-height: 26px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: left; font-size: calc(12px * var(--text-scale, 1)); }
-    .bmenu button:hover:not(:disabled) { background: var(--hover); }
-    .bmenu button.danger { color: var(--danger); }
+    .bmenu { position: fixed; z-index: 50; min-width: 200px; padding: 4px; }
+    .mi { display: flex; align-items: center; width: 100%; min-height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); text-align: left; font-size: calc(12.5px * var(--text-scale, 1)); }
+    .mi:hover { background: var(--hover-strong); color: var(--text); }
+    .mi.danger { color: var(--danger); }
+    .msep { height: 1px; margin: 4px 6px; background: var(--hairline); }
     .bren-in { flex: 1; min-width: 0; height: 26px; margin: 0 2px; padding: 0 8px; border: 1px solid var(--focus-border); border-radius: 6px; background: var(--input-bg); color: var(--text); font-size: calc(12px * var(--text-scale, 1)); }
     .bbtn { min-height: 24px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-2); font-size: calc(11.5px * var(--text-scale, 1)); }
     .bbtn:hover:not(:disabled) { background: var(--button-hover); color: var(--text); }
@@ -609,8 +629,10 @@ export class GitViewComponent implements OnDestroy {
     return !b.remote && !b.current && b.name !== this.graph()?.defaultBranch;
   }
 
-  /** Open right-click menu: viewport position and how many branches it acts on. */
-  protected readonly menu = signal<{ x: number; y: number; count: number } | null>(null);
+  /** The open right-click menu: viewport position and its items. */
+  protected readonly menu = signal<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  /** The inline "new branch from here" input is showing under the current branch. */
+  protected readonly creating = signal(false);
 
   /** Plain click opens the branch; Ctrl/Cmd+click toggles it in the selection; Shift+click selects a range. */
   protected onBranchClick(b: BranchDto, e: MouseEvent): void {
@@ -655,19 +677,112 @@ export class GitViewComponent implements OnDestroy {
       if (this.selectable(b)) this.toggleSelect(b, e);
       return;
     }
-    if (!this.selectable(b)) return;
     e.preventDefault();
-    if (!this.picked().has(b.name)) {
+    e.stopPropagation();
+    if (this.selectable(b) && !this.picked().has(b.name)) {
       this.picked.set(new Set([b.name]));
       this.anchor = b.name;
     }
-    this.menu.set({ x: e.clientX, y: e.clientY, count: this.picked().size });
+    const n = this.picked().size;
+    const items = this.selectable(b) && n > 1 ? [{ label: `Delete ${n} branches`, danger: true, run: () => this.deletePicked() }] : this.branchItems(b);
+    this.menu.set(items.length ? { x: e.clientX, y: e.clientY, items } : null);
+  }
+
+  /** Menu for one local branch: switch, merge, rename and delete; new branch on the current one. */
+  private branchItems(b: BranchDto): MenuItem[] {
+    const isDefault = b.name === this.graph()?.defaultBranch;
+    const rename = !isDefault ? [{ label: 'Rename', run: () => this.startRename(b) }] : [];
+    if (b.current) return [{ label: 'New branch from here…', run: () => this.startNewBranch() }, ...rename];
+    const s = this.status();
+    const merge = s?.branch && !s.detached && !this.mergeConflicts() ? [{ label: `Merge into ${s.branch}…`, run: () => void this.requestMerge(b.name) }] : [];
+    const del = this.selectable(b) ? [{ label: 'Delete', danger: true, run: () => this.deletePicked() }] : [];
+    return [{ label: 'Switch to', run: () => void this.switchTo(b.name) }, ...merge, ...rename, ...del];
+  }
+
+  protected onRemoteContext(b: BranchDto, e: MouseEvent): void {
+    e.preventDefault();
+    e.stopPropagation();
+    this.menu.set(this.remoteDeletable(b) ? { x: e.clientX, y: e.clientY, items: [{ label: 'Delete from remote', danger: true, run: () => this.requestDeleteRemote(b) }] } : null);
+  }
+
+  /** The HEAD commit row offers Undo commit when git says it can be taken back. */
+  protected async onCommitContext(c: GraphCommitDto, e: MouseEvent): Promise<void> {
+    e.preventDefault();
+    e.stopPropagation();
+    this.menu.set(null);
+    if (!c.head) return;
+    const [x, y] = [e.clientX, e.clientY];
+    const last = await this.api.gitLastCommit(this.workspaceId()).catch(() => null);
+    if (!this.alive || !last?.undoable || last.hash !== c.hash) return;
+    this.menu.set({ x, y, items: [{ label: 'Undo commit', run: () => void this.undoCommit(c) }] });
+  }
+
+  protected runItem(it: MenuItem): void {
+    this.menu.set(null);
+    it.run();
   }
 
   protected deletePicked(): void {
     const names = [...this.picked()];
-    this.menu.set(null);
     this.requestDelete(names, names.some((n) => this.ticketByBranch().has(n)));
+  }
+
+  private async switchTo(name: string, create = false): Promise<void> {
+    if (this.svc.busy()) return;
+    this.error.set('');
+    this.svc.busy.set('switch');
+    let err = '';
+    try {
+      await this.api.gitSwitchBranch(this.workspaceId(), name, create);
+      this.svc.undone.set(null);
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.svc.busy.set(null);
+    }
+    if (!this.alive) return;
+    this.changed.emit();
+    this.svc.tick.update((n) => n + 1);
+    await this.reload();
+    if (this.alive && err) this.error.set(err);
+  }
+
+  /** Take back the HEAD commit (its changes stay in the files) and show the uncommitted row with Redo. */
+  private async undoCommit(c: GraphCommitDto): Promise<void> {
+    if (this.svc.busy()) return;
+    this.error.set('');
+    this.svc.busy.set('undo');
+    try {
+      const r = await this.api.gitUndoCommit(this.workspaceId(), c.hash);
+      this.svc.undone.set({ ...r, hash: c.hash, short: c.short });
+      this.selected.set(WORKING);
+      this.selectedBranch.set(null);
+    } catch (e) {
+      if (this.alive) this.error.set(e instanceof Error ? e.message : String(e));
+    } finally {
+      this.svc.busy.set(null);
+    }
+    if (!this.alive) return;
+    this.cache.clear();
+    this.changed.emit();
+    this.svc.tick.update((n) => n + 1);
+  }
+
+  protected startNewBranch(): void {
+    this.error.set('');
+    this.creating.set(true);
+    queueMicrotask(() => this.host.nativeElement.querySelector<HTMLInputElement>('.bnew-in')?.focus());
+  }
+
+  protected cancelNewBranch(e?: Event): void {
+    e?.stopPropagation();
+    this.creating.set(false);
+  }
+
+  protected commitNewBranch(value: string): void {
+    const name = value.trim();
+    this.creating.set(false);
+    if (name) void this.switchTo(name, true);
   }
 
   protected confirmTitle(): string {
