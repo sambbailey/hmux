@@ -88,6 +88,8 @@ pub struct TicketDto {
     pub subtask_index: Option<u32>,
     /// The planner's design (markdown); empty before planning.
     pub design: String,
+    /// The planner's saved UI mock; set only when its file exists (detail only).
+    pub mock_path: Option<String>,
     pub plan: Vec<PlanStep>,
     /// When the owner approved the plan; `None` until then.
     pub plan_approved_ms: Option<u64>,
@@ -281,6 +283,7 @@ fn ticket_dto(
         subtasks_merged: 0,
         subtask_index: t.sub_no,
         design: t.design.clone(),
+        mock_path: None,
         plan: t.plan.clone(),
         plan_approved_ms: t.plan_approved_ms,
         plan_change: t.plan_change.clone(),
@@ -789,6 +792,17 @@ pub fn ticket_file_path(eng: &TicketEngine, project: &str, id: u32, file: &str) 
     Ok(path)
 }
 
+/// The ticket's saved mock, if its file is still there.
+pub fn existing_mock(eng: &TicketEngine, project: &str, id: u32) -> Option<PathBuf> {
+    let p = super::plan::mock_path(&eng.host().mocks_root(), project, id);
+    p.is_file().then_some(p)
+}
+
+/// The mock to open for a ticket. Errs when there is none.
+pub fn ticket_mock_path(eng: &TicketEngine, project: &str, id: u32) -> Result<PathBuf> {
+    existing_mock(eng, project, id).ok_or_else(|| anyhow!("T-{id} has no mock"))
+}
+
 /// `detail` and `file` of the latest `ask` event among `events` (kind, payload).
 pub fn ask_extras<'a>(
     events: impl DoubleEndedIterator<Item = (&'a str, &'a Value)>,
@@ -966,6 +980,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         ticket.review_queue_position = review_queue_position(&runs, d.ticket.id);
     }
     eng.with_db(|db| family(db, &d.ticket))?.apply(&mut ticket);
+    ticket.mock_path = existing_mock(eng, project, id).map(|p| p.to_string_lossy().into_owned());
     let edited = d.events.iter().any(|e| e.kind == "plan_edit");
     ticket.plan_stage = plan_stage(&d.ticket, edited).to_string();
     let naming_title = d

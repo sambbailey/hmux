@@ -242,7 +242,7 @@ export function stateLabel(state: string): string {
         </section>
       }
       @if (planCard()) {
-        <hmx-plan-card [ticket]="ticket()" [subtasks]="subtasks()" [busy]="planApproving()" [queued]="planQueued()" [plannerWorking]="plannerWorking()" [error]="planError()" (approve)="approvePlan()" />
+        <hmx-plan-card [ticket]="ticket()" [subtasks]="subtasks()" [busy]="planApproving()" [queued]="planQueued()" [plannerWorking]="plannerWorking()" [error]="planError()" (approve)="approvePlan()" (openMock)="openMock()" />
       } @else {
       @if (editing()) {
         <section class="edit">
@@ -720,6 +720,10 @@ export class TicketDrawerComponent {
       () => this.permission.set(null),
       (e) => this.actionError.set(errText(e)),
     ).finally(() => (this.deciding = false));
+  }
+
+  protected openMock(): void {
+    this.api.openTicketMock(this.workspaceId(), this.ticket().id).catch((e: unknown) => this.planError.set(errText(e)));
   }
 
   /** Approve the plan: the ticket starts, or queues (the queue message is shown as a status). */

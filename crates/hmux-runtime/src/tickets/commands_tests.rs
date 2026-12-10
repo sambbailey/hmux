@@ -1403,6 +1403,19 @@ mod plan_steps {
     }
 
     #[test]
+    fn detail_mock_path_follows_save() {
+        let (eng, _wt, _d, id) = setup();
+        assert_eq!(ticket_detail(&eng, P, id).unwrap().ticket.mock_path, None);
+        assert!(ticket_mock_path(&eng, P, id).is_err());
+        let path = crate::tickets::plan::plan_save_mock(&eng, P, id, "<p>x</p>".into()).unwrap();
+        assert_eq!(
+            ticket_detail(&eng, P, id).unwrap().ticket.mock_path,
+            Some(path.to_string_lossy().into_owned())
+        );
+        assert_eq!(ticket_mock_path(&eng, P, id).unwrap(), path);
+    }
+
+    #[test]
     fn plan_save_mock_overwrites() {
         let (eng, _wt, _d, id) = setup();
         let a = crate::tickets::plan::plan_save_mock(&eng, P, id, "one".into()).unwrap();

@@ -724,6 +724,8 @@ export interface TicketDto {
   subtaskIndex?: number | null;
   /** The planner's design (markdown); empty before planning. */
   design: string;
+  /** The planner's saved UI mock (an absolute path); null when there is none. */
+  mockPath?: string | null;
   plan: PlanStepDto[];
   /** When the owner approved the plan; null until then. */
   planApprovedMs: number | null;
@@ -1423,6 +1425,9 @@ export class HmuxApi {
   }
   ticketOpenFile(workspaceId: string, id: number, file: string): Promise<void> {
     return this.t.call<void>('ticket_open_file', { workspaceId, id, file });
+  }
+  openTicketMock(workspaceId: string, id: number): Promise<void> {
+    return this.t.call<void>('ticket_open_mock', { workspaceId, id });
   }
   ticketResume(workspaceId: string, id: number, note?: string): Promise<void> {
     return this.t.call<void>('ticket_resume', { workspaceId, id, note: note ?? null });
