@@ -21,6 +21,7 @@ describe('ticketDot', () => {
   it('is not done for a sub-task waiting on its lead', () => {
     expect(ticketDot({ state: 'review', subStatus: 'ready to merge' })).toBe('idle');
     expect(ticketDot({ state: 'review', subStatus: 'conflict' })).toBe('idle');
+    expect(ticketDot({ state: 'review', subStatus: 'waiting for main checkout' })).toBe('idle');
     expect(ticketDot({ state: 'review', subStatus: null })).toBe('done');
     expect(ticketDot({ state: 'review' })).toBe('done');
     expect(ticketDot({ state: 'done', subStatus: null })).toBe('done');

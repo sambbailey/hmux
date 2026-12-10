@@ -20,6 +20,7 @@ mod tests {
         "reveal_workspace",
         "edit_commands_file",
         "ticket_open_file",
+        "ticket_open_mock",
         "qa_result",
         // A remote's banner, shown by this machine.
         "show_banner",

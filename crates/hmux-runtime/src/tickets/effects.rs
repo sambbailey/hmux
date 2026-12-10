@@ -663,7 +663,11 @@ impl TicketEngine {
                 };
                 prompt::epic_plan_block(&ticket.design, &ticket.plan, &label_of)
             } else {
-                prompt::execute_plan_block(&ticket.design, &ticket.plan)
+                prompt::execute_plan_block(
+                    &ticket.design,
+                    super::commands::existing_mock(self, project, id).as_deref(),
+                    &ticket.plan,
+                )
             };
             v.extra.push(("plan_block".into(), block));
         } else {

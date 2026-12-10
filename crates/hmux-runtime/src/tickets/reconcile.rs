@@ -10,8 +10,8 @@ use super::config::{self, BoardConfig, OnRestart};
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
 use super::machine::{
-    Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_CONFLICT, SUB_INTEGRATING, SUB_MERGING,
-    SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
+    Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_CONFLICT, SUB_INTEGRATING, SUB_MERGE_WAIT,
+    SUB_MERGING, SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
@@ -78,7 +78,8 @@ impl TicketEngine {
             }
         }
         let interrupted = t.sub_status.clone();
-        let merging = t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_MERGING);
+        let merging = t.state == TicketState::Review
+            && matches!(interrupted.as_deref(), Some(SUB_MERGING | SUB_MERGE_WAIT));
         if merging && self.already_landed(project, &run, &cfg) {
             // The merge finished; only the bookkeeping was lost.
             if let Err(e) = self.apply(project, id, Input::MergeOk) {
@@ -121,7 +122,7 @@ impl TicketEngine {
             return;
         }
         match (t.state, interrupted.as_deref()) {
-            (TicketState::Review, Some(SUB_MERGING)) => {
+            (TicketState::Review, Some(SUB_MERGING | SUB_MERGE_WAIT)) => {
                 if let Err(e) = self.approve(project, id) {
                     self.fail(project, id, &e);
                 }

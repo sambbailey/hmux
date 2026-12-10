@@ -19,7 +19,7 @@ import { PlanStepsComponent } from './plan-steps.component';
         @if (ticket().naming) { <div class="t-title naming" [title]="ticket().title">Naming…</div> } @else { <div class="t-title">{{ ticket().title }}</div> }
       </div>
       <div class="sec">
-        <h5>Design @if (ticket().design) { <span class="ok">✓ agreed</span> }</h5>
+        <h5>Design @if (ticket().design) { <span class="ok">✓ agreed</span> } @if (ticket().mockPath) { <button type="button" class="hmx-plan-act" (click)="openMock.emit()">Open mock</button> }</h5>
         @if (ticket().design) { <div class="md" [innerHTML]="html()"></div> } @else { <div class="pending"></div><div class="pending s"></div> }
       </div>
       <div class="sec">
@@ -58,6 +58,7 @@ import { PlanStepsComponent } from './plan-steps.component';
 })
 export class PlanCardComponent {
   readonly ticket = input.required<TicketDto>();
+  readonly openMock = output<void>();
   readonly subtasks = input<TicketDto[]>([]);
   readonly busy = input(false);
   /** Approve's queue message (e.g. waiting for a slot): shown, not an error. */

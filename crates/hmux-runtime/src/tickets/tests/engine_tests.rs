@@ -1202,8 +1202,129 @@ fn unrelated_dirty_checkout_still_merges() {
     assert!(e.repo_path.join("b.txt").exists());
 }
 
+/// Wait (bounded) until ticket 1 has logged a `merge_waiting` event.
+fn wait_for_merge_waiting(e: &Env) {
+    for _ in 0..2000 {
+        if has_event(e, 1, "merge_waiting") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("no merge_waiting event");
+}
+
 #[test]
-fn overlapping_dirty_checkout_keeps_review_with_error() {
+fn dirty_checkout_merges_once_clean() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "ticket\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    let before = base_sha(&e);
+    e.eng.approve(P, 1).unwrap();
+    wait_for_merge_waiting(&e);
+    // Waiting, or already resuming between two tries.
+    let sub = state(&e, 1).sub_status;
+    assert!(
+        matches!(
+            sub.as_deref(),
+            Some("waiting for main checkout" | "merging")
+        ),
+        "{sub:?}"
+    );
+    let ok = std::process::Command::new("git")
+        .args(["checkout", "--", "a.txt"])
+        .current_dir(&e.repo_path)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_ne!(base_sha(&e), before);
+    assert!(!has_event(&e, 1, "merge_error"));
+}
+
+#[test]
+fn waiting_merge_stops_when_sent_back() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "ticket\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    let before = base_sha(&e);
+    e.eng.approve(P, 1).unwrap();
+    wait_for_merge_waiting(&e);
+    // Between two tries the merge is briefly busy again: retry until it is not.
+    let sent = (0..2000).any(|_| {
+        e.eng
+            .input(
+                P,
+                1,
+                Input::SendBack {
+                    notes: "again".into(),
+                },
+            )
+            .is_ok()
+            || {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                false
+            }
+    });
+    assert!(sent);
+    std::process::Command::new("git")
+        .args(["checkout", "--", "a.txt"])
+        .current_dir(&e.repo_path)
+        .status()
+        .unwrap();
+    e.eng.idle();
+    assert_eq!(base_sha(&e), before);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn approve_while_waiting_leaves_one_worker() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "ticket\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    let before = base_sha(&e);
+    e.eng.approve(P, 1).unwrap();
+    wait_for_merge_waiting(&e);
+    // Approve again, retrying while the first worker is mid-try (busy).
+    let approved = (0..2000).any(|_| {
+        e.eng.approve(P, 1).is_ok() || {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            false
+        }
+    });
+    assert!(approved);
+    std::process::Command::new("git")
+        .args(["checkout", "--", "a.txt"])
+        .current_dir(&e.repo_path)
+        .status()
+        .unwrap();
+    e.eng.idle();
+    let d = e.eng.detail(P, 1).unwrap();
+    assert_eq!(d.ticket.state, TicketState::Done);
+    assert_ne!(base_sha(&e), before);
+    assert!(d.ticket.blocked_reason.is_none());
+    let kinds: Vec<_> = d.events.iter().map(|ev| ev.kind.as_str()).collect();
+    let ok = kinds
+        .iter()
+        .rposition(|k| *k == "merge_ok" || *k == "state")
+        .unwrap();
+    assert!(
+        !kinds[ok..]
+            .iter()
+            .any(|k| matches!(*k, "error" | "fail" | "blocked")),
+        "{kinds:?}"
+    );
+}
+
+#[test]
+fn dirty_checkout_gives_up_after_tries() {
     let Some(e) = env(json!({})) else { return };
     e.eng.create(P, nt("x", false)).unwrap();
     e.eng.idle();

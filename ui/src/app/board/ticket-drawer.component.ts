@@ -59,6 +59,7 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'checks_skipped': return { label: 'Checks skipped', detail: '' };
     case 'approve': return { label: 'Approved', detail: '' };
     case 'merge_error': return { label: 'Merge failed', detail: str(p, 'error') };
+    case 'merge_waiting': return { label: 'Waiting for main checkout', detail: str(p, 'error') };
     case 'merge_conflict': return { label: 'Merge conflict', detail: str(p, 'error') };
     case 'behind_base': return { label: 'Behind base branch', detail: '' };
     case 'base_conflict': return { label: 'Conflicts with base', detail: strs(p, 'paths') };
@@ -242,7 +243,7 @@ export function stateLabel(state: string): string {
         </section>
       }
       @if (planCard()) {
-        <hmx-plan-card [ticket]="ticket()" [subtasks]="subtasks()" [busy]="planApproving()" [queued]="planQueued()" [plannerWorking]="plannerWorking()" [error]="planError()" (approve)="approvePlan()" />
+        <hmx-plan-card [ticket]="ticket()" [subtasks]="subtasks()" [busy]="planApproving()" [queued]="planQueued()" [plannerWorking]="plannerWorking()" [error]="planError()" (approve)="approvePlan()" (openMock)="openMock()" />
       } @else {
       @if (editing()) {
         <section class="edit">
@@ -501,7 +502,11 @@ export class TicketDrawerComponent {
 
   protected readonly detail = signal<TicketDetailDto | null>(null);
   protected readonly tab = signal<'overview' | 'commits'>('overview');
-  protected readonly label = computed(() => stateLabel(this.ticket().state));
+  protected readonly label = computed(() => {
+    const t = this.ticket();
+    // A merge blocked by the main checkout says so instead of just "In review".
+    return t.state === 'review' && t.subStatus === 'waiting for main checkout' ? 'Waiting for main checkout' : stateLabel(t.state);
+  });
   protected readonly dot = computed(() => {
     const d = ticketDot(this.ticket());
     return d === 'running' || d === 'needs_you' ? d : null;
@@ -720,6 +725,10 @@ export class TicketDrawerComponent {
       () => this.permission.set(null),
       (e) => this.actionError.set(errText(e)),
     ).finally(() => (this.deciding = false));
+  }
+
+  protected openMock(): void {
+    this.api.openTicketMock(this.workspaceId(), this.ticket().id).catch((e: unknown) => this.planError.set(errText(e)));
   }
 
   /** Approve the plan: the ticket starts, or queues (the queue message is shown as a status). */

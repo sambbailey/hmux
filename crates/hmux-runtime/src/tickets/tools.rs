@@ -1106,8 +1106,8 @@ impl TicketTools for TicketEngine {
 
     fn plan_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
         use super::plan::{
-            plan_add_step, plan_add_subtask, plan_remove_step, plan_save_design, plan_save_steps,
-            plan_ticket_update, plan_update_step, StepInput, StepPatch,
+            plan_add_step, plan_add_subtask, plan_remove_step, plan_save_design, plan_save_mock,
+            plan_save_steps, plan_ticket_update, plan_update_step, StepInput, StepPatch,
         };
         // The ticket always comes from the store: any id in `args` is ignored.
         let (project, id) = match self.with_db(|db| db.plan_by_agent(agent_id)) {
@@ -1192,6 +1192,14 @@ impl TicketTools for TicketEngine {
                 };
                 plan_save_design(self, &project, id, markdown)
                     .map(|ev| format!("Saved the design for T-{id}.{}", undo(ev)))
+                    .map_err(|e| e.to_string())
+            }
+            "plan_save_mock" => {
+                let Some(html) = s("html") else {
+                    return Err("plan_save_mock needs html".into());
+                };
+                plan_save_mock(self, &project, id, html)
+                    .map(|p| format!("Saved the mock for T-{id}: {}", p.display()))
                     .map_err(|e| e.to_string())
             }
             "plan_save_steps" => {

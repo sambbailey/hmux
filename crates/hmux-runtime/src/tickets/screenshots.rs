@@ -24,7 +24,7 @@ fn image_ext(path: &Path) -> Option<&'static str> {
     })
 }
 
-fn safe_component(s: &str) -> String {
+pub(super) fn safe_component(s: &str) -> String {
     let out: String = s
         .chars()
         .map(|c| {

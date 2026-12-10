@@ -214,6 +214,21 @@ pub fn ticket_file_path<H: Host>(
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TicketMockArgs {
+    pub workspace_id: String,
+    pub id: u32,
+}
+
+/// Absolute path of the ticket's saved mock.
+pub fn ticket_mock_path<H: Host>(
+    host: &H,
+    a: TicketMockArgs,
+) -> Result<std::path::PathBuf, String> {
+    c::ticket_mock_path(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TicketResumeArgs {
     pub workspace_id: String,
     pub id: u32,

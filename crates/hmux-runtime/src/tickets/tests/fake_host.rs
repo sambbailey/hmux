@@ -151,6 +151,10 @@ impl TicketHost for FakeHost {
         self.worktree_root.join(".screenshots")
     }
 
+    fn mocks_root(&self) -> PathBuf {
+        self.worktree_root.join(".mocks")
+    }
+
     fn create_ticket_tab(
         &self,
         _project: &str,

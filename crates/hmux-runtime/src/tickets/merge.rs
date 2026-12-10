@@ -18,7 +18,7 @@ use super::config::{self, RerunChecks};
 use super::effects::vars;
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git::{self, CatchUp, MergeError, WorktreeMerge};
-use super::machine::Input;
+use super::machine::{Input, SUB_MERGING};
 use super::prompt;
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
@@ -42,6 +42,14 @@ pub(super) struct BranchFacts {
 /// How many times a merge catches up with a base that keeps moving before
 /// it gives up.
 const CATCH_UP_TRIES: u32 = 3;
+
+/// A top-level merge blocked by the base checkout's uncommitted changes
+/// retries this often, at most `DIRTY_TRIES` times (15 min), then fails.
+#[cfg(not(test))]
+const DIRTY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(test)]
+const DIRTY_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+const DIRTY_TRIES: u32 = 30;
 
 /// Result of one catch-up attempt in `merge_run`.
 enum CatchUpStep {
@@ -99,6 +107,16 @@ impl TicketEngine {
             .and_then(|d| worktree::repo_root(&d))
     }
 
+    /// Id of the ticket's newest `approve` event.
+    fn latest_approve(&self, project: &str, id: u32) -> Result<Option<i64>> {
+        Ok(self
+            .with_db(|db| db.events(project, id))?
+            .into_iter()
+            .rev()
+            .find(|e| e.kind == "approve")
+            .map(|e| e.id))
+    }
+
     /// Worker for `Effect::Merge`: catch the branch up with its base, re-run
     /// the checks when configured, merge, and report the outcome as
     /// `MergeOk` / `MergeFailed` / `ChecksFailed`.
@@ -122,7 +140,14 @@ impl TicketEngine {
         }
         let has_checks = !cfg.check_command.trim().is_empty();
         let mut caught_up = false;
-        for attempt in 0..CATCH_UP_TRIES {
+        // This worker's identity: the Approve that started it (see the wait below).
+        let my_approve = self.latest_approve(project, id)?;
+        // Passes so far (a pass after the first only re-checks changed code),
+        // catch-ups lost to a moving base, and waits on a dirty base checkout.
+        let (mut pass, mut catch_ups, mut dirty_waits) = (0u32, 0u32, 0u32);
+        while catch_ups < CATCH_UP_TRIES {
+            let attempt = pass;
+            pass += 1;
             let merged_now = match self.catch_up(project, id, &run, &repo, &base)? {
                 CatchUpStep::UpToDate => false,
                 CatchUpStep::Merged => true,
@@ -164,6 +189,7 @@ impl TicketEngine {
             let branch_ref = format!("refs/heads/{}", run.branch);
             let base_tip = git::rev(&repo, &format!("refs/heads/{base}"))?;
             if !git::contains(&repo, &branch_ref, &base_tip) {
+                catch_ups += 1;
                 continue; // moved again: catch up again
             }
             let msg = prompt::render(
@@ -171,9 +197,41 @@ impl TicketEngine {
                 &vars(&ticket, Some(&run), &cfg, "", ""),
             );
             // A dirty base checkout only blocks when its changes overlap the
-            // merge (see `git::merge`); the owner has to resolve that, so no retry.
+            // merge (see `git::merge`). The owner usually commits or discards
+            // them soon, so a top-level merge waits and retries, and fails
+            // only when the checkout stays dirty.
             let input = match git::merge(&repo, &base, &run.branch, cfg.merge_style, &msg) {
                 Ok(_) => Input::MergeOk,
+                Err(e @ MergeError::Dirty(..))
+                    if ticket.parent_id.is_none() && dirty_waits < DIRTY_TRIES =>
+                {
+                    let error = e.to_string();
+                    self.apply(project, id, Input::MergeWaiting { error })?;
+                    drop(_merging);
+                    drop(repo_guard);
+                    std::thread::sleep(DIRTY_WAIT);
+                    dirty_waits += 1;
+                    // The owner may have acted meanwhile. A Send back or Reset
+                    // leaves no MERGE_WAIT to resume; a newer Approve started
+                    // its own worker, which owns the merge now. Either way this
+                    // worker is done.
+                    //
+                    // The order matters. Resume first: it flips MERGE_WAIT to
+                    // merging, which is busy, so no Approve can get in after
+                    // it. Only then read the approve log: an Approve that
+                    // landed before the resume is already in it. Reading the
+                    // log first would leave a gap where an Approve starts a
+                    // second worker and this resume, a no-op, still returns a
+                    // merging ticket.
+                    let resumed = self.apply(project, id, Input::MergeResume)?;
+                    if resumed.state != TicketState::Review
+                        || resumed.sub_status.as_deref() != Some(SUB_MERGING)
+                        || self.latest_approve(project, id)? != my_approve
+                    {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 Err(e @ MergeError::Dirty(..)) => Input::MergeFailed {
                     error: e.to_string(),
                     conflict: false,

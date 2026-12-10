@@ -8,7 +8,7 @@ export function ticketDot(t: Pick<TicketDto, 'state'> & { subStatus?: string | n
     case 'in_progress': return 'running';
     case 'blocked': return 'needs_you';
     // A sub-task waiting on its lead (ready to merge, or mid-conflict) is not done.
-    case 'review': return t.subStatus === 'ready to merge' || t.subStatus === 'conflict' ? 'idle' : 'done';
+    case 'review': return t.subStatus === 'ready to merge' || t.subStatus === 'conflict' || t.subStatus === 'waiting for main checkout' ? 'idle' : 'done';
     case 'done': return 'done';
     default: return 'idle';
   }

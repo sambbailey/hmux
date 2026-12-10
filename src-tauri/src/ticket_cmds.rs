@@ -199,6 +199,19 @@ pub fn ticket_open_file(
         .map_err(|e| e.to_string())
 }
 
+/// Open the ticket's saved mock in its default app.
+#[tauri::command(async)]
+pub fn ticket_open_mock(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = api::ticket_mock_path(
+        &TauriHost(app.clone()),
+        api::TicketMockArgs { workspace_id, id },
+    )?;
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
 pub fn ticket_resume(
     app: AppHandle,

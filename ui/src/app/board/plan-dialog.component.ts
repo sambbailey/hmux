@@ -73,7 +73,7 @@ export function ticketTitle(thought: string): string {
         </div>
         <div class="side">
           @if (ticket(); as t) {
-            <hmx-plan-card [ticket]="t" [subtasks]="subtasks()" [busy]="busy()" [queued]="queued()" [plannerWorking]="plannerWorking()" [error]="error()" (approve)="approve()" />
+            <hmx-plan-card [ticket]="t" [subtasks]="subtasks()" [busy]="busy()" [queued]="queued()" [plannerWorking]="plannerWorking()" [error]="error()" (approve)="approve()" (openMock)="openMock(t.id)" />
           }
         </div>
       </div>
@@ -289,6 +289,10 @@ export class PlanDialogComponent {
     } finally {
       this.busy.set(false);
     }
+  }
+
+  protected openMock(id: number): void {
+    this.api.openTicketMock(this.workspaceId(), id).catch((e: unknown) => this.error.set(errText(e)));
   }
 
   /** Approve ⌘↵: lock the plan and start the ticket, then show it on the board. */

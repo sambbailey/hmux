@@ -1387,6 +1387,57 @@ mod plan_steps {
     }
 
     #[test]
+    fn plan_save_mock_writes_file() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt, _d, id) = setup();
+        eng.with_db(|db| db.set_plan_agent(P, id, "planner"))
+            .unwrap();
+        let out = eng
+            .plan_call("planner", "plan_save_mock", &json!({"html": "<p>x</p>"}))
+            .unwrap();
+        assert!(out.contains(&format!("T-{id}.html")), "{out}");
+        let path = crate::tickets::plan::mock_path(&eng.host().mocks_root(), P, id);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "<p>x</p>");
+        let evs = eng.with_db(|db| db.events(P, id)).unwrap();
+        assert!(evs.iter().any(|e| e.kind == "plan_mock"));
+    }
+
+    #[test]
+    fn detail_mock_path_follows_save() {
+        let (eng, _wt, _d, id) = setup();
+        assert_eq!(ticket_detail(&eng, P, id).unwrap().ticket.mock_path, None);
+        assert!(ticket_mock_path(&eng, P, id).is_err());
+        let path = crate::tickets::plan::plan_save_mock(&eng, P, id, "<p>x</p>".into()).unwrap();
+        assert_eq!(
+            ticket_detail(&eng, P, id).unwrap().ticket.mock_path,
+            Some(path.to_string_lossy().into_owned())
+        );
+        assert_eq!(ticket_mock_path(&eng, P, id).unwrap(), path);
+    }
+
+    #[test]
+    fn plan_save_mock_overwrites() {
+        let (eng, _wt, _d, id) = setup();
+        let a = crate::tickets::plan::plan_save_mock(&eng, P, id, "one".into()).unwrap();
+        let b = crate::tickets::plan::plan_save_mock(&eng, P, id, "two".into()).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(std::fs::read_to_string(b).unwrap(), "two");
+    }
+
+    #[test]
+    fn plan_save_mock_needs_html() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt, _d, id) = setup();
+        eng.with_db(|db| db.set_plan_agent(P, id, "planner"))
+            .unwrap();
+        assert_eq!(
+            eng.plan_call("planner", "plan_save_mock", &json!({}))
+                .unwrap_err(),
+            "plan_save_mock needs html"
+        );
+    }
+
+    #[test]
     fn plan_call_save_design_needs_markdown() {
         use crate::acp_runtime::TicketTools;
         let (eng, _wt, _d, id) = setup();

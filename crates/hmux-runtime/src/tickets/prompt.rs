@@ -1,5 +1,7 @@
 //! Default prompt templates for ticket agents. Placeholders use `{{name}}`.
 
+use std::path::Path;
+
 use super::{PlanStep, StepStatus};
 
 pub const DEFAULT_PROMPT: &str = "\
@@ -81,11 +83,15 @@ fn design_text(design: &str) -> String {
 
 /// `{{plan_block}}` of an approved ticket's first prompt: how to follow the
 /// plan, the design it came from, and the numbered steps.
-pub fn execute_plan_block(design: &str, steps: &[PlanStep]) -> String {
+pub fn execute_plan_block(design: &str, mock: Option<&Path>, steps: &[PlanStep]) -> String {
+    let mock = mock.map_or(String::new(), |p| {
+        format!("\nApproved mock (build it as drawn): {}\n", p.display())
+    });
     format!(
-        "\n{}{}\nThe plan:\n{}",
+        "\n{}{}{}\nThe plan:\n{}",
         EXECUTE_PLAN_PROMPT.trim_end(),
         design_text(design),
+        mock,
         steps_text(steps, false)
     )
 }
@@ -611,6 +617,33 @@ mod tests {
     }
 
     #[test]
+    fn execute_plan_block_with_mock() {
+        let m = std::path::Path::new("/m/T-1.html");
+        let out = execute_plan_block("d", Some(m), &[step(1, "Add a")]);
+        assert!(out.contains("Approved mock (build it as drawn): /m/T-1.html"));
+    }
+
+    #[test]
+    fn execute_plan_block_without_mock() {
+        let out = execute_plan_block("d", None, &[step(1, "Add a")]);
+        assert!(!out.contains("Approved mock"));
+    }
+
+    #[test]
+    fn plan_prompt_forbids_owner_gates_and_app_checks() {
+        assert!(DEFAULT_PLAN_PROMPT.contains("plan_save_mock"));
+        assert!(DEFAULT_PLAN_PROMPT.contains("No step may wait on the owner"));
+        assert!(DEFAULT_PLAN_PROMPT.contains("without opening or launching any app"));
+    }
+
+    #[test]
+    fn execute_prompt_says_approval_covers_the_plan() {
+        assert!(EXECUTE_PLAN_PROMPT.contains("Approving the plan approved everything in it"));
+        assert!(EXECUTE_PLAN_PROMPT.contains("not run"));
+        assert!(REVIEW_PLAN_PROMPT.contains("not grounds to send back"));
+    }
+
+    #[test]
     fn executor_and_reviewer_prompts_name_their_tools() {
         for banned in ["superpowers", "subagent", "human partner", "worktree"] {
             assert!(!EXECUTE_PLAN_PROMPT.contains(banned), "{banned}");
@@ -624,7 +657,8 @@ mod tests {
     #[test]
     fn ticket_prompt_has_plan_block_when_approved() {
         let mut v = vars();
-        let block = execute_plan_block("Do it small.", &[step(1, "Add a"), step(2, "Wire b")]);
+        let block =
+            execute_plan_block("Do it small.", None, &[step(1, "Add a"), step(2, "Wire b")]);
         v.extra.push(("plan_block".into(), block));
         let out = render(DEFAULT_PROMPT, &v);
         assert!(
