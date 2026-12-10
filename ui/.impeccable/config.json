@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "ui/src/styles.css"
+        ],
+        "createdAt": "2026-12-10T09:52:13.002Z",
+        "reason": "Claude triage: L468 is the standard markdown blockquote rule (.md blockquote, neutral var(--border)), not an accent card; pre-existing, untouched by this change"
+      }
+    ]
+  }
+}

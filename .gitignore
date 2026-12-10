@@ -10,3 +10,6 @@ src-tauri/gen/
 
 # Git worktrees for feature branches
 .worktrees/
+
+# impeccable per-session hook cache
+ui/.impeccable/hook.cache.json
