@@ -1,0 +1,6 @@
+[
+  {
+    "name": "Build DMG and open",
+    "command": "scripts/build-dmg.sh --open"
+  }
+]
