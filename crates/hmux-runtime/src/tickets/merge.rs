@@ -211,17 +211,22 @@ impl TicketEngine {
                     drop(repo_guard);
                     std::thread::sleep(DIRTY_WAIT);
                     dirty_waits += 1;
-                    // The owner may have acted meanwhile. A newer Approve
-                    // started its own worker, which owns the merge now; a Send
-                    // back or Reset leaves no MERGE_WAIT to resume. Either way
-                    // this worker is done. `MergeResume` is the single atomic
-                    // check: go on only if it put the ticket back to merging.
-                    if self.latest_approve(project, id)? != my_approve {
-                        return Ok(());
-                    }
+                    // The owner may have acted meanwhile. A Send back or Reset
+                    // leaves no MERGE_WAIT to resume; a newer Approve started
+                    // its own worker, which owns the merge now. Either way this
+                    // worker is done.
+                    //
+                    // The order matters. Resume first: it flips MERGE_WAIT to
+                    // merging, which is busy, so no Approve can get in after
+                    // it. Only then read the approve log: an Approve that
+                    // landed before the resume is already in it. Reading the
+                    // log first would leave a gap where an Approve starts a
+                    // second worker and this resume, a no-op, still returns a
+                    // merging ticket.
                     let resumed = self.apply(project, id, Input::MergeResume)?;
                     if resumed.state != TicketState::Review
                         || resumed.sub_status.as_deref() != Some(SUB_MERGING)
+                        || self.latest_approve(project, id)? != my_approve
                     {
                         return Ok(());
                     }
