@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · One-screen Git view (mock, T-89)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --nav-bg: #0c0c0e; --surface: #141417; --pop-bg: #111113;
+  --hairline: #1c1c20; --border: #232328; --divider: #26262b; --field-border: #3a3a40;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85;
+  --primary-bg: #ededef; --primary-fg: #0a0a0b; --primary-hover: #ffffff;
+  --hover: #141417; --selected: #1a1a1e; --hover-strong: #26262b; --row-active: #1f1f24; --button-hover: #232328;
+  --danger: #ef6a6f; --st-done: #45c46e; --st-needs-you: #f5a524; --st-idle: #4a4a52;
+  --diff-add-fg: #b9ecc8; --diff-del-fg: #f3b8ba; --brand-claude: #c96f50; --input-bg: #0a0a0b;
+  --shade: #000000; --on-badge: #0a0a0b;
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.mono { font-family: var(--font-mono); font-size: 12px; }
+.page { padding: 32px 40px 80px; display: flex; flex-direction: column; gap: 40px; }
+.caption { color: var(--text-3); font-size: 12px; margin: 0 0 12px; }
+.caption b { color: var(--text-2); font-weight: 500; }
+svg { flex: none; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+
+/* ---- the screen ---- */
+.screen { height: 640px; display: flex; flex-direction: column; border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; background: var(--pane-bg); position: relative; }
+.bar { flex: none; display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 14px; border-bottom: 1px solid var(--hairline); }
+.bar .branch { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; }
+.bar .counts { color: var(--text-2); }
+.bar .up { color: var(--text-3); font-size: 12px; }
+.bar .sp { flex: 1; }
+.bar .meta { color: var(--text-3); font-size: 11.5px; }
+.btn { height: 28px; padding: 0 12px; border-radius: 6px; font-size: 12px; color: var(--text-2); border: 1px solid var(--border); }
+.btn:hover { background: var(--button-hover); color: var(--text); }
+.btn.primary { background: var(--primary-bg); color: var(--primary-fg); border-color: transparent; font-weight: 500; }
+.btn.primary:hover { background: var(--primary-hover); }
+.x { width: 28px; height: 28px; border-radius: 6px; color: var(--text-3); display: grid; place-items: center; }
+.x:hover { background: var(--hover-strong); color: var(--text); }
+
+.cols { flex: 1; min-height: 0; display: grid; grid-template-columns: 224px minmax(0, 1fr) 380px; }
+.col { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.col + .col { border-left: 1px solid var(--hairline); }
+.branches { background: var(--nav-bg); padding: 8px 6px; gap: 1px; }
+.grp { margin: 10px 8px 4px; font-size: 11px; color: var(--text-3); letter-spacing: 0.02em; }
+.grp:first-child { margin-top: 4px; }
+.brow { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 6px; color: var(--text-2); font-size: 12.5px; }
+.brow:hover { background: var(--hover-strong); }
+.brow.sel { background: var(--selected); color: var(--text); }
+.brow .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brow .tk { color: var(--text-3); font-size: 11.5px; }
+.badge { font-size: 10.5px; padding: 0 6px; line-height: 16px; border-radius: 8px; border: 1px solid var(--border); color: var(--text-3); }
+.badge.ok { color: var(--st-done); }
+.head { font-size: 10.5px; color: var(--text-3); }
+
+.hist { padding: 6px 0; }
+.hrow { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 14px 0 0; color: var(--text-2); }
+.hrow:hover { background: var(--hover); }
+.hrow.sel { background: var(--selected); color: var(--text); }
+.lane { flex: none; width: 56px; height: 32px; position: relative; }
+.lane i { position: absolute; top: 0; bottom: 0; width: 1.5px; background: var(--field-border); }
+.lane b { position: absolute; top: 11px; width: 10px; height: 10px; border-radius: 50%; background: var(--text-2); }
+.lane b.dash { background: var(--pane-bg); border: 1.5px dashed var(--text-2); }
+.hrow .msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hrow .ref { font-size: 10.5px; padding: 0 6px; line-height: 16px; border-radius: 8px; background: var(--hover-strong); color: var(--text-2); }
+.hrow .sha, .hrow .when { color: var(--text-3); }
+.hrow .when { width: 44px; text-align: right; font-size: 11.5px; }
+
+.detail { background: var(--sidebar-bg); }
+.dscroll { flex: 1; min-height: 0; overflow: auto; padding: 10px 10px 0; }
+.dgrp { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 6px; color: var(--text-2); font-size: 12px; font-weight: 500; }
+.dgrp .sp, .frow .sp { flex: 1; }
+.cnt { color: var(--text-3); }
+.add { color: var(--diff-add-fg); } .del { color: var(--diff-del-fg); }
+.frow { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 6px 0 22px; border-radius: 6px; color: var(--text-2); font-size: 12px; }
+.frow:hover { background: var(--hover-strong); }
+.frow.open { background: var(--selected); color: var(--text); }
+.frow .p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frow .p em { font-style: normal; color: var(--text-3); }
+.chk { width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--field-border); display: grid; place-items: center; flex: none; }
+.chk.on { background: var(--text-2); border-color: var(--text-2); color: var(--pane-bg); }
+.diff { margin: 2px 0 8px 22px; border: 1px solid var(--hairline); border-radius: 6px; background: var(--pane-bg); overflow: hidden; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.6; }
+.diff div { padding: 0 10px; white-space: pre; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); }
+.diff .a { color: var(--diff-add-fg); background: color-mix(in srgb, var(--st-done) 9%, transparent); }
+.diff .d { color: var(--diff-del-fg); background: color-mix(in srgb, var(--danger) 9%, transparent); }
+.diff .h { color: var(--text-3); background: var(--hover); }
+
+.commit { flex: none; padding: 10px; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 8px; }
+.msgbox { position: relative; }
+.msgbox textarea { width: 100%; height: 72px; resize: none; padding: 8px 34px 8px 10px; background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; color: var(--text); font: inherit; font-size: 12.5px; }
+.msgbox textarea::placeholder { color: var(--text-3); }
+.msgbox .claude { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 6px; color: var(--brand-claude); font-size: 14px; }
+.msgbox .claude:hover { background: var(--hover-strong); }
+.split { display: flex; }
+.split .btn { height: 30px; }
+.split .go { flex: 1; border-radius: 6px 0 0 6px; }
+.split .more { width: 30px; border-radius: 0 6px 6px 0; border-left: 1px solid color-mix(in srgb, var(--primary-fg) 18%, transparent); display: grid; place-items: center; }
+.last { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: 11.5px; }
+.last .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.last button { color: var(--text-2); padding: 0 6px; border-radius: 6px; line-height: 20px; }
+.last button:hover { background: var(--hover-strong); color: var(--text); }
+
+/* ---- states ---- */
+.hmx-pop { background: var(--pop-bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-pop); padding: 4px; }
+.menu { position: absolute; width: 208px; z-index: 2; }
+.mi { display: flex; align-items: center; height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12.5px; color: var(--text-2); }
+.mi:hover, .mi.hot { background: var(--hover-strong); color: var(--text); }
+.mi.danger { color: var(--danger); }
+.mi + .mi.danger { margin-top: 2px; }
+.sep { height: 1px; margin: 4px 6px; background: var(--hairline); }
+.confirm { position: absolute; right: 14px; top: 48px; width: 340px; z-index: 2; padding: 14px; }
+.confirm h4 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.confirm p { margin: 0 0 8px; color: var(--text-3); font-size: 12px; }
+.confirm ul { margin: 0 0 12px; padding: 0; list-style: none; color: var(--text-2); font-size: 12px; }
+.confirm li { display: flex; gap: 8px; line-height: 22px; }
+.confirm li span:first-child { color: var(--text-3); }
+.confirm .row { display: flex; justify-content: flex-end; gap: 8px; }
+.shade { position: absolute; inset: 0; background: color-mix(in srgb, var(--shade) 25%, transparent); }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="branch" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></g></symbol>
+  <symbol id="check" viewBox="0 0 12 12"><path d="M2.5 6.2l2.4 2.4 4.6-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="chev" viewBox="0 0 12 12"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="close" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+</svg>
+
+<div class="page">
+
+<section>
+  <p class="caption"><b>Main state.</b> One screen, no tabs: top bar, Branches, History (uncommitted row selected), Detail with an inline diff.</p>
+  <div class="screen">
+    <div class="bar">
+      <span class="branch"><svg width="14" height="14"><use href="#branch"/></svg>master</span>
+      <span class="counts mono">↑3 ↓1</span>
+      <span class="up">· origin/master</span>
+      <span class="sp"></span>
+      <span class="meta">fetched 2m ago</span>
+      <button class="btn">Fetch</button>
+      <button class="btn">Pull ↓1</button>
+      <button class="btn primary">Push ↑3</button>
+      <button class="x" aria-label="Close"><svg width="12" height="12"><use href="#close"/></svg></button>
+    </div>
+    <div class="cols">
+      <nav class="col branches">
+        <div class="grp">Local</div>
+        <div class="brow sel"><svg width="12" height="12"><use href="#branch"/></svg><span class="n">master</span><span class="head">HEAD</span></div>
+        <div class="brow"><svg width="12" height="12"><use href="#branch"/></svg><span class="n">T-89 <span class="tk">doing</span></span><span class="badge ok">merged</span></div>
+        <div class="brow"><svg width="12" height="12"><use href="#branch"/></svg><span class="n">T-86 <span class="tk">review</span></span></div>
+        <div class="brow"><svg width="12" height="12"><use href="#branch"/></svg><span class="n">fix-clippy</span></div>
+        <div class="grp">Origin</div>
+        <div class="brow"><svg width="12" height="12"><use href="#branch"/></svg><span class="n">origin/master</span></div>
+        <div class="brow"><svg width="12" height="12"><use href="#branch"/></svg><span class="n">origin/fix-clippy</span></div>
+      </nav>
+      <section class="col hist">
+        <div class="hrow sel"><span class="lane"><i style="left:20px"></i><b class="dash" style="left:15px"></b></span><span class="msg">4 changed files</span><span class="when">now</span></div>
+        <div class="hrow"><span class="lane"><i style="left:20px"></i><b style="left:15px"></b></span><span class="msg">fix(runtime): clear the two clippy -D warnings errors</span><span class="ref">master</span><span class="sha mono">53c7249</span><span class="when">2h</span></div>
+        <div class="hrow"><span class="lane"><i style="left:20px"></i><b style="left:15px"></b></span><span class="msg">chore: keep impeccable detector config</span><span class="sha mono">bb827ca</span><span class="when">3h</span></div>
+        <div class="hrow"><span class="lane"><i style="left:20px"></i><i style="left:36px"></i><b style="left:31px"></b></span><span class="msg">fix(ui): plan-open ticket page fills its columns</span><span class="ref">T-86</span><span class="sha mono">a95f39f</span><span class="when">5h</span></div>
+        <div class="hrow"><span class="lane"><i style="left:20px"></i><b style="left:15px"></b></span><span class="msg">chore: build-dmg.sh --open</span><span class="sha mono">c02bf7e</span><span class="when">1d</span></div>
+        <div class="hrow"><span class="lane"><i style="left:20px"></i><b style="left:15px"></b></span><span class="msg">feat(commands): read VS Code tasks.json</span><span class="sha mono">d173242</span><span class="when">1d</span></div>
+        <div class="hrow"><span class="lane"><i style="left:20px"></i><b style="left:15px"></b></span><span class="msg">feat(ui): ticket quick look</span><span class="sha mono">9e41b07</span><span class="when">2d</span></div>
+      </section>
+      <aside class="col detail">
+        <div class="dscroll">
+          <div class="dgrp"><span class="chk on"><svg width="10" height="10"><use href="#check"/></svg></span>Tracked <span class="cnt mono">3</span><span class="sp"></span><span class="mono add">+40</span><span class="mono del">−12</span></div>
+          <div class="frow open"><span class="chk on"><svg width="10" height="10"><use href="#check"/></svg></span><span class="p"><em>ui/src/app/</em>api.service.ts</span><span class="sp"></span><span class="mono add">+30</span><span class="mono del">−2</span></div>
+          <div class="diff">
+            <div class="h">@@ -212,6 +212,10 @@</div>
+            <div>  gitFileDiff(ws: string, path: string) {</div>
+            <div class="d">-  return this.get(`/git/diff?path=${path}`);</div>
+            <div class="a">+  const q = new URLSearchParams({ path });</div>
+            <div class="a">+  return this.get(`/git/diff?${q}`);</div>
+            <div>  }</div>
+          </div>
+          <div class="frow"><span class="chk on"><svg width="10" height="10"><use href="#check"/></svg></span><span class="p"><em>ui/src/app/git/</em>git-view.component.ts</span><span class="sp"></span><span class="mono add">+8</span><span class="mono del">−10</span></div>
+          <div class="frow"><span class="chk on"><svg width="10" height="10"><use href="#check"/></svg></span><span class="p"><em>ui/src/</em>styles.css</span><span class="sp"></span><span class="mono add">+2</span></div>
+          <div class="dgrp"><span class="chk"></span>Untracked <span class="cnt mono">1</span></div>
+          <div class="frow"><span class="chk"></span><span class="p"><em>docs/design/</em>git-view-mock.html</span></div>
+        </div>
+        <div class="commit">
+          <div class="msgbox"><textarea placeholder="Message"></textarea><button class="claude" title="Write with Claude">✻</button></div>
+          <div class="split"><button class="btn primary go">Commit 3 files</button><button class="btn primary more" aria-label="More"><svg width="12" height="12"><use href="#chev"/></svg></button></div>
+          <div class="last"><span class="t">Last: fix(runtime): clear the two clippy… · 53c7249</span><button>Undo</button></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<section>
+  <p class="caption"><b>Right-click a local branch.</b> Switch to, Merge into current, Rename, Delete. Current branch: New branch from here…, Rename. Origin branch: Delete from remote. HEAD commit row: Undo commit.</p>
+  <div class="screen" style="height: 330px">
+    <div class="bar">
+      <span class="branch"><svg width="14" height="14"><use href="#branch"/></svg>master</span><span class="counts mono">↑3 ↓1</span><span class="up">· origin/master</span><span class="sp"></span>
+      <span class="meta">fetched 2m ago</span><button class="btn">Fetch</button><button class="btn">Pull ↓1</button><button class="btn primary">Push ↑3</button>
+      <button class="x"><svg width="12" height="12"><use href="#close"/></svg></button>
+    </div>
+    <div class="cols">
+      <nav class="col branches">
+        <div class="grp">Local</div>
+        <div class="brow"><svg width="12" height="12"><use href="#branch"/></svg><span class="n">master</span><span class="head">HEAD</span></div>
+        <div class="brow sel"><svg width="12" height="12"><use href="#branch"/></svg><span class="n">T-86 <span class="tk">review</span></span></div>
+        <div class="brow"><svg width="12" height="12"><use href="#branch"/></svg><span class="n">fix-clippy</span></div>
+      </nav>
+      <section class="col hist"></section>
+      <aside class="col detail"></aside>
+    </div>
+    <div class="menu hmx-pop" style="left: 120px; top: 138px">
+      <div class="mi hot">Switch to</div>
+      <div class="mi">Merge into master…</div>
+      <div class="mi">Rename</div>
+      <div class="sep"></div>
+      <div class="mi danger">Delete</div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <p class="caption"><b>Push asks first.</b> Card under the top bar lists what goes out.</p>
+  <div class="screen" style="height: 330px">
+    <div class="bar">
+      <span class="branch"><svg width="14" height="14"><use href="#branch"/></svg>master</span><span class="counts mono">↑3 ↓1</span><span class="up">· origin/master</span><span class="sp"></span>
+      <span class="meta">fetched 2m ago</span><button class="btn">Fetch</button><button class="btn">Pull ↓1</button><button class="btn primary">Push ↑3</button>
+      <button class="x"><svg width="12" height="12"><use href="#close"/></svg></button>
+    </div>
+    <div class="cols">
+      <nav class="col branches"><div class="grp">Local</div><div class="brow sel"><svg width="12" height="12"><use href="#branch"/></svg><span class="n">master</span><span class="head">HEAD</span></div></nav>
+      <section class="col hist"></section>
+      <aside class="col detail"></aside>
+    </div>
+    <div class="shade" style="top:45px"></div>
+    <div class="confirm hmx-pop">
+      <h4>Push 3 commits to origin/master?</h4>
+      <p>Anyone using this branch will see them.</p>
+      <ul>
+        <li><span class="mono">53c7249</span><span>fix(runtime): clear the two clippy errors</span></li>
+        <li><span class="mono">bb827ca</span><span>chore: keep impeccable detector config</span></li>
+        <li><span class="mono">a95f39f</span><span>fix(ui): plan-open ticket page fills columns</span></li>
+      </ul>
+      <div class="row"><button class="btn">Cancel</button><button class="btn primary">Push</button></div>
+    </div>
+  </div>
+</section>
+
+</div>
+</body>
+</html>
