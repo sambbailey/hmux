@@ -611,6 +611,20 @@ mod tests {
     }
 
     #[test]
+    fn plan_prompt_forbids_owner_gates_and_app_checks() {
+        assert!(DEFAULT_PLAN_PROMPT.contains("plan_save_mock"));
+        assert!(DEFAULT_PLAN_PROMPT.contains("No step may wait on the owner"));
+        assert!(DEFAULT_PLAN_PROMPT.contains("without opening or launching any app"));
+    }
+
+    #[test]
+    fn execute_prompt_says_approval_covers_the_plan() {
+        assert!(EXECUTE_PLAN_PROMPT.contains("Approving the plan approved everything in it"));
+        assert!(EXECUTE_PLAN_PROMPT.contains("not run"));
+        assert!(REVIEW_PLAN_PROMPT.contains("not grounds to send back"));
+    }
+
+    #[test]
     fn executor_and_reviewer_prompts_name_their_tools() {
         for banned in ["superpowers", "subagent", "human partner", "worktree"] {
             assert!(!EXECUTE_PLAN_PROMPT.contains(banned), "{banned}");
