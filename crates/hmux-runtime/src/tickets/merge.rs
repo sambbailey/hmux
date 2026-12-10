@@ -18,7 +18,7 @@ use super::config::{self, RerunChecks};
 use super::effects::vars;
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git::{self, CatchUp, MergeError, WorktreeMerge};
-use super::machine::{Input, SUB_MERGE_WAIT};
+use super::machine::{Input, SUB_MERGING};
 use super::prompt;
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
@@ -107,6 +107,16 @@ impl TicketEngine {
             .and_then(|d| worktree::repo_root(&d))
     }
 
+    /// Id of the ticket's newest `approve` event.
+    fn latest_approve(&self, project: &str, id: u32) -> Result<Option<i64>> {
+        Ok(self
+            .with_db(|db| db.events(project, id))?
+            .into_iter()
+            .rev()
+            .find(|e| e.kind == "approve")
+            .map(|e| e.id))
+    }
+
     /// Worker for `Effect::Merge`: catch the branch up with its base, re-run
     /// the checks when configured, merge, and report the outcome as
     /// `MergeOk` / `MergeFailed` / `ChecksFailed`.
@@ -130,6 +140,8 @@ impl TicketEngine {
         }
         let has_checks = !cfg.check_command.trim().is_empty();
         let mut caught_up = false;
+        // This worker's identity: the Approve that started it (see the wait below).
+        let my_approve = self.latest_approve(project, id)?;
         // Passes so far (a pass after the first only re-checks changed code),
         // catch-ups lost to a moving base, and waits on a dirty base checkout.
         let (mut pass, mut catch_ups, mut dirty_waits) = (0u32, 0u32, 0u32);
@@ -199,17 +211,20 @@ impl TicketEngine {
                     drop(repo_guard);
                     std::thread::sleep(DIRTY_WAIT);
                     dirty_waits += 1;
-                    // The owner may have acted meanwhile (Send back, Reset, a
-                    // fresh Approve that started its own merge): then this
-                    // worker is done.
-                    let waiting = self.with_db(|db| db.ticket(project, id))?.is_some_and(|t| {
-                        t.state == TicketState::Review
-                            && t.sub_status.as_deref() == Some(SUB_MERGE_WAIT)
-                    });
-                    if !waiting {
+                    // The owner may have acted meanwhile. A newer Approve
+                    // started its own worker, which owns the merge now; a Send
+                    // back or Reset leaves no MERGE_WAIT to resume. Either way
+                    // this worker is done. `MergeResume` is the single atomic
+                    // check: go on only if it put the ticket back to merging.
+                    if self.latest_approve(project, id)? != my_approve {
                         return Ok(());
                     }
-                    self.apply(project, id, Input::MergeResume)?;
+                    let resumed = self.apply(project, id, Input::MergeResume)?;
+                    if resumed.state != TicketState::Review
+                        || resumed.sub_status.as_deref() != Some(SUB_MERGING)
+                    {
+                        return Ok(());
+                    }
                     continue;
                 }
                 Err(e @ MergeError::Dirty(..)) => Input::MergeFailed {

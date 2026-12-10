@@ -1283,6 +1283,47 @@ fn waiting_merge_stops_when_sent_back() {
 }
 
 #[test]
+fn approve_while_waiting_leaves_one_worker() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "ticket\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    let before = base_sha(&e);
+    e.eng.approve(P, 1).unwrap();
+    wait_for_merge_waiting(&e);
+    // Approve again, retrying while the first worker is mid-try (busy).
+    let approved = (0..2000).any(|_| {
+        e.eng.approve(P, 1).is_ok() || {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            false
+        }
+    });
+    assert!(approved);
+    std::process::Command::new("git")
+        .args(["checkout", "--", "a.txt"])
+        .current_dir(&e.repo_path)
+        .status()
+        .unwrap();
+    e.eng.idle();
+    let d = e.eng.detail(P, 1).unwrap();
+    assert_eq!(d.ticket.state, TicketState::Done);
+    assert_ne!(base_sha(&e), before);
+    assert!(d.ticket.blocked_reason.is_none());
+    let kinds: Vec<_> = d.events.iter().map(|ev| ev.kind.as_str()).collect();
+    let ok = kinds
+        .iter()
+        .rposition(|k| *k == "merge_ok" || *k == "state")
+        .unwrap();
+    assert!(
+        !kinds[ok..]
+            .iter()
+            .any(|k| matches!(*k, "error" | "fail" | "blocked")),
+        "{kinds:?}"
+    );
+}
+
+#[test]
 fn dirty_checkout_gives_up_after_tries() {
     let Some(e) = env(json!({})) else { return };
     e.eng.create(P, nt("x", false)).unwrap();
