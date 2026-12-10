@@ -17,6 +17,9 @@ pub const NO_SUMMARY_NUDGE: &str = "Submit again with a summary: what changed an
 
 pub const SUB_RUNNING_CHECKS: &str = "running checks";
 pub const SUB_MERGING: &str = "merging";
+/// A top-level merge is blocked by uncommitted changes in the base checkout and
+/// retries. Not busy: the owner may still Approve, Send back or Reset.
+pub const SUB_MERGE_WAIT: &str = "waiting for main checkout";
 /// A reviewer agent is reviewing the ticket in Review.
 pub const SUB_REVIEWING: &str = "reviewing";
 /// A sub-task passed review (or was approved) and waits for the lead's merge.
@@ -92,6 +95,12 @@ pub enum Input {
         error: String,
         conflict: bool,
     },
+    /// The base checkout's uncommitted changes block the merge; it retries.
+    MergeWaiting {
+        error: String,
+    },
+    /// The wait is over and the merge runs again.
+    MergeResume,
     SendBack {
         notes: String,
     },
@@ -162,6 +171,8 @@ impl Input {
             Input::Approve => "approve",
             Input::MergeOk => "merge_ok",
             Input::MergeFailed { .. } => "merge_failed",
+            Input::MergeWaiting { .. } => "merge_waiting",
+            Input::MergeResume => "merge_resume",
             Input::SendBack { .. } => "send_back",
             Input::BaseMoved { .. } => "base_moved",
             Input::CaughtUp { .. } => "caught_up",
@@ -767,6 +778,19 @@ fn apply(
             }
             s.run_delta.ended = Some("merged".into());
             Ok("merged")
+        }
+        Input::MergeWaiting { error } => {
+            if in_review && t.parent_id.is_none() && t.sub_status.as_deref() == Some(SUB_MERGING) {
+                s.sub_status = Some(SUB_MERGE_WAIT.into());
+                s.event("merge_waiting", json!({"error": error}));
+            }
+            Ok("")
+        }
+        Input::MergeResume => {
+            if in_review && t.sub_status.as_deref() == Some(SUB_MERGE_WAIT) {
+                s.sub_status = Some(SUB_MERGING.into());
+            }
+            Ok("")
         }
         Input::MergeFailed { error, conflict } => {
             if !in_review || t.sub_status.as_deref() != Some(SUB_MERGING) {
@@ -1684,6 +1708,61 @@ mod tests {
             &cfg(),
             Input::Approve
         )));
+    }
+
+    #[test]
+    fn dirty_merge_waits() {
+        let t = sub(TicketState::Review, SUB_MERGING);
+        let s = step(
+            &t,
+            Some(&run(0, 0)),
+            &cfg(),
+            Input::MergeWaiting {
+                error: "dirty".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGE_WAIT));
+        assert!(s.events.iter().any(|e| e.0 == "merge_waiting"));
+        // A sub-task's merge never waits.
+        let mut child = t.clone();
+        child.parent_id = Some(9);
+        let s = step(
+            &child,
+            Some(&run(0, 0)),
+            &cfg(),
+            Input::MergeWaiting {
+                error: "dirty".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+    }
+
+    #[test]
+    fn merge_resume_only_from_wait() {
+        let t = sub(TicketState::Review, SUB_MERGE_WAIT);
+        let s = step(&t, Some(&run(0, 0)), &cfg(), Input::MergeResume).unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+        let t = ticket(TicketState::Review);
+        let s = step(&t, Some(&run(0, 0)), &cfg(), Input::MergeResume).unwrap();
+        assert_eq!(s.sub_status, None);
+    }
+
+    #[test]
+    fn approve_allowed_while_waiting() {
+        let t = sub(TicketState::Review, SUB_MERGE_WAIT);
+        let s = step(&t, Some(&run(0, 0)), &cfg(), Input::Approve).unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+        assert!(s.effects.contains(&Effect::Merge));
+        assert!(step(
+            &t,
+            Some(&run(0, 0)),
+            &cfg(),
+            Input::SendBack { notes: "n".into() }
+        )
+        .is_ok());
     }
 
     #[test]
