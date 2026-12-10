@@ -1234,6 +1234,7 @@ impl AppState {
     /// [`AppState::spawn_agent_kind`] with an optional start directory
     /// (default: the workspace folder) and the name of the agent that
     /// created the tab (`hmux term new`).
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_agent_full(
         &self,
         ws: &WorkspaceId,
@@ -2228,7 +2229,7 @@ mod tests {
             assert_eq!(std::fs::canonicalize(lines[2]).unwrap(), sub);
             assert_eq!(lines[3], "bar");
             let line = reload(&f).agent(&id).unwrap().run.clone().unwrap().line;
-            assert!(crate::term_ops::run_argv(&line).ends_with(&[line.clone()]));
+            assert!(crate::term_ops::run_argv(&line).ends_with(std::slice::from_ref(&line)));
         }
 
         #[test]
