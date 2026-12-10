@@ -552,6 +552,10 @@ hmx-ticket-drawer[data-plan='open'] .rail > .field, hmx-ticket-drawer[data-plan=
 hmx-ticket-drawer[data-plan='open'] .rail-actions { flex: 1; flex-direction: row; align-items: center; margin: 0; }
 hmx-ticket-drawer[data-plan='open'] .rail-actions > .btn.danger { margin-left: auto; }
 hmx-ticket-drawer[data-plan='open'][data-layout='page'] { grid-template-columns: minmax(0, 1fr) 520px; }
+/* The tab's 1040px reading column would centre the head and ticket inside the grid; fill the columns and line the card up with the head. */
+hmx-ticket-drawer[data-plan='open'][data-layout='page'] > .head.head,
+hmx-ticket-drawer[data-plan='open'][data-layout='page'] > .cols.cols { max-width: none; margin: 0; }
+hmx-ticket-drawer[data-card][data-layout='page'] hmx-plan-card :is(.sc, .foot) { padding-inline: 32px; }
 
 /*
  * The ticket quick look in the ⌘K style (docs/design/ticket-quick-look-mock.html):
