@@ -444,7 +444,7 @@ textarea.hmx-addcmd-in { resize: none; min-height: 64px; line-height: 1.5; }
 .hmx-addcmd-btn kbd { font: 11px var(--font-mono); padding: 0 5px; line-height: 17px; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 5px; color: inherit; opacity: 0.8; }
 
 /* Claude's markdown in the transcript (rendered via innerHTML, so styled globally). Prose is sans; code stays mono. */
-.md { font-family: var(--font-sans); font-size: 1.08em; line-height: 1.6; overflow-wrap: anywhere; }
+.md { font-family: var(--font-sans); font-size: 1.08em; line-height: 1.6; overflow-wrap: anywhere; cursor: text; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md p, .md ul, .md ol, .md pre, .md blockquote, .md table { margin: 0 0 0.75em; }
