@@ -1,17 +1,70 @@
 import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
+import { DiffRow } from '../diff';
 import { FileView, rowStat } from './file-rows';
 
 /** Diff rows shown per file before "Show all". */
 const ROW_CAP = 80;
 
 /**
+ * One file's diff rows (line number, sign, text); long diffs stop at
+ * {@link ROW_CAP} rows until "Show all". Shared by the commit file list and
+ * the Git screen's uncommitted files.
+ */
+@Component({
+  selector: 'hmx-diff-rows',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    @if (rows().length) {
+      <div class="diff mono">
+        @for (r of shown(); track $index) {
+          @if (r.kind === 'gap') {
+            <div class="row gap">⋯</div>
+          } @else {
+            <div class="row" [class.add]="r.kind === 'add'" [class.del]="r.kind === 'del'">
+              <span class="no">{{ r.no }}</span><span class="sign">{{ r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ' ' }}</span><span class="txt">{{ r.text }}</span>
+            </div>
+          }
+        }
+        @if (rows().length > cap && !full()) {
+          <button type="button" class="more" (click)="full.set(true)">Show all {{ rows().length }} lines</button>
+        }
+      </div>
+    } @else {
+      <div class="none">No line changes.</div>
+    }
+  `,
+  styles: `
+    :host { display: block; }
+    .mono { font-family: var(--font-mono); }
+    .none { padding: 6px 8px; color: var(--text-3); }
+    .diff { margin: 2px 0 6px; padding: 4px 0; border-radius: 6px; background: var(--pane-bg); font-size: calc(11px * var(--text-scale, 1)); line-height: 1.6; }
+    .row { display: grid; grid-template-columns: 3em 1.3em minmax(0, 1fr); padding-right: 8px; color: var(--text-2); }
+    .row.add { background: color-mix(in srgb, var(--st-done) 10%, transparent); color: var(--text); }
+    .row.del { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+    .row.gap { display: block; padding-left: 4.3em; color: var(--text-3); }
+    .no { padding-right: 8px; text-align: right; color: var(--text-3); }
+    .txt { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .more { display: block; margin: 4px 0 0 4.3em; padding: 2px 0; border: 0; background: none; color: var(--text-2); font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default; }
+    .more:hover { color: var(--text); }
+    .more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  `,
+})
+export class DiffRowsComponent {
+  readonly rows = input.required<DiffRow[]>();
+  /** Showing every row, past the cap. */
+  protected readonly full = signal(false);
+  protected readonly cap = ROW_CAP;
+  protected readonly shown = computed(() => (this.full() ? this.rows() : this.rows().slice(0, ROW_CAP)));
+}
+
+/**
  * Changed files as an inset list: each a row (chevron, path trimmed from the
- * left, +/−) that opens on its diff. Files start open; long diffs stop at
- * {@link ROW_CAP} rows until "Show all".
+ * left, +/−) that opens on its diff. Files start open.
  */
 @Component({
   selector: 'hmx-file-diffs',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [DiffRowsComponent],
   template: `
     @for (f of rows(); track f.path) {
       <button type="button" class="file mono" [class.on]="!closed().has(f.path)" [attr.aria-expanded]="!closed().has(f.path)" (click)="toggle(f.path)">
@@ -22,24 +75,7 @@ const ROW_CAP = 80;
       </button>
       @if (!closed().has(f.path)) {
         @if (f.rows; as rows) {
-          @if (rows.length) {
-            <div class="diff mono">
-              @for (r of shown(rows, f.path); track $index) {
-                @if (r.kind === 'gap') {
-                  <div class="row gap">⋯</div>
-                } @else {
-                  <div class="row" [class.add]="r.kind === 'add'" [class.del]="r.kind === 'del'">
-                    <span class="no">{{ r.no }}</span><span class="sign">{{ r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ' ' }}</span><span class="txt">{{ r.text }}</span>
-                  </div>
-                }
-              }
-              @if (rows.length > cap && !full().has(f.path)) {
-                <button type="button" class="more" (click)="showAll(f.path)">Show all {{ rows.length }} lines</button>
-              }
-            </div>
-          } @else {
-            <div class="muted pad">No line changes.</div>
-          }
+          <hmx-diff-rows [rows]="rows" />
         } @else {
           <div class="muted pad">Diff not shown (binary or too large).</div>
         }
@@ -61,15 +97,6 @@ const ROW_CAP = 80;
     /* Trim long paths from the left so the file name stays visible. */
     .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
     .fstat { flex: none; color: var(--text-3); }
-    .diff { margin: 2px 0 6px; padding: 4px 0; border-radius: 6px; background: var(--pane-bg); font-size: calc(11px * var(--text-scale, 1)); line-height: 1.6; }
-    .row { display: grid; grid-template-columns: 3em 1.3em minmax(0, 1fr); padding-right: 8px; color: var(--text-2); }
-    .row.add { background: color-mix(in srgb, var(--st-done) 10%, transparent); color: var(--text); }
-    .row.del { background: color-mix(in srgb, var(--danger) 10%, transparent); }
-    .row.gap { display: block; padding-left: 4.3em; color: var(--text-3); }
-    .no { padding-right: 8px; text-align: right; color: var(--text-3); }
-    .txt { white-space: pre-wrap; overflow-wrap: anywhere; }
-    .more { display: block; margin: 4px 0 0 4.3em; padding: 2px 0; border: 0; background: none; color: var(--text-2); font-family: inherit; font-size: calc(11.5px * var(--text-scale, 1)); }
-    .more:hover { color: var(--text); }
   `,
 })
 export class FileDiffsComponent {
@@ -78,17 +105,6 @@ export class FileDiffsComponent {
   protected readonly rows = computed(() => this.files().map((f) => ({ ...f, stat: rowStat(f.rows) })));
   /** Files start open; these are the ones the owner closed. */
   protected readonly closed = signal<ReadonlySet<string>>(new Set());
-  /** Files showing every row, past the cap. */
-  protected readonly full = signal<ReadonlySet<string>>(new Set());
-  protected readonly cap = ROW_CAP;
-
-  protected shown<T>(rows: T[], path: string): T[] {
-    return this.full().has(path) ? rows : rows.slice(0, ROW_CAP);
-  }
-
-  protected showAll(path: string): void {
-    this.full.update((s) => new Set(s).add(path));
-  }
 
   protected toggle(path: string): void {
     this.closed.update((s) => {

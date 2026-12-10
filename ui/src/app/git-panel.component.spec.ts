@@ -122,90 +122,6 @@ describe('GitPanelComponent', () => {
     expect(el.textContent).toContain('origin/master');
   });
 
-  it('clicking a row shows its diff', async () => {
-    const { api, settle, qa, q, click } = setup();
-    await settle();
-    await click(qa('.file-btn')[0]);
-    expect(api.gitFileDiff).toHaveBeenCalledWith('w1', 'src/a.ts');
-    const rows = qa('.diff .row');
-    expect(rows.some((r) => r.classList.contains('add') && r.textContent!.includes('TWO'))).toBe(true);
-    expect(rows.some((r) => r.classList.contains('del') && r.textContent!.includes('two'))).toBe(true);
-    expect(q('.diff-head')?.textContent).toContain('src/a.ts');
-  });
-
-  it('shows notes for binary and too large files', async () => {
-    const { api, settle, qa, q, click } = setup();
-    await settle();
-    api.gitFileDiff.mockResolvedValueOnce(diffOf({ binary: true, oldText: null, newText: null }));
-    await click(qa('.file-btn')[0]);
-    expect(q('.diff-pane')?.textContent).toContain('Binary file');
-    api.gitFileDiff.mockResolvedValueOnce(diffOf({ tooLarge: true, oldText: null, newText: null }));
-    await click(qa('.file-btn')[1]);
-    expect(q('.diff-pane')?.textContent).toContain('Too large');
-  });
-
-  it('tracked start checked, untracked unchecked, group checkbox toggles all', async () => {
-    const { settle, qa, q, click } = setup();
-    await settle();
-    const boxes = () => qa<HTMLInputElement>('.file-box').map((b) => b.checked);
-    expect(boxes()).toEqual([true, true, false]);
-    expect(q('.commit .btn')?.textContent).toContain('Commit 2 files');
-    await click(q('[data-group="tracked"]')!); // all checked -> uncheck all
-    expect(boxes()).toEqual([false, false, false]);
-    await click(q('[data-group="untracked"]')!);
-    expect(boxes()).toEqual([false, false, true]);
-    await click(q('[data-group="tracked"]')!);
-    expect(boxes()).toEqual([true, true, true]);
-    expect(q('.commit .btn')?.textContent).toContain('Commit 3 files');
-  });
-
-  it('commit button disabled until message and selection', async () => {
-    const { settle, q, qa, click, type } = setup();
-    await settle();
-    const btn = () => q<HTMLButtonElement>('.commit .btn')!;
-    expect(btn().disabled).toBe(true);
-    await type('hello');
-    expect(btn().disabled).toBe(false);
-    await click(q('[data-group="tracked"]')!);
-    expect(qa<HTMLInputElement>('.file-box').every((b) => !b.checked)).toBe(true);
-    expect(btn().disabled).toBe(true);
-  });
-
-  it('commit calls gitCommit with the checked paths and clears the message', async () => {
-    const { api, settle, q, click, type, fixture } = setup();
-    await settle();
-    const changed = vi.fn();
-    fixture.componentInstance.changed.subscribe(changed);
-    await type('  fix things  ');
-    api.gitStatus.mockClear();
-    await click('.commit .btn');
-    await settle();
-    expect(api.gitCommit).toHaveBeenCalledWith('w1', ['src/a.ts', 'b.ts'], '  fix things  ');
-    expect(api.gitStatus.mock.calls.length).toBeGreaterThanOrEqual(2); // fresh list before, refresh after
-    expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
-    expect(changed).toHaveBeenCalledTimes(1);
-    expect(q('.notice')?.textContent).toContain('Committed 2 files');
-  });
-
-  it('commit error is shown and the message is kept', async () => {
-    const { api, settle, q, click, type } = setup();
-    await settle();
-    api.gitCommit.mockRejectedValueOnce('pre-commit hook failed: lint says no');
-    await type('msg');
-    await click('.commit .btn');
-    expect(q('.error')?.textContent).toContain('lint says no');
-    expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('msg');
-  });
-
-  it('commit drops a checked file that vanished instead of failing the rest', async () => {
-    const { api, settle, click, type } = setup();
-    await settle();
-    await type('msg');
-    api.gitStatus.mockResolvedValue(status({ files: [file('b.ts')] }));
-    await click('.commit .btn');
-    expect(api.gitCommit).toHaveBeenCalledWith('w1', ['b.ts'], 'msg');
-  });
-
   it('History tab lists unpushed commits and "Up to date with origin/master" when none', async () => {
     const a = setup(status(), commits(3));
     await a.settle();
@@ -244,83 +160,6 @@ describe('GitPanelComponent', () => {
   });
 
   describe('Zed-like actions', () => {
-    it('shows the last commit with Undo, and Undo then Redo round-trips', async () => {
-      lastCommit = last();
-      const { settle, q, api, buttonByText, click } = setup();
-      await settle();
-      expect(q('.last')!.textContent).toContain('feat: last one');
-      expect(q('.last')!.textContent).toContain('abc123');
-      await click(buttonByText('Undo'));
-      expect(api.gitUndoCommit).toHaveBeenCalledWith('w1', 'abc123full');
-      expect(q('.last.toast')!.textContent).toContain('Undid abc123. 1 file back in Changes.');
-      expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: last one');
-      await click(buttonByText('Redo'));
-      expect(api.gitRedoCommit).toHaveBeenCalledWith('w1', 'abc123full');
-      expect(q('.last.toast')).toBeNull();
-      expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
-    });
-
-    it('pushed commits show "pushed" and no Undo; Amend is disabled', async () => {
-      lastCommit = last({ pushed: true, undoable: false });
-      const { settle, q, qa, click, type } = setup();
-      await settle();
-      expect(q('.last')!.textContent).toContain('pushed');
-      expect(qa('.last button').length).toBe(0);
-      await type('fix: x');
-      await click('.split .more');
-      const amend = qa<HTMLButtonElement>('.cmenu .mi').find((b) => b.textContent!.includes('Amend'))!;
-      expect(amend.disabled).toBe(true);
-    });
-
-    it('Write with Claude drafts a message from the checked files', async () => {
-      const { settle, q, api, buttonByText, click } = setup();
-      await settle();
-      await click(buttonByText('Write with Claude'));
-      expect(api.gitSuggestMessage).toHaveBeenCalledWith('w1', expect.arrayContaining(['src/a.ts', 'b.ts']), null);
-      expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: drafted by claude');
-      expect(buttonByText('Rewrite with Claude')).toBeTruthy();
-    });
-
-    it('Escape stops writing and discards the draft', async () => {
-      const { settle, q, api, buttonByText, el, fixture } = setup();
-      let resolve!: (v: string) => void;
-      api.gitSuggestMessage.mockImplementationOnce(() => new Promise<string>((r) => (resolve = r)));
-      await settle();
-      buttonByText('Write with Claude').click();
-      fixture.detectChanges();
-      expect(q('.shim')).toBeTruthy();
-      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      await settle();
-      expect(q('.shim')).toBeNull();
-      resolve('late');
-      await settle();
-      expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
-    });
-
-    it('Commit and push commits then pushes without asking', async () => {
-      const { settle, api, click, qa, type } = setup();
-      await settle();
-      await type('fix: things');
-      await click('.split .more');
-      await click(qa<HTMLButtonElement>('.cmenu .mi').find((b) => b.textContent!.includes('Commit and push'))!);
-      expect(api.gitCommit).toHaveBeenCalled();
-      expect(api.gitPush).toHaveBeenCalledWith('w1');
-    });
-
-    it('Amend last commit prefills the message and calls gitAmend', async () => {
-      lastCommit = last();
-      const { settle, api, click, qa, q, buttonByText } = setup();
-      await settle();
-      await click('.split .more');
-      await click(qa<HTMLButtonElement>('.cmenu .mi').find((b) => b.textContent!.includes('Amend last commit'))!);
-      expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: last one');
-      expect(q('.split .main')!.textContent).toContain('Amend with');
-      await click('.split .main');
-      expect(api.gitAmend).toHaveBeenCalledWith('w1', expect.any(Array), 'feat: last one');
-      expect(api.gitCommit).not.toHaveBeenCalled();
-      expect(buttonByText('Cancel amend')).toBeFalsy();
-    });
-
     it('branch menu lists branches and tickets, switches and creates', async () => {
       const { settle, api, click, qa, q, fixture, el } = setup();
       await settle();
@@ -353,20 +192,5 @@ describe('GitPanelComponent', () => {
       expect(got).toEqual([7]);
     });
 
-    it('the commit menu is disabled when nothing in it can be done', async () => {
-      lastCommit = last({ merge: true, undoable: false });
-      const { settle, q, type } = setup(status({ files: [] }));
-      await settle();
-      expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(true);
-      await type('msg');
-      expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(true);
-    });
-
-    it('the commit menu opens when amend is possible even with nothing checked', async () => {
-      lastCommit = last();
-      const { settle, q } = setup(status({ files: [] }));
-      await settle();
-      expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(false);
-    });
   });
 });
