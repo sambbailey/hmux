@@ -1,7 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { HmuxApi } from '../api.service';
-
-export type GitTab = 'history' | 'changes';
+import { HmuxApi, type GitPushResult, type UndoDto } from '../api.service';
 
 /**
  * The Git view (all branches, graph, commit detail; and the main checkout's
@@ -11,10 +9,9 @@ export type GitTab = 'history' | 'changes';
 @Injectable({ providedIn: 'root' })
 export class GitViewService {
   readonly visible = signal(false);
-  readonly tab = signal<GitTab>('history');
   /** Branch to pick out once the graph loads (from a ticket). */
   readonly focusBranch = signal<string | null>(null);
-  /** Open Changes with the push confirm showing. */
+  /** Open with the push confirm showing. */
   readonly autoPush = signal(false);
 
   private readonly api = inject(HmuxApi);
@@ -23,6 +20,10 @@ export class GitViewService {
   readonly fetching = signal(false);
   /** Bumped when git state changed (fetch, pull, switch): views reload. */
   readonly tick = signal(0);
+  /** The git action in flight, shared by the top bar and the changes pane. */
+  readonly busy = signal<'commit' | 'push' | 'pull' | 'undo' | 'switch' | null>(null);
+  /** The commit just undone, until Redo or the next commit. */
+  readonly undone = signal<(UndoDto & { hash: string; short: string }) | null>(null);
 
   /** Fetch from the remotes; `quiet` swallows errors (the background fetch). */
   async fetch(ws: string, quiet = false): Promise<void> {
@@ -39,8 +40,19 @@ export class GitViewService {
     }
   }
 
-  show(opts: { tab?: GitTab; branch?: string | null; push?: boolean } = {}): void {
-    this.tab.set(opts.push ? 'changes' : (opts.tab ?? 'history'));
+  /** Push the checked-out branch; `busy` reads 'push' meanwhile, views reload after. */
+  async push(ws: string): Promise<GitPushResult> {
+    this.busy.set('push');
+    try {
+      const r = await this.api.gitPush(ws);
+      this.tick.update((n) => n + 1);
+      return r;
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  show(opts: { branch?: string | null; push?: boolean } = {}): void {
     this.autoPush.set(!!opts.push);
     this.focusBranch.set(opts.branch ?? null);
     this.visible.set(true);

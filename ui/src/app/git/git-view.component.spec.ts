@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
-import { GraphCommitDto, GraphDto, HmuxApi, StashDto, TicketDto } from '../api.service';
+import { BranchDto, GraphCommitDto, GraphDto, HmuxApi, TicketDto } from '../api.service';
 import { GitViewComponent } from './git-view.component';
 import { GitViewService } from './git-view.service';
 
@@ -41,7 +41,7 @@ async function flush(f: { detectChanges(): void; whenStable(): Promise<unknown> 
   }
 }
 
-async function setup(opts: { dirty?: boolean; graph?: GraphDto | null; stashes?: StashDto[] } = {}) {
+async function setup(opts: { dirty?: boolean; graph?: GraphDto | null } = {}) {
   const api = {
     gitGraph: vi.fn(async () => (opts.graph === undefined ? GRAPH : opts.graph)),
     gitStatus: vi.fn(async () => ({ branch: 'master', detached: false, upstream: 'origin/master', base: 'origin/master', ahead: 0, behind: 0, files: opts.dirty ? [{ path: 'a', dir: '', name: 'a', status: 'modified', added: 1, removed: 0, tracked: true, origPath: null }] : [] })),
@@ -49,9 +49,10 @@ async function setup(opts: { dirty?: boolean; graph?: GraphDto | null; stashes?:
     gitCommitFiles: vi.fn(async () => [{ path: 'src/a.ts', status: 'M', old: 'x\n', new: 'y\n' }]),
     gitDeleteBranches: vi.fn(async (_w: string, names: string[]) => names.map((name) => ({ name, hash: H(9) as string | null, error: null as string | null }))),
     gitRestoreBranch: vi.fn(async () => undefined),
-    gitStashList: vi.fn(async (_w: string) => opts.stashes ?? ([] as StashDto[])),
-    gitStashApply: vi.fn(async (_w: string, _h: string, _p: boolean) => ({ conflicts: [] as string[] })),
-    gitStashDrop: vi.fn(async (_w: string, _h: string) => undefined),
+    gitLastCommit: vi.fn(async (_w: string) => null),
+    gitSwitchBranch: vi.fn(async (_w: string, _n: string, _c: boolean) => undefined),
+    gitUndoCommit: vi.fn(async (_w: string, _h: string) => ({ message: 'T-39: m', paths: ['a'] })),
+    gitFetch: vi.fn(async () => undefined),
     gitMergePreview: vi.fn(async (_w: string, source: string) => ({ source, target: 'master', commits: 2, fastForward: false })),
     gitMergeBranch: vi.fn(async (_w: string, _s: string) => ({ conflicts: [] as string[] })),
     gitMergeStatus: vi.fn(async (_w: string) => null as string[] | null),
@@ -72,7 +73,7 @@ async function setup(opts: { dirty?: boolean; graph?: GraphDto | null; stashes?:
 describe('GitViewComponent', () => {
   it('lists every commit with a graph, refs and ticket numbers', async () => {
     const { el } = await setup();
-    const rows = [...el.querySelectorAll('.crow')];
+    const rows = [...el.querySelectorAll('.crow:not(.working)')];
     expect(rows.map((r) => r.querySelector('.subj')!.textContent)).toEqual(['Refresh cached log', 'T-39: notification opens the ticket', 'Initial commit']);
     expect(rows[0].querySelector('.ref')!.textContent).toBe('T-35');
     expect(rows[0].querySelector('.tk')!.textContent).toBe('T-35');
@@ -86,17 +87,31 @@ describe('GitViewComponent', () => {
     const { el } = await setup();
     const side = el.querySelector('.branches')!;
     const heads = [...side.querySelectorAll('.sh')].map((h) => h.textContent);
-    expect(heads).toEqual(['Local', 'Tickets', 'Remote', 'Tags']);
+    expect(heads).toEqual(['Local', 'Origin']);
     const t = [...side.querySelectorAll('.br')].find((b) => b.textContent!.includes('T-35'))!;
     expect(t.textContent).toContain('In progress');
     expect(t.textContent).toContain('↑1 ↓1');
   });
 
-  it('opens on HEAD and shows the picked commit with its files', async () => {
+  it('opens as one screen: bar, branches, history and the changes pane; no tabs, tags or stashes', async () => {
+    const { el } = await setup({ dirty: true });
+    expect(el.querySelector('[role="tablist"]')).toBeNull();
+    expect(el.querySelector('hmx-git-bar')).toBeTruthy();
+    expect([...el.querySelectorAll('nav.branches .sh')].map((h) => h.textContent)).toEqual(['Local', 'Origin']);
+    expect(el.querySelector('.crow.sel')!.classList).toContain('working');
+    expect(el.querySelector('aside.detail hmx-git-changes')).toBeTruthy();
+    expect(el.textContent).not.toContain('Tags');
+    expect(el.textContent).not.toContain('Stashes');
+    expect(el.textContent).not.toContain('All branches');
+  });
+
+  it('picking a commit row swaps the detail to its files', async () => {
     const { f, el, api } = await setup();
-    expect(el.querySelector('.crow.sel .subj')!.textContent).toContain('T-39');
+    (el.querySelectorAll('.crow:not(.working)')[1] as HTMLElement).click();
+    await flush(f);
     expect(api.gitCommitFiles).toHaveBeenCalledWith('w1', H(2));
-    (el.querySelectorAll('.crow')[0] as HTMLElement).click();
+    expect(el.querySelector('aside.detail hmx-git-changes')).toBeNull();
+    (el.querySelectorAll('.crow:not(.working)')[0] as HTMLElement).click();
     await flush(f);
     expect(el.querySelector('.dt')!.textContent).toBe('Refresh cached log');
     expect(el.querySelector('.detail hmx-file-diffs .path')!.textContent).toBe('src/a.ts');
@@ -107,7 +122,7 @@ describe('GitViewComponent', () => {
     const { f, el } = await setup();
     const got: number[] = [];
     f.componentInstance.openTicket.subscribe((id) => got.push(id));
-    (el.querySelectorAll('.crow')[0] as HTMLElement).click();
+    (el.querySelectorAll('.crow:not(.working)')[0] as HTMLElement).click();
     await flush(f);
     (el.querySelector('.tchip') as HTMLButtonElement).click();
     expect(got).toEqual([35]);
@@ -121,24 +136,32 @@ describe('GitViewComponent', () => {
     expect(svc.focusBranch()).toBeNull();
   });
 
-  it('shows uncommitted changes on top, and clicking them opens Changes', async () => {
-    const { f, el, svc } = await setup({ dirty: true });
-    const first = el.querySelector('.crow') as HTMLElement;
-    expect(first.classList).toContain('working');
-    first.click();
+  it('shows uncommitted changes on top as N changed files; picking it brings the changes pane back', async () => {
+    const { f, el } = await setup({ dirty: true });
+    const first = () => el.querySelector('.crow') as HTMLElement;
+    expect(first().classList).toContain('working');
+    expect(first().querySelector('.subj')!.textContent).toBe('1 changed file');
+    expect(first().querySelector('.when')!.textContent).toBe('now');
+    (el.querySelectorAll('.crow')[1] as HTMLElement).click();
     await flush(f);
-    expect(svc.tab()).toBe('changes');
-    expect(el.querySelector('hmx-git-panel.embedded')).toBeTruthy();
-    expect(el.querySelector('.branches')).toBeNull();
+    expect(el.querySelector('hmx-git-changes')).toBeNull();
+    first().click();
+    await flush(f);
+    expect(el.querySelector('aside.detail hmx-git-changes')).toBeTruthy();
   });
 
-  it('current-branch scope hides commits not reachable from HEAD', async () => {
+  it('a clean tree still tops the graph with the uncommitted row', async () => {
+    const { el } = await setup();
+    expect(el.querySelector('.crow.working .subj')!.textContent).toBe('No uncommitted changes');
+    expect(el.querySelector('hmx-git-changes')).toBeTruthy();
+  });
+
+  it('Esc closes the screen', async () => {
     const { f, el } = await setup();
-    const seg = [...el.querySelectorAll<HTMLButtonElement>('.seg button')];
-    expect(seg[1].textContent).toBe('Current');
-    seg[1].click();
-    await flush(f);
-    expect([...el.querySelectorAll('.crow .subj')].map((s) => s.textContent)).toEqual(['T-39: notification opens the ticket', 'Initial commit']);
+    const closed = vi.fn();
+    f.componentInstance.closed.subscribe(closed);
+    el.querySelector('.log')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(closed).toHaveBeenCalledTimes(1);
   });
 
   it('says so when the folder is not a repo', async () => {
@@ -150,7 +173,7 @@ describe('GitViewComponent', () => {
     const { f, el } = await setup();
     el.querySelector('.log')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
     await flush(f);
-    expect(el.querySelector('.crow.sel .subj')!.textContent).toBe('Initial commit');
+    expect(el.querySelector('.crow.sel .subj')!.textContent).toBe('Refresh cached log');
   });
 
   const many = (): GraphDto => ({
@@ -165,14 +188,107 @@ describe('GitViewComponent', () => {
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll('.brw')].find((r) => r.querySelector('.bn')!.textContent === name) as HTMLElement;
   const tick = (el: HTMLElement, name: string, mods: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {}) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ...mods }));
   const rclick = (el: HTMLElement, name: string) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10, button: 2 }));
+  const menuItem = (el: HTMLElement, label: string) => [...el.querySelectorAll<HTMLButtonElement>('.bmenu button')].find((b) => b.textContent!.trim() === label);
+  /** Delete one branch from its right-click menu. */
+  const del = async (f: Parameters<typeof flush>[0], el: HTMLElement, name: string) => {
+    rclick(el, name);
+    f.detectChanges();
+    menuItem(el, 'Delete')!.click();
+    f.detectChanges();
+  };
 
   it('current and default branches cannot be selected or deleted', async () => {
-    const { el } = await setup({ graph: withFeature() });
-    expect(row(el, 'master').querySelector('.bdel')).toBeNull();
+    const { f, el } = await setup({ graph: withFeature() });
     tick(el, 'master', { ctrlKey: true });
     rclick(el, 'master');
-    expect(el.querySelector('.bmenu')).toBeNull();
-    expect(el.querySelector('.bsel')).toBeNull();
+    f.detectChanges();
+    expect(el.querySelector('.br.picked')).toBeNull();
+    expect(menuItem(el, 'Delete')).toBeUndefined();
+  });
+
+  describe('right-click menus', () => {
+    const items = (el: HTMLElement) => [...el.querySelectorAll('.bmenu .mi')].map((b) => b.textContent!.trim());
+
+    it('a local branch offers Switch to, Merge into current, Rename and Delete', async () => {
+      const { f, el } = await setup({ graph: many() });
+      rclick(el, 'feature/x');
+      f.detectChanges();
+      expect(el.querySelector('.bmenu')!.classList).toContain('hmx-pop');
+      expect(items(el)).toEqual(['Switch to', 'Merge into master…', 'Rename', 'Delete']);
+    });
+
+    it('Switch to switches the checkout', async () => {
+      const { f, el, api, svc } = await setup({ graph: many() });
+      rclick(el, 'feature/x');
+      f.detectChanges();
+      menuItem(el, 'Switch to')!.click();
+      await flush(f);
+      expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'feature/x', false);
+      expect(el.querySelector('.bmenu')).toBeNull();
+      expect(svc.busy()).toBeNull();
+    });
+
+    it('the current branch offers New branch from here…, which creates and switches', async () => {
+      const { f, el, api } = await setup({ graph: many() });
+      rclick(el, 'master');
+      f.detectChanges();
+      expect(items(el)).toEqual(['New branch from here…']);
+      menuItem(el, 'New branch from here…')!.click();
+      await flush(f);
+      const input = el.querySelector('.bnew-in') as HTMLInputElement;
+      input.value = 'spike/new';
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await flush(f);
+      expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'spike/new', true);
+      expect(el.querySelector('.bnew-in')).toBeNull();
+    });
+
+    it('an origin branch offers only Delete from remote', async () => {
+      const { f, el } = await setup({ graph: { ...GRAPH, branches: [...GRAPH.branches, { name: 'origin/feat/x', hash: H(1), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }] } });
+      rclick(el, 'origin/feat/x');
+      f.detectChanges();
+      expect(items(el)).toEqual(['Delete from remote']);
+      rclick(el, 'origin/master');
+      f.detectChanges();
+      expect(el.querySelector('.bmenu')).toBeNull();
+    });
+
+    it('the HEAD commit row offers Undo commit, which undoes and shows the uncommitted row', async () => {
+      const { f, el, api, svc } = await setup();
+      api.gitLastCommit.mockResolvedValue({ hash: H(2), short: H(2).slice(-7), subject: 's', message: 'T-39: m', timeSecs: 1, pushed: false, merge: false, undoable: true } as never);
+      const headRow = () => [...el.querySelectorAll<HTMLElement>('.crow')].find((r) => r.textContent!.includes('T-39: notification'))!;
+      headRow().click();
+      await flush(f);
+      headRow().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5, button: 2 }));
+      await flush(f);
+      expect(items(el)).toEqual(['Undo commit']);
+      menuItem(el, 'Undo commit')!.click();
+      await flush(f);
+      expect(api.gitUndoCommit).toHaveBeenCalledWith('w1', H(2));
+      expect(svc.undone()?.hash).toBe(H(2));
+      expect(el.querySelector('.crow.sel')!.classList).toContain('working');
+      expect(el.querySelector('aside.detail hmx-git-changes')).toBeTruthy();
+    });
+
+    it('Esc closes the menu, not the screen', async () => {
+      const { f, el } = await setup({ graph: many() });
+      const closed = vi.fn();
+      f.componentInstance.closed.subscribe(closed);
+      rclick(el, 'feature/x');
+      f.detectChanges();
+      row(el, 'feature/x').querySelector('.br')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(el.querySelector('.bmenu')).toBeNull();
+      expect(closed).not.toHaveBeenCalled();
+    });
+
+    it('other commit rows have no menu', async () => {
+      const { f, el, api } = await setup();
+      const row0 = el.querySelectorAll<HTMLElement>('.crow:not(.working)')[0];
+      row0.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+      await flush(f);
+      expect(el.querySelector('.bmenu')).toBeNull();
+    });
   });
 
   it('cmd-click selection includes the open branch, top-to-bottom and bottom-to-top', async () => {
@@ -190,8 +306,7 @@ describe('GitViewComponent', () => {
 
   it('a single unmerged branch asks in a modal, lists the commit count, and Undo restores it', async () => {
     const { f, el, api } = await setup({ graph: withFeature() });
-    (row(el, 'feature/x').querySelector('.bdel') as HTMLButtonElement).click();
-    f.detectChanges();
+    await del(f, el, 'feature/x');
     const dlg = el.querySelector('hmx-confirm-dialog')!;
     expect(dlg.classList).toContain('hmx-modal-backdrop');
     expect(dlg.textContent).toContain('feature/x');
@@ -209,8 +324,7 @@ describe('GitViewComponent', () => {
 
   it('Cancel closes the modal without deleting', async () => {
     const { f, el, api } = await setup({ graph: withFeature() });
-    (el.querySelector('.bdel') as HTMLButtonElement).click();
-    f.detectChanges();
+    await del(f, el, 'feature/x');
     ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent === 'Cancel'))!.click();
     f.detectChanges();
     expect(el.querySelector('hmx-confirm-dialog')).toBeNull();
@@ -219,7 +333,7 @@ describe('GitViewComponent', () => {
 
   it('a single fully merged branch deletes immediately, no modal', async () => {
     const { f, el, api } = await setup({ graph: many() });
-    (row(el, 'done/a').querySelector('.bdel') as HTMLButtonElement).click();
+    await del(f, el, 'done/a');
     await flush(f);
     expect(el.querySelector('hmx-confirm-dialog')).toBeNull();
     expect(api.gitDeleteBranches).toHaveBeenCalledWith('w1', ['done/a']);
@@ -235,7 +349,7 @@ describe('GitViewComponent', () => {
     rclick(el, 'done/b');
     f.detectChanges();
     expect(el.querySelector('.bmenu')!.textContent).toContain('Delete 2 branches');
-    (el.querySelector('.bmenu button') as HTMLButtonElement).click();
+    menuItem(el, 'Delete 2 branches')!.click();
     f.detectChanges();
     const dlg = el.querySelector('hmx-confirm-dialog')!;
     expect(dlg.textContent).toContain('Delete 2 branches?');
@@ -272,7 +386,7 @@ describe('GitViewComponent', () => {
     tick(el, 'done/a', { ctrlKey: true });
     rclick(el, 'done/a');
     f.detectChanges();
-    (el.querySelector('.bmenu button') as HTMLButtonElement).click();
+    menuItem(el, 'Delete 2 branches')!.click();
     f.detectChanges();
     ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent === 'Cancel'))!.click();
     f.detectChanges();
@@ -292,7 +406,7 @@ describe('GitViewComponent', () => {
     tick(el, 'feature/x', { ctrlKey: true });
     rclick(el, 'done/a');
     f.detectChanges();
-    expect(el.querySelector('.bmenu')!.textContent).toContain('Delete branch');
+    expect(menuItem(el, 'Delete')).toBeTruthy();
     expect(el.querySelectorAll('.br.picked').length).toBe(1);
     tick(el, 'done/b');
     f.detectChanges();
@@ -310,7 +424,7 @@ describe('GitViewComponent', () => {
     tick(el, 'done/b', { ctrlKey: true });
     rclick(el, 'done/b');
     f.detectChanges();
-    (el.querySelector('.bmenu button') as HTMLButtonElement).click();
+    menuItem(el, 'Delete 2 branches')!.click();
     f.detectChanges();
     ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent === 'Delete'))!.click();
     await flush(f);
@@ -333,9 +447,11 @@ describe('GitViewComponent', () => {
   });
 
   describe('sidebar filter', () => {
-    const tagged = (): GraphDto => ({
-      ...many(),
-      tags: Array.from({ length: 12 }, (_, i) => ({ name: `v${i + 1}`, hash: H(3), timeSecs: 1 })),
+    const local = (name: string, timeSecs = 1): BranchDto => ({ name, hash: H(1), remote: false, current: false, upstream: null, ahead: 0, behind: 0, timeSecs });
+    /** GRAPH's 3 branches plus `extra` more locals (feature/x, done/a, done/b, then pad/N). */
+    const sized = (extra: number): GraphDto => ({
+      ...GRAPH,
+      branches: [...GRAPH.branches, ...['feature/x', 'done/a', 'done/b'].slice(0, extra).map((n, i) => local(n, 9 - i)), ...Array.from({ length: Math.max(0, extra - 3) }, (_, i) => local(`pad/${i}`, 0))],
     });
     const type = async (f: Parameters<typeof flush>[0], el: HTMLElement, v: string) => {
       const input = el.querySelector('.bfin') as HTMLInputElement;
@@ -345,21 +461,29 @@ describe('GitViewComponent', () => {
     };
     const names = (el: HTMLElement) => [...el.querySelectorAll('.branches .bn')].map((n) => n.textContent);
 
-    it('narrows Local, Remote and Tags by substring and shows a count', async () => {
-      const { f, el } = await setup({ graph: tagged() });
+    it('shows only past 12 branches', async () => {
+      const small = await setup({ graph: sized(9) });
+      expect(small.el.querySelectorAll('.branches .br').length).toBe(12);
+      expect(small.el.querySelector('.bfin')).toBeNull();
+      TestBed.resetTestingModule();
+      const big = await setup({ graph: sized(10) });
+      expect(big.el.querySelectorAll('.branches .br').length).toBe(13);
+      expect(big.el.querySelector('.bfin')).toBeTruthy();
+    });
+
+    it('narrows Local and Origin by substring and shows a count', async () => {
+      const { f, el } = await setup({ graph: sized(10) });
       await type(f, el, 'DONE');
       expect(names(el)).toEqual(['done/a', 'done/b']);
       expect(el.querySelector('.bfc')!.textContent).toBe('2 matches');
       await type(f, el, 'origin');
       expect(names(el)).toEqual(['origin/master']);
       expect(el.querySelector('.bfc')!.textContent).toBe('1 match');
-      expect([...el.querySelectorAll('.sh')].map((h) => h.textContent)).toEqual(['Remote']);
-      await type(f, el, 'v1');
-      expect(names(el)).toEqual(['v1', 'v10', 'v11', 'v12']);
+      expect([...el.querySelectorAll('.sh')].map((h) => h.textContent)).toEqual(['Origin']);
     });
 
     it('matches a ticket branch by T-n and by title', async () => {
-      const { f, el } = await setup();
+      const { f, el } = await setup({ graph: sized(10) });
       await type(f, el, 't-35');
       expect(names(el)).toEqual(['T-35']);
       await type(f, el, 'prefetch git');
@@ -370,7 +494,7 @@ describe('GitViewComponent', () => {
     });
 
     it('Esc clears the filter without closing the view', async () => {
-      const { f, el } = await setup();
+      const { f, el } = await setup({ graph: sized(10) });
       const closed = vi.fn();
       f.componentInstance.closed.subscribe(closed);
       await type(f, el, 'master');
@@ -383,16 +507,6 @@ describe('GitViewComponent', () => {
       expect(el.querySelector('.bfc')).toBeNull();
       expect(closed).not.toHaveBeenCalled();
     });
-
-    it('tags are no longer capped at 8: expandable', async () => {
-      const { f, el } = await setup({ graph: tagged() });
-      const tags = () => [...el.querySelectorAll('.branches .bn.muted')].length;
-      expect(tags()).toBe(8);
-      const more = [...el.querySelectorAll<HTMLButtonElement>('.branches .bbtn')].find((b) => b.textContent!.includes('Show all 12'))!;
-      more.click();
-      await flush(f);
-      expect(tags()).toBe(12);
-    });
   });
 
   describe('deleting remote and ticket branches', () => {
@@ -400,20 +514,31 @@ describe('GitViewComponent', () => {
       ...GRAPH,
       branches: [...GRAPH.branches, { name: 'origin/feat/x', hash: H(1), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }, { name: 'origin/HEAD', hash: H(2), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }],
     });
-    const remoteRow = (el: HTMLElement, name: string) => [...el.querySelectorAll('.brw')].find((r) => r.querySelector('.bn')!.textContent === name) as HTMLElement;
     const confirm = (el: HTMLElement, label: string) => ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent!.trim() === label))!;
 
+    const askRemote = (f: { detectChanges(): void; nativeElement: HTMLElement }, name: string) => {
+      const el = f.nativeElement;
+      rclick(el, name);
+      f.detectChanges();
+      menuItem(el, 'Delete from remote')!.click();
+      f.detectChanges();
+    };
+
     it('never offers to delete the default branch or the remote HEAD', async () => {
-      const { el } = await setup({ graph: withRemote() });
-      expect(remoteRow(el, 'origin/master').querySelector('.bdel')).toBeNull();
-      expect(remoteRow(el, 'origin/HEAD').querySelector('.bdel')).toBeNull();
-      expect(remoteRow(el, 'origin/feat/x').querySelector('.bdel')).toBeTruthy();
+      const { f, el } = await setup({ graph: withRemote() });
+      for (const n of ['origin/master', 'origin/HEAD']) {
+        rclick(el, n);
+        f.detectChanges();
+        expect(el.querySelector('.bmenu')).toBeNull();
+      }
+      rclick(el, 'origin/feat/x');
+      f.detectChanges();
+      expect(menuItem(el, 'Delete from remote')).toBeTruthy();
     });
 
     it('a remote branch is deleted only after the modal confirms', async () => {
       const { f, el, api } = await setup({ graph: withRemote() });
-      (remoteRow(el, 'origin/feat/x').querySelector('.bdel') as HTMLButtonElement).click();
-      f.detectChanges();
+      askRemote(f, 'origin/feat/x');
       expect(el.querySelector('hmx-confirm-dialog')!.textContent).toContain('Delete origin/feat/x from the remote?');
       expect(api.gitDeleteRemoteBranch).not.toHaveBeenCalled();
       confirm(el, 'Delete from remote').click();
@@ -425,8 +550,7 @@ describe('GitViewComponent', () => {
     it('shows git\'s error when the remote refuses', async () => {
       const { f, el, api } = await setup({ graph: withRemote() });
       api.gitDeleteRemoteBranch.mockRejectedValueOnce(new Error('remote: Permission denied'));
-      (remoteRow(el, 'origin/feat/x').querySelector('.bdel') as HTMLButtonElement).click();
-      f.detectChanges();
+      askRemote(f, 'origin/feat/x');
       confirm(el, 'Delete from remote').click();
       await flush(f);
       expect(el.querySelector('.error')!.textContent).toContain('Permission denied');
@@ -434,9 +558,7 @@ describe('GitViewComponent', () => {
 
     it('a ticket branch always asks, and warns when the ticket is still active', async () => {
       const { f, el, api } = await setup();
-      const t = remoteRow(el, 'T-35');
-      (t.querySelector('.bdel') as HTMLButtonElement).click();
-      f.detectChanges();
+      await del(f, el, 'T-35');
       const dlg = el.querySelector('hmx-confirm-dialog')!;
       expect(dlg.textContent).toContain('hmux/t-35-prefetch');
       expect(dlg.textContent).toContain('T-35 is still in progress');
@@ -449,15 +571,19 @@ describe('GitViewComponent', () => {
 
   describe('rename', () => {
     const start = async (f: Parameters<typeof flush>[0], el: HTMLElement, name: string) => {
-      (row(el, name).querySelector('.bren') as HTMLButtonElement).click();
+      rclick(el, name);
+      f.detectChanges();
+      menuItem(el, 'Rename')!.click();
       await flush(f);
       return el.querySelector('.bren-in') as HTMLInputElement;
     };
 
-    it('the default branch has no rename button', async () => {
-      const { el } = await setup({ graph: many() });
-      expect(row(el, 'master').querySelector('.bren')).toBeNull();
-      expect(row(el, 'feature/x').querySelector('.bren')).toBeTruthy();
+    it('the default branch has no Rename', async () => {
+      const { f, el } = await setup({ graph: { ...many(), branches: many().branches.map((b) => (b.name === 'master' ? { ...b, current: false } : b.name === 'feature/x' ? { ...b, current: true } : b)) } });
+      rclick(el, 'master');
+      f.detectChanges();
+      expect(menuItem(el, 'Rename')).toBeUndefined();
+      expect(menuItem(el, 'Switch to')).toBeTruthy();
     });
 
     it('Enter renames and reloads; Esc cancels', async () => {
@@ -488,27 +614,25 @@ describe('GitViewComponent', () => {
   });
 
   describe('merge', () => {
-    const pick = async (f: Parameters<typeof flush>[0], el: HTMLElement, name: string) => {
-      (row(el, name).querySelector('.br') as HTMLButtonElement).click();
+    const ask = async (f: Parameters<typeof flush>[0] & { nativeElement: HTMLElement }, name: string) => {
+      const el = f.nativeElement;
+      rclick(el, name);
+      f.detectChanges();
+      menuItem(el, 'Merge into master…')!.click();
       await flush(f);
     };
-    const go = (el: HTMLElement) => el.querySelector('.bmergego') as HTMLButtonElement | null;
-    const confirm = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent!.trim() === 'Merge')!;
 
-    it('offers merging the picked branch, never the checked-out one', async () => {
+    it('the checked-out branch offers no merge', async () => {
       const { f, el } = await setup({ graph: many() });
-      expect(go(el)).toBeNull();
-      await pick(f, el, 'master');
-      expect(go(el)).toBeNull();
-      await pick(f, el, 'feature/x');
-      expect(go(el)!.textContent).toContain('Merge feature/x into master');
+      rclick(el, 'master');
+      f.detectChanges();
+      expect([...el.querySelectorAll('.bmenu .mi')].some((b) => b.textContent!.includes('Merge'))).toBe(false);
     });
+    const confirm = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent!.trim() === 'Merge')!;
 
     it('the modal shows source, target and commit count before merging', async () => {
       const { f, el, api } = await setup({ graph: many() });
-      await pick(f, el, 'feature/x');
-      go(el)!.click();
-      await flush(f);
+      await ask(f, 'feature/x');
       const dlg = el.querySelector('hmx-confirm-dialog')!;
       expect(api.gitMergePreview).toHaveBeenCalledWith('w1', 'feature/x');
       expect(dlg.textContent).toContain('Merge feature/x into master?');
@@ -523,9 +647,7 @@ describe('GitViewComponent', () => {
 
     it('a conflict lists the files and offers Abort', async () => {
       const { f, el, api } = await setup({ graph: many() });
-      await pick(f, el, 'feature/x');
-      go(el)!.click();
-      await flush(f);
+      await ask(f, 'feature/x');
       api.gitMergeBranch.mockResolvedValueOnce({ conflicts: ['a.txt', 'src/b.ts'] });
       api.gitMergeStatus.mockResolvedValue(['a.txt', 'src/b.ts']);
       confirm(el).click();
@@ -533,7 +655,6 @@ describe('GitViewComponent', () => {
       const box = el.querySelector('.bmerge')!;
       expect(box.textContent).toContain('a.txt');
       expect(box.textContent).toContain('src/b.ts');
-      expect(go(el)!.disabled).toBe(true);
       api.gitMergeStatus.mockResolvedValue(null);
       (box.querySelector('.bbtn.danger') as HTMLButtonElement).click();
       await flush(f);
@@ -552,105 +673,12 @@ describe('GitViewComponent', () => {
 
     it("git's refusal on a dirty tree is shown", async () => {
       const { f, el, api } = await setup({ graph: many() });
-      await pick(f, el, 'feature/x');
-      go(el)!.click();
-      await flush(f);
+      await ask(f, 'feature/x');
       api.gitMergeBranch.mockRejectedValueOnce(new Error('error: Your local changes to the following files would be overwritten by merge:\n\ta.txt'));
       confirm(el).click();
       await flush(f);
       expect(el.querySelector('.error')!.textContent).toContain('would be overwritten by merge');
       expect(el.querySelector('.bmerge')).toBeNull();
-    });
-  });
-
-  describe('stashes', () => {
-    const STASHES: StashDto[] = [
-      { name: 'stash@{0}', hash: H(70), message: 'half-done filter', branch: 'master', timeSecs: 5 },
-      { name: 'stash@{1}', hash: H(71), message: 'spike', branch: 'feature/x', timeSecs: 4 },
-    ];
-    const open = async (f: Parameters<typeof flush>[0], el: HTMLElement, i = 0) => {
-      ([...el.querySelectorAll('.br.stash')][i] as HTMLButtonElement).click();
-      await flush(f);
-    };
-    const act = (el: HTMLElement, label: string) => [...el.querySelectorAll<HTMLButtonElement>('.sacts button')].find((b) => b.textContent!.trim().startsWith(label))!;
-
-    it('lists stashes with message, branch and age; hidden when there are none', async () => {
-      const none = await setup();
-      expect(none.el.querySelector('.br.stash')).toBeNull();
-      TestBed.resetTestingModule();
-      const { el } = await setup({ stashes: STASHES });
-      const rows = [...el.querySelectorAll('.br.stash')];
-      expect(rows.map((r) => r.querySelector('.bn')!.textContent)).toEqual(['half-done filter', 'spike']);
-      expect(rows[1].querySelector('.bc')!.textContent).toContain('feature/x');
-      expect([...el.querySelectorAll('.sh')].map((h) => h.textContent)).toContain('Stashes');
-    });
-
-    it("shows a stash's diff in the file view", async () => {
-      const { f, el, api } = await setup({ stashes: STASHES });
-      await open(f, el, 1);
-      expect(api.gitCommitFiles).toHaveBeenCalledWith('w1', H(71));
-      expect(el.querySelector('.dt')!.textContent).toBe('spike');
-      expect(el.querySelector('.detail hmx-file-diffs .path')!.textContent).toBe('src/a.ts');
-    });
-
-    it('the filter narrows stashes too', async () => {
-      const { f, el } = await setup({ stashes: STASHES });
-      const input = el.querySelector('.bfin') as HTMLInputElement;
-      input.value = 'spike';
-      input.dispatchEvent(new Event('input'));
-      await flush(f);
-      expect([...el.querySelectorAll('.br.stash')].length).toBe(1);
-    });
-
-    it('apply and pop call the API for that stash', async () => {
-      const { f, el, api } = await setup({ stashes: STASHES });
-      await open(f, el);
-      act(el, 'Apply').click();
-      await flush(f);
-      expect(api.gitStashApply).toHaveBeenCalledWith('w1', H(70), false);
-      act(el, 'Pop').click();
-      await flush(f);
-      expect(api.gitStashApply).toHaveBeenLastCalledWith('w1', H(70), true);
-    });
-
-    it('a conflict is listed and says the stash was kept', async () => {
-      const { f, el, api } = await setup({ stashes: STASHES });
-      await open(f, el);
-      api.gitStashApply.mockResolvedValueOnce({ conflicts: ['a.txt'] });
-      act(el, 'Pop').click();
-      await flush(f);
-      const box = el.querySelector('.bmerge')!;
-      expect(box.textContent).toContain('Stash pop has conflicts');
-      expect(box.textContent).toContain('a.txt');
-      expect(box.textContent).toContain('stash was kept');
-      expect(el.querySelectorAll('.br.stash').length).toBe(2);
-    });
-
-    it('git refusing an apply shows its message', async () => {
-      const { f, el, api } = await setup({ stashes: STASHES });
-      await open(f, el);
-      api.gitStashApply.mockRejectedValueOnce(new Error('error: Your local changes to the following files would be overwritten by merge:\n\ta.txt'));
-      act(el, 'Apply').click();
-      await flush(f);
-      expect(el.querySelector('.error')!.textContent).toContain('would be overwritten');
-    });
-
-    it('drop asks in the modal first', async () => {
-      const { f, el, api } = await setup({ stashes: STASHES });
-      await open(f, el, 1);
-      act(el, 'Drop').click();
-      f.detectChanges();
-      const dlg = el.querySelector('hmx-confirm-dialog')!;
-      expect(dlg.textContent).toContain('spike');
-      expect(api.gitStashDrop).not.toHaveBeenCalled();
-      ([...dlg.querySelectorAll('button')].find((b) => b.textContent === 'Cancel') as HTMLButtonElement).click();
-      f.detectChanges();
-      expect(api.gitStashDrop).not.toHaveBeenCalled();
-      act(el, 'Drop').click();
-      f.detectChanges();
-      ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent === 'Drop stash'))!.click();
-      await flush(f);
-      expect(api.gitStashDrop).toHaveBeenCalledWith('w1', H(71));
     });
   });
 });

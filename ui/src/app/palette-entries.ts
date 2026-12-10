@@ -29,7 +29,7 @@ export interface PaletteActions {
   newTicket(): void;
   openUsageHistory(): void;
   openSettings(): void;
-  openGit(tab: 'history' | 'changes'): void;
+  openGit(): void;
   runCommand(name: string): void;
   editCommands(): void;
   addCommand(): void;
@@ -92,8 +92,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => run.openSettings() },
     ...(s.git && cur
       ? [
-          { id: 'git-history', group: 'Actions' as const, label: 'Git: History', hint: '⌘G', run: () => run.openGit('history') },
-          { id: 'git', group: 'Actions' as const, label: 'Git: Changes', run: () => run.openGit('changes') },
+          { id: 'git', group: 'Actions' as const, label: 'Git', hint: '⌘G', run: () => run.openGit() },
         ]
       : []),
   ];

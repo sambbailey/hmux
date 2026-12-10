@@ -21,7 +21,7 @@ import { AcpSubagentDto, AgentDto, AgentKind, CommandsDto, GroupDto, HmuxApi, Ne
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitViewComponent } from './git/git-view.component';
-import { GitViewService, type GitTab } from './git/git-view.service';
+import { GitViewService } from './git/git-view.service';
 import { ModelChoice, ModelSwitcher } from './model';
 import { NgTemplateOutlet } from '@angular/common';
 import { AgentCellComponent } from './agent-cell.component';
@@ -283,7 +283,7 @@ export class AppComponent implements OnInit, OnDestroy {
     newTicket: () => this.newTicket(),
     openUsageHistory: () => this.openUsageHistory(),
     openSettings: () => this.openSettingsAt(undefined),
-    openGit: (tab) => this.openGit(tab),
+    openGit: () => this.openGit(),
     runCommand: (name) => void this.runCommand(name),
     editCommands: () => void this.editCommands(),
     addCommand: () => this.addCommand(),
@@ -1031,8 +1031,8 @@ export class AppComponent implements OnInit, OnDestroy {
     this.boardOpen.set(board && this.boardAvailable());
   }
 
-  /** Show the Git view (on History, Changes, or Changes with the push confirm). */
-  openGit(what: GitTab | 'push' = 'history', branch?: string | null): void {
+  /** Show the Git view (optionally with the push confirm, or a branch picked out). */
+  openGit(what: 'view' | 'push' = 'view', branch?: string | null): void {
     if (!this.gitAvailable()) return;
     this.hideTicketTab();
     this.editingId.set(null);
@@ -1041,7 +1041,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.settingsOpen.set(false);
     this.usageHistoryOpen.set(false);
     this.boardOpen.set(false);
-    this.gitView.show(what === 'push' ? { push: true } : { tab: what, branch });
+    this.gitView.show(what === 'push' ? { push: true } : { branch });
   }
 
   closeGit(): void {
@@ -1051,7 +1051,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** ⌘G: Tabs ⇄ Git. */
   toggleGit(): void {
     if (this.gitOpen() && !this.settingsOpen()) this.closeGit();
-    else if (this.gitAvailable()) this.openGit(this.gitOpen() ? this.gitView.tab() : 'history');
+    else if (this.gitAvailable()) this.openGit();
   }
 
   private openSettingsAt(section: SettingsSection | undefined): void {
@@ -1545,8 +1545,10 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     if (e.key === 'Escape' && this.gitOpen() && !this.paletteOpen()) {
-      // The panel handles its own Esc (confirm first, then close).
-      if (active?.closest('hmx-git-panel') || typingInField(active)) return;
+      // The bar and changes pane take Esc first (push confirm, commit menu), as do an open
+      // right-click menu and a merge/delete confirm; the view closes on what they leave.
+      if (active?.closest('hmx-git-changes, hmx-git-bar') || typingInField(active)) return;
+      if (document.querySelector('hmx-git-view .bmenu, hmx-git-view hmx-confirm-dialog')) return;
       e.preventDefault();
       this.closeGit();
       return;
