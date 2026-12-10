@@ -1,5 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { HmuxApi, type UndoDto } from '../api.service';
+import { HmuxApi, type GitPushResult, type UndoDto } from '../api.service';
 
 /**
  * The Git view (all branches, graph, commit detail; and the main checkout's
@@ -37,6 +37,18 @@ export class GitViewService {
       if (!quiet) throw e;
     } finally {
       this.fetching.set(false);
+    }
+  }
+
+  /** Push the checked-out branch; `busy` reads 'push' meanwhile, views reload after. */
+  async push(ws: string): Promise<GitPushResult> {
+    this.busy.set('push');
+    try {
+      const r = await this.api.gitPush(ws);
+      this.tick.update((n) => n + 1);
+      return r;
+    } finally {
+      this.busy.set(null);
     }
   }
 
