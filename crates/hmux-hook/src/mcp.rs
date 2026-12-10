@@ -249,6 +249,13 @@ fn plan_tools() -> Vec<Value> {
             }, "required": ["markdown"]}
         }),
         json!({
+            "name": "plan_save_mock",
+            "description": "Save the UI mock (one self-contained HTML file) for this ticket, replacing any earlier one. The owner opens it from the plan card; approving the plan approves it.",
+            "inputSchema": {"type": "object", "properties": {
+                "html": {"type": "string", "description": "The whole mock: one self-contained HTML file."}
+            }, "required": ["html"]}
+        }),
+        json!({
             "name": "plan_save_steps",
             "description": "Save the whole implementation plan (replaces it). Use it for the first save, or to rewrite most of the plan; after that change single steps with plan_add_step, plan_update_step and plan_remove_step. Every path must be one you read, relative to the project; list files the step creates in new_files. sub is the id of a sub-task you added with plan_add_subtask.",
             "inputSchema": {"type": "object", "properties": {
@@ -847,6 +854,7 @@ mod tests {
             "plan_ticket_update",
             "plan_add_subtask",
             "plan_save_design",
+            "plan_save_mock",
             "plan_save_steps",
             "plan_add_step",
             "plan_update_step",
@@ -870,6 +878,7 @@ mod tests {
                 "plan_ticket_update",
                 "plan_add_subtask",
                 "plan_save_design",
+                "plan_save_mock",
                 "plan_save_steps",
                 "plan_add_step",
                 "plan_update_step",
@@ -887,6 +896,8 @@ mod tests {
         assert_eq!(upd["inputSchema"]["required"], json!(["n"]));
         let design = t.iter().find(|t| t["name"] == "plan_save_design").unwrap();
         assert_eq!(design["inputSchema"]["required"], json!(["markdown"]));
+        let mock = t.iter().find(|t| t["name"] == "plan_save_mock").unwrap();
+        assert_eq!(mock["inputSchema"]["required"], json!(["html"]));
     }
 
     #[test]

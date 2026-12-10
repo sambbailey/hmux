@@ -26,6 +26,8 @@ pub trait TicketHost: Send + Sync {
     fn worktree_root(&self, project: &str) -> PathBuf;
     /// Where tickets' screenshots are stored (see `screenshots`).
     fn screenshots_root(&self) -> PathBuf;
+    /// Where planners' UI mocks are stored (see `plan::mock_path`).
+    fn mocks_root(&self) -> PathBuf;
     /// Create an ACP tab in `cwd` and apply the model, effort and permission
     /// mode from `cfg`. Returns the agent (tab) id.
     fn create_ticket_tab(
@@ -172,6 +174,10 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
 
     fn screenshots_root(&self) -> PathBuf {
         self.state().core.paths.data_dir.join("ticket-screenshots")
+    }
+
+    fn mocks_root(&self) -> PathBuf {
+        self.state().core.paths.data_dir.join("ticket-mocks")
     }
 
     /// Creates the tab without starting its adapter: that happens on the first

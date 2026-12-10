@@ -266,6 +266,41 @@ pub fn plan_save_design(
     last_event(eng, project, id, "plan_design")
 }
 
+/// Where a ticket's mock lives: `root/<safe project>/T-<id>.html`.
+pub fn mock_path(root: &Path, project: &str, id: u32) -> PathBuf {
+    root.join(super::screenshots::safe_component(project))
+        .join(format!("T-{id}.html"))
+}
+
+/// Save the planner's UI mock for a Backlog ticket, replacing any earlier one.
+/// The file lives under the data dir, so planning never dirties a checkout.
+pub fn plan_save_mock(eng: &TicketEngine, project: &str, id: u32, html: String) -> Result<PathBuf> {
+    if html.trim().is_empty() {
+        bail!("plan_save_mock needs html");
+    }
+    let now = eng.host().now_ms();
+    let path = mock_path(&eng.host().mocks_root(), project, id);
+    eng.with_db(|db| {
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        require_backlog(&t)?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, &html)?;
+        db.add_event(
+            project,
+            id,
+            "plan_mock",
+            &json!({"path": path.to_string_lossy()}),
+            now,
+        )
+    })?;
+    eng.after(project);
+    Ok(path)
+}
+
 /// Replace a Backlog ticket's whole step plan after checking each step against
 /// the project's files. Returns the `plan_steps` event id.
 pub fn plan_save_steps(
