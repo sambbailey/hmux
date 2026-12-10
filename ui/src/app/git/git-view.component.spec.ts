@@ -270,6 +270,18 @@ describe('GitViewComponent', () => {
       expect(el.querySelector('aside.detail hmx-git-changes')).toBeTruthy();
     });
 
+    it('Esc closes the menu, not the screen', async () => {
+      const { f, el } = await setup({ graph: many() });
+      const closed = vi.fn();
+      f.componentInstance.closed.subscribe(closed);
+      rclick(el, 'feature/x');
+      f.detectChanges();
+      row(el, 'feature/x').querySelector('.br')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(el.querySelector('.bmenu')).toBeNull();
+      expect(closed).not.toHaveBeenCalled();
+    });
+
     it('other commit rows have no menu', async () => {
       const { f, el, api } = await setup();
       const row0 = el.querySelectorAll<HTMLElement>('.crow:not(.working)')[0];

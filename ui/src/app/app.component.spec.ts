@@ -3700,6 +3700,61 @@ describe('AppComponent', () => {
         await settle(f);
       };
 
+      const withFeature = () => {
+        const api = gitApi(repoStatus);
+        const g = { defaultBranch: 'master', more: false, tags: [], commits: [{ hash: 'a'.repeat(40), short: 'aaaaaaa', parents: [], subject: 'first', author: 'Sam Bailey', timeSecs: 1, refs: ['master', 'feature/x'], tags: [], head: true }], branches: [{ name: 'master', hash: 'a'.repeat(40), remote: false, current: true, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }, { name: 'feature/x', hash: 'a'.repeat(40), remote: false, current: false, upstream: null, ahead: 1, behind: 0, timeSecs: 1 }] };
+        return { ...api, gitGraph: vi.fn(async () => g), gitMergePreview: vi.fn(async (_w: string, source: string) => ({ source, target: 'master', commits: 1, fastForward: true })) };
+      };
+      const branchBtn = (f: Parameters<typeof settle>[0], name: string) => [...el(f).querySelectorAll<HTMLButtonElement>('hmx-git-view .br')].find((b) => b.querySelector('.bn')!.textContent === name)!;
+      const esc = (target: EventTarget) => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+
+      it('escape_closes_an_open_branch_menu_but_keeps_git_open', async () => {
+        setup(multi, withFeature());
+        const f = await render();
+        await flush(f);
+        f.componentInstance.openGit();
+        await flush(f);
+        const b = branchBtn(f, 'feature/x');
+        b.focus();
+        b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5, button: 2 }));
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view .bmenu')).toBeTruthy();
+        esc(b);
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view .bmenu')).toBeNull();
+        expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
+        // Focus on the body (the menu was opened, then focus dropped): still only the menu closes.
+        branchBtn(f, 'feature/x').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5, button: 2 }));
+        await flush(f);
+        (document.activeElement as HTMLElement | null)?.blur();
+        esc(document.body);
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view .bmenu')).toBeNull();
+        expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
+        // Nothing open: Esc closes Git.
+        esc(document.body);
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view')).toBeNull();
+      });
+
+      it('escape_on_the_merge_confirm_cancels_it_and_keeps_git_open', async () => {
+        setup(multi, withFeature());
+        const f = await render();
+        await flush(f);
+        f.componentInstance.openGit();
+        await flush(f);
+        branchBtn(f, 'feature/x').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5, button: 2 }));
+        await flush(f);
+        [...el(f).querySelectorAll<HTMLButtonElement>('hmx-git-view .bmenu .mi')].find((x) => x.textContent!.includes('Merge into master'))!.click();
+        await flush(f);
+        const dlg = el(f).querySelector('hmx-git-view hmx-confirm-dialog')!;
+        expect(dlg).toBeTruthy();
+        esc(dlg.querySelector('button') ?? dlg);
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view hmx-confirm-dialog')).toBeNull();
+        expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
+      });
+
       it('pill_opens_the_git_view_and_escape_closes_it', async () => {
         setup(multi, gitApi(repoStatus));
         const f = await render();

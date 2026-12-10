@@ -1094,8 +1094,14 @@ export class GitViewComponent implements OnDestroy {
       });
   }
 
-  /** Esc closes the screen unless something inside handled it. */
+  /** Esc closes an open right-click menu first; otherwise the screen, unless something inside handled it. */
   protected onEscape(e: Event): void {
+    if (this.menu()) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.menu.set(null);
+      return;
+    }
     if (!e.defaultPrevented) this.closed.emit();
   }
 
