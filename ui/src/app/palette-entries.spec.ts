@@ -76,9 +76,13 @@ describe('paletteEntries', () => {
     const run = actions();
     const rows = paletteEntries(state({ board: true, usageHistory: true, git: true }), run);
     const ids = rows.map((e) => e.id);
-    expect(ids).toEqual(expect.arrayContaining(['board', 'usage-history', 'git-history', 'git']));
-    rows.find((e) => e.id === 'git')!.run();
-    expect(run.openGit).toHaveBeenCalledWith('changes');
+    expect(ids).toEqual(expect.arrayContaining(['board', 'usage-history', 'git']));
+    expect(ids).not.toContain('git-history');
+    const git = rows.find((e) => e.id === 'git')!;
+    expect(git.label).toBe('Git');
+    expect(git.hint).toBe('⌘G');
+    git.run();
+    expect(run.openGit).toHaveBeenCalledWith();
     // Git needs a project on screen.
     expect(paletteEntries(state({ git: true, current: null }), run).map((e) => e.id)).not.toContain('git');
   });

@@ -57,8 +57,7 @@ const LEAVE_MS = 160;
             }
           }
           <div class="actions">
-            <button type="button" class="act" (click)="go('history')">History</button>
-            <button type="button" class="act" (click)="go('changes')">Changes</button>
+            <button type="button" class="act" (click)="go('view')">Open</button>
             @if (push().enabled) {
               <button type="button" class="act primary" (click)="go('push')">{{ push().text }}…</button>
             }
@@ -91,7 +90,7 @@ const LEAVE_MS = 160;
     .commits { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
     .commits li { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
     .subj { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-    /* History and Changes share a row; Push takes its own full-width row below, so nothing overflows the card. */
+    /* Open sits on its own row; Push takes its own full-width row below, so nothing overflows the card. */
     .actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 10px; border-top: 1px solid var(--hairline); }
     .actions .act { flex: 1 1 0; min-width: 0; }
     .actions .act.primary { flex-basis: 100%; }
@@ -108,8 +107,8 @@ export class GitPillComponent implements OnDestroy {
   readonly refresh = input(0);
   /** The Git view is showing (the pill stays lit). */
   readonly active = input(false);
-  /** Open the Git view on a tab; `push` opens Changes with the push confirm. */
-  readonly open = output<'history' | 'changes' | 'push'>();
+  /** Open the Git view; `push` opens it with the push confirm showing. */
+  readonly open = output<'view' | 'push'>();
   /** Whether the workspace is a git repo (drives the palette entry). */
   readonly repo = output<boolean>();
 
@@ -196,7 +195,7 @@ export class GitPillComponent implements OnDestroy {
     this.card.set(false);
   }
 
-  protected go(what: 'history' | 'changes' | 'push'): void {
+  protected go(what: 'view' | 'push'): void {
     this.closeCard();
     this.open.emit(what);
   }

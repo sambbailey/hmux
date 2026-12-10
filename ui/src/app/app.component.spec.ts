@@ -18,6 +18,7 @@ import { TicketPageComponent } from './board/ticket-page.component';
 import { TicketTabsService } from './board/ticket-tabs.service';
 import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
 import { WorkspaceStore } from './workspace-store';
+import { GitViewService } from './git/git-view.service';
 
 // The notification center persists to localStorage; start each test empty.
 // The app template lazy-loads some views with @defer, which leaves AppComponent
@@ -3708,7 +3709,7 @@ describe('AppComponent', () => {
         pill.click();
         await flush(f);
         expect(el(f).querySelector('hmx-git-view')).toBeNull(); // the card comes first
-        [...el(f).querySelectorAll<HTMLButtonElement>('hmx-git-pill .act')].find((b) => b.textContent!.trim() === 'History')!.click();
+        [...el(f).querySelectorAll<HTMLButtonElement>('hmx-git-pill .act')].find((b) => b.textContent!.trim() === 'Open')!.click();
         await flush(f);
         expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
         expect(el(f).querySelector('hmx-git-view .crow')).toBeTruthy();
@@ -3720,14 +3721,24 @@ describe('AppComponent', () => {
         expect(el(f).querySelector('[data-under]')?.getAttribute('inert')).toBeNull();
       });
 
-      it('pill_changes_opens_the_changes_tab_with_the_commit_panel', async () => {
+      it('open_git_shows_one_screen_with_the_changes_pane', async () => {
         setup(multi, gitApi(repoStatus));
         const f = await render();
         await flush(f);
-        f.componentInstance.openGit('changes');
+        f.componentInstance.openGit();
         await flush(f);
-        expect(el(f).querySelector('hmx-git-view hmx-git-panel.embedded')).toBeTruthy();
-        expect(el(f).querySelector('hmx-git-view hmx-git-panel .tabs')).toBeNull();
+        expect(el(f).querySelector('hmx-git-view hmx-git-changes')).toBeTruthy();
+        expect(el(f).querySelector('hmx-git-view [role="tablist"]')).toBeNull();
+      });
+
+      it('open_git_push_sets_auto_push', async () => {
+        setup(multi, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        f.componentInstance.openGit('push');
+        await flush(f);
+        expect(TestBed.inject(GitViewService).autoPush()).toBe(true);
+        expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
       });
 
       it('cmd_g_toggles_the_git_view_and_board_closes_it', async () => {
@@ -3748,24 +3759,25 @@ describe('AppComponent', () => {
         expect(el(f).querySelector('hmx-git-view')).toBeNull();
       });
 
-      it('palette_has_git_history_and_changes', async () => {
+      it('palette_has_one_git_entry', async () => {
         setup(multi, gitApi(repoStatus));
         const f = await render();
         await flush(f);
         const items = f.componentInstance.paletteItems();
-        expect(items.find((i) => i.id === 'git-history')!.hint).toBe('⌘G');
+        expect(items.some((i) => i.id === 'git-history')).toBe(false);
         const item = items.find((i) => i.id === 'git')!;
-        expect(item.label).toBe('Git: Changes');
+        expect(item.label).toBe('Git');
+        expect(item.hint).toBe('⌘G');
         item.run();
         await flush(f);
-        expect(el(f).querySelector('hmx-git-view hmx-git-panel')).toBeTruthy();
+        expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
       });
 
       it('switching_to_home_closes_the_git_view_and_cmd_g_does_nothing_there', async () => {
         setup({ ...multi, workspaces: [{ id: 'h', name: 'Home', path: '/Users/me', agents: [], isHome: true }, ...multi.workspaces] } as StateDto, gitApi(repoStatus));
         const f = await render();
         await flush(f);
-        f.componentInstance.openGit('history');
+        f.componentInstance.openGit();
         await flush(f);
         expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
         f.componentInstance.switchWorkspace('h');

@@ -205,6 +205,6 @@ export class TicketCommitsComponent {
 
   /** Show the Git view with this ticket's branch picked out. */
   protected openInGit(): void {
-    this.gitView.show({ tab: 'history', branch: this.branch() });
+    this.gitView.show({ branch: this.branch() });
   }
 }
