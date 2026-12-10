@@ -117,10 +117,10 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
         <button type="button" class="claude" [disabled]="!writing() && !selection().size" [attr.aria-label]="claudeLabel()" [title]="selection().size ? claudeLabel() : 'Check some files first'" (click)="writing() ? stopWriting() : writeMessage()">✻</button>
       </div>
       <div class="split">
-        <button type="submit" class="gbtn primary main" [disabled]="!canCommit()">
+        <button type="submit" class="hmx-gbtn primary main" [disabled]="!canCommit()">
           {{ svc.busy() === 'commit' ? (amending() ? 'Amending…' : 'Committing…') : amending() ? amendText() : commitText() }}
         </button>
-        <button type="button" class="gbtn primary more" aria-label="More ways to commit" aria-haspopup="menu" [attr.aria-expanded]="commitMenu()" [disabled]="!canOpenMenu()" (click)="commitMenu.set(!commitMenu())">
+        <button type="button" class="hmx-gbtn primary more" aria-label="More ways to commit" aria-haspopup="menu" [attr.aria-expanded]="commitMenu()" [disabled]="!canOpenMenu()" (click)="commitMenu.set(!commitMenu())">
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
         @if (commitMenu()) {
@@ -192,10 +192,7 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
     @keyframes shim { from { background-position: 100% 0; } to { background-position: -100% 0; } }
     @media (prefers-reduced-motion: reduce) { .shim i, .writing .claude { animation: none; } }
     .split { position: relative; display: flex; }
-    .gbtn { height: 30px; padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
-    .gbtn:disabled { opacity: 0.4; }
-    .gbtn.primary { background: var(--primary-bg); border-color: transparent; color: var(--primary-fg); font-weight: 500; }
-    .gbtn.primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .split .hmx-gbtn { height: 30px; }
     .split .main { flex: 1; border-radius: 6px 0 0 6px; }
     .split .more { display: grid; place-items: center; width: 30px; padding: 0; border-radius: 0 6px 6px 0; border-left: 1px solid color-mix(in srgb, var(--primary-fg) 18%, transparent); }
     .cmenu { position: absolute; right: 0; bottom: calc(100% + 6px); min-width: 230px; padding: 4px; z-index: 5; display: flex; flex-direction: column; }

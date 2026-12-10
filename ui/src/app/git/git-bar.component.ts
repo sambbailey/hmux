@@ -38,11 +38,11 @@ function errText(e: unknown): string {
         @if (fetchedText(); as ft) {
           <span class="meta">{{ ft }}</span>
         }
-        <button type="button" class="gbtn" [disabled]="svc.fetching() || !!svc.busy()" (click)="doFetch()">{{ svc.fetching() ? 'Fetching…' : 'Fetch' }}</button>
+        <button type="button" class="hmx-gbtn" [disabled]="svc.fetching() || !!svc.busy()" (click)="doFetch()">{{ svc.fetching() ? 'Fetching…' : 'Fetch' }}</button>
         @if (s.upstream && s.behind) {
-          <button type="button" class="gbtn" [disabled]="!!svc.busy()" (click)="doPull()">{{ svc.busy() === 'pull' ? 'Pulling…' : 'Pull ↓' + s.behind }}</button>
+          <button type="button" class="hmx-gbtn" [disabled]="!!svc.busy()" (click)="doPull()">{{ svc.busy() === 'pull' ? 'Pulling…' : 'Pull ↓' + s.behind }}</button>
         }
-        <button type="button" class="gbtn primary" [disabled]="!push().enabled || !!svc.busy()" (click)="askPush()">
+        <button type="button" class="hmx-gbtn primary" [disabled]="!push().enabled || !!svc.busy()" (click)="askPush()">
           {{ svc.busy() === 'push' ? 'Pushing…' : push().text }}
         </button>
       }
@@ -72,8 +72,8 @@ function errText(e: unknown): string {
           </ul>
         }
         <div class="row">
-          <button type="button" class="gbtn" (click)="confirming.set(false)">Cancel</button>
-          <button type="button" class="gbtn primary go" (click)="doPush()">{{ s.upstream ? 'Push' : 'Publish' }}</button>
+          <button type="button" class="hmx-gbtn" (click)="confirming.set(false)">Cancel</button>
+          <button type="button" class="hmx-gbtn primary go" (click)="doPush()">{{ s.upstream ? 'Push' : 'Publish' }}</button>
         </div>
       </div>
     }
@@ -101,11 +101,6 @@ function errText(e: unknown): string {
     .more { color: var(--text-3); }
     .row { display: flex; justify-content: flex-end; gap: 8px; }
     button { font: inherit; cursor: default; }
-    .gbtn { height: 28px; padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
-    .gbtn:hover:not(:disabled) { background: var(--button-hover); color: var(--text); }
-    .gbtn:disabled { opacity: 0.4; }
-    .gbtn.primary { background: var(--primary-bg); border-color: transparent; color: var(--primary-fg); font-weight: 500; }
-    .gbtn.primary:hover:not(:disabled) { background: var(--primary-hover); color: var(--primary-fg); }
     .x { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
     .x:hover { background: var(--hover-strong); color: var(--text); }
     :is(button):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

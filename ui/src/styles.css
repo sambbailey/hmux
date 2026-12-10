@@ -258,6 +258,14 @@ body {
 @keyframes hmx-pop-up { from { opacity: 0; transform: translateY(4px); } }
 /* Small muted text in a popover (reset times, hints, section titles). */
 .hmx-pop-muted { font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
+
+/* Git screen buttons (top bar, commit): quiet outline, or the primary fill. */
+.hmx-gbtn { height: 28px; padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; cursor: default; }
+.hmx-gbtn:hover:not(:disabled) { background: var(--button-hover); color: var(--text); }
+.hmx-gbtn:disabled { opacity: 0.4; }
+.hmx-gbtn.primary { background: var(--primary-bg); border-color: transparent; color: var(--primary-fg); font-weight: 500; }
+.hmx-gbtn.primary:hover:not(:disabled) { background: var(--primary-hover); color: var(--primary-fg); }
+.hmx-gbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) {
   .hmx-pill, .hmx-pill.flash { transition: none; animation: none; }
   .hmx-pop { animation: none; }
