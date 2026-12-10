@@ -1545,8 +1545,8 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     if (e.key === 'Escape' && this.gitOpen() && !this.paletteOpen()) {
-      // The panel handles its own Esc (confirm first, then close).
-      if (active?.closest('hmx-git-panel') || typingInField(active)) return;
+      // The bar and changes pane take Esc first (push confirm, commit menu); the view closes on what they leave.
+      if (active?.closest('hmx-git-changes, hmx-git-bar') || typingInField(active)) return;
       e.preventDefault();
       this.closeGit();
       return;
