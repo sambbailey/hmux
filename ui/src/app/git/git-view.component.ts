@@ -566,11 +566,23 @@ export class GitViewComponent implements OnDestroy {
     if (p) queueMicrotask(() => this.host.nativeElement.querySelector<HTMLElement>(`.detail [data-path="${CSS.escape(p)}"]`)?.focus());
   }
 
-  /** ↑↓ walk the files while a diff is open (not while typing). */
+  /**
+   * While a diff is open: ↑↓ walk the files, Esc goes back to the graph
+   * (not while typing). On the document, so it works when focus is on the
+   * page (WebKit does not focus a clicked button). The app's own Esc,
+   * which closes the Git screen, steps aside while `.filemode` is on.
+   */
   protected onFileKey(e: KeyboardEvent): void {
-    if (!this.openPath() || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    if (!this.openPath() || e.defaultPrevented) return;
     const t = e.target as HTMLElement | null;
     if (t?.closest?.('input, textarea, select, [contenteditable]')) return;
+    if (e.key === 'Escape') {
+      if (this.menu() || this.svc.newBranch() || document.querySelector('hmx-git-view hmx-confirm-dialog, hmx-git-changes .cmenu')) return;
+      e.preventDefault();
+      this.closeFile();
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     const list = this.order();
     const i = list.indexOf(this.openPath()!);
     const next = list[Math.max(0, Math.min(list.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];

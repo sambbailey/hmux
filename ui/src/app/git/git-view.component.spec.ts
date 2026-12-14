@@ -160,6 +160,23 @@ describe('GitViewComponent', () => {
     expect(el.querySelector('hmx-git-diff')).toBeNull();
   });
 
+  it('Esc with focus on the page closes the diff, not the Git screen', async () => {
+    const { f, el } = await setup();
+    const closed: unknown[] = [];
+    f.componentInstance.closed.subscribe((x) => closed.push(x));
+    (el.querySelectorAll('.crow:not(.working)')[0] as HTMLElement).click();
+    await flush(f);
+    (el.querySelector('.detail hmx-git-files .fbtn') as HTMLButtonElement).click();
+    await flush(f);
+    (document.activeElement as HTMLElement | null)?.blur();
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(esc);
+    await flush(f);
+    expect(esc.defaultPrevented).toBe(true);
+    expect(el.querySelector('hmx-git-diff')).toBeNull();
+    expect(closed).toEqual([]);
+  });
+
   it('an uncommitted file opens its working diff; ‹ History closes it', async () => {
     const { f, el, api } = await setup({ dirty: true });
     await flush(f);

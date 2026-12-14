@@ -1549,6 +1549,8 @@ export class AppComponent implements OnInit, OnDestroy {
       // right-click menu and a merge/delete confirm; the view closes on what they leave.
       if (active?.closest('hmx-git-changes, hmx-git-bar') || typingInField(active)) return;
       if (document.querySelector('hmx-git-view .bmenu, hmx-git-view hmx-confirm-dialog')) return;
+      // An open diff takes the first Esc (back to the graph); the view handles it.
+      if (document.querySelector('hmx-git-view.filemode')) return;
       e.preventDefault();
       this.closeGit();
       return;
