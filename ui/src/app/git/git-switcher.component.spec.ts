@@ -61,6 +61,14 @@ describe('GitSwitcherComponent', () => {
     expect(closed).toHaveBeenCalled();
   });
 
+  it('with no local branches and an empty filter there is no Create row', async () => {
+    const { fixture, el } = setup();
+    fixture.componentRef.setInput('branches', [br('origin/master', false, true)]);
+    fixture.detectChanges();
+    expect(el.querySelector('.create')).toBeNull();
+    expect(el.querySelector('.none')!.textContent).toBe('No branches');
+  });
+
   it('cmd+Enter creates the typed name from HEAD', async () => {
     const { api, type, key, closed, el } = setup();
     type('brand-new');

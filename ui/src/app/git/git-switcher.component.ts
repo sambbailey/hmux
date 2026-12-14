@@ -31,8 +31,10 @@ import { GitViewService } from './git-view.service';
             <span class="nm mono">{{ b.name }}</span>
           </button>
         }
-        @if (!shown().length) {
-          <button type="button" class="opt create" (click)="create()" [disabled]="!typed()">
+        @if (!shown().length && !typed()) {
+          <div class="none">No branches</div>
+        } @else if (!shown().length) {
+          <button type="button" class="opt create" (click)="create()" >
             <span class="nm">Create branch "{{ typed() }}"</span><span class="kb mono">⌘↩</span>
           </button>
         }
@@ -50,6 +52,7 @@ import { GitViewService } from './git-view.service';
     .opt:disabled { opacity: 0.5; }
     .ck { flex: none; width: 12px; color: var(--text-3); }
     .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .none { padding: 6px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .kb { flex: none; color: var(--text-3); }
     .mono { font-family: var(--font-mono); }
   `,

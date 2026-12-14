@@ -190,6 +190,28 @@ describe('GitChangesComponent', () => {
     expect(q<HTMLButtonElement>('.split .main')!.disabled).toBe(true);
   });
 
+  it('clean tree hides the commit form and says Nothing to commit above the Last row', async () => {
+    lastCommit = last();
+    const { fixture, q, settle } = setup(status({ files: [] }));
+    await settle();
+    expect(q('.msg')).toBeNull();
+    expect(q('.split')).toBeNull();
+    const clean = q('.clean')!;
+    expect(clean.textContent).toBe('Nothing to commit');
+    expect(clean.compareDocumentPosition(q('.last')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    void fixture;
+  });
+
+  it('a failing reload after an undo from the bar is quiet and inline', async () => {
+    const { api, q, settle } = setup();
+    await settle();
+    api.gitStatus.mockRejectedValueOnce(new Error('status boom'));
+    TestBed.inject(GitViewService).undone.set({ message: 'm', paths: ['b.ts'], hash: 'h9', short: 'h9' });
+    await settle();
+    expect(q('.note.err')!.textContent).toContain('status boom');
+    expect(TestBed.inject(GitViewService).note()).toBeNull();
+  });
+
   it('shows the last commit with Undo, and Undo then Redo round-trips', async () => {
     lastCommit = last();
     const { settle, q, api, buttonByText, click } = setup();
@@ -336,18 +358,18 @@ describe('GitChangesComponent', () => {
 
   it('the commit menu is disabled when nothing in it can be done', async () => {
     lastCommit = last({ merge: true, undoable: false });
-    const { settle, q, type } = setup(status({ files: [] }));
+    const { settle, q, type } = setup(status({ files: [status().files[0]] }));
     await settle();
     expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(true);
     await type('msg');
-    expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(true);
+    expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(false);
   });
 
-  it('the commit menu opens when amend is possible even with nothing checked', async () => {
+  it('a clean tree has no commit menu at all, even when the last commit could be amended', async () => {
     lastCommit = last();
     const { settle, q } = setup(status({ files: [] }));
     await settle();
-    expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(false);
+    expect(q('.split')).toBeNull();
   });
 
   it('is keyboard reachable: native buttons and labelled checkboxes', async () => {

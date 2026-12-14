@@ -17,6 +17,8 @@ export const GRAPH_PAGE = 400;
 /** Background fetch while the Git view is open. */
 const FETCH_MS = 5 * 60_000;
 const POLL_MS = 30_000;
+/** A detail pane says Loading… only after this long. */
+const SLOW_MS = 300;
 const RH = 32;
 const MID = RH / 2;
 const LW = 14;
@@ -75,7 +77,11 @@ function segPath(s: GraphSeg): string {
     <hmx-git-sidebar [workspaceId]="workspaceId()" [graph]="graph()" [status]="status()" [tickets]="tickets()" [selectedBranch]="selectedBranch()" [selectedStash]="stashHash()" [colors]="branchColors()" [(mergeConflicts)]="mergeConflicts" (pickBranch)="pickBranch($event)" (pickTag)="pick($event.hash)" (pickStash)="pickStash($event)" (retarget)="onRetarget($event)" (changed)="onChanged()" />
     <section class="main" aria-label="History">
       @if (!loaded()) {
-        <div class="empty">Loading…</div>
+        <div class="skel" aria-busy="true" aria-label="Loading commits">
+          @for (n of SKELETON; track n) {
+            <div class="sk"><i [style.width.%]="40 + ((n * 17) % 45)"></i></div>
+          }
+        </div>
       } @else if (!graph() && loadError()) {
         <div class="empty err" [title]="loadError()">{{ loadError() }}</div>
       } @else if (!graph()) {
@@ -140,9 +146,9 @@ function segPath(s: GraphSeg): string {
           <h2 class="dt">{{ st.message }}</h2>
           <div class="smeta"><span class="mono sname">{{ st.name }}</span><span>on {{ st.branch }} · {{ when(st.timeSecs) }} ago</span></div>
           <div class="sact">
-            <button type="button" class="sbtn" [disabled]="!!svc.busy()" (click)="svc.stashApply(workspaceId(), st, false)">Apply</button>
-            <button type="button" class="sbtn" [disabled]="!!svc.busy()" (click)="svc.stashApply(workspaceId(), st, true)">Pop</button>
-            <button type="button" class="sbtn danger" [disabled]="!!svc.busy()" (click)="svc.dropAsk.set(st)">Drop</button>
+            <button type="button" class="hmx-gbtn" [disabled]="!!svc.busy()" (click)="svc.stashApply(workspaceId(), st, false)">Apply</button>
+            <button type="button" class="hmx-gbtn" [disabled]="!!svc.busy()" (click)="svc.stashApply(workspaceId(), st, true)">Pop</button>
+            <button type="button" class="hmx-gbtn danger" [disabled]="!!svc.busy()" (click)="svc.dropAsk.set(st)">Drop</button>
           </div>
         </div>
         <div class="files">
@@ -154,7 +160,7 @@ function segPath(s: GraphSeg): string {
             } @else {
               <div class="muted pad">No file changes.</div>
             }
-          } @else {
+          } @else if (filesSlow()) {
             <div class="muted pad">Loading…</div>
           }
         </div>
@@ -178,18 +184,14 @@ function segPath(s: GraphSeg): string {
             <dd class="mono">{{ c.short }}</dd>
             @if (c.parents.length) {
               <dt>{{ c.parents.length > 1 ? 'Parents' : 'Parent' }}</dt>
-              <dd class="mono">
+              <dd>
                 @for (p of c.parents; track p) {
-                  <button type="button" class="plink" [title]="p" (click)="pick(p)">{{ p.slice(0, 7) }}</button>
+                  <button type="button" class="hmx-tag mono plink" [title]="p" (click)="pick(p)">{{ p.slice(0, 7) }}</button>
                 }
               </dd>
             }
             <dt>Author</dt>
             <dd>{{ c.author }} · {{ when(c.timeSecs) }} ago</dd>
-            @if (files(); as fs) {
-              <dt>Changes</dt>
-              <dd class="mono">{{ fs.length }} {{ fs.length === 1 ? 'file' : 'files' }}</dd>
-            }
           </dl>
           @if (selectedRow()?.ticket; as t) {
             <button type="button" class="tchip" (click)="openTicket.emit(t.id)">
@@ -208,7 +210,7 @@ function segPath(s: GraphSeg): string {
             } @else {
               <div class="muted pad">No file changes.</div>
             }
-          } @else {
+          } @else if (filesSlow()) {
             <div class="muted pad">Loading…</div>
           }
         </div>
@@ -262,8 +264,11 @@ function segPath(s: GraphSeg): string {
     .kv { display: grid; grid-template-columns: 72px minmax(0, 1fr); row-gap: 6px; margin: 0; font-size: calc(12px * var(--text-scale, 1)); }
     .kv dt { color: var(--text-3); }
     .kv dd { margin: 0; color: var(--text-2); display: flex; gap: 8px; flex-wrap: wrap; }
-    .plink { padding: 0; border: 0; background: none; color: var(--text-2); text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 3px; font-family: inherit; }
-    .plink:hover { color: var(--text); }
+    .plink { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: calc(11.5px * var(--text-scale, 1)); padding: 0 6px; min-height: 18px; font-family: var(--font-mono); }
+    .plink:hover { background: var(--hover-strong); color: var(--text); }
+    .skel { padding: 6px 0; }
+    .sk { height: 32px; display: flex; align-items: center; padding: 0 14px 0 34px; }
+    .sk i { height: 10px; border-radius: 4px; background: var(--hover); }
     .tchip { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 0; border-radius: 8px; background: var(--hover); text-align: left; font-size: calc(12.5px * var(--text-scale, 1)); }
     .tchip:hover { background: var(--selected); }
     .tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
@@ -271,10 +276,7 @@ function segPath(s: GraphSeg): string {
     .smeta { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .sname { color: var(--text-2); }
     .sact { display: flex; gap: 6px; }
-    .sbtn { min-height: 26px; padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); }
-    .sbtn:hover:not(:disabled) { background: var(--button-hover); color: var(--text); }
-    .sbtn:disabled { opacity: 0.5; }
-    .sbtn.danger { border-color: var(--danger-line); color: var(--danger); }
+    .hmx-gbtn.danger { border-color: var(--danger-line); color: var(--danger); }
   `,
 })
 export class GitViewComponent implements OnDestroy {
@@ -297,6 +299,9 @@ export class GitViewComponent implements OnDestroy {
   protected readonly tickets = signal<TicketDto[]>([]);
   protected readonly limit = signal(GRAPH_PAGE);
   protected readonly WORKING = WORKING;
+  protected readonly SKELETON = [0, 1, 2, 3, 4, 5, 6, 7];
+  /** The files take over 300 ms: only then does the detail say Loading…. */
+  protected readonly filesSlow = signal(false);
   /** The picked row; the uncommitted work on open. */
   protected readonly selected = signal<string | null>(WORKING);
   protected readonly selectedBranch = signal<string | null>(null);
@@ -634,6 +639,10 @@ export class GitViewComponent implements OnDestroy {
       return;
     }
     this.files.set(null);
+    this.filesSlow.set(false);
+    setTimeout(() => {
+      if (this.alive && seq === this.filesSeq) this.filesSlow.set(true);
+    }, SLOW_MS);
     this.api
       .gitCommitFiles(ws, hash)
       .then((fs) => {

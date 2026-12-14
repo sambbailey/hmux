@@ -99,7 +99,7 @@ type Section = 'local' | 'remote' | 'tags' | 'stashes';
           @if (open('remote')) {
             @for (b of shownRemote(); track b.name) {
               <div class="brw">
-                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [class.busy]="switching() === localName(b)" [title]="b.name" (click)="pickBranch.emit(b)" (dblclick)="onBranchOpen(localName(b))" (keydown.enter)="onBranchEnter(localName(b), null, $event)" (contextmenu)="onRemoteContext(b, $event)">
+                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [class.busy]="switching() === localName(b)" [title]="b.name" (click)="pickBranch.emit(b)" (dblclick)="onBranchOpen(localName(b), undefined, b)" (keydown.enter)="onBranchEnter(localName(b), null, $event, b)" (contextmenu)="onRemoteContext(b, $event)">
                   <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="'var(--text-3)'" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
                   <span class="bn">{{ b.name }}</span>
                 </button>
@@ -308,6 +308,8 @@ export class GitSidebarComponent implements OnDestroy {
 
   protected confirmDrop(s: StashDto): void {
     this.svc.dropAsk.set(null);
+    // A failed stash reload can leave a stale confirm: drop only a stash still listed.
+    if (!this.svc.stashes().some((x) => x.hash === s.hash)) return;
     void this.svc.stashDrop(this.workspaceId(), s);
   }
 
@@ -490,15 +492,17 @@ export class GitSidebarComponent implements OnDestroy {
   /** The local branch being switched to (its row dims). */
   protected readonly switching = signal<string | null>(null);
 
-  private async switchTo(name: string, create = false): Promise<void> {
-    if (this.svc.busy()) return;
+  private async switchTo(name: string, create = false): Promise<boolean> {
+    if (this.svc.busy()) return false;
     this.switching.set(name);
+    let ok = false;
     try {
-      await this.svc.switchBranch(this.workspaceId(), name, create);
+      ok = await this.svc.switchBranch(this.workspaceId(), name, create);
     } finally {
       if (this.alive) this.switching.set(null);
     }
     if (this.alive) this.changed.emit();
+    return ok;
   }
 
   /** `origin/feat/x` → `feat/x`: git's DWIM makes the tracking branch, or switches to the existing local. */
@@ -507,18 +511,23 @@ export class GitSidebarComponent implements OnDestroy {
   }
 
   /** Double-click: switch to `name` (the row may be the current branch: nothing to do) and drop any multi-select. */
-  protected onBranchOpen(name: string, b?: BranchDto): void {
+  protected onBranchOpen(name: string, b?: BranchDto, remote?: BranchDto): void {
     this.menu.set(null);
     this.picked.set(this.emptySet);
     this.anchor = null;
     if (b?.current) return;
-    void this.switchTo(name);
+    // A remote row whose local name is already checked out: nothing to switch.
+    if (remote && this.graph()?.branches.some((x) => !x.remote && x.current && x.name === name)) return;
+    void this.switchTo(name).then((ok) => {
+      // The open selection was the remote row: follow it to the new local branch.
+      if (ok && remote && this.alive && this.selectedBranch() === remote.name) this.retarget.emit({ from: remote.name, to: name });
+    });
   }
 
   /** Enter on a focused row switches; the preventDefault stops the button's own click (a select). */
-  protected onBranchEnter(name: string, b: BranchDto | null, e: Event): void {
+  protected onBranchEnter(name: string, b: BranchDto | null, e: Event, remote?: BranchDto): void {
     e.preventDefault();
-    this.onBranchOpen(name, b ?? undefined);
+    this.onBranchOpen(name, b ?? undefined, remote);
   }
 
   protected confirmTitle(): string {
@@ -531,7 +540,7 @@ export class GitSidebarComponent implements OnDestroy {
     const base = this.graph()?.defaultBranch ?? 'the default branch';
     if (this.pendingRemote) return 'Runs git push --delete. Anyone using this branch on the remote loses it, and this cannot be undone here.';
     return this.pendingNames.some((n) => this.aheadOf(n) > 0)
-      ? `Commits not on ${base} will be lost from these branches. You can undo right after.`
+      ? `Commits not on ${base} will be lost from ${this.pendingNames.length === 1 ? 'this branch' : 'these branches'}. You can undo right after.`
       : 'You can undo right after.';
   }
 

@@ -227,6 +227,8 @@ describe('GitSidebarComponent (through the view)', () => {
     expect(dlg.classList).toContain('hmx-modal-backdrop');
     expect(dlg.textContent).toContain('feature/x');
     expect(dlg.textContent).toContain('2 commits not on master');
+    expect(dlg.textContent).toContain('this branch');
+    expect(dlg.textContent).not.toContain('these branches');
     expect(api.gitDeleteBranches).not.toHaveBeenCalled();
     ([...dlg.querySelectorAll('button')].find((b) => b.textContent === 'Delete') as HTMLButtonElement).click();
     await flush(f);
@@ -918,6 +920,27 @@ describe('GitSidebarComponent (through the view)', () => {
       expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'feat/x', false);
     });
 
+    it('after switching from a remote row the selection follows to the local branch', async () => {
+      const { f, el } = await setup({ graph: remote() });
+      f.componentInstance['selectedBranch'].set('origin/feat/x');
+      expand(el);
+      f.detectChanges();
+      dbl(el, 'origin/feat/x');
+      await flush(f);
+      expect(f.componentInstance['selectedBranch']()).toBe('feat/x');
+    });
+
+    it('double-click a remote row whose local name is current does nothing', async () => {
+      const g = remote();
+      g.branches = g.branches.map((b) => (b.name === 'master' ? { ...b, name: 'feat/x' } : b));
+      const { f, el, api } = await setup({ graph: g });
+      expand(el);
+      f.detectChanges();
+      dbl(el, 'origin/feat/x');
+      await flush(f);
+      expect(api.gitSwitchBranch).not.toHaveBeenCalled();
+    });
+
     it('Enter on a remote row switches to its local name', async () => {
       const { f, el, api } = await setup({ graph: remote() });
       expand(el);
@@ -970,6 +993,19 @@ describe('GitSidebarComponent (through the view)', () => {
       f.detectChanges();
       await flush(f);
       expect(svc.dropAsk()).toBeNull();
+    });
+
+    it('confirming does nothing when the stash is no longer listed', async () => {
+      const { f, el, api, svc } = await setup({ stashes: STASHES });
+      svc.dropAsk.set(STASHES[0]);
+      f.detectChanges();
+      // A failed reload left the confirm up while the list moved on.
+      svc.stashes.set([STASHES[1]]);
+      f.detectChanges();
+      [...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent === 'Drop')!.click();
+      await flush(f);
+      expect(svc.dropAsk()).toBeNull();
+      expect(api.gitStashDrop).not.toHaveBeenCalled();
     });
 
     it('stays while its stash is still listed', async () => {

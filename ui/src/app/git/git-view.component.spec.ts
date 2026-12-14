@@ -162,6 +162,48 @@ describe('GitViewComponent', () => {
     expect(el.querySelector('hmx-git-changes')).toBeTruthy();
   });
 
+  describe('detail and loading cleanup', () => {
+    it('detail has no Changes row and parents are chips', async () => {
+      const { f, el } = await setup();
+      (el.querySelectorAll('.crow')[1] as HTMLElement).click();
+      await flush(f);
+      const dts = [...el.querySelectorAll('.kv dt')].map((d) => d.textContent);
+      expect(dts).not.toContain('Changes');
+      const chip = el.querySelector('.kv .hmx-tag.mono')!;
+      expect(chip.textContent).toBe(H(3).slice(0, 7));
+    });
+
+    it('log shows skeleton rows while loading', async () => {
+      const { f, el, api } = await setup();
+      const f2 = TestBed.createComponent(GitViewComponent);
+      api.gitGraph.mockImplementation(() => new Promise(() => {}));
+      f2.componentRef.setInput('workspaceId', 'w2');
+      f2.detectChanges();
+      const e2 = f2.nativeElement as HTMLElement;
+      expect(e2.querySelectorAll('.skel .sk').length).toBe(8);
+      expect(e2.querySelector('section.main')!.textContent).not.toContain('Loading');
+      void f; void el;
+    });
+
+    it('the detail says Loading… only after 300 ms', async () => {
+      const { f, el, api } = await setup();
+      vi.useFakeTimers();
+      try {
+        api.gitCommitFiles.mockImplementation(() => new Promise(() => {}));
+        (el.querySelectorAll('.crow')[2] as HTMLElement).click();
+        f.detectChanges();
+        await vi.advanceTimersByTimeAsync(100);
+        f.detectChanges();
+        expect(el.querySelector('.files .pad')).toBeNull();
+        await vi.advanceTimersByTimeAsync(300);
+        f.detectChanges();
+        expect(el.querySelector('.files .pad')!.textContent).toContain('Loading…');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it('Esc closes an open new-branch popover first, not the screen', async () => {
     const { f, el, svc } = await setup();
     const closed = vi.fn();

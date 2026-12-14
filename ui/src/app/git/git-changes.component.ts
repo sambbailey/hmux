@@ -42,10 +42,8 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
   },
   template: `
     <div class="files">
-      @if (!loaded()) {
+      @if (!loaded() && slow()) {
         <div class="note">Loading…</div>
-      } @else if (!files().length) {
-        <div class="note">No uncommitted changes.</div>
       }
       @if (loadError(); as e) {
         <div class="note err" [title]="e">{{ e }}</div>
@@ -95,6 +93,9 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
       }
     </div>
     <form class="commit" (submit)="$event.preventDefault(); doCommit()">
+      @if (clean()) {
+        <div class="note clean">Nothing to commit</div>
+      } @else {
       <div class="msgbox" [class.writing]="writing()">
         @if (writing()) {
           <div class="shim" role="status" aria-label="Claude is writing a commit message"><i></i><i></i></div>
@@ -129,6 +130,7 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
           </div>
         }
       </div>
+      }
       @if (amending()) {
         <button type="button" class="link" (click)="pickMode('commit')">Cancel amend</button>
       }
@@ -152,6 +154,7 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
     .add { color: var(--diff-add-fg); } .del { color: var(--diff-del-fg); }
     .sp { flex: 1; }
     .note { padding: 8px 6px; color: var(--text-3); }
+    .note.clean { padding: 2px 0; }
     .note.err { color: var(--danger); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .files { flex: 1; min-height: 0; overflow: auto; padding: 10px 10px 4px; }
     .ghead, .file { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 6px; border-radius: 6px; font-size: calc(12px * var(--text-scale, 1)); }
@@ -208,6 +211,10 @@ export class GitChangesComponent implements OnDestroy {
   private readonly api = inject(HmuxApi);
 
   protected readonly loaded = signal(false);
+  /** Loading… shows only after 300 ms. */
+  protected readonly slow = signal(false);
+  /** Loaded with nothing changed (and no amend under way): no message box or Commit. */
+  protected readonly clean = computed(() => this.loaded() && !this.files().length && !this.amending());
   protected readonly status = signal<GitStatusDto | null>(null);
   protected readonly selection = signal<Set<string>>(new Set());
   protected readonly diffPath = signal<string | null>(null);
@@ -267,6 +274,7 @@ export class GitChangesComponent implements OnDestroy {
   private again = false;
   private alive = true;
   private readonly timer = setInterval(() => this.reload(), POLL_MS);
+  private readonly slowTimer = setTimeout(() => this.slow.set(true), 300);
 
   constructor() {
     // Load now, and again on a fetch, pull, push or switch elsewhere.
@@ -297,10 +305,15 @@ export class GitChangesComponent implements OnDestroy {
         if (!this.message().trim()) this.message.set(u.message);
         this.mode.set('commit');
         // Like the pane's own Undo: reload (`known` is stale), then re-check the undone files.
-        void this.reload().then(() => {
-          if (!this.alive) return;
-          this.selection.update((cur) => new Set([...cur, ...u.paths.filter((p) => this.known.has(p))]));
-        });
+        this.reload().then(
+          () => {
+            if (!this.alive) return;
+            this.selection.update((cur) => new Set([...cur, ...u.paths.filter((p) => this.known.has(p))]));
+          },
+          (e: unknown) => {
+            if (this.alive) this.loadError.set(errText(e));
+          },
+        );
       });
     });
     queueMicrotask(() => {
@@ -316,6 +329,7 @@ export class GitChangesComponent implements OnDestroy {
   ngOnDestroy(): void {
     this.alive = false;
     clearInterval(this.timer);
+    clearTimeout(this.slowTimer);
   }
 
   protected when(secs: number): string {
