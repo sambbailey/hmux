@@ -175,43 +175,6 @@ export class ChatDrafts {
       @if (question(); as qc) {
         <hmx-question-card [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
       }
-      @if (queue().length) {
-        <div class="queue" [class.open]="queueOpen()">
-          <div class="q-head">
-            <button type="button" class="q-toggle" [attr.aria-expanded]="queueOpen()" (click)="queueOpen.set(!queueOpen())">
-              <svg class="q-chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.75 5 6.25l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span class="q-count">{{ queue().length }} queued</span>
-            </button>
-            <button type="button" class="q-btn q-clear" (click)="clearQueue()">Clear all</button>
-          </div>
-          @if (queueOpen()) {
-            <div class="q-list" role="list" aria-label="Queued messages">
-              @for (m of queue(); track m.id; let first = $first) {
-                <div class="q-item" role="listitem" [class.next]="first">
-                  <span class="q-dot" aria-hidden="true"></span>
-                  <span class="q-text" [title]="queuedText(m)">{{ queuedText(m) }}</span>
-                  @if (m.sent) {
-                    <span class="q-actions">
-                      <span class="q-count" title="Claude reads it at its next step">waiting for Claude</span>
-                      <button type="button" class="q-now" title="Interrupt Claude and send this now" (click)="sendNow(m)">Send now</button>
-                    </span>
-                  } @else {
-                  <span class="q-actions">
-                    <button type="button" class="q-icon q-remove" aria-label="Remove queued message" title="Remove" (click)="removeQueued(m)">
-                      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 3.25h8M4.75 3.25V2.1h2.5v1.15M3.1 3.25l.5 6.65h4.8l.5-6.65" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                    </button>
-                    <button type="button" class="q-icon q-edit" aria-label="Edit queued message" title="Edit" (click)="editQueued(m)">
-                      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.6 2.1 9.9 4.4 4.3 10H2v-2.3zM6.6 3.1l2.3 2.3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
-                    </button>
-                    <button type="button" class="q-now" title="Interrupt Claude and send this now" (click)="sendNow(m)">Send now</button>
-                  </span>
-                  }
-                </div>
-              }
-            </div>
-          }
-        </div>
-      }
       @if (handoff() === 'review') {
         <div class="handoff" role="group" aria-label="Handoff brief">
           <div class="h-title">Brief for the new session</div>
@@ -223,6 +186,42 @@ export class ChatDrafts {
         </div>
       }
       <div class="box" [class.joined]="queue().length > 0" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
+        @if (queue().length) {
+          <div class="queue" [class.open]="queueOpen()">
+            @if (queue().length > 1) {
+              <div class="q-head">
+                <button type="button" class="q-toggle" [attr.aria-expanded]="queueOpen()" (click)="queueOpen.set(!queueOpen())">
+                  <svg class="q-chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.75 5 6.25l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span class="q-count">{{ queue().length }} queued</span>
+                </button>
+                <button type="button" class="q-btn q-clear" (click)="clearQueue()">Clear all</button>
+              </div>
+            }
+            @if (queueOpen() || queue().length === 1) {
+              <div class="q-list" role="list" aria-label="Queued messages">
+                @for (m of queue(); track m.id; let first = $first) {
+                  <div class="q-item" role="listitem" [class.next]="first" [attr.title]="m.sent ? 'Claude reads it at its next step' : null">
+                    <svg class="q-clock" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M6 3.6V6l1.6 1" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <span class="q-text" [title]="queuedText(m)">{{ queuedText(m) }}</span>
+                    <span class="q-actions">
+                      <button type="button" class="q-icon q-now" aria-label="Send now" title="Interrupt Claude and send this now" (click)="sendNow(m)">
+                        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 9.75v-7.5M2.75 5.25 6 2l3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      </button>
+                      @if (!m.sent) {
+                        <button type="button" class="q-icon q-edit" aria-label="Edit queued message" title="Edit" (click)="editQueued(m)">
+                          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.6 2.1 9.9 4.4 4.3 10H2v-2.3zM6.6 3.1l2.3 2.3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
+                        </button>
+                        <button type="button" class="q-icon q-remove" aria-label="Remove queued message" title="Remove" (click)="removeQueued(m)">
+                          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3 3 9" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+                        </button>
+                      }
+                    </span>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
         @if (files().length) {
           <div class="files" role="list" aria-label="Attached files">
             @for (f of files(); track f) {
@@ -406,13 +405,12 @@ export class ChatDrafts {
     .send:disabled { opacity: 0.25; }
     .stop { border: 1px solid var(--border); background: transparent; color: var(--text); }
     .stop:hover { background: var(--hover); border-color: var(--field-border); }
-    /* Messages waiting for the turn to end: a panel joined to the top of the message box. */
+    /* Messages waiting for the turn to end: dimmed rows at the top of the message box, over a hairline. */
     .queue {
-      background: var(--pop-bg); border: 1px solid var(--field-border); border-bottom: 0; border-radius: 8px 8px 0 0;
+      margin: -8px -8px 2px -14px; border-bottom: 1px solid var(--hairline);
       font-size: calc(12.5px * var(--text-scale, 1)); animation: fade-in 120ms var(--ease);
     }
-    .box.joined { border-top-left-radius: 0; border-top-right-radius: 0; }    .q-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; padding: 0 6px 0 8px; }
-    .queue.open .q-head { border-bottom: 1px solid var(--border); }
+    .q-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; padding: 2px 6px 0 10px; }
     .q-toggle {
       display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; border: 0; border-radius: 5px; background: transparent;
       color: var(--text-3); font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default;
@@ -425,26 +423,20 @@ export class ChatDrafts {
       color: var(--text-3); font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default;
     }
     .q-btn:hover { background: var(--hover); color: var(--text); }
-    .q-list { display: flex; flex-direction: column; padding: 3px 0; max-height: 168px; overflow-y: auto; }
-    .q-item { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 6px 0 12px; }
-    .q-item:hover { background: color-mix(in srgb, var(--wash) 2.5%, transparent); }
-    .q-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); opacity: 0.6; }
-    .q-item.next .q-dot { background: var(--accent); opacity: 1; }
-    .q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
-    .q-item.next .q-text { color: var(--text); }
-    /* Actions show on hover or keyboard focus, and always for the next message. */
+    .q-list { display: flex; flex-direction: column; padding: 2px 0; max-height: 168px; overflow-y: auto; }
+    .q-item { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 6px 0 14px; color: var(--text-3); }
+    .q-clock { flex: none; }
+    .q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .q-item:hover .q-text { color: var(--text-2); }
+    /* Actions show on hover or keyboard focus only. */
     .q-actions { flex: none; display: inline-flex; align-items: center; gap: 2px; opacity: 0; transition: opacity 120ms var(--ease); }
-    .q-item:hover .q-actions, .q-item:focus-within .q-actions, .q-item.next .q-actions { opacity: 1; }
+    .q-item:hover .q-actions, .q-item:focus-within .q-actions { opacity: 1; }
     .q-icon {
       width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 5px;
       background: transparent; color: var(--text-3); cursor: default;
     }
-    .q-icon:hover { background: var(--hover); color: var(--text); }
-    .q-now {
-      margin-left: 4px; min-height: 22px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: transparent;
-      color: var(--text-2); font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default;
-    }
-    .q-now:hover { background: var(--hover); color: var(--text); }
+    .q-icon:hover { background: var(--hover-strong); color: var(--text); }
+    .q-icon:focus-visible, .q-btn:focus-visible, .q-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
     .foot { display: flex; align-items: center; gap: 12px; min-height: 26px; padding: 0 2px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); user-select: none; -webkit-user-select: none; }
     .f-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .f-status.live { color: var(--text-2); }

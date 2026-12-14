@@ -299,6 +299,7 @@ describe('ChatPaneComponent', () => {
     await flush(t.f);
     t.pushQueue([{ id: 1, text: 'first thing', files: [] }, { id: 2, text: 'second', files: ['/a/x.png'] }]);
     await flush(t.f);
+    expect(q(t.el, '.box .queue')).not.toBeNull();
     const items = qa(t.el, '.queue .q-item');
     expect(items.map((i) => q(i, '.q-text')!.textContent!.trim())).toEqual(['first thing', 'second @x.png']);
     q(items[1], '.q-now')!.click();
@@ -321,7 +322,9 @@ describe('ChatPaneComponent', () => {
     t.pushQueue([{ id: 5, text: 'held', files: [], sent: true }]);
     await flush(t.f);
     const item = q(t.el, '.queue .q-item')!;
-    expect(q(item, '.q-count')!.textContent).toContain('waiting for Claude');
+    expect(item.getAttribute('title')).toBe('Claude reads it at its next step');
+    expect(q(item, '.q-edit')).toBeNull();
+    expect(q(item, '.q-remove')).toBeNull();
     q(item, '.q-now')!.click();
     expect(t.api.acpSendNow).toHaveBeenCalledWith('a1', 5);
   });
@@ -354,6 +357,7 @@ describe('ChatPaneComponent', () => {
     const t = setup({ type: 'running' }, [], { acpQueue: vi.fn().mockResolvedValue([{ id: 3, text: 'waiting', files: [] }]) });
     await flush(t.f);
     expect(q(t.el, '.queue .q-text')!.textContent!.trim()).toBe('waiting');
+    expect(q(t.el, '.q-head')).toBeNull();
   });
 
   it('scrolling up mid-reply stays put; sending jumps back to the bottom', async () => {
