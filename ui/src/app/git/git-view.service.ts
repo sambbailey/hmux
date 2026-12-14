@@ -86,6 +86,30 @@ export class GitViewService {
     }
   }
 
+  /**
+   * Switch the checkout to `name`, creating it (from `start`, else HEAD) when `create`.
+   * Views reload after (`tick`); resolves true when git switched.
+   */
+  async switchBranch(ws: string, name: string, create: boolean, start?: string | null): Promise<boolean> {
+    if (this.busy()) return false;
+    if (this.note()?.kind === 'err') this.dismiss();
+    this.busy.set('switch');
+    let err = '';
+    try {
+      if (start === undefined) await this.api.gitSwitchBranch(ws, name, create);
+      else await this.api.gitSwitchBranch(ws, name, create, start);
+      this.undone.set(null);
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.busy.set(null);
+    }
+    this.tick.update((n) => n + 1);
+    if (err) this.fail(err);
+    else this.say(create ? `Created and switched to ${name}.` : `Switched to ${name}.`);
+    return !err;
+  }
+
   /** Fetch from the remotes; `quiet` swallows errors (the background fetch). */
   async fetch(ws: string, quiet = false): Promise<void> {
     if (this.fetching()) return;
