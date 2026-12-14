@@ -132,14 +132,21 @@ export class GitPillComponent implements OnDestroy {
   private readonly timer = setInterval(() => this.load(), GIT_POLL_MS);
 
   constructor() {
+    // A new workspace clears everything until its status loads. A refresh
+    // (after a commit, switch, push…) keeps the current status: flipping the
+    // repo flag off would close the Git view the action came from.
+    let shownWs: string | null = null;
     effect(() => {
-      this.workspaceId();
+      const ws = this.workspaceId();
       this.refresh();
       untracked(() => {
-        this.status.set(null);
-        this.commits.set([]);
-        this.total.set(0);
-        this.repo.emit(false);
+        if (ws !== shownWs) {
+          shownWs = ws;
+          this.status.set(null);
+          this.commits.set([]);
+          this.total.set(0);
+          this.repo.emit(false);
+        }
         this.load();
       });
     });
