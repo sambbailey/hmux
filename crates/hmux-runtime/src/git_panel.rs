@@ -879,7 +879,13 @@ pub fn pull(dir: &Path) -> Result<u32, String> {
 
 /// Switch the checkout to branch `name`, or create it here first. Git refuses
 /// (and we pass its message on) when local changes would be overwritten.
-pub fn switch_branch(dir: &Path, name: &str, create: bool) -> Result<(), String> {
+/// `start` (only when creating) is the branch or commit to branch from; default HEAD.
+pub fn switch_branch(
+    dir: &Path,
+    name: &str,
+    create: bool,
+    start: Option<&str>,
+) -> Result<(), String> {
     let name = name.trim();
     let dir = root(dir).ok_or("not a git repository")?;
     let dir = dir.as_path();
@@ -890,7 +896,18 @@ pub fn switch_branch(dir: &Path, name: &str, create: bool) -> Result<(), String>
         return Err(format!("'{name}' is not a valid branch name"));
     }
     let args: Vec<&str> = if create {
-        vec!["switch", "--quiet", "-c", name]
+        let mut a = vec!["switch", "--quiet", "-c", name];
+        if let Some(start) = start {
+            let start = start.trim();
+            if start.is_empty() || start.starts_with('-') {
+                return Err(format!("'{start}' is not a valid start point"));
+            }
+            // Never track the start point: `origin/master` as upstream makes
+            // the new branch push to (or compare with) the wrong place.
+            a.push("--no-track");
+            a.push(start);
+        }
+        a
     } else {
         vec!["switch", "--quiet", name]
     };
@@ -2325,22 +2342,57 @@ mod tests {
     fn switch_and_create_branches() {
         let Some(t) = repo() else { return };
         let d = t.path();
-        switch_branch(d, "feature/x", true).unwrap();
+        switch_branch(d, "feature/x", true, None).unwrap();
         assert_eq!(st(d).branch, "feature/x");
-        switch_branch(d, "master", false).unwrap();
+        switch_branch(d, "master", false, None).unwrap();
         assert_eq!(st(d).branch, "master");
-        assert!(switch_branch(d, "bad name", true).is_err());
-        assert!(switch_branch(d, "-x", true).is_err());
-        assert!(switch_branch(d, "nope", false).is_err());
+        assert!(switch_branch(d, "bad name", true, None).is_err());
+        assert!(switch_branch(d, "-x", true, None).is_err());
+        assert!(switch_branch(d, "nope", false, None).is_err());
+    }
+
+    #[test]
+    fn create_branch_from_start_point() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        switch_branch(d, "a", true, None).unwrap();
+        commit_file(d, "a.txt", "a\n");
+        switch_branch(d, "master", false, None).unwrap();
+        switch_branch(d, "from-a", true, Some("a")).unwrap();
+        assert_eq!(st(d).branch, "from-a");
+        let head = ok(d, &["rev-parse", "HEAD"]).unwrap();
+        let a = ok(d, &["rev-parse", "a"]).unwrap();
+        assert_eq!(head, a);
+        assert!(switch_branch(d, "x", true, Some("-bad")).is_err());
+        assert!(switch_branch(d, "y", true, Some("nope")).is_err());
+    }
+
+    #[test]
+    fn create_from_remote_ref_does_not_track_it() {
+        let Some((t, o)) = with_origin() else { return };
+        let d = t.path();
+        switch_branch(d, "my-fix", true, Some("origin/master")).unwrap();
+        let s = st(d);
+        assert_eq!(s.branch, "my-fix");
+        assert_eq!(s.upstream, None);
+        // Plain switch to a remote-only branch (git DWIM) still tracks.
+        let other = clone_of(o.path());
+        g(
+            other.path(),
+            &["push", "origin", "HEAD:refs/heads/remote-only"],
+        );
+        fetch(d).unwrap();
+        switch_branch(d, "remote-only", false, None).unwrap();
+        assert_eq!(st(d).upstream.as_deref(), Some("origin/remote-only"));
     }
 
     #[test]
     fn delete_branches_reports_failures_and_continues() {
         let Some(t) = repo() else { return };
         let d = t.path();
-        switch_branch(d, "a", true).unwrap();
-        switch_branch(d, "master", false).unwrap();
-        switch_branch(d, "b", true).unwrap();
+        switch_branch(d, "a", true, None).unwrap();
+        switch_branch(d, "master", false, None).unwrap();
+        switch_branch(d, "b", true, None).unwrap();
         commit_file(d, "b.txt", "b\n");
         // On "b": "b" is checked out, "master" is default, "nope" is missing.
         let names: Vec<String> = ["master", "a", "nope", "b"]
@@ -2363,12 +2415,12 @@ mod tests {
     fn delete_and_restore_branch() {
         let Some(t) = repo() else { return };
         let d = t.path();
-        switch_branch(d, "feature/x", true).unwrap();
+        switch_branch(d, "feature/x", true, None).unwrap();
         commit_file(d, "x.txt", "x\n");
         assert!(delete_branch(d, "feature/x")
             .unwrap_err()
             .contains("checked out"));
-        switch_branch(d, "master", false).unwrap();
+        switch_branch(d, "master", false, None).unwrap();
         assert!(delete_branch(d, "master").is_err());
         assert!(delete_branch(d, "nope").is_err());
         assert!(delete_branch(d, "-D").is_err());

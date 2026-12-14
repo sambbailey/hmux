@@ -70,6 +70,30 @@ describe('GitPillComponent', () => {
     expect(gitStatus).toHaveBeenCalledTimes(3);
   });
 
+  it('a refresh keeps the repo flag and status (a git action must not close the Git view)', async () => {
+    const { fixture, el } = setup(status());
+    const repo: boolean[] = [];
+    fixture.componentInstance.repo.subscribe((r) => repo.push(r));
+    await settle(fixture);
+    repo.length = 0;
+    fixture.componentRef.setInput('refresh', 1);
+    fixture.detectChanges();
+    expect(repo).not.toContain(false);
+    expect(el.querySelector('.pill')).not.toBeNull();
+    await settle(fixture);
+    expect(repo).not.toContain(false);
+  });
+
+  it('switching workspace resets the repo flag until the new status loads', async () => {
+    const { fixture } = setup(status());
+    const repo: boolean[] = [];
+    fixture.componentInstance.repo.subscribe((r) => repo.push(r));
+    await settle(fixture);
+    fixture.componentRef.setInput('workspaceId', 'w2');
+    fixture.detectChanges();
+    expect(repo.at(-1)).toBe(false);
+  });
+
   it('click opens a summary card with recent commits; Esc closes', async () => {
     const { fixture, el, gitLog } = setup(status());
     await settle(fixture);

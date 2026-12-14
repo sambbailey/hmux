@@ -599,6 +599,21 @@ fn git_switch_branch_creates_and_switches() {
     .unwrap();
     let st = dispatch(&h, "git_status", json!({"workspaceId": id})).unwrap();
     assert_eq!(st["branch"], "feature");
+    // Branch from an explicit start point; a bad one is refused.
+    dispatch(
+        &h,
+        "git_switch_branch",
+        json!({"workspaceId": id, "name": "from-master", "create": true, "start": "feature"}),
+    )
+    .unwrap();
+    let st = dispatch(&h, "git_status", json!({"workspaceId": id})).unwrap();
+    assert_eq!(st["branch"], "from-master");
+    assert!(dispatch(
+        &h,
+        "git_switch_branch",
+        json!({"workspaceId": id, "name": "z", "create": true, "start": "-bad"}),
+    )
+    .is_err());
 }
 
 #[test]

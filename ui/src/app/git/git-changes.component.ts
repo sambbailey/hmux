@@ -42,10 +42,11 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
   },
   template: `
     <div class="files">
-      @if (!loaded()) {
+      @if (!loaded() && slow()) {
         <div class="note">Loading…</div>
-      } @else if (!files().length) {
-        <div class="note">No uncommitted changes.</div>
+      }
+      @if (loadError(); as e) {
+        <div class="note err" [title]="e">{{ e }}</div>
       }
       @for (g of groups(); track g.id) {
         @if (g.files.length) {
@@ -91,13 +92,10 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
         }
       }
     </div>
-    @if (notice(); as n) {
-      <div class="line ok" role="status">{{ n }}</div>
-    }
-    @if (error(); as e) {
-      <div class="line err" role="alert">{{ e }}</div>
-    }
     <form class="commit" (submit)="$event.preventDefault(); doCommit()">
+      @if (clean()) {
+        <div class="note clean">Nothing to commit</div>
+      } @else {
       <div class="msgbox" [class.writing]="writing()">
         @if (writing()) {
           <div class="shim" role="status" aria-label="Claude is writing a commit message"><i></i><i></i></div>
@@ -118,7 +116,7 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
       </div>
       <div class="split">
         <button type="submit" class="hmx-gbtn primary main" [disabled]="!canCommit()">
-          {{ svc.busy() === 'commit' ? (amending() ? 'Amending…' : 'Committing…') : amending() ? amendText() : commitText() }}
+          {{ amending() ? amendText() : commitText() }}
         </button>
         <button type="button" class="hmx-gbtn primary more" aria-label="More ways to commit" aria-haspopup="menu" [attr.aria-expanded]="commitMenu()" [disabled]="!canOpenMenu()" (click)="commitMenu.set(!commitMenu())">
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -132,17 +130,16 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
           </div>
         }
       </div>
+      }
       @if (amending()) {
         <button type="button" class="link" (click)="pickMode('commit')">Cancel amend</button>
       }
-      @if (svc.undone(); as u) {
-        <div class="last toast" role="status">
-          <span class="t">Undid <span class="mono">{{ u.short }}</span>. {{ u.paths.length }} {{ u.paths.length === 1 ? 'file' : 'files' }} back to uncommitted.</span>
-          <button type="button" class="link" [disabled]="!!svc.busy()" (click)="redo()">Redo</button>
-        </div>
-      } @else if (last(); as l) {
+      @if (!redoShown() && last(); as l) {
         <div class="last">
           <span class="t" [title]="l.message">Last: {{ l.subject }} · <span class="mono">{{ l.short }}</span> · {{ l.pushed ? 'pushed' : when(l.timeSecs) }}</span>
+          @if (clean() && canAmendLast()) {
+            <button type="button" class="link" title="Change the last commit's message" (click)="pickMode('amend')">Amend last</button>
+          }
           @if (l.undoable) {
             <button type="button" class="link" [disabled]="!!svc.busy()" title="Take this commit back; its changes stay in your files" (click)="undo()">Undo</button>
           }
@@ -160,6 +157,8 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
     .add { color: var(--diff-add-fg); } .del { color: var(--diff-del-fg); }
     .sp { flex: 1; }
     .note { padding: 8px 6px; color: var(--text-3); }
+    .note.clean { padding: 2px 0; }
+    .note.err { color: var(--danger); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .files { flex: 1; min-height: 0; overflow: auto; padding: 10px 10px 4px; }
     .ghead, .file { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 6px; border-radius: 6px; font-size: calc(12px * var(--text-scale, 1)); }
     .ghead { color: var(--text-2); font-weight: 500; }
@@ -172,9 +171,6 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
     .p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
     .p em { font-style: normal; color: var(--text-3); }
     .fdiff { margin: 2px 0 8px 22px; }
-    .line { padding: 6px 12px; border-top: 1px solid var(--hairline); font-size: calc(12px * var(--text-scale, 1)); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .ok { color: var(--st-done); }
-    .err { color: var(--danger); max-height: 120px; overflow: auto; }
     .commit { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px; border-top: 1px solid var(--hairline); }
     .msgbox { position: relative; border: 1px solid var(--border); border-radius: 8px; background: var(--input-bg); }
     .msgbox:focus-within { border-color: var(--focus-border); }
@@ -206,7 +202,6 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
     .last { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .last .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .last .link { align-self: center; }
-    .toast .t { color: var(--text-2); }
   `,
 })
 export class GitChangesComponent implements OnDestroy {
@@ -219,11 +214,20 @@ export class GitChangesComponent implements OnDestroy {
   private readonly api = inject(HmuxApi);
 
   protected readonly loaded = signal(false);
+  /** Loading… shows only after 300 ms. */
+  protected readonly slow = signal(false);
+  /** Loaded with nothing changed (and no amend under way): no message box or Commit. */
+  protected readonly clean = computed(() => this.loaded() && !!this.status() && !this.loadError() && !this.files().length && !this.amending());
   protected readonly status = signal<GitStatusDto | null>(null);
   protected readonly selection = signal<Set<string>>(new Set());
   protected readonly diffPath = signal<string | null>(null);
   protected readonly diff = signal<GitFileDiffDto | null>(null);
   protected readonly diffError = signal('');
+  /** A background refresh failed; shown in the pane, never in the strip. */
+  protected readonly loadError = signal('');
+  /** The Undid note with Redo is up, so the Last row steps aside. */
+  protected readonly redoShown = computed(() => !!this.svc.undone() && this.svc.note()?.action?.label === 'Redo');
+  private lastUndone = '';
   protected readonly message = signal('');
   protected readonly last = signal<LastCommitDto | null>(null);
   protected readonly mode = signal<'commit' | 'amend'>('commit');
@@ -231,8 +235,6 @@ export class GitChangesComponent implements OnDestroy {
   protected readonly commitMenu = signal(false);
   protected readonly writing = signal(false);
   protected readonly tickets = signal<TicketDto[]>([]);
-  protected readonly error = signal('');
-  protected readonly notice = signal('');
 
   protected readonly files = computed(() => this.status()?.files ?? []);
   protected readonly groups = computed(() => {
@@ -275,6 +277,7 @@ export class GitChangesComponent implements OnDestroy {
   private again = false;
   private alive = true;
   private readonly timer = setInterval(() => this.reload(), POLL_MS);
+  private readonly slowTimer = setTimeout(() => this.slow.set(true), 300);
 
   constructor() {
     // Load now, and again on a fetch, pull, push or switch elsewhere.
@@ -282,6 +285,34 @@ export class GitChangesComponent implements OnDestroy {
       this.workspaceId();
       this.svc.tick();
       untracked(() => void this.reload());
+    });
+    // Redo (from the strip) clears the message the undo had filled in.
+    let prevUndone = this.svc.undone();
+    effect(() => {
+      const u = this.svc.undone();
+      untracked(() => {
+        if (prevUndone && !u && this.message() === prevUndone.message) this.message.set('');
+        prevUndone = u;
+      });
+    });
+    // An undo from the top bar: the commit message comes back, ready to edit.
+    effect(() => {
+      const u = this.svc.undone();
+      untracked(() => {
+        if (!u) {
+          this.lastUndone = '';
+          return;
+        }
+        if (u.hash === this.lastUndone) return;
+        this.lastUndone = u.hash;
+        if (!this.message().trim()) this.message.set(u.message);
+        this.mode.set('commit');
+        // Like the pane's own Undo: reload (`known` is stale), then re-check the undone files.
+        void this.reload().then(() => {
+          if (!this.alive) return;
+          this.selection.update((cur) => new Set([...cur, ...u.paths.filter((p) => this.known.has(p))]));
+        });
+      });
     });
     queueMicrotask(() => {
       Promise.resolve()
@@ -296,6 +327,7 @@ export class GitChangesComponent implements OnDestroy {
   ngOnDestroy(): void {
     this.alive = false;
     clearInterval(this.timer);
+    clearTimeout(this.slowTimer);
   }
 
   protected when(secs: number): string {
@@ -341,11 +373,12 @@ export class GitChangesComponent implements OnDestroy {
       .then(([s, last]) => {
         if (!this.alive || seq !== this.seq) return;
         this.applyStatus(s);
+        this.loadError.set('');
         this.last.set(s ? last : null);
         if (this.amending() && !this.canAmendLast() && !this.svc.busy()) this.mode.set('commit');
       })
       .catch((e) => {
-        if (this.alive) this.error.set(errText(e));
+        if (this.alive) this.loadError.set(errText(e));
       })
       .finally(() => {
         this.inflight = false;
@@ -400,8 +433,7 @@ export class GitChangesComponent implements OnDestroy {
   /** Re-read the list, then commit (or amend with) the still-present checked files; `push` pushes after. */
   protected async doCommit(push = false): Promise<void> {
     if (!this.canCommit() || (push && this.amending())) return;
-    this.error.set('');
-    this.notice.set('');
+    this.svc.dismiss();
     this.commitMenu.set(false);
     this.svc.busy.set('commit');
     const amend = this.amending();
@@ -412,18 +444,19 @@ export class GitChangesComponent implements OnDestroy {
       if (amend) {
         const l = this.last();
         await this.api.gitAmend(this.workspaceId(), paths, this.message());
-        this.notice.set(`Amended ${l?.short ?? 'the last commit'}.`);
+        this.svc.say(`Amended ${l?.short ?? 'the last commit'}.`);
         this.mode.set('commit');
       } else {
         if (!paths.length) throw new Error('The selected files no longer have changes.');
         await this.api.gitCommit(this.workspaceId(), paths, this.message());
-        this.notice.set(`Committed ${paths.length} ${paths.length === 1 ? 'file' : 'files'}.`);
+        this.svc.say(`Committed ${paths.length} ${paths.length === 1 ? 'file' : 'files'}.`);
       }
       this.message.set('');
       this.svc.undone.set(null);
+      void this.svc.refreshLast(this.workspaceId());
       this.changed.emit();
     } catch (e) {
-      if (this.alive) this.error.set(errText(e));
+      if (this.alive) this.svc.fail(errText(e));
       return;
     } finally {
       this.svc.busy.set(null);
@@ -432,10 +465,10 @@ export class GitChangesComponent implements OnDestroy {
     if (!push || !this.alive) return;
     try {
       const r = await this.svc.push(this.workspaceId());
-      this.notice.set(`Committed and pushed ${r.pushed} ${r.pushed === 1 ? 'commit' : 'commits'} to ${r.upstream}.`);
+      this.svc.say(`Committed and pushed ${r.pushed} ${r.pushed === 1 ? 'commit' : 'commits'} to ${r.upstream}.`);
       this.changed.emit();
     } catch (e) {
-      if (this.alive) this.error.set(errText(e));
+      if (this.alive) this.svc.fail(errText(e));
     }
   }
 
@@ -456,13 +489,12 @@ export class GitChangesComponent implements OnDestroy {
     const t = this.ticketByBranch().get(this.status()?.branch ?? '');
     const context = t ? `This work is for ticket T-${t.id}: ${t.title}` : null;
     const seq = ++this.writeSeq;
-    this.error.set('');
     this.writing.set(true);
     try {
       const m = await this.api.gitSuggestMessage(this.workspaceId(), paths, context);
       if (this.alive && seq === this.writeSeq) this.message.set(m);
     } catch (e) {
-      if (this.alive && seq === this.writeSeq) this.error.set(errText(e));
+      if (this.alive && seq === this.writeSeq) this.svc.fail(errText(e));
     } finally {
       if (this.alive && seq === this.writeSeq) this.writing.set(false);
     }
@@ -474,42 +506,14 @@ export class GitChangesComponent implements OnDestroy {
   }
 
   protected async undo(): Promise<void> {
-    const l = this.last();
-    if (!l?.undoable || this.svc.busy()) return;
-    this.error.set('');
-    this.notice.set('');
-    this.svc.busy.set('undo');
-    try {
-      const r = await this.api.gitUndoCommit(this.workspaceId(), l.hash);
-      if (!this.message().trim()) this.message.set(r.message);
-      this.mode.set('commit');
-      this.svc.undone.set({ ...r, hash: l.hash, short: l.short });
-      await this.reload();
-      this.selection.update((cur) => new Set([...cur, ...r.paths.filter((p) => this.known.has(p))]));
-      this.changed.emit();
-    } catch (e) {
-      if (this.alive) this.error.set(errText(e));
-    } finally {
-      this.svc.busy.set(null);
-    }
-  }
-
-  protected async redo(): Promise<void> {
-    const u = this.svc.undone();
-    if (!u || this.svc.busy()) return;
-    this.error.set('');
-    this.svc.busy.set('undo');
-    try {
-      await this.api.gitRedoCommit(this.workspaceId(), u.hash);
-      if (this.message() === u.message) this.message.set('');
-      this.svc.undone.set(null);
-      this.changed.emit();
-    } catch (e) {
-      if (this.alive) this.error.set(errText(e));
-    } finally {
-      this.svc.busy.set(null);
-    }
+    if (!this.last()?.undoable || this.svc.busy()) return;
+    const r = await this.svc.undoLast(this.workspaceId());
+    if (!r || !this.alive) return;
+    if (!this.message().trim()) this.message.set(r.message);
+    this.mode.set('commit');
     await this.reload();
+    this.selection.update((cur) => new Set([...cur, ...r.paths.filter((p) => this.known.has(p))]));
+    this.changed.emit();
   }
 
   /** Clicks outside close the commit menu. */

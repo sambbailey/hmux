@@ -158,7 +158,7 @@ describe('GitChangesComponent', () => {
     expect(api.gitStatus.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
     expect(changed).toHaveBeenCalledTimes(1);
-    expect(q('.ok')?.textContent).toContain('Committed 2 files');
+    expect(TestBed.inject(GitViewService).note()).toMatchObject({ kind: 'ok', text: 'Committed 2 files.' });
   });
 
   it('commit error is shown and the message is kept', async () => {
@@ -167,7 +167,8 @@ describe('GitChangesComponent', () => {
     api.gitCommit.mockRejectedValueOnce('pre-commit hook failed: lint says no');
     await type('msg');
     await click('.split .main');
-    expect(q('.err')?.textContent).toContain('lint says no');
+    expect(TestBed.inject(GitViewService).note()).toMatchObject({ kind: 'err' });
+    expect(TestBed.inject(GitViewService).note()!.text).toContain('lint says no');
     expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('msg');
   });
 
@@ -180,6 +181,18 @@ describe('GitChangesComponent', () => {
     expect(api.gitCommit).toHaveBeenCalledWith('w1', ['b.ts'], 'msg');
   });
 
+  it('the commit button keeps its label while busy', async () => {
+    const { settle, q, type, fixture } = setup();
+    await settle();
+    await type('msg');
+    const before = q<HTMLButtonElement>('.split .main')!.textContent!.trim();
+    TestBed.inject(GitViewService).busy.set('commit');
+    fixture.detectChanges();
+    const b = q<HTMLButtonElement>('.split .main')!;
+    expect(b.disabled).toBe(true);
+    expect(b.textContent!.trim()).toBe(before);
+  });
+
   it('uses the shared busy state', async () => {
     const { settle, q, type, fixture } = setup();
     await settle();
@@ -187,6 +200,37 @@ describe('GitChangesComponent', () => {
     TestBed.inject(GitViewService).busy.set('push');
     fixture.detectChanges();
     expect(q<HTMLButtonElement>('.split .main')!.disabled).toBe(true);
+  });
+
+  it('clean tree hides the commit form and says Nothing to commit above the Last row', async () => {
+    lastCommit = last();
+    const { q, settle } = setup(status({ files: [] }));
+    await settle();
+    expect(q('.msg')).toBeNull();
+    expect(q('.split')).toBeNull();
+    const clean = q('.clean')!;
+    expect(clean.textContent).toBe('Nothing to commit');
+    expect(clean.compareDocumentPosition(q('.last')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('a failed first load shows the error, not Nothing to commit', async () => {
+    const { api, q, settle, fixture } = setup(null);
+    api.gitStatus.mockRejectedValue(new Error('status boom'));
+    await fixture.componentInstance.reload();
+    await settle();
+    expect(q('.clean')).toBeNull();
+    expect(q('.note.err')!.textContent).toContain('status boom');
+  });
+
+  it('clean tree: Amend last brings the form back with the last message, and amends with no paths', async () => {
+    lastCommit = last();
+    const { api, q, settle, click, type } = setup(status({ files: [] }));
+    await settle();
+    await click('.last .link:not([title^="Take"])');
+    expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: last one');
+    await type('feat: reworded');
+    await click('.split .main');
+    expect(api.gitAmend).toHaveBeenCalledWith('w1', [], 'feat: reworded');
   });
 
   it('shows the last commit with Undo, and Undo then Redo round-trips', async () => {
@@ -197,21 +241,77 @@ describe('GitChangesComponent', () => {
     expect(q('.last')!.textContent).toContain('abc123');
     await click(buttonByText('Undo'));
     expect(api.gitUndoCommit).toHaveBeenCalledWith('w1', 'abc123full');
-    expect(q('.last.toast')!.textContent).toContain('Undid abc123. 1 file back to uncommitted.');
+    expect(TestBed.inject(GitViewService).note()).toMatchObject({ kind: 'ok', text: 'Undid abc123. 1 file back to uncommitted.', action: { label: 'Redo' } });
     expect(TestBed.inject(GitViewService).undone()?.hash).toBe('abc123full');
     expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: last one');
-    await click(buttonByText('Redo'));
+    TestBed.inject(GitViewService).note()!.action!.run();
+    await settle();
     expect(api.gitRedoCommit).toHaveBeenCalledWith('w1', 'abc123full');
-    expect(q('.last.toast')).toBeNull();
+    expect(TestBed.inject(GitViewService).undone()).toBeNull();
     expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
   });
 
-  it('shows the Redo toast when the undo happened elsewhere (the HEAD row)', async () => {
-    const { settle, q, fixture } = setup();
+  it('an undo done elsewhere (the top bar) fills the empty message', async () => {
+    lastCommit = last();
+    const { settle, q } = setup();
     await settle();
-    TestBed.inject(GitViewService).undone.set({ hash: 'h', short: 'h1', message: 'm', paths: ['a', 'b'] });
+    expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
+    TestBed.inject(GitViewService).undone.set({ message: 'feat: last one', paths: ['src/a.ts'], hash: 'abc123full', short: 'abc123' });
+    await settle();
+    expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: last one');
+  });
+
+  it('an undo done elsewhere (the top bar) re-checks the undone files', async () => {
+    lastCommit = last();
+    const { settle, qa } = setup();
+    await settle();
+    const checked = () => qa<HTMLInputElement>('.fbox').filter((c) => c.checked).map((c) => c.getAttribute('aria-label'));
+    expect(checked()).not.toContain('Include notes/new.md');
+    TestBed.inject(GitViewService).undone.set({ message: 'feat: last one', paths: ['notes/new.md'], hash: 'abc123full', short: 'abc123' });
+    await settle();
+    expect(checked()).toContain('Include notes/new.md');
+  });
+
+  it('a commit refreshes the last commit the bar Undo reads', async () => {
+    const { settle, api, click, buttonByText, type } = setup();
+    await settle();
+    const svc = TestBed.inject(GitViewService);
+    expect(svc.lastCommit()).toBeNull();
+    lastCommit = last();
+    await type('fix things');
+    await click(buttonByText('Commit'));
+    expect(api.gitCommit).toHaveBeenCalled();
+    expect(svc.lastCommit()?.undoable).toBe(true);
+  });
+
+  it('Redo stays reachable after 8 s, and the Last row returns once the note is replaced', async () => {
+    lastCommit = last();
+    const { settle, q, buttonByText, click, fixture } = setup();
+    await settle();
+    await click(buttonByText('Undo'));
+    const svc = TestBed.inject(GitViewService);
+    expect(q('.last')).toBeNull();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(svc.note()?.action?.label).toBe('Redo');
+    svc.say('Something else.');
     fixture.detectChanges();
-    expect(q('.last.toast')!.textContent).toContain('Undid h1. 2 files back');
+    expect(q('.last')).not.toBeNull();
+  });
+
+  it('a failing background refresh shows inline and leaves the strip alone', async () => {
+    const { settle, q, api, fixture } = setup();
+    await settle();
+    const svc = TestBed.inject(GitViewService);
+    svc.say('Committed 2 files.');
+    api.gitStatus.mockRejectedValueOnce(new Error('git exploded'));
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(q('.note.err')!.textContent).toContain('git exploded');
+    expect(svc.note()?.text).toBe('Committed 2 files.');
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    fixture.detectChanges();
+    expect(q('.note.err')).toBeNull();
   });
 
   it('pushed commits show "pushed" and no Undo; Amend is disabled', async () => {
@@ -279,18 +379,18 @@ describe('GitChangesComponent', () => {
 
   it('the commit menu is disabled when nothing in it can be done', async () => {
     lastCommit = last({ merge: true, undoable: false });
-    const { settle, q, type } = setup(status({ files: [] }));
+    const { settle, q, type } = setup(status({ files: [status().files[0]] }));
     await settle();
     expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(true);
     await type('msg');
-    expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(true);
+    expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(false);
   });
 
-  it('the commit menu opens when amend is possible even with nothing checked', async () => {
+  it('a clean tree has no commit menu at all, even when the last commit could be amended', async () => {
     lastCommit = last();
     const { settle, q } = setup(status({ files: [] }));
     await settle();
-    expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(false);
+    expect(q('.split')).toBeNull();
   });
 
   it('is keyboard reachable: native buttons and labelled checkboxes', async () => {

@@ -1,7 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { HmuxApi, type GitLogDto, type GitStatusDto } from '../api.service';
+import { HmuxApi, type GitLogDto, type GitStatusDto, type GraphDto } from '../api.service';
 import { pushConfirmText, pushLabel } from '../git-panel';
 import { ago } from '../notifications.service';
+import { GitSwitcherComponent } from './git-switcher.component';
 import { GitViewService } from './git-view.service';
 
 /** Subjects listed under the push confirmation. */
@@ -20,13 +21,20 @@ function errText(e: unknown): string {
 @Component({
   selector: 'hmx-git-bar',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [GitSwitcherComponent],
   host: { '(keydown.escape)': 'onEscape($event)' },
   template: `
     <div class="bar">
       @if (status(); as s) {
-        <span class="bname" [title]="s.branch">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
-          <span class="bn">{{ s.branch }}</span>
+        <span class="bwrap">
+          <button type="button" class="bname" [title]="s.branch + ' · switch branch'" aria-haspopup="dialog" [attr.aria-expanded]="switching()" (click)="switching.set(!switching())">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
+            <span class="bn">{{ s.branch }}</span>
+            <svg class="car" width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>
+          </button>
+          @if (switching()) {
+            <hmx-git-switcher [workspaceId]="workspaceId()" [branches]="graph()?.branches ?? []" (closed)="switching.set(false)" (switched)="changed.emit()" />
+          }
         </span>
         @if (s.ahead || s.behind) {
           <span class="counts mono">{{ counts() }}</span>
@@ -35,27 +43,26 @@ function errText(e: unknown): string {
       }
       <span class="sp"></span>
       @if (status(); as s) {
-        @if (fetchedText(); as ft) {
-          <span class="meta">{{ ft }}</span>
-        }
-        <button type="button" class="hmx-gbtn" [disabled]="svc.fetching() || !!svc.busy()" (click)="doFetch()">{{ svc.fetching() ? 'Fetching…' : 'Fetch' }}</button>
-        @if (s.upstream && s.behind) {
-          <button type="button" class="hmx-gbtn" [disabled]="!!svc.busy()" (click)="doPull()">{{ svc.busy() === 'pull' ? 'Pulling…' : 'Pull ↓' + s.behind }}</button>
-        }
-        <button type="button" class="hmx-gbtn primary" [disabled]="!push().enabled || !!svc.busy()" (click)="askPush()">
-          {{ svc.busy() === 'push' ? 'Pushing…' : push().text }}
+        <button type="button" class="hmx-gbtn" [disabled]="!undoable() || !!svc.busy()" [title]="undoTitle()" (click)="doUndo()">↶ Undo</button>
+        <button type="button" class="hmx-gbtn" [disabled]="!svc.undone() || !!svc.busy()" [title]="svc.undone() ? 'Take ' + svc.undone()!.short + ' again' : 'Nothing to redo'" (click)="doRedo()">↷ Redo</button>
+        <span class="hr"></span>
+        <button type="button" class="hmx-gbtn" [disabled]="!!svc.busy()" title="New branch from HEAD" (click)="svc.askNewBranch(null, $any($event.currentTarget))">Branch</button>
+        <span class="hr"></span>
+        <button type="button" class="hmx-gbtn" [disabled]="svc.fetching() || !!svc.busy()" [title]="fetchedText() || 'Fetch'" (click)="doFetch()">
+          <svg class="fi" [class.spin]="svc.fetching()" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg> Fetch
         </button>
+        @if (s.upstream && s.behind) {
+          <button type="button" class="hmx-gbtn" [disabled]="!!svc.busy()" (click)="doPull()">Pull ↓{{ s.behind }}</button>
+        }
+        <button type="button" class="hmx-gbtn primary" [disabled]="!push().enabled || !!svc.busy()" [title]="push().enabled ? '' : 'Nothing to push'" (click)="askPush()">{{ push().text }}</button>
       }
       <button type="button" class="x" aria-label="Close Git" title="Close (Esc)" (click)="closed.emit()">
         <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg>
       </button>
+      @if (svc.busy() || svc.fetching()) {
+        <div class="busy" role="progressbar" aria-label="Working"></div>
+      }
     </div>
-    @if (notice(); as n) {
-      <div class="line ok" role="status">{{ n }}</div>
-    }
-    @if (error(); as e) {
-      <div class="line err" role="alert">{{ e }}</div>
-    }
     @if (confirming() && status(); as s) {
       <div class="shade" (click)="confirming.set(false)"></div>
       <div class="confirm hmx-pop" role="alertdialog" aria-labelledby="git-confirm-text">
@@ -80,16 +87,23 @@ function errText(e: unknown): string {
   `,
   styles: `
     :host { flex: none; display: flex; flex-direction: column; grid-column: 1 / -1; border-bottom: 1px solid var(--hairline); }
-    .bar { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px 0 16px; }
-    .bname { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 320px; color: var(--text); font-weight: 600; }
+    .bar { position: relative; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px 0 16px; }
+    .bwrap { position: relative; display: inline-flex; min-width: 0; }
+    .bname { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 320px; height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-weight: 600; }
+    .bname:hover, .bname[aria-expanded='true'] { background: var(--hover-strong); }
+    .car { flex: none; color: var(--text-3); }
     .bn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .counts { color: var(--text-2); }
     .up { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .sp { flex: 1; }
-    .meta { color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); white-space: nowrap; }
-    .line { padding: 6px 16px; border-top: 1px solid var(--hairline); font-size: calc(12px * var(--text-scale, 1)); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .ok { color: var(--st-done); }
-    .err { color: var(--danger); max-height: 120px; overflow: auto; }
+    .hr { flex: none; width: 1px; height: 16px; background: var(--hairline); }
+    .fi { vertical-align: -1px; }
+    .fi.spin { animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .busy { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden; }
+    .busy::after { content: ''; position: absolute; inset: 0 auto 0 0; width: 30%; background: linear-gradient(90deg, transparent, var(--text-3), transparent); animation: slide 1.1s ease-in-out infinite; }
+    @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+    @media (prefers-reduced-motion: reduce) { .busy::after { width: 100%; animation: none; opacity: 0.5; } .fi.spin { animation: none; } }
     .shade { position: absolute; inset: 44px 0 0; z-index: 30; background: color-mix(in srgb, var(--shade) 25%, transparent); }
     .confirm { position: absolute; top: 48px; right: 14px; z-index: 31; width: 360px; box-sizing: border-box; padding: 14px; }
     h4 { margin: 0 0 4px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
@@ -110,6 +124,8 @@ function errText(e: unknown): string {
 export class GitBarComponent {
   readonly workspaceId = input.required<string>();
   readonly status = input<GitStatusDto | null>(null);
+  /** The graph's branches feed the switcher. */
+  readonly graph = input<GraphDto | null>(null);
   /** Open the push confirm as soon as the status is in (the pill's Push). */
   readonly autoPush = input(false);
   readonly closed = output<void>();
@@ -121,8 +137,7 @@ export class GitBarComponent {
 
   protected readonly log = signal<GitLogDto>({ commits: [], total: 0 });
   protected readonly confirming = signal(false);
-  protected readonly error = signal('');
-  protected readonly notice = signal('');
+  protected readonly switching = signal(false);
   private readonly now = signal(Date.now());
 
   protected readonly counts = computed(() => {
@@ -132,6 +147,13 @@ export class GitBarComponent {
   protected readonly push = computed(() => {
     const s = this.status();
     return s ? pushLabel(s) : { text: 'Push', enabled: false };
+  });
+  protected readonly undoable = computed(() => !!this.svc.lastCommit()?.undoable);
+  protected readonly undoTitle = computed(() => {
+    const l = this.svc.lastCommit();
+    if (!l) return 'No commit yet';
+    if (l.undoable) return `Take ${l.short} back; its changes stay in your files`;
+    return l.pushed ? 'Already pushed' : l.merge ? 'The last commit is a merge' : 'This commit can’t be undone';
   });
   protected readonly confirmCommits = computed(() => this.log().commits.slice(0, CONFIRM_SUBJECTS));
   protected readonly confirmText = computed(() => {
@@ -148,6 +170,12 @@ export class GitBarComponent {
   private autoPushed = false;
 
   constructor() {
+    // The last commit, for Undo: now, and after each fetch, pull, push, switch or commit.
+    effect(() => {
+      const ws = this.workspaceId();
+      this.svc.tick();
+      untracked(() => void this.svc.refreshLast(ws));
+    });
     effect(() => {
       const s = this.status();
       this.svc.fetchedAt();
@@ -161,27 +189,37 @@ export class GitBarComponent {
     });
   }
 
+  protected async doUndo(): Promise<void> {
+    if (!(await this.svc.undoLast(this.workspaceId()))) return;
+    this.svc.tick.update((x) => x + 1);
+    this.changed.emit();
+  }
+
+  protected async doRedo(): Promise<void> {
+    await this.svc.redo(this.workspaceId());
+    this.changed.emit();
+  }
+
   protected async doFetch(): Promise<void> {
-    this.error.set('');
+    this.svc.clearErr();
     try {
       await this.svc.fetch(this.workspaceId());
     } catch (e) {
-      this.error.set(errText(e));
+      this.svc.fail(errText(e));
     }
   }
 
   protected async doPull(): Promise<void> {
     if (this.svc.busy()) return;
-    this.error.set('');
-    this.notice.set('');
+    this.svc.clearErr();
     this.svc.busy.set('pull');
     try {
       const n = await this.api.gitPull(this.workspaceId());
-      this.notice.set(n ? `Pulled ${n} ${n === 1 ? 'commit' : 'commits'}.` : 'Already up to date.');
+      this.svc.say(n ? `Pulled ${n} ${n === 1 ? 'commit' : 'commits'}.` : 'Already up to date.');
       this.changed.emit();
       this.svc.tick.update((x) => x + 1);
     } catch (e) {
-      this.error.set(errText(e));
+      this.svc.fail(errText(e));
     } finally {
       this.svc.busy.set(null);
     }
@@ -190,8 +228,7 @@ export class GitBarComponent {
   /** Read what would go out, then show the confirm card. */
   protected async askPush(): Promise<void> {
     if (!this.push().enabled || this.svc.busy()) return;
-    this.error.set('');
-    this.notice.set('');
+    this.svc.clearErr();
     const ws = this.workspaceId();
     try {
       const l = await this.api.gitLog(ws, LOG_LIMIT);
@@ -206,18 +243,20 @@ export class GitBarComponent {
   protected async doPush(): Promise<void> {
     if (this.svc.busy()) return;
     this.confirming.set(false);
-    this.error.set('');
+    this.svc.clearErr();
     try {
       const r = await this.svc.push(this.workspaceId());
-      this.notice.set(`Pushed ${r.pushed} ${r.pushed === 1 ? 'commit' : 'commits'} to ${r.upstream}.`);
+      this.svc.say(`Pushed ${r.pushed} ${r.pushed === 1 ? 'commit' : 'commits'} to ${r.upstream}.`);
       this.changed.emit();
     } catch (e) {
-      this.error.set(errText(e));
+      this.svc.fail(errText(e));
     }
   }
 
   protected onEscape(e: Event): void {
-    if (!this.confirming()) return;
+    if (this.switching()) {
+      this.switching.set(false);
+    } else if (!this.confirming()) return;
     e.preventDefault();
     e.stopPropagation();
     this.confirming.set(false);

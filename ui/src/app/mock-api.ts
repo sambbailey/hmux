@@ -476,15 +476,22 @@ export class MockHmuxApi implements Api {
         c(2, [4], 'T-39: notification opens the ticket', ['master', 'origin/master'], { head: true }),
         c(3, [5, 4], "Merge branch 'master' into hmux/t-35"),
         c(4, [6], 'T-38: Board hidden for home', [], { tags: ['v0.4.5'] }),
-        c(5, [6], 'Extract log fetch into GitService'),
-        c(6, [], 'Initial commit'),
+        c(5, [6], 'Extract log fetch into GitService', ['fix/log-scroll']),
+        c(6, [], 'Initial commit', [], { tags: ['v0.4.4'] }),
       ],
       branches: [
         { name: 'master', hash: h(2), remote: false, current: true, upstream: 'origin/master', ahead: 0, behind: 0, timeSecs: now },
         { name: 'hmux/t-35', hash: h(1), remote: false, current: false, upstream: null, ahead: 3, behind: 1, timeSecs: now },
+        { name: 'fix/log-scroll', hash: h(5), remote: false, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: now - 3000 },
+        { name: 'feat/long-branch-name-for-overflow-checks', hash: h(3), remote: false, current: false, upstream: null, ahead: 2, behind: 0, timeSecs: now - 4000 },
         { name: 'origin/master', hash: h(2), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: now },
+        { name: 'origin/hmux/t-35', hash: h(1), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: now },
+        { name: 'origin/HEAD', hash: h(2), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: now },
       ],
-      tags: [{ name: 'v0.4.5', hash: h(4), timeSecs: now - 2400 }],
+      tags: [
+        { name: 'v0.4.5', hash: h(4), timeSecs: now - 2400 },
+        { name: 'v0.4.4', hash: h(6), timeSecs: now - 3600 },
+      ],
     };
   }
   async gitCommitFiles(_workspaceId: string, _hash: string): Promise<FileChangeDto[]> {
@@ -510,7 +517,11 @@ export class MockHmuxApi implements Api {
     return names.map((name) => ({ name, hash: '0000000000000000000000000000000000000000', error: null }));
   }
   async gitStashList(_w: string): Promise<StashDto[]> {
-    return [];
+    const now = Math.floor(Date.now() / 1000);
+    return [
+      { name: 'stash@{0}', hash: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', message: 'WIP on login form', branch: 'master', timeSecs: now - 2 * 3600 },
+      { name: 'stash@{1}', hash: 'b2c3d4e5f60718293a4b5c6d7e8f901234567890', message: 'spike: retry loop with backoff', branch: 'hmux/t-35-prefetch', timeSecs: now - 3 * 86400 },
+    ];
   }
   async gitStashApply(_w: string, _hash: string, _pop: boolean): Promise<MergeResultDto> {
     return { conflicts: [] };
@@ -529,7 +540,7 @@ export class MockHmuxApi implements Api {
   async gitRenameBranch(_w: string, _old: string, _name: string): Promise<void> {}
   async gitDeleteRemoteBranch(_w: string, _name: string): Promise<void> {}
   async gitRestoreBranch(_w: string, _name: string, _hash: string): Promise<void> {}
-  async gitSwitchBranch(_w: string, name: string, _create: boolean): Promise<void> {
+  async gitSwitchBranch(_w: string, name: string, _create: boolean, _start?: string | null): Promise<void> {
     if (this.git) this.git.branch = name;
   }
   async gitSuggestMessage(_w: string, _paths: string[], _context: string | null): Promise<string> {
