@@ -366,6 +366,10 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     // Theme: `<html data-theme>` always holds the resolved id (previews included).
     effect(() => applyTheme(this.resolvedTheme()));
+    // A preview never outlives Settings (closing mid-hover destroys the picker before it can end it).
+    effect(() => {
+      if (!this.settingsOpen()) untracked(() => this.themePreview.set(null));
+    });
     // The saved setting (never a preview) is mirrored for the next launch's pre-boot apply.
     effect(() => mirrorTheme(this.settings().theme));
     effect(() => mirrorPair(this.themePair()));

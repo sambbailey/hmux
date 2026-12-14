@@ -1766,6 +1766,29 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
+    it('a hover preview does not survive closing Settings', async () => {
+      setup(twoAgents, { getSettings: async () => S('dark') });
+      const f = await render();
+      const openAppearance = async () => {
+        gear(f).click();
+        await settle(f);
+        Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Appearance'))!.click();
+        await settle(f);
+      };
+      await openAppearance();
+      el(f).querySelector<HTMLButtonElement>('hmx-theme-picker [role=radio][data-id="gruvbox"]')!.dispatchEvent(new MouseEvent('mouseenter'));
+      await settle(f);
+      expect(dataTheme()).toBe('gruvbox');
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await settle(f);
+      expect(el(f).querySelector('hmx-settings-panel')).toBeNull();
+      expect(dataTheme()).toBe('dark');
+      gear(f).click();
+      await settle(f);
+      expect(dataTheme()).toBe('dark');
+      f.destroy();
+    });
+
     it('a previewed theme applies to the window and terminals without saving; closing restores the saved one', async () => {
       const h = setup(twoAgents, { getSettings: async () => S('dark') });
       const f = await render();
