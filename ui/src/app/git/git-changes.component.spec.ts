@@ -158,7 +158,7 @@ describe('GitChangesComponent', () => {
     expect(api.gitStatus.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
     expect(changed).toHaveBeenCalledTimes(1);
-    expect(q('.ok')?.textContent).toContain('Committed 2 files');
+    expect(TestBed.inject(GitViewService).note()).toMatchObject({ kind: 'ok', text: 'Committed 2 files.' });
   });
 
   it('commit error is shown and the message is kept', async () => {
@@ -167,7 +167,8 @@ describe('GitChangesComponent', () => {
     api.gitCommit.mockRejectedValueOnce('pre-commit hook failed: lint says no');
     await type('msg');
     await click('.split .main');
-    expect(q('.err')?.textContent).toContain('lint says no');
+    expect(TestBed.inject(GitViewService).note()).toMatchObject({ kind: 'err' });
+    expect(TestBed.inject(GitViewService).note()!.text).toContain('lint says no');
     expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('msg');
   });
 
@@ -197,21 +198,14 @@ describe('GitChangesComponent', () => {
     expect(q('.last')!.textContent).toContain('abc123');
     await click(buttonByText('Undo'));
     expect(api.gitUndoCommit).toHaveBeenCalledWith('w1', 'abc123full');
-    expect(q('.last.toast')!.textContent).toContain('Undid abc123. 1 file back to uncommitted.');
+    expect(TestBed.inject(GitViewService).note()).toMatchObject({ kind: 'ok', text: 'Undid abc123. 1 file back to uncommitted.', action: { label: 'Redo' } });
     expect(TestBed.inject(GitViewService).undone()?.hash).toBe('abc123full');
     expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: last one');
-    await click(buttonByText('Redo'));
-    expect(api.gitRedoCommit).toHaveBeenCalledWith('w1', 'abc123full');
-    expect(q('.last.toast')).toBeNull();
-    expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
-  });
-
-  it('shows the Redo toast when the undo happened elsewhere (the HEAD row)', async () => {
-    const { settle, q, fixture } = setup();
+    TestBed.inject(GitViewService).note()!.action!.run();
     await settle();
-    TestBed.inject(GitViewService).undone.set({ hash: 'h', short: 'h1', message: 'm', paths: ['a', 'b'] });
-    fixture.detectChanges();
-    expect(q('.last.toast')!.textContent).toContain('Undid h1. 2 files back');
+    expect(api.gitRedoCommit).toHaveBeenCalledWith('w1', 'abc123full');
+    expect(TestBed.inject(GitViewService).undone()).toBeNull();
+    expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
   });
 
   it('pushed commits show "pushed" and no Undo; Amend is disabled', async () => {

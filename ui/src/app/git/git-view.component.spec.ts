@@ -266,6 +266,7 @@ describe('GitViewComponent', () => {
       await flush(f);
       expect(api.gitUndoCommit).toHaveBeenCalledWith('w1', H(2));
       expect(svc.undone()?.hash).toBe(H(2));
+      expect(svc.note()).toMatchObject({ kind: 'ok', action: { label: 'Redo' } });
       expect(el.querySelector('.crow.sel')!.classList).toContain('working');
       expect(el.querySelector('aside.detail hmx-git-changes')).toBeTruthy();
     });
@@ -315,11 +316,11 @@ describe('GitViewComponent', () => {
     ([...dlg.querySelectorAll('button')].find((b) => b.textContent === 'Delete') as HTMLButtonElement).click();
     await flush(f);
     expect(api.gitDeleteBranches).toHaveBeenCalledWith('w1', ['feature/x']);
-    expect(el.querySelector('.btoast')!.textContent).toContain('Deleted feature/x.');
-    (el.querySelector('.btoast .bbtn') as HTMLButtonElement).click();
+    expect(el.querySelector('hmx-git-strip')!.textContent).toContain('Deleted feature/x.');
+    (el.querySelector('hmx-git-strip .act') as HTMLButtonElement).click();
     await flush(f);
     expect(api.gitRestoreBranch).toHaveBeenCalledWith('w1', 'feature/x', H(9));
-    expect(el.querySelector('.btoast')).toBeNull();
+    expect(el.querySelector('hmx-git-strip .strip')).toBeNull();
   });
 
   it('Cancel closes the modal without deleting', async () => {
@@ -356,8 +357,8 @@ describe('GitViewComponent', () => {
     ([...dlg.querySelectorAll('button')].find((b) => b.textContent === 'Delete') as HTMLButtonElement).click();
     await flush(f);
     expect(api.gitDeleteBranches).toHaveBeenCalledWith('w1', ['feature/x', 'done/b']);
-    expect(el.querySelector('.btoast')!.textContent).toContain('Deleted 2 branches.');
-    (el.querySelector('.btoast .bbtn') as HTMLButtonElement).click();
+    expect(el.querySelector('hmx-git-strip')!.textContent).toContain('Deleted 2 branches.');
+    (el.querySelector('hmx-git-strip .act') as HTMLButtonElement).click();
     await flush(f);
     expect(api.gitRestoreBranch).toHaveBeenCalledTimes(2);
   });
@@ -429,7 +430,7 @@ describe('GitViewComponent', () => {
     ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent === 'Delete'))!.click();
     await flush(f);
     expect(el.textContent).toContain("done/b: 'done/b' is checked out in another worktree");
-    expect(el.querySelector('.btoast')!.textContent).toContain('Deleted done/a.');
+    expect(el.querySelector('hmx-git-strip [role="alert"]')).not.toBeNull();
   });
 
   it('local branch rows badge merged vs unmerged with a commit-count tooltip', async () => {
@@ -553,7 +554,7 @@ describe('GitViewComponent', () => {
       askRemote(f, 'origin/feat/x');
       confirm(el, 'Delete from remote').click();
       await flush(f);
-      expect(el.querySelector('.error')!.textContent).toContain('Permission denied');
+      expect(el.querySelector('hmx-git-strip [role="alert"]')!.textContent).toContain('Permission denied');
     });
 
     it('a ticket branch always asks, and warns when the ticket is still active', async () => {
@@ -609,7 +610,7 @@ describe('GitViewComponent', () => {
       input.value = 'done/a';
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       await flush(f);
-      expect(el.querySelector('.error')!.textContent).toContain("already exists");
+      expect(el.querySelector('hmx-git-strip [role="alert"]')!.textContent).toContain("already exists");
     });
   });
 
@@ -677,7 +678,7 @@ describe('GitViewComponent', () => {
       api.gitMergeBranch.mockRejectedValueOnce(new Error('error: Your local changes to the following files would be overwritten by merge:\n\ta.txt'));
       confirm(el).click();
       await flush(f);
-      expect(el.querySelector('.error')!.textContent).toContain('would be overwritten by merge');
+      expect(el.querySelector('hmx-git-strip [role="alert"]')!.textContent).toContain('would be overwritten by merge');
       expect(el.querySelector('.bmerge')).toBeNull();
     });
   });

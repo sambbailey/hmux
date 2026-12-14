@@ -8,6 +8,7 @@ import { ago } from '../notifications.service';
 import { GraphSeg, laneColor, layoutGraph } from '../git-graph';
 import { GitBarComponent } from './git-bar.component';
 import { GitChangesComponent } from './git-changes.component';
+import { GitStripComponent } from './git-strip.component';
 import { GitViewService } from './git-view.service';
 
 /** Commits per page of history. */
@@ -62,7 +63,7 @@ function segPath(s: GraphSeg): string {
 @Component({
   selector: 'hmx-git-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FileDiffsComponent, ConfirmDialogComponent, GitBarComponent, GitChangesComponent],
+  imports: [FileDiffsComponent, ConfirmDialogComponent, GitBarComponent, GitChangesComponent, GitStripComponent],
   host: {
     '(window:focus)': 'reload()',
     '(window:click)': 'menu.set(null)',
@@ -127,12 +128,6 @@ function segPath(s: GraphSeg): string {
             }
           </div>
         }
-        @if (deleted().length) {
-          <div class="btoast" role="status">
-            <span>Deleted <span class="mono">{{ deletedLabel() }}</span>.</span>
-            <button type="button" class="bbtn" (click)="restoreBranches()">Undo</button>
-          </div>
-        }
         @if (shownRemote().length) {
           <div class="sh">Origin</div>
           @for (b of shownRemote(); track b.name) {
@@ -153,9 +148,6 @@ function segPath(s: GraphSeg): string {
       <hmx-confirm-dialog [title]="confirmTitle()" [body]="confirmBody()" [items]="c" [confirmLabel]="pendingRemote ? 'Delete from remote' : 'Delete'" [danger]="true" (confirmed)="confirmDelete()" (cancelled)="confirming.set(null)" />
     }
     <section class="main" aria-label="History">
-      @if (error(); as e) {
-        <div class="error" role="alert">{{ e }}</div>
-      }
       @if (!loaded()) {
         <div class="empty">Loading…</div>
       } @else if (!graph()) {
@@ -271,6 +263,7 @@ function segPath(s: GraphSeg): string {
         </div>
       }
     </aside>
+    <hmx-git-strip />
     @if (menu(); as m) {
       <div class="bmenu hmx-pop" role="menu" [style.left.px]="m.x" [style.top.px]="m.y" (click)="$event.stopPropagation()">
         @for (it of m.items; track it.label) {
@@ -281,7 +274,8 @@ function segPath(s: GraphSeg): string {
     }
   `,
   styles: `
-    :host { position: absolute; inset: 0; z-index: 21; display: grid; grid-template-columns: 224px minmax(0, 1fr) min(400px, 34%); grid-template-rows: auto minmax(0, 1fr); background: var(--pane-bg); outline: none; }
+    :host { position: absolute; inset: 0; z-index: 21; display: grid; grid-template-columns: 224px minmax(0, 1fr) min(400px, 34%); grid-template-rows: auto minmax(0, 1fr) auto; background: var(--pane-bg); outline: none; }
+    hmx-git-strip { grid-column: 1 / -1; }
     button { font: inherit; color: inherit; cursor: default; }
     :is(button, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .mono { font-family: var(--font-mono); }
@@ -307,8 +301,6 @@ function segPath(s: GraphSeg): string {
     .bbtn { min-height: 24px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-2); font-size: calc(11.5px * var(--text-scale, 1)); }
     .bbtn:hover:not(:disabled) { background: var(--button-hover); color: var(--text); }
     .bbtn.danger { border-color: var(--danger-line); color: var(--danger); }
-    .btoast { display: flex; align-items: center; gap: 8px; margin: 6px 0 2px; padding: 6px 10px; border-radius: 8px; background: var(--surface); color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); }
-    .btoast span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
     .bg { flex: none; }
     .bn { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .bn + :is(.cur, .mbadge, .bc) { margin-left: auto; }
@@ -376,7 +368,6 @@ export class GitViewComponent implements OnDestroy {
   protected readonly graph = signal<GraphDto | null>(null);
   protected readonly status = signal<GitStatusDto | null>(null);
   protected readonly tickets = signal<TicketDto[]>([]);
-  protected readonly error = signal('');
   protected readonly limit = signal(GRAPH_PAGE);
   protected readonly WORKING = WORKING;
   /** The picked row; the uncommitted work on open. */
@@ -550,12 +541,16 @@ export class GitViewComponent implements OnDestroy {
         this.status.set(s);
         this.tickets.set(t);
         this.mergeConflicts.set(m);
-        this.error.set('');
+        if (this.loadErr && this.svc.note()?.text === this.loadErr) this.svc.dismiss();
+        this.loadErr = '';
         const sel = this.selected();
         if (sel !== WORKING && !g?.commits.some((c) => c.hash === sel)) this.selected.set(WORKING);
       })
       .catch((e: unknown) => {
-        if (this.alive && seq === this.seq) this.error.set(e instanceof Error ? e.message : String(e));
+        if (this.alive && seq === this.seq) {
+          this.loadErr = e instanceof Error ? e.message : String(e);
+          this.svc.fail(this.loadErr);
+        }
       })
       .finally(() => {
         if (!this.alive) return;
@@ -729,7 +724,7 @@ export class GitViewComponent implements OnDestroy {
 
   private async switchTo(name: string, create = false): Promise<void> {
     if (this.svc.busy()) return;
-    this.error.set('');
+    this.clearErr();
     this.svc.busy.set('switch');
     let err = '';
     try {
@@ -744,21 +739,22 @@ export class GitViewComponent implements OnDestroy {
     this.changed.emit();
     this.svc.tick.update((n) => n + 1);
     await this.reload();
-    if (this.alive && err) this.error.set(err);
+    if (this.alive && err) this.svc.fail(err);
   }
 
   /** Take back the HEAD commit (its changes stay in the files) and show the uncommitted row with Redo. */
   private async undoCommit(c: GraphCommitDto): Promise<void> {
     if (this.svc.busy()) return;
-    this.error.set('');
+    this.clearErr();
     this.svc.busy.set('undo');
     try {
       const r = await this.api.gitUndoCommit(this.workspaceId(), c.hash);
       this.svc.undone.set({ ...r, hash: c.hash, short: c.short });
+      this.svc.sayUndid(this.workspaceId());
       this.selected.set(WORKING);
       this.selectedBranch.set(null);
     } catch (e) {
-      if (this.alive) this.error.set(e instanceof Error ? e.message : String(e));
+      if (this.alive) this.svc.fail(e instanceof Error ? e.message : String(e));
     } finally {
       this.svc.busy.set(null);
     }
@@ -769,7 +765,7 @@ export class GitViewComponent implements OnDestroy {
   }
 
   protected startNewBranch(): void {
-    this.error.set('');
+    this.clearErr();
     this.creating.set(true);
     queueMicrotask(() => this.host.nativeElement.querySelector<HTMLInputElement>('.bnew-in')?.focus());
   }
@@ -848,6 +844,13 @@ export class GitViewComponent implements OnDestroy {
     void (this.pendingRemote ? this.runDeleteRemote(names[0]) : this.runDelete(names));
   }
 
+  /** A new action starts: drop a stale error, but leave an ok note (Undo) alone. */
+  private loadErr = '';
+
+  private clearErr(): void {
+    if (this.svc.note()?.kind === 'err') this.svc.dismiss();
+  }
+
   protected deletedLabel(): string {
     const d = this.deleted();
     return d.length === 1 ? d[0].name : `${d.length} branches`;
@@ -855,7 +858,7 @@ export class GitViewComponent implements OnDestroy {
 
   private async runDeleteRemote(name: string): Promise<void> {
     this.busyDelete.set(true);
-    this.error.set('');
+    this.clearErr();
     let err = '';
     try {
       await this.api.gitDeleteRemoteBranch(this.workspaceId(), name);
@@ -868,7 +871,7 @@ export class GitViewComponent implements OnDestroy {
     await this.reload();
     // After the reload, which clears the error line on success.
     if (this.alive) {
-      if (err) this.error.set(err);
+      if (err) this.svc.fail(err);
       this.busyDelete.set(false);
     }
   }
@@ -876,7 +879,7 @@ export class GitViewComponent implements OnDestroy {
   private async runDelete(names: string[]): Promise<void> {
     const ws = this.workspaceId();
     this.busyDelete.set(true);
-    this.error.set('');
+    this.clearErr();
     try {
       const results = await this.api.gitDeleteBranches(ws, names);
       if (!this.alive) return;
@@ -888,10 +891,11 @@ export class GitViewComponent implements OnDestroy {
       this.deleted.set(ok.map((r) => ({ name: r.name, hash: r.hash })));
       if (ok.length) this.changed.emit();
       await this.reload();
-      // After the reload, which clears the error line on success.
-      if (this.alive && failed.length) this.error.set(failed.map((r) => `${r.name}: ${r.error}`).join('\n'));
+      if (!this.alive) return;
+      if (failed.length) this.svc.fail(failed.map((r) => `${r.name}: ${r.error}`).join('\n'));
+      else if (ok.length) this.svc.say(`Deleted ${this.deletedLabel()}.`, { label: 'Undo', run: () => void this.restoreBranches() });
     } catch (e) {
-      if (this.alive) this.error.set(e instanceof Error ? e.message : String(e));
+      if (this.alive) this.svc.fail(e instanceof Error ? e.message : String(e));
     } finally {
       if (this.alive) this.busyDelete.set(false);
     }
@@ -900,7 +904,7 @@ export class GitViewComponent implements OnDestroy {
   protected async restoreBranches(): Promise<void> {
     const list = this.deleted();
     if (!list.length) return;
-    this.error.set('');
+    this.clearErr();
     const errors: string[] = [];
     for (const d of list) {
       try {
@@ -913,7 +917,7 @@ export class GitViewComponent implements OnDestroy {
     this.deleted.set([]);
     this.changed.emit();
     await this.reload();
-    if (this.alive && errors.length) this.error.set(errors.join('\n'));
+    if (this.alive && errors.length) this.svc.fail(errors.join('\n'));
   }
 
   /** Conflicted files of a merge in progress, else null. */
@@ -927,12 +931,12 @@ export class GitViewComponent implements OnDestroy {
   }
 
   protected async requestMerge(source: string): Promise<void> {
-    this.error.set('');
+    this.clearErr();
     try {
       const plan = await this.api.gitMergePreview(this.workspaceId(), source);
       if (this.alive) this.mergePlan.set(plan);
     } catch (e) {
-      if (this.alive) this.error.set(e instanceof Error ? e.message : String(e));
+      if (this.alive) this.svc.fail(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -941,7 +945,7 @@ export class GitViewComponent implements OnDestroy {
     this.mergePlan.set(null);
     if (!m) return;
     this.busyMerge.set(true);
-    this.error.set('');
+    this.clearErr();
     let err = '';
     try {
       const r = await this.api.gitMergeBranch(this.workspaceId(), m.source);
@@ -954,14 +958,14 @@ export class GitViewComponent implements OnDestroy {
     this.changed.emit();
     await this.reload();
     if (this.alive) {
-      if (err) this.error.set(err);
+      if (err) this.svc.fail(err);
       this.busyMerge.set(false);
     }
   }
 
   protected async abortMerge(): Promise<void> {
     this.busyMerge.set(true);
-    this.error.set('');
+    this.clearErr();
     let err = '';
     try {
       await this.api.gitMergeAbort(this.workspaceId());
@@ -974,7 +978,7 @@ export class GitViewComponent implements OnDestroy {
     this.changed.emit();
     await this.reload();
     if (this.alive) {
-      if (err) this.error.set(err);
+      if (err) this.svc.fail(err);
       this.busyMerge.set(false);
     }
   }
@@ -983,7 +987,7 @@ export class GitViewComponent implements OnDestroy {
   protected readonly renaming = signal<string | null>(null);
 
   protected startRename(b: BranchDto): void {
-    this.error.set('');
+    this.clearErr();
     this.renaming.set(b.name);
     queueMicrotask(() => {
       const el = this.host.nativeElement.querySelector<HTMLInputElement>('.bren-in');
@@ -1004,7 +1008,7 @@ export class GitViewComponent implements OnDestroy {
       return;
     }
     this.renaming.set(null);
-    this.error.set('');
+    this.clearErr();
     let err = '';
     try {
       await this.api.gitRenameBranch(this.workspaceId(), b.name, name);
@@ -1016,7 +1020,7 @@ export class GitViewComponent implements OnDestroy {
     if (!this.alive) return;
     this.changed.emit();
     await this.reload();
-    if (this.alive && err) this.error.set(`Rename failed: ${err}`);
+    if (this.alive && err) this.svc.fail(`Rename failed: ${err}`);
   }
 
   /** Local non-default branches: merged into the default branch (ahead 0) or not. */

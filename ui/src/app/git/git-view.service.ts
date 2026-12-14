@@ -1,6 +1,16 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { HmuxApi, type GitPushResult, type UndoDto } from '../api.service';
 
+/** How long an ok note stays in the strip. */
+export const NOTE_MS = 8000;
+
+/** One line of git feedback: a result, or an error that stays until dismissed. */
+export interface GitNote {
+  text: string;
+  kind: 'ok' | 'err';
+  action?: { label: string; run: () => void };
+}
+
 /**
  * The Git view (all branches, graph, commit detail; and the main checkout's
  * changes) replaces the tab area while open, like the board. Anything can
@@ -24,6 +34,57 @@ export class GitViewService {
   readonly busy = signal<'commit' | 'push' | 'pull' | 'undo' | 'switch' | null>(null);
   /** The commit just undone, until Redo or the next commit. */
   readonly undone = signal<(UndoDto & { hash: string; short: string }) | null>(null);
+
+  /** The one feedback line shown in the strip under the view. */
+  readonly note = signal<GitNote | null>(null);
+  private noteTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** A result; clears itself after NOTE_MS unless replaced. */
+  say(text: string, action?: GitNote['action']): void {
+    this.clearTimer();
+    this.note.set({ text, kind: 'ok', action });
+    this.noteTimer = setTimeout(() => this.dismiss(), NOTE_MS);
+  }
+
+  /** An error; stays until dismissed or replaced. */
+  fail(text: string): void {
+    this.clearTimer();
+    this.note.set({ text, kind: 'err' });
+  }
+
+  dismiss(): void {
+    this.clearTimer();
+    this.note.set(null);
+  }
+
+  private clearTimer(): void {
+    if (this.noteTimer) clearTimeout(this.noteTimer);
+    this.noteTimer = null;
+  }
+
+  /** "Undid <short>" with Redo, for the commit in `undone`. */
+  sayUndid(ws: string): void {
+    const u = this.undone();
+    if (!u) return;
+    const n = u.paths.length;
+    this.say(`Undid ${u.short}. ${n} ${n === 1 ? 'file' : 'files'} back to uncommitted.`, { label: 'Redo', run: () => void this.redo(ws) });
+  }
+
+  /** Take a commit back again (Redo after an undo); views reload after. */
+  async redo(ws: string): Promise<void> {
+    const u = this.undone();
+    if (!u || this.busy()) return;
+    this.busy.set('undo');
+    try {
+      await this.api.gitRedoCommit(ws, u.hash);
+      this.undone.set(null);
+      this.tick.update((n) => n + 1);
+    } catch (e) {
+      this.fail(e instanceof Error ? e.message : String(e));
+    } finally {
+      this.busy.set(null);
+    }
+  }
 
   /** Fetch from the remotes; `quiet` swallows errors (the background fetch). */
   async fetch(ws: string, quiet = false): Promise<void> {
@@ -61,5 +122,6 @@ export class GitViewService {
   hide(): void {
     this.visible.set(false);
     this.autoPush.set(false);
+    this.dismiss();
   }
 }

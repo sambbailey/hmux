@@ -50,12 +50,6 @@ function errText(e: unknown): string {
         <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg>
       </button>
     </div>
-    @if (notice(); as n) {
-      <div class="line ok" role="status">{{ n }}</div>
-    }
-    @if (error(); as e) {
-      <div class="line err" role="alert">{{ e }}</div>
-    }
     @if (confirming() && status(); as s) {
       <div class="shade" (click)="confirming.set(false)"></div>
       <div class="confirm hmx-pop" role="alertdialog" aria-labelledby="git-confirm-text">
@@ -87,9 +81,6 @@ function errText(e: unknown): string {
     .up { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .sp { flex: 1; }
     .meta { color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); white-space: nowrap; }
-    .line { padding: 6px 16px; border-top: 1px solid var(--hairline); font-size: calc(12px * var(--text-scale, 1)); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .ok { color: var(--st-done); }
-    .err { color: var(--danger); max-height: 120px; overflow: auto; }
     .shade { position: absolute; inset: 44px 0 0; z-index: 30; background: color-mix(in srgb, var(--shade) 25%, transparent); }
     .confirm { position: absolute; top: 48px; right: 14px; z-index: 31; width: 360px; box-sizing: border-box; padding: 14px; }
     h4 { margin: 0 0 4px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
@@ -121,8 +112,6 @@ export class GitBarComponent {
 
   protected readonly log = signal<GitLogDto>({ commits: [], total: 0 });
   protected readonly confirming = signal(false);
-  protected readonly error = signal('');
-  protected readonly notice = signal('');
   private readonly now = signal(Date.now());
 
   protected readonly counts = computed(() => {
@@ -162,26 +151,25 @@ export class GitBarComponent {
   }
 
   protected async doFetch(): Promise<void> {
-    this.error.set('');
+    this.svc.dismiss();
     try {
       await this.svc.fetch(this.workspaceId());
     } catch (e) {
-      this.error.set(errText(e));
+      this.svc.fail(errText(e));
     }
   }
 
   protected async doPull(): Promise<void> {
     if (this.svc.busy()) return;
-    this.error.set('');
-    this.notice.set('');
+    this.svc.dismiss();
     this.svc.busy.set('pull');
     try {
       const n = await this.api.gitPull(this.workspaceId());
-      this.notice.set(n ? `Pulled ${n} ${n === 1 ? 'commit' : 'commits'}.` : 'Already up to date.');
+      this.svc.say(n ? `Pulled ${n} ${n === 1 ? 'commit' : 'commits'}.` : 'Already up to date.');
       this.changed.emit();
       this.svc.tick.update((x) => x + 1);
     } catch (e) {
-      this.error.set(errText(e));
+      this.svc.fail(errText(e));
     } finally {
       this.svc.busy.set(null);
     }
@@ -190,8 +178,7 @@ export class GitBarComponent {
   /** Read what would go out, then show the confirm card. */
   protected async askPush(): Promise<void> {
     if (!this.push().enabled || this.svc.busy()) return;
-    this.error.set('');
-    this.notice.set('');
+    this.svc.dismiss();
     const ws = this.workspaceId();
     try {
       const l = await this.api.gitLog(ws, LOG_LIMIT);
@@ -206,13 +193,13 @@ export class GitBarComponent {
   protected async doPush(): Promise<void> {
     if (this.svc.busy()) return;
     this.confirming.set(false);
-    this.error.set('');
+    this.svc.dismiss();
     try {
       const r = await this.svc.push(this.workspaceId());
-      this.notice.set(`Pushed ${r.pushed} ${r.pushed === 1 ? 'commit' : 'commits'} to ${r.upstream}.`);
+      this.svc.say(`Pushed ${r.pushed} ${r.pushed === 1 ? 'commit' : 'commits'} to ${r.upstream}.`);
       this.changed.emit();
     } catch (e) {
-      this.error.set(errText(e));
+      this.svc.fail(errText(e));
     }
   }
 

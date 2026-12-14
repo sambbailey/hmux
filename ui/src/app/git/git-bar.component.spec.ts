@@ -67,7 +67,7 @@ describe('GitBarComponent', () => {
     await click(q<HTMLButtonElement>('.confirm .go')!);
     expect(api.gitPush).toHaveBeenCalledWith('w1');
     expect(q('.confirm')).toBeNull();
-    expect(q('.ok')?.textContent).toContain('Pushed 18 commits to origin/master');
+    expect(TestBed.inject(GitViewService).note()).toMatchObject({ kind: 'ok', text: 'Pushed 18 commits to origin/master.' });
   });
 
   it('Cancel does not call gitPush', async () => {
@@ -94,7 +94,8 @@ describe('GitBarComponent', () => {
     api.gitPush.mockRejectedValueOnce('! [rejected] master -> master (non-fast-forward)');
     await click(buttonByText('Push ↑18')!);
     await click(q<HTMLButtonElement>('.confirm .go')!);
-    expect(q('.err')?.textContent).toContain('non-fast-forward');
+    expect(TestBed.inject(GitViewService).note()).toMatchObject({ kind: 'err' });
+    expect(TestBed.inject(GitViewService).note()!.text).toContain('non-fast-forward');
   });
 
   it('Publish when there is no upstream', async () => {
@@ -120,7 +121,7 @@ describe('GitBarComponent', () => {
     await b.settle();
     await b.click(b.buttonByText('Pull ↓2')!);
     expect(b.api.gitPull).toHaveBeenCalledWith('w1');
-    expect(b.el.textContent).toContain('Pulled 2 commits.');
+    expect(TestBed.inject(GitViewService).note()?.text).toBe('Pulled 2 commits.');
   });
 
   it('Fetch fetches and shows when', async () => {
