@@ -1,7 +1,8 @@
-import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, inject, input, model, output, signal } from '@angular/core';
-import { HmuxApi, type BranchDto, type GitStatusDto, type GraphDto, type MergePreviewDto, type TagDto, type TicketDto } from '../api.service';
+import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, effect, inject, input, model, output, signal, untracked } from '@angular/core';
+import { HmuxApi, type BranchDto, type GitStatusDto, type GraphDto, type MergePreviewDto, type StashDto, type TagDto, type TicketDto } from '../api.service';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { stateLabel } from '../board/ticket-drawer.component';
+import { ago } from '../notifications.service';
 import { GitViewService } from './git-view.service';
 
 interface MenuItem {
@@ -10,11 +11,11 @@ interface MenuItem {
   run: () => void;
 }
 
-type Section = 'local' | 'remote' | 'tags';
+type Section = 'local' | 'remote' | 'tags' | 'stashes';
 
 /**
  * The Git view's left column: a filter and the Local (ticket branches named
- * by their ticket), Remote and Tags sections, each folding away, with
+ * by their ticket), Remote, Tags and Stashes sections, each folding away, with
  * multi-select, right-click menu, rename, delete (with Undo), merge, switch
  * and a + for a new branch. The view owns the data and reloads on `changed`.
  */
@@ -76,7 +77,7 @@ type Section = 'local' | 'remote' | 'tags';
               @if (renaming() === tb.b.name) {
                 <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="tb.b.name" (keydown.enter)="commitRename(tb.b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
               } @else {
-                <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [class.picked]="picked().has(tb.b.name)" [title]="tb.b.name + ' · ' + tb.t.title" (click)="onBranchClick(tb.b, $event)" (contextmenu)="onBranchContext(tb.b, $event)">
+                <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [class.picked]="picked().has(tb.b.name)" [class.merged]="isMerged(tb.b)" [title]="ticketTitle(tb)" (click)="onBranchClick(tb.b, $event)" (contextmenu)="onBranchContext(tb.b, $event)">
                   <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="branchColor(tb.b)" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
                   <span class="bn">T-{{ tb.t.id }}</span>
                   <span class="bs">{{ state(tb.t) }}</span>
@@ -125,6 +126,26 @@ type Section = 'local' | 'remote' | 'tags';
             }
           }
         }
+        @if (shownStashes().length || (!filtering() && stashes().length)) {
+          <div class="sh">
+            <button type="button" class="shb" [attr.aria-expanded]="open('stashes')" (click)="svc.toggleSection('stashes')">
+              <svg class="chev" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6l3 3 3-3"/></svg>
+              <span class="shn">Stashes</span><span class="shc mono">{{ shownStashes().length }}</span>
+            </button>
+          </div>
+          @if (open('stashes')) {
+            @for (s of shownStashes(); track s.hash) {
+              <div class="brw">
+                <button type="button" class="br st" [class.on]="selectedStash() === s.hash" [title]="s.name + ' · ' + s.message" (click)="onStashClick(s)" (dblclick)="svc.stashApply(workspaceId(), s, false)" (contextmenu)="onStashContext(s, $event)">
+                  <span class="dia" aria-hidden="true">▣</span>
+                  <span class="bn">{{ s.message }}</span>
+                  <span class="sbr">{{ s.branch }}</span>
+                  <span class="bc mono">{{ stashAgo(s) }}</span>
+                </button>
+              </div>
+            }
+          }
+        }
       }
     </nav>
     @if (mergePlan(); as m) {
@@ -132,6 +153,9 @@ type Section = 'local' | 'remote' | 'tags';
     }
     @if (confirming(); as c) {
       <hmx-confirm-dialog [title]="confirmTitle()" [body]="confirmBody()" [items]="c" [confirmLabel]="pendingRemote ? 'Delete from remote' : 'Delete'" [danger]="true" (confirmed)="confirmDelete()" (cancelled)="confirming.set(null)" />
+    }
+    @if (svc.dropAsk(); as d) {
+      <hmx-confirm-dialog [title]="'Drop ' + d.name + '?'" body="Its changes are lost." [items]="[{ label: d.message }]" confirmLabel="Drop" [danger]="true" (confirmed)="confirmDrop(d)" (cancelled)="svc.dropAsk.set(null)" />
     }
     @if (menu(); as m) {
       <div class="bmenu hmx-pop" role="menu" [style.left.px]="m.x" [style.top.px]="m.y" (click)="$event.stopPropagation()">
@@ -177,6 +201,8 @@ type Section = 'local' | 'remote' | 'tags';
     .bg { flex: none; }
     .bn { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .bn + :is(.cur, .bc) { margin-left: auto; }
+    .st .bn { flex: 1 1 auto; }
+    .sbr { flex: none; max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .bs { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .cur { font-size: calc(10.5px * var(--text-scale, 1)); color: var(--text-3); }
     .bfilter { position: relative; display: flex; align-items: center; margin: 0 2px 4px; }
@@ -201,9 +227,13 @@ export class GitSidebarComponent implements OnDestroy {
   readonly colors = input.required<Map<string, string>>();
   /** Conflicted files of a merge in progress, else null. The view loads it; a merge here sets it. */
   readonly mergeConflicts = model<string[] | null>(null);
+  /** Hash of the stash open in the detail pane, if any. */
+  readonly selectedStash = input<string | null>(null);
   readonly pickBranch = output<BranchDto>();
   /** A tag was clicked: the view selects its commit. */
   readonly pickTag = output<TagDto>();
+  /** A stash row was clicked: the view opens it in the detail. */
+  readonly pickStash = output<StashDto>();
   /** A rename, delete, merge or switch happened: reload. */
   readonly changed = output<void>();
   /** The open branch was renamed (`to` is the new name) or deleted (`to` is null). */
@@ -214,8 +244,64 @@ export class GitSidebarComponent implements OnDestroy {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private alive = true;
 
+  private stashSeq = 0;
+
+  constructor() {
+    // Load the stashes on open, per workspace, and after any git change. A failed load keeps the last list, quietly.
+    effect(() => {
+      const ws = this.workspaceId();
+      this.svc.tick();
+      untracked(() => void this.loadStashes(ws));
+    });
+  }
+
   ngOnDestroy(): void {
     this.alive = false;
+  }
+
+  private async loadStashes(ws: string): Promise<void> {
+    const seq = ++this.stashSeq;
+    try {
+      const list = await this.api.gitStashList(ws);
+      if (this.alive && seq === this.stashSeq) this.svc.stashes.set(list);
+    } catch {
+      // Background load: stay quiet.
+    }
+  }
+
+  protected stashAgo(s: StashDto): string {
+    return ago(s.timeSecs * 1000, Date.now());
+  }
+
+  protected onStashClick(s: StashDto): void {
+    this.menu.set(null);
+    this.picked.set(this.emptySet);
+    this.pickStash.emit(s);
+  }
+
+  protected onStashContext(s: StashDto, e: MouseEvent): void {
+    e.preventDefault();
+    this.ownContext = e;
+    const ws = this.workspaceId();
+    this.menu.set({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { label: 'Apply', run: () => void this.svc.stashApply(ws, s, false) },
+        { label: 'Pop', run: () => void this.svc.stashApply(ws, s, true) },
+        { label: 'Drop', danger: true, run: () => this.svc.dropAsk.set(s) },
+      ],
+    });
+  }
+
+  protected confirmDrop(s: StashDto): void {
+    this.svc.dropAsk.set(null);
+    void this.svc.stashDrop(this.workspaceId(), s);
+  }
+
+  protected ticketTitle(tb: { b: BranchDto; t: TicketDto }): string {
+    const base = `${tb.b.name} · ${tb.t.title}`;
+    return this.isMerged(tb.b) ? `${base} · merged into ${this.graph()?.defaultBranch}` : base;
   }
 
   private readonly ticketByBranch = computed(() => new Map(this.tickets().filter((t) => t.branch).map((t) => [t.branch!, t])));
@@ -247,7 +333,9 @@ export class GitSidebarComponent implements OnDestroy {
   protected readonly shownTickets = computed(() => this.ticketBranches().filter(({ b, t }) => this.hit(b.name, `t-${t.id}`, t.title)));
   protected readonly shownRemote = computed(() => this.remoteBranches().filter((b) => this.hit(b.name)));
   protected readonly shownTags = computed(() => this.tagList().filter((t) => this.hit(t.name)));
-  protected readonly filterCount = computed(() => this.shownLocal().length + this.shownTickets().length + this.shownRemote().length + this.shownTags().length);
+  protected readonly stashes = this.svc.stashes;
+  protected readonly shownStashes = computed(() => this.stashes().filter((s) => this.hit(s.message, s.branch, s.name)));
+  protected readonly filterCount = computed(() => this.shownLocal().length + this.shownTickets().length + this.shownRemote().length + this.shownTags().length + this.shownStashes().length);
 
   /** A section's rows show unless it is folded; a filter shows its matches regardless. */
   protected open(section: Section): boolean {
@@ -613,7 +701,7 @@ export class GitSidebarComponent implements OnDestroy {
   }
 
   protected rowTitle(b: BranchDto): string {
-    return this.isMerged(b) ? `Merged into ${this.graph()?.defaultBranch}` : b.name;
+    return this.isMerged(b) ? `${b.name} · merged into ${this.graph()?.defaultBranch}` : b.name;
   }
 
   protected counts(b: BranchDto): string {

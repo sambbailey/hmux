@@ -117,4 +117,22 @@ describe('GitNewBranchComponent', () => {
     svc.askNewBranch(null, anchor);
     expect(svc.newBranch()).toMatchObject({ from: null, x: 30, y: 84 });
   });
+
+  it('Esc closes it from anywhere while open, even with focus outside', async () => {
+    const { f, svc } = await setup();
+    (document.activeElement as HTMLElement | null)?.blur();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    f.detectChanges();
+    expect(svc.newBranch()).toBeNull();
+  });
+
+  it('near the bottom of the window it opens above the anchor', async () => {
+    const { svc, anchor } = await setup();
+    const b = window.innerHeight - 6;
+    anchor.getBoundingClientRect = () => ({ left: 30, bottom: b, top: b - 20, right: 90, width: 60, height: 20, x: 30, y: b - 20, toJSON() {} });
+    svc.askNewBranch(null, anchor);
+    const y = svc.newBranch()!.y;
+    expect(y).toBeLessThan(b - 20);
+    expect(y + 80).toBeLessThanOrEqual(window.innerHeight);
+  });
 });

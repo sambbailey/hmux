@@ -1,5 +1,8 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { HmuxApi, type GitPushResult, type UndoDto } from '../api.service';
+import { HmuxApi, type GitPushResult, type StashDto, type UndoDto } from '../api.service';
+
+/** Height of the new-branch popover, to keep it on screen. */
+const NEW_BRANCH_H = 80;
 
 /** How long an ok note stays in the strip. */
 export const NOTE_MS = 8000;
@@ -31,23 +34,68 @@ export class GitViewService {
   /** Bumped when git state changed (fetch, pull, switch): views reload. */
   readonly tick = signal(0);
   /** The git action in flight, shared by the top bar and the changes pane. */
-  readonly busy = signal<'commit' | 'push' | 'pull' | 'undo' | 'switch' | null>(null);
+  readonly busy = signal<'commit' | 'push' | 'pull' | 'undo' | 'switch' | 'stash' | null>(null);
   /** The commit just undone, until Redo or the next commit. */
   readonly undone = signal<(UndoDto & { hash: string; short: string }) | null>(null);
 
   /** Sidebar sections folded away, kept for the session. Remote starts folded. */
-  readonly collapsed = signal<Record<'local' | 'remote' | 'tags', boolean>>({ local: false, remote: true, tags: false });
+  readonly collapsed = signal<Record<'local' | 'remote' | 'tags' | 'stashes', boolean>>({ local: false, remote: true, tags: false, stashes: false });
+  /** The workspace's stashes, loaded by the sidebar; the view reads it to follow an open stash. */
+  readonly stashes = signal<StashDto[]>([]);
+  /** The stash a Drop is waiting on (the confirm dialog shows while set). */
+  readonly dropAsk = signal<StashDto | null>(null);
   /** The new-branch popover: where it starts (null = HEAD) and where it sits. */
   readonly newBranch = signal<{ from: string | null; x: number; y: number } | null>(null);
 
-  toggleSection(key: 'local' | 'remote' | 'tags'): void {
+  toggleSection(key: 'local' | 'remote' | 'tags' | 'stashes'): void {
     this.collapsed.update((c) => ({ ...c, [key]: !c[key] }));
   }
 
   /** Open the new-branch popover under `anchor`'s bottom-left, starting at `from` (null = HEAD). */
   askNewBranch(from: string | null, anchor: HTMLElement): void {
     const r = anchor.getBoundingClientRect();
-    this.newBranch.set({ from, x: Math.max(8, Math.min(r.left, window.innerWidth - 260)), y: r.bottom + 4 });
+    // Under the anchor; above it when that would run off the bottom.
+    const below = r.bottom + 4;
+    const y = below + NEW_BRANCH_H > window.innerHeight - 8 ? Math.max(8, r.top - 4 - NEW_BRANCH_H) : below;
+    this.newBranch.set({ from, x: Math.max(8, Math.min(r.left, window.innerWidth - 260)), y });
+  }
+
+  /** Apply a stash (keeps it) or pop it; says what happened. Conflicts keep the stash and are an error. */
+  async stashApply(ws: string, s: StashDto, pop: boolean): Promise<void> {
+    if (this.busy()) return;
+    if (this.note()?.kind === 'err') this.dismiss();
+    this.busy.set('stash');
+    let conflicts: string[] = [];
+    let err = '';
+    try {
+      conflicts = (await this.api.gitStashApply(ws, s.hash, pop)).conflicts;
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.busy.set(null);
+    }
+    this.tick.update((n) => n + 1);
+    if (err) this.fail(err);
+    else if (conflicts.length) this.fail(`Applied with conflicts: ${conflicts.join(', ')}. The stash is kept.`);
+    else this.say(`${pop ? 'Popped' : 'Applied'} ${s.name}.`);
+  }
+
+  /** Drop a stash for good (the caller has asked first). */
+  async stashDrop(ws: string, s: StashDto): Promise<void> {
+    if (this.busy()) return;
+    if (this.note()?.kind === 'err') this.dismiss();
+    this.busy.set('stash');
+    let err = '';
+    try {
+      await this.api.gitStashDrop(ws, s.hash);
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.busy.set(null);
+    }
+    this.tick.update((n) => n + 1);
+    if (err) this.fail(err);
+    else this.say(`Dropped ${s.name}.`);
   }
 
   /** The one feedback line shown in the strip under the view. */
@@ -161,6 +209,7 @@ export class GitViewService {
   hide(): void {
     this.visible.set(false);
     this.newBranch.set(null);
+    this.dropAsk.set(null);
     this.autoPush.set(false);
     this.dismiss();
   }

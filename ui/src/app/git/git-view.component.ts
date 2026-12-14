@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { HmuxApi, type BranchDto, type GitStatusDto, type GraphCommitDto, type GraphDto, type TicketDto } from '../api.service';
+import { HmuxApi, type BranchDto, type GitStatusDto, type GraphCommitDto, type GraphDto, type StashDto, type TicketDto } from '../api.service';
 import { FileDiffsComponent } from '../board/file-diffs.component';
 import { FileView, fileRows } from '../board/file-rows';
 import { ago } from '../notifications.service';
@@ -72,7 +72,7 @@ function segPath(s: GraphSeg): string {
   },
   template: `
     <hmx-git-bar [workspaceId]="workspaceId()" [status]="status()" [autoPush]="svc.autoPush()" (closed)="closed.emit()" (changed)="onChanged()" />
-    <hmx-git-sidebar [workspaceId]="workspaceId()" [graph]="graph()" [status]="status()" [tickets]="tickets()" [selectedBranch]="selectedBranch()" [colors]="branchColors()" [(mergeConflicts)]="mergeConflicts" (pickBranch)="pickBranch($event)" (pickTag)="pick($event.hash)" (retarget)="onRetarget($event)" (changed)="onChanged()" />
+    <hmx-git-sidebar [workspaceId]="workspaceId()" [graph]="graph()" [status]="status()" [tickets]="tickets()" [selectedBranch]="selectedBranch()" [selectedStash]="stashHash()" [colors]="branchColors()" [(mergeConflicts)]="mergeConflicts" (pickBranch)="pickBranch($event)" (pickTag)="pick($event.hash)" (pickStash)="pickStash($event)" (retarget)="onRetarget($event)" (changed)="onChanged()" />
     <section class="main" aria-label="History">
       @if (!loaded()) {
         <div class="empty">Loading…</div>
@@ -134,8 +134,31 @@ function segPath(s: GraphSeg): string {
         </div>
       }
     </section>
-    <aside class="detail" [attr.aria-label]="selected() === WORKING ? 'Uncommitted changes' : 'Commit'">
-      @if (selected() === WORKING && graph()) {
+    <aside class="detail" [attr.aria-label]="selected() === WORKING ? 'Uncommitted changes' : selectedStash() ? 'Stash' : 'Commit'">
+      @if (selectedStash(); as st) {
+        <div class="dh">
+          <h2 class="dt">{{ st.message }}</h2>
+          <div class="smeta"><span class="mono sname">{{ st.name }}</span><span>on {{ st.branch }} · {{ when(st.timeSecs) }} ago</span></div>
+          <div class="sact">
+            <button type="button" class="sbtn" [disabled]="!!svc.busy()" (click)="svc.stashApply(workspaceId(), st, false)">Apply</button>
+            <button type="button" class="sbtn" [disabled]="!!svc.busy()" (click)="svc.stashApply(workspaceId(), st, true)">Pop</button>
+            <button type="button" class="sbtn danger" [disabled]="!!svc.busy()" (click)="svc.dropAsk.set(st)">Drop</button>
+          </div>
+        </div>
+        <div class="files">
+          @if (filesError(); as e) {
+            <div class="error">{{ e }}</div>
+          } @else if (files(); as fs) {
+            @if (fs.length) {
+              <hmx-file-diffs [files]="fs" />
+            } @else {
+              <div class="muted pad">No file changes.</div>
+            }
+          } @else {
+            <div class="muted pad">Loading…</div>
+          }
+        </div>
+      } @else if (selected() === WORKING && graph()) {
         <hmx-git-changes [workspaceId]="workspaceId()" (changed)="onChanged()" (openTicket)="openTicket.emit($event)" />
       } @else if (selectedCommit(); as c) {
         <div class="dh">
@@ -245,6 +268,13 @@ function segPath(s: GraphSeg): string {
     .tchip:hover { background: var(--selected); }
     .tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
     .files { padding: 12px 14px 24px; }
+    .smeta { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .sname { color: var(--text-2); }
+    .sact { display: flex; gap: 6px; }
+    .sbtn { min-height: 26px; padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); }
+    .sbtn:hover:not(:disabled) { background: var(--button-hover); color: var(--text); }
+    .sbtn:disabled { opacity: 0.5; }
+    .sbtn.danger { border-color: var(--danger-line); color: var(--danger); }
   `,
 })
 export class GitViewComponent implements OnDestroy {
@@ -270,6 +300,12 @@ export class GitViewComponent implements OnDestroy {
   /** The picked row; the uncommitted work on open. */
   protected readonly selected = signal<string | null>(WORKING);
   protected readonly selectedBranch = signal<string | null>(null);
+  /** The stash open in the detail (by hash), instead of a commit. */
+  protected readonly stashHash = signal<string | null>(null);
+  protected readonly selectedStash = computed(() => {
+    const h = this.stashHash();
+    return h ? (this.svc.stashes().find((s) => s.hash === h) ?? null) : null;
+  });
   protected readonly files = signal<FileView[] | null>(null);
   protected readonly filesError = signal('');
 
@@ -353,9 +389,18 @@ export class GitViewComponent implements OnDestroy {
     });
     // Load the picked commit's files.
     effect(() => {
-      const hash = this.selectedCommit()?.hash ?? null;
+      const hash = this.selectedStash()?.hash ?? this.selectedCommit()?.hash ?? null;
       const ws = this.workspaceId();
       untracked(() => this.loadFiles(ws, hash));
+    });
+    // The open stash was dropped or popped: back to the uncommitted changes.
+    effect(() => {
+      if (this.stashHash() && !this.selectedStash()) {
+        untracked(() => {
+          this.stashHash.set(null);
+          this.selected.set(WORKING);
+        });
+      }
     });
     // A branch asked for (from a ticket) once the graph is in.
     effect(() => {
@@ -399,7 +444,7 @@ export class GitViewComponent implements OnDestroy {
         this.mergeConflicts.set(m);
         this.loadError.set('');
         const sel = this.selected();
-        if (sel !== WORKING && !g?.commits.some((c) => c.hash === sel)) this.selected.set(WORKING);
+        if (sel !== WORKING && sel !== null && !g?.commits.some((c) => c.hash === sel)) this.selected.set(WORKING);
       })
       .catch((e: unknown) => {
         if (this.alive && seq === this.seq) this.loadError.set(e instanceof Error ? e.message : String(e));
@@ -427,11 +472,20 @@ export class GitViewComponent implements OnDestroy {
 
   protected pick(hash: string): void {
     this.selectedBranch.set(null);
+    this.stashHash.set(null);
     this.selected.set(hash);
     this.scrollTo(hash);
   }
 
+  /** A stash row: no commit is picked; the detail shows the stash. */
+  protected pickStash(s: StashDto): void {
+    this.selectedBranch.set(null);
+    this.selected.set(null);
+    this.stashHash.set(s.hash);
+  }
+
   protected pickBranch(b: BranchDto): void {
+    this.stashHash.set(null);
     this.selected.set(b.hash);
     this.selectedBranch.set(b.name);
     this.scrollTo(b.hash);
@@ -504,6 +558,7 @@ export class GitViewComponent implements OnDestroy {
       this.svc.undone.set({ ...r, hash: c.hash, short: c.short });
       this.svc.sayUndid(this.workspaceId());
       this.selected.set(WORKING);
+      this.stashHash.set(null);
       this.selectedBranch.set(null);
     } catch (e) {
       if (this.alive) this.svc.fail(e instanceof Error ? e.message : String(e));
@@ -593,6 +648,12 @@ export class GitViewComponent implements OnDestroy {
 
   /** Esc closes an open right-click menu first; otherwise the screen, unless something inside handled it. */
   protected onEscape(e: Event): void {
+    if (this.svc.newBranch()) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.svc.newBranch.set(null);
+      return;
+    }
     if (this.menu()) {
       e.preventDefault();
       e.stopPropagation();

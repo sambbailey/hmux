@@ -162,6 +162,16 @@ describe('GitViewComponent', () => {
     expect(el.querySelector('hmx-git-changes')).toBeTruthy();
   });
 
+  it('Esc closes an open new-branch popover first, not the screen', async () => {
+    const { f, el, svc } = await setup();
+    const closed = vi.fn();
+    f.componentInstance.closed.subscribe(closed);
+    svc.newBranch.set({ from: null, x: 10, y: 10 });
+    el.querySelector('.log')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(svc.newBranch()).toBeNull();
+    expect(closed).not.toHaveBeenCalled();
+  });
+
   it('Esc closes the screen', async () => {
     const { f, el } = await setup();
     const closed = vi.fn();

@@ -517,7 +517,11 @@ export class MockHmuxApi implements Api {
     return names.map((name) => ({ name, hash: '0000000000000000000000000000000000000000', error: null }));
   }
   async gitStashList(_w: string): Promise<StashDto[]> {
-    return [];
+    const now = Math.floor(Date.now() / 1000);
+    return [
+      { name: 'stash@{0}', hash: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', message: 'WIP on login form', branch: 'master', timeSecs: now - 2 * 3600 },
+      { name: 'stash@{1}', hash: 'b2c3d4e5f60718293a4b5c6d7e8f901234567890', message: 'spike: retry loop with backoff', branch: 'hmux/t-35-prefetch', timeSecs: now - 3 * 86400 },
+    ];
   }
   async gitStashApply(_w: string, _hash: string, _pop: boolean): Promise<MergeResultDto> {
     return { conflicts: [] };

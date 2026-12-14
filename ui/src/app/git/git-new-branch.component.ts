@@ -16,6 +16,7 @@ function fromLabel(from: string | null): string {
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(window:mousedown)': 'onOutside($event)',
+    '(window:keydown.escape)': 'onWindowEscape()',
   },
   template: `
     @if (svc.newBranch(); as nb) {
@@ -66,6 +67,11 @@ export class GitNewBranchComponent {
 
   protected close(e: Event): void {
     e.stopPropagation();
+    this.svc.newBranch.set(null);
+  }
+
+  /** Esc closes it wherever focus is. */
+  protected onWindowEscape(): void {
     this.svc.newBranch.set(null);
   }
 
