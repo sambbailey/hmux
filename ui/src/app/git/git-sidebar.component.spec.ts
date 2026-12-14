@@ -81,6 +81,7 @@ describe('GitSidebarComponent (through the view)', () => {
       { name: 'done/b', hash: H(1), remote: false, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: 1 },
     ],
   });
+  const expand = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('.shb')].find((b) => b.textContent!.includes('Remote'))!.click();
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll('.brw')].find((r) => r.querySelector('.bn')!.textContent === name) as HTMLElement;
   const tick = (el: HTMLElement, name: string, mods: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {}) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ...mods }));
   const rclick = (el: HTMLElement, name: string) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10, button: 2 }));
@@ -110,7 +111,7 @@ describe('GitSidebarComponent (through the view)', () => {
       rclick(el, 'feature/x');
       f.detectChanges();
       expect(el.querySelector('.bmenu')!.classList).toContain('hmx-pop');
-      expect(items(el)).toEqual(['Switch to', 'Merge into master…', 'Rename', 'Delete']);
+      expect(items(el)).toEqual(['Switch to', 'New branch from here…', 'Merge into master…', 'Rename', 'Delete']);
     });
 
     it('Switch to switches the checkout', async () => {
@@ -124,29 +125,61 @@ describe('GitSidebarComponent (through the view)', () => {
       expect(svc.busy()).toBeNull();
     });
 
-    it('the current branch offers New branch from here…, which creates and switches', async () => {
-      const { f, el, api } = await setup({ graph: many() });
+    it('the current branch offers New branch from here… and Rename; New branch opens the popover from it', async () => {
+      const { f, el, svc } = await setup({ graph: many() });
       rclick(el, 'master');
       f.detectChanges();
       expect(items(el)).toEqual(['New branch from here…']);
       menuItem(el, 'New branch from here…')!.click();
+      expect(svc.newBranch()).toMatchObject({ from: 'master' });
       await flush(f);
-      const input = el.querySelector('.bnew-in') as HTMLInputElement;
-      input.value = 'spike/new';
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      await flush(f);
-      expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'spike/new', true);
+      expect(el.querySelector('hmx-git-new-branch .hmx-pop')).toBeTruthy();
       expect(el.querySelector('.bnew-in')).toBeNull();
     });
 
-    it('an origin branch offers only Delete from remote', async () => {
-      const { f, el } = await setup({ graph: { ...GRAPH, branches: [...GRAPH.branches, { name: 'origin/feat/x', hash: H(1), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }] } });
+    it('a ticket branch offers New branch from here… too', async () => {
+      const { f, el, svc } = await setup({ graph: many() });
+      rclick(el, 'T-35');
+      f.detectChanges();
+      menuItem(el, 'New branch from here…')!.click();
+      expect(svc.newBranch()).toMatchObject({ from: 'hmux/t-35-prefetch' });
+    });
+
+    it('a remote branch starts the new branch at the remote ref', async () => {
+      const { f, el, svc } = await setup({ graph: { ...GRAPH, branches: [...GRAPH.branches, { name: 'origin/feat/x', hash: H(1), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }] } });
+      expand(el);
+      f.detectChanges();
       rclick(el, 'origin/feat/x');
       f.detectChanges();
-      expect(items(el)).toEqual(['Delete from remote']);
+      expect(items(el)).toEqual(['New branch from here…', 'Delete from remote']);
+      menuItem(el, 'New branch from here…')!.click();
+      expect(svc.newBranch()).toMatchObject({ from: 'origin/feat/x' });
+    });
+
+    it('opening one menu closes the other', async () => {
+      const { f, el } = await setup({ graph: many() });
+      const commitRow = () => [...el.querySelectorAll<HTMLElement>('.crow:not(.working)')].find((r) => r.textContent!.includes('Initial commit'))!;
+      rclick(el, 'feature/x');
+      f.detectChanges();
+      expect(el.querySelectorAll('.bmenu').length).toBe(1);
+      commitRow().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5, button: 2 }));
+      await flush(f);
+      expect(items(el)).toEqual(['Create branch here…', 'Copy SHA']);
+      rclick(el, 'feature/x');
+      f.detectChanges();
+      expect(items(el)).toEqual(['Switch to', 'New branch from here…', 'Merge into master…', 'Rename', 'Delete']);
+    });
+
+    it('an origin branch offers New branch and Delete from remote', async () => {
+      const { f, el } = await setup({ graph: { ...GRAPH, branches: [...GRAPH.branches, { name: 'origin/feat/x', hash: H(1), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }] } });
+      expand(el);
+      f.detectChanges();
+      rclick(el, 'origin/feat/x');
+      f.detectChanges();
+      expect(items(el)).toEqual(['New branch from here…', 'Delete from remote']);
       rclick(el, 'origin/master');
       f.detectChanges();
-      expect(el.querySelector('.bmenu')).toBeNull();
+      expect(items(el)).toEqual(['New branch from here…']);
     });
 
 
@@ -307,18 +340,85 @@ describe('GitSidebarComponent (through the view)', () => {
     expect(el.querySelector('hmx-git-strip [role="alert"]')).not.toBeNull();
   });
 
-  it('local branch rows badge merged vs unmerged with a commit-count tooltip', async () => {
+  it('merged branches are dimmed with a tooltip, and there is no merge pill', async () => {
     const { el } = await setup({ graph: many() });
-    const badge = (n: string) => row(el, n).querySelector('.mbadge') as HTMLElement | null;
-    expect(badge('master')).toBeNull();
-    expect(badge('feature/x')!.textContent).toBe('unmerged');
-    expect(badge('feature/x')!.title).toBe('2 commits not on master');
-    expect(badge('done/a')!.textContent).toBe('merged');
-    expect(badge('done/a')!.title).toContain('Merged');
+    expect(el.querySelector('.mbadge')).toBeNull();
+    expect(row(el, 'master').querySelector('.br')!.classList).not.toContain('merged');
+    expect(row(el, 'feature/x').querySelector('.br')!.classList).not.toContain('merged');
+    expect(row(el, 'feature/x').querySelector('.bc')!.textContent).toBe('↑2');
+    const done = row(el, 'done/a').querySelector('.br') as HTMLElement;
+    expect(done.classList).toContain('merged');
+    expect(done.title).toBe('Merged into master');
     const t = [...el.querySelectorAll('.br')].find((b) => b.textContent!.includes('T-35'))!;
-    expect(t.querySelector('.mbadge')!.getAttribute('title')).toBe('1 commit not on master');
-    const remote = [...el.querySelectorAll('.br')].find((b) => b.textContent!.includes('origin/master'))!;
-    expect(remote.querySelector('.mbadge')).toBeNull();
+    expect(t.textContent).toContain('In progress');
+    expect(t.classList).not.toContain('merged');
+  });
+
+  describe('sections', () => {
+    const heads = (el: HTMLElement) => [...el.querySelectorAll('.sh')].map((h) => [h.querySelector('.shn')!.textContent, h.querySelector('.shc')!.textContent]);
+    const names = (el: HTMLElement) => [...el.querySelectorAll('.branches .bn')].map((n) => n.textContent);
+
+    it('show counts and Local has a +', async () => {
+      const { el } = await setup({ graph: many() });
+      expect(heads(el)).toEqual([['Local', '5'], ['Remote', '1'], ['Tags', '1']]);
+      expect(el.querySelectorAll('.sh .plus').length).toBe(1);
+      expect(el.querySelector('.sh .plus')!.closest('.sh')!.querySelector('.shn')!.textContent).toBe('Local');
+    });
+
+    it('the filter is always there', async () => {
+      const { el } = await setup();
+      expect(el.querySelector('.bfin')).toBeTruthy();
+    });
+
+    it('+ opens the new-branch popover from HEAD', async () => {
+      const { f, el, svc } = await setup();
+      (el.querySelector('.sh .plus') as HTMLElement).click();
+      expect(svc.newBranch()).toMatchObject({ from: null });
+      await flush(f);
+      expect(el.querySelector('hmx-git-new-branch .hmx-pop')).toBeTruthy();
+    });
+
+    it('Remote starts collapsed and hides origin/HEAD', async () => {
+      const g: GraphDto = { ...GRAPH, branches: [...GRAPH.branches, { name: 'origin/HEAD', hash: H(2), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }] };
+      const { f, el } = await setup({ graph: g });
+      expect(heads(el)[1]).toEqual(['Remote', '1']);
+      expect(names(el)).not.toContain('origin/master');
+      expect(el.querySelector('.shb[aria-expanded="false"]')!.textContent).toContain('Remote');
+      expand(el);
+      f.detectChanges();
+      expect(names(el)).toContain('origin/master');
+      expect(names(el)).not.toContain('origin/HEAD');
+    });
+
+    it('collapsing keeps the state for the session, in the service', async () => {
+      const { f, el, svc } = await setup();
+      const local = () => [...el.querySelectorAll<HTMLElement>('.shb')].find((b) => b.textContent!.includes('Local'))!;
+      local().click();
+      f.detectChanges();
+      expect(names(el)).toEqual(['v1']);
+      expect(svc.collapsed().local).toBe(true);
+      local().click();
+      f.detectChanges();
+      expect(names(el)).toEqual(['master', 'T-35', 'v1']);
+    });
+
+    it('a filter match shows inside a collapsed Remote', async () => {
+      const { f, el } = await setup({ graph: many() });
+      const input = el.querySelector('.bfin') as HTMLInputElement;
+      input.value = 'origin';
+      input.dispatchEvent(new Event('input'));
+      await flush(f);
+      expect(names(el)).toEqual(['origin/master']);
+    });
+
+    it('tags list read-only with a short SHA, and clicking one selects its commit', async () => {
+      const { f, el } = await setup();
+      const t = [...el.querySelectorAll('.tg')].find((r) => r.textContent!.includes('v1')) as HTMLElement;
+      expect(t.querySelector('.mono')!.textContent).toBe(H(3).slice(0, 7));
+      t.click();
+      await flush(f);
+      expect(el.querySelector('.crow.sel .subj')!.textContent).toBe('Initial commit');
+    });
   });
 
   describe('sidebar filter', () => {
@@ -336,17 +436,7 @@ describe('GitSidebarComponent (through the view)', () => {
     };
     const names = (el: HTMLElement) => [...el.querySelectorAll('.branches .bn')].map((n) => n.textContent);
 
-    it('shows only past 12 branches', async () => {
-      const small = await setup({ graph: sized(9) });
-      expect(small.el.querySelectorAll('.branches .br').length).toBe(12);
-      expect(small.el.querySelector('.bfin')).toBeNull();
-      TestBed.resetTestingModule();
-      const big = await setup({ graph: sized(10) });
-      expect(big.el.querySelectorAll('.branches .br').length).toBe(13);
-      expect(big.el.querySelector('.bfin')).toBeTruthy();
-    });
-
-    it('narrows Local and Origin by substring and shows a count', async () => {
+    it('narrows Local, Remote and Tags by substring and shows a count', async () => {
       const { f, el } = await setup({ graph: sized(10) });
       await type(f, el, 'DONE');
       expect(names(el)).toEqual(['done/a', 'done/b']);
@@ -354,7 +444,7 @@ describe('GitSidebarComponent (through the view)', () => {
       await type(f, el, 'origin');
       expect(names(el)).toEqual(['origin/master']);
       expect(el.querySelector('.bfc')!.textContent).toBe('1 match');
-      expect([...el.querySelectorAll('.sh')].map((h) => h.textContent)).toEqual(['Origin']);
+      expect([...el.querySelectorAll('.sh .shn')].map((h) => h.textContent)).toEqual(['Remote']);
     });
 
     it('matches a ticket branch by T-n and by title', async () => {
@@ -393,19 +483,23 @@ describe('GitSidebarComponent (through the view)', () => {
 
     const askRemote = (f: { detectChanges(): void; nativeElement: HTMLElement }, name: string) => {
       const el = f.nativeElement;
+      expand(el);
+      f.detectChanges();
       rclick(el, name);
       f.detectChanges();
       menuItem(el, 'Delete from remote')!.click();
       f.detectChanges();
     };
 
-    it('never offers to delete the default branch or the remote HEAD', async () => {
+    it('never offers to delete the default branch, and never lists the remote HEAD', async () => {
       const { f, el } = await setup({ graph: withRemote() });
-      for (const n of ['origin/master', 'origin/HEAD']) {
-        rclick(el, n);
-        f.detectChanges();
-        expect(el.querySelector('.bmenu')).toBeNull();
-      }
+      expand(el);
+      f.detectChanges();
+      expect([...el.querySelectorAll('.bn')].map((n) => n.textContent)).not.toContain('origin/HEAD');
+      rclick(el, 'origin/master');
+      f.detectChanges();
+      expect(menuItem(el, 'Delete from remote')).toBeUndefined();
+      expect(menuItem(el, 'New branch from here…')).toBeTruthy();
       rclick(el, 'origin/feat/x');
       f.detectChanges();
       expect(menuItem(el, 'Delete from remote')).toBeTruthy();
@@ -491,6 +585,8 @@ describe('GitSidebarComponent (through the view)', () => {
   describe('merge', () => {
     const ask = async (f: Parameters<typeof flush>[0] & { nativeElement: HTMLElement }, name: string) => {
       const el = f.nativeElement;
+      expand(el);
+      f.detectChanges();
       rclick(el, name);
       f.detectChanges();
       menuItem(el, 'Merge into master…')!.click();
@@ -568,11 +664,19 @@ describe('GitSidebarComponent (through the view)', () => {
       return { f, el: f.nativeElement as HTMLElement, api, svc: TestBed.inject(GitViewService) };
     };
 
-    it('lists Local (ticket branches by ticket) and Origin from its inputs, dotted in the given colors', () => {
+    it('lists Local (ticket branches by ticket), Remote and Tags from its inputs, dotted in the given colors', () => {
       const { el } = mount();
-      expect([...el.querySelectorAll('.sh')].map((n) => n.textContent)).toEqual(['Local', 'Origin']);
-      expect([...el.querySelectorAll('.bn')].map((n) => n.textContent)).toEqual(['master', 'T-35', 'origin/master']);
+      expect([...el.querySelectorAll('.sh .shn')].map((n) => n.textContent)).toEqual(['Local', 'Remote', 'Tags']);
+      expect([...el.querySelectorAll('.bn')].map((n) => n.textContent)).toEqual(['master', 'T-35', 'v1']);
       expect(el.querySelector('.br .bg')!.getAttribute('stroke')).toBe('rgb(1, 2, 3)');
+    });
+
+    it('a tag click emits pickTag', () => {
+      const { f, el } = mount();
+      const got = vi.fn();
+      f.componentInstance.pickTag.subscribe(got);
+      (el.querySelector('.tg') as HTMLElement).click();
+      expect(got).toHaveBeenCalledWith({ name: 'v1', hash: H(3), timeSecs: 1 });
     });
 
     it('a click emits pickBranch', () => {

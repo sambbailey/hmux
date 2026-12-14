@@ -5,7 +5,9 @@ import { FileView, fileRows } from '../board/file-rows';
 import { ago } from '../notifications.service';
 import { GraphSeg, laneColor, layoutGraph } from '../git-graph';
 import { GitBarComponent } from './git-bar.component';
+import { PaneClipboard } from '../clipboard';
 import { GitChangesComponent } from './git-changes.component';
+import { GitNewBranchComponent } from './git-new-branch.component';
 import { GitSidebarComponent } from './git-sidebar.component';
 import { GitStripComponent } from './git-strip.component';
 import { GitViewService } from './git-view.service';
@@ -60,16 +62,17 @@ function segPath(s: GraphSeg): string {
 @Component({
   selector: 'hmx-git-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FileDiffsComponent, GitBarComponent, GitChangesComponent, GitSidebarComponent, GitStripComponent],
+  imports: [FileDiffsComponent, GitBarComponent, GitChangesComponent, GitNewBranchComponent, GitSidebarComponent, GitStripComponent],
   host: {
     '(window:focus)': 'reload()',
     '(window:click)': 'menu.set(null)',
+    '(window:contextmenu)': 'onWindowContext($event)',
     '(window:keydown.escape)': 'menu.set(null)',
     '(keydown.escape)': 'onEscape($event)',
   },
   template: `
     <hmx-git-bar [workspaceId]="workspaceId()" [status]="status()" [autoPush]="svc.autoPush()" (closed)="closed.emit()" (changed)="onChanged()" />
-    <hmx-git-sidebar [workspaceId]="workspaceId()" [graph]="graph()" [status]="status()" [tickets]="tickets()" [selectedBranch]="selectedBranch()" [colors]="branchColors()" [(mergeConflicts)]="mergeConflicts" (pickBranch)="pickBranch($event)" (retarget)="onRetarget($event)" (changed)="onChanged()" />
+    <hmx-git-sidebar [workspaceId]="workspaceId()" [graph]="graph()" [status]="status()" [tickets]="tickets()" [selectedBranch]="selectedBranch()" [colors]="branchColors()" [(mergeConflicts)]="mergeConflicts" (pickBranch)="pickBranch($event)" (pickTag)="pick($event.hash)" (retarget)="onRetarget($event)" (changed)="onChanged()" />
     <section class="main" aria-label="History">
       @if (!loaded()) {
         <div class="empty">Loading…</div>
@@ -189,6 +192,7 @@ function segPath(s: GraphSeg): string {
       }
     </aside>
     <hmx-git-strip />
+    <hmx-git-new-branch [workspaceId]="workspaceId()" (done)="onChanged()" />
     @if (menu(); as m) {
       <div class="bmenu hmx-pop" role="menu" [style.left.px]="m.x" [style.top.px]="m.y" (click)="$event.stopPropagation()">
         @for (it of m.items; track it.label) {
@@ -255,6 +259,7 @@ export class GitViewComponent implements OnDestroy {
   protected readonly svc = inject(GitViewService);
   private readonly api = inject(HmuxApi);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly clipboard = inject(PaneClipboard);
 
   protected readonly loaded = signal(false);
   protected readonly graph = signal<GraphDto | null>(null);
@@ -449,16 +454,39 @@ export class GitViewComponent implements OnDestroy {
     return ago(secs * 1000, Date.now());
   }
 
-  /** The HEAD commit row offers Undo commit when git says it can be taken back. */
+  /** Any commit offers a branch from it and its SHA; the HEAD commit adds Undo commit when git says it can be taken back. */
   protected async onCommitContext(c: GraphCommitDto, e: MouseEvent): Promise<void> {
     e.preventDefault();
-    e.stopPropagation();
+    this.ownContext = e;
     this.menu.set(null);
-    if (!c.head) return;
+    if (c.hash === WORKING) return;
     const [x, y] = [e.clientX, e.clientY];
-    const last = await this.api.gitLastCommit(this.workspaceId()).catch(() => null);
-    if (!this.alive || !last?.undoable || last.hash !== c.hash) return;
-    this.menu.set({ x, y, items: [{ label: 'Undo commit', run: () => void this.undoCommit(c) }] });
+    const anchor = e.currentTarget as HTMLElement;
+    const items: MenuItem[] = [
+      { label: 'Create branch here…', run: () => this.svc.askNewBranch(c.hash, anchor) },
+      { label: 'Copy SHA', run: () => void this.copySha(c) },
+    ];
+    if (c.head) {
+      const last = await this.api.gitLastCommit(this.workspaceId()).catch(() => null);
+      if (!this.alive) return;
+      if (last?.undoable && last.hash === c.hash) items.push({ label: 'Undo commit', run: () => void this.undoCommit(c) });
+    }
+    if (this.ownContext === e) this.menu.set({ x, y, items });
+  }
+
+  /** The sidebar's right-click menu opened (or any other): this one closes. */
+  protected onWindowContext(e: Event): void {
+    if (e !== this.ownContext) this.menu.set(null);
+  }
+  private ownContext: Event | null = null;
+
+  private async copySha(c: GraphCommitDto): Promise<void> {
+    try {
+      await this.clipboard.writeText(c.hash);
+      this.svc.say(`Copied ${c.short}.`);
+    } catch (e) {
+      this.svc.fail(e instanceof Error ? e.message : String(e));
+    }
   }
 
   protected runItem(it: MenuItem): void {

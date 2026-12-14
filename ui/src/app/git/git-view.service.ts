@@ -35,6 +35,21 @@ export class GitViewService {
   /** The commit just undone, until Redo or the next commit. */
   readonly undone = signal<(UndoDto & { hash: string; short: string }) | null>(null);
 
+  /** Sidebar sections folded away, kept for the session. Remote starts folded. */
+  readonly collapsed = signal<Record<'local' | 'remote' | 'tags', boolean>>({ local: false, remote: true, tags: false });
+  /** The new-branch popover: where it starts (null = HEAD) and where it sits. */
+  readonly newBranch = signal<{ from: string | null; x: number; y: number } | null>(null);
+
+  toggleSection(key: 'local' | 'remote' | 'tags'): void {
+    this.collapsed.update((c) => ({ ...c, [key]: !c[key] }));
+  }
+
+  /** Open the new-branch popover under `anchor`'s bottom-left, starting at `from` (null = HEAD). */
+  askNewBranch(from: string | null, anchor: HTMLElement): void {
+    const r = anchor.getBoundingClientRect();
+    this.newBranch.set({ from, x: Math.max(8, Math.min(r.left, window.innerWidth - 260)), y: r.bottom + 4 });
+  }
+
   /** The one feedback line shown in the strip under the view. */
   readonly note = signal<GitNote | null>(null);
   private noteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -145,6 +160,7 @@ export class GitViewService {
 
   hide(): void {
     this.visible.set(false);
+    this.newBranch.set(null);
     this.autoPush.set(false);
     this.dismiss();
   }

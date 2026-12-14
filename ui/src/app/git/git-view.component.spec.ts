@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { GraphCommitDto, GraphDto, HmuxApi, TicketDto } from '../api.service';
+import { PaneClipboard } from '../clipboard';
 import { GitViewComponent } from './git-view.component';
 import { GitViewService } from './git-view.service';
 
@@ -92,21 +93,20 @@ describe('GitViewComponent', () => {
   it('names ticket branches by ticket in the sidebar', async () => {
     const { el } = await setup();
     const side = el.querySelector('.branches')!;
-    const heads = [...side.querySelectorAll('.sh')].map((h) => h.textContent);
-    expect(heads).toEqual(['Local', 'Origin']);
+    const heads = [...side.querySelectorAll('.sh .shn')].map((h) => h.textContent);
+    expect(heads).toEqual(['Local', 'Remote', 'Tags']);
     const t = [...side.querySelectorAll('.br')].find((b) => b.textContent!.includes('T-35'))!;
     expect(t.textContent).toContain('In progress');
     expect(t.textContent).toContain('↑1 ↓1');
   });
 
-  it('opens as one screen: bar, branches, history and the changes pane; no tabs, tags or stashes', async () => {
+  it('opens as one screen: bar, branches, history and the changes pane; no tabs', async () => {
     const { el } = await setup({ dirty: true });
     expect(el.querySelector('[role="tablist"]')).toBeNull();
     expect(el.querySelector('hmx-git-bar')).toBeTruthy();
-    expect([...el.querySelectorAll('nav.branches .sh')].map((h) => h.textContent)).toEqual(['Local', 'Origin']);
+    expect([...el.querySelectorAll('nav.branches .sh .shn')].map((h) => h.textContent)).toEqual(['Local', 'Remote', 'Tags']);
     expect(el.querySelector('.crow.sel')!.classList).toContain('working');
     expect(el.querySelector('aside.detail hmx-git-changes')).toBeTruthy();
-    expect(el.textContent).not.toContain('Tags');
     expect(el.textContent).not.toContain('Stashes');
     expect(el.textContent).not.toContain('All branches');
   });
@@ -194,7 +194,7 @@ describe('GitViewComponent', () => {
       await flush(f);
       headRow().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5, button: 2 }));
       await flush(f);
-      expect(items(el)).toEqual(['Undo commit']);
+      expect(items(el)).toEqual(['Create branch here…', 'Copy SHA', 'Undo commit']);
       menuItem(el, 'Undo commit')!.click();
       await flush(f);
       expect(api.gitUndoCommit).toHaveBeenCalledWith('w1', H(2));
@@ -204,10 +204,31 @@ describe('GitViewComponent', () => {
       expect(el.querySelector('aside.detail hmx-git-changes')).toBeTruthy();
     });
 
-    it('other commit rows have no menu', async () => {
-      const { f, el, api } = await setup();
+    it('commit menu offers Create branch here and Copy SHA on any commit', async () => {
+      const { f, el, svc } = await setup();
+      const clip = vi.spyOn(PaneClipboard.prototype, 'writeText').mockResolvedValue();
       const row0 = el.querySelectorAll<HTMLElement>('.crow:not(.working)')[0];
       row0.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+      await flush(f);
+      expect(items(el)).toEqual(['Create branch here…', 'Copy SHA']);
+      menuItem(el, 'Copy SHA')!.click();
+      await flush(f);
+      expect(clip).toHaveBeenCalledWith(H(1));
+      expect(svc.note()).toMatchObject({ kind: 'ok', text: `Copied ${H(1).slice(-7)}.` });
+      row0.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+      await flush(f);
+      menuItem(el, 'Create branch here…')!.click();
+      expect(svc.newBranch()).toMatchObject({ from: H(1) });
+    });
+
+    it('the HEAD commit adds Undo commit when undoable; the uncommitted row has no menu', async () => {
+      const { f, el, api } = await setup();
+      api.gitLastCommit.mockResolvedValue({ hash: H(2), short: 's', subject: 's', message: 'm', timeSecs: 1, pushed: false, merge: false, undoable: true } as never);
+      const headRow = [...el.querySelectorAll<HTMLElement>('.crow')].find((r) => r.textContent!.includes('T-39: notification'))!;
+      headRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+      await flush(f);
+      expect(items(el)).toEqual(['Create branch here…', 'Copy SHA', 'Undo commit']);
+      el.querySelector<HTMLElement>('.crow.working')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
       await flush(f);
       expect(el.querySelector('.bmenu')).toBeNull();
     });

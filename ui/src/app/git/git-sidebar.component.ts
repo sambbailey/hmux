@@ -1,11 +1,8 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, inject, input, model, output, signal } from '@angular/core';
-import { HmuxApi, type BranchDto, type GitStatusDto, type GraphDto, type MergePreviewDto, type TicketDto } from '../api.service';
+import { HmuxApi, type BranchDto, type GitStatusDto, type GraphDto, type MergePreviewDto, type TagDto, type TicketDto } from '../api.service';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { stateLabel } from '../board/ticket-drawer.component';
 import { GitViewService } from './git-view.service';
-
-/** The branch filter shows only past this many branches. */
-const FILTER_AT = 12;
 
 interface MenuItem {
   label: string;
@@ -13,11 +10,13 @@ interface MenuItem {
   run: () => void;
 }
 
+type Section = 'local' | 'remote' | 'tags';
+
 /**
- * The Git view's left column: Local (ticket branches named by their ticket)
- * and Origin branches, with filter, multi-select, right-click menu, rename,
- * delete (with Undo), merge and switch. The view owns the data and reloads
- * on `changed`.
+ * The Git view's left column: a filter and the Local (ticket branches named
+ * by their ticket), Remote and Tags sections, each folding away, with
+ * multi-select, right-click menu, rename, delete (with Undo), merge, switch
+ * and a + for a new branch. The view owns the data and reloads on `changed`.
  */
 @Component({
   selector: 'hmx-git-sidebar',
@@ -25,18 +24,17 @@ interface MenuItem {
   imports: [ConfirmDialogComponent],
   host: {
     '(window:click)': 'menu.set(null)',
+    '(window:contextmenu)': 'onWindowContext($event)',
     '(window:keydown.escape)': 'menu.set(null)',
     '(keydown.escape)': 'onEscape($event)',
   },
   template: `
     <nav class="branches" aria-label="Branches">
       @if (graph(); as g) {
-        @if (showFilter()) {
-          <div class="bfilter">
-            <input type="search" class="bfin" placeholder="Filter branches" aria-label="Filter branches" autocomplete="off" spellcheck="false" [value]="filter()" (input)="filter.set($any($event.target).value)" (keydown.escape)="clearFilter($event)" />
-            @if (filtering()) { <span class="bfc mono" role="status">{{ filterCount() }} {{ filterCount() === 1 ? 'match' : 'matches' }}</span> }
-          </div>
-        }
+        <div class="bfilter">
+          <input type="search" class="bfin" placeholder="Filter branches" aria-label="Filter branches" autocomplete="off" spellcheck="false" [value]="filter()" (input)="filter.set($any($event.target).value)" (keydown.escape)="clearFilter($event)" />
+          @if (filtering()) { <span class="bfc mono" role="status">{{ filterCount() }} {{ filterCount() === 1 ? 'match' : 'matches' }}</span> }
+        </div>
         @if (mergeConflicts(); as files) {
           <div class="bmerge" role="alert">
             <strong>Merge has conflicts</strong>
@@ -48,52 +46,83 @@ interface MenuItem {
           </div>
         }
         @if (filtering() && !filterCount()) { <div class="bnone">No matches</div> }
-        @if (shownLocal().length || shownTickets().length) { <div class="sh">Local</div> }
-        @for (b of shownLocal(); track b.name) {
-          <div class="brw">
-            @if (renaming() === b.name) {
-              <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="b.name" (keydown.enter)="commitRename(b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
-            } @else {
-              <button type="button" class="br" [class.on]="selectedBranch() === b.name" [class.picked]="picked().has(b.name)" [title]="b.name" (click)="onBranchClick(b, $event)" (contextmenu)="onBranchContext(b, $event)">
-                <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="branchColor(b)" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
-                <span class="bn">{{ b.name }}</span>
-                @if (b.current) { <span class="cur">HEAD</span> }
-                @if (mergeBadge(b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(b)">{{ mb }}</span> }
-                <span class="bc mono">{{ counts(b) }}</span>
-              </button>
-            }
-          </div>
-          @if (b.current && creating()) {
+        @if (shownLocal().length || shownTickets().length || !filtering()) {
+        <div class="sh">
+          <button type="button" class="shb" [attr.aria-expanded]="open('local')" (click)="svc.toggleSection('local')">
+            <svg class="chev" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6l3 3 3-3"/></svg>
+            <span class="shn">Local</span><span class="shc mono">{{ shownLocal().length + shownTickets().length }}</span>
+          </button>
+          <button type="button" class="plus" aria-label="New branch" title="New branch from HEAD" (click)="svc.askNewBranch(null, $any($event.currentTarget))">
+            <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+          </button>
+        </div>
+        @if (open('local')) {
+          @for (b of shownLocal(); track b.name) {
             <div class="brw">
-              <input type="text" class="bnew-in bren-in mono" aria-label="New branch name" placeholder="New branch name" spellcheck="false" autocomplete="off" (keydown.enter)="commitNewBranch($any($event.target).value)" (keydown.escape)="cancelNewBranch($event)" (blur)="cancelNewBranch()" />
+              @if (renaming() === b.name) {
+                <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="b.name" (keydown.enter)="commitRename(b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
+              } @else {
+                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [class.picked]="picked().has(b.name)" [class.merged]="isMerged(b)" [title]="rowTitle(b)" (click)="onBranchClick(b, $event)" (contextmenu)="onBranchContext(b, $event)">
+                  <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="branchColor(b)" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
+                  <span class="bn">{{ b.name }}</span>
+                  @if (b.current) { <span class="cur">HEAD</span> }
+                  <span class="bc mono">{{ counts(b) }}</span>
+                </button>
+              }
+            </div>
+          }
+          @for (tb of shownTickets(); track tb.b.name) {
+            <div class="brw">
+              @if (renaming() === tb.b.name) {
+                <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="tb.b.name" (keydown.enter)="commitRename(tb.b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
+              } @else {
+                <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [class.picked]="picked().has(tb.b.name)" [title]="tb.b.name + ' · ' + tb.t.title" (click)="onBranchClick(tb.b, $event)" (contextmenu)="onBranchContext(tb.b, $event)">
+                  <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="branchColor(tb.b)" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
+                  <span class="bn">T-{{ tb.t.id }}</span>
+                  <span class="bs">{{ state(tb.t) }}</span>
+                  @if (tb.b.current) { <span class="cur">HEAD</span> }
+                  <span class="bc mono">{{ counts(tb.b) }}</span>
+                </button>
+              }
             </div>
           }
         }
-        @for (tb of shownTickets(); track tb.b.name) {
-          <div class="brw">
-            @if (renaming() === tb.b.name) {
-              <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="tb.b.name" (keydown.enter)="commitRename(tb.b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
-            } @else {
-            <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [class.picked]="picked().has(tb.b.name)" [title]="tb.b.name + ' · ' + tb.t.title" (click)="onBranchClick(tb.b, $event)" (contextmenu)="onBranchContext(tb.b, $event)">
-              <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="branchColor(tb.b)" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
-              <span class="bn">T-{{ tb.t.id }}</span>
-              <span class="bs">{{ state(tb.t) }}</span>
-              @if (tb.b.current) { <span class="cur">HEAD</span> }
-              @if (mergeBadge(tb.b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(tb.b)">{{ mb }}</span> }
-              <span class="bc mono">{{ counts(tb.b) }}</span>
-            </button>
-            }
-          </div>
         }
-        @if (shownRemote().length) {
-          <div class="sh">Origin</div>
-          @for (b of shownRemote(); track b.name) {
-            <div class="brw">
-              <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch.emit(b)" (contextmenu)="onRemoteContext(b, $event)">
-                <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="'var(--text-3)'" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
-                <span class="bn">{{ b.name }}</span>
-              </button>
-            </div>
+        @if (shownRemote().length || (!filtering() && remoteBranches().length)) {
+          <div class="sh">
+            <button type="button" class="shb" [attr.aria-expanded]="open('remote')" (click)="svc.toggleSection('remote')">
+              <svg class="chev" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6l3 3 3-3"/></svg>
+              <span class="shn">Remote</span><span class="shc mono">{{ shownRemote().length }}</span>
+            </button>
+          </div>
+          @if (open('remote')) {
+            @for (b of shownRemote(); track b.name) {
+              <div class="brw">
+                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch.emit(b)" (contextmenu)="onRemoteContext(b, $event)">
+                  <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="'var(--text-3)'" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
+                  <span class="bn">{{ b.name }}</span>
+                </button>
+              </div>
+            }
+          }
+        }
+        @if (shownTags().length || (!filtering() && tagList().length)) {
+          <div class="sh">
+            <button type="button" class="shb" [attr.aria-expanded]="open('tags')" (click)="svc.toggleSection('tags')">
+              <svg class="chev" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6l3 3 3-3"/></svg>
+              <span class="shn">Tags</span><span class="shc mono">{{ shownTags().length }}</span>
+            </button>
+          </div>
+          @if (open('tags')) {
+            @for (t of shownTags(); track t.name) {
+              <div class="brw">
+                <button type="button" class="br tg" [title]="t.name" (click)="pickTag.emit(t)">
+                  <span class="dia" aria-hidden="true">◇</span>
+                  <span class="bn">{{ t.name }}</span>
+                  <span class="bc mono">{{ t.hash.slice(0, 7) }}</span>
+                </button>
+              </div>
+            }
           }
         }
       }
@@ -120,8 +149,16 @@ interface MenuItem {
     .mono { font-family: var(--font-mono); }
     .muted { color: var(--text-3); }
     .branches { box-sizing: border-box; height: 100%; background: var(--nav-bg); padding: 8px 6px; overflow: auto; display: flex; flex-direction: column; gap: 1px; }
-    .sh { padding: 10px 8px 4px; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
-    .sh:first-child, .bfilter + .sh { padding-top: 4px; }
+    .sh { display: flex; align-items: center; margin-top: 8px; padding: 0 2px; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
+    .shb { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); text-align: left; }
+    .shb:hover { background: var(--hover); color: var(--text-2); }
+    .shc { font-size: calc(10.5px * var(--text-scale, 1)); }
+    .chev { flex: none; transition: transform 140ms var(--ease); }
+    .shb[aria-expanded='false'] .chev { transform: rotate(-90deg); }
+    .plus { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); opacity: 0; }
+    .sh:hover .plus, .plus:focus-visible { opacity: 1; }
+    .plus:hover { background: var(--hover-strong); color: var(--text); }
+    .dia { flex: none; width: 12px; text-align: center; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); line-height: 1; }
     .brw { position: relative; display: flex; align-items: center; }
     .br { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); text-align: left; font-size: calc(12.5px * var(--text-scale, 1)); }
     .br:hover { background: var(--hover-strong); }
@@ -132,13 +169,14 @@ interface MenuItem {
     .mi:hover { background: var(--hover-strong); color: var(--text); }
     .mi.danger { color: var(--danger); }
     .msep { height: 1px; margin: 4px 6px; background: var(--hairline); }
+    .br.merged { color: var(--text-3); }
     .bren-in { flex: 1; min-width: 0; height: 26px; margin: 0 2px; padding: 0 8px; border: 1px solid var(--focus-border); border-radius: 6px; background: var(--input-bg); color: var(--text); font-size: calc(12px * var(--text-scale, 1)); }
     .bbtn { min-height: 24px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-2); font-size: calc(11.5px * var(--text-scale, 1)); }
     .bbtn:hover:not(:disabled) { background: var(--button-hover); color: var(--text); }
     .bbtn.danger { border-color: var(--danger-line); color: var(--danger); }
     .bg { flex: none; }
     .bn { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .bn + :is(.cur, .mbadge, .bc) { margin-left: auto; }
+    .bn + :is(.cur, .bc) { margin-left: auto; }
     .bs { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .cur { font-size: calc(10.5px * var(--text-scale, 1)); color: var(--text-3); }
     .bfilter { position: relative; display: flex; align-items: center; margin: 0 2px 4px; }
@@ -149,8 +187,7 @@ interface MenuItem {
     .bmerge ul { margin: 0; padding: 0 0 0 14px; overflow-wrap: anywhere; font-size: calc(11.5px * var(--text-scale, 1)); }
     .bmerge .bbtn { align-self: flex-start; }
     .bnone { padding: 8px 10px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
-    .mbadge { flex: none; font-size: calc(10.5px * var(--text-scale, 1)); line-height: 16px; padding: 0 6px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-3); }
-    .mbadge.merged { color: var(--st-done); }
+    .bc:empty { display: none; }
     .bc { margin-left: auto; flex: none; color: var(--text-3); font-size: calc(10.5px * var(--text-scale, 1)); }
   `,
 })
@@ -165,6 +202,8 @@ export class GitSidebarComponent implements OnDestroy {
   /** Conflicted files of a merge in progress, else null. The view loads it; a merge here sets it. */
   readonly mergeConflicts = model<string[] | null>(null);
   readonly pickBranch = output<BranchDto>();
+  /** A tag was clicked: the view selects its commit. */
+  readonly pickTag = output<TagDto>();
   /** A rename, delete, merge or switch happened: reload. */
   readonly changed = output<void>();
   /** The open branch was renamed (`to` is the new name) or deleted (`to` is null). */
@@ -196,18 +235,24 @@ export class GitSidebarComponent implements OnDestroy {
       .map((b) => ({ b, t: byTicket.get(b.name)! }))
       .sort((a, b) => b.t.id - a.t.id);
   });
-  protected readonly remoteBranches = computed(() => (this.graph()?.branches ?? []).filter((b) => b.remote));
+  /** Remote branches, without the remote's own HEAD pointer. */
+  protected readonly remoteBranches = computed(() => (this.graph()?.branches ?? []).filter((b) => b.remote && !b.name.endsWith('/HEAD')));
+  protected readonly tagList = computed(() => [...(this.graph()?.tags ?? [])].sort((a, b) => b.timeSecs - a.timeSecs));
 
   /** Sidebar filter text. */
   protected readonly filter = signal('');
-  /** The filter box shows only with many branches. */
-  protected readonly showFilter = computed(() => this.localBranches().length + this.ticketBranches().length + this.remoteBranches().length > FILTER_AT);
   private readonly needle = computed(() => this.filter().trim().toLowerCase());
   protected readonly filtering = computed(() => !!this.needle());
   protected readonly shownLocal = computed(() => this.localBranches().filter((b) => this.hit(b.name)));
   protected readonly shownTickets = computed(() => this.ticketBranches().filter(({ b, t }) => this.hit(b.name, `t-${t.id}`, t.title)));
   protected readonly shownRemote = computed(() => this.remoteBranches().filter((b) => this.hit(b.name)));
-  protected readonly filterCount = computed(() => this.shownLocal().length + this.shownTickets().length + this.shownRemote().length);
+  protected readonly shownTags = computed(() => this.tagList().filter((t) => this.hit(t.name)));
+  protected readonly filterCount = computed(() => this.shownLocal().length + this.shownTickets().length + this.shownRemote().length + this.shownTags().length);
+
+  /** A section's rows show unless it is folded; a filter shows its matches regardless. */
+  protected open(section: Section): boolean {
+    return this.filtering() || !this.svc.collapsed()[section];
+  }
 
   /** True with no filter, or when any of the texts contains it (case-insensitive). */
   private hit(...texts: string[]): boolean {
@@ -249,8 +294,13 @@ export class GitSidebarComponent implements OnDestroy {
 
   /** The open right-click menu: viewport position and its items. */
   protected readonly menu = signal<{ x: number; y: number; items: MenuItem[] } | null>(null);
-  /** The inline "new branch from here" input is showing under the current branch. */
-  protected readonly creating = signal(false);
+  /** The right-click that opened `menu`, so the window listener lets it be. */
+  private ownContext: Event | null = null;
+
+  /** Any other right-click (here or in the commit log) closes this menu. */
+  protected onWindowContext(e: Event): void {
+    if (e !== this.ownContext) this.menu.set(null);
+  }
 
   /** Plain click opens the branch; Ctrl/Cmd+click toggles it in the selection; Shift+click selects a range. */
   protected onBranchClick(b: BranchDto, e: MouseEvent): void {
@@ -296,31 +346,35 @@ export class GitSidebarComponent implements OnDestroy {
       return;
     }
     e.preventDefault();
-    e.stopPropagation();
+    this.ownContext = e;
     if (this.selectable(b) && !this.picked().has(b.name)) {
       this.picked.set(new Set([b.name]));
       this.anchor = b.name;
     }
     const n = this.picked().size;
-    const items = this.selectable(b) && n > 1 ? [{ label: `Delete ${n} branches`, danger: true, run: () => this.deletePicked() }] : this.branchItems(b);
+    const items = this.selectable(b) && n > 1 ? [{ label: `Delete ${n} branches`, danger: true, run: () => this.deletePicked() }] : this.branchItems(b, e.currentTarget as HTMLElement);
     this.menu.set(items.length ? { x: e.clientX, y: e.clientY, items } : null);
   }
 
-  /** Menu for one local branch: switch, merge, rename and delete; new branch on the current one. */
-  private branchItems(b: BranchDto): MenuItem[] {
+  /** Menu for one local branch: switch, new branch from it, merge, rename and delete. */
+  private branchItems(b: BranchDto, anchor: HTMLElement): MenuItem[] {
     const isDefault = b.name === this.graph()?.defaultBranch;
     const rename = !isDefault ? [{ label: 'Rename', run: () => this.startRename(b) }] : [];
-    if (b.current) return [{ label: 'New branch from here…', run: () => this.startNewBranch() }, ...rename];
+    const fork = { label: 'New branch from here…', run: () => this.svc.askNewBranch(b.name, anchor) };
+    if (b.current) return [fork, ...rename];
     const s = this.status();
     const merge = s?.branch && !s.detached && !this.mergeConflicts() ? [{ label: `Merge into ${s.branch}…`, run: () => void this.requestMerge(b.name) }] : [];
     const del = this.selectable(b) ? [{ label: 'Delete', danger: true, run: () => this.deletePicked() }] : [];
-    return [{ label: 'Switch to', run: () => void this.switchTo(b.name) }, ...merge, ...rename, ...del];
+    return [{ label: 'Switch to', run: () => void this.switchTo(b.name) }, fork, ...merge, ...rename, ...del];
   }
 
   protected onRemoteContext(b: BranchDto, e: MouseEvent): void {
     e.preventDefault();
-    e.stopPropagation();
-    this.menu.set(this.remoteDeletable(b) ? { x: e.clientX, y: e.clientY, items: [{ label: 'Delete from remote', danger: true, run: () => this.requestDeleteRemote(b) }] } : null);
+    this.ownContext = e;
+    const anchor = e.currentTarget as HTMLElement;
+    const items: MenuItem[] = [{ label: 'New branch from here…', run: () => this.svc.askNewBranch(b.name, anchor) }];
+    if (this.remoteDeletable(b)) items.push({ label: 'Delete from remote', danger: true, run: () => this.requestDeleteRemote(b) });
+    this.menu.set({ x: e.clientX, y: e.clientY, items });
   }
 
   protected runItem(it: MenuItem): void {
@@ -337,23 +391,6 @@ export class GitSidebarComponent implements OnDestroy {
     if (this.svc.busy()) return;
     await this.svc.switchBranch(this.workspaceId(), name, create);
     if (this.alive) this.changed.emit();
-  }
-
-  protected startNewBranch(): void {
-    this.clearErr();
-    this.creating.set(true);
-    queueMicrotask(() => this.host.nativeElement.querySelector<HTMLInputElement>('.bnew-in')?.focus());
-  }
-
-  protected cancelNewBranch(e?: Event): void {
-    e?.stopPropagation();
-    this.creating.set(false);
-  }
-
-  protected commitNewBranch(value: string): void {
-    const name = value.trim();
-    this.creating.set(false);
-    if (name) void this.switchTo(name, true);
   }
 
   protected confirmTitle(): string {
@@ -569,16 +606,14 @@ export class GitSidebarComponent implements OnDestroy {
     if (err) this.svc.fail(`Rename failed: ${err}`);
   }
 
-  /** Local non-default branches: merged into the default branch (ahead 0) or not. */
-  protected mergeBadge(b: BranchDto): 'merged' | 'unmerged' | null {
+  /** A local non-default branch with nothing the default branch lacks. */
+  protected isMerged(b: BranchDto): boolean {
     const g = this.graph();
-    if (!g?.defaultBranch || b.remote || b.name === g.defaultBranch) return null;
-    return b.ahead === 0 ? 'merged' : 'unmerged';
+    return !!g?.defaultBranch && !b.remote && b.name !== g.defaultBranch && b.ahead === 0;
   }
 
-  protected mergeTip(b: BranchDto): string {
-    const base = this.graph()?.defaultBranch ?? 'the default branch';
-    return b.ahead === 0 ? `Merged: nothing on ${b.name} that is not on ${base}` : `${b.ahead} ${b.ahead === 1 ? 'commit' : 'commits'} not on ${base}`;
+  protected rowTitle(b: BranchDto): string {
+    return this.isMerged(b) ? `Merged into ${this.graph()?.defaultBranch}` : b.name;
   }
 
   protected counts(b: BranchDto): string {
