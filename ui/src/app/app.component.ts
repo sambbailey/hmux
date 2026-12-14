@@ -1544,6 +1544,8 @@ export class AppComponent implements OnInit, OnDestroy {
     if (e.key === 'Escape' && active?.closest('hmx-notifications .panel')) return;
     // An open dropdown takes the first Esc (closes itself; a theme preview reverts).
     if (e.key === 'Escape' && active?.closest('hmx-select .panel')) return;
+    // The theme picker takes the first Esc while a theme is previewed (reverts it).
+    if (e.key === 'Escape' && this.themePreview() !== null && active?.closest('hmx-theme-picker')) return;
     if (e.key === 'Escape' && (this.tabListOpen() || this.moreOpen())) {
       e.preventDefault();
       this.tabListOpen.set(false);

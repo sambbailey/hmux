@@ -1,4 +1,5 @@
-import { THEMES, type ThemeId } from './theme';
+import { type ThemeId } from './theme';
+import { ThemePickerComponent } from './theme-picker.component';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -54,7 +55,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
  */
 @Component({
   selector: 'hmx-settings-panel',
-  imports: [SelectComponent, BoardSettingsComponent, RemotesPanelComponent],
+  imports: [SelectComponent, BoardSettingsComponent, RemotesPanelComponent, ThemePickerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
@@ -405,14 +406,14 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
           <section>
             <h2>Appearance</h2>
             <div class="group">
-              <div class="row">
-                <div class="text"><div class="label">Theme</div><div class="note">Colours across hmux, including terminals. System follows macOS. Claude Code tabs pick it up when (re)started.</div></div>
-                <hmx-select
-                  ariaLabel="Theme"
-                  [options]="themeOptions"
+              <div class="row stack">
+                <div class="text"><div class="label">Theme</div><div class="note">Colours across hmux, including terminals. Hover to preview. Claude Code tabs pick it up when (re)started.</div></div>
+                <hmx-theme-picker
                   [value]="local().theme"
-                  (changed)="patch({ theme: $any($event) })"
-                  (previewed)="themePreview.emit($any($event))"
+                  [pair]="{ dark: local().themeDark ?? 'dark', light: local().themeLight ?? 'light' }"
+                  (changed)="patch({ theme: $event })"
+                  (pairChanged)="patch({ themeDark: $event.dark, themeLight: $event.light })"
+                  (previewed)="themePreview.emit($event)"
                   (previewEnded)="themePreview.emit(null)"
                 />
               </div>
@@ -583,7 +584,6 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly compactAt = computed(() => this.local().autoCompactThreshold ?? 90);
   protected readonly fontMax = FONT_MAX;
   protected readonly maxArgs = MAX_ARGS;
-  protected readonly themeOptions: SelectOption[] = THEMES.map((t) => ({ value: t.id, label: t.label }));
   protected readonly defaultModelOptions: SelectOption[] = DEFAULT_MODEL_CHOICES.map((m) => ({
     value: m.value ?? '',
     label: m.label,

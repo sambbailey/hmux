@@ -260,22 +260,29 @@ describe('SettingsPanelComponent', () => {
     expect(Array.from(el.querySelectorAll('.group > .row > .text > .label')).map((l) => l.textContent!.trim())).toEqual(['Theme', 'Font size']);
   });
 
-  async function openTheme(f: any, q: any, el: HTMLElement) {
+  async function openTheme(f: any, el: HTMLElement) {
     await settle(f);
     await nav(f, 'Appearance');
-    q('hmx-select button[aria-label="Theme"]').click();
-    await settle(f);
-    expect(Array.from(el.querySelectorAll('.panel .row .label')).map((o) => o.textContent)).toEqual(THEMES.map((t) => t.label));
+    const ids = Array.from(el.querySelectorAll<HTMLElement>('hmx-theme-picker [role=radio]')).map((c) => c.dataset['id']);
+    expect(ids).toEqual(THEMES.map((t) => t.id));
   }
-  const themeKey = async (f: any, el: HTMLElement, k: string) => {
-    el.querySelector<HTMLElement>('hmx-select .panel')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+  const card = (el: HTMLElement, id: string) => el.querySelector<HTMLButtonElement>(`hmx-theme-picker [role=radio][data-id="${id}"]`)!;
+  const themeKey = async (f: any, k: string) => {
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
     await settle(f);
   };
 
-  it('picking a theme saves it immediately and shows Saved', async () => {
+  it('Appearance shows the theme picker, not a Theme dropdown', async () => {
+    const { f, el } = setup();
+    await openTheme(f, el);
+    expect(el.querySelector('hmx-select button[aria-label="Theme"]')).toBeNull();
+    expect(card(el, 'dark').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('picking a theme card saves it immediately and shows Saved', async () => {
     const { f, q, el, api, host } = setup();
-    await openTheme(f, q, el);
-    Array.from(el.querySelectorAll<HTMLElement>('.panel .row')).find((r) => r.querySelector('.label')!.textContent === 'Nord')!.click();
+    await openTheme(f, el);
+    card(el, 'nord').click();
     await settle(f);
     expect(api.updateSettings).toHaveBeenCalledTimes(1);
     expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, theme: 'nord' });
@@ -284,25 +291,38 @@ describe('SettingsPanelComponent', () => {
   });
 
   it('previewing a theme with the arrow keys emits it and does not save; Escape drops it', async () => {
-    const { f, q, el, api, host } = setup();
-    await openTheme(f, q, el);
-    // Opens on Dark (saved); ↓ → Light, ↓ → Nord.
-    await themeKey(f, el, 'ArrowDown');
-    await themeKey(f, el, 'ArrowDown');
-    expect(host.previews).toEqual(['light', 'nord']);
+    const { f, el, api, host } = setup();
+    await openTheme(f, el);
+    card(el, 'dark').focus();
+    await settle(f);
+    await themeKey(f, 'ArrowRight');
+    await themeKey(f, 'ArrowRight');
+    expect(host.previews).toEqual(['dark', 'light', 'nord']);
     expect(api.updateSettings).not.toHaveBeenCalled();
-    await themeKey(f, el, 'Escape');
-    expect(host.previews).toEqual(['light', 'nord', null]);
+    await themeKey(f, 'Escape');
+    expect(host.previews.at(-1)).toBeNull();
     expect(api.updateSettings).not.toHaveBeenCalled();
   });
 
-  it('Enter commits the previewed theme and saves it', async () => {
-    const { f, q, el, api } = setup();
-    await openTheme(f, q, el);
-    await themeKey(f, el, 'ArrowDown');
-    await themeKey(f, el, 'Enter');
+  it('Enter commits the focused theme and saves it', async () => {
+    const { f, el, api } = setup();
+    await openTheme(f, el);
+    card(el, 'dark').focus();
+    await themeKey(f, 'ArrowRight');
+    await themeKey(f, 'Enter');
     expect(api.updateSettings).toHaveBeenCalledTimes(1);
     expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, theme: 'light' });
+  });
+
+  it('changing the System pair saves both sides', async () => {
+    const { f, el, api, host } = setup();
+    host.settings.set({ ...DEFAULT_SETTINGS, theme: 'system' });
+    await openTheme(f, el);
+    el.querySelector<HTMLButtonElement>('hmx-select button[aria-label="System light theme"]')!.click();
+    await settle(f);
+    Array.from(el.querySelectorAll<HTMLElement>('.pair .panel .row')).find((r) => r.textContent!.includes('Catppuccin Latte'))!.click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, theme: 'system', themeDark: 'dark', themeLight: 'latte' });
   });
 
   it('steps the font size within 10–20', async () => {

@@ -989,3 +989,31 @@ hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .box .row { min-height: 34
 .hmx-cmd.plan { width: min(880px, calc(100vw - 96px)); }
 .hmx-cmd.plan.wide { width: min(1600px, calc(100vw - 96px)); height: calc(100vh - 96px); max-height: calc(100vh - 96px); }
 .hmx-cmd-backdrop:has(> .hmx-cmd.plan.wide) { place-items: center; padding: 48px; }
+
+/* Theme picker mini-window (hmx-theme-picker). Sits under its own [data-theme], so every
+   token below is that theme's value: a live thumbnail with no palette copied into code. */
+.hmx-theme-mini {
+  position: relative; display: grid; grid-template-columns: 30px 1fr; height: 96px; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 7px; background: var(--pane-bg); color: var(--text);
+  font: 7px/1.55 var(--font-mono); text-align: left;
+}
+.hmx-theme-mini.split { display: block; }
+.hmx-theme-mini.split > .hmx-theme-mini { position: absolute; inset: 0; border: 0; border-radius: 0; }
+.hmx-theme-mini.split > .hmx-theme-mini + .hmx-theme-mini { clip-path: polygon(62% 0, 100% 0, 100% 100%, 38% 100%); }
+.hmx-theme-mini .side { display: flex; flex-direction: column; gap: 4px; padding: 14px 5px 0; background: var(--sidebar-bg); border-right: 1px solid var(--hairline); }
+.hmx-theme-mini .side i { height: 4px; border-radius: 2px; background: var(--divider); }
+.hmx-theme-mini .side i.on { background: var(--text-3); }
+.hmx-theme-mini .main { display: flex; flex-direction: column; min-width: 0; }
+.hmx-theme-mini .tabs { display: flex; gap: 3px; padding: 4px 5px; border-bottom: 1px solid var(--hairline); }
+.hmx-theme-mini .tab { display: flex; align-items: center; gap: 3px; height: 10px; padding: 0 4px; border-radius: 3px; font-family: var(--font-sans); font-size: 6px; color: var(--text-3); }
+.hmx-theme-mini .tab.sel { background: var(--selected); color: var(--text); }
+.hmx-theme-mini .star { font-weight: 400; color: var(--brand-claude); }
+.hmx-theme-mini .dot { width: 3px; height: 3px; border-radius: 50%; }
+.hmx-theme-mini .term { display: flex; flex-direction: column; padding: 4px 6px; white-space: nowrap; color: var(--text-2); }
+.hmx-theme-mini s { text-decoration: none; color: var(--text-3); }
+.hmx-theme-mini em { font-style: normal; }
+.hmx-theme-mini .needs { color: var(--st-needs-you); background-color: var(--st-needs-you); }
+.hmx-theme-mini .done { color: var(--st-done); background-color: var(--st-done); }
+.hmx-theme-mini .stopped { color: var(--st-stopped); background-color: var(--st-stopped); }
+.hmx-theme-mini em.needs, .hmx-theme-mini em.done, .hmx-theme-mini em.stopped { background-color: transparent; }
+.hmx-theme-mini .qa { color: var(--tag-qa); }
