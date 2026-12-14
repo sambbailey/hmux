@@ -67,6 +67,23 @@ async function setup(opts: { dirty?: boolean; graph?: GraphDto | null } = {}) {
 }
 
 describe('GitViewComponent', () => {
+  it('switching workspace clears the per-workspace service state', async () => {
+    const { f, svc } = await setup();
+    svc.undone.set({ message: 'm', paths: ['a'], hash: 'h', short: 's' });
+    svc.say('Undid s.');
+    svc.newBranch.set({ from: null, x: 1, y: 1 });
+    svc.stashes.set([{ hash: 'x', name: 'stash@{0}' } as never]);
+    svc.dropAsk.set({ hash: 'x', name: 'stash@{0}' } as never);
+    f.componentRef.setInput('workspaceId', 'w2');
+    f.detectChanges();
+    await flush(f);
+    expect(svc.undone()).toBeNull();
+    expect(svc.note()).toBeNull();
+    expect(svc.newBranch()).toBeNull();
+    expect(svc.stashes()).toEqual([]);
+    expect(svc.dropAsk()).toBeNull();
+  });
+
   it('a failed load shows in the pane, not the strip', async () => {
     const { f, el, api, svc } = await setup();
     api.gitGraph.mockRejectedValue(new Error('bad repo'));

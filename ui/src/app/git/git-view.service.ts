@@ -113,10 +113,10 @@ export class GitViewService {
     if (!sticky) this.noteTimer = setTimeout(() => this.dismiss(), NOTE_MS);
   }
 
-  /** An error; stays until dismissed or replaced. */
-  fail(text: string): void {
+  /** An error (optionally with an action, e.g. Undo); stays until dismissed or replaced. */
+  fail(text: string, action?: GitNote['action']): void {
     this.clearTimer();
-    this.note.set({ text, kind: 'err' });
+    this.note.set({ text, kind: 'err', action });
   }
 
   dismiss(): void {
@@ -191,6 +191,7 @@ export class GitViewService {
       await this.api.gitRedoCommit(ws, u.hash);
       this.undone.set(null);
       this.tick.update((n) => n + 1);
+      this.say(`Redid ${u.short}.`);
     } catch (e) {
       this.fail(e instanceof Error ? e.message : String(e));
     } finally {
@@ -247,6 +248,24 @@ export class GitViewService {
     } finally {
       this.busy.set(null);
     }
+  }
+
+  private curWs = '';
+
+  /** The view is showing `ws`: when that is a different workspace than last time, forget the old one's state. */
+  enterWs(ws: string): void {
+    if (this.curWs && this.curWs !== ws) this.resetWs();
+    this.curWs = ws;
+  }
+
+  /** Clear everything that belongs to one workspace (undo/redo, note, popovers, stashes, last commit). */
+  resetWs(): void {
+    this.undone.set(null);
+    this.dismiss();
+    this.newBranch.set(null);
+    this.dropAsk.set(null);
+    this.stashes.set([]);
+    this.lastCommit.set(null);
   }
 
   show(opts: { branch?: string | null; push?: boolean } = {}): void {

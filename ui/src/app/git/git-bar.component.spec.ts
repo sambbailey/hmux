@@ -188,6 +188,8 @@ describe('GitBarComponent', () => {
     await click(buttonByText('↷')!);
     expect(api.gitRedoCommit).toHaveBeenCalledWith('w1', 'abc123full');
     expect(svc.undone()).toBeNull();
+    // The sticky Undid note is replaced by a plain, self-clearing result.
+    expect(svc.note()).toEqual({ kind: 'ok', text: 'Redid abc123.', action: undefined });
   });
 
   it('Branch opens the new-branch popover', async () => {

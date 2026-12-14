@@ -626,8 +626,10 @@ export class GitSidebarComponent implements OnDestroy {
       this.picked.update((p) => new Set([...p].filter((n) => !gone.has(n))));
       this.deleted.set(ok.map((r) => ({ name: r.name, hash: r.hash })));
       if (ok.length) this.changed.emit();
-      if (failed.length) this.svc.fail(failed.map((r) => `${r.name}: ${r.error}`).join('\n'));
-      else if (ok.length) this.svc.say(`Deleted ${this.deletedLabel()}.`, { label: 'Undo', run: () => void this.restoreBranches() });
+      if (failed.length) {
+        // Keep the way back for the ones that did go.
+        this.svc.fail(failed.map((r) => `${r.name}: ${r.error}`).join('\n'), ok.length ? { label: 'Undo', run: () => void this.restoreBranches() } : undefined);
+      } else if (ok.length) this.svc.say(`Deleted ${this.deletedLabel()}.`, { label: 'Undo', run: () => void this.restoreBranches() });
     } catch (e) {
       if (this.alive) this.svc.fail(e instanceof Error ? e.message : String(e));
     }

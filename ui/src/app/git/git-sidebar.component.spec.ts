@@ -280,6 +280,29 @@ describe('GitSidebarComponent (through the view)', () => {
     expect(api.gitRestoreBranch).toHaveBeenCalledTimes(2);
   });
 
+  it('a batch delete that partly fails keeps the error and an Undo for the deleted ones', async () => {
+    const { f, el, api } = await setup({ graph: many() });
+    api.gitDeleteBranches.mockImplementation(async (_w: string, names: string[]) =>
+      names.map((name, i) => (i === 2 ? { name, hash: null, error: 'not fully merged' } : { name, hash: H(9), error: null })),
+    );
+    tick(el, 'feature/x', { ctrlKey: true });
+    tick(el, 'done/a', { ctrlKey: true });
+    tick(el, 'done/b', { ctrlKey: true });
+    f.detectChanges();
+    rclick(el, 'done/b');
+    f.detectChanges();
+    menuItem(el, 'Delete 3 branches')!.click();
+    f.detectChanges();
+    ([...el.querySelector('hmx-confirm-dialog')!.querySelectorAll('button')].find((b) => b.textContent === 'Delete') as HTMLButtonElement).click();
+    await flush(f);
+    const strip = el.querySelector('hmx-git-strip')!;
+    expect(strip.textContent).toContain('not fully merged');
+    expect(strip.querySelector('.err')).not.toBeNull();
+    (strip.querySelector('.act') as HTMLButtonElement).click();
+    await flush(f);
+    expect(api.gitRestoreBranch).toHaveBeenCalledTimes(2);
+  });
+
   it('mac Ctrl+click (contextmenu, button 0) toggles the selection and opens no menu', async () => {
     const { f, el } = await setup({ graph: many() });
     const ctrlClick = (n: string, shiftKey = false) =>

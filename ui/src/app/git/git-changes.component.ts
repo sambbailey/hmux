@@ -116,7 +116,7 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
       </div>
       <div class="split">
         <button type="submit" class="hmx-gbtn primary main" [disabled]="!canCommit()">
-          {{ svc.busy() === 'commit' ? (amending() ? 'Amending…' : 'Committing…') : amending() ? amendText() : commitText() }}
+          {{ amending() ? amendText() : commitText() }}
         </button>
         <button type="button" class="hmx-gbtn primary more" aria-label="More ways to commit" aria-haspopup="menu" [attr.aria-expanded]="commitMenu()" [disabled]="!canOpenMenu()" (click)="commitMenu.set(!commitMenu())">
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>

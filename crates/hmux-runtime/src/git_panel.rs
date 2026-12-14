@@ -902,6 +902,9 @@ pub fn switch_branch(
             if start.is_empty() || start.starts_with('-') {
                 return Err(format!("'{start}' is not a valid start point"));
             }
+            // Never track the start point: `origin/master` as upstream makes
+            // the new branch push to (or compare with) the wrong place.
+            a.push("--no-track");
             a.push(start);
         }
         a
@@ -2362,6 +2365,25 @@ mod tests {
         assert_eq!(head, a);
         assert!(switch_branch(d, "x", true, Some("-bad")).is_err());
         assert!(switch_branch(d, "y", true, Some("nope")).is_err());
+    }
+
+    #[test]
+    fn create_from_remote_ref_does_not_track_it() {
+        let Some((t, o)) = with_origin() else { return };
+        let d = t.path();
+        switch_branch(d, "my-fix", true, Some("origin/master")).unwrap();
+        let s = st(d);
+        assert_eq!(s.branch, "my-fix");
+        assert_eq!(s.upstream, None);
+        // Plain switch to a remote-only branch (git DWIM) still tracks.
+        let other = clone_of(o.path());
+        g(
+            other.path(),
+            &["push", "origin", "HEAD:refs/heads/remote-only"],
+        );
+        fetch(d).unwrap();
+        switch_branch(d, "remote-only", false, None).unwrap();
+        assert_eq!(st(d).upstream.as_deref(), Some("origin/remote-only"));
     }
 
     #[test]

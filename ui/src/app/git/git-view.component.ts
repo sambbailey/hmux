@@ -380,6 +380,11 @@ export class GitViewComponent implements OnDestroy {
   private readonly fetchTimer = setInterval(() => void this.svc.fetch(this.workspaceId(), true).catch(() => {}), FETCH_MS);
 
   constructor() {
+    // Undo/redo, the note, popovers and stashes belong to one workspace.
+    effect(() => {
+      const ws = this.workspaceId();
+      untracked(() => this.svc.enterWs(ws));
+    });
     effect(() => {
       this.workspaceId();
       this.refresh();

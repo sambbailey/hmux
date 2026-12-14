@@ -181,6 +181,18 @@ describe('GitChangesComponent', () => {
     expect(api.gitCommit).toHaveBeenCalledWith('w1', ['b.ts'], 'msg');
   });
 
+  it('the commit button keeps its label while busy', async () => {
+    const { settle, q, type, fixture } = setup();
+    await settle();
+    await type('msg');
+    const before = q<HTMLButtonElement>('.split .main')!.textContent!.trim();
+    TestBed.inject(GitViewService).busy.set('commit');
+    fixture.detectChanges();
+    const b = q<HTMLButtonElement>('.split .main')!;
+    expect(b.disabled).toBe(true);
+    expect(b.textContent!.trim()).toBe(before);
+  });
+
   it('uses the shared busy state', async () => {
     const { settle, q, type, fixture } = setup();
     await settle();
