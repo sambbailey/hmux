@@ -47,6 +47,9 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
       } @else if (!files().length) {
         <div class="note">No uncommitted changes.</div>
       }
+      @if (loadError(); as e) {
+        <div class="note err" [title]="e">{{ e }}</div>
+      }
       @for (g of groups(); track g.id) {
         @if (g.files.length) {
           <label class="ghead">
@@ -129,7 +132,7 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
       @if (amending()) {
         <button type="button" class="link" (click)="pickMode('commit')">Cancel amend</button>
       }
-      @if (!svc.undone() && last(); as l) {
+      @if (!redoShown() && last(); as l) {
         <div class="last">
           <span class="t" [title]="l.message">Last: {{ l.subject }} · <span class="mono">{{ l.short }}</span> · {{ l.pushed ? 'pushed' : when(l.timeSecs) }}</span>
           @if (l.undoable) {
@@ -149,6 +152,7 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
     .add { color: var(--diff-add-fg); } .del { color: var(--diff-del-fg); }
     .sp { flex: 1; }
     .note { padding: 8px 6px; color: var(--text-3); }
+    .note.err { color: var(--danger); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .files { flex: 1; min-height: 0; overflow: auto; padding: 10px 10px 4px; }
     .ghead, .file { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 6px; border-radius: 6px; font-size: calc(12px * var(--text-scale, 1)); }
     .ghead { color: var(--text-2); font-weight: 500; }
@@ -209,6 +213,10 @@ export class GitChangesComponent implements OnDestroy {
   protected readonly diffPath = signal<string | null>(null);
   protected readonly diff = signal<GitFileDiffDto | null>(null);
   protected readonly diffError = signal('');
+  /** A background refresh failed; shown in the pane, never in the strip. */
+  protected readonly loadError = signal('');
+  /** The Undid note with Redo is up, so the Last row steps aside. */
+  protected readonly redoShown = computed(() => !!this.svc.undone() && this.svc.note()?.action?.label === 'Redo');
   protected readonly message = signal('');
   protected readonly last = signal<LastCommitDto | null>(null);
   protected readonly mode = signal<'commit' | 'amend'>('commit');
@@ -333,11 +341,12 @@ export class GitChangesComponent implements OnDestroy {
       .then(([s, last]) => {
         if (!this.alive || seq !== this.seq) return;
         this.applyStatus(s);
+        this.loadError.set('');
         this.last.set(s ? last : null);
         if (this.amending() && !this.canAmendLast() && !this.svc.busy()) this.mode.set('commit');
       })
       .catch((e) => {
-        if (this.alive) this.svc.fail(errText(e));
+        if (this.alive) this.loadError.set(errText(e));
       })
       .finally(() => {
         this.inflight = false;

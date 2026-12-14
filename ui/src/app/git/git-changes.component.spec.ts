@@ -208,6 +208,36 @@ describe('GitChangesComponent', () => {
     expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
   });
 
+  it('Redo stays reachable after 8 s, and the Last row returns once the note is replaced', async () => {
+    lastCommit = last();
+    const { settle, q, buttonByText, click, fixture } = setup();
+    await settle();
+    await click(buttonByText('Undo'));
+    const svc = TestBed.inject(GitViewService);
+    expect(q('.last')).toBeNull();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(svc.note()?.action?.label).toBe('Redo');
+    svc.say('Something else.');
+    fixture.detectChanges();
+    expect(q('.last')).not.toBeNull();
+  });
+
+  it('a failing background refresh shows inline and leaves the strip alone', async () => {
+    const { settle, q, api, fixture } = setup();
+    await settle();
+    const svc = TestBed.inject(GitViewService);
+    svc.say('Committed 2 files.');
+    api.gitStatus.mockRejectedValueOnce(new Error('git exploded'));
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(q('.note.err')!.textContent).toContain('git exploded');
+    expect(svc.note()?.text).toBe('Committed 2 files.');
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    fixture.detectChanges();
+    expect(q('.note.err')).toBeNull();
+  });
+
   it('pushed commits show "pushed" and no Undo; Amend is disabled', async () => {
     lastCommit = last({ pushed: true, undoable: false });
     const { settle, q, qa, click, type } = setup();

@@ -150,6 +150,8 @@ function segPath(s: GraphSeg): string {
     <section class="main" aria-label="History">
       @if (!loaded()) {
         <div class="empty">Loading…</div>
+      } @else if (!graph() && loadError()) {
+        <div class="empty err" [title]="loadError()">{{ loadError() }}</div>
       } @else if (!graph()) {
         <div class="empty">This folder is not a git repository.</div>
       } @else if (!rows().length) {
@@ -282,6 +284,7 @@ function segPath(s: GraphSeg): string {
     .muted { color: var(--text-3); }
     .pad { padding: 8px; }
     .empty { padding: 24px 20px; color: var(--text-3); }
+    .empty.err { color: var(--danger); overflow-wrap: anywhere; }
     .error { padding: 8px 16px; color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }
 
     .branches { background: var(--nav-bg); padding: 8px 6px; overflow: auto; display: flex; flex-direction: column; gap: 1px; }
@@ -541,16 +544,12 @@ export class GitViewComponent implements OnDestroy {
         this.status.set(s);
         this.tickets.set(t);
         this.mergeConflicts.set(m);
-        if (this.loadErr && this.svc.note()?.text === this.loadErr) this.svc.dismiss();
-        this.loadErr = '';
+        this.loadError.set('');
         const sel = this.selected();
         if (sel !== WORKING && !g?.commits.some((c) => c.hash === sel)) this.selected.set(WORKING);
       })
       .catch((e: unknown) => {
-        if (this.alive && seq === this.seq) {
-          this.loadErr = e instanceof Error ? e.message : String(e);
-          this.svc.fail(this.loadErr);
-        }
+        if (this.alive && seq === this.seq) this.loadError.set(e instanceof Error ? e.message : String(e));
       })
       .finally(() => {
         if (!this.alive) return;
@@ -845,7 +844,8 @@ export class GitViewComponent implements OnDestroy {
   }
 
   /** A new action starts: drop a stale error, but leave an ok note (Undo) alone. */
-  private loadErr = '';
+  /** The last refresh failed (a poll or a reload); shown in the pane, never in the strip. */
+  protected readonly loadError = signal('');
 
   private clearErr(): void {
     if (this.svc.note()?.kind === 'err') this.svc.dismiss();

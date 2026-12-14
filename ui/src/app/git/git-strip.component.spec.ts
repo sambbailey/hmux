@@ -67,6 +67,24 @@ describe('GitStripComponent', () => {
     expect(svc.note()).toBeNull();
   });
 
+  it('keeps its row when empty so nothing shifts', () => {
+    const { svc, el, flush } = setup();
+    expect(el.querySelector('.strip')).not.toBeNull();
+    svc.say('x');
+    flush();
+    svc.dismiss();
+    flush();
+    expect(el.querySelector('.strip')).not.toBeNull();
+  });
+
+  it('a sticky note outlives NOTE_MS until dismissed', () => {
+    const { svc, text, flush } = setup();
+    svc.say('Undid abc. Redo?', undefined, true);
+    vi.advanceTimersByTime(NOTE_MS * 5);
+    flush();
+    expect(text()).toContain('Undid abc.');
+  });
+
   it('hide clears the note', () => {
     const { svc } = setup();
     svc.fail('boom');

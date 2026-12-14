@@ -71,6 +71,17 @@ async function setup(opts: { dirty?: boolean; graph?: GraphDto | null } = {}) {
 }
 
 describe('GitViewComponent', () => {
+  it('a failed load shows in the pane, not the strip', async () => {
+    const { f, el, api, svc } = await setup();
+    api.gitGraph.mockRejectedValue(new Error('bad repo'));
+    f.componentInstance['graph'].set(null);
+    svc.say('Pulled 1 commit.');
+    await f.componentInstance['reload']();
+    await flush(f);
+    expect(el.querySelector('section.main .empty.err')!.textContent).toContain('bad repo');
+    expect(svc.note()?.text).toBe('Pulled 1 commit.');
+  });
+
   it('lists every commit with a graph, refs and ticket numbers', async () => {
     const { el } = await setup();
     const rows = [...el.querySelectorAll('.crow:not(.working)')];
@@ -320,7 +331,7 @@ describe('GitViewComponent', () => {
     (el.querySelector('hmx-git-strip .act') as HTMLButtonElement).click();
     await flush(f);
     expect(api.gitRestoreBranch).toHaveBeenCalledWith('w1', 'feature/x', H(9));
-    expect(el.querySelector('hmx-git-strip .strip')).toBeNull();
+    expect(el.querySelector('hmx-git-strip .msg')).toBeNull();
   });
 
   it('Cancel closes the modal without deleting', async () => {

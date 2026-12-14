@@ -39,11 +39,11 @@ export class GitViewService {
   readonly note = signal<GitNote | null>(null);
   private noteTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** A result; clears itself after NOTE_MS unless replaced. */
-  say(text: string, action?: GitNote['action']): void {
+  /** A result; clears itself after NOTE_MS unless replaced (`sticky` stays until replaced or dismissed). */
+  say(text: string, action?: GitNote['action'], sticky = false): void {
     this.clearTimer();
     this.note.set({ text, kind: 'ok', action });
-    this.noteTimer = setTimeout(() => this.dismiss(), NOTE_MS);
+    if (!sticky) this.noteTimer = setTimeout(() => this.dismiss(), NOTE_MS);
   }
 
   /** An error; stays until dismissed or replaced. */
@@ -67,7 +67,7 @@ export class GitViewService {
     const u = this.undone();
     if (!u) return;
     const n = u.paths.length;
-    this.say(`Undid ${u.short}. ${n} ${n === 1 ? 'file' : 'files'} back to uncommitted.`, { label: 'Redo', run: () => void this.redo(ws) });
+    this.say(`Undid ${u.short}. ${n} ${n === 1 ? 'file' : 'files'} back to uncommitted.`, { label: 'Redo', run: () => void this.redo(ws) }, true);
   }
 
   /** Take a commit back again (Redo after an undo); views reload after. */
