@@ -56,7 +56,7 @@ import { PlanDialogComponent } from './board/plan-dialog.component';
 import { TicketPageComponent } from './board/ticket-page.component';
 import { TicketTabsService } from './board/ticket-tabs.service';
 import { DEFAULT_SETTINGS, uiTextScale } from './settings';
-import { applyTheme, mirrorTheme, readStoredTheme, resolveTheme, systemPrefersDark, watchSystemDark, type ResolvedTheme, type ThemeId } from './theme';
+import { DEFAULT_PAIR, applyTheme, mirrorPair, mirrorTheme, readStoredPair, readStoredTheme, resolveTheme, systemPrefersDark, watchSystemDark, type ResolvedTheme, type ThemeId, type ThemePair } from './theme';
 import { NotificationsComponent } from './notifications.component';
 import { NotificationCenter } from './notifications.service';
 import { Toasts, type AgentToast } from './toasts.service';
@@ -195,15 +195,20 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Wall clock for the running timers; ticks each second only while one is shown. */
   readonly now = signal(Date.now());
   /** Starts on the mirrored theme (not Dark) so the first settings-less frame keeps the pre-boot theme. */
-  readonly settings = signal<SettingsDto>({ ...DEFAULT_SETTINGS, theme: readStoredTheme() });
+  readonly settings = signal<SettingsDto>({ ...DEFAULT_SETTINGS, theme: readStoredTheme(), ...pairSettings(readStoredPair()) });
   /** macOS is in dark appearance (live; drives the `system` theme). */
   private readonly systemDark = signal(systemPrefersDark());
   /** A theme being previewed in Settings' picker (not saved); null = show the saved one. */
   protected readonly themePreview = signal<ThemeId | null>(null);
   /** The theme the window and terminals render: preview, else saved, `system` resolved. */
   protected readonly resolvedTheme = computed<ResolvedTheme>(() =>
-    resolveTheme((this.settingsOpen() ? this.themePreview() : null) ?? this.settings().theme, this.systemDark()),
+    resolveTheme((this.settingsOpen() ? this.themePreview() : null) ?? this.settings().theme, this.systemDark(), this.themePair()),
   );
+  /** The dark/light themes `system` switches between (saved settings, defaults when absent). */
+  private readonly themePair = computed<ThemePair>(() => ({
+    dark: this.settings().themeDark ?? DEFAULT_PAIR.dark,
+    light: this.settings().themeLight ?? DEFAULT_PAIR.light,
+  }));
   /** Claude plan usage (title-bar meter); null until any was observed. */
   readonly usage = signal<UsageDto | null>(null);
   /** Usage poll state for the card's footer. */
@@ -363,6 +368,7 @@ export class AppComponent implements OnInit, OnDestroy {
     effect(() => applyTheme(this.resolvedTheme()));
     // The saved setting (never a preview) is mirrored for the next launch's pre-boot apply.
     effect(() => mirrorTheme(this.settings().theme));
+    effect(() => mirrorPair(this.themePair()));
     // macOS appearance: follow live; tell the backend so new Claude Code tabs launch matching.
     const stopWatching = watchSystemDark((dark) => this.systemDark.set(dark));
     this.unlisteners.push(stopWatching);
@@ -1797,4 +1803,9 @@ export class AppComponent implements OnInit, OnDestroy {
     );
     if (this.selectedId() === agentId) this.select(ws.id === this.removingWs ? null : focusNext);
   }
+}
+
+/** A mirrored System pair as settings fields. */
+function pairSettings(p: ThemePair): Pick<SettingsDto, 'themeDark' | 'themeLight'> {
+  return { themeDark: p.dark, themeLight: p.light };
 }

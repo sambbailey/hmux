@@ -1,6 +1,6 @@
 import type { SettingsDto } from './api.service';
 import { effortByValue } from './effort';
-import { isTheme } from './theme';
+import { THEMES, isTheme, isThemeOfKind } from './theme';
 import { DEFAULT_MODEL, modelByValue, validModelValue } from './model';
 
 /** Limits match the backend (hmux-core `settings.rs` `validate`). */
@@ -40,6 +40,8 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   autoCompactThreshold: 90,
   useDefaultSettings: true,
   theme: 'dark',
+  themeDark: 'dark',
+  themeLight: 'light',
 };
 
 /** Why the settings would be rejected, or null when they are valid. Never clamps. */
@@ -47,7 +49,9 @@ export function validateSettings(s: SettingsDto): string | null {
   if (!Number.isInteger(s.fontSize) || s.fontSize < FONT_MIN || s.fontSize > FONT_MAX) {
     return `Font size must be a whole number from ${FONT_MIN} to ${FONT_MAX}.`;
   }
-  if (!isTheme(s.theme)) return 'Theme must be System, Dark, Light or Nord.';
+  if (!isTheme(s.theme)) return `Theme must be one of ${THEMES.map((t) => t.label).join(', ')}.`;
+  if (s.themeDark !== undefined && !isThemeOfKind(s.themeDark, 'dark')) return 'System dark theme must be a dark theme.';
+  if (s.themeLight !== undefined && !isThemeOfKind(s.themeLight, 'light')) return 'System light theme must be a light theme.';
   if (s.defaultModel != null && (s.defaultModel === DEFAULT_MODEL || !validModelValue(s.defaultModel))) {
     return 'Default model must be one of the listed models.';
   }

@@ -1,15 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { TERMINAL_THEMES, contrast } from './terminal-themes';
+import { THEMES, type ResolvedTheme } from './theme';
+
+const IDS = THEMES.filter((t) => t.kind !== 'auto').map((t) => t.id as ResolvedTheme);
+/** Each theme's --pane-bg in styles.css (also the backend THEMES bg). */
+const PANE_BG: Record<ResolvedTheme, string> = {
+  dark: '#0a0a0b', light: '#ffffff', nord: '#2e3440', 'tokyo-night': '#1a1b26', mocha: '#1e1e2e',
+  gruvbox: '#282828', 'rose-pine': '#191724', latte: '#eff1f5', 'solarized-light': '#fdf6e3',
+};
+const paneBg = (id: ResolvedTheme) => PANE_BG[id];
 
 describe('terminal themes', () => {
-  it('each terminal background equals the theme pane colour', () => {
-    expect(TERMINAL_THEMES.dark.background).toBe('#0a0a0b');
-    expect(TERMINAL_THEMES.light.background).toBe('#ffffff');
-    expect(TERMINAL_THEMES.nord.background).toBe('#2e3440');
+  it('every theme has a palette whose background equals its --pane-bg', () => {
+    for (const id of IDS) {
+      expect(TERMINAL_THEMES[id], id).toBeDefined();
+      expect(TERMINAL_THEMES[id].background, id).toBe(paneBg(id));
+    }
   });
 
-  it('ANSI text colours meet 4.5:1 on Light and Nord', () => {
-    for (const id of ['light', 'nord'] as const) {
+  it('ANSI text colours meet 4.5:1 on every theme but Dark', () => {
+    for (const id of IDS.filter((i) => i !== 'dark')) {
       const t = TERMINAL_THEMES[id];
       for (const k of [
         'foreground', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
@@ -21,7 +31,7 @@ describe('terminal themes', () => {
   });
 
   it('every theme defines the full ANSI set', () => {
-    for (const id of ['dark', 'light', 'nord'] as const) {
+    for (const id of IDS) {
       for (const k of ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white', 'brightBlack', 'brightWhite'] as const) {
         expect(TERMINAL_THEMES[id][k], `${id}.${k}`).toMatch(/^#[0-9a-f]{6}$/i);
       }

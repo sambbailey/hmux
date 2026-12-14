@@ -2,7 +2,7 @@ import { Injectable } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { FileDropEvent } from './drop';
-import type { ThemeId } from './theme';
+import type { ResolvedTheme, ThemeId } from './theme';
 import { ask, open } from '@tauri-apps/plugin-dialog';
 import { PtyHandle, Transport } from './transport';
 import { TauriTransport } from './transport-tauri';
@@ -434,8 +434,12 @@ export interface SettingsDto {
   autoCompactThreshold?: number;
   /** Claude tabs load your Claude Code settings, plugins, skills, hooks and CLAUDE.md, and start with its model, effort and mode. */
   useDefaultSettings?: boolean;
-  /** UI theme; `system` follows macOS (resolves to dark or light). */
+  /** UI theme; `system` follows macOS between `themeDark` and `themeLight`. */
   theme: ThemeId;
+  /** The dark theme System uses (default `dark`). */
+  themeDark?: ResolvedTheme;
+  /** The light theme System uses (default `light`). */
+  themeLight?: ResolvedTheme;
 }
 /** A model `cursor-agent models` offers. */
 export interface CursorModelDto {

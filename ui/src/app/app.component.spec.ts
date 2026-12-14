@@ -1703,6 +1703,7 @@ describe('AppComponent', () => {
     const paneTheme = (f: any) => f.debugElement.query((d: any) => d.name === 'hmx-terminal-pane')!.componentInstance.theme();
     afterEach(() => {
       localStorage.removeItem('hmux.theme');
+      localStorage.removeItem('hmux.themePair');
       delete document.documentElement.dataset['theme'];
       vi.unstubAllGlobals();
     });
@@ -1745,6 +1746,26 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
+    it('system resolves through the saved dark/light pair and mirrors it', async () => {
+      let dark = true;
+      let on: ((e: { matches: boolean }) => void) | undefined;
+      vi.stubGlobal('matchMedia', (q: string) => ({
+        matches: dark, media: q,
+        addEventListener: (_: string, cb: (e: { matches: boolean }) => void) => (on = cb),
+        removeEventListener: () => {},
+      }));
+      setup(twoAgents, { getSettings: async () => ({ ...S('system'), themeDark: 'mocha', themeLight: 'latte' }) });
+      const f = await render();
+      expect(dataTheme()).toBe('mocha');
+      expect(paneTheme(f)).toBe('mocha');
+      expect(JSON.parse(localStorage.getItem('hmux.themePair')!)).toEqual({ dark: 'mocha', light: 'latte' });
+      dark = false;
+      on!({ matches: false });
+      await settle(f);
+      expect(dataTheme()).toBe('latte');
+      f.destroy();
+    });
+
     it('a previewed theme applies to the window and terminals without saving; closing restores the saved one', async () => {
       const h = setup(twoAgents, { getSettings: async () => S('dark') });
       const f = await render();
@@ -1757,8 +1778,8 @@ describe('AppComponent', () => {
       const panel = el(f).querySelector<HTMLElement>('hmx-select .panel')!;
       panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
       await settle(f);
-      expect(dataTheme()).toBe('nord');
-      expect(paneTheme(f)).toBe('nord');
+      expect(dataTheme()).toBe('solarized-light');
+      expect(paneTheme(f)).toBe('solarized-light');
       expect(localStorage.getItem('hmux.theme')).toBe('dark');
       expect(h.api.updateSettings).not.toHaveBeenCalled();
       panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));

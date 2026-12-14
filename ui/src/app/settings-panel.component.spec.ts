@@ -1,3 +1,4 @@
+import { THEMES } from './theme';
 import { vi } from 'vitest';
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
@@ -264,7 +265,7 @@ describe('SettingsPanelComponent', () => {
     await nav(f, 'Appearance');
     q('hmx-select button[aria-label="Theme"]').click();
     await settle(f);
-    expect(Array.from(el.querySelectorAll('.panel .row .label')).map((o) => o.textContent)).toEqual(['System', 'Dark', 'Light', 'Nord']);
+    expect(Array.from(el.querySelectorAll('.panel .row .label')).map((o) => o.textContent)).toEqual(THEMES.map((t) => t.label));
   }
   const themeKey = async (f: any, el: HTMLElement, k: string) => {
     el.querySelector<HTMLElement>('hmx-select .panel')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
