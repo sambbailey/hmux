@@ -34,7 +34,7 @@ import { GitViewService } from './git-view.service';
         @if (!shown().length && !typed()) {
           <div class="none">No branches</div>
         } @else if (!shown().length) {
-          <button type="button" class="opt create" (click)="create()" >
+          <button type="button" class="opt create" (click)="create()">
             <span class="nm">Create branch "{{ typed() }}"</span><span class="kb mono">⌘↩</span>
           </button>
         }

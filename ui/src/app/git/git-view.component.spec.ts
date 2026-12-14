@@ -174,7 +174,7 @@ describe('GitViewComponent', () => {
     });
 
     it('log shows skeleton rows while loading', async () => {
-      const { f, el, api } = await setup();
+      const { api } = await setup();
       const f2 = TestBed.createComponent(GitViewComponent);
       api.gitGraph.mockImplementation(() => new Promise(() => {}));
       f2.componentRef.setInput('workspaceId', 'w2');
@@ -182,7 +182,6 @@ describe('GitViewComponent', () => {
       const e2 = f2.nativeElement as HTMLElement;
       expect(e2.querySelectorAll('.skel .sk').length).toBe(8);
       expect(e2.querySelector('section.main')!.textContent).not.toContain('Loading');
-      void f; void el;
     });
 
     it('the detail says Loading… only after 300 ms', async () => {

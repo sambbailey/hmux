@@ -192,24 +192,33 @@ describe('GitChangesComponent', () => {
 
   it('clean tree hides the commit form and says Nothing to commit above the Last row', async () => {
     lastCommit = last();
-    const { fixture, q, settle } = setup(status({ files: [] }));
+    const { q, settle } = setup(status({ files: [] }));
     await settle();
     expect(q('.msg')).toBeNull();
     expect(q('.split')).toBeNull();
     const clean = q('.clean')!;
     expect(clean.textContent).toBe('Nothing to commit');
     expect(clean.compareDocumentPosition(q('.last')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    void fixture;
   });
 
-  it('a failing reload after an undo from the bar is quiet and inline', async () => {
-    const { api, q, settle } = setup();
+  it('a failed first load shows the error, not Nothing to commit', async () => {
+    const { api, q, settle, fixture } = setup(null);
+    api.gitStatus.mockRejectedValue(new Error('status boom'));
+    await fixture.componentInstance.reload();
     await settle();
-    api.gitStatus.mockRejectedValueOnce(new Error('status boom'));
-    TestBed.inject(GitViewService).undone.set({ message: 'm', paths: ['b.ts'], hash: 'h9', short: 'h9' });
-    await settle();
+    expect(q('.clean')).toBeNull();
     expect(q('.note.err')!.textContent).toContain('status boom');
-    expect(TestBed.inject(GitViewService).note()).toBeNull();
+  });
+
+  it('clean tree: Amend last brings the form back with the last message, and amends with no paths', async () => {
+    lastCommit = last();
+    const { api, q, settle, click, type } = setup(status({ files: [] }));
+    await settle();
+    await click('.last .link:not([title^="Take"])');
+    expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: last one');
+    await type('feat: reworded');
+    await click('.split .main');
+    expect(api.gitAmend).toHaveBeenCalledWith('w1', [], 'feat: reworded');
   });
 
   it('shows the last commit with Undo, and Undo then Redo round-trips', async () => {

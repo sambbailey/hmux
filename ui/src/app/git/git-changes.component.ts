@@ -137,6 +137,9 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
       @if (!redoShown() && last(); as l) {
         <div class="last">
           <span class="t" [title]="l.message">Last: {{ l.subject }} · <span class="mono">{{ l.short }}</span> · {{ l.pushed ? 'pushed' : when(l.timeSecs) }}</span>
+          @if (clean() && canAmendLast()) {
+            <button type="button" class="link" title="Change the last commit's message" (click)="pickMode('amend')">Amend last</button>
+          }
           @if (l.undoable) {
             <button type="button" class="link" [disabled]="!!svc.busy()" title="Take this commit back; its changes stay in your files" (click)="undo()">Undo</button>
           }
@@ -214,7 +217,7 @@ export class GitChangesComponent implements OnDestroy {
   /** Loading… shows only after 300 ms. */
   protected readonly slow = signal(false);
   /** Loaded with nothing changed (and no amend under way): no message box or Commit. */
-  protected readonly clean = computed(() => this.loaded() && !this.files().length && !this.amending());
+  protected readonly clean = computed(() => this.loaded() && !!this.status() && !this.loadError() && !this.files().length && !this.amending());
   protected readonly status = signal<GitStatusDto | null>(null);
   protected readonly selection = signal<Set<string>>(new Set());
   protected readonly diffPath = signal<string | null>(null);
@@ -305,15 +308,10 @@ export class GitChangesComponent implements OnDestroy {
         if (!this.message().trim()) this.message.set(u.message);
         this.mode.set('commit');
         // Like the pane's own Undo: reload (`known` is stale), then re-check the undone files.
-        this.reload().then(
-          () => {
-            if (!this.alive) return;
-            this.selection.update((cur) => new Set([...cur, ...u.paths.filter((p) => this.known.has(p))]));
-          },
-          (e: unknown) => {
-            if (this.alive) this.loadError.set(errText(e));
-          },
-        );
+        void this.reload().then(() => {
+          if (!this.alive) return;
+          this.selection.update((cur) => new Set([...cur, ...u.paths.filter((p) => this.known.has(p))]));
+        });
       });
     });
     queueMicrotask(() => {
