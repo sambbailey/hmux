@@ -870,6 +870,117 @@ describe('GitSidebarComponent (through the view)', () => {
     });
   });
 
+  describe('switching by double-click, Enter and remote rows', () => {
+    const dbl = (el: HTMLElement, name: string) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    const enter = (el: HTMLElement, name: string) => row(el, name).querySelector('.br')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    const remote = (): GraphDto => ({ ...withFeature(), branches: [...withFeature().branches, { name: 'origin/feat/x', hash: H(1), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }] });
+
+    it('double-click a local branch switches to it', async () => {
+      const { f, el, api, svc } = await setup({ graph: withFeature() });
+      dbl(el, 'feature/x');
+      await flush(f);
+      expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'feature/x', false);
+      expect(svc.note()).toMatchObject({ kind: 'ok', text: 'Switched to feature/x.' });
+    });
+
+    it('double-click the current branch does nothing', async () => {
+      const { f, el, api } = await setup({ graph: withFeature() });
+      dbl(el, 'master');
+      await flush(f);
+      expect(api.gitSwitchBranch).not.toHaveBeenCalled();
+    });
+
+    it('double-click does not leave a multi-select', async () => {
+      const { f, el, api } = await setup({ graph: many() });
+      tick(el, 'done/a', { ctrlKey: true });
+      tick(el, 'done/b', { ctrlKey: true });
+      f.detectChanges();
+      expect(el.querySelectorAll('.br.picked').length).toBe(2);
+      dbl(el, 'done/b');
+      await flush(f);
+      expect(el.querySelector('.br.picked')).toBeNull();
+      expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'done/b', false);
+    });
+
+    it('Enter on a focused row switches, and does not also select it', async () => {
+      const { f, el, api } = await setup({ graph: withFeature() });
+      enter(el, 'feature/x');
+      await flush(f);
+      expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'feature/x', false);
+    });
+
+    it('double-click origin/feat/x switches to feat/x', async () => {
+      const { f, el, api } = await setup({ graph: remote() });
+      expand(el);
+      f.detectChanges();
+      dbl(el, 'origin/feat/x');
+      await flush(f);
+      expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'feat/x', false);
+    });
+
+    it('Enter on a remote row switches to its local name', async () => {
+      const { f, el, api } = await setup({ graph: remote() });
+      expand(el);
+      f.detectChanges();
+      enter(el, 'origin/feat/x');
+      await flush(f);
+      expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'feat/x', false);
+    });
+
+    it('the row dims while switching', async () => {
+      const { f, el, api } = await setup({ graph: withFeature() });
+      let release!: () => void;
+      api.gitSwitchBranch.mockImplementationOnce(() => new Promise<undefined>((r) => (release = () => r(undefined))));
+      dbl(el, 'feature/x');
+      f.detectChanges();
+      expect(row(el, 'feature/x').querySelector('.br')!.classList).toContain('busy');
+      release();
+      await flush(f);
+      expect(row(el, 'feature/x').querySelector('.br')!.classList).not.toContain('busy');
+    });
+
+    it('a refusal shows in the strip and keeps the view', async () => {
+      const { f, el, api, svc } = await setup({ graph: withFeature() });
+      api.gitSwitchBranch.mockRejectedValueOnce(new Error('error: local changes would be overwritten'));
+      dbl(el, 'feature/x');
+      await flush(f);
+      expect(svc.note()).toMatchObject({ kind: 'err', text: 'error: local changes would be overwritten' });
+      expect(el.querySelector('.branches')).toBeTruthy();
+      expect(el.querySelector('hmx-git-strip')).toBeTruthy();
+    });
+  });
+
+  describe('a pending stash drop', () => {
+    it('is cleared when the stash leaves the list', async () => {
+      const { f, el, api, svc } = await setup({ stashes: STASHES });
+      svc.dropAsk.set(STASHES[0]);
+      f.detectChanges();
+      expect(el.querySelector('hmx-confirm-dialog')).toBeTruthy();
+      api.gitStashList.mockResolvedValue([STASHES[1]]);
+      svc.tick.update((n) => n + 1);
+      await flush(f);
+      expect(svc.dropAsk()).toBeNull();
+      expect(el.querySelector('hmx-confirm-dialog')).toBeNull();
+    });
+
+    it('is cleared when the workspace changes', async () => {
+      const { f, svc } = await setup({ stashes: STASHES });
+      svc.dropAsk.set(STASHES[0]);
+      f.componentRef.setInput('workspaceId', 'w2');
+      f.detectChanges();
+      await flush(f);
+      expect(svc.dropAsk()).toBeNull();
+    });
+
+    it('stays while its stash is still listed', async () => {
+      const { f, svc } = await setup({ stashes: STASHES });
+      svc.dropAsk.set(STASHES[0]);
+      svc.tick.update((n) => n + 1);
+      await flush(f);
+      expect(svc.dropAsk()).toEqual(STASHES[0]);
+    });
+  });
+
   it('a merged ticket branch is dimmed and says so in its title', async () => {
     const g: GraphDto = { ...GRAPH, branches: GRAPH.branches.map((b) => (b.name === 'hmux/t-35-prefetch' ? { ...b, ahead: 0 } : b)) };
     const { el } = await setup({ graph: g });

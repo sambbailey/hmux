@@ -63,7 +63,7 @@ type Section = 'local' | 'remote' | 'tags' | 'stashes';
               @if (renaming() === b.name) {
                 <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="b.name" (keydown.enter)="commitRename(b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
               } @else {
-                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [class.picked]="picked().has(b.name)" [class.merged]="isMerged(b)" [title]="rowTitle(b)" (click)="onBranchClick(b, $event)" (contextmenu)="onBranchContext(b, $event)">
+                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [class.picked]="picked().has(b.name)" [class.merged]="isMerged(b)" [class.busy]="switching() === b.name" [title]="rowTitle(b)" (click)="onBranchClick(b, $event)" (dblclick)="onBranchOpen(b.name, b)" (keydown.enter)="onBranchEnter(b.name, b, $event)" (contextmenu)="onBranchContext(b, $event)">
                   <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="branchColor(b)" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
                   <span class="bn">{{ b.name }}</span>
                   @if (b.current) { <span class="cur">HEAD</span> }
@@ -77,7 +77,7 @@ type Section = 'local' | 'remote' | 'tags' | 'stashes';
               @if (renaming() === tb.b.name) {
                 <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="tb.b.name" (keydown.enter)="commitRename(tb.b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
               } @else {
-                <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [class.picked]="picked().has(tb.b.name)" [class.merged]="isMerged(tb.b)" [title]="ticketTitle(tb)" (click)="onBranchClick(tb.b, $event)" (contextmenu)="onBranchContext(tb.b, $event)">
+                <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [class.picked]="picked().has(tb.b.name)" [class.merged]="isMerged(tb.b)" [class.busy]="switching() === tb.b.name" [title]="ticketTitle(tb)" (click)="onBranchClick(tb.b, $event)" (dblclick)="onBranchOpen(tb.b.name, tb.b)" (keydown.enter)="onBranchEnter(tb.b.name, tb.b, $event)" (contextmenu)="onBranchContext(tb.b, $event)">
                   <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="branchColor(tb.b)" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
                   <span class="bn">T-{{ tb.t.id }}</span>
                   <span class="bs">{{ state(tb.t) }}</span>
@@ -99,7 +99,7 @@ type Section = 'local' | 'remote' | 'tags' | 'stashes';
           @if (open('remote')) {
             @for (b of shownRemote(); track b.name) {
               <div class="brw">
-                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch.emit(b)" (contextmenu)="onRemoteContext(b, $event)">
+                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [class.busy]="switching() === localName(b)" [title]="b.name" (click)="pickBranch.emit(b)" (dblclick)="onBranchOpen(localName(b))" (keydown.enter)="onBranchEnter(localName(b), null, $event)" (contextmenu)="onRemoteContext(b, $event)">
                   <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="'var(--text-3)'" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
                   <span class="bn">{{ b.name }}</span>
                 </button>
@@ -194,6 +194,7 @@ type Section = 'local' | 'remote' | 'tags' | 'stashes';
     .mi.danger { color: var(--danger); }
     .msep { height: 1px; margin: 4px 6px; background: var(--hairline); }
     .br.merged { color: var(--text-3); }
+    .br.busy { opacity: 0.5; }
     .bren-in { flex: 1; min-width: 0; height: 26px; margin: 0 2px; padding: 0 8px; border: 1px solid var(--focus-border); border-radius: 6px; background: var(--input-bg); color: var(--text); font-size: calc(12px * var(--text-scale, 1)); }
     .bbtn { min-height: 24px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-2); font-size: calc(11.5px * var(--text-scale, 1)); }
     .bbtn:hover:not(:disabled) { background: var(--button-hover); color: var(--text); }
@@ -245,13 +246,19 @@ export class GitSidebarComponent implements OnDestroy {
   private alive = true;
 
   private stashSeq = 0;
+  private stashWs: string | null = null;
 
   constructor() {
     // Load the stashes on open, per workspace, and after any git change. A failed load keeps the last list, quietly.
     effect(() => {
       const ws = this.workspaceId();
       this.svc.tick();
-      untracked(() => void this.loadStashes(ws));
+      untracked(() => {
+        // A drop confirm belongs to one workspace's stash.
+        if (this.stashWs !== null && this.stashWs !== ws) this.svc.dropAsk.set(null);
+        this.stashWs = ws;
+        void this.loadStashes(ws);
+      });
     });
   }
 
@@ -263,7 +270,12 @@ export class GitSidebarComponent implements OnDestroy {
     const seq = ++this.stashSeq;
     try {
       const list = await this.api.gitStashList(ws);
-      if (this.alive && seq === this.stashSeq) this.svc.stashes.set(list);
+      if (this.alive && seq === this.stashSeq) {
+        this.svc.stashes.set(list);
+        // The stash a drop confirm waits on is gone: confirming would drop a stale hash.
+        const ask = this.svc.dropAsk();
+        if (ask && !list.some((s) => s.hash === ask.hash)) this.svc.dropAsk.set(null);
+      }
     } catch {
       // Background load: stay quiet.
     }
@@ -475,10 +487,38 @@ export class GitSidebarComponent implements OnDestroy {
     this.requestDelete(names, names.some((n) => this.ticketByBranch().has(n)));
   }
 
+  /** The local branch being switched to (its row dims). */
+  protected readonly switching = signal<string | null>(null);
+
   private async switchTo(name: string, create = false): Promise<void> {
     if (this.svc.busy()) return;
-    await this.svc.switchBranch(this.workspaceId(), name, create);
+    this.switching.set(name);
+    try {
+      await this.svc.switchBranch(this.workspaceId(), name, create);
+    } finally {
+      if (this.alive) this.switching.set(null);
+    }
     if (this.alive) this.changed.emit();
+  }
+
+  /** `origin/feat/x` → `feat/x`: git's DWIM makes the tracking branch, or switches to the existing local. */
+  protected localName(b: BranchDto): string {
+    return b.name.slice(b.name.indexOf('/') + 1);
+  }
+
+  /** Double-click: switch to `name` (the row may be the current branch: nothing to do) and drop any multi-select. */
+  protected onBranchOpen(name: string, b?: BranchDto): void {
+    this.menu.set(null);
+    this.picked.set(this.emptySet);
+    this.anchor = null;
+    if (b?.current) return;
+    void this.switchTo(name);
+  }
+
+  /** Enter on a focused row switches; the preventDefault stops the button's own click (a select). */
+  protected onBranchEnter(name: string, b: BranchDto | null, e: Event): void {
+    e.preventDefault();
+    this.onBranchOpen(name, b ?? undefined);
   }
 
   protected confirmTitle(): string {
