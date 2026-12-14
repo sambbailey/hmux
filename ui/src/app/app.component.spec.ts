@@ -2513,6 +2513,33 @@ describe('AppComponent', () => {
     expect(rows(f).length).toBe(0);
   });
 
+  it('removing_a_tab_never_selects_a_hidden_planner', async () => {
+    // A ticket's planning chat has no tab; landing on it shows a chat with an empty strip.
+    const h = setup({
+      workspaces: [
+        {
+          groups: [],
+          id: 'w1',
+          name: 'One',
+          path: '/1',
+          agents: [
+            { id: 'a1', name: 'agent 1', status: 'running' },
+            { id: 'pl', name: 'Plan T-9', status: 'idle', planOf: 'T-9' } as any,
+            { id: 'a2', name: 'agent 2', status: 'running' },
+          ],
+        },
+      ],
+    });
+    const f = await render();
+    f.componentInstance.select('a1');
+    h['removed']({ agentId: 'a1' });
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a2');
+    h['removed']({ agentId: 'a2' });
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBeNull();
+  });
+
   it('removing_unselected_agent_keeps_selection', async () => {
     const h = setup(twoAgents);
     const f = await render();

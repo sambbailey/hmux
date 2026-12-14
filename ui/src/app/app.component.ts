@@ -1766,14 +1766,19 @@ export class AppComponent implements OnInit, OnDestroy {
     this.selectedId.set(this.store.agentFor(next?.id ?? null));
   }
 
-  /** Remove an agent row; if it was selected, select the next (else previous, else none) in its workspace. */
+  /** Remove an agent row; if it was selected, select the next tab (else previous, else none) in its workspace. */
   private dropAgent(agentId: string): void {
     this.bg.forget(agentId);
     this.notifications.forgetAgent(agentId);
     const ws = this.store.workspaceOf(agentId);
     if (!ws) return;
-    const i = ws.agents.findIndex((a) => a.id === agentId);
-    const next = ws.agents[i + 1] ?? ws.agents[i - 1] ?? null;
+    // Only tabs are candidates: landing on a planner, subagent or reviewer
+    // would show a chat with no tab in the strip.
+    const tabs = topLevel(ws.agents);
+    const i = tabs.findIndex((a) => a.id === agentId);
+    const gone = ws.agents.find((a) => a.id === agentId);
+    const lead = gone?.parentId ?? gone?.reviewOf;
+    const next = i >= 0 ? (tabs[i + 1] ?? tabs[i - 1] ?? null) : (tabs.find((a) => a.id === lead) ?? tabs[0] ?? null);
     this.store.forgetLastAgent(ws.id, agentId);
     if (this.editingId() === agentId) this.editingId.set(null);
     // A grouped leaf hands focus to its neighbour in the group, chosen from
