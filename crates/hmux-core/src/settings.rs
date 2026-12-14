@@ -37,9 +37,73 @@ pub const DEFAULT_AGENT_FOLDERS: &str = "same";
 pub const DEFAULT_AUTO_COMPACT_THRESHOLD: u8 = 90;
 pub const MIN_AUTO_COMPACT_THRESHOLD: u8 = 50;
 pub const MAX_AUTO_COMPACT_THRESHOLD: u8 = 95;
-/// UI themes. `system` follows the OS and resolves to dark or light in the UI.
-pub const THEMES: [&str; 4] = ["system", "dark", "light", "nord"];
+/// A built-in theme: its id, whether it is dark, and its window background
+/// (keep `bg` in sync with `--pane-bg` in ui/src/styles.css).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeInfo {
+    pub id: &'static str,
+    pub dark: bool,
+    pub bg: (u8, u8, u8),
+}
+
+/// Built-in themes, picker order. The `theme` setting is one of these ids or
+/// `system`, which follows the OS between [`Settings::theme_dark`] and
+/// [`Settings::theme_light`].
+pub const THEMES: [ThemeInfo; 9] = [
+    ThemeInfo {
+        id: "dark",
+        dark: true,
+        bg: (0x0a, 0x0a, 0x0b),
+    },
+    ThemeInfo {
+        id: "light",
+        dark: false,
+        bg: (0xff, 0xff, 0xff),
+    },
+    ThemeInfo {
+        id: "nord",
+        dark: true,
+        bg: (0x2e, 0x34, 0x40),
+    },
+    ThemeInfo {
+        id: "tokyo-night",
+        dark: true,
+        bg: (0x1a, 0x1b, 0x26),
+    },
+    ThemeInfo {
+        id: "mocha",
+        dark: true,
+        bg: (0x1e, 0x1e, 0x2e),
+    },
+    ThemeInfo {
+        id: "gruvbox",
+        dark: true,
+        bg: (0x28, 0x28, 0x28),
+    },
+    ThemeInfo {
+        id: "rose-pine",
+        dark: true,
+        bg: (0x19, 0x17, 0x24),
+    },
+    ThemeInfo {
+        id: "latte",
+        dark: false,
+        bg: (0xef, 0xf1, 0xf5),
+    },
+    ThemeInfo {
+        id: "solarized-light",
+        dark: false,
+        bg: (0xfd, 0xf6, 0xe3),
+    },
+];
 pub const DEFAULT_THEME: &str = "dark";
+pub const DEFAULT_THEME_DARK: &str = "dark";
+pub const DEFAULT_THEME_LIGHT: &str = "light";
+
+/// The built-in theme `id` (not `system`).
+pub fn theme_info(id: &str) -> Option<&'static ThemeInfo> {
+    THEMES.iter().find(|t| t.id == id)
+}
 /// Max length (in characters) of a remembered model/effort value.
 pub const MAX_PICK_LEN: usize = 100;
 
@@ -99,8 +163,12 @@ pub struct Settings {
     /// hooks and CLAUDE.md, and start with Claude Code's own model, effort and
     /// mode instead of hmux's remembered picks.
     pub use_default_settings: bool,
-    /// UI theme, one of [`THEMES`].
+    /// UI theme: a [`THEMES`] id or `system`.
     pub theme: String,
+    /// The dark theme `system` uses when the OS is dark.
+    pub theme_dark: String,
+    /// The light theme `system` uses when the OS is light.
+    pub theme_light: String,
 }
 
 impl Default for Settings {
@@ -126,6 +194,8 @@ impl Default for Settings {
             auto_compact_threshold: DEFAULT_AUTO_COMPACT_THRESHOLD,
             use_default_settings: true,
             theme: DEFAULT_THEME.into(),
+            theme_dark: DEFAULT_THEME_DARK.into(),
+            theme_light: DEFAULT_THEME_LIGHT.into(),
         }
     }
 }
@@ -185,10 +255,22 @@ fn check_cursor_model(m: Option<&str>) -> anyhow::Result<()> {
 }
 
 fn check_theme(t: &str) -> anyhow::Result<()> {
-    if !THEMES.contains(&t) {
+    if t != "system" && theme_info(t).is_none() {
         return Err(anyhow!("unknown theme {t}"));
     }
     Ok(())
+}
+
+/// `t` is a built-in theme of the given kind (for System's pair).
+fn check_theme_kind(t: &str, dark: bool) -> anyhow::Result<()> {
+    match theme_info(t) {
+        Some(i) if i.dark == dark => Ok(()),
+        _ => Err(anyhow!(
+            "System's {} theme must be a {} theme, not {t}",
+            if dark { "dark" } else { "light" },
+            if dark { "dark" } else { "light" }
+        )),
+    }
 }
 
 fn check_agent_folders(m: &str) -> anyhow::Result<()> {
@@ -224,6 +306,16 @@ fn check_font_size(size: u8) -> anyhow::Result<()> {
 }
 
 impl Settings {
+    /// The theme actually shown: `system` picks the pair's dark or light
+    /// theme by the OS appearance; others are themselves.
+    pub fn resolved_theme(&self, system_dark: bool) -> &str {
+        match self.theme.as_str() {
+            "system" if system_dark => &self.theme_dark,
+            "system" => &self.theme_light,
+            t => t,
+        }
+    }
+
     /// Reject (never clamp) invalid values.
     pub fn validate(&self) -> anyhow::Result<()> {
         check_font_size(self.font_size)?;
@@ -234,6 +326,8 @@ impl Settings {
         check_cursor_model(self.cursor_model.as_deref())?;
         check_agent_folders(&self.agent_folders)?;
         check_theme(&self.theme)?;
+        check_theme_kind(&self.theme_dark, true)?;
+        check_theme_kind(&self.theme_light, false)?;
         check_pick(self.claude_effort.as_deref())?;
         check_auto_compact_threshold(self.auto_compact_threshold)?;
         check_claude_args(&self.claude_args)
@@ -294,6 +388,12 @@ impl Settings {
         }
         if check_theme(&s.theme).is_err() {
             s.theme = d.theme;
+        }
+        if check_theme_kind(&s.theme_dark, true).is_err() {
+            s.theme_dark = d.theme_dark;
+        }
+        if check_theme_kind(&s.theme_light, false).is_err() {
+            s.theme_light = d.theme_light;
         }
         s.claude_effort = s
             .claude_effort
@@ -483,7 +583,7 @@ mod tests {
     fn unknown_theme_resets_alone_on_load() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
-        std::fs::write(&p, r#"{"theme": "solarized", "banners": false}"#).unwrap();
+        std::fs::write(&p, r#"{"theme": "bogus", "banners": false}"#).unwrap();
         let s = Settings::load(&p);
         assert_eq!(s.theme, "dark");
         assert!(!s.banners);
@@ -493,7 +593,7 @@ mod tests {
 
     #[test]
     fn validate_accepts_each_theme_and_rejects_others() {
-        for t in THEMES {
+        for t in THEMES.iter().map(|t| t.id).chain(["system"]) {
             assert!(Settings {
                 theme: t.into(),
                 ..Settings::default()
@@ -501,7 +601,7 @@ mod tests {
             .validate()
             .is_ok());
         }
-        for t in ["", "Dark", "solarized"] {
+        for t in ["", "Dark", "bogus"] {
             assert!(Settings {
                 theme: t.into(),
                 ..Settings::default()
@@ -512,11 +612,80 @@ mod tests {
     }
 
     #[test]
+    fn theme_table_knows_kinds_and_backgrounds() {
+        assert!(!theme_info("latte").unwrap().dark);
+        assert!(theme_info("gruvbox").unwrap().dark);
+        assert_eq!(theme_info("tokyo-night").unwrap().bg, (0x1a, 0x1b, 0x26));
+        assert!(theme_info("system").is_none());
+        assert!(theme_info("bogus").is_none());
+    }
+
+    #[test]
+    fn system_pair_must_match_its_kind() {
+        let ok = Settings {
+            theme_dark: "mocha".into(),
+            theme_light: "latte".into(),
+            ..Settings::default()
+        };
+        assert!(ok.validate().is_ok());
+        assert!(Settings {
+            theme_dark: "latte".into(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            theme_light: "mocha".into(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            theme_dark: "system".into(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn wrong_kind_pair_resets_alone_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(
+            &p,
+            r#"{"theme": "system", "themeDark": "latte", "themeLight": "solarized-light"}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.theme, "system");
+        assert_eq!(s.theme_dark, "dark");
+        assert_eq!(s.theme_light, "solarized-light");
+    }
+
+    #[test]
+    fn resolved_theme_uses_the_pair_for_system() {
+        let s = Settings {
+            theme: "system".into(),
+            theme_dark: "mocha".into(),
+            theme_light: "latte".into(),
+            ..Settings::default()
+        };
+        assert_eq!(s.resolved_theme(true), "mocha");
+        assert_eq!(s.resolved_theme(false), "latte");
+        let g = Settings {
+            theme: "gruvbox".into(),
+            ..Settings::default()
+        };
+        assert_eq!(g.resolved_theme(false), "gruvbox");
+    }
+
+    #[test]
     fn serializes_camel_case() {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
         );
     }
 
@@ -647,6 +816,8 @@ mod tests {
             auto_compact_threshold: 75,
             use_default_settings: false,
             theme: "nord".into(),
+            theme_dark: "gruvbox".into(),
+            theme_light: "latte".into(),
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);

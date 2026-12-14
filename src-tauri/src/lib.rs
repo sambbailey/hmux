@@ -165,7 +165,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         let _ = claude_skill_setup::apply_for(FLAVOR, true);
     }
     // Native appearance + background follow the theme before the window is shown.
-    window_theme::apply(app.handle(), &settings.theme);
+    window_theme::apply(app.handle(), &settings);
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
     core.set_system_dark(window_theme::system_is_dark(app.handle()));
     // Claude tabs live in tmux on the same socket as terminal tabs, so they outlive hmux.

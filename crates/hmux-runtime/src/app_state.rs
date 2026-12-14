@@ -289,11 +289,9 @@ impl CoreState {
             args
         };
         // Claude Code draws its own colours: tell it which theme (this process only).
-        let dark = match s.theme.as_str() {
-            "light" => false,
-            "system" => self.system_dark.load(std::sync::atomic::Ordering::Relaxed),
-            _ => true,
-        };
+        let system_dark = self.system_dark.load(std::sync::atomic::Ordering::Relaxed);
+        let dark =
+            hmux_core::settings::theme_info(s.resolved_theme(system_dark)).map_or(true, |t| t.dark);
         hmux_core::models::with_claude_theme(&args, dark)
     }
 
@@ -1659,7 +1657,7 @@ mod tests {
                     ..Settings::default()
                 },
                 Settings {
-                    theme: "solarized".into(),
+                    theme: "bogus".into(),
                     ..Settings::default()
                 },
             ] {
@@ -1860,6 +1858,18 @@ mod tests {
             assert_eq!(core.launch_args(None), LIGHT, "system follows the OS");
             core.set_system_dark(true);
             assert_eq!(core.launch_args(None), DARK);
+            let core = core.with_settings(with("latte"));
+            assert_eq!(core.launch_args(None), LIGHT, "Latte is light");
+            let core = core.with_settings(with("gruvbox"));
+            assert_eq!(core.launch_args(None), DARK, "Gruvbox is dark");
+            let core = core.with_settings(Settings {
+                theme: "system".into(),
+                theme_dark: "mocha".into(),
+                theme_light: "latte".into(),
+                ..Settings::default()
+            });
+            core.set_system_dark(false);
+            assert_eq!(core.launch_args(None), LIGHT, "system uses the light pair");
             let core = core.with_settings(Settings {
                 theme: "light".into(),
                 claude_args: "--settings mine.json".into(),

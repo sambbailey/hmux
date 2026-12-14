@@ -885,11 +885,14 @@ pub fn get_settings(app: AppHandle) -> SettingsDto {
 #[tauri::command]
 pub fn update_settings(app: AppHandle, settings: SettingsDto) -> CmdResult<SettingsDto> {
     let host = TauriHost(app.clone());
-    let theme_was = host.state().settings().theme;
+    let was = host.state().settings();
+    let theme_was = (was.theme, was.theme_dark, was.theme_light);
     let saved = api::update_settings(&host, api::UpdateSettingsArgs { settings })?;
     // The window chrome follows the theme: a client concern, not the API's.
-    if saved.theme != theme_was {
-        crate::window_theme::apply(&app, &saved.theme);
+    if (&saved.theme, &saved.theme_dark, &saved.theme_light)
+        != (&theme_was.0, &theme_was.1, &theme_was.2)
+    {
+        crate::window_theme::apply(&app, &saved);
     }
     Ok(saved)
 }

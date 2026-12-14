@@ -2,31 +2,29 @@
 //! bar, traffic lights and the pre-paint background match before the web view
 //! draws (no flash).
 
+use hmux_core::settings::{theme_info, Settings, THEMES};
 use tauri::{AppHandle, Manager, Theme};
 
 use crate::eventlog;
 
-const DARK_BG: (u8, u8, u8) = (0x0a, 0x0a, 0x0b);
-const LIGHT_BG: (u8, u8, u8) = (0xff, 0xff, 0xff);
-const NORD_BG: (u8, u8, u8) = (0x2e, 0x34, 0x40);
-
 /// The native appearance override (`None` = follow the system) and window
-/// background for a theme setting. `system_dark` is the current system
-/// appearance, used for `system`'s background only.
-///
-/// Keep in sync with `--pane-bg` in ui/src/styles.css.
-pub fn chrome_for(theme: &str, system_dark: bool) -> (Option<Theme>, (u8, u8, u8)) {
-    match theme {
-        "system" => (None, if system_dark { DARK_BG } else { LIGHT_BG }),
-        "light" => (Some(Theme::Light), LIGHT_BG),
-        "nord" => (Some(Theme::Dark), NORD_BG),
-        _ => (Some(Theme::Dark), DARK_BG),
-    }
+/// background for the theme settings. `system_dark` is the current system
+/// appearance, used for `system`'s background only (via its dark/light pair).
+/// Backgrounds come from the theme table, kept in sync with `--pane-bg`.
+pub fn chrome_for(s: &Settings, system_dark: bool) -> (Option<Theme>, (u8, u8, u8)) {
+    let info = theme_info(s.resolved_theme(system_dark)).unwrap_or(&THEMES[0]);
+    let appearance = match s.theme.as_str() {
+        "system" => None,
+        _ if info.dark => Some(Theme::Dark),
+        _ => Some(Theme::Light),
+    };
+    (appearance, info.bg)
 }
 
-/// Apply `theme` to the main window. Errors are ignored (logged by the caller's
+/// Apply the theme settings to the main window. Errors are ignored (logged by the caller's
 /// settings log); a missing window is fine early in startup.
-pub fn apply(app: &AppHandle, theme: &str) {
+pub fn apply(app: &AppHandle, settings: &Settings) {
+    let theme = settings.theme.as_str();
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
@@ -35,7 +33,7 @@ pub fn apply(app: &AppHandle, theme: &str) {
         let _ = win.set_theme(None);
     }
     let system_dark = !matches!(win.theme(), Ok(Theme::Light));
-    let (appearance, (r, g, b)) = chrome_for(theme, system_dark);
+    let (appearance, (r, g, b)) = chrome_for(settings, system_dark);
     if appearance.is_some() {
         let _ = win.set_theme(appearance);
     }
@@ -56,30 +54,66 @@ pub fn system_is_dark(app: &AppHandle) -> bool {
 mod tests {
     use super::*;
 
+    fn with(theme: &str) -> Settings {
+        Settings {
+            theme: theme.into(),
+            ..Settings::default()
+        }
+    }
+
     #[test]
     fn chrome_matches_pane_bg() {
         assert_eq!(
-            chrome_for("dark", true),
+            chrome_for(&with("dark"), true),
             (Some(Theme::Dark), (0x0a, 0x0a, 0x0b))
         );
         assert_eq!(
-            chrome_for("light", true),
+            chrome_for(&with("light"), true),
             (Some(Theme::Light), (0xff, 0xff, 0xff))
         );
         assert_eq!(
-            chrome_for("nord", false),
+            chrome_for(&with("nord"), false),
             (Some(Theme::Dark), (0x2e, 0x34, 0x40))
+        );
+        assert_eq!(
+            chrome_for(&with("latte"), true),
+            (Some(Theme::Light), (0xef, 0xf1, 0xf5))
+        );
+        assert_eq!(
+            chrome_for(&with("rose-pine"), false),
+            (Some(Theme::Dark), (0x19, 0x17, 0x24))
         );
     }
 
     #[test]
     fn system_follows_the_os_with_no_override() {
-        assert_eq!(chrome_for("system", true), (None, (0x0a, 0x0a, 0x0b)));
-        assert_eq!(chrome_for("system", false), (None, (0xff, 0xff, 0xff)));
+        assert_eq!(
+            chrome_for(&with("system"), true),
+            (None, (0x0a, 0x0a, 0x0b))
+        );
+        assert_eq!(
+            chrome_for(&with("system"), false),
+            (None, (0xff, 0xff, 0xff))
+        );
+    }
+
+    #[test]
+    fn system_uses_the_pair_background() {
+        let s = Settings {
+            theme: "system".into(),
+            theme_dark: "mocha".into(),
+            theme_light: "solarized-light".into(),
+            ..Settings::default()
+        };
+        assert_eq!(chrome_for(&s, true), (None, (0x1e, 0x1e, 0x2e)));
+        assert_eq!(chrome_for(&s, false), (None, (0xfd, 0xf6, 0xe3)));
     }
 
     #[test]
     fn unknown_theme_gets_dark_chrome() {
-        assert_eq!(chrome_for("x", false), chrome_for("dark", false));
+        assert_eq!(
+            chrome_for(&with("x"), false),
+            chrome_for(&with("dark"), false)
+        );
     }
 }
