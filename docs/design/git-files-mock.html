@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · Git view: changed files and diffs (mock)</title>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Tokens copied from ui/src/styles.css (dark). */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --nav-bg: #0c0c0e; --surface: #141417; --pop-bg: #111113;
+  --hairline: #1c1c20; --border: #232328; --divider: #26262b; --field-border: #3a3a40;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85;
+  --primary-bg: #ededef; --primary-fg: #0a0a0b;
+  --hover: #141417; --selected: #1a1a1e; --hover-strong: #26262b; --button-hover: #232328; --input-bg: #0a0a0b;
+  --danger: #ef6a6f; --st-done: #45c46e; --st-needs-you: #f5a524;
+  --diff-add-fg: #b9ecc8; --diff-del-fg: #f3b8ba; --brand-claude: #c96f50;
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: #050506; color: var(--text); font: 13px/1.45 var(--font-sans); }
+.mono { font-family: var(--font-mono); }
+.page { padding: 32px 40px 80px; display: flex; flex-direction: column; gap: 44px; min-width: 1360px; max-width: 1480px; }
+.bar, .bar * { white-space: nowrap; }
+.crow .ref, .crow .sha { flex: none; }
+h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+.caption { color: var(--text-3); font-size: 12.5px; margin: 0 0 12px; max-width: 920px; }
+.caption b { color: var(--text-2); font-weight: 500; }
+svg { flex: none; }
+
+.screen { height: 600px; display: flex; flex-direction: column; border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; background: var(--pane-bg); }
+.tabs { flex: none; display: flex; align-items: center; gap: 2px; height: 40px; padding: 0 10px; border-bottom: 1px solid var(--hairline); background: var(--pane-bg); }
+.tab { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border-radius: 8px; color: var(--text-2); font-size: 12px; }
+.tab.sel { background: var(--selected); color: var(--text); }
+.tab .cl { color: var(--brand-claude); }
+.tab .x { color: var(--text-3); margin-left: 4px; }
+.bar { flex: none; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; border-bottom: 1px solid var(--hairline); }
+.bar .branch { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; }
+.bar .up { color: var(--text-3); font-size: 11.5px; }
+.bar .sp { flex: 1; }
+.bar .meta { color: var(--text-3); font-size: 11.5px; }
+.btn { height: 26px; padding: 0 11px; border-radius: 6px; font: inherit; font-size: 12px; color: var(--text-2); border: 1px solid var(--border); background: none; }
+.btn.primary { background: var(--primary-bg); color: var(--primary-fg); border-color: transparent; font-weight: 500; }
+
+.cols { flex: 1; min-height: 0; display: grid; }
+.col { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.col + .col { border-left: 1px solid var(--hairline); }
+.branches { background: var(--nav-bg); padding: 8px 6px; }
+.grp { margin: 10px 8px 4px; font-size: 11px; color: var(--text-3); }
+.grp:first-child { margin-top: 2px; }
+.brow { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border-radius: 6px; color: var(--text-2); font-size: 12px; }
+.brow.sel { background: var(--selected); color: var(--text); }
+.brow .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.brow .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brow .c { color: var(--text-3); font-size: 11px; }
+
+.log { padding: 4px 0; }
+.crow { display: flex; align-items: center; gap: 10px; height: 30px; padding-right: 14px; color: var(--text-2); font-size: 12.5px; white-space: nowrap; }
+.crow.sel { background: var(--selected); color: var(--text); }
+.crow .subj { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.crow .ref { font-size: 10.5px; line-height: 16px; padding: 0 6px; border-radius: 8px; color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
+.crow .ref.remote { background: none; border: 1px solid var(--border); color: var(--text-3); line-height: 14px; }
+.crow .sha, .crow .when { color: var(--text-3); font-size: 11px; }
+.crow .when { width: 30px; text-align: right; }
+
+.detail { background: var(--sidebar-bg); }
+.dh { padding: 16px 16px 12px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--hairline); }
+.dt { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.35; }
+.meta2 { display: flex; gap: 8px; align-items: center; color: var(--text-3); font-size: 11.5px; flex-wrap: wrap; }
+.meta2 .sha { color: var(--text-2); }
+.add { color: var(--diff-add-fg); } .del { color: var(--diff-del-fg); }
+
+/* the changed-files list */
+.flist { flex: 1; min-height: 0; overflow: hidden; padding: 8px 8px; }
+.fsum { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; color: var(--text-2); font-size: 12px; font-weight: 500; }
+.fsum .sp, .frow .sp { flex: 1; }
+.fsum .n { color: var(--text-3); font-weight: 400; }
+.dir { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; margin-top: 4px; color: var(--text-3); font-size: 11.5px; }
+.frow { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px 0 20px; border-radius: 6px; color: var(--text-2); font-size: 12px; white-space: nowrap; }
+.frow:hover { background: var(--hover-strong); }
+.frow.sel { background: var(--selected); color: var(--text); }
+.frow .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.st { width: 12px; flex: none; font-size: 11px; color: var(--text-3); text-align: center; }
+.st.A { color: var(--diff-add-fg); } .st.D { color: var(--diff-del-fg); }
+.num { font-size: 11px; }
+.num .z { color: var(--text-3); opacity: .6; }
+.chk { width: 13px; height: 13px; border-radius: 4px; border: 1px solid var(--field-border); display: grid; place-items: center; flex: none; }
+.chk.on { background: var(--text-2); border-color: var(--text-2); color: var(--pane-bg); }
+.hint { padding: 10px 16px 14px; color: var(--text-3); font-size: 11.5px; border-top: 1px solid var(--hairline); }
+.kbd { font-family: var(--font-mono); font-size: 10.5px; padding: 0 5px; line-height: 16px; border-radius: 4px; border: 1px solid var(--border); color: var(--text-3); }
+
+/* the wide diff */
+.dv { min-width: 0; }
+.dvh { flex: none; display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 14px; border-bottom: 1px solid var(--hairline); font-size: 12px; color: var(--text-3); }
+.dvh .back { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); padding: 0 8px 0 4px; height: 24px; border-radius: 6px; }
+.dvh .back:hover { background: var(--hover-strong); }
+.dvh .path { color: var(--text-2); font-size: 12px; }
+.dvh .path b { color: var(--text); font-weight: 500; }
+.dvh .sp { flex: 1; }
+.dbody { flex: 1; min-height: 0; overflow: hidden; padding: 6px 0; font-family: var(--font-mono); font-size: 12px; line-height: 20px; }
+.ln { display: grid; grid-template-columns: 52px 52px 18px minmax(0, 1fr); color: var(--text-2); white-space: pre; }
+.ln span:nth-child(-n+2) { color: var(--text-3); text-align: right; padding-right: 10px; opacity: .8; }
+.ln span:nth-child(3) { color: var(--text-3); }
+.ln.a { background: color-mix(in srgb, var(--st-done) 10%, transparent); color: var(--text); }
+.ln.a span:nth-child(3) { color: var(--diff-add-fg); }
+.ln.d { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.ln.d span:nth-child(3) { color: var(--diff-del-fg); }
+.ln.h { color: var(--text-3); background: var(--hover); }
+.ln.h span:last-child { padding-left: 0; }
+
+.commit { flex: none; padding: 10px; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 8px; }
+.msg { height: 60px; padding: 8px 10px; background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; color: var(--text-3); font-size: 12.5px; position: relative; }
+.msg .cl { position: absolute; top: 6px; right: 8px; color: var(--brand-claude); font-size: 14px; }
+.split { display: flex; }
+.split .btn { height: 28px; }
+.split .go { flex: 1; border-radius: 6px 0 0 6px; }
+.split .more { width: 28px; border-radius: 0 6px 6px 0; border-left: 1px solid color-mix(in srgb, var(--primary-fg) 18%, transparent); }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="branch" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></g></symbol>
+  <symbol id="check" viewBox="0 0 12 12"><path d="M2.5 6.2l2.4 2.4 4.6-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="left" viewBox="0 0 12 12"><path d="M7.5 3L4.5 6l3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="chev" viewBox="0 0 12 12"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="folder" viewBox="0 0 12 12"><path d="M1.5 3.2c0-.5.4-.9.9-.9h2.4l1 1.1h3.8c.5 0 .9.4.9.9v4.9c0 .5-.4.9-.9.9H2.4c-.5 0-.9-.4-.9-.9z" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
+  <symbol id="close" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+</svg>
+
+<div class="page">
+  <div>
+    <h2>Git view: changed files first, diffs wide</h2>
+    <p class="caption">Same commit throughout (VEP-727, 3 files). Today the detail pane stacks every diff in a 400px column. Three directions below; A is drawn in three states.</p>
+  </div>
+
+  <section>
+    <h2>A1 · Commit picked: the detail pane is the file list</h2>
+    <p class="caption"><b>Graph unchanged.</b> Detail = commit header, then changed files grouped by folder: status letter, name, +/−. No diffs in the pane. Click a file (or ↵) to open it.</p>
+    <div class="screen" id="a1"></div>
+  </section>
+
+  <section>
+    <h2>A2 · File opened: diff takes the graph's place</h2>
+    <p class="caption"><b>Branches stay; the graph steps aside.</b> The file list moves to a 280px rail on the left of a full-width diff. ↑↓ walks files, <span class="kbd">Esc</span> or ‹ History goes back to the graph with the same commit picked.</p>
+    <div class="screen" id="a2"></div>
+  </section>
+
+  <section>
+    <h2>A3 · Uncommitted: same list, with checkboxes and the commit box</h2>
+    <p class="caption"><b>Working tree uses the same rows</b>, grouped by folder, checkbox per file and per folder; Untracked folds in with an A. Opening a file works as in A2, the commit box stays under the rail.</p>
+    <div class="screen" id="a3"></div>
+  </section>
+
+  <section>
+    <h2>B · Three columns, always</h2>
+    <p class="caption"><b>No mode switch.</b> Picking a commit narrows the graph to subjects; file list column, then diff. Diff gets ~45% of the width; long subjects truncate.</p>
+    <div class="screen" id="b"></div>
+  </section>
+
+  <section>
+    <h2>C · Diff in its own tab</h2>
+    <p class="caption"><b>The detail pane is the A1 list</b>; clicking a file opens a Diff tab in the workspace tab bar, named by commit. Widest diff and can sit beside an agent in a split, but it's a new tab kind.</p>
+    <div class="screen" id="c"></div>
+  </section>
+</div>
+
+<script>
+const L = ['#8b8bff', '#f5a524', '#45c46e', '#e879a6', '#5ec8d8'];
+const commits = [
+  ['2 changed files', 0, 'now', '', [], 'w'],
+  ['VEP-727: Drop the live-line-first ordering from the Meters lists', 0, '1m', '3b0bafe', [['VEP-727-losing…', 0], ['origin/VEP-727…', -1]]],
+  ['VEP-727: Keep a handed-over MPAN on the losing partner\'s lists as Inactive', 0, '15m', '27cbfd8', []],
+  ['Keep a handed-over MPAN on the losing partner\'s lists as Inactive', 1, '20m', '7007da6', [['inactive-status…', 1]]],
+  ['Merge branch \'dev\' into VEP-721-transferring-a-meter', 2, '27m', '8c01130', [], 'm'],
+  ['Set the losing contract\'s early termination date when a transfer is scheduled', 2, '28m', '6f5391a', []],
+  ['Merge pull request #555 from P3P-Partners/inactive-status', 0, '48m', '444f006', [['origin/dev', -1]], 'm'],
+  ['Rename handed_over to is_read_only', 1, '52m', 'db2f387', []],
+  ['Show a handed-over meter as Inactive, flagged by handed_over', 1, '1h', 'd7ffae8', []],
+  ['TILE-117: Give the fake regman container the ECOES key', 3, '1h', '9bde467', []],
+  ['TILE-117: Stub ECOES in fake_regman', 3, '1h', '56a7706', []],
+  ['fix conflicts and feature flag', 4, '3h', '419c7cf', []],
+  ['Transfer a meter that has no registration on the platform (#553)', 0, '4h', '0787e06', []],
+  ['fix conflicts', 4, '4h', '0a9eeb0', []],
+  ['TILE-118: Switch SendGrid off per environment (#552)', 0, '5h', 'f01750f', [['origin/main', -1]]],
+  ['feature flag direct partner transfer as phase 2', 0, '6h', '639652d', []],
+];
+function graph(i, lanes) {
+  const c = commits[i], lane = c[1], X = (l) => 10 + l * 14;
+  let s = `<svg width="${20 + (lanes - 1) * 14}" height="30">`;
+  for (let l = 0; l < lanes; l++) {
+    const top = i === 0 ? l !== 0 : true;
+    if (l === 0 || (i > 1 && i < 15)) s += `<path d="M${X(l)} ${top ? 0 : 15}V30" stroke="${L[l]}" stroke-width="1.5" opacity="${l === lane || l === 0 ? 1 : .55}"/>`;
+  }
+  const col = L[lane];
+  if (c[5] === 'w') s += `<circle cx="${X(lane)}" cy="15" r="4" fill="var(--pane-bg)" stroke="${col}" stroke-width="1.5" stroke-dasharray="2 2"/>`;
+  else if (c[5] === 'm') s += `<circle cx="${X(lane)}" cy="15" r="4.5" fill="var(--pane-bg)" stroke="${col}" stroke-width="2"/>`;
+  else s += `<circle cx="${X(lane)}" cy="15" r="4" fill="${col}"/>`;
+  if (i === 1) s += `<circle cx="${X(lane)}" cy="15" r="7.5" fill="none" stroke="${col}" stroke-opacity=".45" stroke-width="1.5"/>`;
+  return s + '</svg>';
+}
+function log(sel, opts = {}) {
+  const lanes = opts.lanes ?? 5;
+  return `<div class="col log">${commits.map((c, i) => `<div class="crow${i === sel ? ' sel' : ''}">${graph(i, lanes)}<span class="subj"${c[5] === 'm' ? ' style="color:var(--text-3)"' : ''}>${c[0]}</span>${opts.compact ? '' : c[4].map(([r, l]) => `<span class="ref mono${l < 0 ? ' remote' : ''}" style="--c:${L[l] ?? ''}">${r}</span>`).join('') + `<span class="sha mono">${c[3]}</span>`}<span class="when mono">${c[2]}</span></div>`).join('')}</div>`;
+}
+const branches = `<nav class="col branches">
+  <div class="grp">Local</div>
+  <div class="brow"><span class="dot" style="background:${L[2]}"></span><span class="n">main</span><span class="c mono">↑1</span></div>
+  <div class="brow sel"><span class="dot" style="background:${L[0]}"></span><span class="n">VEP-727-losing-partner…</span><span class="c">HEAD</span></div>
+  <div class="brow"><span class="dot" style="background:${L[1]}"></span><span class="n">inactive-status-for…</span></div>
+  <div class="brow"><span class="dot" style="background:${L[3]}"></span><span class="n">TILE-117-ecoes-stub</span></div>
+  <div class="brow"><span class="dot" style="background:${L[4]}"></span><span class="n">VEP-645-bulk-transfer</span></div>
+  <div class="brow"><span class="dot" style="background:var(--text-3)"></span><span class="n">fix/meter-list</span><span class="c">merged</span></div>
+  <div class="grp">Origin</div>
+  <div class="brow"><svg width="12" height="12" style="color:var(--text-3)"><use href="#branch"/></svg><span class="n">origin/dev</span></div>
+  <div class="brow"><svg width="12" height="12" style="color:var(--text-3)"><use href="#branch"/></svg><span class="n">origin/main</span></div>
+  <div class="brow"><svg width="12" height="12" style="color:var(--text-3)"><use href="#branch"/></svg><span class="n">origin/VEP-727-losing…</span></div>
+</nav>`;
+const topbar = `<div class="bar"><span class="branch"><svg width="14" height="14"><use href="#branch"/></svg>VEP-727-losing-partner-meter-missing</span><span class="up">· origin/VEP-727-losing-partner-meter-missing</span><span class="sp"></span><span class="meta">fetched just now</span><button class="btn">Fetch</button><button class="btn primary">Push ↑1</button><svg width="12" height="12" style="color:var(--text-3);margin-left:4px"><use href="#close"/></svg></div>`;
+const files = [
+  ['libs/libs/data_access/', [['M', 'README.md', 1, 1], ['M', 'meter_da.py', 0, 8]]],
+  ['libs/libs/data_access/tests/', [['A', 'test_meter_order.py', 24, 0]]],
+];
+const num = (a, d) => `<span class="mono num">${a ? `<span class="add">+${a}</span>` : '<span class="z">+0</span>'} ${d ? `<span class="del">−${d}</span>` : '<span class="z">−0</span>'}</span>`;
+function flist(sel, opts = {}) {
+  const ck = (on) => opts.check ? `<span class="chk${on ? ' on' : ''}">${on ? '<svg width="9" height="9"><use href="#check"/></svg>' : ''}</span>` : '';
+  const data = opts.data ?? files;
+  let n = 0, a = 0, d = 0; data.forEach(([, fs]) => fs.forEach((f) => { n++; a += f[2]; d += f[3]; }));
+  return `<div class="flist">
+    <div class="fsum">${ck(true)}${opts.check ? 'Changes' : 'Files'} <span class="n mono">${n}</span><span class="sp"></span>${num(a, d)}</div>
+    ${data.map(([dir, fs]) => `<div class="dir mono">${ck(true)}<svg width="12" height="12"><use href="#folder"/></svg>${dir}</div>` + fs.map((f) => `<div class="frow${f[1] === sel ? ' sel' : ''}">${ck(f[4] !== false)}<span class="st mono ${f[0]}">${f[0]}</span><span class="nm">${f[1]}</span><span class="sp"></span>${num(f[2], f[3])}</div>`).join('')).join('')}
+  </div>`;
+}
+const header = `<div class="dh"><h3 class="dt">VEP-727: Drop the live-line-first ordering from the Meters lists</h3><div class="meta2"><span class="mono sha">3b0bafe</span><span>Sam Bailey · 1m ago</span><span>· parent <span class="mono">27cbfd8</span></span></div></div>`;
+const diff = (path, name) => `<div class="col dv">
+  <div class="dvh"><span class="back"><svg width="12" height="12"><use href="#left"/></svg>History</span><span class="path mono">${path}<b>${name}</b></span><span class="sp"></span>${num(0, 8)}<span class="kbd">↑↓</span><span>files</span></div>
+  <div class="dbody">
+    <div class="ln h"><span></span><span></span><span></span><span>@@ -618,14 +618,6 @@ def get_meters_page(</span></div>
+    <div class="ln"><span>618</span><span>618</span><span></span><span>    query = (</span></div>
+    <div class="ln"><span>619</span><span>619</span><span></span><span>        select(*columns)</span></div>
+    <div class="ln"><span>620</span><span>620</span><span></span><span>        .select_from(ContractsElectricityViewTable)</span></div>
+    <div class="ln"><span>621</span><span>621</span><span></span><span>        .distinct(ContractsElectricityViewTable.c.connection_id)</span></div>
+    <div class="ln"><span>622</span><span>622</span><span></span><span>        .order_by(</span></div>
+    <div class="ln"><span>623</span><span>623</span><span></span><span>            ContractsElectricityViewTable.c.connection_id,</span></div>
+    <div class="ln d"><span>624</span><span></span><span>−</span><span>            _live_line_first(),</span></div>
+    <div class="ln"><span>625</span><span>624</span><span></span><span>            *current_contract_order(),</span></div>
+    <div class="ln"><span>626</span><span>625</span><span></span><span>        )</span></div>
+    <div class="ln"><span>627</span><span>626</span><span></span><span>    )</span></div>
+    <div class="ln h"><span></span><span></span><span></span><span>@@ -648,11 +640,4 @@ def get_meters_page(</span></div>
+    <div class="ln"><span>648</span><span>640</span><span></span><span>    return rows, total</span></div>
+    <div class="ln"><span>649</span><span>641</span><span></span><span></span></div>
+    <div class="ln d"><span>650</span><span></span><span>−</span><span></span></div>
+    <div class="ln d"><span>651</span><span></span><span>−</span><span>def _live_line_first():</span></div>
+    <div class="ln d"><span>652</span><span></span><span>−</span><span>    """Live lines sort before ended ones for the same MPAN."""</span></div>
+    <div class="ln d"><span>653</span><span></span><span>−</span><span>    return case(</span></div>
+    <div class="ln d"><span>654</span><span></span><span>−</span><span>        (ContractsElectricityViewTable.c.active.is_(True), 0),</span></div>
+    <div class="ln d"><span>655</span><span></span><span>−</span><span>        else_=1,</span></div>
+    <div class="ln d"><span>656</span><span></span><span>−</span><span>    )</span></div>
+    <div class="ln"><span>657</span><span>642</span><span></span><span></span></div>
+    <div class="ln"><span>658</span><span>643</span><span></span><span>def current_contract_order():</span></div>
+  </div>
+</div>`;
+const commitBox = `<div class="commit"><div class="msg">Message<span class="cl">✻</span></div><div class="split"><button class="btn primary go">Commit 3 files</button><button class="btn primary more"><svg width="12" height="12"><use href="#chev"/></svg></button></div></div>`;
+const hint = `<div class="hint">Click a file to open its diff · <span class="kbd">↵</span> opens · <span class="kbd">↑↓</span> moves</div>`;
+const wfiles = [
+  ['libs/libs/data_access/', [['M', 'meter_da.py', 3, 1], ['M', 'mpan_da.py', 12, 4]]],
+  ['apps/api/routes/', [['M', 'meters.py', 6, 2], ['A', 'transfers.py', 41, 0, false]]],
+];
+const $ = (id, cols, html, top = topbar) => { const el = document.getElementById(id); el.innerHTML = top + `<div class="cols" style="grid-template-columns:${cols}">${html}</div>`; };
+
+$('a1', '220px minmax(0,1fr) 380px', branches + log(1) + `<aside class="col detail">${header}${flist(null)}${hint}</aside>`);
+$('a2', '220px 300px minmax(0,1fr)', branches + `<aside class="col detail">${header}${flist('meter_da.py')}</aside>` + diff('libs/libs/data_access/', 'meter_da.py'));
+$('a3', '220px minmax(0,1fr) 380px', branches + log(0) + `<aside class="col detail">${flist(null, { check: true, data: wfiles })}${commitBox}</aside>`);
+$('b', '220px minmax(0,0.9fr) 260px minmax(0,1.1fr)', branches + log(1, { compact: true, lanes: 5 }) + `<aside class="col detail">${flist('meter_da.py')}</aside>` + diff('libs/libs/data_access/', 'meter_da.py').replace(/<span class="back">.*?History<\/span>/, ''));
+const tabs = `<div class="tabs"><span class="tab"><span class="cl">✻</span>Claude</span><span class="tab"><span class="mono" style="color:var(--text-3)">›_</span>zsh</span><span class="tab"><span class="cl">✻</span>Claude</span><span class="tab sel"><svg width="12" height="12" style="color:var(--text-3)"><use href="#branch"/></svg>3b0bafe · VEP-727: Drop the live-line…<span class="x">×</span></span></div>`;
+$('c', '300px minmax(0,1fr)', `<aside class="col detail">${header}${flist('meter_da.py')}</aside>` + diff('libs/libs/data_access/', 'meter_da.py').replace(/<span class="back">.*?History<\/span>/, ''), tabs);
+</script>
+</body>
+</html>

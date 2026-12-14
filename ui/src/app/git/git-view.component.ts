@@ -1,12 +1,14 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { HmuxApi, type BranchDto, type GitStatusDto, type GraphCommitDto, type GraphDto, type StashDto, type TicketDto } from '../api.service';
-import { FileDiffsComponent } from '../board/file-diffs.component';
-import { FileView, fileRows } from '../board/file-rows';
+import { FileView, fileRows, rowStat } from '../board/file-rows';
+import type { DiffRow } from '../diff';
 import { ago } from '../notifications.service';
 import { GraphSeg, laneColor, layoutGraph } from '../git-graph';
 import { GitBarComponent } from './git-bar.component';
 import { PaneClipboard } from '../clipboard';
-import { GitChangesComponent } from './git-changes.component';
+import { GitChangesComponent, listFile } from './git-changes.component';
+import { GitDiffComponent, workingRows } from './git-diff.component';
+import { GitFilesComponent, type ListFile, listOrder } from './git-files.component';
 import { GitNewBranchComponent } from './git-new-branch.component';
 import { GitSidebarComponent } from './git-sidebar.component';
 import { GitStripComponent } from './git-strip.component';
@@ -64,13 +66,15 @@ function segPath(s: GraphSeg): string {
 @Component({
   selector: 'hmx-git-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FileDiffsComponent, GitBarComponent, GitChangesComponent, GitNewBranchComponent, GitSidebarComponent, GitStripComponent],
+  imports: [GitFilesComponent, GitDiffComponent, GitBarComponent, GitChangesComponent, GitNewBranchComponent, GitSidebarComponent, GitStripComponent],
   host: {
     '(window:focus)': 'reload()',
     '(window:click)': 'menu.set(null)',
     '(window:contextmenu)': 'onWindowContext($event)',
     '(window:keydown.escape)': 'menu.set(null)',
     '(keydown.escape)': 'onEscape($event)',
+    '(document:keydown)': 'onFileKey($event)',
+    '[class.filemode]': '!!openPath()',
   },
   template: `
     <hmx-git-bar [workspaceId]="workspaceId()" [status]="status()" [graph]="graph()" [autoPush]="svc.autoPush()" (closed)="closed.emit()" (changed)="onChanged()" />
@@ -156,7 +160,7 @@ function segPath(s: GraphSeg): string {
             <div class="error">{{ e }}</div>
           } @else if (files(); as fs) {
             @if (fs.length) {
-              <hmx-file-diffs [files]="fs" />
+              <hmx-git-files [files]="listed()" [selected]="openPath()" (open)="openFile($event)" />
             } @else {
               <div class="muted pad">No file changes.</div>
             }
@@ -165,7 +169,7 @@ function segPath(s: GraphSeg): string {
           }
         </div>
       } @else if (selected() === WORKING && graph()) {
-        <hmx-git-changes [workspaceId]="workspaceId()" (changed)="onChanged()" (openTicket)="openTicket.emit($event)" />
+        <hmx-git-changes [workspaceId]="workspaceId()" [selected]="openPath()" (open)="openFile($event)" (changed)="onChanged()" (openTicket)="openTicket.emit($event)" />
       } @else if (selectedCommit(); as c) {
         <div class="dh">
           @if (c.refs.length || c.tags.length) {
@@ -206,7 +210,7 @@ function segPath(s: GraphSeg): string {
             <div class="error">{{ e }}</div>
           } @else if (files(); as fs) {
             @if (fs.length) {
-              <hmx-file-diffs [files]="fs" />
+              <hmx-git-files [files]="listed()" [selected]="openPath()" (open)="openFile($event)" />
             } @else {
               <div class="muted pad">No file changes.</div>
             }
@@ -216,6 +220,9 @@ function segPath(s: GraphSeg): string {
         </div>
       }
     </aside>
+    @if (openPath(); as p) {
+      <hmx-git-diff class="dv" [path]="p" [rows]="openRows()" [note]="openNote()" (back)="closeFile()" />
+    }
     <hmx-git-strip />
     <hmx-git-new-branch [workspaceId]="workspaceId()" (done)="onChanged()" />
     @if (menu(); as m) {
@@ -272,7 +279,9 @@ function segPath(s: GraphSeg): string {
     .tchip { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 0; border-radius: 8px; background: var(--hover); text-align: left; font-size: calc(12.5px * var(--text-scale, 1)); }
     .tchip:hover { background: var(--selected); }
     .tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-    .files { padding: 12px 14px 24px; }
+    .files { padding: 4px 2px 24px; }
+    :host(.filemode) { grid-template-columns: 224px 300px minmax(0, 1fr); }
+    :host(.filemode) .main { display: none; }
     .smeta { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .sname { color: var(--text-2); }
     .sact { display: flex; gap: 6px; }
@@ -312,6 +321,32 @@ export class GitViewComponent implements OnDestroy {
     return h ? (this.svc.stashes().find((s) => s.hash === h) ?? null) : null;
   });
   protected readonly files = signal<FileView[] | null>(null);
+  /** The commit's (or stash's) files as the list shows them. */
+  protected readonly listed = computed<ListFile[]>(() => (this.files() ?? []).map((f) => {
+    const [added, removed] = rowStat(f.rows);
+    return { path: f.path, status: f.status, added: f.rows ? added : null, removed: f.rows ? removed : null };
+  }));
+  /** The file whose diff fills the screen in place of the graph; null shows the graph. */
+  protected readonly openPath = signal<string | null>(null);
+  /** The open uncommitted file's diff rows (null while loading) and any note. */
+  private readonly wRows = signal<DiffRow[] | null>(null);
+  private readonly wNote = signal('');
+  private readonly working = computed(() => this.selected() === WORKING && !this.selectedStash());
+  /** Files in list order, for ↑↓. */
+  private readonly order = computed(() => listOrder(this.working() ? (this.status()?.files ?? []).map(listFile) : this.listed()));
+  protected readonly openRows = computed<DiffRow[] | null>(() => {
+    const p = this.openPath();
+    if (!p) return null;
+    if (this.working()) return this.wRows();
+    return this.files()?.find((f) => f.path === p)?.rows ?? null;
+  });
+  protected readonly openNote = computed(() => {
+    const p = this.openPath();
+    if (!p) return '';
+    if (this.working()) return this.wNote() || (this.wRows() ? '' : 'Loading…');
+    const f = this.files()?.find((x) => x.path === p);
+    return !f ? 'Loading…' : f.rows ? '' : 'Diff not shown (binary or too large).';
+  });
   protected readonly filesError = signal('');
 
   protected readonly dirty = computed(() => this.status()?.files.length ?? 0);
@@ -403,6 +438,19 @@ export class GitViewComponent implements OnDestroy {
       const ws = this.workspaceId();
       untracked(() => this.loadFiles(ws, hash));
     });
+    // An open uncommitted file: load its diff, and again when the status refreshes.
+    effect(() => {
+      const p = this.openPath();
+      const st = this.status();
+      if (!p || !this.working()) return;
+      untracked(() => {
+        if (st && !st.files.some((f) => f.path === p)) {
+          this.closeFile();
+          return;
+        }
+        this.loadWorking(p);
+      });
+    });
     // The open stash was dropped or popped: back to the uncommitted changes.
     effect(() => {
       if (this.stashHash() && !this.selectedStash()) {
@@ -481,6 +529,7 @@ export class GitViewComponent implements OnDestroy {
   }
 
   protected pick(hash: string): void {
+    this.openPath.set(null);
     this.selectedBranch.set(null);
     this.stashHash.set(null);
     this.selected.set(hash);
@@ -489,16 +538,62 @@ export class GitViewComponent implements OnDestroy {
 
   /** A stash row: no commit is picked; the detail shows the stash. */
   protected pickStash(s: StashDto): void {
+    this.openPath.set(null);
     this.selectedBranch.set(null);
     this.selected.set(null);
     this.stashHash.set(s.hash);
   }
 
   protected pickBranch(b: BranchDto): void {
+    this.openPath.set(null);
     this.stashHash.set(null);
     this.selected.set(b.hash);
     this.selectedBranch.set(b.name);
     this.scrollTo(b.hash);
+  }
+
+  protected openFile(path: string): void {
+    if (this.openPath() !== path) {
+      this.wRows.set(null);
+      this.wNote.set('');
+    }
+    this.openPath.set(path);
+  }
+
+  protected closeFile(): void {
+    const p = this.openPath();
+    this.openPath.set(null);
+    if (p) queueMicrotask(() => this.host.nativeElement.querySelector<HTMLElement>(`.detail [data-path="${CSS.escape(p)}"]`)?.focus());
+  }
+
+  /** ↑↓ walk the files while a diff is open (not while typing). */
+  protected onFileKey(e: KeyboardEvent): void {
+    if (!this.openPath() || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    const t = e.target as HTMLElement | null;
+    if (t?.closest?.('input, textarea, select, [contenteditable]')) return;
+    const list = this.order();
+    const i = list.indexOf(this.openPath()!);
+    const next = list[Math.max(0, Math.min(list.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+    e.preventDefault();
+    if (!next) return;
+    this.openFile(next);
+    // Focus follows, so the ring never sits on the old row.
+    if (t?.closest?.('.detail')) queueMicrotask(() => this.host.nativeElement.querySelector<HTMLElement>(`.detail [data-path="${CSS.escape(next)}"]`)?.focus());
+  }
+
+  private diffSeq = 0;
+  private loadWorking(path: string): void {
+    const seq = ++this.diffSeq;
+    this.api.gitFileDiff(this.workspaceId(), path).then(
+      (d) => {
+        if (!this.alive || seq !== this.diffSeq || this.openPath() !== path) return;
+        this.wNote.set(d.binary ? 'Binary file.' : d.tooLarge ? 'Too large to show.' : '');
+        this.wRows.set(workingRows(d));
+      },
+      (e: unknown) => {
+        if (this.alive && seq === this.diffSeq && this.openPath() === path) this.wNote.set(e instanceof Error ? e.message : String(e));
+      },
+    );
   }
 
   protected onLogKey(e: KeyboardEvent): void {
@@ -672,6 +767,12 @@ export class GitViewComponent implements OnDestroy {
       e.preventDefault();
       e.stopPropagation();
       this.menu.set(null);
+      return;
+    }
+    if (this.openPath() && !e.defaultPrevented) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.closeFile();
       return;
     }
     if (!e.defaultPrevented) this.closed.emit();

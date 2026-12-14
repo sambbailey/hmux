@@ -43,6 +43,7 @@ async function setup(opts: { dirty?: boolean; graph?: GraphDto | null } = {}) {
     gitStatus: vi.fn(async () => ({ branch: 'master', detached: false, upstream: 'origin/master', base: 'origin/master', ahead: 0, behind: 0, files: opts.dirty ? [{ path: 'a', dir: '', name: 'a', status: 'modified', added: 1, removed: 0, tracked: true, origPath: null }] : [] })),
     gitLog: vi.fn(async () => ({ commits: [], total: 0 })),
     gitCommitFiles: vi.fn(async () => [{ path: 'src/a.ts', status: 'M', old: 'x\n', new: 'y\n' }]),
+    gitFileDiff: vi.fn(async (_w: string, _p: string) => ({ oldText: 'one\n', newText: 'one\ntwo\n', binary: false, tooLarge: false })),
     gitDeleteBranches: vi.fn(async (_w: string, names: string[]) => names.map((name) => ({ name, hash: H(9) as string | null, error: null as string | null }))),
     gitRestoreBranch: vi.fn(async () => undefined),
     gitLastCommit: vi.fn(async (_w: string) => null),
@@ -137,8 +138,40 @@ describe('GitViewComponent', () => {
     (el.querySelectorAll('.crow:not(.working)')[0] as HTMLElement).click();
     await flush(f);
     expect(el.querySelector('.dt')!.textContent).toBe('Refresh cached log');
-    expect(el.querySelector('.detail hmx-file-diffs .path')!.textContent).toBe('src/a.ts');
+    expect(el.querySelector('.detail hmx-git-files .fbtn')!.getAttribute('data-path')).toBe('src/a.ts');
+    expect(el.querySelector('.detail .ln')).toBeNull();
     expect(el.querySelector('.tchip')!.textContent).toContain('Prefetch git log');
+  });
+
+  it('opening a commit file swaps the graph for a wide diff; Esc goes back', async () => {
+    const { f, el } = await setup();
+    (el.querySelectorAll('.crow:not(.working)')[0] as HTMLElement).click();
+    await flush(f);
+    (el.querySelector('.detail hmx-git-files .fbtn') as HTMLButtonElement).click();
+    await flush(f);
+    expect(el.classList).toContain('filemode');
+    expect(el.querySelector('hmx-git-diff .path')!.textContent).toBe('src/a.ts');
+    const lines = [...el.querySelectorAll('hmx-git-diff .ln')].map((l) => l.textContent!.replace(/\s+/g, ' ').trim());
+    expect(lines).toEqual(['1−x', '1+y']);
+    expect(el.querySelector('.detail .file.sel')).toBeTruthy();
+    el.querySelector('hmx-git-diff .back')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flush(f);
+    expect(el.classList).not.toContain('filemode');
+    expect(el.querySelector('hmx-git-diff')).toBeNull();
+  });
+
+  it('an uncommitted file opens its working diff; ‹ History closes it', async () => {
+    const { f, el, api } = await setup({ dirty: true });
+    await flush(f);
+    (el.querySelector('hmx-git-changes .fbtn') as HTMLButtonElement).click();
+    await flush(f);
+    expect(api.gitFileDiff).toHaveBeenCalledWith('w1', 'a');
+    expect(el.classList).toContain('filemode');
+    expect(el.querySelector('aside.detail hmx-git-changes .file.sel')).toBeTruthy();
+    expect([...el.querySelectorAll('hmx-git-diff .ln.a')].map((l) => l.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['2+two']);
+    (el.querySelector('hmx-git-diff .back') as HTMLButtonElement).click();
+    await flush(f);
+    expect(el.querySelector('hmx-git-diff')).toBeNull();
   });
 
   it('a ticket chip asks to open the ticket', async () => {

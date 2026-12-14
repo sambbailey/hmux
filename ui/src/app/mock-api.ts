@@ -495,7 +495,13 @@ export class MockHmuxApi implements Api {
     };
   }
   async gitCommitFiles(_workspaceId: string, _hash: string): Promise<FileChangeDto[]> {
-    return [{ path: 'ui/src/app/git-pill.component.ts', status: 'M', old: 'a\nb\n', new: 'a\nc\n' }];
+    const base = Array.from({ length: 40 }, (_, i) => `  line ${i + 1}`).join('\n') + '\n';
+    return [
+      { path: 'ui/src/app/git/git-view.component.ts', status: 'M', old: base, new: base.replace('  line 12\n', '  line twelve\n  line 12b\n').replace('  line 30\n', '') },
+      { path: 'ui/src/app/git/git-files.component.ts', status: 'A', old: null, new: 'export const files = [];\nexport const more = 1;\n' },
+      { path: 'ui/src/app/board/file-diffs.component.ts', status: 'D', old: 'old one\nold two\n', new: null },
+      { path: 'README.md', status: 'M', old: '# hmux\n', new: '# hmux\n\nRun agents side by side.\n' },
+    ];
   }
   async gitLastCommit(_w: string): Promise<LastCommitDto | null> {
     if (!this.git) return null;

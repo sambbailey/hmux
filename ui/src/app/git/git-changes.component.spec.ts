@@ -77,61 +77,46 @@ describe('GitChangesComponent', () => {
     lastCommit = null;
   });
 
-  it('groups Tracked and Untracked with counts', async () => {
-    const { settle, qa } = setup();
+  it('lists files grouped by folder, root files first, untracked as A', async () => {
+    const { settle, qa, q } = setup();
     await settle();
-    expect(qa('.ghead').map((g) => g.textContent!.replace(/\s+/g, ''))).toEqual(['Tracked2+4−2', 'Untracked1']);
+    expect(q('hmx-git-files .sum')!.textContent!.replace(/\s+/g, '')).toBe('Changes3+4−2');
+    expect(qa('hmx-git-files .dir').map((d) => d.textContent!.trim())).toEqual(['notes/', 'src/']);
     const rows = qa('.file');
-    expect(rows).toHaveLength(3);
-    expect(rows[0].textContent).toContain('a.ts');
-    expect(rows[0].textContent).toContain('+2');
-    expect(rows[0].textContent).toContain('−1');
-    expect(rows[2].textContent).toContain('new.md');
-    expect(rows[2].querySelector('.add')).toBeNull();
+    expect(rows.map((r) => r.querySelector('.nm')!.textContent)).toEqual(['b.ts', 'new.md', 'a.ts']);
+    expect(rows[2].textContent).toContain('+2');
+    expect(rows[2].textContent).toContain('−1');
+    expect(rows[1].querySelector('.st')!.textContent).toBe('A');
+    expect(rows[1].querySelector('.add')).toBeNull();
   });
 
-  it('clicking a file row expands its diff inline, clicking again collapses it', async () => {
-    const { api, settle, qa, q, click } = setup();
+  it('clicking a file asks to open its diff; the open file is highlighted', async () => {
+    const { fixture, settle, qa, click } = setup();
     await settle();
-    await click(qa('.fbtn')[0]);
-    expect(api.gitFileDiff).toHaveBeenCalledWith('w1', 'src/a.ts');
-    expect(qa('.fdiff')).toHaveLength(1);
-    expect(qa('.file')[0].nextElementSibling?.classList).toContain('fdiff');
-    const rows = qa('.fdiff .row');
-    expect(rows.some((r) => r.classList.contains('add') && r.textContent!.includes('TWO'))).toBe(true);
-    expect(rows.some((r) => r.classList.contains('del') && r.textContent!.includes('two'))).toBe(true);
-    // One at a time.
-    await click(qa('.fbtn')[1]);
-    expect(qa('.fdiff')).toHaveLength(1);
-    expect(qa('.file')[1].nextElementSibling?.classList).toContain('fdiff');
-    await click(qa('.fbtn')[1]);
-    expect(q('.fdiff')).toBeNull();
-  });
-
-  it('shows notes for binary and too large files', async () => {
-    const { api, settle, qa, q, click } = setup();
+    const got: string[] = [];
+    fixture.componentInstance.open.subscribe((p) => got.push(p));
+    await click(qa('.fbtn')[2]);
+    expect(got).toEqual(['src/a.ts']);
+    fixture.componentRef.setInput('selected', 'src/a.ts');
     await settle();
-    api.gitFileDiff.mockResolvedValueOnce(diffOf({ binary: true, oldText: null, newText: null }));
-    await click(qa('.fbtn')[0]);
-    expect(q('.fdiff')?.textContent).toContain('Binary file');
-    api.gitFileDiff.mockResolvedValueOnce(diffOf({ tooLarge: true, oldText: null, newText: null }));
-    await click(qa('.fbtn')[1]);
-    expect(q('.fdiff')?.textContent).toContain('Too large');
+    expect(qa('.file.sel').map((r) => r.querySelector('.nm')!.textContent)).toEqual(['a.ts']);
   });
 
-  it('tracked start checked, untracked unchecked, group checkbox toggles all', async () => {
+  it('tracked start checked, untracked unchecked; all and folder checkboxes toggle', async () => {
     const { settle, qa, q, click } = setup();
     await settle();
     const boxes = () => qa<HTMLInputElement>('.fbox').map((b) => b.checked);
-    expect(boxes()).toEqual([true, true, false]);
+    expect(boxes()).toEqual([true, false, true]);
     expect(q('.split .main')?.textContent).toContain('Commit 2 files');
-    await click(q('[data-group="tracked"]')!);
-    expect(boxes()).toEqual([false, false, false]);
-    await click(q('[data-group="untracked"]')!);
-    expect(boxes()).toEqual([false, false, true]);
-    await click(q('[data-group="tracked"]')!);
+    await click(q('hmx-git-files .all')!);
     expect(boxes()).toEqual([true, true, true]);
     expect(q('.split .main')?.textContent).toContain('Commit 3 files');
+    await click(qa('hmx-git-files .dbox')[1]);
+    expect(boxes()).toEqual([true, true, false]);
+    await click(q('hmx-git-files .all')!);
+    expect(boxes()).toEqual([true, true, true]);
+    await click(q('hmx-git-files .all')!);
+    expect(boxes()).toEqual([false, false, false]);
   });
 
   it('commit button disabled until message and selection', async () => {
@@ -141,7 +126,8 @@ describe('GitChangesComponent', () => {
     expect(btn().disabled).toBe(true);
     await type('hello');
     expect(btn().disabled).toBe(false);
-    await click(q('[data-group="tracked"]')!);
+    await click(q('hmx-git-files .all')!);
+    await click(q('hmx-git-files .all')!);
     expect(qa<HTMLInputElement>('.fbox').every((b) => !b.checked)).toBe(true);
     expect(btn().disabled).toBe(true);
   });

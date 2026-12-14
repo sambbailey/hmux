@@ -1,7 +1,9 @@
 /** One row of a file diff view. `no` is the line's number in the new file
- * (removed lines: in the old file); a `gap` row stands for skipped lines. */
+ * (removed lines: in the old file); `oldNo`/`newNo`, when set, are its
+ * numbers on each side (0: not on that side). A `gap` row stands for
+ * skipped lines. */
 export type DiffRow =
-  | { kind: 'ctx' | 'add' | 'del'; no: number; text: string }
+  | { kind: 'ctx' | 'add' | 'del'; no: number; text: string; oldNo?: number; newNo?: number }
   | { kind: 'gap'; no: null; text: '' };
 
 /** Unchanged lines kept around each change. */
@@ -36,7 +38,7 @@ export function lineDiff(oldText: string | null, newText: string): DiffRow[] {
     }
     if (skipped && rows.length) rows.push({ kind: 'gap', no: null, text: '' });
     skipped = false;
-    rows.push({ kind: o.kind, no: o.kind === 'del' ? o.oldNo : o.newNo, text: o.text });
+    rows.push({ kind: o.kind, no: o.kind === 'del' ? o.oldNo : o.newNo, text: o.text, oldNo: o.kind === 'add' ? 0 : o.oldNo, newNo: o.kind === 'del' ? 0 : o.newNo });
   });
   return rows;
 }

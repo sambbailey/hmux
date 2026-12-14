@@ -1,40 +1,33 @@
 import { ChangeDetectionStrategy, Component, OnDestroy, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { HmuxApi, type GitFileDiffDto, type GitFileDto, type GitStatusDto, type LastCommitDto, type TicketDto } from '../api.service';
-import { DiffRowsComponent } from '../board/file-diffs.component';
-import { DiffRow, lineDiff } from '../diff';
-import { commitLabel, defaultSelection, groupFiles, totals } from '../git-panel';
+import { HmuxApi, type GitFileDto, type GitStatusDto, type LastCommitDto, type TicketDto } from '../api.service';
+import { commitLabel, defaultSelection } from '../git-panel';
+import { GitFilesComponent, type ListFile } from './git-files.component';
 import { ago } from '../notifications.service';
 import { GitViewService } from './git-view.service';
 
 const POLL_MS = 30_000;
 
+const LETTER: Record<GitFileDto['status'], string> = { modified: 'M', added: 'A', deleted: 'D', renamed: 'R', untracked: 'A', conflicted: '!' };
+
+/** A working-tree file as the list shows it; untracked files read as added. */
+export function listFile(f: GitFileDto): ListFile {
+  return { path: f.path, status: LETTER[f.status], added: f.added, removed: f.removed, hint: f.status === 'untracked' ? 'Untracked' : f.status === 'conflicted' ? 'Conflicted' : f.status === 'renamed' && f.origPath ? 'Renamed from ' + f.origPath : '' };
+}
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** Diff rows for an uncommitted file (a deleted file shows all its old lines). */
-function diffRows(d: GitFileDiffDto): DiffRow[] {
-  if (d.binary || d.tooLarge) return [];
-  if (d.newText === null) {
-    if (d.oldText === null) return [];
-    const lines = d.oldText.split('\n');
-    if (lines.at(-1) === '') lines.pop();
-    return lines.map((text, i) => ({ kind: 'del' as const, no: i + 1, text }));
-  }
-  const rows = lineDiff(d.oldText, d.newText);
-  return d.oldText === null && rows.at(-1)?.kind === 'add' && rows.at(-1)!.text === '' ? rows.slice(0, -1) : rows;
-}
-
 /**
- * The uncommitted row's detail on the Git screen: Tracked and Untracked files
- * with checkboxes and +/−, each opening its diff inline; a message box with
+ * The uncommitted row's detail on the Git screen: changed files grouped by
+ * folder with checkboxes and +/−, each asking to open its diff wide; a message box with
  * ✻ Write with Claude; the Commit split button (Commit, Commit and push,
  * Amend last); and the last commit with Undo (then Redo).
  */
 @Component({
   selector: 'hmx-git-changes',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [DiffRowsComponent],
+  imports: [GitFilesComponent],
   host: {
     '(keydown.escape)': 'onEscape($event)',
     '(window:focus)': 'reload()',
@@ -48,48 +41,8 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
       @if (loadError(); as e) {
         <div class="note err" [title]="e">{{ e }}</div>
       }
-      @for (g of groups(); track g.id) {
-        @if (g.files.length) {
-          <label class="ghead">
-            <input type="checkbox" class="gbox" [attr.data-group]="g.id" [checked]="groupState(g.files) === 'all'" [indeterminate]="groupState(g.files) === 'some'" [attr.aria-label]="'Select all ' + g.label.toLowerCase() + ' files'" (change)="toggleGroup(g.files, $any($event.target).checked)" />
-            <span>{{ g.label }}</span>
-            <span class="mono dim">{{ g.files.length }}</span>
-            <span class="sp"></span>
-            @if (g.id === 'tracked') {
-              <span class="mono add">+{{ sum().added }}</span><span class="mono del">−{{ sum().removed }}</span>
-            }
-          </label>
-          @for (f of g.files; track f.path) {
-            <div class="file" [class.open]="diffPath() === f.path">
-              <input type="checkbox" class="fbox" [checked]="selection().has(f.path)" [attr.aria-label]="'Include ' + f.path" (change)="toggleFile(f.path, $any($event.target).checked)" />
-              <button type="button" class="fbtn" [attr.aria-expanded]="diffPath() === f.path" [title]="f.path" (click)="toggleDiff(f)">
-                <span class="p"><bdi>@if (f.dir) {<em>{{ f.dir }}/</em>}{{ f.name }}</bdi></span>
-                @if (f.status === 'conflicted') { <span class="mono del">!</span> }
-                <span class="sp"></span>
-                @if (f.added !== null && f.removed !== null) {
-                  <span class="mono add">+{{ f.added }}</span><span class="mono del">−{{ f.removed }}</span>
-                }
-              </button>
-            </div>
-            @if (diffPath() === f.path) {
-              <div class="fdiff" aria-live="polite">
-                @if (diffError(); as e) {
-                  <div class="note">{{ e }}</div>
-                } @else if (diff(); as d) {
-                  @if (d.binary) {
-                    <div class="note">Binary file.</div>
-                  } @else if (d.tooLarge) {
-                    <div class="note">Too large to show.</div>
-                  } @else {
-                    <hmx-diff-rows [rows]="rows()" />
-                  }
-                } @else {
-                  <div class="note">Loading…</div>
-                }
-              </div>
-            }
-          }
-        }
+      @if (files().length) {
+        <hmx-git-files label="Changes" [files]="listFiles()" [checks]="selection()" [selected]="selected()" (open)="open.emit($event)" (toggle)="toggle($event.paths, $event.on)" />
       }
     </div>
     <form class="commit" (submit)="$event.preventDefault(); doCommit()">
@@ -159,18 +112,8 @@ function diffRows(d: GitFileDiffDto): DiffRow[] {
     .note { padding: 8px 6px; color: var(--text-3); }
     .note.clean { padding: 2px 0; }
     .note.err { color: var(--danger); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .files { flex: 1; min-height: 0; overflow: auto; padding: 10px 10px 4px; }
-    .ghead, .file { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 6px; border-radius: 6px; font-size: calc(12px * var(--text-scale, 1)); }
-    .ghead { color: var(--text-2); font-weight: 500; }
-    .ghead .mono { font-weight: 400; }
-    .file { padding-left: 22px; color: var(--text-2); }
-    .file:hover { background: var(--hover-strong); }
-    .file.open { background: var(--selected); color: var(--text); }
+    .files { flex: 1; min-height: 0; overflow: auto; padding: 2px 2px 4px; }
     input[type='checkbox'] { flex: none; margin: 0; accent-color: var(--text-2); }
-    .fbtn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0; border: 0; background: none; text-align: left; }
-    .p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
-    .p em { font-style: normal; color: var(--text-3); }
-    .fdiff { margin: 2px 0 8px 22px; }
     .commit { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px; border-top: 1px solid var(--hairline); }
     .msgbox { position: relative; border: 1px solid var(--border); border-radius: 8px; background: var(--input-bg); }
     .msgbox:focus-within { border-color: var(--focus-border); }
@@ -209,6 +152,10 @@ export class GitChangesComponent implements OnDestroy {
   /** A commit, amend, undo, redo or push succeeded. */
   readonly changed = output<void>();
   readonly openTicket = output<number>();
+  /** The file whose diff is open (highlighted in the list). */
+  readonly selected = input<string | null>(null);
+  /** A file was clicked: open its diff. */
+  readonly open = output<string>();
 
   protected readonly svc = inject(GitViewService);
   private readonly api = inject(HmuxApi);
@@ -220,9 +167,6 @@ export class GitChangesComponent implements OnDestroy {
   protected readonly clean = computed(() => this.loaded() && !!this.status() && !this.loadError() && !this.files().length && !this.amending());
   protected readonly status = signal<GitStatusDto | null>(null);
   protected readonly selection = signal<Set<string>>(new Set());
-  protected readonly diffPath = signal<string | null>(null);
-  protected readonly diff = signal<GitFileDiffDto | null>(null);
-  protected readonly diffError = signal('');
   /** A background refresh failed; shown in the pane, never in the strip. */
   protected readonly loadError = signal('');
   /** The Undid note with Redo is up, so the Last row steps aside. */
@@ -237,18 +181,7 @@ export class GitChangesComponent implements OnDestroy {
   protected readonly tickets = signal<TicketDto[]>([]);
 
   protected readonly files = computed(() => this.status()?.files ?? []);
-  protected readonly groups = computed(() => {
-    const g = groupFiles(this.files());
-    return [
-      { id: 'tracked', label: 'Tracked', files: g.tracked },
-      { id: 'untracked', label: 'Untracked', files: g.untracked },
-    ];
-  });
-  protected readonly sum = computed(() => totals(this.files().filter((f) => f.tracked)));
-  protected readonly rows = computed<DiffRow[]>(() => {
-    const d = this.diff();
-    return d ? diffRows(d) : [];
-  });
+  protected readonly listFiles = computed<ListFile[]>(() => this.files().map(listFile));
   protected readonly claudeLabel = computed(() => (this.writing() ? 'Writing… Esc to stop' : this.message().trim() ? 'Rewrite with Claude' : 'Write with Claude'));
   protected readonly commitText = computed(() => commitLabel(this.selection().size));
   protected readonly canCommitPlain = computed(() => !!this.message().trim() && this.selection().size > 0 && !this.svc.busy() && !this.writing());
@@ -271,7 +204,6 @@ export class GitChangesComponent implements OnDestroy {
 
   private known = new Set<string>();
   private seq = 0;
-  private diffSeq = 0;
   private writeSeq = 0;
   private inflight = false;
   private again = false;
@@ -335,26 +267,12 @@ export class GitChangesComponent implements OnDestroy {
     return s === 'now' ? 'just now' : s + ' ago';
   }
 
-  protected groupState(files: GitFileDto[]): 'all' | 'some' | 'none' {
-    const n = files.filter((f) => this.selection().has(f.path)).length;
-    return n === 0 ? 'none' : n === files.length ? 'all' : 'some';
-  }
-
-  protected toggleFile(path: string, on: boolean): void {
+  protected toggle(paths: string[], on: boolean): void {
     this.selection.update((s) => {
       const n = new Set(s);
-      if (on) n.add(path);
-      else n.delete(path);
-      return n;
-    });
-  }
-
-  protected toggleGroup(files: GitFileDto[], on: boolean): void {
-    this.selection.update((s) => {
-      const n = new Set(s);
-      for (const f of files) {
-        if (on) n.add(f.path);
-        else n.delete(f.path);
+      for (const p of paths) {
+        if (on) n.add(p);
+        else n.delete(p);
       }
       return n;
     });
@@ -403,31 +321,6 @@ export class GitChangesComponent implements OnDestroy {
       return n;
     });
     this.known = paths;
-    const open = this.diffPath();
-    if (open && !paths.has(open)) {
-      this.diffPath.set(null);
-      this.diff.set(null);
-    }
-  }
-
-  /** Open a file's diff under its row (one at a time); clicking it again closes it. */
-  protected toggleDiff(f: GitFileDto): void {
-    const seq = ++this.diffSeq;
-    this.diff.set(null);
-    this.diffError.set('');
-    if (this.diffPath() === f.path) {
-      this.diffPath.set(null);
-      return;
-    }
-    this.diffPath.set(f.path);
-    this.api.gitFileDiff(this.workspaceId(), f.path).then(
-      (d) => {
-        if (this.alive && seq === this.diffSeq) this.diff.set(d);
-      },
-      (e) => {
-        if (this.alive && seq === this.diffSeq) this.diffError.set(errText(e));
-      },
-    );
   }
 
   /** Re-read the list, then commit (or amend with) the still-present checked files; `push` pushes after. */

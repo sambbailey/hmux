@@ -800,7 +800,7 @@ describe('GitSidebarComponent (through the view)', () => {
       expect(d.querySelector('.sname')!.textContent).toBe('stash@{0}');
       expect(d.textContent).toContain('on master · 2h ago');
       expect([...d.querySelectorAll('.sact button')].map((b) => b.textContent!.trim())).toEqual(['Apply', 'Pop', 'Drop']);
-      expect(d.querySelector('hmx-file-diffs')).toBeTruthy();
+      expect(d.querySelector('hmx-git-files')).toBeTruthy();
       expect(el.querySelector('.crow.sel')).toBeNull();
       el.querySelector<HTMLElement>('.crow')!.click();
       f.detectChanges();
