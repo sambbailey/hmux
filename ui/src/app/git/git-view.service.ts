@@ -40,6 +40,7 @@ export class GitViewService {
 
   /** The checked-out branch's newest commit, for the bar's Undo; the bar refreshes it on `tick`. */
   readonly lastCommit = signal<LastCommitDto | null>(null);
+  private lastWs = '';
 
   /** Sidebar sections folded away, kept for the session. Remote starts folded. */
   readonly collapsed = signal<Record<'local' | 'remote' | 'tags' | 'stashes', boolean>>({ local: false, remote: true, tags: false, stashes: false });
@@ -136,12 +137,14 @@ export class GitViewService {
   /** Re-read the last commit (null when there is none, or it can't be read). */
   async refreshLast(ws: string): Promise<LastCommitDto | null> {
     let l: LastCommitDto | null = null;
+    this.lastWs = ws;
     try {
-      l = (await this.api.gitLastCommit?.(ws)) ?? null;
+      l = (await this.api.gitLastCommit(ws)) ?? null;
     } catch {
       l = null;
     }
-    this.lastCommit.set(l);
+    // A slow answer for a workspace we have since left must not overwrite the newer one.
+    if (this.lastWs === ws) this.lastCommit.set(l);
     return l;
   }
 

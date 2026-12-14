@@ -218,6 +218,29 @@ describe('GitChangesComponent', () => {
     expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: last one');
   });
 
+  it('an undo done elsewhere (the top bar) re-checks the undone files', async () => {
+    lastCommit = last();
+    const { settle, qa } = setup();
+    await settle();
+    const checked = () => qa<HTMLInputElement>('.fbox').filter((c) => c.checked).map((c) => c.getAttribute('aria-label'));
+    expect(checked()).not.toContain('Include notes/new.md');
+    TestBed.inject(GitViewService).undone.set({ message: 'feat: last one', paths: ['notes/new.md'], hash: 'abc123full', short: 'abc123' });
+    await settle();
+    expect(checked()).toContain('Include notes/new.md');
+  });
+
+  it('a commit refreshes the last commit the bar Undo reads', async () => {
+    const { settle, api, click, buttonByText, type } = setup();
+    await settle();
+    const svc = TestBed.inject(GitViewService);
+    expect(svc.lastCommit()).toBeNull();
+    lastCommit = last();
+    await type('fix things');
+    await click(buttonByText('Commit'));
+    expect(api.gitCommit).toHaveBeenCalled();
+    expect(svc.lastCommit()?.undoable).toBe(true);
+  });
+
   it('Redo stays reachable after 8 s, and the Last row returns once the note is replaced', async () => {
     lastCommit = last();
     const { settle, q, buttonByText, click, fixture } = setup();

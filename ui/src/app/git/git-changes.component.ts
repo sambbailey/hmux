@@ -296,6 +296,11 @@ export class GitChangesComponent implements OnDestroy {
         this.lastUndone = u.hash;
         if (!this.message().trim()) this.message.set(u.message);
         this.mode.set('commit');
+        // Like the pane's own Undo: reload (`known` is stale), then re-check the undone files.
+        void this.reload().then(() => {
+          if (!this.alive) return;
+          this.selection.update((cur) => new Set([...cur, ...u.paths.filter((p) => this.known.has(p))]));
+        });
       });
     });
     queueMicrotask(() => {
@@ -436,6 +441,7 @@ export class GitChangesComponent implements OnDestroy {
       }
       this.message.set('');
       this.svc.undone.set(null);
+      void this.svc.refreshLast(this.workspaceId());
       this.changed.emit();
     } catch (e) {
       if (this.alive) this.svc.fail(errText(e));
