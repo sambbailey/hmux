@@ -529,7 +529,7 @@ export class MockHmuxApi implements Api {
   async gitRenameBranch(_w: string, _old: string, _name: string): Promise<void> {}
   async gitDeleteRemoteBranch(_w: string, _name: string): Promise<void> {}
   async gitRestoreBranch(_w: string, _name: string, _hash: string): Promise<void> {}
-  async gitSwitchBranch(_w: string, name: string, _create: boolean): Promise<void> {
+  async gitSwitchBranch(_w: string, name: string, _create: boolean, _start?: string | null): Promise<void> {
     if (this.git) this.git.branch = name;
   }
   async gitSuggestMessage(_w: string, _paths: string[], _context: string | null): Promise<string> {

@@ -433,13 +433,14 @@ pub async fn git_restore_branch(
     .await
 }
 
-/// Switch the main checkout to `name` (creating it from HEAD when `create`).
+/// Switch the main checkout to `name` (creating it from `start`, default HEAD, when `create`).
 #[tauri::command]
 pub async fn git_switch_branch(
     app: AppHandle,
     workspace_id: String,
     name: String,
     create: bool,
+    start: Option<String>,
 ) -> CmdResult<()> {
     git_blocking(move || {
         api::git_switch_branch(
@@ -448,6 +449,7 @@ pub async fn git_switch_branch(
                 workspace_id,
                 name,
                 create,
+                start,
             },
         )
     })

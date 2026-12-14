@@ -1262,8 +1262,13 @@ export class HmuxApi {
   gitRestoreBranch(workspaceId: string, name: string, hash: string): Promise<void> {
     return this.t.call('git_restore_branch', { workspaceId, name, hash });
   }
-  gitSwitchBranch(workspaceId: string, name: string, create: boolean): Promise<void> {
-    return this.t.call<void>('git_switch_branch', { workspaceId, name, create });
+  gitSwitchBranch(
+    workspaceId: string,
+    name: string,
+    create: boolean,
+    start?: string | null,
+  ): Promise<void> {
+    return this.t.call<void>('git_switch_branch', { workspaceId, name, create, start: start ?? null });
   }
   /** Claude writes a commit message for `paths`; `context` names the ticket. */
   gitSuggestMessage(workspaceId: string, paths: string[], context: string | null): Promise<string> {

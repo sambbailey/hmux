@@ -395,6 +395,8 @@ pub struct GitSwitchBranchArgs {
     pub workspace_id: String,
     pub name: String,
     pub create: bool,
+    #[serde(default)]
+    pub start: Option<String>,
 }
 
 pub fn git_switch_branch<H: Host>(host: &H, a: GitSwitchBranchArgs) -> Result<(), String> {
@@ -403,9 +405,10 @@ pub fn git_switch_branch<H: Host>(host: &H, a: GitSwitchBranchArgs) -> Result<()
         workspace_id,
         name,
         create,
+        start,
     } = a;
     git_panel::with_write_lock(&workspace_id, || {
-        git_panel::switch_branch(&dir, &name, create)
+        git_panel::switch_branch(&dir, &name, create, start.as_deref())
     })
 }
 
