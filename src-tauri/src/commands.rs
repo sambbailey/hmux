@@ -1650,7 +1650,7 @@ mod tests {
         let v = serde_json::to_value(SettingsDto::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
         );
         let d: SettingsDto =
             serde_json::from_value(serde_json::json!({"claudeArgs": "--x", "fontSize": 15}))

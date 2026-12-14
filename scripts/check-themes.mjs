@@ -28,7 +28,7 @@ function outsideTokenBlocks(text) {
   const out = [];
   let skipping = false;
   text.split('\n').forEach((line, i) => {
-    if (!skipping && /^(:root|\[data-theme=[^\]]+\])\s*\{/.test(line)) skipping = true;
+    if (!skipping && /^(:root(, \[data-theme='dark'\])?|\[data-theme=[^\]]+\])\s*\{/.test(line)) skipping = true;
     if (!skipping) out.push([i + 1, line]);
     if (skipping && /^\}/.test(line)) skipping = false;
   });
@@ -49,8 +49,8 @@ export function scanLiterals(file, text, cssBlocks = false) {
 function parseBlocks(css) {
   const blocks = {};
   const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  for (const m of stripped.matchAll(/(^|\n)(:root|\[data-theme='([\w-]+)'\])\s*\{([^}]*)\}/g)) {
-    const name = m[2] === ':root' ? 'dark' : m[3];
+  for (const m of stripped.matchAll(/(^|\n)(:root(?:, \[data-theme='dark'\])?|\[data-theme='([\w-]+)'\])\s*\{([^}]*)\}/g)) {
+    const name = m[2].startsWith(':root') ? 'dark' : m[3];
     const vars = {};
     for (const d of m[4].matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) vars[d[1]] = d[2].trim();
     blocks[name] = { ...(blocks[name] ?? {}), ...vars };

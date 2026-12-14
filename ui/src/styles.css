@@ -1,5 +1,5 @@
 /* Design tokens (docs/design/top-tabs-reference.html). Spacing: 4 / 8 / 12 / 16 (+ 24). */
-:root {
+:root, [data-theme='dark'] {
   /* Window and terminal background, shared so no seam shows.
      Keep in sync with TERMINAL_THEMES in terminal-themes.ts (xterm's palettes). */
   --pane-bg: #0a0a0b;

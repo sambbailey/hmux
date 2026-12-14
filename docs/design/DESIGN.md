@@ -15,7 +15,7 @@ hmux is a quiet, dark desktop app for running coding agents side by side. The in
 
 ## Colour
 
-Three themes: **Dark** (default), **Light** and **Nord**. Components never name a theme: they use tokens, and a theme swaps the token values. Every token is written `var(--<name>)` in code.
+Nine themes: **Dark** (default), **Light**, **Nord**, **Tokyo Night**, **Catppuccin Mocha**, **Gruvbox**, **Rosé Pine**, **Catppuccin Latte** and **Solarized Light**, plus **System**, which follows macOS between a chosen dark and light theme. Components never name a theme: they use tokens, and a theme swaps the token values (`[data-theme]` blocks in `styles.css`; Dark is `:root` and `[data-theme='dark']`). Every token is written `var(--<name>)` in code. A new theme needs: a token block that passes `scripts/check-themes.mjs`, an xterm palette in `terminal-themes.ts`, and an entry in both theme tables (`theme.ts`, `hmux-core` `settings.rs`).
 
 - Grounds: `pane-bg` (window, terminal, chat) → `sidebar-bg` / `nav-bg` → `surface` / `pop-bg` (raised).
 - Lines, quietest first: `hairline` → `border` → `divider` → `field-border`.
@@ -55,6 +55,7 @@ Spacing steps 4 / 8 / 12 / 16 / 24. Radii: 3 tags, 6 chips and menu items, 8 tab
 - **Pill (`.hmx-pill`)** — 30px, `border` hairline, `radius-tab`, `text-3`; hover border `field-border`. Used by the usage meter, model picker, background-task menu.
 - **Popover (`.hmx-pop`)** — `pop-bg`, `border`, `radius-pop`, `shadow-pop`, 140 ms drop-in. Always the class, never a one-off.
 - **Tag (`.hmx-tag`)** — tinted hairline pill in tight caps: DEV, QA, BETA.
+- **Theme picker** — Settings → Appearance: a grid of radio cards, each a live `.hmx-theme-mini` window under its own `data-theme` (so it is drawn with that theme's real tokens). Selected card: `selected` fill + check; hover `hover`; keyboard focus the accent halo. Hover or arrow keys preview the whole app; click / Enter saves; leaving or Esc reverts. All / Dark / Light filter; System shows its dark/light pair. Mock: `docs/design/theme-picker-mock.html`.
 - **Status dot** — 6–7px circle in a status token; running pulses (1.8 s), off under reduced motion.
 
 ## Icons

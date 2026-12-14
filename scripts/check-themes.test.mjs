@@ -47,3 +47,9 @@ test('every theme block is checked, hyphenated ids included', () => {
   const errs = checkPalettes(css + extra);
   assert.ok(errs.some((e) => e.startsWith('rose-pine: --text-3 on --pane-bg')), errs.join('\n'));
 });
+
+test('Dark tokens also apply under [data-theme=dark], so a Dark thumbnail inside another theme is dark', () => {
+  assert.match(css, /^:root, \[data-theme='dark'\] \{/m);
+  const blocks = checkPalettes(css);
+  assert.deepEqual(blocks, []);
+});

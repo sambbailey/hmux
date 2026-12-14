@@ -71,7 +71,7 @@ const COLS = 3;
           <span class="tab">db<i class="dot stopped"></i></span>
         </span>
         <span class="term">
-          <span><s>~/agmen</s> <em class="qa">main</em> $ cargo test</span>
+          <span><s>~/agmen</s>&ngsp;<em class="qa">main</em> $ cargo test</span>
           <span><em class="done">✓</em> runtime::queue <s>0.4s</s></span>
           <span><em class="needs">warn</em> unused import</span>
           <span><em class="stopped">✗</em> acp::resume panicked</span>
