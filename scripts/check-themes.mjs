@@ -49,7 +49,7 @@ export function scanLiterals(file, text, cssBlocks = false) {
 function parseBlocks(css) {
   const blocks = {};
   const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  for (const m of stripped.matchAll(/(^|\n)(:root|\[data-theme='(\w+)'\])\s*\{([^}]*)\}/g)) {
+  for (const m of stripped.matchAll(/(^|\n)(:root|\[data-theme='([\w-]+)'\])\s*\{([^}]*)\}/g)) {
     const name = m[2] === ':root' ? 'dark' : m[3];
     const vars = {};
     for (const d of m[4].matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) vars[d[1]] = d[2].trim();
@@ -88,7 +88,7 @@ export function checkPalettes(css) {
     .filter(([k, v]) => /^#|^rgba?\(|^\d+px|shadow/.test(v) || k === '--shadow-pop')
     .map(([k]) => k)
     .filter((k) => !SAME_EVERYWHERE.has(k) && !['--ident-strength'].includes(k) && !/^--(font|titlebar|ease|text-scale)/.test(k));
-  for (const theme of ['dark', 'light', 'nord']) {
+  for (const theme of ['dark', ...Object.keys(blocks).filter((k) => k !== 'dark')]) {
     const t = blocks[theme];
     if (!t) { errors.push(`${theme}: no palette block`); continue; }
     if (theme !== 'dark') {

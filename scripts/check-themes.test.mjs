@@ -41,3 +41,9 @@ test('a theme missing a token fails', () => {
 test('contrast math', () => {
   assert.ok(Math.abs(ratio('#000000', '#ffffff') - 21) < 0.01);
 });
+
+test('every theme block is checked, hyphenated ids included', () => {
+  const extra = "\n[data-theme='rose-pine'] {\n  --pane-bg: #191724;\n  --text-3: #2a2838;\n}\n";
+  const errs = checkPalettes(css + extra);
+  assert.ok(errs.some((e) => e.startsWith('rose-pine: --text-3 on --pane-bg')), errs.join('\n'));
+});
