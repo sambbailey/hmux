@@ -1,5 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { HmuxApi, type GitPushResult, type StashDto, type UndoDto } from '../api.service';
+import { HmuxApi, type GitPushResult, type LastCommitDto, type StashDto, type UndoDto } from '../api.service';
 
 /** Height of the new-branch popover, to keep it on screen. */
 const NEW_BRANCH_H = 80;
@@ -37,6 +37,9 @@ export class GitViewService {
   readonly busy = signal<'commit' | 'push' | 'pull' | 'undo' | 'switch' | 'stash' | null>(null);
   /** The commit just undone, until Redo or the next commit. */
   readonly undone = signal<(UndoDto & { hash: string; short: string }) | null>(null);
+
+  /** The checked-out branch's newest commit, for the bar's Undo; the bar refreshes it on `tick`. */
+  readonly lastCommit = signal<LastCommitDto | null>(null);
 
   /** Sidebar sections folded away, kept for the session. Remote starts folded. */
   readonly collapsed = signal<Record<'local' | 'remote' | 'tags' | 'stashes', boolean>>({ local: false, remote: true, tags: false, stashes: false });
@@ -123,6 +126,49 @@ export class GitViewService {
   private clearTimer(): void {
     if (this.noteTimer) clearTimeout(this.noteTimer);
     this.noteTimer = null;
+  }
+
+  /** Drop the strip's note only when it is an error; a result (with its Undo) stays. */
+  clearErr(): void {
+    if (this.note()?.kind === 'err') this.dismiss();
+  }
+
+  /** Re-read the last commit (null when there is none, or it can't be read). */
+  async refreshLast(ws: string): Promise<LastCommitDto | null> {
+    let l: LastCommitDto | null = null;
+    try {
+      l = (await this.api.gitLastCommit?.(ws)) ?? null;
+    } catch {
+      l = null;
+    }
+    this.lastCommit.set(l);
+    return l;
+  }
+
+  /**
+   * Take the last commit back (its changes stay in the files) when it is
+   * undoable; says "Undid …" with Redo. Resolves the result, or null when
+   * nothing was undone. Callers reload their views after.
+   */
+  async undoLast(ws: string): Promise<UndoDto | null> {
+    if (this.busy()) return null;
+    this.clearErr();
+    this.busy.set('undo');
+    try {
+      const l = await this.api.gitLastCommit(ws);
+      this.lastCommit.set(l);
+      if (!l?.undoable) return null;
+      const r = await this.api.gitUndoCommit(ws, l.hash);
+      this.undone.set({ ...r, hash: l.hash, short: l.short });
+      this.sayUndid(ws);
+      await this.refreshLast(ws);
+      return r;
+    } catch (e) {
+      this.fail(e instanceof Error ? e.message : String(e));
+      return null;
+    } finally {
+      this.busy.set(null);
+    }
   }
 
   /** "Undid <short>" with Redo, for the commit in `undone`. */

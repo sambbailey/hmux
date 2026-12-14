@@ -71,7 +71,7 @@ function segPath(s: GraphSeg): string {
     '(keydown.escape)': 'onEscape($event)',
   },
   template: `
-    <hmx-git-bar [workspaceId]="workspaceId()" [status]="status()" [autoPush]="svc.autoPush()" (closed)="closed.emit()" (changed)="onChanged()" />
+    <hmx-git-bar [workspaceId]="workspaceId()" [status]="status()" [graph]="graph()" [autoPush]="svc.autoPush()" (closed)="closed.emit()" (changed)="onChanged()" />
     <hmx-git-sidebar [workspaceId]="workspaceId()" [graph]="graph()" [status]="status()" [tickets]="tickets()" [selectedBranch]="selectedBranch()" [selectedStash]="stashHash()" [colors]="branchColors()" [(mergeConflicts)]="mergeConflicts" (pickBranch)="pickBranch($event)" (pickTag)="pick($event.hash)" (pickStash)="pickStash($event)" (retarget)="onRetarget($event)" (changed)="onChanged()" />
     <section class="main" aria-label="History">
       @if (!loaded()) {
@@ -603,7 +603,7 @@ export class GitViewComponent implements OnDestroy {
   protected readonly loadError = signal('');
 
   private clearErr(): void {
-    if (this.svc.note()?.kind === 'err') this.svc.dismiss();
+    this.svc.clearErr();
   }
 
   /** The lane's branch: a local ref at its tip, else any ref there. */

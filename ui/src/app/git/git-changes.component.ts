@@ -217,6 +217,7 @@ export class GitChangesComponent implements OnDestroy {
   protected readonly loadError = signal('');
   /** The Undid note with Redo is up, so the Last row steps aside. */
   protected readonly redoShown = computed(() => !!this.svc.undone() && this.svc.note()?.action?.label === 'Redo');
+  private lastUndone = '';
   protected readonly message = signal('');
   protected readonly last = signal<LastCommitDto | null>(null);
   protected readonly mode = signal<'commit' | 'amend'>('commit');
@@ -281,6 +282,20 @@ export class GitChangesComponent implements OnDestroy {
       untracked(() => {
         if (prevUndone && !u && this.message() === prevUndone.message) this.message.set('');
         prevUndone = u;
+      });
+    });
+    // An undo from the top bar: the commit message comes back, ready to edit.
+    effect(() => {
+      const u = this.svc.undone();
+      untracked(() => {
+        if (!u) {
+          this.lastUndone = '';
+          return;
+        }
+        if (u.hash === this.lastUndone) return;
+        this.lastUndone = u.hash;
+        if (!this.message().trim()) this.message.set(u.message);
+        this.mode.set('commit');
       });
     });
     queueMicrotask(() => {
@@ -473,24 +488,14 @@ export class GitChangesComponent implements OnDestroy {
   }
 
   protected async undo(): Promise<void> {
-    const l = this.last();
-    if (!l?.undoable || this.svc.busy()) return;
-    this.svc.dismiss();
-    this.svc.busy.set('undo');
-    try {
-      const r = await this.api.gitUndoCommit(this.workspaceId(), l.hash);
-      if (!this.message().trim()) this.message.set(r.message);
-      this.mode.set('commit');
-      this.svc.undone.set({ ...r, hash: l.hash, short: l.short });
-      this.svc.sayUndid(this.workspaceId());
-      await this.reload();
-      this.selection.update((cur) => new Set([...cur, ...r.paths.filter((p) => this.known.has(p))]));
-      this.changed.emit();
-    } catch (e) {
-      if (this.alive) this.svc.fail(errText(e));
-    } finally {
-      this.svc.busy.set(null);
-    }
+    if (!this.last()?.undoable || this.svc.busy()) return;
+    const r = await this.svc.undoLast(this.workspaceId());
+    if (!r || !this.alive) return;
+    if (!this.message().trim()) this.message.set(r.message);
+    this.mode.set('commit');
+    await this.reload();
+    this.selection.update((cur) => new Set([...cur, ...r.paths.filter((p) => this.known.has(p))]));
+    this.changed.emit();
   }
 
   /** Clicks outside close the commit menu. */

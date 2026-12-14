@@ -208,6 +208,16 @@ describe('GitChangesComponent', () => {
     expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
   });
 
+  it('an undo done elsewhere (the top bar) fills the empty message', async () => {
+    lastCommit = last();
+    const { settle, q } = setup();
+    await settle();
+    expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
+    TestBed.inject(GitViewService).undone.set({ message: 'feat: last one', paths: ['src/a.ts'], hash: 'abc123full', short: 'abc123' });
+    await settle();
+    expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: last one');
+  });
+
   it('Redo stays reachable after 8 s, and the Last row returns once the note is replaced', async () => {
     lastCommit = last();
     const { settle, q, buttonByText, click, fixture } = setup();
