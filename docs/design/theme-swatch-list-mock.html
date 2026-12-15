@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<title>hmux · theme swatch list (mock)</title>
+<style>
+/* Dark tokens from ui/src/styles.css. Swatch colours are each theme's own pane-bg and
+   terminal red / green / yellow / blue (the five new themes use their upstream palettes). */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --surface: #141417; --pop-bg: #111113;
+  --hairline: #1c1c20; --border: #232328; --divider: #26262b; --field-border: #3a3a40;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85;
+  --hover: #141417; --selected: #1a1a1e; --hover-strong: #26262b;
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 32px; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.panel { width: 860px; padding: 28px 32px; border: 1px solid var(--border); border-radius: 14px; background: var(--pane-bg); }
+.h { margin: 0 0 12px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3); }
+.group { border: 1px solid var(--hairline); border-radius: 10px; background: var(--sidebar-bg); }
+.row { display: flex; align-items: center; gap: 16px; padding: 14px 16px; }
+.row + .row { border-top: 1px solid var(--hairline); }
+.row.stack { flex-direction: column; align-items: stretch; gap: 12px; }
+.label { font-size: 13px; color: var(--text); }
+.note { font-size: 12px; color: var(--text-3); }
+.text { flex: 1; }
+
+.cap { grid-column: 1 / -1; padding: 8px 8px 2px; font-size: 11px; color: var(--text-3); }
+.list { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; }
+.opt { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border-radius: 6px; color: var(--text-2); font-size: 12.5px; }
+.opt:hover, .opt.hover { background: var(--hover); color: var(--text); }
+.opt.sel { background: var(--selected); color: var(--text); }
+.check { margin-left: auto; color: var(--text-2); visibility: hidden; }
+.opt.sel .check { visibility: visible; }
+.sw { position: relative; flex: none; display: flex; align-items: center; gap: 3px; width: 44px; height: 20px; padding: 0 6px; border-radius: 5px; overflow: hidden;
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent); }
+.sw i { flex: 1; height: 8px; border-radius: 2px; }
+.sw.split { padding: 0; }
+.sw.split > .sw { position: absolute; inset: 0; box-shadow: none; }
+.sw.split > .sw + .sw { clip-path: polygon(60% 0, 100% 0, 100% 100%, 40% 100%); }
+
+.stepper { display: flex; align-items: center; border: 1px solid var(--field-border); border-radius: 6px; height: 28px; font-size: 12.5px; }
+.stepper span { padding: 0 10px; color: var(--text-2); }
+.stepper b { padding: 0 10px; font-weight: 400; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
+</style>
+</head>
+<body>
+<div class="panel">
+  <div class="h">Appearance</div>
+  <div class="group">
+    <div class="row stack">
+      <div class="text"><div class="label">Theme</div><div class="note">Colours across hmux, including terminals. Hover to preview. Claude Code tabs pick it up when (re)started.</div></div>
+      <div class="list" id="list"></div>
+    </div>
+    <div class="row">
+      <div class="text"><div class="label">Font size</div><div class="note">Text size across hmux, including terminals.</div></div>
+      <div class="stepper"><span>−</span><b>13 pt</b><span>+</span></div>
+    </div>
+  </div>
+</div>
+<script>
+// [id, label, kind, bg, red, green, yellow, blue]
+const T = [
+  ['dark', 'Dark', 'dark', '#0a0a0b', '#ef6a6f', '#45c46e', '#f5a524', '#4c8dff'],
+  ['nord', 'Nord', 'dark', '#2e3440', '#de8790', '#a3be8c', '#ebcb8b', '#81a1c1'],
+  ['tokyo-night', 'Tokyo Night', 'dark', '#1a1b26', '#f7768e', '#9ece6a', '#e0af68', '#7aa2f7'],
+  ['mocha', 'Catppuccin Mocha', 'dark', '#1e1e2e', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa'],
+  ['gruvbox', 'Gruvbox', 'dark', '#282828', '#fb5946', '#b8bb26', '#fabd2f', '#83a598'],
+  ['rose-pine', 'Rosé Pine', 'dark', '#191724', '#eb6f92', '#9ccfd8', '#f6c177', '#c4a7e7'],
+  ['kanagawa-wave', 'Kanagawa Wave', 'dark', '#1f1f28', '#e46876', '#98bb6c', '#e6c384', '#7e9cd8'],
+  ['kanagawa-dragon', 'Kanagawa Dragon', 'dark', '#181616', '#c4746e', '#8a9a7b', '#c4b28a', '#8ba4b0'],
+  ['everforest', 'Everforest', 'dark', '#2d353b', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3'],
+  ['github-dimmed', 'GitHub Dark Dimmed', 'dark', '#22272e', '#f47067', '#57ab5a', '#c69026', '#539bf5'],
+  ['gruvbox-material', 'Gruvbox Material', 'dark', '#282828', '#ea6962', '#a9b665', '#d8a657', '#7daea3'],
+  ['light', 'Light', 'light', '#ffffff', '#c0303a', '#177a40', '#8a5a00', '#2f5fd0'],
+  ['latte', 'Catppuccin Latte', 'light', '#eff1f5', '#d20f39', '#317a21', '#955f13', '#1c60e6'],
+  ['solarized-light', 'Solarized Light', 'light', '#fdf6e3', '#cf2f2c', '#657400', '#8a6800', '#1f72ac'],
+];
+const sw = ([, , , bg, ...c]) => `<span class="sw" style="background:${bg}">${c.map((x) => `<i style="background:${x}"></i>`).join('')}</span>`;
+const chk = '<svg class="check" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"/></svg>';
+const opt = (t, cls = '') => `<div class="opt ${cls}">${sw(t)}<span>${t[1]}</span>${chk}</div>`;
+const sys = `<div class="opt">${'<span class="sw split">' + sw(T[0]) + sw(T[11]) + '</span>'}<span>System</span>${chk}</div>`;
+const sel = 'dark', hover = 'kanagawa-wave';
+const cls = (t) => (t[0] === sel ? 'sel' : t[0] === hover ? 'hover' : '');
+document.getElementById('list').innerHTML =
+  sys + '<div></div>' +
+  '<div class="cap">Dark</div>' + T.filter((t) => t[2] === 'dark').map((t) => opt(t, cls(t))).join('') +
+  '<div class="cap">Light</div>' + T.filter((t) => t[2] === 'light').map((t) => opt(t, cls(t))).join('');
+</script>
+</body>
+</html>
