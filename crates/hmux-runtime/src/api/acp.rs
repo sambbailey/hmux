@@ -100,6 +100,25 @@ pub fn acp_unqueue<H: Host>(host: &H, a: QueuedArgs) -> Result<Option<AcpQueued>
     Ok(acp(host.state())?.unqueue(&a.agent_id, a.id))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndEditArgs {
+    pub agent_id: String,
+    pub id: u64,
+    /// The new text; `None` cancels the edit.
+    pub text: Option<String>,
+}
+
+/// Start editing a queued message in place; false if it already went.
+pub fn acp_begin_edit<H: Host>(host: &H, a: QueuedArgs) -> Result<bool, String> {
+    Ok(acp(host.state())?.begin_edit(&a.agent_id, a.id))
+}
+
+/// End an in-place edit (saving `text`, or cancelling); false if it already went.
+pub fn acp_end_edit<H: Host>(host: &H, a: EndEditArgs) -> Result<bool, String> {
+    Ok(acp(host.state())?.end_edit(&a.agent_id, a.id, a.text))
+}
+
 /// Send a queued message now: stops the running turn, then sends it.
 pub fn acp_send_now<H: Host>(host: &H, a: QueuedArgs) -> Result<(), String> {
     acp(host.state())?.send_now(&a.agent_id, a.id).map_err(err)

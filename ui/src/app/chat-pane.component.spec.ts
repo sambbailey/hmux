@@ -45,6 +45,8 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     onAcpSubagents: vi.fn(() => Promise.resolve(() => {})),
     acpQueue: vi.fn().mockResolvedValue([] as AcpQueued[]),
     acpUnqueue: vi.fn().mockResolvedValue(null),
+    acpBeginEdit: vi.fn().mockResolvedValue(true),
+    acpEndEdit: vi.fn().mockResolvedValue(true),
     acpSendNow: vi.fn().mockResolvedValue(undefined),
     onAcpQueue: vi.fn((cb: (e: AcpQueueEvent) => void) => ((onQueue = cb), Promise.resolve(() => {}))),
     onAcpNotice: vi.fn((cb: (e: { agentId: string; message: string }) => void) => ((onNotice = cb), Promise.resolve(() => {}))),
@@ -106,7 +108,7 @@ async function flush(f: { detectChanges(): void; whenStable(): Promise<unknown> 
 }
 const q = (el: HTMLElement, sel: string) => el.querySelector<HTMLElement>(sel);
 const qa = (el: HTMLElement, sel: string) => Array.from(el.querySelectorAll<HTMLElement>(sel));
-const input = (el: HTMLElement) => q(el, 'textarea')! as HTMLTextAreaElement;
+const input = (el: HTMLElement) => q(el, 'textarea:not(.q-field)')! as HTMLTextAreaElement;
 function type(el: HTMLElement, value: string) {
   const t = input(el);
   t.value = value;
@@ -306,14 +308,41 @@ describe('ChatPaneComponent', () => {
     expect(t.api.acpSendNow).toHaveBeenCalledWith('a1', 2);
     q(items[0], '.q-remove')!.click();
     expect(t.api.acpUnqueue).toHaveBeenCalledWith('a1', 1);
-    t.api.acpUnqueue.mockResolvedValueOnce({ id: 2, text: 'second', files: ['/a/x.png'] });
-    q(items[1], '.q-edit')!.click();
-    await flush(t.f);
-    expect(input(t.el).value).toBe('second');
-    expect(qa(t.el, '.file .f-name').map((e) => e.textContent)).toEqual(['x.png']);
     t.pushQueue([]);
     await flush(t.f);
     expect(q(t.el, '.queue')).toBeNull();
+  });
+
+  it('edits a queued message in place, keeping its place in line', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushQueue([{ id: 1, text: 'one', files: [] }, { id: 2, text: 'two', files: [] }, { id: 3, text: 'three', files: [] }]);
+    await flush(t.f);
+    q(qa(t.el, '.q-item')[0], '.q-edit')!.click();
+    await flush(t.f);
+    expect(t.api.acpBeginEdit).toHaveBeenCalledWith('a1', 1);
+    expect(t.api.acpUnqueue).not.toHaveBeenCalled();
+    const field = q(qa(t.el, '.q-item')[0], '.q-field') as HTMLTextAreaElement;
+    expect(field.value).toBe('one');
+    expect(input(t.el).value).toBe('');
+    field.value = 'one, edited';
+    field.dispatchEvent(new Event('input'));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flush(t.f);
+    expect(t.api.acpEndEdit).toHaveBeenCalledWith('a1', 1, 'one, edited');
+    expect(q(t.el, '.q-field')).toBeNull();
+  });
+
+  it('escape cancels an in-place edit', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushQueue([{ id: 1, text: 'one', files: [] }]);
+    await flush(t.f);
+    q(t.el, '.q-edit')!.click();
+    await flush(t.f);
+    q(t.el, '.q-field')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flush(t.f);
+    expect(t.api.acpEndEdit.mock.calls).toEqual([['a1', 1, null]]);
   });
 
   it('a message Claude Code already holds can be sent now too', async () => {

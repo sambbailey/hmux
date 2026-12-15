@@ -139,6 +139,8 @@ rpc_commands! {
     acp_cancel(AgentIdArgs) => acp_cancel;
     acp_queue(AgentIdArgs) => acp_queue;
     acp_unqueue(QueuedArgs) => acp_unqueue;
+    acp_begin_edit(QueuedArgs) => acp_begin_edit;
+    acp_end_edit(EndEditArgs) => acp_end_edit;
     acp_send_now(QueuedArgs) => acp_send_now;
     acp_permission(PermissionArgs) => acp_permission;
     acp_answer_question(AnswerQuestionArgs) => acp_answer_question;

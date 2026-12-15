@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// Hand the owner's mid-turn messages to Claude Code's own queue, so Claude takes
+/// them in at its next step. Off: once there they can't be edited or removed (the
+/// adapter can only cancel the whole turn), so they wait in hmux's queue, editable,
+/// and go when the turn ends (or now, with send now).
+const QUEUE_AHEAD: bool = false;
+
 impl AcpRuntime {
     /// Send a prompt, starting the adapter first if needed.
     pub fn prompt(&self, agent_id: &str, text: &str) -> Result<(), AcpError> {
@@ -143,8 +149,54 @@ impl AcpRuntime {
         let tab = tabs.get_mut(agent_id)?;
         let at = tab.queue.iter().position(|q| q.id == id)?;
         let q = tab.queue.remove(at);
+        if tab.editing == Some(id) {
+            tab.editing = None;
+        }
         self.announce_queue(agent_id, tab);
         q
+    }
+
+    /// Start editing a queued message in place: it keeps its place, and the queue
+    /// won't send it until the edit ends. False if it already went.
+    pub fn begin_edit(&self, agent_id: &str, id: u64) -> bool {
+        let mut tabs = self.tabs();
+        let Some(tab) = tabs.get_mut(agent_id) else {
+            return false;
+        };
+        let queued = tab.queue.iter().any(|q| q.id == id);
+        if queued {
+            tab.editing = Some(id);
+        }
+        queued
+    }
+
+    /// End an edit: `Some(text)` replaces the message's text where it stands (empty
+    /// text removes it), `None` leaves it as it was. If the turn ended meanwhile,
+    /// the queue goes on now. False if the message is no longer queued.
+    pub fn end_edit(&self, agent_id: &str, id: u64, text: Option<String>) -> bool {
+        let mut tabs = self.tabs();
+        let Some(tab) = tabs.get_mut(agent_id) else {
+            return false;
+        };
+        if tab.editing == Some(id) {
+            tab.editing = None;
+        }
+        let Some(at) = tab.queue.iter().position(|q| q.id == id) else {
+            return false;
+        };
+        if let Some(text) = text {
+            if text.trim().is_empty() && tab.queue[at].files.is_empty() {
+                tab.queue.remove(at);
+            } else {
+                tab.queue[at].text = text;
+            }
+            self.announce_queue(agent_id, tab);
+        }
+        let idle = !(tab.quiet || tab.reattaching) && tab.state() == AcpTabState::Ready;
+        if idle && tab.conn.is_some() && !tab.hold_queue {
+            self.send_next(agent_id, tab);
+        }
+        true
     }
 
     /// Send a queued message next: a running turn is stopped first, and the
@@ -174,6 +226,9 @@ impl AcpRuntime {
                 .ok_or(AcpError::NotQueued)?;
             let q = tab.queue.remove(at).expect("found above");
             tab.hold_queue = false;
+            if tab.editing == Some(id) {
+                tab.editing = None;
+            }
             if q.origin == Origin::Owner && Self::can_steer(tab) {
                 // Into the running turn at once: Claude stops what it's generating
                 // (a running tool goes on in the background) and reads it.
@@ -226,7 +281,8 @@ impl AcpRuntime {
     /// folds the message in at Claude's next step. Only a top-level tab's (a
     /// subagent's turns report to its lead one prompt at a time).
     pub(super) fn can_queue_ahead(tab: &Tab) -> bool {
-        !tab.hold_queue
+        QUEUE_AHEAD
+            && !tab.hold_queue
             && tab.parent.is_none()
             && tab.conn.as_ref().is_some_and(|c| {
                 c.prompt_queueing && c.pending.values().any(|k| *k == Pending::Prompt)
@@ -375,6 +431,10 @@ impl AcpRuntime {
 
     /// Send the next queued message (the tab is ready).
     pub(super) fn send_next(&self, agent_id: &str, tab: &mut Tab) -> bool {
+        if tab.editing.is_some() && tab.queue.front().map(|q| q.id) == tab.editing {
+            // First in line is being edited: the queue waits for the edit (see `end_edit`).
+            return false;
+        }
         let Some(q) = tab.queue.pop_front() else {
             return false;
         };

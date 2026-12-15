@@ -162,6 +162,9 @@ struct Tab {
     next_queued_id: u64,
     /// The user stopped the turn: leave the queue waiting when it ends.
     hold_queue: bool,
+    /// The queued message the user is editing in place: while it is first in
+    /// line, the queue waits for the edit to end instead of sending it.
+    editing: Option<u64>,
     /// Messages sent into the running turn (`_session/steering`) the adapter
     /// hasn't answered yet, by request id, with how the transcript shows them.
     steers: HashMap<u64, (AcpQueued, String)>,

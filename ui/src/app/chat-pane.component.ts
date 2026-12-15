@@ -202,6 +202,10 @@ export class ChatDrafts {
                 @for (m of queue(); track m.id; let first = $first) {
                   <div class="q-item" role="listitem" [class.next]="first" [attr.title]="m.sent ? 'Claude reads it at its next step' : null">
                     <svg class="q-clock" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M6 3.6V6l1.6 1" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    @if (editingId() === m.id) {
+                      <textarea #qField class="q-field" rows="1" aria-label="Edit queued message" [value]="editText()" [style.height.px]="editHeight()"
+                        (input)="onEditInput($any($event.target))" (keydown)="onEditKey($event)" (blur)="saveEdit()"></textarea>
+                    } @else {
                     <span class="q-text" [title]="queuedText(m)">{{ queuedText(m) }}</span>
                     <span class="q-actions">
                       <button type="button" class="q-icon q-now" aria-label="Send now" title="Interrupt Claude and send this now" (click)="sendNow(m)">
@@ -216,6 +220,7 @@ export class ChatDrafts {
                         </button>
                       }
                     </span>
+                    }
                   </div>
                 }
               </div>
@@ -426,6 +431,12 @@ export class ChatDrafts {
     .q-list { display: flex; flex-direction: column; padding: 2px 0; max-height: 168px; overflow-y: auto; }
     .q-item { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 6px 0 14px; color: var(--text-3); }
     .q-clock { flex: none; }
+    .q-item:has(.q-field) { align-items: flex-start; padding-top: 5px; padding-bottom: 5px; }
+    .q-item:has(.q-field) .q-clock { margin-top: 4px; }
+    .q-field {
+      flex: 1; min-width: 0; min-height: 0; max-height: 160px; margin: 0; padding: 0; border: 0; outline: 0; resize: none; overflow: hidden; background: transparent;
+      color: var(--text); font: inherit; line-height: calc(20px * var(--text-scale, 1));
+    }
     .q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .q-item:hover .q-text { color: var(--text-2); }
     /* Actions show on hover or keyboard focus only. */
@@ -1054,16 +1065,66 @@ export class ChatPaneComponent implements OnInit {
     void this.api.acpUnqueue(this.agent().id, m.id).catch(() => {});
   }
 
-  /** Back into the message box, after anything already typed. */
+  /** The queued message being edited in place (it keeps its place in line). */
+  protected readonly editingId = signal<number | null>(null);
+  protected readonly editText = signal('');
+  protected readonly editHeight = signal(20);
+  private readonly qField = viewChild<ElementRef<HTMLTextAreaElement>>('qField');
+  private readonly editInjector = inject(Injector);
+
+  /** Edit in place: the backend holds it (it won't go out mid-edit) and the text changes where it stands. */
   protected async editQueued(m: AcpQueued): Promise<void> {
-    const got = await this.api.acpUnqueue(this.agent().id, m.id).catch(() => null);
-    if (!got) return;
-    const cur = this.draft().trim();
-    this.setDraft(cur ? `${cur}\n\n${got.text}` : got.text);
-    const next = [...this.files()];
-    for (const f of got.files) if (!next.includes(f)) next.push(f);
-    this.setFiles(next);
-    this.field()?.nativeElement.focus({ preventScroll: true });
+    if (this.editingId() !== null) await this.saveEdit();
+    const held = await this.api.acpBeginEdit(this.agent().id, m.id).catch(() => false);
+    if (!held) return;
+    this.editText.set(m.text.replace(/<\/?hmux-note>/g, '').trim());
+    this.editingId.set(m.id);
+    afterNextRender(() => {
+      const el = this.qField()?.nativeElement;
+      if (!el) return;
+      this.fitEdit(el);
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(el.value.length, el.value.length);
+    }, { injector: this.editInjector });
+  }
+
+  protected onEditInput(el: HTMLTextAreaElement): void {
+    this.editText.set(el.value);
+    this.fitEdit(el);
+  }
+
+  private fitEdit(el: HTMLTextAreaElement): void {
+    el.style.height = 'auto';
+    this.editHeight.set(Math.min(el.scrollHeight, 160));
+    el.style.height = '';
+  }
+
+  /** Enter saves, Shift+Enter is a new line, Escape cancels. */
+  protected onEditKey(e: KeyboardEvent): void {
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      void this.endEdit(null);
+    } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void this.saveEdit();
+    }
+  }
+
+  protected saveEdit(): Promise<void> {
+    return this.endEdit(this.editText());
+  }
+
+  private async endEdit(text: string | null): Promise<void> {
+    const id = this.editingId();
+    if (id === null) return;
+    this.editingId.set(null);
+    const kept = await this.api.acpEndEdit(this.agent().id, id, text).catch(() => false);
+    // Gone meanwhile (removed or cleared): the edit isn't lost, it goes to the message box.
+    if (!kept && text?.trim()) {
+      const cur = this.draft().trim();
+      this.setDraft(cur ? `${cur}\n\n${text}` : text);
+    }
   }
 
   /** A pasted image (a screenshot, an image copied in a browser) is saved and

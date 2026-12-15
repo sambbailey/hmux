@@ -827,6 +827,20 @@ export class MockHmuxApi implements Api {
     this.emit('acp-queue', { agentId, queue: [...q] } satisfies AcpQueueEvent);
     return item;
   }
+  async acpBeginEdit(agentId: string, id: number): Promise<boolean> {
+    return this.queueOf(agentId).some((x) => x.id === id);
+  }
+  async acpEndEdit(agentId: string, id: number, text: string | null): Promise<boolean> {
+    const q = this.queueOf(agentId);
+    const at = q.findIndex((x) => x.id === id);
+    if (at < 0) return false;
+    if (text !== null) {
+      if (!text.trim() && !q[at].files.length) q.splice(at, 1);
+      else q[at] = { ...q[at], text };
+      this.emit('acp-queue', { agentId, queue: [...q] } satisfies AcpQueueEvent);
+    }
+    return true;
+  }
   async acpSendNow(agentId: string, id: number): Promise<void> {
     const q = this.queueOf(agentId);
     const at = q.findIndex((x) => x.id === id);

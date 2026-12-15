@@ -386,6 +386,8 @@ pub fn run() {
             commands::acp_cancel,
             commands::acp_queue,
             commands::acp_unqueue,
+            commands::acp_begin_edit,
+            commands::acp_end_edit,
             commands::acp_send_now,
             commands::acp_permission,
             commands::acp_answer_question,

@@ -1027,6 +1027,14 @@ export class HmuxApi {
   acpUnqueue(agentId: string, id: number): Promise<AcpQueued | null> {
     return this.t.call('acp_unqueue', { agentId, id });
   }
+  /** Starts editing a queued message in place: it keeps its place and won't go until the edit ends. False if it already went. */
+  acpBeginEdit(agentId: string, id: number): Promise<boolean> {
+    return this.t.call('acp_begin_edit', { agentId, id });
+  }
+  /** Ends an in-place edit: `text` replaces the message (empty removes it), null cancels. False if it already went. */
+  acpEndEdit(agentId: string, id: number, text: string | null): Promise<boolean> {
+    return this.t.call('acp_end_edit', { agentId, id, text });
+  }
   /** Stops the running turn and sends this queued message next. */
   acpSendNow(agentId: string, id: number): Promise<void> {
     return this.t.call('acp_send_now', { agentId, id });

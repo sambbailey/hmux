@@ -984,6 +984,23 @@ pub fn acp_unqueue(
     api::acp_unqueue(&TauriHost(app), api::QueuedArgs { agent_id, id })
 }
 
+/// Start editing a queued message in place; false if it already went.
+#[tauri::command(async)]
+pub fn acp_begin_edit(app: AppHandle, agent_id: String, id: u64) -> CmdResult<bool> {
+    api::acp_begin_edit(&TauriHost(app), api::QueuedArgs { agent_id, id })
+}
+
+/// End an in-place edit (saving `text`, or cancelling); false if it already went.
+#[tauri::command(async)]
+pub fn acp_end_edit(
+    app: AppHandle,
+    agent_id: String,
+    id: u64,
+    text: Option<String>,
+) -> CmdResult<bool> {
+    api::acp_end_edit(&TauriHost(app), api::EndEditArgs { agent_id, id, text })
+}
+
 /// Send a queued message now: stops the running turn, then sends it.
 #[tauri::command(async)]
 pub fn acp_send_now(app: AppHandle, agent_id: String, id: u64) -> CmdResult<()> {
