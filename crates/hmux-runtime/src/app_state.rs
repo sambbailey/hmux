@@ -291,7 +291,7 @@ impl CoreState {
         // Claude Code draws its own colours: tell it which theme (this process only).
         let system_dark = self.system_dark.load(std::sync::atomic::Ordering::Relaxed);
         let dark =
-            hmux_core::settings::theme_info(s.resolved_theme(system_dark)).map_or(true, |t| t.dark);
+            hmux_core::settings::theme_info(s.resolved_theme(system_dark)).is_none_or(|t| t.dark);
         hmux_core::models::with_claude_theme(&args, dark)
     }
 
