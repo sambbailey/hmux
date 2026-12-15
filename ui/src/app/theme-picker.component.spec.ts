@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
 import { describe, expect, it } from 'vitest';
 import { ThemePickerComponent } from './theme-picker.component';
-import type { ThemeId, ThemePair } from './theme';
+import { THEMES, type ThemeId, type ThemePair } from './theme';
 
 @Component({
   imports: [ThemePickerComponent],
@@ -29,81 +29,67 @@ async function setup(val: ThemeId = 'dark') {
     f.detectChanges();
     await f.whenStable();
   };
-  const cards = () => Array.from(el.querySelectorAll<HTMLButtonElement>('[role=radio]'));
-  const card = (id: string) => el.querySelector<HTMLButtonElement>(`[role=radio][data-id="${id}"]`)!;
-  const grid = () => el.querySelector<HTMLElement>('[role=radiogroup]')!;
+  const trigger = () => el.querySelector<HTMLButtonElement>('hmx-select button[aria-label="Theme"]')!;
+  const open = async () => {
+    trigger().click();
+    await settle();
+  };
+  const panel = () => el.querySelector<HTMLElement>('[role=listbox][aria-label="Theme"]')!;
+  const rows = () => Array.from(panel().querySelectorAll<HTMLElement>('[role=option]'));
   const key = async (k: string) => {
-    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    panel().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
     await settle();
   };
-  const filter = async (label: string) => {
-    Array.from(el.querySelectorAll<HTMLButtonElement>('.seg button')).find((b) => b.textContent!.trim() === label)!.click();
-    await settle();
-  };
-  return { f, el, h, settle, cards, card, grid, key, filter };
+  return { f, el, h, settle, trigger, open, panel, rows, key };
 }
 
 describe('ThemePickerComponent', () => {
-  it('shows every theme as a radio card with a live mini-window; the saved one is checked', async () => {
-    const { cards, card } = await setup('nord');
-    expect(cards().map((c) => c.dataset['id'])).toEqual([
-      'system', 'dark', 'light', 'nord', 'tokyo-night', 'mocha', 'gruvbox', 'rose-pine', 'latte', 'solarized-light',
-    ]);
-    expect(card('nord').getAttribute('aria-checked')).toBe('true');
-    expect(card('dark').getAttribute('aria-checked')).toBe('false');
-    expect(card('nord').tabIndex).toBe(0);
-    expect(card('dark').tabIndex).toBe(-1);
-    expect(card('gruvbox').querySelector('.hmx-theme-mini')!.getAttribute('data-theme')).toBe('gruvbox');
-    expect(card('gruvbox').textContent).toContain('Gruvbox');
+  it('shows one Theme dropdown labelled with the saved theme', async () => {
+    const { el, trigger } = await setup('nord');
+    expect(trigger().textContent).toContain('Nord');
+    expect(el.querySelector('[role=radio]')).toBeNull();
+    expect(el.querySelector('.hmx-theme-mini')).toBeNull();
   });
 
-  it('hovering a card previews it; leaving the grid ends the preview', async () => {
-    const { h, card, grid, settle } = await setup();
-    card('gruvbox').dispatchEvent(new MouseEvent('mouseenter'));
-    await settle();
-    expect(h.previews).toEqual(['gruvbox']);
-    grid().dispatchEvent(new MouseEvent('mouseleave'));
-    await settle();
-    expect(h.previews).toEqual(['gruvbox', null]);
-    expect(h.changes).toEqual([]);
+  it('lists every theme in THEMES order', async () => {
+    const { open, rows } = await setup();
+    await open();
+    expect(rows().map((r) => r.textContent!.trim())).toEqual(THEMES.map((t) => t.label));
   });
 
-  it('arrow keys move focus and preview: right by one, down by a row of three', async () => {
-    const { h, card, key } = await setup('dark');
-    card('dark').focus();
-    await key('ArrowRight');
-    expect(document.activeElement).toBe(card('light'));
+  it('arrow keys preview; Escape reverts without saving', async () => {
+    const { h, open, key } = await setup('dark');
+    await open();
     await key('ArrowDown');
-    expect(document.activeElement).toBe(card('mocha'));
-    expect(h.previews.slice(-2)).toEqual(['light', 'mocha']);
-  });
-
-  it('Enter saves the focused card; Escape drops the preview', async () => {
-    const { h, card, key } = await setup('dark');
-    card('dark').focus();
-    await key('ArrowRight');
+    await key('ArrowDown');
+    expect(h.previews).toEqual(['light', 'nord']);
     await key('Escape');
     expect(h.previews.at(-1)).toBeNull();
-    card('latte').focus();
-    await key('Enter');
-    expect(h.changes).toEqual(['latte']);
-  });
-
-  it('clicking a card saves it', async () => {
-    const { h, card, settle } = await setup();
-    card('rose-pine').click();
-    await settle();
-    expect(h.changes).toEqual(['rose-pine']);
-  });
-
-  it('the Light filter keeps System and light themes; the saved theme stays saved', async () => {
-    const { h, cards, filter } = await setup('mocha');
-    await filter('Light');
-    expect(cards().map((c) => c.dataset['id'])).toEqual(['system', 'light', 'latte', 'solarized-light']);
-    expect(cards()[0].tabIndex).toBe(0);
     expect(h.changes).toEqual([]);
-    await filter('Dark');
-    expect(cards().map((c) => c.dataset['id'])).toEqual(['system', 'dark', 'nord', 'tokyo-night', 'mocha', 'gruvbox', 'rose-pine']);
+  });
+
+  it('hovering an option does not preview', async () => {
+    const { h, open, rows, settle } = await setup();
+    await open();
+    rows()[3].dispatchEvent(new PointerEvent('pointerenter'));
+    await settle();
+    expect(h.previews).toEqual([]);
+  });
+
+  it('Enter saves the highlighted theme', async () => {
+    const { h, open, key } = await setup('dark');
+    await open();
+    await key('ArrowDown');
+    await key('Enter');
+    expect(h.changes).toEqual(['light']);
+  });
+
+  it('clicking an option saves it', async () => {
+    const { h, open, rows, settle } = await setup();
+    await open();
+    rows().find((r) => r.textContent!.includes('Gruvbox'))!.click();
+    await settle();
+    expect(h.changes).toEqual(['gruvbox']);
   });
 
   it('System shows pair pickers limited by kind; changing one emits the new pair', async () => {

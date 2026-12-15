@@ -1,4 +1,3 @@
-import { THEMES } from './theme';
 import { vi } from 'vitest';
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
@@ -263,26 +262,37 @@ describe('SettingsPanelComponent', () => {
   async function openTheme(f: any, el: HTMLElement) {
     await settle(f);
     await nav(f, 'Appearance');
-    const ids = Array.from(el.querySelectorAll<HTMLElement>('hmx-theme-picker [role=radio]')).map((c) => c.dataset['id']);
-    expect(ids).toEqual(THEMES.map((t) => t.id));
+    expect(el.querySelector('hmx-theme-picker [role=radio]')).toBeNull();
   }
-  const card = (el: HTMLElement, id: string) => el.querySelector<HTMLButtonElement>(`hmx-theme-picker [role=radio][data-id="${id}"]`)!;
-  const themeKey = async (f: any, k: string) => {
-    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+  const themeTrigger = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('hmx-theme-picker hmx-select button[aria-label="Theme"]')!;
+  const openThemeList = async (f: any, el: HTMLElement) => {
+    themeTrigger(el).click();
+    await settle(f);
+  };
+  const themeKey = async (f: any, el: HTMLElement, k: string) => {
+    el.querySelector<HTMLElement>('[role=listbox][aria-label="Theme"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
     await settle(f);
   };
 
-  it('Appearance shows the theme picker, not a Theme dropdown', async () => {
+  it('Appearance shows a Theme dropdown with the saved theme', async () => {
     const { f, el } = setup();
     await openTheme(f, el);
-    expect(el.querySelector('hmx-select button[aria-label="Theme"]')).toBeNull();
-    expect(card(el, 'dark').getAttribute('aria-checked')).toBe('true');
+    expect(themeTrigger(el).textContent).toContain('Dark');
   });
 
-  it('picking a theme card saves it immediately and shows Saved', async () => {
+  it('Theme is a one-line row like Font size, with the arrow-key preview note', async () => {
+    const { f, el } = setup();
+    await openTheme(f, el);
+    const row = el.querySelector('hmx-theme-picker')!.closest('.row')!;
+    expect(row.classList.contains('stack')).toBe(false);
+    expect(row.querySelector('.note')!.textContent).toBe('Colours across hmux, including terminals. Use ↑/↓ in the list to preview. Claude Code tabs pick it up when (re)started.');
+  });
+
+  it('picking a theme saves it immediately and shows Saved', async () => {
     const { f, q, el, api, host } = setup();
     await openTheme(f, el);
-    card(el, 'nord').click();
+    await openThemeList(f, el);
+    Array.from(el.querySelectorAll<HTMLElement>('[role=listbox][aria-label="Theme"] [role=option]')).find((r) => r.textContent!.includes('Nord'))!.click();
     await settle(f);
     expect(api.updateSettings).toHaveBeenCalledTimes(1);
     expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, theme: 'nord' });
@@ -290,26 +300,27 @@ describe('SettingsPanelComponent', () => {
     expect(q('.save-state').textContent).toContain('Saved');
   });
 
-  it('previewing a theme with the arrow keys emits it and does not save; Escape drops it', async () => {
-    const { f, el, api, host } = setup();
+  it('previewing with the arrow keys emits and does not save; Escape drops it and keeps Settings open', async () => {
+    const { f, q, el, api, host } = setup();
     await openTheme(f, el);
-    card(el, 'dark').focus();
-    await settle(f);
-    await themeKey(f, 'ArrowRight');
-    await themeKey(f, 'ArrowRight');
-    expect(host.previews).toEqual(['dark', 'light', 'nord']);
+    await openThemeList(f, el);
+    await themeKey(f, el, 'ArrowDown');
+    await themeKey(f, el, 'ArrowDown');
+    expect(host.previews).toEqual(['light', 'nord']);
     expect(api.updateSettings).not.toHaveBeenCalled();
-    await themeKey(f, 'Escape');
+    await themeKey(f, el, 'Escape');
     expect(host.previews.at(-1)).toBeNull();
     expect(api.updateSettings).not.toHaveBeenCalled();
+    expect(host.closes).toBe(0);
+    expect(q('h2').textContent!.trim()).toBe('Appearance');
   });
 
-  it('Enter commits the focused theme and saves it', async () => {
+  it('Enter commits the highlighted theme and saves it', async () => {
     const { f, el, api } = setup();
     await openTheme(f, el);
-    card(el, 'dark').focus();
-    await themeKey(f, 'ArrowRight');
-    await themeKey(f, 'Enter');
+    await openThemeList(f, el);
+    await themeKey(f, el, 'ArrowDown');
+    await themeKey(f, el, 'Enter');
     expect(api.updateSettings).toHaveBeenCalledTimes(1);
     expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, theme: 'light' });
   });
