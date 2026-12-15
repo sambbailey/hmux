@@ -34,7 +34,7 @@ import { THEMES, type ResolvedTheme, type ThemeId, type ThemePair } from './them
   `,
   styles: `
     :host { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
-    .pair { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    .pair { display: flex; align-items: center; gap: 8px; white-space: nowrap; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
   `,
 })
 export class ThemePickerComponent {
