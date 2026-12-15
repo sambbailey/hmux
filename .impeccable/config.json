@@ -35,6 +35,33 @@
         ],
         "createdAt": "2026-12-09T19:39:04.840Z",
         "reason": "hmux design system (docs/design/DESIGN.md 'Small, calm type') mandates a tight 11–15px scale; mock mirrors the app's real sizes"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "docs/design/git-files-mock.html"
+        ],
+        "createdAt": "2026-12-14T18:04:35.083Z",
+        "reason": "Mock follows the hmux type scale in docs/design/DESIGN.md (11-15px small calm type, by design)"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "docs/design/picker-key-hints-mock.html"
+        ],
+        "createdAt": "2026-12-14T18:04:47.543Z",
+        "reason": "hmux design system (docs/design/DESIGN.md type table) mandates 11/11.5/12/12.5/13px steps; mock mirrors real footer picker sizes"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "docs/design/theme-swatch-list-mock.html"
+        ],
+        "createdAt": "2026-12-15T10:10:59.485Z",
+        "reason": "agent decided: sizes 11/12/12.5/13 are the hmux type scale fixed in docs/design/DESIGN.md (meta/control/menu/body); mock must match the app"
       }
     ]
   }
