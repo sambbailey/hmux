@@ -124,7 +124,7 @@ describe('ThemePickerComponent', () => {
     triggers[0].click();
     await settle();
     const labels = Array.from(el.querySelectorAll('.pair .panel .row .label')).map((l) => l.textContent);
-    expect(labels).toEqual(['Dark', 'Nord', 'Tokyo Night', 'Catppuccin Mocha', 'Gruvbox', 'Rosé Pine']);
+    expect(labels).toEqual(THEMES.filter((t) => t.kind === 'dark').map((t) => t.label));
     Array.from(el.querySelectorAll<HTMLElement>('.pair .panel .row')).find((r) => r.textContent!.includes('Gruvbox'))!.click();
     await settle();
     expect(h.pairs).toEqual([{ dark: 'gruvbox', light: 'light' }]);
