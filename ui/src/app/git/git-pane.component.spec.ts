@@ -24,7 +24,7 @@ const commit = (i: number): GitCommitDto => ({ hash: `h${i}`.padEnd(40, '0'), sh
 function setup(st: GitStatusDto | null = status(), commits = [commit(0), commit(1), commit(2)], total = 3) {
   const api = {
     gitStatus: vi.fn(async (_w: string) => structuredClone(st)),
-    gitLog: vi.fn(async (_w: string, _n: number) => ({ commits: structuredClone(commits), total })),
+    gitBranchLog: vi.fn(async (_w: string, _n: number) => ({ commits: structuredClone(commits), total })),
     gitLastCommit: vi.fn(async () => null),
     gitPush: vi.fn(async (_w: string) => ({ pushed: 2, upstream: 'origin/master' })),
     gitFetch: vi.fn(async (_w: string) => undefined as void),
@@ -132,6 +132,12 @@ describe('GitPaneComponent', () => {
     expect(opened).toEqual([commit(0).hash]);
   });
 
+  it('history asks for the whole branch, not just unpushed commits', async () => {
+    const { api, settle } = await setup(status({ ahead: 0 }));
+    await settle();
+    expect(api.gitBranchLog).toHaveBeenCalledWith('w1', 100);
+  });
+
   it('more history than shown offers the Git view', async () => {
     const { el, settle, tabs } = await setup(status(), [commit(0)], 1204);
     await settle();
@@ -144,7 +150,7 @@ describe('GitPaneComponent', () => {
 describe('GitPaneComponent opening', () => {
   it('opens_with_the_known_status_and_history_before_any_load_returns', () => {
     const never = () => new Promise<never>(() => {});
-    const api = { gitStatus: vi.fn(never), gitLog: vi.fn(never), gitLastCommit: vi.fn(never), boardState: vi.fn(never) };
+    const api = { gitStatus: vi.fn(never), gitBranchLog: vi.fn(never), gitLastCommit: vi.fn(never), boardState: vi.fn(never) };
     TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
     const svc = TestBed.inject(GitViewService);
     svc.putStatus('w1', status());
@@ -163,7 +169,7 @@ describe('GitPaneComponent opening', () => {
 
   it('a clean repo opens straight to Nothing to commit, with the last commit line', () => {
     const never = () => new Promise<never>(() => {});
-    const api = { gitStatus: vi.fn(never), gitLog: vi.fn(never), gitLastCommit: vi.fn(never), boardState: vi.fn(never) };
+    const api = { gitStatus: vi.fn(never), gitBranchLog: vi.fn(never), gitLastCommit: vi.fn(never), boardState: vi.fn(never) };
     TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
     const svc = TestBed.inject(GitViewService);
     svc.putStatus('w1', status({ files: [] }));

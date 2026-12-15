@@ -45,6 +45,9 @@ pub fn git_status<H: Host>(
 pub struct GitLogArgs {
     pub workspace_id: String,
     pub limit: u32,
+    /// The branch's whole history (the Git pane); off: only the commits not pushed yet.
+    #[serde(default)]
+    pub all: bool,
 }
 
 pub fn git_log<H: Host>(host: &H, a: GitLogArgs) -> Result<GitLogDto, String> {
@@ -52,9 +55,15 @@ pub fn git_log<H: Host>(host: &H, a: GitLogArgs) -> Result<GitLogDto, String> {
     let GitLogArgs {
         workspace_id,
         limit,
+        all,
     } = a;
     let _ = &workspace_id;
-    git_panel::log_ahead(&dir, limit).map(|(commits, total)| GitLogDto { commits, total })
+    let log = if all {
+        git_panel::log_branch(&dir, limit)
+    } else {
+        git_panel::log_ahead(&dir, limit)
+    };
+    log.map(|(commits, total)| GitLogDto { commits, total })
 }
 
 #[derive(Debug, Deserialize)]

@@ -121,6 +121,7 @@ pub async fn git_log(
     app: AppHandle,
     workspace_id: String,
     limit: u32,
+    all: Option<bool>,
 ) -> CmdResult<api::GitLogDto> {
     git_blocking(move || {
         api::git_log(
@@ -128,6 +129,7 @@ pub async fn git_log(
             api::GitLogArgs {
                 workspace_id,
                 limit,
+                all: all.unwrap_or(false),
             },
         )
     })

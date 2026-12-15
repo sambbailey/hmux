@@ -224,7 +224,7 @@ export class GitPaneComponent implements OnDestroy {
     return Promise.all([
       // A failed refresh keeps what is shown (undefined), rather than blanking the pane.
       this.api.gitStatus(ws).catch(() => undefined),
-      this.api.gitLog(ws, LOG_LIMIT).then(
+      this.api.gitBranchLog(ws, LOG_LIMIT).then(
         (l) => ({ ok: true as const, l }),
         (e) => ({ ok: false as const, e }),
       ),

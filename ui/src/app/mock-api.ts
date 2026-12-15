@@ -555,6 +555,9 @@ export class MockHmuxApi implements Api {
   async gitStatus(_workspaceId: string): Promise<GitStatusDto | null> {
     return this.git ? structuredClone(this.git) : null;
   }
+  async gitBranchLog(workspaceId: string, limit: number): Promise<GitLogDto> {
+    return this.gitLog(workspaceId, limit);
+  }
   async gitLog(_workspaceId: string, limit: number): Promise<GitLogDto> {
     const ahead = this.git?.ahead ?? 0;
     const commits = Array.from({ length: Math.min(ahead, limit) }, (_, i) => ({

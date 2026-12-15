@@ -1211,6 +1211,10 @@ export class HmuxApi {
   gitLog(workspaceId: string, limit: number): Promise<GitLogDto> {
     return this.t.call<GitLogDto>('git_log', { workspaceId, limit });
   }
+  /** The checked-out branch's whole history, newest first (at most `limit`) and the total. */
+  gitBranchLog(workspaceId: string, limit: number): Promise<GitLogDto> {
+    return this.t.call<GitLogDto>('git_log', { workspaceId, limit, all: true });
+  }
   /** All branches, tags and the newest `limit` commits; null when not a repo. */
   gitGraph(workspaceId: string, limit: number): Promise<GraphDto | null> {
     return this.t.call<GraphDto | null>('git_graph', { workspaceId, limit });

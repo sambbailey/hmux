@@ -3790,6 +3790,7 @@ describe('AppComponent', () => {
         gitStashList: vi.fn(async () => []),
         gitStatus: vi.fn(async () => status),
         gitLog: vi.fn(async () => ({ commits: [], total: 0 })),
+        gitBranchLog: vi.fn(async () => ({ commits: [], total: 0 })),
         gitFileDiff: vi.fn(async () => ({ oldText: null, newText: null, binary: false, tooLarge: false })),
         gitGraph: vi.fn(async () =>
           status

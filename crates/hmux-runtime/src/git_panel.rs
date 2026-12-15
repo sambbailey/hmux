@@ -417,8 +417,23 @@ pub fn log_ahead(dir: &Path, limit: u32) -> Result<(Vec<CommitDto>, u32), String
     let (Some(base), Some(dir)) = (st.base, root(dir)) else {
         return Ok((Vec::new(), 0));
     };
-    let dir = dir.as_path();
-    let range = format!("{base}..HEAD");
+    log_range(dir.as_path(), &format!("{base}..HEAD"), limit)
+}
+
+/// The checked-out branch's whole history (newest first, at most `limit`)
+/// plus the total: the Git pane's History tab.
+pub fn log_branch(dir: &Path, limit: u32) -> Result<(Vec<CommitDto>, u32), String> {
+    let Some(dir) = root(dir) else {
+        return Ok((Vec::new(), 0));
+    };
+    if !has_commits(dir.as_path()) {
+        return Ok((Vec::new(), 0));
+    }
+    log_range(dir.as_path(), "HEAD", limit)
+}
+
+fn log_range(dir: &Path, range: &str, limit: u32) -> Result<(Vec<CommitDto>, u32), String> {
+    let range = range.to_string();
     let total: u32 = ok(dir, &["rev-list", "--count", &range])?
         .trim()
         .parse()
@@ -1906,6 +1921,44 @@ mod tests {
         assert_eq!((by("a.txt").added, by("a.txt").removed), (Some(3), Some(1)));
         assert_eq!((by("u.txt").added, by("u.txt").removed), (None, None));
         assert_eq!((by("bin.dat").added, by("bin.dat").removed), (None, None));
+    }
+
+    #[test]
+    fn log_branch_lists_the_whole_history_even_when_pushed() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(dir)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "git {args:?}"
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "T"]);
+        assert_eq!(log_branch(dir, 10).unwrap().1, 0, "no commits yet");
+        for i in 0..3 {
+            std::fs::write(dir.join("f"), i.to_string()).unwrap();
+            git(&["add", "f"]);
+            git(&["commit", "-q", "-m", &format!("c{i}")]);
+        }
+        let (commits, total) = log_branch(dir, 2).unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(
+            commits
+                .iter()
+                .map(|c| c.subject.as_str())
+                .collect::<Vec<_>>(),
+            ["c2", "c1"]
+        );
+        // Nothing ahead of anything (no upstream): log_ahead is empty, log_branch is not.
+        assert_eq!(log_ahead(dir, 10).unwrap().1, 0);
     }
 
     #[test]
