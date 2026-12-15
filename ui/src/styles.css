@@ -1276,3 +1276,13 @@ hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .box .row { min-height: 34
 .hmx-theme-swatch.split { padding: 0; }
 .hmx-theme-swatch.split > .hmx-theme-swatch { position: absolute; inset: 0; border-radius: 0; box-shadow: none; }
 .hmx-theme-swatch.split > .hmx-theme-swatch + .hmx-theme-swatch { clip-path: polygon(60% 0, 100% 0, 100% 100%, 40% 100%); }
+
+/* Count badge on a title-bar icon (the board's active tickets). Placed like the bell's
+   unread badge but neutral: amber is kept for needs-you. */
+.icon-btn:has(> .hmx-count-badge) { position: relative; }
+.hmx-count-badge {
+  position: absolute; top: 0; right: -1px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box;
+  border-radius: 8px; background: var(--hover-strong); color: var(--text);
+  box-shadow: 0 0 0 2px var(--pane-bg);
+  font-size: 10.5px; line-height: 16px; font-weight: 600; text-align: center; pointer-events: none;
+}

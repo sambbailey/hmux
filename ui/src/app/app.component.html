@@ -332,12 +332,15 @@
         type="button"
         class="icon-btn board-btn"
         [class.active]="boardOpen() && !settingsOpen()"
-        title="Board (⌘B)"
-        aria-label="Board"
+        [title]="boardTitle()"
+        [attr.aria-label]="boardLabel()"
         [attr.aria-pressed]="boardOpen() && !settingsOpen()"
         (click)="toggleBoard()"
       >
         <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="3.5" height="11" rx="1"/><rect x="6.25" y="2.5" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.5" width="3.5" height="9" rx="1"/></svg>
+        @if (boardCount(); as n) {
+          <span class="hmx-count-badge mono" aria-hidden="true">{{ n > 99 ? '99+' : n }}</span>
+        }
       </button>
       }
       <button

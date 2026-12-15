@@ -51,6 +51,7 @@ import { SettingsPanelComponent, type SettingsSection } from './settings-panel.c
 import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
+import { BoardCountService } from './board/board-count.service';
 import { TicketDraftComponent } from './board/ticket-draft.component';
 import { PlanDialogComponent } from './board/plan-dialog.component';
 import { TicketPageComponent } from './board/ticket-page.component';
@@ -165,6 +166,9 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly gitTick = signal(0);
   /** The ticket board replaces the tab area while open. */
   protected readonly boardSvc = inject(BoardService);
+  /** Active tickets in the current project, for the board icon's badge. */
+  private readonly boardCounter = inject(BoardCountService);
+  protected readonly boardCount = this.boardCounter.count;
   private readonly ticketTabs = inject(TicketTabsService);
   /** The ticket tab on screen in this workspace, if any. */
   readonly ticketTabOpen = computed(() => {
@@ -406,6 +410,11 @@ export class AppComponent implements OnInit, OnDestroy {
       const b = this.boardSvc.board();
       const ws = this.boardSvc.loadedFor();
       if (b && ws) untracked(() => this.ticketTabs.prune(ws, new Set(b.tickets.map((t) => t.id))));
+    });
+    // The board icon's count follows the current project (none on home).
+    effect(() => {
+      const ws = this.boardAvailable() ? (this.workspace()?.id ?? null) : null;
+      untracked(() => this.boardCounter.watch(ws));
     });
     // Landing on the home workspace takes the board with it (no board there).
     effect(() => {
@@ -1693,6 +1702,17 @@ export class AppComponent implements OnInit, OnDestroy {
   protected closeTicketTab(id: number): void {
     const ws = this.workspace()?.id;
     if (ws) this.ticketTabs.close(ws, id);
+  }
+
+  /** Board icon title and label, with the active ticket count when there is one. */
+  protected boardTitle(): string {
+    const n = this.boardCount();
+    return n ? `Board (⌘B) · ${n} active ticket${n === 1 ? '' : 's'}` : 'Board (⌘B)';
+  }
+
+  protected boardLabel(): string {
+    const n = this.boardCount();
+    return n ? `Board, ${n} active ticket${n === 1 ? '' : 's'}` : 'Board';
   }
 
   /** The tab's title: the ticket's, once this workspace's board is loaded. */

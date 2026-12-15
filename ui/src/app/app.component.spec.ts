@@ -105,6 +105,8 @@ function setup(
     confirmGitInit: vi.fn(async () => confirm),
   };
   const api = {
+    boardState: vi.fn(async () => ({ isGit: true, columns: [], tickets: [], running: 0, maxConcurrent: 1 })),
+    onBoardChanged: vi.fn(async () => () => {}),
     selectWorkspace: vi.fn(async () => {}),
     renameWorkspace: vi.fn(async (id: string, name: string) => ({ id, name: name.trim(), path: '/x', agents: [] })),
     reorderWorkspaces: vi.fn(async () => {}),
@@ -1130,6 +1132,28 @@ describe('AppComponent', () => {
       document.body.dispatchEvent(ev);
       return ev;
     };
+
+    it('board icon shows the active ticket count: backlog, in progress, blocked, review; not done or drafts', async () => {
+      const tk = (id: number, state: string, proposed = false) => ({ id, state, proposed, parentId: null });
+      setup(twoAgents, {
+        boardState: vi.fn(async () => ({ isGit: true, columns: [], running: 0, maxConcurrent: 1,
+          tickets: [tk(1, 'backlog'), tk(2, 'in_progress'), tk(3, 'blocked'), tk(4, 'review'), tk(5, 'done'), tk(6, 'backlog', true)] })),
+      });
+      const f = await render();
+      await settle(f);
+      expect(btn(f).querySelector('.hmx-count-badge')!.textContent!.trim()).toBe('4');
+      expect(btn(f).title).toBe('Board (⌘B) · 4 active tickets');
+      expect(btn(f).getAttribute('aria-label')).toBe('Board, 4 active tickets');
+    });
+
+    it('no count badge when the board has no active tickets', async () => {
+      setup(twoAgents);
+      const f = await render();
+      await settle(f);
+      expect(btn(f).querySelector('.hmx-count-badge')).toBeNull();
+      expect(btn(f).title).toBe('Board (⌘B)');
+      expect(btn(f).getAttribute('aria-label')).toBe('Board');
+    });
 
     it('board icon rests in the same colour as the settings and notifications icons', async () => {
       // Distinct tokens so a button on the wrong one shows up as a different colour.
