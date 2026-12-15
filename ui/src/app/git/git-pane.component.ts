@@ -33,7 +33,7 @@ export function initials(name: string): string {
  * The Git side pane beside the tabs: Changes (the uncommitted files, Tracked and
  * Untracked, with the commit box) and History (the branch's commits). The branch
  * row on top fetches and pushes. A file click shows its diff over the tabs; a
- * commit click opens the full Git view.
+ * commit click shows the whole commit there.
  */
 @Component({
   selector: 'hmx-git-pane',
@@ -89,7 +89,7 @@ export function initials(name: string): string {
           <div class="note err" [title]="e">{{ e }}</div>
         }
         @for (c of commits(); track c.hash; let i = $index) {
-          <button type="button" role="listitem" class="commit" [title]="c.subject" (click)="openGit.emit(c.hash)">
+          <button type="button" role="listitem" class="commit" [class.sel]="c.hash === openHash()" [attr.aria-current]="c.hash === openHash()" (click)="openCommit.emit(c)">
             <span class="subj">
               <span class="st">{{ c.subject }}</span>
               @if (i < unpushed()) {
@@ -135,6 +135,8 @@ export function initials(name: string): string {
     .log { flex: 1; min-height: 0; overflow: auto; padding: 4px 6px; display: flex; flex-direction: column; }
     .commit { flex: none; display: flex; flex-direction: column; justify-content: center; gap: 3px; min-height: 48px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; }
     .commit:hover { background: var(--hover-strong); }
+    .commit.sel { background: var(--selected); }
+    .commit.sel .st { color: var(--text); }
     .subj { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
     .st { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); }
     .commit:hover .st { color: var(--text); }
@@ -155,6 +157,10 @@ export class GitPaneComponent implements OnDestroy {
   readonly openTicket = output<number>();
   /** A changed file was clicked: show its diff. */
   readonly openFile = output<string>();
+  /** A History commit was clicked: show the whole commit. */
+  readonly openCommit = output<GitCommitDto>();
+  /** The commit showing over the tabs (highlighted). */
+  readonly openHash = input<string | null>(null);
   /** The file whose diff is showing (highlighted). */
   readonly openPath = input<string | null>(null);
   /** A commit, push or fetch here changed the repo. */

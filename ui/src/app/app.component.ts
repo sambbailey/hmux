@@ -17,11 +17,12 @@ import {
 import { RemotesService } from './remotes.service';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
-import { AcpSubagentDto, AgentDto, AgentKind, CommandsDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitPaneComponent } from './git/git-pane.component';
 import { GitFileDiffComponent } from './git/git-file-diff.component';
+import { GitCommitViewComponent } from './git/git-commit-view.component';
 import { GitViewComponent } from './git/git-view.component';
 import { GitViewService } from './git/git-view.service';
 import { ModelChoice, ModelSwitcher } from './model';
@@ -103,7 +104,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, GitPaneComponent, GitFileDiffComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -182,6 +183,13 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly gitPaneShown = computed(() => this.gitPaneOpen() && this.gitAvailable() && !this.gitOpen() && !this.settingsOpen() && !this.usageHistoryOpen());
   /** The file (and its project) whose diff the Git pane opened over the tabs. */
   readonly paneDiff = signal<{ ws: string; path: string } | null>(null);
+  /** The commit (and its project) the Git pane's History opened over the tabs. */
+  readonly paneCommit = signal<{ ws: string; commit: GitCommitDto } | null>(null);
+  /** That commit, while the pane is up on the same project. */
+  readonly paneCommitShown = computed(() => {
+    const c = this.paneCommit();
+    return c && this.gitPaneShown() && c.ws === this.workspace()?.id ? c.commit : null;
+  });
   /** That diff, while the pane is up on the same project. */
   readonly paneDiffShown = computed(() => {
     const d = this.paneDiff();
@@ -1101,7 +1109,10 @@ export class AppComponent implements OnInit, OnDestroy {
       this.usageHistoryOpen.set(false);
     }
     this.gitPaneOpen.set(on);
-    if (!on) this.paneDiff.set(null);
+    if (!on) {
+      this.paneDiff.set(null);
+      this.paneCommit.set(null);
+    }
     try {
       localStorage.setItem(GIT_PANE_KEY, on ? '1' : '0');
     } catch {

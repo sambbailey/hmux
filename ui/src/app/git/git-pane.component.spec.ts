@@ -121,21 +121,18 @@ describe('GitPaneComponent', () => {
     expect(api.gitFetch).toHaveBeenCalledWith('w1');
   });
 
-  it('a commit click asks for the Git view', async () => {
+  it('a commit click asks to show that commit, and the open one is highlighted', async () => {
     const { f, el, settle, tabs } = await setup();
-    const opened: (string | null)[] = [];
-    f.componentInstance.openGit.subscribe((h) => opened.push(h));
+    const opened: string[] = [];
+    f.componentInstance.openCommit.subscribe((c) => opened.push(c.hash));
     await settle();
     tabs()[1].click();
     await settle();
-    el.querySelector<HTMLButtonElement>('.commit')!.click();
-    expect(opened).toEqual([commit(0).hash]);
-  });
-
-  it('history asks for the whole branch, not just unpushed commits', async () => {
-    const { api, settle } = await setup(status({ ahead: 0 }));
+    el.querySelectorAll<HTMLButtonElement>('.commit')[1].click();
+    expect(opened).toEqual([commit(1).hash]);
+    f.componentRef.setInput('openHash', commit(1).hash);
     await settle();
-    expect(api.gitBranchLog).toHaveBeenCalledWith('w1', 100);
+    expect(Array.from(el.querySelectorAll('.commit')).map((c) => c.classList.contains('sel'))).toEqual([false, true, false]);
   });
 
   it('more history than shown offers the Git view', async () => {

@@ -4014,6 +4014,29 @@ describe('AppComponent', () => {
         localStorage.removeItem('hmux.gitPane');
       });
 
+      it('a_history_commit_click_shows_the_commit_over_the_tabs', async () => {
+        localStorage.setItem('hmux.gitPane', '1');
+        const api = gitApi(repoStatus);
+        const c = { hash: 'b'.repeat(40), short: 'bbbbbbb', subject: 'the commit', author: 'Sam Bailey', timeSecs: 1 };
+        setup(multi, { ...api, gitBranchLog: vi.fn(async () => ({ commits: [c], total: 1 })), gitCommitFiles: vi.fn(async () => [{ path: 'a.ts', status: 'M', old: 'x\n', new: 'y\n' }]) });
+        const f = await render();
+        await flush(f);
+        el(f).querySelectorAll<HTMLButtonElement>('hmx-git-pane [role=tab]')[1].click();
+        await flush(f);
+        el(f).querySelector<HTMLButtonElement>('hmx-git-pane .commit')!.click();
+        await flush(f);
+        expect(el(f).querySelector('main hmx-git-commit-view .subj')!.textContent).toContain('the commit');
+        expect(el(f).querySelector('hmx-git-pane .commit.sel')).toBeTruthy();
+        // A file from Changes replaces it.
+        el(f).querySelectorAll<HTMLButtonElement>('hmx-git-pane [role=tab]')[0].click();
+        await flush(f);
+        el(f).querySelector<HTMLButtonElement>('hmx-git-pane .fbtn')!.click();
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-commit-view')).toBeNull();
+        expect(el(f).querySelector('hmx-git-file-diff')).toBeTruthy();
+        localStorage.removeItem('hmux.gitPane');
+      });
+
       it('narrow_title_bar_more_menu_opens_search_and_settings', async () => {
         setup(multi, gitApi(repoStatus));
         const f = await render();
