@@ -60,6 +60,12 @@ const GAP = 6;
     </button>
     @if (open()) {
       <div class="hmx-pop up panel" [style.bottom.px]="pos().bottom" [style.left.px]="pos().left">
+        @if (keyHint()) {
+          <div class="head" aria-hidden="true">
+            <span class="head-label">{{ label() }}</span>
+            <kbd class="mono">{{ keyHint() }}</kbd>
+          </div>
+        }
         <div
           #list
           class="list"
@@ -101,6 +107,13 @@ const GAP = 6;
     .opt-btn.pending .name { opacity: 0.55; }
     .opt-btn:disabled { opacity: 0.55; cursor: default; }
     .panel { width: 188px; }
+    /* The pill's shortcut, learned each time the picker opens. */
+    .head {
+      flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 14px 6px; border-bottom: 1px solid var(--hairline);
+      font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3);
+    }
+    .head kbd { font-size: calc(11px * var(--text-scale, 1)); }
   `,
   ],
 })

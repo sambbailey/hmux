@@ -86,4 +86,20 @@ describe('OptionPickerComponent', () => {
     f.detectChanges();
     expect(btn().getAttribute('title')).toBe('Effort (⌥E)');
   });
+
+  it('keyHint: the open panel heads with the label and its key; no head without a hint', async () => {
+    const { f, el, btn } = await setup();
+    btn().click();
+    f.detectChanges();
+    expect(el.querySelector('.panel .head')).toBeNull();
+    btn().click();
+    f.componentInstance.keyHint.set('⌥E');
+    f.detectChanges();
+    btn().click();
+    f.detectChanges();
+    const head = el.querySelector<HTMLElement>('.panel .head')!;
+    expect(head.querySelector('.head-label')!.textContent!.trim()).toBe('Effort');
+    expect(head.querySelector('kbd')!.textContent!.trim()).toBe('⌥E');
+    expect(head.getAttribute('aria-hidden')).toBe('true');
+  });
 });
