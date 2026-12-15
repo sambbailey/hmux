@@ -64,6 +64,20 @@ Values with contrast against the theme's main backgrounds. A `scripts/check-them
 - Light: fg `#1b1b1f`, red `#c0303a`, green `#177a40`, yellow `#8a5a00`, blue `#2f5fd0`, magenta `#9a3a9a`, cyan `#0b7285`, white `#6b6b73`, brightBlack `#66666e`, bright* = darker variants (`#a8262f`, `#13692f`, `#744b00`, `#2250b8`, `#86308a`, `#095e6e`), brightWhite `#8c8c94`.
 - Nord: the Nord terminal palette with red/magenta lifted to AA: red `#de8790`, brightRed `#e0949b`, magenta `#c58fb8`, brightMagenta `#cba0c4`, brightBlack `#9aa4b8`; the rest per Nord (`#a3be8c`, `#ebcb8b`, `#81a1c1`, `#88c0d0`, `#e5e9f0`, …).
 
+### Five more dark themes (2026-12-15)
+
+Kanagawa Wave, Kanagawa Dragon, Everforest, GitHub Dark Dimmed and Gruvbox Material, in picker order after Rosé Pine. Each is a `[data-theme]` block with every token Dark defines, plus an xterm palette whose background equals `--pane-bg`. Accent stays for focus rings and drop targets. Colours below were lifted to meet AA (`scripts/check-themes.mjs`, and 4.5:1 for ANSI text in `terminal-themes.spec.ts`); original value first.
+
+**Kanagawa Wave** (sumiInk/fujiWhite/oldWhite): pane `#1f1f28` (sumiInk3), sidebar `#1a1a22`, border `#363646` (sumiInk5), text `#dcd7ba` (fujiWhite), text-2 `#c8c093` (oldWhite), accent `#7e9cd8` (crystalBlue), done `#98bb6c`, needs-you `#e6c384`, danger `#e46876` (waveRed). Lifted: text-3 fujiGray `#727169` → `#a09d88`; `--tag-qa` oniViolet `#957fb8` → `#a48fc6`. Terminal: red `#c34043` → `#cf676a`, brightRed `#e82424` → `#ec4f4f`, brightBlack `#727169` → `#888780`.
+
+**Kanagawa Dragon** (dragonBlack/dragonWhite/dragonGray): pane `#181616`, sidebar `#12120f`, text `#c5c9c5`, text-2 `#a6a69c` (dragonGray), accent `#8ba4b0` (dragonBlue2), done `#87a987`, needs-you `#e6c384`, danger `#e46876`. Lifted: field-border dragonBlack6 `#625e5a` → `#67635f` (2.8 → 3:1); text-3 `#8f8f86` chosen for 4.5:1 rather than dragonAsh `#737c73`; brand-claude dragonOrange `#b6927b` → `#d4a98c`. Terminal palette is the upstream one unchanged (all ANSI ≥ 4.5:1).
+
+**Everforest** (Dark Medium, official palette, not the iTerm2 file whose bg is Dark Hard `#232a2e` and whose brights 9–14 are the light variant's): pane `#2d353b` (bg0), sidebar `#232a2e` (bg_dim), surface `#343f44` (bg1), border `#3d484d` (bg2), divider `#475258` (bg3), text `#d3c6aa`, accent `#7fbbb3` (blue), done `#a7c080`, needs-you `#dbbc7f`. Lifted: text-2 grey2 `#9da9a0` → `#bcc5bc` (4.44:1 on surface, and raised so text-3 stays below it); text-3 grey1 `#859289` → `#adb6af` (3.6:1 on surface); danger red `#e67e80` → `#eda0a1` (3.95:1 on surface). Terminal: black `#7a8478`, white `#f2efdf`; brights 9–14 are lighter versions of the normal colours (`#f0969a`, `#b9d194`, `#e6cd96`, `#98cdc5`, `#e3b0c8`, `#9ad3a8`); brightBlack grey1 `#859289` → `#939f97`.
+
+**GitHub Dark Dimmed**: Primer dimmed values used, not the iTerm2 file's `#212830`/`#d1d7e0`: pane `#22272e` (canvas.default), sidebar `#1c2128` (canvas.inset), surface `#2d333b` (canvas.overlay), border `#373e47`, divider `#444c56`, text `#adbac7` (fg.default). Lifted: text-3 fg.muted `#768390` → `#9fa9b3`; text-2 `#a6b2bf`; danger `#e5534b`/`#f47067` → `#f68880`; done `#57ab5a` → `#70b873`; accent `#539bf5` → `#6daaf7`; `--tag-qa` `#b083f0` → `#bc96f2`; field-border `#636e7b` → `#66717e` (all on `#2d333b`, or 3:1 for the border). The ANSI blue, green, red keep Primer values on the pane. Terminal: brightBlack `#768390` → `#838f9b`.
+
+**Gruvbox Material** (Dark, medium): pane `#282828` (bg0), sidebar `#1d1d1d`, border `#3a3735`, divider `#45403d`, text `#d4be98` (fg0), text-3 `#a89984` (grey2), accent `#7daea3` (blue), done `#a9b665`, needs-you `#d8a657`. Lifted: danger red `#ea6962` → `#ee8781` (4.37:1 on surface). Terminal: brights 9–14 are lighter than 1–6 (`#f08079`, `#b8c474`, `#e3b570`, `#92bdb2`, `#dd9bae`, `#9cc496`); brightBlack grey1 `#928374` → `#9a8c7e`.
+
 ### Applying the theme
 
 - `settings.json` gains `"theme": "system" | "dark" | "light" | "nord"` (default `dark`; unknown values on load fall back to `dark`, like every other field). `system` is valid in Rust and the UI validator.
