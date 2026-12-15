@@ -49,7 +49,7 @@ pub struct ThemeInfo {
 /// Built-in themes, picker order. The `theme` setting is one of these ids or
 /// `system`, which follows the OS between [`Settings::theme_dark`] and
 /// [`Settings::theme_light`].
-pub const THEMES: [ThemeInfo; 9] = [
+pub const THEMES: [ThemeInfo; 14] = [
     ThemeInfo {
         id: "dark",
         dark: true,
@@ -84,6 +84,31 @@ pub const THEMES: [ThemeInfo; 9] = [
         id: "rose-pine",
         dark: true,
         bg: (0x19, 0x17, 0x24),
+    },
+    ThemeInfo {
+        id: "kanagawa-wave",
+        dark: true,
+        bg: (0x1f, 0x1f, 0x28),
+    },
+    ThemeInfo {
+        id: "kanagawa-dragon",
+        dark: true,
+        bg: (0x18, 0x16, 0x16),
+    },
+    ThemeInfo {
+        id: "everforest",
+        dark: true,
+        bg: (0x2d, 0x35, 0x3b),
+    },
+    ThemeInfo {
+        id: "github-dimmed",
+        dark: true,
+        bg: (0x22, 0x27, 0x2e),
+    },
+    ThemeInfo {
+        id: "gruvbox-material",
+        dark: true,
+        bg: (0x28, 0x28, 0x28),
     },
     ThemeInfo {
         id: "latte",
@@ -616,6 +641,29 @@ mod tests {
         assert!(!theme_info("latte").unwrap().dark);
         assert!(theme_info("gruvbox").unwrap().dark);
         assert_eq!(theme_info("tokyo-night").unwrap().bg, (0x1a, 0x1b, 0x26));
+        for (id, bg) in [
+            ("kanagawa-wave", (0x1f, 0x1f, 0x28)),
+            ("kanagawa-dragon", (0x18, 0x16, 0x16)),
+            ("everforest", (0x2d, 0x35, 0x3b)),
+            ("github-dimmed", (0x22, 0x27, 0x2e)),
+            ("gruvbox-material", (0x28, 0x28, 0x28)),
+        ] {
+            let t = theme_info(id).unwrap();
+            assert!(t.dark, "{id}");
+            assert_eq!(t.bg, bg, "{id}");
+        }
+        let ids: Vec<_> = THEMES.iter().map(|t| t.id).collect();
+        assert_eq!(
+            &ids[6..12],
+            [
+                "rose-pine",
+                "kanagawa-wave",
+                "kanagawa-dragon",
+                "everforest",
+                "github-dimmed",
+                "gruvbox-material"
+            ]
+        );
         assert!(theme_info("system").is_none());
         assert!(theme_info("bogus").is_none());
     }
