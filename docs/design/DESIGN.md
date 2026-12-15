@@ -55,7 +55,7 @@ Spacing steps 4 / 8 / 12 / 16 / 24. Radii: 3 tags, 6 chips and menu items, 8 tab
 - **Pill (`.hmx-pill`)** — 30px, `border` hairline, `radius-tab`, `text-3`; hover border `field-border`. Used by the usage meter, model picker, background-task menu.
 - **Popover (`.hmx-pop`)** — `pop-bg`, `border`, `radius-pop`, `shadow-pop`, 140 ms drop-in. Always the class, never a one-off.
 - **Tag (`.hmx-tag`)** — tinted hairline pill in tight caps: DEV, QA, BETA.
-- **Theme picker** — Settings → Appearance: a Theme row with an `hmx-select` listing every theme by name (System, then dark, then light). ↑/↓ in the open list previews the whole app; Enter / click saves; Esc, Tab or clicking away reverts. Hover does not preview. When System is chosen, a line under it picks the dark and light theme it switches between.
+- **Theme picker** — Settings → Appearance: a two-column list of radio rows under the Theme label. Each row is a `.hmx-theme-swatch` (the theme's terminal background with red / green / yellow / blue bars, bound from `TERMINAL_THEMES`) and the name; System first (its dark/light pair split diagonally), then Dark and Light groups with a caption each. Selected: `selected` fill + ✓; hover `hover`; keyboard focus the accent halo. Hover or arrow keys preview the whole app; click / Enter saves; leaving or Esc reverts. When System is chosen, a line under the list picks its dark and light theme. Mock: `docs/design/theme-swatch-list-mock.html`.
 - **Status dot** — 6–7px circle in a status token; running pulses (1.8 s), off under reduced motion.
 
 ## Icons

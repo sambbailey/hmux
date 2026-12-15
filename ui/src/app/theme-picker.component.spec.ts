@@ -3,6 +3,7 @@ import { Component, signal } from '@angular/core';
 import { describe, expect, it } from 'vitest';
 import { ThemePickerComponent } from './theme-picker.component';
 import { THEMES, type ThemeId, type ThemePair } from './theme';
+import { TERMINAL_THEMES } from './terminal-themes';
 
 @Component({
   imports: [ThemePickerComponent],
@@ -29,67 +30,89 @@ async function setup(val: ThemeId = 'dark') {
     f.detectChanges();
     await f.whenStable();
   };
-  const trigger = () => el.querySelector<HTMLButtonElement>('hmx-select button[aria-label="Theme"]')!;
-  const open = async () => {
-    trigger().click();
-    await settle();
-  };
-  const panel = () => el.querySelector<HTMLElement>('[role=listbox][aria-label="Theme"]')!;
-  const rows = () => Array.from(panel().querySelectorAll<HTMLElement>('[role=option]'));
+  const opts = () => Array.from(el.querySelectorAll<HTMLElement>('[role=radio]'));
+  const opt = (id: string) => el.querySelector<HTMLElement>(`[role=radio][data-id="${id}"]`)!;
+  const list = () => el.querySelector<HTMLElement>('[role=radiogroup][aria-label="Theme"]')!;
   const key = async (k: string) => {
-    panel().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
     await settle();
   };
-  return { f, el, h, settle, trigger, open, panel, rows, key };
+  return { f, el, h, settle, opts, opt, list, key };
 }
 
+const ORDER = ['system', ...THEMES.filter((t) => t.kind === 'dark').map((t) => t.id), ...THEMES.filter((t) => t.kind === 'light').map((t) => t.id)];
+
 describe('ThemePickerComponent', () => {
-  it('shows one Theme dropdown labelled with the saved theme', async () => {
-    const { el, trigger } = await setup('nord');
-    expect(trigger().textContent).toContain('Nord');
-    expect(el.querySelector('[role=radio]')).toBeNull();
-    expect(el.querySelector('.hmx-theme-mini')).toBeNull();
+  it('lists System, then dark, then light themes as radio options; the saved one is checked and the tab stop', async () => {
+    const { el, opts, opt } = await setup('nord');
+    expect(opts().map((o) => o.dataset['id'])).toEqual(ORDER);
+    expect(opt('nord').getAttribute('aria-checked')).toBe('true');
+    expect(opt('dark').getAttribute('aria-checked')).toBe('false');
+    expect(opts().filter((o) => o.tabIndex === 0).map((o) => o.dataset['id'])).toEqual(['nord']);
+    expect(opt('gruvbox').textContent).toContain('Gruvbox');
+    expect(Array.from(el.querySelectorAll('.cap')).map((c) => c.textContent!.trim())).toEqual(['Dark', 'Light']);
+    expect(el.querySelector('hmx-select button[aria-label="Theme"]')).toBeNull();
   });
 
-  it('lists every theme in THEMES order', async () => {
-    const { open, rows } = await setup();
-    await open();
-    expect(rows().map((r) => r.textContent!.trim())).toEqual(THEMES.map((t) => t.label));
+  it("each swatch is drawn from the theme's terminal palette; System shows its pair", async () => {
+    const { opt } = await setup();
+    const sw = opt('gruvbox').querySelector<HTMLElement>('.hmx-theme-swatch')!;
+    const bars = Array.from(sw.querySelectorAll<HTMLElement>('i')).map((i) => i.style.background);
+    const hex = (c: string) => { const d = document.createElement('i'); d.style.background = c; return d.style.background; };
+    const t = TERMINAL_THEMES.gruvbox;
+    expect(sw.style.background).toBe(hex(t.background!));
+    expect(bars).toEqual([t.red, t.green, t.yellow, t.blue].map((c) => hex(c!)));
+    expect(opt('system').querySelectorAll('.hmx-theme-swatch .hmx-theme-swatch').length).toBe(2);
   });
 
-  it('arrow keys preview; Escape reverts without saving', async () => {
-    const { h, open, key } = await setup('dark');
-    await open();
-    await key('ArrowDown');
-    await key('ArrowDown');
-    expect(h.previews).toEqual(['light', 'nord']);
-    await key('Escape');
-    expect(h.previews.at(-1)).toBeNull();
+  it('hovering an option previews it; leaving the list ends the preview', async () => {
+    const { h, opt, list, settle } = await setup();
+    opt('gruvbox').dispatchEvent(new MouseEvent('mouseenter'));
+    await settle();
+    expect(h.previews).toEqual(['gruvbox']);
+    list().dispatchEvent(new MouseEvent('mouseleave'));
+    await settle();
+    expect(h.previews).toEqual(['gruvbox', null]);
     expect(h.changes).toEqual([]);
   });
 
-  it('hovering an option does not preview', async () => {
-    const { h, open, rows, settle } = await setup();
-    await open();
-    rows()[3].dispatchEvent(new PointerEvent('pointerenter'));
-    await settle();
-    expect(h.previews).toEqual([]);
+  it('arrow keys move by visual position and preview: right by one, down to the same column', async () => {
+    const { h, opt, key } = await setup('dark');
+    opt('dark').focus();
+    await key('ArrowRight');
+    expect(document.activeElement).toBe(opt('nord'));
+    await key('ArrowDown');
+    expect(document.activeElement).toBe(opt('mocha'));
+    await key('ArrowUp');
+    expect(document.activeElement).toBe(opt('nord'));
+    expect(h.previews.slice(-3)).toEqual(['nord', 'mocha', 'nord']);
   });
 
-  it('Enter saves the highlighted theme', async () => {
-    const { h, open, key } = await setup('dark');
-    await open();
+  it('down from System goes to the first dark theme; End goes to the last option', async () => {
+    const { opt, key } = await setup('system');
+    opt('system').focus();
     await key('ArrowDown');
+    expect(document.activeElement).toBe(opt('dark'));
+    await key('End');
+    expect(document.activeElement).toBe(opt(ORDER.at(-1)!));
+  });
+
+  it('Enter saves the focused option; Escape drops the preview', async () => {
+    const { h, opt, key } = await setup('dark');
+    opt('dark').focus();
+    await key('ArrowRight');
+    await key('Escape');
+    expect(h.previews.at(-1)).toBeNull();
+    opt('latte').focus();
     await key('Enter');
-    expect(h.changes).toEqual(['light']);
+    expect(h.changes).toEqual(['latte']);
   });
 
   it('clicking an option saves it', async () => {
-    const { h, open, rows, settle } = await setup();
-    await open();
-    rows().find((r) => r.textContent!.includes('Gruvbox'))!.click();
+    const { h, opt, settle } = await setup();
+    opt('rose-pine').click();
     await settle();
-    expect(h.changes).toEqual(['gruvbox']);
+    expect(h.changes).toEqual(['rose-pine']);
   });
 
   it('System shows pair pickers limited by kind; changing one emits the new pair', async () => {

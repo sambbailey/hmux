@@ -1766,26 +1766,20 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
-    const openThemeList = async (f: Awaited<ReturnType<typeof render>>) => {
-      gear(f).click();
-      await settle(f);
-      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Appearance'))!.click();
-      await settle(f);
-      el(f).querySelector<HTMLButtonElement>('hmx-theme-picker hmx-select button[aria-label="Theme"]')!.click();
-      await settle(f);
-    };
-    const themeKey = async (f: Awaited<ReturnType<typeof render>>, key: string) => {
-      el(f).querySelector<HTMLElement>('[role=listbox][aria-label="Theme"]')!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
-      await settle(f);
-    };
-
-    it('a theme preview does not survive closing Settings', async () => {
+    it('a hover preview does not survive closing Settings', async () => {
       setup(twoAgents, { getSettings: async () => S('dark') });
       const f = await render();
-      await openThemeList(f);
-      await themeKey(f, 'End');
-      expect(dataTheme()).toBe('solarized-light');
-      el(f).querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')!.click();
+      const openAppearance = async () => {
+        gear(f).click();
+        await settle(f);
+        Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Appearance'))!.click();
+        await settle(f);
+      };
+      await openAppearance();
+      el(f).querySelector<HTMLButtonElement>('hmx-theme-picker [role=radio][data-id="gruvbox"]')!.dispatchEvent(new MouseEvent('mouseenter'));
+      await settle(f);
+      expect(dataTheme()).toBe('gruvbox');
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await settle(f);
       expect(el(f).querySelector('hmx-settings-panel')).toBeNull();
       expect(dataTheme()).toBe('dark');
@@ -1795,16 +1789,27 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
-    it('a previewed theme applies to the window and terminals without saving; Escape restores the saved one', async () => {
+    it('a previewed theme applies to the window and terminals without saving; closing restores the saved one', async () => {
       const h = setup(twoAgents, { getSettings: async () => S('dark') });
       const f = await render();
-      await openThemeList(f);
-      await themeKey(f, 'End');
-      expect(dataTheme()).toBe('solarized-light');
-      expect(paneTheme(f)).toBe('solarized-light');
+      gear(f).click();
+      await settle(f);
+      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Appearance'))!.click();
+      await settle(f);
+      const card = (id: string) => el(f).querySelector<HTMLButtonElement>(`hmx-theme-picker [role=radio][data-id="${id}"]`)!;
+      card('gruvbox').dispatchEvent(new MouseEvent('mouseenter'));
+      await settle(f);
+      expect(dataTheme()).toBe('gruvbox');
+      expect(paneTheme(f)).toBe('gruvbox');
       expect(localStorage.getItem('hmux.theme')).toBe('dark');
       expect(h.api.updateSettings).not.toHaveBeenCalled();
-      await themeKey(f, 'Escape');
+      card('dark').focus();
+      await settle(f);
+      card('dark').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+      await settle(f);
+      expect(dataTheme()).toBe('solarized-light');
+      (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await settle(f);
       expect(dataTheme()).toBe('dark');
       expect(el(f).querySelector('hmx-settings-panel')).not.toBeNull();
       f.destroy();

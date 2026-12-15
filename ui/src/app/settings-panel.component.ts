@@ -406,8 +406,8 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
           <section>
             <h2>Appearance</h2>
             <div class="group">
-              <div class="row">
-                <div class="text"><div class="label">Theme</div><div class="note">Colours across hmux, including terminals. Use ↑/↓ in the list to preview. Claude Code tabs pick it up when (re)started.</div></div>
+              <div class="row stack">
+                <div class="text"><div class="label">Theme</div><div class="note">Colours across hmux, including terminals. Hover to preview. Claude Code tabs pick it up when (re)started.</div></div>
                 <hmx-theme-picker
                   [value]="local().theme"
                   [pair]="{ dark: local().themeDark ?? 'dark', light: local().themeLight ?? 'light' }"
