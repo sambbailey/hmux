@@ -67,10 +67,12 @@ describe('AgentMenuService', () => {
       ['Remove Tabs to the Left', false],
       ['Remove Tabs to the Right', true],
       ['Remove Other Tabs', true],
+      ['Remove All Agents', true],
     ]);
     menu.items[7].action();
     menu.items[8].action();
-    expect(picked).toEqual(['close-right', 'close-others']);
+    menu.items[9].action();
+    expect(picked).toEqual(['close-right', 'close-others', 'close-agents']);
   });
 
   it('showMarked offers Remove N Tabs and Remove Other Tabs', async () => {

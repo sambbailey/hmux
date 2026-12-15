@@ -342,6 +342,7 @@ pub fn run() {
             commands::get_state,
             commands::fs_list,
             commands::show_banner,
+            commands::preview_alert_sound,
             remote_cmds::remotes_list,
             remote_cmds::remote_add,
             remote_cmds::remote_update,

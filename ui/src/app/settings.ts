@@ -26,7 +26,7 @@ export function uiTextScale(fontSize: number): number {
 }
 
 export const DEFAULT_SETTINGS: SettingsDto = {
-  claudeArgs: '', banners: true, sound: true, fontSize: 13,
+  claudeArgs: '', banners: true, sound: true, alertSound: 'pop', fontSize: 13,
   hmuxStatusline: false,
   hmuxSkill: false,
   usageMeter: true,

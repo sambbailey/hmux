@@ -1462,6 +1462,12 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.stripOrder().filter((id) => m.has(id));
   }
 
+  /** Strip tabs that are agents, not Terminal or command tabs. */
+  private agentTabIds(): string[] {
+    const kind = new Map((this.workspace()?.agents ?? []).map((a) => [a.id, a.kind]));
+    return this.stripOrder().filter((id) => kind.get(id) !== 'shell');
+  }
+
   private stripOrder(): string[] {
     return this.shownTabs(this.workspace()?.agents ?? []).map((a) => a.id);
   }
@@ -1512,6 +1518,7 @@ export class AppComponent implements OnInit, OnDestroy {
           left: closeTargets(order, [agent.id], 'left').length > 0,
           right: closeTargets(order, [agent.id], 'right').length > 0,
           others: closeTargets(order, [agent.id], 'others').length > 0,
+          agents: this.agentTabIds().length > 0,
         }
       : undefined;
     this.menu
@@ -1562,6 +1569,9 @@ export class AppComponent implements OnInit, OnDestroy {
         const scope = action === 'close-left' ? 'left' : action === 'close-right' ? 'right' : 'others';
         return this.removeMany(closeTargets(this.stripOrder(), [agent.id], scope));
       }
+      case 'close-agents':
+        // Every agent tab (Claude, Claude Code, Cursor); Terminal and command tabs stay. One confirm.
+        return this.removeMany(this.agentTabIds());
       case 'remove': {
         if (!(await this.menu.confirmRemove(agent))) return;
         return this.run('remove', async () => {

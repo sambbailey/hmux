@@ -24,6 +24,8 @@ mod tests {
         "qa_result",
         // A remote's banner, shown by this machine.
         "show_banner",
+        // Settings › Sound preview: plays on the machine you are at.
+        "preview_alert_sound",
         // The tunnel and keychain live on this machine.
         "remotes_list",
         "remote_add",

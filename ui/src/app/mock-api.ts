@@ -1440,6 +1440,7 @@ export class MockHmuxApi implements Api {
     return { path: at, parent: at === '/' ? null : at.replace(/\/[^/]*$/, '') || '/', entries: [{ name: 'projects', isRepo: false }, { name: 'api', isRepo: true }] };
   }
   async showBanner(_e: RemoteBannerEvent): Promise<void> {}
+  async previewAlertSound(_s: string): Promise<void> {}
   onRemoteBanner(_cb: (e: RemoteBannerEvent) => void): Promise<Unlisten> {
     return Promise.resolve(() => {});
   }

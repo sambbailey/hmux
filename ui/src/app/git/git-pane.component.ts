@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, OnDestroy, computed, effect, inject
 import { HmuxApi, type GitCommitDto, type GitStatusDto } from '../api.service';
 import { pushLabel } from '../git-panel';
 import { ago } from '../notifications.service';
+import { GitBranchPickerComponent } from './git-branch-picker.component';
 import { GitChangesComponent } from './git-changes.component';
 import { GitStripComponent } from './git-strip.component';
 import { GitViewService } from './git-view.service';
@@ -37,7 +38,7 @@ export function initials(name: string): string {
 @Component({
   selector: 'hmx-git-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GitChangesComponent, GitStripComponent],
+  imports: [GitBranchPickerComponent, GitChangesComponent, GitStripComponent],
   host: { '(window:focus)': 'reload()', 'aria-label': 'Git', role: 'complementary' },
   template: `
     <div class="tabs" role="tablist" aria-label="Git">
@@ -51,8 +52,14 @@ export function initials(name: string): string {
     </div>
     @if (status(); as s) {
       <div class="branch">
+        <button type="button" class="brbtn" [class.open]="picking()" aria-haspopup="dialog" [attr.aria-expanded]="picking()" [attr.aria-label]="'Branch ' + s.branch + ': switch or create'" (click)="picking.set(!picking())">
         <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true" class="bi"><circle cx="4.5" cy="3.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="4.5" cy="12.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="11.5" cy="5.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 5.1v5.8M11.5 7.1c0 3-7 2-7 3.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-        <span class="bn mono" [title]="s.branch">{{ s.branch }}</span>
+        <span class="bn mono">{{ s.branch }}</span>
+        <svg class="chev" width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        @if (picking()) {
+          <hmx-git-branch-picker [workspaceId]="workspaceId()" [current]="s.branch" (closed)="picking.set(false)" />
+        }
         @if (s.ahead) {
           <span class="ab mono" [title]="s.ahead + ' to push'">↑{{ s.ahead }}</span>
         }
@@ -114,7 +121,10 @@ export function initials(name: string): string {
     .tab:hover { color: var(--text-2); }
     .tab.on { background: var(--selected); color: var(--text); }
     .tab .n { color: var(--text-3); font-weight: 400; }
-    .branch { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px 0 12px; }
+    .branch { position: relative; flex: none; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px 0 6px; }
+    .brbtn { min-width: 0; display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px 0 6px; border: 0; border-radius: 6px; background: transparent; }
+    .brbtn:hover, .brbtn.open { background: var(--selected); }
+    .chev { flex: none; color: var(--text-3); }
     .bi { flex: none; color: var(--icon-dim); }
     .bn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: calc(12px * var(--text-scale, 1)); }
     .ab { flex: none; color: var(--text-3); }
@@ -154,6 +164,8 @@ export class GitPaneComponent implements OnDestroy {
   private readonly api = inject(HmuxApi);
 
   readonly tab = signal<'changes' | 'history'>('changes');
+  /** The branch picker is open. */
+  protected readonly picking = signal(false);
   protected readonly status = signal<GitStatusDto | null>(null);
   protected readonly commits = signal<GitCommitDto[]>([]);
   protected readonly total = signal(0);

@@ -15,7 +15,7 @@ import {
   viewChild,
   AfterViewInit,
 } from '@angular/core';
-import { CursorModelDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
+import { AlertSound, CursorModelDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { BRAND_ICONS } from './brand-icons';
 import { CLAUDE_TAB_MODES, CURSOR_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
 import { DEFAULT_MODEL_CHOICES } from './model';
@@ -399,6 +399,14 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 <button type="button" role="switch" class="switch" aria-label="Play sound"
                   [attr.aria-checked]="local().sound" (click)="patch({ sound: !local().sound })"><span></span></button>
               </div>
+              <div class="row" [class.off]="!local().banners || !local().sound">
+                <div class="text"><div class="label">Sound</div><div class="note">{{ local().sound ? 'Plays as you pick it.' : 'Turn on Play sound to choose.' }}</div></div>
+                <div class="hmx-seg" role="radiogroup" aria-label="Alert sound">
+                  @for (o of soundOptions; track o.value) {
+                    <button type="button" role="radio" [attr.aria-checked]="(local().alertSound ?? 'pop') === o.value" [disabled]="!local().sound" (click)="pickSound(o.value)">{{ o.label }}</button>
+                  }
+                </div>
+              </div>
             </div>
           </section>
           }
@@ -562,6 +570,19 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
   `,
 })
 export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy {
+  /** Settings › Notifications › Sound: hmux's own chimes, or the macOS sounds. */
+  protected readonly soundOptions: { value: AlertSound; label: string }[] = [
+    { value: 'pop', label: 'Pop' },
+    { value: 'knock', label: 'Knock' },
+    { value: 'system', label: 'macOS' },
+  ];
+
+  /** Pick a sound and play it, so the choice is heard as it is made. */
+  protected pickSound(sound: AlertSound): void {
+    if ((this.local().alertSound ?? 'pop') !== sound) this.patch({ alertSound: sound });
+    void this.api.previewAlertSound(sound).catch(() => {});
+  }
+
   /** The app's last saved settings; the panel's view resets to them when they change. */
   readonly settings = input.required<SettingsDto>();
   readonly version = input<string | null>(null);

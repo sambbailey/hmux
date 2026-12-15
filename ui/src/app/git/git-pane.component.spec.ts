@@ -28,6 +28,7 @@ function setup(st: GitStatusDto | null = status(), commits = [commit(0), commit(
     gitLastCommit: vi.fn(async () => null),
     gitPush: vi.fn(async (_w: string) => ({ pushed: 2, upstream: 'origin/master' })),
     gitFetch: vi.fn(async (_w: string) => undefined as void),
+    gitGraph: vi.fn(async () => ({ defaultBranch: 'master', more: false, commits: [], tags: [], branches: [] })),
     boardState: vi.fn(async () => ({ tickets: [] })),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
@@ -100,6 +101,16 @@ describe('GitPaneComponent', () => {
     const { settle, btn } = await setup(status({ ahead: 0 }));
     await settle();
     expect(btn('Push')).toBeUndefined();
+  });
+
+  it('the branch button opens the branch picker', async () => {
+    const { el, settle } = await setup();
+    await settle();
+    expect(el.querySelector('hmx-git-branch-picker')).toBeNull();
+    el.querySelector<HTMLButtonElement>('.brbtn')!.click();
+    await settle();
+    expect(el.querySelector('hmx-git-branch-picker')).toBeTruthy();
+    expect(el.querySelector('.brbtn')!.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('fetch fetches', async () => {

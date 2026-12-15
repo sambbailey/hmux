@@ -398,11 +398,15 @@ export interface AgentUpdatedEvent {
   name: string;
 }
 
+export type AlertSound = 'pop' | 'knock' | 'system';
+
 export interface SettingsDto {
   /** Extra flags appended to `claude` for new and restarted agents. */
   claudeArgs: string;
   banners: boolean;
   sound: boolean;
+  /** Which sound alerts play: hmux's own Pop or Knock, or the macOS ones. Absent (an older remote): Pop. */
+  alertSound?: AlertSound;
   fontSize: number;
   /** hmux's own Claude Code statusline is installed (prod only; off by default). */
   hmuxStatusline: boolean;
@@ -902,6 +906,10 @@ export class HmuxApi {
   /** The folders inside `path` on a remote (empty path: its home), for the folder browser. */
   fsList(path: string, connectionId: string): Promise<FsListingDto> {
     return this.t.call<FsListingDto>('fs_list', { path, connectionId });
+  }
+  /** Settings › Sound: play a sound now, on this machine (a preview of the pick). */
+  previewAlertSound(sound: AlertSound): Promise<void> {
+    return invoke('preview_alert_sound', { sound });
   }
   /** Show a remote's banner in this machine's notification center. */
   showBanner(e: RemoteBannerEvent): Promise<void> {

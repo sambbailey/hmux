@@ -42,6 +42,7 @@ function setup(over: Partial<Record<string, unknown>> = {}, hostInit: Partial<Ho
     hooksStatus: vi.fn(async (): Promise<HooksStatus> => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
     reinstallHooks: vi.fn(async (): Promise<HooksStatus> => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
     getUsage: vi.fn(async (): Promise<unknown> => null),
+    previewAlertSound: vi.fn(async () => undefined as void),
     ...over,
   };
   const remotes = { remotes: signal([]), status: signal({}) };
@@ -250,6 +251,40 @@ describe('SettingsPanelComponent', () => {
     await nav(f, 'Notifications');
     const row = q<HTMLButtonElement>('button[role=switch][aria-label="Play sound"]').closest('.row')!;
     expect(row.textContent).toContain('toast');
+  });
+
+  it('Sound: picking Pop, Knock or macOS saves it and plays it', async () => {
+    const { f, el, api } = setup();
+    await settle(f);
+    await nav(f, 'Notifications');
+    const opts = () => Array.from(el.querySelectorAll<HTMLButtonElement>('.hmx-seg[aria-label="Alert sound"] button'));
+    expect(opts().map((b) => [b.textContent!.trim(), b.getAttribute('aria-checked')])).toEqual([
+      ['Pop', 'true'],
+      ['Knock', 'false'],
+      ['macOS', 'false'],
+    ]);
+    opts()[1].click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, alertSound: 'knock' });
+    expect(api.previewAlertSound).toHaveBeenLastCalledWith('knock');
+    expect(opts()[1].getAttribute('aria-checked')).toBe('true');
+    // Picking the current one again only plays it.
+    api.updateSettings.mockClear();
+    opts()[1].click();
+    await settle(f);
+    expect(api.updateSettings).not.toHaveBeenCalled();
+    expect(api.previewAlertSound).toHaveBeenCalledTimes(2);
+  });
+
+  it('Sound is disabled while Play sound is off', async () => {
+    const { f, el, q } = setup();
+    await settle(f);
+    await nav(f, 'Notifications');
+    q<HTMLButtonElement>('button[role=switch][aria-label="Play sound"]').click();
+    await settle(f);
+    const seg = el.querySelector('.hmx-seg[aria-label="Alert sound"]')!;
+    expect(Array.from(seg.querySelectorAll('button')).every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    expect(seg.closest('.row')!.textContent).toContain('Turn on Play sound');
   });
 
   it('Appearance section holds Theme above Font size', async () => {

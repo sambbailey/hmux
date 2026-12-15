@@ -4,10 +4,10 @@ import { ask } from '@tauri-apps/plugin-dialog';
 import { AgentDto, AgentKind } from './api.service';
 import { BUSY_HINT, MENU_MODEL_COUNT, MODELS, ModelChoice, canSwitchModel, chosenValue, showsModel } from './model';
 
-export type AgentMenuAction = 'rename' | 'restart' | 'stop' | 'remove' | 'close-left' | 'close-right' | 'close-others';
+export type AgentMenuAction = 'rename' | 'restart' | 'stop' | 'remove' | 'close-left' | 'close-right' | 'close-others' | 'close-agents';
 
 /** Which "close" entries have tabs to close; absent = the menu has none (a single-tab menu without a strip). */
-export type CloseAvail = { left: boolean; right: boolean; others: boolean };
+export type CloseAvail = { left: boolean; right: boolean; others: boolean; agents?: boolean };
 
 export interface AgentMenuEntry {
   action: AgentMenuAction;
@@ -29,6 +29,7 @@ export function agentMenuEntries(agent: AgentDto, close?: CloseAvail): (AgentMen
           { action: 'close-left' as const, text: 'Remove Tabs to the Left', enabled: close.left },
           { action: 'close-right' as const, text: 'Remove Tabs to the Right', enabled: close.right },
           { action: 'close-others' as const, text: 'Remove Other Tabs', enabled: close.others },
+          { action: 'close-agents' as const, text: 'Remove All Agents', enabled: close.agents ?? true },
         ]
       : []),
   ];

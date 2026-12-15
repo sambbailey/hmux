@@ -224,6 +224,7 @@ impl CoreState {
 
     /// Replace the in-memory settings (startup: the loaded file).
     pub fn with_settings(self, settings: Settings) -> CoreState {
+        crate::notify::set_alert_sound(&settings.alert_sound);
         *lock(&self.settings) = settings;
         self
     }
@@ -262,6 +263,7 @@ impl CoreState {
             return Err(e);
         }
         eventlog::log(format!("settings updated {new:?}"));
+        crate::notify::set_alert_sound(&new.alert_sound);
         *cur = new.clone();
         Ok(new)
     }

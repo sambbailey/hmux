@@ -26,6 +26,10 @@ pub const CLAUDE_MODES: [&str; 5] = [
 ];
 /// Manual: ask before every tool use.
 pub const DEFAULT_CLAUDE_MODE: &str = "default";
+
+/// Alert sounds: hmux's own Pop and Knock, or the macOS ones (`system`).
+pub const ALERT_SOUNDS: &[&str] = &["pop", "knock", "system"];
+pub const DEFAULT_ALERT_SOUND: &str = "pop";
 /// Cursor tab modes (the cursor-agent ACP `session/set_mode` ids).
 pub const CURSOR_MODES: [&str; 3] = ["agent", "plan", "ask"];
 pub const DEFAULT_CURSOR_MODE: &str = "agent";
@@ -141,6 +145,8 @@ pub struct Settings {
     pub banners: bool,
     /// Banners play the default sound.
     pub sound: bool,
+    /// Which sound plays (with `sound` on): one of [`ALERT_SOUNDS`].
+    pub alert_sound: String,
     /// Terminal font size (px), `MIN_FONT_SIZE..=MAX_FONT_SIZE`.
     pub font_size: u8,
     /// hmux's own Claude Code statusLine is installed (prod only). Off for
@@ -202,6 +208,7 @@ impl Default for Settings {
             claude_args: String::new(),
             banners: true,
             sound: true,
+            alert_sound: DEFAULT_ALERT_SOUND.into(),
             font_size: DEFAULT_FONT_SIZE,
             hmux_statusline: false,
             hmux_skill: false,
@@ -249,6 +256,13 @@ fn check_default_model(m: Option<&str>) -> anyhow::Result<()> {
 fn check_usage_poll_mins(m: u8) -> anyhow::Result<()> {
     if !USAGE_POLL_MINS.contains(&m) {
         return Err(anyhow!("usage check interval must be 1, 2 or 5 minutes"));
+    }
+    Ok(())
+}
+
+fn check_alert_sound(s: &str) -> anyhow::Result<()> {
+    if !ALERT_SOUNDS.contains(&s) {
+        return Err(anyhow!("unknown alert sound {s}"));
     }
     Ok(())
 }
@@ -347,6 +361,7 @@ impl Settings {
         check_default_model(self.default_model.as_deref())?;
         check_usage_poll_mins(self.usage_poll_mins)?;
         check_claude_mode(&self.claude_mode)?;
+        check_alert_sound(&self.alert_sound)?;
         check_cursor_mode(&self.cursor_mode)?;
         check_cursor_model(self.cursor_model.as_deref())?;
         check_agent_folders(&self.agent_folders)?;
@@ -397,6 +412,9 @@ impl Settings {
         }
         if check_claude_mode(&s.claude_mode).is_err() {
             s.claude_mode = d.claude_mode;
+        }
+        if check_alert_sound(&s.alert_sound).is_err() {
+            s.alert_sound = d.alert_sound;
         }
         s.cursor_model = s
             .cursor_model
@@ -452,6 +470,31 @@ mod tests {
         assert!(Settings::load(&p).use_default_settings);
         std::fs::write(&p, r#"{"useDefaultSettings":false}"#).unwrap();
         assert!(!Settings::load(&p).use_default_settings);
+    }
+
+    #[test]
+    fn alert_sound_defaults_to_pop_and_rejects_unknown_sounds() {
+        assert_eq!(Settings::default().alert_sound, "pop");
+        for s in ALERT_SOUNDS {
+            assert!(Settings {
+                alert_sound: (*s).into(),
+                ..Settings::default()
+            }
+            .validate()
+            .is_ok());
+        }
+        assert!(Settings {
+            alert_sound: "boom".into(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"alertSound":"boom"}"#).unwrap();
+        assert_eq!(Settings::load(&p).alert_sound, "pop");
+        std::fs::write(&p, r#"{"alertSound":"knock"}"#).unwrap();
+        assert_eq!(Settings::load(&p).alert_sound, "knock");
     }
 
     #[test]
@@ -733,7 +776,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
         );
     }
 
@@ -847,6 +890,7 @@ mod tests {
             claude_args: "--dangerously-skip-permissions".into(),
             banners: false,
             sound: false,
+            alert_sound: "knock".into(),
             font_size: 16,
             hmux_statusline: true,
             hmux_skill: true,

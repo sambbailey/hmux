@@ -49,13 +49,64 @@ impl SoundGate {
     }
 }
 
-/// Play the alert sound for an in-app toast (a banner plays its own). macOS: the
-/// system "Glass" sound, without blocking; elsewhere nothing.
+/// The alert sound picked in Settings (`pop`, `knock` or `system`), for the
+/// banner and toast code that has no settings at hand. Set at startup and
+/// whenever settings change.
+static ALERT_SOUND: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+pub fn set_alert_sound(name: &str) {
+    *ALERT_SOUND.write().unwrap_or_else(|p| p.into_inner()) = name.to_string();
+}
+
+/// hmux's own sound file for `name` (`hmux-pop.wav`), or None for the macOS sounds.
+pub fn alert_sound_file(name: &str) -> Option<&'static str> {
+    match name {
+        "knock" => Some("hmux-knock.wav"),
+        "system" => None,
+        // Pop is the default, also before settings are read.
+        _ => Some("hmux-pop.wav"),
+    }
+}
+
+/// The file the picked sound plays from in a banner (None: the macOS default).
+pub fn current_alert_sound_file() -> Option<&'static str> {
+    alert_sound_file(&ALERT_SOUND.read().unwrap_or_else(|p| p.into_inner()))
+}
+
+/// Where a bundled sound lives: the app's Resources folder, else (a dev
+/// run outside the bundle) the source tree.
+#[cfg(target_os = "macos")]
+fn sound_path(file: &str) -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let bundled = exe.parent()?.parent()?.join("Resources").join(file);
+    if bundled.exists() {
+        return Some(bundled);
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src-tauri/sounds")
+        .join(file);
+    src.exists().then_some(src)
+}
+
+/// Play the alert sound for an in-app toast (a banner plays its own): the
+/// one picked in Settings, without blocking. macOS only; elsewhere nothing.
 pub fn play_alert_sound() {
+    let name = ALERT_SOUND
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    play_sound(&name);
+}
+
+/// Play `name` (`pop`, `knock`, `system`) now: Settings previews a pick with it.
+pub fn play_sound(_name: &str) {
     #[cfg(target_os = "macos")]
     {
+        let path = alert_sound_file(_name)
+            .and_then(sound_path)
+            .unwrap_or_else(|| std::path::PathBuf::from("/System/Library/Sounds/Glass.aiff"));
         let _ = std::process::Command::new("/usr/bin/afplay")
-            .arg("/System/Library/Sounds/Glass.aiff")
+            .arg(path)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn();

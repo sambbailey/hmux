@@ -2481,11 +2481,22 @@ describe('AppComponent', () => {
       expect(h.api.removeAgent.mock.calls.map((c: unknown[]) => c[0])).toEqual(['a4']);
     });
 
+    it('remove_all_agents_keeps_terminal_tabs', async () => {
+      const mixed4: StateDto = structuredClone(fourAgents);
+      mixed4.workspaces[0].agents[1].kind = 'shell';
+      const h = setup(mixed4);
+      const f = await render();
+      await openMenu(f, 0, 'close-agents');
+      expect(menu.confirmRemoveMany).toHaveBeenCalledTimes(1);
+      expect(h.api.removeAgent.mock.calls.map((c: unknown[]) => c[0])).toEqual(['a1', 'a3', 'a4']);
+      expect(rows(f).length).toBe(1);
+    });
+
     it('menu_tells_which_close_entries_have_tabs', async () => {
       setup(fourAgents);
       const f = await render();
       rows(f)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-      expect(menu.show.mock.calls[0][3]).toEqual({ left: false, right: true, others: true });
+      expect(menu.show.mock.calls[0][3]).toEqual({ left: false, right: true, others: true, agents: true });
     });
 
     it('cancelling_the_confirm_removes_nothing', async () => {
