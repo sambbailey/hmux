@@ -129,7 +129,7 @@ describe('AgentMenuService', () => {
     const picked: string[] = [];
     await new AgentMenuService().showNew((k) => picked.push(k));
     expect(menu.items.map((i) => [i.text, i.accelerator])).toEqual([
-      ['Claude Code', 'CmdOrCtrl+T'],
+      ['Claude Code', 'CmdOrCtrl+Alt+T'],
       ['Terminal', 'CmdOrCtrl+Shift+T'],
     ]);
     expect(menu.popup).toHaveBeenCalledTimes(1);

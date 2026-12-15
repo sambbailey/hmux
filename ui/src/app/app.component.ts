@@ -20,6 +20,8 @@ import { RemoteChip } from './project-menu.component';
 import { AcpSubagentDto, AgentDto, AgentKind, CommandsDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
+import { GitPaneComponent } from './git/git-pane.component';
+import { GitFileDiffComponent } from './git/git-file-diff.component';
 import { GitViewComponent } from './git/git-view.component';
 import { GitViewService } from './git/git-view.service';
 import { ModelChoice, ModelSwitcher } from './model';
@@ -89,9 +91,19 @@ function typingInField(el: Element | null): boolean {
   return el instanceof HTMLTextAreaElement && !el.classList.contains('xterm-helper-textarea') && !('appShortcuts' in el.dataset);
 }
 
+const GIT_PANE_KEY = 'hmux.gitPane';
+
+function readGitPaneOpen(): boolean {
+  try {
+    return localStorage.getItem(GIT_PANE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, GitPaneComponent, GitFileDiffComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -164,6 +176,17 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly gitRepo = signal(false);
   /** Bumped after a commit or push so the pill refreshes at once. */
   protected readonly gitTick = signal(0);
+  /** The Git side pane beside the tabs (⇧⌘G); remembered across launches. */
+  readonly gitPaneOpen = signal(readGitPaneOpen());
+  /** Shown while open, for a git project, unless a full-window view covers the tabs. */
+  readonly gitPaneShown = computed(() => this.gitPaneOpen() && this.gitAvailable() && !this.gitOpen() && !this.settingsOpen() && !this.usageHistoryOpen());
+  /** The file (and its project) whose diff the Git pane opened over the tabs. */
+  readonly paneDiff = signal<{ ws: string; path: string } | null>(null);
+  /** That diff, while the pane is up on the same project. */
+  readonly paneDiffShown = computed(() => {
+    const d = this.paneDiff();
+    return d && this.gitPaneShown() && d.ws === this.workspace()?.id ? d.path : null;
+  });
   /** The ticket board replaces the tab area while open. */
   protected readonly boardSvc = inject(BoardService);
   /** Active tickets in the current project, for the board icon's badge. */
@@ -293,6 +316,7 @@ export class AppComponent implements OnInit, OnDestroy {
     openUsageHistory: () => this.openUsageHistory(),
     openSettings: () => this.openSettingsAt(undefined),
     openGit: () => this.openGit(),
+    toggleGitPane: () => this.toggleGitPane(),
     runCommand: (name) => void this.runCommand(name),
     editCommands: () => void this.editCommands(),
     addCommand: () => this.addCommand(),
@@ -1067,6 +1091,24 @@ export class AppComponent implements OnInit, OnDestroy {
     this.gitView.hide();
   }
 
+  /** ⇧⌘G: the Git side pane on or off. */
+  toggleGitPane(): void {
+    if (!this.gitAvailable()) return;
+    const on = !this.gitPaneShown();
+    if (on) {
+      this.closeGit();
+      this.settingsOpen.set(false);
+      this.usageHistoryOpen.set(false);
+    }
+    this.gitPaneOpen.set(on);
+    if (!on) this.paneDiff.set(null);
+    try {
+      localStorage.setItem(GIT_PANE_KEY, on ? '1' : '0');
+    } catch {
+      /* storage off: the pane still toggles for this session */
+    }
+  }
+
   /** ⌘G: Tabs ⇄ Git. */
   toggleGit(): void {
     if (this.gitOpen() && !this.settingsOpen()) this.closeGit();
@@ -1546,7 +1588,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * ⌘1-9 -> agent N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T -> new agent / terminal / Claude tab, ⌘W -> close the selected tab
+   * ⌘1-9 -> agent N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T -> new Claude tab / terminal / Claude Code agent, ⌘W -> close the selected tab
    * (not while typing in a field);
    * ⌘, toggles settings and ⌘K the palette anywhere; Esc closes settings unless a tab
    * rename field has it.
@@ -1601,6 +1643,11 @@ export class AppComponent implements OnInit, OnDestroy {
     if (s.kind === 'git') {
       e.preventDefault();
       this.toggleGit();
+      return;
+    }
+    if (s.kind === 'gitPane') {
+      e.preventDefault();
+      this.toggleGitPane();
       return;
     }
     if (s.kind === 'board') {

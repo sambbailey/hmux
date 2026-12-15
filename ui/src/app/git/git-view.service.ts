@@ -1,5 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { HmuxApi, type GitPushResult, type LastCommitDto, type StashDto, type UndoDto } from '../api.service';
+import { HmuxApi, type GitLogDto, type GitPushResult, type GitStatusDto, type LastCommitDto, type StashDto, type UndoDto } from '../api.service';
 
 /** Height of the new-branch popover, to keep it on screen. */
 const NEW_BRANCH_H = 80;
@@ -22,6 +22,33 @@ export interface GitNote {
 @Injectable({ providedIn: 'root' })
 export class GitViewService {
   readonly visible = signal(false);
+  /**
+   * The latest git status and history seen for each workspace (the title-bar pill
+   * keeps status fresh), so the side pane and commit box open with them at once
+   * and only refresh behind the scenes.
+   */
+  private readonly statusCache = new Map<string, GitStatusDto | null>();
+  private readonly logCache = new Map<string, GitLogDto>();
+  private readonly lastCache = new Map<string, LastCommitDto | null>();
+  cachedStatus(ws: string): GitStatusDto | null | undefined {
+    return this.statusCache.get(ws);
+  }
+  putStatus(ws: string, s: GitStatusDto | null): void {
+    this.statusCache.set(ws, s);
+  }
+  cachedLog(ws: string): GitLogDto | undefined {
+    return this.logCache.get(ws);
+  }
+  putLog(ws: string, l: GitLogDto): void {
+    this.logCache.set(ws, l);
+  }
+  /** The commit box's "Last: …" line, likewise. */
+  cachedLast(ws: string): LastCommitDto | null | undefined {
+    return this.lastCache.get(ws);
+  }
+  putLast(ws: string, l: LastCommitDto | null): void {
+    this.lastCache.set(ws, l);
+  }
   /** Branch to pick out once the graph loads (from a ticket). */
   readonly focusBranch = signal<string | null>(null);
   /** Open with the push confirm showing. */

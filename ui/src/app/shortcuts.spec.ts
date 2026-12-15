@@ -43,7 +43,7 @@ describe('matchShortcut', () => {
     [k('KeyK'), null],
     [k('KeyK', { metaKey: true, shiftKey: true }), null],
     [k('KeyK', { metaKey: true, altKey: true }), null],
-    [k('KeyT', { metaKey: true }), { kind: 'new', agent: 'claude' }],
+    [k('KeyT', { metaKey: true }), { kind: 'new', agent: 'acp' }],
     [k('KeyT', { metaKey: true, shiftKey: true }), { kind: 'new', agent: 'shell' }],
     [k('KeyT'), null],
     [k('KeyT', { shiftKey: true }), null],
@@ -55,10 +55,12 @@ describe('matchShortcut', () => {
 
 describe('matchShortcut: new Claude tab and close', () => {
   it.each([
-    [k('KeyT', { metaKey: true, altKey: true }), { kind: 'new', agent: 'acp' }],
+    [k('KeyT', { metaKey: true, altKey: true }), { kind: 'new', agent: 'claude' }],
     [k('KeyT', { metaKey: true, altKey: true, shiftKey: true }), null],
     [k('KeyT', { altKey: true }), null],
-    [k('KeyT', { metaKey: true }), { kind: 'new', agent: 'claude' }],
+    [k('KeyG', { metaKey: true, shiftKey: true }), { kind: 'gitPane' }],
+    [k('KeyG', { metaKey: true, altKey: true }), null],
+    [k('KeyT', { metaKey: true }), { kind: 'new', agent: 'acp' }],
     [k('KeyW', { metaKey: true }), { kind: 'close' }],
     [k('KeyW'), null],
     [k('KeyW', { metaKey: true, shiftKey: true }), null],

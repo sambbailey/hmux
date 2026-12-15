@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, ef
 import { HmuxApi, type GitCommitDto, type GitStatusDto } from './api.service';
 import { pillAria, pillLabel, pushLabel } from './git-panel';
 import { ago } from './notifications.service';
+import { GitViewService } from './git/git-view.service';
 
 /** Refresh period while the pill is visible. */
 export const GIT_POLL_MS = 30_000;
@@ -113,6 +114,7 @@ export class GitPillComponent implements OnDestroy {
   readonly repo = output<boolean>();
 
   private readonly api = inject(HmuxApi);
+  private readonly gitView = inject(GitViewService);
   protected readonly status = signal<GitStatusDto | null>(null);
   protected readonly label = computed(() => (this.status() ? pillLabel(this.status()!) : ''));
   protected readonly counts = computed(() => {
@@ -234,6 +236,14 @@ export class GitPillComponent implements OnDestroy {
       .catch(() => null)
       .then((s) => {
         if (ws !== this.workspaceId()) return;
+        this.gitView.putStatus(ws, s);
+        // Keep the commit box's "Last: …" line warm too, so the Git pane opens complete.
+        if (s && this.api.gitLastCommit) {
+          this.api.gitLastCommit(ws).then(
+            (l) => ws === this.workspaceId() && this.gitView.putLast(ws, l ?? null),
+            () => {},
+          );
+        }
         this.status.set(s);
         this.repo.emit(!!s);
         if (s) this.loadLog();

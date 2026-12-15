@@ -14,20 +14,25 @@ import { NewAgentKind } from './api.service';
 interface Entry {
   kind: NewAgentKind;
   label: string;
+  /** What the tab opens, so the two Claude rows read apart. */
+  sub: string;
   hint: string;
 }
 
 /** The + menu's entries (the shortcuts are handled by the app's keydown). */
 const ENTRIES: Entry[] = [
-  { kind: 'acp', label: 'Claude', hint: '⌥⌘T' },
-  { kind: 'cursor', label: 'Cursor', hint: '' },
-  { kind: 'claude', label: 'Claude Code', hint: '⌘T' },
-  { kind: 'shell', label: 'Terminal', hint: '⇧⌘T' },
+  { kind: 'acp', label: 'Claude', sub: 'Chat view', hint: '⌘T' },
+  { kind: 'claude', label: 'Claude Code', sub: 'In a terminal', hint: '⌥⌘T' },
+  { kind: 'cursor', label: 'Cursor', sub: 'Agent CLI', hint: '' },
+  { kind: 'shell', label: 'Terminal', sub: 'Plain shell', hint: '⇧⌘T' },
 ];
 
+/** Each row's shortcut split into keys, one keycap each. */
+const KEYS: string[][] = ENTRIES.map((e) => [...e.hint]);
+
 /**
- * Title-bar "+" button: opens a panel under an "Agents" heading listing Claude, Cursor,
- * Claude Code and Terminal with hmux's own icons (a native menu would get macOS's).
+ * Title-bar "+" button: opens a panel listing Claude, Claude Code, Cursor and Terminal,
+ * each with a caption saying what it opens, and hmux's own icons (a native menu would get macOS's).
  * Arrows + Enter pick, Esc closes, a click outside closes.
  */
 @Component({
@@ -40,7 +45,7 @@ const ENTRIES: Entry[] = [
       type="button"
       class="new"
       [class.open]="open()"
-      title="New agent (⌘T) or terminal (⇧⌘T)"
+      title="New Claude tab (⌘T) or terminal (⇧⌘T)"
       aria-label="New agent"
       aria-haspopup="menu"
       [attr.aria-expanded]="open()"
@@ -58,7 +63,6 @@ const ENTRIES: Entry[] = [
         [attr.aria-activedescendant]="'na-opt-' + active()"
         (keydown)="onKeydown($event)"
       >
-        <div class="head">Agents</div>
         @for (e of entries; track e.kind; let i = $index) {
           <div
             class="row"
@@ -73,15 +77,15 @@ const ENTRIES: Entry[] = [
                 <svg class="ic-cursor" width="14" height="14" viewBox="0 0 24 24"><path [attr.d]="cursorPath" fill="currentColor"/></svg>
               } @else if (e.kind !== 'shell') {
                 <svg class="ic-claude" width="14" height="14" viewBox="0 0 24 24"><path [attr.d]="claudePath" fill="currentColor"/></svg>
-                @if (e.kind === 'claude') {
-                  <span class="ic-term" aria-hidden="true"><svg width="6" height="6" viewBox="0 0 6 6"><path d="M1 1.2 2.6 3 1 4.8M3.4 5h1.8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-                }
               } @else {
                 <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16"><path d="M2.5 4l4 4-4 4M8.5 12.5h5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
               }
             </span>
-            <span class="label">{{ e.label }}</span>
-            <span class="hint mono" aria-hidden="true">{{ e.hint }}</span>
+            <span class="text">
+              <span class="label">{{ e.label }}</span>
+              <span class="sub">{{ e.sub }}</span>
+            </span>
+            <span class="hint" aria-hidden="true">@for (k of keys[i]; track $index) {<kbd>{{ k }}</kbd>}</span>
           </div>
         }
       </div>
@@ -99,31 +103,32 @@ const ENTRIES: Entry[] = [
     .new:active, .new.open { background: var(--selected); color: var(--text); }
     .new:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .panel {
-      position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; width: 220px;
-      box-sizing: border-box; padding: 6px; outline: none;
-      background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 12px;
+      position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; width: 236px;
+      box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 4px; outline: none;
+      background: var(--pop-bg); border: 1px solid var(--border); border-radius: 10px;
       box-shadow: var(--shadow-pop); animation: pop 140ms var(--ease);
     }
     @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
-    .head { padding: 6px 10px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
     .row {
-      display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 10px 0 8px; border-radius: 8px;
-      color: var(--text-2); font-size: calc(13px * var(--text-scale, 1)); font-weight: 500;
+      display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px 0 8px; border-radius: 6px;
+      color: var(--text-2);
     }
     .row.active { background: var(--selected); color: var(--text); }
-    .lead { position: relative; flex: none; display: grid; place-items: center; width: 14px; height: 14px; }
-    .ic-term {
-      position: absolute; left: -3px; top: -3px; display: grid; place-items: center; width: 8px; height: 8px;
-      border-radius: 2.5px; background: var(--sidebar-bg); color: var(--text-2);
-    }
-    .ic-term svg { display: block; }
+    .lead { flex: none; display: grid; place-items: center; width: 14px; height: 14px; }
     .lead svg { display: block; }
     .ic-claude { color: var(--brand-claude); }
     .ic-shell { color: var(--icon-dim); }
-    .ic-cursor { color: var(--text-2); }
-    .label { min-width: 0; white-space: nowrap; }
-    .hint { margin-left: auto; }
-    .hint { flex: none; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
+    .ic-cursor { color: var(--icon-dim); }
+    .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .label { white-space: nowrap; font-size: calc(12.5px * var(--text-scale, 1)); }
+    .sub { white-space: nowrap; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
+    .hint { flex: none; display: flex; gap: 3px; }
+    kbd {
+      display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box;
+      border-radius: 5px; background: var(--wash-5); box-shadow: inset 0 0 0 1px var(--border), inset 0 -1px 0 var(--divider);
+      color: var(--text-2); font: 500 calc(12px * var(--text-scale, 1)) / 1 var(--font-sans);
+    }
+    .row.active kbd { color: var(--text); }
     @media (prefers-reduced-motion: reduce) { .panel { animation: none; } }
   `,
 })
@@ -133,6 +138,7 @@ export class NewAgentMenuComponent {
   readonly pick = output<NewAgentKind>();
 
   protected readonly entries = ENTRIES;
+  protected readonly keys = KEYS;
   readonly open = signal(false);
   readonly active = signal(0);
 
@@ -150,8 +156,8 @@ export class NewAgentMenuComponent {
   toggle(): void {
     if (this.open()) this.close();
     else {
-      // Claude Code stays the default pick, as before the Claude tab existed.
-      this.active.set(ENTRIES.findIndex((e) => e.kind === 'claude'));
+      // The ⌘T entry (Claude chat) is the default pick.
+      this.active.set(ENTRIES.findIndex((e) => e.kind === 'acp'));
       this.open.set(true);
     }
   }

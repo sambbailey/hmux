@@ -35,6 +35,7 @@ function nums(r: DiffRow): [string, string] {
   selector: 'hmx-git-diff',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
+    @if (header()) {
     <div class="dvh">
       <button type="button" class="back" title="Back to the history (Esc)" (click)="back.emit()">
         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 3L4.5 6l3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>History
@@ -46,6 +47,7 @@ function nums(r: DiffRow): [string, string] {
       }
       <span class="keys"><span class="kbd mono">↑↓</span> files</span>
     </div>
+    }
     <div class="body mono" tabindex="0" aria-label="Diff">
       @if (note()) {
         <div class="note">{{ note() }}</div>
@@ -104,6 +106,8 @@ export class GitDiffComponent {
   /** Shown instead of rows: Loading…, Binary file., an error. */
   readonly note = input('');
   readonly back = output<void>();
+  /** The History/path/+− header; off when the host draws its own. */
+  readonly header = input(true);
 
   protected readonly cap = ROW_CAP;
   protected readonly full = signal(false);

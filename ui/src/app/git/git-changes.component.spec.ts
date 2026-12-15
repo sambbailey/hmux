@@ -77,6 +77,34 @@ describe('GitChangesComponent', () => {
     lastCommit = null;
   });
 
+  it('no message box or Commit until the first status arrives (clean repo never flashes them)', async () => {
+    let resolve!: (v: GitStatusDto) => void;
+    const api = {
+      gitStatus: vi.fn(() => new Promise<GitStatusDto>((r) => (resolve = r))),
+      gitLastCommit: vi.fn(async () => null),
+      boardState: vi.fn(async () => ({ tickets: [] })),
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+    const fixture = TestBed.createComponent(GitChangesComponent);
+    fixture.componentRef.setInput('workspaceId', 'w1');
+    const el = fixture.nativeElement as HTMLElement;
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+        fixture.detectChanges();
+      }
+    };
+    fixture.detectChanges();
+    await settle();
+    expect(api.gitStatus).toHaveBeenCalled();
+    expect(el.querySelector('.msg')).toBeNull();
+    expect(el.querySelector('.split')).toBeNull();
+    resolve(status({ files: [] }));
+    await settle();
+    expect(el.querySelector('.msg')).toBeNull();
+    expect(el.querySelector('.note.clean')!.textContent).toContain('Nothing to commit');
+  });
+
   it('lists files grouped by folder, root files first, untracked as A', async () => {
     const { settle, qa, q } = setup();
     await settle();

@@ -82,7 +82,7 @@ async function popup(items: AnyItem[], extra: { close(): Promise<void> }[] = [])
 
 /** The + menu's entries (the accelerators are handled by the app's keydown). */
 export const NEW_AGENT_ENTRIES: { kind: AgentKind; text: string; accelerator: string }[] = [
-  { kind: 'claude', text: 'Claude Code', accelerator: 'CmdOrCtrl+T' },
+  { kind: 'claude', text: 'Claude Code', accelerator: 'CmdOrCtrl+Alt+T' },
   { kind: 'shell', text: 'Terminal', accelerator: 'CmdOrCtrl+Shift+T' },
 ];
 

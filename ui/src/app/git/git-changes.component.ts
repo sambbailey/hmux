@@ -41,12 +41,21 @@ function errText(e: unknown): string {
       @if (loadError(); as e) {
         <div class="note err" [title]="e">{{ e }}</div>
       }
-      @if (files().length) {
+      @if (grouping() === 'tracked') {
+        @if (trackedFiles().length) {
+          <hmx-git-files label="Tracked" [flat]="true" [files]="trackedFiles()" [checks]="selection()" [selected]="selected()" (open)="open.emit($event)" (toggle)="toggle($event.paths, $event.on)" />
+        }
+        @if (untrackedFiles().length) {
+          <hmx-git-files label="Untracked" [flat]="true" [files]="untrackedFiles()" [checks]="selection()" [selected]="selected()" (open)="open.emit($event)" (toggle)="toggle($event.paths, $event.on)" />
+        }
+      } @else if (files().length) {
         <hmx-git-files label="Changes" [files]="listFiles()" [checks]="selection()" [selected]="selected()" (open)="open.emit($event)" (toggle)="toggle($event.paths, $event.on)" />
       }
     </div>
     <form class="commit" (submit)="$event.preventDefault(); doCommit()">
-      @if (clean()) {
+      @if (!loaded() && !amending()) {
+        <!-- Nothing until the first status: a clean repo must not flash the message box. -->
+      } @else if (clean()) {
         <div class="note clean">Nothing to commit</div>
       } @else {
       <div class="msgbox" [class.writing]="writing()">
@@ -156,6 +165,8 @@ export class GitChangesComponent implements OnDestroy {
   readonly selected = input<string | null>(null);
   /** A file was clicked: open its diff. */
   readonly open = output<string>();
+  /** `tracked`: Tracked and Untracked lists by path (the Git pane); `folder`: one list by folder. */
+  readonly grouping = input<'folder' | 'tracked'>('folder');
 
   protected readonly svc = inject(GitViewService);
   private readonly api = inject(HmuxApi);
@@ -182,6 +193,8 @@ export class GitChangesComponent implements OnDestroy {
 
   protected readonly files = computed(() => this.status()?.files ?? []);
   protected readonly listFiles = computed<ListFile[]>(() => this.files().map(listFile));
+  protected readonly trackedFiles = computed<ListFile[]>(() => this.files().filter((f) => f.tracked).map(listFile));
+  protected readonly untrackedFiles = computed<ListFile[]>(() => this.files().filter((f) => !f.tracked).map(listFile));
   protected readonly claudeLabel = computed(() => (this.writing() ? 'Writing… Esc to stop' : this.message().trim() ? 'Rewrite with Claude' : 'Write with Claude'));
   protected readonly commitText = computed(() => commitLabel(this.selection().size));
   protected readonly canCommitPlain = computed(() => !!this.message().trim() && this.selection().size > 0 && !this.svc.busy() && !this.writing());
@@ -212,11 +225,25 @@ export class GitChangesComponent implements OnDestroy {
   private readonly slowTimer = setTimeout(() => this.slow.set(true), 300);
 
   constructor() {
-    // Load now, and again on a fetch, pull, push or switch elsewhere.
+    // Start from the status the title bar already has, so the list and commit box
+    // show at once; then load now, and again on a fetch, pull, push or switch elsewhere.
+    let seededWs: string | null = null;
     effect(() => {
-      this.workspaceId();
+      const ws = this.workspaceId();
       this.svc.tick();
-      untracked(() => void this.reload());
+      untracked(() => {
+        if (ws !== seededWs) {
+          seededWs = ws;
+          const cached = this.svc.cachedStatus(ws);
+          if (cached !== undefined) {
+            this.applyStatus(cached);
+            this.loaded.set(true);
+          }
+          const last = this.svc.cachedLast(ws);
+          if (last !== undefined && cached) this.last.set(last);
+        }
+        void this.reload();
+      });
     });
     // Redo (from the strip) clears the message the undo had filled in.
     let prevUndone = this.svc.undone();
@@ -290,6 +317,8 @@ export class GitChangesComponent implements OnDestroy {
     return Promise.all([this.api.gitStatus(ws), this.api.gitLastCommit ? this.api.gitLastCommit(ws).catch(() => null) : Promise.resolve(null)])
       .then(([s, last]) => {
         if (!this.alive || seq !== this.seq) return;
+        this.svc.putStatus(ws, s);
+        this.svc.putLast(ws, s ? last : null);
         this.applyStatus(s);
         this.loadError.set('');
         this.last.set(s ? last : null);

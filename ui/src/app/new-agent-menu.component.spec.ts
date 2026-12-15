@@ -38,29 +38,28 @@ describe('NewAgentMenuComponent', () => {
     expect(panel()).not.toBeNull();
   });
 
-  it('menu_offers_claude_cursor_claude_code_terminal', async () => {
+  it('menu_offers_claude_claude_code_cursor_terminal_with_captions', async () => {
     const { panel, rows, open } = await setup();
     await open();
-    expect(panel()!.querySelector('.head')!.textContent).toBe('Agents');
-    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude', 'Cursor', 'Claude Code', 'Terminal']);
-    expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘T', '', '⌘T', '⇧⌘T']);
+    expect(panel()!.querySelector('.head')).toBeNull();
+    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude', 'Claude Code', 'Cursor', 'Terminal']);
+    expect(rows().map((r) => r.querySelector('.sub')!.textContent)).toEqual(['Chat view', 'In a terminal', 'Agent CLI', 'Plain shell']);
+    expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌘T', '⌥⌘T', '', '⇧⌘T']);
+    expect(rows().map((r) => r.querySelectorAll('.hint kbd').length)).toEqual([2, 3, 0, 3]);
     expect(rows()[0].querySelector('svg.ic-claude')).not.toBeNull();
-    expect(rows()[0].querySelector('.ic-term')).toBeNull();
-    expect(rows()[0].querySelector('.hmx-tag')).toBeNull();
-    expect(rows()[1].querySelector('svg.ic-cursor')).not.toBeNull();
-    expect(rows()[1].querySelector('svg.ic-claude')).toBeNull();
-    expect(rows()[2].querySelector('svg.ic-claude')).not.toBeNull();
-    expect(rows()[2].querySelector('.ic-term')).not.toBeNull();
+    expect(rows()[1].querySelector('svg.ic-claude')).not.toBeNull();
+    expect(rows()[2].querySelector('svg.ic-cursor')).not.toBeNull();
+    expect(rows()[2].querySelector('svg.ic-claude')).toBeNull();
     expect(rows()[3].querySelector('svg.ic-shell')).not.toBeNull();
   });
 
-  it('opens with Claude Code highlighted, so Enter still starts one', async () => {
+  it('opens with Claude (⌘T) highlighted, so Enter starts one', async () => {
     const { panel, open, settle, host, rows } = await setup();
     await open();
-    expect(rows()[2].classList).toContain('active');
+    expect(rows()[0].classList).toContain('active');
     panel()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await settle();
-    expect(host.picked).toEqual(['claude']);
+    expect(host.picked).toEqual(['acp']);
   });
 
   it('picks the Claude (ACP) tab', async () => {
@@ -74,7 +73,7 @@ describe('NewAgentMenuComponent', () => {
   it('picks the Cursor tab', async () => {
     const { rows, open, settle, host } = await setup();
     await open();
-    rows()[1].click();
+    rows()[2].click();
     await settle();
     expect(host.picked).toEqual(['cursor']);
   });
@@ -95,7 +94,7 @@ describe('NewAgentMenuComponent', () => {
       await settle();
     };
     await open();
-    await key('ArrowDown');
+    await key('ArrowUp');
     await key('Enter');
     expect(host.picked).toEqual(['shell']);
     await open();

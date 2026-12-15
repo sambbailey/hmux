@@ -6,6 +6,7 @@ export type Shortcut =
   | { kind: 'palette' }
   | { kind: 'board' }
   | { kind: 'git' }
+  | { kind: 'gitPane' }
   | { kind: 'restart' }
   | { kind: 'close' }
   | { kind: 'teammate'; dir: 1 | -1 }
@@ -15,12 +16,13 @@ type KeyLike = Pick<KeyboardEvent, 'code' | 'metaKey' | 'altKey' | 'ctrlKey' | '
 
 /**
  * ⌘1-9 -> agent (tab) N-1 in the current workspace; ⌥⌘1-9 -> workspace N-1; ⌘, -> settings;
- * ⌘K -> command palette; ⌘B -> ticket board; ⌘G -> Git view; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude Code agent; ⌥⌘T -> new Claude tab; ⌘W -> close (remove) the selected agent; ⇧⌘T -> new Terminal; anything else null.
+ * ⌘K -> command palette; ⌘B -> ticket board; ⌘G -> Git view; ⇧⌘G -> Git side pane; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude (chat) tab; ⌥⌘T -> new Claude Code agent; ⌘W -> close (remove) the selected agent; ⇧⌘T -> new Terminal; anything else null.
  */
 export function matchShortcut(e: KeyLike): Shortcut | null {
   if (!e.metaKey || e.ctrlKey) return null;
-  if (e.code === 'KeyT' && !e.altKey) return { kind: 'new', agent: e.shiftKey ? 'shell' : 'claude' };
-  if (e.code === 'KeyT' && e.altKey && !e.shiftKey) return { kind: 'new', agent: 'acp' };
+  if (e.code === 'KeyT' && !e.altKey) return { kind: 'new', agent: e.shiftKey ? 'shell' : 'acp' };
+  if (e.code === 'KeyT' && e.altKey && !e.shiftKey) return { kind: 'new', agent: 'claude' };
+  if (e.code === 'KeyG' && e.shiftKey && !e.altKey) return { kind: 'gitPane' };
   if (e.shiftKey) return null;
   if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && e.altKey) {
     return { kind: 'teammate', dir: e.code === 'ArrowRight' ? 1 : -1 };

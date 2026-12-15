@@ -2052,7 +2052,7 @@ describe('AppComponent', () => {
       const f = await render();
       (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
       await settle(f);
-      // Rows: Claude, Cursor, Claude Code, Terminal.
+      // Rows: Claude, Claude Code, Cursor, Terminal.
       (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[3].click();
       await settle(f);
       expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
@@ -2062,7 +2062,8 @@ describe('AppComponent', () => {
     });
 
     it('cmd_t_and_shift_cmd_t_start_agents', async () => {
-      const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created(kind));
+      // A shell tab comes back either way: the mock API has no chat (ACP) stream to render one.
+      const createAgent = vi.fn(async (_w: string, _n?: string, _kind: AgentKind = 'claude') => created('shell'));
       setup(mixed, { createAgent });
       const f = await render();
       f.componentInstance.toggleSettings();
@@ -2070,7 +2071,7 @@ describe('AppComponent', () => {
       const ev = press({ code: 'KeyT', metaKey: true });
       await settle(f);
       expect(ev.defaultPrevented).toBe(true);
-      expect(createAgent).toHaveBeenLastCalledWith('w1', undefined, 'claude');
+      expect(createAgent).toHaveBeenLastCalledWith('w1', undefined, 'acp');
       expect(f.componentInstance.settingsOpen()).toBe(false);
       press({ code: 'KeyT', metaKey: true, shiftKey: true });
       await settle(f);
@@ -2102,13 +2103,13 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
-    it('cmd_alt_t_opens_a_claude_tab', async () => {
+    it('cmd_alt_t_starts_a_claude_code_agent', async () => {
       const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created('shell'));
       setup(mixed, { createAgent });
       const f = await render();
       press({ code: 'KeyT', metaKey: true, altKey: true });
       await settle(f);
-      expect(createAgent).toHaveBeenLastCalledWith('w1', undefined, 'acp');
+      expect(createAgent).toHaveBeenLastCalledWith('w1', undefined, 'claude');
       f.destroy();
     });
 
@@ -2278,7 +2279,7 @@ describe('AppComponent', () => {
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[1].click();
+    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[2].click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'cursor');
   });
@@ -2289,8 +2290,8 @@ describe('AppComponent', () => {
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    // Rows: Claude, Cursor, Claude Code, Terminal.
-    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[2].click();
+    // Rows: Claude, Claude Code, Cursor, Terminal.
+    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[1].click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'claude');
     expect(rows(f).length).toBe(3);
@@ -3956,6 +3957,49 @@ describe('AppComponent', () => {
         b().click();
         await flush(f);
         expect(el(f).querySelector('hmx-git-view')).toBeNull();
+      });
+
+      it('pane_button_and_shift_cmd_g_toggle_the_git_side_pane', async () => {
+        localStorage.removeItem('hmux.gitPane');
+        setup(multi, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        const b = () => el(f).querySelector<HTMLButtonElement>('.pane-btn')!;
+        expect(el(f).querySelector('hmx-git-pane')).toBeNull();
+        b().click();
+        await flush(f);
+        expect(el(f).querySelector('.body > hmx-git-pane')).toBeTruthy();
+        expect(b().getAttribute('aria-pressed')).toBe('true');
+        expect(localStorage.getItem('hmux.gitPane')).toBe('1');
+        // The full Git view takes over: the pane steps aside, and comes back after.
+        f.componentInstance.openGit();
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-pane')).toBeNull();
+        f.componentInstance.closeGit();
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-pane')).toBeTruthy();
+        document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', key: 'G', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-pane')).toBeNull();
+        expect(localStorage.getItem('hmux.gitPane')).toBe('0');
+        localStorage.removeItem('hmux.gitPane');
+      });
+
+      it('a_file_click_in_the_git_pane_shows_its_diff_over_the_tabs', async () => {
+        localStorage.setItem('hmux.gitPane', '1');
+        setup(multi, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        el(f).querySelector<HTMLButtonElement>('hmx-git-pane .fbtn')!.click();
+        await flush(f);
+        expect(el(f).querySelector('main hmx-git-file-diff .nm')!.textContent).toBe('a.ts');
+        expect(el(f).querySelector('hmx-git-pane .file.sel')).toBeTruthy();
+        expect(el(f).querySelector('main [data-under]')!.hasAttribute('inert')).toBe(true);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-file-diff')).toBeNull();
+        expect(el(f).querySelector('hmx-git-pane')).toBeTruthy();
+        localStorage.removeItem('hmux.gitPane');
       });
 
       it('narrow_title_bar_more_menu_opens_search_and_settings', async () => {

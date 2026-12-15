@@ -16,6 +16,7 @@ function actions() {
     openUsageHistory: vi.fn<PaletteActions['openUsageHistory']>(),
     openSettings: vi.fn<PaletteActions['openSettings']>(),
     openGit: vi.fn<PaletteActions['openGit']>(),
+    toggleGitPane: vi.fn<PaletteActions['toggleGitPane']>(),
     runCommand: vi.fn<PaletteActions['runCommand']>(),
     editCommands: vi.fn<PaletteActions['editCommands']>(),
     addCommand: vi.fn<PaletteActions['addCommand']>(),

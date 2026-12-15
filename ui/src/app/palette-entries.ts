@@ -30,6 +30,7 @@ export interface PaletteActions {
   openUsageHistory(): void;
   openSettings(): void;
   openGit(): void;
+  toggleGitPane(): void;
   runCommand(name: string): void;
   editCommands(): void;
   addCommand(): void;
@@ -77,9 +78,9 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
       ]
     : [];
   const actions: PaletteEntry[] = [
-    { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '⌥⌘T', run: () => run.newAgent('acp') },
+    { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '⌘T', run: () => run.newAgent('acp') },
     { id: 'new:cursor', group: 'Actions', label: 'New Cursor tab', icon: 'plus', run: () => run.newAgent('cursor') },
-    { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => run.newAgent('claude') },
+    { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌥⌘T', run: () => run.newAgent('claude') },
     { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => run.newAgent('shell') },
     { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => run.addWorkspace() },
     ...s.pickers,
@@ -93,6 +94,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     ...(s.git && cur
       ? [
           { id: 'git', group: 'Actions' as const, label: 'Git', hint: '⌘G', run: () => run.openGit() },
+          { id: 'git-pane', group: 'Actions' as const, label: 'Git side pane', hint: '⇧⌘G', run: () => run.toggleGitPane() },
         ]
       : []),
   ];

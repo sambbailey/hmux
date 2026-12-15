@@ -13,7 +13,18 @@ export interface ListFile {
 
 export interface FileGroup {
   dir: string;
-  files: (ListFile & { name: string })[];
+  /** `fdir`: the file's folder, shown after its name in a flat list. */
+  files: (ListFile & { name: string; fdir?: string })[];
+}
+
+/** One group of every file, by path, each naming its folder (the narrow Git pane). */
+export function flatGroup(files: ListFile[]): FileGroup[] {
+  if (!files.length) return [];
+  const rows = files.map((f) => {
+    const i = f.path.lastIndexOf('/');
+    return { ...f, name: f.path.slice(i + 1), fdir: i < 0 ? '' : f.path.slice(0, i) };
+  });
+  return [{ dir: '', files: rows.sort((a, b) => a.path.localeCompare(b.path)) }];
 }
 
 /** Files grouped by folder: root files first, then folders A→Z, names A→Z inside. */
@@ -38,7 +49,8 @@ export function listOrder(files: ListFile[]): string[] {
 /**
  * Changed files grouped by folder: status letter, name, +/−. A click asks to
  * open the file's diff. With `checks`, each file, folder and the whole list
- * get a checkbox (the uncommitted changes).
+ * get a checkbox (the uncommitted changes). `flat` lists them by path instead,
+ * each with its folder after the name.
  */
 @Component({
   selector: 'hmx-git-files',
@@ -46,7 +58,7 @@ export function listOrder(files: ListFile[]): string[] {
   template: `
     <div class="sum">
       @if (checks()) {
-        <input type="checkbox" class="all" aria-label="Select all files" [checked]="state(allPaths()) === 'all'" [indeterminate]="state(allPaths()) === 'some'" (change)="toggle.emit({ paths: allPaths(), on: $any($event.target).checked })" />
+        <label class="hmx-check"><input type="checkbox" class="all" [attr.aria-label]="'Select all ' + label().toLowerCase()" [checked]="state(allPaths()) === 'all'" [indeterminate]="state(allPaths()) === 'some'" (change)="toggle.emit({ paths: allPaths(), on: $any($event.target).checked })" /><span aria-hidden="true"><svg class="on" viewBox="0 0 12 12"><path d="M2.5 6.2l2.3 2.3 4.7-4.7"/></svg><svg class="mid" viewBox="0 0 12 12"><path d="M3 6h6"/></svg></span></label>
       }
       <span>{{ label() }}</span><span class="mono dim">{{ files().length }}</span>
       <span class="sp"></span>
@@ -56,7 +68,7 @@ export function listOrder(files: ListFile[]): string[] {
       @if (g.dir) {
         <div class="dir mono" [title]="g.dir">
           @if (checks()) {
-            <input type="checkbox" class="dbox" [attr.aria-label]="'Select ' + g.dir" [checked]="state(paths(g)) === 'all'" [indeterminate]="state(paths(g)) === 'some'" (change)="toggle.emit({ paths: paths(g), on: $any($event.target).checked })" />
+            <label class="hmx-check"><input type="checkbox" class="dbox" [attr.aria-label]="'Select ' + g.dir" [checked]="state(paths(g)) === 'all'" [indeterminate]="state(paths(g)) === 'some'" (change)="toggle.emit({ paths: paths(g), on: $any($event.target).checked })" /><span aria-hidden="true"><svg class="on" viewBox="0 0 12 12"><path d="M2.5 6.2l2.3 2.3 4.7-4.7"/></svg><svg class="mid" viewBox="0 0 12 12"><path d="M3 6h6"/></svg></span></label>
           }
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 3.2c0-.5.4-.9.9-.9h2.4l1 1.1h3.8c.5 0 .9.4.9.9v4.9c0 .5-.4.9-.9.9H2.4c-.5 0-.9-.4-.9-.9z" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
           <span class="dn"><bdi>{{ g.dir }}</bdi></span>
@@ -65,11 +77,14 @@ export function listOrder(files: ListFile[]): string[] {
       @for (f of g.files; track f.path) {
         <div class="file" [class.sel]="selected() === f.path" [class.top]="!g.dir">
           @if (checks(); as c) {
-            <input type="checkbox" class="fbox" [checked]="c.has(f.path)" [attr.aria-label]="'Include ' + f.path" (change)="toggle.emit({ paths: [f.path], on: $any($event.target).checked })" />
+            <label class="hmx-check"><input type="checkbox" class="fbox" [checked]="c.has(f.path)" [attr.aria-label]="'Include ' + f.path" (change)="toggle.emit({ paths: [f.path], on: $any($event.target).checked })" /><span aria-hidden="true"><svg class="on" viewBox="0 0 12 12"><path d="M2.5 6.2l2.3 2.3 4.7-4.7"/></svg><svg class="mid" viewBox="0 0 12 12"><path d="M3 6h6"/></svg></span></label>
           }
           <button type="button" class="fbtn" [attr.data-path]="f.path" [attr.aria-current]="selected() === f.path" [title]="f.path" (click)="open.emit(f.path)">
             <span [class]="'st mono s' + f.status" [title]="f.hint ?? ''">{{ f.status }}</span>
             <span class="nm">{{ f.name }}</span>
+            @if (f.fdir) {
+              <span class="fd"><bdi>{{ f.fdir }}</bdi></span>
+            }
             <span class="sp"></span>
             @if (f.added !== null && f.removed !== null) {
               <span class="mono"><span [class.add]="f.added" [class.z]="!f.added">+{{ f.added }}</span> <span [class.del]="f.removed" [class.z]="!f.removed">−{{ f.removed }}</span></span>
@@ -83,8 +98,7 @@ export function listOrder(files: ListFile[]): string[] {
     :host { display: block; padding: 8px; font-size: calc(12px * var(--text-scale, 1)); }
     button, input { font: inherit; color: inherit; }
     button { cursor: default; }
-    :is(button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    input[type='checkbox'] { flex: none; margin: 0; accent-color: var(--text-2); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .mono { font-family: var(--font-mono); font-size: calc(11px * var(--text-scale, 1)); }
     .dim, .z { color: var(--text-3); }
     .z { opacity: 0.6; }
@@ -104,6 +118,7 @@ export function listOrder(files: ListFile[]): string[] {
     .sA { color: var(--diff-add-fg); }
     .sD, .s\\! { color: var(--diff-del-fg); }
     .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .fd { flex: 0 9999 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
   `,
 })
 export class GitFilesComponent {
@@ -113,10 +128,12 @@ export class GitFilesComponent {
   /** Checked paths; null = no checkboxes. */
   readonly checks = input<ReadonlySet<string> | null>(null);
   readonly label = input('Files');
+  /** By path, folder after the name, instead of grouped by folder. */
+  readonly flat = input(false);
   readonly open = output<string>();
   readonly toggle = output<{ paths: string[]; on: boolean }>();
 
-  protected readonly groups = computed(() => groupByDir(this.files()));
+  protected readonly groups = computed(() => (this.flat() ? flatGroup(this.files()) : groupByDir(this.files())));
   protected readonly allPaths = computed(() => this.files().map((f) => f.path));
   protected readonly sum = computed(() => this.files().reduce((t, f) => ({ added: t.added + (f.added ?? 0), removed: t.removed + (f.removed ?? 0) }), { added: 0, removed: 0 }));
 
