@@ -47,7 +47,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 import { formatElapsed, nextWorkAnchor } from './elapsed';
 import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
-import { SettingsPanelComponent, SettingsSection } from './settings-panel.component';
+import { SettingsPanelComponent, type SettingsSection } from './settings-panel.component';
 import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';

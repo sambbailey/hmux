@@ -503,16 +503,18 @@
       />
     }
     @if (settingsOpen()) {
-      <hmx-settings-panel
-        [settings]="settings()"
-        [version]="version()"
-        [workspaces]="workspaces()"
-        [initialSection]="settingsSection()"
-        [initialBoardWorkspace]="workspace()!.id"
-        (saved)="settings.set($event); themePreview.set(null)"
-        (themePreview)="themePreview.set($event)"
-        (close)="settingsOpen.set(false)"
-      />
+      @defer (on immediate) {
+        <hmx-settings-panel
+          [settings]="settings()"
+          [version]="version()"
+          [workspaces]="workspaces()"
+          [initialSection]="settingsSection()"
+          [initialBoardWorkspace]="workspace()!.id"
+          (saved)="settings.set($event); themePreview.set(null)"
+          (themePreview)="themePreview.set($event)"
+          (close)="settingsOpen.set(false)"
+        />
+      }
     }
     @if (usageHistoryOpen()) {
       @defer (on immediate) {
