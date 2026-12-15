@@ -1701,7 +1701,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hmux"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-core"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -1747,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-daemon"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "getrandom 0.3.4",
@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-hook"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -1773,7 +1773,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
