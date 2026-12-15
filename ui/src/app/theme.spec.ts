@@ -53,7 +53,8 @@ describe('theme', () => {
 
   it('THEMES lists every theme in picker order with its kind', () => {
     expect(THEMES.map((t) => t.label)).toEqual([
-      'System', 'Dark', 'Light', 'Nord', 'Tokyo Night', 'Catppuccin Mocha', 'Gruvbox', 'Rosé Pine', 'Catppuccin Latte', 'Solarized Light',
+      'System', 'Dark', 'Light', 'Nord', 'Tokyo Night', 'Catppuccin Mocha', 'Gruvbox', 'Rosé Pine',
+      'Kanagawa Wave', 'Kanagawa Dragon', 'Everforest', 'GitHub Dark Dimmed', 'Gruvbox Material', 'Catppuccin Latte', 'Solarized Light',
     ]);
     expect(THEMES.filter((t) => t.kind === 'light').map((t) => t.id)).toEqual(['light', 'latte', 'solarized-light']);
     expect(isTheme('system') && isTheme('nord') && !isTheme('Dark')).toBe(true);

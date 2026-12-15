@@ -1,6 +1,7 @@
 /** What the UI actually renders: `<html data-theme>`, terminals, CSS. Never `system`. */
 export type ResolvedTheme =
-  | 'dark' | 'light' | 'nord' | 'tokyo-night' | 'mocha' | 'gruvbox' | 'rose-pine' | 'latte' | 'solarized-light';
+  | 'dark' | 'light' | 'nord' | 'tokyo-night' | 'mocha' | 'gruvbox' | 'rose-pine'
+  | 'kanagawa-wave' | 'kanagawa-dragon' | 'everforest' | 'github-dimmed' | 'gruvbox-material' | 'latte' | 'solarized-light';
 /** What the user picks in Settings → Appearance. `system` follows macOS via the pair. */
 export type ThemeId = 'system' | ResolvedTheme;
 export type ThemeKind = 'auto' | 'dark' | 'light';
@@ -15,6 +16,11 @@ export const THEMES: readonly { id: ThemeId; label: string; kind: ThemeKind }[] 
   { id: 'mocha', label: 'Catppuccin Mocha', kind: 'dark' },
   { id: 'gruvbox', label: 'Gruvbox', kind: 'dark' },
   { id: 'rose-pine', label: 'Rosé Pine', kind: 'dark' },
+  { id: 'kanagawa-wave', label: 'Kanagawa Wave', kind: 'dark' },
+  { id: 'kanagawa-dragon', label: 'Kanagawa Dragon', kind: 'dark' },
+  { id: 'everforest', label: 'Everforest', kind: 'dark' },
+  { id: 'github-dimmed', label: 'GitHub Dark Dimmed', kind: 'dark' },
+  { id: 'gruvbox-material', label: 'Gruvbox Material', kind: 'dark' },
   { id: 'latte', label: 'Catppuccin Latte', kind: 'light' },
   { id: 'solarized-light', label: 'Solarized Light', kind: 'light' },
 ];
