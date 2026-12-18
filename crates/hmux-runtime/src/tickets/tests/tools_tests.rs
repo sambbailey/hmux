@@ -329,7 +329,11 @@ fn ask_blocks_until_answer() {
     let Some(e) = env(json!({})) else { return };
     let eng = e.eng.clone();
     let h = std::thread::spawn(move || {
-        eng.call(AGENT, "ticket_ask", &json!({"question": "which db?"}))
+        eng.call(
+            AGENT,
+            "ticket_ask",
+            &json!({"importance": 8, "default": "guess", "question": "which db?"}),
+        )
     });
     wait_until("blocked on ask", || {
         ticket(&e, 1).state == TicketState::Blocked
@@ -358,7 +362,7 @@ fn ask_extras_reach_the_open_ask() {
         eng.call(
             AGENT,
             "ticket_ask",
-            &json!({"question": "Approve the mock?\nLong background", "detail": "More", "file": "docs/m.html", "approval": true}),
+            &json!({"importance": 8, "default": "guess", "question": "Approve the mock?\nLong background", "detail": "More", "file": "docs/m.html", "approval": true}),
         )
     });
     wait_until("blocked on ask", || {
@@ -408,7 +412,13 @@ fn advisor_ask_escalates_once_logs_it_and_persists() {
     };
     assert!(model_switches(&e).is_empty(), "starts on the base model");
     let eng = e.eng.clone();
-    let h = std::thread::spawn(move || eng.call(AGENT, "ticket_ask", &json!({"question": "q?"})));
+    let h = std::thread::spawn(move || {
+        eng.call(
+            AGENT,
+            "ticket_ask",
+            &json!({"importance": 8, "default": "guess", "question": "q?"}),
+        )
+    });
     wait_until("blocked on ask", || {
         ticket(&e, 1).state == TicketState::Blocked
     });
@@ -428,8 +438,13 @@ fn advisor_ask_escalates_once_logs_it_and_persists() {
     h.join().unwrap().unwrap();
     // A second ask on the same run does not switch again.
     let eng = e.eng.clone();
-    let h =
-        std::thread::spawn(move || eng.call(AGENT, "ticket_ask", &json!({"question": "again?"})));
+    let h = std::thread::spawn(move || {
+        eng.call(
+            AGENT,
+            "ticket_ask",
+            &json!({"importance": 8, "default": "guess", "question": "again?"}),
+        )
+    });
     wait_until("blocked again", || {
         ticket(&e, 1).state == TicketState::Blocked
     });
@@ -448,7 +463,13 @@ fn failed_model_switch_is_not_recorded_as_escalated_and_retries_at_next_trigger(
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let ask_and_answer = |q: &'static str| {
         let eng = e.eng.clone();
-        let h = std::thread::spawn(move || eng.call(AGENT, "ticket_ask", &json!({"question": q})));
+        let h = std::thread::spawn(move || {
+            eng.call(
+                AGENT,
+                "ticket_ask",
+                &json!({"importance": 8, "default": "guess", "question": q}),
+            )
+        });
         wait_until("blocked on ask", || {
             ticket(&e, 1).state == TicketState::Blocked
         });
@@ -507,7 +528,13 @@ fn advisor_on_ignores_a_leftover_model_setting() {
 fn advisor_off_ask_never_switches_models() {
     let Some(e) = env(json!({})) else { return };
     let eng = e.eng.clone();
-    let h = std::thread::spawn(move || eng.call(AGENT, "ticket_ask", &json!({"question": "q?"})));
+    let h = std::thread::spawn(move || {
+        eng.call(
+            AGENT,
+            "ticket_ask",
+            &json!({"importance": 8, "default": "guess", "question": "q?"}),
+        )
+    });
     wait_until("blocked on ask", || {
         ticket(&e, 1).state == TicketState::Blocked
     });
@@ -528,7 +555,12 @@ fn ask_times_out_then_answer_prompts() {
     let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
         return;
     };
-    let out = call(&e, "ticket_ask", json!({"question": "which db?"})).unwrap();
+    let out = call(
+        &e,
+        "ticket_ask",
+        json!({"importance": 8, "default": "guess", "question": "which db?"}),
+    )
+    .unwrap();
     assert_eq!(
         out,
         "No answer yet. End your turn; the answer will arrive as a message."
@@ -639,7 +671,11 @@ fn spawn_ask(e: &Env, agent: &str) -> std::sync::mpsc::Receiver<Result<String, S
     let eng = e.eng.clone();
     let agent = agent.to_string();
     std::thread::spawn(move || {
-        let _ = tx.send(eng.call(&agent, "ticket_ask", &json!({"question": "which db?"})));
+        let _ = tx.send(eng.call(
+            &agent,
+            "ticket_ask",
+            &json!({"importance": 8, "default": "guess", "question": "which db?"}),
+        ));
     });
     rx
 }
@@ -694,7 +730,12 @@ fn ask_answered_before_it_returns_is_not_refused() {
         assert!(on, "first change is the ask blocking");
         eng.input(P, 1, Input::Resume { note: None }).unwrap();
     }));
-    let out = call(&e, "ticket_ask", json!({"question": "which db?"})).unwrap();
+    let out = call(
+        &e,
+        "ticket_ask",
+        json!({"importance": 8, "default": "guess", "question": "which db?"}),
+    )
+    .unwrap();
     assert!(out.contains("moved on"), "{out}");
 }
 
@@ -1351,7 +1392,11 @@ fn epic_answer_unblocks_subtask() {
     let sub_agent = agent(&e, 2);
     let eng = e.eng.clone();
     let h = std::thread::spawn(move || {
-        eng.call(&sub_agent, "ticket_ask", &json!({"question": "which db?"}))
+        eng.call(
+            &sub_agent,
+            "ticket_ask",
+            &json!({"importance": 8, "default": "guess", "question": "which db?"}),
+        )
     });
     wait_until("sub-task blocked", || {
         ticket(&e, 2).state == TicketState::Blocked
@@ -2300,4 +2345,51 @@ mod plan_open_race {
             .count();
         assert_eq!(tabs, 1);
     }
+}
+
+#[test]
+fn ask_at_or_below_the_threshold_is_not_asked_and_is_recorded() {
+    let Some(e) = env(json!({})) else { return };
+    // The fake host keeps the default threshold, 4.
+    let out = call(
+        &e,
+        "ticket_ask",
+        json!({"question": "Name it Foo or Bar?", "importance": 4, "default": "Foo"}),
+    )
+    .unwrap();
+    assert!(out.starts_with("Not asked: importance 4"), "{out}");
+    assert!(out.contains("Go with your default: Foo"));
+    assert_ne!(
+        ticket(&e, 1).state,
+        TicketState::Blocked,
+        "nothing reaches the owner"
+    );
+    let detail = e.eng.detail(P, 1).unwrap();
+    let ev = detail
+        .events
+        .iter()
+        .find(|ev| ev.kind == "ask_skipped")
+        .expect("the skip is on the timeline");
+    assert_eq!(ev.payload["importance"], 4);
+    assert_eq!(ev.payload["threshold"], 4);
+    assert_eq!(ev.payload["default"], "Foo");
+}
+
+#[test]
+fn ask_needs_an_importance_and_a_default() {
+    let Some(e) = env(json!({})) else { return };
+    let err = call(
+        &e,
+        "ticket_ask",
+        json!({"question": "which db?", "default": "sqlite"}),
+    )
+    .unwrap_err();
+    assert!(err.contains("importance"), "{err}");
+    let err = call(
+        &e,
+        "ticket_ask",
+        json!({"question": "which db?", "importance": 9}),
+    )
+    .unwrap_err();
+    assert!(err.contains("default"), "{err}");
 }

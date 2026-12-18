@@ -290,11 +290,25 @@ impl CoreState {
         } else {
             args
         };
+
         // Claude Code draws its own colours: tell it which theme (this process only).
         let system_dark = self.system_dark.load(std::sync::atomic::Ordering::Relaxed);
         let dark =
             hmux_core::settings::theme_info(s.resolved_theme(system_dark)).is_none_or(|t| t.dark);
-        hmux_core::models::with_claude_theme(&args, dark)
+        let args = hmux_core::models::with_claude_theme(&args, dark);
+        // Advisor, Haiku explorer and the ask rule go first, so the user's own
+        // flags and hmux's per-launch ones keep their order after them.
+        let agent = hmux_core::agent_rules::agent_flags(
+            &s.claude_args,
+            s.advisor_model.as_deref(),
+            s.haiku_explorers,
+            s.ask_threshold,
+        );
+        match (agent.is_empty(), args.is_empty()) {
+            (true, _) => args,
+            (false, true) => agent,
+            (false, false) => format!("{agent} {args}"),
+        }
     }
 
     /// Record the OS appearance reported by the UI (for `system` theme launches).
@@ -1512,6 +1526,11 @@ mod tests {
     mod reconcile {
         const DARK: &str = "--settings '{\"theme\":\"dark\"}'";
         const LIGHT: &str = "--settings '{\"theme\":\"light\"}'";
+        /// `rest` after hmux's agent flags for default settings (the ask rule).
+        fn r(rest: &str) -> String {
+            let flags = hmux_core::agent_rules::agent_flags("", None, false, 4);
+            format!("{flags} {rest}")
+        }
         use super::*;
         use crate::notify::{Banner, Notifier};
 
@@ -1585,7 +1604,10 @@ mod tests {
             assert_eq!(Settings::load(&core.paths.settings), s);
             assert_eq!(
                 core.default_agent_command().last().unwrap(),
-                "exec claude --verbose --settings '{\"theme\":\"dark\"}'"
+                &format!(
+                    "exec claude {}",
+                    r("--verbose --settings '{\"theme\":\"dark\"}'")
+                )
             );
         }
 
@@ -1709,7 +1731,7 @@ mod tests {
         fn agent_teams_adds_teammate_mode_and_env_only_when_enabled() {
             let dir = tempfile::tempdir().unwrap();
             let (core, _, _) = core(&dir);
-            assert_eq!(core.launch_args(None), DARK);
+            assert_eq!(core.launch_args(None), r(DARK));
             assert!(core.team_env(AgentKind::Claude).is_empty());
             let core = core.with_settings(Settings {
                 agent_teams: true,
@@ -1718,11 +1740,11 @@ mod tests {
             });
             assert_eq!(
                 core.launch_args(None),
-                format!("--verbose --teammate-mode tmux {DARK}")
+                r(&format!("--verbose --teammate-mode tmux {DARK}"))
             );
             assert_eq!(
                 core.restart_args("gone"),
-                format!("--verbose --teammate-mode tmux {DARK}")
+                r(&format!("--verbose --teammate-mode tmux {DARK}"))
             );
             assert_eq!(
                 core.team_env(AgentKind::Claude),
@@ -1743,7 +1765,7 @@ mod tests {
             let (core, _, _) = core(&dir);
             assert_eq!(
                 core.default_agent_command(),
-                agent_command_with(&default_shell(), DARK)
+                agent_command_with(&default_shell(), &r(DARK))
             );
             let core = core.with_settings(Settings {
                 claude_args: "--model opus".into(),
@@ -1751,7 +1773,10 @@ mod tests {
             });
             assert_eq!(
                 core.default_agent_command().last().unwrap(),
-                "exec claude --model opus --settings '{\"theme\":\"dark\"}'"
+                &format!(
+                    "exec claude {}",
+                    r("--model opus --settings '{\"theme\":\"dark\"}'")
+                )
             );
         }
 
@@ -1766,7 +1791,10 @@ mod tests {
             });
             assert_eq!(
                 core.default_agent_command().last().unwrap(),
-                "exec claude --verbose --model sonnet --settings '{\"theme\":\"dark\"}'"
+                &format!(
+                    "exec claude {}",
+                    r("--verbose --model sonnet --settings '{\"theme\":\"dark\"}'")
+                )
             );
             let core = core.with_settings(Settings {
                 claude_args: "--model=haiku".into(),
@@ -1775,7 +1803,10 @@ mod tests {
             });
             assert_eq!(
                 core.default_agent_command().last().unwrap(),
-                "exec claude --model=haiku --settings '{\"theme\":\"dark\"}'"
+                &format!(
+                    "exec claude {}",
+                    r("--model=haiku --settings '{\"theme\":\"dark\"}'")
+                )
             );
         }
 
@@ -1789,27 +1820,30 @@ mod tests {
             });
             // On Default: the reported model is not pinned; Settings' default applies.
             lock(&core.store).set_agent_model(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5"));
-            assert_eq!(core.restart_args(&a.0), format!("--model opus {DARK}"));
+            assert_eq!(core.restart_args(&a.0), r(&format!("--model opus {DARK}")));
             assert_eq!(
                 core.restart_args(&b.0),
-                format!("--model opus {DARK}"),
+                r(&format!("--model opus {DARK}")),
                 "no choice: default"
             );
-            assert_eq!(core.restart_args("gone"), format!("--model opus {DARK}"));
+            assert_eq!(
+                core.restart_args("gone"),
+                r(&format!("--model opus {DARK}"))
+            );
             let core = core.with_settings(Settings::default());
-            assert_eq!(core.restart_args(&b.0), DARK);
+            assert_eq!(core.restart_args(&b.0), r(DARK));
             lock(&core.store)
                 .set_model_choice(&b, Some("claude-sonnet-5"))
                 .unwrap();
             assert_eq!(
                 core.restart_args(&b.0),
-                format!("--model claude-sonnet-5 {DARK}"),
+                r(&format!("--model claude-sonnet-5 {DARK}")),
                 "explicit choice wins"
             );
             lock(&core.store).set_agent_model(&a, Some("claude-opus-5-5"), Some("Opus 5.5"));
             assert_eq!(
                 core.restart_args(&a.0),
-                DARK,
+                r(DARK),
                 "Default + no Settings default: no --model at all"
             );
         }
@@ -1819,15 +1853,19 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (core, a, b) = core(&dir);
             lock(&core.store).set_agent_effort(&a, "high");
-            assert_eq!(core.restart_args(&a.0), format!("{DARK} --effort high"));
-            assert_eq!(core.restart_args(&b.0), DARK, "no reported effort: no flag");
+            assert_eq!(core.restart_args(&a.0), r(&format!("{DARK} --effort high")));
+            assert_eq!(
+                core.restart_args(&b.0),
+                r(DARK),
+                "no reported effort: no flag"
+            );
             let core = core.with_settings(Settings {
                 default_model: Some("opus".into()),
                 ..Settings::default()
             });
             assert_eq!(
                 core.restart_args(&a.0),
-                format!("--model opus {DARK} --effort high")
+                r(&format!("--model opus {DARK} --effort high"))
             );
         }
 
@@ -1840,7 +1878,42 @@ mod tests {
                 ..Settings::default()
             });
             lock(&core.store).set_agent_effort(&a, "high");
-            assert_eq!(core.restart_args(&a.0), format!("--effort=low {DARK}"));
+            assert_eq!(core.restart_args(&a.0), r(&format!("--effort=low {DARK}")));
+        }
+
+        #[test]
+        fn advisor_explorers_and_ask_rule_lead_the_launch_flags() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            let core = core.with_settings(Settings {
+                advisor_model: Some("opus".into()),
+                haiku_explorers: true,
+                ask_threshold: 6,
+                claude_args: "--verbose".into(),
+                default_model: Some("sonnet".into()),
+                ..Settings::default()
+            });
+            let args = core.launch_args(None);
+            assert!(
+                args.starts_with("--advisor opus --agents '{\"Explore\":"),
+                "{args}"
+            );
+            assert!(args.contains("Ask only when it rates above 6."));
+            assert!(args.contains("consult the advisor before you commit to a plan"));
+            assert!(
+                args.ends_with(&format!("--verbose --model sonnet {DARK}")),
+                "{args}"
+            );
+            let core = core.with_settings(Settings {
+                advisor_model: Some("opus".into()),
+                claude_args: "--advisor fable".into(),
+                ..Settings::default()
+            });
+            let args = core.launch_args(None);
+            assert!(
+                !args.contains("--advisor opus"),
+                "the user's --advisor wins: {args}"
+            );
         }
 
         #[test]
@@ -1852,18 +1925,18 @@ mod tests {
                 ..Settings::default()
             };
             let core = core.with_settings(with("light"));
-            assert_eq!(core.launch_args(None), LIGHT);
+            assert_eq!(core.launch_args(None), r(LIGHT));
             let core = core.with_settings(with("nord"));
-            assert_eq!(core.launch_args(None), DARK, "Nord is dark");
+            assert_eq!(core.launch_args(None), r(DARK), "Nord is dark");
             let core = core.with_settings(with("system"));
             core.set_system_dark(false);
-            assert_eq!(core.launch_args(None), LIGHT, "system follows the OS");
+            assert_eq!(core.launch_args(None), r(LIGHT), "system follows the OS");
             core.set_system_dark(true);
-            assert_eq!(core.launch_args(None), DARK);
+            assert_eq!(core.launch_args(None), r(DARK));
             let core = core.with_settings(with("latte"));
-            assert_eq!(core.launch_args(None), LIGHT, "Latte is light");
+            assert_eq!(core.launch_args(None), r(LIGHT), "Latte is light");
             let core = core.with_settings(with("gruvbox"));
-            assert_eq!(core.launch_args(None), DARK, "Gruvbox is dark");
+            assert_eq!(core.launch_args(None), r(DARK), "Gruvbox is dark");
             let core = core.with_settings(Settings {
                 theme: "system".into(),
                 theme_dark: "mocha".into(),
@@ -1871,7 +1944,11 @@ mod tests {
                 ..Settings::default()
             });
             core.set_system_dark(false);
-            assert_eq!(core.launch_args(None), LIGHT, "system uses the light pair");
+            assert_eq!(
+                core.launch_args(None),
+                r(LIGHT),
+                "system uses the light pair"
+            );
             let core = core.with_settings(Settings {
                 theme: "light".into(),
                 claude_args: "--settings mine.json".into(),
@@ -1879,7 +1956,7 @@ mod tests {
             });
             assert_eq!(
                 core.launch_args(None),
-                "--settings mine.json",
+                r("--settings mine.json"),
                 "the user's own --settings wins"
             );
         }

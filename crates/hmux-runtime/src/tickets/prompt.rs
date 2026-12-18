@@ -23,7 +23,7 @@ Rules:
 - Write or update tests for what you change.
 - Run `{{check_command}}` yourself before submitting, and fix what it reports.
 - Run `cargo fmt --all` before committing Rust changes; do not hand-reformat files you are not changing.
-- If something is genuinely ambiguous, call `ticket_ask` instead of guessing. Its `question` is ONE short line (the owner reads it on the board card); put background in `detail`, a mock or doc path in `file`, and set `approval` for a yes/no sign-off.
+- If something is genuinely ambiguous, call `ticket_ask` instead of guessing. Its `question` is ONE short line (the owner reads it on the board card); put background in `detail`, a mock or doc path in `file`, and set `approval` for a yes/no sign-off. Score it with `importance` (1-10, rubric in the tool) and give your `default`; below the owner's threshold you will be told to go with the default.
 - Never open, launch, quit or relaunch any app (no `open`, no build scripts with `--open`, no running the app to look at it): that interrupts the owner. Building is fine. For checks that need the running app, write them in the notes or QA doc as \"not run\" with the exact steps, and submit.
 - Subagents allowed: {{allow_subagents}}. Teams allowed: {{allow_teams}}.
 - For follow-up work outside this ticket's scope, call `ticket_create` rather than doing it here. If a follow-up needs this ticket's changes merged first, pass after_this=true so it waits.

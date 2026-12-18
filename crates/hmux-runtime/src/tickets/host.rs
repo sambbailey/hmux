@@ -26,6 +26,12 @@ pub trait TicketHost: Send + Sync {
     fn worktree_root(&self, project: &str) -> PathBuf;
     /// Where tickets' screenshots are stored (see `screenshots`).
     fn screenshots_root(&self) -> PathBuf;
+    /// Settings → Agents' ask threshold: `ticket_ask` reaches the owner only
+    /// for questions the agent rates above it. Read on every ask, so a change
+    /// applies to running tickets at once.
+    fn ask_threshold(&self) -> u8 {
+        hmux_core::agent_rules::DEFAULT_ASK_THRESHOLD
+    }
     /// Where planners' UI mocks are stored (see `plan::mock_path`).
     fn mocks_root(&self) -> PathBuf;
     /// Create an ACP tab in `cwd` and apply the model, effort and permission
@@ -174,6 +180,10 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
 
     fn screenshots_root(&self) -> PathBuf {
         self.state().core.paths.data_dir.join("ticket-screenshots")
+    }
+
+    fn ask_threshold(&self) -> u8 {
+        self.state().core.settings().ask_threshold
     }
 
     fn mocks_root(&self) -> PathBuf {

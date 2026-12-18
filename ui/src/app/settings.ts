@@ -12,6 +12,21 @@ export const USAGE_POLL_MINS = [1, 2, 5];
 export const COMPACT_MIN = 50;
 export const COMPACT_MAX = 95;
 export const COMPACT_STEP = 5;
+export const ASK_MIN = 1;
+export const ASK_MAX = 10;
+export const DEFAULT_ASK_THRESHOLD = 4;
+
+/** Advisors Settings offers (hmux-core `agent_rules::ADVISOR_ALIASES`). */
+export const ADVISOR_CHOICES: { value: string | null; label: string }[] = [
+  { value: null, label: 'Off' },
+  { value: 'opus', label: 'Opus 5.5' },
+  { value: 'fable', label: 'Fable 5.2' },
+];
+
+/** Whether `--advisor <v>` is accepted: `opus`, `fable`, `sonnet` or a `claude-…` id. */
+export function validAdvisor(v: string): boolean {
+  return /^(opus|fable|sonnet|claude-[a-z0-9][a-z0-9.-]{0,62})$/.test(v);
+}
 
 /**
  * The Appearance font size whose UI text renders at scale 1. 12 (not the 13pt
@@ -39,6 +54,8 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   autoCompact: true,
   autoCompactThreshold: 90,
   useDefaultSettings: true,
+  haikuExplorers: false,
+  askThreshold: DEFAULT_ASK_THRESHOLD,
   theme: 'dark',
   themeDark: 'dark',
   themeLight: 'light',
@@ -65,6 +82,11 @@ export function validateSettings(s: SettingsDto): string | null {
   }
   if (s.cursorModel != null && (s.cursorModel === '' || /\s/.test(s.cursorModel) || s.cursorModel.length > MAX_PICK)) {
     return 'Cursor model must be a single id of 100 characters or fewer.';
+  }
+  if (s.advisorModel != null && !validAdvisor(s.advisorModel)) return 'Advisor must be one of the listed models.';
+  const a = s.askThreshold;
+  if (a !== undefined && (!Number.isInteger(a) || a < ASK_MIN || a > ASK_MAX)) {
+    return `Ask threshold must be a whole number from ${ASK_MIN} to ${ASK_MAX}.`;
   }
   if (/[\r\n]/.test(s.claudeArgs)) return 'Flags cannot contain a newline.';
   if (s.claudeArgs.length > MAX_ARGS) return `Flags must be ${MAX_ARGS} characters or fewer.`;

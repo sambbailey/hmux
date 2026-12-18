@@ -237,6 +237,35 @@ fn subagent_meta(setup: bool) -> Value {
     m
 }
 
+/// Add Settings → Agents' choices to a Claude session's `_meta`: the advisor
+/// as `--advisor` (`extraArgs`), the Haiku explorer as an `agents` definition
+/// when Claude's own subagent tool is on, and the ask rule (plus the advisor
+/// and Haiku hints) appended to the system prompt. A session that starts
+/// subagents through hmux's `spawn` tool (only `mcp__hmux__*` pre-allowed,
+/// Claude's `Agent` off) is told to pass `model: haiku` instead.
+pub fn with_agent_options(m: &mut Value, s: &hmux_core::settings::Settings) {
+    use hmux_core::agent_rules as rules;
+    let opts = &m["claudeCode"]["options"];
+    let own_agent_tool = !opts["disallowedTools"]
+        .as_array()
+        .is_some_and(|d| d.iter().any(|t| t == "Agent"));
+    let spawns_through_hmux = opts["allowedTools"] == json!(ALLOWED_TOOLS);
+    let advisor = s
+        .advisor_model
+        .as_deref()
+        .filter(|a| rules::valid_advisor(a));
+    if let Some(a) = advisor {
+        m["claudeCode"]["options"]["extraArgs"]["advisor"] = json!(a);
+    }
+    if s.haiku_explorers && own_agent_tool {
+        m["claudeCode"]["options"]["agents"] = rules::explorer_agents();
+    }
+    let hint = s.haiku_explorers && spawns_through_hmux;
+    if let Some(text) = rules::system_prompt_append(s.ask_threshold, advisor.is_some(), hint) {
+        m["systemPrompt"] = json!({ "append": text });
+    }
+}
+
 /// Tools a ticket's reviewer never has: it reads and runs checks, it does not
 /// change anything.
 pub const REVIEWER_DISALLOWED_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
@@ -272,11 +301,18 @@ pub fn teammate_preamble(name: &str, lead: &str, roster: &[String]) -> String {
 
 impl AcpRuntime {
     /// `_meta` for the agent's `session/new` / `session/load`: isolation, plus
-    /// the disabled subagent tools for a subagent.
+    /// the disabled subagent tools for a subagent, plus Settings → Agents'
+    /// advisor, Haiku explorer and ask rule (see [`with_agent_options`]).
     pub(super) fn session_meta(&self, agent_id: &str) -> Value {
         if !self.is_claude(agent_id) {
             return json!({});
         }
+        let mut m = self.base_session_meta(agent_id);
+        with_agent_options(&mut m, &self.0.core.settings());
+        m
+    }
+
+    fn base_session_meta(&self, agent_id: &str) -> Value {
         let setup = self.0.core.settings().use_default_settings;
         if let Some(t) = self
             .ticket_tools()

@@ -45,6 +45,13 @@ describe('validateSettings', () => {
     expect(validateSettings({ ...ok, defaultModel: 'default' })).toMatch(/model/i);
     expect(validateSettings({ ...ok, defaultModel: 'gpt-5' })).toMatch(/model/i);
     expect(validateSettings({ ...ok, defaultModel: 'claude-x; rm' })).toMatch(/model/i);
+    expect(validateSettings({ ...ok, advisorModel: 'opus' })).toBeNull();
+    expect(validateSettings({ ...ok, advisorModel: 'fable' })).toBeNull();
+    expect(validateSettings({ ...ok, advisorModel: null })).toBeNull();
+    expect(validateSettings({ ...ok, advisorModel: 'haiku' })).toMatch(/advisor/i);
+    expect(DEFAULT_SETTINGS.askThreshold).toBe(4);
+    for (const t of [1, 4, 10]) expect(validateSettings({ ...ok, askThreshold: t })).toBeNull();
+    for (const t of [0, 11, 4.5, NaN]) expect(validateSettings({ ...ok, askThreshold: t })).toMatch(/ask threshold/i);
   });
 
   it('cursor_mode_and_model_validate', () => {

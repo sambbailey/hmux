@@ -790,9 +790,11 @@ impl TicketEngine {
         })
         .map_err(|e| e.to_string())?;
         self.host().board_changed(project);
-        let res = self.tool_ask(
+        // A plan change is the owner's call however the agent rates it.
+        let res = self.ask_owner(
             run,
             &json!({"question": format!("Plan change for step {n}: {reason}")}),
+            false,
         );
         if res.is_err() {
             let _ = self.clear_plan_change(project, id);
@@ -863,6 +865,13 @@ impl TicketEngine {
     }
 
     fn tool_ask(&self, run: &Run, args: &Value) -> Result<String, String> {
+        self.ask_owner(run, args, true)
+    }
+
+    /// Ask the owner and wait. With `scored`, the agent's `importance` and
+    /// `default` are required and a question at or below the threshold is not
+    /// asked (see `ticket_ask`).
+    fn ask_owner(&self, run: &Run, args: &Value, scored: bool) -> Result<String, String> {
         // The question is one line; anything after its first line is detail.
         let raw = arg(args, "question").trim();
         if raw.is_empty() {
@@ -883,6 +892,41 @@ impl TicketEngine {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let (project, id) = (run.project_id.clone(), run.ticket_id);
+        if scored {
+            // The agent scores the question; at or below the owner's threshold it
+            // goes with its own default instead, and the timeline records that.
+            let Some(importance) = args.get("importance").and_then(Value::as_i64) else {
+                return Err(
+                    "ticket_ask needs importance: a whole number from 1 to 10 (see its description)."
+                        .into(),
+                );
+            };
+            let default = arg(args, "default").trim().to_string();
+            if default.is_empty() {
+                return Err(
+                    "ticket_ask needs default: what you would do if you could not ask.".into(),
+                );
+            }
+            let threshold = self.host().ask_threshold();
+            if !hmux_core::agent_rules::should_ask(importance, threshold) {
+                let now = self.host().now_ms();
+                let payload = json!({
+                    "question": question,
+                    "importance": importance.clamp(1, 10),
+                    "threshold": threshold,
+                    "default": default,
+                });
+                if let Err(e) =
+                    self.with_db(|db| db.add_event(&project, id, "ask_skipped", &payload, now))
+                {
+                    eventlog::log(format!("ask_skipped {project}/T-{id} not recorded: {e:#}"));
+                }
+                return Ok(format!(
+                    "Not asked: importance {} is at or below the owner's threshold ({threshold}). Go with your default: {default}. Mention it in your review summary so the owner can correct it.",
+                    importance.clamp(1, 10)
+                ));
+            }
+        }
         let key = run.id;
         let cfg = snapshot(run).unwrap_or_default();
         let (m, cv) = &self.inner.signal;

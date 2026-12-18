@@ -9543,3 +9543,55 @@ fn cursor_tab_ignores_claude_default_model() {
     assert!(seen.set_configs.is_empty(), "{:?}", seen.set_configs);
     assert!(seen.set_mode.is_none());
 }
+
+#[test]
+fn claude_session_meta_carries_advisor_explorer_and_ask_rule() {
+    let f = fx(Script::default());
+    // Defaults: no advisor, no explorer, the ask rule at 4.
+    let m = f.rt.session_meta(&f.id);
+    assert!(m["claudeCode"]["options"]["extraArgs"].is_null());
+    assert!(m["claudeCode"]["options"]["agents"].is_null());
+    let append = m["systemPrompt"]["append"].as_str().unwrap();
+    assert!(
+        append.contains("Ask only when it rates above 4."),
+        "{append}"
+    );
+    assert!(!append.contains("advisor"));
+
+    let mut s = f.core.settings();
+    s.advisor_model = Some("opus".into());
+    s.haiku_explorers = true;
+    s.ask_threshold = 6;
+    f.core.update_settings(s).unwrap();
+    let m = f.rt.session_meta(&f.id);
+    let opts = &m["claudeCode"]["options"];
+    assert_eq!(opts["extraArgs"]["advisor"], "opus");
+    assert_eq!(opts["agents"]["Explore"]["model"], "haiku");
+    let append = m["systemPrompt"]["append"].as_str().unwrap();
+    assert!(append.contains("above 6"));
+    assert!(append.contains("consult the advisor"));
+    assert!(
+        !append.contains("model: haiku"),
+        "Claude's own Explore covers it"
+    );
+    assert!(
+        opts["settingSources"].is_array(),
+        "isolation options are kept"
+    );
+}
+
+#[test]
+fn hmux_spawning_lead_is_told_to_use_haiku_instead_of_an_explore_agent() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    let mut s = f.core.settings();
+    s.haiku_explorers = true;
+    f.core.update_settings(s).unwrap();
+    let m = f.rt.session_meta(&f.id);
+    assert!(
+        m["claudeCode"]["options"]["agents"].is_null(),
+        "Claude's Agent tool is off, so no definition"
+    );
+    let append = m["systemPrompt"]["append"].as_str().unwrap();
+    assert!(append.contains("model: haiku"), "{append}");
+}

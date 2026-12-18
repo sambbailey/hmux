@@ -36,12 +36,30 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 ### Ticket board
 
 - Each project has a **board** (`⌘B`, the title bar button or the palette): Backlog, In Progress, Review, Done. Add a ticket and hmux starts a Claude agent for it, up to the concurrency limit; the rest wait in Backlog.
-- Each ticket gets its own Claude tab, git worktree and branch, cut from the base branch. Agents report through the `ticket_get`, `ticket_progress`, `ticket_ask`, `ticket_submit_for_review` and `ticket_create` tools; a stalled or blocked agent shows as **Blocked** ("needs you").
+- Each ticket gets its own Claude tab, git worktree and branch, cut from the base branch. Agents report through the `ticket_get`, `ticket_progress`, `ticket_ask` (scored against your ask threshold; see below), `ticket_submit_for_review` and `ticket_create` tools; a stalled or blocked agent shows as **Blocked** ("needs you").
 - Before a ticket reaches Review, your check command (tests, build) must pass. Failing checks go back to the agent, up to a retry limit.
 - In Review, see the diff, checks and the agent's summary. **Approve & merge** merges locally into the base branch and archives the tab; **Send back** sends your notes to the same agent. Drag Backlog → In Progress to start a ticket, Review → Done to approve, or any card back to Backlog to reset. Other drags are refused.
 - **Plan with Claude:** in a Claude tab, Claude can read and edit its own project's board (`board_list`, `board_get`, `board_changes`, `board_create`, `board_update`, `board_reorder`, `board_answer`). Tickets it creates wait in Backlog, marked "proposed · from chat", until you start them. Starting, resuming, moving, sending back, resetting or deleting a ticket first shows an Allow/Deny card in that tab (the tab shows "needs you"); approving and merging is always yours. Ticket agents, subagents and teammates never get these tools. Terminal Claude Code tabs get the same tools (they launch with hmux's `--mcp-config`; a tab started before this needs a restart), and their Allow/Deny card floats over the terminal.
 - Settings → Board sets the defaults for every project; each project's board header overrides them. Keys you haven't changed show "Inherited"; changed keys have "Reset". Agents run in accept-edits mode by default: they edit files freely and ask before running commands, so an unattended ticket shows Blocked until you answer. Bypass permissions is a choice you make in the settings, with a warning.
 - Ticket data lives in `hmux.db` in the app data folder, never in your repo.
+
+### Advisor, Haiku explorers and asking less
+
+Settings → Claude has three choices that apply to new and restarted Claude Code and Claude tabs:
+
+- **Advisor**: Claude Code's advisor (`--advisor`), Opus 5.5 or Fable 5.2. The agent's own model does the work and consults the advisor before it locks a plan, when the same error shows up twice, and before it calls a task done. Pair it with a cheaper default model, such as Sonnet 5.5. The advisor must rank at or above the main model, and it counts against your plan's usage.
+- **Explore on Haiku**: read-only subagents that map the repo, find call sites and read docs run on Haiku 5.5. A Claude tab whose subagents are hmux tabs is told to start them with `model: haiku` instead.
+- **Ask me above** (1–10, default 4): agents rate each question for you on a fixed scale and ask only above the threshold:
+
+  | Score | Meaning |
+  | --- | --- |
+  | 1–2 | Cosmetic, with an obvious default (naming, wording) |
+  | 3–4 | A sensible default that is cheap to change later |
+  | 5–6 | Changes what users see or the scope; undoable with rework |
+  | 7–8 | Hard or costly to undo (schema, public API, deleting things, security, money) |
+  | 9–10 | Irreversible or reaches outside the repo (data loss, push, deploy, sending, privacy) |
+
+  Below the threshold the agent goes with its best guess and says what it assumed. On the board this is enforced, not just asked for: `ticket_ask` requires an `importance` and a `default`, and a question at or below the threshold isn't shown to you. The agent is told to use its default, and the ticket's timeline records "Didn't ask" with the question, the score and the default, so you can check the calls before raising the threshold. Plan-change approvals always reach you. Permission prompts are separate and unaffected.
 
 ### Usage and context
 

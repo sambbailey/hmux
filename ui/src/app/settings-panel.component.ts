@@ -17,7 +17,7 @@ import {
 } from '@angular/core';
 import { AlertSound, CursorModelDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { BRAND_ICONS } from './brand-icons';
-import { CLAUDE_TAB_MODES, CURSOR_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
+import { ADVISOR_CHOICES, ASK_MAX, ASK_MIN, CLAUDE_TAB_MODES, CURSOR_TAB_MODES, COMPACT_MAX, DEFAULT_ASK_THRESHOLD, COMPACT_MIN, COMPACT_STEP, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
 import { DEFAULT_MODEL_CHOICES } from './model';
 import { EFFORTS } from './effort';
 import { SelectComponent, SelectOption } from './select.component';
@@ -183,6 +183,45 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 </div>
                 <hmx-select ariaLabel="Claude tab mode" [disabled]="local().useDefaultSettings !== false" [options]="tabModeOptions" [value]="local().claudeMode ?? 'default'"
                   (changed)="patch({ claudeMode: $event })" />
+              </div>
+            </div>
+            <div class="group advisor">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Advisor</div>
+                  <div class="note">
+                    A stronger model on call for Claude Code and Claude tabs: consulted before a plan is locked, when
+                    the same error shows up twice, and before a task is called done. Pair it with a cheaper default
+                    model, such as Sonnet 5.5. A <code>--advisor</code> flag above wins.
+                  </div>
+                </div>
+                <hmx-select ariaLabel="Advisor" [options]="advisorOptions" [value]="local().advisorModel ?? ''"
+                  (changed)="patch({ advisorModel: $event || null })" />
+              </div>
+              <div class="row">
+                <div class="text">
+                  <div class="label">Explore on Haiku</div>
+                  <div class="note">Read-only subagents that map the repo, find call sites and read docs run on Haiku 5.5.</div>
+                </div>
+                <button type="button" role="switch" class="switch" aria-label="Explore on Haiku"
+                  [attr.aria-checked]="!!local().haikuExplorers" (click)="patch({ haikuExplorers: !local().haikuExplorers })"><span></span></button>
+              </div>
+              <div class="row">
+                <div class="text">
+                  <div class="label">Ask me above</div>
+                  <div class="note">
+                    Agents rate each question for you from 1 (cosmetic) to 10 (irreversible) and ask only above this.
+                    Below it they go with their best guess and say so; on the board, skipped questions show in the
+                    ticket's timeline. Raise it as you trust them more.
+                  </div>
+                </div>
+                <div class="stepper" role="group" aria-label="Ask threshold">
+                  <button type="button" aria-label="Lower the ask threshold" [disabled]="askAt() <= askMin"
+                    (click)="patch({ askThreshold: askAt() - 1 })">−</button>
+                  <span class="font-value" aria-live="polite">{{ askAt() }}</span>
+                  <button type="button" aria-label="Raise the ask threshold" [disabled]="askAt() >= askMax"
+                    (click)="patch({ askThreshold: askAt() + 1 })">+</button>
+                </div>
               </div>
             </div>
             <div class="group">
@@ -604,6 +643,10 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly compactStep = COMPACT_STEP;
   protected readonly compactAt = computed(() => this.local().autoCompactThreshold ?? 90);
   protected readonly fontMax = FONT_MAX;
+  protected readonly askMin = ASK_MIN;
+  protected readonly askMax = ASK_MAX;
+  protected readonly askAt = computed(() => this.local().askThreshold ?? DEFAULT_ASK_THRESHOLD);
+  protected readonly advisorOptions: SelectOption[] = ADVISOR_CHOICES.map((m) => ({ value: m.value ?? '', label: m.label }));
   protected readonly maxArgs = MAX_ARGS;
   protected readonly defaultModelOptions: SelectOption[] = DEFAULT_MODEL_CHOICES.map((m) => ({
     value: m.value ?? '',

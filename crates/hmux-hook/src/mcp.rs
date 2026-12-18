@@ -119,8 +119,10 @@ fn ticket_tools() -> Vec<Value> {
                 "question": {"type": "string", "description": "One short line, e.g. \"Approve the tab-strip mock?\". No background here."},
                 "detail": {"type": "string", "description": "Optional background, shown folded away under Details."},
                 "file": {"type": "string", "description": "Optional path to a file the question is about (a mock, a doc); the user gets an Open button."},
-                "approval": {"type": "boolean", "description": "True when the user is approving something: shows Approve / Request changes instead of a text box."}
-            }, "required": ["question"]}
+                "approval": {"type": "boolean", "description": "True when the user is approving something: shows Approve / Request changes instead of a text box."},
+                "importance": {"type": "integer", "minimum": 1, "maximum": 10, "description": "How much the answer matters. 1-2: cosmetic, obvious default (naming, wording). 3-4: sensible default, cheap to change later (equivalent libraries, a layout detail). 5-6: changes what users see or the scope; undoable with rework. 7-8: hard or costly to undo (schema, public API, deleting things, security, money). 9-10: irreversible or reaches outside the repo (data loss, push, deploy, sending, privacy). Add 1-2 if you can't tell what the user wants; subtract 1-2 if you're confident. Below the owner's threshold you are told to go with your default instead."},
+                "default": {"type": "string", "description": "What you will do if you don't ask: your best guess, in one line."}
+            }, "required": ["question", "importance", "default"]}
         }),
         json!({
             "name": "ticket_submit_for_review",

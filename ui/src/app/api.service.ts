@@ -444,6 +444,12 @@ export interface SettingsDto {
   themeDark?: ResolvedTheme;
   /** The light theme System uses (default `light`). */
   themeLight?: ResolvedTheme;
+  /** Claude Code's advisor for new Claude agents (`--advisor`): `opus`, `fable` or a `claude-…` id; absent or null = off. */
+  advisorModel?: string | null;
+  /** Read-only search and docs subagents run on Haiku. */
+  haikuExplorers?: boolean;
+  /** Agents ask you only about questions they rate above this, 1–10 (default 4). */
+  askThreshold?: number;
 }
 /** A model `cursor-agent models` offers. */
 export interface CursorModelDto {

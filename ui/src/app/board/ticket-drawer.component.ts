@@ -69,6 +69,7 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'caught_up': return { label: `Merged ${str(p, 'base') || 'base'} in`, detail: '' };
     case 'advisor_escalated': return { label: `Escalated to ${str(p, 'to')}`, detail: `${str(p, 'reason')} (was ${str(p, 'from')})` };
     case 'advisor_escalation_failed': return { label: `Escalation to ${str(p, 'to')} failed`, detail: `${str(p, 'error')} (${str(p, 'reason')}); tries again at the next trigger` };
+    case 'ask_skipped': return { label: `Didn't ask (${num(p, 'importance')}/10, threshold ${num(p, 'threshold')})`, detail: `${str(p, 'question')} → ${str(p, 'default')}` };
     case 'nudge': return { label: 'Nudged', detail: '' };
     case 'error': return { label: 'Error', detail: str(p, 'error') };
     default: return { label: e.kind.replace(/_/g, ' '), detail: '' };

@@ -194,6 +194,15 @@ pub struct Settings {
     /// hooks and CLAUDE.md, and start with Claude Code's own model, effort and
     /// mode instead of hmux's remembered picks.
     pub use_default_settings: bool,
+    /// Claude Code's advisor for new Claude agents (`--advisor <model>`):
+    /// `opus`, `fable` or a `claude-…` id; `None` = off. See
+    /// [`crate::agent_rules`]. A `--advisor` in `claude_args` wins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advisor_model: Option<String>,
+    /// Read-only search and docs subagents run on Haiku.
+    pub haiku_explorers: bool,
+    /// Agents ask the user only about questions they rate above this (1–10).
+    pub ask_threshold: u8,
     /// UI theme: a [`THEMES`] id or `system`.
     pub theme: String,
     /// The dark theme `system` uses when the OS is dark.
@@ -225,6 +234,9 @@ impl Default for Settings {
             auto_compact: true,
             auto_compact_threshold: DEFAULT_AUTO_COMPACT_THRESHOLD,
             use_default_settings: true,
+            advisor_model: None,
+            haiku_explorers: false,
+            ask_threshold: crate::agent_rules::DEFAULT_ASK_THRESHOLD,
             theme: DEFAULT_THEME.into(),
             theme_dark: DEFAULT_THEME_DARK.into(),
             theme_light: DEFAULT_THEME_LIGHT.into(),
@@ -251,6 +263,22 @@ fn check_default_model(m: Option<&str>) -> anyhow::Result<()> {
         )),
         _ => Ok(()),
     }
+}
+
+fn check_advisor_model(m: Option<&str>) -> anyhow::Result<()> {
+    match m {
+        Some(a) if !crate::agent_rules::valid_advisor(a) => Err(anyhow!(
+            "advisor must be opus, fable, sonnet or a claude-… model id"
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn check_ask_threshold(t: u8) -> anyhow::Result<()> {
+    if !crate::agent_rules::valid_ask_threshold(t) {
+        return Err(anyhow!("ask threshold must be from 1 to 10"));
+    }
+    Ok(())
 }
 
 fn check_usage_poll_mins(m: u8) -> anyhow::Result<()> {
@@ -370,6 +398,8 @@ impl Settings {
         check_theme_kind(&self.theme_light, false)?;
         check_pick(self.claude_effort.as_deref())?;
         check_auto_compact_threshold(self.auto_compact_threshold)?;
+        check_advisor_model(self.advisor_model.as_deref())?;
+        check_ask_threshold(self.ask_threshold)?;
         check_claude_args(&self.claude_args)
     }
 
@@ -377,6 +407,10 @@ impl Settings {
     pub fn normalized(mut self) -> anyhow::Result<Settings> {
         self.claude_args = self.claude_args.trim().to_string();
         self.default_model = self.default_model.filter(|m| !m.trim().is_empty());
+        self.advisor_model = self
+            .advisor_model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
         self.claude_effort = self
             .claude_effort
             .map(|m| m.trim().to_string())
@@ -406,6 +440,12 @@ impl Settings {
         }
         if check_default_model(s.default_model.as_deref()).is_err() {
             s.default_model = None;
+        }
+        if check_advisor_model(s.advisor_model.as_deref()).is_err() {
+            s.advisor_model = None;
+        }
+        if check_ask_threshold(s.ask_threshold).is_err() {
+            s.ask_threshold = d.ask_threshold;
         }
         if check_usage_poll_mins(s.usage_poll_mins).is_err() {
             s.usage_poll_mins = d.usage_poll_mins;
@@ -776,7 +816,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "haikuExplorers": false, "askThreshold": 4, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
         );
     }
 
@@ -907,6 +947,9 @@ mod tests {
             auto_compact: false,
             auto_compact_threshold: 75,
             use_default_settings: false,
+            advisor_model: Some("fable".into()),
+            haiku_explorers: true,
+            ask_threshold: 7,
             theme: "nord".into(),
             theme_dark: "gruvbox".into(),
             theme_light: "latte".into(),
@@ -914,6 +957,51 @@ mod tests {
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);
         assert!(!dir.path().join("sub").join("settings.json.tmp").exists());
+    }
+
+    #[test]
+    fn advisor_and_ask_threshold_are_validated_and_reset_on_load() {
+        let d = Settings::default();
+        assert_eq!(d.advisor_model, None);
+        assert!(!d.haiku_explorers);
+        assert_eq!(d.ask_threshold, 4);
+        for bad in [0u8, 11] {
+            let s = Settings {
+                ask_threshold: bad,
+                ..Settings::default()
+            };
+            assert!(s.validate().is_err(), "{bad}");
+        }
+        let s = Settings {
+            advisor_model: Some("haiku".into()),
+            ..Settings::default()
+        };
+        assert!(s.validate().is_err());
+        let s = Settings {
+            advisor_model: Some(" opus ".into()),
+            ..Settings::default()
+        };
+        assert_eq!(
+            s.normalized().unwrap().advisor_model.as_deref(),
+            Some("opus")
+        );
+        let s = Settings {
+            advisor_model: Some("  ".into()),
+            ..Settings::default()
+        };
+        assert_eq!(s.normalized().unwrap().advisor_model, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(
+            &p,
+            r#"{"advisorModel":"gpt","askThreshold":42,"haikuExplorers":true}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.advisor_model, None);
+        assert_eq!(s.ask_threshold, 4);
+        assert!(s.haiku_explorers);
     }
 
     #[test]
