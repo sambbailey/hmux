@@ -1025,8 +1025,10 @@ nav.agent-side .chip-pop { top: 0; left: calc(100% + 6px); right: auto; }
 nav.agent-side hmx-new-agent-menu { order: 1; align-self: flex-start; }
 nav.agent-side hmx-new-agent-menu .panel { top: 0; bottom: auto; left: calc(100% + 8px); z-index: 40; }
 nav.agent-side.rail hmx-new-agent-menu .panel { left: calc(100% + 14px); }
+/* margin-left: in the rail the button is centred (x 10.5); expanded it sits at the
+   same x, so collapsing and expanding never moves it under the pointer. */
 nav.agent-side .side-collapse {
-  order: 2; margin-top: auto; align-self: flex-start; width: 30px; height: 30px; display: grid; place-items: center;
+  order: 2; margin: auto 0 0 2.5px; align-self: flex-start; width: 30px; height: 30px; display: grid; place-items: center;
   border: 0; border-radius: 8px; background: none; color: var(--text-3);
 }
 nav.agent-side .side-collapse:hover { background: var(--hover); color: var(--text); }
@@ -1058,6 +1060,7 @@ nav.agent-side.rail .tab.editing .rename {
   background: var(--pop-bg); border: 1px solid var(--focus-border); box-shadow: var(--shadow-pop);
 }
 nav.agent-side.rail hmx-new-agent-menu, nav.agent-side.rail .side-collapse { align-self: center; }
+nav.agent-side.rail .side-collapse { margin-left: 0; }
 .side-title { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); }
 .side-title-name { overflow: hidden; text-overflow: ellipsis; }
 
