@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { HmuxApi, TicketDto, TicketState } from '../api.service';
 import { chatPaths } from '../drop';
+import { WorkspaceStore } from '../workspace-store';
+import { isPlanning, plannerOf } from './planning';
 import { BoardDraft, BoardService, MAX_SCREENSHOTS, isScreenshot } from './board.service';
 import { ReviewDrawerComponent } from './review-drawer.component';
 import { TicketCardComponent, ticketDot, ticketLabel } from './ticket-card.component';
@@ -90,7 +92,7 @@ function errText(e: unknown): string {
                     }
                     @for (t of visible(i); track t.id) {
                       <hmx-ticket-card
-                        [attr.data-id]="t.id" [ticket]="t" [now]="now()" [maxRetries]="maxRetries()"
+                        [attr.data-id]="t.id" [ticket]="t" [planning]="planningIds().has(t.id)" [now]="now()" [maxRetries]="maxRetries()"
                         [agentSinceMs]="t.agentId ? (agentSince()[t.agentId] ?? null) : null"
                         [class.lifted]="dragged()?.id === t.id" [class.insert-before]="overCard() === t.id"
                         (pointerdown)="pointerDown(t, $event)" (click)="cardClick(t)"
@@ -217,6 +219,12 @@ export class BoardComponent implements OnInit {
   private readonly api = inject(HmuxApi);
   protected readonly svc = inject(BoardService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly store = inject(WorkspaceStore);
+  /** Tickets Claude is planning right now (dashed Planning cards). */
+  protected readonly planningIds = computed(() => {
+    const agents = this.store.workspaces().find((w) => w.id === this.workspaceId())?.agents ?? [];
+    return new Set((this.svc.board()?.tickets ?? []).filter((t) => isPlanning(t, plannerOf(agents, t.id))).map((t) => t.id));
+  });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   /** Merge errors already toasted, by ticket id, so a refetch does not repeat one. */

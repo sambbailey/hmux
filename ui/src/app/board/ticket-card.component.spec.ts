@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { TicketDto } from '../api.service';
 import { TicketCardComponent, ticketDot } from './ticket-card.component';
 
-function render(over: Partial<TicketDto>, now = 100_000, agentSinceMs: number | null = null) {
+function render(over: Partial<TicketDto>, now = 100_000, agentSinceMs: number | null = null, planning = false) {
   const t: TicketDto = {
     id: 3, title: 'Fix it', description: '', acceptance: '', state: 'in_progress', subStatus: null, position: 0,
     blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: false, progress: null, behindBase: false,
@@ -13,6 +13,7 @@ function render(over: Partial<TicketDto>, now = 100_000, agentSinceMs: number | 
   f.componentRef.setInput('now', now);
   f.componentRef.setInput('maxRetries', 3);
   f.componentRef.setInput('agentSinceMs', agentSinceMs);
+  if (planning) f.componentRef.setInput('planning', true);
   f.detectChanges();
   return f.nativeElement as HTMLElement;
 }
@@ -175,5 +176,21 @@ describe('TicketCardComponent naming', () => {
   it('shows the title once named', () => {
     const el = render({ title: 'First line', naming: false, state: 'backlog' });
     expect(el.querySelector('.title')!.textContent).toBe('First line');
+  });
+});
+
+describe('TicketCardComponent planning', () => {
+  it('planning_card_is_dashed_with_claude_mark', () => {
+    const el = render({ state: 'backlog', agentId: null, proposed: true }, 100_000, null, true);
+    expect(el.classList).toContain('planning');
+    expect(el.querySelector('hmx-claude-mark')).not.toBeNull();
+    expect(el.textContent).toContain('Planning');
+  });
+
+  it('agent_draft_keeps_draft_label', () => {
+    const el = render({ state: 'backlog', agentId: null, proposed: true });
+    expect(el.classList).not.toContain('planning');
+    expect(el.querySelector('hmx-claude-mark')).toBeNull();
+    expect(el.textContent).toContain('Draft');
   });
 });

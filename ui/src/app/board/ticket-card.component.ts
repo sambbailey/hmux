@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { TicketDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
+import { ClaudeMarkComponent } from '../claude-mark.component';
 
 /** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
 export function ticketDot(t: Pick<TicketDto, 'state'> & { subStatus?: string | null }): string {
@@ -27,13 +28,16 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
 @Component({
   selector: 'hmx-ticket-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '[class.blocked]': 'ticket().state === "blocked"' },
+  imports: [ClaudeMarkComponent],
+  host: { '[class.blocked]': 'ticket().state === "blocked"', '[class.planning]': 'planning()' },
   template: `
     <div class="top mono">
       @if (dot() === 'running' || dot() === 'needs_you') {
         <span class="dot" [attr.data-status]="dot()" aria-hidden="true"></span>
       }
+      @if (planning()) { <hmx-claude-mark [size]="12" /> }
       <span class="id">{{ label() }}</span>
+      @if (planning()) { <span class="meta plan">· Planning</span> }
       @if (isEpic()) {
         <span class="hmx-tag">EPIC</span>
         <span class="merged" title="Sub-tasks merged">{{ ticket().subtasksMerged ?? 0 }}/{{ ticket().subtaskIds?.length ?? 0 }}</span>
@@ -63,7 +67,7 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
       <div class="line">{{ s }}</div>
     } @else if (ticket().progress && ticket().state === 'in_progress') {
       <div class="line">{{ ticket().progress }}</div>
-    } @else if (tags(); as t) {
+    } @else if (!planning() && tags(); as t) {
       <div class="line tags">{{ t }}</div>
     }
   `,
@@ -74,6 +78,10 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
       transition: background 120ms var(--ease);
     }
     :host(:hover) { background: var(--hover); }
+    /* Being planned with Claude: an outline, not yet a solid card. */
+    :host(.planning) { background: transparent; border: 1px dashed var(--border); padding: 10px 12px; }
+    :host(.planning:hover) { background: var(--hover); }
+    .meta.plan { margin-left: -3px; }
     .top { display: flex; align-items: center; gap: 7px; min-height: 15px; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
     .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
     .dot[data-status='needs_you'] { background: var(--st-needs-you); }
@@ -92,6 +100,8 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
 })
 export class TicketCardComponent {
   readonly ticket = input.required<TicketDto>();
+  /** Claude is planning it (a planner is open and the plan isn't approved). */
+  readonly planning = input(false);
   /** Wall clock (ms), ticked by the board, for the running timer. */
   readonly now = input(0);
   /** The board's retry limit; null when unknown. */
