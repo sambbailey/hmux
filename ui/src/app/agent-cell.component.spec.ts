@@ -12,6 +12,7 @@ class StubPane {
   fontSize = input(13);
   theme = input('dark');
   active = input(true);
+  voice = input(false);
   focus = vi.fn();
 }
 
@@ -67,6 +68,15 @@ describe('AgentCellComponent', () => {
     f.componentInstance.focusCell.subscribe(spy);
     (f.nativeElement as HTMLElement).dispatchEvent(new Event('pointerdown', { bubbles: true }));
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows dictation in a plain terminal, not in Claude Code (it has /voice)', () => {
+    const pane = (a: Record<string, unknown>) => render(a).debugElement.query((d) => d.name === 'hmx-terminal-pane').componentInstance as StubPane;
+    expect(pane({ kind: 'shell' }).voice()).toBe(true);
+    TestBed.resetTestingModule();
+    expect(pane({ kind: 'shell', claudeActive: true }).voice()).toBe(false);
+    TestBed.resetTestingModule();
+    expect(pane({ kind: 'claude' }).voice()).toBe(false);
   });
 
   it('focus() delegates to the terminal pane', () => {

@@ -37,6 +37,8 @@ import { buildView } from './transcript-view';
 import { BgTasks, bgEnds } from './bg-tasks';
 import { BRIEF_PROMPT } from './handoff';
 import { BRAND_ICONS } from './brand-icons';
+import { VoiceService } from './voice.service';
+import { isVoiceHotkey, joinVoiceText, spliceDraft } from './voice';
 
 
 /** How long one spinner verb stays up. */
@@ -265,7 +267,7 @@ export class ChatDrafts {
           [attr.aria-controls]="menuShown() ? 'hmx-slash-list' : null"
           [attr.aria-activedescendant]="menuShown() ? (menu()?.activeDomId() ?? null) : null"
           (input)="onInput($event)"
-          (keyup)="syncCaret()"
+          (keyup)="onKeyup($event)"
           (click)="syncCaret()"
           (keydown)="onKeydown($event)"
           (paste)="onPaste($event)"
@@ -655,7 +657,16 @@ export class ChatPaneComponent implements OnInit {
 
   private initialised = false;
 
+  /** Dictation into the box: where this session's text sits in the draft. */
+  private readonly voice = inject(VoiceService);
+  private voiceAt = 0;
+  private voiceLen = 0;
+  private voicing = false;
+  /** The user typed mid-dictation: leave their edit alone until it ends. */
+  private voiceDetached = false;
+
   constructor() {
+    this.initVoice();
     // ⌘K Model… / Effort… / Mode… for this tab: open the picker once the palette has closed.
     const shortcuts = inject(PickerShortcuts);
     const injector = inject(Injector);
@@ -837,7 +848,74 @@ export class ChatPaneComponent implements OnInit {
     }
   }
 
+  private mineVoice(): boolean {
+    return this.voice.phase() !== 'idle' && this.voice.ownerId() === this.agent().id;
+  }
+
+  /** Live text streams into the draft at the caret; Esc takes it back out. */
+  private initVoice(): void {
+    // Switching away from the tab ends its dictation (the text is kept).
+    effect(() => {
+      if (!this.active() && untracked(() => this.mineVoice())) this.voice.stop();
+    });
+    effect(() => {
+      const mine = this.mineVoice();
+      const text = joinVoiceText(this.voice.settled(), this.voice.volatile());
+      untracked(() => {
+        if (!mine) {
+          this.voicing = this.voiceDetached = false;
+          return;
+        }
+        if (!this.voiceDetached && (text || this.voicing)) this.applyVoice(text);
+      });
+    });
+    const offFinal = this.voice.onFinal((owner, text) => {
+      if (owner !== this.agent().id) return;
+      if (!this.voiceDetached) this.applyVoice(text);
+      this.voicing = this.voiceDetached = false;
+    });
+    const offCancel = this.voice.onCancel((owner) => {
+      if (owner !== this.agent().id) return;
+      if (!this.voiceDetached) this.applyVoice('');
+      this.voicing = this.voiceDetached = false;
+    });
+    this.destroyRef.onDestroy(() => {
+      offFinal();
+      offCancel();
+    });
+  }
+
+  private applyVoice(text: string): void {
+    if (!this.voicing) {
+      const el = this.field()?.nativeElement;
+      this.voiceAt = Math.min(el?.selectionStart ?? this.draft().length, this.draft().length);
+      this.voiceLen = 0;
+      this.voicing = true;
+    }
+    const r = spliceDraft(this.draft(), this.voiceAt, this.voiceLen, text);
+    this.voiceLen = r.len;
+    const end = this.voiceAt + r.len;
+    this.draft.set(r.draft);
+    this.drafts.set(this.agent().id, r.draft);
+    this.caret.set(end);
+    const el = this.field()?.nativeElement;
+    if (el) {
+      el.value = r.draft;
+      el.setSelectionRange(end, end);
+    }
+    this.resize();
+  }
+
+  protected onKeyup(e: KeyboardEvent): void {
+    if ((e.code === 'Space' || e.key === 'Alt') && this.mineVoice()) this.voice.stop();
+    this.syncCaret();
+  }
+
   protected onInput(e: Event): void {
+    if (this.voicing && this.mineVoice()) {
+      this.voiceDetached = true;
+      this.voice.stop();
+    }
     const v = (e.target as HTMLTextAreaElement).value;
     this.draft.set(v);
     this.drafts.set(this.agent().id, v);
@@ -952,6 +1030,17 @@ export class ChatPaneComponent implements OnInit {
   }
 
   protected onKeydown(e: KeyboardEvent): void {
+    if (isVoiceHotkey(e)) {
+      // ⌥Space would type a non-breaking space; hold it to dictate instead.
+      e.preventDefault();
+      if (!e.repeat) void this.voice.start(this.agent().id);
+      return;
+    }
+    if (e.key === 'Escape' && this.mineVoice()) {
+      e.preventDefault();
+      this.voice.cancel();
+      return;
+    }
     // ⇧Tab in the box cycles the mode (Manual, Accept edits, Plan), as in Claude Code.
     if (e.key === 'Tab' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.isComposing && !this.menuShown()) {
       e.preventDefault();

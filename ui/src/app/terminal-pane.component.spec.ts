@@ -40,6 +40,8 @@ import { PaneClipboard } from './clipboard';
 import { PaneLoading } from './pane-loading.service';
 import { TerminalPaneComponent, quietTextInput } from './terminal-pane.component';
 import { PANE_BG, TERMINAL_THEMES } from './terminal-themes';
+import { VoiceService } from './voice.service';
+import { fakeVoice } from './voice.testing';
 
 const TERMINAL_THEME = TERMINAL_THEMES.dark as Record<string, string> & {
   background: string; foreground: string; yellow: string; red: string; green: string; blue: string; brightBlack: string;
@@ -630,5 +632,87 @@ describe('TerminalPaneComponent', () => {
     expect(h('c;?')).toBe(true);
     expect(clip.writeText).not.toHaveBeenCalled();
     expect(api.writePane).not.toHaveBeenCalled();
+  });
+
+  describe('dictation', () => {
+    const alt = (type: 'keydown' | 'keyup', o: KeyboardEventInit = {}) =>
+      new KeyboardEvent(type, { code: 'Space', key: ' ', altKey: true, cancelable: true, ...o });
+
+    async function rig(voiceOk = true) {
+      const v = await fakeVoice();
+      TestBed.overrideProvider(VoiceService, { useValue: v.voice });
+      const f = TestBed.createComponent(TerminalPaneComponent);
+      f.componentRef.setInput('agentId', 'a1');
+      f.componentRef.setInput('voice', voiceOk);
+      f.detectChanges();
+      return { f, ...v, el: f.nativeElement as HTMLElement };
+    }
+
+    it('⌥Space in an eligible terminal starts a pane session and xterm never sees the key', async () => {
+      const { voice } = await rig();
+      const down = alt('keydown');
+      expect(keyHandler()(down)).toBe(false);
+      expect(down.defaultPrevented).toBe(true);
+      expect(voice.ownerId()).toBe('a1');
+      expect(voice.target()).toBe('pane');
+    });
+
+    it('a Claude Code terminal keeps ⌥Space for itself', async () => {
+      const { voice } = await rig(false);
+      expect(keyHandler()(alt('keydown'))).toBe(true);
+      expect(voice.phase()).toBe('idle');
+    });
+
+    it('repeats are swallowed; release stops', async () => {
+      const { api } = await rig();
+      keyHandler()(alt('keydown'));
+      expect(keyHandler()(alt('keydown', { repeat: true }))).toBe(false);
+      await Promise.resolve();
+      expect(keyHandler()(alt('keyup', { altKey: false }))).toBe(false);
+      expect(api.calls).toEqual(['start', 'stop']);
+    });
+
+    it('shows live text in the bar, settled and still-changing apart, and never types partials', async () => {
+      const { f, api, el } = await rig();
+      keyHandler()(alt('keydown'));
+      await Promise.resolve();
+      api.emit({ t: 'text', settled: 'refactor the parser', volatile: 'to return' });
+      f.detectChanges();
+      expect(el.querySelector('hmx-voice-bar .settled')!.textContent).toBe('refactor the parser');
+      expect(el.querySelector('hmx-voice-bar .volatile')!.textContent!.trim()).toBe('to return');
+      expect(api.writes).toEqual([]);
+    });
+
+    it('final goes to owner pane after tab switch', async () => {
+      const { f, api, voice } = await rig();
+      keyHandler()(alt('keydown'));
+      await Promise.resolve();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 1000);
+      api.emit({ t: 'text', settled: 'ls the dir', volatile: '' });
+      f.componentRef.setInput('active', false);
+      f.detectChanges();
+      expect(voice.phase()).toBe('stopping');
+      f.destroy();
+      api.emit({ t: 'ended' });
+      vi.useRealTimers();
+      expect(api.writes).toEqual([['a1', 'ls the dir']]);
+    });
+
+    it('Esc cancels: nothing is typed', async () => {
+      const { api } = await rig();
+      keyHandler()(alt('keydown'));
+      await Promise.resolve();
+      api.emit({ t: 'text', settled: 'oops', volatile: '' });
+      expect(keyHandler()(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))).toBe(false);
+      api.emit({ t: 'ended' });
+      expect(api.calls).toContain('cancel');
+      expect(api.writes).toEqual([]);
+    });
+
+    it('no bar when nothing is recording', async () => {
+      const { el } = await rig();
+      expect(el.querySelector('hmx-voice-bar')).toBeNull();
+    });
   });
 });

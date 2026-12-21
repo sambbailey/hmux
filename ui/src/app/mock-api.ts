@@ -3,6 +3,7 @@
  * canned data (`ng serve`, then open `/?mock=1`). Selected by api.provider.ts;
  * never active inside Tauri.
  */
+import type { VoiceEvent } from './voice';
 import type {
   AcpBlocksEvent,
   CommandsDto,
@@ -1448,6 +1449,38 @@ export class MockHmuxApi implements Api {
   }
   onSettingsChanged(cb: (e: SettingsDto) => void): Promise<Unlisten> {
     return this.on('settings-changed', cb);
+  }
+  /** Dictation: a scripted engine that "hears" a fixed sentence word by word. */
+  private voiceTimer: ReturnType<typeof setInterval> | null = null;
+  private voiceWords = 0;
+  async voiceStatus(): Promise<{ supported: boolean }> {
+    return { supported: true };
+  }
+  async voiceStart(): Promise<void> {
+    const words = 'add a test for the retry path that mocks the network failure'.split(' ');
+    this.voiceWords = 0;
+    this.voiceTimer = setInterval(() => {
+      this.voiceWords = Math.min(words.length, this.voiceWords + 1);
+      const n = this.voiceWords;
+      this.emit('voice:event', { t: 'level', rms: 0.2 + 0.6 * Math.random() });
+      this.emit('voice:event', { t: 'text', settled: words.slice(0, Math.max(0, n - 2)).join(' '), volatile: words.slice(Math.max(0, n - 2), n).join(' ') });
+    }, 250);
+  }
+  async voiceStop(): Promise<void> {
+    this.endVoice(true);
+  }
+  async voiceCancel(): Promise<void> {
+    this.endVoice(false);
+  }
+  private endVoice(keep: boolean): void {
+    if (this.voiceTimer) clearInterval(this.voiceTimer);
+    this.voiceTimer = null;
+    const words = 'add a test for the retry path that mocks the network failure'.split(' ');
+    if (keep) this.emit('voice:event', { t: 'text', settled: words.slice(0, this.voiceWords).join(' '), volatile: '' });
+    this.emit('voice:event', { t: 'ended' });
+  }
+  onVoiceEvent(cb: (e: VoiceEvent) => void): Promise<Unlisten> {
+    return this.on('voice:event', cb);
   }
   onAgentRemoved(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on('agent-removed', cb);

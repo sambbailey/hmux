@@ -26,6 +26,11 @@ mod tests {
         "show_banner",
         // Settings › Sound preview: plays on the machine you are at.
         "preview_alert_sound",
+        // Dictation: the mic is on the machine you are at.
+        "voice_status",
+        "voice_start",
+        "voice_stop",
+        "voice_cancel",
         // The tunnel and keychain live on this machine.
         "remotes_list",
         "remote_add",
@@ -67,6 +72,7 @@ mod tests {
             include_str!("clipboard.rs"),
             include_str!("updater.rs"),
             include_str!("remote_cmds.rs"),
+            include_str!("voice/mod.rs"),
         ] {
             names.extend(command_names(src));
         }
@@ -98,7 +104,12 @@ mod tests {
     }
 
     /// Events only the desktop app raises (window, updater, banner clicks).
-    const APP_ONLY_EVENTS: &[&str] = &["focus-agent", "open-ticket", "update-available"];
+    const APP_ONLY_EVENTS: &[&str] = &[
+        "focus-agent",
+        "open-ticket",
+        "update-available",
+        "voice:event",
+    ];
 
     fn rust_sources(dir: &std::path::Path, out: &mut String) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {

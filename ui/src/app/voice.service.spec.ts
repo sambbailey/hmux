@@ -1,0 +1,245 @@
+import { VoiceApi, VoiceService } from './voice.service';
+import { VoiceEvent } from './voice';
+
+class FakeApi implements VoiceApi {
+  calls: string[] = [];
+  cb: ((e: VoiceEvent) => void) | null = null;
+  supported = true;
+  async voiceStatus() {
+    return { supported: this.supported };
+  }
+  async voiceStart(lang?: string) {
+    this.calls.push('start:' + (lang ?? ''));
+  }
+  async voiceStop() {
+    this.calls.push('stop');
+  }
+  async voiceCancel() {
+    this.calls.push('cancel');
+  }
+  async onVoiceEvent(cb: (e: VoiceEvent) => void) {
+    this.cb = cb;
+    return () => (this.cb = null);
+  }
+  writes: [string, string][] = [];
+  async writePane(id: string, data: string) {
+    this.writes.push([id, data]);
+  }
+  emit(e: VoiceEvent) {
+    this.cb!(e);
+  }
+}
+
+async function setup() {
+  const api = new FakeApi();
+  const win = new EventTarget();
+  const v = new VoiceService(api, win);
+  await v.ready;
+  const finals: [string, string][] = [];
+  const cancels: string[] = [];
+  v.onFinal((id, t) => finals.push([id, t]));
+  v.onCancel((id) => cancels.push(id));
+  return { api, win, v, finals, cancels };
+}
+
+const text = (settled: string, volatile = ''): VoiceEvent => ({ t: 'text', settled, volatile });
+
+describe('VoiceService', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('reports support from the engine', async () => {
+    const { v } = await setup();
+    expect(v.supported()).toBe(true);
+  });
+
+  it('an engine that cannot report status counts as unsupported, and start is a no-op', async () => {
+    const api = {} as VoiceApi;
+    const v = new VoiceService(api, new EventTarget());
+    await v.ready;
+    expect(v.supported()).toBe(false);
+    await v.start('a1');
+    expect(v.phase()).toBe('idle');
+  });
+
+  it('starts once, owned by the tab, passing the browser language', async () => {
+    const { api, v } = await setup();
+    await v.start('a1');
+    await v.start('a2');
+    expect(v.phase()).toBe('recording');
+    expect(v.ownerId()).toBe('a1');
+    expect(api.calls).toEqual(['start:' + navigator.language]);
+  });
+
+  it('tracks settled and volatile text and level', async () => {
+    const { api, v } = await setup();
+    await v.start('a1');
+    api.emit(text('hello', 'wor'));
+    api.emit({ t: 'level', rms: 0.4 });
+    expect(v.settled()).toBe('hello');
+    expect(v.volatile()).toBe('wor');
+    expect(v.level()).toBe(0.4);
+  });
+
+  it('stop then ended delivers the final text once and goes idle', async () => {
+    const { api, v, finals } = await setup();
+    await v.start('a1');
+    vi.advanceTimersByTime(1000);
+    api.emit(text('hello', 'world'));
+    v.stop();
+    expect(v.phase()).toBe('stopping');
+    api.emit(text('hello world'));
+    api.emit({ t: 'ended' });
+    expect(api.calls).toContain('stop');
+    expect(finals).toEqual([['a1', 'hello world']]);
+    expect(v.phase()).toBe('idle');
+    expect(v.ownerId()).toBeNull();
+  });
+
+  it('cancel discards: no final, cancel hook fires', async () => {
+    const { api, v, finals, cancels } = await setup();
+    await v.start('a1');
+    api.emit(text('oops'));
+    v.cancel();
+    api.emit({ t: 'ended' });
+    expect(api.calls).toContain('cancel');
+    expect(finals).toEqual([]);
+    expect(cancels).toEqual(['a1']);
+    expect(v.phase()).toBe('idle');
+  });
+
+  it('cancel clears the text and ignores late text from the engine', async () => {
+    const { api, v } = await setup();
+    await v.start('a1');
+    api.emit(text('oops'));
+    v.cancel();
+    expect(v.settled()).toBe('');
+    api.emit(text('oops more'));
+    expect(v.settled()).toBe('');
+  });
+
+  it('a pane session types the final text into its own pane, once, with no newline', async () => {
+    const { api, v } = await setup();
+    await v.start('t1', 'pane');
+    vi.advanceTimersByTime(1000);
+    api.emit(text('ls the', 'dir'));
+    expect(api.writes).toEqual([]);
+    v.stop();
+    api.emit(text('ls the dir'));
+    api.emit({ t: 'ended' });
+    expect(api.writes).toEqual([['t1', 'ls the dir']]);
+  });
+
+  it('empty final writes nothing', async () => {
+    const { api, v } = await setup();
+    await v.start('t1', 'pane');
+    vi.advanceTimersByTime(1000);
+    v.stop();
+    api.emit(text(''));
+    api.emit({ t: 'ended' });
+    expect(api.writes).toEqual([]);
+  });
+
+  it('a composer session never writes to a pane', async () => {
+    const { api, v } = await setup();
+    await v.start('a1');
+    api.emit(text('hello'));
+    v.stop();
+    api.emit({ t: 'ended' });
+    expect(api.writes).toEqual([]);
+  });
+
+  it('an engine that never ends after stop is given up on, keeping the text', async () => {
+    const { api, v, finals } = await setup();
+    await v.start('a1');
+    vi.advanceTimersByTime(1000);
+    api.emit(text('kept'));
+    v.stop();
+    vi.advanceTimersByTime(4999);
+    expect(v.phase()).toBe('stopping');
+    vi.advanceTimersByTime(1);
+    expect(v.phase()).toBe('idle');
+    expect(finals).toEqual([['a1', 'kept']]);
+    api.emit({ t: 'ended' });
+    expect(finals).toHaveLength(1);
+  });
+
+  it('blur stops recording', async () => {
+    const { api, win, v } = await setup();
+    await v.start('a1');
+    win.dispatchEvent(new Event('blur'));
+    expect(api.calls).toContain('stop');
+    expect(v.phase()).toBe('stopping');
+  });
+
+  it('stops after 120 s', async () => {
+    const { api, v } = await setup();
+    await v.start('a1');
+    vi.advanceTimersByTime(119_999);
+    expect(api.calls).not.toContain('stop');
+    vi.advanceTimersByTime(1);
+    expect(api.calls).toContain('stop');
+  });
+
+  it('counts elapsed time while recording', async () => {
+    const { v } = await setup();
+    await v.start('a1');
+    vi.advanceTimersByTime(4200);
+    expect(Math.floor(v.elapsedMs() / 1000)).toBe(4);
+  });
+
+  it('engine error ends session keeping text', async () => {
+    const { api, v, finals } = await setup();
+    await v.start('a1');
+    vi.advanceTimersByTime(1000);
+    api.emit(text('half a', 'sente'));
+    api.emit({ t: 'error', code: 'engine', msg: 'exited' });
+    api.emit({ t: 'ended' });
+    expect(finals).toEqual([['a1', 'half a sente']]);
+    expect(v.phase()).toBe('idle');
+  });
+
+  it('denied marks the mic blocked and ends', async () => {
+    const { api, v, finals } = await setup();
+    await v.start('a1');
+    api.emit({ t: 'error', code: 'denied', msg: 'no' });
+    api.emit({ t: 'ended' });
+    expect(v.blocked()).toBe(true);
+    expect(finals).toEqual([]);
+    expect(v.phase()).toBe('idle');
+  });
+
+  it('a new start clears blocked, so granting access in System Settings then retrying works', async () => {
+    const { api, v } = await setup();
+    await v.start('a1');
+    api.emit({ t: 'error', code: 'denied', msg: 'no' });
+    api.emit({ t: 'ended' });
+    await v.start('a1');
+    expect(v.blocked()).toBe(false);
+  });
+
+  it('a short press with no text leaves no trace', async () => {
+    const { api, v, finals } = await setup();
+    await v.start('a1');
+    vi.advanceTimersByTime(200);
+    v.stop();
+    api.emit({ t: 'ended' });
+    expect(finals).toEqual([]);
+  });
+
+  it('stop while idle does nothing', async () => {
+    const { api, v } = await setup();
+    v.stop();
+    v.cancel();
+    expect(api.calls).toEqual([]);
+  });
+
+  it('start failure returns to idle', async () => {
+    const { api, v } = await setup();
+    api.voiceStart = async () => {
+      throw 'busy';
+    };
+    await v.start('a1');
+    expect(v.phase()).toBe('idle');
+  });
+});

@@ -40,6 +40,17 @@ describe('HmuxApi', () => {
     ]);
   });
 
+  it('voice methods invoke the voice commands and listen to voice:event', async () => {
+    const api = new HmuxApi();
+    await api.voiceStatus();
+    await api.voiceStart('en-GB');
+    await api.voiceStop();
+    await api.voiceCancel();
+    expect(invoke.mock.calls).toEqual([['voice_status', {}], ['voice_start', { lang: 'en-GB' }], ['voice_stop', {}], ['voice_cancel', {}]]);
+    await api.onVoiceEvent(() => {});
+    expect(listen.mock.calls.at(-1)?.[0]).toBe('voice:event');
+  });
+
   it('createAgent invokes create_agent', async () => {
     await new HmuxApi().createAgent('w1', 'bob');
     expect(invoke).toHaveBeenCalledWith('create_agent', { workspaceId: 'w1', name: 'bob', kind: 'claude' });

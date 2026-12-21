@@ -5,10 +5,12 @@ import {
   ElementRef,
   OnDestroy,
   OnInit,
+  computed,
   effect,
   inject,
   input,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { Terminal } from '@xterm/xterm';
@@ -22,6 +24,9 @@ import { PaneClipboard, decodeOsc52, isCopyKey, isPasteKey } from './clipboard';
 import { PaneLoading } from './pane-loading.service';
 import { claimPaneFocus, releasePaneFocus } from './pane-focus';
 import { BoardConfirmStackComponent } from './board/board-confirm-stack.component';
+import { VoiceBarComponent } from './voice-bar.component';
+import { VoiceService } from './voice.service';
+import { isVoiceHotkey } from './voice';
 
 /** How long "Connecting…" stays after attach when the pane prints nothing. */
 const LOADING_MAX_MS = 1500;
@@ -48,7 +53,7 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
 
 @Component({
   selector: 'hmx-terminal-pane',
-  imports: [BoardConfirmStackComponent],
+  imports: [BoardConfirmStackComponent, VoiceBarComponent],
   template: `
     <div #host class="host"></div>
     @if (loading()) {
@@ -64,6 +69,9 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
       <div class="ended error">[could not attach: {{ e }}]</div>
     }
     <hmx-board-confirm-stack [agentId]="agentId()" />
+    @if (dictating()) {
+      <hmx-voice-bar />
+    }
   `,
   styles: [
     `
@@ -105,6 +113,10 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
    * and the last would win). Becoming true takes both.
    */
   readonly active = input(true);
+  /** Dictation allowed here (every terminal but a local Claude Code one, which has `/voice`). */
+  readonly voice = input(false);
+  private readonly voiceSvc = inject(VoiceService);
+  protected readonly dictating = computed(() => this.voiceSvc.phase() !== 'idle' && this.voiceSvc.ownerId() === this.agentId() && this.voiceSvc.target() === 'pane');
   readonly exited = signal(false);
   readonly error = signal<string | null>(null);
   /** True from creation until the pane shows something (first output, a failed
@@ -137,6 +149,10 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   private id = '';
 
   constructor() {
+    // Switching away from the tab ends its dictation (the text is kept).
+    effect(() => {
+      if (!this.active() && untracked(this.dictating)) this.voiceSvc.stop();
+    });
     // A cell gaining focus in a split group: take the keyboard and tell the
     // backend. The textarea may already hold DOM focus (the user clicked into
     // it while inactive), in which case no focus event fires again.
@@ -328,7 +344,29 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
    * copy, and swallows ⌘C when there is nothing to copy (no error beep); ⌘V pastes the clipboard via
    * term.paste() so bracketed paste reaches the app.
    */
+  /** Hold ⌥Space to dictate, release to type it, Esc to drop it. True = handled. */
+  private onVoiceKey(e: KeyboardEvent): boolean {
+    if (isVoiceHotkey(e)) {
+      e.preventDefault();
+      if (e.type === 'keydown' && !e.repeat) void this.voiceSvc.start(this.agentId(), 'pane');
+      else if (e.type === 'keyup') this.voiceSvc.stop();
+      return true;
+    }
+    if (!this.dictating()) return false;
+    if (e.type === 'keyup' && (e.code === 'Space' || e.key === 'Alt')) {
+      this.voiceSvc.stop();
+      return true;
+    }
+    if (e.type === 'keydown' && e.key === 'Escape') {
+      e.preventDefault();
+      this.voiceSvc.cancel();
+      return true;
+    }
+    return false;
+  }
+
   private onKey(e: KeyboardEvent): boolean {
+    if (this.voice() && this.onVoiceKey(e)) return false;
     const term = this.term;
     if (term && isCopyKey(e) && term.hasSelection()) {
       if (e.type === 'keydown') {

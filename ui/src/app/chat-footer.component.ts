@@ -7,6 +7,7 @@ import { canActOnCtx, ctxLevel } from './ctx';
 import { CLAUDE_TAB_MODES, plannedStart } from './settings';
 import { nextChoice, PickerCategory } from './picker-cycle';
 import { GaugeRingComponent } from './gauge-ring.component';
+import { VoicePillComponent } from './voice-pill.component';
 
 /** What a not-yet-started tab's pickers offer (the adapter's own lists arrive once it starts). */
 const START_CHOICES: Record<string, OptionChoice[]> = {
@@ -44,7 +45,7 @@ function loadResolved(): Partial<Record<'model' | 'effort', string>> {
 @Component({
   selector: 'hmx-chat-footer',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GaugeRingComponent, OptionPickerComponent],
+  imports: [GaugeRingComponent, OptionPickerComponent, VoicePillComponent],
   template: `
     <div class="left">
       @for (p of pickers(); track p.category) {
@@ -62,6 +63,7 @@ function loadResolved(): Partial<Record<'model' | 'effort', string>> {
         />
       }
     </div>
+    <span class="voice"><hmx-voice-pill [agentId]="agent().id" /></span>
     @if (pct() !== null) {
       @if (actionable()) {
         <span class="ctx-wrap">
@@ -91,6 +93,8 @@ function loadResolved(): Partial<Record<'model' | 'effort', string>> {
     :host { container-type: inline-size; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; margin-top: 6px; }
     .left { flex: 0 1 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
     .ctx, .ctx-wrap { flex: none; }
+    .voice { flex: none; display: flex; margin-left: auto; }
+    .voice ~ .ctx, .voice ~ .ctx-wrap { margin-left: 0; }
     @container (max-width: 420px) { .label { display: none; } }
     .ctx { margin-left: auto; gap: 6px; }
     .ctx-wrap { position: relative; margin-left: auto; display: flex; }

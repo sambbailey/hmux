@@ -36,7 +36,7 @@
   "bundle": {
     "active": true,
     "targets": ["app"],
-    "externalBin": ["binaries/hmux-hook", "binaries/hmux-cli", "binaries/claude-agent-acp"],
+    "externalBin": ["binaries/hmux-hook", "binaries/hmux-cli", "binaries/claude-agent-acp", "binaries/hmux-voice"],
     "resources": { "sounds/hmux-pop.wav": "hmux-pop.wav", "sounds/hmux-knock.wav": "hmux-knock.wav" },
     "macOS": { "entitlements": "entitlements.plist" },
     "icon": [

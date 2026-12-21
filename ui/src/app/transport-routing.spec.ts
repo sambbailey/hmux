@@ -166,6 +166,19 @@ describe('RoutingTransport', () => {
     expect(box.listeners.get('usage-changed') ?? []).toEqual([]);
   });
 
+  it('dictation is this machine only: voice events from a remote are dropped, voice calls go local', async () => {
+    const { local, box, r } = setup();
+    const voice = vi.fn();
+    await r.on('voice:event', voice);
+    box.emit('voice:event', 'theirs');
+    local.emit('voice:event', 'mine');
+    expect(voice.mock.calls.flat()).toEqual(['mine']);
+    await r.call('get_state');
+    await r.call('voice_start', { lang: 'en-US' });
+    expect(local.calls.at(-1)).toEqual(['voice_start', { lang: 'en-US' }]);
+    expect(box.calls.map((c) => c[0])).not.toContain('voice_start');
+  });
+
   it('a call that names a lead goes to the connection that owns the lead', async () => {
     const { local, box, r } = setup();
     await r.call('get_state');

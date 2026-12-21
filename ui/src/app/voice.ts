@@ -1,0 +1,54 @@
+/** Dictation helpers shared by the voice service, the mic pill and the voice bar. */
+
+import type { AgentDto } from './api.service';
+import { effectiveKind } from './status';
+
+/** One `voice:event` from the engine (see src-tauri/src/voice/protocol.rs). */
+export type VoiceEvent =
+  | { t: 'text'; settled: string; volatile: string }
+  | { t: 'level'; rms: number }
+  | { t: 'error'; code: 'denied' | 'unsupported' | 'engine'; msg: string }
+  | { t: 'ended' };
+
+type KeyLike = Pick<KeyboardEvent, 'code' | 'altKey' | 'metaKey' | 'ctrlKey'>;
+
+/** Hold ⌥Space to dictate. */
+export function isVoiceHotkey(e: KeyLike): boolean {
+  return e.code === 'Space' && e.altKey && !e.metaKey && !e.ctrlKey;
+}
+
+/** Every tab but Claude Code (a Claude Code tab, or a Terminal running `claude`), which has its own `/voice`. */
+export function isVoiceEligible(a: Pick<AgentDto, 'kind' | 'claudeActive'>): boolean {
+  return effectiveKind(a) !== 'claude';
+}
+
+/** Settled and still-changing text as one string. */
+export function joinVoiceText(settled: string, volatile: string): string {
+  return [settled.trim(), volatile.trim()].filter(Boolean).join(' ');
+}
+
+/**
+ * Puts `text` into `draft` at `at`, replacing the `prevLen` characters this
+ * session inserted there before. A space goes in front when the character
+ * before `at` is not whitespace. `len` is what now sits at `at`.
+ */
+export function spliceDraft(draft: string, at: number, prevLen: number, text: string): { draft: string; len: number } {
+  const before = draft.slice(0, at);
+  const after = draft.slice(at + prevLen);
+  const ins = text && before && !/\s$/.test(before) ? ' ' + text : text;
+  return { draft: before + ins + after, len: ins.length };
+}
+
+/** Elapsed ms as m:ss. */
+export function voiceClock(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** Shape of the five level bars: the middle one tallest. */
+const BAR_WEIGHTS = [0.45, 0.8, 1, 0.7, 0.5];
+
+/** Heights in px (3–14) of the five level bars for an input level 0–1. */
+export function voiceBars(level: number): number[] {
+  return BAR_WEIGHTS.map((w) => 3 + Math.round(11 * w * Math.max(0, Math.min(1, level))));
+}
