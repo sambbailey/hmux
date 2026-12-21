@@ -105,20 +105,60 @@ describe('ProjectMenuComponent', () => {
     expect(rows()[0].querySelector('.path')!.textContent).toBe('~/dev/w1');
     expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘1', '⌥⌘2', '⌥⌘3', '⌥⌘4']);
     expect(rows()[0].dataset['state']).toBe('needs_you');
-    expect(rows()[0].querySelector('.badge')!.textContent).toBe('2');
+    expect(rows()[0].querySelector('.status')!.textContent!.trim()).toBe('2 need you');
+    expect(rows()[0].querySelector('.status')!.classList).toContain('needs');
     expect(rows()[1].querySelector('.done')).toBeTruthy();
+    expect(rows()[1].querySelector('.status')!.textContent!.trim()).toBe('Done');
     expect(rows()[2].querySelector('.working')).toBeTruthy();
-    expect(rows()[3].querySelector('.badge, .done, .working')).toBeNull();
+    expect(rows()[2].querySelector('.status')!.textContent!.trim()).toBe('Running');
+    expect(rows()[3].querySelector('.status')).toBeNull();
     expect(rows()[0].getAttribute('aria-label')).toBe('Remux, 2 need you');
   });
 
-  it('marks the current project and starts the keyboard on it', async () => {
+  it('marks the current project in words and starts the keyboard on the most urgent', async () => {
     const { open, rows } = await setup();
     await open();
     expect(rows().map((r) => r.classList.contains('current'))).toEqual([false, true, false, false]);
     expect(rows()[1].getAttribute('aria-selected')).toBe('true');
-    expect(rows()[1].querySelector('.mark')).toBeTruthy();
+    expect(rows()[1].querySelector('.cur')!.textContent).toBe('current');
+    expect(rows()[0].classList).toContain('active');
+  });
+
+  it('starts the keyboard on the current project when none is active', async () => {
+    const { f, open, rows, host } = await setup();
+    host.wss.set([ws('w1', 'A', []), ws('w2', 'B', ['idle'])]);
+    f.detectChanges();
+    await open();
     expect(rows()[1].classList).toContain('active');
+  });
+
+  it('lists active projects first under Active, as ⌘K: needs you, done, running, newest first', async () => {
+    const { f, el, open, rows, host } = await setup();
+    const now = Date.now();
+    const at = (w: WorkspaceDto, ms: number): WorkspaceDto => ({ ...w, agents: w.agents.map((a) => ({ ...a, statusChangedMs: ms })) });
+    host.wss.set([
+      ws('q', 'Quiet', ['idle']),
+      at(ws('r', 'Run', ['running']), now - 1_000),
+      at(ws('d1', 'OldDone', ['done']), now - 20 * 60_000),
+      at(ws('d2', 'NewDone', ['done']), now - 2 * 60_000),
+      ws('n', 'Needs', ['needs_you', 'done']),
+    ]);
+    f.detectChanges();
+    await open();
+    expect(rows().map((r) => r.querySelector('.tile')!.textContent!.trim())).toEqual(['Ne', 'Ne', 'Ol', 'Ru', 'Qu']);
+    expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘5', '⌥⌘4', '⌥⌘3', '⌥⌘2', '⌥⌘1']);
+    expect(rows()[0].querySelector('.status')!.textContent!.trim()).toBe('1 needs you');
+    expect(rows()[1].querySelector('.status')!.textContent!.trim()).toBe('Done · 2m ago');
+    expect([...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.trim())).toEqual(['Active', 'Projects']);
+    expect(rows()[4].previousElementSibling!.textContent!.trim()).toBe('Projects');
+  });
+
+  it('keeps one Projects heading when nothing is active', async () => {
+    const { f, el, open, host } = await setup();
+    host.wss.set([ws('w1', 'A', []), ws('w2', 'B', ['idle'])]);
+    f.detectChanges();
+    await open();
+    expect([...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.trim())).toEqual(['Projects']);
   });
 
   it('click selects and closes', async () => {
@@ -134,8 +174,7 @@ describe('ProjectMenuComponent', () => {
     const { open, key, rows, el, host } = await setup();
     await open();
     await key('ArrowDown');
-    expect(rows()[2].classList).toContain('active');
-    await key('ArrowUp');
+    expect(rows()[1].classList).toContain('active');
     await key('ArrowUp');
     expect(rows()[0].classList).toContain('active');
     await key('ArrowUp'); // wraps to "Add project…"
@@ -145,7 +184,7 @@ describe('ProjectMenuComponent', () => {
     await open();
     await key('ArrowDown');
     await key('Enter');
-    expect(host.selected).toEqual(['w3']);
+    expect(host.selected).toEqual(['w2']);
   });
 
   it('Esc closes and returns focus to the trigger', async () => {
