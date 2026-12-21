@@ -1224,6 +1224,8 @@ export class MockHmuxApi implements Api {
     const a = ws?.agents.find((x) => x.id === agent.id);
     if (a) a.planOf = `T-${id}`;
     this.planners.set(key, agent.id);
+    // The real backend announces a planner with its planOf; tell the app now it has one.
+    this.emit('workspaces-changed', {});
     const tab = this.acpTab(agent.id);
     tab.blocks.push({ kind: 'prompt', text: `You are planning ticket T-${id} ("${t.title}") with the owner before any agent starts on it. You are read-only.` });
     tab.blocks.push({ kind: 'tool_use', id: 'p1', name: 'mcp__hmux__plan_ticket_get', arg: '', ts_ms: Date.now() } as never);
