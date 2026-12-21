@@ -101,12 +101,43 @@ describe('BacklogPageComponent', () => {
 
   it('solo edit saves through ticketUpdate', async () => {
     const { el, api, f } = await setup();
-    el.querySelector<HTMLElement>('.ttl')!.click();
+    el.querySelector<HTMLElement>('hmx-ticket-doc p.text')!.click();
     f.detectChanges();
-    const ta = el.querySelector<HTMLTextAreaElement>('textarea.ttl')!;
+    const ta = el.querySelector<HTMLTextAreaElement>('textarea.body')!;
     ta.value = 'New title';
     ta.dispatchEvent(new Event('input'));
     ta.dispatchEvent(new Event('blur'));
-    expect(api.ticketUpdate).toHaveBeenCalledWith('w1', 7, { title: 'New title' });
+    expect(api.ticketUpdate).toHaveBeenCalledWith('w1', 7, { description: 'New title' });
+  });
+
+  it('plan_bar_shows_draft_state_and_stage', async () => {
+    const { el } = await setup({ planAgent: 'pl1', t: ticket({ planStage: 'design', naming: true }) });
+    const bar = el.querySelector('hmx-ticket-bar')!;
+    expect(bar.querySelector('.tt.ph')?.textContent?.trim()).toBe('Naming…');
+    expect(bar.querySelector('.st')?.textContent).toContain('Draft');
+    expect(bar.querySelector('.dots')?.textContent).toContain('Design');
+    expect(bar.querySelectorAll('.dots i.on, .dots i.done').length).toBe(2);
+    expect(el.querySelector('hmx-ticket-doc .meta, hmx-ticket-doc .ttl')).toBeNull();
+  });
+
+  it('solo_bar_has_plan_and_delete_and_renames', async () => {
+    const { el, api, f } = await setup();
+    const acts = [...el.querySelectorAll('hmx-ticket-bar .acts button')].map((b) => b.textContent?.trim());
+    expect(acts).toEqual(['Delete', 'Plan with Claude']);
+    expect(el.querySelector('hmx-ticket-bar .st')?.textContent).toContain('Backlog');
+    el.querySelector<HTMLElement>('hmx-ticket-bar .tt')!.click();
+    f.detectChanges();
+    const input = el.querySelector<HTMLInputElement>('hmx-ticket-bar input.tt')!;
+    input.value = 'Renamed';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new Event('blur'));
+    expect(api.ticketUpdate).toHaveBeenCalledWith('w1', 7, { title: 'Renamed' });
+  });
+
+  it('proposed_solo_offers_mark_ready_and_reads_draft', async () => {
+    const { el } = await setup({ t: ticket({ proposed: true }) });
+    const acts = [...el.querySelectorAll('hmx-ticket-bar .acts button')].map((b) => b.textContent?.trim());
+    expect(acts).toContain('Mark ready');
+    expect(el.querySelector('hmx-ticket-bar .st')?.textContent).toContain('Draft');
   });
 });

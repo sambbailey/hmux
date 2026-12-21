@@ -4,7 +4,8 @@ import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
 import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
-import { TicketNavComponent, isTextField } from './ticket-nav.component';
+import { isTextField } from './ticket-nav.component';
+import { TicketBarComponent } from './ticket-bar.component';
 import { PlanStepsComponent } from './plan-steps.component';
 import { NeedsYouComponent } from './needs-you.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
@@ -159,24 +160,35 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [NeedsYouComponent, TicketNavComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
+  imports: [NeedsYouComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': '"page"' },
   template: `
-    <header class="head">
-      @if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }
-      <span class="id mono">T-{{ ticket().id }} · {{ label() }}</span>
-      <hmx-ticket-nav closeLabel="Close ticket" (closed)="closed.emit()" />
-    </header>
-    <div class="hero">
-      <h2 class="title">{{ ticket().title }}</h2>
-      @if (ticket().branch) {
+    <hmx-ticket-bar [label]="labelOf(ticket())" [title]="ticket().title" [state]="label()" [dot]="dot()" (closed)="closed.emit()">
+      @if (isBacklog() && !editing()) {
+        @if (ticket().proposed) {
+          <button type="button" class="hmx-gbtn" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
+        }
+        <button type="button" class="hmx-gbtn" [disabled]="busy()" (click)="startEdit()">Edit</button>
+      }
+      @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
+        <button type="button" class="hmx-gbtn" (click)="confirming.set('reset')">Reset</button>
+      }
+      @if (canDelete()) {
+        <button type="button" class="hmx-gbtn" (click)="confirming.set('delete')">Delete</button>
+      }
+      @if (isBacklog() && !editing()) {
+        <button type="button" class="hmx-gbtn primary" [disabled]="busy() || noSubtasks()" [attr.title]="noSubtasks() ? 'Add sub-tasks first' : null" (click)="start()">Start</button>
+      }
+    </hmx-ticket-bar>
+    @if (ticket().branch) {
+      <div class="hero">
         <div class="tabs" role="tablist" aria-label="Ticket sections">
           <button type="button" role="tab" class="tab" [attr.aria-selected]="tab() === 'overview'" (click)="tab.set('overview')">Overview</button>
           <button type="button" role="tab" class="tab" [attr.aria-selected]="tab() === 'commits'" (click)="tab.set('commits')">Commits</button>
         </div>
-      }
-    </div>
+      </div>
+    }
     <div class="cols">
     <div class="body main">
       @if (parent(); as p) {
@@ -346,23 +358,6 @@ export function stateLabel(state: string): string {
       @if (warnNoCheck()) {
         <div class="muted no-check">No check command: tests won't run automatically. Set one in board settings.</div>
       }
-    <footer class="foot rail-actions">
-      @if (isBacklog() && !editing()) {
-        <button type="button" class="btn primary" data-row="start" data-icon="▶" [disabled]="busy() || noSubtasks()" [attr.title]="noSubtasks() ? 'Add sub-tasks first' : null" (click)="start()">Start</button>
-      }
-      @if (isBacklog() && !editing()) {
-        @if (ticket().proposed) {
-          <button type="button" class="btn" data-row="ready" data-icon="✓" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
-        }
-        <button type="button" class="btn" data-row="edit" data-icon="✎" data-key="E" [disabled]="busy()" (click)="startEdit()">Edit</button>
-      }
-      @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
-        <button type="button" class="btn" data-row="reset" data-icon="↺" (click)="confirming.set('reset')">Reset</button>
-      }
-      @if (canDelete()) {
-        <button type="button" class="btn danger" data-row="delete" data-icon="×" data-key="⌘⌫" (click)="confirming.set('delete')">Delete</button>
-      }
-    </footer>
     </aside>
     </div>
     @if (confirming(); as c) {

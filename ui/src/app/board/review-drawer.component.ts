@@ -4,7 +4,8 @@ import { FileView, fileRows } from './file-rows';
 import { FileDiffsComponent } from './file-diffs.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
-import { TicketNavComponent, isTextField } from './ticket-nav.component';
+import { isTextField } from './ticket-nav.component';
+import { TicketBarComponent } from './ticket-bar.component';
 import { DRAWER_STYLES, checkSummary, errText, eventLine, isBusy } from './ticket-drawer.component';
 
 const REVIEW_EVENTS = ['review_pass', 'review_send_back', 'review_gave_up', 'reviewer_failed', 'review_raised'];
@@ -19,17 +20,24 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
  */
 @Component({
   selector: 'hmx-review-drawer',
-  imports: [TicketNavComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
+  imports: [TicketBarComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '[attr.data-layout]': '"page"' },
   template: `
-    <header class="head">
-      <span class="id mono">T-{{ ticket().id }} · Review</span>
-      <hmx-ticket-nav closeLabel="Close review" (closed)="closed.emit()" />
-    </header>
-    <div class="hero">
-      <h2 class="title">{{ ticket().title }}</h2>
-    </div>
+    <hmx-ticket-bar [label]="'T-' + ticket().id" [title]="ticket().title" state="Review" dot="done" (closed)="closed.emit()">
+      @if (ticket().agentId) {
+        <button type="button" class="hmx-gbtn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
+      }
+      @if (!isBusy(ticket())) {
+        <button type="button" class="hmx-gbtn" (click)="confirmingDelete.set(true)">Delete</button>
+      }
+      <button type="button" class="hmx-gbtn" [disabled]="!notes().trim() || busy() || isBusy(ticket())" (click)="sendBack()">Send back</button>
+      @if (conflicts().length) {
+        <button type="button" class="hmx-gbtn primary" [disabled]="busy() || isBusy(ticket())" (click)="rebase()">Rebase first</button>
+      } @else {
+        <button type="button" class="hmx-gbtn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">{{ ticket().parentId != null ? 'Approve' : 'Approve &amp; merge' }}</button>
+      }
+    </hmx-ticket-bar>
     <div class="cols">
     <div class="body main">
       @if (parent(); as p) {
@@ -130,25 +138,11 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
       @if (check(); as c) {
         <div class="field"><span class="fk">Checks</span><span class="fv" [class.bad]="c.timedOut || c.exitCode !== 0">{{ c.timedOut ? 'Timed out' : c.exitCode === 0 ? 'Passed' : 'Failed' }}</span></div>
       }
-    <footer class="foot rail-actions">
-      @if (ticket().agentId) {
-        <button type="button" class="btn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
-      }
       @if (conflicts().length) {
-        <span class="muted conflicts" [title]="conflicts().join('\n')">Conflicts with {{ ticket().baseBranch || 'the base branch' }}: {{ conflicts().join(', ') }}</span>
+        <div class="muted conflicts" [title]="conflicts().join('\n')">Conflicts with {{ ticket().baseBranch || 'the base branch' }}: {{ conflicts().join(', ') }}</div>
       } @else if (ticket().behindBase) {
-        <span class="muted">Behind the base branch; merged in on approve.</span>
+        <div class="muted">Behind the base branch; merged in on approve.</div>
       }
-      @if (conflicts().length) {
-        <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="rebase()">Rebase first</button>
-      } @else {
-        <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">{{ ticket().parentId != null ? 'Approve' : 'Approve &amp; merge' }}</button>
-      }
-      <button type="button" class="btn" [disabled]="!notes().trim() || busy() || isBusy(ticket())" (click)="sendBack()">Send back</button>
-      @if (!isBusy(ticket())) {
-        <button type="button" class="btn danger" (click)="confirmingDelete.set(true)">Delete</button>
-      }
-    </footer>
     </aside>
     </div>
     @if (confirmingDelete()) {

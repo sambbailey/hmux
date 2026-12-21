@@ -445,13 +445,13 @@ describe('TicketDrawerComponent', () => {
       expect(on.el.querySelector('.no-check')?.textContent).toContain(msg);
     });
 
-    it('warns for a running epic, above the footer buttons', async () => {
+    it('warns for a running epic in the side column', async () => {
       const on = await setup(epic({ state: 'in_progress', agentId: 'a1', subtaskIds: [3] }));
       on.f.componentRef.setInput('noCheckCommand', true);
       on.f.detectChanges();
       const line = on.el.querySelector('.no-check') as HTMLElement;
       expect(line).toBeTruthy();
-      expect(line.nextElementSibling?.classList.contains('foot')).toBe(true);
+      expect(line.closest('.rail')).not.toBeNull();
     });
 
     it('does not warn about a check command on a plain ticket', async () => {
@@ -503,9 +503,9 @@ describe('TicketDrawerComponent', () => {
       expect(labels(el)).toEqual(['Status']);
     });
 
-    it('the action buttons sit in the rail', async () => {
+    it('the action buttons sit in the top bar', async () => {
       const { el } = await setup(ticket({ state: 'backlog', branch: null, agentId: null }));
-      expect(el.querySelector('.rail .rail-actions')?.textContent).toContain('Start');
+      expect(el.querySelector('hmx-ticket-bar .acts')?.textContent).toContain('Start');
       expect(el.querySelector('.main')?.textContent).not.toContain('Start');
     });
   });
@@ -517,6 +517,17 @@ describe('TicketDrawerComponent', () => {
     TestBed.resetTestingModule();
     const started = await setup(ticket({ description: '' }));
     expect(started.el.querySelector('.desc-empty')).toBeNull();
+  });
+
+  it('drawer_uses_top_bar_with_actions', async () => {
+    const { el } = await setup(ticket({ state: 'in_progress', title: 'Zero-intervention tickets' }));
+    const bar = el.querySelector('hmx-ticket-bar')!;
+    expect(bar).not.toBeNull();
+    expect(bar.querySelector('.tt')?.textContent?.trim()).toBe('Zero-intervention tickets');
+    const acts = [...bar.querySelectorAll('.acts button')].map((b) => b.textContent?.trim());
+    expect(acts).toContain('Reset');
+    expect(acts).toContain('Delete');
+    expect(el.querySelector('.hero .title, .rail-actions')).toBeNull();
   });
 
   it('drawer_has_no_planning_chat_or_plan_button', async () => {

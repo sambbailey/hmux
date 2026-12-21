@@ -1,15 +1,10 @@
 import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
-import { PlanStage, TicketDto } from '../api.service';
-import { ClaudeMarkComponent } from '../claude-mark.component';
+import { TicketDto } from '../api.service';
 import { renderMarkdown } from '../markdown';
 import { PlanStepsComponent } from './plan-steps.component';
 
 export type TicketDocField = 'title' | 'description' | 'acceptance';
 export interface TicketDocEdit { field: TicketDocField; value: string }
-
-const STAGE: Record<PlanStage, { i: number; word: string }> = {
-  talk: { i: 0, word: 'Talk' }, design: { i: 1, word: 'Design' }, plan: { i: 2, word: 'Plan' }, approve: { i: 2, word: 'Plan' }, approved: { i: 2, word: 'Plan' },
-};
 
 /**
  * A Backlog ticket as a quiet document (planning-tab mock 2C and 4·M1). In
@@ -19,39 +14,9 @@ const STAGE: Record<PlanStage, { i: number; word: string }> = {
 @Component({
   selector: 'hmx-ticket-doc',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ClaudeMarkComponent, PlanStepsComponent],
+  imports: [PlanStepsComponent],
   host: { '[attr.data-mode]': 'mode()' },
   template: `
-    <div class="meta">
-      <span class="mono">T-{{ ticket().id }}</span><span>·</span><span>{{ mode() === 'plan' || ticket().proposed ? 'Draft' : 'Backlog' }}</span>
-      <span class="sp"></span>
-      @if (mode() === 'plan') {
-        <span class="dots" role="img" [attr.aria-label]="'Stage: ' + stage().word">
-          @for (n of [0, 1, 2]; track n) { <i [class.done]="n < stage().i" [class.on]="n === stage().i"></i> }
-          {{ stage().word }}
-        </span>
-      } @else {
-        <button type="button" class="hmx-pill plan" (click)="planWithClaude.emit()"><hmx-claude-mark [size]="12" />Plan with Claude</button>
-        <span class="more-wrap">
-          <button type="button" class="more" aria-label="More" [attr.aria-expanded]="menu()" (click)="menu.set(!menu())">⋯</button>
-          @if (menu()) {
-            <div class="hmx-pop menu" role="menu">
-              @if (ticket().proposed) { <button type="button" role="menuitem" (click)="menu.set(false); markReady.emit()">Mark ready</button> }
-              <button type="button" role="menuitem" class="danger" (click)="menu.set(false); remove.emit()">Delete</button>
-            </div>
-          }
-        </span>
-      }
-    </div>
-
-    @if (editing() === 'title') {
-      <textarea class="ttl" rows="1" [value]="draftText()" (input)="draftText.set($any($event.target).value)" (blur)="commit()" (keydown)="editKey($event)"></textarea>
-    } @else if (ticket().naming) {
-      <div class="ttl ph">Naming…</div>
-    } @else {
-      <div class="ttl" (click)="begin('title')">{{ ticket().title }}</div>
-    }
-
     @if (mode() === 'plan') {
       <section>
         <h4>Design</h4>
@@ -91,22 +56,6 @@ const STAGE: Record<PlanStage, { i: number; word: string }> = {
   `,
   styles: `
     :host { display: flex; flex-direction: column; gap: 18px; padding: 22px 26px; overflow-y: auto; min-height: 0; }
-    .meta { display: flex; align-items: center; gap: 8px; min-height: 26px; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
-    .sp { flex: 1; }
-    .dots { display: inline-flex; align-items: center; gap: 6px; }
-    .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--st-idle); }
-    .dots i.done { background: var(--text-2); }
-    .dots i.on { background: var(--text); }
-    .plan { gap: 6px; height: 26px; padding: 0 10px; font-size: calc(12px * var(--text-scale, 1)); }
-    .more-wrap { position: relative; }
-    .more { width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font-size: 14px; }
-    .more:hover { background: var(--hover); color: var(--text); }
-    .menu { position: absolute; right: 0; top: 30px; z-index: 5; display: flex; flex-direction: column; min-width: 140px; padding: 4px; }
-    .menu button { height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); text-align: left; font-size: calc(12.5px * var(--text-scale, 1)); }
-    .menu button:hover { background: var(--hover); color: var(--text); }
-    .menu .danger { color: var(--danger); }
-    .ttl { margin: 0; font-size: calc(20px * var(--text-scale, 1)); font-weight: 600; line-height: 1.3; color: var(--text); }
-    .ttl.ph { color: var(--text-3); font-weight: 500; }
     textarea { width: 100%; box-sizing: border-box; resize: none; border: 0; outline: 0; padding: 0; background: transparent; color: var(--text); font-family: inherit; }
     textarea.body { font-size: calc(13px * var(--text-scale, 1)); line-height: 1.45; }
     section h4 { margin: 0 0 6px; font-size: calc(11.5px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
@@ -138,16 +87,11 @@ export class TicketDocComponent {
 
   readonly approve = output<void>();
   readonly start = output<void>();
-  readonly planWithClaude = output<void>();
-  readonly markReady = output<void>();
-  readonly remove = output<void>();
   readonly openMock = output<void>();
   readonly edit = output<TicketDocEdit>();
 
-  protected readonly menu = signal(false);
   protected readonly editing = signal<TicketDocField | null>(null);
   protected readonly draftText = signal('');
-  protected readonly stage = computed(() => STAGE[this.ticket().planStage] ?? STAGE.talk);
   protected readonly designHtml = computed(() => renderMarkdown(this.ticket().design));
 
   /** Click to edit, in solo mode only: Claude owns the draft while planning. */
