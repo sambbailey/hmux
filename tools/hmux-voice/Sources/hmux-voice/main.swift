@@ -208,24 +208,41 @@ final class Session {
 
     nonisolated init() {}
 
+    /// Bumped by every start and end: a start still awaiting permission or a
+    /// model when its session was stopped (or replaced) must not open the mic.
+    private var gen = 0
+
     func start(lang: String) async {
-        guard !running else { return }
+        // A session still running is one the app gave up on: drop it silently.
+        if running { teardown() }
+        gen += 1
+        let my = gen
         running = true
         do {
             try await requestMic()
+            guard my == gen else { return }
             let rec = try await makeRecognizer(lang: lang)
+            guard my == gen else { rec.cancel(); return }
             rec.onText = { settled, volatile in
                 emit(["t": "text", "settled": settled, "volatile": volatile])
             }
             recognizer = rec
             try startAudio(feeding: rec)
         } catch VoiceError.denied(let m) {
-            fail("denied", m)
+            if my == gen { fail("denied", m) }
         } catch VoiceError.unsupported(let m) {
-            fail("unsupported", m)
+            if my == gen { fail("unsupported", m) }
         } catch {
-            fail("engine", "\(error)")
+            if my == gen { fail("engine", "\(error)") }
         }
+    }
+
+    private func teardown() {
+        stopAudio()
+        recognizer?.onText = nil
+        recognizer?.cancel()
+        recognizer = nil
+        running = false
     }
 
     func stop() async {
@@ -253,6 +270,7 @@ final class Session {
     private func end() {
         recognizer = nil
         running = false
+        gen += 1
         emit(["t": "ended"])
     }
 

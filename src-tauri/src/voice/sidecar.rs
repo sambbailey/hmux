@@ -126,9 +126,9 @@ impl SidecarEngine {
 
 impl VoiceEngine for SidecarEngine {
     fn start(&mut self, lang: &str, sink: Sink) -> Result<(), String> {
-        if self.sink.lock().unwrap().is_some() {
-            return Err("busy".to_string());
-        }
+        // A session still open here is one the UI gave up on (it never
+        // ended): the new one replaces it (the sidecar drops its old session
+        // silently on a new start).
         self.ensure_running()?;
         *self.sink.lock().unwrap() = Some(Arc::new(sink));
         let r = self.send(&VoiceCmd::Start {
@@ -241,6 +241,23 @@ done"#;
             wait_for(&got2, 2).first(),
             Some(VoiceEvent::Text { .. })
         ));
+    }
+
+    #[test]
+    fn a_new_start_replaces_a_session_that_never_ended() {
+        let d = tempfile::tempdir().unwrap();
+        // Ends only the second session.
+        let body = r#"n=0
+while read -r line; do
+  case "$line" in *start*) n=$((n+1)); if [ $n -ge 2 ]; then echo '{"t":"text","settled":"two","volatile":""}'; echo '{"t":"ended"}'; fi;; esac
+done"#;
+        let mut e = SidecarEngine::new(script(d.path(), body));
+        let (got1, sink1) = collect();
+        e.start("en-US", sink1).unwrap();
+        let (got2, sink2) = collect();
+        e.start("en-US", sink2).unwrap();
+        assert_eq!(wait_for(&got2, 2).len(), 2);
+        assert!(got1.lock().unwrap().is_empty());
     }
 
     #[test]

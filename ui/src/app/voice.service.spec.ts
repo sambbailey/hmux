@@ -149,6 +149,21 @@ describe('VoiceService', () => {
     expect(api.writes).toEqual([]);
   });
 
+  it('an engine that never ends after stop is given up on, keeping the text', async () => {
+    const { api, v, finals } = await setup();
+    await v.start('a1');
+    vi.advanceTimersByTime(1000);
+    api.emit(text('kept'));
+    v.stop();
+    vi.advanceTimersByTime(4999);
+    expect(v.phase()).toBe('stopping');
+    vi.advanceTimersByTime(1);
+    expect(v.phase()).toBe('idle');
+    expect(finals).toEqual([['a1', 'kept']]);
+    api.emit({ t: 'ended' });
+    expect(finals).toHaveLength(1);
+  });
+
   it('blur stops recording', async () => {
     const { api, win, v } = await setup();
     await v.start('a1');

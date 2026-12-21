@@ -20,6 +20,8 @@ export type VoicePhase = 'idle' | 'recording' | 'stopping';
 
 /** Longest dictation before it stops on its own. */
 const MAX_MS = 120_000;
+/** How long to wait for the engine to end after stop or cancel before giving up on it. */
+const END_GRACE_MS = 5_000;
 
 /**
  * One dictation session at a time, owned by the tab it started in. Text is
@@ -47,6 +49,7 @@ export class VoiceService {
   private startedAt = 0;
   private tick: ReturnType<typeof setInterval> | null = null;
   private maxTimer: ReturnType<typeof setTimeout> | null = null;
+  private endTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly api: VoiceApi,
@@ -95,6 +98,7 @@ export class VoiceService {
     if (this.phase() !== 'recording') return;
     this.phase.set('stopping');
     this.clearTimers();
+    this.endTimer = setTimeout(() => this.end(), END_GRACE_MS);
     void this.api.voiceStop().catch(() => this.end());
   }
 
@@ -106,6 +110,7 @@ export class VoiceService {
     this.settled.set('');
     this.volatile.set('');
     this.clearTimers();
+    this.endTimer = setTimeout(() => this.end(), END_GRACE_MS);
     for (const cb of this.cancels) cb(owner);
     void this.api.voiceCancel().catch(() => this.end());
   }
@@ -152,6 +157,7 @@ export class VoiceService {
   private clearTimers(): void {
     if (this.tick) clearInterval(this.tick);
     if (this.maxTimer) clearTimeout(this.maxTimer);
-    this.tick = this.maxTimer = null;
+    if (this.endTimer) clearTimeout(this.endTimer);
+    this.tick = this.maxTimer = this.endTimer = null;
   }
 }
