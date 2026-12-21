@@ -257,11 +257,8 @@
           </svg>
           @if (workspace()!.agents.length === 0) {
             <h2>No agents yet</h2>
-            <p>Start a Claude Code agent in {{ workspace()!.name }}.</p>
-            <div class="actions">
-              <button type="button" class="primary" (click)="newAgent()">New Agent</button>
-              <button type="button" class="secondary" (click)="newAgent('shell')">New Terminal</button>
-            </div>
+            <p>Start an agent in {{ workspace()!.name }}.</p>
+            <hmx-agent-kind-list class="start-list" (pick)="newAgent($event)" />
           } @else {
             <h2>No agent selected</h2>
             <p>Choose an agent tab above.</p>

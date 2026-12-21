@@ -1,6 +1,6 @@
 import { RemotesService } from './remotes.service';
 import { PickerShortcuts } from './picker-shortcuts.service';
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Component, input, output, signal } from '@angular/core';
 import { AppComponent, tildePath } from './app.component';
 import { AgentKind, HmuxApi, StateDto } from './api.service';
@@ -2108,13 +2108,28 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
-    it('empty_state_offers_a_terminal_too', async () => {
+    const emptyRow = (f: ComponentFixture<AppComponent>, label: string) =>
+      Array.from((f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('main .empty hmx-agent-kind-list .row')).find(
+        (r) => r.querySelector('.label')?.textContent === label,
+      )!;
+
+    it('empty_state_offers_every_agent_kind', async () => {
       const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created(kind));
       setup({ workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [] }] }, { createAgent });
       const f = await render();
-      (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('main .empty button.secondary')!.click();
+      emptyRow(f, 'Terminal').click();
       await settle(f);
       expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
+    });
+
+    it('empty_state_claude_row_starts_sdk_chat', async () => {
+      // A shell tab comes back: the mock API has no chat (ACP) stream to render one.
+      const createAgent = vi.fn(async (_w: string, _n?: string, _kind: AgentKind = 'claude') => created('shell'));
+      setup({ workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [] }] }, { createAgent });
+      const f = await render();
+      emptyRow(f, 'Claude').click();
+      await settle(f);
+      expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'acp');
     });
   });
 
@@ -3056,7 +3071,7 @@ describe('AppComponent', () => {
     expect(el.querySelector('.status-line .st')).toBeNull();
     expect(el.querySelector('.chrome button.new')).toBeTruthy();
     expect(rows(f).length).toBe(0);
-    (empty!.querySelector('button') as HTMLButtonElement).click();
+    (empty!.querySelectorAll('hmx-agent-kind-list .row')[1] as HTMLElement).click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'claude');
     expect(rows(f).length).toBe(1);
