@@ -226,6 +226,8 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Active tickets in the current project, for the board icon's badge. */
   private readonly boardCounter = inject(BoardCountService);
   protected readonly boardCount = this.boardCounter.count;
+  /** Changed files in the current project, for the git side-pane icon's badge. */
+  protected readonly gitChanged = computed(() => this.gitView.changed()[this.workspace()?.id ?? ''] ?? 0);
   private readonly ticketTabs = inject(TicketTabsService);
   /** The ticket tab on screen in this workspace, if any. */
   readonly ticketTabOpen = computed(() => {
@@ -477,6 +479,16 @@ export class AppComponent implements OnInit, OnDestroy {
     effect(() => {
       const ws = this.boardAvailable() ? (this.workspace()?.id ?? null) : null;
       untracked(() => this.boardCounter.watch(ws));
+    });
+    // The git icon's count stays live: agents change files as they work, so re-read git
+    // whenever one of this project's tabs changes status (the pill's 30 s poll is the backstop).
+    let gitSig = '';
+    effect(() => {
+      const sig = (this.workspace()?.agents ?? []).map((x) => `${x.id}:${x.status}`).join();
+      untracked(() => {
+        if (gitSig && sig !== gitSig && this.gitAvailable()) this.gitTick.update((n) => n + 1);
+        gitSig = sig;
+      });
     });
     // Landing on the home workspace takes the board with it (no board there).
     effect(() => {
@@ -1877,6 +1889,16 @@ export class AppComponent implements OnInit, OnDestroy {
   protected closeTicketTab(id: number): void {
     const ws = this.workspace()?.id;
     if (ws) this.ticketTabs.close(ws, id);
+  }
+
+  protected gitPaneTitle(): string {
+    const n = this.gitChanged();
+    return n ? `Git side pane (⇧⌘G) · ${n} changed file${n === 1 ? '' : 's'}` : 'Git side pane (⇧⌘G)';
+  }
+
+  protected gitPaneLabel(): string {
+    const n = this.gitChanged();
+    return n ? `Git side pane, ${n} changed file${n === 1 ? '' : 's'}` : 'Git side pane';
   }
 
   /** Board icon title and label, with the active ticket count when there is one. */

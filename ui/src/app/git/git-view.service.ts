@@ -35,7 +35,11 @@ export class GitViewService {
   }
   putStatus(ws: string, s: GitStatusDto | null): void {
     this.statusCache.set(ws, s);
+    const n = s?.files.length ?? 0;
+    if ((this.changed()[ws] ?? 0) !== n) this.changed.update((c) => ({ ...c, [ws]: n }));
   }
+  /** Changed-file count per workspace from the latest status, live for the side-pane icon's badge. */
+  readonly changed = signal<Record<string, number>>({});
   cachedLog(ws: string): GitLogDto | undefined {
     return this.logCache.get(ws);
   }
