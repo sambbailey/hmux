@@ -52,6 +52,29 @@ describe('paletteEntries', () => {
     expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'side-tabs', 'settings']);
   });
 
+  it('active_tabs_from_every_project_come_first_most_urgent_then_newest', () => {
+    const at = (id: string, status: string, ms: number) => ({ ...agent(id), status, statusChangedMs: ms }) as AgentDto;
+    const a = ws('a', [at('run1', 'running', 50), at('idle1', 'idle', 99), at('done1', 'done', 10)]);
+    const b = ws('b', [at('needs1', 'needs_you', 5), at('done2', 'done', 30), at('stop1', 'stopped', 99)]);
+    const rows = paletteEntries(state({ current: a, workspaces: [a, b] }), actions());
+    const active = rows.filter((e) => e.group === 'Active');
+    expect(active.map((e) => e.id)).toEqual(['agent:needs1', 'agent:done2', 'agent:done1', 'agent:run1']);
+    expect(active.map((e) => e.detail)).toEqual(['b', 'b', 'a', 'a']);
+    expect(active[0].tone).toBe('needs');
+    expect(active.slice(1).every((e) => e.tone === undefined)).toBe(true);
+    // Listed once: the rest stay under Agents.
+    expect(rows.filter((e) => e.group === 'Agents').map((e) => e.id)).toEqual(['agent:idle1', 'agent:stop1']);
+    expect(rows[0].id).toBe('agent:needs1');
+  });
+
+  it('a_needs_you_row_shows_why_when_known', () => {
+    const n = { ...agent('n1'), status: 'needs_you' } as AgentDto;
+    const w = ws('w', [n, { ...agent('n2'), status: 'needs_you' } as AgentDto]);
+    const rows = paletteEntries(state({ current: w, workspaces: [w], reason: (a) => (a.id === 'n1' ? 'Needs permission: Bash' : null) }), actions());
+    expect(rows.find((e) => e.id === 'agent:n1')!.hint).toBe('Needs permission: Bash');
+    expect(rows.find((e) => e.id === 'agent:n2')!.hint).toBe('status of n2');
+  });
+
   it('an_agent_row_shows_its_project_and_status_and_focuses_it', () => {
     const run = actions();
     const row = paletteEntries(state(), run).find((e) => e.id === 'agent:p1')!;

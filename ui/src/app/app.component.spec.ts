@@ -2349,6 +2349,29 @@ describe('AppComponent', () => {
     });
   });
 
+  it('command palette: a needs-you tab shows its latest reason, a finished one how long ago', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(10_000_000);
+    try {
+      const st: StateDto = {
+        selectedWorkspaceId: 'w1',
+        workspaces: [{ groups: [], id: 'w1', name: 'Remux', path: '/r', agents: [
+          { id: 'n1', name: 'notes', status: 'needs_you', statusChangedMs: 9_000_000 },
+          { id: 'd1', name: 'e2e', status: 'done', statusChangedMs: 10_000_000 - 120_000 },
+        ] }],
+      };
+      setup(st);
+      TestBed.inject(NotificationCenter).add({ kind: 'needs-you', title: 'Remux · notes', body: 'Needs permission: Bash', agentId: 'n1' });
+      const f = await render();
+      const hint = (id: string) => f.componentInstance.paletteItems().find((i) => i.id === id)!.hint;
+      expect(hint('agent:n1')).toBe('Needs permission: Bash');
+      expect(hint('agent:d1')).toBe('Done · 2m ago');
+      f.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('command palette: Model…, Effort… and Mode… ask the selected Claude tab to open its picker; absent for a terminal tab', async () => {
     const withAcp = { ...twoAgents, workspaces: [{ ...twoAgents.workspaces[0], agents: [...twoAgents.workspaces[0].agents, { id: 'c1', name: 'Claude', status: 'idle', kind: 'acp' as const }] }] };
     setup(withAcp, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [], onAcpConfig: async () => () => {}, onAcpConfigError: async () => () => {}, acpConfig: async () => [], onAcpQueue: async () => () => {}, onAcpNotice: async () => () => {}, acpQueue: async () => [], authStatus: async () => ({ loggedIn: true, email: null, orgName: null, plan: null }) });
@@ -3702,7 +3725,8 @@ describe('AppComponent', () => {
       expect(ev.defaultPrevented).toBe(true);
       const ids = f.componentInstance.paletteItems().map((i) => i.id);
       expect(ids).toEqual([
-        'agent:a1', 'agent:a2', 'agent:b1', 'agent:b2', 'ws:w1', 'ws:w2',
+        // Active tabs from every project first: needs you, done, running.
+        'agent:b1', 'agent:b2', 'agent:a2', 'agent:a1', 'ws:w1', 'ws:w2',
         'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
@@ -4184,8 +4208,10 @@ describe('AppComponent', () => {
         const running = f.componentInstance.workspaces().flatMap((w) => w.agents).filter((a) => a.status === 'running');
         expect(running.length).toBeGreaterThan(0);
         for (const a of running) expect(hints[a.id]).toBe('Running · 4:12');
-        const others = f.componentInstance.workspaces().flatMap((w) => w.agents).filter((a) => a.status !== 'running');
+        const others = f.componentInstance.workspaces().flatMap((w) => w.agents).filter((a) => a.status !== 'running' && a.status !== 'done');
         for (const a of others) expect(hints[a.id]).not.toContain('·');
+        // A finished one says how long ago instead.
+        expect(hints['a2']).toBe('Done · 4m ago');
       } finally {
         vi.useRealTimers();
       }

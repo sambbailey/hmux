@@ -10,6 +10,8 @@ export interface PaletteState {
   workspaces: WorkspaceDto[];
   /** An agent's status in words (with its running time). */
   status: (a: AgentDto) => string;
+  /** Why a needs-you agent is waiting ("Needs permission: Bash"), when known. */
+  reason?: (a: AgentDto) => string | null;
   /** The selected Claude tab's picker rows (Model…, Effort…, Mode…); none for other tabs. */
   pickers: PaletteEntry[];
   board: boolean;
@@ -40,23 +42,36 @@ export interface PaletteActions {
   addCommand(): void;
 }
 
+/** Active tabs, most urgent first: needs you, then just finished, then running. */
+const ACTIVE_RANK: Record<string, number> = { needs_you: 0, done: 1, running: 2 };
+
 /** Everything ⌘K can do: switch agent (any project), switch project, actions. */
 export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEntry[] {
   const cur = s.current;
   const list = s.workspaces;
   const ordered = [...list.filter((w) => w.id === cur?.id), ...list.filter((w) => w.id !== cur?.id)];
-  const agents: PaletteEntry[] = ordered.flatMap((w) =>
-    // A ticket's planning chat is reached through its ticket, not as an agent.
-    w.agents.filter((a) => !a.planOf).map((a) => ({
+  // A ticket's planning chat is reached through its ticket, not as an agent.
+  const all = ordered.flatMap((w) => w.agents.filter((a) => !a.planOf).map((a) => ({ w, a })));
+  const row = ({ w, a }: { w: WorkspaceDto; a: AgentDto }, group: 'Active' | 'Agents'): PaletteEntry => {
+    const why = a.status === 'needs_you' ? s.reason?.(a) : null;
+    return {
       id: `agent:${a.id}`,
-      group: 'Agents' as const,
+      group,
       label: a.name,
       detail: w.name,
-      hint: s.status(a),
+      hint: why || s.status(a),
+      ...(a.status === 'needs_you' ? { tone: 'needs' as const } : {}),
       agent: a,
       run: () => run.focusAgent(a.id),
-    })),
-  );
+    };
+  };
+  const isActive = (a: AgentDto) => a.status in ACTIVE_RANK;
+  // Every project's tabs that need you, just finished or are running; newest change first within each.
+  const active: PaletteEntry[] = all
+    .filter(({ a }) => isActive(a))
+    .sort((x, y) => ACTIVE_RANK[x.a.status] - ACTIVE_RANK[y.a.status] || (y.a.statusChangedMs ?? 0) - (x.a.statusChangedMs ?? 0))
+    .map((r) => row(r, 'Active'));
+  const agents: PaletteEntry[] = all.filter(({ a }) => !isActive(a)).map((r) => row(r, 'Agents'));
   const projects: PaletteEntry[] = list.map((w, i) => ({
     id: `ws:${w.id}`,
     group: 'Projects' as const,
@@ -104,5 +119,5 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
         ]
       : []),
   ];
-  return [...commands, ...agents, ...projects, ...actions];
+  return [...active, ...commands, ...agents, ...projects, ...actions];
 }

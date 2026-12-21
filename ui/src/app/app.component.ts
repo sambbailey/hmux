@@ -64,7 +64,7 @@ import { TicketTabsService } from './board/ticket-tabs.service';
 import { DEFAULT_SETTINGS, uiTextScale } from './settings';
 import { DEFAULT_PAIR, applyTheme, mirrorPair, mirrorTheme, readStoredPair, readStoredTheme, resolveTheme, systemPrefersDark, watchSystemDark, type ResolvedTheme, type ThemeId, type ThemePair } from './theme';
 import { NotificationsComponent } from './notifications.component';
-import { NotificationCenter } from './notifications.service';
+import { NotificationCenter, ago } from './notifications.service';
 import { Toasts, type AgentToast } from './toasts.service';
 import { WorkspaceStore } from './workspace-store';
 import { paletteEntries, type PaletteActions } from './palette-entries';
@@ -373,6 +373,7 @@ export class AppComponent implements OnInit, OnDestroy {
         current: this.workspace(),
         workspaces: this.workspaces(),
         status: (a) => this.paletteStatus(a),
+        reason: (a) => this.needsReason(a),
         pickers: this.pickerEntries(),
         board: this.boardAvailable(),
         usageHistory: this.settings().usageMeter,
@@ -716,9 +717,22 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Running time since the last status change ("4:12"), or null when unknown. */
   /** Palette status: a running Claude agent also shows how long it has been running, like its tab. */
+  /** A finished one says how long ago it finished ("Done · 2m ago"). */
   private paletteStatus(a: AgentDto): string {
+    if (a.status === 'done' && a.statusChangedMs != null) {
+      const t = ago(a.statusChangedMs, this.now());
+      return `${this.statusText(a)} · ${t === 'now' ? 'just now' : `${t} ago`}`;
+    }
     const t = this.isClaude(a) && a.status === 'running' ? this.elapsed(a) : null;
     return t ? `${this.statusText(a)} · ${t}` : this.statusText(a);
+  }
+
+  /** Why a needs-you tab is waiting: the newest needs-you alert for it ("Needs permission: Bash"). */
+  private needsReason(a: AgentDto): string | null {
+    // Only an alert from this wait: an older one may be about a question long answered.
+    const since = (a.statusChangedMs ?? 0) - 5_000;
+    const n = this.notifications.items().find((x) => x.kind === 'needs-you' && x.agentId === a.id && x.at >= since);
+    return n?.body || null;
   }
 
   elapsed(agent: AgentDto): string | null {

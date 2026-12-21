@@ -21,6 +21,8 @@ export interface PaletteEntry extends PaletteItem {
   tile?: { initials: string; colour: string };
   /** Leading glyph for actions. */
   icon?: 'plus' | 'terminal' | 'claude' | 'gear' | 'folder' | 'home';
+  /** `needs`: a needs-you tab; its hint (the reason) is in the needs-you colour. */
+  tone?: 'needs';
 }
 
 /** ⌘K: a centred modal with a fuzzy-filtered list. Enter runs, Esc closes, arrows move. */
@@ -100,7 +102,7 @@ export interface PaletteEntry extends PaletteItem {
                 <span class="detail">{{ it.detail }}</span>
               }
               @if (it.hint) {
-                <span class="hint hmx-cmd-hint" [class.mono]="isKey(it.hint)">{{ it.hint }}</span>
+                <span class="hint hmx-cmd-hint" [class.mono]="isKey(it.hint)" [class.needs]="it.tone === 'needs'">{{ it.hint }}</span>
               }
             </div>
           } @empty {
@@ -125,6 +127,7 @@ export interface PaletteEntry extends PaletteItem {
     .label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .detail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .none { padding: 18px 10px; color: var(--text-3); text-align: center; }
+    .hint.needs, .item.active .hint.needs { color: var(--st-needs-you); }
   `,
 })
 export class CommandPaletteComponent {
