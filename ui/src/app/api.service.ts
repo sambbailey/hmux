@@ -1,3 +1,4 @@
+import type { VoiceEvent } from './voice';
 import { Injectable } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -1402,6 +1403,23 @@ export class HmuxApi {
   }
   onSettingsChanged(cb: (e: SettingsDto) => void): Promise<Unlisten> {
     return this.on<SettingsDto>('settings-changed', cb);
+  }
+  /** Whether this machine can dictate (macOS with the hmux-voice sidecar). */
+  voiceStatus(): Promise<{ supported: boolean }> {
+    return this.t.call('voice_status', {});
+  }
+  /** Start dictation on this machine's mic; text arrives as `voice:event`. */
+  voiceStart(lang?: string): Promise<void> {
+    return this.t.call('voice_start', { lang });
+  }
+  voiceStop(): Promise<void> {
+    return this.t.call('voice_stop', {});
+  }
+  voiceCancel(): Promise<void> {
+    return this.t.call('voice_cancel', {});
+  }
+  onVoiceEvent(cb: (e: VoiceEvent) => void): Promise<Unlisten> {
+    return this.on<VoiceEvent>('voice:event', cb);
   }
   onAgentRemoved(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on<AgentIdEvent>('agent-removed', cb);

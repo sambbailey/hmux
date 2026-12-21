@@ -1,0 +1,142 @@
+import { inject, Injectable, signal } from '@angular/core';
+import { HmuxApi } from './api.service';
+import { joinVoiceText, VoiceEvent } from './voice';
+
+/** What the service needs from the backend (HmuxApi in the app, a fake in tests). */
+export interface VoiceApi {
+  voiceStatus(): Promise<{ supported: boolean }>;
+  voiceStart(lang?: string): Promise<void>;
+  voiceStop(): Promise<void>;
+  voiceCancel(): Promise<void>;
+  onVoiceEvent(cb: (e: VoiceEvent) => void): Promise<() => void>;
+}
+
+export type VoicePhase = 'idle' | 'recording' | 'stopping';
+
+/** Longest dictation before it stops on its own. */
+const MAX_MS = 120_000;
+
+/**
+ * One dictation session at a time, owned by the tab it started in. Text is
+ * handed to the owner through `onFinal` once the engine has ended; nothing
+ * here ever sends a message.
+ */
+@Injectable({ providedIn: 'root', useFactory: () => new VoiceService(inject(HmuxApi), window) })
+export class VoiceService {
+  readonly phase = signal<VoicePhase>('idle');
+  readonly ownerId = signal<string | null>(null);
+  readonly settled = signal('');
+  readonly volatile = signal('');
+  readonly level = signal(0);
+  readonly elapsedMs = signal(0);
+  readonly blocked = signal(false);
+  readonly supported = signal(false);
+  /** Resolves once support is known and events are subscribed. */
+  readonly ready: Promise<void>;
+
+  private finals: ((ownerId: string, text: string) => void)[] = [];
+  private cancels: ((ownerId: string) => void)[] = [];
+  private cancelled = false;
+  private startedAt = 0;
+  private tick: ReturnType<typeof setInterval> | null = null;
+  private maxTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private readonly api: VoiceApi,
+    win: EventTarget,
+  ) {
+    win.addEventListener('blur', () => this.stop());
+    this.ready = Promise.all([
+      api.voiceStatus().then(
+        (s) => this.supported.set(s.supported),
+        () => this.supported.set(false),
+      ),
+      api.onVoiceEvent((e) => this.onEvent(e)),
+    ]).then(() => undefined);
+  }
+
+  onFinal(cb: (ownerId: string, text: string) => void): () => void {
+    this.finals.push(cb);
+    return () => (this.finals = this.finals.filter((f) => f !== cb));
+  }
+
+  onCancel(cb: (ownerId: string) => void): () => void {
+    this.cancels.push(cb);
+    return () => (this.cancels = this.cancels.filter((f) => f !== cb));
+  }
+
+  async start(ownerId: string): Promise<void> {
+    if (this.phase() !== 'idle' || !this.supported()) return;
+    this.phase.set('recording');
+    this.ownerId.set(ownerId);
+    this.settled.set('');
+    this.volatile.set('');
+    this.level.set(0);
+    this.elapsedMs.set(0);
+    this.cancelled = false;
+    this.startedAt = Date.now();
+    this.tick = setInterval(() => this.elapsedMs.set(Date.now() - this.startedAt), 100);
+    this.maxTimer = setTimeout(() => this.stop(), MAX_MS);
+    try {
+      await this.api.voiceStart(navigator.language);
+    } catch {
+      this.reset();
+    }
+  }
+
+  stop(): void {
+    if (this.phase() !== 'recording') return;
+    this.phase.set('stopping');
+    this.clearTimers();
+    void this.api.voiceStop().catch(() => this.end());
+  }
+
+  cancel(): void {
+    const owner = this.ownerId();
+    if (this.phase() === 'idle' || owner === null) return;
+    this.cancelled = true;
+    this.phase.set('stopping');
+    this.clearTimers();
+    for (const cb of this.cancels) cb(owner);
+    void this.api.voiceCancel().catch(() => this.end());
+  }
+
+  private onEvent(e: VoiceEvent): void {
+    if (this.phase() === 'idle') return;
+    switch (e.t) {
+      case 'text':
+        this.settled.set(e.settled);
+        this.volatile.set(e.volatile);
+        break;
+      case 'level':
+        this.level.set(e.rms);
+        break;
+      case 'error':
+        if (e.code === 'denied') this.blocked.set(true);
+        break;
+      case 'ended':
+        this.end();
+        break;
+    }
+  }
+
+  private end(): void {
+    const owner = this.ownerId();
+    const text = joinVoiceText(this.settled(), this.volatile());
+    if (owner !== null && !this.cancelled && text) for (const cb of this.finals) cb(owner, text);
+    this.reset();
+  }
+
+  private reset(): void {
+    this.clearTimers();
+    this.phase.set('idle');
+    this.ownerId.set(null);
+    this.level.set(0);
+  }
+
+  private clearTimers(): void {
+    if (this.tick) clearInterval(this.tick);
+    if (this.maxTimer) clearTimeout(this.maxTimer);
+    this.tick = this.maxTimer = null;
+  }
+}

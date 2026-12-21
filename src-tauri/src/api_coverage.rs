@@ -104,7 +104,12 @@ mod tests {
     }
 
     /// Events only the desktop app raises (window, updater, banner clicks).
-    const APP_ONLY_EVENTS: &[&str] = &["focus-agent", "open-ticket", "update-available"];
+    const APP_ONLY_EVENTS: &[&str] = &[
+        "focus-agent",
+        "open-ticket",
+        "update-available",
+        "voice:event",
+    ];
 
     fn rust_sources(dir: &std::path::Path, out: &mut String) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
