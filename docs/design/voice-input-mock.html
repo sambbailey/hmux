@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · voice input layouts (mock)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --surface: #141417; --hairline: #1c1c20; --border: #232328;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85; --field-border: #3a3a40; --input-bg: #0a0a0b;
+  --pop-bg: #111113; --hover-strong: #26262b; --selected: #1a1a1e; --brand-claude: #c96f50;
+  --st-done: #45c46e; --danger: #ef6a6f; --focus-border: #5a5a63;
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.page { padding: 32px 40px 80px; display: flex; flex-direction: column; gap: 44px; }
+h1 { margin: 0; font-size: 20px; font-weight: 600; }
+h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; display: flex; gap: 10px; align-items: baseline; }
+h2 .l { font-family: var(--font-mono); color: var(--text-3); font-weight: 400; }
+.caption { color: var(--text-3); margin: 0 0 14px; max-width: 980px; }
+.caption b { color: var(--text-2); font-weight: 500; }
+.option { cursor: pointer; border-radius: 14px; padding: 16px; margin: -16px; transition: background 120ms var(--ease); }
+.option:hover { background: var(--sidebar-bg); }
+.option.selected { background: var(--selected); }
+.pair { display: flex; gap: 20px; }
+.stage { position: relative; height: 280px; width: 480px; border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; background: var(--pane-bg); display: flex; flex-direction: column; }
+.tabbar { height: 34px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-bottom: 1px solid var(--hairline); background: var(--sidebar-bg); }
+.tab { height: 24px; padding: 0 10px; border-radius: 8px; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
+.tab.on { background: var(--selected); color: var(--text); }
+.tab .mk { color: var(--brand-claude); }
+.chat { flex: 1; padding: 16px 20px; color: var(--text-2); font-size: 12.5px; }
+.chat p { margin: 0 0 8px; }
+.term { flex: 1; padding: 12px 16px; font: 12px/1.55 var(--font-mono); color: var(--text-2); background: var(--pane-bg); }
+.term .dim { color: var(--text-3); }
+.box { margin: 0 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--input-bg); padding: 10px 12px; min-height: 56px; font-size: 13px; color: var(--text-3); position: relative; }
+.box.live { border-color: var(--focus-border); }
+.box .typed { color: var(--text); }
+.box .partial { color: var(--text-3); }
+.caret { display: inline-block; width: 1.5px; height: 14px; background: var(--text); vertical-align: -2px; margin-left: 1px; }
+.footer { flex: none; display: flex; align-items: center; gap: 6px; min-height: 42px; padding: 0 16px; }
+.pill { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; font-size: 12px; line-height: 1; border: 1px solid var(--border); border-radius: 8px; color: var(--text-3); }
+.pill .name { color: var(--text); }
+.pill.rec { background: var(--hover-strong); color: var(--text); border-color: var(--field-border); }
+.grow { flex: 1; }
+.key { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); flex: none; }
+.wave { display: inline-flex; align-items: center; gap: 2px; height: 14px; }
+.wave i { display: block; width: 2px; border-radius: 1px; background: currentColor; }
+.mic { width: 12px; height: 12px; }
+.capsule { position: absolute; left: 50%; transform: translateX(-50%); bottom: 14px; display: flex; align-items: center; gap: 10px; padding: 0 14px; height: 34px; border-radius: 999px; background: var(--pop-bg); border: 1px solid var(--border); box-shadow: var(--shadow-pop); color: var(--text); font-size: 12px; white-space: nowrap; }
+.capsule .t { color: var(--text-2); max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.bar { position: absolute; left: 12px; right: 12px; bottom: 12px; border-radius: 10px; background: var(--pop-bg); border: 1px solid var(--border); box-shadow: var(--shadow-pop); padding: 10px 12px; display: flex; gap: 10px; align-items: flex-start; font-size: 12.5px; }
+.bar .txt { flex: 1; color: var(--text); }
+.bar .txt .partial { color: var(--text-3); }
+.bar .meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.lbl { font-size: 11px; color: var(--text-3); margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div>
+    <h1>Voice input: where does it show?</h1>
+    <p class="caption">Each option shows a <b>Claude (SDK) tab</b> on the left and a <b>terminal tab</b> (Codex, remote, etc.) on the right, both mid-dictation while you hold <span class="key">⌥Space</span>. Grey text is the live partial result; white text is final. Click an option to pick it.</p>
+  </div>
+
+  <!-- A -->
+  <div class="option" data-choice="a" onclick="toggleSelect(this)">
+    <h2><span class="l">A</span> Wispr-style floating capsule</h2>
+    <p class="caption">A small capsule floats at the bottom centre while you talk: red dot, waveform, timer. In SDK tabs words stream <b>straight into the message box</b>. In terminal tabs, the capsule grows to show the live text, which is typed into the pane on release. Same look everywhere.</p>
+    <div class="pair">
+      <div class="stage">
+        <div class="tabbar"><div class="tab on"><span class="mk">✻</span>Claude · api</div><div class="tab">codex</div></div>
+        <div class="chat"><p>Done. The handler now retries twice before failing.</p></div>
+        <div class="box live"><span class="typed">add a test for the retry path that</span> <span class="partial">mocks the network failure</span><span class="caret"></span></div>
+        <div class="footer"><div class="pill"><span class="name">Opus</span></div><div class="pill"><span class="name">High</span></div></div>
+        <div class="capsule" style="bottom: 56px"><span class="dot"></span><span class="wave"><i style="height:5px"></i><i style="height:11px"></i><i style="height:7px"></i><i style="height:13px"></i><i style="height:6px"></i><i style="height:9px"></i><i style="height:4px"></i></span><span class="key">0:04</span></div>
+      </div>
+      <div class="stage">
+        <div class="tabbar"><div class="tab">Claude · api</div><div class="tab on">codex</div></div>
+        <div class="term"><span class="dim">›</span> <span class="dim">█</span></div>
+        <div class="capsule"><span class="dot"></span><span class="wave"><i style="height:5px"></i><i style="height:11px"></i><i style="height:7px"></i><i style="height:13px"></i><i style="height:6px"></i></span><span class="t">refactor the parser to <span style="color:var(--text-3)">return results</span></span><span class="key">0:03</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- B -->
+  <div class="option" data-choice="b" onclick="toggleSelect(this)">
+    <h2><span class="l">B</span> Mic pill in the footer</h2>
+    <p class="caption">A mic pill sits in the SDK tab's footer next to Model / Effort. Recording flips it to a filled pill with waveform and timer; words stream into the box. <b>Terminal tabs</b> get a full-width bar above the pane bottom with the live text. Most "in place", least floating.</p>
+    <div class="pair">
+      <div class="stage">
+        <div class="tabbar"><div class="tab on"><span class="mk">✻</span>Claude · api</div><div class="tab">codex</div></div>
+        <div class="chat"><p>Done. The handler now retries twice before failing.</p></div>
+        <div class="box live"><span class="typed">add a test for the retry path that</span> <span class="partial">mocks the network failure</span><span class="caret"></span></div>
+        <div class="footer"><div class="pill"><span class="name">Opus</span></div><div class="pill"><span class="name">High</span></div><div class="grow"></div>
+          <div class="pill rec"><span class="dot"></span><span class="wave"><i style="height:5px"></i><i style="height:11px"></i><i style="height:7px"></i><i style="height:13px"></i><i style="height:6px"></i></span><span class="key" style="color:var(--text-2)">0:04</span></div>
+        </div>
+      </div>
+      <div class="stage">
+        <div class="tabbar"><div class="tab">Claude · api</div><div class="tab on">codex</div></div>
+        <div class="term"><span class="dim">›</span> <span class="dim">█</span></div>
+        <div class="bar"><span class="dot" style="margin-top:5px"></span><div class="txt">refactor the parser to <span class="partial">return results instead of throwing</span></div><div class="meta"><span class="wave" style="color:var(--text-2)"><i style="height:5px"></i><i style="height:11px"></i><i style="height:7px"></i><i style="height:13px"></i></span><span class="key">0:03</span></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- C -->
+  <div class="option" data-choice="c" onclick="toggleSelect(this)">
+    <h2><span class="l">C</span> Bottom bar everywhere</h2>
+    <p class="caption">One full-width bar across the bottom of the pane in every tab, showing the live text and waveform. On release the text lands in the SDK message box or the terminal. <b>One component, same behaviour</b> for every tab kind; nothing streams into the box itself.</p>
+    <div class="pair">
+      <div class="stage">
+        <div class="tabbar"><div class="tab on"><span class="mk">✻</span>Claude · api</div><div class="tab">codex</div></div>
+        <div class="chat"><p>Done. The handler now retries twice before failing.</p></div>
+        <div class="box"><span class="partial">Message Claude…</span></div>
+        <div class="footer"></div>
+        <div class="bar"><span class="dot" style="margin-top:5px"></span><div class="txt">add a test for the retry path that <span class="partial">mocks the network failure</span></div><div class="meta"><span class="wave" style="color:var(--text-2)"><i style="height:5px"></i><i style="height:11px"></i><i style="height:7px"></i><i style="height:13px"></i></span><span class="key">0:04</span></div></div>
+      </div>
+      <div class="stage">
+        <div class="tabbar"><div class="tab">Claude · api</div><div class="tab on">codex</div></div>
+        <div class="term"><span class="dim">›</span> <span class="dim">█</span></div>
+        <div class="bar"><span class="dot" style="margin-top:5px"></span><div class="txt">refactor the parser to <span class="partial">return results instead of throwing</span></div><div class="meta"><span class="wave" style="color:var(--text-2)"><i style="height:5px"></i><i style="height:11px"></i><i style="height:7px"></i><i style="height:13px"></i></span><span class="key">0:03</span></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
