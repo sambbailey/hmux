@@ -1,6 +1,7 @@
 import { inject, Injectable, signal } from '@angular/core';
 import { HmuxApi } from './api.service';
 import { joinVoiceText, VoiceEvent } from './voice';
+import { VoiceSounds, voiceSounds } from './voice-sounds';
 
 /** What the service needs from the backend (HmuxApi in the app, a fake in tests). */
 export interface VoiceApi {
@@ -29,7 +30,7 @@ const END_GRACE_MS = 5_000;
  * session's text is typed into the pane, without Enter); nothing here ever
  * sends a message.
  */
-@Injectable({ providedIn: 'root', useFactory: () => new VoiceService(inject(HmuxApi), window) })
+@Injectable({ providedIn: 'root', useFactory: () => new VoiceService(inject(HmuxApi), window, voiceSounds) })
 export class VoiceService {
   readonly phase = signal<VoicePhase>('idle');
   readonly ownerId = signal<string | null>(null);
@@ -54,6 +55,7 @@ export class VoiceService {
   constructor(
     private readonly api: VoiceApi,
     win: EventTarget,
+    private readonly sounds: VoiceSounds = { start() {}, stop() {} },
   ) {
     win.addEventListener('blur', () => this.stop());
     // A backend that can't answer (an older daemon, a failed call) means no dictation.
@@ -89,6 +91,7 @@ export class VoiceService {
     this.maxTimer = setTimeout(() => this.stop(), MAX_MS);
     try {
       await this.api.voiceStart(navigator.language);
+      if (this.phase() === 'recording') this.sounds.start();
     } catch {
       this.reset();
     }
@@ -97,6 +100,7 @@ export class VoiceService {
   stop(): void {
     if (this.phase() !== 'recording') return;
     this.phase.set('stopping');
+    this.sounds.stop();
     this.clearTimers();
     this.endTimer = setTimeout(() => this.end(), END_GRACE_MS);
     void this.api.voiceStop().catch(() => this.end());

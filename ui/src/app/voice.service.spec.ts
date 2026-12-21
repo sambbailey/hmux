@@ -33,13 +33,14 @@ class FakeApi implements VoiceApi {
 async function setup() {
   const api = new FakeApi();
   const win = new EventTarget();
-  const v = new VoiceService(api, win);
+  const cues: string[] = [];
+  const v = new VoiceService(api, win, { start: () => cues.push('start'), stop: () => cues.push('stop') });
   await v.ready;
   const finals: [string, string][] = [];
   const cancels: string[] = [];
   v.onFinal((id, t) => finals.push([id, t]));
   v.onCancel((id) => cancels.push(id));
-  return { api, win, v, finals, cancels };
+  return { api, win, v, finals, cancels, cues };
 }
 
 const text = (settled: string, volatile = ''): VoiceEvent => ({ t: 'text', settled, volatile });
@@ -241,5 +242,27 @@ describe('VoiceService', () => {
     };
     await v.start('a1');
     expect(v.phase()).toBe('idle');
+  });
+
+  it('plays a cue when recording starts and when stop is requested, not on cancel or a failed start', async () => {
+    const { v, cues, api } = await setup();
+    await v.start('a1');
+    expect(cues).toEqual(['start']);
+    v.stop();
+    v.stop();
+    expect(cues).toEqual(['start', 'stop']);
+    api.emit({ t: 'ended' });
+    await v.start('a1');
+    v.cancel();
+    expect(cues).toEqual(['start', 'stop', 'start']);
+  });
+
+  it('no start cue when the engine fails to start', async () => {
+    const { v, cues, api } = await setup();
+    api.voiceStart = async () => {
+      throw new Error('x');
+    };
+    await v.start('a1');
+    expect(cues).toEqual([]);
   });
 });
