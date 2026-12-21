@@ -56,7 +56,7 @@ describe('paletteEntries', () => {
     const at = (id: string, status: string, ms: number) => ({ ...agent(id), status, statusChangedMs: ms }) as AgentDto;
     const a = ws('a', [at('run1', 'running', 50), at('idle1', 'idle', 99), at('done1', 'done', 10)]);
     const b = ws('b', [at('needs1', 'needs_you', 5), at('done2', 'done', 30), at('stop1', 'stopped', 99)]);
-    const rows = paletteEntries(state({ current: a, workspaces: [a, b] }), actions());
+    const rows = paletteEntries(state({ current: a, workspaces: [a, b], now: 100 }), actions());
     const active = rows.filter((e) => e.group === 'Active');
     expect(active.map((e) => e.id)).toEqual(['agent:needs1', 'agent:done2', 'agent:done1', 'agent:run1']);
     expect(active.map((e) => e.detail)).toEqual(['b', 'b', 'a', 'a']);
@@ -132,6 +132,14 @@ describe('paletteEntries', () => {
     expect(paletteEntries(state({ board: false }), run).map((e) => e.id)).not.toContain('new:ticket');
     expect(paletteEntries(state({ board: true, current: null }), run).map((e) => e.id)).not.toContain('new:ticket');
   });
+  it('a tab that finished over an hour ago is not Active', () => {
+    const done = (id: string, ms: number) => ({ ...agent(id), status: 'done', statusChangedMs: ms }) as AgentDto;
+    const w = ws('w', [done('fresh', 9_000_000), done('stale', 1_000_000)]);
+    const rows = paletteEntries(state({ current: w, workspaces: [w], now: 10_000_000 }), actions());
+    expect(rows.filter((e) => e.group === 'Active').map((e) => e.label)).toEqual(['fresh']);
+    expect(rows.filter((e) => e.group === 'Agents').map((e) => e.label)).toEqual(['stale']);
+  });
+
   it('commands_group_lists_current_project_commands_with_source', () => {
     const run = actions();
     const commands = {

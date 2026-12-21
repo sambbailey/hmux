@@ -12,7 +12,7 @@ import {
 } from '@angular/core';
 import { WorkspaceDto } from './api.service';
 import { ConnState } from './transport';
-import { initials, railState, tileColour } from './rail';
+import { initials, isBusy, railState, tileColour } from './rail';
 import { tildePath } from './paths';
 import { ago } from './notifications.service';
 
@@ -320,7 +320,7 @@ export class ProjectMenuComponent {
     const grouped = this.grouped();
     const now = this.now();
     const all = this.workspaces().map((ws, i) => {
-      const { state, needsCount } = railState(ws.agents);
+      const { state, needsCount } = railState(ws.agents.filter((a) => isBusy(a, now)));
       const status = RANK_STATUS[state];
       const changed = Math.max(0, ...ws.agents.filter((a) => a.status === status).map((a) => a.statusChangedMs ?? 0));
       return { ws, i, m: machine(ws), state, needsCount, changed };

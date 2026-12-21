@@ -374,6 +374,7 @@ export class AppComponent implements OnInit, OnDestroy {
       {
         current: this.workspace(),
         workspaces: this.workspaces(),
+        now: this.now(),
         status: (a) => this.paletteStatus(a),
         reason: (a) => this.needsReason(a),
         pickers: this.pickerEntries(),

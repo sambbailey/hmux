@@ -153,6 +153,16 @@ describe('ProjectMenuComponent', () => {
     expect(rows()[4].previousElementSibling!.textContent!.trim()).toBe('Projects');
   });
 
+  it('a tab that finished over an hour ago is quiet, not Active', async () => {
+    const { f, el, open, rows, host } = await setup();
+    const old = (w: WorkspaceDto): WorkspaceDto => ({ ...w, agents: w.agents.map((x) => ({ ...x, statusChangedMs: Date.now() - 11 * 86_400_000 })) });
+    host.wss.set([old(ws('d', 'Stale', ['done'])), ws('i', 'Idle', ['idle'])]);
+    f.detectChanges();
+    await open();
+    expect(rows().every((r) => !r.querySelector('.status'))).toBe(true);
+    expect([...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.trim())).toEqual(['Projects']);
+  });
+
   it('keeps one Projects heading when nothing is active', async () => {
     const { f, el, open, host } = await setup();
     host.wss.set([ws('w1', 'A', []), ws('w2', 'B', ['idle'])]);

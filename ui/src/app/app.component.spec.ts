@@ -3719,6 +3719,9 @@ describe('AppComponent', () => {
     });
 
     it('cmd_k_toggles_the_palette_and_its_items_cover_agents_projects_actions', async () => {
+      // The done tab finished a minute ago, so it is still Active.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(1_060_000);
       setup(multi);
       const f = await render();
       const ev = press({ code: 'KeyK', key: 'k', metaKey: true });
@@ -3734,6 +3737,7 @@ describe('AppComponent', () => {
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);
       await settle(f);
       expect(el(f).querySelector('hmx-command-palette')).toBeNull();
+      vi.useRealTimers();
     });
 
     it('cmd_k_new_ticket_turns_the_palette_into_the_capture_and_create_closes_it', async () => {
