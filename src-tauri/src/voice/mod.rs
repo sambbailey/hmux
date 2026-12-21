@@ -2,6 +2,7 @@
 //! the `voice:event` event. Runs in the desktop app only (the mic is here).
 
 pub mod protocol;
+pub mod sidecar;
 
 use std::sync::Mutex;
 
@@ -23,6 +24,10 @@ pub trait VoiceEngine: Send {
 
 /// This platform's engine, or `None` where dictation is unsupported.
 fn make_engine() -> Option<Box<dyn VoiceEngine>> {
+    #[cfg(target_os = "macos")]
+    if let Some(p) = sidecar::sidecar_path() {
+        return Some(Box::new(sidecar::SidecarEngine::new(p)));
+    }
     None
 }
 
