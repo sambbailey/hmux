@@ -53,6 +53,18 @@ pub fn set_usage_card_open<H: Host>(host: &H, a: CardOpenArgs) -> Result<(), Str
     Ok(())
 }
 
+/// Context windows terminal Claude tabs reported, by model id (date
+/// suffix dropped): what Settings › Context window's Auto uses.
+pub fn get_context_windows<H: Host>(
+    host: &H,
+    _: NoArgs,
+) -> Result<std::collections::BTreeMap<String, u64>, String> {
+    Ok(crate::app_state::lock(&host.state().context_windows)
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect())
+}
+
 pub fn get_settings<H: Host>(host: &H, _: NoArgs) -> Result<SettingsDto, String> {
     Ok(host.state().settings())
 }

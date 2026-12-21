@@ -1,6 +1,13 @@
 import { DEFAULT_SETTINGS, plannedStart, uiTextScale, validateSettings } from './settings';
 
 describe('validateSettings', () => {
+  it('context window: Auto (absent or null) or 200k / 400k / 1M', () => {
+    for (const w of [undefined, null, 200_000, 400_000, 1_000_000]) {
+      expect(validateSettings({ ...DEFAULT_SETTINGS, contextWindow: w })).toBeNull();
+    }
+    expect(validateSettings({ ...DEFAULT_SETTINGS, contextWindow: 300_000 })).toBe('Context window must be Auto, 200k, 400k or 1M.');
+  });
+
   const ok = DEFAULT_SETTINGS;
 
   it('accepts the defaults and the edges of the ranges', () => {

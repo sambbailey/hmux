@@ -294,6 +294,21 @@ fn update_settings_rejects_a_bad_font_size_and_saves_nothing() {
 }
 
 #[test]
+fn get_context_windows_lists_what_terminal_tabs_reported() {
+    let h = host();
+    assert_eq!(
+        dispatch(&h, "get_context_windows", json!({})).unwrap(),
+        json!({})
+    );
+    h.state()
+        .learn_context_window("claude-opus-5-5-20261101", 400_000);
+    assert_eq!(
+        dispatch(&h, "get_context_windows", json!({})).unwrap(),
+        json!({"claude-opus-5-5": 400000})
+    );
+}
+
+#[test]
 fn usage_commands_answer_without_a_window() {
     let h = host();
     assert_eq!(dispatch(&h, "get_usage", json!({})).unwrap(), Value::Null);

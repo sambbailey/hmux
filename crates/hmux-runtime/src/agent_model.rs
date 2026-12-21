@@ -70,8 +70,11 @@ pub fn set_choice(
 /// Record the model and effort `msg` reports for its agent. Persists and
 /// returns the event to emit only when either changed (the statusline
 /// repeats itself on every refresh); unknown agents and lines with neither
-/// give `None`.
+/// give `None`. Also remembers the model's context window, for ACP tabs.
 pub fn apply_model(state: &CoreState, msg: &UsageMessage) -> Option<AgentModelEvent> {
+    if let Some((model_id, window)) = msg.model_window() {
+        state.learn_context_window(model_id, window);
+    }
     let mut store = lock(&state.store);
     let mut agent = None;
     let mut changed = false;
@@ -153,6 +156,26 @@ mod tests {
             model_display: display.map(Into::into),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn statusline_window_is_remembered_per_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let store = Store::load(&paths.store).unwrap();
+        let state = CoreState::new(store, paths, Box::new(NoBanners));
+        let mut msg = line("a1", Some("claude-opus-5-5-20261101"), None);
+        msg.context_window = Some(400_000);
+        apply_model(&state, &msg);
+        assert_eq!(state.context_window("claude-opus-5-5"), Some(400_000));
+        assert_eq!(state.context_window("claude-opus-5-5[1m]"), None);
+        msg.context_window = None;
+        apply_model(&state, &msg);
+        assert_eq!(
+            state.context_window("claude-opus-5-5"),
+            Some(400_000),
+            "kept"
+        );
     }
 
     #[test]

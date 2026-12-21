@@ -1768,6 +1768,45 @@ fn usage_update_sets_context_pct_and_announces_it() {
 }
 
 #[test]
+fn usage_update_uses_the_window_a_terminal_tab_reported_for_its_model() {
+    let f = fx(Script {
+        usage: vec![
+            json!({"used": 100000, "size": 1000000, "_meta": {"_claude/model": "claude-opus-5-5"}}),
+            json!({"used": 100000, "size": 1000000, "_meta": {"_claude/model": "claude-sonnet-5-5"}}),
+        ],
+        ..Script::default()
+    });
+    f.core.learn_context_window("claude-opus-5-5", 400_000);
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("both updates", || lock(&f.sink.contexts).len() == 2);
+    assert_eq!(
+        *lock(&f.sink.contexts),
+        vec![(f.id.clone(), Some(25)), (f.id.clone(), Some(10))],
+        "learned 400k for opus; adapter's 1M for an unlearned model"
+    );
+}
+
+#[test]
+fn usage_update_uses_the_window_picked_in_settings_first() {
+    let f = fx(Script {
+        usage: vec![
+            json!({"used": 100000, "size": 1000000, "_meta": {"_claude/model": "claude-opus-5-5"}}),
+        ],
+        ..Script::default()
+    });
+    f.core.learn_context_window("claude-opus-5-5", 400_000);
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            context_window: Some(200_000),
+            ..f.core.settings()
+        })
+        .unwrap();
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("update", || !lock(&f.sink.contexts).is_empty());
+    assert_eq!(*lock(&f.sink.contexts), vec![(f.id.clone(), Some(50))]);
+}
+
+#[test]
 fn usage_update_without_a_window_size_is_ignored() {
     let f = fx(Script {
         usage: vec![

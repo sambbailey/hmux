@@ -36,6 +36,11 @@ pub struct UsageMessage {
     /// Statusline `context_window.used_percentage` (0–100), when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_pct: Option<f64>,
+    /// Statusline `context_window.context_window_size`: the tokens the
+    /// agent's model gets on this account (a plan may cap it below the
+    /// model's maximum).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
 impl UsageMessage {
@@ -62,6 +67,13 @@ impl UsageMessage {
     }
 
     /// The agent and its model, when this message carries both.
+    /// The model id and the context window Claude Code gives it, when this
+    /// message carries both.
+    pub fn model_window(&self) -> Option<(&str, u64)> {
+        let id = self.model_id.as_deref().filter(|s| !s.is_empty())?;
+        Some((id, self.context_window.filter(|w| *w > 0)?))
+    }
+
     pub fn agent_model(&self) -> Option<(&str, Option<&str>, Option<&str>)> {
         let id = self.agent_id.as_deref().filter(|s| !s.is_empty())?;
         let (mid, disp) = (self.model_id.as_deref(), self.model_display.as_deref());

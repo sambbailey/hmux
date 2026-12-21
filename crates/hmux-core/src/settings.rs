@@ -41,6 +41,9 @@ pub const DEFAULT_AGENT_FOLDERS: &str = "same";
 pub const DEFAULT_AUTO_COMPACT_THRESHOLD: u8 = 90;
 pub const MIN_AUTO_COMPACT_THRESHOLD: u8 = 50;
 pub const MAX_AUTO_COMPACT_THRESHOLD: u8 = 95;
+/// The context windows (tokens) a Claude tab's context can be measured
+/// against when the user picks one instead of Auto.
+pub const CONTEXT_WINDOWS: [u64; 3] = [200_000, 400_000, 1_000_000];
 /// A built-in theme: its id, whether it is dark, and its window background
 /// (keep `bg` in sync with `--pane-bg` in ui/src/styles.css).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +193,10 @@ pub struct Settings {
     pub auto_compact: bool,
     /// Percent of the context window, `MIN..=MAX_AUTO_COMPACT_THRESHOLD`.
     pub auto_compact_threshold: u8,
+    /// The window (tokens, one of [`CONTEXT_WINDOWS`]) Claude tabs measure
+    /// context against; `None` = Auto, what Claude Code reports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
     /// Claude tabs load the owner's Claude Code settings, plugins, skills,
     /// hooks and CLAUDE.md, and start with Claude Code's own model, effort and
     /// mode instead of hmux's remembered picks.
@@ -224,6 +231,7 @@ impl Default for Settings {
             claude_effort: None,
             auto_compact: true,
             auto_compact_threshold: DEFAULT_AUTO_COMPACT_THRESHOLD,
+            context_window: None,
             use_default_settings: true,
             theme: DEFAULT_THEME.into(),
             theme_dark: DEFAULT_THEME_DARK.into(),
@@ -335,6 +343,15 @@ fn check_auto_compact_threshold(t: u8) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn check_context_window(w: Option<u64>) -> anyhow::Result<()> {
+    match w {
+        Some(w) if !CONTEXT_WINDOWS.contains(&w) => {
+            Err(anyhow!("context window must be Auto, 200k, 400k or 1M"))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn check_font_size(size: u8) -> anyhow::Result<()> {
     if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size) {
         return Err(anyhow!(
@@ -370,6 +387,7 @@ impl Settings {
         check_theme_kind(&self.theme_light, false)?;
         check_pick(self.claude_effort.as_deref())?;
         check_auto_compact_threshold(self.auto_compact_threshold)?;
+        check_context_window(self.context_window)?;
         check_claude_args(&self.claude_args)
     }
 
@@ -447,6 +465,9 @@ impl Settings {
         }
         if check_auto_compact_threshold(s.auto_compact_threshold).is_err() {
             s.auto_compact_threshold = d.auto_compact_threshold;
+        }
+        if check_context_window(s.context_window).is_err() {
+            s.context_window = None;
         }
         s
     }
@@ -906,6 +927,7 @@ mod tests {
             claude_effort: Some("high".into()),
             auto_compact: false,
             auto_compact_threshold: 75,
+            context_window: Some(400_000),
             use_default_settings: false,
             theme: "nord".into(),
             theme_dark: "gruvbox".into(),
@@ -1102,5 +1124,32 @@ mod tests {
                 .contains("claudeEffort"),
             "none is not written"
         );
+    }
+
+    #[test]
+    fn context_window_is_auto_or_a_listed_size() {
+        assert_eq!(Settings::default().context_window, None);
+        for w in CONTEXT_WINDOWS {
+            let s = Settings {
+                context_window: Some(w),
+                ..Settings::default()
+            };
+            assert!(s.validate().is_ok(), "{w}");
+        }
+        let bad = Settings {
+            context_window: Some(300_000),
+            ..Settings::default()
+        };
+        assert!(bad.validate().is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"contextWindow": 123}"#).unwrap();
+        assert_eq!(
+            Settings::load(&p).context_window,
+            None,
+            "bad saved value falls back to Auto"
+        );
+        std::fs::write(&p, r#"{"contextWindow": 400000}"#).unwrap();
+        assert_eq!(Settings::load(&p).context_window, Some(400_000));
     }
 }

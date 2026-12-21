@@ -12,6 +12,8 @@ export const USAGE_POLL_MINS = [1, 2, 5];
 export const COMPACT_MIN = 50;
 export const COMPACT_MAX = 95;
 export const COMPACT_STEP = 5;
+/** Context windows (tokens) Settings › Context window offers besides Auto. */
+export const CONTEXT_WINDOWS = [200_000, 400_000, 1_000_000];
 
 /**
  * The Appearance font size whose UI text renders at scale 1. 12 (not the 13pt
@@ -59,6 +61,9 @@ export function validateSettings(s: SettingsDto): string | null {
   const t = s.autoCompactThreshold;
   if (t !== undefined && (!Number.isInteger(t) || t < COMPACT_MIN || t > COMPACT_MAX)) {
     return `Auto-compact threshold must be a whole number from ${COMPACT_MIN} to ${COMPACT_MAX}.`;
+  }
+  if (s.contextWindow != null && !CONTEXT_WINDOWS.includes(s.contextWindow)) {
+    return 'Context window must be Auto, 200k, 400k or 1M.';
   }
   if (s.cursorMode !== undefined && !CURSOR_TAB_MODES.some((m) => m.value === s.cursorMode)) {
     return 'Cursor mode must be Agent, Plan or Ask.';

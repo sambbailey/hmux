@@ -128,6 +128,7 @@ rpc_commands! {
     refresh_usage(NoArgs) => refresh_usage;
     set_usage_card_open(CardOpenArgs) => set_usage_card_open;
     get_settings(NoArgs) => get_settings;
+    get_context_windows(NoArgs) => get_context_windows;
     update_settings(UpdateSettingsArgs) => update_settings;
     set_system_dark(DarkArgs) => set_system_dark;
     hooks_status(NoArgs) => hooks_status;

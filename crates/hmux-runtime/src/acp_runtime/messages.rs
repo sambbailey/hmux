@@ -33,7 +33,21 @@ impl AcpRuntime {
                         } else if u["sessionUpdate"] == "config_option_update" {
                             self.apply_config(agent_id, tab, &u["configOptions"]);
                         } else if u["sessionUpdate"] == "usage_update" {
-                            let pct = match (u["used"].as_f64(), u["size"].as_f64()) {
+                            // The adapter guesses 1M until Claude reports a window, and
+                            // may report the model's maximum rather than the plan's: the
+                            // window picked in Settings wins, then one a terminal tab saw
+                            // for this model.
+                            let picked = self.0.core.settings().context_window;
+                            let learned = || {
+                                u.pointer("/_meta/_claude~1model")
+                                    .and_then(Value::as_str)
+                                    .and_then(|m| self.0.core.context_window(m))
+                            };
+                            let size = picked
+                                .or_else(learned)
+                                .map(|w| w as f64)
+                                .or_else(|| u["size"].as_f64());
+                            let pct = match (u["used"].as_f64(), size) {
                                 (Some(used), Some(size)) if size > 0.0 && used.is_finite() => {
                                     Some(used / size * 100.0)
                                 }

@@ -860,6 +860,12 @@ pub fn get_usage_history(
         .expect("usage history cannot fail")
 }
 
+/// Context windows terminal Claude tabs reported, by model id.
+#[tauri::command]
+pub fn get_context_windows(app: AppHandle) -> std::collections::BTreeMap<String, u64> {
+    api::get_context_windows(&TauriHost(app), api::NoArgs {}).expect("context windows cannot fail")
+}
+
 /// Poll state for the usage card ("next check in 4m").
 #[tauri::command]
 pub fn get_usage_status(app: AppHandle) -> UsageStatusDto {

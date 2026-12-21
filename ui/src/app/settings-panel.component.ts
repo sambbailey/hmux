@@ -17,8 +17,9 @@ import {
 } from '@angular/core';
 import { AlertSound, CursorModelDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { BRAND_ICONS } from './brand-icons';
-import { CLAUDE_TAB_MODES, CURSOR_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
-import { DEFAULT_MODEL_CHOICES } from './model';
+import { CLAUDE_TAB_MODES, CURSOR_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, CONTEXT_WINDOWS, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
+import { DEFAULT_MODEL_CHOICES, listedModel } from './model';
+import { formatTokens } from './transcript-status';
 import { EFFORTS } from './effort';
 import { SelectComponent, SelectOption } from './select.component';
 import { BoardSettingsComponent } from './board/board-settings.component';
@@ -277,6 +278,15 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                   <button type="button" aria-label="Raise the auto-compact threshold"
                     [disabled]="local().autoCompact === false || compactAt() >= compactMax"
                     (click)="patch({ autoCompactThreshold: compactAt() + compactStep })">+</button>
+                </div>
+              </div>
+              <div class="row">
+                <div class="text"><div class="label">Context window</div><div class="note">{{ autoWindowNote() }}</div></div>
+                <div class="hmx-seg" role="radiogroup" aria-label="Context window">
+                  @for (o of windowOptions; track o.label) {
+                    <button type="button" role="radio" [attr.aria-checked]="(local().contextWindow ?? null) === o.value"
+                      (click)="patch({ contextWindow: o.value })">{{ o.label }}</button>
+                  }
                 </div>
               </div>
             </div>
@@ -603,6 +613,19 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly compactMax = COMPACT_MAX;
   protected readonly compactStep = COMPACT_STEP;
   protected readonly compactAt = computed(() => this.local().autoCompactThreshold ?? 90);
+  /** Settings › Context window: Auto (what Claude Code reports), or a size. */
+  protected readonly windowOptions: { value: number | null; label: string }[] = [
+    { value: null, label: 'Auto' },
+    ...CONTEXT_WINDOWS.map((w) => ({ value: w, label: formatTokens(w) })),
+  ];
+  /** Windows terminal Claude tabs reported, by model id. */
+  protected readonly seenWindows = signal<Record<string, number>>({});
+  protected readonly autoWindowNote = computed(() => {
+    const seen = Object.entries(this.seenWindows())
+      .map(([id, w]) => `${listedModel(id)?.label ?? id}: ${formatTokens(w)}`)
+      .join(', ');
+    return seen ? `Auto: what Claude Code reports (${seen}).` : 'Auto: what Claude Code reports.';
+  });
   protected readonly fontMax = FONT_MAX;
   protected readonly maxArgs = MAX_ARGS;
   protected readonly defaultModelOptions: SelectOption[] = DEFAULT_MODEL_CHOICES.map((m) => ({
@@ -696,6 +719,12 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
       (h) => this.hooks.set(h),
       (e: unknown) => this.hooksError.set(`Could not check hooks: ${errText(e)}`),
     );
+    Promise.resolve()
+      .then(() => this.api.getContextWindows())
+      .then(
+        (w) => this.seenWindows.set(w ?? {}),
+        () => {},
+      );
     Promise.resolve()
       .then(() => this.api.getUsage())
       .then(

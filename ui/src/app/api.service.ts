@@ -436,6 +436,8 @@ export interface SettingsDto {
   autoCompact?: boolean;
   /** Percent of the context window, 50–95. */
   autoCompactThreshold?: number;
+  /** Tokens Claude tabs measure context against: 200k, 400k or 1M; absent or null = Auto (what Claude Code reports). */
+  contextWindow?: number | null;
   /** Claude tabs load your Claude Code settings, plugins, skills, hooks and CLAUDE.md, and start with its model, effort and mode. */
   useDefaultSettings?: boolean;
   /** UI theme; `system` follows macOS between `themeDark` and `themeLight`. */
@@ -1327,6 +1329,10 @@ export class HmuxApi {
   /** The usage card opened/closed; open counts as foreground for polling. */
   setUsageCardOpen(open: boolean): Promise<void> {
     return this.t.call<void>('set_usage_card_open', { open });
+  }
+  /** Context windows (tokens) terminal Claude tabs reported, by model id: what Auto uses. */
+  getContextWindows(): Promise<Record<string, number>> {
+    return this.t.call<Record<string, number>>('get_context_windows');
   }
   getUsageStatus(): Promise<UsageStatusDto> {
     return this.t.call<UsageStatusDto>('get_usage_status');

@@ -475,6 +475,7 @@ pub fn run() {
             commands::git_commit,
             commands::git_push,
             commands::get_usage_status,
+            commands::get_context_windows,
             commands::refresh_usage,
             commands::set_usage_card_open,
             commands::update_settings,

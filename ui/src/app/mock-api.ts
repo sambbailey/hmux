@@ -1383,6 +1383,9 @@ export class MockHmuxApi implements Api {
   }
   async refreshUsage(): Promise<void> {}
   async setUsageCardOpen(_open: boolean): Promise<void> {}
+  async getContextWindows(): Promise<Record<string, number>> {
+    return { 'claude-opus-5-5': 400_000 };
+  }
   async getUsageStatus(): Promise<UsageStatusDto> {
     return { nextCheckMs: Date.now() + 60_000, backingOff: false };
   }

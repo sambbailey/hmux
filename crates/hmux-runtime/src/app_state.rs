@@ -103,6 +103,10 @@ pub struct CoreState {
     /// The OS appearance is dark (reported by the UI; seeded from the window).
     /// Only matters while the theme setting is `system`.
     pub system_dark: std::sync::atomic::AtomicBool,
+    /// Context window per model ([`hmux_core::models::window_key`]), as
+    /// terminal Claude tabs' statuslines report it: the account's real
+    /// window, which the ACP adapter may not know (runtime only).
+    pub context_windows: Mutex<std::collections::HashMap<String, u64>>,
 }
 
 impl CoreState {
@@ -121,6 +125,7 @@ impl CoreState {
             board_hook: Mutex::new(None),
             is_ticket_tab: Mutex::new(None),
             system_dark: std::sync::atomic::AtomicBool::new(true),
+            context_windows: Mutex::new(Default::default()),
             paths,
         }
     }
@@ -230,6 +235,20 @@ impl CoreState {
     }
 
     /// A copy of the current settings.
+    /// Remember `window` tokens as `model_id`'s context window.
+    pub fn learn_context_window(&self, model_id: &str, window: u64) {
+        if window > 0 {
+            lock(&self.context_windows).insert(hmux_core::models::window_key(model_id), window);
+        }
+    }
+
+    /// `model_id`'s context window as a terminal tab last reported it.
+    pub fn context_window(&self, model_id: &str) -> Option<u64> {
+        lock(&self.context_windows)
+            .get(&hmux_core::models::window_key(model_id))
+            .copied()
+    }
+
     pub fn settings(&self) -> Settings {
         lock(&self.settings).clone()
     }

@@ -70,6 +70,11 @@ pub fn message(input: &[u8], agent_id: Option<String>, now_ms: u64) -> Option<Us
             .and_then(|p| p.as_f64())
             .filter(|p| p.is_finite() && *p >= 0.0)
             .map(|p| p.min(100.0));
+        msg.context_window = v
+            .get("context_window")
+            .and_then(|c| c.get("context_window_size"))
+            .and_then(|w| w.as_u64())
+            .filter(|w| *w > 0);
         if msg.model_id.is_some()
             || msg.model_display.is_some()
             || msg.effort.is_some()
@@ -282,6 +287,20 @@ mod tests {
         assert_eq!(m.context_pct, Some(6.4));
         assert_eq!(m.agent_id.as_deref(), Some("a1"));
         assert_eq!(m.model_display.as_deref(), Some("Opus 5.5"));
+    }
+
+    #[test]
+    fn context_window_size_is_forwarded() {
+        let p = br#"{"model":{"id":"claude-opus-5-5"},"context_window":{"used_percentage":6,"context_window_size":400000}}"#;
+        let m = message(p, Some("a1".into()), 1).unwrap();
+        assert_eq!(m.model_window(), Some(("claude-opus-5-5", 400_000)));
+        for bad in ["0", "-5", "\"big\"", "null", "1.5"] {
+            let raw = format!(
+                r#"{{"model":{{"id":"x"}},"context_window":{{"context_window_size":{bad}}}}}"#
+            );
+            let m = message(raw.as_bytes(), Some("a1".into()), 1).unwrap();
+            assert_eq!(m.context_window, None, "{raw}");
+        }
     }
 
     #[test]

@@ -608,6 +608,33 @@ describe('SettingsPanelComponent', () => {
     expect(q<HTMLButtonElement>('button[aria-label="Lower the auto-compact threshold"]').disabled).toBe(true);
   });
 
+  it('context window: Auto by default, notes what Claude Code reported, and saves a picked size or Auto', async () => {
+    const getContextWindows = vi.fn(async () => ({ 'claude-opus-5-5': 400_000 }));
+    const { f, el, api } = setup({ getContextWindows });
+    await settle(f);
+    await nav(f, 'Claude');
+    const seg = el.querySelector('.hmx-seg[aria-label="Context window"]')!;
+    const opts = () => Array.from(seg.querySelectorAll<HTMLButtonElement>('button'));
+    expect(opts().map((b) => b.textContent!.trim())).toEqual(['Auto', '200k', '400k', '1M']);
+    expect(opts()[0].getAttribute('aria-checked')).toBe('true');
+    expect(seg.closest('.row')!.textContent).toContain('Auto: what Claude Code reports (Opus 5.5: 400k).');
+    opts()[2].click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, contextWindow: 400_000 });
+    expect(opts()[2].getAttribute('aria-checked')).toBe('true');
+    opts()[0].click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, contextWindow: null });
+  });
+
+  it('context window note without any report', async () => {
+    const { f, el } = setup();
+    await settle(f);
+    await nav(f, 'Claude');
+    const row = el.querySelector('.hmx-seg[aria-label="Context window"]')!.closest('.row')!;
+    expect(row.textContent).toContain('Auto: what Claude Code reports.');
+  });
+
   it('auto-compact threshold stepper stops at 95 and 50', async () => {
     const { f, q } = setup();
     await settle(f);

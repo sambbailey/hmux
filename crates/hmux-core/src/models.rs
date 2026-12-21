@@ -169,6 +169,22 @@ pub fn with_teammate_mode(args: &str) -> String {
     }
 }
 
+/// The key a model's context window is remembered under: the id
+/// lowercased, without a `-YYYYMMDD` date suffix. A `[1m]` marker stays, as
+/// that variant has its own window.
+pub fn window_key(model_id: &str) -> String {
+    let id = model_id.trim().to_ascii_lowercase();
+    let (base, marker) = match id.find('[') {
+        Some(i) => id.split_at(i),
+        None => (id.as_str(), ""),
+    };
+    let base = match base.rsplit_once('-') {
+        Some((head, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => base,
+    };
+    format!("{base}{marker}")
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -375,5 +391,20 @@ mod tests {
         assert_eq!(with_effort("--verbose", None), "--verbose");
         assert_eq!(with_effort("--verbose", Some("bogus")), "--verbose");
         assert_eq!(with_effort("", None), "");
+    }
+
+    #[test]
+    fn window_key_drops_date_keeps_1m_marker() {
+        assert_eq!(window_key("claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(
+            window_key(" Claude-Haiku-4-5-20251001 "),
+            "claude-haiku-4-5"
+        );
+        assert_eq!(window_key("claude-opus-5-5[1m]"), "claude-opus-5-5[1m]");
+        assert_eq!(
+            window_key("claude-sonnet-4-5-20250929[1m]"),
+            "claude-sonnet-4-5[1m]"
+        );
+        assert_eq!(window_key("claude-fable-5-2"), "claude-fable-5-2");
     }
 }
