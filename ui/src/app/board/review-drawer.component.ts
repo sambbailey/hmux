@@ -4,7 +4,7 @@ import { FileView, fileRows } from './file-rows';
 import { FileDiffsComponent } from './file-diffs.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
-import { TicketLayout, TicketNavComponent, TicketPosition, isTextField, quickKey } from './ticket-nav.component';
+import { TicketNavComponent, isTextField } from './ticket-nav.component';
 import { DRAWER_STYLES, checkSummary, errText, eventLine, isBusy } from './ticket-drawer.component';
 
 const REVIEW_EVENTS = ['review_pass', 'review_send_back', 'review_gave_up', 'reviewer_failed', 'review_raised'];
@@ -21,11 +21,11 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
   selector: 'hmx-review-drawer',
   imports: [TicketNavComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()' },
+  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '[attr.data-layout]': '"page"' },
   template: `
     <header class="head">
       <span class="id mono">T-{{ ticket().id }} · Review</span>
-      <hmx-ticket-nav [layout]="layout()" [position]="position()" closeLabel="Close review" (step)="step.emit($event)" (popOut)="popOut.emit(ticket().id)" (closed)="closed.emit()" />
+      <hmx-ticket-nav closeLabel="Close review" (closed)="closed.emit()" />
     </header>
     <div class="hero">
       <h2 class="title">{{ ticket().title }}</h2>
@@ -155,9 +155,6 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
       <hmx-confirm-dialog [title]="'Delete T-' + ticket().id + '?'" body="Stops its agent and deletes its worktree and branch, including any commits."
         confirmLabel="Delete" [danger]="true" (confirmed)="confirmingDelete.set(false); remove()" (cancelled)="confirmingDelete.set(false)" />
     }
-    @if (layout() === 'modal') {
-      <footer class="hints"><span class="kbd">Esc</span> close · <span class="kbd">← →</span> prev / next · <span class="kbd">⌘↵</span> open in tab</footer>
-    }
   `,
   styles: `
     ${DRAWER_STYLES}
@@ -194,14 +191,6 @@ export class ReviewDrawerComponent {
   readonly openTab = output<string>();
   /** Select another ticket (a sub-task's epic). */
   readonly openTicket = output<number>();
-  /** Quick look on the board, or the full-height ticket tab. */
-  readonly layout = input<TicketLayout>('modal');
-  /** This ticket's place in the board's order (quick look only). */
-  readonly position = input<TicketPosition | null>(null);
-  /** Step to the previous or next ticket on the board. */
-  readonly step = output<-1 | 1>();
-  /** Open this ticket in its own tab. */
-  readonly popOut = output<number>();
   /** A sub-task's epic. */
   readonly parent = input<TicketDto | null>(null);
 
@@ -272,14 +261,6 @@ export class ReviewDrawerComponent {
     }
   }
 
-  protected onKey(e: KeyboardEvent): void {
-    if (this.confirmingDelete()) return;
-    const k = quickKey(e, this.layout());
-    if (k === null) return;
-    e.preventDefault();
-    if (k === 'pop') this.popOut.emit(this.ticket().id);
-    else this.step.emit(k);
-  }
 
   protected onEscape(e: Event): void {
     e.stopPropagation();

@@ -1,15 +1,12 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
-import { ClaudeMarkComponent } from '../claude-mark.component';
 import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
 import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
-import { TicketLayout, TicketNavComponent, TicketPosition, isPlanKey, isTextField, quickKey } from './ticket-nav.component';
-import { PlanPanelComponent } from './plan-panel.component';
+import { TicketNavComponent, isTextField } from './ticket-nav.component';
 import { PlanStepsComponent } from './plan-steps.component';
 import { NeedsYouComponent } from './needs-you.component';
-import { PlanCardComponent } from './plan-card.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { WorkspaceStore } from '../workspace-store';
 import { BoardService } from './board.service';
@@ -89,8 +86,6 @@ export const DRAWER_STYLES = `
     font-size: calc(14px * var(--text-scale, 1));
   }
   :host([data-plan='open']) { width: min(1280px, 100% - 48px); height: calc(100% - 96px); }
-  .hmx-plan-btn { margin-left: auto; }
-  .hmx-plan-btn + hmx-ticket-nav { margin-left: 4px; }
   :host([data-layout='page']) { width: 100%; height: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none; background: var(--pane-bg); }
   button { font: inherit; color: inherit; cursor: default; }
   .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 10px 14px 0 32px; box-sizing: border-box; }
@@ -164,24 +159,14 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [ClaudeMarkComponent, NeedsYouComponent, TicketNavComponent, TicketCommitsComponent, PlanPanelComponent, PlanStepsComponent, PlanCardComponent, ConfirmDialogComponent],
+  imports: [NeedsYouComponent, TicketNavComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()', '[attr.data-plan]': 'planOpen() ? "open" : null', '[attr.data-card]': 'planCard() ? "" : null' },
+  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': '"page"' },
   template: `
     <header class="head">
-      @if (layout() === 'modal') {
-        <span class="hmx-cmd-chip mono">{{ labelOf(ticket()) }}</span>
-        <span class="q-title">{{ ticket().title }}</span>
-        <span class="q-state">@if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }{{ label() }}@if (position(); as p) { · {{ p.index + 1 }} of {{ p.total }} }</span>
-        <span class="hmx-cmd-chip mono" aria-hidden="true">esc</span>
-      } @else {
       @if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }
       <span class="id mono">T-{{ ticket().id }} · {{ label() }}</span>
-      @if (canPlan()) {
-        <button type="button" class="hmx-plan-btn" [attr.aria-pressed]="planOpen()" [title]="planOpen() ? 'Hide the planning chat (⌘J)' : 'Plan with AI (⌘J)'" [disabled]="planBusy()" (click)="togglePlan()"><hmx-claude-mark />{{ planOpen() ? 'Planning' : 'Plan with AI' }}</button>
-      }
-      <hmx-ticket-nav [layout]="layout()" [position]="position()" closeLabel="Close ticket" (step)="step.emit($event)" (popOut)="popOut.emit(ticket().id)" (closed)="closed.emit()" />
-      }
+      <hmx-ticket-nav closeLabel="Close ticket" (closed)="closed.emit()" />
     </header>
     <div class="hero">
       <h2 class="title">{{ ticket().title }}</h2>
@@ -239,12 +224,9 @@ export function stateLabel(state: string): string {
       @if (waitingFor(); as n) {
         <section class="waiting">
           <span>Starts after <button type="button" class="link mono" (click)="openTicket.emit(n)">T-{{ n }}</button></span>
-          <button type="button" class="btn" [disabled]="busy()" (click)="startOrApprove()">Start now</button>
+          <button type="button" class="btn" [disabled]="busy()" (click)="start()">Start now</button>
         </section>
       }
-      @if (planCard()) {
-        <hmx-plan-card [ticket]="ticket()" [subtasks]="subtasks()" [busy]="planApproving()" [queued]="planQueued()" [plannerWorking]="plannerWorking()" [error]="planError()" (approve)="approvePlan()" (openMock)="openMock()" />
-      } @else {
       @if (editing()) {
         <section class="edit">
           <h3 class="sec-title">Title</h3>
@@ -343,11 +325,6 @@ export function stateLabel(state: string): string {
         }
       </section>
             }
-      }
-      @if (!planCard()) {
-        @if (planQueued(); as q) { <div class="muted" role="status">{{ q }}</div> }
-        @if (planError(); as e) { <div class="error" role="alert">{{ e }}</div> }
-      }
       @if (actionError(); as e) {
         <div class="error" role="alert">{{ e }}</div>
       }
@@ -369,37 +346,28 @@ export function stateLabel(state: string): string {
       @if (warnNoCheck()) {
         <div class="muted no-check">No check command: tests won't run automatically. Set one in board settings.</div>
       }
-    <footer class="foot rail-actions" (pointermove)="pointRow($event)">
+    <footer class="foot rail-actions">
       @if (isBacklog() && !editing()) {
-        <button type="button" class="btn primary" data-row="start" data-icon="▶" data-key="↵" [class.active]="row() === 'start'" [disabled]="busy() || planApproving() || (noSubtasks() && !needsApproval()) || approveBlocked()" [attr.title]="noSubtasks() && !needsApproval() ? 'Add sub-tasks first' : approveBlocked() ? 'Claude is still working on the plan' : null" (click)="startOrApprove()">{{ needsApproval() ? 'Approve plan and start' : 'Start' }}</button>
-      }
-      @if (layout() === 'modal' && canPlan()) {
-        <button type="button" class="btn plan-row" data-row="plan" data-key="⌘J" [attr.aria-pressed]="planOpen()" [class.active]="row() === 'plan'" [disabled]="planBusy()" (click)="togglePlan()"><hmx-claude-mark />{{ planOpen() ? 'Hide planning chat' : 'Plan with AI' }}</button>
+        <button type="button" class="btn primary" data-row="start" data-icon="▶" [disabled]="busy() || noSubtasks()" [attr.title]="noSubtasks() ? 'Add sub-tasks first' : null" (click)="start()">Start</button>
       }
       @if (isBacklog() && !editing()) {
-        @if (ticket().proposed && !needsApproval()) {
-          <button type="button" class="btn" data-row="ready" data-icon="✓" title="Queue it: it can start without you pressing Start" [class.active]="row() === 'ready'" [disabled]="busy()" (click)="ready()">Mark ready</button>
+        @if (ticket().proposed) {
+          <button type="button" class="btn" data-row="ready" data-icon="✓" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
         }
-        <button type="button" class="btn" data-row="edit" data-icon="✎" data-key="E" [class.active]="row() === 'edit'" [disabled]="busy()" (click)="startEdit()">Edit</button>
+        <button type="button" class="btn" data-row="edit" data-icon="✎" data-key="E" [disabled]="busy()" (click)="startEdit()">Edit</button>
       }
       @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
-        <button type="button" class="btn" data-row="reset" data-icon="↺" [class.active]="row() === 'reset'" (click)="confirming.set('reset')">Reset</button>
+        <button type="button" class="btn" data-row="reset" data-icon="↺" (click)="confirming.set('reset')">Reset</button>
       }
       @if (canDelete()) {
-        <button type="button" class="btn danger" data-row="delete" data-icon="×" data-key="⌘⌫" [class.active]="row() === 'delete'" (click)="confirming.set('delete')">Delete</button>
+        <button type="button" class="btn danger" data-row="delete" data-icon="×" data-key="⌘⌫" (click)="confirming.set('delete')">Delete</button>
       }
     </footer>
     </aside>
     </div>
-    @if (planOpen() && planAgent(); as pa) {
-      <hmx-plan-panel class="plan" [workspaceId]="workspaceId()" [ticket]="ticket()" [agentId]="pa" [events]="detail()?.events ?? []" (closed)="togglePlan()" />
-    }
     @if (confirming(); as c) {
       <hmx-confirm-dialog [title]="(c === 'delete' ? 'Delete ' : 'Reset ') + labelOf(ticket()) + '?'" [body]="confirmBody(c)"
         [confirmLabel]="c === 'delete' ? 'Delete' : 'Reset'" [danger]="true" (confirmed)="confirmed(c)" (cancelled)="confirming.set(null)" />
-    }
-    @if (layout() === 'modal') {
-      <footer class="hints"><span class="kbd">↑↓</span> choose · <span class="kbd">↵</span> do it · <span class="kbd">← →</span> prev / next · <span class="kbd">⌘↵</span> open in tab · <span class="kbd">Esc</span> close</footer>
     }
   `,
   styles: `
@@ -458,41 +426,14 @@ export class TicketDrawerComponent {
   readonly openTab = output<string>();
   /** Select another ticket (the one this ticket starts after). */
   readonly openTicket = output<number>();
-  /** Quick look on the board, or the full-height ticket tab. */
-  readonly layout = input<TicketLayout>('modal');
-  /** This ticket's place in the board's order (quick look only). */
-  readonly position = input<TicketPosition | null>(null);
-  /** Step to the previous or next ticket on the board. */
-  readonly step = output<-1 | 1>();
-  /** Open this ticket in its own tab. */
-  readonly popOut = output<number>();
-  /** Open the planning chat as soon as the view shows (New ticket → Plan with AI). */
-  readonly openPlan = input(false);
   /** The approved plan's steps (tickets from before plans have none). */
   protected readonly plan = computed(() => this.ticket().plan ?? []);
   /** An epic's steps as its sub-tasks built them: each sub-task keeps its own copy (status, notes, approved changes). */
   protected readonly livePlan = computed(() =>
     this.plan().map((s) => (s.sub === null ? s : (this.subtasks().find((t) => t.id === s.sub)?.plan ?? []).find((p) => p.n === s.n) ?? s)),
   );
-  /** Planned but not approved: only approving starts it. */
-  protected readonly needsApproval = computed(() => this.isBacklog() && this.plan().length > 0 && !this.ticket().planApprovedMs);
-  /** The planning chat is open on a Backlog ticket: the plan card replaces the description column. */
-  protected readonly planCard = computed(() => this.planOpen() && !!this.planAgent() && this.isBacklog() && !this.editing());
-  protected readonly planApproving = signal(false);
-  /** The planning chat is mid-reply: the plan may still change, so it cannot be approved yet. */
-  protected readonly plannerWorking = computed(() => this.store.agentById(this.planAgent())?.status === 'running');
-  protected readonly approveBlocked = computed(() => this.needsApproval() && this.plannerWorking());
-  protected readonly planQueued = signal('');
-  protected readonly planError = signal('');
   /** Reply and Approve change act on the agent's open question, so the card shows only while it is blocked on one. */
   protected readonly changeOpen = computed(() => this.ticket().state === 'blocked' && this.ticket().blockedKind === 'ask');
-  protected readonly planOpen = signal(false);
-  protected readonly planBusy = signal(false);
-  private readonly planOpened = signal<string | null>(null);
-  /** The planning chat: one opened here, else the one the ticket already has. */
-  protected readonly planAgent = computed(() => this.planOpened() ?? this.detail()?.planAgent ?? null);
-  /** Backlog tickets can be planned; a planned ticket keeps showing its chat. */
-  protected readonly canPlan = computed(() => this.ticket().state === 'backlog' || !!this.detail()?.planAgent);
   /** An epic's sub-tasks, in order (from the board). */
   readonly subtasks = input<TicketDto[]>([]);
   /** A sub-task's epic. */
@@ -546,8 +487,6 @@ export class TicketDrawerComponent {
   protected readonly warnNoCheck = computed(() => this.noCheckCommand() && this.ticket().kind === 'epic' && ['backlog', 'in_progress'].includes(this.ticket().state));
   protected readonly noSubtasks = computed(() => this.ticket().kind === 'epic' && !(this.ticket().subtaskIds?.length || this.subtasks().length));
   protected readonly adding = signal(false);
-  /** The highlighted action row in the quick look (↑↓ move it, ↵ runs it). */
-  protected readonly row = signal<string | null>(null);
   protected readonly subTitle = signal('');
   protected readonly subDesc = signal('');
   protected readonly subAcc = signal('');
@@ -564,21 +503,6 @@ export class TicketDrawerComponent {
   constructor() {
     afterNextRender(() => {
       this.host.nativeElement.focus();
-      this.row.set(this.rows()[0]?.dataset['row'] ?? null);
-    });
-    // A planned ticket reopens with its chat, unless the owner hid it: once per view.
-    let restored = false;
-    effect(() => {
-      const pa = this.detail()?.planAgent;
-      if (!pa || restored) return;
-      restored = true;
-      untracked(() => {
-        if (!this.planOpen() && !this.board.isPlanHidden(this.workspaceId(), this.ticket().id)) this.planOpen.set(true);
-      });
-    });
-    // Asked to arrive with the planning chat open: once, when the input says so.
-    effect(() => {
-      if (this.openPlan() && !untracked(() => this.planOpen() || this.planBusy())) untracked(() => void this.togglePlan());
     });
     this.destroyRef.onDestroy(() => (this.alive = false));
     // Reload on any change of the board row (it moves whenever the backend does).
@@ -623,84 +547,14 @@ export class TicketDrawerComponent {
     }
   }
 
-  protected async togglePlan(): Promise<void> {
-    if (this.planBusy()) return;
-    if (this.planOpen()) {
-      this.planOpen.set(false);
-      this.board.setPlanHidden(this.workspaceId(), this.ticket().id, true);
-      return;
-    }
-    this.board.setPlanHidden(this.workspaceId(), this.ticket().id, false);
-    if (this.ticket().state === 'backlog' && !this.planOpened()) {
-      this.planBusy.set(true);
-      this.actionError.set('');
-      try {
-        this.planOpened.set(await this.api.ticketPlanOpen(this.workspaceId(), this.ticket().id));
-      } catch (e) {
-        this.actionError.set(errText(e));
-        return;
-      } finally {
-        this.planBusy.set(false);
-      }
-    }
-    this.planOpen.set(!!this.planAgent());
-  }
-
-  /** The enabled action rows, in order. */
-  private rows(): HTMLButtonElement[] {
-    return [...this.host.nativeElement.querySelectorAll<HTMLButtonElement>('.rail-actions [data-row]:not(:disabled)')];
-  }
-
-  protected pointRow(e: PointerEvent): void {
-    const b = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-row]');
-    if (b && !b.disabled) this.row.set(b.dataset['row'] ?? null);
-  }
-
-  /** Quick look keys outside a text field: ↑↓ pick an action, ↵ runs it, E edits, ⌘⌫ deletes. */
-  private rowKey(e: KeyboardEvent): boolean {
-    const t = e.target as HTMLElement | null;
-    if (this.layout() !== 'modal' || (t && isTextField(t)) || e.altKey || e.ctrlKey) return false;
-    if (e.metaKey) {
-      if (e.key !== 'Backspace' || !this.canDelete()) return false;
-      this.confirming.set('delete');
-      return true;
-    }
-    if (e.shiftKey) return false;
-    const rows = this.rows();
-    const i = rows.findIndex((b) => b.dataset['row'] === this.row());
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      if (!rows.length) return true;
-      const next = i < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)));
-      this.row.set(rows[next].dataset['row'] ?? null);
-      return true;
-    }
-    if (e.key === 'Enter') {
-      (rows[i] ?? rows[0])?.click();
-      return true;
-    }
-    if (e.key.toLowerCase() === 'e' && this.isBacklog() && !this.editing()) {
-      this.startEdit();
-      return true;
-    }
-    return false;
-  }
-
   protected onKey(e: KeyboardEvent): void {
     if (this.confirming()) return;
-    if (this.rowKey(e)) {
+    // ⌘⌫ outside a text field deletes (after the confirm).
+    const t = e.target as HTMLElement | null;
+    if (e.metaKey && e.key === 'Backspace' && this.canDelete() && !(t && isTextField(t))) {
       e.preventDefault();
-      return;
+      this.confirming.set('delete');
     }
-    if (isPlanKey(e) && this.canPlan()) {
-      e.preventDefault();
-      void this.togglePlan();
-      return;
-    }
-    const k = quickKey(e, this.layout());
-    if (k === null) return;
-    e.preventDefault();
-    if (k === 'pop') this.popOut.emit(this.ticket().id);
-    else this.step.emit(k);
   }
 
   protected onEscape(e: Event): void {
@@ -725,31 +579,6 @@ export class TicketDrawerComponent {
       () => this.permission.set(null),
       (e) => this.actionError.set(errText(e)),
     ).finally(() => (this.deciding = false));
-  }
-
-  protected openMock(): void {
-    this.api.openTicketMock(this.workspaceId(), this.ticket().id).catch((e: unknown) => this.planError.set(errText(e)));
-  }
-
-  /** Approve the plan: the ticket starts, or queues (the queue message is shown as a status). */
-  protected async approvePlan(): Promise<void> {
-    if (this.planApproving() || this.planQueued()) return;
-    this.planApproving.set(true);
-    this.planError.set('');
-    try {
-      const msg = await this.api.ticketPlanApprove(this.workspaceId(), this.ticket().id);
-      if (msg) this.planQueued.set(msg);
-    } catch (e) {
-      this.planError.set(errText(e));
-    } finally {
-      this.planApproving.set(false);
-    }
-  }
-
-  /** Start, except a planned ticket: approving is what starts it. */
-  protected startOrApprove(): Promise<unknown> {
-    if (this.needsApproval()) return this.approveBlocked() ? Promise.resolve() : this.approvePlan();
-    return this.start();
   }
 
   /** The agent's proposed plan change is fine: it edits the plan and carries on. */

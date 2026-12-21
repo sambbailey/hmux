@@ -4,7 +4,6 @@ import { vi } from 'vitest';
 import { AcpTabState, HmuxApi, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
 import { WorkspaceStore } from '../workspace-store';
 import { TicketDrawerComponent, eventLine } from './ticket-drawer.component';
-import { PlanPanelComponent } from './plan-panel.component';
 
 function ticket(over: Partial<TicketDto> = {}): TicketDto {
   return {
@@ -485,73 +484,6 @@ describe('TicketDrawerComponent', () => {
       expect(opened).toEqual([90]);
     });
   });
-  describe('quick look', () => {
-    const key = (el: HTMLElement, key: string, init: KeyboardEventInit = {}) =>
-      el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
-
-    it('the header is a field row: id chip, title, state and its place in the board; arrows step', async () => {
-      const { f, el } = await setup(ticket({ title: 'Fix it' }));
-      f.componentRef.setInput('position', { index: 2, total: 9 });
-      f.detectChanges();
-      const steps: number[] = [];
-      f.componentInstance.step.subscribe((d: number) => steps.push(d));
-      expect(el.querySelector('.head .q-title')?.textContent?.trim()).toBe('Fix it');
-      expect(el.querySelector('.head .q-state')?.textContent?.replace(/\s+/g, ' ').trim()).toContain('3 of 9');
-      expect(el.querySelector('hmx-ticket-nav')).toBeNull();
-      key(el, 'ArrowLeft');
-      key(el, 'ArrowRight');
-      expect(steps).toEqual([-1, 1]);
-    });
-
-    it('cmd-enter emits popOut with the ticket id', async () => {
-      const { f, el } = await setup(ticket({ id: 42 }));
-      const out: number[] = [];
-      f.componentInstance.popOut.subscribe((id: number) => out.push(id));
-      key(el, 'Enter', { metaKey: true });
-      expect(out).toEqual([42]);
-    });
-
-    it('actions are rows: the first is highlighted, arrows move it, enter runs it, E edits, cmd-backspace asks to delete', async () => {
-      const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
-      await flush(f);
-      const active = () => el.querySelector('.rail-actions .btn.active')?.textContent?.trim();
-      expect(active()).toBe('Start');
-      key(el, 'ArrowDown');
-      f.detectChanges();
-      expect(active()).toBe('Plan with AI');
-      key(el, 'ArrowUp');
-      f.detectChanges();
-      expect(active()).toBe('Start');
-      key(el, 'Enter');
-      await flush(f);
-      expect(api.ticketStart).toHaveBeenCalledWith('w1', 4);
-      key(el, 'e');
-      f.detectChanges();
-      expect(el.querySelector('.edit-title')).toBeTruthy();
-      el.focus();
-      key(el, 'Backspace', { metaKey: true });
-      f.detectChanges();
-      expect(el.querySelector('hmx-confirm-dialog')).toBeTruthy();
-    });
-
-    it('arrow keys typed in a text field move the caret, not the ticket', async () => {
-      const { f, el } = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Which?' }));
-      const steps: number[] = [];
-      f.componentInstance.step.subscribe((d: number) => steps.push(d));
-      el.querySelector('textarea.answer')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-      expect(steps).toEqual([1]);
-    });
-
-    it('page layout drops the key hints and the prev / next buttons', async () => {
-      const { f, el } = await setup(ticket());
-      f.componentRef.setInput('layout', 'page');
-      f.detectChanges();
-      expect(el.querySelector('.hints')).toBeNull();
-      expect(el.querySelector('button[aria-label="Next ticket"]')).toBeNull();
-      expect(el.querySelector('button[aria-label="Open in tab"]')).toBeNull();
-    });
-  });
 
   describe('field rail', () => {
     const labels = (el: HTMLElement) => [...el.querySelectorAll('.rail .fk')].map((n) => n.textContent?.trim());
@@ -578,16 +510,6 @@ describe('TicketDrawerComponent', () => {
     });
   });
 
-  it('Esc and cmd-enter typed in a text field neither close nor pop out', async () => {
-    const { f, el, out } = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Which?' }));
-    const popped: number[] = [];
-    f.componentInstance.popOut.subscribe((id: number) => popped.push(id));
-    const ta = el.querySelector('textarea.answer')!;
-    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
-    expect(out.closed).toBe(0);
-    expect(popped).toEqual([]);
-  });
 
   it('a Backlog ticket with no description says so in one quiet line', async () => {
     const { el } = await setup(ticket({ state: 'backlog', description: '', agentId: null, branch: null }));
@@ -597,114 +519,11 @@ describe('TicketDrawerComponent', () => {
     expect(started.el.querySelector('.desc-empty')).toBeNull();
   });
 
-  describe('plan with AI', () => {
-    @Component({ selector: 'hmx-plan-panel', template: '' })
-    class StubPanel {
-      workspaceId = input('');
-      ticket = input<TicketDto | null>(null);
-      agentId = input('');
-      events = input<TicketEventDto[]>([]);
-    }
-    beforeEach(() => {
-      TestBed.overrideComponent(TicketDrawerComponent, { remove: { imports: [PlanPanelComponent] }, add: { imports: [StubPanel] } });
-    });
-    const planBtn = (el: HTMLElement) => el.querySelector('.plan-row') as HTMLButtonElement | undefined;
-
-    it('a Backlog ticket offers Plan with AI; pressing it opens the planner beside the ticket', async () => {
-      const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
-      (api as any).ticketPlanOpen = vi.fn(async () => 'pl');
-      click(planBtn(el)!);
-      await flush(f);
-      expect((api as any).ticketPlanOpen).toHaveBeenCalledWith('w1', 4);
-      expect(el.getAttribute('data-plan')).toBe('open');
-      expect(el.querySelector('hmx-plan-panel')).toBeTruthy();
-      click(planBtn(el)!);
-      await flush(f);
-      expect(el.getAttribute('data-plan')).toBeNull();
-    });
-
-    it('cmd-J toggles it, but not while typing', async () => {
-      const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
-      (api as any).ticketPlanOpen = vi.fn(async () => 'pl');
-      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', metaKey: true, bubbles: true }));
-      await flush(f);
-      expect(el.getAttribute('data-plan')).toBe('open');
-      click(btn(el, 'Edit'));
-      f.detectChanges();
-      el.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', metaKey: true, bubbles: true }));
-      await flush(f);
-      expect(el.getAttribute('data-plan')).toBe('open');
-    });
-
-    it('pressing cmd-J twice quickly opens one planner', async () => {
-      const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
-      let done!: (v: string) => void;
-      (api as any).ticketPlanOpen = vi.fn(() => new Promise<string>((r) => (done = r)));
-      const j = () => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', metaKey: true, bubbles: true }));
-      j();
-      j();
-      done('pl');
-      await flush(f);
-      expect((api as any).ticketPlanOpen).toHaveBeenCalledTimes(1);
-    });
-
-    it('a planned ticket reopens with its chat open, until the owner hides it', async () => {
-      const t = ticket({ state: 'backlog', agentId: null, branch: null });
-      const first = await setup(t, { planAgent: 'pl' } as any);
-      (first.api as any).ticketPlanOpen = vi.fn(async () => 'pl');
-      await flush(first.f);
-      expect(first.el.getAttribute('data-plan')).toBe('open');
-      expect((first.api as any).ticketPlanOpen).not.toHaveBeenCalled();
-      // Hide it, then open the ticket again: it stays hidden.
-      click(planBtn(first.el)!);
-      await flush(first.f);
-      expect(first.el.getAttribute('data-plan')).toBeNull();
-      first.f.destroy();
-      const again = TestBed.createComponent(TicketDrawerComponent);
-      again.componentRef.setInput('workspaceId', 'w1');
-      again.componentRef.setInput('ticket', t);
-      again.detectChanges();
-      await flush(again);
-      expect((again.nativeElement as HTMLElement).getAttribute('data-plan')).toBeNull();
-    });
-
-    it('while planning, the plan row says so', async () => {
-      const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
-      (api as any).ticketPlanOpen = vi.fn(async () => 'pl');
-      click(planBtn(el)!);
-      await flush(f);
-      expect(planBtn(el)!.getAttribute('aria-pressed')).toBe('true');
-      expect(planBtn(el)!.textContent?.trim()).toBe('Hide planning chat');
-    });
-
-    it('a started ticket with no planning chat has no button', async () => {
-      const { el } = await setup(ticket());
-      expect(planBtn(el)).toBeFalsy();
-    });
-
-    it('a started ticket that was planned shows its chat, read-only, without opening a new one', async () => {
-      const { f, el, api } = await setup(ticket(), { planAgent: 'pl' } as any);
-      (api as any).ticketPlanOpen = vi.fn(async () => 'nope');
-      await flush(f);
-      expect((api as any).ticketPlanOpen).not.toHaveBeenCalled();
-      expect(el.querySelector('hmx-plan-panel')).toBeTruthy();
-    });
-
-    it('openPlan opens the panel on arrival', async () => {
-      const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
-      (api as any).ticketPlanOpen = vi.fn(async () => 'pl');
-      f.componentRef.setInput('openPlan', true);
-      await flush(f);
-      expect(el.getAttribute('data-plan')).toBe('open');
-    });
+  it('drawer_has_no_planning_chat_or_plan_button', async () => {
+    const { el } = await setup(ticket({ state: 'in_progress', planApprovedMs: 5, planStage: 'approved' }));
+    expect(el.querySelector('hmx-plan-panel, hmx-plan-card, .hmx-plan-btn, .plan-row, .hints')).toBeNull();
+    expect(el.textContent).not.toContain('Plan with AI');
   });
-  @Component({ selector: 'hmx-plan-panel', template: '' })
-  class StubPlan {
-    workspaceId = input('');
-    ticket = input<TicketDto | null>(null);
-    agentId = input('');
-    events = input<TicketEventDto[]>([]);
-  }
 
   describe('approved plan', () => {
     const plan: TicketDto['plan'] = [{ n: 1, title: 'Step 1', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'done', note: '' }, { n: 2, title: 'Step 2', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'done', note: '' }, { n: 3, title: 'Step 3', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'pending', note: '' }] as any;
@@ -734,9 +553,6 @@ describe('TicketDrawerComponent', () => {
       expect((await setup(ticket())).el.querySelector('hmx-plan-steps')).toBeNull();
     });
 
-    it('a Backlog ticket leaves its plan to the planning panel', async () => {
-      expect((await setup(ticket({ state: 'backlog', plan, agentId: null, branch: null }))).el.querySelector('hmx-plan-steps')).toBeNull();
-    });
 
     it('drawer_change_card_approves', async () => {
       const { f, el, api } = await setup(ticket({ plan, planApprovedMs: 5, planChange: change, state: 'blocked', blockedKind: 'ask', blockedDetail: 'Plan change' }));
@@ -767,82 +583,4 @@ describe('TicketDrawerComponent', () => {
     });
   });
 
-  describe('planned Backlog ticket', () => {
-    const plan: TicketDto['plan'] = [{ n: 1, title: 'Do it', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'todo', note: '' }] as any;
-    const planned = (over: Partial<TicketDto> = {}) => ticket({ state: 'backlog', agentId: null, branch: null, design: 'The design', plan, ...over });
-    const startBtn = (el: HTMLElement) => el.querySelector('[data-row=start]') as HTMLButtonElement;
-
-    it('Start becomes Approve plan and start, which approves instead of starting', async () => {
-      const { f, el, api } = await setup(planned());
-      expect(startBtn(el).textContent?.trim()).toBe('Approve plan and start');
-      click(startBtn(el));
-      await flush(f);
-      expect((api as any).ticketPlanApprove).toHaveBeenCalledWith('w1', 4);
-      expect(api.ticketStart).not.toHaveBeenCalled();
-    });
-
-    it('Approve plan and start is disabled while the planner is running', async () => {
-      TestBed.overrideComponent(TicketDrawerComponent, { remove: { imports: [PlanPanelComponent] }, add: { imports: [StubPlan] } });
-      const { f, el, api } = await setup(planned(), { planAgent: 'pl1' });
-      const store = TestBed.inject(WorkspaceStore);
-      store.workspaces.set([{ id: 'w1', agents: [{ id: 'pl1', name: 'Plan T-4', status: 'running', kind: 'acp', planOf: 'T-4' }] }] as never);
-      await flush(f);
-      expect(startBtn(el).disabled).toBe(true);
-      click(startBtn(el));
-      await flush(f);
-      expect((api as any).ticketPlanApprove).not.toHaveBeenCalled();
-      store.workspaces.set([{ id: 'w1', agents: [{ id: 'pl1', name: 'Plan T-4', status: 'idle', kind: 'acp', planOf: 'T-4' }] }] as never);
-      await flush(f);
-      expect(startBtn(el).disabled).toBe(false);
-    });
-
-    it('a queue message is shown as a status, not an error', async () => {
-      const { f, el, api } = await setup(planned());
-      (api as any).ticketPlanApprove = vi.fn(async () => 'Waiting for a free slot');
-      click(startBtn(el));
-      await flush(f);
-      expect(el.querySelector('[role=status]')?.textContent).toContain('Waiting for a free slot');
-      expect(el.querySelector('[role=alert]')).toBeNull();
-    });
-
-    it('a parked planned ticket has no Mark ready: only approving starts it', async () => {
-      const { el } = await setup(planned({ proposed: true }));
-      expect(el.querySelector('[data-row=ready]')).toBeNull();
-    });
-
-    it('an unplanned parked ticket still has Mark ready', async () => {
-      const { el } = await setup(planned({ proposed: true, plan: [] }));
-      expect(el.querySelector('[data-row=ready]')).not.toBeNull();
-    });
-
-    it('a ticket without a plan still has plain Start', async () => {
-      const { el } = await setup(planned({ plan: [] }));
-      expect(startBtn(el).textContent?.trim()).toBe('Start');
-    });
-
-    it('backlog_drawer_shows_approve: with the planner open the plan card replaces the description column', async () => {
-      TestBed.overrideComponent(TicketDrawerComponent, { remove: { imports: [PlanPanelComponent] }, add: { imports: [StubPlan] } });
-      const { f, el, api } = await setup(planned(), { planAgent: 'pl' } as any);
-      await flush(f);
-      expect(el.getAttribute('data-plan')).toBe('open');
-      const card = el.querySelector('hmx-plan-card')!;
-      expect(card.querySelector('.t-title')?.textContent).toContain('Fix it');
-      expect(card.querySelector('hmx-plan-steps')).toBeTruthy();
-      expect(el.querySelector('.desc')).toBeNull();
-      expect(el.querySelector('.sec-title')).toBeNull();
-      click(card.querySelector('.approve'));
-      await flush(f);
-      expect((api as any).ticketPlanApprove).toHaveBeenCalledWith('w1', 4);
-    });
-
-    it('a refused approval shows why in the card', async () => {
-      TestBed.overrideComponent(TicketDrawerComponent, { remove: { imports: [PlanPanelComponent] }, add: { imports: [StubPlan] } });
-      const { f, el, api } = await setup(planned(), { planAgent: 'pl' } as any);
-      (api as any).ticketPlanApprove = vi.fn(async () => { throw new Error('T-4 has no design yet'); });
-      await flush(f);
-      click(el.querySelector('hmx-plan-card .approve'));
-      await flush(f);
-      expect(el.querySelector('hmx-plan-card [role=alert]')?.textContent).toContain('no design yet');
-    });
-  });
 });
