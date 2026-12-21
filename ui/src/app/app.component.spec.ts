@@ -1051,6 +1051,14 @@ describe('AppComponent', () => {
       expect(el(f).querySelector('hmx-ticket-page')).toBeTruthy();
     });
 
+    it('ticket_tab_has_icon', async () => {
+      // The icon sits outside .tab-btn, so the collapsed rail (which hides .tab-btn) still shows it.
+      setup(twoAgents);
+      const f = await render();
+      await openFromBoard(f, 42);
+      expect(el(f).querySelector('.ticket-tab > hmx-ticket-tab-icon')).toBeTruthy();
+    });
+
     it('opening the same ticket twice keeps one tab', async () => {
       setup(twoAgents);
       const f = await render();

@@ -17,7 +17,7 @@ import {
 import { RemotesService } from './remotes.service';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
-import { AcpSubagentDto, AgentDto, AgentKind, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitPaneComponent } from './git/git-pane.component';
@@ -61,6 +61,8 @@ import { TicketDraftComponent } from './board/ticket-draft.component';
 import { PlanDialogComponent } from './board/plan-dialog.component';
 import { TicketPageComponent } from './board/ticket-page.component';
 import { TicketTabsService } from './board/ticket-tabs.service';
+import { TicketTabIconComponent } from './board/ticket-tab-icon.component';
+import { plannerOf } from './board/planning';
 import { DEFAULT_SETTINGS, uiTextScale } from './settings';
 import { DEFAULT_PAIR, applyTheme, mirrorPair, mirrorTheme, readStoredPair, readStoredTheme, resolveTheme, systemPrefersDark, watchSystemDark, type ResolvedTheme, type ThemeId, type ThemePair } from './theme';
 import { NotificationsComponent } from './notifications.component';
@@ -122,7 +124,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -1888,6 +1890,17 @@ export class AppComponent implements OnInit, OnDestroy {
   protected boardLabel(): string {
     const n = this.boardCount();
     return n ? `Board, ${n} active ticket${n === 1 ? '' : 's'}` : 'Board';
+  }
+
+  /** The tab's ticket, once this workspace's board is loaded. */
+  protected ticketOf(id: number): TicketDto | null {
+    if (this.boardSvc.loadedFor() !== this.workspace()?.id) return null;
+    return this.boardSvc.board()?.tickets.find((t) => t.id === id) ?? null;
+  }
+
+  /** The ticket's planning chat, if Claude is planning it. */
+  protected plannerFor(id: number): AgentDto | null {
+    return plannerOf(this.workspace()?.agents ?? [], id);
   }
 
   /** The tab's title: the ticket's, once this workspace's board is loaded. */
