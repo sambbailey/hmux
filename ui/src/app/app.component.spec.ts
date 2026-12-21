@@ -1046,6 +1046,19 @@ describe('AppComponent', () => {
       expect(el(f).querySelector('.ticket-tab > hmx-ticket-tab-icon')).toBeTruthy();
     });
 
+    it('clicking_the_ticket_tab_icon_shows_the_ticket_again', async () => {
+      // In the collapsed rail the tab's button is hidden: the icon (and the tab around it) must still switch to it.
+      setup(twoAgents);
+      const f = await render();
+      await openFromBoard(f, 42);
+      el(f).querySelector<HTMLButtonElement>('.chrome button.board-btn')!.click();
+      await settle(f);
+      expect(f.componentInstance.ticketTabOpen()).toBeNull();
+      el(f).querySelector<HTMLElement>('.ticket-tab hmx-ticket-tab-icon')!.click();
+      await settle(f);
+      expect(f.componentInstance.ticketTabOpen()).toBe(42);
+    });
+
     it('opening the same ticket twice keeps one tab', async () => {
       setup(twoAgents);
       const f = await render();

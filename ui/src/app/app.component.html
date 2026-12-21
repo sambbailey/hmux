@@ -575,9 +575,9 @@
             }
           }
           @for (tid of ticketTabIds(); track tid) {
-            <div class="tab ticket-tab" role="presentation" [attr.data-ticket]="tid" [class.selected]="ticketTabOpen() === tid && !settingsOpen()" [title]="'T-' + tid + ' ' + ticketTitle(tid)" (auxclick)="$event.button === 1 && closeTicketTab(tid)">
+            <div class="tab ticket-tab" role="presentation" [attr.data-ticket]="tid" [class.selected]="ticketTabOpen() === tid && !settingsOpen()" [title]="'T-' + tid + ' ' + ticketTitle(tid)" (click)="showTicketTab(tid)" (auxclick)="$event.button === 1 && closeTicketTab(tid)">
               <hmx-ticket-tab-icon [ticket]="ticketOf(tid)" [planner]="plannerFor(tid)" />
-              <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="ticketTabOpen() === tid" (click)="showTicketTab(tid)">
+              <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="ticketTabOpen() === tid">
                 <span class="tid mono">T-{{ tid }}</span><span class="name">{{ ticketTitle(tid) }}</span>
               </button>
               <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close T-' + tid" title="Close tab" (click)="$event.stopPropagation(); closeTicketTab(tid)">
