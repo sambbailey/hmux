@@ -36,6 +36,7 @@ class StubPane {
   active = input(true);
   fontSize = input(13);
   theme = input('dark');
+  voice = input(false);
   focus = vi.fn();
 }
 
