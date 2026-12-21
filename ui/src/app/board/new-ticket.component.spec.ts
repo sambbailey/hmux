@@ -1,6 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { HmuxApi, TicketDto } from '../api.service';
+import { VoiceService } from '../voice.service';
+import { FakeVoiceApi, fakeVoice } from '../voice.testing';
 import { BoardService } from './board.service';
 import { NewTicketComponent, ticketTitle } from './new-ticket.component';
 
@@ -8,14 +10,14 @@ function ticket(id = 7): TicketDto {
   return { id, title: 't', state: 'backlog' } as TicketDto;
 }
 
-async function setup(create?: () => Promise<TicketDto>) {
+async function setup(create?: () => Promise<TicketDto>, voice?: VoiceService) {
   localStorage.clear();
   const api = {
     ticketCreate: vi.fn(create ?? (async () => ticket())),
     onFileDrop: vi.fn(async () => () => {}),
     imagePreview: vi.fn(async () => ''),
   };
-  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }, ...(voice ? [{ provide: VoiceService, useValue: voice }] : [])] });
   const board = TestBed.inject(BoardService);
   const f = TestBed.createComponent(NewTicketComponent);
   f.componentRef.setInput('workspaceId', 'w1');
@@ -109,5 +111,68 @@ describe('NewTicketComponent', () => {
     f.detectChanges();
     expect(el.textContent).toContain('no board');
     expect(created).not.toHaveBeenCalled();
+  });
+
+  describe('voice', () => {
+    const hold = (ta: HTMLElement) => ta.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', altKey: true, bubbles: true, cancelable: true }));
+    const release = (ta: HTMLElement) => ta.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true }));
+    let v: { api: FakeVoiceApi; voice: VoiceService };
+
+    beforeEach(async () => {
+      v = await fakeVoice();
+    });
+
+    it('shows the mic pill in the footer', async () => {
+      const { f, el } = await setup(undefined, v.voice);
+      f.detectChanges();
+      expect(el.querySelector('.foot hmx-voice-pill button[aria-label="Dictate"]')).not.toBeNull();
+    });
+
+    it('holding opt-space streams words into the box after what was typed; release stops', async () => {
+      const { f, el, board } = await setup(undefined, v.voice);
+      const ta = type(el, 'Invite users:');
+      ta.setSelectionRange(13, 13);
+      hold(ta);
+      await f.whenStable();
+      expect(v.api.calls).toEqual(['start']);
+      v.api.emit({ t: 'text', settled: 'send a link', volatile: 'to set' });
+      f.detectChanges();
+      expect(board.draft('w1').description).toBe('Invite users: send a link to set');
+      release(ta);
+      expect(v.api.calls).toEqual(['start', 'stop']);
+      v.api.emit({ t: 'text', settled: 'send a link to set a password', volatile: '' });
+      v.api.emit({ t: 'ended' });
+      f.detectChanges();
+      expect(board.draft('w1').description).toBe('Invite users: send a link to set a password');
+    });
+
+    it('Esc while dictating takes the words back out and keeps the box open', async () => {
+      const { f, el, board } = await setup(undefined, v.voice);
+      const closed = vi.fn();
+      f.componentInstance.closed.subscribe(closed);
+      const ta = type(el, 'Fix it');
+      hold(ta);
+      await f.whenStable();
+      v.api.emit({ t: 'text', settled: 'oops', volatile: '' });
+      f.detectChanges();
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      v.api.emit({ t: 'ended' });
+      f.detectChanges();
+      expect(board.draft('w1').description).toBe('Fix it');
+      expect(closed).not.toHaveBeenCalled();
+    });
+
+    it('Enter while dictating stops and creates with the words so far', async () => {
+      const { f, el, api } = await setup(undefined, v.voice);
+      const ta = type(el, '');
+      hold(ta);
+      await f.whenStable();
+      v.api.emit({ t: 'text', settled: 'add a rescan button', volatile: '' });
+      f.detectChanges();
+      key(ta);
+      await f.whenStable();
+      expect(v.api.calls).toContain('stop');
+      expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'add a rescan button', 'add a rescan button', '', [], true, 'task', undefined, true);
+    });
   });
 });

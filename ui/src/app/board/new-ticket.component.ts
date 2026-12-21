@@ -1,7 +1,10 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, input, output, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { HmuxApi } from '../api.service';
 import { ClaudeMarkComponent } from '../claude-mark.component';
 import { chatPaths } from '../drop';
+import { isVoiceHotkey, joinVoiceText, spliceDraft } from '../voice';
+import { VoicePillComponent } from '../voice-pill.component';
+import { VoiceService } from '../voice.service';
 import { BoardService, MAX_SCREENSHOTS, isScreenshot } from './board.service';
 import { ScreenshotStripComponent } from './screenshot-strip.component';
 
@@ -34,18 +37,18 @@ function rest(thought: string): string {
 @Component({
   selector: 'hmx-new-ticket',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ClaudeMarkComponent, ScreenshotStripComponent],
-  host: { '(keydown)': 'onKey($event)' },
+  imports: [ClaudeMarkComponent, ScreenshotStripComponent, VoicePillComponent],
+  host: { '(keydown)': 'onKey($event)', '(keyup)': 'onKeyup($event)' },
   template: `
     <div class="head"><hmx-claude-mark /><span class="ttl">New ticket</span><span class="sp"></span>@if (workspaceName()) { <span class="ws">{{ workspaceName() }}</span> }</div>
     <div class="ask">
       <textarea #ask rows="6" aria-label="New ticket" spellcheck="false" placeholder="What needs to happen?" [value]="text()" [disabled]="busy()"
-        (input)="setText($any($event.target).value)" (paste)="strip()?.paste($event)"></textarea>
+        (input)="onInput($any($event.target).value)" (paste)="strip()?.paste($event)"></textarea>
       <hmx-screenshot-strip [screenshots]="shots()" (screenshotsChange)="board.patchDraft(workspaceId(), { screenshots: $event })" />
     </div>
     @if (error(); as e) { <div class="err" role="alert">{{ e }}</div> }
     <div class="foot">
-      <span><kbd>↵</kbd> plan with Claude</span><span><kbd>⌘↵</kbd> create as is</span><span class="sp"></span><span><kbd>esc</kbd></span>
+      <span><kbd>↵</kbd> plan with Claude</span><span><kbd>⌘↵</kbd> create as is</span><span class="sp"></span><span><kbd>esc</kbd></span><hmx-voice-pill [agentId]="voiceOwner()" />
     </div>
   `,
   styles: `
@@ -57,7 +60,7 @@ function rest(thought: string): string {
     textarea { min-height: 120px; resize: none; border: 0; outline: 0; padding: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.5; }
     textarea::placeholder { color: var(--text-3); }
     .err { padding: 0 16px 8px; color: var(--danger); font-size: calc(12px * var(--text-scale, 1)); }
-    .foot { flex: none; display: flex; align-items: center; gap: 14px; height: 40px; padding: 0 16px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
+    .foot { flex: none; display: flex; align-items: center; gap: 14px; height: 44px; padding: 0 16px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     kbd { font: calc(11px * var(--text-scale, 1)) var(--font-mono); padding: 1px 6px; border: 1px solid var(--border); border-radius: 6px; color: var(--text-2); background: var(--surface); }
   `,
 })
@@ -79,6 +82,15 @@ export class NewTicketComponent {
   protected readonly strip = viewChild(ScreenshotStripComponent);
   private readonly askRef = viewChild<ElementRef<HTMLTextAreaElement>>('ask');
 
+  private readonly voice = inject(VoiceService);
+  /** The dictation owner id for this box (one per project). */
+  protected readonly voiceOwner = computed(() => `new-ticket:${this.workspaceId()}`);
+  /** Where this session's words sit in the text, and how many characters they take. */
+  private voiceAt = -1;
+  private voiceLen = 0;
+  /** The owner typed over the words mid-session: leave the text alone from then on. */
+  private voiceDetached = false;
+
   constructor() {
     effect(() => this.askRef()?.nativeElement.focus());
     // A file dropped while the box is open: images become screenshots (while there is room); other paths go in the text.
@@ -94,7 +106,70 @@ export class NewTicketComponent {
       const t = this.text();
       this.board.patchDraft(this.workspaceId(), { screenshots: shots, ...(other.length ? { description: (t && !t.endsWith('\n') ? t + '\n' : t) + chatPaths(other) } : {}) });
     });
-    inject(DestroyRef).onDestroy(() => void un.then((f) => f()));
+    // Live words stream into the box at the caret; Esc takes them back out.
+    effect(() => {
+      const text = joinVoiceText(this.voice.settled(), this.voice.volatile());
+      untracked(() => {
+        if (!this.mineVoice()) return;
+        if (!this.voiceDetached && (text || this.voiceAt >= 0)) this.applyVoice(text);
+      });
+    });
+    const offFinal = this.voice.onFinal((owner, text) => {
+      if (owner !== this.voiceOwner()) return;
+      if (!this.voiceDetached) this.applyVoice(text);
+      this.endVoice();
+    });
+    const offCancel = this.voice.onCancel((owner) => {
+      if (owner !== this.voiceOwner()) return;
+      if (!this.voiceDetached) this.applyVoice('');
+      this.endVoice();
+    });
+    inject(DestroyRef).onDestroy(() => {
+      void un.then((f) => f());
+      offFinal();
+      offCancel();
+      if (this.mineVoice()) this.voice.stop();
+    });
+  }
+
+  private mineVoice(): boolean {
+    return this.voice.phase() !== 'idle' && this.voice.ownerId() === this.voiceOwner();
+  }
+
+  private applyVoice(text: string): void {
+    const cur = this.text();
+    if (this.voiceAt < 0) {
+      const el = this.askRef()?.nativeElement;
+      this.voiceAt = Math.min(el?.selectionStart ?? cur.length, cur.length);
+      this.voiceLen = 0;
+    }
+    const r = spliceDraft(cur, this.voiceAt, this.voiceLen, text);
+    this.voiceLen = r.len;
+    this.setText(r.draft);
+    const el = this.askRef()?.nativeElement;
+    if (el) {
+      el.value = r.draft;
+      const end = this.voiceAt + r.len;
+      el.setSelectionRange(end, end);
+    }
+  }
+
+  private endVoice(): void {
+    this.voiceAt = -1;
+    this.voiceLen = 0;
+    this.voiceDetached = false;
+  }
+
+  protected onInput(v: string): void {
+    if (this.voiceAt >= 0 && this.mineVoice()) {
+      this.voiceDetached = true;
+      this.voice.stop();
+    }
+    this.setText(v);
+  }
+
+  protected onKeyup(e: KeyboardEvent): void {
+    if ((e.code === 'Space' || e.key === 'Alt') && this.mineVoice()) this.voice.stop();
   }
 
   protected setText(v: string): void {
@@ -102,6 +177,19 @@ export class NewTicketComponent {
   }
 
   protected onKey(e: KeyboardEvent): void {
+    if (isVoiceHotkey(e)) {
+      // ⌥Space would type a non-breaking space; hold it to dictate instead.
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) void this.voice.start(this.voiceOwner());
+      return;
+    }
+    if (e.key === 'Escape' && this.mineVoice()) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.voice.cancel();
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -109,6 +197,11 @@ export class NewTicketComponent {
     } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       e.stopPropagation();
+      // Dictating: stop and keep the words so far, then create.
+      if (this.mineVoice()) {
+        this.voiceDetached = true;
+        this.voice.stop();
+      }
       void this.create(!(e.metaKey || e.ctrlKey));
     }
   }
