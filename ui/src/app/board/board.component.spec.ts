@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { BoardChangedEvent, BoardDto, HmuxApi, TicketDto, TicketState } from '../api.service';
-import { BoardComponent, ticketOrder } from './board.component';
+import { BoardComponent } from './board.component';
 
 function ticket(id: number, state: TicketState, over: Partial<TicketDto> = {}): TicketDto {
   return {
@@ -113,64 +113,6 @@ describe('BoardComponent', () => {
     expect(labels).toContain('New ticket');
   });
 
-  it('a ticket modal floats over the board and leaves the columns where they are', async () => {
-    const { fixture, el } = await setup(board([ticket(1, 'in_progress')]), { ticketGet: vi.fn(async () => ({})), ticketEvents: vi.fn(async () => []) });
-    (el.querySelector('hmx-ticket-card') as HTMLElement).click();
-    fixture.detectChanges();
-    const drawer = el.querySelector('hmx-ticket-drawer') as HTMLElement;
-    expect(drawer.parentElement).toBe(el.querySelector('.modal-backdrop'));
-    expect(el.querySelector('.work')!.parentElement).toBe(el.querySelector('.page'));
-    expect(el.querySelector('.page > hmx-ticket-drawer')).toBeNull();
-  });
-
-  it('ticketOrder lists ids column by column, in each column\'s order', () => {
-    expect(ticketOrder([[ticket(3, 'backlog')], [ticket(1, 'in_progress'), ticket(7, 'blocked')], [ticket(5, 'review')], []])).toEqual([3, 1, 7, 5]);
-  });
-
-  it('quick look: arrow keys step to the next and previous ticket in board order, clamped at the ends', async () => {
-    const { fixture, el } = await setup(board([ticket(1, 'backlog'), ticket(2, 'in_progress')]));
-    (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
-    fixture.detectChanges();
-    const key = (k: string) => {
-      el.querySelector('hmx-ticket-drawer')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
-      fixture.detectChanges();
-    };
-    expect(el.querySelector('hmx-ticket-drawer')?.getAttribute('aria-label')).toBe('Ticket T-1');
-    expect(el.querySelector('hmx-ticket-drawer')?.textContent).toContain('1 of 2');
-    key('ArrowLeft');
-    expect(el.querySelector('hmx-ticket-drawer')?.getAttribute('aria-label')).toBe('Ticket T-1');
-    key('ArrowRight');
-    expect(el.querySelector('hmx-ticket-drawer')?.getAttribute('aria-label')).toBe('Ticket T-2');
-    expect(el.querySelector('hmx-ticket-drawer')?.textContent).toContain('2 of 2');
-  });
-
-  it('quick look: Open in tab emits openTicketTab and closes the modal; the hint row names the keys', async () => {
-    const { fixture, el } = await setup(board([ticket(1, 'backlog')]));
-    const tabs: number[] = [];
-    fixture.componentInstance.openTicketTab.subscribe((id: number) => tabs.push(id));
-    (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
-    fixture.detectChanges();
-    expect(el.querySelector('.modal-backdrop .hints')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('↑↓ choose · ↵ do it · ← → prev / next · ⌘↵ open in tab · Esc close');
-    el.querySelector('hmx-ticket-drawer')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
-    fixture.detectChanges();
-    expect(tabs).toEqual([1]);
-    expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
-  });
-
-  it('quick look: stepping to another ticket starts it fresh, without the last ticket\'s typed answer', async () => {
-    const ask = { blockedKind: 'ask', blockedDetail: 'Which?' };
-    const { fixture, el } = await setup(board([ticket(5, 'blocked', ask), ticket(6, 'blocked', ask)]), { ticketDetail: vi.fn(async () => ({ ticket: ticket(5, 'blocked'), run: null, checks: [], events: [] })), acpState: vi.fn(async () => ({ type: 'running' })) });
-    (el.querySelector('hmx-ticket-card[data-id="5"]') as HTMLElement).click();
-    fixture.detectChanges();
-    const ta = el.querySelector('textarea.answer') as HTMLTextAreaElement;
-    ta.value = 'for T-5 only';
-    ta.dispatchEvent(new Event('input'));
-    fixture.detectChanges();
-    el.querySelector('hmx-ticket-drawer')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    fixture.detectChanges();
-    expect(el.querySelector('hmx-ticket-drawer')?.getAttribute('aria-label')).toBe('Ticket T-6');
-    expect((el.querySelector('textarea.answer') as HTMLTextAreaElement).value).toBe('');
-  });
 
   it('blocked card shows needs-you in progress column', async () => {
     const { el } = await setup(board([ticket(1, 'blocked', { blockedKind: 'question' }), ticket(2, 'in_progress')]));
@@ -215,18 +157,6 @@ describe('BoardComponent', () => {
     }
   });
 
-  it('open drawer restored on reopen', async () => {
-    const extra = {
-      ticketDetail: vi.fn(async () => ({ ticket: ticket(1, 'in_progress'), run: null, checks: [], events: [] })),
-      ticketChanges: vi.fn(async () => []),
-    };
-    const { el, fixture, reopen } = await setup(board([ticket(1, 'in_progress')]), extra);
-    (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
-    fixture.detectChanges();
-    const r = await reopen();
-    r.fixture.detectChanges();
-    expect(r.el.querySelector('hmx-ticket-drawer')).toBeTruthy();
-  });
 
 
 
@@ -384,6 +314,8 @@ describe('BoardComponent', () => {
 
   it('click without movement opens the card', async () => {
     const { el, fixture, api } = await setup(board([ticket(1, 'backlog')]));
+    const opened: number[] = [];
+    fixture.componentInstance.openTicketTab.subscribe((id: number) => opened.push(id));
     const card = el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement;
     ptr('pointerdown', card, 10, 10);
     ptr('pointermove', card, 12, 11);
@@ -391,7 +323,7 @@ describe('BoardComponent', () => {
     card.click();
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(el.querySelector('hmx-ticket-drawer')).toBeTruthy();
+    expect(opened).toEqual([1]);
     expect(el.querySelector('.drag-ghost')).toBeNull();
     expect(api.ticketStart).not.toHaveBeenCalled();
     expect(api.ticketReorder).not.toHaveBeenCalled();
@@ -448,65 +380,25 @@ describe('BoardComponent', () => {
     expect(el.querySelector('hmx-ticket-card[data-id="5"]')).toBeTruthy();
   });
 
-  it('clicking a card opens the ticket drawer; a review card opens the review drawer', async () => {
-    const extra = {
-      ticketDetail: vi.fn(async () => ({ ticket: ticket(1, 'in_progress'), run: null, checks: [], events: [] })),
-      ticketChanges: vi.fn(async () => []),
-    };
-    const { el, fixture } = await setup(board([ticket(1, 'in_progress'), ticket(2, 'review')]), extra);
+  it('card_click_emits_openTicketTab', async () => {
+    const { el, fixture } = await setup(board([ticket(1, 'backlog'), ticket(2, 'review')]));
+    const opened: number[] = [];
+    fixture.componentInstance.openTicketTab.subscribe((id: number) => opened.push(id));
     (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
-    fixture.detectChanges();
-    expect(el.querySelector('hmx-ticket-drawer')).toBeTruthy();
-    expect(el.querySelector('hmx-review-drawer')).toBeNull();
     (el.querySelector('hmx-ticket-card[data-id="2"]') as HTMLElement).click();
     fixture.detectChanges();
-    expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
-    expect(el.querySelector('hmx-review-drawer')).toBeTruthy();
+    expect(opened).toEqual([1, 2]);
   });
 
-  it('the open ticket or review renders inside a modal backdrop', async () => {
-    const extra = {
-      ticketDetail: vi.fn(async () => ({ ticket: ticket(1, 'in_progress'), run: null, checks: [], events: [] })),
-      ticketChanges: vi.fn(async () => []),
-    };
-    const { el, fixture } = await setup(board([ticket(1, 'in_progress'), ticket(2, 'review')]), extra);
+  it('board_renders_no_drawer', async () => {
+    const { el, fixture } = await setup(board([ticket(1, 'in_progress')]));
     (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
     fixture.detectChanges();
-    expect(el.querySelector('.modal-backdrop hmx-ticket-drawer')).toBeTruthy();
-    (el.querySelector('hmx-ticket-card[data-id="2"]') as HTMLElement).click();
-    fixture.detectChanges();
-    expect(el.querySelector('.modal-backdrop hmx-review-drawer')).toBeTruthy();
+    expect(el.querySelector('hmx-ticket-drawer, hmx-review-drawer, .modal-backdrop')).toBeNull();
   });
 
-  it('a pointerdown on the backdrop closes the modal; one inside it does not', async () => {
-    const extra = {
-      ticketDetail: vi.fn(async () => ({ ticket: ticket(1, 'in_progress'), run: null, checks: [], events: [] })),
-      ticketChanges: vi.fn(async () => []),
-    };
-    const { el, fixture } = await setup(board([ticket(1, 'in_progress')]), extra);
-    (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
-    fixture.detectChanges();
-    const drawer = el.querySelector('hmx-ticket-drawer') as HTMLElement;
-    drawer.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-    fixture.detectChanges();
-    expect(el.querySelector('hmx-ticket-drawer')).toBeTruthy();
-    (el.querySelector('.modal-backdrop') as HTMLElement).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-    fixture.detectChanges();
-    expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
-  });
 
-  it('open tab from a drawer is re-emitted', async () => {
-    const extra = {
-      ticketDetail: vi.fn(async () => ({ ticket: ticket(1, 'in_progress'), run: null, checks: [], events: [] })),
-    };
-    const { el, fixture } = await setup(board([ticket(1, 'in_progress', { agentId: 'a9' })]), extra);
-    const opened: string[] = [];
-    fixture.componentInstance.openTab.subscribe((id: string) => opened.push(id));
-    (el.querySelector('hmx-ticket-card') as HTMLElement).click();
-    fixture.detectChanges();
-    ([...el.querySelectorAll('hmx-ticket-drawer button')].find((b) => b.textContent?.trim() === 'Open tab') as HTMLElement).click();
-    expect(opened).toEqual(['a9']);
-  });
+
 
   describe('git init', () => {
     const initBtn = (el: HTMLElement) =>

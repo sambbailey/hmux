@@ -271,6 +271,10 @@ describe('tildePath', () => {
 });
 
 describe('AppComponent', () => {
+  // Ticket tabs are saved per workspace; one test's tab must not show up in the next.
+  afterEach(() => {
+    for (const k of Object.keys(localStorage)) if (k.startsWith('hmux.ticketTabs.')) localStorage.removeItem(k);
+  });
   it('tab_title_mentions_creator', async () => {
     setup({
       workspaces: [
@@ -612,11 +616,12 @@ describe('AppComponent', () => {
         const expectTicketOpen = (f: any, id: number) => {
           const c = f.componentInstance;
           expect(c.workspace()!.id).toBe('w2');
-          expect(c.boardOpen()).toBe(true);
-          expect(board().selectedId('w2')).toBe(id);
+          expect(c.boardOpen()).toBe(false);
+          expect(c.ticketTabOpen()).toBe(id);
+          localStorage.removeItem('hmux.ticketTabs.w2');
         };
 
-        it('ticket_toast_click_opens_that_projects_board_with_the_drawer', async () => {
+        it('notification_for_other_workspace_switches_then_opens_tab', async () => {
           const h = setup(twoProjects);
           const f = await render();
           h['toast'](ticketEv(4));
@@ -638,7 +643,7 @@ describe('AppComponent', () => {
           expect(f.componentInstance.boardOpen()).toBe(false);
         });
 
-        it('open_ticket_event_opens_the_drawer', async () => {
+        it('open_ticket_event_opens_the_ticket_tab', async () => {
           const h = setup(twoProjects);
           const f = await render();
           h['openTicket']({ workspaceId: 'w2', ticketId: 4 });
@@ -671,25 +676,6 @@ describe('AppComponent', () => {
           void h;
         });
 
-        it('ticket_toast_for_missing_ticket_opens_board_without_drawer', async () => {
-          const h = setup(twoProjects, {
-            boardState: vi.fn(async () => ({ isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], tickets: [], running: 0, maxConcurrent: 2 })),
-            boardConfigGet: vi.fn(async () => ({ effective: {}, overridden: [] })),
-            onBoardChanged: vi.fn(async () => () => {}),
-          });
-          TestBed.overrideComponent(AppComponent, { remove: { imports: [StubBoard] }, add: { imports: [BoardComponent] } });
-          const f = await render();
-          h['toast'](ticketEv(99));
-          f.detectChanges();
-          stack(f)[0].querySelector<HTMLElement>('.toast-body')!.click();
-          await settle(f);
-          await settle(f);
-          const el = f.nativeElement as HTMLElement;
-          expect(f.componentInstance.boardOpen()).toBe(true);
-          expect(el.querySelector('hmx-board')).toBeTruthy();
-          expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
-          expect(el.querySelector('hmx-review-drawer')).toBeNull();
-        });
       });
 
       it('dismiss_button_removes_only_that_toast_and_does_not_focus', async () => {
@@ -1030,13 +1016,14 @@ describe('AppComponent', () => {
     };
     beforeEach(() => localStorage.clear());
 
-    it('focusing a planning chat (banner or toast) opens its ticket on the board instead', async () => {
+    it('focusAgent_on_planner_opens_its_ticket_tab', async () => {
       setup({ workspaces: [{ groups: [], id: 'w1', name: 'One', path: '/1', agents: [{ id: 'a1', name: 'agent 1', status: 'running' }, { id: 'pl', name: 'Plan T-9', status: 'needs_you', kind: 'acp', planOf: 'T-9' } as any] }] });
       const f = await render();
       f.componentInstance.focusAgent('pl');
       await settle(f);
-      expect(TestBed.inject(BoardService).selectedId('w1')).toBe(9);
-      expect(el(f).querySelector('main hmx-board')).toBeTruthy();
+      expect(f.componentInstance.ticketTabOpen()).toBe(9);
+      expect(el(f).querySelector('hmx-board')).toBeNull();
+      localStorage.removeItem('hmux.ticketTabs.w1');
       expect(el(f).querySelectorAll('.tab[data-tab="pl"]').length).toBe(0);
     });
 
@@ -1496,38 +1483,6 @@ describe('AppComponent', () => {
       el(f).querySelector<HTMLButtonElement>('.new-btn')!.click();
       await settle(f);
       expect(el(f).querySelector('hmx-command-palette hmx-new-ticket textarea')).toBeTruthy();
-    });
-
-    it('esc inside ticket drawer closes drawer, not board', async () => {
-      const t = {
-        id: 1, title: 'T one', description: '', acceptance: '', state: 'in_progress', subStatus: null, position: 0,
-        blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: false, progress: null, behindBase: false,
-        createdMs: 0, updatedMs: 0, agentId: null, branch: null, diffStat: null, checksFailing: false, retries: 0,
-      };
-      setup(twoAgents, {
-        boardState: vi.fn(async () => ({ isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], tickets: [t], running: 0, maxConcurrent: 2 })),
-        boardConfigGet: vi.fn(async () => ({ effective: {}, overridden: [] })),
-        onBoardChanged: vi.fn(async () => () => {}),
-        ticketDetail: vi.fn(async () => ({ ticket: t, run: null, checks: [], events: [] })),
-      });
-      TestBed.overrideComponent(AppComponent, { remove: { imports: [StubBoard] }, add: { imports: [BoardComponent] } });
-      const f = await render();
-      document.body.appendChild(f.nativeElement);
-      btn(f).click();
-      await settle(f);
-      el(f).querySelector<HTMLElement>('hmx-ticket-card')!.click();
-      await settle(f);
-      const close = el(f).querySelector<HTMLButtonElement>('hmx-ticket-drawer .rail-actions button')!;
-      close.focus();
-      const esc = (target: EventTarget) => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
-      esc(window);
-      esc(close);
-      await settle(f);
-      expect(el(f).querySelector('hmx-ticket-drawer')).toBeNull();
-      expect(el(f).querySelector('hmx-board')).toBeTruthy();
-      esc(window);
-      await settle(f);
-      expect(el(f).querySelector('hmx-board')).toBeNull();
     });
 
     it('board_errors_show_as_a_toast', async () => {

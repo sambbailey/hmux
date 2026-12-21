@@ -1795,19 +1795,18 @@ export class AppComponent implements OnInit, OnDestroy {
   };
 
   /**
-   * Ticket toast or banner: show the ticket's project board with its drawer
-   * open. Before the state has loaded it waits for it (like `pendingFocus`);
-   * a ticket that is gone opens the board with no drawer.
+   * Ticket toast, banner or notification: switch to the ticket's project and
+   * show its tab. Before the state has loaded it waits for it (like
+   * `pendingFocus`); a ticket that is gone shows the tab's "no longer on the board".
    */
   openTicket(workspaceId: string, ticketId: number): void {
     if (!this.workspaces().some((w) => w.id === workspaceId)) {
       this.pendingTicket = { workspaceId, ticketId };
       return;
     }
-    this.boardSvc.select(workspaceId, ticketId);
     this.settingsOpen.set(false);
     this.switchWorkspace(workspaceId);
-    this.setView(true);
+    this.openTicketTab(ticketId);
   }
 
   /** Banner click or tray: show the agent, switching workspace if needed. */
@@ -1817,7 +1816,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.pendingFocus = agentId;
       return;
     }
-    // A planning chat has no tab: show its ticket (the chat sits beside it).
+    // A planning chat has no tab of its own: show its ticket's tab (the chat sits beside the draft).
     const planOf = ws.agents.find((a) => a.id === agentId)?.planOf;
     const ticket = planOf ? Number(planOf.replace(/^T-/, '')) : NaN;
     if (Number.isInteger(ticket)) {

@@ -3,9 +3,7 @@ import { HmuxApi, TicketDto, TicketState } from '../api.service';
 import { WorkspaceStore } from '../workspace-store';
 import { isPlanning, plannerOf } from './planning';
 import { BoardService } from './board.service';
-import { ReviewDrawerComponent } from './review-drawer.component';
 import { TicketCardComponent, ticketDot, ticketLabel } from './ticket-card.component';
-import { TicketDrawerComponent } from './ticket-drawer.component';
 
 /** Done tickets shown before "Show more"; each click reveals this many more. */
 const DONE_PAGE = 10;
@@ -15,11 +13,6 @@ const DRAG_THRESHOLD = 4;
 
 /** The state a drop on each column asks for (Blocked cards live in In Progress). */
 const COLUMN_STATE: TicketState[] = ['backlog', 'in_progress', 'review', 'done'];
-
-/** Ticket ids in the order the board shows them: column by column, top to bottom. */
-export function ticketOrder(cols: TicketDto[][]): number[] {
-  return cols.flatMap((c) => c.map((t) => t.id));
-}
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -33,7 +26,7 @@ function errText(e: unknown): string {
  */
 @Component({
   selector: 'hmx-board',
-  imports: [TicketCardComponent, TicketDrawerComponent, ReviewDrawerComponent],
+  imports: [TicketCardComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1' },
   template: `
@@ -91,7 +84,7 @@ function errText(e: unknown): string {
                         @if (expandedEpics().has(t.id)) {
                           <ul class="sub-list">
                             @for (s of subtasksOf(t); track s.id) {
-                              <li class="sub-row" (click)="svc.select(workspaceId(), s.id)">
+                              <li class="sub-row" (click)="openTicketTab.emit(s.id)">
                                 <span class="sub-dot" [attr.data-status]="dotOf(s)" aria-hidden="true"></span>
                                 <span class="sub-id mono">{{ labelOf(s) }}</span>
                                 <span class="sub-title">{{ s.title }}</span>
@@ -113,35 +106,12 @@ function errText(e: unknown): string {
       } @else if (svc.loading()) {
         <div class="loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Setting up board…</div>
       }
-      @if (selected(); as t) {
-        <div class="modal-backdrop" (pointerdown)="onBackdrop($event)">
-          <!-- Keyed on the ticket: stepping to another ticket starts a fresh view, never carrying typed text over. -->
-          @for (k of [t.id]; track k) {
-          @if (t.state === 'review') {
-            <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" [position]="positionOf(t.id)" (step)="stepFrom(t.id, $event)" (popOut)="popOut($event)" [parent]="parentOf(t)" (openTicket)="svc.select(workspaceId(), $event)" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
-          } @else {
-            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" [position]="positionOf(t.id)" (step)="stepFrom(t.id, $event)" (popOut)="popOut($event)" [subtasks]="subtasksOf(t)" [parent]="parentOf(t)" [noCheckCommand]="svc.noCheckCommand()" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
-          }
-          }
-        </div>
-      }
     </div>
   `,
   styles: `
     /* A page: it fills the main area (the panes stay mounted, inert, beneath it). */
     :host { outline: none; position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--pane-bg); }
     button { font: inherit; color: inherit; cursor: default; }
-    /* Ticket/review modal: the shared .hmx-modal-backdrop values (see styles.css). */
-    /* Ticket quick look: a centred dialog over the dimmed board. */
-    .modal-backdrop {
-      position: absolute; inset: 0; z-index: 100; display: flex; justify-content: center; align-items: flex-start; padding-top: 64px;
-      background: color-mix(in srgb, var(--shade) 55%, transparent);
-      animation: modal-fade-in 140ms var(--ease);
-    }
-    .modal-backdrop > * { animation: panel-in 140ms var(--ease); }
-    @keyframes modal-fade-in { from { opacity: 0; } to { opacity: 1; } }
-    @keyframes panel-in { from { transform: translateY(4px); opacity: 0; } to { transform: none; opacity: 1; } }
-    @media (prefers-reduced-motion: reduce) { .modal-backdrop, .modal-backdrop > * { animation: none; } }
     .head { flex: none; display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 8px 40px 0; box-sizing: border-box; flex-wrap: wrap; }
     /* The project name is already in the title bar's picker: keep it for screen readers only. */
     .name { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
@@ -153,7 +123,6 @@ function errText(e: unknown): string {
       color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));
     }
     .new-btn:hover { background: var(--hover); color: var(--text); }
-    .new-btn[aria-expanded='true'] { background: var(--selected); color: var(--text); }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .show-sub { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); cursor: default; }
     .show-sub:hover { color: var(--text-2); }
@@ -248,29 +217,6 @@ export class BoardComponent implements OnInit {
   protected readonly board = this.svc.board;
 
   /** A pointerdown on the dimmed backdrop itself (not the modal) closes the open ticket. */
-  protected onBackdrop(e: PointerEvent): void {
-    if (e.target === e.currentTarget) this.svc.select(this.workspaceId(), null);
-  }
-
-  private readonly order = computed(() => ticketOrder(this.byColumn()));
-  protected positionOf(id: number): { index: number; total: number } | null {
-    const o = this.order();
-    const index = o.indexOf(id);
-    return index < 0 ? null : { index, total: o.length };
-  }
-
-  /** Quick look's previous / next: the neighbour in board order, staying put at either end. */
-  protected stepFrom(id: number, d: -1 | 1): void {
-    const o = this.order();
-    const next = o[o.indexOf(id) + d];
-    if (next !== undefined) this.svc.select(this.workspaceId(), next);
-  }
-
-  protected popOut(id: number): void {
-    this.svc.select(this.workspaceId(), null);
-    this.openTicketTab.emit(id);
-  }
-
   protected readonly maxRetries = this.svc.maxRetries;
   protected readonly now = signal(Date.now());
   /** The ticket being dragged (set once the pointer has moved past the threshold). */
@@ -282,9 +228,6 @@ export class BoardComponent implements OnInit {
   private ghost: HTMLElement | null = null;
   private suppressClick = false;
   private stopDrag: (() => void) | null = null;
-  protected readonly selectedId = computed(() => this.svc.selectedId(this.workspaceId()));
-  /** The ticket whose drawer is open, from the live board so it follows the backend. */
-  protected readonly selected = computed(() => this.board()?.tickets.find((t) => t.id === this.selectedId()) ?? null);
   protected readonly initing = signal(false);
   protected readonly initError = signal('');
 
@@ -312,9 +255,6 @@ export class BoardComponent implements OnInit {
     return (t.subtaskIds ?? []).map((id) => all.find((x) => x.id === id)).filter((x): x is TicketDto => !!x);
   }
 
-  protected parentOf(t: TicketDto): TicketDto | null {
-    return t.parentId == null ? null : (this.board()?.tickets.find((x) => x.id === t.parentId) ?? null);
-  }
 
   protected toggleEpic(id: number): void {
     this.expandedEpics.update((s) => {
@@ -384,7 +324,7 @@ export class BoardComponent implements OnInit {
       this.suppressClick = false;
       return;
     }
-    this.svc.select(this.workspaceId(), t.id);
+    this.openTicketTab.emit(t.id);
   }
 
   /**
