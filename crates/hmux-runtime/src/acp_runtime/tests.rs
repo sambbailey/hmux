@@ -2381,33 +2381,6 @@ fn queue_sent(f: &Fx) -> Vec<(String, bool)> {
 }
 
 #[test]
-fn a_prompt_sent_mid_turn_stays_in_hmuxs_queue_editable_even_when_claude_code_could_hold_it() {
-    let f = fx(Script {
-        hang: true,
-        queueing: true,
-        ..Script::default()
-    });
-    f.rt.prompt(&f.id, "first").unwrap();
-    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
-    f.rt.prompt(&f.id, "second").unwrap();
-    f.rt.prompt(&f.id, "third").unwrap();
-    settle();
-    assert_eq!(sent_prompts(&f), ["first"], "not handed to Claude Code");
-    assert_eq!(
-        queue_sent(&f),
-        [("second".to_string(), false), ("third".to_string(), false)]
-    );
-    let id = f.rt.queue(&f.id)[0].id;
-    assert_eq!(
-        f.rt.unqueue(&f.id, id).map(|q| q.text),
-        Some("second".to_string()),
-        "can be taken back mid-turn"
-    );
-    assert_eq!(queue_sent(&f), [("third".to_string(), false)]);
-}
-
-#[test]
-#[ignore = "send-ahead is off (QUEUE_AHEAD in queue.rs)"]
 fn a_prompt_sent_mid_turn_waits_in_claude_codes_queue_until_claude_takes_it_in() {
     let f = fx(Script {
         hang: true,
@@ -2441,7 +2414,6 @@ fn a_prompt_sent_mid_turn_waits_in_claude_codes_queue_until_claude_takes_it_in()
 }
 
 #[test]
-#[ignore = "send-ahead is off (QUEUE_AHEAD in queue.rs)"]
 fn stopping_returns_messages_claude_had_not_taken_in_to_the_queue() {
     let f = fx(Script {
         hang: true,
@@ -7839,7 +7811,6 @@ fn a_replayed_steer_shows_once_when_it_joined_the_turn() {
 }
 
 #[test]
-#[ignore = "send-ahead is off (QUEUE_AHEAD in queue.rs)"]
 fn a_queued_message_goes_to_claude_codes_queue_when_a_reconnect_finds_a_turn_running() {
     let f = fx(Script::default());
     store_sid(&f);
@@ -9424,7 +9395,6 @@ fn a_background_bash_task_shows_until_stopped() {
 }
 
 #[test]
-#[ignore = "send-ahead is off (QUEUE_AHEAD in queue.rs)"]
 fn send_now_on_a_prompt_claude_code_holds_stops_the_turn_and_sends_it_first() {
     let f = fx(Script {
         hang: true,

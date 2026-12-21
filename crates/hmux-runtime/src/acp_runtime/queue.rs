@@ -4,10 +4,10 @@
 use super::*;
 
 /// Hand the owner's mid-turn messages to Claude Code's own queue, so Claude takes
-/// them in at its next step. Off: once there they can't be edited or removed (the
-/// adapter can only cancel the whole turn), so they wait in hmux's queue, editable,
-/// and go when the turn ends (or now, with send now).
-const QUEUE_AHEAD: bool = false;
+/// them in at its next step instead of after the whole turn. Once there they can't
+/// be edited or removed (the adapter can only cancel the whole turn): send now or a
+/// stop takes them back.
+const QUEUE_AHEAD: bool = true;
 
 impl AcpRuntime {
     /// Send a prompt, starting the adapter first if needed.
