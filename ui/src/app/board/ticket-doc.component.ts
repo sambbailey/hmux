@@ -20,6 +20,7 @@ const STAGE: Record<PlanStage, { i: number; word: string }> = {
   selector: 'hmx-ticket-doc',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ClaudeMarkComponent, PlanStepsComponent],
+  host: { '[attr.data-mode]': 'mode()' },
   template: `
     <div class="meta">
       <span class="mono">T-{{ ticket().id }}</span><span>·</span><span>{{ mode() === 'plan' || ticket().proposed ? 'Draft' : 'Backlog' }}</span>

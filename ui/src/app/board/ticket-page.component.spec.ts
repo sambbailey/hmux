@@ -50,6 +50,18 @@ describe('TicketPageComponent', () => {
     expect(el.querySelector('hmx-review-drawer')?.getAttribute('data-layout')).toBe('page');
   });
 
+  it('an unapproved Backlog ticket gets the backlog page', async () => {
+    const { el } = await setup([ticket(42, 'backlog')], 42);
+    expect(el.querySelector('hmx-backlog-page')).toBeTruthy();
+    expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
+  });
+
+  it('ticket_page_switches_to_drawer_after_approval', async () => {
+    const { el } = await setup([{ ...ticket(42, 'backlog'), planApprovedMs: 1 }], 42);
+    expect(el.querySelector('hmx-backlog-page')).toBeNull();
+    expect(el.querySelector('hmx-ticket-drawer')).toBeTruthy();
+  });
+
   it('says so when the ticket is not on the board', async () => {
     const { el } = await setup([ticket(1, 'backlog')], 42);
     expect(el.textContent).toContain('T-42 is no longer on the board');

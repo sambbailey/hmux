@@ -13,6 +13,16 @@ function memStorage(): Storage {
 }
 
 describe('TicketTabsService', () => {
+  it('open_with_plan_marks_wantsPlan_until_cleared', () => {
+    const s = new TicketTabsService(memStorage());
+    s.open('w', 5, { plan: true });
+    s.open('w', 6);
+    expect(s.wantsPlan('w', 5)).toBe(true);
+    expect(s.wantsPlan('w', 6)).toBe(false);
+    s.clearPlan('w', 5);
+    expect(s.wantsPlan('w', 5)).toBe(false);
+  });
+
   it('open adds a tab once and makes it active', () => {
     const s = new TicketTabsService(memStorage());
     s.open('w', 42);

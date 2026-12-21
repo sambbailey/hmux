@@ -15,6 +15,8 @@ export class TicketTabsService {
   private readonly lists = signal<Record<string, number[]>>({});
   /** The ticket tab on screen, if any. */
   readonly active = signal<{ ws: string; id: number } | null>(null);
+  /** Tabs opened to plan with Claude whose planner hasn't been opened yet (`ws:id`; in memory only). */
+  private readonly planWanted = signal<ReadonlySet<string>>(new Set());
   /** The ticket tab each workspace last showed, so switching back restores it. */
   private readonly lastActive = signal<Record<string, number | null>>({});
 
@@ -25,10 +27,26 @@ export class TicketTabsService {
     return known ?? this.read(ws);
   }
 
-  open(ws: string, id: number): void {
+  open(ws: string, id: number, opts?: { plan?: boolean }): void {
+    if (opts?.plan) this.planWanted.update((s) => new Set(s).add(`${ws}:${id}`));
     const cur = this.tabs(ws);
     if (!cur.includes(id)) this.write(ws, [...cur, id]);
     this.activate(ws, id);
+  }
+
+  /** The tab was opened to plan with Claude and its planner isn't open yet. */
+  wantsPlan(ws: string, id: number): boolean {
+    return this.planWanted().has(`${ws}:${id}`);
+  }
+
+  clearPlan(ws: string, id: number): void {
+    const key = `${ws}:${id}`;
+    if (!this.planWanted().has(key)) return;
+    this.planWanted.update((s) => {
+      const n = new Set(s);
+      n.delete(key);
+      return n;
+    });
   }
 
   activate(ws: string, id: number | null): void {

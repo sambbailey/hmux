@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, untracked } from '@angular/core';
 import { TicketDto } from '../api.service';
 import { BoardService } from './board.service';
+import { BacklogPageComponent } from './backlog-page.component';
 import { ReviewDrawerComponent } from './review-drawer.component';
 import { TicketDrawerComponent, errText } from './ticket-drawer.component';
 
@@ -11,11 +12,13 @@ import { TicketDrawerComponent, errText } from './ticket-drawer.component';
  */
 @Component({
   selector: 'hmx-ticket-page',
-  imports: [TicketDrawerComponent, ReviewDrawerComponent],
+  imports: [TicketDrawerComponent, ReviewDrawerComponent, BacklogPageComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (ticket(); as t) {
-      @if (t.state === 'review') {
+      @if (t.state === 'backlog' && !t.planApprovedMs) {
+        <hmx-backlog-page [workspaceId]="workspaceId()" [ticket]="t" />
+      } @else if (t.state === 'review') {
         <hmx-review-drawer layout="page" [workspaceId]="workspaceId()" [ticket]="t" [parent]="parentOf(t)" (openTicket)="openTicketTab.emit($event)" (closed)="closed.emit()" (openTab)="openTab.emit($event)" />
       } @else {
         <hmx-ticket-drawer layout="page" [workspaceId]="workspaceId()" [ticket]="t" [subtasks]="subtasksOf(t)" [parent]="parentOf(t)" [noCheckCommand]="svc.noCheckCommand()" (openTicket)="openTicketTab.emit($event)" (closed)="closed.emit()" (openTab)="openTab.emit($event)" />
