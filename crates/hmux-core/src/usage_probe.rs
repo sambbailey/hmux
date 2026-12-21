@@ -78,10 +78,23 @@ impl Drop for ChildGuard {
     }
 }
 
+/// Server data older than this is logged as stale (the poll stamps it fresh).
+pub const STALE_DATA_SECS: u64 = 120;
+
 /// Spawn `claude`, send `initialize` then `get_usage`, return the parsed
 /// outcome. `now_ms` stamps `observed_ms` at probe start. Always kills the
 /// child; never sends a user message.
 pub fn run_probe(cfg: &ProbeConfig, now_ms: impl Fn() -> u64) -> anyhow::Result<ProbeOutcome> {
+    run_probe_logged(cfg, now_ms, &|_| {})
+}
+
+/// [`run_probe`], reporting why a reply gave no usage (the error text, or
+/// what the reply lacked) and when its data is over [`STALE_DATA_SECS`] old.
+pub fn run_probe_logged(
+    cfg: &ProbeConfig,
+    now_ms: impl Fn() -> u64,
+    log: &dyn Fn(String),
+) -> anyhow::Result<ProbeOutcome> {
     let observed_ms = now_ms();
     let deadline = Instant::now() + cfg.timeout;
     let mut cmd = Command::new(&cfg.claude_bin);
@@ -147,11 +160,25 @@ pub fn run_probe(cfg: &ProbeConfig, now_ms: impl Fn() -> u64) -> anyhow::Result<
         if v["type"] != "control_response" || resp["request_id"] != "u1" {
             continue;
         }
-        return Ok(if resp["subtype"] == "success" {
-            parse_reply(&resp["response"], observed_ms)
-        } else {
-            parse_error(resp["error"].as_str().unwrap_or(&line))
-        });
+        if resp["subtype"] != "success" {
+            let error = resp["error"].as_str().unwrap_or(&line);
+            log(format!("get_usage error: {}", clip(error)));
+            return Ok(parse_error(error));
+        }
+        let reply = &resp["response"];
+        let outcome = parse_reply(reply, observed_ms);
+        match &outcome {
+            ProbeOutcome::Usage(_) => {
+                if let Some(age) = data_age_secs(reply, now_ms()).filter(|a| *a > STALE_DATA_SECS) {
+                    log(format!("get_usage data is {age}s old"));
+                }
+            }
+            _ => log(format!(
+                "get_usage gave no usage: {}",
+                describe_unavailable(reply)
+            )),
+        }
+        return Ok(outcome);
     }
 }
 
@@ -175,6 +202,41 @@ pub fn parse_reply(response: &Value, observed_ms: u64) -> ProbeOutcome {
         observed_ms,
         source: UsageSource::ClaudeCode,
     })
+}
+
+/// Seconds between the server's `seven_day_breakdown.as_of` and `now_ms`
+/// (0 when the server is ahead). `None` without that field.
+pub fn data_age_secs(response: &Value, now_ms: u64) -> Option<u64> {
+    let as_of = iso8601_secs(
+        response
+            .get("seven_day_breakdown")?
+            .get("as_of")?
+            .as_str()?,
+    )?;
+    Some((now_ms / 1000).saturating_sub(as_of))
+}
+
+/// Why a successful reply held no usage, for the event log.
+pub fn describe_unavailable(response: &Value) -> String {
+    let field = |k: &str| match response.get(k) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => "?".to_string(),
+    };
+    let limits = match response.get("rate_limits") {
+        Some(l) if l.is_object() => "no windows",
+        _ => "missing",
+    };
+    format!(
+        "rate_limits_available={} subscription_type={} rate_limits={limits}",
+        field("rate_limits_available"),
+        field("subscription_type"),
+    )
+}
+
+/// At most 300 characters, for log lines.
+fn clip(s: &str) -> String {
+    s.chars().take(300).collect()
 }
 
 /// Per-model weekly windows present (non-null) in the reply.
@@ -392,5 +454,35 @@ mod tests {
         assert_eq!((five.pct, five.resets_at), (73.0, None));
         let week = u.seven_day.unwrap();
         assert_eq!((week.pct, week.resets_at), (100.0, None));
+    }
+
+    #[test]
+    fn data_age_from_breakdown_as_of() {
+        let r = json(r#"{"seven_day_breakdown":{"as_of":"2026-11-30T14:00:00.490590+00:00"}}"#);
+        assert_eq!(data_age_secs(&r, 1_796_047_200_000 + 125_000), Some(125));
+        assert_eq!(
+            data_age_secs(&r, 1_796_047_200_000 - 5_000),
+            Some(0),
+            "clock skew"
+        );
+        assert_eq!(data_age_secs(&json(r#"{}"#), 1), None);
+        assert_eq!(
+            data_age_secs(&json(r#"{"seven_day_breakdown":null}"#), 1),
+            None
+        );
+    }
+
+    #[test]
+    fn describe_no_limits_reply() {
+        let r = json(r#"{"subscription_type":"pro","rate_limits_available":false}"#);
+        assert_eq!(
+            describe_unavailable(&r),
+            "rate_limits_available=false subscription_type=pro rate_limits=missing"
+        );
+        let r = json(r#"{"rate_limits":{"five_hour":null,"seven_day":null}}"#);
+        assert_eq!(
+            describe_unavailable(&r),
+            "rate_limits_available=? subscription_type=? rate_limits=no windows"
+        );
     }
 }

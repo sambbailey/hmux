@@ -13,7 +13,7 @@ use crate::host::Host;
 use hmux_core::usage::{Usage, UsageSource};
 use hmux_core::usage_desktop::read_desktop_usage;
 use hmux_core::usage_policy::{self, PollInputs};
-use hmux_core::usage_probe::{run_probe, ProbeConfig, ProbeOutcome};
+use hmux_core::usage_probe::{run_probe_logged, ProbeConfig, ProbeOutcome};
 use serde::Serialize;
 
 use crate::app_state::{lock, now_ms, CoreState};
@@ -135,14 +135,13 @@ impl Poller {
         let usage = {
             let mut st = lock(&self.st);
             st.in_flight = false;
-            let retry_after = match &outcome {
-                Ok(ProbeOutcome::Usage(_)) => None,
-                Ok(ProbeOutcome::RateLimited { retry_after_secs }) => Some(*retry_after_secs),
-                Ok(ProbeOutcome::Unavailable) => Some(None),
-                Err(e) => {
-                    eventlog::log(format!("usage probe failed: {e:#}"));
-                    Some(None)
+            let (retry_after, why) = match &outcome {
+                Ok(ProbeOutcome::Usage(_)) => (None, String::new()),
+                Ok(ProbeOutcome::RateLimited { retry_after_secs }) => {
+                    (Some(*retry_after_secs), "rate limited".to_string())
                 }
+                Ok(ProbeOutcome::Unavailable) => (Some(None), "unavailable".to_string()),
+                Err(e) => (Some(None), format!("failed: {e:#}")),
             };
             match retry_after {
                 None => {
@@ -153,6 +152,10 @@ impl Poller {
                     st.failures = st.failures.saturating_add(1);
                     let secs = usage_policy::backoff_delay_secs(st.failures, ra);
                     st.backoff_until_ms = Some(now_ms + secs * 1000);
+                    eventlog::log(format!(
+                        "usage probe {why}; failure {} in a row, retry in {secs}s",
+                        st.failures
+                    ));
                 }
             }
             match outcome {
@@ -208,7 +211,7 @@ pub fn start<H: Host>(app: H, poller: Arc<Poller>) {
         if let Some(bin) = std::env::var_os("HMUX_USAGE_CLAUDE_BIN").filter(|b| !b.is_empty()) {
             cfg.claude_bin = bin.into(); // tests / dev: a fake claude
         }
-        let probe = move |started: u64| run_probe(&cfg, || started);
+        let probe = move |started: u64| run_probe_logged(&cfg, || started, &|l| eventlog::log(l));
         let mut ticks = 0u32;
         loop {
             std::thread::sleep(Duration::from_secs(1));
