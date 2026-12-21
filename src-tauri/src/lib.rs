@@ -19,6 +19,7 @@ pub mod ssh_tunnel;
 pub mod tauri_host;
 pub mod ticket_cmds;
 pub mod updater;
+pub mod voice;
 pub mod window_state;
 pub mod window_theme;
 mod writing_tools;
@@ -197,6 +198,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         ssh_tunnel::tcp_probe(),
     )));
     app.manage(AppState::new(core.clone(), tmux));
+    app.manage(voice::VoiceState::new());
     let _ = app
         .state::<AppState>()
         .acp
@@ -340,6 +342,10 @@ pub fn run() {
             #[cfg(feature = "qa")]
             commands::qa_result,
             commands::get_state,
+            voice::voice_status,
+            voice::voice_start,
+            voice::voice_stop,
+            voice::voice_cancel,
             commands::fs_list,
             commands::show_banner,
             commands::preview_alert_sound,
