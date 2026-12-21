@@ -71,6 +71,15 @@
         ],
         "createdAt": "2026-12-21T13:25:40.885Z",
         "reason": "assistant call: mock follows hmux type scale in docs/design/DESIGN.md (13/12.5/12/11.5/11)"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "docs/design/planning-tab-mock.html"
+        ],
+        "createdAt": "2026-12-21T14:07:04.486Z",
+        "reason": "hmux DESIGN.md type scale is intentionally small and calm (11-13px body/meta, 20 title); mock follows it, same exception as voice layout mock"
       }
     ]
   }

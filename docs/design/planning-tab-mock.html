@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · Planning tab (mock)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --nav-bg: #0c0c0e; --surface: #141417; --pop-bg: #111113; --hairline: #1c1c20; --border: #232328; --divider: #26262b;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85; --primary-bg: #ededef; --primary-fg: #0a0a0b;
+  --hover: #141417; --selected: #1a1a1e; --hover-strong: #26262b; --row-active: #1f1f24; --field-border: #3a3a40;
+  --st-needs-you: #f5a524; --st-done: #45c46e; --st-idle: #4a4a52; --st-running: #ededef;
+  --shade: #000000; --brand-claude: #c96f50; --input-bg: #0a0a0b; --tool-ok: #6bb27b; --tool-run: #c8a86b;
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.mono { font-family: var(--font-mono); font-size: 12px; }
+.page { padding: 32px 40px 80px; display: flex; flex-direction: column; gap: 56px; }
+h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+.caption { color: var(--text-3); font-size: 12.5px; margin: 0 0 14px; max-width: 920px; }
+.caption b { color: var(--text-2); font-weight: 500; }
+.mark { color: var(--brand-claude); }
+kbd { font: 11px var(--font-mono); padding: 1px 6px; border: 1px solid var(--border); border-radius: 6px; color: var(--text-2); background: var(--surface); }
+
+/* App frame */
+.app { display: grid; grid-template-columns: 220px 1fr; height: 640px; border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; }
+.app.rail { grid-template-columns: 48px 1fr; }
+.side { background: var(--sidebar-bg); border-right: 1px solid var(--hairline); padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; }
+.side .grp { font-size: 11px; color: var(--text-3); padding: 10px 8px 4px; }
+.tab { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 8px; color: var(--text-2); font-size: 12.5px; }
+.tab.sel { background: var(--selected); color: var(--text); }
+.tab .ic { width: 14px; text-align: center; color: var(--text-3); }
+.tab .ic.c { color: var(--brand-claude); }
+.tab .dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
+.tab .dot.idle { background: var(--st-idle); }
+.tab .id { color: var(--text-3); }
+.rail .tab { justify-content: center; padding: 0; position: relative; }
+.rail .tab .dot { position: absolute; right: 6px; top: 6px; margin: 0; }
+
+.main { display: flex; flex-direction: column; min-width: 0; background: var(--pane-bg); }
+
+/* Planning tab */
+.split { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; }
+.split.w { grid-template-columns: 1fr 440px; }
+.chat { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--hairline); }
+.msgs { flex: 1; overflow: hidden; padding: 16px 22px; display: flex; flex-direction: column; justify-content: flex-end; gap: 12px; }
+.me { align-self: flex-end; max-width: 80%; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.ai { color: var(--text); max-width: 94%; }
+.tool { font-size: 12px; color: var(--text-3); font-family: var(--font-mono); }
+.tool .ok { color: var(--tool-ok); }
+.composer { flex: none; margin: 0 14px 14px; display: flex; align-items: center; padding: 10px 14px; border: 1px solid var(--field-border); border-radius: 12px; background: var(--input-bg); color: var(--text-3); }
+
+.doc { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.doc .body { flex: 1; overflow: hidden; padding: 22px 26px; display: flex; flex-direction: column; gap: 18px; }
+.meta { font-size: 11.5px; color: var(--text-3); display: flex; gap: 8px; align-items: center; }
+.ttl { font-size: 20px; font-weight: 600; line-height: 1.3; }
+.ttl.ph { color: var(--text-3); font-weight: 500; }
+.sec h4 { margin: 0 0 6px; font-size: 11.5px; font-weight: 500; color: var(--text-3); }
+.sec p { margin: 0; color: var(--text-2); }
+.steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.steps li { display: grid; grid-template-columns: 20px 1fr; gap: 6px; color: var(--text-2); }
+.steps .n { color: var(--text-3); font-family: var(--font-mono); font-size: 12px; padding-top: 1px; }
+.steps .f { display: block; color: var(--text-3); font-family: var(--font-mono); font-size: 11.5px; }
+.pending { color: var(--text-3); font-style: italic; }
+.foot { flex: none; display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 20px; border-top: 1px solid var(--hairline); }
+.foot .sp { flex: 1; }
+.foot .hint { color: var(--text-3); font-size: 12px; }
+.btn { height: 30px; padding: 0 14px; border-radius: 8px; font: 500 12px var(--font-sans); border: 1px solid var(--border); background: transparent; color: var(--text-2); display: inline-flex; align-items: center; gap: 8px; }
+.btn.primary { background: var(--primary-bg); color: var(--primary-fg); border-color: transparent; }
+.btn[disabled] { opacity: .45; }
+
+.stages { display: flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-3); }
+.stages span { padding: 0 8px; line-height: 20px; border-radius: 10px; }
+.stages .done { color: var(--text-2); }
+.stages .now { background: var(--hover-strong); color: var(--text); }
+
+/* Option B: top bar */
+.bar { flex: none; display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--hairline); }
+.bar .t { font-weight: 600; font-size: 13.5px; }
+.bar .sp { flex: 1; }
+
+/* Option C: chat-first, doc narrow */
+.dots { display: flex; gap: 6px; align-items: center; color: var(--text-3); font-size: 11.5px; }
+.dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--st-idle); display: inline-block; }
+.dots i.on { background: var(--text); }
+.dots i.done { background: var(--text-2); }
+
+/* Capture */
+.stage { position: relative; height: 380px; border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; background: var(--pane-bg); }
+.backdrop { position: absolute; inset: 0; display: grid; place-items: start center; padding: 56px 16px; background: color-mix(in srgb, var(--shade) 50%, transparent); }
+.cmd { width: 640px; background: var(--pop-bg); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-pop); overflow: hidden; }
+.cmd .h { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 16px; border-bottom: 1px solid var(--hairline); color: var(--text-3); font-size: 12px; }
+.cmd .h b { color: var(--text); font-weight: 500; }
+.cmd .h .sp { flex: 1; }
+.cmd textarea { display: block; width: 100%; height: 130px; padding: 16px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: 14px/1.5 var(--font-sans); }
+.cmd textarea::placeholder { color: var(--text-3); }
+.cmd .f { display: flex; align-items: center; gap: 14px; height: 40px; padding: 0 16px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: 11.5px; }
+.cmd .f .sp { flex: 1; }
+
+/* Board */
+.board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; padding: 20px; height: 260px; border: 1px solid var(--hairline); border-radius: 12px; }
+.col h5 { margin: 0 0 10px; font-size: 12px; font-weight: 500; color: var(--text-3); }
+.card { padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.card .m { font-size: 11px; color: var(--text-3); display: flex; gap: 6px; align-items: center; }
+.card .x { margin-top: 4px; color: var(--text); }
+.card.draft { background: transparent; border-style: dashed; }
+.card.draft .x { color: var(--text-2); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+
+/* Real Claude mark + kind badges (agent-icon pattern: 8px cut-out badge top-left). */
+.cm { width: 14px; height: 14px; display: block; color: var(--brand-claude); }
+.mark { display: inline-flex; }
+.ki { position: relative; display: inline-grid; place-items: center; width: 14px; height: 14px; color: var(--brand-claude); }
+.ki .bd { position: absolute; left: -3px; top: -3px; display: grid; place-items: center; width: 8px; height: 8px; border-radius: 2.5px; background: var(--sidebar-bg); color: var(--text-2); }
+.ki .bd svg { display: block; width: 6px; height: 6px; }
+.icons { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.icard { border: 1px solid var(--hairline); border-radius: 12px; padding: 18px; background: var(--sidebar-bg); display: flex; flex-direction: column; gap: 14px; }
+.icard .big { zoom: 5; align-self: center; margin: 2px 0; }
+.icard .row1 { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 8px; background: var(--selected); font-size: 12.5px; }
+.icard h5 { margin: 0; font-size: 12.5px; font-weight: 600; }
+.icard p { margin: 0; font-size: 12px; color: var(--text-3); }
+.icard.pick { background: var(--selected); }
+
+.tic { position: relative; display: inline-grid; place-items: center; width: 18px; height: 18px; }
+.tic .sdot { position: absolute; right: -3px; bottom: -3px; width: 6px; height: 6px; border-radius: 50%; box-shadow: 0 0 0 2px var(--sidebar-bg); }
+.tnum { display: grid; place-items: center; min-width: 18px; height: 18px; padding: 0 3px; border: 1px solid var(--border); border-radius: 5px; font: 600 9.5px var(--font-mono); color: var(--text-2); }
+.railbox { display: grid; grid-template-columns: 52px 220px; gap: 0; height: 300px; border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; }
+.railbox .r { background: var(--sidebar-bg); border-right: 1px solid var(--hairline); padding: 8px 6px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.railbox .r .t { width: 40px; min-height: 36px; display: grid; place-items: center; border-radius: 8px; }
+.railbox .r .t.sel { background: var(--selected); }
+.railbox .r hr { width: 24px; border: 0; border-top: 1px solid var(--hairline); margin: 4px 0; }
+.railbox .x { background: var(--sidebar-bg); padding: 8px; display: flex; flex-direction: column; gap: 2px; }
+.railbox .x .tab { height: 36px; }
+.railbox .x .tab:has(.tnum) .id { display: none; }
+.rails { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs><symbol id="cl" viewBox="0 0 24 24"><path d="m4.714 15.956l4.718-2.648l.079-.23l-.08-.128h-.23l-.79-.048l-2.695-.073l-2.337-.097l-2.265-.122l-.57-.121l-.535-.704l.055-.353l.48-.321l.685.06l1.518.104l2.277.157l1.651.098l2.447.255h.389l.054-.158l-.133-.097l-.103-.098l-2.356-1.596l-2.55-1.688l-1.336-.972l-.722-.491L2 6.223l-.158-1.008l.656-.722l.88.06l.224.061l.893.686l1.906 1.476l2.49 1.833l.364.304l.146-.104l.018-.072l-.164-.274l-1.354-2.446l-1.445-2.49l-.644-1.032l-.17-.619a3 3 0 0 1-.103-.729L6.287.133L6.7 0l.995.134l.42.364l.619 1.415L9.735 4.14l1.555 3.03l.455.898l.243.832l.09.255h.159V9.01l.127-1.706l.237-2.095l.23-2.695l.08-.76l.376-.91l.747-.492l.583.28l.48.685l-.067.444l-.286 1.851l-.558 2.903l-.365 1.942h.213l.243-.242l.983-1.306l1.652-2.064l.728-.82l.85-.904l.547-.431h1.032l.759 1.129l-.34 1.166l-1.063 1.347l-.88 1.142l-1.263 1.7l-.79 1.36l.074.11l.188-.02l2.853-.606l1.542-.28l1.84-.315l.832.388l.09.395l-.327.807l-1.967.486l-2.307.462l-3.436.813l-.043.03l.049.061l1.548.146l.662.036h1.62l3.018.225l.79.522l.473.638l-.08.485l-1.213.62l-1.64-.389l-3.825-.91l-1.31-.329h-.183v.11l1.093 1.068l2.003 1.81l2.508 2.33l.127.578l-.321.455l-.34-.049l-2.204-1.657l-.85-.747l-1.925-1.62h-.127v.17l.443.649l2.343 3.521l.122 1.08l-.17.353l-.607.213l-.668-.122l-1.372-1.924l-1.415-2.168l-1.141-1.943l-.14.08l-.674 7.254l-.316.37l-.728.28l-.607-.461l-.322-.747l.322-1.476l.388-1.924l.316-1.53l.285-1.9l.17-.632l-.012-.042l-.14.018l-1.432 1.967l-2.18 2.945l-1.724 1.845l-.413.164l-.716-.37l.066-.662l.401-.589l2.386-3.036l1.439-1.882l.929-1.086l-.006-.158h-.055L4.138 18.56l-1.13.146l-.485-.456l.06-.746l.231-.243l1.907-1.312Z" fill="currentColor"/></symbol></defs></svg>
+<div class="page">
+
+<section>
+  <h2>0 · Planning icon</h2>
+  <p class="caption">Real Claude logo, plus an 8px badge on its top-left. Same pattern as Claude Code tabs (logo + <span class="mono">&gt;_</span> badge), so planning sits in the Claude family. Shown at 5× and at real size in a tab.</p>
+  <div class="icons">
+    <div class="icard"><span class="big"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 1.2 2.6 3 1 4.8M3.4 5h1.8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></span></span></span><div class="row1"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 1.2 2.6 3 1 4.8M3.4 5h1.8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></span></span>Claude Code</div><h5>Today · Claude Code</h5><p>For reference: the existing badge.</p></div>
+    <div class="icard pick"><span class="big"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 1.5h4M1 3h4M1 4.5h2.5" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg></span></span></span><div class="row1"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 1.5h4M1 3h4M1 4.5h2.5" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg></span></span>Plan <span class="mono" style="color:var(--text-3)">T-1</span></div><h5>A · Plan lines (pick)</h5><p>Three short lines, a written plan. Reads as "Claude writing a plan". Same badge slot as Claude Code's >_, so the family is obvious.</p></div>
+    <div class="icard"><span class="big"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 5 1.2 3.8 4 1l1 1-2.8 2.8z" fill="none" stroke="currentColor" stroke-width="0.9" stroke-linejoin="round"/></svg></span></span></span><div class="row1"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 5 1.2 3.8 4 1l1 1-2.8 2.8z" fill="none" stroke="currentColor" stroke-width="0.9" stroke-linejoin="round"/></svg></span></span>Plan <span class="mono" style="color:var(--text-3)">T-1</span></div><h5>B · Pencil</h5><p>Drafting. Clear at 5x, muddier at 14px.</p></div>
+    <div class="icard"><span class="big"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 3.2 2.4 4.6 5 1.6" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></span></span></span><div class="row1"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 3.2 2.4 4.6 5 1.6" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></span></span>Plan <span class="mono" style="color:var(--text-3)">T-1</span></div><h5>C · Tick</h5><p>Approval. Clashes with done/approved state once built.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>1 · ⌘K → New ticket</h2>
+  <p class="caption">One box. No option rows, no "Write it myself" list (still on <kbd>⌘E</kbd>). <kbd>↵</kbd> creates a Backlog draft and opens its <b>planning tab</b>; the palette closes.</p>
+  <div class="stage"><div class="backdrop"><div class="cmd">
+    <div class="h"><span class="mark"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg></span><b>New ticket</b><span class="sp"></span>agmen</div>
+    <textarea placeholder="What needs to happen?">Invite new users: link to set their Emby password and get started</textarea>
+    <div class="f"><span><kbd>↵</kbd> plan with Claude</span><span><kbd>⌘E</kbd> write it myself</span><span class="sp"></span><span><kbd>esc</kbd></span></div>
+  </div></div></div>
+</section>
+
+<section>
+  <h2>2A · Planning tab — plain split, Approve at the foot of the draft</h2>
+  <p class="caption">Chat left, draft right, half and half. Draft reads as a document: meta line, title, Design, Plan. Stage shown as a word in the meta line. One button; the actions list, "changes from chat" and header bar are gone.</p>
+  <div class="app">
+    <div class="side">
+      <div class="grp">agmen</div>
+      <div class="tab"><span class="ic">▤</span>Terminal<span class="dot idle"></span></div>
+      <div class="tab"><span class="ic c"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg></span>Claude Code<span class="dot idle"></span></div>
+      <div class="tab sel"><span class="ic c"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 1.5h4M1 3h4M1 4.5h2.5" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg></span></span></span><span>Plan</span><span class="id mono">T-1</span><span class="dot"></span></div>
+    </div>
+    <div class="main"><div class="split">
+      <div class="chat">
+        <div class="msgs">
+          <div class="me">Invite new users: link to set their Emby password and get started</div>
+          <div class="tool"><span class="ok">●</span> Read routers/auth.py, services/emby_users.py</div>
+          <div class="ai">Two ways to do the link. <b>Signed token in the URL</b> (no table, expires in 48 h) or <b>an invites table</b> (revocable, shows who's pending). I'd pick the table, you said you want to see who hasn't joined. Which?</div>
+          <div class="me">table</div>
+          <div class="tool"><span class="ok">●</span> Saved design</div>
+        </div>
+        <div class="composer">Reply…</div>
+      </div>
+      <div class="doc">
+        <div class="body">
+          <div class="meta"><span class="mono">T-1</span>·<span>Draft</span>·<span>Planning</span></div>
+          <div class="ttl">Invite new users: link to set their Emby password</div>
+          <div class="sec"><h4>Design</h4><p>Owner sends an invite link; the invitee sets their own Emby password and sees two things: watch on Emby, request in Bulwark. Invites live in a table so pending ones show in Settings.</p></div>
+          <div class="sec"><h4>Plan</h4><p class="pending">Claude writes the steps once the design is agreed.</p></div>
+        </div>
+        <div class="foot"><span class="hint">Claude is still planning</span><span class="sp"></span><button class="btn primary" disabled>Approve and start <kbd>⌘↵</kbd></button></div>
+      </div>
+    </div></div>
+  </div>
+</section>
+
+<section>
+  <h2>2B · Planning tab — slim top bar spans both columns</h2>
+  <p class="caption">Title, stages and Approve sit in one 48px bar over both halves; the draft column below is pure content. Closer to the board quick look's header, so tab and quick look feel related.</p>
+  <div class="app">
+    <div class="side">
+      <div class="grp">agmen</div>
+      <div class="tab"><span class="ic">▤</span>Terminal<span class="dot idle"></span></div>
+      <div class="tab sel"><span class="ic c"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 1.5h4M1 3h4M1 4.5h2.5" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg></span></span></span><span>Plan</span><span class="id mono">T-1</span><span class="dot"></span></div>
+    </div>
+    <div class="main">
+      <div class="bar"><span class="mono" style="color:var(--text-3)">T-1</span><span class="t">Invite new users: link to set their Emby password</span><span class="sp"></span>
+        <div class="stages"><span class="done">Talk</span><span class="done">Design</span><span class="now">Plan</span><span>Approve</span></div>
+        <button class="btn primary">Approve and start <kbd>⌘↵</kbd></button></div>
+      <div class="split w">
+        <div class="chat">
+          <div class="msgs">
+            <div class="ai">Plan's ready on the right: 4 steps. Anything to change before you approve?</div>
+          </div>
+          <div class="composer">Ask for a change…</div>
+        </div>
+        <div class="doc"><div class="body">
+          <div class="sec"><h4>Design</h4><p>Invite link → invitee sets own Emby password, sees watch-on-Emby / request-in-Bulwark. Invites table, pending shown in Settings.</p></div>
+          <div class="sec"><h4>Plan</h4><ol class="steps">
+            <li><span class="n">1</span><span>Add invites table and model<span class="f">api/models.py · migrations/</span></span></li>
+            <li><span class="n">2</span><span>Create / accept invite endpoints<span class="f">api/routers/invites.py (new)</span></span></li>
+            <li><span class="n">3</span><span>Set Emby password on accept<span class="f">services/emby_users.py</span></span></li>
+            <li><span class="n">4</span><span>Welcome page<span class="f">ui/src/app/welcome/ (new)</span></span></li>
+          </ol></div>
+        </div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>2C · Planning tab — no chrome, stage as dots</h2>
+  <p class="caption">Most minimal: without a bar or footer. Draft column ends with a single Approve under the plan; stage is three small dots by the meta line. Approve only appears once a plan exists.</p>
+  <div class="app">
+    <div class="side">
+      <div class="grp">agmen</div>
+      <div class="tab sel"><span class="ic c"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 1.5h4M1 3h4M1 4.5h2.5" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg></span></span></span><span>Plan</span><span class="id mono">T-1</span><span class="dot"></span></div>
+    </div>
+    <div class="main"><div class="split">
+      <div class="chat">
+        <div class="msgs"><div class="ai">Plan's ready: 4 steps.</div></div>
+        <div class="composer">Ask for a change…</div>
+      </div>
+      <div class="doc"><div class="body">
+        <div class="meta"><span class="mono">T-1</span>·<span>Draft</span><span class="sp" style="flex:1"></span><span class="dots"><i class="done"></i><i class="done"></i><i class="on"></i>Plan</span></div>
+        <div class="ttl">Invite new users: link to set their Emby password</div>
+        <div class="sec"><h4>Design</h4><p>Invite link → invitee sets own Emby password. Invites table, pending shown in Settings.</p></div>
+        <div class="sec"><h4>Plan</h4><ol class="steps">
+          <li><span class="n">1</span><span>Add invites table and model<span class="f">api/models.py</span></span></li>
+          <li><span class="n">2</span><span>Create / accept invite endpoints<span class="f">api/routers/invites.py (new)</span></span></li>
+          <li><span class="n">3</span><span>Set Emby password on accept<span class="f">services/emby_users.py</span></span></li>
+        </ol></div>
+        <div><button class="btn primary">Approve and start <kbd>⌘↵</kbd></button></div>
+      </div></div>
+    </div></div>
+  </div>
+</section>
+
+<section>
+  <h2>3 · Collapsed sidebar and board</h2>
+  <p class="caption">Rail: the planning tab is just the Claude mark with its status dot, like any agent. Board: the draft card is dashed and unfilled; click opens (or focuses) the planning tab instead of the quick look. After Approve the same tab becomes the ticket's tab (build agent left, plan progress right).</p>
+  <div class="pair">
+    <div class="app rail" style="height:260px">
+      <div class="side">
+        <div class="tab"><span class="ic">▤</span></div>
+        <div class="tab"><span class="ic c"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg></span><span class="dot idle"></span></div>
+        <div class="tab sel"><span class="ic c"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 1.5h4M1 3h4M1 4.5h2.5" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg></span></span></span><span class="dot"></span></div>
+      </div>
+      <div class="main"></div>
+    </div>
+    <div class="board">
+      <div class="col"><h5>Backlog</h5>
+        <div class="card draft"><div class="m"><span class="mark"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg></span><span class="mono">T-1</span>· Planning</div><div class="x">Invite new users: link to set…</div></div>
+        <div class="card"><div class="m"><span class="mono">T-2</span></div><div class="x">Fix poster cache</div></div>
+      </div>
+      <div class="col"><h5>In progress</h5></div>
+      <div class="col"><h5>Review</h5></div>
+      <div class="col"><h5>Done</h5></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>4 · Write it yourself (no Claude)</h2>
+  <p class="caption"><b>M1 · Same box, ⌘↵ makes it as-is.</b> ⌘K New ticket is the same one box. <kbd>↵</kbd> plans with Claude; <kbd>⌘↵</kbd> creates the ticket straight from what you typed (first line = title, rest = description) and opens it in its tab: the same draft column as planning, full width, no chat, every part editable in place. "Plan with Claude" there brings the chat in on the left. It replaces the separate form.</p>
+  <div class="stage" style="height:300px"><div class="backdrop"><div class="cmd">
+    <div class="h"><span class="mark"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg></span><b>New ticket</b><span class="sp"></span>agmen</div>
+    <textarea>Fix poster cache
+Posters go stale after a library rescan; bust the cache key on rescan.</textarea>
+    <div class="f"><span><kbd>↵</kbd> plan with Claude</span><span><kbd>⌘↵</kbd> create as is</span><span class="sp"></span><span><kbd>esc</kbd></span></div>
+  </div></div></div>
+  <div class="app" style="height:420px;margin-top:16px">
+    <div class="side">
+      <div class="grp">agmen</div>
+      <div class="tab sel"><span class="ic" style="color:var(--text-3)">▢</span><span>Fix poster cache</span><span class="id mono" style="margin-left:auto">T-2</span></div>
+    </div>
+    <div class="main"><div class="doc" style="max-width:720px;width:100%;margin:0 auto;flex:1">
+      <div class="body">
+        <div class="meta"><span class="mono">T-2</span>·<span>Backlog</span><span style="flex:1"></span><button class="btn"><span class="mark"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg></span>Plan with Claude</button></div>
+        <div class="ttl">Fix poster cache</div>
+        <div class="sec"><h4>Description</h4><p>Posters go stale after a library rescan; bust the cache key on rescan.</p></div>
+        <div class="sec"><h4>Done when</h4><p class="pending">Add a check…</p></div>
+        <div><button class="btn primary">Start <kbd>⌘↵</kbd></button></div>
+      </div>
+    </div></div>
+  </div>
+  <p class="caption" style="margin-top:24px"><b>M2 · Keep a form, restyled.</b> <kbd>⌘E</kbd> swaps the box for a slim form in the same palette: title line, description, "done when", <kbd>⌘↵</kbd> Create. Draft / epic / cancel rows gone. Stays in ⌘K; nothing opens until you choose to.</p>
+  <div class="stage" style="height:340px"><div class="backdrop"><div class="cmd">
+    <div class="h"><b>New ticket</b><span class="sp"></span>agmen</div>
+    <div style="padding:14px 16px 0;font-size:16px;font-weight:600">Fix poster cache</div>
+    <textarea style="height:80px;padding-top:6px" placeholder="Description">Posters go stale after a library rescan; bust the cache key on rescan.</textarea>
+    <div style="padding:0 16px 14px;color:var(--text-3)">Done when…</div>
+    <div class="f"><span><kbd>⌘↵</kbd> create</span><span><kbd>⌘E</kbd> plan with Claude</span><span class="sp"></span><span><kbd>esc</kbd></span></div>
+  </div></div></div>
+</section>
+
+<section>
+  <h2>5 · Ticket tabs in the collapsed sidebar</h2>
+  <p class="caption">Today ticket tabs have no icon, so the rail shows an empty slot. Each ticket tab gets an icon plus a status dot for its state: idle = Backlog, running = In progress, amber = needs you, green = done. Planning tickets use the planning icon. Ticket tabs sit below agent tabs. Hover shows <span class="mono">T-n</span> + title.</p>
+  <div class="rails">
+    <div><p class="caption"><b>R1 · Ticket glyph.</b> One quiet card outline for every ticket. Calm, but three tickets in the rail look the same; only the dot and hover tell them apart.</p><div class="railbox"><div class="r"><div class="t"><span class="tic"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="sdot" style="background:var(--st-idle)"></span></span></div><div class="t"><span class="tic"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="sdot" style="background:var(--st-running)"></span></span></div><hr><div class="t sel"><span class="tic"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 1.5h4M1 3h4M1 4.5h2.5" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg></span></span><span class="sdot" style="background:var(--st-running)"></span></span></div><div class="t"><span class="tic"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="display:block;color:var(--text-2)"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M5 7h6M5 10h3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span class="sdot" style="background:var(--st-idle)"></span></span></div><div class="t"><span class="tic"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="display:block;color:var(--text-2)"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M5 7h6M5 10h3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span class="sdot" style="background:var(--st-running)"></span></span></div><div class="t"><span class="tic"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="display:block;color:var(--text-2)"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M5 7h6M5 10h3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span class="sdot" style="background:var(--st-needs-you)"></span></span></div></div><div class="x"><div class="tab"><span class="ic"><span class="tic"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="sdot" style="background:var(--st-idle)"></span></span></span>Claude</div><div class="tab"><span class="ic"><span class="tic"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="sdot" style="background:var(--st-running)"></span></span></span>Claude 2</div><div style="height:9px"></div><div class="tab sel"><span class="ic"><span class="tic"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 1.5h4M1 3h4M1 4.5h2.5" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg></span></span><span class="sdot" style="background:var(--st-running)"></span></span></span><span class="id mono">T-14</span><span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Invite new users</span></div><div class="tab"><span class="ic"><span class="tic"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="display:block;color:var(--text-2)"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M5 7h6M5 10h3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span class="sdot" style="background:var(--st-idle)"></span></span></span><span class="id mono">T-2</span><span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Fix poster cache</span></div><div class="tab"><span class="ic"><span class="tic"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="display:block;color:var(--text-2)"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M5 7h6M5 10h3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span class="sdot" style="background:var(--st-running)"></span></span></span><span class="id mono">T-9</span><span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Rescan button</span></div><div class="tab"><span class="ic"><span class="tic"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="display:block;color:var(--text-2)"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M5 7h6M5 10h3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span class="sdot" style="background:var(--st-needs-you)"></span></span></span><span class="id mono">T-11</span><span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Emby sync</span></div></div></div></div>
+    <div><p class="caption"><b>R2 · Ticket number (pick).</b> The ticket's number in a hairline box, mono. Each tab is tellable at a glance on the rail and matches the <span class="mono">T-n</span> you see on the board.</p><div class="railbox"><div class="r"><div class="t"><span class="tic"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="sdot" style="background:var(--st-idle)"></span></span></div><div class="t"><span class="tic"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="sdot" style="background:var(--st-running)"></span></span></div><hr><div class="t sel"><span class="tic"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 1.5h4M1 3h4M1 4.5h2.5" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg></span></span><span class="sdot" style="background:var(--st-running)"></span></span></div><div class="t"><span class="tic"><span class="tnum">2</span><span class="sdot" style="background:var(--st-idle)"></span></span></div><div class="t"><span class="tic"><span class="tnum">9</span><span class="sdot" style="background:var(--st-running)"></span></span></div><div class="t"><span class="tic"><span class="tnum">11</span><span class="sdot" style="background:var(--st-needs-you)"></span></span></div></div><div class="x"><div class="tab"><span class="ic"><span class="tic"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="sdot" style="background:var(--st-idle)"></span></span></span>Claude</div><div class="tab"><span class="ic"><span class="tic"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="sdot" style="background:var(--st-running)"></span></span></span>Claude 2</div><div style="height:9px"></div><div class="tab sel"><span class="ic"><span class="tic"><span class="ki"><svg class="cm" viewBox="0 0 24 24"><use href="#cl"/></svg><span class="bd"><svg viewBox="0 0 6 6"><path d="M1 1.5h4M1 3h4M1 4.5h2.5" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg></span></span><span class="sdot" style="background:var(--st-running)"></span></span></span><span class="id mono">T-14</span><span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Invite new users</span></div><div class="tab"><span class="ic"><span class="tic"><span class="tnum">2</span><span class="sdot" style="background:var(--st-idle)"></span></span></span><span class="id mono">T-2</span><span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Fix poster cache</span></div><div class="tab"><span class="ic"><span class="tic"><span class="tnum">9</span><span class="sdot" style="background:var(--st-running)"></span></span></span><span class="id mono">T-9</span><span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Rescan button</span></div><div class="tab"><span class="ic"><span class="tic"><span class="tnum">11</span><span class="sdot" style="background:var(--st-needs-you)"></span></span></span><span class="id mono">T-11</span><span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Emby sync</span></div></div></div></div>
+  </div>
+</section>
+
+</div>
+</body>
+</html>
