@@ -15,6 +15,8 @@ export interface PaletteState {
   board: boolean;
   usageHistory: boolean;
   git: boolean;
+  /** Agent tabs are in the sidebar now (the entry offers the other place). */
+  sideTabs?: boolean;
   /** The current project's saved commands, once fetched. */
   commands: CommandsDto | null;
 }
@@ -30,6 +32,8 @@ export interface PaletteActions {
   openUsageHistory(): void;
   openSettings(): void;
   openGit(): void;
+  openFiles(): void;
+  toggleSideTabs(): void;
   toggleGitPane(): void;
   runCommand(name: string): void;
   editCommands(): void;
@@ -90,7 +94,9 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     ...(s.board ? [{ id: 'board', group: 'Actions' as const, label: 'Board', hint: '⌘B', run: () => run.toggleBoard() }] : []),
     ...(s.board && cur ? [{ id: 'new:ticket', group: 'Actions' as const, label: 'New ticket', icon: 'plus' as const, run: () => run.newTicket() }] : []),
     ...(s.usageHistory ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => run.openUsageHistory() }] : []),
+    { id: 'side-tabs', group: 'Actions', label: s.sideTabs ? 'Agents in title bar' : 'Agents in sidebar', run: () => run.toggleSideTabs() },
     { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => run.openSettings() },
+    ...(s.board && cur ? [{ id: 'files', group: 'Actions' as const, label: 'Files', hint: '⌘E', run: () => run.openFiles() }] : []),
     ...(s.git && cur
       ? [
           { id: 'git', group: 'Actions' as const, label: 'Git', hint: '⌘G', run: () => run.openGit() },

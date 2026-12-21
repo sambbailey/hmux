@@ -149,7 +149,14 @@ export class NewAgentMenuComponent {
   constructor() {
     // Focus the panel when it opens so arrows / Enter / Esc reach it.
     afterRenderEffect(() => {
-      this.panelRef()?.nativeElement.focus({ preventScroll: true });
+      const panel = this.panelRef()?.nativeElement;
+      if (!panel) return;
+      // Keep it inside the window (in the agent sidebar it opens beside the + wherever that sits).
+      panel.style.translate = '';
+      const r = panel.getBoundingClientRect();
+      const shift = Math.max(Math.min(0, window.innerHeight - 8 - r.bottom), 8 - r.top);
+      if (shift) panel.style.translate = `0 ${shift}px`;
+      panel.focus({ preventScroll: true });
     });
   }
 

@@ -16,6 +16,8 @@ function actions() {
     openUsageHistory: vi.fn<PaletteActions['openUsageHistory']>(),
     openSettings: vi.fn<PaletteActions['openSettings']>(),
     openGit: vi.fn<PaletteActions['openGit']>(),
+    openFiles: vi.fn<PaletteActions['openFiles']>(),
+    toggleSideTabs: vi.fn<PaletteActions['toggleSideTabs']>(),
     toggleGitPane: vi.fn<PaletteActions['toggleGitPane']>(),
     runCommand: vi.fn<PaletteActions['runCommand']>(),
     editCommands: vi.fn<PaletteActions['editCommands']>(),
@@ -47,7 +49,7 @@ describe('paletteEntries', () => {
 
   it('lists_the_current_projects_agents_first_then_projects_then_actions', () => {
     const ids = paletteEntries(state(), actions()).map((e) => e.id);
-    expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'settings']);
+    expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'side-tabs', 'settings']);
   });
 
   it('an_agent_row_shows_its_project_and_status_and_focuses_it', () => {
@@ -70,7 +72,7 @@ describe('paletteEntries', () => {
   it('picker_rows_sit_after_add_project', () => {
     const picker = { id: 'picker:model', group: 'Actions' as const, label: 'Model…', run: () => {} };
     const ids = paletteEntries(state({ pickers: [picker] }), actions()).map((e) => e.id);
-    expect(ids.slice(ids.indexOf('add'))).toEqual(['add', 'picker:model', 'edit-commands', 'add-command', 'settings']);
+    expect(ids.slice(ids.indexOf('add'))).toEqual(['add', 'picker:model', 'edit-commands', 'add-command', 'side-tabs', 'settings']);
   });
 
   it('board_usage_history_and_git_rows_appear_only_when_available', () => {
@@ -86,6 +88,15 @@ describe('paletteEntries', () => {
     expect(run.openGit).toHaveBeenCalledWith();
     // Git needs a project on screen.
     expect(paletteEntries(state({ git: true, current: null }), run).map((e) => e.id)).not.toContain('git');
+  });
+
+  it('files_row_follows_the_board_rule_and_opens_the_files_view', () => {
+    const run = actions();
+    const files = paletteEntries(state({ board: true }), run).find((e) => e.id === 'files')!;
+    expect(files.hint).toBe('⌘E');
+    files.run();
+    expect(run.openFiles).toHaveBeenCalled();
+    expect(paletteEntries(state({ board: false }), run).map((e) => e.id)).not.toContain('files');
   });
 
   it('new_ticket_row_needs_the_board_and_a_project', () => {

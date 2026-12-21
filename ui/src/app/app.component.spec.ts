@@ -3703,7 +3703,7 @@ describe('AppComponent', () => {
       const ids = f.componentInstance.paletteItems().map((i) => i.id);
       expect(ids).toEqual([
         'agent:a1', 'agent:a2', 'agent:b1', 'agent:b2', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'settings',
+        'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);
@@ -3923,6 +3923,50 @@ describe('AppComponent', () => {
         f.componentInstance.showBoard();
         await flush(f);
         expect(el(f).querySelector('hmx-git-view')).toBeNull();
+      });
+
+      it('cmd_e_toggles_the_files_view_and_git_replaces_it', async () => {
+        setup(multi, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        const key = (code: string) => document.dispatchEvent(new KeyboardEvent('keydown', { code, key: code.slice(3).toLowerCase(), metaKey: true, bubbles: true }));
+        key('KeyE');
+        await flush(f);
+        expect(el(f).querySelector('hmx-files-view')).toBeTruthy();
+        expect(el(f).querySelector('.files-btn')?.getAttribute('aria-pressed')).toBe('true');
+        key('KeyG');
+        await flush(f);
+        expect(el(f).querySelector('hmx-files-view')).toBeNull();
+        expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
+        key('KeyE');
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view')).toBeNull();
+        key('KeyE');
+        await flush(f);
+        expect(el(f).querySelector('hmx-files-view')).toBeNull();
+      });
+
+      it('agents_move_to_a_sidebar_and_cmd_backslash_collapses_it_to_a_rail', async () => {
+        localStorage.removeItem('hmux.sideRail');
+        setup(multi, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        expect(el(f).querySelector('.chrome .tabs [data-tab]')).toBeTruthy();
+        expect(el(f).querySelector('nav.agent-side')).toBeNull();
+        f.componentInstance.paletteItems().find((i) => i.id === 'side-tabs')!.run();
+        await flush(f);
+        expect(el(f).querySelector('.chrome .tabs')).toBeNull();
+        expect(el(f).querySelector('nav.agent-side .tabs [data-tab]')).toBeTruthy();
+        expect(f.componentInstance.settings().agentTabs).toBe('side');
+        document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Backslash', key: '\\', metaKey: true, bubbles: true }));
+        await flush(f);
+        expect(el(f).querySelector('nav.agent-side.rail')).toBeTruthy();
+        f.componentInstance.toggleSideTabs();
+        f.componentInstance.toggleSideRail();
+        await flush(f);
+        expect(el(f).querySelector('.chrome .tabs [data-tab]')).toBeTruthy();
+        expect(f.componentInstance.settings().agentTabs).toBe('top');
+        localStorage.removeItem('hmux.sideRail');
       });
 
       it('palette_has_one_git_entry', async () => {

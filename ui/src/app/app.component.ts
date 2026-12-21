@@ -25,6 +25,8 @@ import { GitFileDiffComponent } from './git/git-file-diff.component';
 import { GitCommitViewComponent } from './git/git-commit-view.component';
 import { GitViewComponent } from './git/git-view.component';
 import { GitViewService } from './git/git-view.service';
+import { FilesViewService } from './files/files-view.service';
+import { FilesViewComponent } from './files/files-view.component';
 import { ModelChoice, ModelSwitcher } from './model';
 import { NgTemplateOutlet } from '@angular/common';
 import { AgentCellComponent } from './agent-cell.component';
@@ -93,6 +95,22 @@ function typingInField(el: Element | null): boolean {
 }
 
 const GIT_PANE_KEY = 'hmux.gitPane';
+/** The agent sidebar collapsed to a rail (a view state, kept on this machine only). */
+const SIDE_RAIL_KEY = 'hmux.sideRail';
+function readFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+function writeFlag(key: string, on: boolean): void {
+  try {
+    localStorage.setItem(key, on ? '1' : '0');
+  } catch {
+    /* storage off: the layout still changes for this session */
+  }
+}
 
 function readGitPaneOpen(): boolean {
   try {
@@ -104,7 +122,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -173,14 +191,22 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The Git view (history graph and the main checkout's changes) replaces the tab area while open, like the board. */
   private readonly gitView = inject(GitViewService);
   readonly gitOpen = this.gitView.visible;
+  /** The Files view (project tree and editor) replaces the tab area while open, like Git. */
+  private readonly filesView = inject(FilesViewService);
+  readonly filesOpen = this.filesView.visible;
+  /** Git or Files covers the tabs. */
+  readonly fullViewOpen = computed(() => this.gitOpen() || this.filesOpen());
   /** Whether the current project is a git repo (reported by the pill). */
   readonly gitRepo = signal(false);
   /** Bumped after a commit or push so the pill refreshes at once. */
   protected readonly gitTick = signal(0);
   /** The Git side pane beside the tabs (⇧⌘G); remembered across launches. */
   readonly gitPaneOpen = signal(readGitPaneOpen());
+  /** Agent tabs in a left sidebar (Settings › Appearance, or ⌘K); ⌘\ collapses it to an icon rail. */
+  readonly sideTabs = computed(() => this.settings().agentTabs === 'side');
+  readonly sideRail = signal(readFlag(SIDE_RAIL_KEY));
   /** Shown while open, for a git project, unless a full-window view covers the tabs. */
-  readonly gitPaneShown = computed(() => this.gitPaneOpen() && this.gitAvailable() && !this.gitOpen() && !this.settingsOpen() && !this.usageHistoryOpen());
+  readonly gitPaneShown = computed(() => this.gitPaneOpen() && this.gitAvailable() && !this.fullViewOpen() && !this.settingsOpen() && !this.usageHistoryOpen());
   /** The file (and its project) whose diff the Git pane opened over the tabs. */
   readonly paneDiff = signal<{ ws: string; path: string } | null>(null);
   /** The commit (and its project) the Git pane's History opened over the tabs. */
@@ -324,6 +350,8 @@ export class AppComponent implements OnInit, OnDestroy {
     openUsageHistory: () => this.openUsageHistory(),
     openSettings: () => this.openSettingsAt(undefined),
     openGit: () => this.openGit(),
+    openFiles: () => this.openFiles(),
+    toggleSideTabs: () => this.toggleSideTabs(),
     toggleGitPane: () => this.toggleGitPane(),
     runCommand: (name) => void this.runCommand(name),
     editCommands: () => void this.editCommands(),
@@ -349,6 +377,7 @@ export class AppComponent implements OnInit, OnDestroy {
         board: this.boardAvailable(),
         usageHistory: this.settings().usageMeter,
         git: this.gitAvailable(),
+        sideTabs: this.sideTabs(),
         commands: this.paletteCommands(),
       },
       this.paletteActions,
@@ -416,12 +445,12 @@ export class AppComponent implements OnInit, OnDestroy {
     // Tell the backend when the board or Settings covers the tabs, so a
     // pane under it still gets its toasts and banners.
     effect(() => {
-      const open = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.gitOpen() || this.ticketTabOpen() !== null;
+      const open = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null;
       untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
     });
     // Looking at a tab or an open ticket reads its notifications (they stay in the center).
     effect(() => {
-      const overlay = this.settingsOpen() || this.usageHistoryOpen() || this.gitOpen();
+      const overlay = this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen();
       if (overlay) return;
       const ws = this.workspaceKey();
       const tab = this.ticketTabOpen();
@@ -450,7 +479,8 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     // Landing on the home workspace takes the board with it (no board there).
     effect(() => {
-      if (!this.boardAvailable()) untracked(() => this.boardOpen.set(false));
+      // Files too: home has no project folder.
+      if (!this.boardAvailable()) untracked(() => (this.boardOpen.set(false), this.closeFiles()));
     });
     // Likewise Git: home, or a folder that is not a repo, closes it.
     effect(() => {
@@ -475,7 +505,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Settings or the palette closing hands the keyboard back to the terminal.
     let wasOpen = false;
     afterRenderEffect(() => {
-      const open = this.settingsOpen() || this.paletteOpen() || this.boardOpen() || this.gitOpen();
+      const open = this.settingsOpen() || this.paletteOpen() || this.boardOpen() || this.fullViewOpen();
       if (wasOpen && !open) this.focusMain();
       wasOpen = open;
     });
@@ -864,6 +894,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.settingsOpen.set(false);
     this.boardOpen.set(false);
     this.gitView.hide();
+    this.filesView.hide();
     this.closeSub();
     this.bg.open.set(null);
     // A banner or chip can point at a subagent whose tab was closed.
@@ -1079,6 +1110,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.settingsOpen.set(false);
     this.usageHistoryOpen.set(false);
     this.gitView.hide();
+    this.filesView.hide();
     this.boardOpen.set(board && this.boardAvailable());
   }
 
@@ -1092,11 +1124,53 @@ export class AppComponent implements OnInit, OnDestroy {
     this.settingsOpen.set(false);
     this.usageHistoryOpen.set(false);
     this.boardOpen.set(false);
+    this.filesView.hide();
     this.gitView.show(what === 'push' ? { push: true } : { branch });
   }
 
   closeGit(): void {
     this.gitView.hide();
+  }
+
+  /** Show the Files view. */
+  openFiles(): void {
+    // Same rule as the board: any project folder, not home.
+    if (!this.boardAvailable()) return;
+    this.hideTicketTab();
+    this.editingId.set(null);
+    this.editingWsId.set(null);
+    this.paletteOpen.set(false);
+    this.settingsOpen.set(false);
+    this.usageHistoryOpen.set(false);
+    this.boardOpen.set(false);
+    this.gitView.hide();
+    this.filesView.show();
+  }
+
+  closeFiles(): void {
+    this.filesView.hide();
+  }
+
+  /** ⌘K: the agent tabs between the title bar and the sidebar (saved like Settings › Appearance). */
+  toggleSideTabs(): void {
+    const next = { ...this.settings(), agentTabs: this.sideTabs() ? ('top' as const) : ('side' as const) };
+    this.settings.set(next);
+    this.api.updateSettings(next).then(
+      (saved) => this.settings.set(saved),
+      (e: unknown) => this.error.set(`Could not save settings: ${errText(e)}`),
+    );
+  }
+
+  /** ⌘\: the agent sidebar between full width and an icon rail. */
+  toggleSideRail(): void {
+    this.sideRail.update((v) => !v);
+    writeFlag(SIDE_RAIL_KEY, this.sideRail());
+  }
+
+  /** ⌘E: Tabs ⇄ Files. */
+  toggleFiles(): void {
+    if (this.filesOpen() && !this.settingsOpen()) this.closeFiles();
+    else this.openFiles();
   }
 
   /** ⇧⌘G: the Git side pane on or off. */
@@ -1334,6 +1408,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.settingsOpen.set(false);
     this.boardOpen.set(false);
     this.gitView.hide();
+    this.filesView.hide();
     this.workspaces.update((l) => l.map((w) => (w.id === wsId ? { ...w, agents: [...w.agents, agent] } : w)));
     this.select(agent.id);
   }
@@ -1401,7 +1476,7 @@ export class AppComponent implements OnInit, OnDestroy {
   protected stripDropLine(): { left: number; top: number; height: number } | null {
     const d = this.drag.state();
     const ws = this.workspace();
-    if (!d || !ws || this.drag.over().kind !== 'strip' || !groupOf(ws.groups ?? [], d.agentId)) return null;
+    if (!d || !ws || this.sideTabs() || this.drag.over().kind !== 'strip' || !groupOf(ws.groups ?? [], d.agentId)) return null;
     const tabs = document.querySelectorAll<HTMLElement>('.chrome .tabs [data-tab]');
     const last = tabs[tabs.length - 1];
     if (!last) return null;
@@ -1639,6 +1714,13 @@ export class AppComponent implements OnInit, OnDestroy {
       this.closeGit();
       return;
     }
+    if (e.key === 'Escape' && this.filesOpen() && !this.paletteOpen() && !this.settingsOpen()) {
+      // The editor (search panel, selections) and the close confirm keep Esc.
+      if (active?.closest('.cm-editor') || document.querySelector('hmx-files-view hmx-confirm-dialog')) return;
+      e.preventDefault();
+      this.closeFiles();
+      return;
+    }
     if (e.key === 'Escape' && this.usageHistoryOpen()) {
       e.preventDefault();
       this.closeUsageHistory();
@@ -1666,6 +1748,16 @@ export class AppComponent implements OnInit, OnDestroy {
       this.toggleGit();
       return;
     }
+    if (s.kind === 'sidebar') {
+      e.preventDefault();
+      if (this.sideTabs()) this.toggleSideRail();
+      return;
+    }
+    if (s.kind === 'files') {
+      e.preventDefault();
+      this.toggleFiles();
+      return;
+    }
     if (s.kind === 'gitPane') {
       e.preventDefault();
       this.toggleGitPane();
@@ -1690,9 +1782,9 @@ export class AppComponent implements OnInit, OnDestroy {
     e.preventDefault();
     if (s.kind === 'new') {
       void this.newAgent(s.agent);
-    } else if (this.ticketTabOpen() !== null && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {
-      // A ticket tab is in front: ⌘W closes it; agent-only shortcuts do nothing.
-      if (s.kind === 'close') this.closeTicketTab(this.ticketTabOpen()!);
+    } else if ((this.filesOpen() || this.ticketTabOpen() !== null) && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {
+      // Files or a ticket tab is in front: ⌘W closes its file or the ticket tab; agent-only shortcuts do nothing.
+      if (s.kind === 'close') this.filesOpen() ? this.filesView.closeActive?.() : this.closeTicketTab(this.ticketTabOpen()!);
     } else if (s.kind === 'teammate') {
       const agent = this.selectedAgent();
       if (agent?.teammates?.length) {
@@ -1745,6 +1837,7 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     this.settingsOpen.set(false);
     this.gitView.hide();
+    this.filesView.hide();
     this.switchWorkspace(ws.id);
     this.hideTicketTab();
     this.boardOpen.set(false);

@@ -30,6 +30,8 @@ pub const DEFAULT_CLAUDE_MODE: &str = "default";
 /// Alert sounds: hmux's own Pop and Knock, or the macOS ones (`system`).
 pub const ALERT_SOUNDS: &[&str] = &["pop", "knock", "system"];
 pub const DEFAULT_ALERT_SOUND: &str = "pop";
+/// Where the agent tabs sit: the title bar or a left sidebar.
+pub const AGENT_TABS: &[&str] = &["top", "side"];
 /// Cursor tab modes (the cursor-agent ACP `session/set_mode` ids).
 pub const CURSOR_MODES: [&str; 3] = ["agent", "plan", "ask"];
 pub const DEFAULT_CURSOR_MODE: &str = "agent";
@@ -207,6 +209,8 @@ pub struct Settings {
     pub theme_dark: String,
     /// The light theme `system` uses when the OS is light.
     pub theme_light: String,
+    /// Agent tabs in the title bar (`top`) or a left sidebar (`side`): one of [`AGENT_TABS`].
+    pub agent_tabs: String,
 }
 
 impl Default for Settings {
@@ -236,6 +240,7 @@ impl Default for Settings {
             theme: DEFAULT_THEME.into(),
             theme_dark: DEFAULT_THEME_DARK.into(),
             theme_light: DEFAULT_THEME_LIGHT.into(),
+            agent_tabs: "top".into(),
         }
     }
 }
@@ -271,6 +276,13 @@ fn check_usage_poll_mins(m: u8) -> anyhow::Result<()> {
 fn check_alert_sound(s: &str) -> anyhow::Result<()> {
     if !ALERT_SOUNDS.contains(&s) {
         return Err(anyhow!("unknown alert sound {s}"));
+    }
+    Ok(())
+}
+
+fn check_agent_tabs(s: &str) -> anyhow::Result<()> {
+    if !AGENT_TABS.contains(&s) {
+        return Err(anyhow!("agent tabs must be top or side"));
     }
     Ok(())
 }
@@ -379,6 +391,7 @@ impl Settings {
         check_usage_poll_mins(self.usage_poll_mins)?;
         check_claude_mode(&self.claude_mode)?;
         check_alert_sound(&self.alert_sound)?;
+        check_agent_tabs(&self.agent_tabs)?;
         check_cursor_mode(&self.cursor_mode)?;
         check_cursor_model(self.cursor_model.as_deref())?;
         check_agent_folders(&self.agent_folders)?;
@@ -433,6 +446,9 @@ impl Settings {
         }
         if check_alert_sound(&s.alert_sound).is_err() {
             s.alert_sound = d.alert_sound;
+        }
+        if check_agent_tabs(&s.agent_tabs).is_err() {
+            s.agent_tabs = d.agent_tabs.clone();
         }
         s.cursor_model = s
             .cursor_model
@@ -491,6 +507,21 @@ mod tests {
         assert!(Settings::load(&p).use_default_settings);
         std::fs::write(&p, r#"{"useDefaultSettings":false}"#).unwrap();
         assert!(!Settings::load(&p).use_default_settings);
+    }
+
+    #[test]
+    fn agent_tabs_default_to_top_and_reject_other_places() {
+        assert_eq!(Settings::default().agent_tabs, "top");
+        let side = Settings {
+            agent_tabs: "side".into(),
+            ..Settings::default()
+        };
+        assert!(side.validate().is_ok());
+        let bad = Settings {
+            agent_tabs: "bottom".into(),
+            ..Settings::default()
+        };
+        assert!(bad.validate().is_err());
     }
 
     #[test]
@@ -797,7 +828,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light", "agentTabs": "top"})
         );
     }
 
@@ -932,6 +963,7 @@ mod tests {
             theme: "nord".into(),
             theme_dark: "gruvbox".into(),
             theme_light: "latte".into(),
+            agent_tabs: "side".into(),
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);

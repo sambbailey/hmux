@@ -407,6 +407,8 @@ export interface SettingsDto {
   sound: boolean;
   /** Which sound alerts play: hmux's own Pop or Knock, or the macOS ones. Absent (an older remote): Pop. */
   alertSound?: AlertSound;
+  /** Agent tabs in the title bar (`top`) or a left sidebar (`side`). Absent (an older build): top. */
+  agentTabs?: 'top' | 'side';
   fontSize: number;
   /** hmux's own Claude Code statusline is installed (prod only; off by default). */
   hmuxStatusline: boolean;
@@ -594,6 +596,28 @@ export interface GitFileDiffDto {
   newText: string | null;
   binary: boolean;
   tooLarge: boolean;
+}
+/** One entry of a project folder (`files_list`). */
+export interface FileEntryDto {
+  name: string;
+  dir: boolean;
+  /** Matched by .gitignore (shown dimmed). */
+  ignored: boolean;
+}
+/** A project file (`file_read`): text is null for binary or too-large files. */
+export interface FileTextDto {
+  text: string | null;
+  binary: boolean;
+  tooLarge: boolean;
+  /** Bytes on disk. */
+  size: number;
+  /** Changes whenever the file on disk does. */
+  version: string;
+}
+/** `file_write`: conflict means the file changed on disk since the edit began; nothing was written. */
+export interface FileWriteDto {
+  conflict: boolean;
+  version: string | null;
 }
 export interface GitPushResult {
   pushed: number;
@@ -1302,6 +1326,21 @@ export class HmuxApi {
   }
   gitFileDiff(workspaceId: string, path: string): Promise<GitFileDiffDto> {
     return this.t.call<GitFileDiffDto>('git_file_diff', { workspaceId, path });
+  }
+  /** One folder of the project (relative; '' for the top), folders first. */
+  filesList(workspaceId: string, dir: string): Promise<FileEntryDto[]> {
+    return this.t.call<FileEntryDto[]>('files_list', { workspaceId, dir });
+  }
+  fileRead(workspaceId: string, path: string): Promise<FileTextDto> {
+    return this.t.call<FileTextDto>('file_read', { workspaceId, path });
+  }
+  /** The file's version now; null when it is gone. */
+  fileVersion(workspaceId: string, path: string): Promise<string | null> {
+    return this.t.call<string | null>('file_version', { workspaceId, path });
+  }
+  /** Save unless the file changed on disk since `baseVersion` (null: save anyway). */
+  fileWrite(workspaceId: string, path: string, text: string, baseVersion: string | null): Promise<FileWriteDto> {
+    return this.t.call<FileWriteDto>('file_write', { workspaceId, path, text, baseVersion });
   }
   /** Commit exactly `paths`; rejects with git's message (hook, identity). */
   gitCommit(workspaceId: string, paths: string[], message: string): Promise<void> {

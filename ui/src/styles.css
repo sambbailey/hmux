@@ -914,27 +914,27 @@ body {
 
 /* Agent teams: a lead's tab and its teammates sit in one rounded tray.
    (Here, not in AppComponent, whose style budget is nearly full.) */
-.chrome .grp { display: contents; }
-.chrome .grp.tray {
+:is(.chrome, .agent-side) .grp { display: contents; }
+:is(.chrome, .agent-side) .grp.tray {
   display: flex; flex: none; align-items: center; gap: 2px; min-height: 34px; padding: 0 3px;
   border-radius: 11px; background: color-mix(in srgb, var(--wash) 3.5%, transparent); box-shadow: inset 0 0 0 1px var(--hairline);
 }
 /* Split groups: members fused into one quiet pill, a hairline between them,
    led by a glyph of the split's shape (focused pane filled). No accent at rest. */
-.chrome .cluster {
+:is(.chrome, .agent-side) .cluster {
   flex: none; display: flex; align-items: center; gap: 0; min-height: 30px; padding: 0 2px 0 8px;
   border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border);
 }
-.chrome .cluster-glyph { margin-right: 4px; }
-.chrome .cluster .tab { min-height: 26px; border-radius: 7px; }
-.chrome .cluster .tab.selected { --icon-cut: var(--hover-strong); background: var(--hover-strong); }
-.chrome .cluster .grp + .grp > .tab::before {
+:is(.chrome, .agent-side) .cluster-glyph { margin-right: 4px; }
+:is(.chrome, .agent-side) .cluster .tab { min-height: 26px; border-radius: 7px; }
+:is(.chrome, .agent-side) .cluster .tab.selected { --icon-cut: var(--hover-strong); background: var(--hover-strong); }
+:is(.chrome, .agent-side) .cluster .grp + .grp > .tab::before {
   content: ''; position: absolute; left: -0.5px; top: 8px; bottom: 8px; width: 1px; background: var(--border);
 }
-.chrome .cluster .grp:has(> .tab:is(.selected, :hover)) + .grp > .tab::before,
-.chrome .cluster .grp > .tab:is(.selected, :hover)::before { background: transparent; }
-.chrome .tab.dragging { opacity: 0.4; }
-.chrome .tab.drop-over { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-halo); }
+:is(.chrome, .agent-side) .cluster .grp:has(> .tab:is(.selected, :hover)) + .grp > .tab::before,
+:is(.chrome, .agent-side) .cluster .grp > .tab:is(.selected, :hover)::before { background: transparent; }
+:is(.chrome, .agent-side) .tab.dragging { opacity: 0.4; }
+:is(.chrome, .agent-side) .tab.drop-over { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-halo); }
 .drag-ghost {
   position: fixed; z-index: 1000; pointer-events: none; padding: 4px 10px; border-radius: 8px;
   background: var(--surface); color: var(--text); border: 1px solid var(--accent);
@@ -948,54 +948,118 @@ body {
   position: fixed; z-index: 999; pointer-events: none; box-sizing: border-box;
   border: 2px solid var(--accent); background: var(--accent-halo); border-radius: 4px;
 }
-.chrome .tray-toggle {
+:is(.chrome, .agent-side) .tray-toggle {
   flex: none; display: grid; place-items: center; width: 16px; height: 22px; padding: 0; border: 0;
   border-radius: 5px; background: transparent; color: var(--text-3); cursor: default;
 }
-.chrome .tray-toggle:hover { background: var(--hover); color: var(--text); }
-.chrome .mini-dot {
+:is(.chrome, .agent-side) .tray-toggle:hover { background: var(--hover); color: var(--text); }
+:is(.chrome, .agent-side) .mini-dot {
   flex: none; width: 7px; height: 7px; margin: 0 2px; border-radius: 50%; background: var(--c, var(--icon-dim));
   opacity: 0.55;
 }
-.chrome .mini-dot[data-status='running'] { opacity: 1; }
-.chrome .tab.mate { padding: 0 12px 0 9px; max-width: 200px; }
-.chrome .mate-dot {
+:is(.chrome, .agent-side) .mini-dot[data-status='running'] { opacity: 1; }
+:is(.chrome, .agent-side) .tab.mate { padding: 0 12px 0 9px; max-width: 200px; }
+:is(.chrome, .agent-side) .mate-dot {
   flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--icon-dim)); opacity: 0.55;
 }
-.chrome .mate-dot[data-status='running'] { opacity: 1; animation: mate-pulse 1.8s ease-in-out infinite; }
+:is(.chrome, .agent-side) .mate-dot[data-status='running'] { opacity: 1; animation: mate-pulse 1.8s ease-in-out infinite; }
 @keyframes mate-pulse { 50% { opacity: 0.35; } }
-@media (prefers-reduced-motion: reduce) { .chrome .mate-dot[data-status='running'] { animation: none; } }
+@media (prefers-reduced-motion: reduce) { :is(.chrome, .agent-side) .mate-dot[data-status='running'] { animation: none; } }
 
 /* Subagent chips: quiet, smaller than tabs, no colour. */
-.chrome .chip {
+:is(.chrome, .agent-side) .chip {
   flex: none; display: flex; align-items: center; gap: 6px; min-height: 22px; max-width: 170px; padding: 0 8px;
   border-radius: 6px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3);
 }
-.chrome .chip .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chrome .chip-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; border: 1px solid currentColor; box-sizing: border-box; }
-.chrome .chip:not(.done) .chip-dot { background: var(--st-running); border-color: var(--st-running); animation: mate-pulse 1.8s ease-in-out infinite; }
-.chrome .chip.done { opacity: 0.7; }
-.chrome .chip-time { flex: none; font-size: calc(10.5px * var(--text-scale, 1)); }
-.chrome .chip-check { flex: none; color: var(--st-done); }
-.chrome .sub-badge { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
-.chrome .bg-badge { display: inline-flex; align-items: center; gap: 3px; }
-.chrome .chip-more-wrap { position: relative; flex: none; }
-.chrome .chip-more {
+:is(.chrome, .agent-side) .chip .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(.chrome, .agent-side) .chip-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; border: 1px solid currentColor; box-sizing: border-box; }
+:is(.chrome, .agent-side) .chip:not(.done) .chip-dot { background: var(--st-running); border-color: var(--st-running); animation: mate-pulse 1.8s ease-in-out infinite; }
+:is(.chrome, .agent-side) .chip.done { opacity: 0.7; }
+:is(.chrome, .agent-side) .chip-time { flex: none; font-size: calc(10.5px * var(--text-scale, 1)); }
+:is(.chrome, .agent-side) .chip-check { flex: none; color: var(--st-done); }
+:is(.chrome, .agent-side) .sub-badge { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
+:is(.chrome, .agent-side) .bg-badge { display: inline-flex; align-items: center; gap: 3px; }
+:is(.chrome, .agent-side) .chip-more-wrap { position: relative; flex: none; }
+:is(.chrome, .agent-side) .chip-more {
   min-height: 22px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3);
   font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default;
 }
-.chrome .chip-more:hover { background: var(--hover); color: var(--text); }
-.chrome .chip-pop {
+:is(.chrome, .agent-side) .chip-more:hover { background: var(--hover); color: var(--text); }
+:is(.chrome, .agent-side) .chip-pop {
   position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; margin: 0; padding: 6px; list-style: none; min-width: 180px;
 }
-.chrome .chip-pop li { display: flex; justify-content: space-between; gap: 12px; padding: 5px 8px; border-radius: 6px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
+:is(.chrome, .agent-side) .chip-pop li { display: flex; justify-content: space-between; gap: 12px; padding: 5px 8px; border-radius: 6px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
 .chrome button.chip { border: 0; background: transparent; font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default; }
 .chrome button.chip:hover { background: var(--hover); color: var(--text); }
 .sub-body { padding: 0; display: flex; }
 
 .chrome button.chip.selected { background: var(--selected); color: var(--text); }
-.chrome .chip-pop li { cursor: default; }
-.chrome .chip-pop li:hover { background: var(--hover); color: var(--text); }
+:is(.chrome, .agent-side) .chip-pop li { cursor: default; }
+:is(.chrome, .agent-side) .chip-pop li:hover { background: var(--hover); color: var(--text); }
+
+
+/* Agent tabs in a left sidebar (⌘K › Agents in sidebar): the same strip, stacked.
+   nav.agent-side outranks AppComponent's own .tab rules. ⌘\ collapses it to a rail. */
+nav.agent-side {
+  flex: none; width: 240px; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px;
+  padding: 8px 8px 8px; background: var(--sidebar-bg); border-right: 1px solid var(--hairline);
+  user-select: none; -webkit-user-select: none; white-space: nowrap;
+}
+nav.agent-side .tabs-wrap { flex: 0 1 auto; min-height: 0; height: auto; flex-direction: column; }
+nav.agent-side .tabs { flex-direction: column; align-items: stretch; height: auto; gap: 2px; overflow: hidden auto; mask-image: none; }
+nav.agent-side .scroll-ind, nav.agent-side .tlist-wrap { display: none; }
+nav.agent-side .tab { max-width: none; min-height: 32px; --icon-cut: var(--sidebar-bg); }
+nav.agent-side .tab .tab-btn { flex: 1 1 auto; }
+nav.agent-side .tab[data-status='needs_you']:not(.selected) { --icon-cut: var(--needs-you-bg); background: var(--needs-you-bg); }
+nav.agent-side .close, nav.agent-side .restart { top: 7px; }
+nav.agent-side .grp.tray, nav.agent-side .cluster { flex-direction: column; align-items: stretch; padding: 3px; }
+nav.agent-side .cluster { padding-top: 6px; }
+nav.agent-side .cluster-glyph { margin: 0 0 4px 9px; }
+nav.agent-side .cluster .grp + .grp > .tab::before { display: none; }
+nav.agent-side .tray-toggle { position: absolute; right: 30px; margin-top: 5px; }
+nav.agent-side .grp.tray { position: relative; }
+nav.agent-side .mini-dot { display: none; }
+nav.agent-side .tab.mate { max-width: none; padding-left: 26px; min-height: 28px; }
+nav.agent-side .chip, nav.agent-side .chip-more-wrap { max-width: none; margin-left: 26px; }
+nav.agent-side .chip-pop { top: 0; left: calc(100% + 6px); right: auto; }
+nav.agent-side hmx-new-agent-menu { order: 1; align-self: flex-start; }
+nav.agent-side hmx-new-agent-menu .panel { top: 0; bottom: auto; left: calc(100% + 8px); z-index: 40; }
+nav.agent-side.rail hmx-new-agent-menu .panel { left: calc(100% + 14px); }
+nav.agent-side .side-collapse {
+  order: 2; margin-top: auto; align-self: flex-start; width: 30px; height: 30px; display: grid; place-items: center;
+  border: 0; border-radius: 8px; background: none; color: var(--text-3);
+}
+nav.agent-side .side-collapse:hover { background: var(--hover); color: var(--text); }
+nav.agent-side .side-collapse:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Rail: icons only; the name and state live in the tooltip. */
+nav.agent-side.rail { width: 52px; padding: 8px 6px; align-items: center; }
+nav.agent-side.rail .tabs-wrap, nav.agent-side.rail .tabs { width: 40px; }
+nav.agent-side.rail .tab { justify-content: center; padding: 0; min-height: 36px; gap: 0; }
+nav.agent-side.rail .tab .tab-btn, nav.agent-side.rail .elapsed, nav.agent-side.rail .sub-badge,
+nav.agent-side.rail .restart, nav.agent-side.rail .tab.mate, nav.agent-side.rail .chip, nav.agent-side.rail .chip-more-wrap,
+nav.agent-side.rail .tray-toggle, nav.agent-side.rail .cluster-glyph { display: none; }
+nav.agent-side.rail .pill { position: absolute; top: 2px; right: 1px; min-width: 14px; padding: 0 3px; font-size: 9px; line-height: 14px; }
+nav.agent-side.rail .check { position: absolute; right: 3px; bottom: 3px; }
+/* Remove on the rail: a small round × in the icon's corner on hover (it stands in for the ! badge). */
+nav.agent-side.rail .close {
+  top: 1px; right: 1px; width: 15px; height: 15px; border-radius: 50%;
+  background: var(--surface); box-shadow: 0 0 0 1px var(--border);
+}
+nav.agent-side.rail .close svg { width: 7px; height: 7px; }
+nav.agent-side.rail .tab:hover .pill { opacity: 0; }
+nav.agent-side.rail .grp.tray, nav.agent-side.rail .cluster { padding: 2px; }
+/* Renaming on the rail: the field floats beside the icon, popover-styled, instead of squeezing into it. */
+nav.agent-side.rail { position: relative; z-index: 26; }
+nav.agent-side.rail .tabs:has(.editing) { overflow: visible; }
+nav.agent-side.rail .tab.editing { padding: 0; }
+nav.agent-side.rail .tab.editing .rename {
+  position: absolute; z-index: 1; left: calc(100% + 10px); top: 50%; transform: translateY(-50%);
+  width: 200px; margin: 0; padding: 6px 10px; border-radius: 8px;
+  background: var(--pop-bg); border: 1px solid var(--focus-border); box-shadow: var(--shadow-pop);
+}
+nav.agent-side.rail hmx-new-agent-menu, nav.agent-side.rail .side-collapse { align-self: center; }
+.side-title { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); }
+.side-title-name { overflow: hidden; text-overflow: ellipsis; }
 
 /* Modal frame (backdrop + centred dialog box), shared by dialogs such as the expanded ticket editor. */
 .hmx-modal-backdrop {

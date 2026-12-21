@@ -498,6 +498,62 @@ pub async fn git_file_diff(
     .await
 }
 
+/// One folder of the project, for the Files view.
+#[tauri::command]
+pub async fn files_list(
+    app: AppHandle,
+    workspace_id: String,
+    dir: String,
+) -> CmdResult<Vec<api::FileEntry>> {
+    git_blocking(move || api::files_list(&TauriHost(app), api::FilesListArgs { workspace_id, dir }))
+        .await
+}
+
+/// A project file's text and version.
+#[tauri::command]
+pub async fn file_read(
+    app: AppHandle,
+    workspace_id: String,
+    path: String,
+) -> CmdResult<api::FileText> {
+    git_blocking(move || api::file_read(&TauriHost(app), api::FileArgs { workspace_id, path }))
+        .await
+}
+
+/// A project file's version now (None when gone).
+#[tauri::command]
+pub async fn file_version(
+    app: AppHandle,
+    workspace_id: String,
+    path: String,
+) -> CmdResult<Option<String>> {
+    git_blocking(move || api::file_version(&TauriHost(app), api::FileArgs { workspace_id, path }))
+        .await
+}
+
+/// Save a project file unless it changed on disk since `base_version`.
+#[tauri::command]
+pub async fn file_write(
+    app: AppHandle,
+    workspace_id: String,
+    path: String,
+    text: String,
+    base_version: Option<String>,
+) -> CmdResult<api::FileWriteResult> {
+    git_blocking(move || {
+        api::file_write(
+            &TauriHost(app),
+            api::FileWriteArgs {
+                workspace_id,
+                path,
+                text,
+                base_version,
+            },
+        )
+    })
+    .await
+}
+
 /// Commit exactly the given paths with `message`.
 #[tauri::command]
 pub async fn git_commit(
@@ -1681,7 +1737,7 @@ mod tests {
         let v = serde_json::to_value(SettingsDto::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light", "agentTabs": "top"})
         );
         let d: SettingsDto =
             serde_json::from_value(serde_json::json!({"claudeArgs": "--x", "fontSize": 15}))

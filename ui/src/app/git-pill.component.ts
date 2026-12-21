@@ -87,7 +87,9 @@ const LEAVE_MS = 160;
     .upstream { flex: 1 1 0; text-align: right; }
     .muted { color: var(--text-3); }
     .mono { font-family: var(--mono, ui-monospace, monospace); }
-    .stats { display: flex; gap: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+    /* Big ahead/behind counts wrap to a second line instead of spilling past the card edge. */
+    .stats { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+    .stats span { white-space: nowrap; }
     .commits { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
     .commits li { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
     .subj { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }

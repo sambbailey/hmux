@@ -436,6 +436,13 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 />
               </div>
               <div class="row">
+                <div class="text"><div class="label">Agent tabs</div><div class="note">In the title bar, or in a sidebar on the left (⌘\\ collapses it to icons).</div></div>
+                <div class="hmx-seg" role="radiogroup" aria-label="Agent tabs">
+                  <button type="button" role="radio" [attr.aria-checked]="(local().agentTabs ?? 'top') === 'top'" (click)="patch({ agentTabs: 'top' })">Title bar</button>
+                  <button type="button" role="radio" [attr.aria-checked]="local().agentTabs === 'side'" (click)="patch({ agentTabs: 'side' })">Sidebar</button>
+                </div>
+              </div>
+              <div class="row">
                 <div class="text"><div class="label">Font size</div><div class="note">Text size across hmux, including terminals.</div></div>
                 <div class="stepper" role="group" aria-label="Font size">
                   <button type="button" aria-label="Decrease font size" [disabled]="local().fontSize <= fontMin"

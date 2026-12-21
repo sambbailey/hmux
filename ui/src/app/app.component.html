@@ -27,260 +27,11 @@
         <span class="hmx-tag" [attr.data-tone]="tag.tone" [title]="tag.title">{{ tag.label }}</span>
       }
       <span class="divider" aria-hidden="true"></span>
-      <div class="tabs-wrap">
-        <div
-          #strip
-          class="tabs"
-          data-strip
-          role="tablist"
-          aria-label="Agents"
-          data-tauri-drag-region
-          [class.fade-l]="stripScroll()?.atStart === false"
-          [class.fade-r]="stripScroll()?.atEnd === false"
-          (scroll)="measureStrip()"
-          (wheel)="onStripWheel($event)"
-        >
-          <ng-template #tabTpl let-a let-i="i">
-            <div class="grp" [class.tray]="a.teammates?.length || a.subagents?.length || hasSubTabs(w.agents, a)">
-            <div
-              class="tab"
-              role="presentation"
-              [attr.data-tab]="a.id"
-              [class.marked]="marks().has(a.id)"
-              [class.dragging]="drag.state()?.agentId === a.id"
-              [class.drop-over]="drag.state() && dropTabId() === a.id"
-              (pointerdown)="onTabDown($event, a)"
-              [class.selected]="!boardOpen() && !gitOpen() && ticketTabOpen() === null && a.id === selectedId() && !focusedPane()[a.id] && !openSubFor(a)"
-              [class.editing]="editingId() === a.id"
-              [attr.data-status]="a.status"
-              [title]="tabTitle(a, i)"
-              (click)="onTabClick($event, a)"
-              (dblclick)="editingId.set(a.id)"
-              (contextmenu)="openMenu($event, a)"
-            >
-              <hmx-agent-icon [agent]="a" [connecting]="paneLoading.ids().has(a.id)" />
-              @if (editingId() === a.id) {
-                <input
-                  #rename
-                  class="rename"
-                  aria-label="Agent name"
-                  [value]="a.name"
-                  [attr.maxlength]="maxName"
-                  (click)="$event.stopPropagation()"
-                  (dblclick)="$event.stopPropagation()"
-                  (keydown.enter)="commitRename(a, rename.value)"
-                  (keydown.escape)="cancelRename()"
-                  (blur)="commitRename(a, rename.value)"
-                />
-              } @else {
-                <button
-                  type="button"
-                  class="tab-btn"
-                  role="tab"
-                  [attr.aria-selected]="a.id === selectedId()"
-                >
-                  <span class="name">{{ a.name }}</span>
-                  <span class="sr">{{ statusText(a) }}</span>
-                </button>
-                @if (isClaude(a)) {
-                  @if (chipState(a).running > 0) {
-                    <span class="meta sub-badge mono" [title]="chipState(a).running + ' background agents running'" aria-hidden="true">◯ {{ chipState(a).running }}</span>
-                  }
-                  @if (bg.running(a.id); as n) {
-                    <span class="meta sub-badge bg-badge mono" [title]="n + ' background ' + (n === 1 ? 'task' : 'tasks') + ' running'" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 4.5l3.5 3.5L3 11.5M8.5 12H13"/></svg>{{ n }}</span>
-                  }
-                  @switch (a.status) {
-                    @case ('running') {
-                      @if (elapsed(a); as t) {
-                        <span class="meta elapsed mono" aria-hidden="true">{{ t }}</span>
-                      }
-                    }
-                    @case ('needs_you') {
-                      <span class="meta pill" aria-hidden="true">!</span>
-                    }
-                    @case ('done') {
-                      <svg class="meta check" aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
-                    }
-                  }
-                  @if (a.status !== 'running' && waitingOnBg(a) && elapsed(a); as t) {
-                    <span class="meta elapsed mono" aria-hidden="true">{{ t }}</span>
-                  }
-                }
-                @if (a.runName) {
-                  <button type="button" class="restart" tabindex="-1" [attr.aria-label]="'Restart ' + a.name" title="Restart" (click)="$event.stopPropagation(); onMenuAction('restart', a)" (dblclick)="$event.stopPropagation()">
-                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"></path><path d="M20 4v5h-5"></path></svg>
-                  </button>
-                }
-                <button
-                  type="button"
-                  class="close"
-                  tabindex="-1"
-                  [attr.aria-label]="'Remove ' + a.name"
-                  title="Remove agent"
-                  (click)="$event.stopPropagation(); closeTab(a)"
-                  (dblclick)="$event.stopPropagation()"
-                >
-                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                </button>
-              }
-            </div>
-
-              @let ts = tray(a);
-              @if (ts.team) {
-                <button
-                  type="button"
-                  class="tray-toggle"
-                  [attr.aria-expanded]="!isCol(a.id)"
-                  [attr.aria-label]="(isCol(a.id) ? 'Show' : 'Hide') + ' teammates of ' + a.name"
-                  (click)="toggleTray(a.id)"
-                >
-                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path [attr.d]="isCol(a.id) ? 'M2.5 1.5L5.5 4l-3 2.5' : 'M1.5 2.5L4 5.5l2.5-3'" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                </button>
-                @for (d of ts.dots; track $index) {
-                  <span class="mini-dot" [attr.data-status]="d.status" [style.--c]="mateColor(d.color)" aria-hidden="true"></span>
-                }
-                @for (t of ts.visible; track t.paneId) {
-                  <div
-                    class="tab mate"
-                    role="presentation"
-                    [class.selected]="!boardOpen() && !gitOpen() && ticketTabOpen() === null && a.id === selectedId() && focusedPane()[a.id] === t.paneId"
-                    [attr.data-status]="t.status"
-                    [title]="t.name + ' — ' + (t.done ? 'finished' : t.status)"
-                    (click)="pickTeammate(a, t.paneId)"
-                  >
-                    <span class="mate-dot" [attr.data-status]="t.status" [style.--c]="mateColor(t.color)" aria-hidden="true"></span>
-                    <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="a.id === selectedId() && focusedPane()[a.id] === t.paneId">
-                      <span class="name">{{ t.name }}</span>
-                      <span class="sr">{{ t.done ? 'finished' : t.status }}</span>
-                    </button>
-                    @if (t.done) {
-                      <svg class="meta check" aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
-                    }
-                  </div>
-                }
-              }
-              @for (s of openSubTabs(w.agents, a); track s.id) {
-                <div
-                  class="tab mate sub"
-                  role="presentation"
-                  [class.selected]="!boardOpen() && !gitOpen() && ticketTabOpen() === null && s.id === selectedId()"
-                  [attr.data-status]="s.status"
-                  [title]="subTitle(a, s)"
-                  (click)="pickAgent(s.id)"
-                  (contextmenu)="openMenu($event, s)"
-                >
-                  <span class="mate-dot" [attr.data-status]="s.status" [style.--c]="subColor(a, s)" aria-hidden="true"></span>
-                  <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="s.id === selectedId()">
-                    <span class="name">{{ s.name }}</span>
-                    <span class="sr">{{ statusText(s) }}</span>
-                  </button>
-                  @if (s.status === 'needs_you') {
-                    <span class="meta pill" aria-hidden="true">!</span>
-                  } @else if (s.reviewOf && s.status === 'running' && elapsed(s); as t) {
-                    <span class="meta elapsed mono review-elapsed" aria-hidden="true">{{ t }}</span>
-                  }
-                  @if (!s.reviewOf) {
-                    <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close ' + s.name" title="Close tab (the subagent keeps its conversation)" (click)="$event.stopPropagation(); closeSubTab(s)">
-                      <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                    </button>
-                  }
-                </div>
-              }
-              @for (c of subChips(a); track c.id) {
-                <button type="button" class="chip sub-chip" [class.done]="!c.running" (click)="reopenSubTab(c.id)" (contextmenu)="openSubChipMenu($event, c.id)" [title]="c.name + (c.needsYou ? ' — needs you' : '')" [attr.aria-label]="'Open ' + c.name">
-                  <span class="chip-dot" aria-hidden="true"></span>
-                  <span class="name">{{ c.name }}</span>
-                  @if (c.needsYou) {
-                    <span class="meta pill" aria-hidden="true">!</span>
-                  }
-                </button>
-              }
-              @let cs = chipState(a);
-              @if (cs.chips.length) {
-                @for (c of cs.chips; track c.id) {
-                  <button type="button" class="chip" [class.done]="!c.running" [class.selected]="!boardOpen() && !gitOpen() && ticketTabOpen() === null && openSubFor(a)?.id === c.id" [attr.aria-pressed]="openSubFor(a)?.id === c.id" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
-                    <span class="chip-dot" aria-hidden="true"></span>
-                    <span class="name">{{ c.label || c.agentType }}</span>
-                    @if (c.running) {
-                      <span class="chip-time mono" aria-hidden="true">{{ sinceStart(c.startedMs) }}</span>
-                    } @else {
-                      <svg class="chip-check" aria-hidden="true" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
-                    }
-                  </button>
-                }
-                @if (cs.overflow.length) {
-                  <span class="chip-more-wrap">
-                    <button type="button" class="chip-more" [attr.aria-expanded]="chipsOpen() === a.id" aria-label="More subagents" (click)="chipsOpen.set(chipsOpen() === a.id ? null : a.id)">+{{ cs.overflow.length }}</button>
-                    @if (chipsOpen() === a.id) {
-                      <ul class="chip-pop hmx-pop">
-                        @for (c of cs.overflow; track c.id) {
-                          <li [title]="subagentTitle(c)" (click)="chipsOpen.set(null); openSubagent(a, c)">{{ c.label || c.agentType }} <span class="mono">{{ c.running ? sinceStart(c.startedMs) : '✓' }}</span></li>
-                        }
-                      </ul>
-                    }
-                  </span>
-                }
-              }
-            </div>
-          </ng-template>
-          @for (item of stripItems(w.agents); track item.key) {
-            @if (item.grouped) {
-              <div class="cluster" role="group" [attr.data-group]="item.key" [attr.aria-label]="'Split group of ' + item.members.length" [title]="'Split: ' + item.members.length + ' tabs side by side'">
-                <hmx-group-glyph class="cluster-glyph" [tree]="item.tree!" [focused]="activeGroup()?.id === item.key ? cellIdOf(selectedId()) : null" />
-                @for (m of item.members; track m.a.id) {
-                  <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: m.a, i: m.i }" />
-                }
-              </div>
-            } @else {
-              <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: item.members[0].a, i: item.members[0].i }" />
-            }
-          }
-          @for (tid of ticketTabIds(); track tid) {
-            <div class="tab ticket-tab" role="presentation" [attr.data-ticket]="tid" [class.selected]="ticketTabOpen() === tid && !settingsOpen()" [title]="'T-' + tid + ' ' + ticketTitle(tid)" (auxclick)="$event.button === 1 && closeTicketTab(tid)">
-              <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="ticketTabOpen() === tid" (click)="showTicketTab(tid)">
-                <span class="tid mono">T-{{ tid }}</span><span class="name">{{ ticketTitle(tid) }}</span>
-              </button>
-              <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close T-' + tid" title="Close tab" (click)="$event.stopPropagation(); closeTicketTab(tid)">
-                <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-              </button>
-            </div>
-          }
-        </div>
-        @if (stripScroll(); as sc) {
-          <div class="scroll-ind" aria-hidden="true">
-            <div class="thumb" [style.left.%]="sc.left" [style.width.%]="sc.width"></div>
-          </div>
-        }
-      </div>
-      @if (stripScroll()) {
-        <div class="tlist-wrap">
-          <button
-            type="button"
-            class="tlist-btn mono"
-            title="All tabs"
-            aria-label="All tabs"
-            aria-haspopup="menu"
-            [attr.aria-expanded]="tabListOpen()"
-            (click)="tabListOpen.set(!tabListOpen()); moreOpen.set(false)"
-          >
-            {{ top(w.agents).length }}
-            <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 3l2.5 2.5L6.5 3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
-          </button>
-          @if (tabListOpen()) {
-            <div class="hmx-pop tb-menu tlist" role="menu" aria-label="All tabs">
-              @for (a of shownTabs(w.agents); track a.id; let i = $index) {
-                <button type="button" role="menuitem" class="tb-mi" [class.on]="a.id === selectedId()" (click)="tabListOpen.set(false); pickLead(a)">
-                  <hmx-agent-icon [agent]="a" [connecting]="false" />
-                  <span class="tb-mn">{{ a.name }}</span>
-                  @if (a.status === 'needs_you') { <span class="tb-dot" aria-label="needs you"></span> }
-                  @if (i < 9) { <span class="tb-kh mono">⌘{{ i + 1 }}</span> }
-                </button>
-              }
-            </div>
-          }
-        </div>
+      @if (!sideTabs()) {
+        <ng-container *ngTemplateOutlet="stripTpl" />
+      } @else if (selectedAgent(); as sa) {
+        <span class="side-title" data-tauri-drag-region><hmx-agent-icon [agent]="sa" [connecting]="false" /><span class="side-title-name">{{ sa.name }}</span></span>
       }
-      <hmx-new-agent-menu (pick)="newAgent($event)" />
       <div class="spacer" data-tauri-drag-region></div>
       @if (update(); as u) {
         <button
@@ -314,6 +65,19 @@
         <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
         <span class="mono">⌘K</span>
       </button>
+      @if (boardAvailable()) {
+      <button
+        type="button"
+        class="icon-btn files-btn"
+        [class.active]="filesOpen() && !settingsOpen()"
+        title="Files (⌘E)"
+        aria-label="Files"
+        [attr.aria-pressed]="filesOpen() && !settingsOpen()"
+        (click)="toggleFiles()"
+      >
+        <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3a1 1 0 0 0-1 1Z"/></svg>
+      </button>
+      }
       @if (gitAvailable()) {
       <button
         type="button"
@@ -413,6 +177,14 @@
   }
 } @else {
   <div class="body">
+  @if (sideTabs()) {
+    <nav class="agent-side" [class.rail]="sideRail()" aria-label="Agents" data-strip>
+      <ng-container *ngTemplateOutlet="stripTpl" />
+      <button type="button" class="side-collapse" [title]="sideRail() ? 'Expand sidebar (⌘\\)' : 'Collapse sidebar (⌘\\)'" [attr.aria-label]="sideRail() ? 'Expand sidebar' : 'Collapse sidebar'" [attr.aria-expanded]="!sideRail()" (click)="toggleSideRail()">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M6 2.5v11"/></svg>
+      </button>
+    </nav>
+  }
   <main>
     @if (drag.state(); as d) {
       <div class="drag-ghost" [style.left.px]="d.x + 12" [style.top.px]="d.y + 12">{{ dragName(d.agentId) }}</div>
@@ -426,7 +198,7 @@
     @if (error(); as e) {
       <div class="error">{{ e }}</div>
     }
-    <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() || gitOpen() || ticketTabOpen() !== null || paneDiffShown() || paneCommitShown() ? '' : null">
+    <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() || fullViewOpen() || ticketTabOpen() !== null || paneDiffShown() || paneCommitShown() ? '' : null">
       @if (activeGroup(); as g) {
         @for (gk of [g.id]; track gk) {
           <hmx-group-view
@@ -496,7 +268,7 @@
     </div>
     @if (boardOpen() && boardAvailable()) {
       @for (k of [workspace()!.id]; track k) {
-        <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [attr.inert]="settingsOpen() || usageHistoryOpen() || gitOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" />
+        <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [attr.inert]="settingsOpen() || usageHistoryOpen() || fullViewOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" />
       }
     }
     @if (gitOpen() && gitAvailable() && workspace(); as gw) {
@@ -504,6 +276,11 @@
         @defer (on immediate) {
           <hmx-git-view [workspaceId]="k" [refresh]="gitTick()" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeGit()" (changed)="gitTick.set(gitTick() + 1)" (openTicket)="openTicket(k, $event)" />
         }
+      }
+    }
+    @if (filesOpen() && boardAvailable() && workspace(); as fw) {
+      @defer (on immediate) {
+        <hmx-files-view [workspaceId]="fw.id" [workspaceName]="fw.name" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeFiles()" />
       }
     }
     @if (paneDiffShown(); as dp) {
@@ -601,3 +378,263 @@
     </button>
   </div>
 }
+
+<!-- The agent tabs: drawn in the title bar, or in the left sidebar (⌘K › Agents in sidebar). -->
+<ng-template #stripTpl>
+  @if (workspace(); as w) {
+      <div class="tabs-wrap">
+        <div
+          #strip
+          class="tabs"
+          data-strip
+          role="tablist"
+          aria-label="Agents"
+          data-tauri-drag-region
+          [class.fade-l]="stripScroll()?.atStart === false"
+          [class.fade-r]="stripScroll()?.atEnd === false"
+          (scroll)="measureStrip()"
+          (wheel)="onStripWheel($event)"
+        >
+          <ng-template #tabTpl let-a let-i="i">
+            <div class="grp" [class.tray]="a.teammates?.length || a.subagents?.length || hasSubTabs(w.agents, a)">
+            <div
+              class="tab"
+              role="presentation"
+              [attr.data-tab]="a.id"
+              [class.marked]="marks().has(a.id)"
+              [class.dragging]="drag.state()?.agentId === a.id"
+              [class.drop-over]="drag.state() && dropTabId() === a.id"
+              (pointerdown)="onTabDown($event, a)"
+              [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && a.id === selectedId() && !focusedPane()[a.id] && !openSubFor(a)"
+              [class.editing]="editingId() === a.id"
+              [attr.data-status]="a.status"
+              [title]="tabTitle(a, i)"
+              (click)="onTabClick($event, a)"
+              (dblclick)="editingId.set(a.id)"
+              (contextmenu)="openMenu($event, a)"
+            >
+              <hmx-agent-icon [agent]="a" [connecting]="paneLoading.ids().has(a.id)" />
+              @if (editingId() === a.id) {
+                <input
+                  #rename
+                  class="rename"
+                  aria-label="Agent name"
+                  [value]="a.name"
+                  [attr.maxlength]="maxName"
+                  (click)="$event.stopPropagation()"
+                  (dblclick)="$event.stopPropagation()"
+                  (keydown.enter)="commitRename(a, rename.value)"
+                  (keydown.escape)="cancelRename()"
+                  (blur)="commitRename(a, rename.value)"
+                />
+              } @else {
+                <button
+                  type="button"
+                  class="tab-btn"
+                  role="tab"
+                  [attr.aria-selected]="a.id === selectedId()"
+                >
+                  <span class="name">{{ a.name }}</span>
+                  <span class="sr">{{ statusText(a) }}</span>
+                </button>
+                @if (isClaude(a)) {
+                  @if (chipState(a).running > 0) {
+                    <span class="meta sub-badge mono" [title]="chipState(a).running + ' background agents running'" aria-hidden="true">◯ {{ chipState(a).running }}</span>
+                  }
+                  @if (bg.running(a.id); as n) {
+                    <span class="meta sub-badge bg-badge mono" [title]="n + ' background ' + (n === 1 ? 'task' : 'tasks') + ' running'" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 4.5l3.5 3.5L3 11.5M8.5 12H13"/></svg>{{ n }}</span>
+                  }
+                  @switch (a.status) {
+                    @case ('running') {
+                      @if (elapsed(a); as t) {
+                        <span class="meta elapsed mono" aria-hidden="true">{{ t }}</span>
+                      }
+                    }
+                    @case ('needs_you') {
+                      <span class="meta pill" aria-hidden="true">!</span>
+                    }
+                    @case ('done') {
+                      <svg class="meta check" aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
+                    }
+                  }
+                  @if (a.status !== 'running' && waitingOnBg(a) && elapsed(a); as t) {
+                    <span class="meta elapsed mono" aria-hidden="true">{{ t }}</span>
+                  }
+                }
+                @if (a.runName) {
+                  <button type="button" class="restart" tabindex="-1" [attr.aria-label]="'Restart ' + a.name" title="Restart" (click)="$event.stopPropagation(); onMenuAction('restart', a)" (dblclick)="$event.stopPropagation()">
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"></path><path d="M20 4v5h-5"></path></svg>
+                  </button>
+                }
+                <button
+                  type="button"
+                  class="close"
+                  tabindex="-1"
+                  [attr.aria-label]="'Remove ' + a.name"
+                  title="Remove agent"
+                  (click)="$event.stopPropagation(); closeTab(a)"
+                  (dblclick)="$event.stopPropagation()"
+                >
+                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </button>
+              }
+            </div>
+
+              @let ts = tray(a);
+              @if (ts.team) {
+                <button
+                  type="button"
+                  class="tray-toggle"
+                  [attr.aria-expanded]="!isCol(a.id)"
+                  [attr.aria-label]="(isCol(a.id) ? 'Show' : 'Hide') + ' teammates of ' + a.name"
+                  (click)="toggleTray(a.id)"
+                >
+                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path [attr.d]="isCol(a.id) ? 'M2.5 1.5L5.5 4l-3 2.5' : 'M1.5 2.5L4 5.5l2.5-3'" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                @for (d of ts.dots; track $index) {
+                  <span class="mini-dot" [attr.data-status]="d.status" [style.--c]="mateColor(d.color)" aria-hidden="true"></span>
+                }
+                @for (t of ts.visible; track t.paneId) {
+                  <div
+                    class="tab mate"
+                    role="presentation"
+                    [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && a.id === selectedId() && focusedPane()[a.id] === t.paneId"
+                    [attr.data-status]="t.status"
+                    [title]="t.name + ' — ' + (t.done ? 'finished' : t.status)"
+                    (click)="pickTeammate(a, t.paneId)"
+                  >
+                    <span class="mate-dot" [attr.data-status]="t.status" [style.--c]="mateColor(t.color)" aria-hidden="true"></span>
+                    <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="a.id === selectedId() && focusedPane()[a.id] === t.paneId">
+                      <span class="name">{{ t.name }}</span>
+                      <span class="sr">{{ t.done ? 'finished' : t.status }}</span>
+                    </button>
+                    @if (t.done) {
+                      <svg class="meta check" aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
+                    }
+                  </div>
+                }
+              }
+              @for (s of openSubTabs(w.agents, a); track s.id) {
+                <div
+                  class="tab mate sub"
+                  role="presentation"
+                  [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && s.id === selectedId()"
+                  [attr.data-status]="s.status"
+                  [title]="subTitle(a, s)"
+                  (click)="pickAgent(s.id)"
+                  (contextmenu)="openMenu($event, s)"
+                >
+                  <span class="mate-dot" [attr.data-status]="s.status" [style.--c]="subColor(a, s)" aria-hidden="true"></span>
+                  <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="s.id === selectedId()">
+                    <span class="name">{{ s.name }}</span>
+                    <span class="sr">{{ statusText(s) }}</span>
+                  </button>
+                  @if (s.status === 'needs_you') {
+                    <span class="meta pill" aria-hidden="true">!</span>
+                  } @else if (s.reviewOf && s.status === 'running' && elapsed(s); as t) {
+                    <span class="meta elapsed mono review-elapsed" aria-hidden="true">{{ t }}</span>
+                  }
+                  @if (!s.reviewOf) {
+                    <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close ' + s.name" title="Close tab (the subagent keeps its conversation)" (click)="$event.stopPropagation(); closeSubTab(s)">
+                      <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                    </button>
+                  }
+                </div>
+              }
+              @for (c of subChips(a); track c.id) {
+                <button type="button" class="chip sub-chip" [class.done]="!c.running" (click)="reopenSubTab(c.id)" (contextmenu)="openSubChipMenu($event, c.id)" [title]="c.name + (c.needsYou ? ' — needs you' : '')" [attr.aria-label]="'Open ' + c.name">
+                  <span class="chip-dot" aria-hidden="true"></span>
+                  <span class="name">{{ c.name }}</span>
+                  @if (c.needsYou) {
+                    <span class="meta pill" aria-hidden="true">!</span>
+                  }
+                </button>
+              }
+              @let cs = chipState(a);
+              @if (cs.chips.length) {
+                @for (c of cs.chips; track c.id) {
+                  <button type="button" class="chip" [class.done]="!c.running" [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && openSubFor(a)?.id === c.id" [attr.aria-pressed]="openSubFor(a)?.id === c.id" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
+                    <span class="chip-dot" aria-hidden="true"></span>
+                    <span class="name">{{ c.label || c.agentType }}</span>
+                    @if (c.running) {
+                      <span class="chip-time mono" aria-hidden="true">{{ sinceStart(c.startedMs) }}</span>
+                    } @else {
+                      <svg class="chip-check" aria-hidden="true" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
+                    }
+                  </button>
+                }
+                @if (cs.overflow.length) {
+                  <span class="chip-more-wrap">
+                    <button type="button" class="chip-more" [attr.aria-expanded]="chipsOpen() === a.id" aria-label="More subagents" (click)="chipsOpen.set(chipsOpen() === a.id ? null : a.id)">+{{ cs.overflow.length }}</button>
+                    @if (chipsOpen() === a.id) {
+                      <ul class="chip-pop hmx-pop">
+                        @for (c of cs.overflow; track c.id) {
+                          <li [title]="subagentTitle(c)" (click)="chipsOpen.set(null); openSubagent(a, c)">{{ c.label || c.agentType }} <span class="mono">{{ c.running ? sinceStart(c.startedMs) : '✓' }}</span></li>
+                        }
+                      </ul>
+                    }
+                  </span>
+                }
+              }
+            </div>
+          </ng-template>
+          @for (item of stripItems(w.agents); track item.key) {
+            @if (item.grouped) {
+              <div class="cluster" role="group" [attr.data-group]="item.key" [attr.aria-label]="'Split group of ' + item.members.length" [title]="'Split: ' + item.members.length + ' tabs side by side'">
+                <hmx-group-glyph class="cluster-glyph" [tree]="item.tree!" [focused]="activeGroup()?.id === item.key ? cellIdOf(selectedId()) : null" />
+                @for (m of item.members; track m.a.id) {
+                  <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: m.a, i: m.i }" />
+                }
+              </div>
+            } @else {
+              <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: item.members[0].a, i: item.members[0].i }" />
+            }
+          }
+          @for (tid of ticketTabIds(); track tid) {
+            <div class="tab ticket-tab" role="presentation" [attr.data-ticket]="tid" [class.selected]="ticketTabOpen() === tid && !settingsOpen()" [title]="'T-' + tid + ' ' + ticketTitle(tid)" (auxclick)="$event.button === 1 && closeTicketTab(tid)">
+              <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="ticketTabOpen() === tid" (click)="showTicketTab(tid)">
+                <span class="tid mono">T-{{ tid }}</span><span class="name">{{ ticketTitle(tid) }}</span>
+              </button>
+              <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close T-' + tid" title="Close tab" (click)="$event.stopPropagation(); closeTicketTab(tid)">
+                <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+          }
+        </div>
+        @if (stripScroll(); as sc) {
+          <div class="scroll-ind" aria-hidden="true">
+            <div class="thumb" [style.left.%]="sc.left" [style.width.%]="sc.width"></div>
+          </div>
+        }
+      </div>
+      @if (stripScroll()) {
+        <div class="tlist-wrap">
+          <button
+            type="button"
+            class="tlist-btn mono"
+            title="All tabs"
+            aria-label="All tabs"
+            aria-haspopup="menu"
+            [attr.aria-expanded]="tabListOpen()"
+            (click)="tabListOpen.set(!tabListOpen()); moreOpen.set(false)"
+          >
+            {{ top(w.agents).length }}
+            <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 3l2.5 2.5L6.5 3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+          </button>
+          @if (tabListOpen()) {
+            <div class="hmx-pop tb-menu tlist" role="menu" aria-label="All tabs">
+              @for (a of shownTabs(w.agents); track a.id; let i = $index) {
+                <button type="button" role="menuitem" class="tb-mi" [class.on]="a.id === selectedId()" (click)="tabListOpen.set(false); pickLead(a)">
+                  <hmx-agent-icon [agent]="a" [connecting]="false" />
+                  <span class="tb-mn">{{ a.name }}</span>
+                  @if (a.status === 'needs_you') { <span class="tb-dot" aria-label="needs you"></span> }
+                  @if (i < 9) { <span class="tb-kh mono">⌘{{ i + 1 }}</span> }
+                </button>
+              }
+            </div>
+          }
+        </div>
+      }
+      <hmx-new-agent-menu (pick)="newAgent($event)" />
+  }
+</ng-template>

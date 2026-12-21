@@ -253,6 +253,21 @@ describe('SettingsPanelComponent', () => {
     expect(row.textContent).toContain('toast');
   });
 
+  it('Appearance: Agent tabs switches between the title bar and the sidebar', async () => {
+    const { f, el, api } = setup();
+    await settle(f);
+    await nav(f, 'Appearance');
+    const opts = () => Array.from(el.querySelectorAll<HTMLButtonElement>('.hmx-seg[aria-label="Agent tabs"] button'));
+    expect(opts().map((b) => [b.textContent!.trim(), b.getAttribute('aria-checked')])).toEqual([
+      ['Title bar', 'true'],
+      ['Sidebar', 'false'],
+    ]);
+    opts()[1].click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, agentTabs: 'side' });
+    expect(opts()[1].getAttribute('aria-checked')).toBe('true');
+  });
+
   it('Sound: picking Pop, Knock or macOS saves it and plays it', async () => {
     const { f, el, api } = setup();
     await settle(f);
@@ -287,12 +302,12 @@ describe('SettingsPanelComponent', () => {
     expect(seg.closest('.row')!.textContent).toContain('Turn on Play sound');
   });
 
-  it('Appearance section holds Theme above Font size', async () => {
+  it('Appearance section holds Theme, Agent tabs, then Font size', async () => {
     const { f, q, el } = setup();
     await settle(f);
     await nav(f, 'Appearance');
     expect(q('h2').textContent!.trim()).toBe('Appearance');
-    expect(Array.from(el.querySelectorAll('.group > .row > .text > .label')).map((l) => l.textContent!.trim())).toEqual(['Theme', 'Font size']);
+    expect(Array.from(el.querySelectorAll('.group > .row > .text > .label')).map((l) => l.textContent!.trim())).toEqual(['Theme', 'Agent tabs', 'Font size']);
   });
 
   async function openTheme(f: any, el: HTMLElement) {

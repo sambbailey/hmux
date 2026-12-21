@@ -559,6 +559,10 @@ fn every_git_command_refuses_an_unknown_workspace() {
         ("git_file_diff", json!({"path": "a"})),
         ("git_commit", json!({"paths": [], "message": "m"})),
         ("git_push", json!({})),
+        ("files_list", json!({"dir": ""})),
+        ("file_read", json!({"path": "a"})),
+        ("file_version", json!({"path": "a"})),
+        ("file_write", json!({"path": "a", "text": ""})),
     ] {
         let mut args = extra.as_object().unwrap().clone();
         args.insert("workspaceId".into(), json!("nope"));
@@ -1010,4 +1014,115 @@ fn add_command_rejects_duplicate() {
     let err = dispatch(&h, "add_command", args).unwrap_err();
     assert_eq!(err.code, "failed");
     assert!(err.message.contains("already exists"), "{}", err.message);
+}
+
+#[test]
+fn files_list_read_and_write_round_trip_with_conflict_check() {
+    let h = host();
+    let (id, dir) = repo_workspace(&h);
+    std::fs::create_dir(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/b.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(dir.join(".gitignore"), "out/\n").unwrap();
+    std::fs::create_dir(dir.join("out")).unwrap();
+    let top = dispatch(&h, "files_list", json!({"workspaceId": id, "dir": ""})).unwrap();
+    let names: Vec<&str> = top
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["out", "src", ".gitignore", "a.txt"],
+        "folders first, .git hidden"
+    );
+    assert_eq!(top[0]["ignored"], true);
+    assert_eq!(top[1]["ignored"], false);
+    let sub = dispatch(&h, "files_list", json!({"workspaceId": id, "dir": "src"})).unwrap();
+    assert_eq!(sub[0]["name"], "b.rs");
+    // A folder holding only one folder is one row.
+    std::fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+    std::fs::write(dir.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+    let top = dispatch(&h, "files_list", json!({"workspaceId": id, "dir": ""})).unwrap();
+    assert!(
+        top.as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == ".github/workflows"),
+        "{top}"
+    );
+    let wf = dispatch(
+        &h,
+        "files_list",
+        json!({"workspaceId": id, "dir": ".github/workflows"}),
+    )
+    .unwrap();
+    assert_eq!(wf[0]["name"], "ci.yml");
+
+    let f = dispatch(&h, "file_read", json!({"workspaceId": id, "path": "a.txt"})).unwrap();
+    assert_eq!(f["text"], "a\n");
+    let v = f["version"].as_str().unwrap().to_string();
+    let w = dispatch(
+        &h,
+        "file_write",
+        json!({"workspaceId": id, "path": "a.txt", "text": "b\n", "baseVersion": v}),
+    )
+    .unwrap();
+    assert_eq!(w["conflict"], false);
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "b\n");
+    // A stale base is refused and leaves the file alone.
+    let w2 = dispatch(
+        &h,
+        "file_write",
+        json!({"workspaceId": id, "path": "a.txt", "text": "c\n", "baseVersion": v}),
+    )
+    .unwrap();
+    assert_eq!(w2["conflict"], true);
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "b\n");
+    assert_eq!(
+        dispatch(
+            &h,
+            "file_version",
+            json!({"workspaceId": id, "path": "a.txt"})
+        )
+        .unwrap(),
+        w["version"]
+    );
+
+    std::fs::write(dir.join("bin.dat"), [0u8, 1, 2]).unwrap();
+    let b = dispatch(
+        &h,
+        "file_read",
+        json!({"workspaceId": id, "path": "bin.dat"}),
+    )
+    .unwrap();
+    assert_eq!(b["binary"], true);
+    assert!(b["text"].is_null());
+    // A large binary says binary, not too large.
+    let mut big = vec![0u8; 11 * 1024 * 1024];
+    big[0] = 0x7f;
+    std::fs::write(dir.join("big.bin"), &big).unwrap();
+    let bb = dispatch(
+        &h,
+        "file_read",
+        json!({"workspaceId": id, "path": "big.bin"}),
+    )
+    .unwrap();
+    assert_eq!(bb["binary"], true);
+    assert_eq!(bb["tooLarge"], false);
+    std::fs::write(dir.join("big.txt"), "a".repeat(11 * 1024 * 1024)).unwrap();
+    let bt = dispatch(
+        &h,
+        "file_read",
+        json!({"workspaceId": id, "path": "big.txt"}),
+    )
+    .unwrap();
+    assert_eq!(bt["tooLarge"], true);
+    assert_eq!(bt["size"], 11 * 1024 * 1024);
+    for bad in ["../x", "/etc/hosts"] {
+        assert!(
+            dispatch(&h, "file_read", json!({"workspaceId": id, "path": bad})).is_err(),
+            "{bad}"
+        );
+    }
 }

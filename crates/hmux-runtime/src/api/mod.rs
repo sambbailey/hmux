@@ -13,6 +13,7 @@ use crate::hooks_runtime::AppSink;
 use crate::host::Host;
 
 mod acp;
+mod files;
 mod git;
 mod misc;
 mod project_commands;
@@ -21,6 +22,7 @@ mod terminals;
 mod tickets;
 mod workspaces;
 pub use acp::*;
+pub use files::*;
 pub use git::*;
 pub use misc::*;
 pub use project_commands::*;
@@ -229,6 +231,10 @@ rpc_commands! {
     acp_auth_login(NoArgs) => acp_auth_login;
     acp_auth_logout(NoArgs) => acp_auth_logout;
     fs_list(FsListArgs) => fs_list;
+    files_list(FilesListArgs) => files_list;
+    file_read(FileArgs) => file_read;
+    file_version(FileArgs) => file_version;
+    file_write(FileWriteArgs) => file_write;
 }
 
 pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {

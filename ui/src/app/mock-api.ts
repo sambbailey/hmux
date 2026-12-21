@@ -10,6 +10,9 @@ import type {
   BoardChangedEvent,
   RemoteBannerEvent,
   FsListingDto,
+  FileEntryDto,
+  FileTextDto,
+  FileWriteDto,
   BoardConfirmDto,
   BoardConfirmsEvent,
   BoardConfigDto,
@@ -576,6 +579,39 @@ export class MockHmuxApi implements Api {
     if (f.status === 'untracked') return { oldText: null, newText: 'brand new file\nsecond line\n', binary: false, tooLarge: false };
     if (f.status === 'deleted') return { oldText, newText: null, binary: false, tooLarge: false };
     return { oldText, newText: 'line one\nline 2\nline three\nline four\n', binary: false, tooLarge: false };
+  }
+  /** A small project tree for the Files view: path -> text (folders implied). */
+  private readonly mockFiles = new Map<string, { text: string; v: number }>([
+    ['README.md', { text: '# demo\n', v: 1 }],
+    ['src/main.ts', { text: "console.log('hmux');\n", v: 1 }],
+  ]);
+  async filesList(_workspaceId: string, dir: string): Promise<FileEntryDto[]> {
+    const pre = dir ? dir + '/' : '';
+    const seen = new Map<string, boolean>();
+    for (const p of this.mockFiles.keys()) {
+      if (!p.startsWith(pre)) continue;
+      const [head, ...rest] = p.slice(pre.length).split('/');
+      seen.set(head, seen.get(head) || rest.length > 0);
+    }
+    return [...seen]
+      .map(([name, isDir]) => ({ name, dir: isDir, ignored: false }))
+      .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+  }
+  async fileRead(_workspaceId: string, path: string): Promise<FileTextDto> {
+    const f = this.mockFiles.get(path);
+    if (!f) throw path + ': not found';
+    return { text: f.text, binary: false, tooLarge: false, size: 0, version: '' + f.v };
+  }
+  async fileVersion(_workspaceId: string, path: string): Promise<string | null> {
+    const f = this.mockFiles.get(path);
+    return f ? String(f.v) : null;
+  }
+  async fileWrite(_workspaceId: string, path: string, text: string, baseVersion: string | null): Promise<FileWriteDto> {
+    const f = this.mockFiles.get(path);
+    if (baseVersion !== null && String(f?.v ?? '') !== baseVersion) return { conflict: true, version: f ? String(f.v) : null };
+    const v = (f?.v ?? 0) + 1;
+    this.mockFiles.set(path, { text, v });
+    return { conflict: false, version: String(v) };
   }
   async gitCommit(_workspaceId: string, paths: string[], message: string): Promise<void> {
     if (!this.git) throw 'not a git repository';
