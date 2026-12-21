@@ -366,38 +366,46 @@ impl CoreState {
         if let Some(id) = &agent_id {
             self.record_last_agent(&AgentId(id.clone()));
         }
-        let active = {
+        let (active, seen) = {
             let mut v = lock(&self.view);
             v.focused_agent = agent_id.clone();
-            v.app_active
+            (v.app_active, v.app_active && !v.overlay_open)
         };
         eventlog::log(format!(
             "view focused_agent={agent_id:?} app_active={active}"
         ));
-        if let (true, Some(id)) = (active, agent_id) {
+        if let (true, Some(id)) = (seen, agent_id) {
             self.mark_viewed(&id, sink);
         }
     }
 
-    /// Record whether the board or Settings covers the tabs, so alerts treat
-    /// the pane under it as unfocused.
-    pub fn set_overlay_open(&self, open: bool) {
-        lock(&self.view).overlay_open = open;
+    /// Record whether the board, Settings or a full view (Git, Files) covers
+    /// the tabs, so alerts treat the pane under it as unfocused. Uncovering
+    /// the focused pane in the active window counts as viewing it.
+    pub fn set_overlay_open(&self, open: bool, sink: &mut impl EventSink) {
+        let seen = {
+            let mut v = lock(&self.view);
+            v.overlay_open = open;
+            v.focused_agent.clone().filter(|_| v.app_active && !open)
+        };
         eventlog::log(format!("view overlay_open={open}"));
+        if let Some(id) = seen {
+            self.mark_viewed(&id, sink);
+        }
     }
 
     /// Record whether the main window is focused. Gaining focus while an
     /// agent pane is focused counts as viewing it.
     pub fn set_app_active(&self, active: bool, sink: &mut impl EventSink) {
-        let focused = {
+        let (focused, covered) = {
             let mut v = lock(&self.view);
             v.app_active = active;
-            v.focused_agent.clone()
+            (v.focused_agent.clone(), v.overlay_open)
         };
         eventlog::log(format!(
             "view app_active={active} focused_agent={focused:?}"
         ));
-        if let (true, Some(id)) = (active, focused) {
+        if let (true, false, Some(id)) = (active, covered, focused) {
             self.mark_viewed(&id, sink);
         }
     }
@@ -3004,6 +3012,23 @@ mod tests {
             f.state.set_focused_agent(None, &mut sink);
             assert_eq!(reload(&f).workspace(&w2).unwrap().last_agent_id, Some(a));
             f.state.set_focused_agent(Some("anope00".into()), &mut sink);
+        }
+
+        #[test]
+        fn done_under_an_overlay_stays_done_until_the_overlay_closes() {
+            let f = fx();
+            let a = add_agent_with(&f, &f.ws, Status::Done);
+            let mut sink = RecSink::default();
+            f.state.set_overlay_open(true, &mut sink);
+            f.state.set_focused_agent(Some(a.0.clone()), &mut sink);
+            f.state.set_app_active(true, &mut sink);
+            assert_eq!(
+                reload(&f).agent(&a).unwrap().status,
+                Status::Done,
+                "a tab under the board or Files view is not being looked at"
+            );
+            f.state.set_overlay_open(false, &mut sink);
+            assert_eq!(reload(&f).agent(&a).unwrap().status, Status::Idle);
         }
 
         #[test]

@@ -133,9 +133,10 @@ pub struct OverlayArgs {
     pub open: bool,
 }
 
-/// The board or Settings covers (or stops covering) the tabs.
+/// The board, Settings or a full view covers (or stops covering) the tabs.
 pub fn set_overlay_open<H: Host>(host: &H, a: OverlayArgs) -> Result<(), String> {
-    host.state().set_overlay_open(a.open);
+    host.state()
+        .set_overlay_open(a.open, &mut AppSink(host.clone()));
     Ok(())
 }
 

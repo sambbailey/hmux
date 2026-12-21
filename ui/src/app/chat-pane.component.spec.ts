@@ -223,19 +223,36 @@ describe('ChatPaneComponent', () => {
 
   it('an inactive chat pane does not report itself as focused until it becomes active', async () => {
     const t = setup({ type: 'ready' });
+    const claims = () => t.api.setFocusedAgent.mock.calls.filter((c: unknown[]) => c[0] !== null).length;
     t.f.componentInstance.active.set(false);
     await flush(t.f);
-    expect(t.api.setFocusedAgent).not.toHaveBeenCalled();
+    expect(claims()).toBe(0);
     t.f.componentInstance.active.set(true);
     await flush(t.f);
-    expect(t.api.setFocusedAgent).toHaveBeenCalledTimes(1);
+    expect(claims()).toBe(1);
     expect(t.api.setFocusedAgent).toHaveBeenCalledWith('a1');
     // active -> inactive -> active reports again
     t.f.componentInstance.active.set(false);
     await flush(t.f);
     t.f.componentInstance.active.set(true);
     await flush(t.f);
-    expect(t.api.setFocusedAgent).toHaveBeenCalledTimes(2);
+    expect(claims()).toBe(2);
+  });
+
+  // A focus left behind makes a finished tab you are not looking at go
+  // straight to Idle, with no Done check and no banner.
+  it('gives up focus when it goes inactive or is destroyed', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    expect(t.api.setFocusedAgent).toHaveBeenLastCalledWith('a1');
+    t.f.componentInstance.active.set(false);
+    await flush(t.f);
+    expect(t.api.setFocusedAgent).toHaveBeenLastCalledWith(null);
+    t.f.componentInstance.active.set(true);
+    await flush(t.f);
+    expect(t.api.setFocusedAgent).toHaveBeenLastCalledWith('a1');
+    t.f.destroy();
+    expect(t.api.setFocusedAgent).toHaveBeenLastCalledWith(null);
   });
 
   it('shows the context pill under the message box once usage is reported', async () => {

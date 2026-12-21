@@ -20,13 +20,11 @@ import { HmuxApi } from './api.service';
 import { matchShortcut } from './shortcuts';
 import { PaneClipboard, decodeOsc52, isCopyKey, isPasteKey } from './clipboard';
 import { PaneLoading } from './pane-loading.service';
+import { claimPaneFocus, releasePaneFocus } from './pane-focus';
 import { BoardConfirmStackComponent } from './board/board-confirm-stack.component';
 
 /** How long "Connecting…" stays after attach when the pane prints nothing. */
 const LOADING_MAX_MS = 1500;
-
-/** Agent whose pane last reported focus to the backend (shared by panes). */
-let focusedPane: string | null = null;
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -398,20 +396,17 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   }
 
   private reportFocus(): void {
-    focusedPane = this.id;
-    this.api.setFocusedAgent(this.id).catch(() => {});
+    claimPaneFocus(this.api, this.id);
   }
 
-  /** Clear backend focus only if this pane still owns it. */
   /** Give the terminal keyboard focus (e.g. when a modal over it closes). */
   focus(): void {
     this.term?.focus();
   }
 
+  /** Clear backend focus only if this pane still owns it. */
   private clearFocus(): void {
-    if (focusedPane !== this.id) return;
-    focusedPane = null;
-    this.api.setFocusedAgent(null).catch(() => {});
+    releasePaneFocus(this.api, this.id);
   }
 
   private stopLoading(): void {

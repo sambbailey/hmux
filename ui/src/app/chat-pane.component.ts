@@ -18,6 +18,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { BoardService } from './board/board.service';
+import { claimPaneFocus, releasePaneFocus } from './pane-focus';
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, OpenAskDto, PermissionOption, QuestionContent } from './api.service';
 import { QuestionCardComponent } from './question-card.component';
 import { BoardConfirmCardComponent } from './board/board-confirm-card.component';
@@ -666,13 +667,16 @@ export class ChatPaneComponent implements OnInit {
       if (r.agentId !== untracked(this.agent).id) return;
       afterNextRender(() => this.openPicker(r.category), { injector });
     });
-    // An inactive -> active flip (focus moved into this cell) reports focus again.
+    // An inactive -> active flip (focus moved into this cell) reports focus again;
+    // going inactive gives it up.
     let wasActive = this.active();
     effect(() => {
       const now = this.active();
       const gained = now && !wasActive;
       wasActive = now;
-      if (gained && this.initialised) this.api.setFocusedAgent(untracked(() => this.agent().id)).catch(() => {});
+      const id = untracked(() => this.agent().id);
+      if (gained && this.initialised) claimPaneFocus(this.api, id);
+      else if (!now) releasePaneFocus(this.api, id);
     });
     // A Cursor tab that isn't logged in: notice when the login happens elsewhere.
     effect(() => {
@@ -737,7 +741,9 @@ export class ChatPaneComponent implements OnInit {
     // Like a terminal pane taking focus: the backend remembers this tab as its
     // workspace's last one (reopened on relaunch) and marks a Done tab viewed.
     // Only when active: an unfocused cell of a split group isn't being viewed.
-    if (this.active()) this.api.setFocusedAgent(id).catch(() => {});
+    if (this.active()) claimPaneFocus(this.api, id);
+    // Gone (another tab, workspace or view): it is no longer being looked at.
+    this.destroyRef.onDestroy(() => releasePaneFocus(this.api, id));
     this.initialised = true;
     this.draft.set(this.drafts.get(id));
     this.files.set(this.drafts.files(id));
