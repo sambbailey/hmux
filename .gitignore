@@ -13,3 +13,4 @@ src-tauri/gen/
 
 # impeccable per-session hook cache
 ui/.impeccable/hook.cache.json
+tools/hmux-voice/.build/
