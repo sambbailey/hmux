@@ -21,13 +21,14 @@ async function setup() {
     await f.whenStable();
   };
   const trigger = () => el.querySelector<HTMLButtonElement>('button.new')!;
+  const list = () => el.querySelector<HTMLElement>('.panel hmx-agent-kind-list')!;
   const panel = () => el.querySelector<HTMLElement>('.panel');
   const rows = () => Array.from(el.querySelectorAll<HTMLElement>('.panel .row'));
   const open = async () => {
     trigger().click();
     await settle();
   };
-  return { f, el, settle, trigger, panel, rows, open, host: f.componentInstance };
+  return { f, el, settle, trigger, panel, list, rows, open, host: f.componentInstance };
 }
 
 describe('NewAgentMenuComponent', () => {
@@ -54,10 +55,10 @@ describe('NewAgentMenuComponent', () => {
   });
 
   it('opens with Claude (⌘T) highlighted, so Enter starts one', async () => {
-    const { panel, open, settle, host, rows } = await setup();
+    const { list, open, settle, host, rows } = await setup();
     await open();
     expect(rows()[0].classList).toContain('active');
-    panel()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    list().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await settle();
     expect(host.picked).toEqual(['acp']);
   });
@@ -88,9 +89,9 @@ describe('NewAgentMenuComponent', () => {
   });
 
   it('arrows and Enter pick; Escape closes without picking', async () => {
-    const { panel, open, settle, host } = await setup();
+    const { panel, list, open, settle, host } = await setup();
     const key = async (k: string) => {
-      panel()!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+      list().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
       await settle();
     };
     await open();
