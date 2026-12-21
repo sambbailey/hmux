@@ -30,60 +30,18 @@ describe('TicketDocComponent', () => {
     expect(btn(el, 'Approve and start')!.disabled).toBe(true);
   });
 
-  it('plan_mode_stage_dots_follow_planStage', () => {
-    const { el } = render({ ticket: base({ planStage: 'design' }), mode: 'plan' });
-    expect(el.querySelectorAll('.dots i.on, .dots i.done').length).toBe(2);
-    expect(el.querySelector('.dots')?.textContent).toContain('Design');
-  });
-
   it('solo_mode_shows_description_done_when_and_start', () => {
     const { el } = render({ ticket: base(), mode: 'solo' });
     expect(el.textContent).toContain('Description');
     expect(el.textContent).toContain('Done when');
     expect(btn(el, 'Start')).not.toBeNull();
-    expect(btn(el, 'Plan with Claude')).not.toBeNull();
-    expect(el.querySelector('.meta')?.textContent).toContain('Backlog');
+    expect(el.querySelector('.meta, .ttl')).toBeNull();
   });
 
-  it('solo_edit_title_emits_on_blur_only_when_changed', () => {
-    const { f, el, c } = render({ ticket: base(), mode: 'solo' });
-    const edits: unknown[] = [];
-    c.edit.subscribe((e) => edits.push(e));
-    el.querySelector<HTMLElement>('.ttl')!.click();
-    f.detectChanges();
-    let ta = el.querySelector<HTMLTextAreaElement>('textarea.ttl')!;
-    ta.dispatchEvent(new Event('blur'));
-    f.detectChanges();
-    expect(edits).toEqual([]);
-    el.querySelector<HTMLElement>('.ttl')!.click();
-    f.detectChanges();
-    ta = el.querySelector<HTMLTextAreaElement>('textarea.ttl')!;
-    ta.value = 'Invite new users';
-    ta.dispatchEvent(new Event('input'));
-    ta.dispatchEvent(new Event('blur'));
-    expect(edits).toEqual([{ field: 'title', value: 'Invite new users' }]);
-  });
 
-  it('proposed_ticket_meta_reads_Draft', () => {
-    expect(render({ ticket: base({ proposed: true }), mode: 'solo' }).el.querySelector('.meta')?.textContent).toContain('Draft');
-  });
-
-  it('menu_offers_mark_ready_only_for_proposed', () => {
-    const open = (t: TicketDto) => {
-      const { f, el } = render({ ticket: t, mode: 'solo' });
-      el.querySelector<HTMLButtonElement>('button.more')!.click();
-      f.detectChanges();
-      return el;
-    };
-    expect(btn(open(base({ proposed: true })), 'Mark ready')).not.toBeNull();
-    const plain = open(base());
-    expect(btn(plain, 'Mark ready')).toBeNull();
-    expect(btn(plain, 'Delete')).not.toBeNull();
-  });
-
-  it('plan mode is read-only (no edit on title click)', () => {
-    const { f, el } = render({ ticket: base({ planStage: 'design', design: 'D' }), mode: 'plan' });
-    el.querySelector<HTMLElement>('.ttl')!.click();
+  it('plan mode is read-only (no edit on click)', () => {
+    const { f, el } = render({ ticket: base({ planStage: 'design', design: 'D', description: 'x' }), mode: 'plan' });
+    el.querySelector<HTMLElement>('.md')!.click();
     f.detectChanges();
     expect(el.querySelector('textarea')).toBeNull();
   });

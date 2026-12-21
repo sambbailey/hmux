@@ -1,11 +1,17 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal, untracked } from '@angular/core';
-import { AgentDto, HmuxApi, TicketDto } from '../api.service';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
+import { AgentDto, HmuxApi, PlanStage, TicketDto } from '../api.service';
 import { ChatPaneComponent } from '../chat-pane.component';
+import { ClaudeMarkComponent } from '../claude-mark.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
+import { TicketBarComponent } from './ticket-bar.component';
 import { WorkspaceStore } from '../workspace-store';
 import { plannerOf } from './planning';
 import { TicketDocComponent, TicketDocEdit } from './ticket-doc.component';
 import { TicketTabsService } from './ticket-tabs.service';
+
+const STAGE: Record<PlanStage, { i: number; word: string }> = {
+  talk: { i: 0, word: 'Talk' }, design: { i: 1, word: 'Design' }, plan: { i: 2, word: 'Plan' }, approve: { i: 2, word: 'Plan' }, approved: { i: 2, word: 'Plan' },
+};
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -18,9 +24,22 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
 @Component({
   selector: 'hmx-backlog-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ChatPaneComponent, TicketDocComponent, ConfirmDialogComponent],
+  imports: [ChatPaneComponent, TicketDocComponent, ConfirmDialogComponent, TicketBarComponent, ClaudeMarkComponent],
   host: { '(keydown)': 'onKey($event)' },
   template: `
+    <hmx-ticket-bar [label]="'T-' + ticket().id" [title]="ticket().title" [naming]="!!ticket().naming" [state]="planMode() || ticket().proposed ? 'Draft' : 'Backlog'"
+      [dot]="planMode() ? (plannerWorking() ? 'running' : 'idle') : null" [editable]="!planMode()" (rename)="edit({ field: 'title', value: $event })" (closed)="closed.emit()">
+      @if (planMode()) {
+        <span class="dots" role="img" [attr.aria-label]="'Stage: ' + stage().word">
+          @for (n of [0, 1, 2]; track n) { <i [class.done]="n < stage().i" [class.on]="n === stage().i"></i> }
+          {{ stage().word }}
+        </span>
+      } @else {
+        @if (ticket().proposed) { <button type="button" class="hmx-gbtn" [disabled]="busy()" (click)="markReady()">Mark ready</button> }
+        <button type="button" class="hmx-gbtn" (click)="confirmDelete.set(true)">Delete</button>
+        <button type="button" class="hmx-gbtn plan" (click)="openPlanner()"><hmx-claude-mark [size]="12" />Plan with Claude</button>
+      }
+    </hmx-ticket-bar>
     @if (planMode()) {
       <div class="split">
         <div class="chat">
@@ -33,7 +52,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
       </div>
     } @else {
       <hmx-ticket-doc class="solo" mode="solo" [ticket]="ticket()" [busy]="busy()" [queued]="queued()" [error]="error()"
-        (start)="start()" (planWithClaude)="openPlanner()" (edit)="edit($event)" (markReady)="markReady()" (remove)="confirmDelete.set(true)" />
+        (start)="start()" (edit)="edit($event)" />
     }
     @if (confirmDelete()) {
       <hmx-confirm-dialog [title]="'Delete T-' + ticket().id + '?'" body="It is removed from the board." confirmLabel="Delete" [danger]="true"
@@ -42,6 +61,11 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
   `,
   styles: `
     :host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .dots { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
+    .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--st-idle); }
+    .dots i.done { background: var(--text-2); }
+    .dots i.on { background: var(--text); }
+    .plan { display: inline-flex; align-items: center; gap: 6px; }
     .split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     .chat { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--hairline); }
     .pane { flex: 1; min-height: 0; padding: 0 16px 12px; }
@@ -55,6 +79,8 @@ export class BacklogPageComponent {
 
   readonly workspaceId = input.required<string>();
   readonly ticket = input.required<TicketDto>();
+  /** The bar's close: the ticket tab closes. */
+  readonly closed = output<void>();
 
   protected readonly busy = signal(false);
   protected readonly error = signal('');
@@ -74,6 +100,7 @@ export class BacklogPageComponent {
     if (!id) return null;
     return this.agents().find((a) => a.id === id) ?? ({ id, name: 'Planning', status: 'idle', kind: 'acp', planOf: `T-${this.ticket().id}` } as AgentDto);
   });
+  protected readonly stage = computed(() => STAGE[this.ticket().planStage] ?? STAGE.talk);
   protected readonly plannerWorking = computed(() => this.agent()?.status === 'running');
   protected readonly asksForChange = computed(() => ['plan', 'approve', 'approved'].includes(this.ticket().planStage));
 

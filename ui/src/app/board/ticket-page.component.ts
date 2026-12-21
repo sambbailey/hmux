@@ -17,7 +17,7 @@ import { TicketDrawerComponent, errText } from './ticket-drawer.component';
   template: `
     @if (ticket(); as t) {
       @if (t.state === 'backlog' && !t.planApprovedMs) {
-        <hmx-backlog-page [workspaceId]="workspaceId()" [ticket]="t" />
+        <hmx-backlog-page [workspaceId]="workspaceId()" [ticket]="t" (closed)="closed.emit()" />
       } @else if (t.state === 'review') {
         <hmx-review-drawer layout="page" [workspaceId]="workspaceId()" [ticket]="t" [parent]="parentOf(t)" (openTicket)="openTicketTab.emit($event)" (closed)="closed.emit()" (openTab)="openTab.emit($event)" />
       } @else {

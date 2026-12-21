@@ -230,19 +230,20 @@ describe('ReviewDrawerComponent', () => {
 
   it('sub-task approve label', async () => {
     const { el } = await setup(ticket({ parentId: 90, subtaskIndex: 1 }));
-    const labels = [...el.querySelectorAll('footer .btn')].map((b) => b.textContent?.trim());
+    const labels = [...el.querySelectorAll('hmx-ticket-bar .acts button')].map((b) => b.textContent?.trim());
     expect(labels).toContain('Approve');
     expect(labels).not.toContain('Approve & merge');
   });
 
   it('keeps Approve & merge for a plain ticket', async () => {
     const { el } = await setup(ticket());
-    expect([...el.querySelectorAll('footer .btn')].map((b) => b.textContent?.trim())).toContain('Approve & merge');
+    expect([...el.querySelectorAll('hmx-ticket-bar .acts button')].map((b) => b.textContent?.trim())).toContain('Approve & merge');
   });
 
-  it('field rail lists Status, Branch, Changes and Checks, and holds Approve', async () => {
+  it('field rail lists Status, Branch, Changes and Checks; Approve sits in the top bar', async () => {
     const { el } = await setup(ticket({ branch: 'ticket/4', diffStat: [2, 31, 9] }));
     expect([...el.querySelectorAll('.rail .fk')].map((n) => n.textContent?.trim())).toEqual(['Status', 'Branch', 'Changes', 'Checks']);
-    expect(btn(el.querySelector('.rail .rail-actions') as HTMLElement, 'Approve & merge')).toBeTruthy();
+    expect(btn(el.querySelector('hmx-ticket-bar .acts') as HTMLElement, 'Approve & merge')).toBeTruthy();
+    expect(el.querySelector('.rail-actions, .hero .title')).toBeNull();
   });
 });
