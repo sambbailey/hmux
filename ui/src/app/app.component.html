@@ -268,7 +268,7 @@
     </div>
     @if (boardOpen() && boardAvailable()) {
       @for (k of [workspace()!.id]; track k) {
-        <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [attr.inert]="settingsOpen() || usageHistoryOpen() || fullViewOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" />
+        <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [attr.inert]="settingsOpen() || usageHistoryOpen() || fullViewOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (newTicket)="newTicket()" />
       }
     }
     @if (gitOpen() && gitAvailable() && workspace(); as gw) {
@@ -328,27 +328,11 @@
   }
   </div>
   @if (paletteOpen()) {
-    <hmx-command-palette [items]="paletteItems()" [capture]="paletteCapture()" [plan]="planMode()" [wide]="planWide()" (close)="closePalette()">
+    <hmx-command-palette [items]="paletteItems()" [capture]="paletteCapture()" (close)="closePalette()">
       @if (paletteCapture() && addingCommand() && workspace(); as w) {
         <hmx-add-command [workspaceId]="w.id" [projectName]="w.name" (close)="closePalette()" />
       } @else if (paletteCapture() && workspace(); as w) {
-        @let d = boardSvc.draft(w.id);
-        @if (d.mode === 'plan') {
-          @defer (on immediate) {
-            <hmx-plan-dialog [workspaceId]="w.id" [workspaceName]="w.name" (closed)="closePalette()" (approved)="capturePlanned(w.id, $event)" (openTab)="closePalette(); openTicketTab($event)" />
-          }
-        } @else {
-        <hmx-ticket-draft (keydown.meta.e)="boardSvc.patchDraft(w.id, { mode: 'plan' })"
-          [title]="d.title" (titleChange)="boardSvc.patchDraft(w.id, { title: $event })"
-          [description]="d.description" (descriptionChange)="boardSvc.patchDraft(w.id, { description: $event })"
-          [acceptance]="d.acceptance" (acceptanceChange)="boardSvc.patchDraft(w.id, { acceptance: $event })"
-          [epic]="d.epic" (epicChange)="boardSvc.patchDraft(w.id, { epic: $event })"
-          [screenshots]="d.screenshots" (screenshotsChange)="boardSvc.patchDraft(w.id, { screenshots: $event })"
-          [expanded]="true" [collapsible]="false" [embedded]="true" (dismiss)="closePalette()"
-          [creating]="boardSvc.draftBusy()" [error]="boardSvc.draftError()"
-          (create)="captureCreate(w.id, false)" (saveDraft)="captureCreate(w.id, true)" (planWithAi)="capturePlan(w.id)" (cancel)="captureDiscard(w.id)"
-        />
-        }
+        <hmx-new-ticket [workspaceId]="w.id" [workspaceName]="w.name" (closed)="closePalette()" (created)="ticketCreated($event.id, $event.plan)" />
       }
     </hmx-command-palette>
   }

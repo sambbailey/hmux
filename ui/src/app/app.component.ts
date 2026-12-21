@@ -57,8 +57,7 @@ import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
 import { BoardCountService } from './board/board-count.service';
-import { TicketDraftComponent } from './board/ticket-draft.component';
-import { PlanDialogComponent } from './board/plan-dialog.component';
+import { NewTicketComponent } from './board/new-ticket.component';
 import { TicketPageComponent } from './board/ticket-page.component';
 import { TicketTabsService } from './board/ticket-tabs.service';
 import { TicketTabIconComponent } from './board/ticket-tab-icon.component';
@@ -124,7 +123,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -245,16 +244,6 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly paletteCapture = signal(false);
   /** The capture slot shows ⌘K Add command… (not New ticket). */
   readonly addingCommand = signal(false);
-  /** The capture shows the plan-first dialog (its last mode is Plan) rather than the manual form. */
-  protected readonly planMode = computed(() => {
-    const ws = this.workspace()?.id;
-    return this.paletteCapture() && !this.addingCommand() && !!ws && this.boardSvc.draft(ws).mode === 'plan';
-  });
-  /** Once a ticket is being planned the dialog grows into chat + ticket. */
-  protected readonly planWide = computed(() => {
-    const ws = this.workspace()?.id;
-    return this.planMode() && !!ws && this.boardSvc.draft(ws).planTicket !== null;
-  });
   /** Wall clock for the running timers; ticks each second only while one is shown. */
   readonly now = signal(Date.now());
   /** Starts on the mirrored theme (not Dark) so the first settings-less frame keeps the pre-boot theme. */
@@ -1088,26 +1077,10 @@ export class AppComponent implements OnInit, OnDestroy {
     this.paletteOpen.set(true);
   }
 
-  /** The ⌘K capture's Create / Save draft: the palette closes once the ticket is made. */
-  protected async captureCreate(ws: string, parked: boolean): Promise<void> {
-    if (await this.boardSvc.submitDraft(ws, parked)) this.closePalette();
-  }
-
-  /** The ⌘K capture's Plan with AI: the same dialog turns into the planning chat on the new ticket. */
-  protected async capturePlan(ws: string): Promise<void> {
-    await this.boardSvc.planInDialog(ws);
-  }
-
-  /** The plan-first dialog's Approve: ⌘K closes and the board shows the started ticket. */
-  protected capturePlanned(ws: string, id: number): void {
+  /** ⌘K New ticket made a ticket: ⌘K closes and the ticket's tab opens (planning when asked). */
+  protected ticketCreated(id: number, plan: boolean): void {
     this.closePalette();
-    this.showBoard();
-    this.boardSvc.select(ws, id);
-  }
-
-  protected captureDiscard(ws: string): void {
-    this.boardSvc.discardDraft(ws);
-    this.closePalette();
+    this.openTicketTab(id, { plan });
   }
 
   showTabs(): void {
@@ -1861,12 +1834,12 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** Open a ticket in its own tab (or show the tab it already has). */
-  openTicketTab(id: number): void {
+  openTicketTab(id: number, opts?: { plan?: boolean }): void {
     const ws = this.workspace()?.id;
     if (!ws) return;
     this.boardSvc.select(ws, null);
     this.setView(false);
-    this.ticketTabs.open(ws, id);
+    this.ticketTabs.open(ws, id, opts);
   }
 
   protected showTicketTab(id: number): void {

@@ -182,80 +182,22 @@ describe('BoardComponent', () => {
     expect(cols[1].querySelector('hmx-ticket-card[data-id="2"] .dot')!.getAttribute('data-status')).toBe('running');
   });
 
-  const draftEl = (el: HTMLElement) => el.querySelector('.col .cards hmx-ticket-draft') as HTMLElement | null;
-  /** Grow the New ticket bar into its description / done-when part. */
-  const details = (el: HTMLElement, f: { detectChanges(): void }) => {
-    (el.querySelector('hmx-ticket-draft .add-details') as HTMLButtonElement | null)?.click();
-    f.detectChanges();
-  };
   const type = (input: HTMLInputElement | HTMLTextAreaElement, v: string) => {
     input.value = v;
     input.dispatchEvent(new Event('input'));
   };
 
-  it('New ticket and + open the New ticket modal straight away', async () => {
+  it('plus_opens_new_ticket_box', async () => {
     const { el, fixture } = await setup(board([ticket(1, 'backlog')]));
-    expect(draftEl(el)).toBeNull();
+    let asked = 0;
+    fixture.componentInstance.newTicket.subscribe(() => asked++);
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    const d = draftEl(el)!;
-    expect(d.querySelector('.draft-full')).toBeTruthy();
-    expect(d.querySelector('.card')).toBeNull();
-    expect(d.querySelector('.collapse')).toBeNull();
-    expect(document.activeElement).toBe(d.querySelector('.d-title'));
-    expect((d.querySelector('.d-create') as HTMLButtonElement).disabled).toBe(true);
-    (d.querySelector('.d-cancel') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    expect(draftEl(el)).toBeNull();
     (el.querySelector('.col .add-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    expect(draftEl(el)?.querySelector('.draft-full')).toBeTruthy();
+    expect(asked).toBe(2);
   });
 
-  it('Save draft creates a parked ticket', async () => {
-    const { el, fixture, api } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    type(el.querySelector('.d-title') as HTMLInputElement, 'Idea');
-    fixture.detectChanges();
-    (el.querySelector('.d-save-draft') as HTMLButtonElement).click();
-    await fixture.whenStable();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Idea', '', '', [], true, 'task');
-  });
 
-  it('enter in title creates', async () => {
-    const { el, fixture, api } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    details(el, fixture);
-    const title = el.querySelector('.d-title') as HTMLInputElement;
-    title.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    await fixture.whenStable();
-    expect(api.ticketCreate).not.toHaveBeenCalled();
-    type(title, '  Add login  ');
-    type(el.querySelector('.d-desc') as HTMLTextAreaElement, 'short');
-    title.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Add login', 'short', '', [], false, 'task');
-    expect(draftEl(el)).toBeNull();
-  });
 
-  it('Epic choice relabels acceptance and creates an epic', async () => {
-    const { el, fixture, api } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    details(el, fixture);
-    ([...el.querySelectorAll<HTMLButtonElement>('.d-type button')].find((b) => b.textContent?.trim() === 'Epic') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    type(el.querySelector('.d-title') as HTMLInputElement, 'Big');
-    type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'all green');
-    fixture.detectChanges();
-    expect(el.querySelector('.d-acc')!.closest('label')!.textContent).toContain('Done when (whole epic)');
-    (el.querySelector('hmx-ticket-draft .d-create') as HTMLButtonElement).click();
-    await fixture.whenStable();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Big', '', 'all green', [], false, 'epic');
-  });
 
   it('board icons are sized up and the + follows the text scale', async () => {
     const { el, fixture } = await setup(board([]));
@@ -271,37 +213,6 @@ describe('BoardComponent', () => {
     } finally {
       document.documentElement.style.removeProperty('--text-scale');
     }
-    add.click();
-    fixture.detectChanges();
-    details(el, fixture);
-    expect(size('.qc-ib')).toEqual(['13', '13']);
-  });
-
-  it('draft survives closing and reopening the board', async () => {
-    const { el, fixture, reopen } = await setup(board([ticket(1, 'backlog')]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    details(el, fixture);
-    type(el.querySelector('.d-title') as HTMLInputElement, 'Half written');
-    type(el.querySelector('.d-desc') as HTMLTextAreaElement, 'notes');
-    const r = await reopen();
-    r.fixture.detectChanges();
-    const d = draftEl(r.el)!;
-    expect(d).toBeTruthy();
-    expect((d.querySelector('.d-title') as HTMLInputElement).value).toBe('Half written');
-    expect((d.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('notes');
-  });
-
-  it('expanded draft reopens expanded', async () => {
-    const { el, fixture, reopen } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    details(el, fixture);
-    type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'done when');
-    const r = await reopen();
-    r.fixture.detectChanges();
-    expect(r.el.querySelector('.draft-full')).toBeTruthy();
-    expect((r.el.querySelector('.d-acc') as HTMLTextAreaElement).value).toBe('done when');
   });
 
   it('open drawer restored on reopen', async () => {
@@ -317,199 +228,15 @@ describe('BoardComponent', () => {
     expect(r.el.querySelector('hmx-ticket-drawer')).toBeTruthy();
   });
 
-  it('draft is per workspace', async () => {
-    const { el, fixture, reopen } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    type(el.querySelector('.d-title') as HTMLInputElement, 'For w1');
-    const other = await reopen('w2');
-    expect(draftEl(other.el)).toBeNull();
-    other.fixture.destroy();
-    other.el.remove();
-    const back = TestBed.createComponent(BoardComponent);
-    back.componentRef.setInput('workspaceId', 'w1');
-    document.body.appendChild(back.nativeElement);
-    back.detectChanges();
-    await back.whenStable();
-    back.detectChanges();
-    expect((draftEl(back.nativeElement)!.querySelector('.d-title') as HTMLInputElement).value).toBe('For w1');
-  });
 
-  it('draft restored from localStorage', async () => {
-    localStorage.setItem(
-      'hmux.boardDraft.w1',
-      JSON.stringify({ open: true, expanded: false, title: 'Saved', description: 'd', acceptance: '' }),
-    );
-    const { el } = await setup(board([]));
-    expect((draftEl(el)!.querySelector('.d-title') as HTMLInputElement).value).toBe('Saved');
-  });
 
-  it('draft is saved to localStorage, and create clears it', async () => {
-    const { el, fixture } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    type(el.querySelector('.d-title') as HTMLInputElement, 'Persist me');
-    fixture.detectChanges();
-    await new Promise((r) => setTimeout(r, 600));
-    expect(JSON.parse(localStorage.getItem('hmux.boardDraft.w1')!).title).toBe('Persist me');
-    fixture.detectChanges();
-    (el.querySelector('.d-create') as HTMLButtonElement).click();
-    await fixture.whenStable();
-    await new Promise((r) => setTimeout(r, 600));
-    expect(localStorage.getItem('hmux.boardDraft.w1')).toBeNull();
-  });
 
-  it('create clears saved draft', async () => {
-    const { el, fixture } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    type(el.querySelector('.d-title') as HTMLInputElement, 'Gone');
-    fixture.detectChanges();
-    (el.querySelector('.d-create') as HTMLButtonElement).click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(draftEl(el)).toBeNull();
-    expect(localStorage.getItem('hmux.boardDraft.w1')).toBeNull();
-  });
 
-  describe('New ticket → Plan with AI', () => {
-    const open = async (el: HTMLElement, fixture: { detectChanges(): void }) => {
-      (el.querySelector('.new-btn') as HTMLButtonElement).click();
-      fixture.detectChanges();
-      type(el.querySelector('.d-title') as HTMLInputElement, 'Multi-select');
-      fixture.detectChanges();
-    };
 
-    /** What the real chat pane (inside the plan panel) asks of the api on mount. */
-    const chatApi = () => {
-      const off = () => Promise.resolve(() => {});
-      return {
-        setFocusedAgent: vi.fn(async () => {}), acpBlocks: vi.fn(async () => ({ blocks: [], next: 0 })),
-        onAcpBlocks: vi.fn(off), onAcpState: vi.fn(off), acpCommands: vi.fn(async () => []), onAcpCommands: vi.fn(off),
-        acpConfig: vi.fn(async () => []), onAcpConfig: vi.fn(off), onAcpConfigError: vi.fn(off), acpQueue: vi.fn(async () => []),
-        onAcpQueue: vi.fn(off), onAcpNotice: vi.fn(off), getSettings: vi.fn(async () => ({ fontSize: 13 })), onSettingsChanged: vi.fn(off),
-        boardConfirms: vi.fn(async () => []), onBoardConfirms: vi.fn(off), acpTeamTasks: vi.fn(async () => []), onAcpSubagents: vi.fn(off),
-        authStatus: vi.fn(async () => ({ loggedIn: true })), acpLastReply: vi.fn(async () => null),
-      };
-    };
 
-    it('saves a draft and opens it in the quick look with the planning chat open', async () => {
-      const made = ticket(9, 'backlog', { title: 'Multi-select', proposed: true });
-      const { el, fixture, api } = await setup(board([]), {
-        boardState: vi.fn().mockResolvedValueOnce(board([])).mockResolvedValue(board([made])),
-        ticketCreate: vi.fn(async () => made),
-        ticketPlanOpen: vi.fn(async () => 'pl'),
-        ticketDetail: vi.fn(async () => ({ ticket: made, run: null, checks: [], events: [] })),
-        acpState: vi.fn(async () => ({ type: 'running' })),
-        ...chatApi(),
-      });
-      await open(el, fixture);
-      (el.querySelector('hmx-ticket-draft .qc-action:nth-of-type(2)') as HTMLButtonElement).click();
-      for (let i = 0; i < 4; i++) {
-        await fixture.whenStable();
-        await new Promise((r) => setTimeout(r));
-        fixture.detectChanges();
-      }
-      expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Multi-select', '', '', [], true, 'task');
-      expect((api as any).ticketPlanOpen).toHaveBeenCalledWith('w1', 9);
-      expect(el.querySelector('hmx-ticket-draft')).toBeNull();
-      const d = el.querySelector('hmx-ticket-drawer') as HTMLElement;
-      expect(d.getAttribute('aria-label')).toBe('Ticket T-9');
-      expect(d.getAttribute('data-plan')).toBe('open');
-    });
 
-    it('a create error keeps the draft and opens nothing', async () => {
-      const { el, fixture, api } = await setup(board([]), {
-        ticketCreate: vi.fn(async () => { throw new Error('nope'); }),
-        ticketPlanOpen: vi.fn(async () => 'pl'),
-      });
-      await open(el, fixture);
-      (el.querySelector('hmx-ticket-draft .qc-action:nth-of-type(2)') as HTMLButtonElement).click();
-      await fixture.whenStable();
-      fixture.detectChanges();
-      expect((api as any).ticketPlanOpen).not.toHaveBeenCalled();
-      expect(el.querySelector('hmx-ticket-draft')).toBeTruthy();
-      expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
-    });
-  });
 
-  it('New ticket opens as a bar near the top of the screen', async () => {
-    const { el, fixture } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    const backdrop = el.querySelector('.draft-full') as HTMLElement;
-    expect(backdrop.classList).toContain('hmx-modal-backdrop');
-    expect(backdrop.getAttribute('role')).toBe('dialog');
-    expect(backdrop.querySelector('.qc .qc-title .d-title')).toBeTruthy();
-  });
 
-  it('cmd-enter creates from full-screen', async () => {
-    const { el, fixture, api } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    details(el, fixture);
-    type(el.querySelector('.d-title') as HTMLInputElement, 'Ship it');
-    type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'green');
-    el.querySelector('.d-desc')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ship it', '', 'green', [], false, 'task');
-    expect(el.querySelector('hmx-ticket-draft')).toBeNull();
-  });
-
-  it('cmd-enter creates from the New ticket modal, once', async () => {
-    const { el, fixture, api } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    details(el, fixture);
-    expect(el.querySelector('hmx-ticket-draft .qc-hints')!.textContent).toContain('⌘↵');
-    expect(el.querySelector('.d-create')!.getAttribute('title')).toBe('Create (⌘↵)');
-    const desc = el.querySelector('.d-desc') as HTMLTextAreaElement;
-    // No title yet: the shortcut does nothing.
-    const empty = new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true });
-    desc.dispatchEvent(empty);
-    await fixture.whenStable();
-    expect(api.ticketCreate).not.toHaveBeenCalled();
-    expect(empty.defaultPrevented).toBe(true);
-    type(el.querySelector('.d-title') as HTMLInputElement, 'Inline');
-    type(desc, 'from the card');
-    // From the title too: plain Enter and ⌘↵ must not both fire.
-    el.querySelector('.d-title')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalledTimes(1);
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Inline', 'from the card', '', [], false, 'task');
-    expect(el.querySelector('hmx-ticket-draft')).toBeNull();
-  });
-
-  it('ctrl-enter creates too', async () => {
-    const { el, fixture, api } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    details(el, fixture);
-    type(el.querySelector('.d-title') as HTMLInputElement, 'Ctrl');
-    el.querySelector('.d-desc')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ctrl', '', '', [], false, 'task');
-  });
-
-  it('create error keeps draft', async () => {
-    const { el, fixture, api, notes } = await setup(board([]), { ticketCreate: vi.fn(async () => Promise.reject('db locked')) });
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    type(el.querySelector('.d-title') as HTMLInputElement, 'Keep me');
-    fixture.detectChanges();
-    (el.querySelector('.d-create') as HTMLButtonElement).click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalled();
-    expect(el.querySelector('.d-error')!.textContent).toContain('db locked');
-    expect((el.querySelector('.d-title') as HTMLInputElement).value).toBe('Keep me');
-    // Also shown, and kept, in the full-screen view.
-    expect(el.querySelector('.draft-full .d-error')!.textContent).toContain('db locked');
-    expect(notes).toEqual([]);
-  });
 
   /** Pointer helpers: elementFromPoint is mocked so a point maps to the element a test names. */
   function ptr(type: string, target: EventTarget, x = 0, y = 0): void {
@@ -620,23 +347,6 @@ describe('BoardComponent', () => {
     expect(notes.length).toBe(1);
   });
 
-  it('esc closes the New ticket modal but keeps what was typed; the board stays open', async () => {
-    const { el, fixture } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    let reached = false;
-    const spy = () => (reached = true);
-    document.body.addEventListener('keydown', spy);
-    type(el.querySelector('.d-title') as HTMLInputElement, 'x');
-    el.querySelector('.d-title')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-    fixture.detectChanges();
-    document.body.removeEventListener('keydown', spy);
-    expect(el.querySelector('hmx-ticket-draft')).toBeNull();
-    expect(reached).toBe(false);
-    (el.querySelector('.col .add-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    expect((el.querySelector('.d-title') as HTMLInputElement).value).toBe('x');
-  });
 
   it('a failed board-changed refetch toasts instead of rejecting', async () => {
     const { fixture, api, notes, fire } = await setup(board([]));
@@ -652,85 +362,7 @@ describe('BoardComponent', () => {
     expect(el.contains(document.activeElement)).toBe(true);
   });
 
-  it('a dropped file lands in the open form description', async () => {
-    let drop: (e: { type: string; paths: string[] }) => void = () => {};
-    const { el, fixture } = await setup(board([]), {
-      onFileDrop: vi.fn(async (cb: typeof drop) => ((drop = cb), () => {})),
-    });
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    drop({ type: 'drop', paths: ['/a/My File.txt'] });
-    fixture.detectChanges();
-    expect((el.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('"/a/My File.txt"');
-  });
 
-  describe('screenshots', () => {
-    const shots = (el: HTMLElement) => [...el.querySelectorAll('hmx-ticket-draft .shot')].map((s) => s.getAttribute('title'));
-    const open = async (over: Record<string, unknown> = {}) => {
-      let drop: (e: { type: string; paths: string[] }) => void = () => {};
-      const s = await setup(board([]), { onFileDrop: vi.fn(async (cb: typeof drop) => ((drop = cb), () => {})), ...over });
-      (s.el.querySelector('.new-btn') as HTMLButtonElement).click();
-      s.fixture.detectChanges();
-      details(s.el, s.fixture);
-      return { ...s, drop: (paths: string[]) => (drop({ type: 'drop', paths }), s.fixture.detectChanges()) };
-    };
-
-    it('dropped images become screenshots, up to five; the rest go to the description', async () => {
-      const { el, fixture, drop } = await open();
-      drop(['/a/1.png', '/a/notes.md', '/a/2.JPG']);
-      expect(shots(el)).toEqual(['/a/1.png', '/a/2.JPG']);
-      expect((el.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('/a/notes.md');
-      drop(['/a/3.gif', '/a/4.webp', '/a/5.jpeg', '/a/6.png']);
-      expect(shots(el)).toEqual(['/a/1.png', '/a/2.JPG', '/a/3.gif', '/a/4.webp', '/a/5.jpeg']);
-      expect((el.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('/a/notes.md\n/a/6.png');
-      // Full: no Add button.
-      expect(el.querySelector('.shot-add')).toBeNull();
-      expect(el.querySelector('.shot-count')?.textContent).toBe('5/5');
-      await fixture.whenStable();
-      fixture.detectChanges();
-      expect(el.querySelector<HTMLImageElement>('.shot img')!.src).toContain('data:image/png');
-    });
-
-    it('picked screenshots are sent with the ticket and can be removed first', async () => {
-      const pickImages = vi.fn(async () => ['/p/a.png', '/p/b.png', '/p/readme.txt']);
-      const { el, fixture, api } = await open({ pickImages });
-      (el.querySelector('.qc-ib') as HTMLButtonElement).click();
-      await fixture.whenStable();
-      fixture.detectChanges();
-      expect(shots(el)).toEqual(['/p/a.png', '/p/b.png']);
-      expect(el.querySelector('.shot-note')?.textContent).toContain('PNG, JPEG, GIF or WebP');
-      (el.querySelector('.shot-remove[aria-label="Remove a.png"]') as HTMLButtonElement).click();
-      fixture.detectChanges();
-      expect(shots(el)).toEqual(['/p/b.png']);
-      type(el.querySelector('.d-title') as HTMLInputElement, 'Look at this');
-      fixture.detectChanges();
-      (el.querySelector('.d-create') as HTMLButtonElement).click();
-      await fixture.whenStable();
-      expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Look at this', '', '', ['/p/b.png'], false, 'task');
-    });
-
-    it('a pasted image is saved and attached', async () => {
-      const { el, fixture, api } = await open();
-      const file = new File([new Uint8Array([1, 2, 3])], 'image.png', { type: 'image/png' });
-      const ev = new Event('paste', { bubbles: true, cancelable: true });
-      Object.defineProperty(ev, 'clipboardData', {
-        value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] },
-      });
-      el.querySelector('.d-desc')!.dispatchEvent(ev);
-      expect(ev.defaultPrevented).toBe(true);
-      await vi.waitFor(() => expect(api.savePastedImage).toHaveBeenCalledWith('AQID', 'image/png'));
-      await fixture.whenStable();
-      fixture.detectChanges();
-      expect(shots(el)).toEqual(['/data/pasted/pasted-1.png']);
-    });
-
-    it('screenshots survive in the saved draft', async () => {
-      localStorage.setItem('hmux.boardDraft.w1', JSON.stringify({ open: true, title: 't', screenshots: ['/x/1.png', 7] }));
-      const { el } = await setup(board([]));
-      expect(shots(el)).toEqual(['/x/1.png']);
-      localStorage.removeItem('hmux.boardDraft.w1');
-    });
-  });
 
   it('reorders within backlog', async () => {
     const { el, fixture, api } = await setup(board([ticket(1, 'backlog'), ticket(2, 'backlog'), ticket(3, 'backlog')]));

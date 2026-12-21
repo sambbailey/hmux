@@ -1,12 +1,10 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { HmuxApi, TicketDto, TicketState } from '../api.service';
-import { chatPaths } from '../drop';
 import { WorkspaceStore } from '../workspace-store';
 import { isPlanning, plannerOf } from './planning';
-import { BoardDraft, BoardService, MAX_SCREENSHOTS, isScreenshot } from './board.service';
+import { BoardService } from './board.service';
 import { ReviewDrawerComponent } from './review-drawer.component';
 import { TicketCardComponent, ticketDot, ticketLabel } from './ticket-card.component';
-import { TicketDraftComponent } from './ticket-draft.component';
 import { TicketDrawerComponent } from './ticket-drawer.component';
 
 /** Done tickets shown before "Show more"; each click reveals this many more. */
@@ -35,7 +33,7 @@ function errText(e: unknown): string {
  */
 @Component({
   selector: 'hmx-board',
-  imports: [TicketCardComponent, TicketDraftComponent, TicketDrawerComponent, ReviewDrawerComponent],
+  imports: [TicketCardComponent, TicketDrawerComponent, ReviewDrawerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1' },
   template: `
@@ -51,7 +49,7 @@ function errText(e: unknown): string {
         <label class="show-sub"><input type="checkbox" [checked]="svc.showSubtasks()" (change)="svc.setShowSubtasks($any($event.target).checked)" />Show sub-tasks</label>
       }
       @if (board()?.isGit) {
-        <button type="button" class="new-btn" [attr.aria-expanded]="formOpen()" (click)="toggleDraft()"><svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New ticket</button>
+        <button type="button" class="new-btn" (click)="newTicket.emit()"><svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New ticket</button>
       }
     </header>
     <div class="page">
@@ -72,24 +70,13 @@ function errText(e: unknown): string {
                 <section class="col" [class.over]="overCol() === i">
                   <h2 class="col-title"><span class="t">{{ name }}</span> <span class="n">{{ column(i).length }}</span>
                     @if (i === 0) {
-                      <button type="button" class="add-btn" aria-label="New ticket" title="New ticket" (click)="openDraft()">+</button>
+                      <button type="button" class="add-btn" aria-label="New ticket" title="New ticket" (click)="newTicket.emit()">+</button>
                     }
                     @if (i === 3 && column(i).length) {
                       <button type="button" class="add-btn archive-btn" aria-label="Archive all done tickets" title="Archive all done tickets" (click)="archiveDone()">Archive all</button>
                     }
                   </h2>
                   <div class="cards">
-                    @if (i === 0 && formOpen()) {
-                      <hmx-ticket-draft
-                        [title]="draft().title" (titleChange)="patch({ title: $event })"
-                        [description]="draft().description" (descriptionChange)="patch({ description: $event })"
-                        [acceptance]="draft().acceptance" (acceptanceChange)="patch({ acceptance: $event })"
-                        [epic]="draft().epic" (epicChange)="patch({ epic: $event })"
-                        [screenshots]="draft().screenshots" (screenshotsChange)="patch({ screenshots: $event })"
-                        [expanded]="true" [collapsible]="false" (dismiss)="patch({ open: false })"
-                        [creating]="creating()" [error]="createError()" (create)="create()" (saveDraft)="create(true)" (planWithAi)="planWithAi()" (cancel)="resetForm()"
-                      />
-                    }
                     @for (t of visible(i); track t.id) {
                       <hmx-ticket-card
                         [attr.data-id]="t.id" [ticket]="t" [planning]="planningIds().has(t.id)" [now]="now()" [maxRetries]="maxRetries()"
@@ -133,7 +120,7 @@ function errText(e: unknown): string {
           @if (t.state === 'review') {
             <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" [position]="positionOf(t.id)" (step)="stepFrom(t.id, $event)" (popOut)="popOut($event)" [parent]="parentOf(t)" (openTicket)="svc.select(workspaceId(), $event)" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
           } @else {
-            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" [openPlan]="planFor() === t.id" [position]="positionOf(t.id)" (step)="stepFrom(t.id, $event)" (popOut)="popOut($event)" [subtasks]="subtasksOf(t)" [parent]="parentOf(t)" [noCheckCommand]="svc.noCheckCommand()" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
+            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" [position]="positionOf(t.id)" (step)="stepFrom(t.id, $event)" (popOut)="popOut($event)" [subtasks]="subtasksOf(t)" [parent]="parentOf(t)" [noCheckCommand]="svc.noCheckCommand()" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
           }
           }
         </div>
@@ -233,11 +220,6 @@ export class BoardComponent implements OnInit {
   constructor() {
     // Keyboard focus moves in from the (inert) panes underneath.
     afterNextRender(() => this.host.nativeElement.focus());
-    // The open-with-chat request is for that one arrival: drop it once the view moves on.
-    effect(() => {
-      const sel = this.selectedId();
-      if (sel !== untracked(() => this.planFor())) untracked(() => this.planFor.set(null));
-    });
     // A failed merge leaves the ticket in Review: say so once when the error appears.
     effect(() => {
       for (const t of this.board()?.tickets ?? []) {
@@ -258,6 +240,8 @@ export class BoardComponent implements OnInit {
   readonly openTab = output<string>();
   /** Open this ticket in its own tab. */
   readonly openTicketTab = output<number>();
+  /** + / New ticket: open the ⌘K New ticket box. */
+  readonly newTicket = output<void>();
   /** Agent id → its last status change (ms), so cards time like their agent's tab. */
   readonly agentSince = input<Record<string, number>>({});
 
@@ -301,10 +285,6 @@ export class BoardComponent implements OnInit {
   protected readonly selectedId = computed(() => this.svc.selectedId(this.workspaceId()));
   /** The ticket whose drawer is open, from the live board so it follows the backend. */
   protected readonly selected = computed(() => this.board()?.tickets.find((t) => t.id === this.selectedId()) ?? null);
-  protected readonly draft = computed(() => this.svc.draft(this.workspaceId()));
-  protected readonly formOpen = computed(() => this.draft().open);
-  protected readonly creating = this.svc.draftBusy;
-  protected readonly createError = this.svc.draftError;
   protected readonly initing = signal(false);
   protected readonly initError = signal('');
 
@@ -350,29 +330,9 @@ export class BoardComponent implements OnInit {
   ngOnInit(): void {
     this.svc.open(this.workspaceId(), (m) => this.notify.emit(m)).catch((e) => this.notify.emit(errText(e)));
     const tick = setInterval(() => this.now.set(Date.now()), 1000);
-    // A file dropped while the form is open: images become screenshots (while
-    // there is room); anything else adds its path to the description (the agent reads it).
-    const un = this.api.onFileDrop((e) => {
-      if (e.type === 'drop' && this.formOpen() && e.paths.length) {
-        const shots = [...this.draft().screenshots];
-        const rest: string[] = [];
-        for (const p of e.paths) {
-          if (isScreenshot(p) && shots.length < MAX_SCREENSHOTS) {
-            if (!shots.includes(p)) shots.push(p);
-          } else rest.push(p);
-        }
-        const patch: Partial<BoardDraft> = { screenshots: shots };
-        if (rest.length) {
-          const d = this.draft().description;
-          patch.description = (d && !d.endsWith('\n') ? d + '\n' : d) + chatPaths(rest);
-        }
-        this.patch(patch);
-      }
-    });
     this.destroyRef.onDestroy(() => {
       clearInterval(tick);
       this.endDrag();
-      void un.then((f) => f());
       this.svc.close();
     });
   }
@@ -397,37 +357,6 @@ export class BoardComponent implements OnInit {
     void this.run(() =>
       this.confirmThen(`Archive ${n} done ticket${n === 1 ? '' : 's'}? They are hidden from the board.`, 'Archive', () => this.svc.archiveDone()),
     );
-  }
-
-  protected toggleDraft(): void {
-    if (this.formOpen()) this.resetForm();
-    else this.openDraft();
-  }
-
-  /** New ticket opens as a modal; a closed one comes back with what was typed. */
-  protected openDraft(): void {
-    this.svc.openDraft(this.workspaceId());
-  }
-
-  protected patch(p: Partial<BoardDraft>): void {
-    this.svc.patchDraft(this.workspaceId(), p);
-  }
-
-  /** Cancel or finish: the draft is discarded. */
-  protected resetForm(): void {
-    this.svc.discardDraft(this.workspaceId());
-  }
-
-  protected create(draft = false): Promise<boolean> {
-    return this.svc.submitDraft(this.workspaceId(), draft);
-  }
-
-  /** The ticket just made from New ticket → Plan with AI: its quick look opens with the chat. */
-  protected readonly planFor = this.svc.planFor;
-
-  /** New ticket → Plan with AI: save it as a draft, then open it with its planning chat. */
-  protected planWithAi(): Promise<boolean> {
-    return this.svc.planDraft(this.workspaceId());
   }
 
   /** Make the project folder a git repo (after a native confirm); the board then refetches. */

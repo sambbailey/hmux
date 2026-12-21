@@ -21,14 +21,10 @@ describe('BoardService', () => {
     await again;
   });
 
-  it('Plan with AI creates the ticket parked so auto-start never takes it', async () => {
-    localStorage.clear();
-    const api = { ticketCreate: vi.fn(async () => ({ id: 9 })) };
-    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+  it('old_draft_with_planTicket_loads', () => {
+    localStorage.setItem('hmux.boardDraft.wOld', JSON.stringify({ open: true, title: 'T', description: 'd', planTicket: 4, mode: 'manual', screenshots: ['/a.png'] }));
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: {} }] });
     const svc = TestBed.inject(BoardService);
-    svc.patchDraft('w1', { title: 'Big idea', epic: false });
-    expect(await svc.planInDialog('w1')).toBe(true);
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Big idea', '', '', [], true, 'task');
-    expect(svc.draft('w1').planTicket).toBe(9);
+    expect(svc.draft('wOld')).toEqual({ description: 'd', screenshots: ['/a.png'] });
   });
 });

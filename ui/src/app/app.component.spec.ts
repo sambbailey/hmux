@@ -1482,7 +1482,7 @@ describe('AppComponent', () => {
       expect(board(f)).toBeNull();
     });
 
-    it('esc inside new-ticket draft keeps board open', async () => {
+    it('plus_opens_new_ticket_box', async () => {
       setup(twoAgents, {
         boardState: vi.fn(async () => ({ isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], tickets: [], running: 0, maxConcurrent: 2 })),
         boardConfigGet: vi.fn(async () => ({ effective: {}, overridden: [] })),
@@ -1495,13 +1495,7 @@ describe('AppComponent', () => {
       await settle(f);
       el(f).querySelector<HTMLButtonElement>('.new-btn')!.click();
       await settle(f);
-      const input = el(f).querySelector<HTMLInputElement>('hmx-ticket-draft .d-title')!;
-      input.focus();
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
-      await settle(f);
-      expect(el(f).querySelector('hmx-board')).toBeTruthy();
-      expect(el(f).querySelector('hmx-ticket-draft')).toBeNull();
+      expect(el(f).querySelector('hmx-command-palette hmx-new-ticket textarea')).toBeTruthy();
     });
 
     it('esc inside ticket drawer closes drawer, not board', async () => {
@@ -3744,73 +3738,27 @@ describe('AppComponent', () => {
       expect(el(f).querySelector('hmx-command-palette')).toBeNull();
     });
 
-    it('cmd_k_new_ticket_turns_the_palette_into_the_capture_and_create_closes_it', async () => {
+    it('created_opens_ticket_tab_with_plan', async () => {
       const ticketCreate = vi.fn(async () => ({ id: 9 }));
-      setup(multi, { ticketCreate });
+      setup(multi, { ticketCreate, onBoardChanged: vi.fn(async () => () => {}), onFileDrop: vi.fn(async () => () => {}) });
       const f = await render();
-      TestBed.inject(BoardService).patchDraft('w1', { mode: 'manual' });
       press({ code: 'KeyK', key: 'k', metaKey: true });
       await settle(f);
       f.componentInstance.paletteItems().find((i) => i.id === 'new:ticket')!.run();
       await settle(f);
       const pal = el(f).querySelector('hmx-command-palette')!;
       expect(pal.querySelector('.dialog')!.getAttribute('aria-label')).toBe('New ticket');
-      expect(pal.querySelector('#cp-list')).toBeNull();
-      const title = pal.querySelector('hmx-ticket-draft .d-title') as HTMLInputElement;
-      expect(title).toBe(document.activeElement);
-      title.value = 'From anywhere';
-      title.dispatchEvent(new Event('input'));
-      await settle(f);
-      (pal.querySelector('.qc-action.d-create') as HTMLButtonElement).click();
+      const ta = pal.querySelector('hmx-new-ticket textarea') as HTMLTextAreaElement;
+      ta.value = 'From anywhere';
+      ta.dispatchEvent(new Event('input'));
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       await settle(f);
       await settle(f);
-      expect(ticketCreate).toHaveBeenCalledWith('w1', 'From anywhere', '', '', [], false, 'task');
+      expect(ticketCreate).toHaveBeenCalledWith('w1', 'From anywhere', 'From anywhere', '', [], true, 'task', undefined, true);
       expect(el(f).querySelector('hmx-command-palette')).toBeNull();
-      // Reopening ⌘K is the plain palette again.
-      press({ code: 'KeyK', key: 'k', metaKey: true });
-      await settle(f);
-      expect(el(f).querySelector('hmx-command-palette #cp-list')).not.toBeNull();
-    });
-
-    it('cmd_k_new_ticket_starts_as_the_plan_first_dialog_and_grows_for_an_open_ticket', async () => {
-      setup(multi, { onBoardChanged: vi.fn(async () => () => {}), ticketDetail: vi.fn(async () => ({ ticket: { id: 4, title: 'T', state: 'backlog', design: '', plan: [], planStage: 'talk' }, planAgent: null })), ticketPlanOpen: vi.fn(() => new Promise<string>(() => {})) });
-      const f = await render();
-      TestBed.inject(BoardService).patchDraft('w1', { mode: 'plan', planTicket: null });
-      press({ code: 'KeyK', key: 'k', metaKey: true });
-      await settle(f);
-      f.componentInstance.paletteItems().find((i) => i.id === 'new:ticket')!.run();
-      await settle(f);
-      const pal = el(f).querySelector('hmx-command-palette')!;
-      expect(pal.querySelector('hmx-plan-dialog textarea')).not.toBeNull();
-      expect(pal.querySelector('hmx-ticket-draft')).toBeNull();
-      expect(pal.querySelector('.dialog')!.classList.contains('wide')).toBe(false);
-      // Esc closes but keeps the open planning ticket, which grows the dialog on reopen.
-      TestBed.inject(BoardService).patchDraft('w1', { planTicket: 4 });
-      await settle(f);
-      expect(pal.querySelector('.dialog')!.classList.contains('wide')).toBe(true);
-    });
-
-    it('manual_plan_action_opens_plan_dialog', async () => {
-      const ticketCreate = vi.fn(async () => ({ id: 9, title: 'From anywhere', design: '', plan: [], planStage: 'talk' }));
-      setup(multi, { ticketCreate, onBoardChanged: vi.fn(async () => () => {}), ticketDetail: vi.fn(async () => ({ ticket: { id: 9, title: 'From anywhere', state: 'backlog', design: '', plan: [], planStage: 'talk' }, planAgent: null })), ticketPlanOpen: vi.fn(() => new Promise<string>(() => {})) });
-      const f = await render();
-      TestBed.inject(BoardService).patchDraft('w1', { mode: 'manual', planTicket: null });
-      press({ code: 'KeyK', key: 'k', metaKey: true });
-      await settle(f);
-      f.componentInstance.paletteItems().find((i) => i.id === 'new:ticket')!.run();
-      await settle(f);
-      const pal = el(f).querySelector('hmx-command-palette')!;
-      const title = pal.querySelector('hmx-ticket-draft .d-title') as HTMLInputElement;
-      title.value = 'From anywhere';
-      title.dispatchEvent(new Event('input'));
-      await settle(f);
-      (pal.querySelector('.qc-action:nth-of-type(2)') as HTMLButtonElement).click();
-      await settle(f);
-      await settle(f);
-      expect(ticketCreate).toHaveBeenCalledWith('w1', 'From anywhere', '', '', [], true, 'task');
-      expect(TestBed.inject(BoardService).draft('w1').planTicket).toBe(9);
-      expect(el(f).querySelector('hmx-command-palette hmx-plan-dialog')).not.toBeNull();
-      expect(el(f).querySelector('hmx-command-palette hmx-ticket-draft')).toBeNull();
+      expect(TestBed.inject(TicketTabsService).tabs('w1')).toEqual([9]);
+      expect(TestBed.inject(TicketTabsService).wantsPlan('w1', 9)).toBe(true);
+      localStorage.removeItem('hmux.ticketTabs.w1');
     });
 
     describe('git panel', () => {
