@@ -62,6 +62,15 @@
         ],
         "createdAt": "2026-12-15T10:10:59.485Z",
         "reason": "agent decided: sizes 11/12/12.5/13 are the hmux type scale fixed in docs/design/DESIGN.md (meta/control/menu/body); mock must match the app"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/66106-1797859495/content/voice-layout.html"
+        ],
+        "createdAt": "2026-12-21T13:25:40.885Z",
+        "reason": "assistant call: mock follows hmux type scale in docs/design/DESIGN.md (13/12.5/12/11.5/11)"
       }
     ]
   }
