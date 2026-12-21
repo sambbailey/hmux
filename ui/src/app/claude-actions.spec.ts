@@ -1,8 +1,6 @@
 import type { AcpCommand, AuthStatus } from './api.service';
 import {
   CLAUDE_ACTIONS,
-  accountLine,
-  actionsMenu,
   slashMenu,
 } from './claude-actions';
 
@@ -21,38 +19,6 @@ const adapter: AcpCommand[] = [
 ];
 
 describe('claude actions', () => {
-  it('accountLine variants', () => {
-    expect(accountLine({ ...signedIn })).toBe('sam@example.com · Acme');
-    expect(accountLine({ ...signedIn, orgName: null })).toBe('sam@example.com · Max');
-    expect(accountLine({ ...signedIn, orgName: null, plan: null })).toBe('sam@example.com');
-    expect(accountLine({ ...signedIn, loggedIn: false, email: null, orgName: null, plan: null })).toBe(
-      'Not logged in',
-    );
-    expect(accountLine(null)).toBe('Checking account…');
-  });
-
-  it('actionsMenu labels follow login state', () => {
-    const out = actionsMenu({ ...signedIn, loggedIn: false, email: null, orgName: null, plan: null });
-    expect(out[0].rows[0]).toEqual(expect.objectContaining({ id: 'action:login', label: 'Log In…' }));
-
-    const again = actionsMenu(signedIn);
-    expect(again[0].rows[0]).toEqual(expect.objectContaining({ id: 'action:login', label: 'Switch Account…' }));
-    expect(again[0].note).toBe('sam@example.com · Acme');
-    expect(again[1].heading).toBe('Agent');
-    expect(again[1].rows).toEqual([
-      expect.objectContaining({ id: 'action:reload', label: 'Reload Agent', enabled: true }),
-    ]);
-  });
-
-  it('logout disabled when logged out', () => {
-    const loggedOut = actionsMenu({ loggedIn: false, email: null, orgName: null, plan: null });
-    const logout = loggedOut[0].rows.find((r) => r.id === 'action:logout');
-    expect(logout?.enabled).toBe(false);
-
-    const loggedIn = actionsMenu(signedIn);
-    expect(loggedIn[0].rows.find((r) => r.id === 'action:logout')?.enabled).toBe(true);
-  });
-
   it('slashMenu prefix before substring', () => {
     const out = slashMenu('re', signedIn, adapter);
     const names = out.flatMap((s) => s.rows.map((r) => r.label));
@@ -84,16 +50,6 @@ describe('claude actions', () => {
 
   it('no matches gives no sections', () => {
     expect(slashMenu('zzz', signedIn, adapter)).toEqual([]);
-  });
-
-  it('accountLine falls back to Logged in when signed in with no email, org or plan', () => {
-    expect(accountLine({ loggedIn: true, email: null, orgName: null, plan: null })).toBe('Logged in');
-  });
-
-  it('actionsMenu rows carry no description', () => {
-    const rows = actionsMenu(signedIn).flatMap((s) => s.rows);
-    expect(rows.length).toBeGreaterThan(0);
-    for (const r of rows) expect(r.description).toBeUndefined();
   });
 
   it('hmux owns login case-insensitively over adapter Login', () => {

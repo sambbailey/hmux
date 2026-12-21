@@ -37,6 +37,7 @@ import { DragTarget, TabDrag } from './tab-drag';
 import { claudeLike, statusLabel } from './status';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
+import { PaneAction, PaneActions } from './pane-actions.service';
 import { closeTargets, rangeIds, toggled } from './tab-select';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { ProjectMenuComponent } from './project-menu.component';
@@ -420,6 +421,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   constructor() {
     this.drag.onDrop = (id, target) => this.dropTab(id, target);
+    inject(PaneActions).handle((action, agent, err) => void this.onPaneAction(action, agent, err));
     // Appearance > Font size scales all UI text (CSS calc against --text-scale; see uiTextScale).
     effect(() => {
       document.documentElement.style.setProperty('--text-scale', String(uiTextScale(this.settings().fontSize)));
@@ -1667,6 +1669,22 @@ export class AppComponent implements OnInit, OnDestroy {
           this.dropAgent(agent.id);
         });
       }
+    }
+  }
+
+  /** A pane's ⋯ menu: the tab actions, Reload for a chat, and the account rows' follow-ups. */
+  async onPaneAction(action: PaneAction, agent: AgentDto, err?: unknown): Promise<void> {
+    switch (action) {
+      case 'reload':
+        return this.run('reload', () => this.api.acpReload(agent.id));
+      case 'login-terminal':
+        return this.agentLogin(agent);
+      case 'login-failed':
+      case 'logout-failed':
+        this.error.set(`Could not ${action === 'login-failed' ? 'log in' : 'log out'}: ${errText(err)}`);
+        return;
+      default:
+        return this.onMenuAction(action, agent);
     }
   }
 

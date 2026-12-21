@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output, viewChild } from '@angular/core';
+import { Component, computed, effect, inject, input, output, untracked, viewChild } from '@angular/core';
 import { AgentDto, SubagentDto } from './api.service';
 import { BgTasks } from './bg-tasks';
 import { isVoiceEligible } from './voice';
@@ -15,6 +15,8 @@ import { ModelPickerComponent } from './model-picker.component';
 import { EffortPickerComponent } from './effort-picker.component';
 import { CtxMeterComponent } from './ctx-meter.component';
 import type { ResolvedTheme } from './theme';
+import { PaneMenuComponent } from './pane-menu.component';
+import { PickerShortcuts } from './picker-shortcuts.service';
 
 /**
  * One agent's area: status line, then its bg-task panel / subagent panel /
@@ -33,6 +35,7 @@ import type { ResolvedTheme } from './theme';
     ModelPickerComponent,
     EffortPickerComponent,
     CtxMeterComponent,
+    PaneMenuComponent,
   ],
   host: {
     '[class.focused]': 'focused()',
@@ -48,7 +51,9 @@ import type { ResolvedTheme } from './theme';
       @if (agent().kind === 'acp' && agent().acpAgent !== 'cursor') {
         <hmx-bg-tasks-menu [agentId]="agent().id" />
       }
+      <span class="sp"></span>
       <ng-content />
+      <hmx-pane-menu [agent]="agent()" />
     </div>
     @if (bgOpen(); as bt) {
       <div class="pane-body sub-body">
@@ -82,9 +87,9 @@ import type { ResolvedTheme } from './theme';
           @if (hasCtx()) {
             <hmx-ctx-meter [agent]="agent()" />
           }
-          <hmx-model-picker [agent]="agent()" (picked)="pickerDone()" />
+          <hmx-model-picker #modelPicker [agent]="agent()" (picked)="pickerDone()" />
           @if (hasEffort()) {
-            <hmx-effort-picker [agent]="agent()" (picked)="pickerDone()" />
+            <hmx-effort-picker #effortPicker [agent]="agent()" (picked)="pickerDone()" />
           }
         </div>
       </div>
@@ -100,6 +105,7 @@ import type { ResolvedTheme } from './theme';
       }
       .st[data-status='needs_you'] { color: var(--st-needs-you); }
       .st[data-status='stopped'] { color: var(--st-stopped); }
+      .sp { flex: 1; }
       .st-time { font-size: calc(11px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; }
       .pane-body { flex: 1; min-height: 0; padding: 2px 20px 12px 24px; animation: fade-in 160ms var(--ease); }
       .pane-body.footed { padding-bottom: 6px; }
@@ -111,6 +117,22 @@ import type { ResolvedTheme } from './theme';
 export class AgentCellComponent {
   protected readonly bg = inject(BgTasks);
   private readonly pane = viewChild<{ focus(): void }>('pane');
+  private readonly modelPicker = viewChild(ModelPickerComponent);
+  private readonly effortPicker = viewChild(EffortPickerComponent);
+
+  constructor() {
+    // The ⋯ menu's Model / Effort on a Claude Code tab: open this footer's picker (a chat pane opens its own).
+    const shortcuts = inject(PickerShortcuts);
+    let seen = untracked(shortcuts.request)?.seq ?? 0;
+    effect(() => {
+      const r = shortcuts.request();
+      if (!r || r.seq === seen) return;
+      seen = r.seq;
+      if (r.agentId !== untracked(this.agent).id || untracked(this.agent).kind === 'acp') return;
+      const p = r.category === 'model' ? this.modelPicker() : r.category === 'thought_level' ? this.effortPicker() : undefined;
+      if (p && !p.open()) setTimeout(() => p.toggle());
+    });
+  }
 
   readonly agent = input.required<AgentDto>();
   /** Dictation into this tab's terminal (not Claude Code, which has `/voice`). */

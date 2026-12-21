@@ -89,6 +89,15 @@
         ],
         "createdAt": "2026-12-21T14:07:04.486Z",
         "reason": "hmux DESIGN.md type scale is intentionally small and calm (11-13px body/meta, 20 title); mock follows it, same exception as voice layout mock"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "docs/design/agent-more-menu-mock.html"
+        ],
+        "createdAt": "2026-12-21T15:58:19.641Z",
+        "reason": "design system: DESIGN.md type scale sets 11/11.5/12/12.5/13px for meta/control/menu/body; menu mock follows it (same exception as planning-tab mock, bc586bc)"
       }
     ]
   }

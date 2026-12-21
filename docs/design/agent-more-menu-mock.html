@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · ⋯ agent menu for Claude chats and Claude Code tabs (options)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --surface: #141417; --hairline: #1c1c20; --border: #232328; --divider: #26262b;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85; --selected: #1a1a1e; --hover: #141417; --hover-strong: #26262b; --row-active: #1f1f24;
+  --pop-bg: #111113; --danger: #ef6a6f; --st-done: #45c46e; --st-running: #ededef; --brand-claude: #d97757;
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.page { padding: 32px 40px 80px; display: flex; flex-direction: column; gap: 36px; }
+h1 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+h2 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
+.caption { color: var(--text-3); font-size: 12px; margin: 0 0 14px; max-width: 84ch; }
+.caption b { color: var(--text-2); font-weight: 500; }
+.grid { display: flex; gap: 40px; flex-wrap: wrap; align-items: flex-start; }
+.col { display: flex; flex-direction: column; gap: 10px; }
+.label { font-size: 11px; color: var(--text-3); }
+.mono { font-family: var(--font-mono); }
+
+/* Fake pane corner: the ⋯ button anchors the menu. */
+.stage { position: relative; width: 300px; height: 470px; background: var(--pane-bg); border: 1px solid var(--hairline); border-radius: 10px; }
+.stage .more { position: absolute; top: 6px; right: 8px; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; background: var(--hover); color: var(--text); }
+.stage .pop { position: absolute; top: 36px; right: 8px; }
+
+.pop { width: 260px; padding: 4px; background: var(--pop-bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-pop); font-size: 12.5px; }
+.sep { height: 1px; margin: 4px 6px; background: var(--hairline); }
+.head { padding: 6px 8px 3px; font-size: 11px; color: var(--text-3); }
+.mi { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 6px; color: var(--text-2); white-space: nowrap; }
+.mi.on { background: var(--row-active); color: var(--text); }
+.mi.danger { color: var(--danger); }
+.mi.dim { color: var(--text-3); opacity: 0.55; }
+.mi .ic { flex: none; width: 14px; height: 14px; color: var(--text-3); }
+.mi.on .ic { color: var(--text-2); }
+.mi.danger .ic { color: var(--danger); }
+.mi .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mi .k { flex: none; font: 11px var(--font-mono); color: var(--text-3); }
+.mi .v { flex: none; font-size: 11.5px; color: var(--text-3); }
+.mi .chev { flex: none; width: 10px; height: 10px; color: var(--text-3); }
+svg.s { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Account card (A) */
+.acct { display: flex; align-items: center; gap: 10px; padding: 8px; }
+.av { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--hover-strong); color: var(--text-2); font-size: 11px; font-weight: 600; }
+.acct .who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.acct .em { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct .org { font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Account footer (B) */
+.foot { display: flex; align-items: center; gap: 8px; margin-top: 4px; padding: 8px 8px 6px; border-top: 1px solid var(--hairline); }
+.foot .who { flex: 1; min-width: 0; font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.foot .who b { color: var(--text-2); font-weight: 500; }
+.foot .lnk { flex: none; font-size: 11.5px; color: var(--text-2); padding: 2px 6px; border-radius: 5px; }
+.foot .lnk:hover { background: var(--hover-strong); }
+
+/* Agent header (C) */
+.ahead { display: flex; align-items: center; gap: 8px; padding: 8px 8px 6px; }
+.ahead .mark { color: var(--brand-claude); font-size: 13px; }
+.ahead .nm { flex: 1; font-size: 12.5px; font-weight: 500; color: var(--text); }
+.ahead .st { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-3); }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--st-done); }
+.meta { padding: 0 8px 6px; font-size: 11px; color: var(--text-3); display: flex; gap: 6px; overflow: hidden; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div>
+    <h1>⋯ menu for Claude chats and Claude Code tabs</h1>
+    <p class="caption">Today the Claude chat's ⋯ menu is the <b>/ command list restyled</b>: big rows, an account line that wraps to two lines, section headings that read like items, and only three actions. Claude Code (terminal) tabs have <b>no ⋯ at all</b>, only the native right-click menu. Proposal: one hmx menu used by both, from the ⋯ at the pane's top right (and the tab's right-click, so they stay in step). <b>Chat</b> gets Model / Effort / Mode, Reload, Rename, Stop, Remove and the account. <b>Claude Code tab</b> gets the same minus Effort / Mode / Reload (Restart instead); its account rows run <span class="mono">/login</span> and <span class="mono">/logout</span> in the terminal. Rows: 28px, 12.5px, 14px stroke icons in text-3, mono shortcut on the right, hover row-active. Remove is the only danger row.</p>
+  </div>
+  <div class="grid" id="opts"></div>
+</div>
+<script>
+const I = {
+  model: '<path d="M8 1.8 13.5 5v6L8 14.2 2.5 11V5z"/><path d="M2.5 5 8 8.2 13.5 5M8 8.2v6"/>',
+  effort: '<path d="M2.5 13.5V10M6.2 13.5V7.5M9.8 13.5V5M13.5 13.5V2.5"/>',
+  mode: '<rect x="2" y="4.5" width="12" height="7" rx="3.5"/><circle cx="10.5" cy="8" r="1.8"/>',
+  rename: '<path d="M10.5 2.5 13.5 5.5 6 13H3v-3z"/>',
+  reload: '<path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.5v3h-3"/>',
+  stop: '<rect x="3.5" y="3.5" width="9" height="9" rx="2"/>',
+  remove: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>',
+  user: '<circle cx="8" cy="5.5" r="2.7"/><path d="M2.8 13.5c.8-2.4 2.8-3.6 5.2-3.6s4.4 1.2 5.2 3.6"/>',
+  out: '<path d="M6 3H3.5v10H6M10 5l3 3-3 3M13 8H6.5"/>',
+};
+const ic = (n) => `<svg class="ic s" viewBox="0 0 16 16">${I[n]}</svg>`;
+const chev = '<svg class="chev s" viewBox="0 0 10 10"><path d="M3.5 2 6.5 5l-3 3"/></svg>';
+const mi = (icon, t, { k = '', v = '', sub = false, on = false, danger = false, noIcon = false } = {}) =>
+  `<div class="mi${on ? ' on' : ''}${danger ? ' danger' : ''}">${noIcon ? '' : ic(icon)}<span class="t">${t}</span>${v ? `<span class="v">${v}</span>` : ''}${k ? `<span class="k">${k}</span>` : ''}${sub ? chev : ''}</div>`;
+const sep = '<div class="sep"></div>';
+
+const kinds = {
+  chat: { label: 'Claude chat (SDK)', config: true, reload: 'Reload Agent' },
+  term: { label: 'Claude Code tab (terminal)', config: false, reload: 'Restart' },
+};
+
+// A — Account card on top, then grouped actions with icons.
+function optA(kind, hover) {
+  const k = kinds[kind];
+  return `
+  <div class="acct"><span class="av">S</span><span class="who"><span class="em">sam@dodimead.com</span><span class="org">Dodimead Technologies · Max</span></span></div>
+  ${mi('user', 'Switch Account…', { on: hover === 'switch' })}
+  ${mi('out', 'Log Out')}
+  ${sep}
+  ${mi('model', 'Model', { v: 'Opus 5.5', sub: true, on: hover === 'model' })}
+  ${k.config ? mi('effort', 'Effort', { v: 'High', sub: true }) + mi('mode', 'Mode', { v: 'Ask', sub: true }) : ''}
+  ${sep}
+  ${mi('rename', 'Rename…')}
+  ${mi('reload', k.reload)}
+  ${mi('stop', 'Stop', { k: 'Esc' })}
+  ${sep}
+  ${mi('remove', 'Remove Agent', { danger: true, k: '⌘W' })}`;
+}
+
+// B — Agent actions first, account tucked into a quiet footer.
+function optB(kind, hover) {
+  const k = kinds[kind];
+  return `
+  ${mi('model', 'Model', { v: 'Opus 5.5', sub: true, on: hover === 'model' })}
+  ${k.config ? mi('effort', 'Effort', { v: 'High', sub: true }) + mi('mode', 'Mode', { v: 'Ask', sub: true }) : ''}
+  ${sep}
+  ${mi('rename', 'Rename…')}
+  ${mi('reload', k.reload, { on: hover === 'reload' })}
+  ${mi('stop', 'Stop', { k: 'Esc' })}
+  ${mi('remove', 'Remove Agent', { danger: true, k: '⌘W' })}
+  <div class="foot"><span class="who"><b>sam@dodimead.com</b> · Dodimead Technologies</span><span class="lnk">Switch</span><span class="lnk">Log out</span></div>`;
+}
+
+// C — Agent header (name, status, model) then plain text rows, no icons.
+function optC(kind, hover) {
+  const k = kinds[kind];
+  return `
+  <div class="ahead"><span class="mark">✻</span><span class="nm">${kind === 'chat' ? 'Claude' : 'Claude Code'}</span><span class="st"><span class="dot"></span>Done</span></div>
+  <div class="meta"><span>Opus 5.5</span>${k.config ? '<span>·</span><span>High</span><span>·</span><span>Ask</span>' : ''}</div>
+  ${sep}
+  ${mi('', 'Model', { sub: true, noIcon: true, on: hover === 'model' })}
+  ${k.config ? mi('', 'Effort', { sub: true, noIcon: true }) + mi('', 'Mode', { sub: true, noIcon: true }) : ''}
+  ${mi('', 'Rename…', { noIcon: true })}
+  ${mi('', k.reload, { noIcon: true })}
+  ${mi('', 'Stop', { k: 'Esc', noIcon: true })}
+  ${sep}
+  <div class="head">sam@dodimead.com · Dodimead Technologies</div>
+  ${mi('', 'Switch Account…', { noIcon: true })}
+  ${mi('', 'Log Out', { noIcon: true })}
+  ${sep}
+  ${mi('', 'Remove Agent', { danger: true, k: '⌘W', noIcon: true })}`;
+}
+
+const opts = [
+  ['A · Account card on top', 'Who you are first (avatar initial, email, org · plan on two tidy lines, never wrapping), then model settings with current value on the right, then agent actions, Remove last in danger.', optA],
+  ['B · Actions first, account in footer', 'The things you do most (model, restart, stop) lead; account is one quiet footer line with Switch / Log out text buttons. Shortest menu.', optB],
+  ['C · Agent header, text rows', 'Header names the agent with its status dot and current model/effort/mode as meta; rows are text-only like macOS menus. Closest to today, just tidier.', optC],
+];
+const grid = document.getElementById('opts');
+for (const [title, cap, fn] of opts) {
+  const sec = document.createElement('div');
+  sec.innerHTML = `<h2>${title}</h2><p class="caption">${cap}</p><div class="grid">
+    ${['chat', 'term'].map((k) => `<div class="col"><span class="label">${kinds[k].label}</span><div class="stage"><span class="more"><svg width="14" height="14" viewBox="0 0 14 14"><circle cx="2.5" cy="7" r="1.15" fill="currentColor"/><circle cx="7" cy="7" r="1.15" fill="currentColor"/><circle cx="11.5" cy="7" r="1.15" fill="currentColor"/></svg></span><div class="pop">${fn(k, 'model')}</div></div></div>`).join('')}
+  </div>`;
+  grid.appendChild(sec);
+}
+</script>
+</body>
+</html>

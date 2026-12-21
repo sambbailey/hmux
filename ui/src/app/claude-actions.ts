@@ -13,7 +13,7 @@ export interface ClaudeAction {
   enabled: (auth: AuthStatus | null) => boolean;
 }
 
-/** Actions hmux owns, shown in the `⋯` menu and, where `slash` is set, the `/` menu. */
+/** Actions hmux owns; those with `slash` are in the `/` menu (the pane's ⋯ menu has its own rows). */
 export const CLAUDE_ACTIONS: ClaudeAction[] = [
   {
     id: 'login',
@@ -39,32 +39,6 @@ export const CLAUDE_ACTIONS: ClaudeAction[] = [
     enabled: () => true,
   },
 ];
-
-export function accountLine(auth: AuthStatus | null): string {
-  if (!auth) return 'Checking account…';
-  if (!auth.loggedIn) return 'Not logged in';
-  const parts = [auth.email, auth.orgName ?? auth.plan].filter((p): p is string => !!p);
-  return parts.length ? parts.join(' · ') : 'Logged in';
-}
-
-export function actionsMenu(auth: AuthStatus | null): MenuSection[] {
-  const row = (a: ClaudeAction): MenuRow => ({
-    id: `action:${a.id}`,
-    label: a.label(auth),
-    enabled: a.enabled(auth),
-  });
-  return [
-    {
-      heading: 'Account',
-      note: accountLine(auth),
-      rows: CLAUDE_ACTIONS.filter((a) => a.section === 'Account').map(row),
-    },
-    {
-      heading: 'Agent',
-      rows: CLAUDE_ACTIONS.filter((a) => a.section === 'Agent').map(row),
-    },
-  ];
-}
 
 /** Prefix matches first, then substring matches; source order within each. */
 function rankRows(items: { name: string; row: MenuRow }[], query: string): MenuRow[] {

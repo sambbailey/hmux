@@ -25,7 +25,7 @@ import { BoardConfirmCardComponent } from './board/board-confirm-card.component'
 import { BoardConfirmService } from './board/board-confirm.service';
 import { AgentAskService } from './board/agent-ask.service';
 import { NeedsYouComponent } from './board/needs-you.component';
-import { ClaudeActionId, actionsMenu, lockAccountRows, slashMenu } from './claude-actions';
+import { ClaudeActionId, lockAccountRows, slashMenu } from './claude-actions';
 import { ChatFooterComponent } from './chat-footer.component';
 import { PickerCategory } from './picker-cycle';
 import { PickerShortcuts } from './picker-shortcuts.service';
@@ -80,27 +80,8 @@ export class ChatDrafts {
   host: { '(window:focus)': 'checkCursorLogin()', '(keydown)': 'onPaneKey($event)' },
   imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, BoardConfirmCardComponent, NeedsYouComponent],
   template: `
-    @if (!cursor() && !embedded()) {
-    <button
-      #moreBtn
-      type="button"
-      class="more"
-      aria-label="More actions"
-      aria-haspopup="listbox"
-      [attr.aria-expanded]="actionsOpen()"
-      title="More actions"
-      (click)="toggleActions()"
-    >
-      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="2.5" cy="7" r="1.15" fill="currentColor"/><circle cx="7" cy="7" r="1.15" fill="currentColor"/><circle cx="11.5" cy="7" r="1.15" fill="currentColor"/></svg>
-    </button>
-    }
     @if (hasTeammates()) {
       <hmx-tasks-toggle [agentId]="agent().id" />
-    }
-    @if (actionsOpen()) {
-      <div #actionsPop class="actions-pop">
-        <hmx-command-menu #amenu [sections]="actionSections()" ariaLabel="Claude actions" listId="hmx-actions-list" (picked)="onActionPick($event)" (closed)="closeActions(true)" />
-      </div>
     }
     @if (agent().parentId) {
       <div class="sub-head">From {{ leadName() ?? 'Claude' }} · {{ agent().name }}</div>
@@ -312,10 +293,7 @@ export class ChatDrafts {
   styles: `
     /* A size container, so the expanded message box can take at most half of this pane (cqh), not of the window. */
     :host { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--pane-bg); position: relative; container-type: size; }
-    .more { position: absolute; top: 6px; right: 8px; z-index: 6; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
-    .more:hover, .more[aria-expanded='true'] { background: var(--hover); color: var(--text); }
     .sub-head { flex: none; padding: 8px 56px 0 0; text-align: center; color: var(--text-3); font-size: 11.5px; }
-    .actions-pop { position: absolute; top: 36px; right: 8px; z-index: 7; width: 260px; }
     /* The tab body already insets 24px left / 20px right, like a terminal. */
     .body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 28px; outline: none; display: flex; flex-direction: column; }
     /* One centred column, nearly the full width like Claude Code; capped only on very wide windows. */
@@ -566,12 +544,7 @@ export class ChatPaneComponent implements OnInit {
   protected readonly who = computed(() => (this.cursor() ? 'Cursor' : 'Claude'));
   protected readonly slashSections = computed(() => (this.cursor() ? [] : lockAccountRows(slashMenu(this.slashQuery() ?? '', this.auth(), this.adapterCommands()), this.acting() !== null)));
   protected readonly menu = viewChild<CommandMenuComponent>('menu');
-  protected readonly actionsOpen = signal(false);
-  protected readonly actionSections = computed(() => lockAccountRows(actionsMenu(this.auth()), this.acting() !== null));
-  private readonly amenu = viewChild<CommandMenuComponent>('amenu');
   private readonly footer = viewChild(ChatFooterComponent);
-  private readonly moreBtn = viewChild<ElementRef<HTMLElement>>('moreBtn');
-  private readonly actionsPop = viewChild<ElementRef<HTMLElement>>('actionsPop');
   protected readonly notice = computed<{ kind: 'login' | 'install' | 'crashed' | 'action'; title: string; text: string; detail?: string } | null>(() => {
     const s = this.state();
     const note = this.actionNote();
@@ -712,22 +685,6 @@ export class ChatPaneComponent implements OnInit {
     // Fresh account line whenever the menu opens.
     effect(() => {
       if (this.menuShown()) untracked(() => this.refreshAuth());
-    });
-    // Focus the ⋯ menu when it opens.
-    effect(() => {
-      const m = this.amenu();
-      if (m) untracked(() => m.focus());
-    });
-    // Outside click closes the ⋯ menu.
-    effect((onCleanup) => {
-      if (!this.actionsOpen()) return;
-      const h = (e: Event) => {
-        const t = e.target as Node | null;
-        if (t && (this.moreBtn()?.nativeElement.contains(t) || this.actionsPop()?.nativeElement.contains(t))) return;
-        this.closeActions(false);
-      };
-      document.addEventListener('pointerdown', h, true);
-      onCleanup(() => document.removeEventListener('pointerdown', h, true));
     });
     // Tick the elapsed time while a turn runs.
     effect((onCleanup) => {
@@ -947,25 +904,6 @@ export class ChatPaneComponent implements OnInit {
       .catch(() => {});
   }
 
-  protected toggleActions(): void {
-    if (this.actionsOpen()) {
-      this.closeActions(true);
-      return;
-    }
-    this.refreshAuth();
-    this.actionsOpen.set(true);
-  }
-
-  protected closeActions(refocus: boolean): void {
-    this.actionsOpen.set(false);
-    if (refocus) this.moreBtn()?.nativeElement.focus({ preventScroll: true });
-  }
-
-  protected onActionPick(id: string): void {
-    this.closeActions(true);
-    void this.runAction(id.slice('action:'.length) as ClaudeActionId);
-  }
-
   protected onPick(id: string): void {
     if (id.startsWith('action:')) {
       this.setDraft('');
@@ -989,7 +927,7 @@ export class ChatPaneComponent implements OnInit {
     this.resize();
   }
 
-  /** Run a Claude account/agent action (from the `/` menu or the `⋯` menu). */
+  /** Run a Claude account/agent action from the `/` menu. */
   protected async runAction(id: ClaudeActionId): Promise<void> {
     const verb = { login: 'log in', logout: 'log out', reload: 'reload' }[id];
     if (this.acting() !== null) return;
@@ -1021,7 +959,7 @@ export class ChatPaneComponent implements OnInit {
   /** ⌥E cycles effort, ⌥P / ⌥M open the Model / Mode picker, anywhere in the pane. Matched by `code`: on macOS ⌥P types π. */
   protected onPaneKey(e: KeyboardEvent): void {
     if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing || e.defaultPrevented) return;
-    if (this.menuShown() || this.actionsOpen()) return;
+    if (this.menuShown()) return;
     if ((e.target as Element | null)?.closest?.('[role=listbox]')) return;
     const act = { KeyE: () => this.footer()?.cycle('thought_level'), KeyP: () => this.openPicker('model'), KeyM: () => this.openPicker('mode') }[e.code];
     if (!act) return;
