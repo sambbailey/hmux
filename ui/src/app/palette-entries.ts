@@ -1,13 +1,15 @@
 import { AgentDto, CommandsDto, NewAgentKind, WorkspaceDto } from './api.service';
 import { PaletteEntry } from './command-palette.component';
 import { tildePath } from './paths';
-import { initials, tileColour } from './rail';
+import { initials, isBusy, tileColour } from './rail';
 
 /** What the palette lists, as the window has it now. */
 export interface PaletteState {
   /** The project on screen: its agents come first. */
   current: WorkspaceDto | null;
   workspaces: WorkspaceDto[];
+  /** Clock for "finished long ago" (defaults to now). */
+  now?: number;
   /** An agent's status in words (with its running time). */
   status: (a: AgentDto) => string;
   /** Why a needs-you agent is waiting ("Needs permission: Bash"), when known. */
@@ -65,7 +67,8 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
       run: () => run.focusAgent(a.id),
     };
   };
-  const isActive = (a: AgentDto) => a.status in ACTIVE_RANK;
+  const now = s.now ?? Date.now();
+  const isActive = (a: AgentDto) => a.status in ACTIVE_RANK && isBusy(a, now);
   // Every project's tabs that need you, just finished or are running; newest change first within each.
   const active: PaletteEntry[] = all
     .filter(({ a }) => isActive(a))

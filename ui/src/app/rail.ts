@@ -2,6 +2,15 @@ import { AgentDto } from './api.service';
 
 export type RailState = 'needs_you' | 'done' | 'working' | 'quiet';
 
+/** A finished tab nobody opened counts as "just finished" for this long; after that it is quiet, not Active. */
+export const DONE_FRESH_MS = 60 * 60_000;
+
+/** Whether an agent has recent activity: needs you, running, or finished within DONE_FRESH_MS (unknown time counts as fresh). */
+export function isBusy(a: AgentDto, now: number): boolean {
+  if (a.status === 'needs_you' || a.status === 'running') return true;
+  return a.status === 'done' && (a.statusChangedMs == null || now - a.statusChangedMs < DONE_FRESH_MS);
+}
+
 /** Tile state for a workspace: needs_you > done > working > quiet. */
 export function railState(agents: AgentDto[]): { state: RailState; needsCount: number } {
   const needsCount = agents.filter((a) => a.status === 'needs_you').length;

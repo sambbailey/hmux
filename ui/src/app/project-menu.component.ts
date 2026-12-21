@@ -12,8 +12,9 @@ import {
 } from '@angular/core';
 import { WorkspaceDto } from './api.service';
 import { ConnState } from './transport';
-import { initials, railState, tileColour } from './rail';
+import { initials, isBusy, railState, tileColour } from './rail';
 import { tildePath } from './paths';
+import { ago } from './notifications.service';
 
 /** A remote as the menu shows it: a section header over its workspaces and an "Add project on" row. */
 export interface RemoteChip {
@@ -27,16 +28,23 @@ interface Row {
   /** Git repo (board and git panel) vs plain folder; null when the backend did not say. */
   repo: boolean | null;
   home: boolean;
-  /** Section header when this row opens a machine's group; null otherwise or with no remotes. */
+  /** Section header this row opens (Active, Projects or a machine); null otherwise. */
   group: { name: string; state: ConnState | null } | null;
   initials: string;
   colour: string;
   state: ReturnType<typeof railState>['state'];
   needs: number;
+  /** Status in words for an active project ("2 need you", "Done · 2m ago", "Running"); null when quiet. */
+  words: string | null;
   path: string;
   hint: string | null;
   label: string;
 }
+
+/** ⌘K's Active order: needs you, then just finished, then running. */
+const RANK: Record<string, number> = { needs_you: 0, done: 1, working: 2, quiet: 3 };
+/** The agent status behind each rail state, for "newest change first". */
+const RANK_STATUS: Record<string, string> = { needs_you: 'needs_you', done: 'done', working: 'running', quiet: '' };
 
 /**
  * Title-bar project switcher: the current project's name and a chevron;
@@ -79,10 +87,10 @@ interface Row {
         [attr.aria-activedescendant]="'pm-opt-' + active()"
         (keydown)="onKeydown($event)"
       >
-        <div class="head">Projects</div>
+        @if (!rows()[0]?.group) { <div class="head">Projects</div> }
         @for (r of rows(); track r.ws.id; let i = $index) {
           @if (r.group; as g) {
-            <div class="head ghead" role="presentation">
+            <div class="head" [class.ghead]="!!g.state || g.name !== 'Active'" role="presentation">
               @if (g.state) { <span class="hmx-conn-dot" [attr.data-state]="g.state" [title]="g.name + ' is ' + g.state"></span> }
               {{ g.name }}
             </div>
@@ -106,11 +114,9 @@ interface Row {
               <span class="tile" [style.--tint]="r.colour" aria-hidden="true">{{ r.initials }}</span>
             }
             <span class="text">
-              <span class="name">
-                {{ r.ws.name }}
-                @if (r.ws.id === selectedId()) {
-                  <svg class="mark" aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
-                }
+              <span class="title">
+                <span class="name">{{ r.ws.name }}</span>
+                @if (r.ws.id === selectedId()) { <span class="cur">current</span> }
               </span>
               <span class="path">
                 <span class="ptext mono">{{ r.path }}</span>
@@ -124,15 +130,15 @@ interface Row {
                 }
               </span>
             </span>
-            <span class="status" aria-hidden="true">
-              @switch (r.state) {
-                @case ('needs_you') { <span class="badge">{{ r.needs }}</span> }
-                @case ('done') {
-                  <svg class="done" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
+            @if (r.words) {
+              <span class="status" [class.needs]="r.state === 'needs_you'" aria-hidden="true">
+                @switch (r.state) {
+                  @case ('done') { <span class="sdot done"></span> }
+                  @case ('working') { <span class="sdot working pulse"></span> }
                 }
-                @case ('working') { <span class="working pulse"></span> }
-              }
-            </span>
+                {{ r.words }}
+              </span>
+            }
             @if (r.hint) {
               <span class="hint mono" aria-hidden="true">{{ r.hint }}</span>
             }
@@ -147,7 +153,7 @@ interface Row {
               <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
             </button>
           </div>
-          @if (r.home && !grouped() && i < rows().length - 1) {
+          @if (r.home && !grouped() && i < rows().length - 1 && !rows()[i + 1].group) {
             <div class="sep home-sep" role="presentation"></div>
           }
         }
@@ -217,20 +223,19 @@ interface Row {
     .tile.home { --tint: var(--ident-home); }
     .tile.plus { --tint: var(--text-3); color: var(--text-2); background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
     .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-    .name { display: flex; align-items: center; gap: 6px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+    .name { min-width: 0; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .row.active .name { color: var(--text); }
-    .mark { flex: none; color: var(--text-2); }
+    .cur { flex: none; font-size: calc(11px * var(--text-scale, 1)); font-weight: 400; color: var(--text-3); }
     .path { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
     .ptext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .kind { flex: none; }
     .ghead { display: flex; align-items: center; gap: 6px; padding: 10px 10px 4px; }
-    .status { flex: none; display: flex; align-items: center; }
-    .badge {
-      min-width: 16px; min-height: 16px; padding: 0 5px; box-sizing: border-box; border-radius: 999px;
-      background: var(--st-needs-you); color: var(--on-needs-you); font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; line-height: calc(16px * var(--text-scale, 1)); text-align: center;
-    }
-    .done { color: var(--st-done); }
-    .working { width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
+    .status { flex: none; display: flex; align-items: center; gap: 6px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; }
+    .status.needs { color: var(--st-needs-you); }
+    .sdot { width: 6px; height: 6px; border-radius: 50%; }
+    .done { background: var(--st-done); }
+    .working { background: var(--st-running); }
     .pulse { animation: pulse 1.8s ease-in-out infinite; }
     @keyframes pulse { 50% { opacity: 0.3; } }
     .hint { flex: none; width: 22px; text-align: right; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
@@ -259,6 +264,8 @@ export class ProjectMenuComponent {
   readonly open = signal(false);
   /** Keyboard/hover row: 0..n-1 projects, n = "Add project…". */
   readonly active = signal(0);
+  /** Clock for "Done · 2m ago", set each time the menu opens. */
+  private readonly now = signal(Date.now());
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly panelRef = viewChild<ElementRef<HTMLElement>>('panel');
@@ -299,7 +306,11 @@ export class ProjectMenuComponent {
     this.workspaces().some((w) => w.connectionId && this.remotes().some((r) => r.id === w.connectionId)),
   );
 
-  /** Projects grouped by machine: this computer first, then each remote in order. ⌥⌘N hints keep the workspace order. */
+  /**
+   * Projects with tabs that need you, just finished or are running come first under Active, as in ⌘K
+   * (needs you, then done, then running; newest change first). The rest follow grouped by machine:
+   * this computer first, then each remote in order. ⌥⌘N hints keep the workspace order.
+   */
   protected readonly rows = computed<Row[]>(() => {
     const remotes = this.remotes();
     const machine = (ws: WorkspaceDto): number => {
@@ -307,26 +318,48 @@ export class ProjectMenuComponent {
       return k < 0 ? 0 : k + 1;
     };
     const grouped = this.grouped();
-    const items = this.workspaces()
-      .map((ws, i) => ({ ws, i, m: machine(ws) }))
-      .sort((a, b) => a.m - b.m);
-    return items.map(({ ws, i, m }, k) => {
-      const { state, needsCount } = railState(ws.agents);
+    const now = this.now();
+    const all = this.workspaces().map((ws, i) => {
+      const { state, needsCount } = railState(ws.agents.filter((a) => isBusy(a, now)));
+      const status = RANK_STATUS[state];
+      const changed = Math.max(0, ...ws.agents.filter((a) => a.status === status).map((a) => a.statusChangedMs ?? 0));
+      return { ws, i, m: machine(ws), state, needsCount, changed };
+    });
+    const active = all
+      .filter((x) => x.state !== 'quiet')
+      .sort((a, b) => RANK[a.state] - RANK[b.state] || b.changed - a.changed);
+    const rest = all.filter((x) => x.state === 'quiet').sort((a, b) => a.m - b.m);
+    const items = [...active, ...rest];
+    return items.map(({ ws, i, m, state, needsCount, changed }, k) => {
       const desc =
         state === 'needs_you' ? `${needsCount} need you` : state === 'quiet' ? 'quiet' : state;
       const rc = m > 0 ? remotes[m - 1] : null;
+      const r = k - active.length;
+      const group =
+        k === 0 && active.length
+          ? { name: 'Active', state: null }
+          : r >= 0 && grouped && (r === 0 || rest[r - 1].m !== m)
+            ? { name: rc ? rc.name : 'This computer', state: rc ? rc.state : null }
+            : r === 0 && active.length
+              ? { name: 'Projects', state: null }
+              : null;
+      let words: string | null = null;
+      if (state === 'needs_you') words = `${needsCount} ${needsCount === 1 ? 'needs' : 'need'} you`;
+      else if (state === 'working') words = 'Running';
+      else if (state === 'done') {
+        const t = changed ? ago(changed, now) : null;
+        words = t ? `Done · ${t === 'now' ? 'just now' : `${t} ago`}` : 'Done';
+      }
       return {
         ws,
         repo: ws.isRepo ?? null,
         home: !!ws.isHome,
-        group:
-          grouped && (k === 0 || items[k - 1].m !== m)
-            ? { name: rc ? rc.name : 'This computer', state: rc ? rc.state : null }
-            : null,
+        group,
         initials: initials(ws.name),
         colour: tileColour(ws.id),
         state,
         needs: needsCount,
+        words,
         path: tildePath(ws.path),
         hint: i < 9 ? `⌥⌘${i + 1}` : null,
         label: `${ws.name}, ${desc}`,
@@ -351,7 +384,10 @@ export class ProjectMenuComponent {
   }
 
   show(): void {
-    const i = this.workspaces().findIndex((w) => w.id === this.selectedId());
+    this.now.set(Date.now());
+    // With active projects the most urgent is first; otherwise start on the current one.
+    const rows = this.rows();
+    const i = rows[0]?.state !== 'quiet' ? 0 : rows.findIndex((r) => r.ws.id === this.selectedId());
     this.active.set(Math.max(0, i));
     this.open.set(true);
   }

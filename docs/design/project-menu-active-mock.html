@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · project menu, active projects first (options)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --surface: #141417; --hairline: #1c1c20; --border: #232328;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85; --selected: #1a1a1e; --hover-strong: #26262b;
+  --st-running: #ededef; --st-needs-you: #f5a524; --st-done: #45c46e; --st-idle: #4a4a52; --on-needs-you: #0a0a0b;
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.page { padding: 32px 40px 80px; display: flex; flex-direction: column; gap: 32px; }
+h1 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.caption { color: var(--text-3); font-size: 12px; margin: 0 0 14px; max-width: 80ch; }
+.caption b { color: var(--text-2); font-weight: 500; }
+.grid { display: flex; gap: 40px; flex-wrap: wrap; align-items: flex-start; }
+.mono { font-family: var(--font-mono); }
+
+.panel { width: 360px; padding: 6px; background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-pop); }
+.head { padding: 6px 10px; font-size: 11px; font-weight: 500; color: var(--text-3); }
+.head.g { padding-top: 10px; }
+.row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 8px; border-radius: 8px; color: var(--text-2); }
+.row.active { background: var(--selected); color: var(--text); }
+.row.current .name { color: var(--text); }
+.tile { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; font-size: 11px; font-weight: 600;
+  background: color-mix(in srgb, var(--tint) 13%, var(--sidebar-bg)); color: var(--tint); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 18%, transparent); }
+.text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.name { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; white-space: nowrap; }
+.sub { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub.needs { color: var(--st-needs-you); }
+.cur { font-size: 11px; font-weight: 400; color: var(--text-3); }
+.status { flex: none; display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-3); }
+.status.needs { color: var(--st-needs-you); }
+.badge { min-width: 16px; height: 16px; padding: 0 5px; border-radius: 999px; background: var(--st-needs-you); color: var(--on-needs-you); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center; }
+.dot { width: 6px; height: 6px; border-radius: 50%; }
+.dot.done { background: var(--st-done); } .dot.run { background: var(--st-running); }
+.hint { flex: none; width: 26px; text-align: right; font-size: 11px; color: var(--text-3); font-family: var(--font-mono); }
+.sep { height: 1px; margin: 6px 4px; background: var(--hairline); }
+</style>
+</head>
+<body>
+<div class="page">
+  <div>
+    <h1>Project menu: active projects first, like ⌘K</h1>
+    <p class="caption">Today every project keeps a fixed order and a project with an unseen finished tab shows a bare green ✓ until you open that tab (agmen nearly always has one). The current project also gets a grey ✓ by its name, so agmen shows two. Proposal: projects with tabs that <b>need you</b>, <b>just finished</b> or are <b>running</b> come first, in ⌘K's order (needs you → done → running, newest change first), and say what's going on in words. <b>⌥⌘N keeps its fixed number</b> per project in every option, so muscle memory survives the reordering. Current project: name in <b>text</b> + "current", no ✓.</p>
+  </div>
+  <div class="grid" id="opts"></div>
+</div>
+<script>
+const P = {
+  re:  { n: 'Remux', i: 'Re', c: '#7aa2f7', path: '~/Developer/Remux', k: 2 },
+  ag:  { n: 'agmen', i: 'Ag', c: '#9ece6a', path: '~/Development/agmen', k: 3 },
+  nd:  { n: 'new-dawn', i: 'Ne', c: '#bb9af7', path: '~/Development/new-dawn', k: 4 },
+  ci:  { n: 'citadel', i: 'Ci', c: '#7dcfff', path: '~/Development/citadel', k: 5 },
+  ow:  { n: 'owt', i: 'Ow', c: '#e0af68', path: '~/Development/owt', k: 6 },
+  bw:  { n: 'bailey-wedding', i: 'Ba', c: '#f7768e', path: '~/Development/bailey-wedding', k: 7 },
+  bu:  { n: 'bulwark', i: 'Bu', c: '#c0a36e', path: '~/Development/bulwark', k: 8 },
+};
+// Active state per project (as ⌘K would rank it).
+const ACT = [
+  { p: 'ci', st: 'needs', count: 1, why: 'release notes · Needs permission: Bash', short: '1 needs you' },
+  { p: 'ag', st: 'done', why: 'flaky e2e · Done 2m ago', short: 'Done · 2m ago', current: true },
+  { p: 're', st: 'run', why: 'sync-retry · Running 4:12', short: 'Running' },
+];
+const REST = ['nd', 'ow', 'bw', 'bu'];
+
+const status = (a, mode) => {
+  if (a.st === 'needs') return mode === 'words' ? `<span class="status needs">${a.short}</span>` : `<span class="status"><span class="badge">${a.count}</span></span>`;
+  const d = `<span class="dot ${a.st === 'done' ? 'done' : 'run'}"></span>`;
+  return mode === 'words' ? `<span class="status">${d}${a.short}</span>` : `<span class="status">${d}</span>`;
+};
+const row = (key, { a, sub, mode, active } = {}) => {
+  const p = P[key];
+  const s = sub === 'why' && a ? `<span class="sub${a.st === 'needs' ? ' needs' : ''}">${a.why}</span>` : `<span class="sub mono">${p.path}</span>`;
+  const cur = a?.current || (!a && key === 'ag');
+  return `<div class="row${active ? ' active' : ''}${cur ? ' current' : ''}"><span class="tile" style="--tint:${p.c}">${p.i}</span><span class="text"><span class="name">${p.n}${cur ? '<span class="cur">current</span>' : ''}</span>${s}</span>${a ? status(a, mode) : ''}<span class="hint">⌥⌘${p.k}</span></div>`;
+};
+const panel = (body) => `<div class="panel">${body}</div>`;
+
+const A = panel(
+  `<div class="head">Active</div>` + ACT.map((a, i) => row(a.p, { a, mode: 'words', active: i === 0 })).join('') +
+  `<div class="head g">Projects</div>` + REST.map((k) => row(k)).join('')
+);
+const B = panel(
+  `<div class="head">Active</div>` + ACT.map((a, i) => row(a.p, { a, sub: 'why', mode: 'icon', active: i === 0 })).join('') +
+  `<div class="head g">Projects</div>` + REST.map((k) => row(k)).join('')
+);
+const C = panel(
+  `<div class="head">Projects</div>` + ACT.map((a, i) => row(a.p, { a, mode: 'words', active: i === 0 })).join('') +
+  `<div class="sep"></div>` + REST.map((k) => row(k)).join('')
+);
+
+const OPTS = [
+  ['A · "Active" group, status in words', 'Active projects on top under their own heading; the right side says "1 needs you", "Done · 2m ago", "Running" instead of a bare ✓ or dot. Path line unchanged. Everything else under Projects in today\'s order.', A],
+  ['B · "Active" group, the tab in the path line', 'Same grouping, but an active project swaps its path for the most urgent tab and why ("release notes · Needs permission: Bash"), mirroring ⌘K\'s hint. Right side keeps the compact badge/dot.', B],
+  ['C · No heading, just sorted', 'One list as today; active projects float to the top with status in words, a hairline before the quiet ones. Smallest change.', C],
+];
+document.getElementById('opts').innerHTML = OPTS.map(([t, n, p]) => `<section style="width:360px"><h2>${t}</h2><p class="caption">${n}</p>${p}</section>`).join('');
+</script>
+</body>
+</html>

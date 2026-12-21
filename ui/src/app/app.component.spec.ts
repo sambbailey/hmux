@@ -3676,6 +3676,9 @@ describe('AppComponent', () => {
     });
 
     it('cmd_k_toggles_the_palette_and_its_items_cover_agents_projects_actions', async () => {
+      // The done tab finished a minute ago, so it is still Active.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(1_060_000);
       setup(multi);
       const f = await render();
       const ev = press({ code: 'KeyK', key: 'k', metaKey: true });
@@ -3691,6 +3694,7 @@ describe('AppComponent', () => {
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);
       await settle(f);
       expect(el(f).querySelector('hmx-command-palette')).toBeNull();
+      vi.useRealTimers();
     });
 
     it('created_opens_ticket_tab_with_plan', async () => {
@@ -3800,6 +3804,27 @@ describe('AppComponent', () => {
         await flush(f);
         expect(el(f).querySelector('hmx-git-view hmx-confirm-dialog')).toBeNull();
         expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
+      });
+
+      it('side_pane_icon_shows_the_changed_file_count_and_follows_agent_status', async () => {
+        const api = gitApi(repoStatus);
+        setup(multi, api);
+        const f = await render();
+        await flush(f);
+        const btn = () => el(f).querySelector<HTMLButtonElement>('.chrome button.pane-btn')!;
+        expect(btn().querySelector('.hmx-count-badge')!.textContent!.trim()).toBe('1');
+        expect(btn().title).toBe('Git side pane (⇧⌘G) · 1 changed file');
+        expect(btn().getAttribute('aria-label')).toBe('Git side pane, 1 changed file');
+        // An agent changing status re-reads git at once; a clean tree drops the badge.
+        api.gitStatus.mockImplementation(async () => ({ ...repoStatus, files: [] }));
+        const store = TestBed.inject(WorkspaceStore) as any;
+        store.liveStatus.set('a1', { status: 'done', statusChangedMs: 2_000_000, seq: store.seq + 1 });
+        (f.componentInstance as any).applyState({ workspaces: f.componentInstance.workspaces() }, store.seq);
+        await settle(f);
+        await flush(f);
+        f.detectChanges();
+        expect(btn().querySelector('.hmx-count-badge')).toBeNull();
+        expect(btn().title).toBe('Git side pane (⇧⌘G)');
       });
 
       it('pill_opens_the_git_view_and_escape_closes_it', async () => {
