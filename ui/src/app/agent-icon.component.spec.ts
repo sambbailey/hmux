@@ -57,6 +57,16 @@ describe('AgentIconComponent', () => {
     expect(shellRunningClaude.querySelector('.ic-term')).not.toBeNull();
   });
 
+  it('planner_tab_wears_plan_badge_not_terminal_mark', () => {
+    const f = TestBed.createComponent(Host);
+    f.componentInstance.agent = { id: 'p', name: 'Planning', status: 'idle', kind: 'acp', planOf: 'T-1' };
+    f.detectChanges();
+    const el = f.nativeElement as HTMLElement;
+    expect(el.querySelector('svg.ic-claude')).not.toBeNull();
+    expect(el.querySelector('.ic-plan')).not.toBeNull();
+    expect(el.querySelector('.ic-term')).toBeNull();
+  });
+
   it('cursor_tab_wears_the_cursor_icon_not_the_claude_logo', () => {
     const f = TestBed.createComponent(Host);
     f.componentInstance.agent = { id: 'c', name: 'Cursor', status: 'idle', kind: 'acp', acpAgent: 'cursor' };

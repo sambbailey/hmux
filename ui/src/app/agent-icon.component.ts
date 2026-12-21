@@ -29,7 +29,9 @@ import { BRAND_ICONS } from './brand-icons';
           <path [attr.d]="claudePath" fill="currentColor"/>
         </svg>
       }
-      @if (kind() === 'claude') {
+      @if (agent().planOf) {
+        <span class="ic-plan" aria-hidden="true"><svg width="6" height="6" viewBox="0 0 6 6"><path d="M1 1.5h4M1 3h4M1 4.5h2.5" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg></span>
+      } @else if (kind() === 'claude') {
         <span class="ic-term" aria-hidden="true"><svg width="6" height="6" viewBox="0 0 6 6"><path d="M1 1.2 2.6 3 1 4.8M3.4 5h1.8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       }
       @if (dot(); as d) {
@@ -51,11 +53,12 @@ import { BRAND_ICONS } from './brand-icons';
     }
     /* Claude Code (the CLI in a terminal) wears a small >_ badge on the
        logo's top-left; hmux's own Claude tab has the plain logo. */
-    .ic-term {
+    /* A ticket's planning chat wears three short "plan lines" in the same slot. */
+    .ic-term, .ic-plan {
       position: absolute; left: -3px; top: -3px; display: grid; place-items: center; width: 8px; height: 8px;
       border-radius: 2.5px; background: var(--icon-cut, var(--pane-bg)); color: var(--text-2);
     }
-    .ic-term svg { display: block; }
+    .ic-term svg, .ic-plan svg { display: block; }
     .dot[data-dot='running'] { background: var(--st-running); }
     .dot[data-dot='done'] { background: var(--st-done); }
     .dot[data-dot='needs_you'] {
