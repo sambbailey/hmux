@@ -8,10 +8,10 @@ import { BRAND_ICONS } from './brand-icons';
  * >_) with a status dot on its corner,
  * cut out of whatever surface it sits on (`--icon-cut`, default the pane).
  *
- * Dots: running pulses white, needs-you is amber with a soft ring, idle is
- * a subtle grey, stopped red, a live shell a hollow ring (a shell running
- * Claude Code gets Claude's icon and dots, see `effectiveKind`). Done has no dot:
- * the tab shows a green check instead. While its pane connects the dot flashes.
+ * Dots: running pulses white, needs-you is amber with a soft ring, done is
+ * green, idle a subtle grey, stopped red, a live shell a hollow ring (a shell
+ * running Claude Code gets Claude's icon and dots, see `effectiveKind`). While
+ * its pane connects the dot flashes.
  */
 @Component({
   selector: 'hmx-agent-icon',
@@ -57,6 +57,7 @@ import { BRAND_ICONS } from './brand-icons';
     }
     .ic-term svg { display: block; }
     .dot[data-dot='running'] { background: var(--st-running); }
+    .dot[data-dot='done'] { background: var(--st-done); }
     .dot[data-dot='needs_you'] {
       background: var(--st-needs-you);
       box-shadow: 0 0 0 2px var(--icon-cut, var(--pane-bg)), 0 0 0 4px color-mix(in srgb, var(--st-needs-you) 22%, transparent);
@@ -81,11 +82,10 @@ export class AgentIconComponent {
   /** Presented kind: a Terminal running Claude shows the Claude icon. */
   protected readonly kind = computed(() => effectiveKind(this.agent()));
 
-  protected readonly dot = computed<string | null>(() => {
+  protected readonly dot = computed<string>(() => {
     const a = this.agent();
     if (a.status === 'stopped') return 'stopped';
     if (this.kind() === 'shell') return 'shell';
-    if (a.status === 'done') return null;
-    return ['running', 'needs_you', 'idle'].includes(a.status) ? a.status : 'idle';
+    return ['running', 'needs_you', 'done', 'idle'].includes(a.status) ? a.status : 'idle';
   });
 }

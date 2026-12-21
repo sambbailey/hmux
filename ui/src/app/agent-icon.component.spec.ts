@@ -29,6 +29,12 @@ describe('AgentIconComponent', () => {
     expect(dot({ agent: { id: 'a', name: 'n', status: 'needs_you' }, connecting: true })!.classList.contains('pulse')).toBe(true);
   });
 
+  it('a finished tab wears a still green done dot', () => {
+    const d = dot({ agent: { id: 'a', name: 'n', status: 'done' }, connecting: false })!;
+    expect(d.getAttribute('data-dot')).toBe('done');
+    expect(d.classList.contains('pulse')).toBe(false);
+  });
+
   it('a running dot still pulses on its own', () => {
     expect(dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false })!.classList.contains('pulse')).toBe(true);
   });

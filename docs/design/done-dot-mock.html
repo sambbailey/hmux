@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · Done as a green dot (options)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). */
+:root {
+  --pane-bg: #0a0a0b; --nav-bg: #0c0c0e; --sidebar-bg: #0f0f11; --surface: #141417; --hairline: #1c1c20; --border: #232328;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85; --hover: #141417; --selected: #1a1a1e;
+  --st-running: #ededef; --st-needs-you: #f5a524; --st-done: #45c46e; --st-idle: #4a4a52; --st-stopped: #ef6a6f;
+  --brand-claude: #c96f50; --focus-border: #5a5a63;
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.page { padding: 32px 40px 80px; display: flex; flex-direction: column; gap: 40px; max-width: 1100px; }
+h1 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.caption { color: var(--text-3); font-size: 12px; margin: 0 0 12px; max-width: 76ch; }
+.caption b { color: var(--text-2); font-weight: 500; }
+.frame { border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+.strip { display: flex; gap: 2px; padding: 6px 8px; background: var(--nav-bg); border-bottom: 1px solid var(--hairline); }
+.body { height: 56px; background: var(--pane-bg); }
+
+.tab { position: relative; height: 30px; padding: 0 12px; border-radius: 8px; display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12px; white-space: nowrap; }
+.tab.sel { background: var(--selected); color: var(--text); }
+.tab .t { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-3); }
+.tab .check { color: var(--st-done); display: block; }
+
+.kind { position: relative; flex: none; display: grid; place-items: center; width: 14px; height: 14px; color: var(--brand-claude); }
+.kind svg { display: block; }
+.dot { position: absolute; right: -3px; bottom: -3px; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--st-idle); box-shadow: 0 0 0 2px var(--cut, var(--nav-bg)); }
+.tab.sel .dot { --cut: var(--selected); }
+.dot.running { background: var(--st-running); animation: pulse 1.8s ease-in-out infinite; }
+.dot.needs { background: var(--st-needs-you); box-shadow: 0 0 0 2px var(--cut, var(--nav-bg)), 0 0 0 4px color-mix(in srgb, var(--st-needs-you) 22%, transparent); }
+.dot.done { background: var(--st-done); }
+.dot.done.ring { box-shadow: 0 0 0 2px var(--cut, var(--nav-bg)), 0 0 0 4px color-mix(in srgb, var(--st-done) 22%, transparent); }
+.dot.stopped { background: var(--st-stopped); }
+.tail { width: 6px; height: 6px; border-radius: 50%; background: var(--st-done); }
+@keyframes pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .dot.running { animation: none; } }
+
+.opt { display: flex; flex-direction: column; }
+.tagline { display: inline-block; margin-left: 6px; font-size: 11px; color: var(--text-3); font-weight: 400; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div>
+    <h1>Done as a green dot</h1>
+    <p class="caption">Today a finished tab drops its status dot and shows a green <b>✓</b> after the name. These options put Done on the icon's corner dot like every other status. Each strip: running, needs you, <b>done</b>, <b>done (selected)</b>, idle, stopped.</p>
+  </div>
+  <div id="opts"></div>
+</div>
+<script>
+const CLAUDE = 'm4.714 15.956l4.718-2.648l.079-.23l-.08-.128h-.23l-.79-.048l-2.695-.073l-2.337-.097l-2.265-.122l-.57-.121l-.535-.704l.055-.353l.48-.321l.685.06l1.518.104l2.277.157l1.651.098l2.447.255h.389l.054-.158l-.133-.097l-.103-.098l-2.356-1.596l-2.55-1.688l-1.336-.972l-.722-.491L2 6.223l-.158-1.008l.656-.722l.88.06l.224.061l.893.686l1.906 1.476l2.49 1.833l.364.304l.146-.104l.018-.072l-.164-.274l-1.354-2.446l-1.445-2.49l-.644-1.032l-.17-.619a3 3 0 0 1-.103-.729L6.287.133L6.7 0l.995.134l.42.364l.619 1.415L9.735 4.14l1.555 3.03l.455.898l.243.832l.09.255h.159V9.01l.127-1.706l.237-2.095l.23-2.695l.08-.76l.376-.91l.747-.492l.583.28l.48.685l-.067.444l-.286 1.851l-.558 2.903l-.365 1.942h.213l.243-.242l.983-1.306l1.652-2.064l.728-.82l.85-.904l.547-.431h1.032l.759 1.129l-.34 1.166l-1.063 1.347l-.88 1.142l-1.263 1.7l-.79 1.36l.074.11l.188-.02l2.853-.606l1.542-.28l1.84-.315l.832.388l.09.395l-.327.807l-1.967.486l-2.307.462l-3.436.813l-.043.03l.049.061l1.548.146l.662.036h1.62l3.018.225l.79.522l.473.638l-.08.485l-1.213.62l-1.64-.389l-3.825-.91l-1.31-.329h-.183v.11l1.093 1.068l2.003 1.81l2.508 2.33l.127.578l-.321.455l-.34-.049l-2.204-1.657l-.85-.747l-1.925-1.62h-.127v.17l.443.649l2.343 3.521l.122 1.08l-.17.353l-.607.213l-.668-.122l-1.372-1.924l-1.415-2.168l-1.141-1.943l-.14.08l-.674 7.254l-.316.37l-.728.28l-.607-.461l-.322-.747l.322-1.476l.388-1.924l.316-1.53l.285-1.9l.17-.632l-.012-.042l-.14.018l-1.432 1.967l-2.18 2.945l-1.724 1.845l-.413.164l-.716-.37l.066-.662l.401-.589l2.386-3.036l1.439-1.882l.929-1.086l-.006-.158h-.055L4.138 18.56l-1.13.146l-.485-.456l.06-.746l.231-.243l1.907-1.312Z';
+const CHECK = '<svg class="check" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"/></svg>';
+const icon = (dot) => `<span class="kind"><svg width="14" height="14" viewBox="0 0 24 24"><path d="${CLAUDE}" fill="currentColor"/></svg>${dot === null ? '' : `<span class="dot ${dot}"></span>`}</span>`;
+const tab = (name, dot, extra = '', sel = false, timer = '') =>
+  `<div class="tab${sel ? ' sel' : ''}">${icon(dot)}<span>${name}</span>${timer ? `<span class="t">${timer}</span>` : ''}${extra}</div>`;
+
+function strip(done) {
+  return [
+    tab('api refactor', 'running', '', false, '4:12'),
+    tab('migrations', 'needs'),
+    tab('docs pass', done.dot, done.extra),
+    tab('fix login', done.dot, done.extra, true),
+    tab('scratch', ''),
+    tab('old spike', 'stopped'),
+  ].join('');
+}
+
+const OPTIONS = [
+  { title: 'Today (for reference)', note: 'No dot; green ✓ after the name.', done: { dot: null, extra: CHECK } },
+  { title: 'A · Green dot, nothing else', note: 'Plain green dot on the icon corner, same size as the others. The ✓ goes. Quietest; Done reads only by colour.', done: { dot: 'done', extra: '' } },
+  { title: 'B · Green dot with a soft ring', note: 'Green dot plus the same faint halo needs-you uses, so a finished tab stands out more than idle or running. The ✓ goes.', done: { dot: 'done ring', extra: '' } },
+  { title: 'C · Green dot and the ✓', note: 'Green dot on the corner, and the ✓ after the name stays. Most visible; Done is shown twice.', done: { dot: 'done', extra: CHECK } },
+];
+
+document.getElementById('opts').innerHTML = OPTIONS.map((o) => `
+  <section class="opt" style="margin-bottom:32px">
+    <h2>${o.title}</h2>
+    <p class="caption">${o.note}</p>
+    <div class="frame"><div class="strip">${strip(o.done)}</div><div class="body"></div></div>
+  </section>`).join('');
+</script>
+</body>
+</html>

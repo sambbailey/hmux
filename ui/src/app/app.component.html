@@ -453,9 +453,6 @@
                     @case ('needs_you') {
                       <span class="meta pill" aria-hidden="true">!</span>
                     }
-                    @case ('done') {
-                      <svg class="meta check" aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
-                    }
                   }
                   @if (a.status !== 'running' && waitingOnBg(a) && elapsed(a); as t) {
                     <span class="meta elapsed mono" aria-hidden="true">{{ t }}</span>

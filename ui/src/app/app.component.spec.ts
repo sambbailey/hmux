@@ -4191,7 +4191,7 @@ describe('AppComponent', () => {
       }
     });
 
-    it('tabs_show_done_check_and_elapsed_for_running', async () => {
+    it('tabs_show_done_dot_and_elapsed_for_running', async () => {
       vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
       vi.setSystemTime(1_000_000 + 252_000);
       try {
@@ -4200,7 +4200,8 @@ describe('AppComponent', () => {
         const [run, done] = rows(f);
         expect(run.querySelector('.elapsed')?.textContent).toBe('4:12');
         expect(el(f).querySelector('.status-line .st-time')?.textContent).toContain('4:12');
-        expect(done.querySelector('.check')).toBeTruthy();
+        expect(done.querySelector('.dot[data-dot="done"]')).toBeTruthy();
+        expect(done.querySelector('.check')).toBeNull();
         expect(done.querySelector('.elapsed')).toBeNull();
         vi.advanceTimersByTime(3000);
         await settle(f);
