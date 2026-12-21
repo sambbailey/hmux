@@ -877,6 +877,12 @@ body {
 /* A keyboard shortcut changed the pill's value: one short fill pulse. */
 .hmx-pill.flash { animation: hmx-pill-flash 160ms var(--ease); }
 @keyframes hmx-pill-flash { from { background: var(--hover-strong); color: var(--text); } }
+/* Dictation (mic pill, terminal voice bar): the recording dot and a level
+   meter of five bars whose heights come from --lvl (0–1). */
+.hmx-rec-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
+.hmx-wave { display: inline-flex; align-items: center; gap: 2px; height: 14px; color: var(--text-2); }
+.hmx-wave i { display: block; width: 2px; min-height: 3px; border-radius: 1px; background: currentColor; transition: height 80ms var(--ease); }
+@media (prefers-reduced-motion: reduce) { .hmx-wave i { transition: none; } }
 .hmx-pop {
   z-index: 30; box-sizing: border-box;
   background: var(--pop-bg); border: 1px solid var(--border); border-radius: 10px;

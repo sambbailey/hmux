@@ -49,6 +49,15 @@ describe('VoiceService', () => {
     expect(v.supported()).toBe(true);
   });
 
+  it('an engine that cannot report status counts as unsupported, and start is a no-op', async () => {
+    const api = {} as VoiceApi;
+    const v = new VoiceService(api, new EventTarget());
+    await v.ready;
+    expect(v.supported()).toBe(false);
+    await v.start('a1');
+    expect(v.phase()).toBe('idle');
+  });
+
   it('starts once, owned by the tab, passing the browser language', async () => {
     const { api, v } = await setup();
     await v.start('a1');
@@ -95,6 +104,16 @@ describe('VoiceService', () => {
     expect(v.phase()).toBe('idle');
   });
 
+  it('cancel clears the text and ignores late text from the engine', async () => {
+    const { api, v } = await setup();
+    await v.start('a1');
+    api.emit(text('oops'));
+    v.cancel();
+    expect(v.settled()).toBe('');
+    api.emit(text('oops more'));
+    expect(v.settled()).toBe('');
+  });
+
   it('blur stops recording', async () => {
     const { api, win, v } = await setup();
     await v.start('a1');
@@ -138,6 +157,15 @@ describe('VoiceService', () => {
     expect(v.blocked()).toBe(true);
     expect(finals).toEqual([]);
     expect(v.phase()).toBe('idle');
+  });
+
+  it('a new start clears blocked, so granting access in System Settings then retrying works', async () => {
+    const { api, v } = await setup();
+    await v.start('a1');
+    api.emit({ t: 'error', code: 'denied', msg: 'no' });
+    api.emit({ t: 'ended' });
+    await v.start('a1');
+    expect(v.blocked()).toBe(false);
   });
 
   it('a short press with no text leaves no trace', async () => {

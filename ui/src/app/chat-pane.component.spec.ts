@@ -1,4 +1,4 @@
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ChatFooterComponent } from './chat-footer.component';
 import { PickerShortcuts } from './picker-shortcuts.service';
@@ -7,6 +7,8 @@ import { Component, signal, viewChild } from '@angular/core';
 import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpTabState, AgentDto, BoardConfirmDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
 import { ChatPaneComponent } from './chat-pane.component';
 import { BRIEF_PROMPT } from './handoff';
+import { VoiceService } from './voice.service';
+import { fakeVoice } from './voice.testing';
 
 const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status, kind: 'acp', statusChangedMs: Date.now() });
 
@@ -28,7 +30,7 @@ class Host {
 const text = (t: string): ChatBlock => ({ kind: 'text', text: t });
 const prompt = (t: string): ChatBlock => ({ kind: 'prompt', text: t });
 
-function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[] = [], over: Record<string, unknown> = {}) {
+function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[] = [], over: Record<string, unknown> = {}, voice?: VoiceService) {
   let onBlocks: (e: AcpBlocksEvent) => void = () => {};
   let onState: (e: AcpStateEvent) => void = () => {};
   let onCommands: (e: AcpCommandsEvent) => void = () => {};
@@ -81,7 +83,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     ...over,
     onFileDrop: vi.fn((cb: (e: { type: string; paths: string[] }) => void) => ((onDrop = cb), Promise.resolve(() => {}))),
   };
-  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }, ...(voice ? [{ provide: VoiceService, useValue: voice }] : [])] });
   const f = TestBed.createComponent(Host);
   const el = f.nativeElement as HTMLElement;
   return {
@@ -1645,3 +1647,95 @@ describe('ChatPaneComponent ticket ask', () => {
     expect(q(t.el, 'hmx-needs-you')).toBeNull();
   });
 });
+
+describe('ChatPaneComponent dictation', () => {
+  const key = (type: 'keydown' | 'keyup', o: KeyboardEventInit = {}) =>
+    new KeyboardEvent(type, { code: 'Space', key: ' ', altKey: true, bubbles: true, cancelable: true, ...o });
+
+  async function rig(draft = '') {
+    const v = await fakeVoice();
+    const s = setup({ type: 'ready' }, [], {}, v.voice);
+    await flush(s.f);
+    if (draft) type(s.el, draft);
+    await flush(s.f);
+    return { ...s, ...v };
+  }
+
+  it('⌥Space in the box starts dictation for this tab and swallows the key', async () => {
+    const { el, voice } = await rig();
+    const down = key('keydown');
+    input(el).dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    expect(voice.ownerId()).toBe('a1');
+  });
+
+  it('a held key repeating does not restart, release stops', async () => {
+    const { el, api } = await rig();
+    input(el).dispatchEvent(key('keydown'));
+    input(el).dispatchEvent(key('keydown', { repeat: true }));
+    await Promise.resolve();
+    input(el).dispatchEvent(key('keyup', { altKey: false }));
+    expect(api.calls).toEqual(['start', 'stop']);
+  });
+
+  it('streams text into the draft after what was typed', async () => {
+    const { el, f, api } = await rig('fix');
+    input(el).setSelectionRange(3, 3);
+    input(el).dispatchEvent(key('keydown'));
+    await Promise.resolve();
+    api.emit({ t: 'text', settled: 'the', volatile: 'bu' });
+    await flush(f);
+    expect(input(el).value).toBe('fix the bu');
+    api.emit({ t: 'text', settled: 'the bug', volatile: '' });
+    await flush(f);
+    expect(input(el).value).toBe('fix the bug');
+  });
+
+  it('keeps the text after release and never sends it', async () => {
+    const r = await rig();
+    const { el, f, api } = r;
+    input(el).dispatchEvent(key('keydown'));
+    await Promise.resolve();
+    api.emit({ t: 'text', settled: 'hello there', volatile: '' });
+    input(el).dispatchEvent(key('keyup'));
+    api.emit({ t: 'ended' });
+    await flush(f);
+    expect(input(el).value).toBe('hello there');
+    expect(sent(r).acpPrompt).not.toHaveBeenCalled();
+  });
+
+  it('Esc while dictating cancels and restores the draft', async () => {
+    const { el, f, api } = await rig('keep');
+    input(el).setSelectionRange(4, 4);
+    input(el).dispatchEvent(key('keydown'));
+    await Promise.resolve();
+    api.emit({ t: 'text', settled: 'oops', volatile: '' });
+    await flush(f);
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    input(el).dispatchEvent(esc);
+    await flush(f);
+    expect(api.calls).toContain('cancel');
+    expect(input(el).value).toBe('keep');
+  });
+
+  it('typing during dictation stops session', async () => {
+    const { el, f, api, voice } = await rig();
+    input(el).dispatchEvent(key('keydown'));
+    await Promise.resolve();
+    api.emit({ t: 'text', settled: 'hello', volatile: '' });
+    await flush(f);
+    type(el, 'hello!');
+    expect(api.calls).toContain('stop');
+    expect(voice.phase()).toBe('stopping');
+  });
+
+  it('shows the mic pill in the footer', async () => {
+    const { el } = await rig();
+    expect(el.querySelector('hmx-voice-pill button.hmx-pill')).not.toBeNull();
+  });
+});
+
+/** The pane's HmuxApi fake (rig's `api` is the voice engine's). */
+function sent(r: { f: ComponentFixture<unknown> }) {
+  return r.f.debugElement.injector.get(HmuxApi) as unknown as { acpPrompt: ReturnType<typeof vi.fn> };
+}

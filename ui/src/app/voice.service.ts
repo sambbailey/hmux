@@ -46,13 +46,11 @@ export class VoiceService {
     win: EventTarget,
   ) {
     win.addEventListener('blur', () => this.stop());
-    this.ready = Promise.all([
-      api.voiceStatus().then(
-        (s) => this.supported.set(s.supported),
-        () => this.supported.set(false),
-      ),
-      api.onVoiceEvent((e) => this.onEvent(e)),
-    ]).then(() => undefined);
+    // A backend that can't answer (an older daemon, a failed call) means no dictation.
+    this.ready = Promise.all([Promise.resolve().then(() => api.voiceStatus()), Promise.resolve().then(() => api.onVoiceEvent((e) => this.onEvent(e)))]).then(
+      ([s]) => this.supported.set(s.supported),
+      () => this.supported.set(false),
+    );
   }
 
   onFinal(cb: (ownerId: string, text: string) => void): () => void {
@@ -74,6 +72,7 @@ export class VoiceService {
     this.level.set(0);
     this.elapsedMs.set(0);
     this.cancelled = false;
+    this.blocked.set(false);
     this.startedAt = Date.now();
     this.tick = setInterval(() => this.elapsedMs.set(Date.now() - this.startedAt), 100);
     this.maxTimer = setTimeout(() => this.stop(), MAX_MS);
@@ -96,6 +95,8 @@ export class VoiceService {
     if (this.phase() === 'idle' || owner === null) return;
     this.cancelled = true;
     this.phase.set('stopping');
+    this.settled.set('');
+    this.volatile.set('');
     this.clearTimers();
     for (const cb of this.cancels) cb(owner);
     void this.api.voiceCancel().catch(() => this.end());
@@ -105,6 +106,7 @@ export class VoiceService {
     if (this.phase() === 'idle') return;
     switch (e.t) {
       case 'text':
+        if (this.cancelled) break;
         this.settled.set(e.settled);
         this.volatile.set(e.volatile);
         break;
