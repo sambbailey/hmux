@@ -21,6 +21,10 @@ class FakeApi implements VoiceApi {
     this.cb = cb;
     return () => (this.cb = null);
   }
+  writes: [string, string][] = [];
+  async writePane(id: string, data: string) {
+    this.writes.push([id, data]);
+  }
   emit(e: VoiceEvent) {
     this.cb!(e);
   }
@@ -112,6 +116,37 @@ describe('VoiceService', () => {
     expect(v.settled()).toBe('');
     api.emit(text('oops more'));
     expect(v.settled()).toBe('');
+  });
+
+  it('a pane session types the final text into its own pane, once, with no newline', async () => {
+    const { api, v } = await setup();
+    await v.start('t1', 'pane');
+    vi.advanceTimersByTime(1000);
+    api.emit(text('ls the', 'dir'));
+    expect(api.writes).toEqual([]);
+    v.stop();
+    api.emit(text('ls the dir'));
+    api.emit({ t: 'ended' });
+    expect(api.writes).toEqual([['t1', 'ls the dir']]);
+  });
+
+  it('empty final writes nothing', async () => {
+    const { api, v } = await setup();
+    await v.start('t1', 'pane');
+    vi.advanceTimersByTime(1000);
+    v.stop();
+    api.emit(text(''));
+    api.emit({ t: 'ended' });
+    expect(api.writes).toEqual([]);
+  });
+
+  it('a composer session never writes to a pane', async () => {
+    const { api, v } = await setup();
+    await v.start('a1');
+    api.emit(text('hello'));
+    v.stop();
+    api.emit({ t: 'ended' });
+    expect(api.writes).toEqual([]);
   });
 
   it('blur stops recording', async () => {

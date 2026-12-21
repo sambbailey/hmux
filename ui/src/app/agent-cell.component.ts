@@ -1,6 +1,7 @@
 import { Component, computed, inject, input, output, viewChild } from '@angular/core';
 import { AgentDto, SubagentDto } from './api.service';
 import { BgTasks } from './bg-tasks';
+import { isVoiceEligible } from './voice';
 import { claudeLike, statusLabel } from './status';
 import { showsModel } from './model';
 import { showsEffort } from './effort';
@@ -70,7 +71,7 @@ import type { ResolvedTheme } from './theme';
     } @else {
       <div class="pane-body" [class.footed]="hasModel()">
         @for (k of [paneKey()]; track k) {
-          <hmx-terminal-pane #pane [agentId]="agent().id" [fontSize]="fontSize()" [theme]="theme()" [active]="active()" />
+          <hmx-terminal-pane #pane [agentId]="agent().id" [fontSize]="fontSize()" [theme]="theme()" [active]="active()" [voice]="voiceOk()" />
         }
       </div>
     }
@@ -112,6 +113,8 @@ export class AgentCellComponent {
   private readonly pane = viewChild<{ focus(): void }>('pane');
 
   readonly agent = input.required<AgentDto>();
+  /** Dictation into this tab's terminal (not Claude Code, which has `/voice`). */
+  protected readonly voiceOk = computed(() => isVoiceEligible(this.agent()));
   readonly focused = input(false);
   /** Whether its terminal may take keyboard focus (only the focused cell of a group). */
   readonly active = input(true);

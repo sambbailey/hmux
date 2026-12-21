@@ -9,7 +9,12 @@ export interface VoiceApi {
   voiceStop(): Promise<void>;
   voiceCancel(): Promise<void>;
   onVoiceEvent(cb: (e: VoiceEvent) => void): Promise<() => void>;
+  /** Types into a terminal pane (local or remote). */
+  writePane(agentId: string, data: string): Promise<void>;
 }
+
+/** Where a session's text goes: the Claude tab's message box, or typed into a terminal pane. */
+export type VoiceTarget = 'composer' | 'pane';
 
 export type VoicePhase = 'idle' | 'recording' | 'stopping';
 
@@ -18,13 +23,15 @@ const MAX_MS = 120_000;
 
 /**
  * One dictation session at a time, owned by the tab it started in. Text is
- * handed to the owner through `onFinal` once the engine has ended; nothing
- * here ever sends a message.
+ * handed to the owner through `onFinal` once the engine has ended (a pane
+ * session's text is typed into the pane, without Enter); nothing here ever
+ * sends a message.
  */
 @Injectable({ providedIn: 'root', useFactory: () => new VoiceService(inject(HmuxApi), window) })
 export class VoiceService {
   readonly phase = signal<VoicePhase>('idle');
   readonly ownerId = signal<string | null>(null);
+  readonly target = signal<VoiceTarget>('composer');
   readonly settled = signal('');
   readonly volatile = signal('');
   readonly level = signal(0);
@@ -63,10 +70,11 @@ export class VoiceService {
     return () => (this.cancels = this.cancels.filter((f) => f !== cb));
   }
 
-  async start(ownerId: string): Promise<void> {
+  async start(ownerId: string, target: VoiceTarget = 'composer'): Promise<void> {
     if (this.phase() !== 'idle' || !this.supported()) return;
     this.phase.set('recording');
     this.ownerId.set(ownerId);
+    this.target.set(target);
     this.settled.set('');
     this.volatile.set('');
     this.level.set(0);
@@ -125,7 +133,12 @@ export class VoiceService {
   private end(): void {
     const owner = this.ownerId();
     const text = joinVoiceText(this.settled(), this.volatile());
-    if (owner !== null && !this.cancelled && text) for (const cb of this.finals) cb(owner, text);
+    if (owner !== null && !this.cancelled && text) {
+      // A pane gets the text here, not from its component: the tab may have
+      // been switched away (and its pane destroyed) before the engine ended.
+      if (this.target() === 'pane') void this.api.writePane(owner, text).catch(() => {});
+      for (const cb of this.finals) cb(owner, text);
+    }
     this.reset();
   }
 

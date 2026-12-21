@@ -13,11 +13,12 @@ describe('isVoiceHotkey', () => {
 });
 
 describe('isVoiceEligible', () => {
-  it('excludes only local Claude Code terminals', () => {
+  it('excludes Claude Code tabs, which have their own /voice', () => {
     expect(isVoiceEligible({ kind: 'acp' })).toBe(true);
-    expect(isVoiceEligible({ kind: 'shell', claudeActive: true })).toBe(false);
     expect(isVoiceEligible({ kind: 'shell' })).toBe(true);
-    expect(isVoiceEligible({ kind: 'codex' })).toBe(true);
+    expect(isVoiceEligible({ kind: 'shell', claudeActive: true })).toBe(false);
+    expect(isVoiceEligible({ kind: 'claude' })).toBe(false);
+    expect(isVoiceEligible({})).toBe(false);
   });
 });
 

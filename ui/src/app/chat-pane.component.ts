@@ -854,6 +854,10 @@ export class ChatPaneComponent implements OnInit {
 
   /** Live text streams into the draft at the caret; Esc takes it back out. */
   private initVoice(): void {
+    // Switching away from the tab ends its dictation (the text is kept).
+    effect(() => {
+      if (!this.active() && untracked(() => this.mineVoice())) this.voice.stop();
+    });
     effect(() => {
       const mine = this.mineVoice();
       const text = joinVoiceText(this.voice.settled(), this.voice.volatile());

@@ -1,16 +1,9 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { HmuxApi } from './api.service';
 import { VoiceService } from './voice.service';
+import { voiceBars, voiceClock } from './voice';
 
-/** Shape of the five level bars: the middle one tallest. */
-const BAR_WEIGHTS = [0.45, 0.8, 1, 0.7, 0.5];
 const MIC_SETTINGS = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone';
-
-/** Elapsed ms as m:ss. */
-export function voiceClock(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
 
 /**
  * The mic pill in a Claude tab's footer: click (or hold ⌥Space in the box)
@@ -59,7 +52,7 @@ export class VoicePillComponent {
 
   protected readonly mine = computed(() => this.voice.phase() !== 'idle' && this.voice.ownerId() === this.agentId());
   protected readonly clock = computed(() => voiceClock(this.voice.elapsedMs()));
-  protected readonly bars = computed(() => BAR_WEIGHTS.map((w) => 3 + Math.round(11 * w * this.voice.level())));
+  protected readonly bars = computed(() => voiceBars(this.voice.level()));
 
   protected toggle(): void {
     if (this.mine()) this.voice.stop();

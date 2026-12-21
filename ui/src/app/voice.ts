@@ -1,5 +1,8 @@
 /** Dictation helpers shared by the voice service, the mic pill and the voice bar. */
 
+import type { AgentDto } from './api.service';
+import { effectiveKind } from './status';
+
 /** One `voice:event` from the engine (see src-tauri/src/voice/protocol.rs). */
 export type VoiceEvent =
   | { t: 'text'; settled: string; volatile: string }
@@ -14,9 +17,9 @@ export function isVoiceHotkey(e: KeyLike): boolean {
   return e.code === 'Space' && e.altKey && !e.metaKey && !e.ctrlKey;
 }
 
-/** Every tab but a local Claude Code terminal, which has its own `/voice`. */
-export function isVoiceEligible(a: { kind: string; claudeActive?: boolean }): boolean {
-  return !(a.kind === 'shell' && a.claudeActive);
+/** Every tab but Claude Code (a Claude Code tab, or a Terminal running `claude`), which has its own `/voice`. */
+export function isVoiceEligible(a: Pick<AgentDto, 'kind' | 'claudeActive'>): boolean {
+  return effectiveKind(a) !== 'claude';
 }
 
 /** Settled and still-changing text as one string. */
@@ -34,4 +37,18 @@ export function spliceDraft(draft: string, at: number, prevLen: number, text: st
   const after = draft.slice(at + prevLen);
   const ins = text && before && !/\s$/.test(before) ? ' ' + text : text;
   return { draft: before + ins + after, len: ins.length };
+}
+
+/** Elapsed ms as m:ss. */
+export function voiceClock(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** Shape of the five level bars: the middle one tallest. */
+const BAR_WEIGHTS = [0.45, 0.8, 1, 0.7, 0.5];
+
+/** Heights in px (3–14) of the five level bars for an input level 0–1. */
+export function voiceBars(level: number): number[] {
+  return BAR_WEIGHTS.map((w) => 3 + Math.round(11 * w * Math.max(0, Math.min(1, level))));
 }

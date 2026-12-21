@@ -1729,6 +1729,19 @@ describe('ChatPaneComponent dictation', () => {
     expect(voice.phase()).toBe('stopping');
   });
 
+  it('switching away from the tab stops dictation and keeps the text', async () => {
+    const { el, f, api, voice } = await rig();
+    input(el).dispatchEvent(key('keydown'));
+    await Promise.resolve();
+    api.emit({ t: 'text', settled: 'half done', volatile: '' });
+    await flush(f);
+    f.componentInstance.active.set(false);
+    await flush(f);
+    expect(api.calls).toContain('stop');
+    expect(voice.phase()).toBe('stopping');
+    expect(input(el).value).toBe('half done');
+  });
+
   it('shows the mic pill in the footer', async () => {
     const { el } = await rig();
     expect(el.querySelector('hmx-voice-pill button.hmx-pill')).not.toBeNull();

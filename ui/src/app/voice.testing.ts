@@ -22,6 +22,10 @@ export class FakeVoiceApi implements VoiceApi {
     this.cb = cb;
     return () => (this.cb = null);
   }
+  writes: [string, string][] = [];
+  async writePane(id: string, data: string) {
+    this.writes.push([id, data]);
+  }
   emit(e: VoiceEvent) {
     this.cb?.(e);
   }
