@@ -227,6 +227,7 @@ rpc_commands! {
     image_preview(ImagePreviewArgs) => image_preview;
     cursor_auth_status(NoArgs) => cursor_auth_status;
     cursor_models(NoArgs) => cursor_models;
+    claude_models(NoArgs) => claude_models;
     acp_auth_status(NoArgs) => acp_auth_status;
     acp_auth_login(NoArgs) => acp_auth_login;
     acp_auth_logout(NoArgs) => acp_auth_logout;

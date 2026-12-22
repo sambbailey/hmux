@@ -60,7 +60,7 @@ describe('matchesModel', () => {
     expect(matchesModel(sonnet, 'son 5.5')).toBe(true);
     expect(matchesModel(sonnet, 'SONNET')).toBe(true);
     expect(matchesModel(sonnet, 'opus')).toBe(false);
-    expect(matchesModel(MODELS[0], 'recommended')).toBe(true);
+    expect(matchesModel(MODELS()[0], 'recommended')).toBe(true);
   });
 });
 
@@ -107,7 +107,7 @@ describe('ModelPickerComponent', () => {
     expect(t.sectionTitles()).toEqual(['Favorites', 'All models']);
     expect(t.rows().map((r) => r.dataset['key'])).toEqual([
       'fav-default',
-      ...MODELS.map((m) => `all-${m.value}`),
+      ...MODELS().map((m) => `all-${m.value}`),
     ]);
     expect(t.row('fav-default').querySelector('.label')!.textContent).toBe('Default');
     expect(t.row('fav-default').querySelector('.note')!.textContent).toBe('(recommended)');
@@ -198,7 +198,7 @@ describe('ModelPickerComponent', () => {
       expect(active()).toBe('all-default');
       await t.key('ArrowUp');
       await t.key('ArrowUp');
-      expect(active()).toBe(`all-${MODELS.at(-1)!.value}`);
+      expect(active()).toBe(`all-${MODELS().at(-1)!.value}`);
       // Filtering resets the highlight to the first match.
       await t.type('sonnet');
       expect(active()).toBe('all-claude-sonnet-5-5');
@@ -277,7 +277,7 @@ describe('ModelPickerComponent', () => {
   it.each(['running', 'needs_you'])('while %s a pick is held under a note and nothing is sent until idle', async (status) => {
     const t = await setup({ ...opus, status });
     await t.openPanel();
-    expect(t.rows().length).toBe(MODELS.length + 1);
+    expect(t.rows().length).toBe(MODELS().length + 1);
     expect(t.rows().every((r) => !r.disabled)).toBe(true);
     const note = t.panel()!.firstElementChild as HTMLElement;
     expect(note.classList).toContain('busy');
@@ -302,7 +302,7 @@ describe('ModelPickerComponent', () => {
     t.row('all-claude-haiku-5-5').click();
     await t.key('Enter');
     expect(t.api.writePane).not.toHaveBeenCalled();
-    expect(await TestBed.inject(ModelSwitcher).choose({ ...opus, status: 'stopped' }, MODELS[4])).toBe(false);
+    expect(await TestBed.inject(ModelSwitcher).choose({ ...opus, status: 'stopped' }, MODELS()[4])).toBe(false);
   });
 
   it('picking records the choice: a model by value, Default as null; the ✓ follows at once', async () => {

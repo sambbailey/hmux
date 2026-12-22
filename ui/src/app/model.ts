@@ -1,5 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { AgentDto, HmuxApi } from './api.service';
+import { AgentDto, ClaudeModelDto, HmuxApi } from './api.service';
 
 /** One row of the model picker: what is shown, and what `/model <value>` gets. */
 export interface ModelChoice {
@@ -14,23 +14,60 @@ export interface ModelChoice {
 /** `/model default` resets Claude Code to its own default model. */
 export const DEFAULT_MODEL = 'default';
 
+/** The picker's first row: Claude Code's own default. */
+const DEFAULT_ROW: ModelChoice = { value: DEFAULT_MODEL, label: 'Default', note: 'recommended' };
+
 /**
- * Every model hmux offers, in picker order: the picker's "All models", the
- * tab menu's Model ▸ (the first {@link MENU_MODEL_COUNT}) and Settings →
- * Agents → Default model all read this one list.
+ * Shown until the user's Claude Code has been asked (or when it can't be):
+ * the family aliases, which Claude Code always resolves to its newest model.
  */
-export const MODELS: readonly ModelChoice[] = [
-  { value: DEFAULT_MODEL, label: 'Default', note: 'recommended' },
-  { value: 'claude-opus-5-5', label: 'Opus 5.5' },
-  { value: 'claude-fable-5-2', label: 'Fable 5.2' },
-  { value: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
-  { value: 'claude-haiku-5-5', label: 'Haiku 5.5' },
-  { value: 'claude-fable-5-1', label: 'Fable 5.1' },
-  { value: 'claude-haiku-4-5', label: 'Haiku 4.5' },
-  { value: 'claude-sonnet-5', label: 'Sonnet 5' },
-  { value: 'claude-opus-5', label: 'Opus 5' },
-  { value: 'claude-fable-5', label: 'Fable 5' },
+export const FALLBACK_MODELS: readonly ModelChoice[] = [
+  DEFAULT_ROW,
+  { value: 'opus', label: 'Opus' },
+  { value: 'fable', label: 'Fable' },
+  { value: 'sonnet', label: 'Sonnet' },
+  { value: 'haiku', label: 'Haiku' },
 ];
+
+const models = signal<readonly ModelChoice[]>(FALLBACK_MODELS);
+
+/**
+ * Every model hmux offers, in picker order: Default, then what the user's
+ * own Claude Code offers (its `/model` list, via `claude_models`). The
+ * picker's "All models", the tab menu's Model ▸ (the first
+ * {@link MENU_MODEL_COUNT}) and every Default-model setting read this one list.
+ */
+export const MODELS = models.asReadonly();
+
+/** Replace the list with Claude Code's (an empty list restores {@link FALLBACK_MODELS}). */
+export function setClaudeModels(list: readonly ClaudeModelDto[]): void {
+  const rows = list
+    .filter((m) => m.value !== DEFAULT_MODEL && validModelValue(m.value))
+    .map((m) => ({ value: m.value, label: m.name || m.value }));
+  models.set(rows.length ? [DEFAULT_ROW, ...rows] : FALLBACK_MODELS);
+}
+
+/** Loads {@link MODELS} from the user's Claude Code (the backend caches it). */
+@Injectable({ providedIn: 'root' })
+export class ClaudeModels {
+  private readonly api = inject(HmuxApi);
+  private inflight: Promise<void> | null = null;
+
+  /** Ask again; a failure keeps the current list. */
+  refresh(): Promise<void> {
+    if (!this.inflight) {
+      this.inflight = Promise.resolve()
+        .then(() => this.api.claudeModels())
+        .then((list) => {
+          // Nothing usable (the backend never sends an empty list): keep what is shown.
+          if (Array.isArray(list) && list.length > 0) setClaudeModels(list);
+        })
+        .catch(() => {})
+        .finally(() => (this.inflight = null));
+    }
+    return this.inflight;
+  }
+}
 
 /** The picker's "Favorites" section, by value. */
 export const FAVORITE_MODELS: readonly string[] = [DEFAULT_MODEL];
@@ -40,12 +77,17 @@ export const MENU_MODEL_COUNT = 5;
 
 /** The model with this value, if hmux lists it. */
 export function modelByValue(value: string | null | undefined): ModelChoice | null {
-  return MODELS.find((m) => m.value === value) ?? null;
+  return MODELS().find((m) => m.value === value) ?? null;
 }
 
 /** `claude-opus-5-5[1m]` / `claude-haiku-4-5-20251001` → `claude-opus-5-5` / `claude-haiku-4-5`. */
 function baseId(id: string): string {
   return id.toLowerCase().trim().replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+}
+
+/** `claude-opus-5-6` → `opus`; `''` for anything that isn't a `claude-<family>-…` id. */
+function familyAlias(id: string): string {
+  return /^claude-([a-z]+)-/.exec(id)?.[1] ?? '';
 }
 
 /**
@@ -55,8 +97,12 @@ function baseId(id: string): string {
 export function listedModel(modelId: string | null | undefined, model?: string | null): ModelChoice | null {
   const id = modelId ? baseId(modelId) : '';
   const name = (model ?? '').toLowerCase().trim();
+  const listed = MODELS().filter((m) => m.value !== DEFAULT_MODEL);
   return (
-    MODELS.find((m) => m.value !== DEFAULT_MODEL && (m.value === id || (!!name && m.label.toLowerCase() === name))) ??
+    listed.find((m) => m.value === id) ??
+    listed.find((m) => !!name && m.label.toLowerCase() === name) ??
+    // An alias row (`opus`) stands for its family's newest model.
+    listed.find((m) => !!id && m.value === familyAlias(id)) ??
     null
   );
 }
@@ -72,15 +118,17 @@ export function chosenValue(agent: AgentDto): string | null {
   return modelByValue(c)?.value ?? listedModel(agent.modelId, agent.model)?.value ?? null;
 }
 
-/** Settings → Agents → Default model (`null` = Claude Code's own default). */
-export const DEFAULT_MODEL_CHOICES: { value: string | null; label: string }[] = MODELS.map((m) => ({
-  value: m.value === DEFAULT_MODEL ? null : m.value,
-  label: m.note ? `${m.label} (${m.note})` : m.label,
-}));
+/** Settings → Agents → Default model (`null` = Claude Code's own default), from {@link MODELS}. */
+export function defaultModelChoices(): { value: string | null; label: string }[] {
+  return MODELS().map((m) => ({
+    value: m.value === DEFAULT_MODEL ? null : m.value,
+    label: m.note ? `${m.label} (${m.note})` : m.label,
+  }));
+}
 
 /** Whether `/model <value>` / `--model <value>` is safe to send: an alias or a `claude-…` id. */
 export function validModelValue(v: string): boolean {
-  return /^(opus|sonnet|haiku|claude-[a-z0-9][a-z0-9.-]{0,62})$/.test(v);
+  return /^(opus|sonnet|haiku|fable|claude-[a-z0-9][a-z0-9.-]{0,62})$/.test(v);
 }
 
 /** Shown while busy: `/model` would land in the middle of a task. */

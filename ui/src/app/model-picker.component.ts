@@ -14,7 +14,7 @@ import {
 } from '@angular/core';
 import type { AgentDto } from './api.service';
 import { PICKER_STYLES } from './picker-styles';
-import { HELD_HINT, canHoldPick, DEFAULT_MODEL, FAVORITE_MODELS, MODELS, ModelChoice, ModelSwitcher, canSwitchModel, chosenValue } from './model';
+import { ClaudeModels, HELD_HINT, canHoldPick, DEFAULT_MODEL, FAVORITE_MODELS, MODELS, ModelChoice, ModelSwitcher, canSwitchModel, chosenValue } from './model';
 
 /** One clickable row of the panel; `key` is unique (a model can be in both sections). */
 interface Row {
@@ -168,6 +168,7 @@ export class ModelPickerComponent {
   readonly picked = output<void>();
 
   private readonly switcher = inject(ModelSwitcher);
+  private readonly claudeModels = inject(ClaudeModels);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly btn = viewChild.required<ElementRef<HTMLButtonElement>>('btn');
   private readonly searchEl = viewChild<ElementRef<HTMLInputElement>>('search');
@@ -202,10 +203,11 @@ export class ModelPickerComponent {
     const q = this.query();
     const rows = (prefix: string, ms: readonly ModelChoice[]): Row[] =>
       ms.filter((m) => matchesModel(m, q)).map((model) => ({ key: `${prefix}-${model.value}`, model }));
-    const favs = MODELS.filter((m) => FAVORITE_MODELS.includes(m.value));
+    const all = MODELS();
+    const favs = all.filter((m) => FAVORITE_MODELS.includes(m.value));
     return [
       { title: 'Favorites', rows: rows('fav', favs) },
-      { title: 'All models', rows: rows('all', MODELS) },
+      { title: 'All models', rows: rows('all', all) },
     ].filter((s) => s.rows.length > 0);
   });
   private readonly rows = computed(() => this.sections().flatMap((s) => s.rows));
@@ -227,6 +229,8 @@ export class ModelPickerComponent {
       this.close();
       return;
     }
+    // Pick up a model Claude Code learned since (cached server-side, so cheap).
+    void this.claudeModels.refresh();
     const r = this.btn().nativeElement.getBoundingClientRect();
     this.pos.set({ bottom: Math.round(window.innerHeight - r.top + GAP), right: Math.round(window.innerWidth - r.right) });
     this.query.set('');

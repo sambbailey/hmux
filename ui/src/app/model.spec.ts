@@ -2,10 +2,13 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { HmuxApi } from './api.service';
 import {
+  ClaudeModels,
+  FALLBACK_MODELS,
+  setClaudeModels,
   STASH_MARK,
   slashCommandWrites,
   DEFAULT_MODEL,
-  DEFAULT_MODEL_CHOICES,
+  defaultModelChoices,
   FAVORITE_MODELS,
   MODELS,
   ModelSwitcher,
@@ -19,7 +22,7 @@ import {
 
 describe('model helpers', () => {
   it('one list: Default (recommended) first, then the models, all with sendable values', () => {
-    expect(MODELS.map((m) => m.label)).toEqual([
+    expect(MODELS().map((m) => m.label)).toEqual([
       'Default',
       'Opus 5.5',
       'Fable 5.2',
@@ -31,17 +34,17 @@ describe('model helpers', () => {
       'Opus 5',
       'Fable 5',
     ]);
-    expect(MODELS[0]).toEqual({ value: DEFAULT_MODEL, label: 'Default', note: 'recommended' });
-    expect(new Set(MODELS.map((m) => m.value)).size).toBe(MODELS.length);
-    for (const m of MODELS.slice(1)) expect(validModelValue(m.value)).toBe(true);
+    expect(MODELS()[0]).toEqual({ value: DEFAULT_MODEL, label: 'Default', note: 'recommended' });
+    expect(new Set(MODELS().map((m) => m.value)).size).toBe(MODELS().length);
+    for (const m of MODELS().slice(1)) expect(validModelValue(m.value)).toBe(true);
     expect(FAVORITE_MODELS).toEqual(['default']);
     expect(modelByValue('claude-fable-5-2')!.label).toBe('Fable 5.2');
     expect(modelByValue('nope')).toBeNull();
   });
 
   it('settings choices are the same list, Default as null', () => {
-    expect(DEFAULT_MODEL_CHOICES[0]).toEqual({ value: null, label: 'Default (recommended)' });
-    expect(DEFAULT_MODEL_CHOICES.slice(1).map((c) => c.value)).toEqual(MODELS.slice(1).map((m) => m.value));
+    expect(defaultModelChoices()[0]).toEqual({ value: null, label: 'Default (recommended)' });
+    expect(defaultModelChoices().slice(1).map((c) => c.value)).toEqual(MODELS().slice(1).map((m) => m.value));
   });
 
   it('listedModel matches by id (ignoring [1m] / date suffixes) or by name, never Default', () => {
@@ -65,7 +68,7 @@ describe('model helpers', () => {
   });
 
   it('validModelValue allows aliases and claude- ids only', () => {
-    expect(['opus', 'sonnet', 'haiku', 'claude-opus-5-5'].every(validModelValue)).toBe(true);
+    expect(['opus', 'sonnet', 'haiku', 'fable', 'claude-opus-5-5'].every(validModelValue)).toBe(true);
     expect(['default', 'gpt-5', 'claude-x y', 'claude-', ''].some(validModelValue)).toBe(false);
   });
 
@@ -119,5 +122,58 @@ describe('ModelSwitcher', () => {
   it('stashes a half-typed draft around the command, so the draft is never submitted with it', () => {
     // Ctrl+E + marker (so Ctrl+S never pops an older stash), Ctrl+S, command, Enter, Backspace the restored marker.
     expect(slashCommandWrites('/model opus')).toEqual(['\x05x', '\x13', '/model opus', '\r', '\x7f']);
+  });
+});
+
+describe('the Claude model list', () => {
+  // What a current Claude Code offers: aliases for the newest of each family, ids for the rest.
+  const live = [
+    { value: 'default', name: 'Default (recommended)', description: 'Opus 5.6' },
+    { value: 'opus', name: 'Opus 5.6', description: 'For complex work' },
+    { value: 'claude-opus-5-5', name: 'Opus 5.5' },
+    { value: 'fable', name: 'Fable 5.2' },
+    { value: 'sonnet', name: 'Sonnet 5.6' },
+    { value: 'claude-x;rm', name: 'Unsendable' },
+  ];
+
+  it('is Default plus what Claude Code offers, minus its own Default and anything unsendable', () => {
+    setClaudeModels(live);
+    expect(MODELS().map((m) => [m.value, m.label])).toEqual([
+      ['default', 'Default'],
+      ['opus', 'Opus 5.6'],
+      ['claude-opus-5-5', 'Opus 5.5'],
+      ['fable', 'Fable 5.2'],
+      ['sonnet', 'Sonnet 5.6'],
+    ]);
+    expect(defaultModelChoices().map((c) => c.value)).toEqual([null, 'opus', 'claude-opus-5-5', 'fable', 'sonnet']);
+  });
+
+  it('an empty list falls back to the family aliases', () => {
+    setClaudeModels([]);
+    expect(MODELS()).toBe(FALLBACK_MODELS);
+    expect(FALLBACK_MODELS.slice(1).every((m) => validModelValue(m.value))).toBe(true);
+  });
+
+  it('ticks an alias row for the model it resolves to: by name, else by family', () => {
+    setClaudeModels(live);
+    expect(listedModel('claude-opus-5-6', 'Opus 5.6')!.value).toBe('opus');
+    expect(listedModel('claude-opus-5-5', 'Opus 5.5')!.value).toBe('claude-opus-5-5');
+    expect(listedModel('claude-sonnet-5-6')!.value).toBe('sonnet');
+    const a = { id: 'a', name: 'a', status: 'idle', model: 'Opus 5.6', modelId: 'claude-opus-5-6', modelChoice: 'opus' };
+    expect(chosenValue(a)).toBe('opus');
+    setClaudeModels([]);
+    expect(listedModel('claude-fable-5-2', 'Fable 5.2')!.value).toBe('fable');
+  });
+
+  it('refresh loads the list, and keeps it when Claude Code cannot be asked', async () => {
+    const claudeModels = vi.fn().mockResolvedValueOnce(live).mockRejectedValueOnce('not_logged_in');
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { claudeModels } }] });
+    const models = TestBed.inject(ClaudeModels);
+    setClaudeModels([]);
+    await models.refresh();
+    expect(MODELS()[1].label).toBe('Opus 5.6');
+    await models.refresh();
+    expect(MODELS()[1].label).toBe('Opus 5.6');
+    expect(claudeModels).toHaveBeenCalledTimes(2);
   });
 });

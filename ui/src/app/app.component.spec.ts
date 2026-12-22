@@ -4304,7 +4304,7 @@ describe('AppComponent', () => {
       rows(f)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
       await settle(f);
       expect(menu.pickModel).toBeTypeOf('function');
-      await f.componentInstance.switchModel(withModels.workspaces[0].agents[0], MODELS[4]);
+      await f.componentInstance.switchModel(withModels.workspaces[0].agents[0], MODELS()[4]);
       expect(h.api.writePane).toHaveBeenCalledWith('a1', '/model claude-haiku-5-5');
       expect(h.api.writePane).toHaveBeenCalledWith('a1', '\r');
       f.detectChanges();

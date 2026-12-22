@@ -7,17 +7,15 @@
 //! dropped. Nothing it prints is logged.
 
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::process::Command;
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::launch::{find_cursor_agent, scrub_env};
+use super::model_probe;
+pub use super::model_probe::ModelsError;
 
 /// One model Cursor offers: the id the adapter accepts and a display name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -25,30 +23,6 @@ pub struct CursorModel {
     pub id: String,
     pub name: String,
 }
-
-/// Why the list couldn't be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelsError {
-    NotInstalled,
-    NotLoggedIn,
-    Failed,
-}
-
-impl ModelsError {
-    /// The kind string the UI matches on.
-    pub fn kind(self) -> &'static str {
-        match self {
-            ModelsError::NotInstalled => "not_installed",
-            ModelsError::NotLoggedIn => "not_logged_in",
-            ModelsError::Failed => "failed",
-        }
-    }
-}
-
-const TIMEOUT: Duration = Duration::from_secs(10);
-/// ACP's "authentication required" error code.
-const AUTH_REQUIRED: i64 = -32000;
 
 /// The models in a `session/new` result: the `model` config option, else the
 /// older top-level `models.availableModels`. Cursor's own "Auto"
@@ -87,84 +61,23 @@ fn model(id: &str, name: Option<&str>) -> Option<CursorModel> {
     })
 }
 
-/// Read one reply with `id` from the adapter's lines.
-fn reply(rx: &mpsc::Receiver<String>, id: u64, deadline: Instant) -> Result<Value, ModelsError> {
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let line = rx.recv_timeout(left).map_err(|_| ModelsError::Failed)?;
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if v["id"] == id && v.get("method").is_none() {
-            return Ok(v);
-        }
-    }
-}
-
 fn session(path_env: Option<&OsStr>, bin: &Path) -> Result<Vec<CursorModel>, ModelsError> {
     let mut env = scrub_env(std::env::vars_os());
     env.retain(|(k, _)| k != "PATH");
     if let Some(p) = path_env {
         env.push(("PATH".into(), p.to_os_string()));
     }
-    let tmp = std::env::temp_dir();
-    let mut child = Command::new(bin)
-        .arg("acp")
-        .current_dir(&tmp)
+    let mut cmd = Command::new(bin);
+    cmd.arg("acp")
+        .current_dir(std::env::temp_dir())
         .env_clear()
-        .envs(env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(|_| ModelsError::Failed)?;
-    let pgid = child.id() as libc::pid_t;
-    let mut stdin = child.stdin.take().expect("piped");
-    let stdout = child.stdout.take().expect("piped");
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let deadline = Instant::now() + TIMEOUT;
-    let result = (|| {
-        let mut ask = |id: u64, method: &str, params: Value| -> Result<Value, ModelsError> {
-            let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-            writeln!(stdin, "{msg}").map_err(|_| ModelsError::Failed)?;
-            stdin.flush().map_err(|_| ModelsError::Failed)?;
-            reply(&rx, id, deadline)
-        };
-        let init = ask(
-            1,
-            "initialize",
-            json!({"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "hmux", "version": env!("CARGO_PKG_VERSION")}}),
-        )?;
-        if init.get("error").is_some() {
-            return Err(ModelsError::Failed);
-        }
-        let new = ask(2, "session/new", json!({"cwd": tmp, "mcpServers": []}))?;
-        if new["error"]["code"] == AUTH_REQUIRED {
-            return Err(ModelsError::NotLoggedIn);
-        }
-        if new.get("error").is_some() {
-            return Err(ModelsError::Failed);
-        }
-        let models = parse(&new["result"]);
-        if models.is_empty() {
-            Err(ModelsError::Failed)
-        } else {
-            Ok(models)
-        }
-    })();
-    // SAFETY: plain signal to the process group created above.
-    unsafe { libc::killpg(pgid, libc::SIGKILL) };
-    let _ = child.kill();
-    let _ = child.wait();
-    result
+        .envs(env);
+    let models = parse(&model_probe::new_session(cmd)?);
+    if models.is_empty() {
+        Err(ModelsError::Failed)
+    } else {
+        Ok(models)
+    }
 }
 
 /// The models a new Cursor session offers.
@@ -178,6 +91,8 @@ pub fn list(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

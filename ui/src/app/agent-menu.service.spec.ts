@@ -30,6 +30,8 @@ let modelMenuEntries: typeof import('./agent-menu.service').modelMenuEntries;
 beforeAll(async () => {
   vi.resetModules();
   ({ AgentMenuService, agentMenuEntries, modelMenuEntries } = await import('./agent-menu.service'));
+  // The fresh module graph has its own model list: give it the mock Claude Code's.
+  (await import('./model')).setClaudeModels((await import('./mock-api')).MOCK_CLAUDE_MODELS);
 });
 import { BUSY_HINT, MENU_MODEL_COUNT, MODELS } from './model';
 
@@ -164,7 +166,7 @@ describe('AgentMenuService', () => {
       ['Haiku 5.5', true, false],
     ]);
     // The picker's list, cut to the top few.
-    expect(sub.items.map((i: any) => i.id)).toEqual(MODELS.slice(0, MENU_MODEL_COUNT).map((m) => `model-${m.value}`));
+    expect(sub.items.map((i: any) => i.id)).toEqual(MODELS().slice(0, MENU_MODEL_COUNT).map((m) => `model-${m.value}`));
     sub.items[3].action();
     expect(picked).toEqual(['claude-sonnet-5-5']);
     // Submenu children are closed too.

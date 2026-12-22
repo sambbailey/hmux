@@ -1286,6 +1286,19 @@ pub async fn cursor_models(
     .map_err(|e| e.to_string())?
 }
 
+/// The models the user's Claude Code offers (cached). `Err` is
+/// `not_installed`, `not_logged_in` or `failed`.
+#[tauri::command]
+pub async fn claude_models(
+    app: AppHandle,
+) -> CmdResult<Vec<crate::acp_runtime::claude_models::ClaudeModel>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::claude_models(&TauriHost(app), api::NoArgs {})
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn acp_auth_status(app: AppHandle) -> CmdResult<crate::acp_runtime::auth::AuthStatus> {
     tauri::async_runtime::spawn_blocking(move || {

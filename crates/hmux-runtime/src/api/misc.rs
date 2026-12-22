@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use hmux_core::ids::AgentId;
 use serde::Deserialize;
 
-use crate::acp_runtime::{auth, cursor_auth, cursor_models};
+use crate::acp_runtime::{auth, claude_models, cursor_auth, cursor_models};
 use crate::app_state::lock;
 use crate::host::Host;
 
@@ -194,6 +194,12 @@ pub fn cursor_models<H: Host>(_: &H, _: NoArgs) -> Result<Vec<cursor_models::Cur
         dirs::home_dir().as_deref(),
     )
     .map_err(|e| e.kind().to_string())
+}
+
+/// The models the user's Claude Code offers (cached; see
+/// [`claude_models`]). `Err` is `not_installed`, `not_logged_in` or `failed`.
+pub fn claude_models<H: Host>(_: &H, _: NoArgs) -> Result<Vec<claude_models::ClaudeModel>, String> {
+    claude_models::list().map_err(|e| e.kind().to_string())
 }
 
 /// Run `claude <args>`, blocking.

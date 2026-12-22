@@ -450,6 +450,13 @@ export interface SettingsDto {
   /** The light theme System uses (default `light`). */
   themeLight?: ResolvedTheme;
 }
+/** A model the user's Claude Code offers (its `/model` list). */
+export interface ClaudeModelDto {
+  /** What `/model` / `--model` get: an alias (`opus`) or a full id. */
+  value: string;
+  name: string;
+  description?: string;
+}
 /** A model `cursor-agent models` offers. */
 export interface CursorModelDto {
   id: string;
@@ -1123,6 +1130,10 @@ export class HmuxApi {
   /** Whether `cursor-agent` is logged in (rejects when it isn't installed). */
   cursorAuthStatus(): Promise<boolean> {
     return this.t.call<boolean>('cursor_auth_status');
+  }
+  /** The models the user's Claude Code offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
+  claudeModels(): Promise<ClaudeModelDto[]> {
+    return this.t.call<ClaudeModelDto[]>('claude_models');
   }
   /** The models `cursor-agent models` offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
   cursorModels(): Promise<CursorModelDto[]> {

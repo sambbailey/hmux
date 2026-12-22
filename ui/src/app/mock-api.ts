@@ -55,6 +55,7 @@ import type {
   HooksStatus,
   AppFlavor,
   SettingsDto,
+  ClaudeModelDto,
   CursorModelDto,
   StateDto,
   GitFileDiffDto,
@@ -225,6 +226,19 @@ function stamp(state: StateDto): StateDto {
   );
   return state;
 }
+
+/** What the fake Claude Code's `/model` offers (`claude_models`). */
+export const MOCK_CLAUDE_MODELS: ClaudeModelDto[] = [
+  { value: 'claude-opus-5-5', name: 'Opus 5.5' },
+  { value: 'claude-fable-5-2', name: 'Fable 5.2' },
+  { value: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
+  { value: 'claude-haiku-5-5', name: 'Haiku 5.5' },
+  { value: 'claude-fable-5-1', name: 'Fable 5.1' },
+  { value: 'claude-haiku-4-5', name: 'Haiku 4.5' },
+  { value: 'claude-sonnet-5', name: 'Sonnet 5' },
+  { value: 'claude-opus-5', name: 'Opus 5' },
+  { value: 'claude-fable-5', name: 'Fable 5' },
+];
 
 /** What the fake statusline reports for `/model <value>` (`default` → Opus 5.5). */
 export function mockModelFor(value: string | null | undefined): { model: string; modelId: string } {
@@ -1003,6 +1017,9 @@ export class MockHmuxApi implements Api {
   }
   async cursorAuthStatus(): Promise<boolean> {
     return true;
+  }
+  async claudeModels(): Promise<ClaudeModelDto[]> {
+    return MOCK_CLAUDE_MODELS;
   }
   async cursorModels(): Promise<CursorModelDto[]> {
     return [

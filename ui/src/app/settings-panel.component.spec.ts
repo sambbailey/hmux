@@ -216,7 +216,7 @@ describe('SettingsPanelComponent', () => {
     trig().click();
     await settle(f);
     expect(Array.from(el.querySelectorAll('.panel .row .label')).map((o) => o.textContent)).toEqual(
-      MODELS.map((m) => (m.note ? `${m.label} (${m.note})` : m.label)),
+      MODELS().map((m) => (m.note ? `${m.label} (${m.note})` : m.label)),
     );
     trig().click();
     await settle(f);
