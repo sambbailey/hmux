@@ -183,6 +183,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
             h.clone(),
         ))
     });
+    acp_runtime::claude_models::init(FLAVOR);
     let launcher = match &host {
         Some(h) => acp_runtime::host::host_launcher(h.clone(), FLAVOR),
         None => {
@@ -418,6 +419,7 @@ pub fn run() {
             commands::acp_login,
             commands::cursor_auth_status,
             commands::cursor_models,
+            commands::claude_models,
             commands::acp_auth_status,
             commands::acp_auth_login,
             commands::acp_auth_logout,

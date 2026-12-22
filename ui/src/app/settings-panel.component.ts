@@ -18,7 +18,7 @@ import {
 import { AlertSound, CursorModelDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { BRAND_ICONS } from './brand-icons';
 import { CLAUDE_TAB_MODES, CURSOR_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, CONTEXT_WINDOWS, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
-import { DEFAULT_MODEL_CHOICES, listedModel } from './model';
+import { defaultModelChoices, listedModel } from './model';
 import { formatTokens } from './transcript-status';
 import { EFFORTS } from './effort';
 import { SelectComponent, SelectOption } from './select.component';
@@ -164,7 +164,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 </div>
                 <hmx-select
                   ariaLabel="Default model"
-                  [options]="defaultModelOptions"
+                  [options]="defaultModelOptions()"
                   [value]="local().defaultModel ?? ''"
                   (changed)="patch({ defaultModel: $event || null })"
                 />
@@ -635,10 +635,9 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   });
   protected readonly fontMax = FONT_MAX;
   protected readonly maxArgs = MAX_ARGS;
-  protected readonly defaultModelOptions: SelectOption[] = DEFAULT_MODEL_CHOICES.map((m) => ({
-    value: m.value ?? '',
-    label: m.label,
-  }));
+  protected readonly defaultModelOptions = computed<SelectOption[]>(() =>
+    defaultModelChoices().map((m) => ({ value: m.value ?? '', label: m.label })),
+  );
   protected readonly tabEffortOptions: SelectOption[] = [{ value: '', label: 'Not set' }, ...EFFORTS.map((e) => ({ value: e.value, label: e.label }))];
   protected readonly agentFolderOptions: SelectOption[] = [
     { value: 'same', label: 'Same folder' },

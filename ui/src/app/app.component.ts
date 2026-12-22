@@ -27,7 +27,7 @@ import { GitViewComponent } from './git/git-view.component';
 import { GitViewService } from './git/git-view.service';
 import { FilesViewService } from './files/files-view.service';
 import { FilesViewComponent } from './files/files-view.component';
-import { ModelChoice, ModelSwitcher } from './model';
+import { ClaudeModels, ModelChoice, ModelSwitcher } from './model';
 import { NgTemplateOutlet } from '@angular/common';
 import { AgentCellComponent } from './agent-cell.component';
 import { GroupViewComponent } from './group-view.component';
@@ -576,6 +576,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Capture phase: runs before xterm's textarea handlers see the key.
     window.addEventListener('keydown', this.onKeydown, true);
     void this.remotes.init();
+    void this.claudeModels.refresh();
     const subs = await Promise.all([
       this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
@@ -1623,6 +1624,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private readonly models = inject(ModelSwitcher);
+  private readonly claudeModels = inject(ClaudeModels);
 
   /** Hand the keyboard back to the terminal (after the model picker). */
   focusPane(): void {

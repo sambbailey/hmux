@@ -105,6 +105,7 @@ pub fn start(o: &Options) -> Result<Running> {
             h.clone(),
         ))
     });
+    acp_runtime::claude_models::init(FLAVOR);
     let launcher = match &acp_host {
         Some(h) => acp_runtime::host::host_launcher(h.clone(), FLAVOR),
         None => {

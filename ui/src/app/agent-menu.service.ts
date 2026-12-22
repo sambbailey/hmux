@@ -59,7 +59,7 @@ export function modelMenuEntries(agent: AgentDto): ModelMenuEntry[] | null {
   if (!showsModel(agent)) return null;
   const enabled = canSwitchModel(agent);
   const current = chosenValue(agent);
-  return MODELS.slice(0, MENU_MODEL_COUNT).map((choice) => ({ choice, enabled, checked: choice.value === current }));
+  return MODELS().slice(0, MENU_MODEL_COUNT).map((choice) => ({ choice, enabled, checked: choice.value === current }));
 }
 
 type AnyItem = MenuItem | PredefinedMenuItem | CheckMenuItem | Submenu;

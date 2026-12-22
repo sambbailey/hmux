@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject, input, signal } from '@angular/core';
 import { BoardConfigDto, HmuxApi, TicketState } from '../api.service';
-import { DEFAULT_MODEL_CHOICES } from '../model';
+import { defaultModelChoices } from '../model';
 import { EFFORTS } from '../effort';
 import { SelectComponent, SelectOption } from '../select.component';
 
@@ -15,6 +15,8 @@ interface Field {
   note?: string;
   kind: Kind;
   options?: SelectOption[];
+  /** A Claude model select (read when shown: the list loads at runtime); `named` leaves out Default. */
+  models?: 'any' | 'named';
   /** Greyed out while this boolean key is on. */
   disabledBy?: string;
 }
@@ -26,8 +28,7 @@ interface Group {
 
 const opt = (pairs: [string, string][]): SelectOption[] => pairs.map(([value, label]) => ({ value, label }));
 
-const MODEL_OPTIONS: SelectOption[] = DEFAULT_MODEL_CHOICES.map((m) => ({ value: m.value ?? '', label: m.label }));
-const ADVISOR_OPTIONS: SelectOption[] = MODEL_OPTIONS.filter((o) => o.value !== '');
+const modelOptions = (): SelectOption[] => defaultModelChoices().map((m) => ({ value: m.value ?? '', label: m.label }));
 const EFFORT_OPTIONS: SelectOption[] = [{ value: '', label: 'Not set' }, ...EFFORTS.map((e) => ({ value: e.value, label: e.label }))];
 
 const STATES: { value: TicketState; label: string }[] = [
@@ -58,11 +59,11 @@ const GROUPS: Group[] = [
   {
     title: 'Agent',
     fields: [
-      { key: 'model', label: 'Model', note: 'Set by the Advisor while it is on.', kind: 'select', options: MODEL_OPTIONS, disabledBy: 'advisor_enabled' },
+      { key: 'model', label: 'Model', note: 'Set by the Advisor while it is on.', kind: 'select', models: 'any', disabledBy: 'advisor_enabled' },
       { key: 'effort', label: 'Effort', kind: 'select', options: EFFORT_OPTIONS },
       { key: 'advisor_enabled', label: 'Opus 5.5 Advisor', note: 'Work on the base model below; switch to the advisor model only when a trigger below fires. Off: Model is used throughout.', kind: 'bool' },
-      { key: 'advisor_base_model', label: 'Advisor: base model', note: 'Default Sonnet 5.5. Used instead of Model.', kind: 'select', options: ADVISOR_OPTIONS },
-      { key: 'advisor_model', label: 'Advisor: escalation model', note: 'Default Opus 5.5.', kind: 'select', options: ADVISOR_OPTIONS },
+      { key: 'advisor_base_model', label: 'Advisor: base model', note: 'Default Sonnet 5.5. Used instead of Model.', kind: 'select', models: 'named' },
+      { key: 'advisor_model', label: 'Advisor: escalation model', note: 'Default Opus 5.5.', kind: 'select', models: 'named' },
       { key: 'advisor_escalate_after_check_failures', label: 'Advisor: escalate after failed checks', note: 'Failures in a run. 0 turns this trigger off.', kind: 'int' },
       { key: 'advisor_escalate_on_ask', label: 'Advisor: escalate when the agent asks', note: 'When it uses ticket_ask. Each escalation shows in the ticket’s timeline.', kind: 'bool' },
       { key: 'permission_mode', label: 'Permission mode', kind: 'select', options: opt([['default', 'Ask first'], ['accept_edits', 'Accept edits'], ['bypass_permissions', 'Bypass permissions']]) },
@@ -79,7 +80,7 @@ const GROUPS: Group[] = [
   {
     title: 'Planner',
     fields: [
-      { key: 'planner_model', label: 'Planner: model', note: 'The Claude that plans a Backlog ticket with you. Defaults to Opus 5.5. Not set uses the app’s Claude default.', kind: 'select', options: MODEL_OPTIONS },
+      { key: 'planner_model', label: 'Planner: model', note: 'The Claude that plans a Backlog ticket with you. Defaults to Opus 5.5. Not set uses the app’s Claude default.', kind: 'select', models: 'any' },
       { key: 'planner_effort', label: 'Planner: effort', kind: 'select', options: EFFORT_OPTIONS },
     ],
   },
@@ -87,7 +88,7 @@ const GROUPS: Group[] = [
     title: 'Reviewer',
     fields: [
       { key: 'reviewer_enabled', label: 'Reviewer agent', note: 'A read-only Claude reviews each ticket that passes checks: pass, send back with notes, or raise follow-up tickets. Off: you review every ticket.', kind: 'bool' },
-      { key: 'reviewer_model', label: 'Reviewer: model', note: 'Use a model at least as strong as the ticket model.', kind: 'select', options: MODEL_OPTIONS },
+      { key: 'reviewer_model', label: 'Reviewer: model', note: 'Use a model at least as strong as the ticket model.', kind: 'select', models: 'any' },
       { key: 'reviewer_effort', label: 'Reviewer: effort', kind: 'select', options: EFFORT_OPTIONS },
       { key: 'reviewer_permission_mode', label: 'Reviewer: permission mode', note: 'Ask first: the reviewer asks before commands outside its read-only list. Bypass: it runs them without asking (it still cannot edit files).', kind: 'select', options: opt([['default', 'Ask first'], ['accept_edits', 'Accept edits'], ['bypass_permissions', 'Bypass permissions']]) },
       { key: 'reviewer_auto_merge', label: 'Reviewer: auto-merge', note: 'Merge to base when the reviewer passes. Off: you still approve.', kind: 'bool' },
@@ -188,7 +189,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                       [attr.aria-checked]="c[f.key] === true" (click)="commit(f.key, c[f.key] !== true)"><span></span></button>
                   }
                   @case ('select') {
-                    <hmx-select [ariaLabel]="f.label" [options]="f.options!" [value]="selectValue(f.key)"
+                    <hmx-select [ariaLabel]="f.label" [options]="optionsFor(f)" [value]="selectValue(f.key)"
                       [disabled]="!!f.disabledBy && c[f.disabledBy] === true"
                       (changed)="commit(f.key, $event === '' ? null : $event)" />
                   }
@@ -316,6 +317,12 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
   readonly workspaceId = input<string | undefined>(undefined);
 
   protected readonly groups = GROUPS;
+  /** A field's choices; the model selects read the current Claude model list. */
+  protected optionsFor(f: Field): SelectOption[] {
+    if (f.models === 'any') return modelOptions();
+    if (f.models === 'named') return modelOptions().filter((o) => o.value !== '');
+    return f.options ?? [];
+  }
   protected readonly states = STATES;
   protected readonly vars = PROMPT_VARS;
 

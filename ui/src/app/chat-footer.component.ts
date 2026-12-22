@@ -10,10 +10,10 @@ import { GaugeRingComponent } from './gauge-ring.component';
 import { VoicePillComponent } from './voice-pill.component';
 
 /** What a not-yet-started tab's pickers offer (the adapter's own lists arrive once it starts). */
-const START_CHOICES: Record<string, OptionChoice[]> = {
-  model: MODELS.map((m) => ({ value: m.value, name: m.label })),
-  thought_level: EFFORTS.map((e) => ({ value: e.value, name: e.label })),
-  mode: CLAUDE_TAB_MODES.map((m) => ({ value: m.value, name: m.label })),
+const START_CHOICES: Record<string, () => OptionChoice[]> = {
+  model: () => MODELS().map((m) => ({ value: m.value, name: m.label })),
+  thought_level: () => EFFORTS.map((e) => ({ value: e.value, name: e.label })),
+  mode: () => CLAUDE_TAB_MODES.map((m) => ({ value: m.value, name: m.label })),
 };
 /** Each picker's keyboard shortcut, named in its pill's title. */
 const KEY_HINTS: Record<PickerCategory, string> = { model: '⌥P', thought_level: '⌥E', mode: '⇧Tab, ⌥M' };
@@ -213,7 +213,7 @@ export class ChatFooterComponent {
         category,
         label,
         opt,
-        choices: opt?.options ?? START_CHOICES[category] ?? [],
+        choices: opt?.options ?? START_CHOICES[category]?.() ?? [],
         current: pick ?? opt?.current ?? atStart[category] ?? '',
         pending: pick !== undefined,
         disabled: this.starting(),

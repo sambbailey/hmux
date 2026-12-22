@@ -2,10 +2,11 @@
 //! agent's last known model on restart, and how either becomes a
 //! `--model <model>` flag next to the user's own `claude` flags. A model is
 //! a family alias (`opus`) or a full id (`claude-fable-5-2`); the UI's list
-//! of choices lives in `ui/src/app/model.ts` (`MODELS`).
+//! of choices comes from the user's own Claude Code (see
+//! `hmux_runtime::acp_runtime::claude_models`).
 
 /// The aliases Claude Code accepts for `--model` and `/model`.
-pub const ALIASES: [&str; 3] = ["opus", "sonnet", "haiku"];
+pub const ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 /// True for one of [`ALIASES`].
 pub fn valid_alias(alias: &str) -> bool {
@@ -285,6 +286,7 @@ mod tests {
             "opus",
             "sonnet",
             "haiku",
+            "fable",
             "claude-opus-5-5",
             "claude-sonnet-5",
             "claude-haiku-4-5-20251001",
