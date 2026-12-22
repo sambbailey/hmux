@@ -15,7 +15,9 @@ qa = ["hmux-runtime/qa"]
 
 [lib]
 name = "hmux_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# rlib only: staticlib/cdylib are for Tauri mobile builds, which hmux has
+# none of, and cost ~800 MB per debug build of this crate.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
