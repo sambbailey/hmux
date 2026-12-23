@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::app_state::lock;
 use crate::eventlog;
-use crate::hooks_runtime::{AgentIdEvent, AppSink};
+use crate::hooks_runtime::AgentIdEvent;
 use crate::host::Host;
 use crate::pty_stream::PtyOut;
 
@@ -73,9 +73,7 @@ pub fn attach_pane_as<H: Host>(
                     exit_host.emit("pane-exited", v);
                 }
                 // The session may have been killed externally: update status now.
-                exit_host
-                    .state()
-                    .reconcile_sessions(&mut AppSink(exit_host.clone()));
+                crate::tmux_recovery::tick(&exit_host);
             },
         )
         .map_err(msg)?;

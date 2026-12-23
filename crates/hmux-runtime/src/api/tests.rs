@@ -58,6 +58,7 @@ fn host() -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::at(dir.path());
     paths.ensure().unwrap();
+    hmux_core::tmux::sweep_dead_test_servers();
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let socket = format!(
         "hmux-test-api-{}-{}",
@@ -731,6 +732,8 @@ fn a_stale_detach_leaves_the_pane_attached() {
     assert!(second > first);
     dispatch(&h, "detach_pane", json!({"agentId": id, "gen": first})).unwrap();
     dispatch(&h, "write_pane", json!({"agentId": id, "data": ""})).unwrap();
+    // An attached pane keeps the host (and so its tmux server) alive.
+    h.state().detach_all();
 }
 
 #[test]

@@ -580,6 +580,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const subs = await Promise.all([
       this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
+      this.api.onPaneRestarted((e) => this.remountPane(e.agentId)),
       this.api.onAgentToast((e) => this.toasts.add(e)),
       this.api.onOpenTicket((e) => this.openTicket(e.workspaceId, e.ticketId)),
       this.api.onAgentRemoved((e) => this.dropAgent(e.agentId)),
@@ -1642,6 +1643,11 @@ export class AppComponent implements OnInit, OnDestroy {
     this.focusPane();
   }
 
+  /** Its session is a new one: mount the pane afresh so it attaches to that. */
+  private remountPane(id: string): void {
+    this.paneGen.update((g) => ({ ...g, [id]: (g[id] ?? 0) + 1 }));
+  }
+
   async onMenuAction(action: AgentMenuAction, agent: AgentDto): Promise<void> {
     switch (action) {
       case 'rename':
@@ -1652,7 +1658,7 @@ export class AppComponent implements OnInit, OnDestroy {
           // Status comes from the backend's agent-status events only: a
           // local patch here could clobber a newer one.
           await this.api.restartAgent(agent.id);
-          this.paneGen.update((g) => ({ ...g, [agent.id]: (g[agent.id] ?? 0) + 1 }));
+          this.remountPane(agent.id);
         });
       case 'stop':
         return this.run('stop', () => this.api.stopAgent(agent.id));

@@ -1656,6 +1656,37 @@ fn reconcile_auto_resume() {
 }
 
 #[test]
+fn a_ticket_goes_on_after_tmux_died_even_when_restarts_block() {
+    let Some(e) = started(json!({"on_restart": "block"})) else {
+        return;
+    };
+    e.host.mark_dead("agent-1");
+    e.host
+        .tmux_died
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    e.eng.reconcile_all();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn only_an_agent_whose_ticket_waits_for_nothing_is_at_work() {
+    let Some(e) = started(json!({})) else { return };
+    assert_eq!(e.eng.agents_at_work(), ["agent-1"]);
+    leave_sub_status(&e, 1, "running checks");
+    assert!(e.eng.agents_at_work().is_empty(), "its checks run");
+    leave_sub_status(&e, 1, "integrating");
+    assert_eq!(e.eng.agents_at_work(), ["agent-1"]);
+    let ask = Input::Ask {
+        question: "Blue?".into(),
+        detail: None,
+        file: None,
+        approval: false,
+    };
+    e.eng.input(P, 1, ask).unwrap();
+    assert!(e.eng.agents_at_work().is_empty(), "it waits for the owner");
+}
+
+#[test]
 fn reconcile_missing_worktree() {
     let Some(e) = started(json!({})) else { return };
     let run = e.eng.detail(P, 1).unwrap().run.unwrap();
@@ -2400,6 +2431,17 @@ fn reviewing(cfg: Value) -> Option<(Env, String)> {
     to_review(&e, 1, "b.txt", "b\n");
     let a = reviewer_of(&e, 1).expect("reviewer tab");
     Some((e, a))
+}
+
+#[test]
+fn a_reviewer_is_at_work_until_its_verdict_and_the_ticket_agent_is_not() {
+    let Some((e, reviewer)) = reviewing(reviewer_cfg()) else {
+        return;
+    };
+    assert_eq!(e.eng.agents_at_work(), std::slice::from_ref(&reviewer));
+    e.eng
+        .on_agent_event(&reviewer, AgentEvent::Exited { error: None });
+    assert!(e.eng.agents_at_work().is_empty(), "the review is over");
 }
 
 #[test]

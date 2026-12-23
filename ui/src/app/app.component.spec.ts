@@ -150,6 +150,7 @@ function setup(
     onSettingsChanged: async (cb: any) => ((handlers['settings'] = cb), () => {}),
     onAgentStatus: async (cb: any) => ((handlers['status'] = cb), () => {}),
     onFocusAgent: async (cb: any) => ((handlers['focus'] = cb), () => {}),
+    onPaneRestarted: async (cb: any) => ((handlers['paneRestarted'] = cb), () => {}),
     onOpenTicket: async (cb: any) => ((handlers['openTicket'] = cb), () => {}),
     onAgentToast: async (cb: any) => ((handlers['toast'] = cb), () => {}),
     onPaneExited: async () => () => {},
@@ -2965,6 +2966,17 @@ describe('AppComponent', () => {
     expect(h.api.restartAgent).toHaveBeenCalledWith('a2');
     await openMenu(f, 1, 'stop');
     expect(h.api.stopAgent).toHaveBeenCalledWith('a2');
+  });
+
+  it('pane_mounts_again_when_hmux_revived_its_session', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    const key = () => f.componentInstance.paneKey('a1');
+    const [before, other] = [key(), f.componentInstance.paneKey('a2')];
+    h['paneRestarted']({ agentId: 'a1' });
+    await settle(f);
+    expect(key()).not.toBe(before);
+    expect(f.componentInstance.paneKey('a2')).toBe(other);
   });
 
   it('command_tab_shows_restart_and_it_restarts', async () => {

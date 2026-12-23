@@ -6,10 +6,10 @@ use std::sync::Arc;
 use hmux_core::store::Store;
 
 use crate::app_state::lock;
-use crate::hooks_runtime::AppSink;
 use crate::host::Host;
 use crate::tickets;
 use crate::tickets::engine::TicketEngine;
+use crate::tmux_recovery::{self, BootDeath};
 use crate::{acp_runtime, eventlog};
 
 /// How often agent tmux sessions are checked for a live pane.
@@ -17,13 +17,15 @@ const SESSION_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_se
 
 /// Background reconcile: an agent whose session was killed externally or
 /// whose process exited (dead pane, kept by remain-on-exit) becomes Stopped
-/// while the host runs, not only at the next launch.
+/// while the host runs, not only at the next launch. Agents lost with their whole
+/// tmux server are brought back, now or whenever it dies (see [`tmux_recovery`]).
 pub fn start_session_watch<H: Host>(host: H) {
+    tmux_recovery::resume_boot(&host);
     let spawned = std::thread::Builder::new()
         .name("hmux-session-watch".into())
         .spawn(move || loop {
             std::thread::sleep(SESSION_WATCH_INTERVAL);
-            host.state().reconcile_sessions(&mut AppSink(host.clone()));
+            tmux_recovery::tick(&host);
         });
     if let Err(e) = spawned {
         eventlog::log(format!("session watch not started: {e}"));
@@ -79,10 +81,17 @@ pub fn finish_acp<H: Host>(
         rt.set_attacher(Arc::new(move |id: &str| attach.attach(id)));
         let kill = h.clone();
         rt.set_killer(Arc::new(move |id: &str| kill.kill(id)));
+        let (core, tmux) = (state.core.clone(), state.tmux.clone());
+        rt.set_server_died(Arc::new(move || tmux_recovery::server_died(&core, &tmux)));
         let n = rt.reconnect_all();
         // Hosts nothing reconnected to (dead, unknown agent, not answering) and
         // their files are left over: end them.
-        let swept = h.sweep(&|id| rt.connected(id));
+        // Not when their server is only out of reach: they live, and need those files.
+        let swept = if state.core.tmux_unreachable_at_boot() {
+            0
+        } else {
+            h.sweep(&|id| rt.connected(id))
+        };
         eventlog::log(format!("acp reconnected {n} tab(s), swept {swept} host(s)"));
     }
     if let Some(engine) = start_ticket_board(host, rt) {
@@ -113,11 +122,29 @@ pub fn ensure_home_step(store: &mut Store, home: Option<&Path>) -> String {
 }
 
 /// Reconcile the store with the live tmux sessions (orphans are logged, not
-/// killed), then make sure Home exists.
-pub fn reconcile_store(store: &mut Store, tmux: &hmux_core::tmux::Tmux) -> anyhow::Result<()> {
+/// killed), then make sure Home exists. Agents lost with their tmux server keep their
+/// status and are returned: hand them to `CoreState::arm_recovery`.
+pub fn reconcile_store(
+    store: &mut Store,
+    tmux: &hmux_core::tmux::Tmux,
+) -> anyhow::Result<BootDeath> {
+    if let Err(e) = tmux.guard(&store.dir().join("events.log")) {
+        eventlog::log(format!("tmux guard not set: {e:#}"));
+    }
+    let death = tmux_recovery::check_boot(store, tmux);
     match tmux.live_sessions() {
+        // Its agents live, only out of reach: none is stopped.
+        _ if death == BootDeath::Unreachable => {}
         Ok(live) => {
             let orphans = store.reconcile(&live);
+            if let BootDeath::Revive { marks, .. } = &death {
+                for a in store.workspaces.iter_mut().flat_map(|w| &mut w.agents) {
+                    if let Some(m) = marks.get(&a.id.0) {
+                        a.status = m.before;
+                        a.claude_active = m.claude;
+                    }
+                }
+            }
             for o in &orphans {
                 eventlog::log(format!("orphan tmux session {o} (no store record)"));
             }
@@ -130,7 +157,7 @@ pub fn reconcile_store(store: &mut Store, tmux: &hmux_core::tmux::Tmux) -> anyho
     if !line.is_empty() {
         eventlog::log(line);
     }
-    Ok(())
+    Ok(death)
 }
 
 #[cfg(test)]

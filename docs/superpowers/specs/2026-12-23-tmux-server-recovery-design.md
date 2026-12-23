@@ -178,3 +178,19 @@ hmux's own runtime never uses the shim: it calls tmux by absolute path.
 - How the Claude Code continue message detects readiness if `SessionStart` doesn't arrive (fallback delay).
 - Whether "Resume all" after the brake ships now or later.
 - Exact shim install step and fixture changes for B-14.
+
+## As built (2026-12-23)
+
+Where the build differs from the design above, and why:
+
+- **No PATH shim (§7).** Claude Code's own shells rebuild `PATH`, so a wrapper could still be bypassed. The server itself now aliases `kill-server` to a refusal (`command-alias` in hmux's tmux config, set on running servers at startup). It logs the calling session to `events.log`. hmux ends its test servers with the abbreviation `kill-serv`. `pkill tmux` and signals are not blocked.
+- **The server stays up when empty** (`exit-empty off`). Before, closing the last tab ended the server, which looked the same as a death.
+- **No `was_running` flag (§2).** Each look at the living server notes who runs. At startup, the saved statuses say it: owner-stopped agents are saved as Stopped. At startup only Claude and Cursor tabs that were busy or waiting are started; idle ones start when opened or messaged, as after any restart.
+- **The continue message is an argument** (`claude --resume <id> '<message>'`), not typed into the terminal, so there is no readiness to detect.
+- **Deleted socket:** if the server lives but its socket file is gone, hmux sends it `SIGUSR1`, which makes tmux recreate the socket. The banner shows only if that fails.
+- **After the brake trips** agents stay stopped until restarted by hand; the next app start does not revive them.
+- **Diagnosis (§6):** the record leaves out the idle time and shim refusals, which are the neighbouring lines of the same log. On macOS it adds the system log's last 2 minutes about tmux, which macOS otherwise drops within hours.
+- **UI:** a new `pane-restarted` event makes an open terminal attach to the new session. Nothing looks different.
+- **Ticket agents always get the continue message**, also one that was waiting for a permission or for its own background command: both are lost with the server and nothing else would wake it. It asks for the permission again. An agent whose ticket waits on a `ticket_ask` or on its checks gets none. A reviewer at work counts as a ticket agent.
+- **A second death during a recovery** is counted and handled right after that recovery, so the brake also stops a server that keeps dying mid-recovery.
+- **An agent already running on the new server is never restarted**, for example when hmux itself ended in the middle of a recovery.

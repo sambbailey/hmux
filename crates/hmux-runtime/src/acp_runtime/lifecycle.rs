@@ -133,6 +133,7 @@ impl AcpRuntime {
     /// End the adapter (Stop, Restart); the conversation stays until the
     /// next start replays or replaces it.
     pub fn stop(&self, agent_id: &str) {
+        self.0.core.forget_revival(agent_id);
         // Stopping a lead blocked in a foreground call ends that subagent turn too.
         self.cancel_foreground_subs(agent_id);
         {

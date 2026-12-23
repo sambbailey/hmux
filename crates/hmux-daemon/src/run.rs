@@ -85,7 +85,7 @@ pub fn start(o: &Options) -> Result<Running> {
         }
     }
     let mut store = Store::load(&paths.store)?;
-    boot::reconcile_store(&mut store, &tmux)?;
+    let death = boot::reconcile_store(&mut store, &tmux)?;
     let _ = hooks_setup::install_for(FLAVOR, false);
 
     let settings = Settings::load(&paths.settings);
@@ -93,6 +93,7 @@ pub fn start(o: &Options) -> Result<Running> {
         CoreState::new(store, paths, Box::new(HubNotifier::new(hub.clone())))
             .with_settings(settings),
     );
+    core.arm_recovery(death);
     let hook = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("hmux-hook")))

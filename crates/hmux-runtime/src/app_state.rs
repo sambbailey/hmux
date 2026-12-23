@@ -107,6 +107,11 @@ pub struct CoreState {
     /// terminal Claude tabs' statuslines report it: the account's real
     /// window, which the ACP adapter may not know (runtime only).
     pub context_windows: Mutex<std::collections::HashMap<String, u64>>,
+    /// Who to bring back after the tmux server died (see `tmux_recovery`). Taken after
+    /// the store lock when both are held.
+    pub recovery: Mutex<crate::tmux_recovery::Recovery>,
+    /// Held by the one session check running.
+    pub recovery_tick: Mutex<()>,
 }
 
 impl CoreState {
@@ -126,6 +131,8 @@ impl CoreState {
             is_ticket_tab: Mutex::new(None),
             system_dark: std::sync::atomic::AtomicBool::new(true),
             context_windows: Mutex::new(Default::default()),
+            recovery: Mutex::new(Default::default()),
+            recovery_tick: Mutex::new(()),
             paths,
         }
     }
@@ -842,15 +849,6 @@ impl AppState {
         any
     }
 
-    /// Query tmux for live sessions and mark agents without one Stopped.
-    pub fn reconcile_sessions(&self, sink: &mut impl EventSink) {
-        let as_of = now_ms();
-        match self.tmux.live_sessions() {
-            Ok(live) => self.core.reconcile_live(&live, as_of, sink),
-            Err(e) => eventlog::log(format!("reconcile skipped: {e:#}")),
-        }
-    }
-
     /// The tmux session of a terminal tab; an error naming "not a terminal
     /// tab" for an ACP agent, which has none.
     pub fn tmux_session_of(&self, agent_id: &str) -> anyhow::Result<String> {
@@ -913,6 +911,7 @@ impl AppState {
     /// ended (and the exit callback drops the dead entry). The store is not
     /// locked while tmux runs, so hooks and get_state are not blocked.
     pub fn stop_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+        self.forget_revival(agent_id);
         if self.is_acp(agent_id) {
             self.acp_stop(agent_id);
             return self.set_status_direct(agent_id, Status::Stopped, "stop", sink);
@@ -942,6 +941,7 @@ impl AppState {
     /// If the kill fails the agent stays in the store. tmux runs without
     /// the store lock held.
     pub fn remove_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+        self.forget_revival(agent_id);
         let id = AgentId(agent_id.to_string());
         let session = self.session_of(agent_id)?;
         let worktrees = self.acp_worktrees_for(&[agent_id.to_string()]);
@@ -1057,6 +1057,7 @@ impl AppState {
         command: impl FnOnce(AgentKind, Option<&str>) -> Vec<String>,
         sink: &mut impl EventSink,
     ) -> anyhow::Result<()> {
+        self.forget_revival(agent_id);
         if self.is_acp(agent_id) {
             // The adapter starts again on the tab's next prompt (lazy start).
             self.acp_stop(agent_id);
@@ -2064,6 +2065,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let paths = Paths::at(dir.path());
             paths.ensure().unwrap();
+            hmux_core::tmux::sweep_dead_test_servers();
             let socket = format!(
                 "hmux-test-actions-{}-{}",
                 std::process::id(),

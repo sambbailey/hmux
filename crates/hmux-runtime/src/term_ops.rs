@@ -327,6 +327,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::at(dir.path());
         paths.ensure().unwrap();
+        hmux_core::tmux::sweep_dead_test_servers();
         let socket = format!(
             "hmux-test-term-{}-{}",
             std::process::id(),

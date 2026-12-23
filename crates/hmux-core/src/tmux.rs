@@ -17,6 +17,43 @@ pub struct SessionSpec {
     pub command: Vec<String>,
 }
 
+/// Which tmux server answers on a socket. A different pid or start time on the
+/// same socket is a different server: the sessions of the first are gone.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ServerId {
+    /// The `-L` name it was seen on.
+    pub socket: String,
+    pub pid: u32,
+    /// Unix seconds.
+    pub start_time: u64,
+}
+
+/// The server's `kill-server`, replaced: agents run inside this server, and a bare
+/// `tmux kill-server` in one of their shells (`$TMUX` points here) would end them all.
+/// An alias in the server holds whatever `PATH` the caller has. It says no, notes the
+/// calling session in events.log, and fails. [`Tmux::kill_server`] uses the
+/// abbreviation `kill-serv`, which tmux resolves to the real command.
+const KILL_SERVER_ALIAS: &str = r##"kill-server=run-shell "echo 'hmux: refused tmux kill-server: this server runs every hmux agent'; echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) tmux kill-server refused session=#{q:session_name} pane=#{pane_id}\" >> #{q:@hmux_log}; exit 1""##;
+/// Past tmux's own aliases, so none of them is replaced.
+const KILL_SERVER_ALIAS_OPTION: &str = "command-alias[90]";
+/// The real `kill-server`, by a prefix the alias does not match.
+const REAL_KILL_SERVER: &str = "kill-serv";
+
+/// `s` as one single-quoted tmux config word.
+fn conf_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Config lines that make a new server refuse `kill-server` (see
+/// [`Tmux::guard`] for one already running), logging to `log`.
+pub fn guard_conf(log: &Path) -> String {
+    format!(
+        "set -g @hmux_log {}\nset -s {KILL_SERVER_ALIAS_OPTION} {}\n",
+        conf_quote(&log.to_string_lossy()),
+        conf_quote(KILL_SERVER_ALIAS)
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct Tmux {
     socket_name: String,
@@ -327,7 +364,7 @@ impl Tmux {
         ])?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            if is_no_server(&err) || err.contains("can't find") {
+            if is_no_session(&err) || err.contains("can't find") {
                 return Ok(vec![]);
             }
             bail!("tmux list-panes failed: {}", err.trim());
@@ -420,9 +457,7 @@ impl Tmux {
             return Ok(true);
         }
         let err = String::from_utf8_lossy(&out.stderr);
-        if out.status.code() == Some(1)
-            && (err.trim().is_empty() || err.contains("can't find session") || is_no_server(&err))
-        {
+        if out.status.code() == Some(1) && (err.trim().is_empty() || is_no_session(&err)) {
             return Ok(false);
         }
         bail!("tmux has-session failed: {}", err.trim())
@@ -451,7 +486,7 @@ impl Tmux {
         let out = self.run(&["list-panes", "-a", "-F", "#{pane_dead} #{session_name}"])?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            if is_no_server(&err) {
+            if is_no_session(&err) {
                 return Ok(vec![]);
             }
             bail!("tmux list-panes failed: {}", err.trim());
@@ -561,7 +596,7 @@ impl Tmux {
             return Ok(true);
         }
         let err = String::from_utf8_lossy(&out.stderr);
-        if err.contains("can't find session") || is_no_server(&err) {
+        if is_no_session(&err) {
             return Ok(false);
         }
         bail!("tmux kill-session failed: {}", err.trim())
@@ -580,6 +615,60 @@ impl Tmux {
             "-t".into(),
             name.into(),
         ]
+    }
+
+    /// The server answering on this socket, or `None` when none does.
+    pub fn server_id(&self) -> anyhow::Result<Option<ServerId>> {
+        let out = self.run(&["display-message", "-p", "#{pid} #{start_time}"])?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            if is_no_server(&err) {
+                return Ok(None);
+            }
+            bail!("tmux display-message failed: {}", err.trim());
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let (pid, start) = text
+            .trim()
+            .split_once(' ')
+            .with_context(|| format!("unexpected tmux server id {text:?}"))?;
+        Ok(Some(ServerId {
+            socket: self.socket_name.clone(),
+            pid: pid.parse()?,
+            start_time: start.parse()?,
+        }))
+    }
+
+    /// The `-L` name this manager uses.
+    pub fn socket_name(&self) -> &str {
+        &self.socket_name
+    }
+
+    /// Bring a server started by an older hmux up to today's config: stay up when
+    /// empty, refuse `kill-server`. No server running is fine (its config does it).
+    pub fn guard(&self, log: &Path) -> anyhow::Result<()> {
+        let log = log.to_string_lossy();
+        let out = self.run(&[
+            "set-option",
+            "-s",
+            "exit-empty",
+            "off",
+            ";",
+            "set-option",
+            "-g",
+            "@hmux_log",
+            &log,
+            ";",
+            "set-option",
+            "-s",
+            KILL_SERVER_ALIAS_OPTION,
+            KILL_SERVER_ALIAS,
+        ])?;
+        let err = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() && !is_no_server(&err) {
+            bail!("tmux set-option failed: {}", err.trim());
+        }
+        Ok(())
     }
 
     /// Path of this server's socket file, or `None` when no server runs.
@@ -609,12 +698,12 @@ impl Tmux {
     }
 
     /// Where tmux keeps this socket: `<tmux dir>/<socket name>`.
-    fn socket_file(&self) -> PathBuf {
+    pub fn socket_file(&self) -> PathBuf {
         crate::migrate::tmux_socket_dir(std::env::var_os("TMUX_TMPDIR")).join(&self.socket_name)
     }
 
     fn kill_server_inner(&self) -> anyhow::Result<()> {
-        let out = self.run(&["kill-server"])?;
+        let out = self.run(&[REAL_KILL_SERVER])?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
             if is_no_server(&err) {
@@ -632,6 +721,14 @@ fn push_cmd(args: &mut Vec<String>, cmd: &[&str]) {
         args.push(";".into());
     }
     args.extend(cmd.iter().map(|s| s.to_string()));
+}
+
+/// True when tmux failed only because the session is not there: no such session,
+/// a server with none at all (it stays up empty), or no server.
+fn is_no_session(stderr: &str) -> bool {
+    stderr.contains("can't find session")
+        || stderr.contains("no current target")
+        || is_no_server(stderr)
 }
 
 /// True when tmux failed only because no server listens on the socket: the
@@ -679,6 +776,107 @@ fn claude_line(args: &str, resume: Option<&str>) -> String {
         line.push_str(id);
     }
     line
+}
+
+/// The command that brings a tab running Claude Code back after its tmux server died:
+/// `claude <args> --resume <id> ['<message>']`. A Terminal tab (`shell_after`) drops
+/// to a login shell when Claude exits, as it had before. `None` for an unsafe `id`.
+pub fn revive_command(
+    shell: &str,
+    id: &str,
+    args: &str,
+    message: Option<&str>,
+    shell_after: bool,
+) -> Option<Vec<String>> {
+    if !valid_resume_id(id) {
+        return None;
+    }
+    let mut line = claude_line(args, Some(id));
+    if let Some(m) = message {
+        line.push(' ');
+        line.push_str(&conf_quote(m));
+    }
+    if shell_after {
+        let rest = line.strip_prefix("exec ").unwrap_or(&line);
+        line = format!("{rest}; exec {} -l", conf_quote(shell));
+    }
+    Some(vec![
+        shell.into(),
+        "-l".into(),
+        "-i".into(),
+        "-c".into(),
+        line,
+    ])
+}
+
+/// End tmux servers left by test runs that were killed before their cleanup:
+/// `hmux-test-<kind>-<pid>[-<n>]` sockets whose `<pid>` is gone. Runs once per process;
+/// every test fixture that starts a server calls it.
+#[doc(hidden)]
+pub fn sweep_dead_test_servers() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = crate::migrate::tmux_socket_dir(std::env::var_os("TMUX_TMPDIR"));
+        let (Ok(entries), Some(bin)) = (std::fs::read_dir(dir), resolve_bin()) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if test_server_pid(&name).is_some_and(|p| !process_exists(p)) {
+                let mut t = Tmux::with_bin(&name, PathBuf::from("/dev/null"), bin.clone());
+                t.set_timeout(Duration::from_secs(2));
+                let _ = t.kill_server();
+            }
+        }
+    });
+}
+
+/// The test process that owns a `hmux-test-<kind>-<pid>[-<n>]` socket.
+fn test_server_pid(name: &str) -> Option<u32> {
+    let mut parts = name.strip_prefix("hmux-test-")?.split('-');
+    parts.next()?;
+    parts.next()?.parse().ok()
+}
+
+/// Whether `pid` runs, whoever owns it (`ps` answers for any user's process).
+/// Unsure counts as running.
+fn process_exists(pid: u32) -> bool {
+    process_name(pid) != Some(String::new())
+}
+
+/// The command name of `pid`: empty when no such process, `None` when `ps` failed.
+fn process_name(pid: u32) -> Option<String> {
+    // Linux: a slim server image may have no `ps`.
+    if Path::new("/proc/self/stat").exists() {
+        return match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => proc_stat_name(&stat),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+            Err(_) => None,
+        };
+    }
+    let mut c = Command::new("/bin/ps");
+    c.args(["-o", "comm=", "-p", &pid.to_string()]);
+    let out = output_with_timeout(c, Duration::from_secs(5), "ps").ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The name in a `/proc/<pid>/stat` line, `pid (name) state ...`: empty for a process
+/// that ended and was not reaped (a container's first process may never do that).
+fn proc_stat_name(stat: &str) -> Option<String> {
+    let (head, rest) = stat.rsplit_once(')')?;
+    let (_, name) = head.split_once('(')?;
+    let ended = rest.trim_start().starts_with(['Z', 'X']);
+    Some(if ended { String::new() } else { name.into() })
+}
+
+/// Whether `pid` is a running tmux: a server whose socket stopped answering may
+/// still be alive with every session in it. (The pid alone may have been reused,
+/// say after a reboot.) A failed `ps` counts as alive, the safe answer.
+pub fn is_tmux_process(pid: u32) -> bool {
+    process_name(pid).is_none_or(|n| {
+        // macOS prints the whole path, Linux `tmux: server`.
+        n.rsplit('/').next().is_some_and(|f| f.starts_with("tmux"))
+    })
 }
 
 /// True for a Claude session id safe to put in a shell command line.
@@ -739,6 +937,45 @@ pub fn resume_command_with(shell: &str, resume: Option<&str>, args: &str) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revive_command_resumes_with_the_message() {
+        let c = revive_command("/bin/zsh", "abc-1", "--model opus", Some("it's cut"), false);
+        assert_eq!(
+            c.unwrap().last().unwrap(),
+            r"exec claude --model opus --resume abc-1 'it'\''s cut'"
+        );
+        let c = revive_command("/bin/zsh", "abc-1", "", None, true).unwrap();
+        assert_eq!(
+            c.last().unwrap(),
+            "claude --resume abc-1; exec '/bin/zsh' -l"
+        );
+        assert_eq!(revive_command("/bin/zsh", "a; rm", "", None, false), None);
+    }
+
+    #[test]
+    fn test_server_names_carry_their_pid() {
+        assert_eq!(test_server_pid("hmux-test-api-104-1"), Some(104));
+        assert_eq!(test_server_pid("hmux-test-acprt-104"), Some(104));
+        assert_eq!(test_server_pid("hmux-test-ab12cd34"), None);
+        assert_eq!(test_server_pid("hmux"), None);
+        assert_eq!(test_server_pid("hmux-dev"), None);
+    }
+
+    #[test]
+    fn an_unreaped_process_is_gone() {
+        let name = |s| proc_stat_name(s).unwrap();
+        assert_eq!(name("7 (tmux: server) S 1 7"), "tmux: server");
+        assert_eq!(name("7 (tmux: server) Z 1 7"), "");
+        assert_eq!(name("7 (odd ) name) R 1"), "odd ) name");
+    }
+
+    #[test]
+    fn only_a_tmux_process_counts_as_a_server() {
+        assert!(!is_tmux_process(std::process::id()));
+        assert!(process_exists(std::process::id()));
+        assert!(!process_exists(4_000_000));
+    }
 
     #[test]
     fn attach_forces_utf8_client() {

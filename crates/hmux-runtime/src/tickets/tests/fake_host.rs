@@ -75,6 +75,8 @@ pub struct FakeHost {
     next_agent: AtomicU64,
     clock: AtomicU64,
     dead: Mutex<HashSet<String>>,
+    /// The agents' tmux server died.
+    pub tmux_died: std::sync::atomic::AtomicBool,
     busy: Mutex<HashSet<String>>,
     pub fail_prompts: AtomicBool,
     pub fail_set_model: AtomicBool,
@@ -100,6 +102,7 @@ impl FakeHost {
             next_agent: AtomicU64::new(1),
             clock: AtomicU64::new(1_000),
             dead: Mutex::new(HashSet::new()),
+            tmux_died: Default::default(),
             busy: Mutex::new(HashSet::new()),
             fail_prompts: AtomicBool::new(false),
             fail_set_model: AtomicBool::new(false),
@@ -265,6 +268,10 @@ impl TicketHost for FakeHost {
 
     fn resume(&self, agent_id: &str) -> bool {
         self.dead.lock().unwrap().remove(agent_id)
+    }
+
+    fn recovering(&self) -> bool {
+        self.tmux_died.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn notify(&self, _project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState) {

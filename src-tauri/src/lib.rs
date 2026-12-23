@@ -142,7 +142,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     }
 
     let mut store = Store::load(&paths.store)?;
-    boot::reconcile_store(&mut store, &tmux)?;
+    let death = boot::reconcile_store(&mut store, &tmux)?;
 
     install_hooks_step();
 
@@ -168,6 +168,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     // Native appearance + background follow the theme before the window is shown.
     window_theme::apply(app.handle(), &settings);
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
+    core.arm_recovery(death);
     core.set_system_dark(window_theme::system_is_dark(app.handle()));
     // Claude tabs live in tmux on the same socket as terminal tabs, so they outlive hmux.
     let hook = std::env::current_exe()

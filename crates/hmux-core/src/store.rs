@@ -354,6 +354,10 @@ pub struct Store {
     pub workspaces: Vec<Workspace>,
     /// Workspace on screen; may be stale (see [`Store::resolve_selection`]).
     pub selected_workspace_id: Option<WorkspaceId>,
+    /// The tmux server the agents were last seen on (see [`crate::tmux::ServerId`]).
+    pub tmux_server: Option<crate::tmux::ServerId>,
+    /// When that server died lately (unix ms): repeated deaths stop the revival.
+    pub tmux_deaths: Vec<u64>,
     /// The Home workspace, set by [`Store::ensure_home`]; never persisted.
     home: Option<WorkspaceId>,
 }
@@ -364,6 +368,10 @@ struct StoreFile {
     workspaces: Vec<Workspace>,
     #[serde(default)]
     selected_workspace_id: Option<WorkspaceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tmux_server: Option<crate::tmux::ServerId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tmux_deaths: Vec<u64>,
 }
 
 /// Name of the built-in workspace at the home dir (see [`Store::ensure_home`]).
@@ -416,6 +424,8 @@ impl Store {
             path: path.to_path_buf(),
             workspaces: vec![],
             selected_workspace_id: None,
+            tmux_server: None,
+            tmux_deaths: vec![],
             home: None,
         };
         let text = match std::fs::read_to_string(path) {
@@ -429,6 +439,8 @@ impl Store {
                     path: path.to_path_buf(),
                     workspaces: f.workspaces,
                     selected_workspace_id: f.selected_workspace_id,
+                    tmux_server: f.tmux_server,
+                    tmux_deaths: f.tmux_deaths,
                     home: None,
                 };
                 s.prune_groups();
@@ -451,11 +463,18 @@ impl Store {
         }
     }
 
+    /// The folder the store is in: hmux's data dir.
+    pub fn dir(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
     /// Atomic: write `<file>.tmp` then rename over the target.
     pub fn save(&self) -> anyhow::Result<()> {
         let json = serde_json::to_string_pretty(&StoreFile {
             workspaces: self.workspaces.clone(),
             selected_workspace_id: self.selected_workspace_id.clone(),
+            tmux_server: self.tmux_server.clone(),
+            tmux_deaths: self.tmux_deaths.clone(),
         })?;
         crate::atomic::write(&self.path, json)
     }
@@ -1069,6 +1088,25 @@ mod tests {
 
     fn store_in(dir: &tempfile::TempDir) -> Store {
         Store::load(&dir.path().join("store.json")).unwrap()
+    }
+
+    #[test]
+    fn tmux_server_round_trips_and_old_stores_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.json");
+        std::fs::write(&path, r#"{"workspaces":[]}"#).unwrap();
+        let mut s = Store::load(&path).unwrap();
+        assert_eq!((&s.tmux_server, s.tmux_deaths.len()), (&None, 0));
+        s.tmux_server = Some(crate::tmux::ServerId {
+            socket: "hmux".into(),
+            pid: 7,
+            start_time: 9,
+        });
+        s.tmux_deaths = vec![1, 2];
+        s.save().unwrap();
+        let r = Store::load(&path).unwrap();
+        assert_eq!(r.tmux_server, s.tmux_server);
+        assert_eq!(r.tmux_deaths, [1, 2]);
     }
 
     #[test]

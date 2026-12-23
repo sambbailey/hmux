@@ -1529,6 +1529,9 @@ export class MockHmuxApi implements Api {
   onPaneExited(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on('pane-exited', cb);
   }
+  onPaneRestarted(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
+    return this.on('pane-restarted', cb);
+  }
   async fsList(path: string, _connectionId: string): Promise<FsListingDto> {
     const at = path || '/home/dev';
     return { path: at, parent: at === '/' ? null : at.replace(/\/[^/]*$/, '') || '/', entries: [{ name: 'projects', isRepo: false }, { name: 'api', isRepo: true }] };

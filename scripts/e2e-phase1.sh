@@ -101,7 +101,8 @@ cleanup() {
   quit_app || true
   kill_autotest_sessions
   # Throwaway server only (never the real `hmux` socket).
-  case "$TMUX_SOCK" in hmux-e2e-*) tmux -L "$TMUX_SOCK" kill-server 2>/dev/null || true ;; esac
+  # `kill-serv` on purpose: hmux's tmux config refuses the full `kill-server`.
+  case "$TMUX_SOCK" in hmux-e2e-*) tmux -L "$TMUX_SOCK" kill-serv 2>/dev/null || true ;; esac
   echo
   echo "data dir left at: $DIR"
   exit "$rc"

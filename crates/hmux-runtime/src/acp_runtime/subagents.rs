@@ -706,6 +706,8 @@ impl AcpRuntime {
                 .workspaces
                 .iter()
                 .flat_map(|w| w.agents.iter())
+                // One that is brought back goes on with its turn.
+                .filter(|a| !self.0.core.is_reviving(&a.id.0))
                 .filter_map(|a| {
                     let i = a.acp.as_ref()?;
                     let origin = Origin::parse(&i.turn.as_ref()?.origin).unwrap_or_default();

@@ -309,6 +309,8 @@ struct Inner {
     launcher: Launcher,
     attacher: Mutex<Option<Attacher>>,
     killer: Mutex<Option<Killer>>,
+    /// Whether the tmux server the adapters run in just died.
+    server_died: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     tabs: Mutex<HashMap<String, Tab>>,
     next_gen: Mutex<u64>,
     /// One launch or reconnect at a time per agent (taken without the tabs lock).
@@ -415,6 +417,7 @@ impl AcpRuntime {
             launcher,
             attacher: Mutex::new(None),
             killer: Mutex::new(None),
+            server_died: Mutex::new(None),
             tabs: Mutex::new(HashMap::new()),
             next_gen: Mutex::new(0),
             launch_locks: Mutex::new(HashMap::new()),

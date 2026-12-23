@@ -1462,6 +1462,10 @@ export class HmuxApi {
   onPaneExited(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on<AgentIdEvent>('pane-exited', cb);
   }
+  /** hmux started a tab's session again itself (its tmux server had died): attach anew. */
+  onPaneRestarted(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
+    return this.on<AgentIdEvent>('pane-restarted', cb);
+  }
   /** Workspaces were added, removed, renamed, reordered or selected: refetch state. */
   onWorkspacesChanged(cb: () => void): Promise<Unlisten> {
     return this.on<unknown>('workspaces-changed', () => cb());
