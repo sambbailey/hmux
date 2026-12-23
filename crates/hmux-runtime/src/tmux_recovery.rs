@@ -38,10 +38,11 @@ const BRAKE_WINDOW_MS: u64 = 60 * 60 * 1000;
 /// An agent not running any more counts as running this long: when the server dies its
 /// agents go first, and a look in between must not forget them.
 const SEEN_FOR_MS: u64 = 5_000;
-/// Checks without an answer from a server whose process lives, before its socket is
-/// recreated, and before the owner is told.
-const UNREACHABLE_REPAIR: u32 = 2;
+/// Looks without an answer from a server whose process lives, before the owner is told.
 const UNREACHABLE_ALERT: u32 = 5;
+/// Looks at a dead server that ran nobody before it is forgotten: the exit of an adapter
+/// that started since the last look may still be on its way (see [`CoreState::note_lost`]).
+const EMPTY_LOOKS: u32 = 3;
 
 /// An agent as it was while the server lived.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,11 +76,19 @@ pub struct Recovery {
     reviving: HashMap<String, Mark>,
     /// A recovery runs, or is due at startup: the session watch keeps out.
     active: bool,
+    /// The dying agents' exits are all in: from now on an adapter that exits did so by
+    /// itself, if a new server answers.
+    settled: bool,
     /// The server the revived agents run on, until the recovery ends and it is saved.
     current: Option<ServerId>,
     /// The brake tripped at startup, before anything could be shown.
     paused_at_boot: bool,
+    /// Agents that startup found running on the new server.
+    alive_at_boot: HashSet<String>,
+    /// Startup could not reach a server that lives: its agents' files must stay.
+    unreachable_at_boot: bool,
     unreachable: u32,
+    empty_looks: u32,
 }
 
 /// What [`boot::reconcile_store`](crate::boot::reconcile_store) found.
@@ -87,8 +96,14 @@ pub struct Recovery {
 pub enum BootDeath {
     #[default]
     None,
-    /// The server died since hmux last ran: bring these back.
-    Revive(HashMap<String, Mark>),
+    /// The server died since hmux last ran: bring `marks` back. `alive` already are
+    /// (hmux ended during a recovery).
+    Revive {
+        marks: HashMap<String, Mark>,
+        alive: HashSet<String>,
+    },
+    /// It lives but does not answer: nothing can be said about its agents.
+    Unreachable,
     /// It keeps dying: they stay stopped.
     Paused,
 }
@@ -142,6 +157,13 @@ pub fn server_died(core: &CoreState, tmux: &Tmux) -> bool {
             std::thread::sleep(Duration::from_millis(150));
         }
         if matches!(look(core, tmux), Ok(Server::Died)) {
+            let now = tmux.server_id().ok().flatten();
+            let mut r = lock(&core.recovery);
+            if let (true, true, Some(now)) = (r.active, r.settled, now) {
+                // It ran on the server the others are being brought back on.
+                r.current.get_or_insert(now);
+                continue;
+            }
             return true;
         }
     }
@@ -168,6 +190,34 @@ fn running_by_status(store: &Store) -> HashMap<String, Mark> {
         })
         .map(|a| (a.id.0.clone(), Mark::of(a)))
         .collect()
+}
+
+/// The agents whose session is live. Asked when another server answers in place of the
+/// dead one: whoever already runs there must not be started again.
+fn alive_on(store: &Store, live: &[String]) -> HashSet<String> {
+    agents(store)
+        .filter(|a| {
+            if a.has_tmux() {
+                live.contains(&a.session)
+            } else {
+                live.contains(&crate::acp_runtime::host::session_name(&a.id.0))
+            }
+        })
+        .map(|a| a.id.0.clone())
+        .collect()
+}
+
+/// tmux recreates a deleted socket when told to (tmux(1), SIGUSR1).
+fn recreate_socket(tmux: &Tmux, id: &ServerId) {
+    if tmux.socket_file().exists() {
+        return;
+    }
+    eventlog::log(format!(
+        "tmux server pid {} lost its socket: recreating it",
+        id.pid
+    ));
+    // SAFETY: plain syscall; the pid was just checked to be a tmux process.
+    unsafe { libc::kill(id.pid as i32, libc::SIGUSR1) };
 }
 
 fn agents(store: &Store) -> impl Iterator<Item = &Agent> {
@@ -225,6 +275,29 @@ impl CoreState {
         r.reviving.remove(agent_id);
     }
 
+    /// An adapter went down with the server: bring its tab back too, even one that
+    /// started after the last look.
+    pub fn note_lost(&self, agent_id: &str) {
+        let mark = lock(&self.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .filter(|a| a.status != Status::Stopped)
+            .map(Mark::of);
+        let Some(mark) = mark else { return };
+        let mut r = lock(&self.recovery);
+        if r.active {
+            r.reviving.entry(agent_id.to_string()).or_insert(mark);
+        } else {
+            r.seen
+                .entry(agent_id.to_string())
+                .or_insert((mark, now_ms()));
+        }
+    }
+
+    /// Startup could not reach the tmux server, which lives with its agents.
+    pub fn tmux_unreachable_at_boot(&self) -> bool {
+        lock(&self.recovery).unreachable_at_boot
+    }
+
     /// This agent is about to be brought back.
     pub fn is_reviving(&self, agent_id: &str) -> bool {
         lock(&self.recovery).reviving.contains_key(agent_id)
@@ -242,9 +315,12 @@ impl CoreState {
         match death {
             BootDeath::None => {}
             BootDeath::Paused => r.paused_at_boot = true,
-            BootDeath::Revive(marks) => {
+            BootDeath::Unreachable => r.unreachable_at_boot = true,
+            BootDeath::Revive { marks, alive } => {
                 r.active = true;
+                r.settled = true;
                 r.reviving = marks;
+                r.alive_at_boot = alive;
             }
         }
     }
@@ -290,25 +366,47 @@ pub fn check_boot(store: &mut Store, tmux: &Tmux) -> BootDeath {
         .tmux_server
         .clone()
         .filter(|s| s.socket == tmux.socket_name());
-    let now = match tmux.server_id() {
-        Ok(n) => n,
+    let look = || {
+        tmux.server_id()
+            .map(|now| classify(known.clone(), now, is_tmux_process))
+    };
+    let mut server = look();
+    if let Ok(Server::Unreachable(id)) = &server {
+        recreate_socket(tmux, id);
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(200));
+            server = look();
+            if !matches!(server, Ok(Server::Unreachable(_))) {
+                break;
+            }
+        }
+    }
+    match server {
+        Ok(Server::Died) => {}
+        Ok(Server::Unreachable(id)) => {
+            eventlog::log(format!("tmux server pid {} does not answer", id.pid));
+            return BootDeath::Unreachable;
+        }
+        Ok(_) => return BootDeath::None,
+        Err(e) => {
+            eventlog::log(format!("tmux server check skipped: {e:#}"));
+            return BootDeath::None;
+        }
+    }
+    let live = match tmux.live_sessions() {
+        Ok(l) => l,
         Err(e) => {
             eventlog::log(format!("tmux server check skipped: {e:#}"));
             return BootDeath::None;
         }
     };
-    if classify(known.clone(), now, is_tmux_process) != Server::Died {
-        return BootDeath::None;
-    }
-    let marks = running_by_status(store);
-    if marks.is_empty() {
-        store.tmux_server = None;
-        return BootDeath::None;
-    }
-    let allowed = allow_revival(&mut store.tmux_deaths, now_ms());
+    let alive = alive_on(store, &live);
+    let mut marks = running_by_status(store);
+    marks.retain(|id, _| !alive.contains(id));
+    let allowed = marks.is_empty() || allow_revival(&mut store.tmux_deaths, now_ms());
     log_death("at startup", known.as_ref(), tmux, marks.len(), allowed);
     if allowed {
-        BootDeath::Revive(marks)
+        BootDeath::Revive { marks, alive }
     } else {
         store.tmux_server = None;
         BootDeath::Paused
@@ -325,6 +423,25 @@ pub fn resume_boot<H: Host>(host: &H) {
         alert_paused(host);
     }
     if active {
+        // The board brought its tickets' tabs up: those agents go on as well, also the
+        // ones that were between turns.
+        let working = host.ticket_engine().map(|e| e.agents_at_work());
+        let ids = working.unwrap_or_default();
+        let marks: Vec<(String, Mark)> = {
+            let store = lock(&host.state().store);
+            ids.iter()
+                .filter_map(|id| store.agent(&AgentId(id.clone())))
+                .map(|a| (a.id.0.clone(), Mark::of(a)))
+                .collect()
+        };
+        {
+            let mut r = lock(&host.state().core.recovery);
+            for (id, m) in marks {
+                if !r.alive_at_boot.contains(&id) {
+                    r.reviving.entry(id).or_insert(m);
+                }
+            }
+        }
         start_reviving(host, Duration::ZERO);
     }
 }
@@ -345,7 +462,11 @@ pub fn tick<H: Host>(host: &H) {
     let mut sink = AppSink(host.clone());
     match server {
         Server::Alive(id) => {
-            lock(&core.recovery).unreachable = 0;
+            {
+                let mut r = lock(&core.recovery);
+                r.unreachable = 0;
+                r.empty_looks = 0;
+            }
             core.remember_server(id);
             match state.tmux.live_sessions() {
                 Ok(live) => {
@@ -370,17 +491,11 @@ fn unreachable_server<H: Host>(host: &H, id: &ServerId) {
         r.unreachable = r.unreachable.saturating_add(1);
         r.unreachable
     };
-    let has_socket = host.state().tmux.socket_file().exists();
-    if n == UNREACHABLE_REPAIR {
-        eventlog::log(format!(
-            "tmux server pid {} not answering, socket_file_exists={has_socket}",
-            id.pid
-        ));
-        if !has_socket {
-            // tmux recreates its socket on SIGUSR1 (tmux(1)).
-            // SAFETY: plain syscall; the pid was just checked to be a tmux process.
-            unsafe { libc::kill(id.pid as i32, libc::SIGUSR1) };
-        }
+    if n == 1 {
+        eventlog::log(format!("tmux server pid {} not answering", id.pid));
+    }
+    if n < UNREACHABLE_ALERT {
+        recreate_socket(&host.state().tmux, id);
     } else if n == UNREACHABLE_ALERT {
         let body = format!(
             "tmux (pid {}) runs but does not answer, so hmux cannot reach your terminals. See events.log.",
@@ -394,6 +509,11 @@ fn on_death<H: Host>(host: &H) {
     let state = host.state();
     let core = &state.core;
     let old = known(core, &state.tmux);
+    // Another server may already run in its place, with tabs the owner just started.
+    let live = match state.tmux.live_sessions() {
+        Ok(l) => l,
+        Err(e) => return eventlog::log(format!("tmux recovery waits: {e:#}")),
+    };
     let (marks, allowed) = {
         let mut store = lock(&core.store);
         let mut r = lock(&core.recovery);
@@ -405,10 +525,17 @@ fn on_death<H: Host>(host: &H) {
                     .is_some_and(Agent::has_tmux)
             })
             .collect();
-        marks.extend(r.seen.drain().map(|(id, (m, _))| (id, m)));
-        marks.retain(|id, _| store.agent(&AgentId(id.clone())).is_some());
+        marks.extend(r.seen.iter().map(|(id, (m, _))| (id.clone(), m.clone())));
+        let alive = alive_on(&store, &live);
+        marks.retain(|id, _| !alive.contains(id) && store.agent(&AgentId(id.clone())).is_some());
+        if marks.is_empty() && r.empty_looks < EMPTY_LOOKS {
+            r.empty_looks += 1;
+            return;
+        }
+        r.seen.clear();
         r.current = None;
         r.unreachable = 0;
+        r.empty_looks = 0;
         let allowed = marks.is_empty() || allow_revival(&mut store.tmux_deaths, now_ms());
         if marks.is_empty() || !allowed {
             store.tmux_server = None;
@@ -416,6 +543,7 @@ fn on_death<H: Host>(host: &H) {
             // The old server stays on record until all are back: should hmux end before
             // that, the next start finds the death and goes on.
             r.active = true;
+            r.settled = false;
             r.reviving = marks.clone();
         }
         if let Err(e) = store.save() {
@@ -431,13 +559,20 @@ fn on_death<H: Host>(host: &H) {
     if allowed {
         return start_reviving(host, SETTLE);
     }
-    core.reconcile_live(&[], now_ms(), &mut AppSink(host.clone()));
+    core.reconcile_live(&live, now_ms(), &mut AppSink(host.clone()));
     alert_paused(host);
     if let Some(rt) = state.acp.get() {
-        // Once their exits are in; leads first, so no subagent's report wakes one.
+        // Once their exits are in, with those that started after the last look.
         std::thread::sleep(SETTLE);
-        for (_, id, _) in revival_order(&lock(&core.store)) {
-            if marks.contains_key(&id) {
+        let late: Vec<String> = lock(&core.recovery)
+            .seen
+            .drain()
+            .map(|(id, _)| id)
+            .collect();
+        // Leads first, so no subagent's report wakes one.
+        let order = revival_order(&lock(&core.store));
+        for (_, id, _) in order {
+            if marks.contains_key(&id) || late.contains(&id) {
                 rt.give_up(&id, "tmux keeps dying");
             }
         }
@@ -450,6 +585,7 @@ fn start_reviving<H: Host>(host: &H, delay: Duration) {
         .name("hmux-tmux-recovery".into())
         .spawn(move || {
             std::thread::sleep(delay);
+            lock(&h.state().core.recovery).settled = true;
             revive_all(&h);
         });
     if let Err(e) = spawned {
@@ -470,15 +606,32 @@ fn revival_order(store: &Store) -> Vec<(bool, String, String)> {
     order
 }
 
+/// The next agent to bring back; with none left, the recovery is over and the session
+/// watch takes over again, from the server they run on now.
+fn next_to_revive(core: &CoreState) -> Option<(String, String, Mark)> {
+    let mut store = lock(&core.store);
+    let mut r = lock(&core.recovery);
+    let next = revival_order(&store)
+        .into_iter()
+        .find_map(|(_, id, name)| r.reviving.get(&id).cloned().map(|m| (id, name, m)));
+    if next.is_some() {
+        return next;
+    }
+    store.tmux_server = r.current.take();
+    if let Err(e) = store.save() {
+        eventlog::log(format!("store save failed: {e:#}"));
+    }
+    r.reviving.clear();
+    r.active = false;
+    None
+}
+
 fn revive_all<H: Host>(host: &H) {
     let state = host.state();
     let core = &state.core;
-    let order = revival_order(&lock(&core.store));
     let (mut back, mut waiting, mut failed) = (Vec::new(), Vec::new(), 0);
-    for (_, id, name) in order {
-        let Some(mark) = lock(&core.recovery).reviving.get(&id).cloned() else {
-            continue;
-        };
+    // Looked up anew each time: an exit that is late may still add one.
+    while let Some((id, name, mark)) = next_to_revive(core) {
         match revive(host, &id, &mark) {
             Ok(()) => {
                 eventlog::log(format!("revived {id}"));
@@ -501,16 +654,8 @@ fn revive_all<H: Host>(host: &H) {
             r.current = server;
         }
     }
-    let server = lock(&core.recovery).current.clone();
-    match server {
-        Some(id) => core.remember_server(id),
-        None => lock(&core.store).tmux_server = None,
-    }
-    {
-        let mut r = lock(&core.recovery);
-        r.current = None;
-        r.reviving.clear();
-        r.active = false;
+    if back.is_empty() && failed == 0 {
+        return;
     }
     let mut body = format!("tmux restarted; {} agents resumed", back.len());
     if back.len() == 1 {
@@ -528,7 +673,12 @@ fn revive_all<H: Host>(host: &H) {
 
 fn revive<H: Host>(host: &H, id: &str, mark: &Mark) -> anyhow::Result<()> {
     let state = host.state();
-    let cut_off = mark.before == Status::Running;
+    // A ticket's agent goes on whatever it was doing: what it waited for (a permission,
+    // its own background command) went down too, and nothing else would wake it.
+    let cut_off = mark.before == Status::Running
+        || host
+            .ticket_engine()
+            .is_some_and(|e| e.agents_at_work().iter().any(|a| a == id));
     let has_tmux = lock(&state.store)
         .agent(&AgentId(id.to_string()))
         .is_some_and(Agent::has_tmux);
@@ -541,6 +691,11 @@ fn revive<H: Host>(host: &H, id: &str, mark: &Mark) -> anyhow::Result<()> {
         return rt
             .revive(id, cut_off.then_some((CUT_OFF, mark.origin)))
             .inspect_err(|e| rt.give_up(id, &e.to_string()));
+    }
+    let session = state.tmux_session_of(id)?;
+    if state.tmux.live_sessions()?.contains(&session) {
+        // The owner was faster.
+        return Ok(());
     }
     let args = state.restart_args(id);
     let shell = default_shell();

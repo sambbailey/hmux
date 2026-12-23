@@ -846,10 +846,27 @@ fn process_exists(pid: u32) -> bool {
 
 /// The command name of `pid`: empty when no such process, `None` when `ps` failed.
 fn process_name(pid: u32) -> Option<String> {
+    // Linux: a slim server image may have no `ps`.
+    if Path::new("/proc/self/stat").exists() {
+        return match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => proc_stat_name(&stat),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+            Err(_) => None,
+        };
+    }
     let mut c = Command::new("/bin/ps");
     c.args(["-o", "comm=", "-p", &pid.to_string()]);
     let out = output_with_timeout(c, Duration::from_secs(5), "ps").ok()?;
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The name in a `/proc/<pid>/stat` line, `pid (name) state ...`: empty for a process
+/// that ended and was not reaped (a container's first process may never do that).
+fn proc_stat_name(stat: &str) -> Option<String> {
+    let (head, rest) = stat.rsplit_once(')')?;
+    let (_, name) = head.split_once('(')?;
+    let ended = rest.trim_start().starts_with(['Z', 'X']);
+    Some(if ended { String::new() } else { name.into() })
 }
 
 /// Whether `pid` is a running tmux: a server whose socket stopped answering may
@@ -943,6 +960,14 @@ mod tests {
         assert_eq!(test_server_pid("hmux-test-ab12cd34"), None);
         assert_eq!(test_server_pid("hmux"), None);
         assert_eq!(test_server_pid("hmux-dev"), None);
+    }
+
+    #[test]
+    fn an_unreaped_process_is_gone() {
+        let name = |s| proc_stat_name(s).unwrap();
+        assert_eq!(name("7 (tmux: server) S 1 7"), "tmux: server");
+        assert_eq!(name("7 (tmux: server) Z 1 7"), "");
+        assert_eq!(name("7 (odd ) name) R 1"), "odd ) name");
     }
 
     #[test]

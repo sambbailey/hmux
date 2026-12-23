@@ -48,6 +48,31 @@ impl TicketEngine {
         }
     }
 
+    /// Agents that should be working: their ticket is in progress and waits neither for
+    /// the owner (it would be blocked) nor for its checks.
+    pub fn agents_at_work(&self) -> Vec<String> {
+        let found: anyhow::Result<Vec<String>> = self.with_db(|db| {
+            let mut ids = Vec::new();
+            for project in db.projects()? {
+                for t in db.tickets(&project)? {
+                    if t.state != TicketState::InProgress
+                        || t.sub_status.as_deref() == Some(SUB_RUNNING_CHECKS)
+                    {
+                        continue;
+                    }
+                    if let Some(run) = db.active_run(&project, t.id)? {
+                        ids.push(run.agent_id);
+                    }
+                }
+            }
+            Ok(ids)
+        });
+        found.unwrap_or_else(|e| {
+            eventlog::log(format!("agents at work not known: {e:#}"));
+            Vec::new()
+        })
+    }
+
     fn reconcile_ticket(&self, project: &str, t: &Ticket) {
         let id = t.id;
         // Under the scheduler lock: a start in flight finishes (run inserted)

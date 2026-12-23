@@ -261,7 +261,7 @@ fn a_server_whose_socket_was_deleted_is_reached_again_and_nothing_restarts() {
     tick(&h);
     let first = h.server.tmux.server_id().unwrap();
     std::fs::remove_file(h.server.tmux.socket_file()).unwrap();
-    for _ in 0..UNREACHABLE_REPAIR {
+    for _ in 0..2 {
         tick(&h);
         assert!(!h.state.recovering());
         assert_eq!(h.status(&a), Status::Idle);
@@ -289,7 +289,7 @@ fn a_death_while_hmux_was_closed_is_recovered_at_startup() {
     let path = Paths::at(server.dir.path()).store;
     let mut store = Store::load(&path).unwrap();
     let death = crate::boot::reconcile_store(&mut store, &server.tmux).unwrap();
-    let BootDeath::Revive(marks) = &death else {
+    let BootDeath::Revive { marks, .. } = &death else {
         panic!("{death:?}")
     };
     assert_eq!(marks.keys().collect::<Vec<_>>(), [&a]);
@@ -324,25 +324,26 @@ fn a_plain_restart_of_hmux_revives_nothing() {
     assert_eq!(a.status, Status::Stopped);
 }
 
-/// A Claude tab in a real relay, mid-turn, when the server is killed outright.
-#[test]
-fn a_claude_tab_mid_turn_goes_on_after_its_server_is_killed() {
+/// `h` with Claude tabs in real relays, on an adapter that notes each prompt and never
+/// answers it: the turn goes on.
+struct Tabs {
+    h: TestHost,
+    rt: crate::acp_runtime::AcpRuntime,
+    prompts: std::path::PathBuf,
+}
+/// The runtime's sink holds the host and the host the runtime: neither is ever dropped.
+impl Drop for Tabs {
+    fn drop(&mut self) {
+        let _ = self.h.server.tmux.kill_server();
+    }
+}
+
+fn tabs() -> Option<Tabs> {
     use crate::acp_runtime::{app::AppAcpSink, host as acp_host, launch::LaunchSpec, AcpRuntime};
     use std::os::unix::fs::PermissionsExt;
-    let Some(hook) = acp_host::test_hook_bin() else {
-        return;
-    };
+    let hook = acp_host::test_hook_bin()?;
     let h = host();
-    // The runtime's sink holds the host and the host the runtime: neither is dropped.
-    struct End(Tmux);
-    impl Drop for End {
-        fn drop(&mut self) {
-            let _ = self.0.kill_server();
-        }
-    }
-    let _end = End(h.server.tmux.clone());
     let dir = h.server.dir.path().to_path_buf();
-    // Just enough ACP. A prompt is noted and never answered: the turn goes on.
     let prompts = dir.join("prompts");
     let script = dir.join("fake-acp.sh");
     let body = r#"#!/bin/sh
@@ -371,46 +372,149 @@ done
         hook,
     ));
     let launcher = acp_host::host_launcher_with(relay.clone(), move |_, _| Ok(spec.clone()));
-    let rt = AcpRuntime::new(
-        h.state.core.clone(),
-        Arc::new(AppAcpSink(h.clone())),
-        launcher,
-    );
+    let sink = Arc::new(AppAcpSink(h.clone()));
+    let rt = AcpRuntime::new(h.state.core.clone(), sink, launcher);
     let _ = h.state.acp.set(rt.clone());
     crate::boot::finish_acp(&h, None, Some(relay), |_| {});
-    let id = {
-        let mut store = lock(&h.state.store);
-        store.add_acp_agent(&h.ws, None, "claude").unwrap().0
-    };
-    let sent = || std::fs::read_to_string(&prompts).unwrap_or_default();
-    let wait = |what: &str, f: &dyn Fn() -> bool| {
+    Some(Tabs { h, rt, prompts })
+}
+
+impl Tabs {
+    fn sent(&self) -> String {
+        std::fs::read_to_string(&self.prompts).unwrap_or_default()
+    }
+    fn wait(&self, what: &str, f: impl Fn() -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         while !f() {
-            assert!(
-                Instant::now() < end,
-                "timed out waiting for {what}: {}",
-                sent()
-            );
+            assert!(Instant::now() < end, "timed out: {what}: {}", self.sent());
             std::thread::sleep(Duration::from_millis(20));
         }
-    };
-    rt.prompt(&id, "build it").unwrap();
-    wait("the first turn", &|| sent().contains("build it"));
-    wait("running", &|| h.status(&id) == Status::Running);
-    tick(&h);
+    }
+    /// A tab in the middle of the turn `text` started.
+    fn busy(&self, text: &str) -> String {
+        let id = {
+            let mut store = lock(&self.h.state.store);
+            store.add_acp_agent(&self.h.ws, None, "claude").unwrap().0
+        };
+        self.rt.prompt(&id, text).unwrap();
+        self.wait("its turn", || {
+            self.sent().contains(text) && self.h.status(&id) == Status::Running
+        });
+        id
+    }
+    /// End the server as a crash or `kill -9` would.
+    fn kill_server(&self) {
+        let pid = self.h.server.tmux.server_id().unwrap().unwrap().pid;
+        // SAFETY: plain syscall on this test's own tmux server.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+    fn told_to_go_on(&self) -> usize {
+        self.sent().matches("your last turn was cut off").count()
+    }
+}
 
-    let pid = h.server.tmux.server_id().unwrap().unwrap().pid;
-    // SAFETY: plain syscall on this test's own tmux server.
-    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-    wait("the death to be noticed", &|| {
-        tick(&h);
-        h.state.recovering()
+#[test]
+fn a_claude_tab_mid_turn_goes_on_after_its_server_is_killed() {
+    let Some(t) = tabs() else { return };
+    let id = t.busy("build it");
+    tick(&t.h);
+    // Started after the last look: only its adapter's exit tells of it.
+    let late = t.busy("test it");
+    t.kill_server();
+    t.wait("the death to be noticed", || {
+        tick(&t.h);
+        t.h.state.recovering()
     });
+    t.h.recovered();
+    t.wait("both to be told", || t.told_to_go_on() == 2);
+    t.wait("both to run", || {
+        [&id, &late]
+            .iter()
+            .all(|i| t.h.status(i) == Status::Running)
+    });
+    // One that crashes by itself from now on is a plain crash again.
+    let session = crate::acp_runtime::host::session_name(&id);
+    t.h.server.tmux.kill_session(&session).unwrap();
+    t.wait("the crash", || t.h.status(&id) == Status::Stopped);
+}
+
+#[test]
+fn the_brake_gives_claude_tabs_up_and_hmux_stays_responsive() {
+    let Some(t) = tabs() else { return };
+    let id = t.busy("build it");
+    tick(&t.h);
+    lock(&t.h.state.store).tmux_deaths = vec![now_ms() - 2_000, now_ms() - 1_000];
+    t.kill_server();
+    let h = t.h.clone();
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let d = done.clone();
+    // On its own thread: a deadlock would hang the test run.
+    std::thread::spawn(move || {
+        while !lock(&h.banners).iter().any(|b| b.title == "Agents stopped") {
+            tick(&h);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        d.store(true, Ordering::SeqCst);
+    });
+    t.wait("the brake", || done.load(Ordering::SeqCst));
+    t.wait("the tab to be given up", || {
+        t.h.status(&id) == Status::Stopped
+    });
+    assert_eq!(t.told_to_go_on(), 0);
+}
+
+#[test]
+fn agents_already_back_are_left_alone_when_hmux_ended_during_a_recovery() {
+    let h = host();
+    let (a, b) = (h.spawn(), h.spawn());
+    tick(&h);
+    let first = lock(&h.state.store).tmux_server.clone();
+    h.server.tmux.kill_server().unwrap();
+    // `a` is back on a new server; then hmux ended, with the old one still on record.
+    let session = h.state.tmux_session_of(&a).unwrap();
+    let spec = hmux_core::tmux::SessionSpec {
+        name: session.clone(),
+        cwd: h.server.dir.path().to_path_buf(),
+        env: vec![],
+        command: vec!["sleep".into(), "300".into()],
+    };
+    h.server.tmux.new_session(&spec).unwrap();
+    let pane = || h.server.tmux.list_panes(&session).unwrap()[0].pid;
+    let before = pane();
+    let mut store = Store::load(&h.state.paths.store).unwrap();
+    assert_eq!(store.tmux_server, first);
+    let death = crate::boot::reconcile_store(&mut store, &h.server.tmux).unwrap();
+    let next = launch(h.server.clone(), store, h.ws.clone(), death);
+    resume_boot(&next);
+    next.recovered();
+    assert_eq!(pane(), before, "restarted a healthy agent");
+    assert!(next.is_live(&b));
+    assert_eq!(next.restarted(), [b]);
+}
+
+#[test]
+fn a_tab_the_owner_started_before_the_death_was_noticed_is_left_alone() {
+    let h = host();
+    let a = h.spawn();
+    tick(&h);
+    h.server.tmux.kill_server().unwrap();
+    let new = h.spawn();
+    tick(&h);
     h.recovered();
-    wait("the agent to be told", &|| {
-        sent().contains("your last turn was cut off")
-    });
-    assert!(rt.connected(&id));
-    wait("running again", &|| h.status(&id) == Status::Running);
-    rt.stop(&id);
+    assert_eq!(h.restarted(), std::slice::from_ref(&a));
+    assert!(h.is_live(&a) && h.is_live(&new));
+}
+
+#[test]
+fn startup_repairs_a_deleted_socket_and_stops_nobody() {
+    let h = host();
+    let a = h.spawn();
+    tick(&h);
+    std::fs::remove_file(h.server.tmux.socket_file()).unwrap();
+    let mut store = Store::load(&h.state.paths.store).unwrap();
+    let death = crate::boot::reconcile_store(&mut store, &h.server.tmux).unwrap();
+    assert_eq!(death, BootDeath::None);
+    let status = store.agent(&AgentId(a.clone())).unwrap().status;
+    assert_eq!(status, Status::Idle);
+    assert!(h.is_live(&a));
 }

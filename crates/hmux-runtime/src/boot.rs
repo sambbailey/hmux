@@ -86,7 +86,12 @@ pub fn finish_acp<H: Host>(
         let n = rt.reconnect_all();
         // Hosts nothing reconnected to (dead, unknown agent, not answering) and
         // their files are left over: end them.
-        let swept = h.sweep(&|id| rt.connected(id));
+        // Not when their server is only out of reach: they live, and need those files.
+        let swept = if state.core.tmux_unreachable_at_boot() {
+            0
+        } else {
+            h.sweep(&|id| rt.connected(id))
+        };
         eventlog::log(format!("acp reconnected {n} tab(s), swept {swept} host(s)"));
     }
     if let Some(engine) = start_ticket_board(host, rt) {
@@ -128,9 +133,11 @@ pub fn reconcile_store(
     }
     let death = tmux_recovery::check_boot(store, tmux);
     match tmux.live_sessions() {
+        // Its agents live, only out of reach: none is stopped.
+        _ if death == BootDeath::Unreachable => {}
         Ok(live) => {
             let orphans = store.reconcile(&live);
-            if let BootDeath::Revive(marks) = &death {
+            if let BootDeath::Revive { marks, .. } = &death {
                 for a in store.workspaces.iter_mut().flat_map(|w| &mut w.agents) {
                     if let Some(m) = marks.get(&a.id.0) {
                         a.status = m.before;

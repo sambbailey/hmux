@@ -355,6 +355,7 @@ impl AcpRuntime {
                 }
                 self.set_state(agent_id, tab, AcpTabState::NotStarted);
                 drop(tabs);
+                self.0.core.note_lost(agent_id);
                 eventlog::log(format!("acp {agent_id} went down with tmux gen {gen}"));
                 self.notify_waiters();
                 return;
