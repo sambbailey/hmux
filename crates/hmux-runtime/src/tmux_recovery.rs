@@ -81,6 +81,9 @@ pub struct Recovery {
     settled: bool,
     /// The server the revived agents run on, until the recovery ends and it is saved.
     current: Option<ServerId>,
+    /// An agent already back went down again: that server died too. The death is counted
+    /// and handled once this recovery is over.
+    died_again: bool,
     /// The brake tripped at startup, before anything could be shown.
     paused_at_boot: bool,
     /// Agents that startup found running on the new server.
@@ -159,9 +162,10 @@ pub fn server_died(core: &CoreState, tmux: &Tmux) -> bool {
         if matches!(look(core, tmux), Ok(Server::Died)) {
             let now = tmux.server_id().ok().flatten();
             let mut r = lock(&core.recovery);
-            if let (true, true, Some(now)) = (r.active, r.settled, now) {
+            let first_look = r.active && r.settled && r.current.is_none() && !r.died_again;
+            if let (true, Some(now)) = (first_look, now) {
                 // It ran on the server the others are being brought back on.
-                r.current.get_or_insert(now);
+                r.current = Some(now);
                 continue;
             }
             return true;
@@ -284,9 +288,13 @@ impl CoreState {
             .map(Mark::of);
         let Some(mark) = mark else { return };
         let mut r = lock(&self.recovery);
-        if r.active {
+        // One already back, or lost with the server the others are brought back on, went
+        // down in a further death: not for this recovery, or that death is never counted.
+        let again = r.active && (r.current.is_some() || r.seen.contains_key(agent_id));
+        if r.active && !again {
             r.reviving.entry(agent_id.to_string()).or_insert(mark);
         } else {
+            r.died_again |= again;
             r.seen
                 .entry(agent_id.to_string())
                 .or_insert((mark, now_ms()));
@@ -534,6 +542,7 @@ fn on_death<H: Host>(host: &H) {
         }
         r.seen.clear();
         r.current = None;
+        r.died_again = false;
         r.unreachable = 0;
         r.empty_looks = 0;
         let allowed = marks.is_empty() || allow_revival(&mut store.tmux_deaths, now_ms());
@@ -617,7 +626,13 @@ fn next_to_revive(core: &CoreState) -> Option<(String, String, Mark)> {
     if next.is_some() {
         return next;
     }
-    store.tmux_server = r.current.take();
+    let current = r.current.take();
+    // Died again before it was even noted: the old one stays on record, so that the next
+    // look finds a death.
+    if current.is_some() || !r.died_again {
+        store.tmux_server = current;
+    }
+    r.died_again = false;
     if let Err(e) = store.save() {
         eventlog::log(format!("store save failed: {e:#}"));
     }
@@ -650,7 +665,7 @@ fn revive_all<H: Host>(host: &H) {
         r.reviving.remove(&id);
         // Should this server die too, the agents already back are known.
         r.seen.insert(id, (mark, now_ms()));
-        if r.current.is_none() {
+        if r.current.is_none() && !r.died_again {
             r.current = server;
         }
     }

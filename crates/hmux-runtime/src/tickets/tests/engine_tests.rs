@@ -2434,6 +2434,17 @@ fn reviewing(cfg: Value) -> Option<(Env, String)> {
 }
 
 #[test]
+fn a_reviewer_is_at_work_until_its_verdict_and_the_ticket_agent_is_not() {
+    let Some((e, reviewer)) = reviewing(reviewer_cfg()) else {
+        return;
+    };
+    assert_eq!(e.eng.agents_at_work(), std::slice::from_ref(&reviewer));
+    e.eng
+        .on_agent_event(&reviewer, AgentEvent::Exited { error: None });
+    assert!(e.eng.agents_at_work().is_empty(), "the review is over");
+}
+
+#[test]
 fn reviewer_tab_starts_in_worktree_after_checks_pass() {
     let Some((e, agent)) = reviewing(reviewer_cfg()) else {
         return;

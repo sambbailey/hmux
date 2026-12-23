@@ -518,3 +518,85 @@ fn startup_repairs_a_deleted_socket_and_stops_nobody() {
     assert_eq!(status, Status::Idle);
     assert!(h.is_live(&a));
 }
+
+/// `h` in the middle of a recovery whose new server is `current`.
+fn mid_recovery(h: &TestHost, current: Option<ServerId>) {
+    let mut r = lock(&h.state.core.recovery);
+    r.active = true;
+    r.settled = true;
+    r.current = current;
+}
+
+fn dead_server(h: &TestHost) -> ServerId {
+    ServerId {
+        socket: h.server.tmux.socket_name().into(),
+        ..id(4_000_000)
+    }
+}
+
+/// End `a`'s session as its server's death would, with another server up by now.
+fn lose(h: &TestHost, a: &str) {
+    let session = h.state.tmux_session_of(a).unwrap();
+    h.server.tmux.kill_session(&session).unwrap();
+    assert!(server_died(&h.state.core, &h.server.tmux));
+    h.state.core.note_lost(a);
+    assert!(!h.state.core.is_reviving(a), "a death nobody would count");
+}
+
+fn counted_and_revived(h: &TestHost, a: &str) {
+    assert!(next_to_revive(&h.state.core).is_none());
+    assert!(!h.state.recovering());
+    tick(h);
+    assert_eq!(lock(&h.state.store).tmux_deaths.len(), 1);
+    h.recovered();
+    assert!(h.is_live(a));
+    assert_eq!(h.restarted(), [a]);
+    tick(h);
+    assert!(!h.state.recovering());
+}
+
+#[test]
+fn a_second_death_during_a_recovery_is_counted_and_recovered_after_it() {
+    let h = host();
+    let (a, _other) = (h.spawn(), h.spawn());
+    mid_recovery(&h, Some(dead_server(&h)));
+    lose(&h, &a);
+    counted_and_revived(&h, &a);
+}
+
+#[test]
+fn a_second_death_before_the_new_server_was_noted_is_not_missed() {
+    let h = host();
+    let (a, _other) = (h.spawn(), h.spawn());
+    lock(&h.state.store).tmux_server = Some(dead_server(&h));
+    mid_recovery(&h, None);
+    let mark = {
+        let store = lock(&h.state.store);
+        Mark::of(store.agent(&AgentId(a.clone())).unwrap())
+    };
+    {
+        let mut r = lock(&h.state.core.recovery);
+        r.seen.insert(a.clone(), (mark, now_ms()));
+    }
+    let session = h.state.tmux_session_of(&a).unwrap();
+    h.server.tmux.kill_session(&session).unwrap();
+    h.state.core.note_lost(&a);
+    assert!(!h.state.core.is_reviving(&a));
+    counted_and_revived(&h, &a);
+}
+
+#[test]
+fn during_a_recovery_a_crash_on_the_new_server_is_a_plain_crash() {
+    let h = host();
+    let late = h.spawn();
+    lock(&h.state.store).tmux_server = Some(dead_server(&h));
+    mid_recovery(&h, None);
+    // Lost with the first server, its exit only came in late: this recovery's.
+    h.state.core.note_lost(&late);
+    assert!(h.state.core.is_reviving(&late));
+    assert!(!server_died(&h.state.core, &h.server.tmux));
+    assert_eq!(
+        lock(&h.state.core.recovery).current,
+        h.server.tmux.server_id().unwrap()
+    );
+}

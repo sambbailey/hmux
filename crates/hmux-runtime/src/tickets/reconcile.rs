@@ -13,6 +13,7 @@ use super::machine::{
     Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_CONFLICT, SUB_INTEGRATING, SUB_MERGE_WAIT,
     SUB_MERGING, SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
+use super::review::STARTING;
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;
@@ -49,19 +50,26 @@ impl TicketEngine {
     }
 
     /// Agents that should be working: their ticket is in progress and waits neither for
-    /// the owner (it would be blocked) nor for its checks.
+    /// the owner (it would be blocked) nor for its checks; or they are reviewing one.
     pub fn agents_at_work(&self) -> Vec<String> {
         let found: anyhow::Result<Vec<String>> = self.with_db(|db| {
             let mut ids = Vec::new();
             for project in db.projects()? {
                 for t in db.tickets(&project)? {
-                    if t.state != TicketState::InProgress
-                        || t.sub_status.as_deref() == Some(SUB_RUNNING_CHECKS)
-                    {
+                    let sub = t.sub_status.as_deref();
+                    let working =
+                        t.state == TicketState::InProgress && sub != Some(SUB_RUNNING_CHECKS);
+                    let reviewed = t.state == TicketState::Review && sub == Some(SUB_REVIEWING);
+                    if !working && !reviewed {
                         continue;
                     }
-                    if let Some(run) = db.active_run(&project, t.id)? {
+                    let Some(run) = db.active_run(&project, t.id)? else {
+                        continue;
+                    };
+                    if working {
                         ids.push(run.agent_id);
+                    } else {
+                        ids.extend(run.review_agent_id.filter(|a| a != STARTING));
                     }
                 }
             }

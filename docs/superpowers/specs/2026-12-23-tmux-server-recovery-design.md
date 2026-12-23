@@ -191,5 +191,6 @@ Where the build differs from the design above, and why:
 - **After the brake trips** agents stay stopped until restarted by hand; the next app start does not revive them.
 - **Diagnosis (§6):** the record leaves out the idle time and shim refusals, which are the neighbouring lines of the same log. On macOS it adds the system log's last 2 minutes about tmux, which macOS otherwise drops within hours.
 - **UI:** a new `pane-restarted` event makes an open terminal attach to the new session. Nothing looks different.
-- **Ticket agents always get the continue message**, also one that was waiting for a permission or for its own background command: both are lost with the server and nothing else would wake it. It asks for the permission again. An agent whose ticket waits on a `ticket_ask` or on its checks gets none.
+- **Ticket agents always get the continue message**, also one that was waiting for a permission or for its own background command: both are lost with the server and nothing else would wake it. It asks for the permission again. An agent whose ticket waits on a `ticket_ask` or on its checks gets none. A reviewer at work counts as a ticket agent.
+- **A second death during a recovery** is counted and handled right after that recovery, so the brake also stops a server that keeps dying mid-recovery.
 - **An agent already running on the new server is never restarted**, for example when hmux itself ended in the middle of a recovery.
