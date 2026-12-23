@@ -16,6 +16,66 @@ impl AcpRuntime {
         *lock(&self.0.killer) = Some(k);
     }
 
+    /// How to tell that the tmux server hosting the adapters died.
+    pub fn set_server_died(&self, f: Arc<dyn Fn() -> bool + Send + Sync>) {
+        *lock(&self.0.server_died) = Some(f);
+    }
+
+    /// The tabs hmux is connected to an adapter of.
+    pub fn connected_ids(&self) -> std::collections::HashSet<String> {
+        let tabs = self.tabs();
+        tabs.iter()
+            .filter(|(_, t)| t.conn.is_some())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Start a tab again whose adapter went down with the tmux server, from its saved
+    /// conversation. `cut_off` is what to tell an agent that was mid-turn, as the one
+    /// who started that turn, so a subagent's report still reaches its lead.
+    pub fn revive(&self, agent_id: &str, cut_off: Option<(&str, Origin)>) -> anyhow::Result<()> {
+        if let Some((text, origin)) = cut_off {
+            // With no conversation to go on with, the message would mean nothing.
+            anyhow::ensure!(
+                self.session_id(agent_id).is_some(),
+                "it has no saved conversation"
+            );
+            return self
+                .prompt_from(agent_id, text, &[], origin)
+                .map_err(|e| anyhow::anyhow!("{e}"));
+        }
+        // Not started is fine too: the tab starts with its next prompt.
+        self.resume(agent_id);
+        self.set_status(agent_id, Status::Idle, "revived", true);
+        Ok(())
+    }
+
+    /// The tab's adapter went down with the tmux server and is not coming back: report
+    /// it like any adapter that exited.
+    pub fn give_up(&self, agent_id: &str, why: &str) {
+        let top_level = {
+            let mut tabs = self.tabs();
+            let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.is_none()) else {
+                return;
+            };
+            let stderr_tail = why.to_string();
+            // Nothing its subagents still owe it starts it again.
+            tab.owner_stopped = tab.parent.is_none();
+            self.set_state(agent_id, tab, AcpTabState::Crashed { stderr_tail });
+            tab.parent.is_none()
+        };
+        self.set_status(agent_id, Status::Stopped, "not revived", false);
+        // A subagent's lead hears that its turn is over.
+        self.report_lost_turns();
+        self.deliver_due();
+        if top_level {
+            self.effect(Effect::Ticket(TicketNote::TabExited {
+                agent_id: agent_id.to_string(),
+                error: Some(why.to_string()),
+            }));
+        }
+    }
+
     /// Whether hmux is connected to the agent's adapter.
     pub fn connected(&self, agent_id: &str) -> bool {
         self.tabs().get(agent_id).is_some_and(|t| t.conn.is_some())
@@ -267,6 +327,8 @@ impl AcpRuntime {
             }
             // Give the stderr reader a moment to collect the last words.
             std::thread::sleep(std::time::Duration::from_millis(50));
+            let server_died = lock(&self.0.server_died).clone();
+            let server_died = server_died.is_some_and(|f| f());
             let mut tabs = self.tabs();
             let Some(tab) = tabs
                 .get_mut(agent_id)
@@ -284,6 +346,19 @@ impl AcpRuntime {
             tab.permissions.clear();
             tab.reload_after_turn = false;
             tab.quiet = false;
+            if server_died {
+                // Every agent went at once, and all are brought back: this is no crash
+                // to report to the lead or the board. The saved turn stays owed.
+                tab.turn_origin = None;
+                if let Some(lead) = tab.parent.clone() {
+                    self.release_foreground(&lead);
+                }
+                self.set_state(agent_id, tab, AcpTabState::NotStarted);
+                drop(tabs);
+                eventlog::log(format!("acp {agent_id} went down with tmux gen {gen}"));
+                self.notify_waiters();
+                return;
+            }
             self.report_crash(agent_id, tab);
             let tail = String::from_utf8_lossy(&tab.stderr.iter().copied().collect::<Vec<_>>())
                 .into_owned();

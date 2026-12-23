@@ -9552,3 +9552,79 @@ fn cursor_tab_ignores_claude_default_model() {
     assert!(seen.set_configs.is_empty(), "{:?}", seen.set_configs);
     assert!(seen.set_mode.is_none());
 }
+
+// ---- The tmux server hosting every adapter dies ----
+
+#[test]
+fn a_tab_lost_with_the_tmux_server_is_no_crash_and_goes_on_when_revived() {
+    let f = fx(Script {
+        load: true,
+        crash_with: Some("hangup".into()),
+        ..Script::default()
+    });
+    f.rt.set_server_died(Arc::new(|| true));
+    f.rt.prompt(&f.id, "build it").unwrap();
+    wait_for("gone", || {
+        lock(&f.fake.seen).prompt_texts.len() == 1 && f.rt.state(&f.id) == AcpTabState::NotStarted
+    });
+    settle();
+    assert!(
+        !lock(&f.sink.ticket_events)
+            .iter()
+            .any(|e| e.starts_with("tab_exited")),
+        "its ticket would be blocked"
+    );
+    let status = || {
+        let store = lock(&f.core.store);
+        store.agent(&AgentId(f.id.clone())).unwrap().status
+    };
+    assert_ne!(status(), Status::Stopped);
+
+    f.rt.revive(&f.id, Some(("go on", Origin::Owner))).unwrap();
+    wait_for("told to go on", || {
+        lock(&f.fake.seen).prompt_texts == ["build it", "go on"]
+    });
+    assert!(lock(&f.fake.seen)
+        .methods
+        .iter()
+        .any(|m| m == "session/load"));
+
+    // Not coming back after all: now it is reported like any exit.
+    wait_for("gone again", || {
+        f.rt.state(&f.id) == AcpTabState::NotStarted && !f.rt.connected(&f.id)
+    });
+    f.rt.give_up(&f.id, "tmux keeps dying");
+    assert_eq!(status(), Status::Stopped);
+    assert!(lock(&f.sink.ticket_events)
+        .iter()
+        .any(|e| e == &format!("tab_exited {} tmux keeps dying", f.id)));
+}
+
+#[test]
+fn a_revived_subagent_still_reports_to_its_lead() {
+    let f = fx(Script {
+        load: true,
+        crash_with: Some("hangup".into()),
+        ..Script::default()
+    });
+    f.rt.set_server_died(Arc::new(|| true));
+    let s = spawn(&f, "tests", "go");
+    wait_for("gone", || {
+        !lock(&f.fake.seen).prompt_texts.is_empty() && f.rt.state(&s.id) == AcpTabState::NotStarted
+    });
+    settle();
+    let turn = || {
+        let store = lock(&f.core.store);
+        let a = store.agent(&AgentId(s.id.clone())).unwrap();
+        a.acp.as_ref().unwrap().turn.clone()
+    };
+    // The lead heard nothing, and the turn is still owed to it.
+    assert_eq!(turn().unwrap().origin, "lead");
+    assert_eq!(lock(&f.fake.seen).prompt_texts.len(), 1);
+    f.rt.revive(&s.id, Some(("go on", Origin::Lead))).unwrap();
+    wait_for("told to go on", || {
+        let seen = lock(&f.fake.seen);
+        seen.prompt_texts.len() == 2 && seen.prompt_texts[1].ends_with("go on")
+    });
+    assert_eq!(turn().unwrap().origin, "lead");
+}

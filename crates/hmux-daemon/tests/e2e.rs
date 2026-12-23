@@ -89,8 +89,9 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
+        // Short on purpose: hmux's tmux config refuses the full `kill-server`.
         let _ = Command::new("tmux")
-            .args(["-L", &self.socket, "kill-server"])
+            .args(["-L", &self.socket, "kill-serv"])
             .output();
     }
 }

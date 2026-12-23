@@ -1656,6 +1656,19 @@ fn reconcile_auto_resume() {
 }
 
 #[test]
+fn a_ticket_goes_on_after_tmux_died_even_when_restarts_block() {
+    let Some(e) = started(json!({"on_restart": "block"})) else {
+        return;
+    };
+    e.host.mark_dead("agent-1");
+    e.host
+        .tmux_died
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    e.eng.reconcile_all();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
 fn reconcile_missing_worktree() {
     let Some(e) = started(json!({})) else { return };
     let run = e.eng.detail(P, 1).unwrap().run.unwrap();

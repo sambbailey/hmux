@@ -220,10 +220,10 @@ impl TicketEngine {
     /// Restart: a ticket left `reviewing` has no running reviewer unless its
     /// tab is still connected. Fail the review (owner decides) otherwise.
     pub(super) fn reconcile_reviewing(&self, project: &str, id: u32, run: &Run) {
-        let live = run
-            .review_agent_id
-            .as_deref()
-            .is_some_and(|a| a != STARTING && self.host().tab_alive(a));
+        let live = run.review_agent_id.as_deref().is_some_and(|a| {
+            let h = self.host();
+            a != STARTING && (h.tab_alive(a) || (h.recovering() && h.resume(a)))
+        });
         if !live {
             self.reviewer_failed(project, id, "hmux restarted during the review");
         }

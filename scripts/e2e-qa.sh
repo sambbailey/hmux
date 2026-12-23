@@ -69,7 +69,8 @@ cleanup() {
   # The throwaway server only: never `hmux`, `hmux-dev` or the tester's `hmux-qa`.
   case "$TMUX_SOCK" in
     hmux-qa-e2e-*)
-      tmux -L "$TMUX_SOCK" kill-server 2>/dev/null || true
+      # Short on purpose: hmux's tmux config refuses the full `kill-server`.
+      tmux -L "$TMUX_SOCK" kill-serv 2>/dev/null || true
       # The dead server's socket file.
       rm -f "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/$TMUX_SOCK"
       ;;

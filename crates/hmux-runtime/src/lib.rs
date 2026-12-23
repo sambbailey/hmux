@@ -39,5 +39,6 @@ pub mod tab_mcp;
 pub mod teams_runtime;
 pub mod term_ops;
 pub mod tickets;
+pub mod tmux_recovery;
 pub mod usage_history;
 pub mod usage_poller;

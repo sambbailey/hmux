@@ -108,7 +108,8 @@ impl Paths {
     pub fn ensure(&self) -> anyhow::Result<()> {
         std::fs::create_dir_all(&self.data_dir)
             .with_context(|| format!("creating {}", self.data_dir.display()))?;
-        std::fs::write(&self.tmux_conf, TMUX_CONF)
+        let conf = format!("{TMUX_CONF}{}", crate::tmux::guard_conf(&self.event_log));
+        std::fs::write(&self.tmux_conf, conf)
             .with_context(|| format!("writing {}", self.tmux_conf.display()))?;
         Ok(())
     }
@@ -317,6 +318,8 @@ mod tests {
         assert!(p.data_dir.is_dir());
         let conf = std::fs::read_to_string(&p.tmux_conf).unwrap();
         assert!(conf.contains("remain-on-exit on"));
+        assert!(conf.contains("exit-empty off"));
+        assert!(conf.contains("kill-server=run-shell"));
         // Always overwritten so config updates ship.
         std::fs::write(&p.tmux_conf, "stale").unwrap();
         p.ensure().unwrap();

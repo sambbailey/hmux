@@ -68,9 +68,14 @@ impl TicketEngine {
                 }
             }
         };
-        let cfg = snapshot(&run)
+        let mut cfg = snapshot(&run)
             .or_else(|| self.with_db(|db| config::load(db, project)).ok())
             .unwrap_or_default();
+        if self.host().recovering() {
+            // `on_restart` is about hmux restarting. When tmux died (a reboot, say)
+            // every agent is brought back, and its ticket always goes on.
+            cfg.on_restart = OnRestart::AutoResume;
+        }
         if t.rebase_status.as_deref() == Some(super::REBASE_QUEUED) {
             // Queued before a restart: the timer died with the process.
             if let Err(e) = self.deliver_rebase(project, id, false, false, false) {

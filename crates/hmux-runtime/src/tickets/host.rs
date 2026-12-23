@@ -74,6 +74,10 @@ pub trait TicketHost: Send + Sync {
     fn archive_tab(&self, agent_id: &str);
     fn tab_alive(&self, agent_id: &str) -> bool;
     fn resume(&self, agent_id: &str) -> bool;
+    /// The agents' tmux server died and they are being brought back.
+    fn recovering(&self) -> bool {
+        false
+    }
     /// Alert the owner that `ticket` reached `state`; `agent_id` is its tab.
     fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState);
     /// Alert the owner about `agent_id`'s tab: a banner or a toast as
@@ -329,6 +333,10 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
 
     fn resume(&self, agent_id: &str) -> bool {
         self.rt().is_ok_and(|rt| rt.resume(agent_id))
+    }
+
+    fn recovering(&self) -> bool {
+        self.state().core.recovering()
     }
 
     fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState) {

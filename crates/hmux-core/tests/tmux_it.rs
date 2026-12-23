@@ -22,7 +22,9 @@ fn setup() -> Guard {
     let dir = tempfile::tempdir().unwrap();
     let conf = dir.path().join("hmux.tmux.conf");
     std::fs::write(&conf, include_str!("../assets/hmux.tmux.conf")).unwrap();
-    let tmux = Tmux::new(&format!("hmux-test-{}", rand_hex()), conf).unwrap();
+    hmux_core::tmux::sweep_dead_test_servers();
+    let name = format!("hmux-test-it-{}-{}", std::process::id(), rand_hex());
+    let tmux = Tmux::new(&name, conf).unwrap();
     Guard { tmux, dir }
 }
 
@@ -32,6 +34,73 @@ fn spec(name: &str, cmd: &[&str], env: Vec<(String, String)>) -> SessionSpec {
         cwd: PathBuf::from("/tmp"),
         env,
         command: cmd.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+#[test]
+fn a_server_stays_up_empty_and_a_new_one_has_another_id() {
+    let g = setup();
+    assert_eq!(g.tmux.server_id().unwrap(), None);
+    let s = spec("hmx-wtest-a1", &["sleep", "30"], vec![]);
+    g.tmux.new_session(&s).unwrap();
+    let first = g.tmux.server_id().unwrap().unwrap();
+    assert!(hmux_core::tmux::is_tmux_process(first.pid));
+    g.tmux.kill_session("hmx-wtest-a1").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(g.tmux.server_id().unwrap().as_ref(), Some(&first));
+    g.tmux.kill_server().unwrap();
+    assert_eq!(g.tmux.server_id().unwrap(), None);
+    g.tmux.new_session(&s).unwrap();
+    assert_ne!(g.tmux.server_id().unwrap().unwrap(), first);
+}
+
+#[test]
+fn an_agent_cannot_kill_the_server_and_the_attempt_is_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    // The real data dir has a space in it, and a home may have a quote.
+    let data = dir.path().join("App Support o'x");
+    let paths = hmux_core::paths::Paths::at(&data);
+    paths.ensure().unwrap();
+    // One server from hmux's config, one from before the guard existed.
+    let old_conf = dir.path().join("old.conf");
+    std::fs::write(&old_conf, "").unwrap();
+    for (kind, conf) in [("new", paths.tmux_conf.clone()), ("old", old_conf)] {
+        let _ = std::fs::remove_file(&paths.event_log);
+        let name = format!("hmux-test-{kind}-{}-{}", std::process::id(), rand_hex());
+        let g = Guard {
+            tmux: Tmux::new(&name, conf).unwrap(),
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let out = g.dir.path().join("out");
+        g.tmux
+            .new_session(&spec("hmx-keep", &["sleep", "60"], vec![]))
+            .unwrap();
+        g.tmux.guard(&paths.event_log).unwrap();
+        let bin = g.tmux.bin().display().to_string();
+        let cmd = format!(
+            "{bin} kill-server >'{0}' 2>&1; echo rc=$? >>'{0}'; sleep 60",
+            out.display()
+        );
+        g.tmux
+            .new_session(&spec("hmx-w1-a1", &["/bin/sh", "-c", &cmd], vec![]))
+            .unwrap();
+        let read = || std::fs::read_to_string(&out).unwrap_or_default();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !read().contains("rc=") && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            read().contains("refused tmux kill-server"),
+            "{kind}: {}",
+            read()
+        );
+        assert!(read().contains("rc=1"), "{kind}: {}", read());
+        assert!(g.tmux.has_session("hmx-keep").unwrap(), "{kind}");
+        let log = std::fs::read_to_string(&paths.event_log).unwrap();
+        assert!(
+            log.contains("kill-server refused session=hmx-w1-a1"),
+            "{kind}: {log}"
+        );
     }
 }
 
@@ -48,7 +117,11 @@ fn create_list_kill() {
         .unwrap()
         .contains(&"hmx-wtest-a1".to_string()));
     g.tmux.kill_session("hmx-wtest-a1").unwrap();
+    // The server is empty now, and every query answers as with no server.
     assert!(!g.tmux.has_session("hmx-wtest-a1").unwrap());
+    assert!(!g.tmux.kill_session_if_exists("hmx-wtest-a1").unwrap());
+    assert!(g.tmux.live_sessions().unwrap().is_empty());
+    assert!(g.tmux.list_panes("hmx-wtest-a1").unwrap().is_empty());
 }
 
 #[test]
@@ -916,6 +989,10 @@ fn kill_server_removes_the_stale_socket_left_when_the_server_exited_by_itself() 
         .new_session(&spec("hmx-wtest-stale", &["sleep", "30"], vec![]))
         .unwrap();
     let path = g.tmux.socket_path().unwrap().expect("server running");
+    // As a server from before hmux's config kept empty ones up.
+    g.tmux
+        .raw(&["set-option", "-s", "exit-empty", "on"])
+        .unwrap();
     g.tmux.kill_session("hmx-wtest-stale").unwrap(); // last session: the server exits on its own
     let start = Instant::now();
     while g.tmux.socket_path().unwrap().is_some() {
