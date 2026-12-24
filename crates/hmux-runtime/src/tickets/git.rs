@@ -349,15 +349,14 @@ impl std::error::Error for MergeError {}
 pub fn merge(
     repo: &Path,
     base: &str,
-    branch: &str,
+    tip: &str,
     style: MergeStyle,
     message: &str,
 ) -> Result<String, MergeError> {
     let other = |e: anyhow::Error| MergeError::Other(e.to_string());
     let base_ref = format!("refs/heads/{base}");
-    let branch_ref = format!("refs/heads/{branch}");
     let old = rev(repo, &base_ref).map_err(other)?;
-    let tip = rev(repo, &branch_ref).map_err(other)?;
+    let tip = rev(repo, tip).map_err(other)?;
     if contains(repo, &base_ref, &tip) {
         return Ok(old); // already merged
     }
@@ -365,7 +364,7 @@ pub fn merge(
         // Untracked files count too: a real merge would stop on one it would
         // overwrite and then roll back; the fast-forward path names them.
         Some(p) if is_dirty(&p) => merge_around_local_changes(&p, base, &old, &tip, style, message),
-        Some(p) => merge_in_checkout(&p, branch, style, message),
+        Some(p) => merge_in_checkout(&p, &tip, style, message),
         None => merge_ref_only(repo, base, &old, &tip, style, message),
     }
 }
@@ -405,6 +404,19 @@ pub fn conflicts_with(repo: &Path, base: &str, branch: &str) -> Result<Vec<Strin
         Ok(Ok(_)) => Ok(Vec::new()),
         Ok(Err(paths)) => Ok(paths),
         Err(e) => Err(anyhow!("{e}")),
+    }
+}
+
+/// True when `tip` is just `from` with a commit of `base` merged into it (or
+/// nothing but `base`): what [`catch_up`] makes, and no commit of anyone else.
+pub fn is_catch_up_of(repo: &Path, tip: &str, from: &str, base: &str) -> bool {
+    if contains(repo, base, tip) {
+        return true;
+    }
+    let parents = git(repo, &["show", "-s", "--format=%P", tip]).unwrap_or_default();
+    match parents.split_whitespace().collect::<Vec<_>>()[..] {
+        [first, second] => first == from && contains(repo, base, second),
+        _ => false,
     }
 }
 
@@ -696,7 +708,7 @@ fn merge_around_local_changes(
 /// between), and only while HEAD is still that commit.
 fn merge_in_checkout(
     p: &Path,
-    branch: &str,
+    tip: &str,
     style: MergeStyle,
     message: &str,
 ) -> Result<String, MergeError> {
@@ -708,7 +720,7 @@ fn merge_in_checkout(
             MergeStyle::Squash => args.push("--squash"),
             MergeStyle::FfOnly => args.push("--ff-only"),
         }
-        args.push(branch);
+        args.push(tip);
         let o = raw(p, &args).map_err(|e| MergeError::Other(e.to_string()))?;
         if !o.status.success() {
             let unmerged = git(p, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();

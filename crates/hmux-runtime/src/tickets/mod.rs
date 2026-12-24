@@ -310,6 +310,11 @@ pub struct Run {
     /// Merge-conflict hand-offs to the lead in this run (epic sub-tasks).
     #[serde(default)]
     pub conflict_attempts: u32,
+    /// The branch tip the agent submitted: what was checked and reviewed, and
+    /// the only commit an approve may land. `None` for a run submitted before
+    /// hmux recorded it.
+    #[serde(default)]
+    pub submitted_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

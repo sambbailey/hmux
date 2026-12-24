@@ -615,6 +615,7 @@ impl TicketEngine {
             review_agent_id: None,
             review_raised: 0,
             conflict_attempts: 0,
+            submitted_sha: None,
         };
         // The ticket may have been reset (or otherwise moved) while we were
         // busy. Check and insert under one lock so a reset either sees the run

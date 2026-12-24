@@ -142,6 +142,9 @@ ALTER TABLE tickets ADD COLUMN plan TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE tickets ADD COLUMN plan_approved_ms INTEGER;
 ALTER TABLE tickets ADD COLUMN plan_change TEXT;
 "#,
+    r#"
+ALTER TABLE ticket_runs ADD COLUMN submitted_sha TEXT;
+"#,
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -153,7 +156,7 @@ const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
-     reviewed_sha, review_rounds, review_agent_id, review_raised, conflict_attempts";
+     reviewed_sha, review_rounds, review_agent_id, review_raised, conflict_attempts, submitted_sha";
 
 pub struct Db {
     conn: Connection,
@@ -231,6 +234,7 @@ fn row_run(r: &Row) -> rusqlite::Result<Run> {
         review_agent_id: r.get(16)?,
         review_raised: r.get(17)?,
         conflict_attempts: r.get(18)?,
+        submitted_sha: r.get(19)?,
     })
 }
 
@@ -240,7 +244,7 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
          base_sha = ?5, config_json = ?6, started_ms = ?7, ended_ms = ?8, outcome = ?9, \
          nudges = ?10, check_failures = ?11, created_count = ?12, reviewed_sha = ?13, \
          review_rounds = ?14, review_agent_id = ?15, review_raised = ?16, \
-         conflict_attempts = ?17 \
+         conflict_attempts = ?17, submitted_sha = ?18 \
          WHERE id = ?1",
         params![
             run.id,
@@ -259,7 +263,8 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
             run.review_rounds,
             run.review_agent_id,
             run.review_raised,
-            run.conflict_attempts
+            run.conflict_attempts,
+            run.submitted_sha
         ],
     )?;
     if n == 0 {
@@ -669,8 +674,8 @@ impl Db {
             "INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, worktree_path, \
              base_sha, config_json, started_ms, ended_ms, outcome, nudges, check_failures, \
              created_count, reviewed_sha, review_rounds, review_agent_id, review_raised, \
-             conflict_attempts) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+             conflict_attempts, submitted_sha) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             params![
                 run.project_id,
                 run.ticket_id,
@@ -689,7 +694,8 @@ impl Db {
                 run.review_rounds,
                 run.review_agent_id,
                 run.review_raised,
-                run.conflict_attempts
+                run.conflict_attempts,
+                run.submitted_sha
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -727,6 +733,15 @@ impl Db {
 
     pub fn update_run(&mut self, run: &Run) -> Result<()> {
         update_run_row(&self.conn, run)
+    }
+
+    /// Record the commit an approve of this run may land.
+    pub fn set_submitted_sha(&mut self, run: i64, sha: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ticket_runs SET submitted_sha = ?2 WHERE id = ?1",
+            params![run, sha],
+        )?;
+        Ok(())
     }
 
     /// Latest unended run owned by this agent (tab) id.
@@ -1247,6 +1262,7 @@ mod tests {
             review_agent_id: None,
             review_raised: 0,
             conflict_attempts: 0,
+            submitted_sha: None,
         };
         run.id = db.insert_run(&run).unwrap();
         let mut bumped = run.clone();
@@ -1537,6 +1553,7 @@ mod tests {
             review_agent_id: None,
             review_raised: 0,
             conflict_attempts: 0,
+            submitted_sha: None,
         }
     }
 
@@ -1702,6 +1719,7 @@ mod tests {
             review_agent_id: None,
             review_raised: 0,
             conflict_attempts: 0,
+            submitted_sha: None,
         };
         run.id = db.insert_run(&run).unwrap();
         assert_eq!(db.active_run("A", 1).unwrap().unwrap(), run);

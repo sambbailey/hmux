@@ -1122,6 +1122,7 @@ mod tests {
             review_agent_id: None,
             review_raised: 0,
             conflict_attempts: 0,
+            submitted_sha: None,
         }
     }
 
