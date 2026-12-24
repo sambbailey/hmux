@@ -49,6 +49,16 @@ pub fn rename_workspace<H: Host>(host: &H, a: RenameWorkspaceArgs) -> Result<Wor
     workspace_dto(state, &WorkspaceId(a.workspace_id))
 }
 
+/// Trust the workspace's folder: hmux may run git there and load its
+/// settings. Emits `workspaces-changed`.
+pub fn trust_workspace<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<WorkspaceDto, String> {
+    let state = host.state();
+    state
+        .trust_workspace(&a.workspace_id, &mut AppSink(host.clone()))
+        .map_err(msg)?;
+    workspace_dto(state, &WorkspaceId(a.workspace_id))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ReorderWorkspacesArgs {
     pub ids: Vec<String>,

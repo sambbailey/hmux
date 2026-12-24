@@ -86,6 +86,9 @@ pub struct WorkspaceDto {
     /// The folder is inside a git repo: it gets the board and the git panel.
     /// A plain folder runs agents and terminals only.
     pub is_repo: bool,
+    /// The owner trusts the folder. Until then hmux runs no git here, so the
+    /// board and the git panel are off.
+    pub trusted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -204,6 +207,7 @@ impl WorkspaceDto {
         WorkspaceDto {
             is_home: store.is_home(w),
             is_repo: is_repo(&w.path),
+            trusted: hmux_core::trust::workspace_trusted(w),
             id: w.id.0.clone(),
             name: w.name.clone(),
             path: w.path.to_string_lossy().into_owned(),

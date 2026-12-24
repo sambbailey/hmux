@@ -612,6 +612,12 @@ pub fn rename_workspace(
     )
 }
 
+/// Trust the project's folder; emits `workspaces-changed`.
+#[tauri::command]
+pub fn trust_workspace(app: AppHandle, workspace_id: String) -> CmdResult<WorkspaceDto> {
+    api::trust_workspace(&TauriHost(app), api::WorkspaceIdArgs { workspace_id })
+}
+
 /// Reorder the rail; `ids` must be a permutation of all workspace ids.
 /// Emits `workspaces-changed`.
 #[tauri::command]

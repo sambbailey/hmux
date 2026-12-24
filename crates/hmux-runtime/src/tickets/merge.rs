@@ -138,6 +138,10 @@ impl TicketEngine {
         if ticket.parent_id.is_some() {
             return self.merge_subtask(project, &ticket, &run, &repo, &cfg);
         }
+        let branch_ref = format!("refs/heads/{}", run.branch);
+        let Some(mut tip) = self.submitted_tip(project, id, &run, &repo, &cfg)? else {
+            return Ok(());
+        };
         let has_checks = !cfg.check_command.trim().is_empty();
         let mut caught_up = false;
         // This worker's identity: the Approve that started it (see the wait below).
@@ -154,6 +158,16 @@ impl TicketEngine {
                 CatchUpStep::Stopped => return Ok(()),
             };
             caught_up |= merged_now;
+            if merged_now {
+                let now = git::rev(&repo, &branch_ref)?;
+                let base_ref = format!("refs/heads/{base}");
+                if !git::is_catch_up_of(&repo, &now, &tip, &base_ref) {
+                    self.refuse_changed(project, id, &run, &cfg, &now)?;
+                    return Ok(());
+                }
+                self.with_db(|db| db.set_submitted_sha(run.id, &now))?;
+                tip = now;
+            }
             // The first pass follows the config; later passes only re-check
             // code that changed (a new catch-up merge).
             let rerun = has_checks
@@ -186,9 +200,14 @@ impl TicketEngine {
             // lock, so the base may have moved since: look again before merging.
             let repo_guard = repo_lock(&repo);
             let _merging = lock(&repo_guard);
-            let branch_ref = format!("refs/heads/{}", run.branch);
+            let now = git::rev(&repo, &branch_ref)?;
+            if now != tip {
+                drop(_merging);
+                self.refuse_changed(project, id, &run, &cfg, &now)?;
+                return Ok(());
+            }
             let base_tip = git::rev(&repo, &format!("refs/heads/{base}"))?;
-            if !git::contains(&repo, &branch_ref, &base_tip) {
+            if !git::contains(&repo, &tip, &base_tip) {
                 catch_ups += 1;
                 continue; // moved again: catch up again
             }
@@ -200,7 +219,7 @@ impl TicketEngine {
             // merge (see `git::merge`). The owner usually commits or discards
             // them soon, so a top-level merge waits and retries, and fails
             // only when the checkout stays dirty.
-            let input = match git::merge(&repo, &base, &run.branch, cfg.merge_style, &msg) {
+            let input = match git::merge(&repo, &base, &tip, cfg.merge_style, &msg) {
                 Ok(_) => Input::MergeOk,
                 Err(e @ MergeError::Dirty(..))
                     if ticket.parent_id.is_none() && dirty_waits < DIRTY_TRIES =>
@@ -254,6 +273,53 @@ impl TicketEngine {
         self.apply(project, id, gave_up).map(|_| ())
     }
 
+    /// The commit an approve may land: the branch's tip, as long as it is the
+    /// one that was submitted. `None` when the branch changed since and the
+    /// ticket went back for another look (see `refuse_changed`).
+    fn submitted_tip(
+        &self,
+        project: &str,
+        id: u32,
+        run: &Run,
+        repo: &Path,
+        cfg: &config::BoardConfig,
+    ) -> Result<Option<String>> {
+        let tip = git::rev(repo, &format!("refs/heads/{}", run.branch))?;
+        if run.submitted_sha.as_ref().is_none_or(|s| *s == tip) {
+            return Ok(Some(tip));
+        }
+        self.refuse_changed(project, id, run, cfg, &tip)?;
+        Ok(None)
+    }
+
+    /// The branch moved to `tip` after it was checked and reviewed: merge
+    /// nothing. The checks run on the new commits; when they pass, the ticket
+    /// stays in Review and the next approve lands `tip`.
+    fn refuse_changed(
+        &self,
+        project: &str,
+        id: u32,
+        run: &Run,
+        cfg: &config::BoardConfig,
+        tip: &str,
+    ) -> Result<()> {
+        if !cfg.check_command.trim().is_empty() {
+            let (passed, output_tail) = self.check_once(project, run, cfg)?;
+            if !passed {
+                self.apply(project, id, Input::ChecksFailed { output_tail })?;
+                return Ok(());
+            }
+        }
+        self.with_db(|db| db.set_submitted_sha(run.id, tip))?;
+        let error = format!(
+            "{} changed after it was submitted, so nothing was merged; look at the changes again, then approve",
+            run.branch
+        );
+        let conflict = false;
+        self.apply(project, id, Input::MergeFailed { error, conflict })?;
+        Ok(())
+    }
+
     /// A sub-task's merge target is its epic's branch, checked out in the
     /// epic's worktree: no catch-up (the lead resolves conflicts there) and no
     /// check re-run (the lead integrates and tests the combined branch). A
@@ -274,10 +340,13 @@ impl TicketEngine {
             &cfg.merge_message_template,
             &vars(ticket, Some(run), cfg, "", ""),
         );
+        let Some(tip) = self.submitted_tip(project, ticket.id, run, repo, cfg)? else {
+            return Ok(());
+        };
         let merged = {
             let repo_guard = repo_lock(repo);
             let _merging = lock(&repo_guard);
-            git::merge_into_worktree(&epic_run.worktree_path, &epic_run.branch, &run.branch, &msg)
+            git::merge_into_worktree(&epic_run.worktree_path, &epic_run.branch, &tip, &msg)
         };
         let input = match merged {
             Ok(WorktreeMerge::Merged(_)) => Input::MergeOk,

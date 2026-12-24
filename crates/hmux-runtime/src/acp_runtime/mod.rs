@@ -209,6 +209,8 @@ struct Tab {
     /// Mode, model and effort copied from the lead at spawn; used instead of
     /// the saved defaults when the session starts.
     start_picks: Option<subagents::StartPicks>,
+    /// Manual was asked for in place of the project's own mode in this session start.
+    left_project_mode: bool,
     /// Replaying a reconnected adapter's log (until `{"live":true}`): rebuild the
     /// tab, but send nothing and announce nothing; it all happened while hmux was closed.
     quiet: bool,
@@ -307,6 +309,8 @@ struct Inner {
     core: Arc<CoreState>,
     sink: Arc<dyn AcpSink>,
     launcher: Launcher,
+    /// The owner's home folder, where Claude Code keeps which projects they trust.
+    home: Option<PathBuf>,
     attacher: Mutex<Option<Attacher>>,
     killer: Mutex<Option<Killer>>,
     /// Whether the tmux server the adapters run in just died.
@@ -411,10 +415,20 @@ fn line(v: &Value) -> String {
 
 impl AcpRuntime {
     pub fn new(core: Arc<CoreState>, sink: Arc<dyn AcpSink>, launcher: Launcher) -> AcpRuntime {
+        Self::with_home(core, sink, launcher, dirs::home_dir())
+    }
+
+    fn with_home(
+        core: Arc<CoreState>,
+        sink: Arc<dyn AcpSink>,
+        launcher: Launcher,
+        home: Option<PathBuf>,
+    ) -> AcpRuntime {
         let rt = AcpRuntime(Arc::new(Inner {
             core,
             sink,
             launcher,
+            home,
             attacher: Mutex::new(None),
             killer: Mutex::new(None),
             server_died: Mutex::new(None),

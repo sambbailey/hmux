@@ -496,6 +496,13 @@ impl TicketEngine {
                 if let (true, Some(f)) = (is_send_back, &facts) {
                     r2.reviewed_sha = Some(f.tip.clone());
                 }
+                // What is now checked and reviewed. A submit that changes nothing
+                // (already in Review, checks running) must not move it. An
+                // unreadable branch records a commit no tip matches.
+                if is_submit && prev.state != TicketState::Review && !machine::busy(&prev) {
+                    let tip = facts.as_ref().map(|f| f.tip.clone());
+                    r2.submitted_sha = Some(tip.unwrap_or_default());
+                }
                 let d = &step.run_delta;
                 if let Some(n) = d.review_rounds {
                     r2.review_rounds = n;

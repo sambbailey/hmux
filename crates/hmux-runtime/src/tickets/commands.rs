@@ -683,7 +683,7 @@ pub fn board_git_init(eng: &TicketEngine, project: &str) -> Result<()> {
     let dir = eng
         .host()
         .project_dir(project)
-        .ok_or_else(|| anyhow!("project folder not found"))?;
+        .ok_or_else(|| anyhow!("project folder not found, or not trusted yet"))?;
     super::git::init_repo(&dir)?;
     eng.after(project);
     Ok(())

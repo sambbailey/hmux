@@ -241,6 +241,15 @@ pub struct Workspace {
     /// at most one group; see [`Store::set_groups`] and [`Store::prune_groups`].
     #[serde(default)]
     pub groups: Vec<Group>,
+    /// The owner lets hmux run git here and load the project's own settings
+    /// (see [`crate::trust`]). Projects saved before hmux asked have no
+    /// answer stored and count as trusted.
+    #[serde(default = "trusted_before_asking")]
+    pub trusted: bool,
+}
+
+fn trusted_before_asking() -> bool {
+    true
 }
 
 /// Fewest and most agents a split group may hold.
@@ -506,8 +515,20 @@ impl Store {
             agents: vec![],
             last_agent_id: None,
             groups: vec![],
+            trusted: false,
         });
         Ok((id, true))
+    }
+
+    /// Record that the owner trusts this project's folder.
+    pub fn trust_workspace(&mut self, id: &WorkspaceId) -> anyhow::Result<()> {
+        let w = self
+            .workspaces
+            .iter_mut()
+            .find(|w| &w.id == id)
+            .ok_or_else(|| anyhow!("unknown workspace {id}"))?;
+        w.trusted = true;
+        Ok(())
     }
 
     /// Index of the workspace at canonical path `canon`. Stored paths may
@@ -547,6 +568,10 @@ impl Store {
         }
         if w.path != canon {
             w.path = canon;
+            changed = true;
+        }
+        if !w.trusted {
+            w.trusted = true;
             changed = true;
         }
         self.home = Some(w.id.clone());
@@ -2213,6 +2238,36 @@ mod tests {
     }
 
     #[test]
+    fn only_new_projects_start_untrusted() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let p = mkdir(&d, "p");
+        let id = s.add_workspace("p", &p).unwrap().0;
+        assert!(!s.workspace(&id).unwrap().trusted);
+        s.save().unwrap();
+        let path = s.path.clone();
+        assert!(!Store::load(&path).unwrap().workspaces[0].trusted);
+
+        // Saved by an hmux that did not ask.
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        v["workspaces"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("trusted");
+        std::fs::write(&path, v.to_string()).unwrap();
+        assert!(Store::load(&path).unwrap().workspaces[0].trusted);
+
+        s.trust_workspace(&id).unwrap();
+        // Adding the same folder again keeps the answer.
+        assert_eq!(s.add_workspace("p", &p).unwrap(), (id, false));
+        assert!(s.workspaces[0].trusted);
+        assert!(s.trust_workspace(&WorkspaceId("wnope00".into())).is_err());
+        s.ensure_home(&mkdir(&d, "home")).unwrap();
+        assert!(s.workspaces[0].trusted, "home is the owner's own");
+    }
+
+    #[test]
     fn ensure_home_adopts_symlinked_path() {
         let d = tempfile::tempdir().unwrap();
         let real = mkdir(&d, "real");
@@ -2226,6 +2281,7 @@ mod tests {
             agents: vec![],
             last_agent_id: None,
             groups: vec![],
+            trusted: true,
         });
         s.ensure_home(&real).unwrap();
         assert_eq!(s.workspaces.len(), 1);
@@ -2284,6 +2340,7 @@ mod tests {
                 agents: vec![],
                 last_agent_id: None,
                 groups: vec![],
+                trusted: true,
             });
         }
         s.ensure_home(&home).unwrap();
@@ -2308,6 +2365,7 @@ mod tests {
             agents: vec![],
             last_agent_id: None,
             groups: vec![],
+            trusted: true,
         });
         assert!(
             s.ensure_home(&real).unwrap(),

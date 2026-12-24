@@ -636,7 +636,9 @@ fn fx(script: Script) -> Fx {
         lead_id: id.0.clone(),
         ..script
     });
-    let rt = AcpRuntime::new(core.clone(), sink.clone(), l);
+    // A home of its own: no test reads the developer's Claude files.
+    let home = dir.path().join("home");
+    let rt = AcpRuntime::with_home(core.clone(), sink.clone(), l, Some(home));
     // The older tests keep their subagents up after they finish; the tidy tests switch it back on.
     rt.set_auto_tidy(false);
     // The tidy tests stop a subagent as soon as it is idle unless they say otherwise.
@@ -5113,7 +5115,36 @@ fn git_ws(f: &Fx) -> std::path::PathBuf {
     let dir = ws_path(f);
     git_in(&dir, &["init", "-q"]);
     git_in(&dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    trust_in_hmux(f);
     dir
+}
+
+fn trust_in_hmux(f: &Fx) {
+    let mut store = lock(&f.core.store);
+    let agent = store.agent(&AgentId(f.id.clone())).unwrap();
+    let ws = agent.workspace_id.clone();
+    store.trust_workspace(&ws).unwrap();
+}
+
+#[test]
+fn an_untrusted_project_gets_no_worktree() {
+    if !have_git() {
+        eprintln!("git missing: skipped");
+        return;
+    }
+    let f = fx(Script::default());
+    let ws = git_ws(&f);
+    {
+        let mut store = lock(&f.core.store);
+        store.workspaces[0].trusted = false;
+    }
+    let root = wt_root();
+    f.rt.set_worktree_root(root.path().to_path_buf());
+    set_folders(&f, "always");
+    let sub = f.rt.spawn_member(&f.id, "go", opts(None)).unwrap();
+    wait_for("launch", || launch_cwd(&f, &sub.id).is_some());
+    assert_eq!(launch_cwd(&f, &sub.id).unwrap(), ws);
+    assert!(sub_worktree(&f, &sub.id).is_none());
 }
 
 /// The workspace path as the store keeps it (canonical).
@@ -6239,9 +6270,21 @@ fn setup_off_keeps_isolation() {
 }
 
 #[test]
-fn setup_on_loads_user_project_local() {
+fn trusting_the_project_in_hmux_loads_its_settings() {
     let f = fx(sub_script());
     use_setup(&f, true);
+    trust_in_hmux(&f);
+    ready(&f);
+    let seen = lock(&f.fake.seen);
+    let opts = &seen.session_params.as_ref().unwrap()["_meta"]["claudeCode"]["options"];
+    assert_eq!(opts["settingSources"], json!(["user", "project", "local"]));
+}
+
+#[test]
+fn setup_on_loads_user_project_local_in_a_trusted_project() {
+    let f = fx(sub_script());
+    use_setup(&f, true);
+    trust_project(&f);
     ready(&f);
     let lead = lock(&f.fake.seen).session_params.clone().unwrap();
     assert_eq!(
@@ -6260,6 +6303,147 @@ fn setup_on_loads_user_project_local() {
             .contains(&json!("Agent")),
         "{opts}"
     );
+}
+
+fn trust_project(f: &Fx) {
+    let key = f._dir.path().canonicalize().unwrap();
+    let answer = json!({"projects": {key.to_str().unwrap(): {"hasTrustDialogAccepted": true}}});
+    let home = f._dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(".claude.json"), answer.to_string()).unwrap();
+}
+
+/// The project's own `.claude/settings.json`.
+fn project_settings(f: &Fx, v: Value) {
+    let dir = f._dir.path().join(".claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), v.to_string()).unwrap();
+}
+
+/// A tab with the setup on whose adapter reports `mode`, in a project that
+/// sets a default mode when `project_mode`.
+fn fx_in_mode(mode: &str, project_mode: bool, script: Script) -> Fx {
+    let mut script = Script {
+        config: sub_script().config,
+        ..script
+    };
+    for o in &mut script.config {
+        if o["id"] == "mode" {
+            o["currentValue"] = json!(mode);
+        }
+    }
+    let f = fx(script);
+    use_setup(&f, true);
+    if project_mode {
+        project_settings(&f, json!({"permissions": {"defaultMode": "acceptEdits"}}));
+    }
+    f
+}
+
+fn modes_sent(f: &Fx) -> usize {
+    let seen = lock(&f.fake.seen);
+    seen.methods
+        .iter()
+        .filter(|m| *m == "session/set_mode")
+        .count()
+}
+
+#[test]
+fn setup_on_loads_only_the_owners_settings_in_an_untrusted_project() {
+    let f = fx(sub_script());
+    use_setup(&f, true);
+    ready(&f);
+    let sources = |f: &Fx| {
+        lock(&f.fake.seen).session_params.clone().unwrap()["_meta"]["claudeCode"]["options"]
+            ["settingSources"]
+            .clone()
+    };
+    assert_eq!(sources(&f), json!(["user"]));
+    // No mode of the project's own: Claude Code's default stands, as before.
+    assert_eq!(modes_sent(&f), 0);
+    let s = spawn(&f, "tests", "go");
+    sub_ready(&f, &s);
+    assert_eq!(sources(&f), json!(["user"]));
+}
+
+#[test]
+fn an_untrusted_projects_mode_is_not_followed() {
+    let f = fx_in_mode("acceptEdits", true, Script::default());
+    ready(&f);
+    assert_eq!(modes_sent(&f), 1);
+    assert_eq!(
+        lock(&f.fake.seen).set_mode.as_ref().unwrap()["modeId"],
+        "default"
+    );
+
+    let f = fx_in_mode("acceptEdits", true, Script::default());
+    trust_project(&f);
+    ready(&f);
+    assert_eq!(modes_sent(&f), 0, "trusted");
+
+    let f = fx_in_mode("acceptEdits", false, Script::default());
+    ready(&f);
+    assert_eq!(modes_sent(&f), 0, "the owner's own default");
+}
+
+#[test]
+fn a_resumed_session_in_an_untrusted_project_is_never_loosened() {
+    for (mode, project_mode, sent) in [
+        ("default", true, 0),
+        ("plan", true, 0),
+        ("plan", false, 0),
+        ("bypassPermissions", false, 0),
+        ("bypassPermissions", true, 1),
+    ] {
+        let f = fx_in_mode(
+            mode,
+            project_mode,
+            Script {
+                load: true,
+                ..Script::default()
+            },
+        );
+        // The owner's own, looser default must not be applied either.
+        let home = f._dir.path().join("home/.claude");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("settings.json"),
+            r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#,
+        )
+        .unwrap();
+        lock(&f.core.store).set_acp_session_id(&AgentId(f.id.clone()), Some("sess-1"));
+        ready(&f);
+        let seen = lock(&f.fake.seen);
+        assert!(seen.methods.iter().any(|m| m == "session/load"));
+        assert!(!seen.methods.iter().any(|m| m == "session/new"));
+        if let Some(m) = &seen.set_mode {
+            assert_eq!(m["modeId"], "default");
+        }
+        drop(seen);
+        assert_eq!(modes_sent(&f), sent, "{mode} {project_mode}");
+    }
+}
+
+#[test]
+fn a_refused_pick_does_not_leave_an_untrusted_projects_mode() {
+    let script = || Script {
+        mode_error: true,
+        ..Script::default()
+    };
+    let f = fx_in_mode("acceptEdits", true, script());
+    f.rt.set_start_pick(&f.id, "mode", "auto").unwrap();
+    // The fake refuses Manual too: asked once, and the tab still starts.
+    ready(&f);
+    assert_eq!(modes_sent(&f), 2);
+    assert_eq!(
+        lock(&f.fake.seen).set_mode.as_ref().unwrap()["modeId"],
+        "default"
+    );
+
+    let f = fx_in_mode("acceptEdits", false, script());
+    f.rt.set_start_pick(&f.id, "mode", "auto").unwrap();
+    ready(&f);
+    assert_eq!(modes_sent(&f), 1);
 }
 
 #[test]

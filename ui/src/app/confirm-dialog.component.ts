@@ -31,7 +31,7 @@ const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), [tabin
         </ul>
       }
       <div class="acts">
-        <button #cancel type="button" class="btn" (click)="cancelled.emit()">Cancel</button>
+        <button #cancel type="button" class="btn" (click)="cancelled.emit()">{{ cancelLabel() }}</button>
         <button type="button" class="btn" [class.danger]="danger()" (click)="confirmed.emit()">{{ confirmLabel() }}</button>
       </div>
     </div>
@@ -58,6 +58,7 @@ export class ConfirmDialogComponent implements OnDestroy {
   readonly body = input('');
   readonly items = input<{ label: string; note?: string }[]>([]);
   readonly confirmLabel = input('Confirm');
+  readonly cancelLabel = input('Cancel');
   readonly danger = input(false);
   readonly confirmed = output<void>();
   readonly cancelled = output<void>();

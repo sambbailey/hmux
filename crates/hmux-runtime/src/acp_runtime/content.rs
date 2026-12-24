@@ -121,13 +121,8 @@ pub(super) fn file_uri(path: &str) -> String {
     out
 }
 
-/// `_meta` for `session/new` and `session/load`: with `setup` the owner's
-/// Claude Code settings, CLAUDE.md, skills and plugins load; without, none do.
-pub(super) fn session_options_meta(setup: bool) -> Value {
-    let sources = if setup {
-        json!(["user", "project", "local"])
-    } else {
-        json!([])
-    };
+/// `_meta` for `session/new` and `session/load`: whose Claude Code settings,
+/// CLAUDE.md, skills and plugins load (see `AcpRuntime::setting_sources`).
+pub(super) fn session_options_meta(sources: &[&str]) -> Value {
     json!({"claudeCode": {"options": {"settingSources": sources}}})
 }

@@ -228,9 +228,11 @@ fn local_hhmm(secs: u64) -> Option<String> {
 
 fn git_info(dir: &Path) -> Option<Git> {
     let head = git_head(dir)?;
+    // A repository's own config can name programs for git to run.
+    let trusted = hmux_core::trust::is_trusted(dirs::home_dir().as_deref(), dir);
     Some(Git {
         head,
-        dirty: git_dirty(dir, DIRTY_TIMEOUT),
+        dirty: trusted.then(|| git_dirty(dir, DIRTY_TIMEOUT)).flatten(),
     })
 }
 

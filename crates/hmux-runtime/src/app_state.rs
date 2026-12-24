@@ -612,6 +612,23 @@ impl CoreState {
         Ok(())
     }
 
+    /// Record that the owner trusts the folder, persist and emit
+    /// `workspaces-changed`.
+    pub fn trust_workspace(
+        &self,
+        workspace_id: &str,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<()> {
+        {
+            let mut store = lock(&self.store);
+            store.trust_workspace(&WorkspaceId(workspace_id.to_string()))?;
+            store.save()?;
+        }
+        eventlog::log(format!("workspace trusted {workspace_id}"));
+        sink.workspaces_changed();
+        Ok(())
+    }
+
     /// Reorder to `ids` (a permutation of all workspace ids), persist and
     /// emit `workspaces-changed`.
     pub fn reorder_workspaces(

@@ -127,6 +127,7 @@ function setup(
     appFlavor: async () => 'prod',
     setSystemDark: vi.fn(async () => {}),
     createWorkspace: async () => ({}),
+    trustWorkspace: vi.fn(async () => ({})),
     createAgent: async () => ({}),
     getSettings: vi.fn(async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1, theme: 'dark' })),
     updateSettings: vi.fn(async (x: unknown) => x),
@@ -3342,6 +3343,51 @@ describe('AppComponent', () => {
       expect(f.componentInstance.selectedWorkspaceId()).toBe('w9');
       expect(wsName(f)).toBe('proj');
       expect(tiles(f).length).toBe(1);
+    });
+
+    describe('a new project is not trusted yet', () => {
+      const created = { id: 'w9', name: 'proj', path: '/p/proj', agents: [], lastAgentId: null, groups: [], isRepo: true, trusted: false };
+      const button = (el: HTMLElement, text: string) =>
+        [...el.querySelectorAll('button')].find((b) => b.textContent!.trim() === text) as HTMLButtonElement | undefined;
+      const add = async () => {
+        const gitStatus = vi.fn(async (_id: string) => null);
+        const h = setup(three, { createWorkspace: vi.fn(async () => created), gitStatus });
+        h.api.pickFolder.mockImplementation(async () => '/p/proj');
+        const f = await render();
+        await f.componentInstance.addWorkspace();
+        await settle(f);
+        return { h, f, el: f.nativeElement as HTMLElement, gitStatus };
+      };
+
+      it('asks, and Not now leaves git and the board off behind a pill', async () => {
+        const { h, f, el, gitStatus } = await add();
+        const dlg = el.querySelector('hmx-confirm-dialog')!;
+        expect(dlg.textContent).toContain('Trust this folder?');
+        expect(dlg.textContent).toContain('/p/proj');
+        button(el, 'Not now')!.click();
+        await settle(f);
+        expect(el.querySelector('hmx-confirm-dialog')).toBeNull();
+        expect(h.api.trustWorkspace).not.toHaveBeenCalled();
+        expect(el.querySelector('hmx-git-pill')).toBeNull();
+        expect(gitStatus.mock.calls.some(([id]) => id === 'w9')).toBe(false);
+        expect(f.componentInstance.boardAvailable()).toBe(false);
+        expect(f.componentInstance.gitAvailable()).toBe(false);
+        expect(f.componentInstance.filesAvailable()).toBe(true);
+        button(el, 'Not trusted')!.click();
+        await settle(f);
+        expect(el.querySelector('hmx-confirm-dialog')).not.toBeNull();
+      });
+
+      it('Trust folder turns them on', async () => {
+        const { h, f, el, gitStatus } = await add();
+        button(el, 'Trust folder')!.click();
+        await settle(f);
+        expect(h.api.trustWorkspace).toHaveBeenCalledWith('w9');
+        expect(el.querySelector('hmx-confirm-dialog')).toBeNull();
+        expect(button(el, 'Not trusted')).toBeUndefined();
+        expect(gitStatus).toHaveBeenCalledWith('w9');
+        expect(f.componentInstance.boardAvailable()).toBe(true);
+      });
     });
 
     it('add_project_on_a_remote_browses_there_and_creates_on_that_connection', async () => {

@@ -42,6 +42,7 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 - **Plan with Claude:** in a Claude tab, Claude can read and edit its own project's board (`board_list`, `board_get`, `board_changes`, `board_create`, `board_update`, `board_reorder`, `board_answer`). Tickets it creates wait in Backlog, marked "proposed · from chat", until you start them. Starting, resuming, moving, sending back, resetting or deleting a ticket first shows an Allow/Deny card in that tab (the tab shows "needs you"); approving and merging is always yours. Ticket agents, subagents and teammates never get these tools. Terminal Claude Code tabs get the same tools (they launch with hmux's `--mcp-config`; a tab started before this needs a restart), and their Allow/Deny card floats over the terminal.
 - Settings → Board sets the defaults for every project; each project's board header overrides them. Keys you haven't changed show "Inherited"; changed keys have "Reset". Agents run in accept-edits mode by default: they edit files freely and ask before running commands, so an unattended ticket shows Blocked until you answer. Bypass permissions is a choice you make in the settings, with a warning.
 - Ticket data lives in `hmux.db` in the app data folder, never in your repo.
+- **What you approve is what lands**: a commit added to a ticket after it was submitted is not merged; the checks run again and the ticket waits for another approve.
 
 ### Usage and context
 
@@ -83,6 +84,12 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 Every Claude Code and Terminal tab is a tmux session on hmux's own socket (`tmux -L hmux`), so agents survive the app. hmux installs hooks into `~/.claude/settings.json` so each agent reports its status; the hook finds the app through `HMUX_SOCKET` and relaunches it if it has quit.
 
 User data lives in `~/Library/Application Support/hmux`.
+
+### Project trust
+
+When you add a project, hmux asks whether you trust its folder. A folder's git settings can name programs for git to run, so until you say yes hmux runs no git there: Git and the ticket board stay off (tabs and Files work), and a **Not trusted** button in the title bar asks again. Projects you have trusted in Claude Code, and those already in hmux before it asked, count as trusted.
+
+The same answer covers Claude settings. Claude tabs load a project's own `.claude` settings, hooks, skills and `CLAUDE.md` only in a trusted project. In any other project they load just your own settings, and a permission mode set by the project is replaced with Manual (a tab in Plan stays in Plan). Restart a Claude tab that was open before you trusted the project.
 
 ## Requirements
 

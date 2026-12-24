@@ -231,8 +231,8 @@ pub(crate) fn random_token() -> String {
 }
 
 /// `_meta` for a subagent's `session/new` and `session/load`.
-fn subagent_meta(setup: bool) -> Value {
-    let mut m = session_options_meta(setup);
+fn subagent_meta(sources: &[&str]) -> Value {
+    let mut m = session_options_meta(sources);
     m["claudeCode"]["options"]["disallowedTools"] = json!(DISALLOWED_TOOLS);
     m
 }
@@ -244,8 +244,8 @@ pub const REVIEWER_DISALLOWED_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", 
 /// `_meta` for a reviewer's `session/new` and `session/load`: no editing
 /// tools and no subagents; hmux's `review_*` tools and the read-only `allowed`
 /// patterns need no card, every other command asks the owner.
-pub fn reviewer_meta(setup: bool, allowed: Vec<String>) -> Value {
-    let mut m = session_options_meta(setup);
+pub fn reviewer_meta(sources: &[&str], allowed: Vec<String>) -> Value {
+    let mut m = session_options_meta(sources);
     let disallowed: Vec<&str> = DISALLOWED_TOOLS
         .iter()
         .chain(REVIEWER_DISALLOWED_TOOLS.iter())
@@ -277,33 +277,33 @@ impl AcpRuntime {
         if !self.is_claude(agent_id) {
             return json!({});
         }
-        let setup = self.0.core.settings().use_default_settings;
+        let sources = self.setting_sources(agent_id);
         if let Some(t) = self
             .ticket_tools()
             .filter(|t| self.parent_of(agent_id).is_none() && t.is_reviewer_agent(agent_id))
         {
-            return reviewer_meta(setup, t.reviewer_allowed_tools(agent_id));
+            return reviewer_meta(sources, t.reviewer_allowed_tools(agent_id));
         }
         if let Some(t) = self
             .ticket_tools()
             .filter(|t| self.parent_of(agent_id).is_none() && t.is_planner_agent(agent_id))
         {
             // Read-only like a reviewer: it changes only its ticket, through hmux.
-            return reviewer_meta(setup, t.planner_allowed_tools(agent_id));
+            return reviewer_meta(sources, t.planner_allowed_tools(agent_id));
         }
         if self.parent_of(agent_id).is_some() {
-            let mut m = subagent_meta(setup);
+            let mut m = subagent_meta(sources);
             if self.is_teammate(agent_id) && lock(&self.0.subs.mcp).is_some() {
                 m["claudeCode"]["options"]["allowedTools"] = json!(ALLOWED_TOOLS);
             }
             m
         } else if lock(&self.0.subs.mcp).is_some() {
             // A lead with hmux's subagent tools: Claude's own are off, hmux's need no card.
-            let mut m = subagent_meta(setup);
+            let mut m = subagent_meta(sources);
             m["claudeCode"]["options"]["allowedTools"] = json!(ALLOWED_TOOLS);
             m
         } else {
-            session_options_meta(setup)
+            session_options_meta(sources)
         }
     }
 
@@ -1404,7 +1404,11 @@ impl AcpRuntime {
                 .ok_or(AcpError::UnknownAgent)?
                 .workspace_id
                 .clone();
-            let path = store.workspace(&ws).map(|w| w.path.clone());
+            // No folder of its own in an untrusted project: making one runs git.
+            let path = store
+                .workspace(&ws)
+                .filter(|w| hmux_core::trust::workspace_trusted(w))
+                .map(|w| w.path.clone());
             (ws, path)
         };
         let want_wt = match self.0.core.settings().agent_folders.as_str() {
@@ -1419,7 +1423,9 @@ impl AcpRuntime {
                 .clone()
                 .filter(|_| want_wt)?;
             let Some(repo) = ws_path.as_ref().and_then(|p| worktree::repo_root(p)) else {
-                eventlog::log(format!("acp {lead} worktree skipped: not a git repo"));
+                eventlog::log(format!(
+                    "acp {lead} worktree skipped: not a git repo, or not trusted"
+                ));
                 return None;
             };
             match worktree::create(&repo, &root.join(&ws.0), base_name) {

@@ -22,6 +22,8 @@ use crate::hooks_runtime::{refresh_app_active, AgentToastEvent, AppSink, EventSi
 use crate::notify::{Banner, TicketRef};
 
 pub trait TicketHost: Send + Sync {
+    /// The project's folder; `None` when it is gone or the owner has not
+    /// trusted it: every caller goes on to run git there.
     fn project_dir(&self, project: &str) -> Option<PathBuf>;
     fn worktree_root(&self, project: &str) -> PathBuf;
     /// Where tickets' screenshots are stored (see `screenshots`).
@@ -169,6 +171,7 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
         let store = lock(&state.store);
         store
             .workspace(&WorkspaceId(project.to_string()))
+            .filter(|w| hmux_core::trust::workspace_trusted(w))
             .map(|w| w.path.clone())
     }
 

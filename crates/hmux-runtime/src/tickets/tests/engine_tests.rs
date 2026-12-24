@@ -797,6 +797,59 @@ fn approve_merges_and_cleans_up() {
     assert!(e.eng.detail(P, 1).unwrap().run.is_none());
 }
 
+#[test]
+fn a_commit_added_after_submit_needs_another_approve() {
+    let Some(e) = env(json!({"check_command": "test ! -e bad.txt"})) else {
+        return;
+    };
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    let before = base_sha(&e);
+    to_review(&e, 1, "b.txt", "b\n");
+    work(&e, 1, "late.txt", "unseen\n");
+    // Submitting again from Review does not wave the new commit through.
+    let _ = e.eng.input(P, 1, submit());
+    e.eng.idle();
+
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    assert_eq!(base_sha(&e), before, "nothing merged");
+    let events = e.eng.detail(P, 1).unwrap().events;
+    let err = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "merge_error")
+        .unwrap();
+    assert!(err
+        .payload
+        .to_string()
+        .contains("changed after it was submitted"));
+
+    // The owner looked again: this approve lands it.
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(e.repo_path.join("late.txt").exists());
+}
+
+#[test]
+fn a_late_commit_that_fails_the_checks_goes_back_to_the_agent() {
+    let Some(e) = env(json!({"check_command": "test ! -e bad.txt"})) else {
+        return;
+    };
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    let before = base_sha(&e);
+    to_review(&e, 1, "b.txt", "b\n");
+    work(&e, 1, "bad.txt", "x\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(base_sha(&e), before);
+}
+
 /// Every prompt (immediate or queued) sent to `agent`.
 /// The agent a ticket's run got. Concurrent starts race for host agent ids, so
 /// never assume `agent-N` belongs to `T-N`; call this while the run is active.
@@ -1944,6 +1997,7 @@ fn reconcile_skips_ticket_started_concurrently() {
         review_agent_id: None,
         review_raised: 0,
         conflict_attempts: 0,
+        submitted_sha: None,
     };
     e.eng.with_db(|db| db.insert_run(&run)).unwrap();
     drop(guard);
