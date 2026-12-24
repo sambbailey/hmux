@@ -256,13 +256,16 @@ impl AcpRuntime {
                 return;
             }
             if kind == Pending::SetMode {
-                // E.g. bypass is turned off by policy: stay in the adapter's mode.
+                // E.g. bypass is turned off by policy: stay in the adapter's mode,
+                // unless that is an untrusted project's choice.
                 let text = err
                     .get("message")
                     .and_then(Value::as_str)
                     .unwrap_or("error");
                 eventlog::log(format!("acp {agent_id} SetMode error: {text}"));
-                self.mode_set(agent_id, tab);
+                if !self.is_claude(agent_id) || !self.leave_project_mode(agent_id, tab) {
+                    self.mode_set(agent_id, tab);
+                }
                 return;
             }
             let code = err.get("code").and_then(Value::as_i64);

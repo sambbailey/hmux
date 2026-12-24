@@ -84,6 +84,10 @@ Every Claude Code and Terminal tab is a tmux session on hmux's own socket (`tmux
 
 User data lives in `~/Library/Application Support/hmux`.
 
+### Project trust
+
+Claude tabs load a project's own `.claude` settings, hooks, skills and `CLAUDE.md` only when you have trusted the project in Claude Code. In any other project they load just your own settings, and a permission mode set by the project is replaced with Manual (a tab in Plan stays in Plan). To trust a project, open a Claude Code tab in it, accept the trust question, then restart the Claude tab. A repository inside a trusted folder needs its own answer; if Claude Code doesn't ask there, set `projects["/full/path"].hasTrustDialogAccepted` to `true` in `~/.claude.json`. Git worktrees share their repository's answer.
+
 ## Requirements
 
 - macOS (Linux is partly supported in the backend but macOS is the target)

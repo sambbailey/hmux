@@ -231,8 +231,8 @@ pub(crate) fn random_token() -> String {
 }
 
 /// `_meta` for a subagent's `session/new` and `session/load`.
-fn subagent_meta(setup: bool) -> Value {
-    let mut m = session_options_meta(setup);
+fn subagent_meta(sources: &[&str]) -> Value {
+    let mut m = session_options_meta(sources);
     m["claudeCode"]["options"]["disallowedTools"] = json!(DISALLOWED_TOOLS);
     m
 }
@@ -244,8 +244,8 @@ pub const REVIEWER_DISALLOWED_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", 
 /// `_meta` for a reviewer's `session/new` and `session/load`: no editing
 /// tools and no subagents; hmux's `review_*` tools and the read-only `allowed`
 /// patterns need no card, every other command asks the owner.
-pub fn reviewer_meta(setup: bool, allowed: Vec<String>) -> Value {
-    let mut m = session_options_meta(setup);
+pub fn reviewer_meta(sources: &[&str], allowed: Vec<String>) -> Value {
+    let mut m = session_options_meta(sources);
     let disallowed: Vec<&str> = DISALLOWED_TOOLS
         .iter()
         .chain(REVIEWER_DISALLOWED_TOOLS.iter())
@@ -277,33 +277,33 @@ impl AcpRuntime {
         if !self.is_claude(agent_id) {
             return json!({});
         }
-        let setup = self.0.core.settings().use_default_settings;
+        let sources = self.setting_sources(agent_id);
         if let Some(t) = self
             .ticket_tools()
             .filter(|t| self.parent_of(agent_id).is_none() && t.is_reviewer_agent(agent_id))
         {
-            return reviewer_meta(setup, t.reviewer_allowed_tools(agent_id));
+            return reviewer_meta(sources, t.reviewer_allowed_tools(agent_id));
         }
         if let Some(t) = self
             .ticket_tools()
             .filter(|t| self.parent_of(agent_id).is_none() && t.is_planner_agent(agent_id))
         {
             // Read-only like a reviewer: it changes only its ticket, through hmux.
-            return reviewer_meta(setup, t.planner_allowed_tools(agent_id));
+            return reviewer_meta(sources, t.planner_allowed_tools(agent_id));
         }
         if self.parent_of(agent_id).is_some() {
-            let mut m = subagent_meta(setup);
+            let mut m = subagent_meta(sources);
             if self.is_teammate(agent_id) && lock(&self.0.subs.mcp).is_some() {
                 m["claudeCode"]["options"]["allowedTools"] = json!(ALLOWED_TOOLS);
             }
             m
         } else if lock(&self.0.subs.mcp).is_some() {
             // A lead with hmux's subagent tools: Claude's own are off, hmux's need no card.
-            let mut m = subagent_meta(setup);
+            let mut m = subagent_meta(sources);
             m["claudeCode"]["options"]["allowedTools"] = json!(ALLOWED_TOOLS);
             m
         } else {
-            session_options_meta(setup)
+            session_options_meta(sources)
         }
     }
 

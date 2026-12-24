@@ -166,6 +166,57 @@ impl AcpRuntime {
         }
     }
 
+    /// Which Claude Code settings the agent's session loads: none with "Use
+    /// default settings" off, else the owner's, and the project's own only when
+    /// the owner trusts it (its hooks run commands; its rules allow tools).
+    pub(super) fn setting_sources(&self, agent_id: &str) -> &'static [&'static str] {
+        if !self.0.core.settings().use_default_settings {
+            &[]
+        } else if self.project_trusted(agent_id) {
+            &["user", "project", "local"]
+        } else {
+            &["user"]
+        }
+    }
+
+    fn project_trusted(&self, agent_id: &str) -> bool {
+        self.agent_cwd(agent_id)
+            .is_some_and(|cwd| trust::is_trusted(self.0.home.as_deref(), &cwd))
+    }
+
+    /// Switch the starting session to Manual when it may be in a mode an
+    /// untrusted project chose: the adapter follows the project's own
+    /// `permissions.defaultMode` whatever setting sources it is given. Manual
+    /// and Plan stay as they are, so this never loosens a session. True when
+    /// the switch was sent.
+    pub(super) fn leave_project_mode(&self, agent_id: &str, tab: &mut Tab) -> bool {
+        let current = tab
+            .config
+            .iter()
+            .find(|o| o.category.as_deref() == Some("mode"))
+            .map(|o| o.current.as_str());
+        if tab.left_project_mode || matches!(current, Some("default" | "plan")) {
+            return false;
+        }
+        let sets_mode = self
+            .agent_cwd(agent_id)
+            .is_some_and(|cwd| trust::project_sets_mode(&cwd));
+        if !sets_mode || self.project_trusted(agent_id) {
+            return false;
+        }
+        let (Some(sid), Some(conn)) = (self.session_id(agent_id), tab.conn.as_mut()) else {
+            return false;
+        };
+        tab.left_project_mode = true;
+        Self::request(
+            conn,
+            "session/set_mode",
+            Pending::SetMode,
+            json!({"sessionId": sid, "modeId": "default"}),
+        );
+        true
+    }
+
     /// Start the session in the saved mode: Claude's for a Claude tab; for a
     /// Cursor tab, the saved Cursor mode, on a brand-new session only (`fresh`).
     pub(super) fn set_mode(&self, agent_id: &str, tab: &mut Tab, fresh: bool) {
@@ -176,12 +227,16 @@ impl AcpRuntime {
         let Some(sid) = self.session_id(agent_id) else {
             return;
         };
+        tab.left_project_mode = false;
         let picked = tab.start_picks.as_ref().and_then(|p| p.mode.clone());
         let mode = match picked {
             Some(m) => m,
-            // Claude Code's own default mode stands: nothing to send.
+            // Claude Code's own default mode stands, unless an untrusted project chose it.
             None if self.0.core.settings().use_default_settings => {
-                return self.mode_set(agent_id, tab)
+                if !self.leave_project_mode(agent_id, tab) {
+                    self.mode_set(agent_id, tab);
+                }
+                return;
             }
             None => self.0.core.settings().claude_mode,
         };
