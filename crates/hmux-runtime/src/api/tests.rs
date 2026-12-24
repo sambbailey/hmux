@@ -526,6 +526,7 @@ fn repo_workspace(h: &TestHost) -> (String, std::path::PathBuf) {
     git(&dir, &["add", "."]);
     git(&dir, &["commit", "-q", "-m", "init"]);
     let ws = dispatch(h, "create_workspace", json!({"name": "repo", "path": dir})).unwrap();
+    dispatch(h, "trust_workspace", json!({"workspaceId": ws["id"]})).unwrap();
     (ws["id"].as_str().unwrap().to_string(), dir)
 }
 
@@ -581,6 +582,7 @@ fn every_git_command_refuses_an_unknown_workspace() {
 fn git_status_is_null_for_a_plain_folder_and_a_branch_for_a_repo() {
     let h = host();
     let ws = first_ws_id(&h);
+    dispatch(&h, "trust_workspace", json!({"workspaceId": ws})).unwrap();
     assert_eq!(
         dispatch(&h, "git_status", json!({"workspaceId": ws})).unwrap(),
         Value::Null
@@ -1128,4 +1130,62 @@ fn files_list_read_and_write_round_trip_with_conflict_check() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn git_runs_in_a_new_project_only_once_it_is_trusted() {
+    let h = host();
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("p");
+    std::fs::create_dir(&p).unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&p)
+            .args(args)
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(git(&["init", "-q"]));
+    std::fs::write(p.join("f"), "1").unwrap();
+    assert!(git(&["add", "f"]));
+    // A repository whose own config names a program for git to run.
+    let ran = dir.path().join("ran");
+    let hook = dir.path().join("hook.sh");
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(git(&["config", "core.fsmonitor", hook.to_str().unwrap()]));
+    let _ = std::fs::remove_file(&ran);
+
+    let ws = dispatch(&h, "create_workspace", json!({"name": "", "path": p})).unwrap();
+    assert_eq!(
+        (&ws["trusted"], &ws["isRepo"]),
+        (&json!(false), &json!(true))
+    );
+    let a = json!({"workspaceId": ws["id"]});
+    for method in [
+        "git_status",
+        "git_fetch",
+        "git_last_commit",
+        "git_stash_list",
+    ] {
+        let e = dispatch(&h, method, a.clone()).unwrap_err();
+        assert!(e.message.contains("not trusted"), "{method}: {}", e.message);
+    }
+    let files = json!({"workspaceId": ws["id"], "dir": ""});
+    assert_eq!(dispatch(&h, "files_list", files).unwrap()[0]["name"], "f");
+    assert!(!ran.exists(), "git ran in an untrusted project");
+    let id = ws["id"].as_str().unwrap().to_string();
+    let board = crate::tickets::host::AppTicketHost::new(h.clone());
+    let board_dir = || crate::tickets::host::TicketHost::project_dir(&board, &id);
+    assert_eq!(board_dir(), None, "the board has no folder to run git in");
+
+    let before = emitted(&h, "workspaces-changed");
+    let ws = dispatch(&h, "trust_workspace", a.clone()).unwrap();
+    assert_eq!(ws["trusted"], true);
+    assert!(board_dir().is_some());
+    assert!(emitted(&h, "workspaces-changed") > before);
+    assert!(dispatch(&h, "git_status", a).unwrap()["files"].is_array());
+    assert!(ran.exists(), "the test's config does run a program");
 }

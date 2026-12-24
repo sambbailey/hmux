@@ -1404,7 +1404,11 @@ impl AcpRuntime {
                 .ok_or(AcpError::UnknownAgent)?
                 .workspace_id
                 .clone();
-            let path = store.workspace(&ws).map(|w| w.path.clone());
+            // No folder of its own in an untrusted project: making one runs git.
+            let path = store
+                .workspace(&ws)
+                .filter(|w| hmux_core::trust::workspace_trusted(w))
+                .map(|w| w.path.clone());
             (ws, path)
         };
         let want_wt = match self.0.core.settings().agent_folders.as_str() {
@@ -1419,7 +1423,9 @@ impl AcpRuntime {
                 .clone()
                 .filter(|_| want_wt)?;
             let Some(repo) = ws_path.as_ref().and_then(|p| worktree::repo_root(p)) else {
-                eventlog::log(format!("acp {lead} worktree skipped: not a git repo"));
+                eventlog::log(format!(
+                    "acp {lead} worktree skipped: not a git repo, or not trusted"
+                ));
                 return None;
             };
             match worktree::create(&repo, &root.join(&ws.0), base_name) {

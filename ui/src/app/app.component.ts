@@ -15,6 +15,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { RemotesService } from './remotes.service';
+import { ConfirmDialogComponent } from './confirm-dialog.component';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
 import { AcpSubagentDto, AgentDto, AgentKind, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
@@ -125,7 +126,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -280,15 +281,25 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly updating = signal(false);
   /** The workspace on screen: the selected one, else the first (never a stale id). */
   readonly workspace = this.store.workspace;
-  /** The board needs a git project: the home workspace has none, so no board there. */
-  readonly boardAvailable = computed(() => {
+  /** Files needs a project folder: every workspace but home. */
+  readonly filesAvailable = computed(() => {
     const w = this.workspace();
     return !!w && !w.isHome;
   });
+  /** hmux runs git here. Not until the owner trusts a new project's folder. */
+  protected readonly trusted = computed(() => this.workspace()?.trusted !== false);
+  /** The board needs a git project hmux may use: never the home workspace. */
+  readonly boardAvailable = computed(() => this.filesAvailable() && this.trusted());
   /** Git needs a project that is a repo: never the home workspace. */
   readonly gitAvailable = computed(() => {
     const w = this.workspace();
-    return !!w && !w.isHome && this.gitRepo();
+    return !!w && !w.isHome && this.trusted() && this.gitRepo();
+  });
+  /** The project whose "Trust this folder?" question is showing. */
+  private readonly trustAsk = signal<string | null>(null);
+  protected readonly trustDialog = computed(() => {
+    const w = this.workspace();
+    return w && w.trusted === false && w.id === this.trustAsk() ? w : null;
   });
   /** Agent id → last status change, for the board's ticket timers (they match the tabs). */
   protected readonly agentSince = computed(() => {
@@ -372,6 +383,7 @@ export class AppComponent implements OnInit, OnDestroy {
         reason: (a) => this.needsReason(a),
         pickers: this.pickerEntries(),
         board: this.boardAvailable(),
+        files: this.filesAvailable(),
         usageHistory: this.settings().usageMeter,
         git: this.gitAvailable(),
         sideTabs: this.sideTabs(),
@@ -485,10 +497,13 @@ export class AppComponent implements OnInit, OnDestroy {
         gitSig = sig;
       });
     });
-    // Landing on the home workspace takes the board with it (no board there).
+    // Landing on the home workspace takes the board with it (no board there), and
+    // Files too: home has no project folder.
     effect(() => {
-      // Files too: home has no project folder.
-      if (!this.boardAvailable()) untracked(() => (this.boardOpen.set(false), this.closeFiles()));
+      if (!this.boardAvailable()) untracked(() => this.boardOpen.set(false));
+    });
+    effect(() => {
+      if (!this.filesAvailable()) untracked(() => this.closeFiles());
     });
     // Likewise Git: home, or a folder that is not a repo, closes it.
     effect(() => {
@@ -1141,8 +1156,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Show the Files view. */
   openFiles(): void {
-    // Same rule as the board: any project folder, not home.
-    if (!this.boardAvailable()) return;
+    if (!this.filesAvailable()) return;
     this.hideTicketTab();
     this.editingId.set(null);
     this.editingWsId.set(null);
@@ -1312,6 +1326,26 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingWsId.set(null);
     this.selectedWorkspaceId.set(added.id);
     this.selectedId.set(this.store.agentFor(added.id));
+    if (added.trusted === false) this.askTrust(added.id);
+  }
+
+  /** Ask "Trust this folder?": after adding a project, and from its Not trusted pill. */
+  protected askTrust(id: string): void {
+    this.trustAsk.set(id);
+  }
+
+  protected closeTrust(): void {
+    this.trustAsk.set(null);
+  }
+
+  protected async trustFolder(ws: WorkspaceDto): Promise<void> {
+    this.closeTrust();
+    try {
+      await this.api.trustWorkspace(ws.id);
+      this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, trusted: true } : w)));
+    } catch (e) {
+      this.error.set(`Could not trust the folder: ${errText(e)}`);
+    }
   }
 
   openWorkspaceMenu(ws: WorkspaceDto): void {

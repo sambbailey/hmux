@@ -1,13 +1,22 @@
-//! Whether the owner trusts a project folder, by the answer they gave Claude
-//! Code's own trust dialog (`~/.claude.json`). hmux only reads it. A project
-//! brings its own `.claude` settings, and those can run commands (hooks) and
-//! allow tools, so an untrusted project's are not loaded.
+//! Whether the owner trusts a project folder: by the answer they gave hmux
+//! ([`Workspace::trusted`]), or the one they gave Claude Code's own trust
+//! dialog (`~/.claude.json`, which hmux only reads). A project brings its own
+//! `.claude` settings, which can run commands (hooks) and allow tools, and its
+//! own `.git/config`, which can name programs for git to run. So in an
+//! untrusted project those settings are not loaded and hmux runs no git.
 //!
 //! Anything missing, unreadable or malformed means "not trusted".
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+
+use crate::store::Workspace;
+
+/// True when hmux may run git in the project `w` and load its settings.
+pub fn workspace_trusted(w: &Workspace) -> bool {
+    w.trusted || is_trusted(dirs::home_dir().as_deref(), &w.path)
+}
 
 /// True when the owner accepted Claude Code's trust dialog for `cwd`.
 ///
@@ -16,7 +25,7 @@ use serde_json::Value;
 /// - The home folder itself is trusted: its `.claude` is the owner's own. That,
 ///   or an answer for a folder above it, covers nothing below.
 /// - A linked worktree shares its repository's answer.
-pub(super) fn is_trusted(home: Option<&Path>, cwd: &Path) -> bool {
+pub fn is_trusted(home: Option<&Path>, cwd: &Path) -> bool {
     let Some(home) = home else { return false };
     let Ok(cwd) = cwd.canonicalize() else {
         return false;
@@ -81,7 +90,7 @@ fn worktree_repo(dir: &Path) -> Option<PathBuf> {
 /// True when the project's own settings choose a permission mode, or could: a
 /// settings file that is there but can't be read counts. The adapter follows
 /// that mode whatever setting sources it is given.
-pub(super) fn project_sets_mode(cwd: &Path) -> bool {
+pub fn project_sets_mode(cwd: &Path) -> bool {
     ["settings.json", "settings.local.json"].iter().any(|f| {
         let path = cwd.join(".claude").join(f);
         path.symlink_metadata().is_ok()
@@ -98,7 +107,7 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 #[cfg(test)]
-pub(super) fn accept(home: &Path, dir: &Path) {
+fn accept(home: &Path, dir: &Path) {
     let path = home.join(".claude.json");
     let mut v = read_json(&path).unwrap_or_else(|| serde_json::json!({"projects": {}}));
     let key = dir.canonicalize().unwrap();

@@ -48,7 +48,11 @@
         </button>
       }
       @if (workspace(); as gw) {
-        <hmx-git-pill [workspaceId]="gw.id" [refresh]="gitTick()" [active]="gitOpen() && !settingsOpen()" (open)="openGit($event)" (repo)="gitRepo.set($event)" />
+        @if (!trusted()) {
+          <button type="button" class="hmx-pill" aria-haspopup="dialog" title="Git, the board and this project's Claude settings are off. Click to trust the folder" (click)="askTrust(gw.id)">Not trusted</button>
+        } @else {
+          <hmx-git-pill [workspaceId]="gw.id" [refresh]="gitTick()" [active]="gitOpen() && !settingsOpen()" (open)="openGit($event)" (repo)="gitRepo.set($event)" />
+        }
       }
       @if (settings().usageMeter) {
         <hmx-usage-meter [usage]="usage()" [status]="usageStatus()" (history)="openUsageHistory()" />
@@ -65,7 +69,7 @@
         <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
         <span class="mono">⌘K</span>
       </button>
-      @if (boardAvailable()) {
+      @if (filesAvailable()) {
       <button
         type="button"
         class="icon-btn files-btn"
@@ -278,7 +282,7 @@
         }
       }
     }
-    @if (filesOpen() && boardAvailable() && workspace(); as fw) {
+    @if (filesOpen() && filesAvailable() && workspace(); as fw) {
       @defer (on immediate) {
         <hmx-files-view [workspaceId]="fw.id" [workspaceName]="fw.name" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeFiles()" />
       }
@@ -292,6 +296,17 @@
       @for (k of [tw.id + ':' + ticketTabOpen()]; track k) {
         <hmx-ticket-page [workspaceId]="tw.id" [ticketId]="ticketTabOpen()!" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (closed)="closeTicketTab(ticketTabOpen()!)" />
       }
+    }
+    @if (trustDialog(); as tw) {
+      <hmx-confirm-dialog
+        title="Trust this folder?"
+        body="A project can carry settings that run programs on your computer, through git or Claude. Trust it only if you know where it came from. Until you do, Git, the board and the project's own Claude settings stay off."
+        [items]="[{ label: tw.path }]"
+        cancelLabel="Not now"
+        confirmLabel="Trust folder"
+        (confirmed)="trustFolder(tw)"
+        (cancelled)="closeTrust()"
+      />
     }
     @if (folderBrowser(); as fb) {
       <hmx-remote-folder-dialog

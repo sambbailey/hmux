@@ -30,7 +30,6 @@ mod reconnect;
 mod session_config;
 pub mod subagents;
 pub mod teams;
-mod trust;
 mod turn;
 mod types;
 mod wire;

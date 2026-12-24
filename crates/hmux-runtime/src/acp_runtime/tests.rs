@@ -5115,7 +5115,36 @@ fn git_ws(f: &Fx) -> std::path::PathBuf {
     let dir = ws_path(f);
     git_in(&dir, &["init", "-q"]);
     git_in(&dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    trust_in_hmux(f);
     dir
+}
+
+fn trust_in_hmux(f: &Fx) {
+    let mut store = lock(&f.core.store);
+    let agent = store.agent(&AgentId(f.id.clone())).unwrap();
+    let ws = agent.workspace_id.clone();
+    store.trust_workspace(&ws).unwrap();
+}
+
+#[test]
+fn an_untrusted_project_gets_no_worktree() {
+    if !have_git() {
+        eprintln!("git missing: skipped");
+        return;
+    }
+    let f = fx(Script::default());
+    let ws = git_ws(&f);
+    {
+        let mut store = lock(&f.core.store);
+        store.workspaces[0].trusted = false;
+    }
+    let root = wt_root();
+    f.rt.set_worktree_root(root.path().to_path_buf());
+    set_folders(&f, "always");
+    let sub = f.rt.spawn_member(&f.id, "go", opts(None)).unwrap();
+    wait_for("launch", || launch_cwd(&f, &sub.id).is_some());
+    assert_eq!(launch_cwd(&f, &sub.id).unwrap(), ws);
+    assert!(sub_worktree(&f, &sub.id).is_none());
 }
 
 /// The workspace path as the store keeps it (canonical).
@@ -6241,6 +6270,17 @@ fn setup_off_keeps_isolation() {
 }
 
 #[test]
+fn trusting_the_project_in_hmux_loads_its_settings() {
+    let f = fx(sub_script());
+    use_setup(&f, true);
+    trust_in_hmux(&f);
+    ready(&f);
+    let seen = lock(&f.fake.seen);
+    let opts = &seen.session_params.as_ref().unwrap()["_meta"]["claudeCode"]["options"];
+    assert_eq!(opts["settingSources"], json!(["user", "project", "local"]));
+}
+
+#[test]
 fn setup_on_loads_user_project_local_in_a_trusted_project() {
     let f = fx(sub_script());
     use_setup(&f, true);
@@ -6266,7 +6306,11 @@ fn setup_on_loads_user_project_local_in_a_trusted_project() {
 }
 
 fn trust_project(f: &Fx) {
-    super::trust::accept(&f._dir.path().join("home"), f._dir.path());
+    let key = f._dir.path().canonicalize().unwrap();
+    let answer = json!({"projects": {key.to_str().unwrap(): {"hasTrustDialogAccepted": true}}});
+    let home = f._dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(".claude.json"), answer.to_string()).unwrap();
 }
 
 /// The project's own `.claude/settings.json`.

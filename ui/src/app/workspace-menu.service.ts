@@ -31,7 +31,7 @@ export class WorkspaceMenuService {
     const local = !ws.connectionId;
     const reveal = () => MenuItem.new({ id: 'reveal', text: 'Reveal in Finder', action: () => handlers.reveal() });
     const enable = async () =>
-      ws.isRepo === false && handlers.enableBoard
+      ws.isRepo === false && ws.trusted !== false && handlers.enableBoard
         ? [await MenuItem.new({ id: 'enable-board', text: 'Enable Board (git init)…', action: () => handlers.enableBoard?.() })]
         : [];
     const items = ws.isHome

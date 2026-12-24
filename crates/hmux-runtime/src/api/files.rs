@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
-use super::git::workspace_dir;
+use super::git::{git_allowed, workspace_dir};
 use crate::host::Host;
 
 /// Larger text files open as "too large" (no text sent).
@@ -165,7 +165,12 @@ pub fn files_list<H: Host>(host: &H, a: FilesListArgs) -> Result<Vec<FileEntry>,
         }
     };
     let rels: Vec<String> = entries.iter().map(|e| rel(&e.name)).collect();
-    let ignored = ignored_among(&root, &rels);
+    // Untrusted: nothing is dimmed, as git is not run there.
+    let ignored = if git_allowed(host.state(), &a.workspace_id) {
+        ignored_among(&root, &rels)
+    } else {
+        Default::default()
+    };
     for e in &mut entries {
         e.ignored = ignored.contains(&rel(&e.name));
         // Ignored folders (node_modules, target) stay as they are: no need to look inside.

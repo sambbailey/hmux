@@ -21,6 +21,7 @@ pub mod store;
 pub mod team_tasks;
 pub mod teams;
 pub mod tmux;
+pub mod trust;
 pub mod usage;
 pub mod usage_desktop;
 pub mod usage_policy;

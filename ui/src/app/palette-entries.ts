@@ -17,6 +17,8 @@ export interface PaletteState {
   /** The selected Claude tab's picker rows (Model…, Effort…, Mode…); none for other tabs. */
   pickers: PaletteEntry[];
   board: boolean;
+  /** Files can open (a project folder); defaults to `board`. */
+  files?: boolean;
   usageHistory: boolean;
   git: boolean;
   /** Agent tabs are in the sidebar now (the entry offers the other place). */
@@ -114,7 +116,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     ...(s.usageHistory ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => run.openUsageHistory() }] : []),
     { id: 'side-tabs', group: 'Actions', label: s.sideTabs ? 'Agents in title bar' : 'Agents in sidebar', run: () => run.toggleSideTabs() },
     { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => run.openSettings() },
-    ...(s.board && cur ? [{ id: 'files', group: 'Actions' as const, label: 'Files', hint: '⌘E', run: () => run.openFiles() }] : []),
+    ...((s.files ?? s.board) && cur ? [{ id: 'files', group: 'Actions' as const, label: 'Files', hint: '⌘E', run: () => run.openFiles() }] : []),
     ...(s.git && cur
       ? [
           { id: 'git', group: 'Actions' as const, label: 'Git', hint: '⌘G', run: () => run.openGit() },

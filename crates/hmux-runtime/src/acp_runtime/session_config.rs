@@ -1,6 +1,8 @@
 //! Session config: the model, effort and mode a tab starts with, the
 //! owner's saved picks, and setting them on a live session.
 
+use hmux_core::trust;
+
 use super::*;
 
 impl AcpRuntime {
@@ -180,8 +182,18 @@ impl AcpRuntime {
     }
 
     fn project_trusted(&self, agent_id: &str) -> bool {
-        self.agent_cwd(agent_id)
-            .is_some_and(|cwd| trust::is_trusted(self.0.home.as_deref(), &cwd))
+        // The owner's answer for the project covers the worktrees hmux makes of it.
+        let by_owner = {
+            let store = lock(&self.0.core.store);
+            store
+                .agent(&AgentId(agent_id.to_string()))
+                .and_then(|a| store.workspace(&a.workspace_id))
+                .is_some_and(|w| w.trusted)
+        };
+        by_owner
+            || self
+                .agent_cwd(agent_id)
+                .is_some_and(|cwd| trust::is_trusted(self.0.home.as_deref(), &cwd))
     }
 
     /// Switch the starting session to Manual when it may be in a mode an

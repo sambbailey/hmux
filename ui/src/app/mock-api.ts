@@ -659,7 +659,7 @@ export class MockHmuxApi implements Api {
     let ws = this.state.workspaces.find((w) => w.path === clean);
     if (!ws) {
       const base = clean.split('/').filter(Boolean).pop() ?? clean;
-      ws = { id: `w${this.nextWs++}`, name: (name.trim() || base).slice(0, 40), path: clean, agents: [], lastAgentId: null, groups: [] };
+      ws = { id: `w${this.nextWs++}`, name: (name.trim() || base).slice(0, 40), path: clean, agents: [], lastAgentId: null, groups: [], isRepo: true, trusted: false };
       this.state.workspaces.push(ws);
     }
     this.state.selectedWorkspaceId = ws.id;
@@ -677,6 +677,12 @@ export class MockHmuxApi implements Api {
     const n = name.trim();
     if (n.length < 1 || n.length > 40) throw new Error('name must be 1–40 characters');
     ws.name = n;
+    this.emit('workspaces-changed', {});
+    return structuredClone(ws);
+  }
+  async trustWorkspace(workspaceId: string): Promise<WorkspaceDto> {
+    const ws = this.workspace(workspaceId);
+    ws.trusted = true;
     this.emit('workspaces-changed', {});
     return structuredClone(ws);
   }

@@ -86,7 +86,9 @@ User data lives in `~/Library/Application Support/hmux`.
 
 ### Project trust
 
-Claude tabs load a project's own `.claude` settings, hooks, skills and `CLAUDE.md` only when you have trusted the project in Claude Code. In any other project they load just your own settings, and a permission mode set by the project is replaced with Manual (a tab in Plan stays in Plan). To trust a project, open a Claude Code tab in it, accept the trust question, then restart the Claude tab. A repository inside a trusted folder needs its own answer; if Claude Code doesn't ask there, set `projects["/full/path"].hasTrustDialogAccepted` to `true` in `~/.claude.json`. Git worktrees share their repository's answer.
+When you add a project, hmux asks whether you trust its folder. A folder's git settings can name programs for git to run, so until you say yes hmux runs no git there: Git and the ticket board stay off (tabs and Files work), and a **Not trusted** button in the title bar asks again. Projects you have trusted in Claude Code, and those already in hmux before it asked, count as trusted.
+
+The same answer covers Claude settings. Claude tabs load a project's own `.claude` settings, hooks, skills and `CLAUDE.md` only in a trusted project. In any other project they load just your own settings, and a permission mode set by the project is replaced with Manual (a tab in Plan stays in Plan). Restart a Claude tab that was open before you trusted the project.
 
 ## Requirements
 

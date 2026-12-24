@@ -17,6 +17,24 @@ pub fn workspace_dir(state: &AppState, id: &str) -> Result<std::path::PathBuf, S
         .ok_or_else(|| format!("unknown workspace {id}"))
 }
 
+/// Whether hmux may run git in the workspace's folder.
+pub fn git_allowed(state: &AppState, id: &str) -> bool {
+    lock(&state.store)
+        .workspace(&WorkspaceId(id.to_string()))
+        .is_some_and(hmux_core::trust::workspace_trusted)
+}
+
+/// [`workspace_dir`] for running git there: refused until the owner trusts
+/// the project, whose `.git/config` can name programs for git to run.
+fn git_dir(state: &AppState, id: &str) -> Result<std::path::PathBuf, String> {
+    let dir = workspace_dir(state, id)?;
+    if git_allowed(state, id) {
+        Ok(dir)
+    } else {
+        Err("this folder is not trusted yet".to_string())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GitLogDto {
@@ -34,7 +52,7 @@ pub fn git_status<H: Host>(
     host: &H,
     a: GitStatusArgs,
 ) -> Result<Option<crate::git_panel::GitStatusDto>, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let workspace_id = a.workspace_id;
     let _ = &workspace_id;
     git_panel::status(&dir)
@@ -51,7 +69,7 @@ pub struct GitLogArgs {
 }
 
 pub fn git_log<H: Host>(host: &H, a: GitLogArgs) -> Result<GitLogDto, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitLogArgs {
         workspace_id,
         limit,
@@ -77,7 +95,7 @@ pub fn git_graph<H: Host>(
     host: &H,
     a: GitGraphArgs,
 ) -> Result<Option<crate::git_panel::GraphDto>, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitGraphArgs {
         workspace_id,
         limit,
@@ -97,7 +115,7 @@ pub fn git_commit_files<H: Host>(
     host: &H,
     a: GitCommitFilesArgs,
 ) -> Result<Vec<crate::tickets::commands::FileChangeDto>, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitCommitFilesArgs { workspace_id, hash } = a;
     let _ = &workspace_id;
     git_panel::commit_files(&dir, &hash)
@@ -113,7 +131,7 @@ pub fn git_last_commit<H: Host>(
     host: &H,
     a: GitLastCommitArgs,
 ) -> Result<Option<crate::git_panel::LastCommitDto>, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let workspace_id = a.workspace_id;
     let _ = &workspace_id;
     git_panel::last_commit(&dir)
@@ -130,7 +148,7 @@ pub fn git_undo_commit<H: Host>(
     host: &H,
     a: GitUndoCommitArgs,
 ) -> Result<crate::git_panel::UndoDto, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitUndoCommitArgs { workspace_id, hash } = a;
     git_panel::with_write_lock(&workspace_id, || git_panel::undo_commit(&dir, &hash))
 }
@@ -143,7 +161,7 @@ pub struct GitRedoCommitArgs {
 }
 
 pub fn git_redo_commit<H: Host>(host: &H, a: GitRedoCommitArgs) -> Result<(), String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitRedoCommitArgs { workspace_id, hash } = a;
     git_panel::with_write_lock(&workspace_id, || git_panel::redo_commit(&dir, &hash))
 }
@@ -157,7 +175,7 @@ pub struct GitAmendArgs {
 }
 
 pub fn git_amend<H: Host>(host: &H, a: GitAmendArgs) -> Result<(), String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitAmendArgs {
         workspace_id,
         paths,
@@ -173,7 +191,7 @@ pub struct GitFetchArgs {
 }
 
 pub fn git_fetch<H: Host>(host: &H, a: GitFetchArgs) -> Result<(), String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let workspace_id = a.workspace_id;
     let _ = &workspace_id;
     git_panel::fetch(&dir)
@@ -186,7 +204,7 @@ pub struct GitPullArgs {
 }
 
 pub fn git_pull<H: Host>(host: &H, a: GitPullArgs) -> Result<u32, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let workspace_id = a.workspace_id;
     git_panel::with_write_lock(&workspace_id, || git_panel::pull(&dir))
 }
@@ -199,7 +217,7 @@ pub struct GitDeleteBranchArgs {
 }
 
 pub fn git_delete_branch<H: Host>(host: &H, a: GitDeleteBranchArgs) -> Result<String, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitDeleteBranchArgs { workspace_id, name } = a;
     git_panel::with_write_lock(&workspace_id, || git_panel::delete_branch(&dir, &name))
 }
@@ -215,7 +233,7 @@ pub fn git_delete_branches<H: Host>(
     host: &H,
     a: GitDeleteBranchesArgs,
 ) -> Result<Vec<crate::git_panel::BranchDeleteResult>, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitDeleteBranchesArgs {
         workspace_id,
         names,
@@ -236,7 +254,7 @@ pub fn git_merge_preview<H: Host>(
     host: &H,
     a: GitMergePreviewArgs,
 ) -> Result<crate::git_panel::MergePreview, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitMergePreviewArgs {
         workspace_id,
         source,
@@ -256,7 +274,7 @@ pub fn git_merge_branch<H: Host>(
     host: &H,
     a: GitMergeBranchArgs,
 ) -> Result<crate::git_panel::MergeResult, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitMergeBranchArgs {
         workspace_id,
         source,
@@ -274,7 +292,7 @@ pub fn git_merge_status<H: Host>(
     host: &H,
     a: GitMergeStatusArgs,
 ) -> Result<Option<Vec<String>>, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let workspace_id = a.workspace_id;
     let _ = &workspace_id;
     git_panel::merge_in_progress(&dir)
@@ -287,7 +305,7 @@ pub struct GitMergeAbortArgs {
 }
 
 pub fn git_merge_abort<H: Host>(host: &H, a: GitMergeAbortArgs) -> Result<(), String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let workspace_id = a.workspace_id;
     git_panel::with_write_lock(&workspace_id, || git_panel::merge_abort(&dir))
 }
@@ -302,7 +320,7 @@ pub fn git_stash_list<H: Host>(
     host: &H,
     a: GitStashListArgs,
 ) -> Result<Vec<crate::git_panel::StashDto>, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let workspace_id = a.workspace_id;
     let _ = &workspace_id;
     git_panel::stash_list(&dir)
@@ -320,7 +338,7 @@ pub fn git_stash_apply<H: Host>(
     host: &H,
     a: GitStashApplyArgs,
 ) -> Result<crate::git_panel::MergeResult, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitStashApplyArgs {
         workspace_id,
         hash,
@@ -337,7 +355,7 @@ pub struct GitStashDropArgs {
 }
 
 pub fn git_stash_drop<H: Host>(host: &H, a: GitStashDropArgs) -> Result<(), String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitStashDropArgs { workspace_id, hash } = a;
     git_panel::with_write_lock(&workspace_id, || git_panel::stash_drop(&dir, &hash))
 }
@@ -351,7 +369,7 @@ pub struct GitRenameBranchArgs {
 }
 
 pub fn git_rename_branch<H: Host>(host: &H, a: GitRenameBranchArgs) -> Result<(), String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitRenameBranchArgs {
         workspace_id,
         old,
@@ -371,7 +389,7 @@ pub fn git_delete_remote_branch<H: Host>(
     host: &H,
     a: GitDeleteRemoteBranchArgs,
 ) -> Result<(), String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitDeleteRemoteBranchArgs { workspace_id, name } = a;
     git_panel::with_write_lock(&workspace_id, || {
         git_panel::delete_remote_branch(&dir, &name)
@@ -387,7 +405,7 @@ pub struct GitRestoreBranchArgs {
 }
 
 pub fn git_restore_branch<H: Host>(host: &H, a: GitRestoreBranchArgs) -> Result<(), String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitRestoreBranchArgs {
         workspace_id,
         name,
@@ -409,7 +427,7 @@ pub struct GitSwitchBranchArgs {
 }
 
 pub fn git_switch_branch<H: Host>(host: &H, a: GitSwitchBranchArgs) -> Result<(), String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitSwitchBranchArgs {
         workspace_id,
         name,
@@ -432,7 +450,7 @@ pub fn git_file_diff<H: Host>(
     host: &H,
     a: GitFileDiffArgs,
 ) -> Result<crate::git_panel::FileDiffDto, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitFileDiffArgs { workspace_id, path } = a;
     let _ = &workspace_id;
     git_panel::file_diff(&dir, &path)
@@ -447,7 +465,7 @@ pub struct GitCommitArgs {
 }
 
 pub fn git_commit<H: Host>(host: &H, a: GitCommitArgs) -> Result<(), String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitCommitArgs {
         workspace_id,
         paths,
@@ -463,7 +481,7 @@ pub struct GitPushArgs {
 }
 
 pub fn git_push<H: Host>(host: &H, a: GitPushArgs) -> Result<crate::git_panel::PushResult, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let workspace_id = a.workspace_id;
     git_panel::with_write_lock(&workspace_id, || git_panel::push(&dir))
 }
@@ -478,7 +496,7 @@ pub struct GitSuggestMessageArgs {
 
 /// A commit message for `paths`, written by the machine's Claude Code.
 pub fn git_suggest_message<H: Host>(host: &H, a: GitSuggestMessageArgs) -> Result<String, String> {
-    let dir = workspace_dir(host.state(), &a.workspace_id)?;
+    let dir = git_dir(host.state(), &a.workspace_id)?;
     let claude = claude_binary()?;
     let path_env = hmux_core::paths::login_path();
     let input = git_panel::message_input(&dir, &a.paths, a.context.as_deref())?;
