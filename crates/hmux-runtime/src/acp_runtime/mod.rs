@@ -25,6 +25,7 @@ pub mod mcp;
 mod messages;
 pub mod model_probe;
 pub mod notes;
+mod own_turn;
 mod queue;
 mod reconnect;
 mod session_config;
@@ -138,6 +139,8 @@ struct Tab {
     conv: Conversation,
     /// Shell commands Claude left running in the background (see [`bg_tasks`]).
     bg: bg_tasks::BgTasks,
+    /// What keeps the tab Running between prompts (see [`own_turn`]).
+    after: own_turn::After,
     conn: Option<Conn>,
     /// A prompt typed while the adapter starts, sent once it is ready.
     queued: Option<(String, Vec<String>)>,
@@ -454,7 +457,11 @@ impl AcpRuntime {
         std::thread::spawn(move || loop {
             std::thread::sleep(bg_tasks::POLL_TICK);
             match weak.upgrade() {
-                Some(inner) => AcpRuntime(inner).bg_poll(),
+                Some(inner) => {
+                    let rt = AcpRuntime(inner);
+                    rt.bg_poll();
+                    rt.settle_after_bg(own_turn::WAKE_GRACE);
+                }
                 None => break,
             }
         });
@@ -746,6 +753,16 @@ impl AcpRuntime {
             let was_card = matches!(tab.state, Some(AcpTabState::Permission { .. }));
             let is_card = matches!(state, AcpTabState::Permission { .. });
             tab.state = Some(state.clone());
+            if !matches!(
+                state,
+                AcpTabState::Ready
+                    | AcpTabState::Running
+                    | AcpTabState::Permission { .. }
+                    | AcpTabState::Question { .. }
+            ) {
+                // Stopped, crashed or starting over: nothing of before is waited for.
+                tab.after = Default::default();
+            }
             // A replayed card is not news (`on_live` reports one still open).
             if was_card != is_card && tab.parent.is_none() && !tab.quiet {
                 let id = agent_id.to_string();
