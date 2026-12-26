@@ -1720,4 +1720,89 @@ describe('ChatPaneComponent subagent names', () => {
     q(el, '.composer hmx-subagent-cards .p-actions button')!.click();
     expect(api.acpPermission.mock.calls).toEqual([['s1', 'r1', 'ok']]);
   });
+
+  describe('seeing the work', () => {
+    const peek = (el: HTMLElement) => q(el, 'hmx-subagent-peek .who')?.textContent?.trim() ?? null;
+    const name = (el: HTMLElement, i = 0) => qa(el, '.foot .sn')[i];
+    const status = (el: HTMLElement) => q(el, '.f-status')!;
+
+    it('focus shows it, leaving returns; the lead scroller is the same element', async () => {
+      const { f, el } = await open();
+      const body = q(el, '.body');
+      name(el).dispatchEvent(new FocusEvent('focus'));
+      await flush(f);
+      expect(peek(el)).toBe('tests');
+      expect(q(el, '.body')).toBe(body);
+      expect(body!.hasAttribute('inert')).toBe(true);
+      name(el).dispatchEvent(new FocusEvent('blur'));
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      expect(body!.hasAttribute('inert')).toBe(false);
+    });
+
+    it('click pins it, another name switches, the status text returns', async () => {
+      const { f, el } = await open();
+      expect(status(el).tagName).toBe('SPAN');
+      name(el).click();
+      await flush(f);
+      expect(peek(el)).toBe('tests');
+      name(el, 1).click();
+      await flush(f);
+      expect(peek(el)).toBe('docs');
+      expect(status(el).tagName).toBe('BUTTON');
+      status(el).click();
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      expect(status(el).tagName).toBe('SPAN');
+    });
+
+    it('clicking the pinned name again returns', async () => {
+      const { f, el } = await open();
+      name(el).click();
+      name(el).click();
+      await flush(f);
+      expect(peek(el)).toBeNull();
+    });
+
+    it('an idle lead shows "Back to chat" while pinned', async () => {
+      const { f, el } = await open({ type: 'ready' });
+      name(el).click();
+      await flush(f);
+      expect(status(el).textContent!.trim()).toBe('Back to chat');
+    });
+
+    it('the message box keeps its draft, sends to the lead, and sending returns', async () => {
+      const { f, el, api } = await open({ type: 'ready' });
+      type(el, 'use the fake clock');
+      name(el).click();
+      await flush(f);
+      expect(input(el).value).toBe('use the fake clock');
+      key(el, 'Enter');
+      await flush(f);
+      expect(api.acpPrompt.mock.calls[0].slice(0, 2)).toEqual(['a1', 'use the fake clock']);
+      expect(peek(el)).toBeNull();
+    });
+
+    it("the lead's own permission card is never covered", async () => {
+      const { f, el, pushState } = await open();
+      name(el).click();
+      await flush(f);
+      pushState({ type: 'permission', request_id: 'r', title: 'Run ls', options: [] });
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      expect(q(el, '.body .permission')).toBeTruthy();
+    });
+
+    it('returns when the shown subagent is gone, and stays returned if it comes back', async () => {
+      const { f, el, names } = await open();
+      name(el).click();
+      await flush(f);
+      names.update('a1', [dto('s2', 'docs')]);
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      names.update('a1', [dto('s1', 'tests'), dto('s2', 'docs')]);
+      await flush(f);
+      expect(peek(el)).toBeNull();
+    });
+  });
 });

@@ -1264,6 +1264,11 @@ hmx-chat-pane .p-text { min-width: 0; overflow-wrap: anywhere; }
 hmx-chat-pane .p-text b { font-weight: 600; font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); }
 hmx-chat-pane .p-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0 16px; }
 
+/* The status text while a subagent's work is shown: a way back (here for the same budget reason). */
+hmx-chat-pane button.f-status { padding: 2px 0; border: 0; background: none; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; cursor: default; }
+hmx-chat-pane button.f-status:hover { text-decoration: underline; text-underline-offset: 3px; }
+hmx-chat-pane button.f-status:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
 /* Title-bar overflow menus (app chrome, narrow windows). */
 .tlist-btn {
   display: flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 8px; margin-left: 4px;

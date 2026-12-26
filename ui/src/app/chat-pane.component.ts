@@ -34,6 +34,7 @@ import { CommandMenuComponent } from './command-menu.component';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
 import { SubagentCardsComponent } from './subagent-cards.component';
 import { SubagentNamesComponent } from './subagent-names.component';
+import { SubagentPeekComponent } from './subagent-peek.component';
 import { SubagentNames } from './subagent-names.service';
 import { VERBS, formatElapsed } from './transcript-status';
 import { buildView } from './transcript-view';
@@ -81,7 +82,7 @@ export class ChatDrafts {
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '(window:focus)': 'checkCursorLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, BoardConfirmCardComponent, NeedsYouComponent],
+  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, NeedsYouComponent],
   template: `
     @if (hasTeammates()) {
       <hmx-tasks-toggle [agentId]="agent().id" />
@@ -89,7 +90,9 @@ export class ChatDrafts {
     @if (agent().parentId) {
       <div class="sub-head">From {{ leadName() ?? 'Claude' }} · {{ agent().name }}</div>
     }
-    <div #scroller class="body" tabindex="-1" aria-label="Conversation" aria-live="off" (scroll)="onScroll()" (wheel)="onWheel($event)">
+    <!-- Styled inline: this component's CSS is at its size budget. -->
+    <div class="view" style="position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column">
+    <div #scroller class="body" [attr.inert]="peeked() ? '' : null" tabindex="-1" aria-label="Conversation" aria-live="off" (scroll)="onScroll()" (wheel)="onWheel($event)">
       @if (items().length === 0 && !pending()) {
         @if (resuming()) {
           <div class="loading" role="status">Loading conversation…</div>
@@ -123,6 +126,10 @@ export class ChatDrafts {
           </div>
         </div>
       }
+    </div>
+    @if (peeked(); as s) {
+      <hmx-subagent-peek [agentId]="s.id" [name]="s.name" [running]="s.state === 'working' || s.state === 'needs_you'" />
+    }
     </div>
     @if (notice(); as n) {
       <div class="notice" role="status" [attr.data-kind]="n.kind">
@@ -289,9 +296,13 @@ export class ChatDrafts {
       @if (!embedded()) {
       <hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" [starting]="state().type === 'starting'" (failed)="actionNote.set($event)" (compact)="compact()" (handoff)="startHandoff()" />
       <div class="foot mono">
-        <span class="f-status" [class.live]="busy()">{{ footStatus() }}</span>
+        @if (pinned()) {
+          <button type="button" class="f-status" title="Back to the chat" (click)="unpin()">{{ footStatus() || 'Back to chat' }}</button>
+        } @else {
+          <span class="f-status" [class.live]="busy()">{{ footStatus() }}</span>
+        }
         @if (subNames().length) {
-          <hmx-subagent-names [names]="subNames()" (stop)="stopSub($event)" />
+          <hmx-subagent-names [names]="subNames()" [shown]="pinned()" (peek)="hovered.set($event)" (pin)="pin($event)" (stop)="stopSub($event)" />
         }
         <span class="f-hint">{{ footHint() }}</span>
       </div>
@@ -526,6 +537,15 @@ export class ChatPaneComponent implements OnInit {
     const s = this.state();
     return s.type === 'question' ? s : null;
   });
+  /** The subagent under the pointer (or focus), and the one a click keeps on screen. */
+  protected readonly hovered = signal<string | null>(null);
+  protected readonly pinned = signal<string | null>(null);
+  /** Whose work covers the chat; never while Claude's own permission card waits there. */
+  protected readonly peeked = computed(() => {
+    if (this.permission()) return null;
+    const names = this.subNames();
+    return names.find((s) => s.id === this.hovered()) ?? names.find((s) => s.id === this.pinned()) ?? null;
+  });
   protected readonly adapterCommands = signal<AcpCommand[]>([]);
   /** The adapter's session config options (model, effort). */
   protected readonly config = signal<AcpConfigOption[]>([]);
@@ -689,6 +709,14 @@ export class ChatPaneComponent implements OnInit {
       this.pending();
       const el = this.scroller()?.nativeElement;
       if (el && this.stick) el.scrollTop = el.scrollHeight;
+    });
+    // A shown subagent whose name went (removed, or cleared): back to the chat for good.
+    effect(() => {
+      const ids = new Set(this.subNames().map((s) => s.id));
+      untracked(() => {
+        if (this.pinned() && !ids.has(this.pinned()!)) this.pinned.set(null);
+        if (this.hovered() && !ids.has(this.hovered()!)) this.hovered.set(null);
+      });
     });
     // Dismissal lasts until the `/` word is gone.
     effect(() => {
@@ -1049,6 +1077,7 @@ export class ChatPaneComponent implements OnInit {
     // reads at its next step); it shows in the queue, not as "sending".
     const queued = ['running', 'permission', 'question'].includes(this.state().type) || (this.state().type === 'starting' && this.pending() !== null);
     this.subs.clearFinished(this.agent().id);
+    this.unpin();
     this.draft.set('');
     this.drafts.set(this.agent().id, '');
     const el = this.field()?.nativeElement;
@@ -1317,6 +1346,17 @@ export class ChatPaneComponent implements OnInit {
   protected cancel(): void {
     if (this.handoff() === 'writing') this.handoff.set('idle');
     void this.api.acpCancel(this.agent().id);
+  }
+
+  /** Keep a subagent's work on screen; the same name again goes back. */
+  protected pin(id: string): void {
+    if (this.pinned() === id) this.unpin();
+    else this.pinned.set(id);
+  }
+
+  protected unpin(): void {
+    this.pinned.set(null);
+    this.hovered.set(null);
   }
 
   /** Stop one subagent; the lead and the others go on. */
