@@ -69,6 +69,8 @@ export interface AgentDto {
   reviewOf?: string;
   /** The ticket (`T-12`) this tab is the planning chat of; never a tab in the strip. */
   planOf?: string;
+  /** Mid-turn, waiting for the plan's usage limit to lift then (Unix seconds). */
+  limitedUntil?: number;
 }
 /** A background subagent, shown as a quiet chip in its lead's tray. */
 export interface SubagentDto {
@@ -757,6 +759,8 @@ export interface TicketDto {
   reviewVerdict?: 'pass' | 'gave_up' | 'failed' | null;
   /** Review only: 1-based place in the reviewer queue while waiting for a free reviewer. */
   reviewQueuePosition?: number | null;
+  /** Backlog only: held by the plan's usage limit until then (Unix seconds). */
+  limitedUntil?: number | null;
   /** `epic` tickets are split into sub-tasks and run by a lead; absent means `task`. */
   kind?: 'task' | 'epic';
   /** Sub-task only: the epic it belongs to. */

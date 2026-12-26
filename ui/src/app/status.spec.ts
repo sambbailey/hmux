@@ -1,4 +1,4 @@
-import { effectiveKind, statusLabel } from './status';
+import { agentStatusLabel, effectiveKind, limitWaitMs, statusLabel } from './status';
 
 describe('statusLabel', () => {
   it('maps_known_statuses', () => {
@@ -21,5 +21,18 @@ describe('effectiveKind', () => {
     expect(effectiveKind(a('shell'))).toBe('shell');
     expect(effectiveKind(a('shell', false))).toBe('shell');
     expect(effectiveKind(a('shell', true))).toBe('claude');
+  });
+});
+
+describe('waiting for the usage limit', () => {
+  it('counts only while the agent runs', () => {
+    expect(limitWaitMs({ status: 'running', limitedUntil: 1_000 })).toBe(1_000_000);
+    expect(limitWaitMs({ status: 'running' })).toBeNull();
+    expect(limitWaitMs({ status: 'idle', limitedUntil: 1_000 })).toBeNull();
+  });
+  it('replaces the Running label', () => {
+    expect(agentStatusLabel({ status: 'running', limitedUntil: 1_000 })).toBe('Waiting for limit');
+    expect(agentStatusLabel({ status: 'running' })).toBe('Running');
+    expect(agentStatusLabel({ status: 'stopped', limitedUntil: 1_000 })).toBe('Stopped');
   });
 });

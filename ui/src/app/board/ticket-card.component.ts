@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { TicketDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
+import { formatWhen } from '../usage';
 import { ClaudeMarkComponent } from '../claude-mark.component';
 
 /** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
@@ -32,7 +33,7 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
   host: { '[class.blocked]': 'ticket().state === "blocked"', '[class.planning]': 'planning()' },
   template: `
     <div class="top mono">
-      @if (dot() === 'running' || dot() === 'needs_you') {
+      @if (dot() === 'running' || dot() === 'needs_you' || dot() === 'limited') {
         <span class="dot" [attr.data-status]="dot()" aria-hidden="true"></span>
       }
       @if (planning()) { <hmx-claude-mark [size]="12" /> }
@@ -63,6 +64,8 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
       <div class="line err" [title]="e">Merge failed: {{ e }}</div>
     } @else if (problems(); as p) {
       <div class="line err problems" [title]="conflicts().join('\n')">{{ p }}</div>
+    } @else if (limitLine(); as l) {
+      <div class="line">{{ l }}</div>
     } @else if (subLine(); as s) {
       <div class="line">{{ s }}</div>
     } @else if (ticket().progress && ticket().state === 'in_progress') {
@@ -85,6 +88,7 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
     .top { display: flex; align-items: center; gap: 7px; min-height: 15px; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
     .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
     .dot[data-status='needs_you'] { background: var(--st-needs-you); }
+    .dot[data-status='limited'] { box-sizing: border-box; width: 7px; height: 7px; background: transparent; border: 1.5px solid var(--text-3); }
     .merged { color: var(--text-2); }
     .meta { margin-left: auto; white-space: nowrap; }
     .add { color: var(--st-done); }
@@ -111,7 +115,22 @@ export class TicketCardComponent {
    * null when the agent isn't known. The card times from this so it matches the tab.
    */
   readonly agentSinceMs = input<number | null>(null);
-  protected readonly dot = computed(() => ticketDot(this.ticket()));
+  /** When the usage limit the ticket's agent waits for lifts (ms); null when it isn't waiting. */
+  readonly agentLimitMs = input<number | null>(null);
+  /** When this ticket can go on: its agent waits for the usage limit, or it is held in Backlog. */
+  private readonly limitMs = computed(() => {
+    const t = this.ticket();
+    if (t.state === 'in_progress') return this.agentLimitMs();
+    return t.state === 'backlog' && t.limitedUntil != null ? t.limitedUntil * 1000 : null;
+  });
+  protected readonly limitLine = computed(() => {
+    const at = this.limitMs();
+    return at === null ? '' : `Waiting for limit · ${formatWhen(at, this.now())}`;
+  });
+  protected readonly dot = computed(() => {
+    const d = ticketDot(this.ticket());
+    return d === 'running' && this.limitMs() !== null ? 'limited' : d;
+  });
   protected readonly isEpic = computed(() => this.ticket().kind === 'epic');
   /** `T-90`, or `T-90.1` for the first sub-task of epic 90. */
   protected readonly label = computed(() => ticketLabel(this.ticket()));

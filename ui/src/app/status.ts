@@ -27,3 +27,13 @@ const LABELS: Record<string, string> = {
 export function statusLabel(status: string): string {
   return LABELS[status] ?? status;
 }
+
+/** When the usage limit an agent waits for lifts (ms), or null when it isn't waiting. */
+export function limitWaitMs(a: Pick<AgentDto, 'status' | 'limitedUntil'>): number | null {
+  return a.status === 'running' && a.limitedUntil != null ? a.limitedUntil * 1000 : null;
+}
+
+/** An agent's status in words; a running one that waits for the usage limit says so. */
+export function agentStatusLabel(a: Pick<AgentDto, 'status' | 'limitedUntil'>): string {
+  return limitWaitMs(a) === null ? statusLabel(a.status) : 'Waiting for limit';
+}

@@ -45,6 +45,7 @@ class StubBoard {
   workspaceId = input.required<string>();
   workspaceName = input<string>('');
   agentSince = input<Record<string, number>>({});
+  agentLimits = input<Record<string, number>>({});
   notify = output<string>();
   openTab = output<string>();
   openTicketTab = output<number>();
@@ -1939,6 +1940,23 @@ describe('AppComponent', () => {
       expect(shell.title).toBe('zsh — Terminal · ⌘2');
       expect(stopped.querySelector('.dot')?.getAttribute('data-dot')).toBe('stopped');
       expect(stopped.title).toBe('old shell — Stopped · ⌘3');
+    });
+
+    it('a_tab_waiting_for_the_usage_limit_shows_the_reset_time_instead_of_its_timer', async () => {
+      const at = new Date(Date.now() + 3_600_000);
+      setup({
+        workspaces: [
+          { groups: [], id: 'w1', name: 'Remux', path: '/Users/me/Developer/Remux',
+            agents: [{ id: 'a1', name: 'agent 1', status: 'running', kind: 'claude', statusChangedMs: Date.now() - 65_000, limitedUntil: at.getTime() / 1000 }] },
+        ],
+      });
+      const f = await render();
+      const tab = rows(f)[0];
+      const hm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+      expect(tab.querySelector('.dot')?.getAttribute('data-dot')).toBe('limited');
+      expect(tab.querySelector('.elapsed')?.textContent?.trim()).toBe(hm);
+      expect(tab.querySelector('.elapsed svg')).toBeTruthy();
+      expect(tab.title).toBe('agent 1 — Waiting for limit · ⌘1');
     });
 
     it('a_terminal_running_claude_presents_as_claude', async () => {

@@ -21,7 +21,7 @@ export function createHmuxApi(win: Window, router?: RoutingTransport): HmuxApi {
   if (!useMockApi(win)) return router ? HmuxApi.over(router) : new HmuxApi();
   const params = new URLSearchParams(win.location.search);
   const scenario = params.get('scenario');
-  const known: MockScenario[] = ['full', 'empty', 'new'];
+  const known: MockScenario[] = ['full', 'empty', 'new', 'limit'];
   const pick = known.find((k) => k === scenario) ?? 'full';
   const usageKinds: MockUsage[] = ['normal', 'hot', 'stale', 'none'];
   const usage = usageKinds.find((k) => k === params.get('usage')) ?? 'normal';

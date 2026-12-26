@@ -66,6 +66,7 @@ button { font: inherit; color: inherit; cursor: default; }
 }
 .meta { flex: none; }
 .elapsed { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.elapsed.until { display: inline-flex; align-items: center; gap: 4px; }
 .pill {
   min-width: 16px; box-sizing: border-box; padding: 0 5px; border-radius: 999px; text-align: center;
   background: var(--st-needs-you); color: var(--on-needs-you); font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; line-height: calc(16px * var(--text-scale, 1));

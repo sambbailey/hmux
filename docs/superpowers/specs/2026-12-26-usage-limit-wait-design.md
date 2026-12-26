@@ -60,7 +60,7 @@ Tabs already open get it at their next adapter start.
 A waiting tab and its ticket show that they wait for the limit, and the reset time. The status underneath stays Running, so nothing announces Finished.
 
 - Signal: the adapter's own report if the test finds one. Otherwise: the turn is running, a usage window is at 100%, its reset is in the future, and the tab has had no output since.
-- **Look: not decided.** Options go on a canvas for the owner to pick before any UI code.
+- **Look:** option B of `docs/design/usage-limit-wait.html` (owner, 2026-12-26): a hollow dot, the reset time on the tab, and a line on each held ticket.
 
 ### 4. Hold new tickets
 

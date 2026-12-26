@@ -74,6 +74,7 @@ function errText(e: unknown): string {
                       <hmx-ticket-card
                         [attr.data-id]="t.id" [ticket]="t" [planning]="planningIds().has(t.id)" [now]="now()" [maxRetries]="maxRetries()"
                         [agentSinceMs]="t.agentId ? (agentSince()[t.agentId] ?? null) : null"
+                        [agentLimitMs]="t.agentId ? (agentLimits()[t.agentId] ?? null) : null"
                         [class.lifted]="dragged()?.id === t.id" [class.insert-before]="overCard() === t.id"
                         (pointerdown)="pointerDown(t, $event)" (click)="cardClick(t)"
                       />
@@ -213,6 +214,8 @@ export class BoardComponent implements OnInit {
   readonly newTicket = output<void>();
   /** Agent id → its last status change (ms), so cards time like their agent's tab. */
   readonly agentSince = input<Record<string, number>>({});
+  /** Agent id → when the usage limit it waits for lifts (ms); only waiting agents. */
+  readonly agentLimits = input<Record<string, number>>({});
 
   protected readonly board = this.svc.board;
 

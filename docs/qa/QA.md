@@ -130,6 +130,15 @@ Automated: file loading and merge, Zed variables, bad files, add/ensure (cargo `
 7. **Edit commands…:** in a project without `.hmux/commands.json`, ⌘K Edit commands… creates it with one example and opens it in the default editor; a second run opens it unchanged. Not offered for a remote project.
 8. **Add command…:** ⌘K Add command… turns the palette into the form (compare with `docs/design/add-command-mock.html`). Add with folder and env appends to `.hmux/commands.json` and closes; the next ⌘K lists it. A duplicate name shows the error under Name; an env line without `=` shows it under Env; Esc / Cancel close without writing. Works on a remote project too.
 
+## Usage limit wait, 2026-12-26
+
+Only a real limit shows these. Next time one is hit, check:
+
+- A Claude tab mid-turn shows a hollow dot and the reset time within about a minute, and carries on after the reset. Same for a weekly limit.
+- A tab with subagents running: all of them carry on.
+- Restart hmux during the wait: the tab still waits, then carries on.
+- With several agents waiting, how much of the new window they use at once.
+
 ## Fixed (re-verify on the next run)
 | ID | Fix |
 |---|---|

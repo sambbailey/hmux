@@ -2,7 +2,8 @@ import { Component, computed, effect, inject, input, output, untracked, viewChil
 import { AgentDto, SubagentDto } from './api.service';
 import { BgTasks } from './bg-tasks';
 import { isVoiceEligible } from './voice';
-import { claudeLike, statusLabel } from './status';
+import { agentStatusLabel, claudeLike, limitWaitMs } from './status';
+import { formatWhen } from './usage';
 import { showsModel } from './model';
 import { showsEffort } from './effort';
 import { showsCtx } from './ctx';
@@ -45,7 +46,9 @@ import { PickerShortcuts } from './picker-shortcuts.service';
   template: `
     <div class="status-line">
       <span class="st" [attr.data-status]="dot() ? agent().status : 'shell'">{{ statusText() }}</span>
-      @if (claude() && (agent().status === 'running' || waitingOnBg()) && elapsed(); as t) {
+      @if (limitResets(); as t) {
+        <span class="st-time mono">· resets {{ t }}</span>
+      } @else if (claude() && (agent().status === 'running' || waitingOnBg()) && elapsed(); as t) {
         <span class="st-time mono">· {{ t }}</span>
       }
       @if (agent().kind === 'acp' && agent().acpAgent !== 'cursor') {
@@ -160,7 +163,12 @@ export class AgentCellComponent {
   protected readonly claude = computed(() => claudeLike(this.agent()));
   /** Shells have no needs-you/done states: they show a dot only when stopped. */
   protected readonly dot = computed(() => this.claude() || this.agent().status === 'stopped');
-  protected readonly statusText = computed(() => (this.dot() ? statusLabel(this.agent().status) : 'Terminal'));
+  protected readonly statusText = computed(() => (this.dot() ? agentStatusLabel(this.agent()) : 'Terminal'));
+  /** When the usage limit this tab waits for lifts ("16:10"), or null when it isn't waiting. */
+  protected readonly limitResets = computed(() => {
+    const at = limitWaitMs(this.agent());
+    return at === null ? null : formatWhen(at, Date.now());
+  });
   protected readonly hasModel = computed(() => showsModel(this.agent()));
   protected readonly hasEffort = computed(() => showsEffort(this.agent()));
   protected readonly hasCtx = computed(() => showsCtx(this.agent()));

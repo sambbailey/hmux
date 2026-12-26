@@ -48,6 +48,14 @@ describe('AgentCellComponent', () => {
     expect(el.querySelector('.status-line .st')?.textContent).toBe('Terminal');
   });
 
+  it('the status line says a tab waits for the usage limit, and until when', () => {
+    const at = new Date(Date.now() + 3_600_000);
+    const el = render({ kind: 'acp', status: 'running', limitedUntil: at.getTime() / 1000 }).nativeElement as HTMLElement;
+    const hm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+    expect(el.querySelector('.status-line .st')?.textContent).toBe('Waiting for limit');
+    expect(el.querySelector('.status-line .st-time')?.textContent).toBe(`· resets ${hm}`);
+  });
+
   it('renders a chat pane for an acp agent', () => {
     const el = render({ kind: 'acp' }).nativeElement as HTMLElement;
     expect(el.querySelector('hmx-chat-pane')).toBeTruthy();

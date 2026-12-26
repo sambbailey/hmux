@@ -35,7 +35,8 @@ import { GroupViewComponent } from './group-view.component';
 import { GroupGlyphComponent } from './group-glyph.component';
 import { groupOf, leaves, neighbour, removeFromGroups, setRatio } from './group-layout';
 import { DragTarget, TabDrag } from './tab-drag';
-import { claudeLike, statusLabel } from './status';
+import { agentStatusLabel, claudeLike, limitWaitMs, statusLabel } from './status';
+import { formatWhen } from './usage';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { PaneAction, PaneActions } from './pane-actions.service';
@@ -308,6 +309,15 @@ export class AppComponent implements OnInit, OnDestroy {
     for (const a of this.workspace()?.agents ?? []) {
       const since = anchors[a.id] ?? a.statusChangedMs;
       if (since != null) out[a.id] = since;
+    }
+    return out;
+  });
+  /** Agent id → when the usage limit it waits for lifts (ms), for the board's cards. */
+  protected readonly agentLimits = computed(() => {
+    const out: Record<string, number> = {};
+    for (const a of this.workspace()?.agents ?? []) {
+      const at = limitWaitMs(a);
+      if (at !== null) out[a.id] = at;
     }
     return out;
   });
@@ -736,7 +746,13 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Status in words: Claude agents their status, shells "Terminal" (or Stopped). */
   statusText(agent: AgentDto): string {
-    return this.showDot(agent) ? statusLabel(agent.status) : 'Terminal';
+    return this.showDot(agent) ? agentStatusLabel(agent) : 'Terminal';
+  }
+
+  /** When the usage limit a waiting tab waits for lifts ("16:10"), or null. */
+  protected limitResets(a: AgentDto): string | null {
+    const at = limitWaitMs(a);
+    return at === null ? null : formatWhen(at, this.now());
   }
 
   /** Running time since the last status change ("4:12"), or null when unknown. */
@@ -747,7 +763,7 @@ export class AppComponent implements OnInit, OnDestroy {
       const t = ago(a.statusChangedMs, this.now());
       return `${this.statusText(a)} · ${t === 'now' ? 'just now' : `${t} ago`}`;
     }
-    const t = this.isClaude(a) && a.status === 'running' ? this.elapsed(a) : null;
+    const t = this.limitResets(a) ?? (this.isClaude(a) && a.status === 'running' ? this.elapsed(a) : null);
     return t ? `${this.statusText(a)} · ${t}` : this.statusText(a);
   }
 
