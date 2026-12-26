@@ -58,7 +58,7 @@ pub struct ThemeInfo {
 /// Built-in themes, picker order. The `theme` setting is one of these ids or
 /// `system`, which follows the OS between [`Settings::theme_dark`] and
 /// [`Settings::theme_light`].
-pub const THEMES: [ThemeInfo; 14] = [
+pub const THEMES: [ThemeInfo; 15] = [
     ThemeInfo {
         id: "dark",
         dark: true,
@@ -118,6 +118,11 @@ pub const THEMES: [ThemeInfo; 14] = [
         id: "gruvbox-material",
         dark: true,
         bg: (0x28, 0x28, 0x28),
+    },
+    ThemeInfo {
+        id: "cutie-pro",
+        dark: true,
+        bg: (0x18, 0x18, 0x18),
     },
     ThemeInfo {
         id: "latte",
@@ -752,6 +757,7 @@ mod tests {
             ("everforest", (0x2d, 0x35, 0x3b)),
             ("github-dimmed", (0x22, 0x27, 0x2e)),
             ("gruvbox-material", (0x28, 0x28, 0x28)),
+            ("cutie-pro", (0x18, 0x18, 0x18)),
         ] {
             let t = theme_info(id).unwrap();
             assert!(t.dark, "{id}");

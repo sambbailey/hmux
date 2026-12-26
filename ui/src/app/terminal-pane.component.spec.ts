@@ -300,9 +300,10 @@ describe('TerminalPaneComponent', () => {
     expect(contrast(TERMINAL_THEME.brightBlack, PANE_BG)).toBeGreaterThanOrEqual(4.5);
   });
 
-  it('font_stack_prefers_system_monospace', () => {
+  it('font_is_jetbrains_mono_at_line_height_1', () => {
     make();
-    expect((term.options as { fontFamily: string }).fontFamily).toMatch(/^ui-monospace, "SF Mono"/);
+    expect((term.options as { fontFamily: string }).fontFamily).toMatch(/^"JetBrains Mono", ui-monospace/);
+    expect((term.options as { lineHeight: number }).lineHeight).toBe(1);
   });
 
   it('passes_theme_to_terminal', () => {

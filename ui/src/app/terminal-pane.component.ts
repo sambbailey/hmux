@@ -1,3 +1,4 @@
+import { TERMINAL_FALLBACK_FONT, TERMINAL_FONT, loadTerminalFont, terminalFontReady } from './terminal-font';
 import { TERMINAL_THEMES } from './terminal-themes';
 import type { ResolvedTheme } from './theme';
 import {
@@ -36,9 +37,6 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** ui-monospace resolves to SF Mono in WKWebView even where the name does not. */
-export const TERMINAL_FONT = 'ui-monospace, "SF Mono", Menlo, monospace';
-
 /**
  * xterm captures keys through a hidden textarea; macOS treats it as a text
  * field and pops up "Write with Siri" / Writing Tools, autocorrect and
@@ -76,8 +74,8 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
   `,
   styles: [
     `
-      :host { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg); }
-      /* No padding or border: FitAddon measures this element. */
+      :host { position: relative; box-sizing: border-box; display: flex; flex-direction: column; width: 100%; height: 100%; padding: 2px; background: var(--pane-bg); }
+      /* No padding or border: FitAddon measures this element (the 2px are on :host). */
       .host { flex: 1; min-height: 0; padding: 0; border: 0; }
       .loading {
         position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; gap: 10px;
@@ -202,7 +200,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     const term = (this.term = new Terminal({
       fontFamily: TERMINAL_FONT,
       fontSize: this.fontSize(),
-      lineHeight: 1.15,
+      lineHeight: 1,
       scrollback: NATIVE_SCROLLBACK,
       theme: TERMINAL_THEMES[this.theme()],
       // A program that takes the mouse (vim, or tmux on a classic stream) gets
@@ -283,17 +281,22 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     });
     this.observer.observe(el);
 
-    // Re-measure once fonts are ready so the cell size (and the WebGL
-    // atlas) uses the real font, not a fallback measured at open().
-    void (document as Document & { fonts?: FontFaceSet }).fonts?.ready.then(() => {
-      if (this.destroyed) return;
-      try {
-        fit.fit();
-      } catch {
-        return;
-      }
-      if (this.attached) this.api.resizePane(id, term.cols, term.rows).catch(() => {});
-    });
+    // Opened before the font was loaded: measure the cells and draw again.
+    if (!terminalFontReady()) {
+      void loadTerminalFont().then(() => {
+        if (this.destroyed) return;
+        // xterm measures only when the font setting changes.
+        term.options.fontFamily = TERMINAL_FALLBACK_FONT;
+        term.options.fontFamily = TERMINAL_FONT;
+        term.clearTextureAtlas();
+        try {
+          fit.fit();
+        } catch {
+          return;
+        }
+        if (this.attached) this.api.resizePane(id, term.cols, term.rows).catch(() => {});
+      });
+    }
 
     void this.api
       .onPaneExited((e) => {
