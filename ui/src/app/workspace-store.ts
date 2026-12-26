@@ -1,4 +1,5 @@
 import { Injectable, computed, signal } from '@angular/core';
+import { topLevel } from './acp-subagents';
 import { AgentDto, WorkspaceDto } from './api.service';
 
 /**
@@ -46,13 +47,14 @@ export class WorkspaceStore {
     if (ws && id && !ws.agents.some((a) => a.id === id && a.planOf)) this.lastAgent[ws.id] = id;
   }
 
-  /** The agent to show for a workspace: its last agent if still there, else the first. */
+  /** The agent to show for a workspace: its last agent if still there (a reviewer
+   *  counts), else the first tab of its own, never a subagent or reviewer. */
   agentFor(wsId: string | null): string | null {
     const ws = this.workspaces().find((w) => w.id === wsId);
     if (!ws) return null;
     const last = this.lastAgent[ws.id];
-    const tabs = ws.agents.filter((a) => !a.planOf);
-    return (tabs.find((a) => a.id === last) ?? tabs[0])?.id ?? null;
+    const kept = ws.agents.find((a) => a.id === last && !a.planOf);
+    return (kept ?? topLevel(ws.agents)[0])?.id ?? null;
   }
 
   workspaceOf(agentId: string): WorkspaceDto | null {
