@@ -1,0 +1,327 @@
+//! The control-mode client against a real tmux on a private socket.
+
+use hmux_core::control::{self, ControlSession};
+use hmux_core::tmux::{SessionSpec, Tmux};
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const S: &str = "hmx-wctl-a1";
+
+struct Guard {
+    tmux: Tmux,
+    socket: String,
+    dir: tempfile::TempDir,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.tmux.kill_server();
+    }
+}
+
+impl Guard {
+    /// A session running `script` in sh.
+    fn new(script: &str) -> Guard {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("hmux.tmux.conf");
+        std::fs::write(&conf, include_str!("../assets/hmux.tmux.conf")).unwrap();
+        hmux_core::tmux::sweep_dead_test_servers();
+        let mut b = [0u8; 4];
+        getrandom::fill(&mut b).unwrap();
+        let socket = format!(
+            "hmux-test-ctl-{}-{:08x}",
+            std::process::id(),
+            u32::from_ne_bytes(b)
+        );
+        let tmux = Tmux::new(&socket, conf).unwrap();
+        tmux.new_session(&SessionSpec {
+            name: S.into(),
+            cwd: PathBuf::from("/tmp"),
+            env: vec![],
+            command: ["sh", "-c", script].map(String::from).to_vec(),
+        })
+        .unwrap();
+        Guard { tmux, socket, dir }
+    }
+
+    fn raw(&self, args: &[&str]) -> String {
+        let out = Command::new(self.tmux.bin())
+            .args(["-L", &self.socket])
+            .args(args)
+            .env_remove("TMUX")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn view(&self, cols: u16, rows: u16) -> View {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let exited = Arc::new(AtomicBool::new(false));
+        let (b, e) = (buf.clone(), exited.clone());
+        let session = control::spawn(
+            &self.tmux.attach_argv(S),
+            cols,
+            rows,
+            move |d| b.lock().unwrap().extend_from_slice(d),
+            || 0,
+            move || e.store(true, Ordering::SeqCst),
+        )
+        .unwrap();
+        View {
+            session,
+            buf,
+            exited,
+        }
+    }
+
+    /// Let the program's `read` go on.
+    fn go(&self) {
+        self.raw(&["send-keys", "-t", S, "Enter"]);
+    }
+}
+
+struct View {
+    session: ControlSession,
+    buf: Arc<Mutex<Vec<u8>>>,
+    exited: Arc<AtomicBool>,
+}
+
+fn until(secs: u64, f: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(secs) {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+impl View {
+    /// What the terminal holds for plain line output: the text since the last
+    /// reset, without escape sequences.
+    fn text(&self) -> String {
+        let b = self.buf.lock().unwrap();
+        let from = b
+            .windows(2)
+            .rposition(|w| w == b"\x1bc")
+            .map_or(0, |i| i + 2);
+        let s = String::from_utf8_lossy(&b[from..]).into_owned();
+        let mut out = String::new();
+        let mut it = s.chars();
+        while let Some(c) = it.next() {
+            if c != '\x1b' {
+                out.push(c);
+            } else if it.next() == Some('[') {
+                it.by_ref().find(|c| ('@'..='~').contains(c));
+            }
+        }
+        out.replace('\r', "")
+    }
+
+    fn sees(&self, s: &str) -> bool {
+        until(15, || self.text().contains(s))
+    }
+
+    fn numbers(&self) -> Vec<u32> {
+        self.text()
+            .lines()
+            .filter_map(|l| l.strip_prefix('n')?.split(' ').next()?.parse().ok())
+            .collect()
+    }
+}
+
+const COUNT: &str = r#"count() { awk -v a=$1 -v b=$2 'BEGIN { p = " the quick brown fox jumps over the lazy dog and keeps on"; for (i = a; i <= b; i++) print "n" i p }'; }; "#;
+
+#[test]
+fn attach_replays_history_then_live() {
+    let g = Guard::new(&format!(
+        "{COUNT} count 1 300; read x; count 301 600; echo DONE; sleep 60"
+    ));
+    assert!(until(5, || g
+        .raw(&["capture-pane", "-p", "-t", S])
+        .contains("n300")));
+    let v = g.view(80, 24);
+    assert!(v.sees("n300"));
+    g.go();
+    assert!(v.sees("DONE"), "{}", v.text());
+    assert_eq!(v.numbers(), (1..=600).collect::<Vec<_>>());
+}
+
+#[test]
+fn flood_ends_with_the_last_10000_lines() {
+    let g = Guard::new(&format!(
+        "{COUNT} read x; count 1 200000; echo DONE; sleep 60"
+    ));
+    let v = g.view(80, 24);
+    std::thread::sleep(Duration::from_millis(300));
+    g.go();
+    let done = || v.text().contains("DONE") && v.numbers().len() >= 9_000;
+    assert!(until(20, done), "{} numbers", v.numbers().len());
+    let n = v.numbers();
+    assert!(
+        n.windows(2).all(|w| w[1] == w[0] + 1),
+        "gap in {} lines",
+        n.len()
+    );
+    assert_eq!(n.last(), Some(&200_000));
+    // Paused: far less than the 13 MB printed went through.
+    let sent = v.buf.lock().unwrap().len();
+    assert!(sent < 4_000_000, "{sent}");
+}
+
+#[test]
+fn follows_the_active_pane() {
+    let g = Guard::new("echo LEAD; cat");
+    let v = g.view(80, 24);
+    assert!(v.sees("LEAD"));
+    g.raw(&["split-window", "-d", "-t", S, "echo MATE; cat"]);
+    let mate = g
+        .raw(&["list-panes", "-t", S, "-F", "#{pane_id}"])
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    let height = |p: &str| {
+        g.raw(&["display-message", "-p", "-t", p, "#{pane_height}"])
+            .trim()
+            .to_string()
+    };
+    g.tmux.focus_pane(S, &mate, true).unwrap();
+    assert!(v.sees("MATE"), "{}", v.text());
+    assert!(!v.text().contains("LEAD"), "{}", v.text());
+    v.session.write(b"to-mate\r").unwrap();
+    assert!(v.sees("to-mate"));
+    assert!(until(5, || height(&mate) == "24"), "{}", height(&mate));
+    g.tmux.focus_pane(S, "%0", false).unwrap();
+    assert!(
+        until(5, || v.text().contains("LEAD")
+            && !v.text().contains("MATE")),
+        "{}",
+        v.text()
+    );
+    assert!(!v.text().contains("to-mate"));
+    // hmux unzooms to return to the lead; it must still fill the tab.
+    assert!(until(5, || height("%0") == "24"), "{}", height("%0"));
+}
+
+#[test]
+fn a_1mb_paste_arrives_complete() {
+    let g = Guard::new("cat");
+    let out = g.dir.path().join("paste");
+    g.raw(&[
+        "respawn-pane",
+        "-k",
+        "-t",
+        S,
+        &format!(
+            "stty raw -echo; echo READY; head -c 1000000 > '{}'; echo SAVED; sleep 60",
+            out.display()
+        ),
+    ]);
+    let v = g.view(80, 24);
+    assert!(v.sees("READY"));
+    let data: Vec<u8> = "abc ❯ déf\t\r~'\\;"
+        .bytes()
+        .cycle()
+        .take(1_000_000)
+        .collect();
+    v.session.write(&data).unwrap();
+    assert!(v.sees("SAVED"), "{}", v.text());
+    assert!(std::fs::read(&out).unwrap() == data, "pasted bytes differ");
+}
+
+#[test]
+fn resize_during_a_flood_matches_tmux() {
+    let g = Guard::new(&format!(
+        "{COUNT} read x; count 1 200000; echo DONE; sleep 60"
+    ));
+    let v = g.view(80, 24);
+    std::thread::sleep(Duration::from_millis(300));
+    g.go();
+    std::thread::sleep(Duration::from_millis(60));
+    v.session.resize(120, 40).unwrap();
+    assert!(until(20, || v.text().contains("DONE")
+        && v.numbers().len() >= 9_000));
+    assert_eq!(
+        g.raw(&[
+            "display-message",
+            "-p",
+            "-t",
+            S,
+            "#{pane_width}x#{pane_height}"
+        ])
+        .trim(),
+        "120x40"
+    );
+    let tmux = g.raw(&["capture-pane", "-p", "-t", S]);
+    let shown = v.text();
+    let tail: Vec<&str> = shown
+        .trim_end()
+        .lines()
+        .rev()
+        .take(20)
+        .map(str::trim_end)
+        .collect();
+    let want: Vec<&str> = tmux
+        .trim_end()
+        .lines()
+        .rev()
+        .take(20)
+        .map(str::trim_end)
+        .collect();
+    assert_eq!(tail, want);
+}
+
+#[test]
+fn kill_session_while_paused_calls_on_exit() {
+    let g = Guard::new("read x; while :; do seq 1 100000; done");
+    let v = g.view(80, 24);
+    std::thread::sleep(Duration::from_millis(300));
+    g.go();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!v.exited.load(Ordering::SeqCst));
+    g.raw(&["kill-session", "-t", S]);
+    assert!(until(2, || v.exited.load(Ordering::SeqCst)));
+}
+
+#[test]
+fn drop_keeps_the_session() {
+    let g = Guard::new("echo UP; cat");
+    let v = g.view(80, 24);
+    assert!(v.sees("UP"));
+    let exited = v.exited.clone();
+    drop(v);
+    assert!(until(2, || exited.load(Ordering::SeqCst)));
+    assert!(until(2, || g.raw(&["list-clients"]).trim().is_empty()));
+    g.raw(&["has-session", "-t", S]);
+}
+
+#[test]
+fn programs_see_the_theme_colours() {
+    let g = Guard::new("cat");
+    let out = g.dir.path().join("reply");
+    let v = g.view(80, 24);
+    v.session
+        .set_colors([0x11, 0x22, 0x33], [0xfa, 0xfb, 0xfc])
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    g.raw(&[
+        "respawn-pane", "-k", "-t", S,
+        &format!("stty raw -echo; printf '\\033]10;?\\033\\\\\\033]11;?\\033\\\\'; dd bs=1 count=50 of='{}' 2>/dev/null; echo SAVED; sleep 60", out.display()),
+    ]);
+    assert!(v.sees("SAVED"), "{}", v.text());
+    let r = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
+    assert!(
+        r.contains("]10;rgb:1111/2222/3333") && r.contains("]11;rgb:fafa/fbfb/fcfc"),
+        "{r:?}"
+    );
+}
