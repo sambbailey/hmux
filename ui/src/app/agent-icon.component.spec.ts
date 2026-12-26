@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { Component } from '@angular/core';
 import { AgentIconComponent } from './agent-icon.component';
 import { AgentDto } from './api.service';
+import { TERMINAL_ICON } from './terminal-icon';
 
 @Component({
   imports: [AgentIconComponent],
@@ -55,6 +56,16 @@ describe('AgentIconComponent', () => {
     expect(acp.querySelector('.dot')).not.toBeNull();
     const shellRunningClaude = icon({ id: 'c', name: 'n', status: 'idle', kind: 'shell', claudeActive: true });
     expect(shellRunningClaude.querySelector('.ic-term')).not.toBeNull();
+  });
+
+  it('terminal_tab_wears_the_filled_tile_with_the_prompt_cut_out', () => {
+    const f = TestBed.createComponent(Host);
+    f.componentInstance.agent = { id: 's', name: 'zsh', status: 'idle', kind: 'shell' };
+    f.detectChanges();
+    const path = (f.nativeElement as HTMLElement).querySelector('svg.ic-shell path')!;
+    expect(path.getAttribute('d')).toBe(TERMINAL_ICON);
+    expect(path.getAttribute('fill')).toBe('currentColor');
+    expect(path.getAttribute('fill-rule')).toBe('evenodd');
   });
 
   it('planner_tab_wears_plan_badge_not_terminal_mark', () => {

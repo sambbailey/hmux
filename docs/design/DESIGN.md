@@ -67,7 +67,7 @@ Spacing steps 4 / 8 / 12 / 16 / 24. Radii: 3 tags, 6 chips and menu items, 8 tab
 
 ## Icons
 
-Inline stroke SVG, 1.6–1.8 stroke, round caps, `currentColor`, 10–16px. No emoji in UI. The Claude mark is ✻ in `brand-claude`.
+Inline stroke SVG, 1.6–1.8 stroke, round caps, `currentColor`, 10–16px. No emoji in UI. The Claude mark is ✻ in `brand-claude`. Terminal is a filled window with the prompt cut out (`TERMINAL_ICON` in `terminal-icon.ts`), in `icon-dim`. Mock: `docs/design/terminal-icon-mock.html` (option C).
 
 ## For Claude Code (and anyone writing hmux UI)
 

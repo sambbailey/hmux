@@ -13,6 +13,7 @@ import {
 import { AgentDto } from './api.service';
 import { AgentIconComponent } from './agent-icon.component';
 import { BRAND_ICONS } from './brand-icons';
+import { TERMINAL_ICON } from './terminal-icon';
 import { filterPalette, PaletteItem } from './palette';
 
 /** A palette row; agents carry their DTO for the kind icon, projects their tile. */
@@ -80,7 +81,7 @@ export interface PaletteEntry extends PaletteItem {
                       <svg width="14" height="14" viewBox="0 0 24 24" class="ic-claude"><path [attr.d]="claudePath" fill="currentColor"/></svg>
                     }
                     @case ('terminal') {
-                      <svg width="14" height="14" viewBox="0 0 16 16"><path d="M2.5 4l4 4-4 4M8.5 12.5h5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      <svg width="14" height="14" viewBox="0 0 16 16"><path [attr.d]="terminalPath" fill="currentColor" fill-rule="evenodd"/></svg>
                     }
                     @case ('gear') {
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
@@ -132,6 +133,7 @@ export interface PaletteEntry extends PaletteItem {
 })
 export class CommandPaletteComponent {
   protected readonly claudePath = BRAND_ICONS.claude.path;
+  protected readonly terminalPath = TERMINAL_ICON;
   readonly items = input.required<PaletteEntry[]>();
   readonly close = output<void>();
 

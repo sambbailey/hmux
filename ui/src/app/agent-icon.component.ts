@@ -2,10 +2,11 @@ import { ChangeDetectionStrategy, Component, computed, input } from '@angular/co
 import { AgentDto } from './api.service';
 import { effectiveKind } from './status';
 import { BRAND_ICONS } from './brand-icons';
+import { TERMINAL_ICON } from './terminal-icon';
 
 /**
- * Kind icon (the Claude logo, with a >_ badge for Claude Code; or Terminal
- * >_) with a status dot on its corner,
+ * Kind icon (the Claude logo, with a >_ badge for Claude Code; or the
+ * Terminal tile) with a status dot on its corner,
  * cut out of whatever surface it sits on (`--icon-cut`, default the pane).
  *
  * Dots: running pulses white, needs-you is amber with a soft ring, done is
@@ -20,7 +21,7 @@ import { BRAND_ICONS } from './brand-icons';
     <span class="kind" [class.shell]="kind() === 'shell'" [class.cursor]="cursor()">
       @if (kind() === 'shell') {
         <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M2.5 4l4 4-4 4M8.5 12.5h5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <path [attr.d]="terminalPath" fill="currentColor" fill-rule="evenodd"/>
         </svg>
       } @else if (cursor()) {
         <svg class="ic-cursor" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="cursorPath" fill="currentColor"/></svg>
@@ -74,6 +75,7 @@ import { BRAND_ICONS } from './brand-icons';
 })
 export class AgentIconComponent {
   protected readonly claudePath = BRAND_ICONS.claude.path;
+  protected readonly terminalPath = TERMINAL_ICON;
   readonly agent = input.required<AgentDto>();
   /** The agent's pane is still connecting: the dot flashes whatever its status. */
   readonly connecting = input(false);
