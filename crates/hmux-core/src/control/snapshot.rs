@@ -63,7 +63,8 @@ pub fn build(replies: &[Vec<Vec<u8>>]) -> anyhow::Result<Snapshot> {
     let (mouse, mouse_drag, mouse_all, mouse_sgr) = (n(), n(), n(), n());
     let (upper, lower, height, history_size) = (n(), n(), n(), n());
 
-    let mut out = b"\x1bc".to_vec();
+    // tmux writes line-drawing cells as SO..SI, which reads the G1 set.
+    let mut out = b"\x1bc\x1b)0".to_vec();
     if alternate {
         // A full-screen app: the shell's history and screen go under it, so
         // quitting the app shows them again.
@@ -180,14 +181,14 @@ mod tests {
         assert_eq!((s.pane.as_str(), s.panes, s.zoomed), ("%4", 1, false));
         assert_eq!(
             text(&s),
-            "\x1bcold\r\n$ ls\r\n$ \x1b[0m\x1b[2;3H\x1b[?2004h"
+            "\x1bc\x1b)0old\r\n$ ls\r\n$ \x1b[0m\x1b[2;3H\x1b[?2004h"
         );
     }
 
     #[test]
     fn snapshot_starts_with_a_reset() {
         let s = build(&[meta(&[]), vec![], lines("$ "), vec![], lines("$ ")]).unwrap();
-        assert!(s.bytes.starts_with(b"\x1bc"));
+        assert!(s.bytes.starts_with(b"\x1bc\x1b)0"));
     }
 
     #[test]
@@ -209,7 +210,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             text(&s),
-            "\x1bcold\r\n$ vim\r\n\x1b[0m\x1b[1;6H\x1b[?1049h\x1b[HVIM\r\n~\x1b[0m\x1b[2;3H\
+            "\x1bc\x1b)0old\r\n$ vim\r\n\x1b[0m\x1b[1;6H\x1b[?1049h\x1b[HVIM\r\n~\x1b[0m\x1b[2;3H\
              \x1b[?25l\x1b[?1002h\x1b[?1006h\x1b[?2004h"
         );
     }
@@ -227,7 +228,7 @@ mod tests {
         ])
         .unwrap();
         assert!(
-            text(&s).starts_with("\x1bc$ vim\r\n\x1b[0m"),
+            text(&s).starts_with("\x1bc\x1b)0$ vim\r\n\x1b[0m"),
             "{:?}",
             text(&s)
         );

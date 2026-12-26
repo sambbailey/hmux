@@ -22,18 +22,62 @@ const BEHIND: usize = 256 * 1024;
 const CAUGHT_UP: usize = 32 * 1024;
 /// Equal captures in a row that mean the output has calmed.
 const CALM: u32 = 2;
+/// Captures in a row without a flood that mean the same while the screen still
+/// changes (a spinner, a slow log).
+const SLOW: u32 = 4;
+/// Most captures to wait for that, once it has been wrong several times.
+const SLOW_MAX: u32 = 64;
+/// A flood this soon after going on means it was too early.
+const TOO_EARLY: Duration = Duration::from_secs(1);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Flow {
     window: Option<Instant>,
     in_window: usize,
     paused: bool,
     equal: u32,
+    slow: u32,
+    /// Slow captures to wait for; doubles each time a flood comes straight back.
+    patience: u32,
+    resumed: Option<Instant>,
+    /// Bytes of the last snapshot that may still be queued. They are no sign
+    /// of a slow viewer, or a snapshot would be followed by a pause at once.
+    snapshot: usize,
     /// A changed screen was not shown because the viewer was behind.
     owed: bool,
 }
 
+impl Default for Flow {
+    fn default() -> Self {
+        Flow {
+            window: None,
+            in_window: 0,
+            paused: false,
+            equal: 0,
+            slow: 0,
+            patience: SLOW,
+            resumed: None,
+            snapshot: 0,
+            owed: false,
+        }
+    }
+}
+
 impl Flow {
+    /// Output goes on, from a new snapshot.
+    pub fn restart(&mut self) {
+        *self = Flow {
+            patience: self.patience,
+            resumed: self.resumed,
+            ..Flow::default()
+        };
+    }
+
+    /// A snapshot of `bytes` was queued.
+    pub fn snapshot_sent(&mut self, bytes: usize) {
+        self.snapshot = bytes;
+    }
+
     /// `bytes` of output arrived; `backlog` bytes are still waiting to be sent on.
     pub fn on_output(&mut self, bytes: usize, backlog: usize, now: Instant) -> Action {
         if self.paused {
@@ -46,32 +90,51 @@ impl Flow {
                 self.in_window = bytes;
             }
         }
-        if self.in_window <= FLOOD && backlog <= BEHIND {
+        self.snapshot = self.snapshot.min(backlog);
+        if self.in_window <= FLOOD && backlog - self.snapshot <= BEHIND {
             return Action::None;
         }
+        let early = self
+            .resumed
+            .is_some_and(|t| now.duration_since(t) < TOO_EARLY);
         *self = Flow {
             paused: true,
+            patience: if early {
+                (self.patience * 2).min(SLOW_MAX)
+            } else {
+                SLOW
+            },
             ..Flow::default()
         };
         Action::Pause
     }
 
-    /// While paused: the screen was captured again.
-    pub fn on_tick(&mut self, screen_changed: bool, backlog: usize) -> Action {
+    /// While paused: the screen was captured again. `flooding`: much more than a
+    /// screen went by since the last capture.
+    pub fn on_tick(
+        &mut self,
+        screen_changed: bool,
+        flooding: bool,
+        backlog: usize,
+        now: Instant,
+    ) -> Action {
         self.owed |= screen_changed;
+        self.slow = if flooding { 0 } else { self.slow + 1 };
         if !self.paused || backlog > CAUGHT_UP {
             return Action::None;
         }
-        if std::mem::take(&mut self.owed) {
-            self.equal = 0;
-            return Action::Repaint;
+        let changed = std::mem::take(&mut self.owed);
+        self.equal = if changed { 0 } else { self.equal + 1 };
+        if self.equal >= CALM || self.slow >= self.patience {
+            self.restart();
+            self.resumed = Some(now);
+            return Action::Resume;
         }
-        self.equal += 1;
-        if self.equal < CALM {
-            return Action::None;
+        if changed {
+            Action::Repaint
+        } else {
+            Action::None
         }
-        *self = Flow::default();
-        Action::Resume
     }
 }
 
@@ -131,14 +194,24 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_still_queued_is_not_a_slow_client() {
+        let (mut f, t) = (Flow::default(), Instant::now());
+        f.snapshot_sent(650 * KB);
+        assert_eq!(f.on_output(100, 650 * KB, t), Action::None);
+        assert_eq!(f.on_output(100, 100 * KB, t), Action::None);
+        // It has gone out by now, so this is all new.
+        assert_eq!(f.on_output(100, 400 * KB, t), Action::Pause);
+    }
+
+    #[test]
     fn resumes_after_two_equal_screens() {
         let t = Instant::now();
         let mut f = paused(t);
-        assert_eq!(f.on_tick(true, 0), Action::Repaint);
-        assert_eq!(f.on_tick(false, 0), Action::None);
-        assert_eq!(f.on_tick(true, 0), Action::Repaint);
-        assert_eq!(f.on_tick(false, 0), Action::None);
-        assert_eq!(f.on_tick(false, 0), Action::Resume);
+        assert_eq!(f.on_tick(true, true, 0, t), Action::Repaint);
+        assert_eq!(f.on_tick(false, true, 0, t), Action::None);
+        assert_eq!(f.on_tick(true, true, 0, t), Action::Repaint);
+        assert_eq!(f.on_tick(false, true, 0, t), Action::None);
+        assert_eq!(f.on_tick(false, true, 0, t), Action::Resume);
         // Live again: the next flood pauses again.
         assert_eq!(f.on_output(300 * KB, 0, t), Action::Pause);
     }
@@ -148,13 +221,51 @@ mod tests {
         let t = Instant::now();
         let mut f = paused(t);
         // A repaint would only add to the backlog.
-        assert_eq!(f.on_tick(true, 100 * KB), Action::None);
+        assert_eq!(f.on_tick(true, true, 100 * KB, t), Action::None);
         for _ in 0..5 {
-            assert_eq!(f.on_tick(false, 100 * KB), Action::None);
+            assert_eq!(f.on_tick(false, true, 100 * KB, t), Action::None);
         }
         // The skipped repaint is still owed.
-        assert_eq!(f.on_tick(false, 0), Action::Repaint);
-        assert_eq!(f.on_tick(false, 0), Action::None);
-        assert_eq!(f.on_tick(false, 0), Action::Resume);
+        assert_eq!(f.on_tick(false, true, 0, t), Action::Repaint);
+        assert_eq!(f.on_tick(false, true, 0, t), Action::None);
+        assert_eq!(f.on_tick(false, true, 0, t), Action::Resume);
+    }
+
+    #[test]
+    fn a_changing_screen_resumes_once_the_flood_is_over() {
+        let t = Instant::now();
+        let mut f = paused(t);
+        assert_eq!(f.on_tick(true, true, 0, t), Action::Repaint);
+        for _ in 0..3 {
+            assert_eq!(f.on_tick(true, false, 0, t), Action::Repaint);
+        }
+        assert_eq!(f.on_tick(true, false, 0, t), Action::Resume);
+    }
+
+    #[test]
+    fn a_flood_that_comes_straight_back_waits_longer_each_time() {
+        // A full-screen program that redraws nonstop never scrolls.
+        let mut t = Instant::now();
+        let mut f = paused(t);
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            let mut n = 1;
+            while f.on_tick(true, false, 0, t) != Action::Resume {
+                n += 1;
+            }
+            waits.push(n);
+            f.restart();
+            t += Duration::from_millis(100);
+            assert_eq!(f.on_output(300 * KB, 0, t), Action::Pause);
+        }
+        assert_eq!(waits, [4, 8, 16, 32, 64, 64, 64]);
+        // A flood much later starts over.
+        while f.on_tick(true, false, 0, t) != Action::Resume {}
+        t += Duration::from_secs(5);
+        assert_eq!(f.on_output(300 * KB, 0, t), Action::Pause);
+        for _ in 0..3 {
+            assert_eq!(f.on_tick(true, false, 0, t), Action::Repaint);
+        }
+        assert_eq!(f.on_tick(true, false, 0, t), Action::Resume);
     }
 }

@@ -120,8 +120,16 @@ impl View {
         while let Some(c) = it.next() {
             if c != '\x1b' {
                 out.push(c);
-            } else if it.next() == Some('[') {
-                it.by_ref().find(|c| ('@'..='~').contains(c));
+                continue;
+            }
+            match it.next() {
+                Some('[') => {
+                    it.by_ref().find(|c| ('@'..='~').contains(c));
+                }
+                Some(')') => {
+                    it.next();
+                }
+                _ => {}
             }
         }
         out.replace('\r', "")
@@ -286,6 +294,156 @@ fn switching_panes_shows_the_pane_at_full_height() {
         g.tmux.focus_pane(S, "%0", false).unwrap();
         matches("%0", "focus_pane");
     }
+}
+
+/// A shell that floods for a few seconds, then echoes what it is sent.
+fn long_flood() -> (Guard, View) {
+    let g = Guard::new(&format!("{COUNT} read x; count 1 1500000; echo DONE; cat"));
+    let v = g.view(80, 24);
+    std::thread::sleep(Duration::from_millis(300));
+    g.go();
+    std::thread::sleep(Duration::from_millis(500));
+    (g, v)
+}
+
+fn catches_up(v: &View) {
+    assert!(
+        until(30, || v.numbers().last() == Some(&1_500_000)),
+        "last number {:?}",
+        v.numbers().last()
+    );
+    v.session.write(b"still-live\r").unwrap();
+    assert!(v.sees("still-live"));
+}
+
+#[test]
+fn a_split_during_a_flood_does_not_freeze_the_tab() {
+    let (g, v) = long_flood();
+    g.raw(&["split-window", "-d", "-t", S, "cat"]);
+    catches_up(&v);
+}
+
+#[test]
+fn a_teammate_opened_during_a_flood_does_not_freeze_the_tab() {
+    let (g, v) = long_flood();
+    let mate = g.raw(&[
+        "split-window",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        S,
+        "echo MATE; cat",
+    ]);
+    g.tmux.focus_pane(S, mate.trim(), true).unwrap();
+    assert!(v.sees("MATE"));
+    g.tmux.focus_pane(S, "%0", false).unwrap();
+    catches_up(&v);
+}
+
+#[test]
+fn a_spinner_after_a_flood_does_not_hold_back_the_history() {
+    let g = Guard::new(&format!(
+        "{COUNT} read x; count 1 200000; while :; do for c in a b c d; do printf \"\\rspin $c\"; sleep 0.04; done; done"
+    ));
+    let v = g.view(80, 24);
+    std::thread::sleep(Duration::from_millis(300));
+    g.go();
+    assert!(
+        until(8, || v.numbers().last() == Some(&200_000)),
+        "last number {:?}",
+        v.numbers().last()
+    );
+}
+
+#[test]
+fn slow_lines_after_a_flood_do_not_hold_back_the_history() {
+    let g = Guard::new(&format!(
+        "{COUNT} read x; count 1 200000; i=200001; while :; do count $i $i; i=$((i+1)); sleep 0.02; done"
+    ));
+    let v = g.view(80, 24);
+    std::thread::sleep(Duration::from_millis(300));
+    g.go();
+    let live = || {
+        let n = v.numbers();
+        n.len() >= 9_000 && n.last() > Some(&200_050) && n.windows(2).all(|w| w[1] == w[0] + 1)
+    };
+    assert!(
+        until(8, live),
+        "last {:?}, gaps {:?}",
+        v.numbers().last(),
+        v.numbers()
+            .windows(2)
+            .filter(|w| w[1] != w[0] + 1)
+            .collect::<Vec<_>>()
+    );
+}
+
+/// As with a plain attach: the viewer typed in last sets the size.
+#[test]
+fn typing_takes_the_size_back_from_another_viewer() {
+    let g = Guard::new("echo READY; cat");
+    let size = || {
+        g.raw(&[
+            "display-message",
+            "-p",
+            "-t",
+            S,
+            "#{pane_width}x#{pane_height}",
+        ])
+        .trim()
+        .to_string()
+    };
+    let a = g.view(120, 40);
+    assert!(a.sees("READY"));
+    assert!(until(5, || size() == "120x40"), "{}", size());
+    let b = g.view(60, 15);
+    assert!(b.sees("READY"));
+    assert!(until(5, || size() == "60x15"), "{}", size());
+    let resets = |v: &View| {
+        let b = v.buf.lock().unwrap();
+        b.windows(2).filter(|w| *w == b"\x1bc").count()
+    };
+    let before = resets(&a);
+    a.session.write(b"from-a\r").unwrap();
+    assert!(until(5, || size() == "120x40"), "{}", size());
+    // What A showed was laid out for B: it is drawn again.
+    assert!(until(5, || resets(&a) > before));
+    b.session.write(b"from-b\r").unwrap();
+    assert!(until(5, || size() == "60x15"), "{}", size());
+    // Alone and typing on: no more redraws.
+    std::thread::sleep(Duration::from_millis(500));
+    let before = resets(&b);
+    for _ in 0..5 {
+        b.session.write(b"x").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(resets(&b), before);
+}
+
+#[test]
+fn a_failed_snapshot_is_asked_for_again() {
+    let g = Guard::new("echo LEAD; cat");
+    let v = g.view(80, 24);
+    assert!(v.sees("LEAD"));
+    let mate = g.raw(&[
+        "split-window",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        S,
+        "echo MATE; cat",
+    ]);
+    // Under another name the questions about the session fail.
+    g.raw(&["rename-session", "-t", S, "elsewhere"]);
+    g.raw(&["select-pane", "-t", mate.trim()]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!v.text().contains("MATE"));
+    g.raw(&["rename-session", "-t", "elsewhere", S]);
+    assert!(v.sees("MATE"));
 }
 
 #[test]

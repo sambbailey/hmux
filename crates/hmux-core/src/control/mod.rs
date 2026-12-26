@@ -28,6 +28,11 @@ const BATCH: usize = 256 * 1024;
 const FRAME: Duration = Duration::from_millis(8);
 /// How often the screen is captured during a flood.
 const TICK: Duration = Duration::from_millis(50);
+/// More lines than this between two captures is still a flood.
+const FLOOD_LINES: i64 = 200;
+/// How long to wait for a snapshot before asking again; doubles each time.
+const RETRY: Duration = Duration::from_secs(2);
+const RETRY_MAX: Duration = Duration::from_secs(30);
 /// Starts the reply to each of our questions; no program prints it alone on
 /// a screen.
 const MARK: &str = "hmux-control-7f3a9c";
@@ -40,6 +45,8 @@ struct Commands {
     /// The pane followed, once known: keys go there.
     pane: Option<String>,
     colors: Option<([u8; 3], [u8; 3])>,
+    /// This viewer's size.
+    size: (u16, u16),
 }
 
 impl Commands {
@@ -104,6 +111,7 @@ pub fn spawn(
         session: format!("={session}:"),
         pane: None,
         colors: None,
+        size: (cols, rows),
     };
     // Someone may have left the pane in copy mode, which would eat the keys.
     let leave_copy_mode = format!("copy-mode -q -t '{}'\n", commands.session);
@@ -132,7 +140,12 @@ pub fn spawn(
         state: State::Waiting,
         question: 0,
         snapshot: 0,
+        retry: RETRY,
+        retry_at: Instant::now() + RETRY,
+        paused: None,
+        fits: true,
         collecting: None,
+        history: None,
         screen: Vec::new(),
         out: Vec::new(),
         zoom_tried: false,
@@ -180,7 +193,15 @@ impl ControlSession {
     pub fn write(&self, data: &[u8]) -> anyhow::Result<()> {
         let mut c = self.commands()?;
         let target = c.pane.as_ref().unwrap_or(&c.session);
-        let mut lines = String::with_capacity(data.len() * 3 + 64);
+        let mut lines = String::with_capacity(data.len() * 3 + 256);
+        // Two viewers can differ in size; the one typed in last sets it, as
+        // with a plain attach. Keys sent this way don't count as typing for
+        // tmux, but switching to the session does.
+        lines += &format!(
+            "if-shell -F -t '{0}' '#{{!=:#{{window_width}}x#{{window_height}},{1}x{2}}}' \
+             \"switch-client -t '{0}' ; refresh-client -C {1}x{2}\"\n",
+            c.session, c.size.0, c.size.1
+        );
         for chunk in data.chunks(KEYS_PER_LINE) {
             lines += &format!("send-keys -t '{target}' -H");
             for b in chunk {
@@ -192,8 +213,9 @@ impl ControlSession {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
-        self.commands()?
-            .send(&format!("refresh-client -C {cols}x{rows}\n"))
+        let mut c = self.commands()?;
+        c.size = (cols, rows);
+        c.send(&format!("refresh-client -C {cols}x{rows}\n"))
     }
 
     /// The colours tmux reports when a program asks (OSC 10 / 11).
@@ -254,7 +276,16 @@ struct Driver<D, B> {
     question: u64,
     /// The last snapshot asked for; earlier ones are out of date.
     snapshot: u64,
+    /// Waiting for a snapshot: when to ask again, and how long after that.
+    retry_at: Instant,
+    retry: Duration,
+    /// The pane tmux was told to pause; it stays so until told otherwise.
+    paused: Option<String>,
+    /// The window has this viewer's size (another viewer may have set its own).
+    fits: bool,
     collecting: Option<(Question, u64, Vec<Vec<Vec<u8>>>)>,
+    /// Lines of history at the last capture.
+    history: Option<i64>,
     /// The last captured screen, to see whether it changes.
     screen: Vec<Vec<Vec<u8>>>,
     out: Vec<u8>,
@@ -268,17 +299,20 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
         let mut line = Vec::new();
         self.ask_snapshot("");
         loop {
-            let chunk = match self.state {
-                State::Paused { next, .. } => {
-                    match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                        Ok(c) => Some(c),
-                        Err(RecvTimeoutError::Timeout) => None,
-                        Err(RecvTimeoutError::Disconnected) => break,
-                    }
-                }
-                _ => match rx.recv() {
+            let wake = match self.state {
+                State::Live => None,
+                State::Waiting => Some(self.retry_at),
+                State::Paused { next, .. } => Some(next),
+            };
+            let chunk = match wake {
+                None => match rx.recv() {
                     Ok(c) => Some(c),
                     Err(_) => break,
+                },
+                Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                    Ok(c) => Some(c),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
                 },
             };
             for part in chunk
@@ -315,7 +349,8 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
             Event::LayoutChanged => self.ask(
                 Question::Layout,
                 "",
-                "display-message -p -t '{}' '#{pane_id} #{window_panes} #{window_zoomed_flag}'",
+                "display-message -p -t '{}' '#{pane_id} #{window_panes} #{window_zoomed_flag} \
+                 #{window_width}x#{window_height} {size}'",
             ),
             Event::PaneDied => self.ask_snapshot(""),
             Event::Exit => {}
@@ -331,6 +366,8 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
         let backlog = (self.backlog)() + before;
         if self.flow.on_output(data.len(), backlog, Instant::now()) == Action::Pause {
             self.screen.clear();
+            self.history = None;
+            self.paused = Some(pane.to_string());
             self.state = State::Paused {
                 next: Instant::now(),
                 asked: false,
@@ -349,8 +386,13 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
         self.out.clear();
     }
 
-    /// While paused, capture the screen every [`TICK`].
+    /// While paused, capture the screen every [`TICK`]. A snapshot that does
+    /// not come (the question failed) is asked for again.
     fn tick(&mut self) {
+        if self.state == State::Waiting && self.retry_at <= Instant::now() {
+            self.retry = (self.retry * 2).min(RETRY_MAX);
+            return self.ask_snapshot("");
+        }
         let State::Paused { next, asked: false } = self.state else {
             if let State::Paused { next, .. } = &mut self.state {
                 // Still waiting for the last capture: look again later.
@@ -376,26 +418,33 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
         );
     }
 
-    /// Ask for everything about the active pane; `first` goes before it on
-    /// the same line. Until it arrives, output is dropped.
+    /// Ask for everything about the active pane, after the command lines in
+    /// `first`. Until it arrives, output is dropped.
     fn ask_snapshot(&mut self, first: &str) {
         self.state = State::Waiting;
-        self.flow = Flow::default();
+        self.retry_at = Instant::now() + self.retry;
+        self.flow.restart();
+        // Whatever the reason for asking: nothing else ends tmux's pause.
+        if let Some(pane) = self.paused.take() {
+            self.send(&format!("refresh-client -A '{pane}:continue'\n"));
+        }
         let commands = snapshot::commands("{}");
         self.ask(Question::Snapshot, first, commands.trim_end());
         self.snapshot = self.question;
     }
 
-    /// `{}` in `commands` is the session. All on one line: tmux answers the
+    /// `{}` in `commands` is the session, `{size}` this viewer's size. All on one line: tmux answers the
     /// parts back to back, and skips the rest if one fails.
     fn ask(&mut self, q: Question, first: &str, commands: &str) {
         self.question += 1;
-        let session = match self.commands.lock() {
-            Ok(c) => c.session.clone(),
-            Err(_) => return,
+        let Ok(mut c) = self.commands.lock() else {
+            return;
         };
-        let commands = commands.replace("'{}'", &format!("'{session}'"));
-        self.send(&format!(
+        let commands = commands
+            .replace("'{}'", &format!("'{}'", c.session))
+            .replace("{size}", &format!("{}x{}", c.size.0, c.size.1));
+        // A failed write means the client is gone; the reader reports that.
+        let _ = c.send(&format!(
             "{first}display-message -p '{MARK} {q:?} {}' ; {commands}\n",
             self.question
         ));
@@ -464,6 +513,8 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
         self.out.extend_from_slice(&s.bytes);
         self.titles = TitleFilter::default();
         self.state = State::Live;
+        self.flow.snapshot_sent(self.out.len());
+        self.retry = RETRY;
         if let Ok(mut c) = self.commands.lock() {
             if c.pane.as_ref() != Some(&s.pane) {
                 c.pane = Some(s.pane);
@@ -487,6 +538,8 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
         let line = String::from_utf8_lossy(line).into_owned();
         let mut w = line.split(' ');
         let (pane, panes, zoomed) = (w.next().unwrap_or(""), w.next(), w.next());
+        let fits = w.next() == w.next();
+        let fitted = std::mem::replace(&mut self.fits, fits);
         if self.pane().is_some_and(|p| p != pane) {
             self.zoom_tried = false;
             self.ask_snapshot("");
@@ -494,6 +547,10 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
             self.zoom(pane);
         } else if zoomed == Some("1") {
             self.zoom_tried = false;
+        }
+        if fits && !fitted && self.state != State::Waiting {
+            // What came meanwhile was laid out for another viewer's size.
+            self.ask_snapshot("");
         }
     }
 
@@ -506,8 +563,20 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
             return;
         }
         let changed = replies != self.screen;
+        let history = replies[0].first().and_then(|l| {
+            let l = String::from_utf8_lossy(l);
+            l.split(' ').nth(3)?.parse::<i64>().ok()
+        });
+        let flooding = match (self.history, history) {
+            (Some(a), Some(b)) => (a - b).abs() > FLOOD_LINES,
+            _ => true,
+        };
+        self.history = history;
         self.screen = replies;
-        match self.flow.on_tick(changed, (self.backlog)()) {
+        match self
+            .flow
+            .on_tick(changed, flooding, (self.backlog)(), Instant::now())
+        {
             Action::Repaint => {
                 for (i, row) in self.screen[1].iter().enumerate() {
                     self.out
@@ -516,10 +585,7 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
                     self.out.extend_from_slice(b"\x1b[0m\x1b[K");
                 }
             }
-            Action::Resume => {
-                let pane = self.pane().unwrap_or_default();
-                self.ask_snapshot(&format!("refresh-client -A '{pane}:continue' ; "));
-            }
+            Action::Resume => self.ask_snapshot(""),
             Action::None | Action::Pause => {}
         }
     }
