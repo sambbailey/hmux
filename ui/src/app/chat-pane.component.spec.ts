@@ -4,11 +4,12 @@ import { ChatFooterComponent } from './chat-footer.component';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { BoardService } from './board/board.service';
 import { Component, signal, viewChild } from '@angular/core';
-import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpTabState, AgentDto, BoardConfirmDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
+import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpSubagentDto, AcpTabState, AgentDto, BoardConfirmDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
 import { ChatPaneComponent } from './chat-pane.component';
 import { BRIEF_PROMPT } from './handoff';
 import { VoiceService } from './voice.service';
 import { fakeVoice } from './voice.testing';
+import { SubagentNames } from './subagent-names.service';
 
 const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status, kind: 'acp', statusChangedMs: Date.now() });
 
@@ -1653,3 +1654,62 @@ describe('ChatPaneComponent dictation', () => {
 function sent(r: { f: ComponentFixture<unknown> }) {
   return r.f.debugElement.injector.get(HmuxApi) as unknown as { acpPrompt: ReturnType<typeof vi.fn> };
 }
+
+describe('ChatPaneComponent subagent names', () => {
+  const dto = (id: string, name: string, over: Partial<AcpSubagentDto> = {}): AcpSubagentDto => ({
+    id, name, state: { type: 'running' }, running: true, needsYou: false, ownerTouched: false, teammate: false, ended: false, tidied: false, worktreeBranch: null,
+    agent: { id, name, status: 'running', kind: 'acp', parentId: 'a1' }, ...over,
+  });
+  const done = { running: false, state: { type: 'ready' } as AcpTabState };
+  const labels = (el: HTMLElement) => qa(el, '.foot .sn').map((b) => b.getAttribute('aria-label'));
+  async function open(state: AcpTabState = { type: 'running' }, subs = [dto('s1', 'tests'), dto('s2', 'docs')], blocks: ChatBlock[] = [text('hi')]) {
+    const t = setup(state, blocks);
+    const names = TestBed.inject(SubagentNames);
+    names.update('a1', subs);
+    await flush(t.f);
+    return { ...t, names };
+  }
+
+  it('shows subagent names after the status text', async () => {
+    const { el } = await open();
+    expect(labels(el)).toEqual(['tests, working', 'docs, working']);
+    expect(q(el, '.foot')!.children[0].classList.contains('f-status')).toBe(true);
+    expect(q(el, '.foot')!.children[1].tagName).toBe('HMX-SUBAGENT-NAMES');
+  });
+
+  it('keeps the names while a subagent works and the lead is idle', async () => {
+    const { el } = await open({ type: 'ready' });
+    expect(labels(el)).toEqual(['tests, working', 'docs, working']);
+  });
+
+  it('with no subagents the bottom line is unchanged', async () => {
+    const { el } = await open({ type: 'running' }, []);
+    expect(q(el, 'hmx-subagent-names')).toBeNull();
+  });
+
+  it('sending the lead a message drops finished names, queued or not', async () => {
+    for (const type_ of ['running', 'ready'] as const) {
+      TestBed.resetTestingModule();
+      const { f, el, names } = await open({ type: type_ });
+      names.update('a1', [dto('s1', 'tests'), dto('s2', 'docs', done)]);
+      await flush(f);
+      expect(labels(el)).toEqual(['tests, working', 'docs, finished']);
+      type(el, 'go on');
+      key(el, 'Enter');
+      await flush(f);
+      expect(labels(el)).toEqual(['tests, working']);
+    }
+  });
+
+  it('Stop on a name cancels that subagent only, and its name goes once it stopped', async () => {
+    const { f, el, api, names } = await open();
+    qa(el, '.foot .sn')[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await flush(f);
+    q(el, '.foot [role=menu] button')!.click();
+    await flush(f);
+    expect(api.acpCancel.mock.calls).toEqual([['s1']]);
+    names.update('a1', [dto('s1', 'tests', done), dto('s2', 'docs')]);
+    await flush(f);
+    expect(labels(el)).toEqual(['docs, working']);
+  });
+});

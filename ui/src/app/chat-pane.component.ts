@@ -32,6 +32,8 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 import { TasksToggleComponent } from './team-tasks.component';
 import { CommandMenuComponent } from './command-menu.component';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
+import { SubagentNamesComponent } from './subagent-names.component';
+import { SubagentNames } from './subagent-names.service';
 import { VERBS, formatElapsed } from './transcript-status';
 import { buildView } from './transcript-view';
 import { BgTasks, bgEnds } from './bg-tasks';
@@ -78,7 +80,7 @@ export class ChatDrafts {
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '(window:focus)': 'checkCursorLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, BoardConfirmCardComponent, NeedsYouComponent],
+  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, BoardConfirmCardComponent, NeedsYouComponent],
   template: `
     @if (hasTeammates()) {
       <hmx-tasks-toggle [agentId]="agent().id" />
@@ -284,6 +286,9 @@ export class ChatDrafts {
       <hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" [starting]="state().type === 'starting'" (failed)="actionNote.set($event)" (compact)="compact()" (handoff)="startHandoff()" />
       <div class="foot mono">
         <span class="f-status" [class.live]="busy()">{{ footStatus() }}</span>
+        @if (subNames().length) {
+          <hmx-subagent-names [names]="subNames()" (stop)="stopSub($event)" />
+        }
         <span class="f-hint">{{ footHint() }}</span>
       </div>
       }
@@ -506,6 +511,9 @@ export class ChatPaneComponent implements OnInit {
   protected readonly queueOpen = signal(true);
   /** A turn that Stop / Esc can end (not while the adapter is still starting). */
   protected readonly stoppable = computed(() => ['running', 'permission', 'question'].includes(this.state().type));
+  private readonly subs = inject(SubagentNames);
+  /** This Claude tab's subagents, as names in the bottom line. */
+  protected readonly subNames = computed(() => (this.agent().parentId ? [] : this.subs.names(this.agent().id)));
   protected readonly permission = computed(() => {
     const s = this.state();
     return s.type === 'permission' ? s : null;
@@ -1036,6 +1044,7 @@ export class ChatPaneComponent implements OnInit {
     // Mid-turn the backend queues it (in Claude Code's own queue when it can, which Claude
     // reads at its next step); it shows in the queue, not as "sending".
     const queued = ['running', 'permission', 'question'].includes(this.state().type) || (this.state().type === 'starting' && this.pending() !== null);
+    this.subs.clearFinished(this.agent().id);
     this.draft.set('');
     this.drafts.set(this.agent().id, '');
     const el = this.field()?.nativeElement;
@@ -1304,6 +1313,12 @@ export class ChatPaneComponent implements OnInit {
   protected cancel(): void {
     if (this.handoff() === 'writing') this.handoff.set('idle');
     void this.api.acpCancel(this.agent().id);
+  }
+
+  /** Stop one subagent; the lead and the others go on. */
+  protected stopSub(id: string): void {
+    this.subs.hideWhenDone(this.agent().id, id);
+    void this.api.acpCancel(id).catch(() => {});
   }
 
   protected answer(requestId: string, o: PermissionOption): void {
