@@ -204,6 +204,9 @@ impl<H: Host> AcpSink for AppAcpSink<H> {
             },
         );
     }
+    fn limit_waits_changed(&self) {
+        self.emit("workspaces-changed", serde_json::json!({}));
+    }
     fn settings_changed(&self, settings: &hmux_core::settings::Settings) {
         self.emit("settings-changed", settings);
     }

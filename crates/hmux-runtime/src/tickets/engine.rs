@@ -74,6 +74,8 @@ pub(super) struct Inner {
     pub(super) sched: Mutex<()>,
     /// The usage limit held back a start since it was last lifted.
     pub(super) limit_held: AtomicBool,
+    /// What `limit_tick` last saw: the usage limit is hit.
+    pub(super) limit_seen: AtomicBool,
     /// Serialises `ticket_plan_open`, so two callers never create two planners.
     pub(super) plan_open: Mutex<()>,
     /// Epics whose reset cascade is running. Their sub-tasks do not start
@@ -153,6 +155,7 @@ impl TicketEngine {
                 signal: (Mutex::new(Signal::default()), Condvar::new()),
                 sched: Mutex::new(()),
                 limit_held: AtomicBool::new(false),
+                limit_seen: AtomicBool::new(false),
                 plan_open: Mutex::new(()),
                 resetting: Mutex::new(HashSet::new()),
                 rsched: Mutex::new(()),
@@ -768,16 +771,20 @@ impl TicketEngine {
     }
 
     /// Called every few seconds: starts what the usage limit held once it lifts.
+    /// The board shows what is held, so it also hears when the limit is hit.
     pub fn limit_tick(&self) {
-        if self.host().limited_until().is_some()
-            || !self.inner.limit_held.swap(false, Ordering::SeqCst)
-        {
+        let limited = self.host().limited_until().is_some();
+        let was = self.inner.limit_seen.swap(limited, Ordering::SeqCst);
+        let held = !limited && self.inner.limit_held.swap(false, Ordering::SeqCst);
+        if limited == was && !held {
             return;
         }
-        eventlog::log("usage limit over: tickets start again");
+        if held {
+            eventlog::log("usage limit over: tickets start again");
+        }
         match self.with_db(|db| db.projects()) {
             Ok(projects) => projects.iter().for_each(|p| self.after(p)),
-            Err(e) => eventlog::log(format!("restart after the usage limit failed: {e:#}")),
+            Err(e) => eventlog::log(format!("schedule after a usage limit failed: {e:#}")),
         }
     }
 

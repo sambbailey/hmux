@@ -496,6 +496,8 @@ impl AcpRuntime {
         }
         let shown = shown_prompt(&text, &files);
         let at = tab.conv.len();
+        tab.turn_from = at;
+        tab.heard = Some(std::time::Instant::now());
         tab.conv.push_prompt(&shown);
         tab.conv.split_notes_in_last_prompt();
         self.set_state(agent_id, tab, AcpTabState::Running);

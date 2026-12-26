@@ -136,6 +136,13 @@ impl Conversation {
         &self.blocks[from.min(self.blocks.len())..]
     }
 
+    /// True while a tool call made at or after block `from` has no result yet.
+    pub fn tool_running_from(&self, from: usize) -> bool {
+        self.calls
+            .values()
+            .any(|c| c.use_at >= from && c.result_at.is_none())
+    }
+
     /// The user's own prompt (sent by hmux, so not echoed back live).
     pub fn push_prompt(&mut self, text: &str) {
         self.blocks.push(ChatBlock {

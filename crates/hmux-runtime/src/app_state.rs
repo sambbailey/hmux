@@ -85,6 +85,9 @@ pub struct CoreState {
     pub usage: Mutex<Option<Usage>>,
     /// Claude last said its requests run on usage credits, past the plan's limit.
     pub on_credits: std::sync::atomic::AtomicBool,
+    /// Claude tabs waiting for the usage limit, and when it lifts (Unix seconds).
+    /// Kept by the ACP runtime's `limit_poll`.
+    pub limit_waits: Mutex<std::collections::HashMap<String, u64>>,
     /// Usage samples over time (`hmux.db`); unset until [`CoreState::start_usage_history`]
     /// succeeds. Fed from [`CoreState::apply_usage`], never under the `usage` lock.
     pub history: std::sync::OnceLock<crate::usage_history::UsageHistory>,
@@ -126,6 +129,7 @@ impl CoreState {
             settings: Mutex::new(Settings::default()),
             usage: Mutex::new(usage::load(&paths.usage)),
             on_credits: Default::default(),
+            limit_waits: Default::default(),
             history: std::sync::OnceLock::new(),
             teammates: Mutex::new(Default::default()),
             subagents: Mutex::new(Default::default()),

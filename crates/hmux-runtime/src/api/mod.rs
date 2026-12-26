@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::app_state::lock;
-use crate::dto::{fill_subagents, fill_teammates, state_dto, StateDto};
+use crate::dto::{fill_limit_waits, fill_subagents, fill_teammates, state_dto, StateDto};
 use crate::hooks_runtime::AppSink;
 use crate::host::Host;
 
@@ -245,6 +245,7 @@ pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {
     let mut dto = state_dto(&lock(&state.store));
     fill_teammates(&mut dto, &lock(&state.teammates));
     fill_subagents(&mut dto, &lock(&state.subagents));
+    fill_limit_waits(&mut dto, &lock(&state.limit_waits));
     Ok(dto)
 }
 

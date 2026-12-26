@@ -1769,6 +1769,127 @@ fn usage_update_sets_context_pct_and_announces_it() {
     );
 }
 
+/// The session window is full; returns its reset (Unix seconds).
+fn hit_limit(f: &Fx) -> u64 {
+    let now = now_ms();
+    let reset = now / 1000 + 600;
+    f.core.apply_usage(hmux_core::usage::Usage {
+        five_hour: Some(hmux_core::usage::UsageWindow {
+            pct: 100.0,
+            resets_at: Some(reset),
+        }),
+        seven_day: None,
+        observed_ms: now,
+        source: Default::default(),
+    });
+    reset
+}
+
+/// When the limit the tab waits for lifts, as the UI gets it.
+fn waits_until(f: &Fx) -> Option<u64> {
+    let mut dto = crate::dto::state_dto(&lock(&f.core.store));
+    crate::dto::fill_limit_waits(&mut dto, &lock(&f.core.limit_waits));
+    dto.workspaces
+        .iter()
+        .flat_map(|w| &w.agents)
+        .find(|a| a.id == f.id)
+        .unwrap()
+        .limited_until
+}
+
+/// A tab mid-turn that has heard nothing from Claude yet.
+fn silent_turn() -> Fx {
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f
+}
+
+fn tool(f: &Fx, u: Value) {
+    f.rt.on_message(&f.id, live_gen(f), &update("sess-1", u));
+}
+
+#[test]
+fn waiting_tab_reports_reset() {
+    let f = silent_turn();
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), None, "a quiet turn alone is no wait");
+    let reset = hit_limit(&f);
+    f.rt.limit_poll(Duration::from_secs(60));
+    assert_eq!(waits_until(&f), None, "not quiet for long enough");
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), Some(reset));
+    assert_eq!(status(&f), Status::Running);
+    assert_eq!(finished_count(&f), 0);
+}
+
+/// The ticket engine nudges on a turn's end: a wait must not look like one.
+#[test]
+fn waiting_ticket_is_not_nudged() {
+    let f = silent_turn();
+    hit_limit(&f);
+    f.rt.limit_poll(Duration::ZERO);
+    assert!(waits_until(&f).is_some());
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    let events = lock(&f.sink.ticket_events);
+    assert!(!events.iter().any(|e| e.starts_with("turn_ended")));
+}
+
+#[test]
+fn output_clears_waiting() {
+    let f = silent_turn();
+    hit_limit(&f);
+    f.rt.limit_poll(Duration::ZERO);
+    assert!(waits_until(&f).is_some());
+    says(&f, "back at it");
+    f.rt.limit_poll(Duration::from_secs(60));
+    assert_eq!(waits_until(&f), None);
+}
+
+#[test]
+fn stop_and_turn_end_clear_waiting() {
+    let f = silent_turn();
+    hit_limit(&f);
+    f.rt.limit_poll(Duration::ZERO);
+    assert!(waits_until(&f).is_some());
+    f.rt.cancel(&f.id);
+    wait_for("stopped", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), None);
+}
+
+/// A reading goes stale during a long wait: the tab still waits.
+#[test]
+fn a_long_wait_outlives_its_usage_reading() {
+    let f = silent_turn();
+    let reset = hit_limit(&f);
+    f.rt.limit_poll(Duration::ZERO);
+    *lock(&f.core.usage) = None;
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), Some(reset));
+}
+
+#[test]
+fn running_tool_is_not_waiting() {
+    let f = silent_turn();
+    hit_limit(&f);
+    tool(
+        &f,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Bash", "status": "pending", "rawInput": {}}),
+    );
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), None);
+    tool(
+        &f,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}),
+    );
+    f.rt.limit_poll(Duration::ZERO);
+    assert!(waits_until(&f).is_some());
+}
+
 /// Agents run on usage credits past a full window: the limit stops nothing then.
 #[test]
 fn credits_in_use_do_not_hold() {

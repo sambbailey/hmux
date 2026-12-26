@@ -4017,6 +4017,27 @@ fn hold_ends_when_clock_passes_reset() {
     assert_eq!(reviewer_tabs(&e), 1);
 }
 
+/// The board shows held tickets, so it hears when the hold starts, once.
+#[test]
+fn limit_tick_tells_the_board_when_the_limit_is_hit() {
+    let Some(e) = env(json!({})) else {
+        return;
+    };
+    e.eng.create(P, nt("parked", true)).unwrap();
+    e.eng.idle();
+    let changes = || {
+        let c = e.host.calls();
+        c.iter()
+            .filter(|c| matches!(c, HostCall::BoardChanged))
+            .count()
+    };
+    let before = changes();
+    limit(&e, Some(2_000));
+    e.eng.limit_tick();
+    e.eng.limit_tick();
+    assert_eq!(changes(), before + 1);
+}
+
 #[test]
 fn limit_tick_is_quiet_when_nothing_changed() {
     let Some(e) = env(json!({})) else {

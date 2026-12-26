@@ -19,6 +19,7 @@ impl AcpRuntime {
                 return false;
             };
             quiet = tab.quiet;
+            tab.heard = Some(std::time::Instant::now());
             let method = msg.get("method").and_then(Value::as_str);
             let id = msg.get("id");
             match (method, id) {
