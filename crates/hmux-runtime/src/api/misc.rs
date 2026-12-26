@@ -241,6 +241,15 @@ fn acp_runtime<H: Host>(host: &H) -> Result<&crate::acp_runtime::AcpRuntime, Str
         .ok_or_else(|| "Claude tabs are not ready".to_string())
 }
 
+/// Another account from here on: its limits are its own, and every Claude tab
+/// reloads to use it.
+fn account_changed<H: Host>(host: &H) -> Result<(), String> {
+    host.state().core.forget_account(crate::app_state::now_ms());
+    host.poller().account_changed();
+    acp_runtime(host)?.reload_all();
+    Ok(())
+}
+
 /// Who Claude Code is logged in as. Reloads every Claude tab if that changed
 /// since the last look.
 pub fn acp_auth_status<H: Host>(host: &H, _: NoArgs) -> Result<auth::AuthStatus, String> {
@@ -252,7 +261,7 @@ pub fn acp_auth_status<H: Host>(host: &H, _: NoArgs) -> Result<auth::AuthStatus,
         c
     };
     if changed {
-        acp_runtime(host)?.reload_all();
+        account_changed(host)?;
     }
     Ok(s)
 }
@@ -263,7 +272,7 @@ pub fn acp_auth_login<H: Host>(host: &H, _: NoArgs) -> Result<auth::LoginOutcome
     let out = run_claude_auth(&["auth", "login"], std::time::Duration::from_secs(300))?;
     let outcome = auth::login_outcome(&out)?;
     if outcome == auth::LoginOutcome::Done {
-        acp_runtime(host)?.reload_all();
+        account_changed(host)?;
         remember_account();
     }
     Ok(outcome)
@@ -281,7 +290,7 @@ pub fn acp_auth_logout<H: Host>(host: &H, _: NoArgs) -> Result<(), String> {
             e
         });
     }
-    acp_runtime(host)?.reload_all();
+    account_changed(host)?;
     remember_account();
     Ok(())
 }

@@ -357,6 +357,8 @@ pub trait AcpSink: Send + Sync {
     fn subagents_changed(&self, lead_id: &str);
     /// A tab's background tasks changed (started, ended, stopping).
     fn bg_tasks_changed(&self, _agent_id: &str) {}
+    /// A tab began or ended waiting for the usage limit (as `workspaces-changed`).
+    fn limit_waits_changed(&self) {}
     /// An alert should show as an in-app toast (as `agent-toast`).
     fn agent_toast(&self, _event: crate::hooks_runtime::AgentToastEvent) {}
     /// Re-read the real window state into `core.view.app_active` before an

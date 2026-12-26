@@ -21,6 +21,7 @@ mod elicit;
 pub mod host;
 pub mod launch;
 mod lifecycle;
+mod limit_wait;
 pub mod mcp;
 mod messages;
 pub mod model_probe;
@@ -131,6 +132,8 @@ struct Conn {
     persistent: bool,
     /// The host's adapter pid (see [`Spawned::host_pid`]).
     host_pid: u32,
+    /// What Claude last said about the plan's limit.
+    plan: limit_wait::PlanLimit,
 }
 
 #[derive(Default)]
@@ -226,6 +229,10 @@ struct Tab {
     /// Recent reconnects after dropped connections (see [`MAX_REATTACHES`]).
     reattaches: u32,
     last_reattach: Option<std::time::Instant>,
+    /// When the adapter last said something, or was last prompted.
+    heard: Option<std::time::Instant>,
+    /// Where the current turn starts in `conv`.
+    turn_from: usize,
 }
 
 impl Tab {
@@ -461,6 +468,7 @@ impl AcpRuntime {
                     let rt = AcpRuntime(inner);
                     rt.bg_poll();
                     rt.settle_after_bg(own_turn::WAKE_GRACE);
+                    rt.limit_poll(limit_wait::QUIET);
                 }
                 None => break,
             }

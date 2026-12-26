@@ -19,12 +19,14 @@ impl AcpRuntime {
                 return false;
             };
             quiet = tab.quiet;
+            tab.heard = Some(std::time::Instant::now());
             let method = msg.get("method").and_then(Value::as_str);
             let id = msg.get("id");
             match (method, id) {
                 (Some("session/update"), None) => {
                     if let Some(u) = msg.pointer("/params/update") {
                         self.note_own_turn(agent_id, tab, u);
+                        self.note_plan_limit(tab, u);
                         if u["sessionUpdate"] == "available_commands_update" {
                             tab.commands = u["availableCommands"]
                                 .as_array()

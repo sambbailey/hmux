@@ -6,6 +6,7 @@
 //! worker threads (see `effects.rs`) and report back through `apply`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -71,6 +72,10 @@ pub(super) struct Inner {
     pub(super) signal: (Mutex<Signal>, Condvar),
     /// Serialises `schedule` so concurrent callers cannot overshoot the cap.
     pub(super) sched: Mutex<()>,
+    /// The usage limit held back a start since it was last lifted.
+    pub(super) limit_held: AtomicBool,
+    /// What `limit_tick` last saw: the usage limit is hit.
+    pub(super) limit_seen: AtomicBool,
     /// Serialises `ticket_plan_open`, so two callers never create two planners.
     pub(super) plan_open: Mutex<()>,
     /// Epics whose reset cascade is running. Their sub-tasks do not start
@@ -149,6 +154,8 @@ impl TicketEngine {
                 perms: Mutex::new((0, HashMap::new())),
                 signal: (Mutex::new(Signal::default()), Condvar::new()),
                 sched: Mutex::new(()),
+                limit_held: AtomicBool::new(false),
+                limit_seen: AtomicBool::new(false),
                 plan_open: Mutex::new(()),
                 resetting: Mutex::new(HashSet::new()),
                 rsched: Mutex::new(()),
@@ -695,7 +702,7 @@ impl TicketEngine {
                 return 0;
             }
         };
-        if !cfg.auto_start {
+        if !cfg.auto_start || self.held_by_limit() {
             return 0;
         }
         let mut running = tickets
@@ -749,6 +756,36 @@ impl TicketEngine {
             }
         }
         started
+    }
+
+    /// True while the plan's usage limit is hit: nothing new starts by itself.
+    /// Agents at work wait it out, and the owner can still start a ticket.
+    pub(super) fn held_by_limit(&self) -> bool {
+        let Some(until) = self.host().limited_until() else {
+            return false;
+        };
+        if !self.inner.limit_held.swap(true, Ordering::SeqCst) {
+            eventlog::log(format!("usage limit hit: new tickets wait until {until}"));
+        }
+        true
+    }
+
+    /// Called every few seconds: starts what the usage limit held once it lifts.
+    /// The board shows what is held, so it also hears when the limit is hit.
+    pub fn limit_tick(&self) {
+        let limited = self.host().limited_until().is_some();
+        let was = self.inner.limit_seen.swap(limited, Ordering::SeqCst);
+        let held = !limited && self.inner.limit_held.swap(false, Ordering::SeqCst);
+        if limited == was && !held {
+            return;
+        }
+        if held {
+            eventlog::log("usage limit over: tickets start again");
+        }
+        match self.with_db(|db| db.projects()) {
+            Ok(projects) => projects.iter().for_each(|p| self.after(p)),
+            Err(e) => eventlog::log(format!("schedule after a usage limit failed: {e:#}")),
+        }
     }
 
     pub fn schedule(&self, project: &str) {

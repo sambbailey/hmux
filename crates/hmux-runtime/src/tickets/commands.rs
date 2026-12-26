@@ -76,6 +76,8 @@ pub struct TicketDto {
     /// Review only: 1-based place in the reviewer queue while the ticket waits
     /// for a free reviewer slot. `None` when not queued (reviewing or not in review).
     pub review_queue_position: Option<u32>,
+    /// Backlog only: held by the plan's usage limit until then (Unix seconds).
+    pub limited_until: Option<u64>,
     /// `task` or `epic`.
     pub kind: String,
     /// The epic this sub-task belongs to.
@@ -277,6 +279,7 @@ fn ticket_dto(
         review_max_rounds: run.and_then(snapshot).map_or(0, |c| c.reviewer_max_rounds),
         review_verdict: None,
         review_queue_position: None,
+        limited_until: None,
         kind: t.kind.as_str().to_string(),
         parent_id: t.parent_id,
         subtask_ids: Vec::new(),
@@ -555,6 +558,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         }
         Ok((cfg, rows))
     })?;
+    let limited = eng.host().limited_until();
     // Git runs outside the db lock.
     let tickets: Vec<TicketDto> = rows
         .iter()
@@ -572,6 +576,11 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 dto.active_ms = *active;
                 dto.waiting = *waiting;
                 dto.review_queue_position = *queue;
+                let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
+                let would_start = cfg.auto_start
+                    && t.state == TicketState::Backlog
+                    && !(t.proposed || unapproved || *waiting);
+                dto.limited_until = limited.filter(|_| would_start);
                 dto.plan_stage = stage.0.to_string();
                 dto.naming = stage.1;
                 fam.clone().apply(&mut dto);

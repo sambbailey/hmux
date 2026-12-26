@@ -214,8 +214,11 @@ export function mockShell(cwd: string): string[] {
   ];
 }
 
-/** `?mock=1&scenario=empty` (no agents) or `scenario=new` (no workspace). */
-export type MockScenario = 'full' | 'empty' | 'new';
+/** `?mock=1&scenario=empty` (no agents), `new` (no workspace) or `limit` (the usage limit is hit). */
+export type MockScenario = 'full' | 'empty' | 'new' | 'limit';
+
+/** The `limit` scenario: the Claude tab waits, and the limit lifts in 40 minutes. */
+const MOCK_LIMIT_S = Math.floor(Date.now() / 1000) + 2_400;
 
 /** Stamp each agent's statusChangedMs a little in the past (a1 at 4:12). */
 function stamp(state: StateDto): StateDto {
@@ -243,8 +246,9 @@ export const MOCK_CLAUDE_MODELS: ClaudeModelDto[] = [
 
 /** What the fake statusline reports for `/model <value>` (`default` → Opus 5.5). */
 export function mockModelFor(value: string | null | undefined): { model: string; modelId: string } {
-  const m = modelByValue(!value || value === DEFAULT_MODEL ? 'claude-opus-5-5' : value) ?? modelByValue('claude-opus-5-5')!;
-  return { model: m.label, modelId: m.value };
+  // Its own list: the picker's is still empty when the demo starts.
+  const m = MOCK_CLAUDE_MODELS.find((x) => x.value === value) ?? MOCK_CLAUDE_MODELS[0];
+  return { model: m.name, modelId: m.value };
 }
 /** How long the fake Claude takes to act on `/model` and report it. */
 export const MOCK_MODEL_MS = 900;
@@ -467,6 +471,7 @@ export class MockHmuxApi implements Api {
   private nextWs = 4;
   private settings: SettingsDto = { ...DEFAULT_SETTINGS };
 
+  private readonly limited: boolean;
   /** `still`: no status cycling (stable screenshots). */
   constructor(
     scenario: MockScenario = 'full',
@@ -475,6 +480,11 @@ export class MockHmuxApi implements Api {
     gitKind: MockGit = 'dirty-ahead',
   ) {
     this.state = stamp(initialState(scenario));
+    this.limited = scenario === 'limit';
+    if (this.limited) {
+      const a = this.state.workspaces.flatMap((w) => w.agents).find((x) => x.id === 'a13');
+      if (a) Object.assign(a, { status: 'running', limitedUntil: MOCK_LIMIT_S });
+    }
     this.git = mockGitStatus(gitKind);
   }
 
@@ -1150,7 +1160,12 @@ export class MockHmuxApi implements Api {
       ...base, id: this.nextTicket++, title: 'Document the export button', state: 'backlog', position: 0, agentId: null,
       createdByLabel: `T-${parent.id}`, startsAfter: parent.id, waiting: true,
     };
-    return [parent, child, ...this.seedPlanTickets(base)];
+    const tickets = [parent, child, ...this.seedPlanTickets(base)];
+    if (this.limited) {
+      parent.agentId = 'a13';
+      for (const t of tickets) if (t.state === 'backlog' && t.kind !== 'epic' && !t.waiting) t.limitedUntil = MOCK_LIMIT_S;
+    }
+    return tickets;
   }
   /** One Backlog ticket per planning stage and a building ticket with an open plan change (mirrors docs/design/plan-first-ticket-mock.html). */
   private seedPlanTickets(base: Omit<TicketDto, 'id' | 'title' | 'state' | 'position' | 'agentId'>): TicketDto[] {

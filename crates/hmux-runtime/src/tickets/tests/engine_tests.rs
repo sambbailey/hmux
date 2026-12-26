@@ -3953,3 +3953,101 @@ fn reset_epic_returns_done_children_to_backlog() {
     let ev = e.eng.detail(P, 2).unwrap().events;
     assert!(ev.iter().any(|x| x.kind == "reset_with_epic"), "{ev:?}");
 }
+
+// ---- Usage limit ----
+
+fn limit(e: &Env, until: Option<u64>) {
+    *e.host.limited_until.lock().unwrap() = until;
+}
+
+#[test]
+fn limit_holds_auto_start() {
+    let Some(e) = env(json!({})) else {
+        return;
+    };
+    limit(&e, Some(2_000));
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.schedule(P);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+}
+
+#[test]
+fn limit_holds_reviewers() {
+    let Some(e) = started(reviewer_cfg()) else {
+        return;
+    };
+    limit(&e, Some(2_000));
+    to_review(&e, 1, "b.txt", "b\n");
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Review);
+    assert_eq!(t.sub_status.as_deref(), Some("reviewing"));
+    assert_eq!(reviewer_tabs(&e), 0);
+}
+
+#[test]
+fn manual_start_works_while_limited() {
+    let Some(e) = env(json!({})) else {
+        return;
+    };
+    limit(&e, Some(2_000));
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.start_if_free(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn hold_ends_when_clock_passes_reset() {
+    let Some(e) = started(reviewer_cfg()) else {
+        return;
+    };
+    limit(&e, Some(2_000));
+    to_review(&e, 1, "b.txt", "b\n");
+    e.eng.create(P, nt("next", false)).unwrap();
+    e.eng.limit_tick();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+    assert_eq!(reviewer_tabs(&e), 0);
+
+    limit(&e, None);
+    e.eng.limit_tick();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+    assert_eq!(reviewer_tabs(&e), 1);
+}
+
+/// The board shows held tickets, so it hears when the hold starts, once.
+#[test]
+fn limit_tick_tells_the_board_when_the_limit_is_hit() {
+    let Some(e) = env(json!({})) else {
+        return;
+    };
+    e.eng.create(P, nt("parked", true)).unwrap();
+    e.eng.idle();
+    let changes = || {
+        let c = e.host.calls();
+        c.iter()
+            .filter(|c| matches!(c, HostCall::BoardChanged))
+            .count()
+    };
+    let before = changes();
+    limit(&e, Some(2_000));
+    e.eng.limit_tick();
+    e.eng.limit_tick();
+    assert_eq!(changes(), before + 1);
+}
+
+#[test]
+fn limit_tick_is_quiet_when_nothing_changed() {
+    let Some(e) = env(json!({})) else {
+        return;
+    };
+    e.eng.create(P, nt("parked", true)).unwrap();
+    e.eng.idle();
+    let before = e.host.calls().len();
+    e.eng.limit_tick();
+    e.eng.limit_tick();
+    e.eng.idle();
+    assert_eq!(e.host.calls().len(), before);
+}

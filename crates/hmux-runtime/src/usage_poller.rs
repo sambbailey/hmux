@@ -105,6 +105,15 @@ impl Poller {
         Ok(())
     }
 
+    /// The Claude account changed: check the new one's usage at once.
+    pub fn account_changed(&self) {
+        let mut st = lock(&self.st);
+        st.force = true;
+        st.failures = 0;
+        st.backoff_until_ms = None;
+        st.desktop_org = None;
+    }
+
     pub fn status(&self, now_ms: u64) -> UsageStatusDto {
         let st = lock(&self.st);
         let i = self.inputs(now_ms, &st);
@@ -312,6 +321,44 @@ mod tests {
         assert_eq!(core.usage().unwrap().observed_ms, T0);
         assert!(!sink.status.is_empty(), "status emitted after a poll");
         assert!(!sink.status.last().unwrap().backing_off);
+    }
+
+    /// A second account, read right after the first one hit its limit.
+    #[test]
+    fn account_change_drops_the_old_limit_and_polls_at_once() {
+        let (_d, core, p) = setup(true);
+        let (old, new) = (T0 / 1000 + 9_000, T0 / 1000 + 5_000);
+        let mut sink = Rec::default();
+        p.tick(T0, &ok_at(100.0, old), &mut sink);
+        assert_eq!(core.limited_until(T0), Some(old));
+
+        core.forget_account(T0 + 1_000);
+        p.account_changed();
+        assert_eq!(core.limited_until(T0 + 1_000), None);
+        assert_eq!(hmux_core::usage::load(&core.paths.usage), None);
+
+        p.tick(T0 + 2_000, &ok_at(3.0, new), &mut sink);
+        let five = core.usage().unwrap().five_hour.unwrap();
+        assert_eq!((five.pct, five.resets_at), (3.0, Some(new)));
+        assert_eq!(core.limited_until(T0 + 2_000), None);
+    }
+
+    /// A terminal tab still shows the old account's numbers until its next reply.
+    #[test]
+    fn old_account_readings_are_ignored_after_a_change() {
+        let (_d, core, _p) = setup(true);
+        let old = T0 / 1000 + 9_000;
+        let seen = |t, source| usage(t, 100.0, source, old);
+        core.apply_usage(seen(T0, UsageSource::ClaudeCode));
+        core.forget_account(T0 + 1_000);
+        // A check that began before the change.
+        assert!(!core.apply_usage(seen(T0 + 500, UsageSource::ClaudeCode)));
+        assert!(!core.apply_usage(seen(T0 + 5_000, UsageSource::Statusline)));
+        assert!(!core.apply_usage(seen(T0 + 6_000, UsageSource::Desktop)));
+        assert_eq!(core.limited_until(T0 + 6_000), None);
+        // Claude Code itself names those windows: it is the same account again.
+        assert!(core.apply_usage(seen(T0 + 7_000, UsageSource::ClaudeCode)));
+        assert!(core.apply_usage(seen(T0 + 8_000, UsageSource::Statusline)));
     }
 
     #[test]

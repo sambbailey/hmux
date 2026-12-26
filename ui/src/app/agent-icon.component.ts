@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { AgentDto } from './api.service';
-import { effectiveKind } from './status';
+import { effectiveKind, limitWaitMs } from './status';
 import { BRAND_ICONS } from './brand-icons';
 import { TERMINAL_ICON } from './terminal-icon';
 
@@ -11,7 +11,8 @@ import { TERMINAL_ICON } from './terminal-icon';
  *
  * Dots: running pulses white, needs-you is amber with a soft ring, done is
  * green, idle a subtle grey, stopped red, a live shell a hollow ring (a shell
- * running Claude Code gets Claude's icon and dots, see `effectiveKind`). While
+ * running Claude Code gets Claude's icon and dots, see `effectiveKind`), waiting
+ * for the usage limit a still, thicker hollow dot. While
  * its pane connects the dot flashes.
  */
 @Component({
@@ -68,6 +69,7 @@ import { TERMINAL_ICON } from './terminal-icon';
     }
     .dot[data-dot='stopped'] { background: var(--st-stopped); }
     .dot[data-dot='shell'] { background: var(--icon-cut, var(--pane-bg)); border: 1px solid var(--focus-border); }
+    .dot[data-dot='limited'] { width: 7px; height: 7px; background: var(--icon-cut, var(--pane-bg)); border: 1.5px solid var(--text-3); }
     .pulse { animation: pulse 1.8s ease-in-out infinite; }
     @keyframes pulse { 50% { opacity: 0.3; } }
     @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
@@ -91,6 +93,7 @@ export class AgentIconComponent {
     const a = this.agent();
     if (a.status === 'stopped') return 'stopped';
     if (this.kind() === 'shell') return 'shell';
+    if (limitWaitMs(a) !== null) return 'limited';
     return ['running', 'needs_you', 'done', 'idle'].includes(a.status) ? a.status : 'idle';
   });
 }

@@ -36,6 +36,12 @@ describe('AgentIconComponent', () => {
     expect(d.classList.contains('pulse')).toBe(false);
   });
 
+  it('an agent waiting for the usage limit wears a still hollow dot', () => {
+    const d = dot({ agent: { id: 'a', name: 'n', status: 'running', kind: 'acp', limitedUntil: 1_000 }, connecting: false })!;
+    expect(d.getAttribute('data-dot')).toBe('limited');
+    expect(d.classList.contains('pulse')).toBe(false);
+  });
+
   it('a running dot still pulses on its own', () => {
     expect(dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false })!.classList.contains('pulse')).toBe(true);
   });

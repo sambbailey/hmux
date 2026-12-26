@@ -72,6 +72,16 @@ pub fn status_name(s: Status) -> String {
         .unwrap_or_else(|| format!("{s:?}"))
 }
 
+/// How long one sighting of Claude working on usage credits counts.
+const CREDITS_FRESH_MS: u64 = 10 * 60 * 1000;
+
+/// A Claude account hmux switched away from.
+pub struct LeftAccount {
+    /// Its last known usage, which other programs may go on reporting.
+    usage: Option<Usage>,
+    at_ms: u64,
+}
+
 /// State shared by commands and the hook runtime.
 pub struct CoreState {
     pub store: Mutex<Store>,
@@ -83,6 +93,17 @@ pub struct CoreState {
     pub settings: Mutex<Settings>,
     /// Latest Claude plan usage (`paths.usage`), if any was ever observed.
     pub usage: Mutex<Option<Usage>>,
+    /// When Claude was last seen working on usage credits, past the plan's limit
+    /// (Unix ms; 0: it isn't). Trusted for [`CREDITS_FRESH_MS`]: they can run out
+    /// while every agent is silent.
+    pub credits_ms: std::sync::atomic::AtomicU64,
+    /// When the plan limit that last refused a request lifts (Unix seconds; 0: none).
+    pub refused_until: std::sync::atomic::AtomicU64,
+    /// The account hmux last switched away from. Taken after the `usage` lock.
+    pub left_account: Mutex<Option<LeftAccount>>,
+    /// Claude tabs waiting for the usage limit, and when it lifts (Unix seconds).
+    /// Kept by the ACP runtime's `limit_poll`.
+    pub limit_waits: Mutex<std::collections::HashMap<String, u64>>,
     /// Usage samples over time (`hmux.db`); unset until [`CoreState::start_usage_history`]
     /// succeeds. Fed from [`CoreState::apply_usage`], never under the `usage` lock.
     pub history: std::sync::OnceLock<crate::usage_history::UsageHistory>,
@@ -123,6 +144,10 @@ impl CoreState {
             notifier,
             settings: Mutex::new(Settings::default()),
             usage: Mutex::new(usage::load(&paths.usage)),
+            credits_ms: Default::default(),
+            refused_until: Default::default(),
+            left_account: Default::default(),
+            limit_waits: Default::default(),
             history: std::sync::OnceLock::new(),
             teammates: Mutex::new(Default::default()),
             subagents: Mutex::new(Default::default()),
@@ -161,12 +186,60 @@ impl CoreState {
         lock(&self.usage).clone()
     }
 
+    /// Unix seconds when the usage limit that stops agents now lifts, if one does.
+    pub fn limited_until(&self, now_ms: u64) -> Option<u64> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if now_ms.saturating_sub(self.credits_ms.load(Relaxed)) < CREDITS_FRESH_MS {
+            return None;
+        }
+        let refused = Some(self.refused_until.load(Relaxed)).filter(|&at| at > now_ms / 1000);
+        refused.max(self.usage().and_then(|u| u.limited_until(now_ms)))
+    }
+
+    /// The Claude account changed: what was known about the old one's limits is void.
+    pub fn forget_account(&self, now_ms: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.credits_ms.store(0, Relaxed);
+        self.refused_until.store(0, Relaxed);
+        let mut cur = lock(&self.usage);
+        *lock(&self.left_account) = Some(LeftAccount {
+            usage: cur.take(),
+            at_ms: now_ms,
+        });
+        if let Err(e) = std::fs::remove_file(&self.paths.usage) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eventlog::log(format!("old account's usage not removed: {e}"));
+            }
+        }
+    }
+
+    /// Whether `u` tells of the account hmux switched away from: read before the
+    /// switch, or repeated by a program that hasn't noticed it. Claude Code itself
+    /// naming the same windows means the same account is back.
+    fn is_left_account(&self, u: &Usage) -> bool {
+        let mut left = lock(&self.left_account);
+        let Some(l) = left.as_ref() else {
+            return false;
+        };
+        if u.observed_ms <= l.at_ms {
+            return true;
+        }
+        if !l.usage.as_ref().is_some_and(|old| u.shares_window(old)) {
+            return false;
+        }
+        if u.source == usage::UsageSource::ClaudeCode {
+            *left = None;
+            return false;
+        }
+        true
+    }
+
     /// Make `u` current and persist it, unless it is not newer than the
     /// current observation. Returns whether it was applied.
     pub fn apply_usage(&self, u: Usage) -> bool {
         let merged = {
             let mut cur = lock(&self.usage);
-            if !u.is_newer_than(cur.as_ref()) {
+            if !u.is_newer_than(cur.as_ref()) || self.is_left_account(&u) {
                 return false;
             }
             let u = u.merged_onto(cur.as_ref());

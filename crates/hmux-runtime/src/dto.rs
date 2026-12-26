@@ -67,6 +67,10 @@ pub struct AgentDto {
     /// shows a Restart button.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_name: Option<String>,
+    /// Waiting for the plan's usage limit, which lifts then (Unix seconds).
+    /// Filled from `CoreState.limit_waits`, not the store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limited_until: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -122,6 +126,7 @@ impl From<&Agent> for AgentDto {
             plan_of: a.acp.as_ref().and_then(|i| i.plan_of.clone()),
             acp_agent: a.acp.as_ref().map(|i| i.agent.clone()),
             run_name: a.run.as_ref().map(|r| r.name.clone()),
+            limited_until: None,
         }
     }
 }
@@ -304,6 +309,13 @@ pub fn fill_teammates(
         if let Some(t) = teammates.get(&a.id) {
             a.teammates = t.clone();
         }
+    }
+}
+
+/// Mark the agents that wait for the usage limit.
+pub fn fill_limit_waits(dto: &mut StateDto, waits: &std::collections::HashMap<String, u64>) {
+    for a in dto.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
+        a.limited_until = waits.get(&a.id).copied();
     }
 }
 

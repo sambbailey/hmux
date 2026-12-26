@@ -30,6 +30,30 @@ describe('ticketDot', () => {
 });
 
 describe('TicketCardComponent', () => {
+  const at = new Date(2026, 11, 26, 16, 10).getTime();
+  const soon = at - 3_600_000;
+
+  it('a ticket whose agent waits for the usage limit says until when', () => {
+    const f = TestBed.createComponent(TicketCardComponent);
+    f.componentRef.setInput('ticket', { id: 3, title: 'x', state: 'in_progress', progress: 'writing tests', updatedMs: 0, retries: 0 } as TicketDto);
+    f.componentRef.setInput('now', soon);
+    f.componentRef.setInput('agentLimitMs', at);
+    f.detectChanges();
+    const el = f.nativeElement as HTMLElement;
+    expect(el.querySelector('.line')?.textContent).toBe('Waiting for limit · 16:10');
+    expect(el.querySelector('.dot')?.getAttribute('data-status')).toBe('limited');
+  });
+
+  it('a held Backlog ticket says until when, with the weekday when far off', () => {
+    const line = (now: number) => render({ state: 'backlog', agentId: null, limitedUntil: at / 1000 }, now).querySelector('.line')?.textContent;
+    expect(line(soon)).toBe('Waiting for limit · 16:10');
+    expect(line(at - 3 * 86_400_000)).toBe('Waiting for limit · Sat 16:10');
+  });
+
+  it('says nothing about the limit otherwise', () => {
+    expect(render({ progress: 'writing tests' }).textContent).not.toContain('limit');
+  });
+
   it('shows id, title, progress and elapsed while running', () => {
     const el = render({ progress: 'writing tests', diffStat: [2, 10, 3] });
     expect(el.textContent).toContain('T-3');

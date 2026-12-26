@@ -88,6 +88,13 @@ app that is connected shows it as a native banner on your Mac. There is no
 store-and-forward: an alert raised while no app is connected is not replayed, but
 the agent's status is right when you reconnect.
 
+## Usage limits
+
+When Claude's session or weekly limit is hit, Claude chat tabs wait inside their
+turn and carry on after the reset, even if that is days away. New tickets and
+reviewers are held until then; you can still start a ticket by hand. A waiting tab
+has a hollow dot and shows the reset time. Monthly spend limits are not waited out.
+
 ## Upgrade
 
 ```sh

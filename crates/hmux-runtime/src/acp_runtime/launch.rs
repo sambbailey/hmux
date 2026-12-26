@@ -142,6 +142,13 @@ pub fn adapter_spec(i: &LaunchInputs<'_>) -> Result<LaunchSpec, LaunchError> {
         env.push(("PATH".into(), p.to_os_string()));
     }
     env.push(("CLAUDE_CODE_EXECUTABLE".into(), claude.into_os_string()));
+    // At a usage limit Claude Code waits for the reset inside the turn instead
+    // of failing it, and looks every 10 minutes whether it was lifted early.
+    env.push(("CLAUDE_CODE_RETRY_WATCHDOG".into(), "1".into()));
+    env.push((
+        "CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS".into(),
+        "600000".into(),
+    ));
     Ok(LaunchSpec {
         program,
         args: vec![],
@@ -378,6 +385,52 @@ mod tests {
         exe(&home, ".local/bin/agent");
         let path = d.path().join("p").into_os_string();
         assert_eq!(find_cursor_agent(Some(&path), Some(&home)), None);
+    }
+
+    #[test]
+    fn adapter_waits_out_usage_limits() {
+        let d = tempfile::tempdir().unwrap();
+        exe(d.path(), ADAPTER_NAME);
+        exe(&d.path().join("bin"), "claude");
+        let path = d.path().join("bin").into_os_string();
+        let spec = adapter_spec(&LaunchInputs {
+            exe_dir: d.path(),
+            dev_override: None,
+            cwd: d.path(),
+            base_env: env(&[("CLAUDE_CODE_RETRY_WATCHDOG", "0")]),
+            path_env: Some(&path),
+            home: None,
+        })
+        .unwrap();
+        let all = |k: &str| {
+            spec.env
+                .iter()
+                .filter(|(kk, _)| kk == k)
+                .map(|(_, v)| v.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(all("CLAUDE_CODE_RETRY_WATCHDOG"), ["1"]);
+        assert_eq!(
+            all("CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS"),
+            ["600000"]
+        );
+    }
+
+    #[test]
+    fn cursor_gets_no_watchdog() {
+        let d = tempfile::tempdir().unwrap();
+        exe(&d.path().join("p"), "cursor-agent");
+        let path = d.path().join("p").into_os_string();
+        let spec = cursor_spec(
+            d.path(),
+            env(&[("CLAUDE_CODE_RETRY_WATCHDOG", "1")]),
+            Some(&path),
+            None,
+        )
+        .unwrap();
+        assert!(!keys(&spec.env)
+            .iter()
+            .any(|k| k.starts_with("CLAUDE_CODE_RETRY_WATCHDOG")));
     }
 
     #[test]

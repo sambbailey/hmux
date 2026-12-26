@@ -1769,6 +1769,279 @@ fn usage_update_sets_context_pct_and_announces_it() {
     );
 }
 
+/// The session window is full; returns its reset (Unix seconds).
+fn hit_limit(f: &Fx) -> u64 {
+    let now = now_ms();
+    let reset = now / 1000 + 600;
+    f.core.apply_usage(hmux_core::usage::Usage {
+        five_hour: Some(hmux_core::usage::UsageWindow {
+            pct: 100.0,
+            resets_at: Some(reset),
+        }),
+        seven_day: None,
+        observed_ms: now,
+        source: Default::default(),
+    });
+    reset
+}
+
+/// When the limit the tab waits for lifts, as the UI gets it.
+fn waits_until(f: &Fx) -> Option<u64> {
+    let mut dto = crate::dto::state_dto(&lock(&f.core.store));
+    crate::dto::fill_limit_waits(&mut dto, &lock(&f.core.limit_waits));
+    dto.workspaces
+        .iter()
+        .flat_map(|w| &w.agents)
+        .find(|a| a.id == f.id)
+        .unwrap()
+        .limited_until
+}
+
+/// A tab mid-turn that has heard nothing from Claude yet.
+fn silent_turn() -> Fx {
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f
+}
+
+fn tool(f: &Fx, u: Value) {
+    f.rt.on_message(&f.id, live_gen(f), &update("sess-1", u));
+}
+
+#[test]
+fn waiting_tab_reports_reset() {
+    let f = silent_turn();
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), None, "a quiet turn alone is no wait");
+    let reset = hit_limit(&f);
+    f.rt.limit_poll(Duration::from_secs(60));
+    assert_eq!(waits_until(&f), None, "not quiet for long enough");
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), Some(reset));
+    assert_eq!(status(&f), Status::Running);
+    assert_eq!(finished_count(&f), 0);
+}
+
+/// The ticket engine nudges on a turn's end: a wait must not look like one.
+#[test]
+fn waiting_ticket_is_not_nudged() {
+    let f = silent_turn();
+    hit_limit(&f);
+    f.rt.limit_poll(Duration::ZERO);
+    assert!(waits_until(&f).is_some());
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    let events = lock(&f.sink.ticket_events);
+    assert!(!events.iter().any(|e| e.starts_with("turn_ended")));
+}
+
+#[test]
+fn output_clears_waiting() {
+    let f = silent_turn();
+    hit_limit(&f);
+    f.rt.limit_poll(Duration::ZERO);
+    assert!(waits_until(&f).is_some());
+    says(&f, "back at it");
+    f.rt.limit_poll(Duration::from_secs(60));
+    assert_eq!(waits_until(&f), None);
+}
+
+#[test]
+fn stop_and_turn_end_clear_waiting() {
+    let f = silent_turn();
+    hit_limit(&f);
+    f.rt.limit_poll(Duration::ZERO);
+    assert!(waits_until(&f).is_some());
+    f.rt.cancel(&f.id);
+    wait_for("stopped", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), None);
+}
+
+/// A reading goes stale during a long wait: the tab still waits.
+#[test]
+fn a_long_wait_outlives_its_usage_reading() {
+    let f = silent_turn();
+    let reset = hit_limit(&f);
+    f.rt.limit_poll(Duration::ZERO);
+    *lock(&f.core.usage) = None;
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), Some(reset));
+}
+
+#[test]
+fn running_tool_is_not_waiting() {
+    let f = silent_turn();
+    hit_limit(&f);
+    tool(
+        &f,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Bash", "status": "pending", "rawInput": {}}),
+    );
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), None);
+    tool(
+        &f,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}),
+    );
+    f.rt.limit_poll(Duration::ZERO);
+    assert!(waits_until(&f).is_some());
+}
+
+/// What Claude last said about the plan's limit, as the adapter passes it on.
+fn rate_limit(f: &Fx, info: Value) {
+    tool(
+        f,
+        json!({"sessionUpdate": "usage_update", "used": 1, "size": 100,
+            "_meta": {"_claude/rateLimit": info}}),
+    );
+}
+
+/// Claude's request was refused until `at` by the limit `kind`.
+fn refused(f: &Fx, kind: &str, at: u64) {
+    rate_limit(
+        f,
+        json!({"status": "rejected", "resetsAt": at, "rateLimitType": kind, "isUsingOverage": false}),
+    );
+}
+
+fn starts_agent_call(f: &Fx) {
+    tool(
+        f,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "a1", "name": "Agent", "title": "Task",
+            "status": "pending", "rawInput": {}, "_meta": {"claudeCode": {"toolName": "Agent"}}}),
+    );
+}
+
+/// The per-model weekly limits are in no usage window hmux reads.
+#[test]
+fn refused_request_shows_the_wait_at_once() {
+    let f = silent_turn();
+    let reset = now_ms() / 1000 + 90_000;
+    refused(&f, "seven_day_opus", reset);
+    f.rt.limit_poll(Duration::from_secs(60));
+    assert_eq!(waits_until(&f), Some(reset));
+    assert_eq!(
+        f.core.limited_until(now_ms()),
+        None,
+        "other models still run"
+    );
+    says(&f, "back at it");
+    f.rt.limit_poll(Duration::from_secs(60));
+    assert_eq!(waits_until(&f), None);
+}
+
+#[test]
+fn refused_plan_limit_holds_tickets_until_allowed() {
+    let f = silent_turn();
+    let reset = now_ms() / 1000 + 600;
+    refused(&f, "five_hour", reset);
+    assert_eq!(f.core.limited_until(now_ms()), Some(reset));
+    assert_eq!(f.core.limited_until(reset * 1000), None);
+    rate_limit(&f, json!({"status": "allowed", "isUsingOverage": false}));
+    assert_eq!(f.core.limited_until(now_ms()), None);
+}
+
+/// A lead whose subagent waits: its Agent call stays open and reports progress.
+#[test]
+fn waiting_subagent_shows_the_wait_on_its_lead() {
+    let f = silent_turn();
+    let reset = now_ms() / 1000 + 600;
+    starts_agent_call(&f);
+    refused(&f, "five_hour", reset);
+    tool(
+        &f,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "a1",
+            "_meta": {"claudeCode": {"toolName": "Agent", "toolResponse": {"elapsedTimeSeconds": 30}}}}),
+    );
+    f.rt.limit_poll(Duration::from_secs(60));
+    assert_eq!(waits_until(&f), Some(reset));
+}
+
+#[test]
+fn a_subagents_own_running_tool_is_not_waiting() {
+    let f = silent_turn();
+    hit_limit(&f);
+    starts_agent_call(&f);
+    tool(
+        &f,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "b1", "name": "Bash", "title": "Terminal",
+            "status": "pending", "rawInput": {},
+            "_meta": {"claudeCode": {"toolName": "Bash", "parentToolUseId": "a1"}}}),
+    );
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), None);
+    tool(
+        &f,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "status": "completed"}),
+    );
+    f.rt.limit_poll(Duration::ZERO);
+    assert!(waits_until(&f).is_some());
+}
+
+/// Credits can run out while every agent is silent: nobody says so.
+#[test]
+fn credits_not_seen_lately_no_longer_count() {
+    let f = silent_turn();
+    let now = now_ms();
+    let reset = now / 1000 + 3_600;
+    f.core.apply_usage(hmux_core::usage::Usage {
+        five_hour: Some(hmux_core::usage::UsageWindow {
+            pct: 100.0,
+            resets_at: Some(reset),
+        }),
+        seven_day: None,
+        observed_ms: now,
+        source: Default::default(),
+    });
+    rate_limit(&f, json!({"status": "allowed", "isUsingOverage": true}));
+    assert_eq!(f.core.limited_until(now), None);
+    assert_eq!(f.core.limited_until(now + 11 * 60_000), Some(reset));
+    // A reply on credits proves them again.
+    f.core
+        .credits_ms
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(f.core.limited_until(now), Some(reset));
+    says(&f, "still paid for");
+    assert_eq!(f.core.limited_until(now), None);
+}
+
+/// Agents run on usage credits past a full window: the limit stops nothing then.
+#[test]
+fn credits_in_use_do_not_hold() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let now = now_ms();
+    let reset = now / 1000 + 600;
+    f.core.apply_usage(hmux_core::usage::Usage {
+        five_hour: Some(hmux_core::usage::UsageWindow {
+            pct: 100.0,
+            resets_at: Some(reset),
+        }),
+        seven_day: None,
+        observed_ms: now,
+        source: Default::default(),
+    });
+    let on_credits = |yes: bool| {
+        f.rt.on_message(
+            &f.id,
+            live_gen(&f),
+            &update(
+                "sess-1",
+                json!({"sessionUpdate": "usage_update", "used": 1, "size": 100,
+                    "_meta": {"_claude/rateLimit": {"status": "allowed", "isUsingOverage": yes}}}),
+            ),
+        );
+    };
+    assert_eq!(f.core.limited_until(now), Some(reset));
+    on_credits(true);
+    assert_eq!(f.core.limited_until(now), None);
+    on_credits(false);
+    assert_eq!(f.core.limited_until(now), Some(reset));
+}
+
 #[test]
 fn usage_update_uses_the_window_a_terminal_tab_reported_for_its_model() {
     let f = fx(Script {

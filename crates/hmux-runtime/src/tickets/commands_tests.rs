@@ -2172,6 +2172,30 @@ mod plan_steps {
     }
 
     #[test]
+    fn a_ticket_held_by_the_usage_limit_says_until_when() {
+        let (_e, wt, dir, _id) = setup();
+        let host = Arc::new(FakeHost::new(
+            Some(dir.path().to_path_buf()),
+            wt.path().to_path_buf(),
+        ));
+        let eng = TicketEngine::new(Db::open_in_memory().unwrap(), host.clone());
+        auto_start(&eng);
+        *host.limited_until.lock().unwrap() = Some(2_000);
+        let held = eng.create(P, new_ticket("held")).unwrap().id;
+        let draft = ticket_create(&eng, P, "Idea", "", "", &[], true, "task", None)
+            .unwrap()
+            .id;
+        let until = |id: u32| {
+            let b = board_state(&eng, P).unwrap();
+            b.tickets.iter().find(|t| t.id == id).unwrap().limited_until
+        };
+        assert_eq!(until(held), Some(2_000));
+        assert_eq!(until(draft), None, "a draft would not start anyway");
+        *host.limited_until.lock().unwrap() = None;
+        assert_eq!(until(held), None);
+    }
+
+    #[test]
     fn scheduler_skips_a_planned_ticket_until_it_is_approved() {
         use crate::tickets::plan::ticket_plan_approve;
         let (eng, _wt, _d, id) = setup();

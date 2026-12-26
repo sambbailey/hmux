@@ -140,6 +140,7 @@ impl AcpRuntime {
                 stopping: false,
                 persistent: true,
                 host_pid: sp.host_pid,
+                plan: Default::default(),
             });
             tab.quiet = true;
             tab.reconnected = true;

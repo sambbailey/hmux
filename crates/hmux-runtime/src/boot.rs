@@ -26,6 +26,9 @@ pub fn start_session_watch<H: Host>(host: H) {
         .spawn(move || loop {
             std::thread::sleep(SESSION_WATCH_INTERVAL);
             tmux_recovery::tick(&host);
+            if let Some(engine) = host.ticket_engine() {
+                engine.limit_tick();
+            }
         });
     if let Err(e) = spawned {
         eventlog::log(format!("session watch not started: {e}"));
