@@ -294,6 +294,19 @@ fn kill_session_while_paused_calls_on_exit() {
 }
 
 #[test]
+fn a_program_that_ends_shows_that_it_did() {
+    let g = Guard::new("echo UP; read x");
+    let v = g.view(80, 24);
+    assert!(v.sees("UP"));
+    g.go();
+    assert!(
+        until(5, || v.text().contains("Pane is dead")),
+        "{}",
+        v.text()
+    );
+}
+
+#[test]
 fn drop_keeps_the_session() {
     let g = Guard::new("echo UP; cat");
     let v = g.view(80, 24);

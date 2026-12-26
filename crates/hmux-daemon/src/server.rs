@@ -353,6 +353,7 @@ fn act(
                     api::WritePaneArgs {
                         agent_id: agent_id.clone(),
                         data,
+                        binary: false,
                     },
                 ) {
                     fail(out, None, "pty_failed", m);

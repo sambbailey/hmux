@@ -134,10 +134,11 @@ describe('HmuxApi', () => {
 
   it('attachPane passes a Channel and forwards ArrayBuffer as Uint8Array', async () => {
     const got: Uint8Array[] = [];
+    invoke.mockResolvedValueOnce({ gen: 1, native: true } as never);
     await new HmuxApi().attachPane('a1', 80, 24, (b) => got.push(b));
     const [cmd, args] = invoke.mock.calls[0] as unknown as [string, any];
     expect(cmd).toBe('attach_pane');
-    expect(args).toMatchObject({ agentId: 'a1', cols: 80, rows: 24 });
+    expect(args).toMatchObject({ agentId: 'a1', cols: 80, rows: 24, native: true });
     expect(args.onData).toBe(channels[0]);
     channels[0].onmessage(new Uint8Array([1, 2, 3]).buffer);
     expect(got[0]).toBeInstanceOf(Uint8Array);
@@ -145,9 +146,11 @@ describe('HmuxApi', () => {
   });
 
   it('attachPane returns the attach generation and detachPane sends it back', async () => {
-    invoke.mockResolvedValueOnce(7 as never);
-    const gen = await new HmuxApi().attachPane('a1', 80, 24, () => {});
-    expect(gen).toBe(7);
+    invoke.mockResolvedValueOnce({ gen: 7, native: true } as never);
+    const at = await new HmuxApi().attachPane('a1', 80, 24, () => {});
+    expect(at).toEqual({ gen: 7, native: true });
+    await new HmuxApi().paneColors('a1', '#111111', '#222222');
+    expect(invoke.mock.calls.at(-1)).toEqual(['pane_colors', { agentId: 'a1', fg: '#111111', bg: '#222222' }]);
     await new HmuxApi().detachPane('a1', 7);
     expect(invoke.mock.calls.at(-1)).toEqual(['detach_pane', { agentId: 'a1', gen: 7 }]);
   });
@@ -297,6 +300,7 @@ describe('HmuxApi', () => {
       on: async () => off,
       openPty: async () => ({
         gen: 4,
+        native: true,
         write: async (d: string) => void written.push(d),
         resize: async () => {},
         close: async () => void closed.push(4),
@@ -304,7 +308,7 @@ describe('HmuxApi', () => {
     };
     const api = HmuxApi.over(t as never);
     await api.removeAgent('a1');
-    const gen = await api.attachPane('a1', 80, 24, () => {});
+    const { gen } = await api.attachPane('a1', 80, 24, () => {});
     await api.writePane('a1', 'ls\n');
     await api.detachPane('a1', gen);
     expect(calls).toEqual([['remove_agent', { agentId: 'a1' }]]);

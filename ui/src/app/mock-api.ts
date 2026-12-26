@@ -3,6 +3,7 @@
  * canned data (`ng serve`, then open `/?mock=1`). Selected by api.provider.ts;
  * never active inside Tauri.
  */
+import type { Attached } from './transport';
 import type { VoiceEvent } from './voice';
 import type {
   AcpBlocksEvent,
@@ -745,7 +746,7 @@ export class MockHmuxApi implements Api {
     cols: number,
     _rows: number,
     onData: (bytes: Uint8Array) => void,
-  ): Promise<number> {
+  ): Promise<Attached> {
     this.clearStream(agentId);
     const ws = this.state.workspaces.find((w) => w.agents.some((a) => a.id === agentId));
     const agent = ws?.agents.find((a) => a.id === agentId);
@@ -761,7 +762,7 @@ export class MockHmuxApi implements Api {
     this.streams.set(agentId, timers);
     const gen = this.nextGen++;
     this.gens.set(agentId, gen);
-    return gen;
+    return { gen, native: true };
   }
   /** Input typed since the last Enter, per agent: `/model <value>` + Enter switches its model. */
   private typed = new Map<string, string>();
@@ -784,6 +785,7 @@ export class MockHmuxApi implements Api {
     }, MOCK_MODEL_MS);
   }
   async resizePane(): Promise<void> {}
+  async paneColors(): Promise<void> {}
   async detachPane(agentId: string, gen: number): Promise<void> {
     if (this.gens.get(agentId) !== gen) return;
     this.gens.delete(agentId);

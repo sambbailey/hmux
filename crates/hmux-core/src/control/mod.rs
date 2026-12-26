@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context};
 
 use flow::{Action, Flow};
-use parser::{Event, Parser, TitleFilter};
+use parser::{Event, Parser, TitleFilter, DEAD};
 
 /// Bytes per `send-keys` line.
 const KEYS_PER_LINE: usize = 400;
@@ -107,8 +107,10 @@ pub fn spawn(
     };
     // Someone may have left the pane in copy mode, which would eat the keys.
     let leave_copy_mode = format!("copy-mode -q -t '{}'\n", commands.session);
+    // tmux writes "Pane is dead" on its own screen without telling clients.
+    let watch = format!("refresh-client -B '{DEAD}::#{{pane_dead}}'\n");
     commands.send(&format!(
-        "refresh-client -C {cols}x{rows}\n{leave_copy_mode}"
+        "refresh-client -C {cols}x{rows}\n{leave_copy_mode}{watch}"
     ))?;
 
     let session = ControlSession {
@@ -312,6 +314,7 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
                 "",
                 "display-message -p -t '{}' '#{pane_id} #{window_panes} #{window_zoomed_flag}'",
             ),
+            Event::PaneDied => self.ask_snapshot(""),
             Event::Exit => {}
         }
     }

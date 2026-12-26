@@ -3,10 +3,18 @@ import { Observable } from 'rxjs';
 /** Link state to wherever the commands run. A local app is always `connected`. */
 export type ConnState = 'connected' | 'reconnecting' | 'offline';
 
-/** An attached terminal. `gen` is the attach generation (stale ones are ignored). */
-export interface PtyHandle {
+/** A new attach. `gen` is its generation (stale ones are ignored). `native`: the
+ *  stream is the program's own output and the terminal keeps the history; else
+ *  tmux draws the screen and keeps it. */
+export interface Attached {
   gen: number;
-  write(data: string): Promise<void>;
+  native: boolean;
+}
+
+/** An attached terminal. */
+export interface PtyHandle extends Attached {
+  /** `binary`: `data` is raw bytes, one per character. */
+  write(data: string, binary?: boolean): Promise<void>;
   resize(cols: number, rows: number): Promise<void>;
   close(): Promise<void>;
 }

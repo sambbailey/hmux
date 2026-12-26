@@ -181,6 +181,7 @@ export class WsTransport implements Transport {
         pty.failed = undefined;
         resolve({
           gen,
+          native: false,
           write: async (data) => this.sendIfReady({ type: 'pty_input', id, data }),
           resize: async (c, r) => {
             pty.cols = c;

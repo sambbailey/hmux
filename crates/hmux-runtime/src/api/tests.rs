@@ -774,6 +774,16 @@ fn a_native_pane_streams_raw_output_and_takes_colours() {
 }
 
 #[test]
+fn binary_input_is_one_byte_per_character() {
+    // Old-style mouse reports: a column past 95 is a byte above 0x7f.
+    assert_eq!(
+        super::terminals::input_bytes("\x1b[M`\u{b0}!", true),
+        b"\x1b[M`\xb0!"
+    );
+    assert_eq!(super::terminals::input_bytes("é", false), "é".as_bytes());
+}
+
+#[test]
 fn the_setting_turns_native_off() {
     let h = host();
     let ws = first_ws_id(&h);

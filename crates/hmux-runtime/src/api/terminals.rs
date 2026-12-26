@@ -121,6 +121,17 @@ pub fn attach_pane_as<H: Host>(
 pub struct WritePaneArgs {
     pub agent_id: String,
     pub data: String,
+    /// `data` is raw bytes, one per character (old-style mouse reports).
+    #[serde(default)]
+    pub binary: bool,
+}
+
+pub(crate) fn input_bytes(data: &str, binary: bool) -> Vec<u8> {
+    if binary {
+        data.chars().map(|c| c as u8).collect()
+    } else {
+        data.as_bytes().to_vec()
+    }
 }
 
 pub fn write_pane<H: Host>(host: &H, a: WritePaneArgs) -> Result<(), String> {
@@ -128,7 +139,7 @@ pub fn write_pane<H: Host>(host: &H, a: WritePaneArgs) -> Result<(), String> {
     let p = ptys
         .get(&a.agent_id)
         .ok_or_else(|| format!("pane {} not attached", a.agent_id))?;
-    p.pty.write(a.data.as_bytes()).map_err(msg)
+    p.pty.write(&input_bytes(&a.data, a.binary)).map_err(msg)
 }
 
 #[derive(Debug, Deserialize)]

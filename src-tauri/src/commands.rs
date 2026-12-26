@@ -770,8 +770,21 @@ impl hmux_runtime::pty_stream::PtyOut for ChannelOut {
 }
 
 #[tauri::command]
-pub fn write_pane(app: AppHandle, agent_id: String, data: String) -> CmdResult<()> {
-    api::write_pane(&TauriHost(app), api::WritePaneArgs { agent_id, data })
+pub fn write_pane(
+    app: AppHandle,
+    agent_id: String,
+    data: String,
+    binary: Option<bool>,
+) -> CmdResult<()> {
+    let binary = binary.unwrap_or(false);
+    api::write_pane(
+        &TauriHost(app),
+        api::WritePaneArgs {
+            agent_id,
+            data,
+            binary,
+        },
+    )
 }
 
 #[tauri::command]

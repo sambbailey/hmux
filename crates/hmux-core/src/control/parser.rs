@@ -11,9 +11,14 @@ pub enum Event {
     PaneChanged { pane: String },
     /// Panes were split, closed, zoomed or resized.
     LayoutChanged,
+    /// The active pane's program ended; tmux wrote that on its screen.
+    PaneDied,
     /// The client is ending (session gone, or detached).
     Exit,
 }
+
+/// Name of our subscription to `#{pane_dead}`.
+pub const DEAD: &str = "hmux-dead";
 
 #[derive(Debug, Default)]
 pub struct Parser {
@@ -61,6 +66,10 @@ impl Parser {
         if let Some(rest) = line.strip_prefix(b"%window-pane-changed ") {
             let pane = rest.split(|b| *b == b' ').nth(1)?;
             return Some(Event::PaneChanged { pane: word(pane) });
+        }
+        if let Some(rest) = line.strip_prefix(b"%subscription-changed ") {
+            let died = rest.starts_with(DEAD.as_bytes()) && rest.ends_with(b" : 1");
+            return died.then_some(Event::PaneDied);
         }
         if line.starts_with(b"%layout-change ") {
             return Some(Event::LayoutChanged);
@@ -225,11 +234,15 @@ mod tests {
                 "%window-pane-changed @0 %12",
                 "%layout-change @0 c08a,100x30,0,0,0 a87d,100x30,0,0,0 *Z",
                 "%sessions-changed",
+                "%subscription-changed hmux-dead $1 @0 0 %12 : 0",
+                "%subscription-changed other $1 @0 0 %12 : 1",
+                "%subscription-changed hmux-dead $1 @0 0 %12 : 1",
                 "%exit",
             ]),
             [
                 Event::PaneChanged { pane: "%12".into() },
                 Event::LayoutChanged,
+                Event::PaneDied,
                 Event::Exit
             ]
         );

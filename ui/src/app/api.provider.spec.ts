@@ -108,7 +108,7 @@ describe('MockHmuxApi', () => {
   it('shell agents stream a shell session and are created as zsh', async () => {
     const api = new MockHmuxApi();
     const chunks: Uint8Array[] = [];
-    const gen = await api.attachPane('a9', 100, 30, (b) => chunks.push(b));
+    const { gen } = await api.attachPane('a9', 100, 30, (b) => chunks.push(b));
     await vi.advanceTimersByTimeAsync(5000);
     const text = new TextDecoder().decode(new Uint8Array(chunks.flatMap((c) => Array.from(c))));
     expect(text).toContain('Last login');
@@ -122,7 +122,7 @@ describe('MockHmuxApi', () => {
   it('streams ANSI transcript bytes on attach', async () => {
     const api = new MockHmuxApi();
     const chunks: Uint8Array[] = [];
-    const gen = await api.attachPane('a1', 100, 30, (b) => chunks.push(b));
+    const { gen } = await api.attachPane('a1', 100, 30, (b) => chunks.push(b));
     await vi.advanceTimersByTimeAsync(5000);
     const text = new TextDecoder().decode(new Uint8Array(chunks.flatMap((c) => Array.from(c))));
     expect(text).toContain('\x1b[');
