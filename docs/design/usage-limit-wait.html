@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · Waiting for the usage limit (options)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark, light). */
+.dark { --pane-bg:#0a0a0b; --nav-bg:#0c0c0e; --sidebar-bg:#0f0f11; --hairline:#1c1c20; --border:#232328; --text:#ededef; --text-2:#a1a1a8; --text-3:#7c7c85; --selected:#1a1a1e; --st-running:#ededef; --st-idle:#4a4a52; --brand-claude:#c96f50; color-scheme:dark; }
+.light { --pane-bg:#ffffff; --nav-bg:#f7f7f8; --sidebar-bg:#f7f7f8; --hairline:#ececef; --border:#e2e2e6; --text:#1b1b1f; --text-2:#4d4d55; --text-3:#66666e; --selected:#ececef; --st-running:#1b1b1f; --st-idle:#a3a3ab; --brand-claude:#b85c3e; color-scheme:light; }
+:root { --font-sans:'Geist Sans',Geist,-apple-system,system-ui,sans-serif; --font-mono:'Geist Mono',ui-monospace,'SF Mono',Menlo,monospace; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--pane-bg); color:var(--text); font:13px/1.45 var(--font-sans); }
+.page { padding:28px 36px 48px; max-width:1240px; }
+h1 { margin:0 0 4px; font-size:15px; font-weight:600; }
+h2 { margin:26px 0 2px; font-size:13px; font-weight:600; }
+.caption { color:var(--text-3); font-size:12px; margin:0 0 10px; max-width:100ch; }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+.frame { border:1px solid var(--hairline); border-radius:12px; overflow:hidden; background:var(--pane-bg); color:var(--text); }
+.strip { display:flex; gap:2px; padding:6px 8px; background:var(--nav-bg); border-bottom:1px solid var(--hairline); }
+.tab { height:30px; padding:0 12px; border-radius:8px; display:flex; align-items:center; gap:8px; color:var(--text-2); font-size:12px; white-space:nowrap; }
+.tab.sel { background:var(--selected); color:var(--text); }
+.mono { font-family:var(--font-mono); font-variant-numeric:tabular-nums; }
+.tab .mono { font-size:11.5px; color:var(--text-3); display:flex; align-items:center; gap:4px; }
+.kind { position:relative; flex:none; width:14px; height:14px; color:var(--brand-claude); }
+.kind svg { display:block; }
+.dot { width:6px; height:6px; border-radius:50%; flex:none; background:var(--st-running); }
+.kind .dot { position:absolute; right:-3px; bottom:-3px; box-shadow:0 0 0 2px var(--cut,var(--nav-bg)); }
+.sel .kind .dot { --cut:var(--selected); }
+.dot.idle { background:var(--st-idle); }
+.dot.hollow { background:var(--cut,var(--nav-bg)); border:1.5px solid var(--text-3); width:7px; height:7px; }
+.card .dot.hollow { background:transparent; }
+.status { display:flex; gap:6px; align-items:center; min-height:34px; padding:0 24px; font-size:12px; color:var(--text-3); }
+.board { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:10px 14px 14px; border-top:1px solid var(--hairline); }
+.note { grid-column:1/-1; color:var(--text-3); font-size:12px; }
+.col { font-size:12px; color:var(--text-3); margin:0 0 6px; }
+.card { display:flex; flex-direction:column; gap:5px; padding:11px 13px; border-radius:8px; background:var(--sidebar-bg); font-size:12.5px; }
+.top { display:flex; align-items:center; gap:7px; font-size:11px; color:var(--text-3); }
+.top .r { margin-left:auto; }
+.line { color:var(--text-3); font-size:12px; }
+</style>
+</head>
+<body class="dark">
+<div class="page">
+  <h1>Waiting for the usage limit</h1>
+  <p class="caption">Each option: a tab that waits (selected) beside one still running, the pane's status line, a waiting ticket, and a Backlog ticket held until the reset. Dark, then light. A weekly limit shows the day too: “Mon 09:00”.</p>
+  <div id="o"></div>
+</div>
+<script>
+const CLAUDE='m4.714 15.956l4.718-2.648l.079-.23l-.08-.128h-.23l-.79-.048l-2.695-.073l-2.337-.097l-2.265-.122l-.57-.121l-.535-.704l.055-.353l.48-.321l.685.06l1.518.104l2.277.157l1.651.098l2.447.255h.389l.054-.158l-.133-.097l-.103-.098l-2.356-1.596l-2.55-1.688l-1.336-.972l-.722-.491L2 6.223l-.158-1.008l.656-.722l.88.06l.224.061l.893.686l1.906 1.476l2.49 1.833l.364.304l.146-.104l.018-.072l-.164-.274l-1.354-2.446l-1.445-2.49l-.644-1.032l-.17-.619a3 3 0 0 1-.103-.729L6.287.133L6.7 0l.995.134l.42.364l.619 1.415L9.735 4.14l1.555 3.03l.455.898l.243.832l.09.255h.159V9.01l.127-1.706l.237-2.095l.23-2.695l.08-.76l.376-.91l.747-.492l.583.28l.48.685l-.067.444l-.286 1.851l-.558 2.903l-.365 1.942h.213l.243-.242l.983-1.306l1.652-2.064l.728-.82l.85-.904l.547-.431h1.032l.759 1.129l-.34 1.166l-1.063 1.347l-.88 1.142l-1.263 1.7l-.79 1.36l.074.11l.188-.02l2.853-.606l1.542-.28l1.84-.315l.832.388l.09.395l-.327.807l-1.967.486l-2.307.462l-3.436.813l-.043.03l.049.061l1.548.146l.662.036h1.62l3.018.225l.79.522l.473.638l-.08.485l-1.213.62l-1.64-.389l-3.825-.91l-1.31-.329h-.183v.11l1.093 1.068l2.003 1.81l2.508 2.33l.127.578l-.321.455l-.34-.049l-2.204-1.657l-.85-.747l-1.925-1.62h-.127v.17l.443.649l2.343 3.521l.122 1.08l-.17.353l-.607.213l-.668-.122l-1.372-1.924l-1.415-2.168l-1.141-1.943l-.14.08l-.674 7.254l-.316.37l-.728.28l-.607-.461l-.322-.747l.322-1.476l.388-1.924l.316-1.53l.285-1.9l.17-.632l-.012-.042l-.14.018l-1.432 1.967l-2.18 2.945l-1.724 1.845l-.413.164l-.716-.37l.066-.662l.401-.589l2.386-3.036l1.439-1.882l.929-1.086l-.006-.158h-.055L4.138 18.56l-1.13.146l-.485-.456l.06-.746l.231-.243l1.907-1.312Z';
+const clock='<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+const tab=(n,dot,t,sel)=>`<div class="tab${sel?' sel':''}"><span class="kind"><svg width="14" height="14" viewBox="0 0 24 24"><path d="${CLAUDE}" fill="currentColor"/></svg><span class="dot ${dot}"></span></span>${n}<span class="mono">${t}</span></div>`;
+const O=[
+ {t:'A · Words only',n:'The dot turns idle grey and stops pulsing. The status line and the card say what is going on. The tab keeps its timer.',dot:'idle',tail:'41:07',held:'Waiting for limit · 16:10'},
+ {t:'B · Hollow dot and a reset time on the tab',n:'A hollow dot, used for nothing else, and the tab timer becomes the reset time with a small clock. You can tell from the tab strip alone.',dot:'hollow',tail:clock+'16:10',held:'Waiting for limit · 16:10'},
+ {t:'C · B, with one board line instead of a line per held ticket',n:'Tabs as in B. Backlog cards stay as they are; one line above the board says new tickets are held.',dot:'hollow',tail:clock+'16:10',held:'',note:'Usage limit hit. New tickets start at 16:10.'}];
+const frame=(o,th)=>`<div class="frame ${th}"><div class="strip">${tab('api refactor',o.dot,o.tail,true)}${tab('docs pass','','2:31')}</div>
+<div class="status">Waiting for limit <span class="mono" style="font-size:11px">· resets 16:10</span></div>
+<div class="board">${o.note?`<div class="note">${o.note}</div>`:''}
+<div><p class="col">Backlog</p><div class="card"><div class="top mono"><span>T-94</span></div><div>Search in the git log</div>${o.held?`<div class="line">${o.held}</div>`:''}</div></div>
+<div><p class="col">In Progress</p><div class="card"><div class="top mono"><span class="dot ${o.dot}"></span><span>T-93</span><span class="r">41:07</span></div><div>Refactor the API layer</div><div class="line">Waiting for limit · 16:10</div></div></div></div></div>`;
+document.getElementById('o').innerHTML=O.map(o=>`<h2>${o.t}</h2><p class="caption">${o.n}</p><div class="pair">${frame(o,'dark')}${frame(o,'light')}</div>`).join('');
+</script>
+</body>
+</html>
