@@ -49,7 +49,7 @@ function errText(e: unknown): string {
       @if (board(); as b) {
         @if (!b.isGit) {
           <div class="empty">
-            <h2>This project needs a git repo for the board</h2>
+            <h2>This workspace needs a git repo for the board</h2>
             <p>Tickets run in their own git worktrees.</p>
             <button type="button" class="init-btn" [disabled]="initing()" (click)="initRepo()">Initialise git repo</button>
             @if (initError()) {

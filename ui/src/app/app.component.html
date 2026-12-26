@@ -6,7 +6,7 @@
         <input
           #wsRename
           class="ws-rename"
-          aria-label="Project name"
+          aria-label="Workspace name"
           [value]="w.name"
           [attr.maxlength]="maxName"
           (keydown.enter)="commitWsRename(w, wsRename.value)"
@@ -49,7 +49,7 @@
       }
       @if (workspace(); as gw) {
         @if (!trusted()) {
-          <button type="button" class="hmx-pill" aria-haspopup="dialog" title="Git, the board and this project's Claude settings are off. Click to trust the folder" (click)="askTrust(gw.id)">Not trusted</button>
+          <button type="button" class="hmx-pill" aria-haspopup="dialog" title="Git, the board and this workspace's Claude settings are off. Click to trust the folder" (click)="askTrust(gw.id)">Not trusted</button>
         } @else {
           <hmx-git-pill [workspaceId]="gw.id" [refresh]="gitTick()" [active]="gitOpen() && !settingsOpen()" (open)="openGit($event)" (repo)="gitRepo.set($event)" />
         }
@@ -175,7 +175,7 @@
   <div class="create">
     <img class="brand" src="icon.png" width="48" height="48" alt="" />
     <h1>hmux</h1>
-    <p class="lede">Run AI agents and terminals side by side, one project at a time. Choose a project folder to get started.</p>
+    <p class="lede">Run AI agents and terminals side by side, one workspace at a time. Choose a folder to get started.</p>
     <button type="button" class="primary" (click)="addWorkspace()">Choose folder…</button>
     @if (error(); as e) {
       <div class="error">{{ e }}</div>
@@ -300,7 +300,7 @@
     @if (trustDialog(); as tw) {
       <hmx-confirm-dialog
         title="Trust this folder?"
-        body="A project can carry settings that run programs on your computer, through git or Claude. Trust it only if you know where it came from. Until you do, Git, the board and the project's own Claude settings stay off."
+        body="A workspace can carry settings that run programs on your computer, through git or Claude. Trust it only if you know where it came from. Until you do, Git, the board and the workspace's own Claude settings stay off."
         [items]="[{ label: tw.path }]"
         cancelLabel="Not now"
         confirmLabel="Trust folder"

@@ -683,7 +683,7 @@ pub fn board_git_init(eng: &TicketEngine, project: &str) -> Result<()> {
     let dir = eng
         .host()
         .project_dir(project)
-        .ok_or_else(|| anyhow!("project folder not found, or not trusted yet"))?;
+        .ok_or_else(|| anyhow!("workspace folder not found, or not trusted yet"))?;
     super::git::init_repo(&dir)?;
     eng.after(project);
     Ok(())
@@ -1036,7 +1036,7 @@ fn run_dir(eng: &TicketEngine, project: &str, run: &Run) -> Result<std::path::Pa
     if run.worktree_path.is_dir() {
         Ok(run.worktree_path.clone())
     } else {
-        project_repo(eng, project).ok_or_else(|| anyhow!("project is not a git repository"))
+        project_repo(eng, project).ok_or_else(|| anyhow!("workspace is not a git repository"))
     }
 }
 

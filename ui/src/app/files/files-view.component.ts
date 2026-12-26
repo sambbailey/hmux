@@ -153,7 +153,7 @@ const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
           (keydown.escape)="closeSearch($event)"
         />
       }
-      <div class="tree" role="tree" aria-label="Project files">
+      <div class="tree" role="tree" aria-label="Workspace files">
         @for (r of rows(); track r.path) {
           <button
             type="button"

@@ -245,7 +245,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                   <div class="label">Teach Claude about hmux terminals</div>
                   <div class="note">
                     Adds a Claude Code skill so agents can open, read and type into terminal tabs in their
-                    project with <code>hmux term</code>.
+                    workspace with <code>hmux term</code>.
                   </div>
                   @if (hooks()?.devBuild) {
                     <div class="note">Dev build: never changes Claude Code’s config. Turn this on in hmux.</div>
@@ -306,8 +306,8 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 <div class="text">
                   <div class="label">Agent folders</div>
                   <div class="note">
-                    Where subagents and teammates work. A worktree is a separate git checkout on its own branch; projects
-                    that aren't git repos always use the project folder.
+                    Where subagents and teammates work. A worktree is a separate git checkout on its own branch; workspaces
+                    that aren't git repos always use the workspace folder.
                   </div>
                 </div>
                 <hmx-select ariaLabel="Agent folders" [options]="agentFolderOptions" [value]="local().agentFolders"
@@ -383,8 +383,8 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 <div class="text">
                   <div class="label">Settings for</div>
                   <div class="note">
-                    @if (boardScope()) { This project’s overrides. “Reset” returns a setting to the inherited value (your global defaults, else the built-in default). }
-                    @else { Defaults for every project. A project can override any of them. }
+                    @if (boardScope()) { This workspace’s overrides. “Reset” returns a setting to the inherited value (your global defaults, else the built-in default). }
+                    @else { Defaults for every workspace. A workspace can override any of them. }
                   </div>
                 </div>
                 <hmx-select ariaLabel="Board settings for" [options]="scopeOptions()" [value]="boardScope()" (changed)="boardScope.set($event)" />

@@ -43,7 +43,7 @@ export class WorkspaceMenuService {
           ...(local ? [await reveal()] : []),
           ...(await enable()),
           await PredefinedMenuItem.new({ item: 'Separator' }),
-          await MenuItem.new({ id: 'remove', text: 'Remove Project…', action: () => handlers.remove() }),
+          await MenuItem.new({ id: 'remove', text: 'Remove Workspace…', action: () => handlers.remove() }),
         ];
     if (!items.length) return;
     // Menu resources live Rust-side; close after the popup (as AgentMenuService).
@@ -60,7 +60,7 @@ export class WorkspaceMenuService {
   /** Native warning dialog; true when the user confirms removal. */
   confirmRemove(ws: WorkspaceDto, agents: AgentDto[] = ws.agents): Promise<boolean> {
     return ask(removeMessage(ws, agents), {
-      title: 'Remove Project',
+      title: 'Remove Workspace',
       kind: 'warning',
       okLabel: 'Remove',
       cancelLabel: 'Cancel',

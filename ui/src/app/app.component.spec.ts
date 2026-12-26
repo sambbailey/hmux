@@ -423,7 +423,7 @@ describe('AppComponent', () => {
       setup(twoAgents, { getState: async () => { throw new Error('boom'); } });
       const f = await render();
       await settle(f);
-      expect(create(f)?.textContent).toContain('Could not load projects');
+      expect(create(f)?.textContent).toContain('Could not load workspaces');
       f.destroy();
     });
   });

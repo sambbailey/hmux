@@ -362,7 +362,7 @@ describe('BoardComponent', () => {
 
   it('non-git shows empty state', async () => {
     const { el } = await setup(board([], { isGit: false }));
-    expect(el.textContent).toContain('This project needs a git repo for the board');
+    expect(el.textContent).toContain('This workspace needs a git repo for the board');
     expect(el.querySelector('.col')).toBeNull();
   });
 

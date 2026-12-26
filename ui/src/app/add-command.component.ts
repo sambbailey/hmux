@@ -36,7 +36,7 @@ export function parseEnv(text: string): { env: [string, string][] } | { error: s
           @if (errAt() === 'command') { <span class="hmx-addcmd-err">{{ err() }}</span> }
         </label>
         <label class="hmx-addcmd-f">
-          <span class="lbl">Folder <span class="opt">optional · inside the project</span></span>
+          <span class="lbl">Folder <span class="opt">optional · inside the workspace</span></span>
           <input class="hmx-addcmd-in mono" name="folder" placeholder="server" spellcheck="false" autocomplete="off" [value]="folder()" (input)="folder.set(val($event))" />
         </label>
         <label class="hmx-addcmd-f">
