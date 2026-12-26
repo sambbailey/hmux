@@ -58,7 +58,7 @@ pub struct ThemeInfo {
 /// Built-in themes, picker order. The `theme` setting is one of these ids or
 /// `system`, which follows the OS between [`Settings::theme_dark`] and
 /// [`Settings::theme_light`].
-pub const THEMES: [ThemeInfo; 14] = [
+pub const THEMES: [ThemeInfo; 15] = [
     ThemeInfo {
         id: "dark",
         dark: true,
@@ -120,6 +120,11 @@ pub const THEMES: [ThemeInfo; 14] = [
         bg: (0x28, 0x28, 0x28),
     },
     ThemeInfo {
+        id: "cutie-pro",
+        dark: true,
+        bg: (0x18, 0x18, 0x18),
+    },
+    ThemeInfo {
         id: "latte",
         dark: false,
         bg: (0xef, 0xf1, 0xf5),
@@ -160,6 +165,11 @@ pub struct Settings {
     /// Claude Code skill teaching `hmux term …` is installed in `~/.claude`
     /// (prod only, opt-in).
     pub hmux_skill: bool,
+    /// Terminal tabs keep their own history (tmux control mode). Not in the
+    /// Settings window: turning it off in settings.json brings back plain
+    /// `tmux attach` tabs.
+    #[serde(skip_serializing_if = "is_true")]
+    pub native_terminal: bool,
     /// Model alias (`opus`/`sonnet`/`haiku`, see [`crate::models`]) new
     /// Claude agents start with (`--model <alias>`); `None` = Claude Code's
     /// own default. A `--model` in `claude_args` wins.
@@ -213,6 +223,10 @@ pub struct Settings {
     pub agent_tabs: String,
 }
 
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -223,6 +237,7 @@ impl Default for Settings {
             font_size: DEFAULT_FONT_SIZE,
             hmux_statusline: false,
             hmux_skill: false,
+            native_terminal: true,
             default_model: None,
             usage_meter: true,
             usage_background: true,
@@ -742,6 +757,7 @@ mod tests {
             ("everforest", (0x2d, 0x35, 0x3b)),
             ("github-dimmed", (0x22, 0x27, 0x2e)),
             ("gruvbox-material", (0x28, 0x28, 0x28)),
+            ("cutie-pro", (0x18, 0x18, 0x18)),
         ] {
             let t = theme_info(id).unwrap();
             assert!(t.dark, "{id}");
@@ -920,6 +936,21 @@ mod tests {
     }
 
     #[test]
+    fn older_settings_files_default_native_on() {
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.native_terminal);
+        // Hidden: written only once someone turned it off, and kept then.
+        assert!(!serde_json::to_string(&s)
+            .unwrap()
+            .contains("nativeTerminal"));
+        let off: Settings = serde_json::from_str(r#"{"nativeTerminal": false}"#).unwrap();
+        assert!(!off.native_terminal);
+        assert!(serde_json::to_string(&off)
+            .unwrap()
+            .contains(r#""nativeTerminal":false"#));
+    }
+
+    #[test]
     fn invalid_fields_reset_individually_on_load() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
@@ -946,6 +977,7 @@ mod tests {
             font_size: 16,
             hmux_statusline: true,
             hmux_skill: true,
+            native_terminal: false,
             default_model: Some("sonnet".into()),
             usage_meter: false,
             usage_background: false,

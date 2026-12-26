@@ -439,6 +439,7 @@ pub fn run() {
             commands::attach_pane,
             commands::write_pane,
             commands::resize_pane,
+            commands::pane_colors,
             commands::detach_pane,
             commands::set_focused_agent,
             commands::set_overlay_open,

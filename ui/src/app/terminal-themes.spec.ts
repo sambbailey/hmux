@@ -8,7 +8,7 @@ const PANE_BG: Record<ResolvedTheme, string> = {
   dark: '#0a0a0b', light: '#ffffff', nord: '#2e3440', 'tokyo-night': '#1a1b26', mocha: '#1e1e2e',
   gruvbox: '#282828', 'rose-pine': '#191724',
   'kanagawa-wave': '#1f1f28', 'kanagawa-dragon': '#181616', everforest: '#2d353b', 'github-dimmed': '#22272e',
-  'gruvbox-material': '#282828', latte: '#eff1f5', 'solarized-light': '#fdf6e3',
+  'gruvbox-material': '#282828', 'cutie-pro': '#181818', latte: '#eff1f5', 'solarized-light': '#fdf6e3',
 };
 const paneBg = (id: ResolvedTheme) => PANE_BG[id];
 

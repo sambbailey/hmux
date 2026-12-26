@@ -26,7 +26,7 @@ class Fake implements Transport {
   }
   async openPty(agentId: string): Promise<PtyHandle> {
     this.pty.push(agentId);
-    return { gen: 1, write: async () => {}, resize: async () => {}, close: async () => {} };
+    return { gen: 1, native: true, write: async () => {}, resize: async () => {}, close: async () => {} };
   }
   emit(e: string, d: unknown) {
     for (const cb of this.listeners.get(e) ?? []) cb(d);

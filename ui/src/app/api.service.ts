@@ -5,7 +5,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { FileDropEvent } from './drop';
 import type { ResolvedTheme, ThemeId } from './theme';
 import { ask, open } from '@tauri-apps/plugin-dialog';
-import { PtyHandle, Transport } from './transport';
+import { Attached, PtyHandle, Transport } from './transport';
 import { TauriTransport } from './transport-tauri';
 
 /**
@@ -994,16 +994,22 @@ export class HmuxApi {
     cols: number,
     rows: number,
     onData: (bytes: Uint8Array) => void,
-  ): Promise<number> {
+  ): Promise<Attached> {
     const handle = await this.t.openPty(agentId, cols, rows, onData);
     this.ptys.set(`${agentId}:${handle.gen}`, handle);
     this.latestPty.set(agentId, handle);
-    // The attach generation: pass it back to detachPane.
-    return handle.gen;
+    // Pass `gen` back to detachPane.
+    return { gen: handle.gen, native: handle.native };
   }
-  writePane(agentId: string, data: string): Promise<void> {
+  /** The terminal's text and background (`#rrggbb`), for programs that ask. */
+  paneColors(agentId: string, fg: string, bg: string): Promise<void> {
+    return this.t.call('pane_colors', { agentId, fg, bg });
+  }
+  /** `binary`: `data` is raw bytes, one per character. */
+  writePane(agentId: string, data: string, binary = false): Promise<void> {
     const h = this.latestPty.get(agentId);
-    return h ? h.write(data) : this.t.call('write_pane', { agentId, data });
+    if (h) return binary ? h.write(data, true) : h.write(data);
+    return this.t.call('write_pane', binary ? { agentId, data, binary } : { agentId, data });
   }
   resizePane(agentId: string, cols: number, rows: number): Promise<void> {
     const h = this.latestPty.get(agentId);

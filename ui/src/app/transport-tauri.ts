@@ -1,7 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { EMPTY, Observable, of } from 'rxjs';
-import { ConnState, PtyHandle, Transport } from './transport';
+import { Attached, ConnState, PtyHandle, Transport } from './transport';
 
 /** The desktop app's own runtime, through Tauri commands and events. */
 export class TauriTransport implements Transport {
@@ -26,11 +26,12 @@ export class TauriTransport implements Transport {
     channel.onmessage = (msg) => {
       onBytes(msg instanceof Uint8Array ? msg : new Uint8Array(msg));
     };
-    // The attach generation: detach passes it back.
-    const gen = await invoke<number>('attach_pane', { agentId, cols, rows, onData: channel });
+    // `gen`: detach passes it back.
+    const { gen, native } = await invoke<Attached>('attach_pane', { agentId, cols, rows, native: true, onData: channel });
     return {
       gen,
-      write: (data) => invoke('write_pane', { agentId, data }),
+      native,
+      write: (data, binary) => invoke('write_pane', binary ? { agentId, data, binary } : { agentId, data }),
       resize: (c, r) => invoke('resize_pane', { agentId, cols: c, rows: r }),
       close: () => invoke('detach_pane', { agentId, gen }),
     };

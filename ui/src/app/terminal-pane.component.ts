@@ -1,3 +1,4 @@
+import { TERMINAL_FALLBACK_FONT, TERMINAL_FONT, loadTerminalFont, terminalFontReady } from './terminal-font';
 import { TERMINAL_THEMES } from './terminal-themes';
 import type { ResolvedTheme } from './theme';
 import {
@@ -27,6 +28,7 @@ import { BoardConfirmStackComponent } from './board/board-confirm-stack.componen
 import { VoiceBarComponent } from './voice-bar.component';
 import { VoiceService } from './voice.service';
 import { isVoiceHotkey } from './voice';
+import { NATIVE_SCROLLBACK, swallowQueries, writeChunked } from './terminal-native';
 
 /** How long "Connecting…" stays after attach when the pane prints nothing. */
 const LOADING_MAX_MS = 1500;
@@ -34,9 +36,6 @@ const LOADING_MAX_MS = 1500;
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
-
-/** ui-monospace resolves to SF Mono in WKWebView even where the name does not. */
-export const TERMINAL_FONT = 'ui-monospace, "SF Mono", Menlo, monospace';
 
 /**
  * xterm captures keys through a hidden textarea; macOS treats it as a text
@@ -75,8 +74,8 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
   `,
   styles: [
     `
-      :host { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg); }
-      /* No padding or border: FitAddon measures this element. */
+      :host { position: relative; box-sizing: border-box; display: flex; flex-direction: column; width: 100%; height: 100%; padding: 2px; background: var(--pane-bg); }
+      /* No padding or border: FitAddon measures this element (the 2px are on :host). */
       .host { flex: 1; min-height: 0; padding: 0; border: 0; }
       .loading {
         position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; gap: 10px;
@@ -142,6 +141,8 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   private unlistenExit?: () => void;
   private unlistenFocus?: () => void;
   private attached = false;
+  /** The stream is the program's own output (see `Attached.native`). */
+  private native = false;
   /** Generation of this pane's attach; detach names it so a late detach
    * from a pane replaced on restart cannot close the new attach. */
   private gen: number | null = null;
@@ -170,6 +171,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       const term = this.term;
       if (!term || this.destroyed) return;
       term.options.theme = palette;
+      untracked(() => this.sendColors());
     });
     effect(() => {
       const size = this.fontSize();
@@ -185,8 +187,8 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     });
   }
 
-  /** ⌘-click opens a web or mail link in the browser (as in Ghostty and iTerm): a plain
-   *  click stays tmux's, which selects and copies. */
+  /** ⌘-click opens a web or mail link in the browser (as in Ghostty and iTerm); a plain
+   *  click only selects. */
   private openLink(e: MouseEvent, uri: string): void {
     if (e.metaKey && SAFE_HREF.test(uri)) void this.api.openUrl(uri).catch(() => {});
   }
@@ -198,17 +200,19 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     const term = (this.term = new Terminal({
       fontFamily: TERMINAL_FONT,
       fontSize: this.fontSize(),
-      lineHeight: 1.15,
-      scrollback: 0,
+      lineHeight: 1,
+      scrollback: NATIVE_SCROLLBACK,
       theme: TERMINAL_THEMES[this.theme()],
-      // tmux owns the mouse (drag selects in copy mode); ⌥-drag makes a
-      // native xterm selection instead, copied with ⌘C.
+      // A program that takes the mouse (vim, or tmux on a classic stream) gets
+      // the drag; ⌥-drag selects here anyway, copied with ⌘C.
       macOptionClickForcesSelection: true,
       // OSC 8 hyperlinks (Claude Code prints its links as these).
       linkHandler: { activate: (e, uri) => this.openLink(e, uri) },
     }));
     const fit = (this.fit = new FitAddon());
     term.loadAddon(fit);
+    // Output can arrive before the attach says which kind it is: start native.
+    const swallowed = swallowQueries(term);
     // Plain URLs in the output.
     term.loadAddon(new WebLinksAddon((e, uri) => this.openLink(e, uri)));
     term.open(el);
@@ -252,6 +256,10 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     term.onData((d) => {
       this.api.writePane(id, d).catch(() => {});
     });
+    // Mouse reports in the old encoding, which programs without SGR mouse ask for.
+    term.onBinary((d) => {
+      this.api.writePane(id, d, true).catch(() => {});
+    });
     if (term.textarea) quietTextInput(term.textarea);
     term.textarea?.addEventListener('focus', () => {
       if (this.active()) this.reportFocus();
@@ -271,17 +279,22 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     });
     this.observer.observe(el);
 
-    // Re-measure once fonts are ready so the cell size (and the WebGL
-    // atlas) uses the real font, not a fallback measured at open().
-    void (document as Document & { fonts?: FontFaceSet }).fonts?.ready.then(() => {
-      if (this.destroyed) return;
-      try {
-        fit.fit();
-      } catch {
-        return;
-      }
-      if (this.attached) this.api.resizePane(id, term.cols, term.rows).catch(() => {});
-    });
+    // Opened before the font was loaded: measure the cells and draw again.
+    if (!terminalFontReady()) {
+      void loadTerminalFont().then(() => {
+        if (this.destroyed) return;
+        // xterm measures only when the font setting changes.
+        term.options.fontFamily = TERMINAL_FALLBACK_FONT;
+        term.options.fontFamily = TERMINAL_FONT;
+        term.clearTextureAtlas();
+        try {
+          fit.fit();
+        } catch {
+          return;
+        }
+        if (this.attached) this.api.resizePane(id, term.cols, term.rows).catch(() => {});
+      });
+    }
 
     void this.api
       .onPaneExited((e) => {
@@ -311,9 +324,9 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     this.api
       .attachPane(id, term.cols, term.rows, (bytes) => {
         this.stopLoading();
-        term.write(bytes);
+        writeChunked(term, bytes);
       })
-      .then((gen) => {
+      .then(({ gen, native }) => {
         this.gen = gen;
         if (this.destroyed) {
           // Destroyed while attaching: release the attach we just got.
@@ -321,6 +334,14 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
           return;
         }
         this.attached = true;
+        this.native = native;
+        if (native) {
+          this.sendColors();
+        } else {
+          // tmux draws the screen, keeps the history and passes no questions on.
+          term.options.scrollback = 0;
+          swallowed.dispose();
+        }
         // A pane that prints nothing must not stay "Connecting…".
         this.loadingTimer = setTimeout(() => this.stopLoading(), LOADING_MAX_MS);
         // A resize debounced before attach finished was dropped; send now.
@@ -418,6 +439,13 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       return false;
     }
     return matchShortcut(e) === null;
+  }
+
+  /** Programs that ask for the colours get the theme's; an older daemon does not know the call. */
+  private sendColors(): void {
+    if (!this.native || this.destroyed) return;
+    const { foreground, background } = TERMINAL_THEMES[this.theme()];
+    if (foreground && background) this.api.paneColors(this.id, foreground, background).catch(() => {});
   }
 
   private copyText(text: string): void {

@@ -735,8 +735,9 @@ pub fn create_agent(
     )
 }
 
-/// Attach a `tmux attach` client for the agent, streaming output over
-/// `on_data`. Returns the attach generation, which the pane passes back to
+/// Attach a tmux client for the agent, streaming output over `on_data`.
+/// `native`: the pane can keep its own history. Returns which kind it got
+/// and the attach generation, which the pane passes back to
 /// `detach_pane` so a late detach from a replaced pane is ignored.
 #[tauri::command]
 pub fn attach_pane(
@@ -744,14 +745,16 @@ pub fn attach_pane(
     agent_id: String,
     cols: u16,
     rows: u16,
+    native: bool,
     on_data: Channel<InvokeResponseBody>,
-) -> CmdResult<u64> {
+) -> CmdResult<api::Attached> {
     api::attach_pane(
         &TauriHost(app),
         api::AttachPaneArgs {
             agent_id,
             cols,
             rows,
+            native,
         },
         std::sync::Arc::new(ChannelOut(on_data)),
     )
@@ -767,8 +770,21 @@ impl hmux_runtime::pty_stream::PtyOut for ChannelOut {
 }
 
 #[tauri::command]
-pub fn write_pane(app: AppHandle, agent_id: String, data: String) -> CmdResult<()> {
-    api::write_pane(&TauriHost(app), api::WritePaneArgs { agent_id, data })
+pub fn write_pane(
+    app: AppHandle,
+    agent_id: String,
+    data: String,
+    binary: Option<bool>,
+) -> CmdResult<()> {
+    let binary = binary.unwrap_or(false);
+    api::write_pane(
+        &TauriHost(app),
+        api::WritePaneArgs {
+            agent_id,
+            data,
+            binary,
+        },
+    )
 }
 
 #[tauri::command]
@@ -781,6 +797,12 @@ pub fn resize_pane(app: AppHandle, agent_id: String, cols: u16, rows: u16) -> Cm
             rows,
         },
     )
+}
+
+/// The terminal's text and background colours (`#rrggbb`), for programs that ask.
+#[tauri::command]
+pub fn pane_colors(app: AppHandle, agent_id: String, fg: String, bg: String) -> CmdResult<()> {
+    api::pane_colors(&TauriHost(app), api::PaneColorsArgs { agent_id, fg, bg })
 }
 
 /// Close the agent's attach if it is still generation `gen` (from

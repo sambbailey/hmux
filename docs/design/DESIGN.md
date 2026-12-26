@@ -15,7 +15,7 @@ hmux is a quiet, dark desktop app for running coding agents side by side. The in
 
 ## Colour
 
-Nine themes: **Dark** (default), **Light**, **Nord**, **Tokyo Night**, **Catppuccin Mocha**, **Gruvbox**, **Rosé Pine**, **Catppuccin Latte** and **Solarized Light**, plus **System**, which follows macOS between a chosen dark and light theme. Components never name a theme: they use tokens, and a theme swaps the token values (`[data-theme]` blocks in `styles.css`; Dark is `:root` and `[data-theme='dark']`). Every token is written `var(--<name>)` in code. A new theme needs: a token block that passes `scripts/check-themes.mjs`, an xterm palette in `terminal-themes.ts`, and an entry in both theme tables (`theme.ts`, `hmux-core` `settings.rs`).
+Fifteen themes: **Dark** (default), **Light**, **Nord**, **Tokyo Night**, **Catppuccin Mocha**, **Gruvbox**, **Rosé Pine**, **Kanagawa Wave**, **Kanagawa Dragon**, **Everforest**, **GitHub Dark Dimmed**, **Gruvbox Material**, **Cutie Pro**, **Catppuccin Latte** and **Solarized Light**, plus **System**, which follows macOS between a chosen dark and light theme. Components never name a theme: they use tokens, and a theme swaps the token values (`[data-theme]` blocks in `styles.css`; Dark is `:root` and `[data-theme='dark']`). Every token is written `var(--<name>)` in code. A new theme needs: a token block that passes `scripts/check-themes.mjs`, an xterm palette in `terminal-themes.ts`, and an entry in both theme tables (`theme.ts`, `hmux-core` `settings.rs`).
 
 - Grounds: `pane-bg` (window, terminal, chat) → `sidebar-bg` / `nav-bg` → `surface` / `pop-bg` (raised).
 - Lines, quietest first: `hairline` → `border` → `divider` → `field-border`.
@@ -37,6 +37,7 @@ Nine themes: **Dark** (default), **Light**, **Nord**, **Tokyo Night**, **Catppuc
 | caption | 11 | the smallest readable text |
 | tag | 9 / 600 caps, 0.08em | `.hmx-tag` only |
 | mono | 12 | timers, paths, commands, counts |
+| terminal | 13 (setting) | JetBrains Mono at line height 1.0 with 2px around it, as in Ghostty; terminals only |
 
 Every size in code is written `calc(<n>px * var(--text-scale, 1))` so the Appearance font-size setting scales text without moving layout.
 
@@ -66,7 +67,7 @@ Spacing steps 4 / 8 / 12 / 16 / 24. Radii: 3 tags, 6 chips and menu items, 8 tab
 
 ## Icons
 
-Inline stroke SVG, 1.6–1.8 stroke, round caps, `currentColor`, 10–16px. No emoji in UI. The Claude mark is ✻ in `brand-claude`.
+Inline stroke SVG, 1.6–1.8 stroke, round caps, `currentColor`, 10–16px. No emoji in UI. The Claude mark is ✻ in `brand-claude`. Terminal is a filled window with the prompt cut out (`TERMINAL_ICON` in `terminal-icon.ts`), in `icon-dim`. Mock: `docs/design/terminal-icon-mock.html` (option C).
 
 ## For Claude Code (and anyone writing hmux UI)
 

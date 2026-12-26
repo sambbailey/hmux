@@ -1,14 +1,19 @@
 import { vi } from 'vitest';
 
+const queryDisposed = vi.hoisted(() => vi.fn());
 const term = vi.hoisted(() => ({
   loadAddon: vi.fn(),
   open: vi.fn(),
   write: vi.fn(),
   dispose: vi.fn(),
   onData: vi.fn(),
+  onBinary: vi.fn(),
   focus: vi.fn(),
   attachCustomKeyEventHandler: vi.fn(),
-  parser: { registerOscHandler: vi.fn() },
+  parser: {
+    registerOscHandler: vi.fn((..._a: unknown[]) => ({ dispose: queryDisposed })),
+    registerCsiHandler: vi.fn((..._a: unknown[]) => ({ dispose: queryDisposed })),
+  },
   hasSelection: vi.fn(() => false),
   getSelection: vi.fn(() => ''),
   paste: vi.fn(),
@@ -36,6 +41,7 @@ vi.mock('@xterm/addon-web-links', () => ({
 
 import { TestBed } from '@angular/core/testing';
 import { HmuxApi } from './api.service';
+import type { Attached } from './transport';
 import { PaneClipboard } from './clipboard';
 import { PaneLoading } from './pane-loading.service';
 import { TerminalPaneComponent, quietTextInput } from './terminal-pane.component';
@@ -55,10 +61,11 @@ class FakeRO {
 
 describe('TerminalPaneComponent', () => {
   const api = {
-    attachPane: vi.fn(async (..._a: unknown[]): Promise<number> => 5),
+    attachPane: vi.fn(async (..._a: unknown[]): Promise<Attached> => ({ gen: 5, native: true })),
     detachPane: vi.fn(async (..._a: unknown[]) => {}),
     writePane: vi.fn(async (..._a: unknown[]) => {}),
     resizePane: vi.fn(async (..._a: unknown[]) => {}),
+    paneColors: vi.fn(async (..._a: unknown[]) => {}),
     setFocusedAgent: vi.fn(async (..._a: unknown[]) => {}),
     onPaneExited: vi.fn(async (..._a: unknown[]) => () => {}),
     onFocusAgent: vi.fn(async (..._a: unknown[]) => () => {}),
@@ -73,13 +80,15 @@ describe('TerminalPaneComponent', () => {
     Object.values(clip).forEach((m) => m.mockClear());
     term.parser.registerOscHandler.mockClear();
     term.paste.mockClear();
+    queryDisposed.mockClear();
+    api.paneColors.mockReset().mockImplementation(async () => {});
     term.hasSelection.mockReturnValue(false);
     term.getSelection.mockReturnValue('');
     Object.values(api).forEach((m) => m.mockClear());
     term.onData.mockClear();
     term.focus.mockClear();
     term.attachCustomKeyEventHandler.mockClear();
-    api.attachPane.mockImplementation(async () => 5);
+    api.attachPane.mockImplementation(async () => ({ gen: 5, native: true }));
     TestBed.configureTestingModule({
       providers: [
         { provide: HmuxApi, useValue: api },
@@ -174,10 +183,10 @@ describe('TerminalPaneComponent', () => {
 
   it('shows_connecting_until_the_first_output_arrives', async () => {
     let onData: (b: Uint8Array) => void = () => {};
-    let attached: (gen: number) => void = () => {};
+    let attached: (a: Attached) => void = () => {};
     api.attachPane.mockImplementation(((...a: unknown[]) => {
       onData = a[3] as (b: Uint8Array) => void;
-      return new Promise<number>((res) => (attached = res));
+      return new Promise<Attached>((res) => (attached = res));
     }) as never);
     const f = make();
     const el = f.nativeElement as HTMLElement;
@@ -185,7 +194,7 @@ describe('TerminalPaneComponent', () => {
     onData(new Uint8Array([104]));
     f.detectChanges();
     expect(el.querySelector('.loading')).toBeNull();
-    attached(5);
+    attached({ gen: 5, native: true });
     f.destroy();
   });
 
@@ -223,7 +232,7 @@ describe('TerminalPaneComponent', () => {
     let onData: (b: Uint8Array) => void = () => {};
     api.attachPane.mockImplementation(((...a: unknown[]) => {
       onData = a[3] as (b: Uint8Array) => void;
-      return new Promise<number>(() => {});
+      return new Promise<Attached>(() => {});
     }) as never);
     const loading = TestBed.inject(PaneLoading);
     const f = make();
@@ -291,9 +300,10 @@ describe('TerminalPaneComponent', () => {
     expect(contrast(TERMINAL_THEME.brightBlack, PANE_BG)).toBeGreaterThanOrEqual(4.5);
   });
 
-  it('font_stack_prefers_system_monospace', () => {
+  it('font_is_jetbrains_mono_at_line_height_1', () => {
     make();
-    expect((term.options as { fontFamily: string }).fontFamily).toMatch(/^ui-monospace, "SF Mono"/);
+    expect((term.options as { fontFamily: string }).fontFamily).toMatch(/^"JetBrains Mono", ui-monospace/);
+    expect((term.options as { lineHeight: number }).lineHeight).toBe(1);
   });
 
   it('passes_theme_to_terminal', () => {
@@ -325,12 +335,12 @@ describe('TerminalPaneComponent', () => {
   });
 
   it('destroyed_before_attach_resolves_detaches_once_it_does', async () => {
-    let resolve!: (g: number) => void;
-    api.attachPane.mockImplementation(() => new Promise<number>((r) => (resolve = r)));
+    let resolve!: (a: Attached) => void;
+    api.attachPane.mockImplementation(() => new Promise<Attached>((r) => (resolve = r)));
     const f = make();
     f.destroy();
     expect(api.detachPane).not.toHaveBeenCalled();
-    resolve(9);
+    resolve({ gen: 9, native: true });
     await new Promise((r) => setTimeout(r));
     expect(api.detachPane).toHaveBeenCalledWith('a1', 9);
   });
@@ -341,7 +351,7 @@ describe('TerminalPaneComponent', () => {
     // is attached, whatever order the IPC calls arrive in.
     const old = make();
     await new Promise((r) => setTimeout(r));
-    api.attachPane.mockImplementation(async () => 6);
+    api.attachPane.mockImplementation(async () => ({ gen: 6, native: true }));
     make();
     await new Promise((r) => setTimeout(r));
     old.destroy();
@@ -445,6 +455,47 @@ describe('TerminalPaneComponent', () => {
     f.componentRef.setInput('theme', 'nord');
     f.detectChanges();
     expect((term.options as { theme?: unknown }).theme).toBe(TERMINAL_THEMES.nord);
+  });
+
+  it('keeps_history_itself_when_the_stream_is_native', async () => {
+    const f = make();
+    await f.whenStable();
+    expect((term.options as { scrollback: number }).scrollback).toBe(10_000);
+    expect(queryDisposed).not.toHaveBeenCalled();
+    f.destroy();
+  });
+
+  it('sends_old_style_mouse_reports_as_bytes', () => {
+    const f = make();
+    const report = '\x1b[M`\xb0!';
+    (term.onBinary.mock.calls.at(-1)![0] as (d: string) => void)(report);
+    expect(api.writePane).toHaveBeenCalledWith('a1', report, true);
+    f.destroy();
+  });
+
+  it('falls_back_when_the_stream_is_classic', async () => {
+    api.attachPane.mockImplementation(async () => ({ gen: 5, native: false }));
+    const f = make();
+    await f.whenStable();
+    expect((term.options as { scrollback: number }).scrollback).toBe(0);
+    expect(queryDisposed).toHaveBeenCalled();
+    expect(api.paneColors).not.toHaveBeenCalled();
+    f.destroy();
+  });
+
+  it('sends_theme_colours_on_attach_and_theme_change', async () => {
+    // An older daemon does not know the call.
+    api.paneColors.mockRejectedValue(new Error('unknown method'));
+    const f = make();
+    await f.whenStable();
+    const { foreground, background } = TERMINAL_THEMES.dark;
+    expect(api.paneColors.mock.calls).toEqual([['a1', foreground, background]]);
+    f.componentRef.setInput('theme', 'light');
+    f.detectChanges();
+    expect(api.paneColors.mock.calls.at(-1)).toEqual(['a1', TERMINAL_THEMES.light.foreground, TERMINAL_THEMES.light.background]);
+    await f.whenStable();
+    expect(f.componentInstance.error()).toBeNull();
+    f.destroy();
   });
 
   it('switching_theme_updates_a_live_terminal_without_reattach_or_resize', async () => {
@@ -625,7 +676,7 @@ describe('TerminalPaneComponent', () => {
   it('osc52_copies_to_clipboard_and_refuses_reads', () => {
     make();
     expect(term.parser.registerOscHandler).toHaveBeenCalledWith(52, expect.any(Function));
-    const h = term.parser.registerOscHandler.mock.calls[0][1] as (d: string) => boolean;
+    const h = term.parser.registerOscHandler.mock.calls.find((c) => c[0] === 52)![1] as (d: string) => boolean;
     expect(h(';SEVMTE9fQ0xJUF8xMjM=')).toBe(true);
     expect(clip.writeText).toHaveBeenCalledWith('HELLO_CLIP_123');
     clip.writeText.mockClear();

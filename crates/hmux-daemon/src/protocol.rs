@@ -34,10 +34,16 @@ pub enum ClientFrame {
         agent_id: String,
         cols: u16,
         rows: u16,
+        /// The client can keep the history itself (a native stream).
+        #[serde(default)]
+        native: bool,
     },
     PtyInput {
         id: u32,
         data: String,
+        /// `data` is raw bytes, one per character.
+        #[serde(default)]
+        binary: bool,
     },
     PtyResize {
         id: u32,
@@ -73,6 +79,9 @@ pub enum ServerFrame {
     PtyOpened {
         id: u32,
         generation: u64,
+        /// Which kind of stream it is; an older daemon does not say: classic.
+        #[serde(default)]
+        native: bool,
     },
     PtyClosed {
         id: u32,
@@ -187,6 +196,26 @@ mod tests {
             token: token.into(),
             client: "test".into(),
         }
+    }
+
+    #[test]
+    fn pty_open_without_native_is_classic() {
+        let open = json!({"type": "pty_open", "id": 1, "agent_id": "a", "cols": 80, "rows": 24});
+        let ClientFrame::PtyOpen { native, .. } = serde_json::from_value(open).unwrap() else {
+            panic!()
+        };
+        assert!(!native);
+        let input = json!({"type": "pty_input", "id": 1, "data": "x"});
+        let ClientFrame::PtyInput { binary, .. } = serde_json::from_value(input).unwrap() else {
+            panic!()
+        };
+        assert!(!binary);
+        // An older daemon's answer.
+        let opened = json!({"type": "pty_opened", "id": 1, "generation": 2});
+        let ServerFrame::PtyOpened { native, .. } = serde_json::from_value(opened).unwrap() else {
+            panic!()
+        };
+        assert!(!native);
     }
 
     #[test]

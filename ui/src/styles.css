@@ -690,6 +690,62 @@
   --ident-strength: 100%;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
 }
+[data-theme='cutie-pro'] {
+  color-scheme: dark;
+  --pane-bg: #181818;
+  --sidebar-bg: #1c1c1c;
+  --surface: #222221;
+  --pop-bg: #1f1f1e;
+  --input-bg: #181818;
+  --nav-bg: #1b1b1b;
+  --hairline: #282827;
+  --border: #30302e;
+  --divider: #343432;
+  --field-border: #6b6863;
+  --hover: #222221;
+  --selected: #292928;
+  --row-active: #2c2c2a;
+  --button-hover: #343432;
+  --hover-strong: #363634;
+  --text: #ebe7e1;
+  --text-2: #b0aba5;
+  --text-3: #8f8b86;
+  --accent: #efc4cd;
+  --primary-bg: #ebe7e1;
+  --primary-fg: #181818;
+  --primary-hover: #ffffff;
+  --primary-active: #d5d0c9;
+  --accent-fill: #37cb8a;
+  --switch-off: #3c3c39;
+  --switch-knob: #181818;
+  --danger: #f56e7f;
+  --st-stopped: #f56e7f;
+  --st-running: #ebe7e1;
+  --st-needs-you: #f1bb79;
+  --st-done: #37cb8a;
+  --st-idle: #55524f;
+  --on-needs-you: #181818;
+  --on-badge: #181818;
+  --needs-you-bg: #26211a;
+  --focus-border: #6b6863;
+  --focus-ring: rgba(239, 196, 205, 0.16);
+  --scrollbar: #3c3c39;
+  --shade: #000000;
+  --wash: #ffffff;
+  --diff-add-fg: #dde3b5;
+  --diff-del-fg: #f8bcc4;
+  --tool-ok: #37cb8a;
+  --tool-run: #f1bb79;
+  --brand-claude: #c96f50;
+  --icon-dim: #8f8b86;
+  --tag-dev: #f1bb79;
+  --tag-qa: #b294bb;
+  --tag-beta: #f58669;
+  --ident-home: #b0aba5;
+  --ident-strength: 100%;
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
 [data-theme='latte'] {
   color-scheme: light;
   --pane-bg: #eff1f5;

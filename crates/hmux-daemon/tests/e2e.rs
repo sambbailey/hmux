@@ -199,10 +199,12 @@ fn daemon_end_to_end() {
         agent_id: agent_id.clone(),
         cols: 80,
         rows: 24,
+        native: false,
     });
     c.send(ClientFrame::PtyInput {
         id: 1,
         data: "echo e2e-$((6*7))\n".into(),
+        binary: false,
     });
     assert!(c.pty_until(1, "e2e-42").contains("e2e-42"));
     drop(c);
@@ -232,10 +234,12 @@ fn daemon_end_to_end() {
         agent_id,
         cols: 80,
         rows: 24,
+        native: false,
     });
     c.send(ClientFrame::PtyInput {
         id: 2,
         data: "echo again-$((1+1))\n".into(),
+        binary: false,
     });
     assert!(c.pty_until(2, "again-2").contains("again-2"));
 }

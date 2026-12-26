@@ -60,6 +60,8 @@ pub struct Tmux {
     conf: PathBuf,
     bin: PathBuf,
     timeout: Duration,
+    /// Cached answer of [`Tmux::supports_native`].
+    native: std::sync::OnceLock<bool>,
 }
 
 /// How long one tmux client command may take. Callers can hold the store
@@ -254,7 +256,19 @@ impl Tmux {
             conf,
             bin,
             timeout: DEFAULT_TIMEOUT,
+            native: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Whether this tmux can feed a native terminal: pausing one pane's
+    /// output (`refresh-client -A`) came with 3.2.
+    pub fn supports_native(&self) -> bool {
+        *self.native.get_or_init(|| {
+            let mut c = Command::new(&self.bin);
+            c.arg("-V");
+            output_with_timeout(c, self.timeout, "tmux -V")
+                .is_ok_and(|o| native_version(&String::from_utf8_lossy(&o.stdout)))
+        })
     }
 
     /// The tmux binary this manager runs.
@@ -397,13 +411,17 @@ impl Tmux {
         if !panes.iter().any(|p| p.id == pane) {
             bail!("pane {pane} is not in session {session}");
         }
-        if panes.iter().any(|p| p.zoomed) {
-            self.raw(&["resize-pane", "-Z", "-t", pane])?;
-        }
-        self.raw(&["select-pane", "-t", pane])?;
+        // One call, and each toggle only when needed: the tab's own control
+        // client zooms too, and a toggle after that would undo it.
+        let toggle = format!("resize-pane -Z -t '{pane}'");
+        let zoomed = "#{window_zoomed_flag}";
+        let unzoom = ["if-shell", "-F", "-t", pane, zoomed, &toggle, ";"];
+        let select = ["select-pane", "-t", pane];
+        let mut args = [&unzoom[..], &select[..]].concat();
         if zoom && panes.len() > 1 {
-            self.raw(&["resize-pane", "-Z", "-t", pane])?;
+            args.extend([";", "if-shell", "-F", "-t", pane, zoomed, "", &toggle]);
         }
+        self.raw(&args)?;
         Ok(())
     }
 
@@ -712,6 +730,19 @@ impl Tmux {
             bail!("tmux kill-server failed: {}", err.trim());
         }
         Ok(())
+    }
+}
+
+/// `tmux 3.5a`, `tmux next-3.6`: at least 3.2?
+fn native_version(v: &str) -> bool {
+    let num = v.trim().rsplit([' ', '-']).next().unwrap_or("");
+    let Some((major, minor)) = num.split_once('.') else {
+        return false;
+    };
+    let digits = minor.trim_end_matches(|c: char| c.is_ascii_lowercase());
+    match (major.parse::<u32>(), digits.parse::<u32>()) {
+        (Ok(major), Ok(minor)) => (major, minor) >= (3, 2),
+        _ => false,
     }
 }
 
@@ -1217,5 +1248,21 @@ mod tests {
         }
         let emoji = "a🚀b🚀🚀c";
         assert_eq!(text_chunks(emoji, 5).collect::<Vec<_>>().concat(), emoji);
+    }
+
+    #[test]
+    fn parses_tmux_versions() {
+        for v in [
+            "tmux 3.5a\n",
+            "tmux 3.2",
+            "tmux next-3.6",
+            "tmux 4.0",
+            "tmux 3.10",
+        ] {
+            assert!(native_version(v), "{v}");
+        }
+        for v in ["tmux 3.1c", "tmux 2.9", "tmux master", "", "3"] {
+            assert!(!native_version(v), "{v}");
+        }
     }
 }

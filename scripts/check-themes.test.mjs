@@ -53,3 +53,11 @@ test('Dark tokens also apply under [data-theme=dark], so a Dark thumbnail inside
   const blocks = checkPalettes(css);
   assert.deepEqual(blocks, []);
 });
+
+test('the stylesheet is not deferred, so main.ts can load the terminal font it declares', () => {
+  const ng = JSON.parse(readFileSync(new URL('../ui/angular.json', import.meta.url), 'utf8'));
+  for (const [name, p] of Object.entries(ng.projects)) {
+    const { production } = p.architect.build.configurations;
+    assert.equal(production.optimization?.styles?.inlineCritical, false, name);
+  }
+});

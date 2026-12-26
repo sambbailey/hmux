@@ -1,7 +1,7 @@
 //! Fan-out of runtime events to connected clients, with a bounded queue per
 //! client: a client that stops reading is dropped, never waited for.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
@@ -23,6 +23,8 @@ pub enum Out {
 pub struct ClientOut {
     tx: SyncSender<Out>,
     lagged: Arc<AtomicBool>,
+    /// Terminal bytes in the queue.
+    queued: Arc<AtomicUsize>,
 }
 
 impl ClientOut {
@@ -32,6 +34,7 @@ impl ClientOut {
             ClientOut {
                 tx,
                 lagged: Arc::new(AtomicBool::new(false)),
+                queued: Arc::default(),
             },
             rx,
         )
@@ -40,7 +43,17 @@ impl ClientOut {
     /// Queue `o` without waiting. A full queue marks the client lagged (the
     /// connection then closes it); a closed one just reports false.
     pub fn push(&self, o: Out) -> bool {
-        match self.tx.try_send(o) {
+        let bytes = match &o {
+            Out::Binary(b) => b.len(),
+            _ => 0,
+        };
+        // Counted first: the other side may take it at once.
+        self.queued.fetch_add(bytes, Ordering::SeqCst);
+        let sent = self.tx.try_send(o);
+        if sent.is_err() {
+            self.sent(bytes);
+        }
+        match sent {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => {
                 self.lagged.store(true, Ordering::SeqCst);
@@ -48,6 +61,16 @@ impl ClientOut {
             }
             Err(TrySendError::Disconnected(_)) => false,
         }
+    }
+
+    /// Terminal bytes queued and not yet sent.
+    pub fn backlog(&self) -> usize {
+        self.queued.load(Ordering::SeqCst)
+    }
+
+    /// `bytes` taken from the queue have gone out.
+    pub fn sent(&self, bytes: usize) {
+        self.queued.fetch_sub(bytes, Ordering::SeqCst);
     }
 
     pub fn lagged(&self) -> bool {
@@ -143,5 +166,22 @@ mod tests {
         assert!(c.push(Out::Binary(vec![1])));
         assert!(!c.push(Out::Binary(vec![2])), "full");
         assert!(c.lagged());
+    }
+
+    #[test]
+    fn backlog_counts_queued_bytes_and_falls_as_they_are_sent() {
+        let (c, rx) = ClientOut::channel(2);
+        assert_eq!(c.backlog(), 0);
+        c.push(Out::Binary(vec![0; 10]));
+        c.push(Out::Binary(vec![0; 5]));
+        assert_eq!(c.backlog(), 15);
+        // Refused: never queued, so never sent either.
+        c.push(Out::Binary(vec![0; 99]));
+        assert_eq!(c.backlog(), 15);
+        let Ok(Out::Binary(b)) = rx.recv() else {
+            panic!()
+        };
+        c.sent(b.len());
+        assert_eq!(c.backlog(), 5);
     }
 }

@@ -1,4 +1,5 @@
 import { BRAND_ICONS } from './brand-icons';
+import { TERMINAL_ICON } from './terminal-icon';
 import { ChangeDetectionStrategy, Component, output, signal } from '@angular/core';
 import { NewAgentKind } from './api.service';
 
@@ -54,7 +55,7 @@ let nextId = 0;
           } @else if (e.kind !== 'shell') {
             <svg class="ic-claude" width="14" height="14" viewBox="0 0 24 24"><path [attr.d]="claudePath" fill="currentColor"/></svg>
           } @else {
-            <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16"><path d="M2.5 4l4 4-4 4M8.5 12.5h5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16"><path [attr.d]="terminalPath" fill="currentColor" fill-rule="evenodd"/></svg>
           }
         </span>
         <span class="text">
@@ -91,6 +92,7 @@ let nextId = 0;
 })
 export class AgentKindListComponent {
   protected readonly claudePath = BRAND_ICONS.claude.path;
+  protected readonly terminalPath = TERMINAL_ICON;
   protected readonly cursorPath = BRAND_ICONS.cursor.path;
   protected readonly entries = ENTRIES;
   protected readonly keys = KEYS;

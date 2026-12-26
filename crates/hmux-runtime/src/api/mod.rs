@@ -220,6 +220,7 @@ rpc_commands! {
     git_suggest_message(GitSuggestMessageArgs) => git_suggest_message;
     write_pane(WritePaneArgs) => write_pane;
     resize_pane(ResizePaneArgs) => resize_pane;
+    pane_colors(PaneColorsArgs) => pane_colors;
     detach_pane(DetachPaneArgs) => detach_pane;
     focus_teammate(FocusTeammateArgs) => focus_teammate;
     prefill_lead(PrefillLeadArgs) => prefill_lead;

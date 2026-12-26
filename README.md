@@ -83,6 +83,8 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 
 Every Claude Code and Terminal tab is a tmux session on hmux's own socket (`tmux -L hmux`), so agents survive the app. hmux installs hooks into `~/.claude/settings.json` so each agent reports its status; the hook finds the app through `HMUX_SOCKET` and relaunches it if it has quit.
 
+hmux reads each terminal through tmux's control mode and keeps the scrollback (10,000 lines) and the selection itself, so scrolling and selecting don't go through tmux. This needs tmux 3.2 or newer. With an older tmux, or a remote `hmux-daemon` from before this feature, a terminal uses a plain `tmux attach` instead. To turn it off everywhere, add `"nativeTerminal": false` to `settings.json` in the data folder and reopen hmux.
+
 User data lives in `~/Library/Application Support/hmux`.
 
 ### Project trust

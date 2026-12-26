@@ -34,8 +34,10 @@ interface Pty {
   agentId: string;
   cols: number;
   rows: number;
+  /** Ask for a native stream (see `Attached`). */
+  native: boolean;
   onBytes: (b: Uint8Array) => void;
-  opened?: (gen: number) => void;
+  opened?: (gen: number, native: boolean) => void;
   /** Set while the first open is unanswered. */
   failed?: (message: string) => void;
 }
@@ -172,16 +174,19 @@ export class WsTransport implements Transport {
     onBytes: (b: Uint8Array) => void,
   ): Promise<PtyHandle> {
     const id = this.nextPty++;
-    const pty: Pty = { agentId, cols, rows, onBytes };
+    const pty: Pty = { agentId, cols, rows, native: true, onBytes };
     this.ptys.set(id, pty);
     return new Promise<PtyHandle>((resolve, reject) => {
       pty.failed = (m) => reject(m);
-      pty.opened = (gen) => {
+      pty.opened = (gen, native) => {
+        // Asked for again after a reconnect: the terminal is set up for this kind.
+        pty.native = native;
         pty.opened = undefined;
         pty.failed = undefined;
         resolve({
           gen,
-          write: async (data) => this.sendIfReady({ type: 'pty_input', id, data }),
+          native,
+          write: async (data, binary) => this.sendIfReady(binary ? { type: 'pty_input', id, data, binary } : { type: 'pty_input', id, data }),
           resize: async (c, r) => {
             pty.cols = c;
             pty.rows = r;
@@ -198,7 +203,7 @@ export class WsTransport implements Transport {
   }
 
   private sendPtyOpen(id: number, p: Pty): void {
-    this.sendRaw({ type: 'pty_open', id, agent_id: p.agentId, cols: p.cols, rows: p.rows });
+    this.sendRaw({ type: 'pty_open', id, agent_id: p.agentId, cols: p.cols, rows: p.rows, native: p.native });
   }
 
   private sendRaw(frame: object): void {
@@ -264,7 +269,7 @@ export class WsTransport implements Transport {
         for (const cb of this.listeners.get(f['event'] as string) ?? []) cb(f['data']);
         break;
       case 'pty_opened':
-        this.ptys.get(f['id'] as number)?.opened?.(f['generation'] as number);
+        this.ptys.get(f['id'] as number)?.opened?.(f['generation'] as number, f['native'] === true);
         break;
       case 'pty_closed':
         this.ptys.delete(f['id'] as number);

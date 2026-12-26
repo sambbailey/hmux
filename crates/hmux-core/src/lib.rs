@@ -3,6 +3,7 @@
 
 pub mod atomic;
 pub mod claude_sessions;
+pub mod control;
 pub mod env;
 pub mod flavor;
 pub mod hook_event;
