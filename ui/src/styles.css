@@ -1110,7 +1110,7 @@ nav.agent-side.rail .close {
   background: var(--surface); box-shadow: 0 0 0 1px var(--border);
 }
 nav.agent-side.rail .close svg { width: 7px; height: 7px; }
-nav.agent-side.rail .tab:hover .pill { opacity: 0; }
+nav.agent-side.rail .tab:hover :is(.pill, hmx-agent-icon .count) { opacity: 0; }
 nav.agent-side.rail .grp.tray, nav.agent-side.rail .cluster { padding: 2px; }
 /* Renaming on the rail: the field floats beside the icon, popover-styled, instead of squeezing into it. */
 nav.agent-side.rail { position: relative; z-index: 26; }

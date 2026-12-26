@@ -2768,13 +2768,13 @@ describe('AppComponent', () => {
       const chips = (f: { nativeElement: HTMLElement }) =>
         Array.from(f.nativeElement.querySelectorAll<HTMLElement>('.chrome .chip'));
 
-      it('two running subagents are two quiet chips and a ◯ 2 badge while the lead stays idle', async () => {
+      it('two running subagents are two quiet chips and a 2 on the icon while the lead stays idle', async () => {
         setup(withSubs(2));
         const f = await render();
         expect(chips(f).map((c) => c.querySelector('.name')!.textContent)).toEqual(['task 0', 'task 1']);
         expect(chips(f)[0].title).toContain('Bash');
         expect(rows(f)[0].getAttribute('data-status')).toBe('idle');
-        expect(rows(f)[0].querySelector('.sub-badge')!.textContent!.trim()).toBe('◯ 2');
+        expect(rows(f)[0].querySelector('hmx-agent-icon .count')!.textContent!.trim()).toBe('2');
         expect(f.nativeElement.querySelector('.chrome .tray')).not.toBeNull();
       });
 
@@ -2782,7 +2782,7 @@ describe('AppComponent', () => {
         setup(withSubs(2, 0));
         const f = await render();
         expect(chips(f).length).toBe(2);
-        expect(rows(f)[0].querySelector('.sub-badge')).toBeNull();
+        expect(rows(f)[0].querySelector('hmx-agent-icon .count')).toBeNull();
         expect(chips(f)[0].classList).toContain('done');
       });
 
@@ -4457,6 +4457,27 @@ describe('Claude tab subagents', () => {
         expect((f.nativeElement as HTMLElement).querySelector('.sub-chip, .grp.tray')).toBeNull();
         f.destroy();
       }
+    });
+
+    it('is counted on its lead\'s icon while it works, and said to a screen reader', async () => {
+      const subs: unknown[] = [sub('s1', 'tests'), sub('s2', 'docs'), sub('m1', 'mate', { teammate: true, ended: false })];
+      const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+      stubChat();
+      const f = await render();
+      await settle(f);
+      const count = () => rows(f)[0].querySelector('hmx-agent-icon .count')?.textContent?.trim() ?? null;
+      expect(count()).toBe('2');
+      expect(rows(f)[0].querySelector('.sr')!.textContent).toMatch(/, 2 agents working$/);
+      subs.shift();
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(count()).toBe('1');
+      expect(rows(f)[0].querySelector('.sr')!.textContent).toMatch(/, 1 agent working$/);
+      subs[0] = sub('s2', 'docs', { running: false, state: { type: 'ready' } });
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(count()).toBeNull();
+      expect(rows(f)[0].querySelector('.sr')!.textContent).not.toContain('working');
     });
 
     it('a banner about it opens its lead', async () => {

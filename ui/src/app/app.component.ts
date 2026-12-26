@@ -996,6 +996,17 @@ export class AppComponent implements OnInit, OnDestroy {
     return [...this.matesOf(agents, lead).filter((s) => open.has(s.id)), ...reviewsOf(agents, lead.id)];
   }
 
+  /** Subagents working for this tab: the number on its icon. */
+  protected workingCount(a: AgentDto): number {
+    return a.kind === 'acp' ? this.subNames.working(a.id) : chipState(a).running;
+  }
+
+  /** The tab's status in words, with its working subagents. */
+  protected tabStatusText(a: AgentDto): string {
+    const n = this.workingCount(a);
+    return this.statusText(a) + (n ? `, ${n} agent${n === 1 ? '' : 's'} working` : '');
+  }
+
   private matesOf(agents: AgentDto[], lead: AgentDto): AgentDto[] {
     const mates = new Set((this.acpSubs()[lead.id] ?? []).filter((s) => s.teammate).map((s) => s.id));
     return subsOf(agents, lead.id).filter((s) => mates.has(s.id));
