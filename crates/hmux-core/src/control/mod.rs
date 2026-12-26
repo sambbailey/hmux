@@ -265,6 +265,9 @@ impl Question {
     }
 }
 
+/// The lines tmux printed in answer to one command.
+type Reply = Vec<Vec<u8>>;
+
 struct Driver<D, B> {
     commands: Arc<Mutex<Commands>>,
     on_data: D,
@@ -283,7 +286,7 @@ struct Driver<D, B> {
     paused: Option<String>,
     /// The window has this viewer's size (another viewer may have set its own).
     fits: bool,
-    collecting: Option<(Question, u64, Vec<Vec<Vec<u8>>>)>,
+    collecting: Option<(Question, u64, Vec<Reply>)>,
     /// Lines of history at the last capture.
     history: Option<i64>,
     /// The last captured screen, to see whether it changes.

@@ -739,6 +739,9 @@ impl PaneEntry {
     }
 }
 
+/// A terminal's text and background colours, as RGB.
+type PaneColors = ([u8; 3], [u8; 3]);
+
 pub struct AppState {
     pub core: Arc<CoreState>,
     pub tmux: Tmux,
@@ -747,7 +750,7 @@ pub struct AppState {
     next_gen: AtomicU64,
     /// Terminal colours (text, background) last told per agent, for the next
     /// native attach: a client that reconnects does not repeat them.
-    colors: Mutex<HashMap<String, ([u8; 3], [u8; 3])>>,
+    colors: Mutex<HashMap<String, PaneColors>>,
     /// Claude (ACP) tabs' adapters; set once at app setup.
     pub acp: std::sync::OnceLock<crate::acp_runtime::AcpRuntime>,
 }
