@@ -411,13 +411,17 @@ impl Tmux {
         if !panes.iter().any(|p| p.id == pane) {
             bail!("pane {pane} is not in session {session}");
         }
-        if panes.iter().any(|p| p.zoomed) {
-            self.raw(&["resize-pane", "-Z", "-t", pane])?;
-        }
-        self.raw(&["select-pane", "-t", pane])?;
+        // One call, and each toggle only when needed: the tab's own control
+        // client zooms too, and a toggle after that would undo it.
+        let toggle = format!("resize-pane -Z -t '{pane}'");
+        let zoomed = "#{window_zoomed_flag}";
+        let unzoom = ["if-shell", "-F", "-t", pane, zoomed, &toggle, ";"];
+        let select = ["select-pane", "-t", pane];
+        let mut args = [&unzoom[..], &select[..]].concat();
         if zoom && panes.len() > 1 {
-            self.raw(&["resize-pane", "-Z", "-t", pane])?;
+            args.extend([";", "if-shell", "-F", "-t", pane, zoomed, "", &toggle]);
         }
+        self.raw(&args)?;
         Ok(())
     }
 

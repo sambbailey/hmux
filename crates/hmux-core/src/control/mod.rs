@@ -456,6 +456,10 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
         if s.panes > 1 && !s.zoomed && !self.zoom_tried {
             return self.zoom(&s.pane);
         }
+        if s.zoomed {
+            // It worked: a later unzoom may be undone again.
+            self.zoom_tried = false;
+        }
         self.out.clear();
         self.out.extend_from_slice(&s.bytes);
         self.titles = TitleFilter::default();
@@ -489,7 +493,6 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
         } else if panes.is_some_and(|n| n != "1") && zoomed == Some("0") && !self.zoom_tried {
             self.zoom(pane);
         } else if zoomed == Some("1") {
-            // It worked: a later unzoom may be undone again.
             self.zoom_tried = false;
         }
     }
