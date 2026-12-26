@@ -451,18 +451,12 @@ export class ChatDrafts {
     .q-icon:focus-visible, .q-btn:focus-visible, .q-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
     .foot { display: flex; align-items: center; gap: 12px; min-height: 26px; padding: 0 2px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); user-select: none; -webkit-user-select: none; }
     .f-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .f-status:empty { display: none; }
     .f-status.live { color: var(--text-2); }
     .f-hint { margin-left: auto; flex: none; }
     button { font: inherit; cursor: default; }
-    .primary, .secondary { min-height: 28px; padding: 0 12px; border-radius: 8px; font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; transition: background-color 120ms var(--ease), border-color 120ms var(--ease); }
-    .primary { border: none; background: var(--primary-bg); color: var(--primary-fg); }
-    .primary:hover { background: var(--primary-hover); }
-    .primary:active { background: var(--primary-active); }
-    .secondary { border: 1px solid var(--border); background: transparent; color: var(--text); }
-    .secondary:hover { background: var(--hover); border-color: var(--field-border); }
-    .secondary:active { background: var(--selected); }
-    .secondary.reject { color: var(--text-2); }
-    .primary:focus-visible, .secondary:focus-visible, .send:focus-visible, .stop:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    /* The buttons' rules (.primary, .secondary) live in styles.css: subagent cards use them too. */
+    .send:focus-visible, .stop:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
     @media (prefers-reduced-motion: reduce) { .welcome, .permission, .notice { animation: none; } }
   `,

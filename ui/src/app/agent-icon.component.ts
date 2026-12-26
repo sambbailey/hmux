@@ -80,7 +80,7 @@ import { TERMINAL_ICON } from './terminal-icon';
     .dot[data-dot='limited'] { width: 7px; height: 7px; background: var(--icon-cut, var(--pane-bg)); border: 1.5px solid var(--text-3); }
     /* How many subagents work for this tab; the tab's own ! takes its place. */
     .count {
-      position: absolute; left: 11px; top: -9px; min-width: 7px; padding: 0 2px; overflow: hidden; border-radius: 4px;
+      position: absolute; left: 8px; top: -7px; min-width: 7px; padding: 0 2px; overflow: hidden; border-radius: 4px;
       background: var(--icon-cut, var(--pane-bg)); color: var(--text); font-family: var(--font-mono);
       font-size: calc(11px * var(--text-scale, 1)); line-height: 13px; text-align: center; font-variant-numeric: tabular-nums;
     }

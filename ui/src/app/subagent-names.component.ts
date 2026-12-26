@@ -7,6 +7,8 @@ const HOVER_MS = 120;
 /** Between names; must match `gap` below. */
 const GAP = 14;
 const MORE_W = 34;
+/** A longer name is cut with "…"; must match `max-width` of `.sn`. */
+const MAX_W = 200;
 const WORDS: Record<SubState, string> = { working: 'working', needs_you: 'needs you', done: 'finished', failed: 'stopped' };
 
 /**
@@ -27,6 +29,12 @@ export function fit(widths: number[], room: number, moreWidth: number, keep: boo
     left -= w;
     return true;
   });
+}
+
+/** The width a name wants, also while it is drawn shorter. */
+export function naturalWidth(button: HTMLElement): number {
+  const text = button.querySelector('.t');
+  return Math.min(MAX_W, button.offsetWidth + (text ? text.scrollWidth - text.clientWidth : 0));
 }
 
 /**
@@ -105,7 +113,8 @@ export function fit(widths: number[], room: number, moreWidth: number, keep: boo
   styles: `
     :host { position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 14px; }
     button { font: inherit; border: 0; background: none; cursor: default; }
-    .sn { flex: none; display: flex; align-items: center; gap: 6px; max-width: 200px; padding: 2px 0; color: var(--text-3); transition: color 120ms var(--ease); }
+    /* Names shorten only when even the always-drawn ones have no room. */
+    .sn { flex: 0 1 auto; min-width: 28px; display: flex; align-items: center; gap: 6px; max-width: 200px; padding: 2px 0; color: var(--text-3); transition: color 120ms var(--ease); }
     .sn:hover, .sn:focus-visible, .sn.on { color: var(--text); }
     .sn:focus-visible, .sn-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
     /* Left out, but still laid out so it can be measured. */
@@ -224,7 +233,7 @@ export class SubagentNamesComponent {
     const room = this.host.clientWidth;
     // Not laid out (a hidden pane): keep what was there.
     if (!room) return;
-    const widths = this.buttons().map((b) => b.nativeElement.offsetWidth + GAP);
+    const widths = this.buttons().map((b) => naturalWidth(b.nativeElement) + GAP);
     const drawn = fit(widths, room + GAP, MORE_W, names.map((s) => s.state === 'needs_you' || s.id === this.shown()));
     const out = names.filter((_, i) => drawn[i] === false).map((s) => s.id);
     const now = this.out();

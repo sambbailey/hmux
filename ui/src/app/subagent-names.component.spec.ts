@@ -1,8 +1,24 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { SubagentNamesComponent, fit } from './subagent-names.component';
+import { SubagentNamesComponent, fit, naturalWidth } from './subagent-names.component';
 import type { SubName, SubState } from './subagent-names.service';
 
 const n = (id: string, state: SubState = 'working', name = id): SubName => ({ id, name, state, tab: { type: 'running' } });
+
+describe('naturalWidth', () => {
+  const button = (drawn: number, text: number, textDrawn: number) => {
+    const b = document.createElement('button');
+    b.innerHTML = '<span class="t"></span>';
+    Object.defineProperty(b, 'offsetWidth', { value: drawn });
+    Object.defineProperty(b.firstChild!, 'scrollWidth', { value: text });
+    Object.defineProperty(b.firstChild!, 'clientWidth', { value: textDrawn });
+    return b;
+  };
+  it('counts what a shortened name would take, up to its widest', () => {
+    expect(naturalWidth(button(120, 100, 100))).toBe(120);
+    expect(naturalWidth(button(60, 100, 40))).toBe(120);
+    expect(naturalWidth(button(200, 400, 180))).toBe(200);
+  });
+});
 
 describe('fit', () => {
   it('draws all when there is room', () => expect(fit([50, 50], 100, 20, [false, false])).toEqual([true, true]));
