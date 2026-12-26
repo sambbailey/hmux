@@ -4418,6 +4418,7 @@ describe('Claude tab subagents', () => {
     agent: { id, name, status: 'running', kind: 'acp', parentId: 'c1' },
     ...over,
   });
+  const member = (id: string, name: string, over: Record<string, unknown> = {}) => sub(id, name, { teammate: true, ended: false, worktreeBranch: null, ...over });
   const withSub: StateDto = {
     workspaces: [
       { groups: [],
@@ -4443,11 +4444,80 @@ describe('Claude tab subagents', () => {
     return { f, h };
   }
 
-  it('a subagent is a tab right after its lead, not a tab of its own', async () => {
-    const { f } = await open();
-    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
-    expect(rows(f)[1].classList.contains('sub')).toBe(true);
-    expect(f.nativeElement.querySelectorAll('.chrome .grp')).toHaveLength(2);
+  describe('a plain subagent', () => {
+    const toast = (over: Record<string, unknown> = {}) => ({ agentId: 's1', title: 'Claude', body: 'tests needs permission', kind: 'needs-you', sound: false, ...over });
+    const unread = () => TestBed.inject(NotificationCenter).items().filter((n) => !n.read);
+    beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
+
+    it('has no tab and no chip, working or finished', async () => {
+      for (const over of [{}, { running: false, ownerTouched: true, state: { type: 'ready' } }]) {
+        TestBed.resetTestingModule();
+        const { f } = await open(withSub, [sub('s1', 'tests', over)]);
+        expect(names(f)).toEqual(['Claude', 'agent 2']);
+        expect((f.nativeElement as HTMLElement).querySelector('.sub-chip, .grp.tray')).toBeNull();
+        f.destroy();
+      }
+    });
+
+    it('a banner about it opens its lead', async () => {
+      const { f, h } = await open();
+      f.componentInstance.select('a2');
+      await settle(f);
+      h['focus']({ agentId: 's1' });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('c1');
+    });
+
+    it('a remembered selection of it moves to its lead', async () => {
+      const { f, h } = await open();
+      f.componentInstance.select('s1');
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('c1');
+    });
+
+    it('its alert is listed under the lead, and read once the lead is viewed', async () => {
+      const { f, h } = await open();
+      f.componentInstance.select('a2');
+      await settle(f);
+      h['toast'](toast());
+      await settle(f);
+      expect(unread().map((n) => n.agentId)).toEqual(['c1']);
+      expect(f.componentInstance.agentToasts()).toHaveLength(1);
+      f.componentInstance.pickAgent('c1');
+      await settle(f);
+      expect(unread()).toEqual([]);
+    });
+
+    it('no toast and nothing unread when the lead is already on screen', async () => {
+      const { f, h } = await open();
+      f.componentInstance.pickAgent('c1');
+      await settle(f);
+      h['toast'](toast());
+      await settle(f);
+      expect(f.componentInstance.agentToasts()).toEqual([]);
+      expect(unread()).toEqual([]);
+      expect(TestBed.inject(NotificationCenter).items()).toHaveLength(1);
+    });
+
+    it('an alert raised while you were away stays unread', async () => {
+      const { f, h } = await open();
+      f.componentInstance.pickAgent('c1');
+      await settle(f);
+      h['toast'](toast({ toast: false }));
+      await settle(f);
+      expect(unread()).toHaveLength(1);
+    });
+
+    it('a toast still shows when settings cover the lead', async () => {
+      const { f, h } = await open();
+      f.componentInstance.pickAgent('c1');
+      f.componentInstance.settingsOpen.set(true);
+      await settle(f);
+      h['toast'](toast());
+      await settle(f);
+      expect(f.componentInstance.agentToasts()).toHaveLength(1);
+    });
   });
 
   describe('ticket reviewer tab', () => {
@@ -4502,8 +4572,8 @@ describe('Claude tab subagents', () => {
     });
   });
 
-  it('clicking it selects it and shows its own chat pane', async () => {
-    const { f } = await open();
+  it('clicking a teammate selects it and shows its own chat pane', async () => {
+    const { f } = await open(withSub, [member('s1', 'tests')]);
     rows(f)[1].click();
     await settle(f);
     expect(rows(f)[1].classList.contains('selected')).toBe(true);
@@ -4515,8 +4585,8 @@ describe('Claude tab subagents', () => {
     expect(f.nativeElement.querySelector('.sub-chip')).toBeNull();
   });
 
-  it('closing its tab stops it and leaves a chip; the chip reopens it', async () => {
-    const { f, h } = await open();
+  it("closing a teammate's tab stops it and leaves a chip; the chip reopens it", async () => {
+    const { f, h } = await open(withSub, [member('s1', 'tests')]);
     rows(f)[1].querySelector<HTMLButtonElement>('.close')!.click();
     await settle(f);
     expect(h.api.stopAgent).toHaveBeenCalledWith('s1');
@@ -4530,7 +4600,7 @@ describe('Claude tab subagents', () => {
     expect(rows(f)[1].classList.contains('selected')).toBe(true);
   });
 
-  it('a subagent the lead spawns while the app is open gets a tab', async () => {
+  it('a teammate the lead adds while the app is open gets a tab', async () => {
     const lead: StateDto = { workspaces: [{ ...withSub.workspaces[0], agents: [withSub.workspaces[0].agents[0]] }] };
     const subs: unknown[] = [];
     const h = setup(lead, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? subs : [])) });
@@ -4538,28 +4608,28 @@ describe('Claude tab subagents', () => {
     const f = await render();
     await settle(f);
     expect(names(f)).toEqual(['Claude']);
-    subs.push(sub('s9', 'docs', { agent: { id: 's9', name: 'docs', status: 'running', kind: 'acp', parentId: 'c1' } }));
+    subs.push(member('s9', 'docs', { agent: { id: 's9', name: 'docs', status: 'running', kind: 'acp', parentId: 'c1' } }));
     h['acpSubs']({ agentId: 'c1' });
     await settle(f);
     expect(names(f)).toEqual(['Claude', 'docs']);
   });
 
-  it('removing the lead takes its subagent tabs with it', async () => {
-    const { f, h } = await open();
+  it('removing the lead takes its teammate tabs with it', async () => {
+    const { f, h } = await open(withSub, [member('s1', 'tests')]);
     h['removed']({ agentId: 'c1' });
     await settle(f);
     expect(names(f)).toEqual(['agent 2']);
   });
 
-  it('right-click → Remove on a subagent tab deletes just that subagent', async () => {
-    const { f, h } = await open();
+  it('right-click → Remove on a teammate tab deletes just that teammate', async () => {
+    const { f, h } = await open(withSub, [member('s1', 'tests')]);
     await openMenu(f, 1, 'remove');
     expect(h.api.removeAgent).toHaveBeenCalledWith('s1');
     expect(h.api.removeAgent).toHaveBeenCalledTimes(1);
   });
 
-  it('a closed subagent (a chip) can be removed too, and the chip goes with it', async () => {
-    const { f, h } = await open();
+  it('a closed teammate (a chip) can be removed too, and the chip goes with it', async () => {
+    const { f, h } = await open(withSub, [member('s1', 'tests')]);
     rows(f)[1].querySelector<HTMLButtonElement>('.close')!.click();
     await settle(f);
     const chip = (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.sub-chip')!;
@@ -4571,78 +4641,6 @@ describe('Claude tab subagents', () => {
     h['removed']({ agentId: 's1' });
     await settle(f);
     expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')).toBeNull();
-  });
-
-  it('a subagent that finishes while you are elsewhere tidies itself into a chip', async () => {
-    const subs: unknown[] = [sub('s1', 'tests')];
-    const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
-    stubChat();
-    const f = await render();
-    await settle(f);
-    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
-    subs[0] = sub('s1', 'tests', { running: false, state: { type: 'ready' } });
-    h['acpSubs']({ agentId: 'c1' });
-    await settle(f);
-    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']); // finished: a grace to click in first
-    subs[0] = sub('s1', 'tests', { running: false, state: { type: 'not_started' } });
-    h['acpSubs']({ agentId: 'c1' });
-    await settle(f);
-    expect(h.api.stopAgent).not.toHaveBeenCalled(); // hmux already stopped it
-    expect(names(f)).toEqual(['Claude', 'agent 2']);
-    expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')!.textContent).toContain('tests');
-  });
-
-  it('a subagent you reopened from its chip tidies back into a chip once hmux stops it', async () => {
-    const subs: unknown[] = [sub('s1', 'tests', { running: false, state: { type: 'not_started' } })];
-    const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
-    stubChat();
-    const f = await render();
-    await settle(f);
-    (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.sub-chip')!.click();
-    await settle(f);
-    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
-    subs[0] = sub('s1', 'tests', { running: false, state: { type: 'ready' } });
-    h['acpSubs']({ agentId: 'c1' });
-    await settle(f);
-    rows(f)[0].click(); // look away
-    await settle(f);
-    subs[0] = sub('s1', 'tests', { running: false, state: { type: 'not_started' } });
-    h['acpSubs']({ agentId: 'c1' });
-    await settle(f);
-    expect(names(f)).toEqual(['Claude', 'agent 2']);
-  });
-
-  it('a subagent you typed to stays open when it finishes', async () => {
-    const subs: unknown[] = [sub('s1', 'tests')];
-    const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
-    stubChat();
-    const f = await render();
-    await settle(f);
-    subs[0] = sub('s1', 'tests', { running: false, ownerTouched: true, state: { type: 'ready' } });
-    h['acpSubs']({ agentId: 'c1' });
-    await settle(f);
-    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
-  });
-
-  it('but not while you are looking at it', async () => {
-    const subs: unknown[] = [sub('s1', 'tests')];
-    const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
-    stubChat();
-    const f = await render();
-    await settle(f);
-    rows(f)[1].click();
-    await settle(f);
-    subs[0] = sub('s1', 'tests', { running: false, state: { type: 'ready' } });
-    h['acpSubs']({ agentId: 'c1' });
-    await settle(f);
-    expect(h.api.stopAgent).not.toHaveBeenCalled();
-    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
-  });
-
-  it('after a relaunch finished subagents are chips, not a strip full of tabs', async () => {
-    const { f } = await open(withSub, [sub('s1', 'tests', { running: false, state: { type: 'not_started' } })]);
-    expect(names(f)).toEqual(['Claude', 'agent 2']);
-    expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')!.textContent).toContain('tests');
   });
 
   describe('teammates', () => {
@@ -4713,8 +4711,8 @@ describe('Claude tab subagents', () => {
     });
   });
 
-  it('⌘2 skips subagent tabs: it is the second top-level tab', async () => {
-    const { f } = await open();
+  it('⌘2 skips teammate tabs: it is the second top-level tab', async () => {
+    const { f } = await open(withSub, [member('s1', 'tests')]);
     document.body.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit2', metaKey: true, bubbles: true, cancelable: true }));
     await settle(f);
     expect(f.componentInstance.selectedId()).toBe('a2');
@@ -4936,13 +4934,14 @@ describe('split groups', () => {
       return s;
     };
 
-    it('selecting a subagent keeps the group, same cell count, child shown in its lead\'s cell', async () => {
+    it('selecting a teammate keeps the group, same cell count, child shown in its lead\'s cell', async () => {
       setup(withKid());
       const f = await render();
       const el = f.nativeElement as HTMLElement;
       f.componentInstance.pickAgent('a1');
       await settle(f);
       const before = cellEls(f).length;
+      f.componentInstance['acpSubs'].set({ a1: [{ id: 'kid', name: 'kid', teammate: true } as any] });
       f.componentInstance.pickAgent('kid');
       await settle(f);
       expect(el.querySelector('hmx-group-view')).toBeTruthy();

@@ -18,7 +18,7 @@ import { RemotesService } from './remotes.service';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
-import { AcpSubagentDto, AgentDto, AgentKind, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitPaneComponent } from './git/git-pane.component';
@@ -47,7 +47,7 @@ import { AgentKindListComponent } from './agent-kind-list.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
 import { chipState, subagentTitle } from './subagent-chips';
-import { chipsFor, isTeammateTab, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
+import { chipsFor, isTeammateTab, landing, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
 import { SubagentNames } from './subagent-names.service';
 import { BgTasks } from './bg-tasks';
 import { PaneLoading } from './pane-loading.service';
@@ -607,7 +607,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
       this.api.onPaneRestarted((e) => this.remountPane(e.agentId)),
-      this.api.onAgentToast((e) => this.toasts.add(e)),
+      this.api.onAgentToast((e) => this.onAgentToast(e)),
       this.api.onOpenTicket((e) => this.openTicket(e.workspaceId, e.ticketId)),
       this.api.onAgentRemoved((e) => this.dropAgent(e.agentId)),
       this.api.onAgentUpdated((e) => this.store.patchAgent(e.agentId, { name: e.name })),
@@ -667,6 +667,20 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private showToast(text: string): void {
     this.toasts.show(text);
+  }
+
+  /** An alert about a plain subagent belongs to its lead, whose chat holds its card. */
+  private onAgentToast(e: AgentToastEvent): void {
+    const agentId = e.agentId && this.landingOf(e.agentId);
+    if (!agentId || agentId === e.agentId) {
+      this.toasts.add(e);
+      return;
+    }
+    const covered = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null;
+    // Its card is already in view: keep a record, but don't point at it.
+    const seen = e.toast !== false && !covered && this.selectedId() === agentId;
+    this.toasts.add({ ...e, agentId, ...(seen ? { toast: false } : {}) });
+    if (seen) this.notifications.markAgentRead(agentId);
   }
 
   /** A toast was clicked: go to what it is about. */
@@ -944,7 +958,8 @@ export class AppComponent implements OnInit, OnDestroy {
     if (grew || target !== focused) this.showPane(leadId, target, true);
   }
 
-  pickAgent(id: string): void {
+  pickAgent(picked: string): void {
+    const id = this.landingOf(picked);
     this.hideTicketTab();
     this.settingsOpen.set(false);
     this.boardOpen.set(false);
@@ -952,26 +967,38 @@ export class AppComponent implements OnInit, OnDestroy {
     this.filesView.hide();
     this.closeSub();
     this.bg.open.set(null);
-    // A banner or chip can point at a subagent whose tab was closed.
+    // A banner or chip can point at a teammate whose tab was closed.
     if (this.store.workspaceOf(id)?.agents.find((a) => a.id === id)?.parentId) this.openSubTabIds.update((s) => new Set(s).add(id));
     this.select(id);
   }
 
+  /** Plain subagents have no tab: selecting one lands on its lead. */
+  private landingOf(id: string): string {
+    const agents = this.store.workspaceOf(id)?.agents ?? [];
+    const lead = agents.find((a) => a.id === id)?.parentId;
+    return landing(id, agents, lead ? (this.acpSubs()[lead] ?? []) : []);
+  }
+
   /** hmux-owned subagents of each Claude tab, as the backend last listed them. */
   protected readonly acpSubs = signal<Record<string, AcpSubagentDto[]>>({});
-  /** Subagents whose tab is open (a closed one is a chip). */
+  /** Teammates whose tab is open (a closed one is a chip). */
   private readonly openSubTabIds = signal<ReadonlySet<string>>(new Set());
   private readonly seenSubs = new Set<string>();
   private readonly subNames = inject(SubagentNames);
   protected readonly top = topLevel;
 
   protected hasSubTabs(agents: AgentDto[], lead: AgentDto): boolean {
-    return subsOf(agents, lead.id).length > 0 || reviewsOf(agents, lead.id).length > 0;
+    return this.matesOf(agents, lead).length > 0 || reviewsOf(agents, lead.id).length > 0;
   }
 
   protected openSubTabs(agents: AgentDto[], lead: AgentDto): AgentDto[] {
     const open = this.openSubTabIds();
-    return [...subsOf(agents, lead.id).filter((s) => open.has(s.id)), ...reviewsOf(agents, lead.id)];
+    return [...this.matesOf(agents, lead).filter((s) => open.has(s.id)), ...reviewsOf(agents, lead.id)];
+  }
+
+  private matesOf(agents: AgentDto[], lead: AgentDto): AgentDto[] {
+    const mates = new Set((this.acpSubs()[lead.id] ?? []).filter((s) => s.teammate).map((s) => s.id));
+    return subsOf(agents, lead.id).filter((s) => mates.has(s.id));
   }
 
   /** The lead has a teammate (its Tasks button shows). */
@@ -994,10 +1021,10 @@ export class AppComponent implements OnInit, OnDestroy {
   protected subChips(lead: AgentDto) {
     // A subagent removed since the last listing has no agent here any more.
     const here = new Set((this.store.workspaceOf(lead.id)?.agents ?? []).map((a) => a.id));
-    return chipsFor((this.acpSubs()[lead.id] ?? []).filter((s) => here.has(s.id)), this.openSubTabIds());
+    return chipsFor((this.acpSubs()[lead.id] ?? []).filter((s) => s.teammate && here.has(s.id)), this.openSubTabIds());
   }
 
-  /** Right-click on a closed subagent's chip: the agent menu (Remove). */
+  /** Right-click on a closed teammate's chip: the agent menu (Remove). */
   protected openSubChipMenu(ev: MouseEvent, id: string): void {
     const agent = this.store.workspaceOf(id)?.agents.find((a) => a.id === id);
     if (agent) this.openMenu(ev, agent);
@@ -1007,14 +1034,14 @@ export class AppComponent implements OnInit, OnDestroy {
     return a.parentId ? (this.store.workspaceOf(a.id)?.agents.find((x) => x.id === a.parentId)?.name ?? null) : null;
   }
 
-  /** Close a subagent's tab: stop its process, keep its conversation, leave a chip. */
-  protected closeSubTab(s: AgentDto, stop = true): void {
+  /** Close a teammate's tab: stop its process, keep its conversation, leave a chip. */
+  protected closeSubTab(s: AgentDto): void {
     this.openSubTabIds.update((o) => {
       const n = new Set(o);
       n.delete(s.id);
       return n;
     });
-    if (stop) void this.api.stopAgent(s.id).catch(() => {});
+    void this.api.stopAgent(s.id).catch(() => {});
     if (this.selectedId() === s.id && s.parentId) this.pickAgent(s.parentId);
   }
 
@@ -1022,7 +1049,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.pickAgent(id);
   }
 
-  /** Ask for a Claude tab's subagents; add new ones as tabs, drop vanished ones. */
+  /** Ask for a Claude tab's subagents; open new teammates as tabs, drop vanished ones. */
   private async refreshSubs(leadId: string): Promise<void> {
     let subs: AcpSubagentDto[];
     try {
@@ -1034,17 +1061,6 @@ export class AppComponent implements OnInit, OnDestroy {
     const before = this.acpSubs()[leadId] ?? [];
     this.acpSubs.update((m) => ({ ...m, [leadId]: subs }));
     this.subNames.update(leadId, subs);
-    // Like Claude Code's subagents, a finished one ends: once hmux stops its process (a short
-    // grace after it finishes, or after you look away from it) its tab tidies into a chip,
-    // conversation kept.
-    for (const s of subs) {
-      const prev = before.find((b) => b.id === s.id);
-      const wasUp = !!prev && prev.state.type !== 'not_started';
-      if (!s.teammate && wasUp && s.state.type === 'not_started' && !s.ownerTouched && this.selectedId() !== s.id && this.openSubTabIds().has(s.id)) {
-        // hmux already stopped its process; only the tab becomes a chip.
-        this.closeSubTab(s.agent, false);
-      }
-    }
     const ws = this.store.workspaceOf(leadId);
     if (!ws) return;
     const known = new Set(ws.agents.map((a) => a.id));
@@ -1052,17 +1068,17 @@ export class AppComponent implements OnInit, OnDestroy {
     if (fresh.length) {
       this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, agents: [...w.agents, ...fresh] } : w)));
     }
-    const fresh2 = subs.filter((s) => !this.seenSubs.has(s.id));
-    fresh2.forEach((s) => this.seenSubs.add(s.id));
-    // Only subagents that are working (or waiting for you) open as tabs. After a relaunch the
-    // finished ones are chips, so the strip doesn't fill with every subagent ever spawned.
-    const toOpen = fresh2.filter((s) => isTeammateTab(s) || s.running || s.needsYou || s.ownerTouched).map((s) => s.id);
+    // Only teammates are tabs; plain subagents are names in the lead's chat (SubagentNames).
+    const toOpen = subs.filter((s) => isTeammateTab(s) && !this.seenSubs.has(s.id)).map((s) => s.id);
+    for (const s of subs) this.seenSubs.add(s.id);
     // A teammate that ended is a chip; one that starts again is a tab again.
     // Only the moment it ends: one the owner then opened from its chip stays open.
     const ended = subs.filter((s) => s.teammate && s.ended && before.some((b) => b.id === s.id && !b.ended)).map((s) => s.id);
     const back = subs.filter((s) => isTeammateTab(s) && !this.openSubTabIds().has(s.id) && before.some((b) => b.id === s.id && b.ended)).map((s) => s.id);
     toOpen.push(...back);
     for (const id of ended) if (this.selectedId() === id) this.pickAgent(leadId);
+    // A selection remembered from before plain subagents lost their tabs.
+    if (subs.some((s) => !s.teammate && s.id === this.selectedId())) this.select(leadId);
     if (toOpen.length || ended.length) {
       this.openSubTabIds.update((o) => {
         const n = new Set([...o, ...toOpen]);
@@ -1903,7 +1919,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** Banner click or tray: show the agent, switching workspace if needed. */
-  focusAgent(agentId: string): void {
+  focusAgent(target: string): void {
+    const agentId = this.landingOf(target);
     const ws = this.store.workspaceOf(agentId);
     if (!ws) {
       this.pendingFocus = agentId;

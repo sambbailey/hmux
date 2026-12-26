@@ -32,6 +32,17 @@ export function orderTabs(agents: AgentDto[]): AgentDto[] {
   return topLevel(agents).flatMap((a) => [a, ...subsOf(agents, a.id), ...reviewsOf(agents, a.id)]);
 }
 
+/**
+ * Where selecting `id` lands. A plain subagent has no tab: it goes to its
+ * lead, and so does one not listed yet (it may be one). Teammates, reviewers
+ * and a subagent whose lead is gone stay as they are.
+ */
+export function landing(id: string, agents: AgentDto[], subs: AcpSubagentDto[]): string {
+  const lead = agents.find((a) => a.id === id)?.parentId;
+  if (!lead || !agents.some((a) => a.id === lead)) return id;
+  return subs.find((s) => s.id === id)?.teammate ? id : lead;
+}
+
 /** Tab dot colours for team members, by position. */
 const MEMBER_COLORS = ['#e5a04b', '#5aa9e6', '#7bc47f', '#c586e0', '#e5707a', '#4fc4c4'];
 
