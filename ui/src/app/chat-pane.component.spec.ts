@@ -1712,4 +1712,12 @@ describe('ChatPaneComponent subagent names', () => {
     await flush(f);
     expect(labels(el)).toEqual(['docs, working']);
   });
+
+  it("a subagent's permission shows above the message box and answers the subagent", async () => {
+    const { el, api } = await open({ type: 'running' }, [
+      dto('s1', 'tests', { running: false, needsYou: true, state: { type: 'permission', request_id: 'r1', title: 'Run ls', options: [{ id: 'ok', label: 'Allow', kind: 'allow_once' }] } }),
+    ]);
+    q(el, '.composer hmx-subagent-cards .p-actions button')!.click();
+    expect(api.acpPermission.mock.calls).toEqual([['s1', 'r1', 'ok']]);
+  });
 });

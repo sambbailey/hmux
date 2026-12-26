@@ -32,6 +32,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 import { TasksToggleComponent } from './team-tasks.component';
 import { CommandMenuComponent } from './command-menu.component';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
+import { SubagentCardsComponent } from './subagent-cards.component';
 import { SubagentNamesComponent } from './subagent-names.component';
 import { SubagentNames } from './subagent-names.service';
 import { VERBS, formatElapsed } from './transcript-status';
@@ -80,7 +81,7 @@ export class ChatDrafts {
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '(window:focus)': 'checkCursorLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, BoardConfirmCardComponent, NeedsYouComponent],
+  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, BoardConfirmCardComponent, NeedsYouComponent],
   template: `
     @if (hasTeammates()) {
       <hmx-tasks-toggle [agentId]="agent().id" />
@@ -150,6 +151,9 @@ export class ChatDrafts {
         <div class="slash">
           <hmx-command-menu #menu [sections]="slashSections()" ariaLabel="Commands" listId="hmx-slash-list" (picked)="onPick($event)" (closed)="slashDismissed.set(true)" />
         </div>
+      }
+      @if (subNames().length) {
+        <hmx-subagent-cards [names]="subNames()" />
       }
       @for (c of confirms(); track c.id) {
         <hmx-board-confirm-card [confirm]="c" [error]="confirmErrors()[c.id] ?? null" (decide)="decideConfirm(c.id, $event)" />
