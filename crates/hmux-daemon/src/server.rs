@@ -143,6 +143,10 @@ impl PtyOut for StreamOut {
     fn send(&self, bytes: &[u8]) {
         self.out.push(Out::Binary(pty_frame(self.stream, bytes)));
     }
+
+    fn backlog(&self) -> usize {
+        self.out.backlog()
+    }
 }
 
 fn send_frame(ws: &mut WebSocket<TcpStream>, f: &ServerFrame) -> Result<(), tungstenite::Error> {
@@ -208,7 +212,11 @@ fn run(
         loop {
             match rx.try_recv() {
                 Ok(Out::Frame(f)) => send_frame(ws, &f)?,
-                Ok(Out::Binary(b)) => ws.send(Message::Binary(b.into()))?,
+                Ok(Out::Binary(b)) => {
+                    let n = b.len();
+                    ws.send(Message::Binary(b.into()))?;
+                    out.sent(n);
+                }
                 Ok(Out::Close) => {
                     let _ = ws.close(None);
                     return Ok(());
@@ -321,6 +329,7 @@ fn act(
             agent_id,
             cols,
             rows,
+            native,
         } => {
             let sink = Arc::new(StreamOut {
                 stream: id,
@@ -334,26 +343,30 @@ fn act(
                     agent_id: agent_id.clone(),
                     cols,
                     rows,
-                    native: false,
+                    native,
                 },
                 sink,
             ) {
                 Ok(at) => {
                     let generation = at.gen;
                     ptys.insert(id, (key, generation));
-                    out.push(Out::Frame(ServerFrame::PtyOpened { id, generation }));
+                    out.push(Out::Frame(ServerFrame::PtyOpened {
+                        id,
+                        generation,
+                        native: at.native,
+                    }));
                 }
                 Err(m) => fail(out, None, "pty_failed", m),
             }
         }
-        ClientFrame::PtyInput { id, data } => match ptys.get(&id) {
+        ClientFrame::PtyInput { id, data, binary } => match ptys.get(&id) {
             Some((agent_id, _)) => {
                 if let Err(m) = api::write_pane(
                     host,
                     api::WritePaneArgs {
                         agent_id: agent_id.clone(),
                         data,
-                        binary: false,
+                        binary,
                     },
                 ) {
                     fail(out, None, "pty_failed", m);

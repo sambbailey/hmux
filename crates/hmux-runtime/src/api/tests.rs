@@ -774,6 +774,34 @@ fn a_native_pane_streams_raw_output_and_takes_colours() {
 }
 
 #[test]
+fn a_new_attach_keeps_the_colours_told_before() {
+    // A remote client reconnects without telling them again.
+    let h = host();
+    let ws = first_ws_id(&h);
+    let args = json!({"workspaceId": ws, "kind": "shell"});
+    let a = dispatch(&h, "create_agent", args).unwrap();
+    let id = a["id"].as_str().unwrap().to_string();
+    let args = json!({"agentId": id, "fg": "#112233", "bg": "#fafbfc"});
+    dispatch(&h, "pane_colors", args).unwrap();
+    let out = Collect::default();
+    let args = AttachPaneArgs {
+        agent_id: id.clone(),
+        cols: 80,
+        rows: 24,
+        native: true,
+    };
+    attach_pane(&h, args, Arc::new(out.clone())).unwrap();
+    wait_for("snapshot", || !out.0.lock().unwrap().is_empty());
+    let ask = "stty raw -echo; printf '\\033]11;?\\033\\\\'; \
+               dd bs=1 count=24 2>/dev/null | tr -d '\\033' ; stty sane\r";
+    dispatch(&h, "write_pane", json!({"agentId": id, "data": ask})).unwrap();
+    wait_for("the reply", || {
+        String::from_utf8_lossy(&out.0.lock().unwrap()).contains("rgb:fafa/fbfb/fcfc")
+    });
+    h.state().detach_all();
+}
+
+#[test]
 fn binary_input_is_one_byte_per_character() {
     // Old-style mouse reports: a column past 95 is a byte above 0x7f.
     assert_eq!(

@@ -254,10 +254,12 @@ fn a_terminal_streams_output_and_takes_input() {
         agent_id: agent_id.clone(),
         cols: 80,
         rows: 24,
+        native: false,
     });
     c.send(ClientFrame::PtyInput {
         id: 5,
         data: "echo hmux-$((20+22))\n".into(),
+        binary: false,
     });
     let mut seen = Vec::new();
     let mut opened = false;
@@ -374,6 +376,7 @@ fn two_clients_on_one_agent_both_get_its_terminal_output() {
             agent_id: agent_id.clone(),
             cols: 80,
             rows: 24,
+            native: false,
         });
     }
     // Wait until both are attached before typing.
@@ -398,6 +401,7 @@ fn two_clients_on_one_agent_both_get_its_terminal_output() {
     a.send(ClientFrame::PtyInput {
         id: 1,
         data: "echo shared-$((40+2))\n".into(),
+        binary: false,
     });
     for (name, c) in [("a", &mut a), ("b", &mut b)] {
         let mut seen = Vec::new();
@@ -490,4 +494,50 @@ fn only_so_many_unauthenticated_connections_are_held() {
     std::thread::sleep(Duration::from_millis(500));
     let mut c = Client::connect(f.handle.addr());
     c.hello(); // slots free again
+}
+
+#[test]
+fn opened_reports_the_mode() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    let ServerFrame::Result { ok: ws, .. } = c.call(1, "get_state", json!({})) else {
+        panic!()
+    };
+    let ws = ws["workspaces"][0]["id"].as_str().unwrap().to_string();
+    let args = json!({"workspaceId": ws, "kind": "shell"});
+    let ServerFrame::Result { ok: agent, .. } = c.call(2, "create_agent", args) else {
+        panic!()
+    };
+    for (id, ask) in [(5, true), (6, false)] {
+        c.send(ClientFrame::PtyOpen {
+            id,
+            agent_id: agent["id"].as_str().unwrap().into(),
+            cols: 80,
+            rows: 24,
+            native: ask,
+        });
+        let (mut mode, mut first) = (None, None);
+        while mode.is_none() || first.is_none() {
+            match c.ws.read().unwrap() {
+                Message::Text(t) => {
+                    if let ServerFrame::PtyOpened {
+                        id: got, native, ..
+                    } = serde_json::from_str(&t).unwrap()
+                    {
+                        assert_eq!(got, id);
+                        mode = Some(native);
+                    }
+                }
+                Message::Binary(b) => {
+                    let (got, bytes) = split_pty_frame(&b).unwrap();
+                    if got == id && first.is_none() {
+                        first = Some(bytes.starts_with(b"\x1bc"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((mode, first), (Some(ask), Some(ask)));
+    }
 }

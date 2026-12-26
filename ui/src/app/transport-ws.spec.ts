@@ -156,8 +156,8 @@ describe('WsTransport', () => {
     const got: number[] = [];
     const p = t.openPty('a1', 80, 24, (b) => got.push(...b));
     const open = sock().frames().find((f) => f.type === 'pty_open');
-    expect(open).toEqual({ type: 'pty_open', id: expect.any(Number), agent_id: 'a1', cols: 80, rows: 24 });
-    sock().text({ type: 'pty_opened', id: open.id, generation: 7 });
+    expect(open).toEqual({ type: 'pty_open', id: expect.any(Number), agent_id: 'a1', cols: 80, rows: 24, native: true });
+    sock().text({ type: 'pty_opened', id: open.id, generation: 7, native: true });
     const h = await p;
     expect(h.gen).toBe(7);
     sock().bytes(open.id, 1, 2);
@@ -181,6 +181,38 @@ describe('WsTransport', () => {
       { type: 'pty_resize', id: open.id, cols: 100, rows: 30 },
       { type: 'pty_close', id: open.id },
     ]);
+  });
+
+  it('a_daemon_that_does_not_say_is_classic', async () => {
+    const t = make();
+    await ready(t);
+    const p = t.openPty('a1', 80, 24, () => {});
+    const open = sock().frames().find((f) => f.type === 'pty_open');
+    sock().text({ type: 'pty_opened', id: open.id, generation: 7 });
+    expect((await p).native).toBe(false);
+  });
+
+  it('asks_for_the_same_kind_again_after_a_reconnect', async () => {
+    const t = make();
+    await ready(t);
+    for (const native of [true, false]) {
+      const p = t.openPty('a1', 80, 24, () => {});
+      const open = sock().frames().filter((f) => f.type === 'pty_open').at(-1);
+      expect(open.native).toBe(true);
+      sock().text({ type: 'pty_opened', id: open.id, generation: 7, native });
+      const h = await p;
+      expect(h.native).toBe(native);
+      sock().drop();
+      vi.advanceTimersByTime(100);
+      sock().open();
+      sock().text(welcome);
+      await Promise.resolve();
+      expect(sock().frames().find((f) => f.type === 'pty_open' && f.id === open.id).native).toBe(native);
+      sock().text({ type: 'pty_opened', id: open.id, generation: 8, native });
+      await h.write('\xb0', true);
+      expect(sock().frames().at(-1)).toEqual({ type: 'pty_input', id: open.id, data: '\xb0', binary: true });
+      await h.close();
+    }
   });
 
   it('only a refused handshake is permanent: too_slow reconnects', async () => {

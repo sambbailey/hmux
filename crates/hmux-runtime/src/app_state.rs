@@ -745,6 +745,9 @@ pub struct AppState {
     /// Shared with each pane's exit callback so it can drop its own entry.
     pub ptys: Arc<Mutex<PaneMap>>,
     next_gen: AtomicU64,
+    /// Terminal colours (text, background) last told per agent, for the next
+    /// native attach: a client that reconnects does not repeat them.
+    colors: Mutex<HashMap<String, ([u8; 3], [u8; 3])>>,
     /// Claude (ACP) tabs' adapters; set once at app setup.
     pub acp: std::sync::OnceLock<crate::acp_runtime::AcpRuntime>,
 }
@@ -763,6 +766,7 @@ impl AppState {
             tmux,
             ptys: Arc::new(Mutex::new(HashMap::new())),
             next_gen: AtomicU64::new(1),
+            colors: Mutex::default(),
             acp: std::sync::OnceLock::new(),
         }
     }
@@ -832,7 +836,11 @@ impl AppState {
         let (cols, rows) = (cols.max(1), rows.max(1));
         let pty = match native {
             Some(backlog) => {
-                PaneConn::Native(control::spawn(argv, cols, rows, on_data, backlog, on_exit)?)
+                let c = control::spawn(argv, cols, rows, on_data, backlog, on_exit)?;
+                if let Some((fg, bg)) = lock(&self.colors).get(agent_id) {
+                    let _ = c.set_colors(*fg, *bg);
+                }
+                PaneConn::Native(c)
             }
             None => PaneConn::Classic(pty::spawn(argv, &[], cols, rows, on_data, on_exit)?),
         };
@@ -854,6 +862,7 @@ impl AppState {
     /// Tell every native attach of this agent the terminal's colours, so
     /// programs that ask see the theme.
     pub fn pane_colors(&self, agent_id: &str, fg: [u8; 3], bg: [u8; 3]) {
+        lock(&self.colors).insert(agent_id.to_string(), (fg, bg));
         for e in lock(&self.ptys).values().filter(|e| e.agent == agent_id) {
             if let PaneConn::Native(c) = &e.pty {
                 let _ = c.set_colors(fg, bg);
