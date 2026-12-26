@@ -76,12 +76,20 @@ Release build, JetBrains Mono, median of 3 rounds
 
 | | Classic | Native |
 | --- | --- | --- |
-| Key to screen, median (95th percentile) | 8 ms (34) | 7 ms (34) |
-| 17 MB file | 845 ms | 654 ms |
-| Longest stall during it | 47 ms | 42 ms |
-| Ctrl-C during a flood | 43 ms | 41 ms |
+| Key to screen, median (95th percentile) | 7 ms (34) | 5 ms (34) |
+| 17 MB file | 866 ms | 626 ms |
+| Longest stall during it | 39 ms | 50 ms |
+| Ctrl-C during a flood | 50 ms | 41 ms |
 
 All 6 runs of 9,000 lines arrived complete.
+
+Found in review and left as they are:
+
+- Two viewers of different sizes: the one typed in last sets the size, and the
+  other can look garbled until it is typed in or the first one closes.
+- Focus reporting and the cursor shape are lost when a tab is reopened, until
+  the program sets them again.
+- A 1 MB paste takes about 2 s, and other terminals wait for it.
 
 ## Design
 
