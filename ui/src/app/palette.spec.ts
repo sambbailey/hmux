@@ -25,7 +25,7 @@ describe('filterPalette', () => {
   const items = [
     item('act', 'Actions', 'New Terminal'),
     item('a1', 'Agents', 'sync-retry', 'Remux'),
-    item('p1', 'Projects', 'Remux', '~/dev/remux'),
+    item('p1', 'Workspaces', 'Remux', '~/dev/remux'),
     item('a2', 'Agents', 'release notes', 'Remux'),
   ];
 

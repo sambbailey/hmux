@@ -54,7 +54,15 @@ async function setup() {
     f.detectChanges();
     await f.whenStable();
   };
-  return { f, el, trigger, panel, rows, open, key, host: f.componentInstance };
+  const search = () => el.querySelector<HTMLInputElement>('.search')!;
+  const type = async (q: string) => {
+    search().value = q;
+    search().dispatchEvent(new Event('input', { bubbles: true }));
+    f.detectChanges();
+    await f.whenStable();
+  };
+  const names = () => rows().map((r) => r.querySelector('.name')!.textContent);
+  return { f, el, trigger, panel, rows, open, key, search, type, names, host: f.componentInstance };
 }
 
 describe('ProjectMenuComponent', () => {
@@ -100,7 +108,7 @@ describe('ProjectMenuComponent', () => {
     const { open, rows, panel, trigger } = await setup();
     await open();
     expect(trigger().getAttribute('aria-expanded')).toBe('true');
-    expect(panel()!.getAttribute('role')).toBe('listbox');
+    expect(panel()!.querySelector('[role=listbox]')!.getAttribute('aria-label')).toBe('Workspaces');
     expect(rows().map((r) => r.querySelector('.tile')!.textContent!.trim())).toEqual(['Re', 'Sc', 'Ce', 'Qu']);
     expect(rows()[0].querySelector('.path')!.textContent).toBe('~/dev/w1');
     expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘1', '⌥⌘2', '⌥⌘3', '⌥⌘4']);
@@ -149,8 +157,8 @@ describe('ProjectMenuComponent', () => {
     expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘5', '⌥⌘4', '⌥⌘3', '⌥⌘2', '⌥⌘1']);
     expect(rows()[0].querySelector('.status')!.textContent!.trim()).toBe('1 needs you');
     expect(rows()[1].querySelector('.status')!.textContent!.trim()).toBe('Done · 2m ago');
-    expect([...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.trim())).toEqual(['Active', 'Projects']);
-    expect(rows()[4].previousElementSibling!.textContent!.trim()).toBe('Projects');
+    expect([...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.trim())).toEqual(['Active', 'Workspaces']);
+    expect(rows()[4].previousElementSibling!.textContent!.trim()).toBe('Workspaces');
   });
 
   it('a tab that finished over an hour ago is quiet, not Active', async () => {
@@ -160,15 +168,15 @@ describe('ProjectMenuComponent', () => {
     f.detectChanges();
     await open();
     expect(rows().every((r) => !r.querySelector('.status'))).toBe(true);
-    expect([...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.trim())).toEqual(['Projects']);
+    expect([...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.trim())).toEqual(['Workspaces']);
   });
 
-  it('keeps one Projects heading when nothing is active', async () => {
+  it('keeps one Workspaces heading when nothing is active', async () => {
     const { f, el, open, host } = await setup();
     host.wss.set([ws('w1', 'A', []), ws('w2', 'B', ['idle'])]);
     f.detectChanges();
     await open();
-    expect([...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.trim())).toEqual(['Projects']);
+    expect([...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.trim())).toEqual(['Workspaces']);
   });
 
   it('click selects and closes', async () => {
@@ -180,14 +188,14 @@ describe('ProjectMenuComponent', () => {
     expect(panel()).toBeNull();
   });
 
-  it('arrows move, Enter picks, wrapping through "Add project…"', async () => {
+  it('arrows move, Enter picks, wrapping through "Add workspace…"', async () => {
     const { open, key, rows, el, host } = await setup();
     await open();
     await key('ArrowDown');
     expect(rows()[1].classList).toContain('active');
     await key('ArrowUp');
     expect(rows()[0].classList).toContain('active');
-    await key('ArrowUp'); // wraps to "Add project…"
+    await key('ArrowUp'); // wraps to "Add workspace…"
     expect(el.querySelector('.row.add')!.classList).toContain('active');
     await key('Enter');
     expect(host.adds).toBe(1);
@@ -200,7 +208,7 @@ describe('ProjectMenuComponent', () => {
   it('Esc closes and returns focus to the trigger', async () => {
     const { open, key, panel, trigger } = await setup();
     await open();
-    expect(document.activeElement).toBe(panel());
+    expect(document.activeElement).toBe(panel()!.querySelector('.search'));
     await key('Escape');
     expect(panel()).toBeNull();
     expect(document.activeElement).toBe(trigger());
@@ -214,7 +222,7 @@ describe('ProjectMenuComponent', () => {
     expect(panel()).toBeNull();
   });
 
-  it('right-click and … emit contextMenu; Add project emits add', async () => {
+  it('right-click and … emit contextMenu; Add workspace emits add', async () => {
     const { f, open, rows, el, host } = await setup();
     await open();
     const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
@@ -231,6 +239,83 @@ describe('ProjectMenuComponent', () => {
   it('identity hues render through --ident-strength so Light/Nord can soften them', () => {
     const css = (ProjectMenuComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles.join('').replaceAll('%NS%', '').replace(/\s+/g, ' ');
     expect(css).toContain('color: color-mix(in oklab, var(--tint) var(--ident-strength), var(--text))');
+  });
+
+  describe('search', () => {
+    it('filters by name, drops the headings, marks the match and picks the first on Enter', async () => {
+      const { el, open, type, names, rows, key, host } = await setup();
+      await open();
+      await type('CE');
+      expect(names()).toEqual(['Census']);
+      expect(rows()[0].querySelector('mark')!.textContent).toBe('Ce');
+      expect(rows()[0].querySelector('.hint')!.textContent).toBe('⌥⌘3');
+      expect(el.querySelector('.panel .head')).toBeNull();
+      expect(rows()[0].classList).toContain('active');
+      await key('Enter');
+      expect(host.selected).toEqual(['w3']);
+    });
+
+    it('matches the path too, name matches first, and needs every word', async () => {
+      const { f, open, type, names, host } = await setup();
+      host.wss.set([ws('api-old', 'Legacy', []), ws('w2', 'My api', [])]);
+      f.detectChanges();
+      await open();
+      await type('api');
+      expect(names()).toEqual(['My api', 'Legacy']);
+      await type('api leg');
+      expect(names()).toEqual(['Legacy']);
+    });
+
+    it('matches the machine and names it on the row', async () => {
+      const { f, open, type, names, rows, host } = await setup();
+      host.remotes.set([{ id: 'r1', name: 'Box', state: 'connected' }]);
+      host.wss.set([ws('w1', 'Local', []), { ...ws('w2', 'Far', []), connectionId: 'r1' }]);
+      f.detectChanges();
+      await open();
+      await type('box');
+      expect(names()).toEqual(['Far']);
+      expect(rows()[0].querySelector('.on')!.textContent).toBe('Box');
+    });
+
+    it('with no match says so, keeps Add workspace, and Enter does nothing until an arrow', async () => {
+      const { el, open, type, key, rows, panel, host } = await setup();
+      await open();
+      await type('zzz');
+      expect(rows()).toEqual([]);
+      expect(el.querySelector('.none')!.textContent).toBe('No workspaces match “zzz”');
+      expect(el.querySelector('.row.add')).toBeTruthy();
+      await key('Enter');
+      expect(host.adds).toBe(0);
+      expect(panel()).toBeTruthy();
+      await key('ArrowDown');
+      await key('Enter');
+      expect(host.adds).toBe(1);
+    });
+
+    it('Esc clears the search, then closes; reopening starts empty', async () => {
+      const { open, type, key, panel, search, rows } = await setup();
+      await open();
+      await type('ce');
+      await key('Escape');
+      expect(search().value).toBe('');
+      expect(rows().length).toBe(4);
+      await key('Escape');
+      expect(panel()).toBeNull();
+      await open();
+      await type('ce');
+      rows()[0].click();
+      await open();
+      expect(search().value).toBe('');
+      expect(rows().length).toBe(4);
+    });
+
+    it('Space types instead of picking', async () => {
+      const { open, key, panel, host } = await setup();
+      await open();
+      await key(' ');
+      expect(panel()).toBeTruthy();
+      expect(host.selected).toEqual([]);
+    });
   });
 
   describe('remotes and folders', () => {
@@ -260,21 +345,21 @@ describe('ProjectMenuComponent', () => {
       await f.whenStable();
       expect(trigger().querySelector('.hmx-conn-dot')!.getAttribute('data-state')).toBe('connected');
       expect(trigger().querySelector('.machine')!.textContent!.trim()).toBe('devbox');
-      expect(trigger().getAttribute('aria-label')).toBe('Switch project, current Home on devbox (connected)');
-      expect(trigger().title).toBe('Home on devbox (connected). Switch project (⌥⌘1–9)');
+      expect(trigger().getAttribute('aria-label')).toBe('Switch workspace, current Home on devbox (connected)');
+      expect(trigger().title).toBe('Home on devbox (connected). Switch workspace (⌥⌘1–9)');
 
       host.remotes.set([{ id: 'r1', name: 'devbox2', state: 'reconnecting' }]);
       f.detectChanges();
       await f.whenStable();
       expect(trigger().querySelector('.hmx-conn-dot')!.getAttribute('data-state')).toBe('reconnecting');
       expect(trigger().querySelector('.machine')!.textContent!.trim()).toBe('devbox2');
-      expect(trigger().getAttribute('aria-label')).toBe('Switch project, current Home on devbox2 (reconnecting)');
+      expect(trigger().getAttribute('aria-label')).toBe('Switch workspace, current Home on devbox2 (reconnecting)');
 
       host.remotes.set([{ id: 'r1', name: 'devbox2', state: 'offline' }]);
       f.detectChanges();
       await f.whenStable();
       expect(trigger().querySelector('.hmx-conn-dot')!.getAttribute('data-state')).toBe('offline');
-      expect(trigger().title).toBe('Home on devbox2 (offline). Switch project (⌥⌘1–9)');
+      expect(trigger().title).toBe('Home on devbox2 (offline). Switch workspace (⌥⌘1–9)');
     });
 
     it('leaves a local current project unmarked', async () => {
@@ -286,8 +371,8 @@ describe('ProjectMenuComponent', () => {
       await f.whenStable();
       expect(trigger().querySelector('.hmx-conn-dot')).toBeNull();
       expect(trigger().querySelector('.machine')).toBeNull();
-      expect(trigger().getAttribute('aria-label')).toBe('Switch project, current Home');
-      expect(trigger().title).toBe('Switch project (⌥⌘1–9)');
+      expect(trigger().getAttribute('aria-label')).toBe('Switch workspace, current Home');
+      expect(trigger().title).toBe('Switch workspace (⌥⌘1–9)');
     });
 
     it('treats a project on a removed remote as unmarked', async () => {
@@ -322,7 +407,7 @@ describe('ProjectMenuComponent', () => {
       expect(labels).toEqual(['Git repo: board and git panel', 'Plain folder: agents and terminals', null]);
     });
 
-    it('offers Add project on each connected remote, and says which one was picked', async () => {
+    it('offers Add workspace on each connected remote, and says which one was picked', async () => {
       const { f, el, open, host } = await setup();
       host.remotes.set([
         { id: 'r1', name: 'Box', state: 'connected' },
@@ -331,7 +416,7 @@ describe('ProjectMenuComponent', () => {
       f.detectChanges();
       await open();
       const adds = Array.from(el.querySelectorAll<HTMLElement>('.row.add'));
-      expect(adds.map((a) => a.textContent!.trim())).toEqual(['Add project…', 'Add project on Box…']);
+      expect(adds.map((a) => a.textContent!.trim())).toEqual(['Add workspace…', 'Add workspace on Box…']);
       adds[1].click();
       expect(host.addedOn).toEqual(['r1']);
       await open();

@@ -316,7 +316,7 @@ pub fn plan_save_steps(
     let root = eng
         .host()
         .project_dir(project)
-        .ok_or_else(|| anyhow!("no folder for this project"))?;
+        .ok_or_else(|| anyhow!("no folder for this workspace"))?;
     ground_steps(&root, &steps)?;
     for (i, s) in steps.iter().enumerate() {
         check_sub(eng, project, id, i + 1, s.sub)?;
@@ -414,7 +414,7 @@ fn edit_steps(
         let root = eng
             .host()
             .project_dir(project)
-            .ok_or_else(|| anyhow!("no folder for this project"))?;
+            .ok_or_else(|| anyhow!("no folder for this workspace"))?;
         let s = as_input(&next[i]);
         ground_step(&root, i + 1, &s)?;
         check_sub(eng, project, id, i + 1, s.sub)?;
@@ -667,7 +667,7 @@ pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<St
     let cwd = eng
         .host()
         .project_dir(project)
-        .ok_or_else(|| anyhow!("no folder for this project"))?;
+        .ok_or_else(|| anyhow!("no folder for this workspace"))?;
     let cfg = eng.with_db(|db| super::config::load(db, project))?;
     let agent = eng.host().create_planner_tab(
         project,

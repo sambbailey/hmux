@@ -79,7 +79,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
   const agents: PaletteEntry[] = all.filter(({ a }) => !isActive(a)).map((r) => row(r, 'Agents'));
   const projects: PaletteEntry[] = list.map((w, i) => ({
     id: `ws:${w.id}`,
-    group: 'Projects' as const,
+    group: 'Workspaces' as const,
     label: w.name,
     detail: tildePath(w.path),
     hint: i < 9 ? `⌥⌘${i + 1}` : undefined,
@@ -106,7 +106,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     { id: 'new:cursor', group: 'Actions', label: 'New Cursor tab', icon: 'plus', run: () => run.newAgent('cursor') },
     { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌥⌘T', run: () => run.newAgent('claude') },
     { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => run.newAgent('shell') },
-    { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => run.addWorkspace() },
+    { id: 'add', group: 'Actions', label: 'Add workspace…', icon: 'folder', run: () => run.addWorkspace() },
     ...s.pickers,
     // The file is opened on this machine: not for a remote project.
     ...(cur && !cur.connectionId ? [{ id: 'edit-commands', group: 'Actions' as const, label: 'Edit commands…', icon: 'terminal' as const, run: () => run.editCommands() }] : []),

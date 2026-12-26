@@ -98,7 +98,7 @@ export class ChatDrafts {
               <svg class="logo claude" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="logo" fill="currentColor"/></svg>
             }
             <h2>{{ who() }}</h2>
-            <p>Ask {{ who() }} to work in this project. It asks before it runs a tool or changes a file.</p>
+            <p>Ask {{ who() }} to work in this workspace. It asks before it runs a tool or changes a file.</p>
           </div>
         }
       } @else {

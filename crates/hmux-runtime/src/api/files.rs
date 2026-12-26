@@ -20,7 +20,7 @@ fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
         .components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
     if !plain {
-        return Err(format!("not a path inside the project: {rel}"));
+        return Err(format!("not a path inside the workspace: {rel}"));
     }
     let root = root
         .canonicalize()
@@ -31,7 +31,7 @@ fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     loop {
         if let Ok(real) = probe.canonicalize() {
             if !real.starts_with(&root) {
-                return Err(format!("{rel} is outside the project"));
+                return Err(format!("{rel} is outside the workspace"));
             }
             break;
         }

@@ -564,7 +564,7 @@ describe('SettingsPanelComponent', () => {
     expect(q<HTMLButtonElement>('button[role=switch][aria-label="Agent teams"]')).not.toBeNull();
     const text = el.textContent!.replace(/\s+/g, ' ');
     expect(text).toContain('Claude Code tabs show each teammate as its own tab. In Claude tabs the lead can start teammates that stay around, message each other and share a task list. Applies to new and restarted agents.');
-    expect(text).toContain("Where subagents and teammates work. A worktree is a separate git checkout on its own branch; projects that aren't git repos always use the project folder.");
+    expect(text).toContain("Where subagents and teammates work. A worktree is a separate git checkout on its own branch; workspaces that aren't git repos always use the workspace folder.");
     q<HTMLButtonElement>('hmx-select button[aria-label="Agent folders"]').click();
     await settle(f);
     const labels = Array.from(el.querySelectorAll<HTMLElement>('.panel .row .label')).map((l) => l.textContent);

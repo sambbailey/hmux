@@ -54,7 +54,7 @@ describe('WorkspaceMenuService', () => {
       'Rename…',
       'Reveal in Finder',
       'Separator',
-      'Remove Project…',
+      'Remove Workspace…',
     ]);
     menu.items[0].action();
     menu.items[1].action();
@@ -84,7 +84,7 @@ describe('WorkspaceMenuService', () => {
       reveal: () => calls.push('reveal'),
       remove: () => calls.push('remove'),
     });
-    expect(menu.items.map((i) => i.text ?? i.item)).toEqual(['Rename…', 'Separator', 'Remove Project…']);
+    expect(menu.items.map((i) => i.text ?? i.item)).toEqual(['Rename…', 'Separator', 'Remove Workspace…']);
   });
 
   it("a remote's Home has nothing to offer, so no menu opens", async () => {
@@ -110,7 +110,7 @@ describe('WorkspaceMenuService', () => {
       'Reveal in Finder',
       'Enable Board (git init)…',
       'Separator',
-      'Remove Project…',
+      'Remove Workspace…',
     ]);
     menu.items[2].action();
     expect(calls).toEqual(['enable']);

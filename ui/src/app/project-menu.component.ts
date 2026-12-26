@@ -16,7 +16,7 @@ import { initials, isBusy, railState, tileColour } from './rail';
 import { tildePath } from './paths';
 import { ago } from './notifications.service';
 
-/** A remote as the menu shows it: a section header over its workspaces and an "Add project on" row. */
+/** A remote as the menu shows it: a section header over its workspaces and an "Add workspace on" row. */
 export interface RemoteChip {
   id: string;
   name: string;
@@ -28,7 +28,7 @@ interface Row {
   /** Git repo (board and git panel) vs plain folder; null when the backend did not say. */
   repo: boolean | null;
   home: boolean;
-  /** Section header this row opens (Active, Projects or a machine); null otherwise. */
+  /** Section header this row opens (Active, Workspaces or a machine); null otherwise. */
   group: { name: string; state: ConnState | null } | null;
   initials: string;
   colour: string;
@@ -37,6 +37,10 @@ interface Row {
   /** Status in words for an active project ("2 need you", "Done · 2m ago", "Running"); null when quiet. */
   words: string | null;
   path: string;
+  /** The remote it lives on; null for this machine. */
+  machine: string | null;
+  /** The name split around the searched text: before, match, after. */
+  parts: [string, string, string];
   hint: string | null;
   label: string;
 }
@@ -46,10 +50,16 @@ const RANK: Record<string, number> = { needs_you: 0, done: 1, working: 2, quiet:
 /** The agent status behind each rail state, for "newest change first". */
 const RANK_STATUS: Record<string, string> = { needs_you: 'needs_you', done: 'done', working: 'running', quiet: '' };
 
+/** `name` around the first place `term` (lower case) appears in it. */
+function split(name: string, term: string): [string, string, string] {
+  const i = name.toLowerCase().indexOf(term);
+  return [name.slice(0, i), name.slice(i, i + term.length), name.slice(i + term.length)];
+}
+
 /**
- * Title-bar project switcher: the current project's name and a chevron;
- * opens a panel listing every project with its aggregated agent state.
- * Arrows + Enter pick, Esc closes, a click outside closes.
+ * Title-bar workspace switcher: the current workspace's name and a chevron;
+ * opens a panel with a search box over every workspace and its aggregated agent state.
+ * Typing filters, arrows + Enter pick, Esc clears the search then closes, a click outside closes.
  */
 @Component({
   selector: 'hmx-project-menu',
@@ -70,7 +80,7 @@ const RANK_STATUS: Record<string, string> = { needs_you: 'needs_you', done: 'don
       (contextmenu)="onContext($event, current())"
     >
       @if (currentRemote(); as r) { <span class="hmx-conn-dot" [attr.data-state]="r.state" aria-hidden="true"></span> }
-      <span class="current">{{ current()?.name ?? 'No project' }}</span>
+      <span class="current">{{ current()?.name ?? 'No workspace' }}</span>
       @if (currentRemote(); as r) { <span class="machine">{{ r.name }}</span> }
       @if (othersNeedYou()) {
         <span class="attn" aria-hidden="true"></span>
@@ -81,13 +91,32 @@ const RANK_STATUS: Record<string, string> = { needs_you: 'needs_you', done: 'don
       <div
         #panel
         class="panel"
-        role="listbox"
-        aria-label="Projects"
-        tabindex="-1"
-        [attr.aria-activedescendant]="'pm-opt-' + active()"
         (keydown)="onKeydown($event)"
+        (mousedown)="keepFocus($event)"
       >
-        @if (!rows()[0]?.group) { <div class="head">Projects</div> }
+        <input
+          #search
+          class="search"
+          type="text"
+          role="combobox"
+          aria-label="Search workspaces"
+          aria-expanded="true"
+          aria-controls="pm-list"
+          aria-autocomplete="list"
+          [attr.aria-activedescendant]="active() < 0 ? null : 'pm-opt-' + active()"
+          placeholder="Search workspaces…"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          [value]="query()"
+          (input)="onSearch(search.value)"
+        />
+        <div id="pm-list" class="opts" role="listbox" aria-label="Workspaces">
+        <div class="list">
+        @if (terms().length) {
+          @if (!rows().length) { <div class="none" role="status">No workspaces match “{{ query().trim() }}”</div> }
+        } @else if (!rows()[0]?.group) { <div class="head">Workspaces</div> }
         @for (r of rows(); track r.ws.id; let i = $index) {
           @if (r.group; as g) {
             <div class="head" [class.ghead]="!!g.state || g.name !== 'Active'" role="presentation">
@@ -104,7 +133,7 @@ const RANK_STATUS: Record<string, string> = { needs_you: 'needs_you', done: 'don
             [attr.aria-selected]="r.ws.id === selectedId()"
             [attr.aria-label]="r.label"
             [attr.data-state]="r.state"
-            (pointerenter)="active.set(i)"
+            (pointermove)="active.set(i)"
             (click)="pick(r.ws.id)"
             (contextmenu)="onContext($event, r.ws)"
           >
@@ -115,10 +144,11 @@ const RANK_STATUS: Record<string, string> = { needs_you: 'needs_you', done: 'don
             }
             <span class="text">
               <span class="title">
-                <span class="name">{{ r.ws.name }}</span>
+                <span class="name">{{ r.parts[0] }}@if (r.parts[1]) {<mark>{{ r.parts[1] }}</mark>}{{ r.parts[2] }}</span>
                 @if (r.ws.id === selectedId()) { <span class="cur">current</span> }
               </span>
               <span class="path">
+                @if (r.machine && terms().length) { <span class="on">{{ r.machine }}</span> }
                 <span class="ptext mono">{{ r.path }}</span>
                 @if (r.repo !== null) {
                   <svg class="kind" role="img" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"
@@ -153,11 +183,12 @@ const RANK_STATUS: Record<string, string> = { needs_you: 'needs_you', done: 'don
               <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
             </button>
           </div>
-          @if (r.home && !grouped() && i < rows().length - 1 && !rows()[i + 1].group) {
+          @if (r.home && !terms().length && !grouped() && i < rows().length - 1 && !rows()[i + 1].group) {
             <div class="sep home-sep" role="presentation"></div>
           }
         }
-        <div class="sep" role="presentation"></div>
+        </div>
+        <div class="foot">
         @for (a of adds(); track a.id; let j = $index) {
           <div
             class="row add"
@@ -165,7 +196,7 @@ const RANK_STATUS: Record<string, string> = { needs_you: 'needs_you', done: 'don
             [id]="'pm-opt-' + (rows().length + j)"
             [class.active]="active() === rows().length + j"
             aria-selected="false"
-            (pointerenter)="active.set(rows().length + j)"
+            (pointermove)="active.set(rows().length + j)"
             (click)="addProject(a.id)"
           >
             <span class="tile plus" aria-hidden="true">
@@ -174,6 +205,8 @@ const RANK_STATUS: Record<string, string> = { needs_you: 'needs_you', done: 'don
             <span class="text"><span class="name">{{ a.label }}</span></span>
           </div>
         }
+        </div>
+        </div>
       </div>
     }
   `,
@@ -202,11 +235,22 @@ const RANK_STATUS: Record<string, string> = { needs_you: 'needs_you', done: 'don
 
     .panel {
       position: absolute; z-index: 30; top: calc(100% - 6px); left: 0; width: 340px; max-height: min(480px, calc(100vh - 80px));
-      overflow: hidden auto; box-sizing: border-box; padding: 6px; outline: none;
+      display: flex; flex-direction: column; overflow: hidden; box-sizing: border-box;
       background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 12px;
       box-shadow: var(--shadow-pop); animation: pop 140ms var(--ease);
     }
     @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
+    .search {
+      flex: none; box-sizing: border-box; width: 100%; height: 42px; padding: 0 16px; background: none; outline: none;
+      border: 0; border-bottom: 1px solid var(--hairline); font: inherit; font-size: calc(13px * var(--text-scale, 1)); color: var(--text);
+    }
+    .search::placeholder { color: var(--text-3); opacity: 1; }
+    .opts { display: flex; flex-direction: column; min-height: 0; }
+    .list { min-height: 0; overflow: hidden auto; padding: 6px; }
+    .foot { flex: none; padding: 6px; border-top: 1px solid var(--hairline); }
+    .none { padding: 12px 10px; font-size: calc(12.5px * var(--text-scale, 1)); color: var(--text-3); overflow-wrap: anywhere; }
+    mark { background: none; color: var(--text); font-weight: 600; }
+    .on { flex: none; }
     .head { padding: 6px 10px 6px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
     .row {
       display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 6px 0 8px; border-radius: 8px;
@@ -256,19 +300,24 @@ export class ProjectMenuComponent {
   readonly select = output<string>();
   /** Add a project: no id is this machine (native picker), else a remote's id (folder browser). */
   readonly add = output<string | null>();
-  /** Remotes this menu shows chips for and offers "Add project on" for. */
+  /** Remotes this menu shows chips for and offers "Add workspace on" for. */
   readonly remotes = input<RemoteChip[]>([]);
   /** Right-click or "…" on a project: the native Rename / Reveal / Remove menu. */
   readonly contextMenu = output<WorkspaceDto>();
 
   readonly open = signal(false);
-  /** Keyboard/hover row: 0..n-1 projects, n = "Add project…". */
+  /** Keyboard/hover row: 0..n-1 workspaces, then the "Add workspace…" rows; -1 when a search finds nothing. */
   readonly active = signal(0);
+  /** What is typed in the search box. */
+  protected readonly query = signal('');
+  /** Its lower-case words; a workspace must match them all. */
+  protected readonly terms = computed(() => this.query().toLowerCase().split(/\s+/).filter(Boolean));
   /** Clock for "Done · 2m ago", set each time the menu opens. */
   private readonly now = signal(Date.now());
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly panelRef = viewChild<ElementRef<HTMLElement>>('panel');
+  private readonly searchRef = viewChild<ElementRef<HTMLInputElement>>('search');
   private readonly triggerRef = viewChild.required<ElementRef<HTMLButtonElement>>('trigger');
 
   protected readonly current = computed(
@@ -281,24 +330,24 @@ export class ProjectMenuComponent {
   });
   protected readonly triggerLabel = computed(() => {
     const r = this.currentRemote();
-    const base = 'Switch project, current ' + (this.current()?.name ?? 'none');
+    const base = 'Switch workspace, current ' + (this.current()?.name ?? 'none');
     return r ? `${base} on ${r.name} (${r.state})` : base;
   });
   protected readonly triggerTitle = computed(() => {
     const r = this.currentRemote();
-    const hint = 'Switch project (⌥⌘1–9)';
+    const hint = 'Switch workspace (⌥⌘1–9)';
     return r ? `${this.current()!.name} on ${r.name} (${r.state}). ${hint}` : hint;
   });
   protected readonly othersNeedYou = computed(() =>
     this.workspaces().some((w) => w.id !== this.selectedId() && w.agents.some((a) => a.status === 'needs_you')),
   );
 
-  /** "Add project…" rows: this machine, then each connected remote. */
+  /** "Add workspace…" rows: this machine, then each connected remote. */
   protected readonly adds = computed(() => [
-    { id: null as string | null, label: 'Add project…' },
+    { id: null as string | null, label: 'Add workspace…' },
     ...this.remotes()
       .filter((r) => r.state === 'connected')
-      .map((r) => ({ id: r.id as string | null, label: `Add project on ${r.name}…` })),
+      .map((r) => ({ id: r.id as string | null, label: `Add workspace on ${r.name}…` })),
   ]);
 
   /** Remotes are shown as their own sections only once one has a project. */
@@ -311,7 +360,7 @@ export class ProjectMenuComponent {
    * (needs you, then done, then running; newest change first). The rest follow grouped by machine:
    * this computer first, then each remote in order. ⌥⌘N hints keep the workspace order.
    */
-  protected readonly rows = computed<Row[]>(() => {
+  private readonly allRows = computed<Row[]>(() => {
     const remotes = this.remotes();
     const machine = (ws: WorkspaceDto): number => {
       const k = remotes.findIndex((r) => r.id === ws.connectionId);
@@ -341,7 +390,7 @@ export class ProjectMenuComponent {
           : r >= 0 && grouped && (r === 0 || rest[r - 1].m !== m)
             ? { name: rc ? rc.name : 'This computer', state: rc ? rc.state : null }
             : r === 0 && active.length
-              ? { name: 'Projects', state: null }
+              ? { name: 'Workspaces', state: null }
               : null;
       let words: string | null = null;
       if (state === 'needs_you') words = `${needsCount} ${needsCount === 1 ? 'needs' : 'need'} you`;
@@ -361,16 +410,35 @@ export class ProjectMenuComponent {
         needs: needsCount,
         words,
         path: tildePath(ws.path),
+        machine: rc ? rc.name : null,
+        parts: [ws.name, '', ''],
         hint: i < 9 ? `⌥⌘${i + 1}` : null,
         label: `${ws.name}, ${desc}`,
       };
     });
   });
 
+  /** The rows on show: all of them, or while searching the matches with name matches first and no headings. */
+  protected readonly rows = computed<Row[]>(() => {
+    const all = this.allRows();
+    const terms = this.terms();
+    if (!terms.length) return all;
+    const byName: Row[] = [];
+    const other: Row[] = [];
+    for (const r of all) {
+      const name = r.ws.name.toLowerCase();
+      const text = `${name}\n${r.path.toLowerCase()}\n${(r.machine ?? '').toLowerCase()}`;
+      if (!terms.every((t) => text.includes(t))) continue;
+      const hit = terms.find((t) => name.includes(t));
+      (hit ? byName : other).push({ ...r, group: null, parts: hit ? split(r.ws.name, hit) : r.parts });
+    }
+    return [...byName, ...other];
+  });
+
   constructor() {
-    // Focus the panel when it opens so arrows / Enter / Esc reach it.
+    // Focus the search box when the menu opens so typing, arrows / Enter / Esc reach it.
     afterRenderEffect(() => {
-      this.panelRef()?.nativeElement.focus({ preventScroll: true });
+      this.searchRef()?.nativeElement.focus({ preventScroll: true });
     });
     afterRenderEffect(() => {
       const i = this.active();
@@ -385,11 +453,28 @@ export class ProjectMenuComponent {
 
   show(): void {
     this.now.set(Date.now());
+    this.query.set('');
+    this.active.set(this.startRow());
+    this.open.set(true);
+  }
+
+  /** Where the keyboard starts with nothing searched. */
+  private startRow(): number {
     // With active projects the most urgent is first; otherwise start on the current one.
     const rows = this.rows();
     const i = rows[0]?.state !== 'quiet' ? 0 : rows.findIndex((r) => r.ws.id === this.selectedId());
-    this.active.set(Math.max(0, i));
-    this.open.set(true);
+    return Math.max(0, i);
+  }
+
+  protected onSearch(q: string): void {
+    this.query.set(q);
+    // Nothing found: highlight nothing, so Enter does not open the folder picker by surprise.
+    this.active.set(!this.terms().length ? this.startRow() : this.rows().length ? 0 : -1);
+  }
+
+  /** Clicks on headings and buttons leave the caret in the search box. */
+  protected keepFocus(e: Event): void {
+    if (e.target !== this.searchRef()?.nativeElement) e.preventDefault();
   }
 
   close(refocus = false): void {
@@ -413,29 +498,33 @@ export class ProjectMenuComponent {
   }
 
   protected onKeydown(e: KeyboardEvent): void {
+    if (e.isComposing) return;
     const n = this.rows().length + this.adds().length;
     switch (e.key) {
       case 'ArrowDown':
         this.active.update((i) => (i + 1) % n);
         break;
       case 'ArrowUp':
-        this.active.update((i) => (i - 1 + n) % n);
+        this.active.update((i) => (i <= 0 ? n : i) - 1);
         break;
       case 'Home':
+        if (this.query()) return; // moves the caret
         this.active.set(0);
         break;
       case 'End':
+        if (this.query()) return;
         this.active.set(n - 1);
         break;
-      case 'Enter':
-      case ' ': {
+      case 'Enter': {
+        if (this.active() < 0) break;
         const r = this.rows()[this.active()];
         if (r) this.pick(r.ws.id);
         else this.addProject(this.adds()[this.active() - this.rows().length]?.id ?? null);
         break;
       }
       case 'Escape':
-        this.close(true);
+        if (this.query()) this.onSearch('');
+        else this.close(true);
         break;
       case 'Tab':
         this.close();

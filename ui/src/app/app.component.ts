@@ -1278,10 +1278,10 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!this.boardOpen() && tab !== null && this.ticketTabs.tabs(id).includes(tab)) this.ticketTabs.activate(id, tab);
     this.api
       .selectWorkspace(id)
-      .catch((e: unknown) => this.error.set(`Could not switch project: ${errText(e)}`));
+      .catch((e: unknown) => this.error.set(`Could not switch workspace: ${errText(e)}`));
   }
 
-  /** "Add project…" and the first-run card: pick a folder, add it (or find it) and show it.
+  /** "Add workspace…" and the first-run card: pick a folder, add it (or find it) and show it.
    *  With a remote's id the folder is chosen on that machine instead. */
   async addWorkspace(remoteId: string | null = null): Promise<void> {
     if (remoteId) {
@@ -1296,7 +1296,7 @@ export class AppComponent implements OnInit, OnDestroy {
       if (!path) return;
       ws = await this.api.createWorkspace('', path);
     } catch (e) {
-      this.error.set(`Could not add project: ${errText(e)}`);
+      this.error.set(`Could not add workspace: ${errText(e)}`);
       return;
     }
     this.showAdded(ws);
@@ -1309,7 +1309,7 @@ export class AppComponent implements OnInit, OnDestroy {
     try {
       ws = await this.api.createWorkspace('', path, id);
     } catch (e) {
-      this.error.set(`Could not add project: ${errText(e)}`);
+      this.error.set(`Could not add workspace: ${errText(e)}`);
       return;
     }
     this.showAdded({ ...ws, connectionId: id });
@@ -1355,7 +1355,7 @@ export class AppComponent implements OnInit, OnDestroy {
         reveal: () =>
           void this.api
             .revealWorkspace(ws.id)
-            .catch((e: unknown) => this.error.set(`Could not reveal project: ${errText(e)}`)),
+            .catch((e: unknown) => this.error.set(`Could not reveal workspace: ${errText(e)}`)),
         remove: () => void this.removeWorkspace(ws.id),
         enableBoard: () => void this.enableBoard(ws),
       })
@@ -1384,7 +1384,7 @@ export class AppComponent implements OnInit, OnDestroy {
     try {
       await this.api.removeWorkspace(id);
     } catch (e) {
-      this.error.set(`Could not remove project: ${errText(e)}`);
+      this.error.set(`Could not remove workspace: ${errText(e)}`);
       await this.refetch();
       return;
     } finally {
@@ -1411,7 +1411,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, name: updated.name } : w)));
       this.error.set(null);
     } catch (e) {
-      this.error.set(`Could not rename project: ${errText(e)}`);
+      this.error.set(`Could not rename workspace: ${errText(e)}`);
     }
   }
 
@@ -1977,7 +1977,7 @@ export class AppComponent implements OnInit, OnDestroy {
     try {
       state = await this.api.getState();
     } catch (e) {
-      this.error.set(`Could not load projects: ${errText(e)}`);
+      this.error.set(`Could not load workspaces: ${errText(e)}`);
       this.loaded.set(true);
       return;
     }

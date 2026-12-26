@@ -99,7 +99,7 @@ pub(crate) fn run_argv(line: &str) -> Vec<String> {
 pub(crate) fn project_cwd(root: &Path, cwd: &str) -> Result<PathBuf, Fail> {
     let root = root
         .canonicalize()
-        .map_err(|e| ("tmux", format!("project folder: {e}")))?;
+        .map_err(|e| ("tmux", format!("workspace folder: {e}")))?;
     let want = if Path::new(cwd).is_absolute() {
         PathBuf::from(cwd)
     } else {
@@ -109,7 +109,7 @@ pub(crate) fn project_cwd(root: &Path, cwd: &str) -> Result<PathBuf, Fail> {
         Ok(p) if p.is_dir() && p.starts_with(&root) => Ok(p),
         _ => fail(
             "bad_args",
-            format!("cwd {cwd} is not a directory inside the project"),
+            format!("cwd {cwd} is not a directory inside the workspace"),
         ),
     }
 }
@@ -137,7 +137,7 @@ fn new(
             let root = lock(&state.store)
                 .workspace(&caller.ws)
                 .map(|w| w.path.clone())
-                .ok_or(("not_found", "project is gone".to_string()))?;
+                .ok_or(("not_found", "workspace is gone".to_string()))?;
             Some(project_cwd(&root, c)?)
         }
     };
@@ -161,7 +161,7 @@ fn new(
 fn ls(state: &AppState, caller: &Caller) -> Result<Value, Fail> {
     let store = lock(&state.store);
     let Some(w) = store.workspace(&caller.ws) else {
-        return fail("not_found", "project is gone");
+        return fail("not_found", "workspace is gone");
     };
     let rows: Vec<Value> = w
         .agents

@@ -1,6 +1,6 @@
 # hmux
 
-A macOS desktop app for running many [Claude Code](https://claude.com/claude-code) agents at once. Each project gets its own set of tabs, every agent has a live status, and you get a notification when one finishes or needs you.
+A macOS desktop app for running many [Claude Code](https://claude.com/claude-code) agents at once. Each workspace gets its own set of tabs, every agent has a live status, and you get a notification when one finishes or needs you.
 
 hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI). Terminal tabs run inside [tmux](https://github.com/tmux/tmux), so your agents keep running when the app quits, crashes or updates.
 
@@ -8,13 +8,13 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 
 ## What it does
 
-### Projects and tabs
+### Workspaces and tabs
 
-- A **project** is a folder. The project dropdown in the title bar switches between projects, and a **Home** project (`~`) is always pinned at the top.
-- Each project has any number of **tabs**. There are three kinds (from the `+` menu or the shortcuts below):
+- A **workspace** is a folder. The workspace dropdown in the title bar switches between workspaces, and a **Home** workspace (`~`) is always pinned at the top.
+- Each workspace has any number of **tabs**. There are three kinds (from the `+` menu or the shortcuts below):
   - **Claude Code**: runs the `claude` CLI in a tmux session and shows it as a terminal.
   - **Claude**: a chat view driven directly over the [Agent Client Protocol](https://agentclientprotocol.com) through the `claude-agent-acp` adapter, using your existing Claude login. It shows the conversation, tool calls and permission cards, has a `/` command menu and a `⋯` actions menu, and lets hmux own subagents and teammates.
-  - **Terminal**: a plain shell in the project folder (dev server, tests, logs, ssh).
+  - **Terminal**: a plain shell in the workspace folder (dev server, tests, logs, ssh).
 - Tabs, history and Claude sessions are restored when you reopen the app.
 
 ![A Claude tab with its summary of the changes it made](docs/screenshots/claude-tab.png)
@@ -35,12 +35,12 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 
 ### Ticket board
 
-- Each project has a **board** (`⌘B`, the title bar button or the palette): Backlog, In Progress, Review, Done. Add a ticket and hmux starts a Claude agent for it, up to the concurrency limit; the rest wait in Backlog.
+- Each workspace has a **board** (`⌘B`, the title bar button or the palette): Backlog, In Progress, Review, Done. Add a ticket and hmux starts a Claude agent for it, up to the concurrency limit; the rest wait in Backlog.
 - Each ticket gets its own Claude tab, git worktree and branch, cut from the base branch. Agents report through the `ticket_get`, `ticket_progress`, `ticket_ask`, `ticket_submit_for_review` and `ticket_create` tools; a stalled or blocked agent shows as **Blocked** ("needs you").
 - Before a ticket reaches Review, your check command (tests, build) must pass. Failing checks go back to the agent, up to a retry limit.
 - In Review, see the diff, checks and the agent's summary. **Approve & merge** merges locally into the base branch and archives the tab; **Send back** sends your notes to the same agent. Drag Backlog → In Progress to start a ticket, Review → Done to approve, or any card back to Backlog to reset. Other drags are refused.
-- **Plan with Claude:** in a Claude tab, Claude can read and edit its own project's board (`board_list`, `board_get`, `board_changes`, `board_create`, `board_update`, `board_reorder`, `board_answer`). Tickets it creates wait in Backlog, marked "proposed · from chat", until you start them. Starting, resuming, moving, sending back, resetting or deleting a ticket first shows an Allow/Deny card in that tab (the tab shows "needs you"); approving and merging is always yours. Ticket agents, subagents and teammates never get these tools. Terminal Claude Code tabs get the same tools (they launch with hmux's `--mcp-config`; a tab started before this needs a restart), and their Allow/Deny card floats over the terminal.
-- Settings → Board sets the defaults for every project; each project's board header overrides them. Keys you haven't changed show "Inherited"; changed keys have "Reset". Agents run in accept-edits mode by default: they edit files freely and ask before running commands, so an unattended ticket shows Blocked until you answer. Bypass permissions is a choice you make in the settings, with a warning.
+- **Plan with Claude:** in a Claude tab, Claude can read and edit its own workspace's board (`board_list`, `board_get`, `board_changes`, `board_create`, `board_update`, `board_reorder`, `board_answer`). Tickets it creates wait in Backlog, marked "proposed · from chat", until you start them. Starting, resuming, moving, sending back, resetting or deleting a ticket first shows an Allow/Deny card in that tab (the tab shows "needs you"); approving and merging is always yours. Ticket agents, subagents and teammates never get these tools. Terminal Claude Code tabs get the same tools (they launch with hmux's `--mcp-config`; a tab started before this needs a restart), and their Allow/Deny card floats over the terminal.
+- Settings → Board sets the defaults for every workspace; each workspace's board header overrides them. Keys you haven't changed show "Inherited"; changed keys have "Reset". Agents run in accept-edits mode by default: they edit files freely and ask before running commands, so an unattended ticket shows Blocked until you answer. Bypass permissions is a choice you make in the settings, with a warning.
 - Ticket data lives in `hmux.db` in the app data folder, never in your repo.
 - **What you approve is what lands**: a commit added to a ticket after it was submitted is not merged; the checks run again and the ticket waits for another approve.
 
@@ -54,11 +54,11 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 
 ### Other
 
-- **Command palette** (`⌘K`): jump to any agent in any project, switch project, or run an action.
-- **`hmux` CLI**: inside an hmux tab, `hmux term new|ls|read|send|close` lets an agent (or you) open, read and type into named terminal tabs in the same project. An opt-in Claude skill teaches Claude about it.
+- **Command palette** (`⌘K`): jump to any agent in any workspace, switch workspace, or run an action.
+- **`hmux` CLI**: inside an hmux tab, `hmux term new|ls|read|send|close` lets an agent (or you) open, read and type into named terminal tabs in the same workspace. An opt-in Claude skill teaches Claude about it.
 - Opt-in hmux status line for Claude Code, auto-updates, and a menu bar item.
 
-![The command palette filtered to one project](docs/screenshots/command-palette.png)
+![The command palette filtered to one workspace](docs/screenshots/command-palette.png)
 
 ### Keyboard shortcuts
 
@@ -67,8 +67,8 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 | `⌘K` | Command palette |
 | `⌘,` | Settings |
 | `⌘T` / `⇧⌘T` / `⌥⌘T` | New Claude Code agent / Terminal / Claude tab |
-| `⌘1`–`⌘9` | Switch to tab N in the current project |
-| `⌥⌘1`–`⌥⌘9` | Switch to project N |
+| `⌘1`–`⌘9` | Switch to tab N in the current workspace |
+| `⌥⌘1`–`⌥⌘9` | Switch to workspace N |
 | `⌘W` | Close the selected tab |
 
 ## How it works
@@ -87,11 +87,11 @@ hmux reads each terminal through tmux's control mode and keeps the scrollback (1
 
 User data lives in `~/Library/Application Support/hmux`.
 
-### Project trust
+### Workspace trust
 
-When you add a project, hmux asks whether you trust its folder. A folder's git settings can name programs for git to run, so until you say yes hmux runs no git there: Git and the ticket board stay off (tabs and Files work), and a **Not trusted** button in the title bar asks again. Projects you have trusted in Claude Code, and those already in hmux before it asked, count as trusted.
+When you add a workspace, hmux asks whether you trust its folder. A folder's git settings can name programs for git to run, so until you say yes hmux runs no git there: Git and the ticket board stay off (tabs and Files work), and a **Not trusted** button in the title bar asks again. Workspaces you have trusted in Claude Code, and those already in hmux before it asked, count as trusted.
 
-The same answer covers Claude settings. Claude tabs load a project's own `.claude` settings, hooks, skills and `CLAUDE.md` only in a trusted project. In any other project they load just your own settings, and a permission mode set by the project is replaced with Manual (a tab in Plan stays in Plan). Restart a Claude tab that was open before you trusted the project.
+The same answer covers Claude settings. Claude tabs load a workspace's own `.claude` settings, hooks, skills and `CLAUDE.md` only in a trusted workspace. In any other workspace they load just your own settings, and a permission mode set by the workspace is replaced with Manual (a tab in Plan stays in Plan). Restart a Claude tab that was open before you trusted the workspace.
 
 ## Requirements
 
@@ -121,7 +121,7 @@ hmux builds as three apps that run side by side, each with its own bundle id, da
 | hmux Dev | `npm run dev:app` (or `npm run dev` for hot reload) | `hmux-dev` |
 | hmux QA | `npm run qa:app` | `hmux-qa` |
 
-The QA build can be driven from a script with `hmux qa …` (click, read text, add projects, open tabs, and so on). It is not present in prod or dev builds.
+The QA build can be driven from a script with `hmux qa …` (click, read text, add workspaces, open tabs, and so on). It is not present in prod or dev builds.
 
 ### Tests
 

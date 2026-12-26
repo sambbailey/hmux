@@ -2,7 +2,7 @@
 
 `hmux-daemon` runs the hmux runtime without a window, so agents keep working
 24/7 on a server. The desktop app connects to it as a **Remote** and shows its
-projects, tabs and terminals next to your local ones.
+workspaces, tabs and terminals next to your local ones.
 
 ```
 your Mac (hmux app) ──ssh -L──▶ server: hmux-daemon (127.0.0.1:7777) ──▶ tmux ──▶ agents
@@ -48,18 +48,18 @@ Requirements: `tmux` (agents run in it), `git`, and the agent CLIs you use.
    (or an `~/.ssh/config` alias), an optional user, the port (7777) and paste the
    token. The token goes to the macOS Keychain, not to a file.
 3. **Test** shows whether the daemon answers. The status chip next to the remote
-   (and on its projects in the project menu) shows connected / reconnecting /
+   (and on its workspaces in the workspace menu) shows connected / reconnecting /
    offline, and says why when a link is refused.
-4. Project menu → **Add project on <remote>…** browses the server's folders.
+4. Workspace menu → **Add workspace on <remote>…** browses the server's folders.
 
 SSH must work without a prompt (a key, ssh-agent or a config alias): the tunnel
 runs in the background and cannot ask for a password.
 
-## Projects: repo or folder
+## Workspaces: repo or folder
 
-A project is a folder, local or on a remote. A git repo gets the board and the git
+A workspace is a folder, local or on a remote. A git repo gets the board and the git
 panel. A plain folder runs agents and terminals only (a server managing Podman or
-Docker, say). The project menu marks which is which. A folder's context menu offers
+Docker, say). The workspace menu marks which is which. A folder's context menu offers
 **Enable Board (git init)…**, which asks first: hmux never runs `git init` on its own.
 
 ## Signing in to Claude and Cursor on the server

@@ -2354,7 +2354,9 @@ mod tests {
             let f = fx();
             write_commands(&f, r#"[{"name":"bad","command":"ls","cwd":"/"}]"#);
             let e = f.state.run_project_command(&f.ws, "bad").unwrap_err();
-            assert!(e.to_string().contains("not a directory inside the project"));
+            assert!(e
+                .to_string()
+                .contains("not a directory inside the workspace"));
             assert!(lock(&f.state.store)
                 .workspace(&f.ws)
                 .unwrap()

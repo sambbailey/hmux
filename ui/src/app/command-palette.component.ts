@@ -47,7 +47,7 @@ export interface PaletteEntry extends PaletteItem {
             aria-controls="cp-list"
             aria-autocomplete="list"
             [attr.aria-activedescendant]="results().length ? 'cp-opt-' + active() : null"
-            placeholder="Switch agent or project, or run a command…"
+            placeholder="Switch agent or workspace, or run a command…"
             spellcheck="false"
             autocomplete="off"
             [value]="query()"
