@@ -80,7 +80,7 @@ Today a subagent's permission card appears in its own tab. With no tab, it must 
 ## Constraints from the code
 
 - `hmx-chat-pane` has a `readOnly` input, but do not reuse the pane for the hover view: on init it calls `acpResume` for a stopped session. Read the blocks (`acpBlocks`) and render them with `hmx-transcript-blocks` instead.
-- hmux stops an idle subagent shortly after it finishes (`tidy_due`). Its blocks stay readable while hmux runs. After a relaunch they are gone until the session is resumed, so finished names do not come back after a relaunch.
+- hmux stops an idle subagent shortly after it finishes (`tidy_due`), and used to delete it once the lead's run was over. It now deletes it only after the owner's next message to the lead, so its blocks stay readable until then. After a relaunch they are gone until the session is resumed, so finished names do not come back after a relaunch.
 - `tidy_due` spares the focused agent. A hovered or pinned subagent must not be reported as focused.
 - `AcpSubagentDto` already has `running`, `needsYou`, `teammate`, `ended`; terminal tabs have `SubagentDto.running`. The count needs no new backend data.
 - The mock's `Agent(Read the auth flow)` rows in the chat are illustrative. In Claude tabs the lead calls hmux's own `spawn_agent` tool, and rows show the tool name they are given, so the real rows may read differently. This design does not change them.

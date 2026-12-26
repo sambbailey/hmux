@@ -959,7 +959,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   pickAgent(picked: string): void {
-    const id = this.landingOf(picked);
+    const id = this.landOn(picked);
     this.hideTicketTab();
     this.settingsOpen.set(false);
     this.boardOpen.set(false);
@@ -977,6 +977,22 @@ export class AppComponent implements OnInit, OnDestroy {
     const agents = this.store.workspaceOf(id)?.agents ?? [];
     const lead = agents.find((a) => a.id === id)?.parentId;
     return landing(id, agents, lead ? (this.acpSubs()[lead] ?? []) : []);
+  }
+
+  /** Picked before its lead's subagents were first listed: shown after all if it is a teammate. */
+  private awaited: string | null = null;
+
+  /** `landingOf`, for a selection. */
+  private landOn(id: string): string {
+    const to = this.landingOf(id);
+    this.awaited = to !== id && !this.acpSubs()[to] ? id : null;
+    return to;
+  }
+
+  /** The agent to show for a workspace. */
+  private shownAgent(wsId: string | null): string | null {
+    const id = this.store.agentFor(wsId);
+    return id && this.landOn(id);
   }
 
   /** hmux-owned subagents of each Claude tab, as the backend last listed them. */
@@ -1099,6 +1115,11 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     const live = new Set(subs.map((s) => s.id));
     for (const gone of subsOf(ws.agents, leadId).filter((a) => !live.has(a.id))) this.dropAgent(gone.id);
+    if (this.awaited && live.has(this.awaited)) {
+      const id = this.awaited;
+      this.awaited = null;
+      if (this.selectedId() === leadId && subs.some((s) => s.id === id && s.teammate)) this.pickAgent(id);
+    }
   }
 
   private refreshAllSubs(): void {
@@ -1318,7 +1339,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (from) this.boardWas[from] = this.boardOpen();
     this.ticketTabs.hide();
     this.selectedWorkspaceId.set(id);
-    this.selectedId.set(this.store.agentFor(id));
+    this.selectedId.set(this.shownAgent(id));
     this.boardOpen.set((this.boardWas[id] ?? false) && this.boardAvailable());
     const tab = this.ticketTabs.activeFor(id);
     if (!this.boardOpen() && tab !== null && this.ticketTabs.tabs(id).includes(tab)) this.ticketTabs.activate(id, tab);
@@ -1371,7 +1392,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.selectedWorkspaceId.set(added.id);
-    this.selectedId.set(this.store.agentFor(added.id));
+    this.selectedId.set(this.shownAgent(added.id));
     if (added.trusted === false) this.askTrust(added.id);
   }
 
@@ -1931,7 +1952,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Banner click or tray: show the agent, switching workspace if needed. */
   focusAgent(target: string): void {
-    const agentId = this.landingOf(target);
+    const agentId = this.landOn(target);
     const ws = this.store.workspaceOf(agentId);
     if (!ws) {
       this.pendingFocus = agentId;
@@ -2054,7 +2075,7 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     const sel = this.selectedId();
     if (!ws) this.selectedId.set(null);
-    else if (!keep || !ws.agents.some((a) => a.id === sel)) this.selectedId.set(this.store.agentFor(ws.id));
+    else if (!keep || !ws.agents.some((a) => a.id === sel)) this.selectedId.set(this.shownAgent(ws.id));
     const pending = this.pendingFocus;
     this.pendingFocus = null;
     if (pending && this.store.workspaceOf(pending)) this.focusAgent(pending);
@@ -2088,7 +2109,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!shown) return;
     // The backend selected the same neighbour when it removed the workspace.
     this.selectedWorkspaceId.set(next?.id ?? null);
-    this.selectedId.set(this.store.agentFor(next?.id ?? null));
+    this.selectedId.set(this.shownAgent(next?.id ?? null));
   }
 
   /** Remove an agent row; if it was selected, select the next tab (else previous, else none) in its workspace. */

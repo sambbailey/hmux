@@ -4497,6 +4497,28 @@ describe('Claude tab subagents', () => {
       expect(f.componentInstance.selectedId()).toBe('c1');
     });
 
+    it('coming back to a workspace that remembers it shows its lead', async () => {
+      const { f } = await open({ ...withSub, workspaces: [...withSub.workspaces, { groups: [], id: 'w2', name: 'Other', path: '/y', agents: [{ id: 'b1', name: 'b', status: 'idle' }] }] } as StateDto);
+      f.componentInstance.select('s1');
+      f.componentInstance.switchWorkspace('w2');
+      f.componentInstance.switchWorkspace('w1');
+      expect(f.componentInstance.selectedId()).toBe('c1');
+    });
+
+    it('a teammate opened before the first listing is shown once it is known to be one', async () => {
+      const f = await (async () => {
+        setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [member('s1', 'mate')] : [])) });
+        stubChat();
+        return render();
+      })();
+      f.componentInstance['acpSubs'].set({});
+      f.componentInstance.focusAgent('s1');
+      expect(f.componentInstance.selectedId()).toBe('c1');
+      f.componentInstance['refreshAllSubs']();
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('s1');
+    });
+
     it('its alert is listed under the lead, and read once the lead is viewed', async () => {
       const { f, h } = await open();
       f.componentInstance.select('a2');
