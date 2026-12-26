@@ -29,6 +29,13 @@ describe('WorkspaceStore', () => {
     expect(store.agentFor('w1')).toBe('a1');
   });
 
+  it('falls_back_to_a_tab_never_a_child_but_returns_to_a_selected_reviewer', () => {
+    store.workspaces.set([ws('w1', [agent('kid', { parentId: 'a1' }), agent('rev', { reviewOf: 'a1' }), agent('a1')])]);
+    expect(store.agentFor('w1')).toBe('a1');
+    store.select('rev');
+    expect(store.agentFor('w1')).toBe('rev');
+  });
+
   it('select_remembers_the_agent_as_its_workspaces_last', () => {
     expect(store.agentFor('w1')).toBe('a1');
     store.select('a2');

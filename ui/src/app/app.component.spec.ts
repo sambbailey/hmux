@@ -3078,7 +3078,7 @@ describe('AppComponent', () => {
     const f = await render();
     const el = f.nativeElement as HTMLElement;
     const empty = el.querySelector('main .empty');
-    expect(empty?.textContent).toContain('No agents yet');
+    expect(empty?.textContent).toContain('No open agents');
     // The title bar still names the project; the + tab button is there.
     expect(el.querySelector('hmx-project-menu .current')?.textContent).toBe('Scran');
     expect(el.querySelector('.status-line .st')).toBeNull();
@@ -3090,6 +3090,14 @@ describe('AppComponent', () => {
     expect(rows(f).length).toBe(1);
   });
 
+  it('workspace_with_only_a_planner_offers_new_agent', async () => {
+    setup({ workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [{ id: 'pl', name: 'Plan T-9', status: 'idle', kind: 'acp', planOf: 'T-9' } as any] }] });
+    const f = await render();
+    const empty = (f.nativeElement as HTMLElement).querySelector('main .empty');
+    expect(empty?.textContent).toContain('No open agents');
+    expect(empty?.querySelector('hmx-agent-kind-list')).toBeTruthy();
+  });
+
   it('no_selection_shows_hint', async () => {
     const h = setup(twoAgents);
     const f = await render();
@@ -3098,7 +3106,7 @@ describe('AppComponent', () => {
     f.detectChanges();
     await f.whenStable();
     expect((f.nativeElement as HTMLElement).querySelector('main .empty')?.textContent).toContain(
-      'No agents yet',
+      'No open agents',
     );
     f.componentInstance.workspaces.set(twoAgents.workspaces);
     f.componentInstance.selectedId.set(null);
@@ -3199,7 +3207,7 @@ describe('AppComponent', () => {
       await pickProject(f, 2);
       await settle(f);
       expect(f.componentInstance.selectedId()).toBeNull();
-      expect(f.nativeElement.querySelector('main .empty')?.textContent).toContain('No agents yet');
+      expect(f.nativeElement.querySelector('main .empty')?.textContent).toContain('No open agents');
     });
 
     it('picking_the_current_project_does_nothing', async () => {
@@ -3680,7 +3688,7 @@ describe('AppComponent', () => {
       await settle(f);
       expect(wsName(f)).toBe('Census');
       expect(rows(f).length).toBe(0);
-      expect(f.nativeElement.querySelector('main .empty')?.textContent).toContain('No agents yet');
+      expect(f.nativeElement.querySelector('main .empty')?.textContent).toContain('No open agents');
     });
 
     it('workspaces_changed_refetches_and_keeps_selection', async () => {

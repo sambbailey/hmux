@@ -259,13 +259,13 @@
             <rect x="4.75" y="8.75" width="30.5" height="22.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
             <path d="M11 16l4 3.5-4 3.5M18 23h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          @if (workspace()!.agents.length === 0) {
-            <h2>No agents yet</h2>
+          @if (top(workspace()!.agents).length === 0) {
+            <h2>No open agents</h2>
             <p>Start an agent in {{ workspace()!.name }}.</p>
             <hmx-agent-kind-list class="start-list" (pick)="newAgent($event)" />
           } @else {
             <h2>No agent selected</h2>
-            <p>Choose an agent tab above.</p>
+            <p>Choose an agent tab.</p>
           }
         </div>
       }
