@@ -334,10 +334,12 @@ fn act(
                     agent_id: agent_id.clone(),
                     cols,
                     rows,
+                    native: false,
                 },
                 sink,
             ) {
-                Ok(generation) => {
+                Ok(at) => {
+                    let generation = at.gen;
                     ptys.insert(id, (key, generation));
                     out.push(Out::Frame(ServerFrame::PtyOpened { id, generation }));
                 }

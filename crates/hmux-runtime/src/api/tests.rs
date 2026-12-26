@@ -689,10 +689,12 @@ fn attached_pane_streams_output_and_accepts_input() {
             agent_id: id.clone(),
             cols: 80,
             rows: 24,
+            native: false,
         },
         Arc::new(out.clone()),
     )
-    .unwrap();
+    .unwrap()
+    .gen;
     dispatch(
         &h,
         "resize_pane",
@@ -714,6 +716,82 @@ fn attached_pane_streams_output_and_accepts_input() {
 }
 
 #[test]
+fn native_only_when_asked_enabled_and_supported() {
+    for asked in [false, true] {
+        for enabled in [false, true] {
+            for supported in [false, true] {
+                assert_eq!(
+                    super::terminals::use_native(asked, enabled, || supported),
+                    asked && enabled && supported,
+                    "{asked} {enabled} {supported}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_native_pane_streams_raw_output_and_takes_colours() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let args = json!({"workspaceId": ws, "kind": "shell"});
+    let a = dispatch(&h, "create_agent", args).unwrap();
+    let id = a["id"].as_str().unwrap().to_string();
+    let attach = |native| {
+        let out = Collect::default();
+        let args = AttachPaneArgs {
+            agent_id: id.clone(),
+            cols: 80,
+            rows: 24,
+            native,
+        };
+        let at = attach_pane(&h, args, Arc::new(out.clone())).unwrap();
+        assert_eq!(at.native, native);
+        (at.gen, out)
+    };
+    let (gen, out) = attach(true);
+    // A native stream opens with a terminal reset; `tmux attach` never does.
+    wait_for("snapshot", || out.0.lock().unwrap().starts_with(b"\x1bc"));
+    let data = "echo hmux-$((20+22))\r";
+    dispatch(&h, "write_pane", json!({"agentId": id, "data": data})).unwrap();
+    wait_for("shell output", || {
+        String::from_utf8_lossy(&out.0.lock().unwrap()).contains("hmux-42")
+    });
+    let colors = |fg: &str| {
+        let args = json!({"agentId": id, "fg": fg, "bg": "#ffffff"});
+        dispatch(&h, "pane_colors", args)
+    };
+    colors("#101010").unwrap();
+    for bad in ["", "101010", "#10101", "#gggggg", "#1010101", "#éééa"] {
+        assert!(colors(bad).is_err(), "{bad}");
+    }
+    dispatch(&h, "detach_pane", json!({"agentId": id, "gen": gen})).unwrap();
+    // Classic, and not attached at all: nothing to do.
+    attach(false);
+    colors("#101010").unwrap();
+    h.state().detach_all();
+    colors("#101010").unwrap();
+}
+
+#[test]
+fn the_setting_turns_native_off() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let args = json!({"workspaceId": ws, "kind": "shell"});
+    let a = dispatch(&h, "create_agent", args).unwrap();
+    lock(&h.state().settings).native_terminal = false;
+    let args = AttachPaneArgs {
+        agent_id: a["id"].as_str().unwrap().into(),
+        cols: 80,
+        rows: 24,
+        native: true,
+    };
+    let at = attach_pane(&h, args, Arc::new(Collect::default())).unwrap();
+    assert!(!at.native);
+    h.state().detach_all();
+}
+
+#[test]
 fn a_stale_detach_leaves_the_pane_attached() {
     let h = host();
     let ws = first_ws_id(&h);
@@ -728,9 +806,14 @@ fn a_stale_detach_leaves_the_pane_attached() {
         agent_id: id.clone(),
         cols: 80,
         rows: 24,
+        native: false,
     };
-    let first = attach_pane(&h, args(), Arc::new(Collect::default())).unwrap();
-    let second = attach_pane(&h, args(), Arc::new(Collect::default())).unwrap();
+    let first = attach_pane(&h, args(), Arc::new(Collect::default()))
+        .unwrap()
+        .gen;
+    let second = attach_pane(&h, args(), Arc::new(Collect::default()))
+        .unwrap()
+        .gen;
     assert!(second > first);
     dispatch(&h, "detach_pane", json!({"agentId": id, "gen": first})).unwrap();
     dispatch(&h, "write_pane", json!({"agentId": id, "data": ""})).unwrap();
@@ -761,6 +844,7 @@ fn attach_pane_unknown_agent_fails() {
             agent_id: "nope".into(),
             cols: 80,
             rows: 24,
+            native: false,
         },
         Arc::new(Collect::default()),
     )

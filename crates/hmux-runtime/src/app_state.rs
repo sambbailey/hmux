@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context};
+use hmux_core::control::{self, ControlSession};
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::paths::{login_path, Paths};
 use hmux_core::pty::{self, PtySession};
@@ -695,8 +696,32 @@ impl CoreState {
 /// reader's `on_exit` does not report the session as ended. `gen` identifies
 /// this attach: a detach carrying an older generation (a pane being
 /// replaced on restart) must not close a newer attach for the same agent.
+/// How a pane is attached.
+pub enum PaneConn {
+    /// `tmux attach` on a PTY: tmux draws the screen and keeps the history.
+    Classic(PtySession),
+    /// tmux control mode: the terminal keeps its own history.
+    Native(ControlSession),
+}
+
+impl PaneConn {
+    pub fn write(&self, data: &[u8]) -> anyhow::Result<()> {
+        match self {
+            PaneConn::Classic(p) => p.write(data),
+            PaneConn::Native(c) => c.write(data),
+        }
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
+        match self {
+            PaneConn::Classic(p) => p.resize(cols, rows),
+            PaneConn::Native(c) => c.resize(cols, rows),
+        }
+    }
+}
+
 pub struct PaneEntry {
-    pub pty: PtySession,
+    pub pty: PaneConn,
     pub closed: Arc<AtomicBool>,
     pub gen: u64,
     /// The agent this attach shows. The map key is the agent id itself for
@@ -710,7 +735,7 @@ impl PaneEntry {
     /// Kill the attach client only (the tmux session keeps running).
     pub fn close(self) {
         self.closed.store(true, Ordering::SeqCst);
-        self.pty.close();
+        drop(self.pty);
     }
 }
 
@@ -760,13 +785,17 @@ impl AppState {
     ) -> anyhow::Result<u64> {
         // Close the old client first so tmux never sizes the window for two.
         self.detach(agent_id);
-        self.attach_pane_keyed(agent_id, agent_id, argv, cols, rows, on_data, on_exited)
+        self.attach_pane_keyed(
+            agent_id, agent_id, argv, cols, rows, None, on_data, on_exited,
+        )
     }
 
     /// Like [`AppState::attach_pane_with`], but the attach lives under `key`
     /// and replaces only an attach with that same key. The daemon gives each
     /// client stream its own key, so several clients can watch one agent
-    /// (tmux fans the session out to each of its clients).
+    /// (tmux fans the session out to each of its clients). With `native`,
+    /// `argv` (a tmux attach) runs in control mode; it tells how many bytes
+    /// the viewer still has queued.
     #[allow(clippy::too_many_arguments)]
     pub fn attach_pane_keyed(
         &self,
@@ -775,6 +804,7 @@ impl AppState {
         argv: &[String],
         cols: u16,
         rows: u16,
+        native: Option<Box<dyn Fn() -> usize + Send>>,
         on_data: impl FnMut(&[u8]) + Send + 'static,
         on_exited: impl FnOnce() + Send + 'static,
     ) -> anyhow::Result<u64> {
@@ -783,7 +813,7 @@ impl AppState {
         let exit_closed = closed.clone();
         let ptys = self.ptys.clone();
         let exit_key = key.to_string();
-        let pty = pty::spawn(argv, &[], cols.max(1), rows.max(1), on_data, move || {
+        let on_exit = move || {
             if exit_closed.load(Ordering::SeqCst) {
                 return;
             }
@@ -798,7 +828,14 @@ impl AppState {
             };
             drop(stale);
             on_exited();
-        })?;
+        };
+        let (cols, rows) = (cols.max(1), rows.max(1));
+        let pty = match native {
+            Some(backlog) => {
+                PaneConn::Native(control::spawn(argv, cols, rows, on_data, backlog, on_exit)?)
+            }
+            None => PaneConn::Classic(pty::spawn(argv, &[], cols, rows, on_data, on_exit)?),
+        };
         let old = lock(&self.ptys).insert(
             key.to_string(),
             PaneEntry {
@@ -812,6 +849,16 @@ impl AppState {
             old.close();
         }
         Ok(gen)
+    }
+
+    /// Tell every native attach of this agent the terminal's colours, so
+    /// programs that ask see the theme.
+    pub fn pane_colors(&self, agent_id: &str, fg: [u8; 3], bg: [u8; 3]) {
+        for e in lock(&self.ptys).values().filter(|e| e.agent == agent_id) {
+            if let PaneConn::Native(c) = &e.pty {
+                let _ = c.set_colors(fg, bg);
+            }
+        }
     }
 
     /// Close the attach for `agent_id` only if it is generation `gen`. A
@@ -2419,6 +2466,7 @@ mod tests {
                     &argv,
                     80,
                     24,
+                    None,
                     |_| {},
                     move || e.store(true, Ordering::SeqCst),
                 )
