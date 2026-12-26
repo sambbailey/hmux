@@ -76,6 +76,10 @@ pub trait TicketHost: Send + Sync {
     fn archive_tab(&self, agent_id: &str);
     fn tab_alive(&self, agent_id: &str) -> bool;
     fn resume(&self, agent_id: &str) -> bool;
+    /// Unix seconds when the plan's usage limit lifts, while it is hit.
+    fn limited_until(&self) -> Option<u64> {
+        None
+    }
     /// The agents' tmux server died and they are being brought back.
     fn recovering(&self) -> bool {
         false
@@ -336,6 +340,10 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
 
     fn resume(&self, agent_id: &str) -> bool {
         self.rt().is_ok_and(|rt| rt.resume(agent_id))
+    }
+
+    fn limited_until(&self) -> Option<u64> {
+        self.state().core.limited_until(self.now_ms())
     }
 
     fn recovering(&self) -> bool {

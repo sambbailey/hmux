@@ -77,6 +77,8 @@ pub struct FakeHost {
     dead: Mutex<HashSet<String>>,
     /// The agents' tmux server died.
     pub tmux_died: std::sync::atomic::AtomicBool,
+    /// When the usage limit lifts, while it is hit.
+    pub limited_until: Mutex<Option<u64>>,
     busy: Mutex<HashSet<String>>,
     pub fail_prompts: AtomicBool,
     pub fail_set_model: AtomicBool,
@@ -103,6 +105,7 @@ impl FakeHost {
             clock: AtomicU64::new(1_000),
             dead: Mutex::new(HashSet::new()),
             tmux_died: Default::default(),
+            limited_until: Mutex::new(None),
             busy: Mutex::new(HashSet::new()),
             fail_prompts: AtomicBool::new(false),
             fail_set_model: AtomicBool::new(false),
@@ -268,6 +271,10 @@ impl TicketHost for FakeHost {
 
     fn resume(&self, agent_id: &str) -> bool {
         self.dead.lock().unwrap().remove(agent_id)
+    }
+
+    fn limited_until(&self) -> Option<u64> {
+        *self.limited_until.lock().unwrap()
     }
 
     fn recovering(&self) -> bool {

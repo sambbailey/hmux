@@ -83,6 +83,8 @@ pub struct CoreState {
     pub settings: Mutex<Settings>,
     /// Latest Claude plan usage (`paths.usage`), if any was ever observed.
     pub usage: Mutex<Option<Usage>>,
+    /// Claude last said its requests run on usage credits, past the plan's limit.
+    pub on_credits: std::sync::atomic::AtomicBool,
     /// Usage samples over time (`hmux.db`); unset until [`CoreState::start_usage_history`]
     /// succeeds. Fed from [`CoreState::apply_usage`], never under the `usage` lock.
     pub history: std::sync::OnceLock<crate::usage_history::UsageHistory>,
@@ -123,6 +125,7 @@ impl CoreState {
             notifier,
             settings: Mutex::new(Settings::default()),
             usage: Mutex::new(usage::load(&paths.usage)),
+            on_credits: Default::default(),
             history: std::sync::OnceLock::new(),
             teammates: Mutex::new(Default::default()),
             subagents: Mutex::new(Default::default()),
@@ -159,6 +162,14 @@ impl CoreState {
     /// The latest usage, if any.
     pub fn usage(&self) -> Option<Usage> {
         lock(&self.usage).clone()
+    }
+
+    /// Unix seconds when the usage limit that stops agents now lifts, if one does.
+    pub fn limited_until(&self, now_ms: u64) -> Option<u64> {
+        if self.on_credits.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        self.usage()?.limited_until(now_ms)
     }
 
     /// Make `u` current and persist it, unless it is not newer than the

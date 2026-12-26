@@ -44,7 +44,25 @@ pub struct Usage {
     pub source: UsageSource,
 }
 
+/// A reading older than this no longer says whether the limit is hit.
+const LIMIT_FRESH_MS: u64 = 30 * 60 * 1000;
+
 impl Usage {
+    /// Unix seconds when the usage limit lifts, if it is hit at `now_ms`: the
+    /// latest reset of the windows that are full. `None` for an old reading.
+    pub fn limited_until(&self, now_ms: u64) -> Option<u64> {
+        if now_ms.saturating_sub(self.observed_ms) > LIMIT_FRESH_MS {
+            return None;
+        }
+        [&self.five_hour, &self.seven_day]
+            .into_iter()
+            .flatten()
+            .filter(|w| w.pct >= 100.0)
+            .filter_map(|w| w.resets_at)
+            .filter(|&at| at > now_ms / 1000)
+            .max()
+    }
+
     /// True when `self` should replace `current` (strictly newer, or nothing yet).
     pub fn is_newer_than(&self, current: Option<&Usage>) -> bool {
         current.is_none_or(|c| self.observed_ms > c.observed_ms)
@@ -194,6 +212,50 @@ mod tests {
             observed_ms,
             source: UsageSource::Statusline,
         }
+    }
+
+    /// Unix ms of the `limited_until` tests, and seconds after it.
+    const NOW: u64 = 1_800_000_000_000;
+    fn secs(after: u64) -> u64 {
+        NOW / 1000 + after
+    }
+
+    #[test]
+    fn full_window_limits_until_its_reset() {
+        let full = at(NOW, w(100.0, secs(600)), w(40.0, secs(9_000)));
+        assert_eq!(full.limited_until(NOW), Some(secs(600)));
+        let week = at(NOW, w(5.0, secs(600)), w(100.0, secs(9_000)));
+        assert_eq!(week.limited_until(NOW), Some(secs(9_000)));
+        let nearly = at(NOW, w(99.9, secs(600)), None);
+        assert_eq!(nearly.limited_until(NOW), None);
+    }
+
+    #[test]
+    fn both_full_uses_later_reset() {
+        let u = at(NOW, w(100.0, secs(600)), w(100.0, secs(9_000)));
+        assert_eq!(u.limited_until(NOW), Some(secs(9_000)));
+    }
+
+    #[test]
+    fn passed_or_unknown_reset_does_not_limit() {
+        let passed = at(NOW, w(100.0, secs(0)), None);
+        assert_eq!(passed.limited_until(NOW), None);
+        let unknown = at(
+            NOW,
+            Some(UsageWindow {
+                pct: 100.0,
+                resets_at: None,
+            }),
+            None,
+        );
+        assert_eq!(unknown.limited_until(NOW), None);
+    }
+
+    #[test]
+    fn stale_reading_does_not_hold() {
+        let seen = |min_ago: u64| at(NOW - min_ago * 60_000, w(100.0, secs(600)), None);
+        assert_eq!(seen(31).limited_until(NOW), None);
+        assert_eq!(seen(29).limited_until(NOW), Some(secs(600)));
     }
 
     #[test]

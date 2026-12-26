@@ -1769,6 +1769,40 @@ fn usage_update_sets_context_pct_and_announces_it() {
     );
 }
 
+/// Agents run on usage credits past a full window: the limit stops nothing then.
+#[test]
+fn credits_in_use_do_not_hold() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let now = now_ms();
+    let reset = now / 1000 + 600;
+    f.core.apply_usage(hmux_core::usage::Usage {
+        five_hour: Some(hmux_core::usage::UsageWindow {
+            pct: 100.0,
+            resets_at: Some(reset),
+        }),
+        seven_day: None,
+        observed_ms: now,
+        source: Default::default(),
+    });
+    let on_credits = |yes: bool| {
+        f.rt.on_message(
+            &f.id,
+            live_gen(&f),
+            &update(
+                "sess-1",
+                json!({"sessionUpdate": "usage_update", "used": 1, "size": 100,
+                    "_meta": {"_claude/rateLimit": {"status": "allowed", "isUsingOverage": yes}}}),
+            ),
+        );
+    };
+    assert_eq!(f.core.limited_until(now), Some(reset));
+    on_credits(true);
+    assert_eq!(f.core.limited_until(now), None);
+    on_credits(false);
+    assert_eq!(f.core.limited_until(now), Some(reset));
+}
+
 #[test]
 fn usage_update_uses_the_window_a_terminal_tab_reported_for_its_model() {
     let f = fx(Script {
