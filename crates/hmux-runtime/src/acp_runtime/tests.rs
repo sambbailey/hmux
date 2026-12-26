@@ -1890,6 +1890,124 @@ fn running_tool_is_not_waiting() {
     assert!(waits_until(&f).is_some());
 }
 
+/// What Claude last said about the plan's limit, as the adapter passes it on.
+fn rate_limit(f: &Fx, info: Value) {
+    tool(
+        f,
+        json!({"sessionUpdate": "usage_update", "used": 1, "size": 100,
+            "_meta": {"_claude/rateLimit": info}}),
+    );
+}
+
+/// Claude's request was refused until `at` by the limit `kind`.
+fn refused(f: &Fx, kind: &str, at: u64) {
+    rate_limit(
+        f,
+        json!({"status": "rejected", "resetsAt": at, "rateLimitType": kind, "isUsingOverage": false}),
+    );
+}
+
+fn starts_agent_call(f: &Fx) {
+    tool(
+        f,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "a1", "name": "Agent", "title": "Task",
+            "status": "pending", "rawInput": {}, "_meta": {"claudeCode": {"toolName": "Agent"}}}),
+    );
+}
+
+/// The per-model weekly limits are in no usage window hmux reads.
+#[test]
+fn refused_request_shows_the_wait_at_once() {
+    let f = silent_turn();
+    let reset = now_ms() / 1000 + 90_000;
+    refused(&f, "seven_day_opus", reset);
+    f.rt.limit_poll(Duration::from_secs(60));
+    assert_eq!(waits_until(&f), Some(reset));
+    assert_eq!(
+        f.core.limited_until(now_ms()),
+        None,
+        "other models still run"
+    );
+    says(&f, "back at it");
+    f.rt.limit_poll(Duration::from_secs(60));
+    assert_eq!(waits_until(&f), None);
+}
+
+#[test]
+fn refused_plan_limit_holds_tickets_until_allowed() {
+    let f = silent_turn();
+    let reset = now_ms() / 1000 + 600;
+    refused(&f, "five_hour", reset);
+    assert_eq!(f.core.limited_until(now_ms()), Some(reset));
+    assert_eq!(f.core.limited_until(reset * 1000), None);
+    rate_limit(&f, json!({"status": "allowed", "isUsingOverage": false}));
+    assert_eq!(f.core.limited_until(now_ms()), None);
+}
+
+/// A lead whose subagent waits: its Agent call stays open and reports progress.
+#[test]
+fn waiting_subagent_shows_the_wait_on_its_lead() {
+    let f = silent_turn();
+    let reset = now_ms() / 1000 + 600;
+    starts_agent_call(&f);
+    refused(&f, "five_hour", reset);
+    tool(
+        &f,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "a1",
+            "_meta": {"claudeCode": {"toolName": "Agent", "toolResponse": {"elapsedTimeSeconds": 30}}}}),
+    );
+    f.rt.limit_poll(Duration::from_secs(60));
+    assert_eq!(waits_until(&f), Some(reset));
+}
+
+#[test]
+fn a_subagents_own_running_tool_is_not_waiting() {
+    let f = silent_turn();
+    hit_limit(&f);
+    starts_agent_call(&f);
+    tool(
+        &f,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "b1", "name": "Bash", "title": "Terminal",
+            "status": "pending", "rawInput": {},
+            "_meta": {"claudeCode": {"toolName": "Bash", "parentToolUseId": "a1"}}}),
+    );
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), None);
+    tool(
+        &f,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "status": "completed"}),
+    );
+    f.rt.limit_poll(Duration::ZERO);
+    assert!(waits_until(&f).is_some());
+}
+
+/// Credits can run out while every agent is silent: nobody says so.
+#[test]
+fn credits_not_seen_lately_no_longer_count() {
+    let f = silent_turn();
+    let now = now_ms();
+    let reset = now / 1000 + 3_600;
+    f.core.apply_usage(hmux_core::usage::Usage {
+        five_hour: Some(hmux_core::usage::UsageWindow {
+            pct: 100.0,
+            resets_at: Some(reset),
+        }),
+        seven_day: None,
+        observed_ms: now,
+        source: Default::default(),
+    });
+    rate_limit(&f, json!({"status": "allowed", "isUsingOverage": true}));
+    assert_eq!(f.core.limited_until(now), None);
+    assert_eq!(f.core.limited_until(now + 11 * 60_000), Some(reset));
+    // A reply on credits proves them again.
+    f.core
+        .credits_ms
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(f.core.limited_until(now), Some(reset));
+    says(&f, "still paid for");
+    assert_eq!(f.core.limited_until(now), None);
+}
+
 /// Agents run on usage credits past a full window: the limit stops nothing then.
 #[test]
 fn credits_in_use_do_not_hold() {

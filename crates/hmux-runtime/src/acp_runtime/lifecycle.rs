@@ -100,6 +100,7 @@ impl AcpRuntime {
                     stopping: false,
                     persistent: sp.persistent,
                     host_pid: sp.host_pid,
+                    plan: Default::default(),
                 };
                 Self::request(
                     &mut conn,

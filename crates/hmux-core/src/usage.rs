@@ -63,6 +63,18 @@ impl Usage {
             .max()
     }
 
+    /// Whether a window of `self` is one of `other`'s: the same kind, resetting at
+    /// the same time. Two accounts' windows don't line up like that.
+    pub fn shares_window(&self, other: &Usage) -> bool {
+        let at = |w: &Option<UsageWindow>| w.as_ref().and_then(|w| w.resets_at);
+        [
+            (at(&self.five_hour), at(&other.five_hour)),
+            (at(&self.seven_day), at(&other.seven_day)),
+        ]
+        .into_iter()
+        .any(|pair| matches!(pair, (Some(a), Some(b)) if a.abs_diff(b) <= SAME_WINDOW_SECS))
+    }
+
     /// True when `self` should replace `current` (strictly newer, or nothing yet).
     pub fn is_newer_than(&self, current: Option<&Usage>) -> bool {
         current.is_none_or(|c| self.observed_ms > c.observed_ms)

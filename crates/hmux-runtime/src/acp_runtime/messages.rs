@@ -26,6 +26,7 @@ impl AcpRuntime {
                 (Some("session/update"), None) => {
                     if let Some(u) = msg.pointer("/params/update") {
                         self.note_own_turn(agent_id, tab, u);
+                        self.note_plan_limit(tab, u);
                         if u["sessionUpdate"] == "available_commands_update" {
                             tab.commands = u["availableCommands"]
                                 .as_array()
@@ -35,14 +36,6 @@ impl AcpRuntime {
                         } else if u["sessionUpdate"] == "config_option_update" {
                             self.apply_config(agent_id, tab, &u["configOptions"]);
                         } else if u["sessionUpdate"] == "usage_update" {
-                            if let Some(on) = u
-                                .pointer("/_meta/_claude~1rateLimit/isUsingOverage")
-                                .and_then(Value::as_bool)
-                                .filter(|_| !tab.quiet)
-                            {
-                                let flag = &self.0.core.on_credits;
-                                flag.store(on, std::sync::atomic::Ordering::Relaxed);
-                            }
                             // The adapter guesses 1M until Claude reports a window, and
                             // may report the model's maximum rather than the plan's: the
                             // window picked in Settings wins, then one a terminal tab saw

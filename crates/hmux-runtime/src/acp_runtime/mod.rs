@@ -132,6 +132,8 @@ struct Conn {
     persistent: bool,
     /// The host's adapter pid (see [`Spawned::host_pid`]).
     host_pid: u32,
+    /// What Claude last said about the plan's limit.
+    plan: limit_wait::PlanLimit,
 }
 
 #[derive(Default)]
