@@ -213,8 +213,6 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     term.loadAddon(fit);
     // Output can arrive before the attach says which kind it is: start native.
     const swallowed = swallowQueries(term);
-    // The benchmark (scripts/bench-terminal.sh) measures this terminal.
-    (window as unknown as Record<string, unknown>)['__hmxTerm'] = term;
     // Plain URLs in the output.
     term.loadAddon(new WebLinksAddon((e, uri) => this.openLink(e, uri)));
     term.open(el);

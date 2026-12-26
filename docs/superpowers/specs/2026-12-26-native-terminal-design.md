@@ -1,7 +1,7 @@
 # Native terminal: hmux keeps its own history (tmux control mode)
 
-Status: approved (2026-12-26). Approach B picked after a
-hands-on trial (`spike/native-scrollback`).
+Status: built (2026-12-26). Approach B picked after a hands-on trial
+(`spike/native-scrollback`); results are under "What was built".
 
 ## Why
 
@@ -68,6 +68,20 @@ Targets are judged on a release build, both modes measured in the same run.
   took about 1.5 s to pass the 17 MB on in control mode.
 - Ghostty printed the same file in about 0.06 s without tmux. Matching that is
   not a goal.
+
+## What was built
+
+Release build, JetBrains Mono, median of 3 rounds
+(`scripts/bench-terminal.sh`).
+
+| | Classic | Native |
+| --- | --- | --- |
+| Key to screen, median (95th percentile) | 8 ms (34) | 7 ms (34) |
+| 17 MB file | 845 ms | 654 ms |
+| Longest stall during it | 47 ms | 42 ms |
+| Ctrl-C during a flood | 43 ms | 41 ms |
+
+All 6 runs of 9,000 lines arrived complete.
 
 ## Design
 

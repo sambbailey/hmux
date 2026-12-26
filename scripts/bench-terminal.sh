@@ -7,6 +7,8 @@
 #
 #   scripts/bench-terminal.sh [--build] [rounds]     (default 3 rounds)
 #
+# Needs a build with one extra line: see the top of bench-terminal.js.
+#
 # Prints a table; exits 1 if the native terminal misses a target
 # (docs/superpowers/specs/2026-12-26-native-terminal-design.md).
 set -euo pipefail

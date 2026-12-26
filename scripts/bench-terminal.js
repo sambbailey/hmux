@@ -1,5 +1,8 @@
-// Run inside the hmux QA window by bench-terminal.sh. Needs the terminal at
-// window.__hmxTerm; __BULK__ is replaced with the test file's path.
+// Run inside the hmux QA window by bench-terminal.sh; __BULK__ is replaced with
+// the test file's path. Needs the terminal at window.__hmxTerm, which the app
+// does not set: for a benchmark build, add this after `new Terminal(...)` in
+// ui/src/app/terminal-pane.component.ts, and do not commit it:
+//   (window as unknown as Record<string, unknown>)['__hmxTerm'] = term;
 (() => { window.__r = null; (async () => {
   const term = window.__hmxTerm, out = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const has = (s) => { const b = term.buffer.active; for (let i = b.length - 1; i >= Math.max(0, b.length - 60); i--) if (b.getLine(i)?.translateToString(true).endsWith(s)) return true; return false; };
