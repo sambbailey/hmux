@@ -48,6 +48,7 @@ import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
 import { chipState, subagentTitle } from './subagent-chips';
 import { chipsFor, isTeammateTab, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
+import { SubagentNames } from './subagent-names.service';
 import { BgTasks } from './bg-tasks';
 import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
@@ -961,6 +962,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Subagents whose tab is open (a closed one is a chip). */
   private readonly openSubTabIds = signal<ReadonlySet<string>>(new Set());
   private readonly seenSubs = new Set<string>();
+  private readonly subNames = inject(SubagentNames);
   protected readonly top = topLevel;
 
   protected hasSubTabs(agents: AgentDto[], lead: AgentDto): boolean {
@@ -1031,6 +1033,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.destroyed) return;
     const before = this.acpSubs()[leadId] ?? [];
     this.acpSubs.update((m) => ({ ...m, [leadId]: subs }));
+    this.subNames.update(leadId, subs);
     // Like Claude Code's subagents, a finished one ends: once hmux stops its process (a short
     // grace after it finishes, or after you look away from it) its tab tidies into a chip,
     // conversation kept.

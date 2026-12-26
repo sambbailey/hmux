@@ -1,0 +1,82 @@
+import { Injectable, signal } from '@angular/core';
+import type { AcpSubagentDto, AcpTabState } from './api.service';
+
+export type SubState = 'working' | 'needs_you' | 'done' | 'failed';
+
+/** One subagent as the lead's chat shows it. */
+export interface SubName {
+  id: string;
+  name: string;
+  state: SubState;
+  /** Its own tab state: carries the open permission or question. */
+  tab: AcpTabState;
+}
+
+interface Lead {
+  subs: SubName[];
+  /** Ids whose name goes (or is gone) once they are not working. */
+  hidden: ReadonlySet<string>;
+}
+
+const FAILED = ['crashed', 'not_logged_in', 'claude_not_installed'];
+const over = (s: SubName) => s.state === 'done' || s.state === 'failed';
+
+function stateOf(s: AcpSubagentDto): SubState {
+  if (s.needsYou) return 'needs_you';
+  if (s.running) return 'working';
+  return FAILED.includes(s.state.type) ? 'failed' : 'done';
+}
+
+/**
+ * The plain subagents (not teammates) of each Claude tab, as names in the
+ * lead's chat. A finished name stays until the owner's next message.
+ */
+@Injectable({ providedIn: 'root' })
+export class SubagentNames {
+  private readonly leads = signal<Record<string, Lead>>({});
+
+  /** The backend listed `leadId`'s subagents. */
+  update(leadId: string, dtos: AcpSubagentDto[]): void {
+    const subs = dtos.filter((d) => !d.teammate).map((d): SubName => ({ id: d.id, name: d.name, state: stateOf(d), tab: d.state }));
+    this.leads.update((all) => {
+      const before = all[leadId];
+      // First listing: what has already finished is from before a relaunch.
+      if (!before) return { ...all, [leadId]: { subs, hidden: new Set(subs.filter(over).map((s) => s.id)) } };
+      const hidden = new Set(before.hidden);
+      for (const s of subs) {
+        const prev = before.subs.find((p) => p.id === s.id);
+        if (prev && over(prev) && !over(s)) hidden.delete(s.id);
+      }
+      return { ...all, [leadId]: { subs, hidden } };
+    });
+  }
+
+  /** The names to show, in the order they started. */
+  names(leadId: string): SubName[] {
+    const l = this.leads()[leadId];
+    return l ? l.subs.filter((s) => !over(s) || !l.hidden.has(s.id)) : [];
+  }
+
+  /** How many are working right now. */
+  working(leadId: string): number {
+    return this.names(leadId).filter((s) => s.state === 'working').length;
+  }
+
+  /** The owner sent the lead a message: finished names go. */
+  clearFinished(leadId: string): void {
+    this.hide(leadId, (s) => over(s));
+  }
+
+  /** The owner stopped it: its name goes once it has stopped. */
+  hideWhenDone(leadId: string, id: string): void {
+    this.hide(leadId, (s) => s.id === id);
+  }
+
+  private hide(leadId: string, which: (s: SubName) => boolean): void {
+    this.leads.update((all) => {
+      const l = all[leadId];
+      if (!l) return all;
+      return { ...all, [leadId]: { ...l, hidden: new Set([...l.hidden, ...l.subs.filter(which).map((s) => s.id)]) } };
+    });
+  }
+}
