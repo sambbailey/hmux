@@ -1,3 +1,4 @@
+import { keepAltScreenTrimmed } from './terminal-alt-screen';
 import { TERMINAL_THEMES } from './terminal-themes';
 import type { ResolvedTheme } from './theme';
 import {
@@ -207,6 +208,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       // OSC 8 hyperlinks (Claude Code prints its links as these).
       linkHandler: { activate: (e, uri) => this.openLink(e, uri) },
     }));
+    keepAltScreenTrimmed(term);
     const fit = (this.fit = new FitAddon());
     term.loadAddon(fit);
     // Plain URLs in the output.
