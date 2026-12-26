@@ -14,6 +14,7 @@ const term = vi.hoisted(() => ({
     registerOscHandler: vi.fn((..._a: unknown[]) => ({ dispose: queryDisposed })),
     registerCsiHandler: vi.fn((..._a: unknown[]) => ({ dispose: queryDisposed })),
   },
+  buffer: { onBufferChange: vi.fn() },
   hasSelection: vi.fn(() => false),
   getSelection: vi.fn(() => ''),
   paste: vi.fn(),
@@ -103,6 +104,13 @@ describe('TerminalPaneComponent', () => {
     f.detectChanges();
     return f;
   }
+
+  it('watches_for_the_alternate_screen_before_attaching', () => {
+    term.buffer.onBufferChange.mockClear();
+    const f = make();
+    expect(term.buffer.onBufferChange).toHaveBeenCalledTimes(1);
+    f.destroy();
+  });
 
   it('inactive_pane_neither_focuses_nor_reports_focus_on_creation', () => {
     const ta = document.createElement('textarea');
