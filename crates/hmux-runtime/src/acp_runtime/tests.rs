@@ -5212,7 +5212,7 @@ fn a_tidied_subagent_you_reopen_stops_again_after_you_look_away() {
 }
 
 #[test]
-fn when_the_leads_run_is_over_its_stopped_subagents_are_removed() {
+fn stopped_subagents_stay_until_the_owner_writes_to_the_lead_again() {
     let f = fx(Script::default());
     f.rt.set_auto_tidy(true);
     let done = spawn(&f, "done", "go");
@@ -5234,11 +5234,26 @@ fn when_the_leads_run_is_over_its_stopped_subagents_are_removed() {
         .unwrap()
         .pending_wakes
         .clear();
+    let names = || -> Vec<String> { f.rt.subagents(&f.id).into_iter().map(|s| s.name).collect() };
     f.rt.tidy_due();
-    let left: Vec<String> = f.rt.subagents(&f.id).into_iter().map(|s| s.name).collect();
     assert_eq!(
-        left,
-        vec!["typed".to_string()],
+        names(),
+        ["done", "typed"],
+        "the owner may not have read it yet"
+    );
+    assert!(!f.rt.blocks(&done.id, 0).is_empty(), "and still can");
+    f.rt.prompt(&f.id, "thanks").unwrap();
+    wait_for("lead idle again", || {
+        f.rt.state(&f.id) == AcpTabState::Ready
+            && lock(&f.fake.seen)
+                .prompt_texts
+                .iter()
+                .any(|t| t.contains("thanks"))
+    });
+    f.rt.tidy_due();
+    assert_eq!(
+        names(),
+        ["typed"],
         "the chip is gone; the one you typed to stays"
     );
 }

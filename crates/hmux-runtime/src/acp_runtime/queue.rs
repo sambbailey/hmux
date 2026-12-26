@@ -23,6 +23,8 @@ impl AcpRuntime {
         text: &str,
         files: &[String],
     ) -> Result<(), AcpError> {
+        // Not in `prompt_from`: hmux's own wake-ups go through it as the owner too.
+        self.mark_subs_read(agent_id);
         self.prompt_from(agent_id, text, files, Origin::Owner)
     }
 

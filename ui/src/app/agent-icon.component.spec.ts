@@ -6,11 +6,12 @@ import { TERMINAL_ICON } from './terminal-icon';
 
 @Component({
   imports: [AgentIconComponent],
-  template: `<hmx-agent-icon [agent]="agent" [connecting]="connecting" />`,
+  template: `<hmx-agent-icon [agent]="agent" [connecting]="connecting" [count]="count" />`,
 })
 class Host {
   agent: AgentDto = { id: 'a1', name: 'agent 1', status: 'idle' };
   connecting = false;
+  count = 0;
 }
 
 describe('AgentIconComponent', () => {
@@ -22,28 +23,28 @@ describe('AgentIconComponent', () => {
   }
 
   it('an idle dot is still while nothing is connecting', () => {
-    expect(dot({ agent: { id: 'a', name: 'n', status: 'idle' }, connecting: false })!.classList.contains('pulse')).toBe(false);
+    expect(dot({ agent: { id: 'a', name: 'n', status: 'idle' }, connecting: false, count: 0 })!.classList.contains('pulse')).toBe(false);
   });
 
   it('the dot flashes while the pane is connecting, whatever the status', () => {
-    expect(dot({ agent: { id: 'a', name: 'n', status: 'idle' }, connecting: true })!.classList.contains('pulse')).toBe(true);
-    expect(dot({ agent: { id: 'a', name: 'n', status: 'needs_you' }, connecting: true })!.classList.contains('pulse')).toBe(true);
+    expect(dot({ agent: { id: 'a', name: 'n', status: 'idle' }, connecting: true, count: 0 })!.classList.contains('pulse')).toBe(true);
+    expect(dot({ agent: { id: 'a', name: 'n', status: 'needs_you' }, connecting: true, count: 0 })!.classList.contains('pulse')).toBe(true);
   });
 
   it('a finished tab wears a still green done dot', () => {
-    const d = dot({ agent: { id: 'a', name: 'n', status: 'done' }, connecting: false })!;
+    const d = dot({ agent: { id: 'a', name: 'n', status: 'done' }, connecting: false, count: 0 })!;
     expect(d.getAttribute('data-dot')).toBe('done');
     expect(d.classList.contains('pulse')).toBe(false);
   });
 
   it('an agent waiting for the usage limit wears a still hollow dot', () => {
-    const d = dot({ agent: { id: 'a', name: 'n', status: 'running', kind: 'acp', limitedUntil: 1_000 }, connecting: false })!;
+    const d = dot({ agent: { id: 'a', name: 'n', status: 'running', kind: 'acp', limitedUntil: 1_000 }, connecting: false, count: 0 })!;
     expect(d.getAttribute('data-dot')).toBe('limited');
     expect(d.classList.contains('pulse')).toBe(false);
   });
 
   it('a running dot still pulses on its own', () => {
-    expect(dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false })!.classList.contains('pulse')).toBe(true);
+    expect(dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false, count: 0 })!.classList.contains('pulse')).toBe(true);
   });
 
   it('claude_code_tab_has_terminal_mark_acp_does_not', () => {
@@ -93,5 +94,19 @@ describe('AgentIconComponent', () => {
     expect(el.querySelector('svg.ic-claude')).toBeNull();
     expect(el.querySelector('.ic-term')).toBeNull();
     expect(el.querySelector('.dot')).not.toBeNull();
+  });
+
+  describe('count of working subagents', () => {
+    const count = (n: number, status = 'running') => {
+      const f = TestBed.createComponent(Host);
+      Object.assign(f.componentInstance, { agent: { id: 'a', name: 'n', status, kind: 'acp' }, count: n });
+      f.detectChanges();
+      return (f.nativeElement as HTMLElement).querySelector('.count')?.textContent?.trim() ?? null;
+    };
+    it('shows the count, and nothing for 0', () => {
+      expect(count(2)).toBe('2');
+      expect(count(0)).toBeNull();
+    });
+    it('gives way to the ! when the tab needs you', () => expect(count(2, 'needs_you')).toBeNull());
   });
 });

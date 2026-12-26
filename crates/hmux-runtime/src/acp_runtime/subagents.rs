@@ -175,6 +175,9 @@ pub struct Shared {
     delivering: Mutex<()>,
     /// Idle subagents hmux will stop, with when (ms; see `tidy_due`).
     pub(super) tidy: Mutex<HashMap<String, u64>>,
+    /// Subagents that finished since the owner last wrote to their lead: their work can still
+    /// be read from the lead's chat, so they are not removed yet (see `chips_to_remove`).
+    unread: Mutex<HashSet<String>>,
     /// Test override of the tidy delays (finished, left); unset: the real ones.
     tidy_delays: Mutex<Option<(u64, u64)>>,
     /// Subagents the lead itself cancelled (its Esc/Stop): their cancelled turn is not news.
@@ -597,6 +600,7 @@ impl AcpRuntime {
             && !tab.teammate
         {
             self.schedule_tidy(agent_id);
+            lock(&self.0.subs.unread).insert(agent_id.to_string());
         }
         if end == TurnEnd::Cancelled {
             // A background turn the lead started and someone else stopped (Esc in the subagent's
@@ -1100,7 +1104,7 @@ impl AcpRuntime {
     /// owed, and none of its subagents is working, being rebuilt from its host's log,
     /// starting, or owes the lead a turn. Nothing is judged while tabs are still being
     /// reconnected (one not reached yet may be running). Teammates, ones the owner typed
-    /// to, and the one on screen stay.
+    /// to, ones that finished since the owner last wrote to the lead, and the one on screen stay.
     fn chips_to_remove(
         &self,
         tabs: &HashMap<String, Tab>,
@@ -1131,6 +1135,7 @@ impl AcpRuntime {
                     || !matches!(t.state(), AcpTabState::Ready | AcpTabState::NotStarted)
             })
         };
+        let unread = lock(&self.0.subs.unread).clone();
         let store = lock(&self.0.core.store);
         let mut by_lead: HashMap<&str, Vec<&hmux_core::store::Agent>> = HashMap::new();
         for a in store.workspaces.iter().flat_map(|w| w.agents.iter()) {
@@ -1162,7 +1167,7 @@ impl AcpRuntime {
                 let teammate = s.acp.as_ref().is_some_and(|i| i.teammate);
                 let touched = tabs.get(id).is_some_and(|t| t.owner_touched)
                     || s.acp.as_ref().is_some_and(|i| i.owner_touched);
-                if !teammate && !touched && !up(id) && focused != Some(id) {
+                if !teammate && !touched && !unread.contains(id) && !up(id) && focused != Some(id) {
                     out.push((lead.to_string(), id.to_string()));
                 }
             }
@@ -1191,6 +1196,15 @@ impl AcpRuntime {
     #[cfg(test)]
     pub(super) fn set_tidy_delays(&self, finished_ms: u64, left_ms: u64) {
         *lock(&self.0.subs.tidy_delays) = Some((finished_ms, left_ms));
+    }
+
+    /// The owner wrote to `lead`: what its subagents finished before counts as read.
+    pub(super) fn mark_subs_read(&self, lead: &str) {
+        let tabs = self.tabs();
+        lock(&self.0.subs.unread).retain(|s| {
+            tabs.get(s)
+                .is_some_and(|t| t.parent.as_deref() != Some(lead))
+        });
     }
 
     pub(super) fn mark_due(&self, lead: &str) {
@@ -1740,6 +1754,7 @@ impl AcpRuntime {
         let owned = self.worktrees_for(std::slice::from_ref(&sub));
         self.forget(&sub);
         lock(&self.0.subs.turns).remove(&sub);
+        lock(&self.0.subs.unread).remove(&sub);
         {
             let mut store = lock(&self.0.core.store);
             store.remove_agent(&AgentId(sub));

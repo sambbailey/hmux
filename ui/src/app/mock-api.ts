@@ -847,6 +847,25 @@ export class MockHmuxApi implements Api {
   private acpSet(id: string, state: AcpTabState): void {
     this.acpTab(id).state = state;
     this.emit('acp-state', { agentId: id, state } satisfies AcpStateEvent);
+    for (const [lead, subs] of this.acpSubs) {
+      if (!subs.some((x) => x.id === id)) continue;
+      this.emit('acp-subagents', { agentId: lead });
+      // Like the backend: a subagent that asks makes its lead need you.
+      this.setStatus(lead, this.acpSubAsks(lead) ? 'needs_you' : this.acpTab(lead).state.type === 'running' ? 'running' : 'done');
+    }
+  }
+  private acpSubAsks(lead: string): boolean {
+    return (this.acpSubs.get(lead) ?? []).some((x) => ['permission', 'question'].includes(this.acpTab(x.id).state.type));
+  }
+  /** Subagents a scripted Claude tab started: send it a message with the word "agents". */
+  private acpSubs = new Map<string, AgentDto[]>();
+  private acpSpawn(lead: string, name: string, blocks: ChatBlock[], then?: AcpTabState): void {
+    const list = this.acpSubs.get(lead) ?? [];
+    const agent: AgentDto = { id: `${lead}-sub${list.length + 1}`, name, status: 'running', kind: 'acp', parentId: lead, statusChangedMs: Date.now() };
+    this.acpSubs.set(lead, [...list, agent]);
+    this.acp.set(agent.id, { blocks, state: { type: 'running' } });
+    this.emit('acp-subagents', { agentId: lead });
+    if (then) setTimeout(() => this.acpSet(agent.id, then), 2500);
   }
   private acpPush(id: string, b: ChatBlock): void {
     const t = this.acpTab(id);
@@ -879,7 +898,7 @@ export class MockHmuxApi implements Api {
       void this.acpPrompt(id, next.text, next.files);
       return;
     }
-    this.setStatus(id, 'done');
+    this.setStatus(id, this.acpSubAsks(id) ? 'needs_you' : 'done');
   }
   private acpQueues = new Map<string, AcpQueued[]>();
   private queueSeq = 0;
@@ -941,7 +960,24 @@ export class MockHmuxApi implements Api {
       setTimeout(() => this.acpPush(agentId, { kind: 'tool_result', tool_use_id: `r${now}`, is_error: false, summary: 'Found 4 files', text: 'src/sync.rs\nsrc/net/retry.rs\nsrc/net/mod.rs\ntests/retry_it.rs', ts_ms: now + 900 }), 1300);
       setTimeout(() => this.acpPush(agentId, { kind: 'tool_use', id: `s${now}`, name: 'Read', arg: 'src/net/retry.rs', ts_ms: now + 1400 }), 1500);
       setTimeout(() => this.acpPush(agentId, { kind: 'tool_result', tool_use_id: `s${now}`, is_error: false, summary: 'Read 88 lines', text: 'pub fn backoff(attempt: u32) -> Duration { … }', ts_ms: now + 2000 }), 2100);
-      if (/\b(ask|question)\b/i.test(text)) {
+      if (/\bagents\b/i.test(text)) {
+        // "agents": three subagents, one soon finished. "+permission": a fourth asks. "+many": enough for "+N". "+background": the lead ends its turn.
+        const call = (id: string, name: string, arg: string, summary?: string): ChatBlock[] => [
+          { kind: 'tool_use', id, name, arg, ts_ms: now },
+          ...(summary ? [{ kind: 'tool_result', tool_use_id: id, is_error: false, summary, text: summary, ts_ms: now + 900 } as ChatBlock] : []),
+        ];
+        this.acpSpawn(agentId, 'Read the auth flow', [{ kind: 'prompt', text: 'Read the login code and explain how a session is refreshed.' }, ...call('m1', 'Read', 'src/auth/session.ts', 'Read 214 lines'), { kind: 'text', text: 'The token is refreshed 30 s before it expires, using the wall clock.' }, ...call('m2', 'Grep', '"refreshAt"')]);
+        this.acpSpawn(agentId, 'Reproduce the flake', [{ kind: 'prompt', text: 'Run the login tests until one fails.' }, ...call('m3', 'Bash', 'npm test -- login --repeat 20')]);
+        this.acpSpawn(agentId, 'Check CI history', [{ kind: 'prompt', text: 'How often did the login tests fail this month?' }, ...call('m4', 'Bash', 'gh run list --limit 50', '50 lines'), { kind: 'text', text: 'Fails about 1 run in 9, only on the slow runners.' }], { type: 'ready' });
+        if (/permission/i.test(text)) {
+          this.acpSpawn(agentId, 'Update the docs', [{ kind: 'prompt', text: 'Note the fix in the docs.' }], {
+            type: 'permission', request_id: `sp${now}`, title: 'Edit docs/testing.md',
+            options: [{ id: 'allow-once', label: 'Yes', kind: 'allow_once' }, { id: 'reject', label: 'No', kind: 'reject_once' }],
+          });
+        }
+        if (/many/i.test(text)) for (const n of ['Look at the clock helper', 'Compare the test runners', 'Find other timers', 'Check the session store']) this.acpSpawn(agentId, n, []);
+        if (/background/i.test(text)) setTimeout(() => this.acpStream(agentId, 'Three agents are on it. I will report back when they finish.', () => this.acpFinish(agentId)), 2300);
+      } else if (/\b(ask|question)\b/i.test(text)) {
         setTimeout(() => {
           if (t.state.type !== 'running') return;
           this.acpSet(agentId, {
@@ -1387,8 +1423,14 @@ export class MockHmuxApi implements Api {
   onBoardConfirms(cb: (e: BoardConfirmsEvent) => void): Promise<Unlisten> {
     return this.on('board-confirms', cb);
   }
-  async acpSubagents(_agentId: string): Promise<AcpSubagentDto[]> {
-    return [];
+  async acpSubagents(agentId: string): Promise<AcpSubagentDto[]> {
+    return (this.acpSubs.get(agentId) ?? []).map((agent) => {
+      const { state } = this.acpTab(agent.id);
+      return {
+        id: agent.id, name: agent.name, state, running: state.type === 'running', needsYou: state.type === 'permission' || state.type === 'question',
+        ownerTouched: false, teammate: false, ended: false, tidied: false, worktreeBranch: null, agent,
+      };
+    });
   }
   async acpBgTasks(_agentId: string): Promise<BgTaskDto[]> {
     return [];

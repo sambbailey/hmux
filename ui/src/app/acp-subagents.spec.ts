@@ -1,5 +1,5 @@
 import { AcpSubagentDto, AgentDto } from './api.service';
-import { chipsFor, isTeammateTab, memberColor, orderTabs, reviewsOf, subsOf, topLevel } from './acp-subagents';
+import { chipsFor, isTeammateTab, landing, memberColor, orderTabs, reviewsOf, subsOf, topLevel } from './acp-subagents';
 
 const ag = (id: string, parentId?: string): AgentDto => ({ id, name: id, status: 'idle', kind: 'acp', ...(parentId ? { parentId } : {}) });
 const dto = (id: string, over: Partial<AcpSubagentDto> = {}): AcpSubagentDto => ({
@@ -82,5 +82,16 @@ describe('teammate helpers', () => {
     expect(isTeammateTab(dto('m', { teammate: true }))).toBe(true);
     expect(isTeammateTab(dto('m', { teammate: true, ended: true }))).toBe(false);
     expect(isTeammateTab(dto('m'))).toBe(false);
+  });
+
+  it('landing: a plain subagent, or one not listed yet, goes to its lead; everything else stays', () => {
+    const list = [ag('a'), ag('b'), ag('s1', 'a'), ag('s2', 'a'), ag('lost', 'gone'), { ...ag('r1'), reviewOf: 'a' }];
+    const subs = [dto('s1'), dto('s2', { teammate: true })];
+    expect(landing('s1', list, subs)).toBe('a');
+    expect(landing('s2', list, subs)).toBe('s2');
+    expect(landing('s1', list, [])).toBe('a');
+    expect(landing('lost', list, subs)).toBe('lost');
+    expect(landing('r1', list, subs)).toBe('r1');
+    expect(landing('b', list, subs)).toBe('b');
   });
 });

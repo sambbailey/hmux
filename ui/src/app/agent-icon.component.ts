@@ -39,6 +39,14 @@ import { TERMINAL_ICON } from './terminal-icon';
       @if (dot(); as d) {
         <span class="dot" [attr.data-dot]="d" [class.pulse]="d === 'running' || connecting()"></span>
       }
+      @if (count() > 0 && agent().status !== 'needs_you') {
+        <span class="count" aria-hidden="true">
+          <!-- Tracked by value: a new number is a new element, so it rolls in. -->
+          @for (n of [count()]; track n) {
+            <span class="n">{{ n }}</span>
+          }
+        </span>
+      }
     </span>
   `,
   styles: `
@@ -70,9 +78,17 @@ import { TERMINAL_ICON } from './terminal-icon';
     .dot[data-dot='stopped'] { background: var(--st-stopped); }
     .dot[data-dot='shell'] { background: var(--icon-cut, var(--pane-bg)); border: 1px solid var(--focus-border); }
     .dot[data-dot='limited'] { width: 7px; height: 7px; background: var(--icon-cut, var(--pane-bg)); border: 1.5px solid var(--text-3); }
+    /* How many subagents work for this tab; the tab's own ! takes its place. */
+    .count {
+      position: absolute; left: 8px; top: -7px; min-width: 7px; padding: 0 2px; overflow: hidden; border-radius: 4px;
+      background: var(--icon-cut, var(--pane-bg)); color: var(--text); font-family: var(--font-mono);
+      font-size: calc(11px * var(--text-scale, 1)); line-height: 13px; text-align: center; font-variant-numeric: tabular-nums;
+    }
+    .n { display: block; animation: count-in 200ms var(--ease); }
+    @keyframes count-in { from { transform: translateY(100%); } }
     .pulse { animation: pulse 1.8s ease-in-out infinite; }
     @keyframes pulse { 50% { opacity: 0.3; } }
-    @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
+    @media (prefers-reduced-motion: reduce) { .pulse, .n { animation: none; } }
   `,
 })
 export class AgentIconComponent {
@@ -81,6 +97,8 @@ export class AgentIconComponent {
   readonly agent = input.required<AgentDto>();
   /** The agent's pane is still connecting: the dot flashes whatever its status. */
   readonly connecting = input(false);
+  /** Its subagents working right now. */
+  readonly count = input(0);
 
   protected readonly cursorPath = BRAND_ICONS.cursor.path;
   /** hmux's own Cursor tab: the Cursor mark instead of the Claude logo. */

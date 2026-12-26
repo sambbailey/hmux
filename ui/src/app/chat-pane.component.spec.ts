@@ -4,11 +4,12 @@ import { ChatFooterComponent } from './chat-footer.component';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { BoardService } from './board/board.service';
 import { Component, signal, viewChild } from '@angular/core';
-import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpTabState, AgentDto, BoardConfirmDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
+import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpSubagentDto, AcpTabState, AgentDto, BoardConfirmDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
 import { ChatPaneComponent } from './chat-pane.component';
 import { BRIEF_PROMPT } from './handoff';
 import { VoiceService } from './voice.service';
 import { fakeVoice } from './voice.testing';
+import { SubagentNames } from './subagent-names.service';
 
 const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status, kind: 'acp', statusChangedMs: Date.now() });
 
@@ -1653,3 +1654,155 @@ describe('ChatPaneComponent dictation', () => {
 function sent(r: { f: ComponentFixture<unknown> }) {
   return r.f.debugElement.injector.get(HmuxApi) as unknown as { acpPrompt: ReturnType<typeof vi.fn> };
 }
+
+describe('ChatPaneComponent subagent names', () => {
+  const dto = (id: string, name: string, over: Partial<AcpSubagentDto> = {}): AcpSubagentDto => ({
+    id, name, state: { type: 'running' }, running: true, needsYou: false, ownerTouched: false, teammate: false, ended: false, tidied: false, worktreeBranch: null,
+    agent: { id, name, status: 'running', kind: 'acp', parentId: 'a1' }, ...over,
+  });
+  const done = { running: false, state: { type: 'ready' } as AcpTabState };
+  const labels = (el: HTMLElement) => qa(el, '.foot .sn').map((b) => b.getAttribute('aria-label'));
+  async function open(state: AcpTabState = { type: 'running' }, subs = [dto('s1', 'tests'), dto('s2', 'docs')], blocks: ChatBlock[] = [text('hi')]) {
+    const t = setup(state, blocks);
+    const names = TestBed.inject(SubagentNames);
+    names.update('a1', subs);
+    await flush(t.f);
+    return { ...t, names };
+  }
+
+  it('shows subagent names after the status text', async () => {
+    const { el } = await open();
+    expect(labels(el)).toEqual(['tests, working', 'docs, working']);
+    expect(q(el, '.foot')!.children[0].classList.contains('f-status')).toBe(true);
+    expect(q(el, '.foot')!.children[1].tagName).toBe('HMX-SUBAGENT-NAMES');
+  });
+
+  it('keeps the names while a subagent works and the lead is idle', async () => {
+    const { el } = await open({ type: 'ready' });
+    expect(labels(el)).toEqual(['tests, working', 'docs, working']);
+  });
+
+  it('with no subagents the bottom line is unchanged', async () => {
+    const { el } = await open({ type: 'running' }, []);
+    expect(q(el, 'hmx-subagent-names')).toBeNull();
+  });
+
+  it('sending the lead a message drops finished names, queued or not', async () => {
+    for (const type_ of ['running', 'ready'] as const) {
+      TestBed.resetTestingModule();
+      const { f, el, names } = await open({ type: type_ });
+      names.update('a1', [dto('s1', 'tests'), dto('s2', 'docs', done)]);
+      await flush(f);
+      expect(labels(el)).toEqual(['tests, working', 'docs, finished']);
+      type(el, 'go on');
+      key(el, 'Enter');
+      await flush(f);
+      expect(labels(el)).toEqual(['tests, working']);
+    }
+  });
+
+  it('Stop on a name cancels that subagent only, and its name goes once it stopped', async () => {
+    const { f, el, api, names } = await open();
+    qa(el, '.foot .sn')[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await flush(f);
+    q(el, '.foot [role=menu] button')!.click();
+    await flush(f);
+    expect(api.acpCancel.mock.calls).toEqual([['s1']]);
+    names.update('a1', [dto('s1', 'tests', done), dto('s2', 'docs')]);
+    await flush(f);
+    expect(labels(el)).toEqual(['docs, working']);
+  });
+
+  it("a subagent's permission shows above the message box and answers the subagent", async () => {
+    const { el, api } = await open({ type: 'running' }, [
+      dto('s1', 'tests', { running: false, needsYou: true, state: { type: 'permission', request_id: 'r1', title: 'Run ls', options: [{ id: 'ok', label: 'Allow', kind: 'allow_once' }] } }),
+    ]);
+    q(el, '.composer hmx-subagent-cards .p-actions button')!.click();
+    expect(api.acpPermission.mock.calls).toEqual([['s1', 'r1', 'ok']]);
+  });
+
+  describe('seeing the work', () => {
+    const peek = (el: HTMLElement) => q(el, 'hmx-subagent-peek .who')?.textContent?.trim() ?? null;
+    const name = (el: HTMLElement, i = 0) => qa(el, '.foot .sn')[i];
+    const status = (el: HTMLElement) => q(el, '.f-status')!;
+
+    it('focus shows it, leaving returns; the lead scroller is the same element', async () => {
+      const { f, el } = await open();
+      const body = q(el, '.body');
+      name(el).dispatchEvent(new FocusEvent('focus'));
+      await flush(f);
+      expect(peek(el)).toBe('tests');
+      expect(q(el, '.body')).toBe(body);
+      expect(body!.hasAttribute('inert')).toBe(true);
+      name(el).dispatchEvent(new FocusEvent('blur'));
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      expect(body!.hasAttribute('inert')).toBe(false);
+    });
+
+    it('click pins it, another name switches, the status text returns', async () => {
+      const { f, el } = await open();
+      expect(status(el).tagName).toBe('SPAN');
+      name(el).click();
+      await flush(f);
+      expect(peek(el)).toBe('tests');
+      name(el, 1).click();
+      await flush(f);
+      expect(peek(el)).toBe('docs');
+      expect(status(el).tagName).toBe('BUTTON');
+      status(el).click();
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      expect(status(el).tagName).toBe('SPAN');
+    });
+
+    it('clicking the pinned name again returns', async () => {
+      const { f, el } = await open();
+      name(el).click();
+      name(el).click();
+      await flush(f);
+      expect(peek(el)).toBeNull();
+    });
+
+    it('an idle lead shows "Back to chat" while pinned', async () => {
+      const { f, el } = await open({ type: 'ready' });
+      name(el).click();
+      await flush(f);
+      expect(status(el).textContent!.trim()).toBe('Back to chat');
+    });
+
+    it('the message box keeps its draft, sends to the lead, and sending returns', async () => {
+      const { f, el, api } = await open({ type: 'ready' });
+      type(el, 'use the fake clock');
+      name(el).click();
+      await flush(f);
+      expect(input(el).value).toBe('use the fake clock');
+      key(el, 'Enter');
+      await flush(f);
+      expect(api.acpPrompt.mock.calls[0].slice(0, 2)).toEqual(['a1', 'use the fake clock']);
+      expect(peek(el)).toBeNull();
+    });
+
+    it("the lead's own permission card is never covered", async () => {
+      const { f, el, pushState } = await open();
+      name(el).click();
+      await flush(f);
+      pushState({ type: 'permission', request_id: 'r', title: 'Run ls', options: [] });
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      expect(q(el, '.body .permission')).toBeTruthy();
+    });
+
+    it('returns when the shown subagent is gone, and stays returned if it comes back', async () => {
+      const { f, el, names } = await open();
+      name(el).click();
+      await flush(f);
+      names.update('a1', [dto('s2', 'docs')]);
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      names.update('a1', [dto('s1', 'tests'), dto('s2', 'docs')]);
+      await flush(f);
+      expect(peek(el)).toBeNull();
+    });
+  });
+});

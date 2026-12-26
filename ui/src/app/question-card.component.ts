@@ -19,10 +19,10 @@ let nextId = 0;
   selector: 'hmx-question-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <form class="q" role="group" aria-label="Question from Claude" (submit)="$event.preventDefault(); send()" (keydown)="onKey($event)">
+    <form class="q" role="group" [attr.aria-label]="'Question from ' + from()" (submit)="$event.preventDefault(); send()" (keydown)="onKey($event)">
       <div class="q-head">
         <svg class="q-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>
-        <span class="q-head-title">Claude has a question</span>
+        <span class="q-head-title">{{ from() }} has a question</span>
         @if (groups().length > 1) {
           <div class="q-tabs" role="tablist">
             @for (g of groups(); track $index; let i = $index) {
@@ -182,6 +182,8 @@ let nextId = 0;
 })
 export class QuestionCardComponent {
   readonly card = input.required<QuestionCard>();
+  /** Who asks: Claude, or one of its subagents by name. */
+  readonly from = input('Claude');
   /** Submit: the filled fields only. */
   readonly answer = output<QuestionContent>();
   /** Skip: decline the question. */
