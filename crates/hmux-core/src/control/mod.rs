@@ -131,6 +131,7 @@ pub fn spawn(
         flow: Flow::default(),
         state: State::Waiting,
         question: 0,
+        snapshot: 0,
         collecting: None,
         screen: Vec::new(),
         out: Vec::new(),
@@ -249,8 +250,10 @@ struct Driver<D, B> {
     titles: TitleFilter,
     flow: Flow,
     state: State,
-    /// Number of the last question asked; older snapshots are out of date.
+    /// Number of the last question asked.
     question: u64,
+    /// The last snapshot asked for; earlier ones are out of date.
+    snapshot: u64,
     collecting: Option<(Question, u64, Vec<Vec<Vec<u8>>>)>,
     /// The last captured screen, to see whether it changes.
     screen: Vec<Vec<Vec<u8>>>,
@@ -380,6 +383,7 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
         self.flow = Flow::default();
         let commands = snapshot::commands("{}");
         self.ask(Question::Snapshot, first, commands.trim_end());
+        self.snapshot = self.question;
     }
 
     /// `{}` in `commands` is the session. All on one line: tmux answers the
@@ -434,6 +438,8 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
             }
         }
         match q {
+            // An older one may show the pane before it was zoomed.
+            Question::Snapshot if n != self.snapshot => {}
             Question::Snapshot => self.show_snapshot(&got),
             Question::Screen => self.show_screen(got),
             Question::Layout => self.check_layout(&got),
@@ -441,7 +447,6 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
     }
 
     fn show_snapshot(&mut self, replies: &[Vec<Vec<u8>>]) {
-        // Not waiting: a newer question already replaced this one.
         let Ok(s) = snapshot::build(replies) else {
             return;
         };

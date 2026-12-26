@@ -131,6 +131,17 @@ impl View {
         until(15, || self.text().contains(s))
     }
 
+    /// Where the last snapshot put the cursor, as tmux counts (from 0).
+    fn cursor(&self) -> Option<String> {
+        let b = self.buf.lock().unwrap();
+        let s = String::from_utf8_lossy(&b).into_owned();
+        s.rsplit("\x1b[").find_map(|p| {
+            let (y, x) = p.split_once('H')?.0.split_once(';')?;
+            let (y, x) = (y.parse::<u32>().ok()?, x.parse::<u32>().ok()?);
+            Some(format!("{},{}", x - 1, y - 1))
+        })
+    }
+
     fn numbers(&self) -> Vec<u32> {
         self.text()
             .lines()
@@ -211,6 +222,65 @@ fn follows_the_active_pane() {
     assert!(!v.text().contains("to-mate"));
     // hmux unzooms to return to the lead; it must still fill the tab.
     assert!(until(5, || height("%0") == "24"), "{}", height("%0"));
+}
+
+/// Switching panes makes tmux report the unzoom and the change together, so
+/// several snapshots are on their way at once: the last one must win.
+#[test]
+fn switching_panes_shows_the_pane_at_full_height() {
+    let g = Guard::new("seq 1 200; echo LEAD; cat");
+    let v = g.view(80, 24);
+    assert!(v.sees("LEAD"));
+    let mate = g
+        .raw(&[
+            "split-window",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-t",
+            S,
+            "seq 1 50; echo MATE; cat",
+        ])
+        .trim()
+        .to_string();
+    let screen = |p: &str| {
+        g.raw(&["capture-pane", "-p", "-t", p])
+            .trim_end()
+            .to_string()
+    };
+    let shown = || v.text().trim_end().to_string();
+    let matches = |p: &str, how: &str| {
+        assert!(
+            until(3, || {
+                let now = g.raw(&[
+                    "display-message",
+                    "-p",
+                    "-t",
+                    p,
+                    "#{pane_height} #{cursor_x},#{cursor_y}",
+                ]);
+                let cursor = v.cursor().unwrap_or_default();
+                now.trim() == format!("24 {cursor}") && shown().ends_with(&screen(p))
+            }),
+            "{how} {p}, cursor {:?}\nshown:\n{}\ntmux:\n{}",
+            v.cursor(),
+            shown(),
+            screen(p)
+        );
+    };
+    // Printed before the switch, so the cursor comes from the snapshot alone.
+    assert!(until(5, || screen(&mate).ends_with("MATE")));
+    for _ in 0..5 {
+        g.raw(&["select-pane", "-t", &mate]);
+        matches(&mate, "select-pane");
+        g.raw(&["select-pane", "-t", "%0"]);
+        matches("%0", "select-pane");
+        g.tmux.focus_pane(S, &mate, true).unwrap();
+        matches(&mate, "focus_pane");
+        g.tmux.focus_pane(S, "%0", false).unwrap();
+        matches("%0", "focus_pane");
+    }
 }
 
 #[test]
