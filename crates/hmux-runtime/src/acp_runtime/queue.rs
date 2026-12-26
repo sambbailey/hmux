@@ -472,6 +472,8 @@ impl AcpRuntime {
         } else {
             text
         };
+        // This turn's end decides what the tab waits for from here.
+        tab.after = Default::default();
         // Status first: the turn's end must land after its start.
         self.hook(agent_id, HookEvent::PromptSubmitted);
         let conn = tab.conn.as_mut().expect("checked above");

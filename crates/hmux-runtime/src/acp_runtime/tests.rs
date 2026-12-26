@@ -9812,3 +9812,136 @@ fn a_revived_subagent_still_reports_to_its_lead() {
     });
     assert_eq!(turn().unwrap().origin, "lead");
 }
+
+// A tab whose background command (a build, a dev server) still goes is Running, and so is
+// one in a turn Claude Code started itself when the command ended. One Finished at the end.
+
+fn live_gen(f: &Fx) -> u64 {
+    lock(&f.rt.0.tabs)[&f.id].conn.as_ref().unwrap().gen
+}
+
+fn says(f: &Fx, text: &str) {
+    f.rt.on_message(
+        &f.id,
+        live_gen(f),
+        &update(
+            "sess-1",
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+        ),
+    );
+}
+
+/// What the adapter sends when a turn Claude started itself ends (as recorded, v0.113.0).
+fn own_turn_ends(f: &Fx) {
+    f.rt.on_message(
+        &f.id,
+        live_gen(f),
+        &update(
+            "sess-1",
+            json!({"sessionUpdate": "usage_update", "used": 10, "size": 100,
+                "_meta": {"_claude/origin": {"kind": "task-notification", "producer": "session-task"}}}),
+        ),
+    );
+}
+
+fn finished_count(f: &Fx) -> usize {
+    lock(&f.banners.0).len()
+}
+
+#[test]
+fn a_turn_claude_starts_itself_is_running_until_its_end_marker() {
+    let f = fx(cfg_script());
+    ready(&f);
+    says(&f, "the build is done");
+    assert_eq!(status(&f), Status::Running);
+    f.rt.settle_after_bg(Duration::ZERO);
+    assert_eq!(status(&f), Status::Running, "mid-turn is not finished");
+    own_turn_ends(&f);
+    assert_eq!(status(&f), Status::Done);
+}
+
+#[test]
+fn output_right_after_a_stopped_turn_is_not_a_new_turn() {
+    let f = fx(cfg_script());
+    ready(&f);
+    f.rt.cancel(&f.id);
+    says(&f, "tail");
+    assert_eq!(status(&f), Status::Done);
+}
+
+#[test]
+fn stopping_a_turn_claude_started_itself_ends_it() {
+    let f = fx(cfg_script());
+    ready(&f);
+    says(&f, "looking");
+    assert_eq!(status(&f), Status::Running);
+    f.rt.cancel(&f.id);
+    assert_eq!(status(&f), Status::Done);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+}
+
+/// Starts a background task whose output this process holds open until the file drops.
+#[cfg(target_os = "macos")]
+fn bg_task(f: &Fx, id: &str) -> (std::fs::File, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("hmux-bgstatus-{}-{}", std::process::id(), f.id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{id}.output"));
+    let file = std::fs::File::create(&path).unwrap();
+    f.rt.on_message(&f.id, live_gen(f), &update("sess-1", json!({"sessionUpdate": "tool_call", "toolCallId": id,
+        "_meta": {"claudeCode": {"toolName": "Bash"}}, "rawInput": {"command": "make", "run_in_background": true}})));
+    f.rt.on_message(&f.id, live_gen(f), &update("sess-1", json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
+        "rawOutput": format!("Command running in background with ID: {id}. Output is being written to: {}", path.display())})));
+    assert_eq!(f.rt.bg_running(&f.id), 1);
+    (file, dir)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_background_command_keeps_the_tab_running_until_claudes_follow_up_ends() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let (file, dir) = bg_task(&f, "bs1");
+    let before = finished_count(&f);
+    f.rt.prompt(&f.id, "build it").unwrap();
+    wait_for("turn sent", || prompt_texts(&f) == ["hi", "build it"]);
+    wait_for("turn settled", || f.rt.state(&f.id) == AcpTabState::Ready);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(status(&f), Status::Running, "the build still goes");
+    assert_eq!(finished_count(&f), before, "no Finished yet");
+
+    drop(file);
+    f.rt.bg_poll();
+    assert_eq!(f.rt.bg_running(&f.id), 0);
+    f.rt.settle_after_bg(Duration::from_secs(60));
+    assert_eq!(
+        status(&f),
+        Status::Running,
+        "Claude gets to read the result"
+    );
+    says(&f, "it built");
+    own_turn_ends(&f);
+    assert_eq!(status(&f), Status::Done);
+    assert_eq!(finished_count(&f), before + 1, "one Finished");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_background_command_that_ends_without_a_follow_up_finishes_after_the_grace() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let (file, dir) = bg_task(&f, "bs2");
+    own_turn_ends(&f);
+    assert_eq!(status(&f), Status::Running);
+    f.rt.settle_after_bg(Duration::ZERO);
+    assert_eq!(
+        status(&f),
+        Status::Running,
+        "a dev server counts as running"
+    );
+    drop(file);
+    f.rt.bg_poll();
+    f.rt.settle_after_bg(Duration::ZERO);
+    assert_eq!(status(&f), Status::Done);
+    let _ = std::fs::remove_dir_all(&dir);
+}

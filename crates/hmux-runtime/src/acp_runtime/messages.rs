@@ -24,6 +24,7 @@ impl AcpRuntime {
             match (method, id) {
                 (Some("session/update"), None) => {
                     if let Some(u) = msg.pointer("/params/update") {
+                        self.note_own_turn(agent_id, tab, u);
                         if u["sessionUpdate"] == "available_commands_update" {
                             tab.commands = u["availableCommands"]
                                 .as_array()
@@ -420,15 +421,7 @@ impl AcpRuntime {
                     self.send_prompt(agent_id, tab, "/compact".to_string(), Vec::new());
                     return;
                 }
-                let last = tab
-                    .conv
-                    .blocks_from(0)
-                    .iter()
-                    .rev()
-                    .find_map(|b| match &b.block {
-                        Block::Text { text } => Some(text.clone()),
-                        _ => None,
-                    });
+                let last = own_turn::last_text(tab);
                 // The turn ends here (nothing queued or owed continues it): tell the board.
                 let turn_over = |rt: &Self| {
                     if tab.parent.is_none() {
@@ -449,6 +442,10 @@ impl AcpRuntime {
                     return;
                 }
                 turn_over(self);
+                if self.wait_for_bg(agent_id, tab) {
+                    // Its Finished comes when they (and Claude's turn about them) are over.
+                    return;
+                }
                 hooks.push(HookEvent::Stopped { last_message: last });
             }
         }

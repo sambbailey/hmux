@@ -47,6 +47,7 @@ impl AcpRuntime {
             self.hook(agent_id, HookEvent::ToolFinished);
             self.set_state(agent_id, tab, AcpTabState::Running);
         }
+        self.own_turn_cancelled(agent_id, tab);
         eventlog::log(format!("acp {agent_id} cancel"));
     }
 
