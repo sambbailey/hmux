@@ -245,26 +245,59 @@ fn log_death(when: &str, old: Option<&ServerId>, tmux: &Tmux, revive: usize, all
     ));
 }
 
-/// macOS says why it killed a process (memory pressure, a crash) only in its own log,
-/// which is gone within hours: keep what it has about tmux right now.
-fn log_system_view() {
+/// `log show` predicate for what macOS knows about the death of the server `pid`: tmux's
+/// own lines, and app quits. Force Quit on an app also ends every process macOS counts
+/// to that app, which can include the server (B-13).
+#[cfg(any(test, target_os = "macos"))]
+fn postmortem_predicate(pid: Option<u32>) -> String {
+    let killed = pid.map_or(String::new(), |p| {
+        format!(r#" OR eventMessage CONTAINS "killPID: pid={p}/""#)
+    });
+    format!(
+        r#"process == "tmux" OR eventMessage CONTAINS "tmux" OR (subsystem == "com.apple.dock" AND eventMessage CONTAINS "force quit") OR (subsystem == "com.apple.launchservices" AND category == "quitsupport" AND (eventMessage CONTAINS "coalition pids"{killed}))"#
+    )
+}
+
+/// The lines of `log show` output worth keeping: the first ones about app quits (the
+/// app the owner quit comes before the ones macOS quits along with it), then the last
+/// others. Long enough for a whole list of pids.
+#[cfg(any(test, target_os = "macos"))]
+fn postmortem_lines(out: &str) -> Vec<String> {
+    const EACH: usize = 30;
+    const MAX_CHARS: usize = 2000;
+    let (quits, rest): (Vec<&str>, Vec<&str>) = out
+        .lines()
+        .skip(1)
+        .partition(|l| l.contains("[com.apple.dock:") || l.contains(":quitsupport]"));
+    quits
+        .iter()
+        .take(EACH)
+        .chain(&rest[rest.len().saturating_sub(EACH)..])
+        .map(|l| l.chars().take(MAX_CHARS).collect())
+        .collect()
+}
+
+/// macOS says why it killed a process (memory pressure, a crash, a force quit) only in
+/// its own log, which is gone within hours: keep what it has about the server `pid` now.
+fn log_system_view(pid: Option<u32>) {
+    #[cfg(any(test, not(target_os = "macos")))]
+    let _ = pid;
     #[cfg(all(target_os = "macos", not(test)))]
     let _ = std::thread::Builder::new()
         .name("hmux-tmux-postmortem".into())
-        .spawn(|| {
+        .spawn(move || {
             let out = std::process::Command::new("/usr/bin/log")
-                .args(["show", "--last", "2m", "--style", "compact", "--predicate"])
-                .arg(r#"process == "tmux" OR eventMessage CONTAINS "tmux""#)
+                .args(["show", "--last", "2m", "--info", "--debug"])
+                .args(["--style", "compact", "--predicate"])
+                .arg(postmortem_predicate(pid))
                 .output();
             let Ok(out) = out else { return };
-            let text = String::from_utf8_lossy(&out.stdout);
-            let lines: Vec<&str> = text.lines().skip(1).collect();
+            let lines = postmortem_lines(&String::from_utf8_lossy(&out.stdout));
             eventlog::log(format!(
                 "tmux server gone: {} system log lines",
                 lines.len()
             ));
-            for l in &lines[lines.len().saturating_sub(30)..] {
-                let l: String = l.chars().take(300).collect();
+            for l in lines {
                 eventlog::log(format!("system log: {l}"));
             }
         });
@@ -561,7 +594,7 @@ fn on_death<H: Host>(host: &H) {
         (marks, allowed)
     };
     log_death("live", old.as_ref(), &state.tmux, marks.len(), allowed);
-    log_system_view();
+    log_system_view(old.as_ref().map(|s| s.pid));
     if marks.is_empty() {
         return;
     }
