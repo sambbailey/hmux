@@ -594,6 +594,12 @@ export class AppComponent implements OnInit, OnDestroy {
       const t = setInterval(() => this.now.set(Date.now()), 1000);
       onCleanup(() => clearInterval(t));
     });
+    // A tab drawn anew (its split dissolved, another workspace) leaves its old element behind, which never says the pointer left.
+    afterRenderEffect(() => {
+      this.workspace();
+      this.onRail();
+      if (this.hovered()?.tab.isConnected === false) this.hovered.set(null);
+    });
     afterNextRender(() => {
       if (typeof ResizeObserver === 'undefined') return;
       this.stripObserver = new ResizeObserver(() => this.measureStrip(true));
@@ -2301,7 +2307,9 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!ws) return;
     // Only tabs are candidates: landing on a planner, subagent or reviewer
     // would show a chat with no tab in the strip.
-    const tabs = topLevel(ws.agents);
+    const tops = topLevel(ws.agents);
+    // The sidebar shows terminals after agents: the next tab is the next one on screen.
+    const tabs = this.sideTabs() ? stripItems(tops, ws.groups ?? [], true).flatMap((it) => it.members.map((m) => m.a)) : tops;
     const i = tabs.findIndex((a) => a.id === agentId);
     const gone = ws.agents.find((a) => a.id === agentId);
     const lead = gone?.parentId ?? gone?.reviewOf;

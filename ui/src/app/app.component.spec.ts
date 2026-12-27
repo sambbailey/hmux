@@ -5729,6 +5729,27 @@ describe('sidebar groups', () => {
     f.destroy();
   });
 
+  it('closing_a_tab_selects_the_next_one_on_screen', async () => {
+    const s = structuredClone(mixed);
+    s.workspaces[0].agents = [
+      { id: 'a1', name: 'a1', status: 'idle', kind: 'claude' },
+      { id: 't1', name: 't1', status: 'idle', kind: 'shell' },
+      { id: 'a2', name: 'a2', status: 'idle', kind: 'claude' },
+    ];
+    for (const side of [true, false]) {
+      TestBed.resetTestingModule();
+      const h = setup(structuredClone(s));
+      const f = await render();
+      if (side) f.componentInstance.toggleSideTabs();
+      f.componentInstance.select('a1');
+      await settle(f);
+      h['removed']({ agentId: 'a1' });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe(side ? 'a2' : 't1');
+      f.destroy();
+    }
+  });
+
   describe('name label on the rail', () => {
     const over = (el: Element) => el.dispatchEvent(new Event('pointerover', { bubbles: true }));
     const label = (f: { nativeElement: HTMLElement }) => f.nativeElement.querySelector<HTMLElement>('hmx-rail-label');
@@ -5778,6 +5799,32 @@ describe('sidebar groups', () => {
       h['removed']({ agentId: 't1' });
       await settle(f);
       expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('label_goes_when_its_tab_is_redrawn', async () => {
+      // A split that dissolves draws its last tab anew: the old element is gone, and never says the pointer left.
+      const s = structuredClone(mixed);
+      s.workspaces[0].agents.push({ id: 't2', name: 'zsh', status: 'idle', kind: 'shell' });
+      s.workspaces[0].groups = [{ id: 'g', tree: { type: 'split', dir: 'row', ratio: 0.5, a: { type: 'leaf', agentId: 't1' }, b: { type: 'leaf', agentId: 't2' } } }];
+      const { f, h, tab } = await hovered(s, 't2');
+      expect(label(f)).toBeTruthy();
+      h['removed']({ agentId: 't1' });
+      await settle(f);
+      f.detectChanges();
+      expect(tab.isConnected).toBe(false);
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('a_split_has_no_system_tooltip_on_the_rail', async () => {
+      const s = structuredClone(mixed);
+      s.workspaces[0].groups = [{ id: 'g', tree: { type: 'split', dir: 'row', ratio: 0.5, a: { type: 'leaf', agentId: 't1' }, b: { type: 'leaf', agentId: 'a' } } }];
+      const { f, nav } = await sidebar(s, { rail: true });
+      expect(nav.querySelector('.cluster')!.getAttribute('title')).toBeNull();
+      f.componentInstance.toggleSideRail();
+      await settle(f);
+      expect(nav.querySelector('.cluster')!.getAttribute('title')).toBe('Split: 2 tabs side by side');
       f.destroy();
     });
 

@@ -592,7 +592,7 @@
           <ng-template #itemsTpl let-items>
             @for (item of items; track item.key) {
               @if (item.grouped) {
-                <div class="cluster" role="group" [attr.data-group]="item.key" [attr.aria-label]="'Split group of ' + item.members.length" [title]="'Split: ' + item.members.length + ' tabs side by side'">
+                <div class="cluster" role="group" [attr.data-group]="item.key" [attr.aria-label]="'Split group of ' + item.members.length" [attr.title]="onRail() ? null : 'Split: ' + item.members.length + ' tabs side by side'">
                   <hmx-group-glyph class="cluster-glyph" [tree]="item.tree!" [focused]="activeGroup()?.id === item.key ? cellIdOf(selectedId()) : null" />
                   @for (m of item.members; track m.a.id) {
                     <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: m.a, i: m.i }" />
