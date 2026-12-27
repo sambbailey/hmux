@@ -60,6 +60,21 @@ pub fn trust_workspace<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<Workspac
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetFavoriteArgs {
+    pub workspace_id: String,
+    pub favorite: bool,
+}
+
+/// Add the workspace to the favorites or take it out. Emits
+/// `workspaces-changed`.
+pub fn set_favorite<H: Host>(host: &H, a: SetFavoriteArgs) -> Result<(), String> {
+    host.state()
+        .set_favorite(&a.workspace_id, a.favorite, &mut AppSink(host.clone()))
+        .map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ReorderWorkspacesArgs {
     pub ids: Vec<String>,
 }

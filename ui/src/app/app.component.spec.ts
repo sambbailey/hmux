@@ -112,6 +112,7 @@ function setup(
     selectWorkspace: vi.fn(async () => {}),
     renameWorkspace: vi.fn(async (id: string, name: string) => ({ id, name: name.trim(), path: '/x', agents: [] })),
     reorderWorkspaces: vi.fn(async () => {}),
+    setFavorite: vi.fn(async () => {}),
     removeWorkspace: vi.fn(async () => {}),
     revealWorkspace: vi.fn(async () => {}),
     pickFolder: vi.fn(async (): Promise<string | null> => null),
@@ -3478,6 +3479,60 @@ describe('AppComponent', () => {
       expect(tiles(f).length).toBe(3);
       expect(wsName(f)).toBe('Remux');
       expect(f.componentInstance.selectedId()).toBe('a1');
+    });
+
+    it('a reorder shows at once, survives a stale refetch, and is saved in turn', async () => {
+      const saves: (() => void)[] = [];
+      const reorderWorkspaces = vi.fn(() => new Promise<void>((r) => saves.push(r)));
+      const h = setup(three, { reorderWorkspaces });
+      const f = await render();
+      const ids = () => f.componentInstance.workspaces().map((w) => w.id);
+      f.componentInstance.reorderWorkspaces(['w3', 'w1', 'w2']);
+      f.componentInstance.reorderWorkspaces(['w3', 'w2', 'w1']);
+      await settle(f);
+      expect(ids()).toEqual(['w3', 'w2', 'w1']);
+      expect(reorderWorkspaces).toHaveBeenCalledTimes(1);
+      await (f.componentInstance as any).refetch(); // the backend still has the old order
+      expect(ids()).toEqual(['w3', 'w2', 'w1']);
+      saves[0]();
+      await settle(f);
+      expect(reorderWorkspaces).toHaveBeenLastCalledWith(['w3', 'w2', 'w1']);
+      saves[1]();
+      expect(h).toBeTruthy();
+    });
+
+    it('a failed reorder says so and goes back to the saved order', async () => {
+      setup(three, { reorderWorkspaces: vi.fn(async () => { throw 'nope'; }) });
+      const f = await render();
+      f.componentInstance.reorderWorkspaces(['w3', 'w2', 'w1']);
+      await settle(f);
+      expect(f.componentInstance.workspaces().map((w) => w.id)).toEqual(['w1', 'w2', 'w3']);
+      expect(f.componentInstance.error()).toContain('Could not reorder workspaces: nope');
+    });
+
+    it('the workspace menu stars a workspace; a failed save says so and undoes it', async () => {
+      const h = setup(three);
+      const f = await render();
+      const fav = () => !!f.componentInstance.workspaces()[0].favorite;
+      tiles(f)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      wsMenu.handlers!.favorite!();
+      expect(fav()).toBe(true);
+      expect(h.api.setFavorite).toHaveBeenCalledWith('w1', true);
+      h.api.setFavorite.mockRejectedValueOnce('nope');
+      await f.componentInstance.toggleFavorite(f.componentInstance.workspaces()[0]);
+      expect(f.componentInstance.error()).toContain('Could not update favorites: nope');
+    });
+
+    it('the workspace menu moves a workspace one place', async () => {
+      const h = setup(three);
+      const f = await render();
+      tiles(f)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      expect(wsMenu.handlers!.move!.up).toBeNull();
+      wsMenu.handlers!.move!.down!();
+      await settle(f);
+      expect(h.api.reorderWorkspaces).toHaveBeenCalledWith(['w2', 'w1', 'w3']);
     });
 
     it('removing_current_workspace_selects_next', async () => {

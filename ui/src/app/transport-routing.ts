@@ -109,7 +109,9 @@ export class RoutingTransport implements Transport {
       const { connectionId: _drop, ...rest } = a;
       sent = rest;
     } else {
-      connection = this.connectionOf((a['workspaceId'] ?? a['agentId'] ?? a['leadId']) as string | undefined);
+      // A reorder names one machine's workspaces, so any of them says whose it is.
+      const reordered = method === 'reorder_workspaces' ? (a['ids'] as string[])[0] : undefined;
+      connection = this.connectionOf((a['workspaceId'] ?? a['agentId'] ?? a['leadId'] ?? reordered) as string | undefined);
     }
     const result = await this.transport(connection).call<T>(method, sent);
     this.learn(method, connection, a, result);

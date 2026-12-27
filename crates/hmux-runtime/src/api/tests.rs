@@ -185,6 +185,22 @@ fn rename_workspace_returns_the_renamed_workspace() {
 }
 
 #[test]
+fn set_favorite_shows_in_the_state() {
+    let h = host();
+    let id = first_ws_id(&h);
+    let fav =
+        |h: &_| dispatch(h, "get_state", json!({})).unwrap()["workspaces"][0]["favorite"].clone();
+    assert_eq!(fav(&h), false);
+    dispatch(
+        &h,
+        "set_favorite",
+        json!({"workspaceId": id, "favorite": true}),
+    )
+    .unwrap();
+    assert_eq!(fav(&h), true);
+}
+
+#[test]
 fn reorder_workspaces_rejects_a_non_permutation() {
     let h = host();
     let err = dispatch(&h, "reorder_workspaces", json!({"ids": ["nope"]})).unwrap_err();

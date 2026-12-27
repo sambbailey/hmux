@@ -42,6 +42,7 @@ import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { PaneAction, PaneActions } from './pane-actions.service';
 import { closeTargets, rangeIds, toggled } from './tab-select';
 import { WorkspaceMenuService } from './workspace-menu.service';
+import { applyOrder, movable, movedBy } from './workspace-order';
 import { ProjectMenuComponent } from './project-menu.component';
 import { AgentKindListComponent } from './agent-kind-list.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
@@ -1415,7 +1416,45 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
+  /** Orders being saved, oldest first: a refetch landing meanwhile must not undo them. */
+  private pendingOrders: string[][] = [];
+  /** Saves run one at a time, so the last order made is the one that sticks. */
+  private orderSaves: Promise<void> = Promise.resolve();
+
+  /** Put one machine's workspaces in this order: at once here, then saved. A failure resyncs from the backend. */
+  reorderWorkspaces(ids: string[]): void {
+    this.workspaces.update((l) => applyOrder(l, ids));
+    this.pendingOrders.push(ids);
+    this.orderSaves = this.orderSaves.then(async () => {
+      try {
+        await this.api.reorderWorkspaces(ids);
+        this.pendingOrders = this.pendingOrders.filter((o) => o !== ids);
+      } catch (e) {
+        this.pendingOrders = this.pendingOrders.filter((o) => o !== ids);
+        this.error.set(`Could not reorder workspaces: ${errText(e)}`);
+        await this.refetch();
+      }
+    });
+  }
+
+  /** Star or unstar a workspace: at once here, then saved. A failure resyncs from the backend. */
+  async toggleFavorite(ws: WorkspaceDto): Promise<void> {
+    const favorite = !ws.favorite;
+    this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, favorite } : w)));
+    try {
+      await this.api.setFavorite(ws.id, favorite);
+    } catch (e) {
+      this.error.set(`Could not update favorites: ${errText(e)}`);
+      await this.refetch();
+    }
+  }
+
   openWorkspaceMenu(ws: WorkspaceDto): void {
+    const list = this.workspaces();
+    const step = (by: -1 | 1) => {
+      const ids = movedBy(list, ws.id, by);
+      return ids && (() => this.reorderWorkspaces(ids));
+    };
     this.wsMenu
       .open(ws, {
         rename: () => this.startWsRename(ws.id),
@@ -1425,6 +1464,8 @@ export class AppComponent implements OnInit, OnDestroy {
             .catch((e: unknown) => this.error.set(`Could not reveal workspace: ${errText(e)}`)),
         remove: () => void this.removeWorkspace(ws.id),
         enableBoard: () => void this.enableBoard(ws),
+        favorite: () => void this.toggleFavorite(ws),
+        ...(movable(list, ws.id).length > 1 ? { move: { up: step(-1), down: step(1) } } : {}),
       })
       .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
   }
@@ -2061,7 +2102,7 @@ export class AppComponent implements OnInit, OnDestroy {
       return { ...w, agents: w.agents ?? [], ...(saving ? { groups: saving.groups } : {}) };
     });
     // Status events that arrived while this getState was in flight are newer than it.
-    const list = this.store.withLiveStatus(fetched, appliedSeq);
+    const list = this.pendingOrders.reduce(applyOrder, this.store.withLiveStatus(fetched, appliedSeq));
     // Saved notifications (from before a restart) can't open tabs that are gone.
     this.notifications.keepAgents(new Set(list.flatMap((w) => w.agents.map((a) => a.id))));
     this.store.syncLastAgents(list);

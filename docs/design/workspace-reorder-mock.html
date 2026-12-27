@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · workspace menu, change the order (options)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --surface: #141417; --hairline: #1c1c20; --border: #232328;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85; --selected: #1a1a1e; --hover-strong: #26262b;
+  --st-running: #ededef; --st-needs-you: #f5a524; --st-done: #45c46e; --st-idle: #4a4a52; --on-needs-you: #0a0a0b;
+  --accent: #8b8bff; --button-hover: #232328; --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.page { padding: 32px 40px 80px; display: flex; flex-direction: column; gap: 32px; }
+h1 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.caption { color: var(--text-3); font-size: 12px; margin: 0 0 14px; max-width: 80ch; }
+.caption b { color: var(--text-2); font-weight: 500; }
+.grid { display: flex; gap: 40px; flex-wrap: wrap; align-items: flex-start; }
+.mono { font-family: var(--font-mono); }
+
+.panel { position: relative; width: 340px; padding: 6px; background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-pop); }
+.head { padding: 6px 10px; font-size: 11px; font-weight: 500; color: var(--text-3); }
+.head.g { padding-top: 10px; }
+.row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 8px; border-radius: 8px; color: var(--text-2); }
+.row.active { background: var(--selected); color: var(--text); }
+.row.current .name { color: var(--text); }
+.tile { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; font-size: 11px; font-weight: 600;
+  background: color-mix(in srgb, var(--tint) 13%, var(--sidebar-bg)); color: var(--tint); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 18%, transparent); }
+.text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.name { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; white-space: nowrap; }
+.sub { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub.needs { color: var(--st-needs-you); }
+.cur { font-size: 11px; font-weight: 400; color: var(--text-3); }
+.status { flex: none; display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-3); }
+.status.needs { color: var(--st-needs-you); }
+.badge { min-width: 16px; height: 16px; padding: 0 5px; border-radius: 999px; background: var(--st-needs-you); color: var(--on-needs-you); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center; }
+.dot { width: 6px; height: 6px; border-radius: 50%; }
+.dot.done { background: var(--st-done); } .dot.run { background: var(--st-running); }
+.hint { flex: none; width: 26px; text-align: right; font-size: 11px; color: var(--text-3); font-family: var(--font-mono); }
+.sep { height: 1px; margin: 6px 4px; background: var(--hairline); }
+
+section { width: 340px; }
+.step { margin: 18px 0 8px; font-size: 11px; color: var(--text-3); }
+.panel .foot { margin: 6px -6px -6px; padding: 6px; border-top: 1px solid var(--hairline); }
+.panel .search { margin: -6px -6px 6px; padding: 0 16px; height: 42px; line-height: 42px; border-bottom: 1px solid var(--hairline); color: var(--text-3); }
+.head { display: flex; justify-content: space-between; }
+.head .act { color: var(--text-2); }
+.plus { background: none; color: var(--text-2); box-shadow: inset 0 0 0 1px var(--border); }
+.row.add { min-height: 36px; }
+.row { position: relative; }
+.row.gone { opacity: 0.35; }
+.row.lift { position: absolute; left: 14px; right: -8px; z-index: 2; background: var(--hover-strong); color: var(--text); box-shadow: var(--shadow-pop); }
+.row.lift .name { color: var(--text); }
+.line { position: relative; height: 0; z-index: 1; }
+.line::before { content: ''; position: absolute; left: 8px; right: 8px; top: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+.grip { flex: none; display: grid; place-items: center; width: 26px; height: 26px; color: var(--text-3); }
+.grip.slim { width: 12px; margin-right: -2px; }
+.more { flex: none; color: var(--text-3); }
+.cursor { position: absolute; z-index: 3; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div>
+    <h1>Workspace menu: change the order</h1>
+    <p class="caption">The order you set decides the <b>Workspaces</b> list and the <b>⌥⌘N</b> numbers. <b>Active</b> keeps sorting itself by urgency. Same in every option: Home stays first, a remote's workspaces move only within that remote, no dragging while searching, and the row's ⋯ menu gains <b>Move Up</b> / <b>Move Down</b>. Accent is used only for the drop line.</p>
+  </div>
+  <div class="grid" id="opts"></div>
+</div>
+<script>
+const P = {
+  ho: { n: 'Home', i: '⌂', c: '#a9b1d6', path: '~' },
+  re: { n: 'Remux', i: 'Re', c: '#7aa2f7', path: '~/Developer/Remux' },
+  hm: { n: 'hmux', i: 'Hm', c: '#9ece6a', path: '~/Development/hmux', cur: true },
+  nd: { n: 'new-dawn', i: 'Ne', c: '#bb9af7', path: '~/Development/new-dawn' },
+  ow: { n: 'owt', i: 'Ow', c: '#e0af68', path: '~/Development/owt' },
+  bu: { n: 'bulwark', i: 'Bu', c: '#c0a36e', path: '~/Development/bulwark' },
+};
+const ORDER = ['ho', 're', 'hm', 'nd', 'ow', 'bu'];
+const svg = (body, w = 14) => `<svg width="${w}" height="14" viewBox="0 0 ${w} 14" fill="currentColor" aria-hidden="true">${body}</svg>`;
+const DOTS = svg([3, 7, 11].map((y) => `<circle cx="4" cy="${y}" r="1.1"/><circle cx="8" cy="${y}" r="1.1"/>`).join(''), 12);
+const MORE = `<span class="more">${svg('<circle cx="3" cy="7" r="1.2"/><circle cx="7" cy="7" r="1.2"/><circle cx="11" cy="7" r="1.2"/>')}</span>`;
+const HOME = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg>';
+const HAND = (x, y) => `<svg class="cursor" style="left:${x}px;top:${y}px" width="16" height="20" viewBox="0 0 16 20" aria-hidden="true"><path d="M1 1v14l4-3.5 2.6 6 2.6-1.1-2.6-5.9H13z" fill="var(--text)" stroke="var(--pane-bg)" stroke-width="1.2"/></svg>`;
+const row = (k, { cls = '', grip = '', status = '', style = '', more = false, hint = true } = {}) => {
+  const p = P[k];
+  const tile = grip === 'tile' ? `<span class="grip">${DOTS}</span>` : `<span class="tile" style="--tint:${p.c}">${k === 'ho' ? HOME : p.i}</span>`;
+  const slim = grip === 'slim' ? `<span class="grip slim">${k === 'ho' ? '' : DOTS}</span>` : '';
+  return `<div class="row ${cls}${p.cur ? ' current' : ''}" style="${style}">${slim}${tile}<span class="text"><span class="name">${p.n}${p.cur ? '<span class="cur">current</span>' : ''}</span><span class="sub mono">${p.path}</span></span>${status}${hint ? `<span class="hint">⌥⌘${ORDER.indexOf(k) + 1}</span>` : ''}${more ? MORE : ''}</div>`;
+};
+const RUN = '<span class="status"><span class="dot run"></span>Running</span>';
+const LINE = '<div class="line"></div>';
+const SEARCH = '<div class="search">Search workspaces…</div>';
+const FOOT = '<div class="foot"><div class="row add"><span class="tile plus">+</span><span class="text"><span class="name">Add workspace…</span></span></div></div>';
+const ACTIVE = `<div class="head">Active</div>${row('hm', { status: RUN })}`;
+const panel = (b, foot = FOOT) => `<div class="panel">${foot ? SEARCH : ''}${b}${foot}</div>`;
+const step = (t) => `<p class="step">${t}</p>`;
+const ws = (act = '') => `<div class="head g"><span>Workspaces</span>${act}</div>`;
+// Dragging bulwark up to sit above new-dawn.
+const drag = (grip) => panel(ACTIVE + ws() + row('ho') + row('re') + LINE + row('nd') + row('ow') + row('bu', { cls: 'gone' }) + row('bu', { cls: 'lift', grip, style: 'top:240px' }) + HAND(grip ? 32 : 150, 264));
+
+const A = step('Pointer on a row: nothing new') + panel(ACTIVE + ws() + row('ho') + row('re') + row('nd') + row('ow') + row('bu', { cls: 'active', more: true })) + step('Dragging bulwark above new-dawn') + drag('');
+const B = step('Pointer on a row: its tile becomes a grip') + panel(ACTIVE + ws() + row('ho') + row('re') + row('nd') + row('ow') + row('bu', { cls: 'active', grip: 'tile', more: true })) + step('Dragging bulwark above new-dawn') + drag('tile');
+const C = step('Normal: a quiet “Reorder” by the heading') + panel(ACTIVE + ws('<span class="act">Reorder</span>') + row('ho') + row('re') + row('nd') + row('ow') + row('bu')) +
+  step('Reordering: one list in true order, running ones too') +
+  panel(`<div class="head"><span>Drag to reorder</span><span class="act">Done</span></div>` + ORDER.slice(0, 2).map((k) => row(k, { grip: 'slim' })).join('') + LINE + ['hm', 'nd', 'ow'].map((k) => row(k, { grip: 'slim' })).join('') + row('bu', { cls: 'gone', grip: 'slim' }) + row('bu', { cls: 'lift', grip: 'slim', style: 'top:138px' }) + HAND(22, 162), '');
+
+const OPTS = [
+  ['A · Drag the row', 'Press and drag any row, as with tabs. Nothing added at rest, but nothing tells you it can be dragged. A running workspace can only be moved with Move Up / Down.', A],
+  ['B · Grip on hover', 'The tile turns into a grip under the pointer; drag from there. You can see it, and a sloppy click never drags. Running workspaces: Move Up / Down only.', B],
+  ['C · Reorder mode', '“Reorder” swaps the menu to one plain list in saved order, Active ones included, so every workspace can be placed. One extra click each time.', C],
+];
+document.getElementById('opts').innerHTML = OPTS.map(([t, n, p]) => `<section><h2>${t}</h2><p class="caption" style="min-height:72px">${n}</p>${p}</section>`).join('');
+</script>
+</body>
+</html>

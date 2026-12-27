@@ -435,6 +435,7 @@ pub fn run() {
             commands::rename_workspace,
             commands::trust_workspace,
             commands::set_groups,
+            commands::set_favorite,
             commands::reorder_workspaces,
             commands::remove_workspace,
             commands::reveal_workspace,

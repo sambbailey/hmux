@@ -9,6 +9,10 @@ export interface WorkspaceMenuHandlers {
   remove(): void;
   /** A plain folder: turn it into a git repo so it gets the board and git panel. */
   enableBoard?(): void;
+  /** Add to the favorites, or take out. */
+  favorite?(): void;
+  /** Move one place in the saved order; null where it can go no further. Left out when it can't move at all. */
+  move?: { up: (() => void) | null; down: (() => void) | null };
 }
 
 /** Confirm copy for removing a workspace. */
@@ -25,7 +29,7 @@ export function removeMessage(ws: Pick<WorkspaceDto, 'name'>, agents: AgentDto[]
 /** Native context menu and confirm dialog for rail tiles. */
 @Injectable({ providedIn: 'root' })
 export class WorkspaceMenuService {
-  /** Rename / Reveal / Enable board / Remove. Home (never renamed or removed) gets Reveal only,
+  /** Rename / Reveal / Enable board / Add to Favorites / Move Up / Move Down / Remove. Home (never renamed or removed) gets Reveal and Favorites only,
    *  and a remote's workspace has no Reveal (its folder is on another machine). */
   async open(ws: WorkspaceDto, handlers: WorkspaceMenuHandlers): Promise<void> {
     const local = !ws.connectionId;
@@ -34,14 +38,34 @@ export class WorkspaceMenuService {
       ws.isRepo === false && ws.trusted !== false && handlers.enableBoard
         ? [await MenuItem.new({ id: 'enable-board', text: 'Enable Board (git init)…', action: () => handlers.enableBoard?.() })]
         : [];
+    const favorite = handlers.favorite
+      ? [
+          await MenuItem.new({
+            id: 'favorite',
+            text: ws.favorite ? 'Remove from Favorites' : 'Add to Favorites',
+            action: () => handlers.favorite?.(),
+          }),
+        ]
+      : [];
+    const step = (id: string, text: string, go: (() => void) | null) =>
+      MenuItem.new({ id, text, enabled: !!go, action: () => go?.() });
+    const move = handlers.move
+      ? [
+          await PredefinedMenuItem.new({ item: 'Separator' }),
+          await step('move-up', 'Move Up', handlers.move.up),
+          await step('move-down', 'Move Down', handlers.move.down),
+        ]
+      : [];
     const items = ws.isHome
       ? local
-        ? [await reveal()]
-        : []
+        ? [await reveal(), ...favorite]
+        : favorite
       : [
           await MenuItem.new({ id: 'rename', text: 'Rename…', action: () => handlers.rename() }),
           ...(local ? [await reveal()] : []),
           ...(await enable()),
+          ...favorite,
+          ...move,
           await PredefinedMenuItem.new({ item: 'Separator' }),
           await MenuItem.new({ id: 'remove', text: 'Remove Workspace…', action: () => handlers.remove() }),
         ];
