@@ -76,68 +76,77 @@ describe('TicketCardComponent', () => {
     expect(meta).toContain('−3');
   });
 
+  it('gives a problem the whole line, without the diff stat', () => {
+    expect(render({ state: 'review', checksFailing: true, diffStat: [2, 10, 3] }).querySelector('.diff')).toBeNull();
+  });
+
   it('collapses problems into one line', () => {
     const el = render({ state: 'review', baseConflicts: ['a.ts'], baseBranch: 'master', checksFailing: true, retries: 2 });
-    const line = el.querySelector('.problems') as HTMLElement;
+    const line = el.querySelector('.line[data-kind="err"]') as HTMLElement;
     expect(line.textContent?.trim()).toBe('Checks failing · conflicts with master · retry 2/3');
-    expect(line.title).toBe('a.ts');
+    expect(line.title).toContain('a.ts');
     expect(el.querySelectorAll('.line').length).toBe(1);
   });
 
   it('shows provenance quietly when nothing else needs saying', () => {
-    expect(render({ state: 'backlog', proposed: true, createdByLabel: 'T-1' }).querySelector('.tags')?.textContent).toBe('From T-1 · draft');
-    expect(render({ state: 'backlog', proposed: true }).querySelector('.tags')?.textContent).toBe('Draft');
+    expect(render({ state: 'backlog', proposed: true, createdByLabel: 'T-1' }).querySelector('.line')?.textContent).toBe('From T-1 · draft');
+    expect(render({ state: 'backlog', proposed: true }).querySelector('.line')?.textContent).toBe('Draft');
     expect(render({ state: 'backlog' }).querySelector('.line')).toBeNull();
   });
 
   it('shows Reviewing… with the round while a reviewer works', () => {
     const el = render({ state: 'review', subStatus: 'reviewing', reviewRound: 1, reviewMaxRounds: 3, diffStat: [1, 2, 3] });
-    expect(el.querySelector('.reviewing')?.textContent?.trim()).toBe('Reviewing… round 2/4');
-    expect(render({ state: 'review', subStatus: 'reviewing' }).querySelector('.reviewing')?.textContent?.trim()).toBe('Reviewing…');
-    expect(render({ state: 'review', subStatus: 'reviewing', reviewRound: 0, reviewMaxRounds: 3 }).querySelector('.reviewing')?.textContent?.trim()).toBe('Reviewing…');
-    expect(render({ state: 'review', subStatus: null }).querySelector('.reviewing')).toBeNull();
+    expect(el.querySelector('.line[data-kind="reviewing"]')?.textContent?.trim()).toBe('Reviewing… round 2/4');
+    expect(render({ state: 'review', subStatus: 'reviewing' }).querySelector('.line[data-kind="reviewing"]')?.textContent?.trim()).toBe('Reviewing…');
+    expect(render({ state: 'review', subStatus: 'reviewing', reviewRound: 0, reviewMaxRounds: 3 }).querySelector('.line[data-kind="reviewing"]')?.textContent?.trim()).toBe('Reviewing…');
+    expect(render({ state: 'review', subStatus: null }).querySelector('.line[data-kind="reviewing"]')).toBeNull();
   });
 
   it('shows the review queue position while waiting for a reviewer', () => {
     const el = render({ state: 'review', subStatus: 'reviewing', reviewQueuePosition: 2 });
-    expect(el.querySelector('.queued')?.textContent?.trim()).toBe('In review queue · #2');
-    expect(render({ state: 'review', subStatus: 'reviewing', reviewQueuePosition: null }).querySelector('.queued')).toBeNull();
+    expect(el.querySelector('.line[data-kind="reviewing"]')?.textContent?.trim()).toBe('In review queue · #2');
+    expect(render({ state: 'review', subStatus: 'reviewing', reviewQueuePosition: null }).textContent).not.toContain('queue');
   });
 
   it('badges how the reviewer ended in Review, and where a ticket came from', () => {
-    expect(render({ state: 'review', reviewVerdict: 'pass' }).querySelector('.tags')?.textContent).toBe('Reviewer passed');
-    expect(render({ state: 'review', reviewVerdict: 'gave_up' }).querySelector('.tags')?.textContent).toBe('Reviewer gave up');
-    expect(render({ state: 'review', reviewVerdict: 'failed' }).querySelector('.tags')?.textContent).toBe('Reviewer failed');
-    expect(render({ state: 'backlog', proposed: true, createdByLabel: 'review of T-5' }).querySelector('.tags')?.textContent).toBe('From review of T-5 · draft');
-    expect(render({ state: 'review' }).querySelector('.tags')).toBeNull();
+    expect(render({ state: 'review', reviewVerdict: 'pass' }).querySelector('.line')?.textContent).toBe('Reviewer passed');
+    expect(render({ state: 'review', reviewVerdict: 'gave_up' }).querySelector('.line')?.textContent).toBe('Reviewer gave up');
+    expect(render({ state: 'review', reviewVerdict: 'failed' }).querySelector('.line')?.textContent).toBe('Reviewer failed');
+    expect(render({ state: 'backlog', proposed: true, createdByLabel: 'review of T-5' }).querySelector('.line')?.textContent).toBe('From review of T-5 · draft');
+    expect(render({ state: 'review' }).querySelector('.line')?.textContent).toBe('Ready for review');
+    expect(render({ state: 'review', reviewVerdict: 'pass' }).querySelector('.tick')).not.toBeNull();
+    expect(render({ state: 'review', reviewVerdict: 'gave_up' }).querySelector('.tick')).toBeNull();
   });
 
-  it('shows "after T-N" while waiting and nothing otherwise', () => {
-    expect(render({ state: 'backlog', startsAfter: 3, waiting: true }).querySelector('.wait')?.textContent).toBe('after T-3');
-    expect(render({ state: 'backlog', startsAfter: 3, waiting: false }).querySelector('.meta')).toBeNull();
+  it('shows "After T-N" while waiting and nothing otherwise', () => {
+    expect(render({ state: 'backlog', startsAfter: 3, waiting: true }).querySelector('.line')?.textContent).toBe('After T-3');
+    expect(render({ state: 'backlog', startsAfter: 3, waiting: false }).querySelector('.line')).toBeNull();
   });
 
   it('shows no problem line for a clean behind-base ticket', () => {
-    expect(render({ behindBase: true, baseConflicts: [] }).querySelector('.problems')).toBeNull();
+    expect(render({ behindBase: true, baseConflicts: [] }).querySelector('.line[data-kind="err"]')).toBeNull();
   });
 
   it('shows whether the rebase message reached the agent of a conflicting in-progress ticket', () => {
     const base = { state: 'in_progress' as const, baseConflicts: ['a.ts'], baseBranch: 'master' };
-    expect(render({ ...base, rebaseStatus: 'queued' }).querySelector('.problems')?.textContent).toContain('rebase message queued');
-    expect(render({ ...base, rebaseStatus: 'sent' }).querySelector('.problems')?.textContent).toContain('rebase message sent');
-    expect(render({ ...base }).querySelector('.problems')?.textContent).not.toContain('rebase message');
+    expect(render({ ...base, rebaseStatus: 'queued' }).querySelector('.line[data-kind="err"]')?.textContent).toContain('rebase message queued');
+    expect(render({ ...base, rebaseStatus: 'sent' }).querySelector('.line[data-kind="err"]')?.textContent).toContain('rebase message sent');
+    expect(render({ ...base }).querySelector('.line[data-kind="err"]')?.textContent).not.toContain('rebase message');
   });
 
   it('shows the merge error on a review card', () => {
     const el = render({ state: 'review', lastError: 'commit or stash in /r first' });
-    expect(el.querySelector('.err')?.textContent).toContain('commit or stash in /r first');
-    expect(render({ state: 'review' }).querySelector('.err')).toBeNull();
+    expect(el.querySelector('.line[data-kind="err"]')?.textContent).toContain('commit or stash in /r first');
+    expect(render({ state: 'review' }).querySelector('.line[data-kind="err"]')).toBeNull();
   });
 
   it('marks blocked tickets with an amber dot and a needs-you line', () => {
     const el = render({ state: 'blocked', blockedDetail: 'which base?' });
     expect(el.querySelector('.dot')!.getAttribute('data-status')).toBe('needs_you');
-    expect(el.querySelector('.needs')?.textContent).toBe('Needs you — which base?');
+    expect(el.classList).toContain('blocked');
+    expect(el.querySelector('.ask')?.textContent).toBe('which base?');
+    expect(el.querySelector('.line')?.textContent).toBe('Needs you');
+    expect(el.querySelector('.time')?.textContent).toBe('1:00');
   });
 
   it('only running and blocked tickets get a dot', () => {
@@ -161,7 +170,9 @@ describe('TicketCardComponent', () => {
   it('shows EPIC tag and merged count', () => {
     const el = render({ kind: 'epic', subtaskIds: [1, 2, 3, 4, 5], subtasksMerged: 3 });
     expect(el.querySelector('.hmx-tag')?.textContent?.trim()).toBe('EPIC');
-    expect(el.querySelector('.merged')?.textContent?.trim()).toBe('3/5');
+    expect(el.querySelector('.line')?.textContent).toBe('3 of 5 merged');
+    expect((el.querySelector('.bar i') as HTMLElement).style.width).toBe('60%');
+    expect(render({ kind: 'epic', subtaskIds: [1, 2], subtasksMerged: 1, progress: 'merging' }).querySelector('.line')?.textContent).toBe('1 of 2 merged · merging');
     expect(el.querySelector('.id')?.textContent).toBe('T-3');
   });
 
@@ -171,6 +182,30 @@ describe('TicketCardComponent', () => {
       expect(el.textContent).toContain('Integrating · lead');
     }
     expect(render({ kind: 'epic', state: 'in_progress', subStatus: null }).textContent).not.toContain('Integrating');
+  });
+
+  it('puts the title first, then who has it and the id', () => {
+    const el = render({});
+    expect(el.firstElementChild!.className).toBe('title');
+    expect(el.children[1].textContent).toContain('T-3');
+    expect(el.querySelector('.bar')).toBeNull();
+  });
+
+  it('names who has the ticket', () => {
+    const who = (over: Partial<TicketDto>) => render(over).querySelector('.who')?.textContent;
+    expect(who({})).toBe('Claude');
+    expect(who({ kind: 'epic' })).toBe('Lead');
+    expect(who({ state: 'review', subStatus: 'reviewing' })).toBe('Reviewer');
+    expect(who({ state: 'review', subStatus: 'reviewing', reviewQueuePosition: 1 })).toBe('Claude');
+    expect(who({ state: 'backlog', agentId: null })).toBe('Not started');
+    expect(who({ state: 'done', agentId: null })).toBe('No agent');
+  });
+
+  it('says Running without progress, and Merged when done', () => {
+    expect(render({}).querySelector('.line')?.textContent).toBe('Running');
+    const done = render({ state: 'done', retries: 1 });
+    expect(done.querySelector('.line')?.textContent).toBe('Merged');
+    expect(done.querySelector('.tick')).not.toBeNull();
   });
 
   it('labels sub-task T-90.1', () => {

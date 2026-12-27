@@ -145,22 +145,24 @@ function errText(e: unknown): string {
     @keyframes spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
     .work { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-    .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(200px, 1fr)); gap: 32px; padding: 12px 40px 0; overflow-x: auto; }
-    .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; margin: 0 -8px; padding: 0 8px; border-radius: 10px; transition: background 120ms var(--ease); }
+    .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(200px, 1fr)); gap: 12px; padding: 12px 40px 20px; overflow-x: auto; }
+    .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 0 8px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--sidebar-bg); transition: background 120ms var(--ease); }
     .col-title {
-      flex: none; display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 0 12px; font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2);
+      flex: none; display: flex; align-items: center; gap: 8px; margin: 0; min-height: 24px; padding: 8px 6px; font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2);
     }
-    .add-btn { margin-left: auto; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font-size: calc(16px * var(--text-scale, 1)); line-height: 1; }
+    .add-btn { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font-size: calc(16px * var(--text-scale, 1)); line-height: 1; }
     .add-btn:hover { background: var(--hover); color: var(--text); }
     .archive-btn { width: auto; padding: 0 8px; font-size: calc(11.5px * var(--text-scale, 1)); font-weight: 400; }
     .more-btn { flex: none; min-height: 32px; padding: 0 13px; border: 0; border-radius: 8px; background: transparent; color: var(--text-3); text-align: left; font-size: calc(12px * var(--text-scale, 1)); }
     .more-btn:hover { background: var(--hover); color: var(--text); }
-    .col-title .n { color: var(--text-3); font-weight: 400; font-variant-numeric: tabular-nums; }
-    .col.over { background: var(--hover); }
+    /* The count sits at the far right, after any button. */
+    .col-title .t { margin-right: auto; }
+    .col-title .n { order: 1; color: var(--text-3); font-weight: 400; font-variant-numeric: tabular-nums; }
+    .col.over { background: var(--selected); }
     hmx-ticket-card { touch-action: none; user-select: none; -webkit-user-select: none; }
     hmx-ticket-card.lifted { opacity: 0.4; }
     hmx-ticket-card.insert-before { box-shadow: 0 -4px 0 -2px var(--accent); }
-    .cards { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 0 0 32px; }
+    .cards { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 0 0 8px; }
     .empty { margin: auto; text-align: center; color: var(--text-3); }
     .empty h2 { margin: 0 0 4px; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; color: var(--text-2); }
     .empty p { margin: 0; }
@@ -391,7 +393,9 @@ export class BoardComponent implements OnInit {
       position: 'fixed', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, margin: '0',
       pointerEvents: 'none', zIndex: '60', boxShadow: 'var(--shadow-pop)', opacity: '0.95',
     });
-    g.className = 'drag-ghost';
+    // Keep the card's own state classes (amber, dashed) on the ghost.
+    g.classList.remove('lifted', 'insert-before');
+    g.classList.add('drag-ghost');
     this.host.nativeElement.appendChild(g);
     this.ghost = g;
     this.dragged.set(p.t);
