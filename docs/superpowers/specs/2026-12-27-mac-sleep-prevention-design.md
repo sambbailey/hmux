@@ -45,7 +45,7 @@ Idle, Done, Stopped and Needs You don't keep it awake on their own.
 
 - **Release delay:** 60 seconds after the last work ends, so the gap between two ticket steps doesn't let the Mac sleep.
 - **Quitting hmux:** protection ends, though agents keep running in tmux.
-- **Off switch:** `keepAwake` in `settings.json`, on by default, not in the Settings window (like `nativeTerminal`).
+- **Setting:** Settings › General › Keep this Mac awake: Off, While working (default) or Always (as long as hmux is open). Stored as `keepAwake` and `keepAwakeAlways`, so older versions can still read `settings.json`. Until 2026-12-27 it was only `keepAwake` in the file.
 
 ## Design
 

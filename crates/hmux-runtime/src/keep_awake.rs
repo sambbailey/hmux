@@ -92,6 +92,31 @@ pub(crate) fn any_working_in(state: &CoreState, acp: Option<&AcpRuntime>, now_ms
     })
 }
 
+/// Whether to keep the computer awake now, by the setting and the agents' work.
+pub fn wanted(state: &AppState, gate: &mut Gate, now_ms: u64) -> bool {
+    let (on, always) = {
+        let s = lock(&state.settings);
+        (s.keep_awake, s.keep_awake_always)
+    };
+    decide(on, always, gate, now_ms, || any_working(state, now_ms))
+}
+
+fn decide(
+    on: bool,
+    always: bool,
+    gate: &mut Gate,
+    now_ms: u64,
+    working: impl FnOnce() -> bool,
+) -> bool {
+    if !on {
+        // Turned off: let go at once, not a minute later.
+        *gate = Gate::default();
+        return false;
+    }
+    let work = gate.update(working(), now_ms);
+    always || work
+}
+
 /// Holds on for [`RELEASE_AFTER_MS`] after the last work.
 #[derive(Debug, Default)]
 pub struct Gate {
@@ -186,6 +211,20 @@ mod tests {
             bg_started_ms: vec![NOW],
         };
         assert!(!is_working(&w, NOW));
+    }
+
+    #[test]
+    fn off_lets_go_at_once_and_always_needs_no_work() {
+        let mut g = Gate::default();
+        assert!(decide(true, false, &mut g, NOW, || true));
+        assert!(!decide(false, false, &mut g, NOW + 1, || true));
+        assert!(!decide(false, true, &mut g, NOW + 2, || true), "off wins");
+        assert!(
+            !decide(true, false, &mut g, NOW + 3, || false),
+            "no leftover minute"
+        );
+        assert!(decide(true, true, &mut g, NOW + 4, || false));
+        assert!(!decide(true, false, &mut g, NOW + 5, || false));
     }
 
     #[test]

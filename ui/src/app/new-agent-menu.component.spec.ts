@@ -104,3 +104,17 @@ describe('NewAgentMenuComponent', () => {
     expect(host.picked).toEqual(['shell']);
   });
 });
+
+@Component({ imports: [NewAgentMenuComponent], template: `<hmx-new-agent-menu floating />` })
+class FloatingHost {}
+
+describe('NewAgentMenuComponent in the sidebar', () => {
+  it('sidebar_menu_is_fixed', async () => {
+    const f = TestBed.createComponent(FloatingHost);
+    f.detectChanges();
+    f.nativeElement.querySelector('button.new').click();
+    f.detectChanges();
+    await f.whenStable();
+    expect(f.nativeElement.querySelector('.panel').style.position).toBe('fixed');
+  });
+});

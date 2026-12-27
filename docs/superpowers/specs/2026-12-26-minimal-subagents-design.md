@@ -41,7 +41,7 @@ The line that shows `Pondering… (1m 20s)` and `esc to stop` gains the subagent
 
 - Working: pulsing dot. Finished: green check, muted name. Needs you: amber `!`.
 - Order: the order they started. A name does not move when its state changes.
-- Finished names stay until the owner's next message to the lead, then go.
+- Finished names go 2 minutes after finishing, or on the owner's next message to the lead if that is sooner. A failed one stays until that message; one whose work is on screen (hovered or pinned) stays while it is.
 - Background subagents can outlive the lead's turn, so the line stays while any works, even when the lead is idle.
 - Names that do not fit collapse into `+N`, which opens a list (`.hmx-pop`). One that needs you is never hidden in `+N`.
 - No subagents: the line is exactly as it is today.

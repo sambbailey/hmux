@@ -4,7 +4,9 @@ import {
   Component,
   ElementRef,
   afterRenderEffect,
+  booleanAttribute,
   inject,
+  input,
   output,
   signal,
   viewChild,
@@ -36,7 +38,7 @@ import { NewAgentKind } from './api.service';
       <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
     </button>
     @if (open()) {
-      <div #panel class="panel" (keydown)="onKeydown($event)">
+      <div #panel class="panel" [style.position]="floating() ? 'fixed' : null" (keydown)="onKeydown($event)">
         <hmx-agent-kind-list #list aria-label="Agents" (pick)="choose($event)" />
       </div>
     }
@@ -65,6 +67,9 @@ import { NewAgentKind } from './api.service';
 export class NewAgentMenuComponent {
   readonly pick = output<NewAgentKind>();
 
+  /** In the scrolling sidebar: the panel is fixed beside the +, so the list cannot cut it off. */
+  readonly floating = input(false, { transform: booleanAttribute });
+
   readonly open = signal(false);
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -80,6 +85,11 @@ export class NewAgentMenuComponent {
       if (!panel) return;
       // Keep it inside the window (in the agent sidebar it opens beside the + wherever that sits).
       panel.style.translate = '';
+      if (this.floating()) {
+        const t = this.triggerRef().nativeElement.getBoundingClientRect();
+        panel.style.left = `${t.right + 14}px`;
+        panel.style.top = `${t.top}px`;
+      }
       const r = panel.getBoundingClientRect();
       const shift = Math.max(Math.min(0, window.innerHeight - 8 - r.bottom), 8 - r.top);
       if (shift) panel.style.translate = `0 ${shift}px`;

@@ -170,10 +170,14 @@ pub struct Settings {
     /// `tmux attach` tabs.
     #[serde(skip_serializing_if = "is_true")]
     pub native_terminal: bool,
-    /// Hold off the Mac's idle sleep while local agents work. Not in the
-    /// Settings window: turn it off in settings.json and restart hmux.
+    /// Hold off the Mac's idle sleep while local agents work.
     #[serde(skip_serializing_if = "is_true")]
     pub keep_awake: bool,
+    /// With [`Settings::keep_awake`], hold it off as long as hmux runs, agents
+    /// working or not. A field of its own so older versions can still read
+    /// the file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_awake_always: bool,
     /// Model alias (`opus`/`sonnet`/`haiku`, see [`crate::models`]) new
     /// Claude agents start with (`--model <alias>`); `None` = Claude Code's
     /// own default. A `--model` in `claude_args` wins.
@@ -243,6 +247,7 @@ impl Default for Settings {
             hmux_skill: false,
             native_terminal: true,
             keep_awake: true,
+            keep_awake_always: false,
             default_model: None,
             usage_meter: true,
             usage_background: true,
@@ -968,6 +973,20 @@ mod tests {
     }
 
     #[test]
+    fn keep_awake_always_is_written_only_when_on() {
+        let s = Settings::default();
+        assert!(!s.keep_awake_always);
+        assert!(!serde_json::to_string(&s)
+            .unwrap()
+            .contains("keepAwakeAlways"));
+        let on: Settings = serde_json::from_str(r#"{"keepAwakeAlways": true}"#).unwrap();
+        assert!(on.keep_awake && on.keep_awake_always);
+        assert!(serde_json::to_string(&on)
+            .unwrap()
+            .contains(r#""keepAwakeAlways":true"#));
+    }
+
+    #[test]
     fn invalid_fields_reset_individually_on_load() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
@@ -996,6 +1015,7 @@ mod tests {
             hmux_skill: true,
             native_terminal: false,
             keep_awake: false,
+            keep_awake_always: true,
             default_model: Some("sonnet".into()),
             usage_meter: false,
             usage_background: false,

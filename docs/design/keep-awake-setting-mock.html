@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · Keep awake in Settings (options)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark); layout from settings-panel.component.ts. */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --nav-bg: #0c0c0e; --surface: #141417; --hairline: #1c1c20; --border: #232328;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85; --selected: #1a1a1e; --accent-fill: #45c46e; --switch-knob: #fff;
+  --font-sans: 'Geist Sans', Geist, sans-serif;
+  color-scheme: dark;
+}
+@font-face { font-family: 'Geist Sans'; font-weight: 400; src: url(../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2); }
+@font-face { font-family: 'Geist Sans'; font-weight: 600; src: url(../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-600-normal.woff2); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.page { padding: 28px 36px; display: grid; gap: 28px; width: 880px; }
+h1 { margin: 0; font-size: 15px; font-weight: 600; }
+h2 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
+p { margin: 0 0 10px; color: var(--text-3); font-size: 12px; }
+.dialog { display: flex; height: 282px; overflow: hidden; background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 14px; }
+.nav { flex: none; width: 200px; padding: 14px 10px; background: var(--nav-bg); border-right: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 1px; }
+.nav b { padding: 2px 10px 8px; font-size: 15px; font-weight: 600; }
+.item { display: flex; align-items: center; min-height: 26px; padding: 0 10px; border-radius: 6px; color: var(--text-2); }
+.item.on { background: var(--selected); color: var(--text); }
+.body { flex: 1; padding: 34px 28px; }
+.cap { margin: 0 0 10px 2px; font-size: 11px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.06em; }
+.group { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
+.group + .group { margin-top: 12px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 12px; }
+.row + .row { border-top: 1px solid var(--hairline); }
+.note { margin-top: 2px; font-size: 12px; color: var(--text-3); }
+.switch { flex: none; position: relative; width: 32px; height: 18px; border-radius: 9px; background: var(--accent-fill); }
+.switch::after { content: ''; position: absolute; top: 2px; left: 16px; width: 14px; height: 14px; border-radius: 50%; background: var(--switch-knob); }
+.seg { flex: none; display: inline-flex; gap: 2px; padding: 2px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--border); }
+.seg span { min-width: 48px; height: 24px; padding: 0 10px; display: grid; place-items: center; border-radius: 5px; color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.seg .on { background: var(--selected); box-shadow: inset 0 0 0 1px var(--border); color: var(--text); }
+</style>
+</head>
+<body>
+<div class="page"><h1>Keep this Mac awake, in Settings</h1></div>
+<script>
+const names = ['Claude', 'Cursor', 'Board', 'Remotes', 'Notifications', 'Appearance', 'About'];
+const row = (label, note, ctl) => `<div class="row"><div><div>${label}</div><div class="note">${note}</div></div>${ctl}</div>`;
+const sw = '<span class="switch"></span>';
+const seg = '<span class="seg"><span>Off</span><span class="on">While working</span><span>Always</span></span>';
+const dialog = (nav, on, cap, groups) => `<div class="dialog"><div class="nav"><b>Settings</b>${nav.map((n) => `<span class="item ${n === on ? 'on' : ''}">${n}</span>`).join('')}</div><div class="body"><div class="cap">${cap}</div>${groups.map((g) => `<div class="group">${g}</div>`).join('')}</div></div>`;
+const opts = [
+  ['A · Three choices, new General section (recommended)', 'Adds “Always”, which holds sleep off for as long as hmux is open, even with idle agents.',
+    dialog(['General', ...names], 'General', 'General', [row('Keep this Mac awake', 'While working: until a minute after your agents finish. Always: as long as hmux is open. Closing the lid still sleeps the Mac.', seg)])],
+  ['B · On/off switch, new General section', 'Only what hmux does today, now with a switch.',
+    dialog(['General', ...names], 'General', 'General', [row('Keep this Mac awake while agents work', 'Until a minute after they finish. The screen can still turn off, and closing the lid still sleeps the Mac.', sw)])],
+  ['C · On/off switch, under Claude', 'No new section, but harder to find, and it covers Cursor and other agents too.',
+    dialog(names, 'Claude', 'Claude', [row('Show usage in the title bar', 'The session and week rings at the top right. Off also stops checking usage.', sw), row('Keep this Mac awake while agents work', 'Until a minute after they finish. Closing the lid still sleeps the Mac.', sw)])],
+];
+document.querySelector('.page').insertAdjacentHTML('beforeend', opts.map(([h, p, d]) => `<section><h2>${h}</h2><p>${p}</p>${d}</section>`).join(''));
+</script>
+</body>
+</html>

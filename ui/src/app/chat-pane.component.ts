@@ -704,6 +704,13 @@ export class ChatPaneComponent implements OnInit {
       const el = this.scroller()?.nativeElement;
       if (el && this.stick) el.scrollTop = el.scrollHeight;
     });
+    // A finished name stays while its work is on screen.
+    effect((onCleanup) => {
+      const id = this.agent().id;
+      const ids = [this.hovered(), this.pinned()].filter((x): x is string => x !== null);
+      this.subs.setViewed(id, ids);
+      onCleanup(() => this.subs.setViewed(id, []));
+    });
     // A shown subagent whose name went (removed, or cleared): back to the chat for good.
     effect(() => {
       const ids = new Set(this.subNames().map((s) => s.id));

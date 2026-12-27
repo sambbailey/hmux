@@ -9,7 +9,7 @@ import { ChatPaneComponent } from './chat-pane.component';
 import { BRIEF_PROMPT } from './handoff';
 import { VoiceService } from './voice.service';
 import { fakeVoice } from './voice.testing';
-import { SubagentNames } from './subagent-names.service';
+import { DONE_MS, SubagentNames } from './subagent-names.service';
 
 const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status, kind: 'acp', statusChangedMs: Date.now() });
 
@@ -1744,6 +1744,26 @@ describe('ChatPaneComponent subagent names', () => {
       await flush(f);
       expect(peek(el)).toBeNull();
       expect(api.acpResume?.mock.calls ?? []).toEqual([]);
+    });
+
+    it('a finished name being looked at stays past its time, and goes once it is not', async () => {
+      const { f, el, names } = await open();
+      name(el).click();
+      await flush(f);
+      vi.useFakeTimers();
+      try {
+        names.update('a1', [dto('s1', 'tests', done), dto('s2', 'docs', done)]);
+        vi.advanceTimersByTime(DONE_MS);
+      } finally {
+        vi.useRealTimers();
+      }
+      await flush(f);
+      expect(labels(el)).toEqual(['tests, finished']);
+      expect(peek(el)).toBe('tests');
+      status(el).click();
+      await flush(f);
+      expect(labels(el)).toEqual([]);
+      expect(peek(el)).toBeNull();
     });
 
     it('focus shows it, leaving returns; the lead scroller is the same element', async () => {
