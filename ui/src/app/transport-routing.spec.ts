@@ -56,6 +56,15 @@ describe('RoutingTransport', () => {
     expect(s.selectedWorkspaceId).toBe('wl');
   });
 
+  it('joins the heats of every connection', async () => {
+    const { local, box, r } = setup();
+    const heat = (agentId: string) => ({ agentId, sub: null, heat: 'slow', silentMs: 1 });
+    local.results.set('get_state', { workspaces: [ws('wl', ['al'])], heats: [heat('al')] });
+    expect((await r.call<{ heats: unknown[] }>('get_state')).heats).toEqual([heat('al')]);
+    box.results.set('get_state', { workspaces: [ws('wr', ['ar'])], heats: [heat('ar')] });
+    expect((await r.call<{ heats: unknown[] }>('get_state')).heats).toEqual([heat('al'), heat('ar')]);
+  });
+
   it("sends a reorder to the machine whose workspaces it names", async () => {
     const { local, box, r } = setup();
     await r.call('get_state');

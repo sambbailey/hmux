@@ -162,6 +162,7 @@ function setup(
     onAgentUpdated: async (cb: any) => ((handlers['updated'] = cb), () => {}),
     onAgentModel: async (cb: any) => ((handlers['model'] = cb), () => {}),
     onTeammatesChanged: async (cb: any) => ((handlers['teammates'] = cb), () => {}),
+    onAgentHeat: async (cb: any) => ((handlers['heat'] = cb), () => {}),
     onSubagentsChanged: async (cb: any) => ((handlers['subagents'] = cb), () => {}),
     onAcpSubagents: async (cb: any) => ((handlers['acpSubs'] = cb), () => {}),
     subagentTranscript: vi.fn(async () => ({ rows: [{ kind: 'user', text: 'Do it' }], offset: 5 })),
@@ -1958,6 +1959,27 @@ describe('AppComponent', () => {
       expect(tab.querySelector('.elapsed')?.textContent?.trim()).toBe(hm);
       expect(tab.querySelector('.elapsed svg')).toBeTruthy();
       expect(tab.title).toBe('agent 1 — Waiting for limit · ⌘1');
+    });
+
+    it('a_quiet_tab_says_for_how_long_instead_of_its_timer', async () => {
+      const agent = (id: string, status: string) => ({ id, name: id, status, kind: 'claude' as const, statusChangedMs: Date.now() - 65_000 });
+      const h = setup({
+        workspaces: [{ groups: [], id: 'w1', name: 'Remux', path: '/r', agents: [agent('a1', 'running'), agent('a2', 'needs_you'), agent('a3', 'running')] }],
+        heats: [{ agentId: 'a1', sub: null, heat: 'quiet', silentMs: 9 * 60_000 }, { agentId: 'a2', sub: null, heat: 'quiet', silentMs: 9 * 60_000 }],
+      });
+      const f = await render();
+      const tab = (i: number) => rows(f)[i];
+      expect(tab(0).querySelector('.elapsed')?.textContent?.trim()).toBe('quiet 9m');
+      expect(tab(0).querySelector('.elapsed')?.classList.contains('quiet')).toBe(true);
+      expect(tab(0).querySelector('.dot')?.getAttribute('data-heat')).toBe('quiet');
+      expect(tab(0).querySelector('.sr')?.textContent).toBe('Running, quiet 9m');
+      expect(tab(1).querySelector('.pill')?.textContent).toBe('!');
+      expect(tab(1).querySelector('.elapsed')).toBeNull();
+      expect(tab(2).querySelector('.elapsed')?.textContent).toBe('1:05');
+      expect(tab(2).querySelector('.dot')?.hasAttribute('data-heat')).toBe(false);
+      h['heat']({ agentId: 'a1', sub: null, heat: 'active', silentMs: 0 });
+      await settle(f);
+      expect(tab(0).querySelector('.elapsed')?.textContent).toBe('1:05');
     });
 
     it('a_terminal_running_claude_presents_as_claude', async () => {

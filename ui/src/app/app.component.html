@@ -414,7 +414,7 @@
               (dblclick)="editingId.set(a.id)"
               (contextmenu)="openMenu($event, a)"
             >
-              <hmx-agent-icon [agent]="a" [connecting]="paneLoading.ids().has(a.id)" [count]="workingCount(a)" />
+              <hmx-agent-icon [agent]="a" [connecting]="paneLoading.ids().has(a.id)" [count]="workingCount(a)" [heat]="heats.tabHeat(a)" />
               @if (editingId() === a.id) {
                 <input
                   #rename
@@ -446,6 +446,8 @@
                     @case ('running') {
                       @if (limitResets(a); as t) {
                         <span class="meta elapsed until mono" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>{{ t }}</span>
+                      } @else if (heats.tabQuiet(a, now()); as t) {
+                        <span class="meta elapsed quiet mono" aria-hidden="true">quiet {{ t }}</span>
                       } @else if (elapsed(a); as t) {
                         <span class="meta elapsed mono" aria-hidden="true">{{ t }}</span>
                       }

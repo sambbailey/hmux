@@ -50,7 +50,9 @@ import type {
   TeammatesEvent,
   SubagentsEvent,
   TranscriptChunk,
+  ActivityRow,
   AgentStatusEvent,
+  HeatDto,
   AgentUpdatedEvent,
   HmuxApi,
   HooksStatus,
@@ -1448,6 +1450,12 @@ export class MockHmuxApi implements Api {
   }
   async acpRemoveSubagent(_leadId: string, _who: string): Promise<void> {}
   async prefillLead(_agentId: string, _text: string): Promise<void> {}
+  async agentActivity(_agentId: string): Promise<ActivityRow[]> {
+    return [];
+  }
+  onAgentHeat(cb: (e: HeatDto) => void): Promise<Unlisten> {
+    return this.on('agent-heat', cb);
+  }
   async subagentTranscript(_a: string, _s: string, _o: number): Promise<TranscriptChunk> {
     return { blocks: [], stats: { first_ts_ms: null, last_ts_ms: null, out_tokens: 0, tool_count: 0 }, offset: 0 };
   }

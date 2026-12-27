@@ -3,6 +3,7 @@ import { Component, input, output } from '@angular/core';
 import { vi } from 'vitest';
 import { AgentCellComponent } from './agent-cell.component';
 import { AgentDto, HmuxApi } from './api.service';
+import { HeatService } from './heat.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { ChatPaneComponent } from './chat-pane.component';
 
@@ -54,6 +55,16 @@ describe('AgentCellComponent', () => {
     const hm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
     expect(el.querySelector('.status-line .st')?.textContent).toBe('Waiting for limit');
     expect(el.querySelector('.status-line .st-time')?.textContent).toBe(`· resets ${hm}`);
+  });
+
+  it('the status line says how long a running tab has been quiet, in place of its timer', () => {
+    const f = render({ kind: 'claude', status: 'running' });
+    TestBed.inject(HeatService).apply({ agentId: 'a1', sub: null, heat: 'quiet', silentMs: 9 * 60_000 });
+    f.componentRef.setInput('elapsed', '12:41');
+    f.detectChanges();
+    const t = (f.nativeElement as HTMLElement).querySelector('.status-line .st-time')!;
+    expect(t.textContent).toBe('· quiet 9m');
+    expect(t.classList.contains('quiet')).toBe(true);
   });
 
   it('renders a chat pane for an acp agent', () => {

@@ -49,6 +49,7 @@ import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
 import { chipState, subagentTitle } from './subagent-chips';
 import { chipsFor, isTeammateTab, landing, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
+import { HeatService } from './heat.service';
 import { SubagentNames } from './subagent-names.service';
 import { BgTasks } from './bg-tasks';
 import { PaneLoading } from './pane-loading.service';
@@ -625,6 +626,7 @@ export class AppComponent implements OnInit, OnDestroy {
         ),
       ),
       this.api.onTeammatesChanged((e) => this.onTeammates(e.agentId, e.teammates)),
+      this.api.onAgentHeat((e) => this.heats.apply(e)),
       this.api.onSubagentsChanged((e) => this.store.patchAgent(e.agentId, { subagents: e.subagents })),
       this.api.onAcpSubagents((e) => void this.refreshSubs(e.agentId)),
       this.api.onWorkspacesChanged(() => void this.refetch()),
@@ -1002,6 +1004,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly openSubTabIds = signal<ReadonlySet<string>>(new Set());
   private readonly seenSubs = new Set<string>();
   private readonly subNames = inject(SubagentNames);
+  protected readonly heats = inject(HeatService);
   protected readonly top = topLevel;
 
   protected hasSubTabs(agents: AgentDto[], lead: AgentDto): boolean {
@@ -1021,7 +1024,8 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The tab's status in words, with its working subagents. */
   protected tabStatusText(a: AgentDto): string {
     const n = this.workingCount(a);
-    return this.statusText(a) + (n ? `, ${n} agent${n === 1 ? '' : 's'} working` : '');
+    const quiet = this.heats.tabQuiet(a, this.now());
+    return this.statusText(a) + (quiet ? `, quiet ${quiet}` : '') + (n ? `, ${n} agent${n === 1 ? '' : 's'} working` : '');
   }
 
   private matesOf(agents: AgentDto[], lead: AgentDto): AgentDto[] {
@@ -2082,6 +2086,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Fetch the state; keep the selection if it still exists, else the backend's. */
   private async refetch(): Promise<void> {
     const seq = this.store.beginFetch();
+    const asked = Date.now();
     let state: StateDto;
     try {
       state = await this.api.getState();
@@ -2091,6 +2096,7 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     if (!this.store.isNewestFetch(seq) || this.destroyed) return;
+    this.heats.seed(state.heats, asked);
     this.applyState(state, seq);
     this.loaded.set(true);
     this.refreshAllSubs();

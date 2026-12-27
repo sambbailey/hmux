@@ -80,6 +80,8 @@ export interface SubagentDto {
   label?: string | null;
   startedMs: number;
   running: boolean;
+  /** Not running only because it went silent: it may still be at work. */
+  silent?: boolean;
   lastTool?: string | null;
   lastMessage?: string | null;
 }
@@ -349,6 +351,24 @@ export interface StateDto {
   workspaces: WorkspaceDto[];
   /** An existing workspace, or none only when there are no workspaces. */
   selectedWorkspaceId?: string | null;
+  /** Every working agent's heat; absent from an older runtime. */
+  heats?: HeatDto[];
+}
+/** Heard from just now; silent a while (thinking, a long command); silent for minutes. */
+export type Heat = 'active' | 'slow' | 'quiet';
+export interface HeatDto {
+  agentId: string;
+  /** A terminal tab's subagent; null is the agent itself. */
+  sub: string | null;
+  /** Null: no longer working. */
+  heat: Heat | null;
+  silentMs: number;
+}
+/** What a working subagent did last, for the list its lead's burners open. */
+export interface ActivityRow {
+  id: string;
+  silentMs: number;
+  lastAction: string | null;
 }
 export interface WorkspaceIdEvent {
   workspaceId: string;
@@ -1247,6 +1267,12 @@ export class HmuxApi {
     return this.on('acp-subagents', cb);
   }
   /** Rows of a background subagent's transcript from byte `fromOffset`. */
+  agentActivity(agentId: string): Promise<ActivityRow[]> {
+    return this.t.call<ActivityRow[]>('agent_activity', { agentId });
+  }
+  onAgentHeat(cb: (e: HeatDto) => void): Promise<Unlisten> {
+    return this.on<HeatDto>('agent-heat', cb);
+  }
   subagentTranscript(agentId: string, subId: string, fromOffset: number): Promise<TranscriptChunk> {
     return this.t.call<TranscriptChunk>('subagent_transcript', { agentId, subId, fromOffset });
   }

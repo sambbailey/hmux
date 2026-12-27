@@ -6,6 +6,7 @@ export const LOCAL = 'local';
 interface StateLike {
   workspaces: { id: string; connectionId?: string; agents?: { id: string }[] }[];
   selectedWorkspaceId?: string | null;
+  heats?: unknown[];
 }
 
 /** Events about this machine (its Claude account, its settings, its mic): a remote's are not ours. */
@@ -138,9 +139,11 @@ export class RoutingTransport implements Transport {
     ]);
     if (local.status === 'rejected') throw local.reason;
     const workspaces = [...local.value.workspaces];
+    const heats = [...(local.value.heats ?? [])];
     ids.forEach((id, i) => {
       const r = rest[i];
       if (r.status !== 'fulfilled') return; // down: its workspaces drop out
+      heats.push(...(r.value.heats ?? []));
       for (const w of r.value.workspaces) {
         this.owner.set(w.id, id);
         for (const a of w.agents ?? []) this.owner.set(a.id, id);
@@ -151,7 +154,7 @@ export class RoutingTransport implements Transport {
       this.selected && workspaces.some((w) => w.id === this.selected)
         ? this.selected
         : local.value.selectedWorkspaceId;
-    return { ...local.value, workspaces, selectedWorkspaceId: selected };
+    return { ...local.value, workspaces, heats, selectedWorkspaceId: selected };
   }
 
   async on<T>(event: string, cb: (data: T) => void): Promise<() => void> {

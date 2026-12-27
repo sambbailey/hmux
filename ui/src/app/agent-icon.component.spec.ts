@@ -1,17 +1,18 @@
 import { TestBed } from '@angular/core/testing';
 import { Component } from '@angular/core';
 import { AgentIconComponent } from './agent-icon.component';
-import { AgentDto } from './api.service';
+import { AgentDto, Heat } from './api.service';
 import { TERMINAL_ICON } from './terminal-icon';
 
 @Component({
   imports: [AgentIconComponent],
-  template: `<hmx-agent-icon [agent]="agent" [connecting]="connecting" [count]="count" />`,
+  template: `<hmx-agent-icon [agent]="agent" [connecting]="connecting" [count]="count" [heat]="heat ?? null" />`,
 })
 class Host {
   agent: AgentDto = { id: 'a1', name: 'agent 1', status: 'idle' };
   connecting = false;
   count = 0;
+  heat?: Heat | null = null;
 }
 
 describe('AgentIconComponent', () => {
@@ -41,6 +42,25 @@ describe('AgentIconComponent', () => {
     const d = dot({ agent: { id: 'a', name: 'n', status: 'running', kind: 'acp', limitedUntil: 1_000 }, connecting: false, count: 0 })!;
     expect(d.getAttribute('data-dot')).toBe('limited');
     expect(d.classList.contains('pulse')).toBe(false);
+  });
+
+  it('a running dot shows its heat', () => {
+    for (const heat of ['active', 'slow', 'quiet'] as const) {
+      const d = dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false, count: 0, heat })!;
+      expect(d.classList.contains('hmx-heat')).toBe(true);
+      expect(d.getAttribute('data-heat')).toBe(heat);
+      expect(d.classList.contains('pulse')).toBe(false);
+    }
+  });
+
+  it('no heat looks as today, and only a running dot has heat', () => {
+    const d = dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false, count: 0, heat: null })!;
+    expect(d.getAttribute('data-dot')).toBe('running');
+    expect(d.hasAttribute('data-heat')).toBe(false);
+    expect(d.classList.contains('hmx-heat')).toBe(false);
+    for (const agent of [{ status: 'done' }, { status: 'needs_you' }, { status: 'running', kind: 'acp' as const, limitedUntil: 1 }]) {
+      expect(dot({ agent: { id: 'a', name: 'n', ...agent }, connecting: false, count: 0, heat: 'quiet' })!.hasAttribute('data-heat')).toBe(false);
+    }
   });
 
   it('a running dot still pulses on its own', () => {
