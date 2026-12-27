@@ -16,15 +16,25 @@ export function ticketDot(t: Pick<TicketDto, 'state'> & { subStatus?: string | n
   }
 }
 
+/** The card's status line: its words, and how they are coloured. */
+interface CardStatus {
+  text: string;
+  kind: 'plain' | 'ok' | 'needs' | 'reviewing' | 'err';
+  /** Tooltip, when it says more than the line. */
+  title?: string;
+}
+
 /** `T-90` for a ticket, `T-90.1` for the first sub-task of epic 90. */
 export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex'>): string {
   return t.parentId != null && t.subtaskIndex != null ? `T-${t.parentId}.${t.subtaskIndex}` : `T-${t.id}`;
 }
 
 /**
- * One ticket on the board, three lines at most: id with one fact on the right
- * (timer, diff stat, completed-in or wait), the title, and one status line.
- * Colour only marks what needs attention.
+ * One ticket on the board: the title, then who has it with the id on the right,
+ * then one status line with one fact on the right (timer, diff stat or
+ * completed-in; a problem takes the diff's room). A blocked ticket turns amber and shows its question. Only an
+ * epic gets a bar: its merged count is real progress.
+ * Mock: docs/design/ticket-card-mock.html (option B).
  */
 @Component({
   selector: 'hmx-ticket-card',
@@ -32,74 +42,65 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
   imports: [ClaudeMarkComponent],
   host: { '[class.blocked]': 'ticket().state === "blocked"', '[class.planning]': 'planning()' },
   template: `
-    <div class="top mono">
-      @if (dot() === 'running' || dot() === 'needs_you' || dot() === 'limited') {
-        <span class="dot" [attr.data-status]="dot()" aria-hidden="true"></span>
-      }
-      @if (planning()) { <hmx-claude-mark [size]="12" /> }
-      <span class="id">{{ label() }}</span>
-      @if (planning()) { <span class="meta plan">· Planning</span> }
-      @if (isEpic()) {
-        <span class="hmx-tag">EPIC</span>
-        <span class="merged" title="Sub-tasks merged">{{ ticket().subtasksMerged ?? 0 }}/{{ ticket().subtaskIds?.length ?? 0 }}</span>
-      }
-      @if (elapsed(); as e) {
-        <span class="meta time">{{ e }}</span>
-      } @else if (ticket().state === 'review' && ticket().diffStat; as d) {
-        <span class="meta diff">{{ d[0] }} {{ d[0] === 1 ? 'file' : 'files' }}&nbsp; <span class="add">+{{ d[1] }}</span> <span class="del">−{{ d[2] }}</span></span>
-      } @else if (completedIn(); as c) {
-        <span class="meta completed" [title]="'Completed in ' + c">{{ c }}</span>
-      } @else if (ticket().waiting && ticket().startsAfter != null) {
-        <span class="meta wait">after T-{{ ticket().startsAfter }}</span>
-      }
-    </div>
     @if (ticket().naming) { <div class="title naming" [title]="ticket().title">Naming…</div> } @else { <div class="title">{{ ticket().title }}</div> }
-    @if (ticket().state === 'blocked') {
-      <div class="line needs" [title]="ticket().blockedDetail ?? ''">Needs you@if (ticket().blockedDetail; as d) { — <span class="ask">{{ d }}</span> }</div>
-    } @else if (ticket().state === 'review' && ticket().reviewQueuePosition; as q) {
-      <div class="line reviewing queued">In review queue · #{{ q }}</div>
-    } @else if (reviewing()) {
-      <div class="line reviewing">Reviewing…{{ round() > 1 ? ' round ' + round() + '/' + rounds() : '' }}</div>
-    } @else if (ticket().state === 'review' && ticket().lastError; as e) {
-      <div class="line err" [title]="e">Merge failed: {{ e }}</div>
-    } @else if (problems(); as p) {
-      <div class="line err problems" [title]="conflicts().join('\n')">{{ p }}</div>
-    } @else if (limitLine(); as l) {
-      <div class="line">{{ l }}</div>
-    } @else if (subLine(); as s) {
-      <div class="line">{{ s }}</div>
-    } @else if (ticket().progress && ticket().state === 'in_progress') {
-      <div class="line">{{ ticket().progress }}</div>
-    } @else if (!planning() && tags(); as t) {
-      <div class="line tags">{{ t }}</div>
+    <div class="row">
+      @if (planning() || hasAgent()) { <hmx-claude-mark [size]="12" /> }
+      <span class="who" [class.none]="!planning() && !hasAgent()">{{ who() }}</span>
+      @if (isEpic()) { <span class="hmx-tag">EPIC</span> }
+      <span class="id mono">{{ label() }}</span>
+    </div>
+    @if (ticket().state === 'blocked' && ticket().blockedDetail; as d) { <div class="ask" [title]="d">{{ d }}</div> }
+    @if (status(); as s) {
+      <div class="row">
+        @if (s.kind === 'ok') {
+          <svg class="tick" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        } @else if (dot() === 'running' || dot() === 'needs_you' || dot() === 'limited') {
+          <span class="dot" [attr.data-status]="dot()" aria-hidden="true"></span>
+        }
+        <span class="line" [attr.data-kind]="s.kind" [title]="s.title ?? s.text">{{ s.text }}</span>
+        @if (elapsed(); as e) {
+          <span class="meta mono time">{{ e }}</span>
+        } @else if (ticket().state === 'review' && s.kind !== 'err' && ticket().diffStat; as d) {
+          <span class="meta mono diff">{{ d[0] }} {{ d[0] === 1 ? 'file' : 'files' }}&nbsp; <span class="add">+{{ d[1] }}</span> <span class="del">−{{ d[2] }}</span></span>
+        } @else if (completedIn(); as c) {
+          <span class="meta mono completed" [title]="'Completed in ' + c">{{ c }}</span>
+        }
+      </div>
+    }
+    @if (merged(); as m) {
+      @if (ticket().state === 'in_progress' || ticket().state === 'blocked') {
+        <div class="bar" aria-hidden="true"><i [style.width.%]="(100 * m[0]) / m[1]"></i></div>
+      }
     }
   `,
   styles: `
     :host {
-      display: flex; flex-direction: column; gap: 5px; box-sizing: border-box; padding: 11px 13px; border-radius: 8px;
-      background: var(--sidebar-bg); font-size: calc(12.5px * var(--text-scale, 1)); cursor: default;
-      transition: background 120ms var(--ease);
+      display: flex; flex-direction: column; gap: 5px; box-sizing: border-box; padding: 10px 12px; border-radius: 8px;
+      background: var(--surface); border: 1px solid var(--border); font-size: calc(12px * var(--text-scale, 1)); cursor: default;
+      transition: border-color 120ms var(--ease);
     }
-    :host(:hover) { background: var(--hover); }
+    :host(:hover) { border-color: var(--field-border); }
+    :host(.blocked) { background: var(--needs-you-bg); border-color: var(--needs-you-line); }
     /* Being planned with Claude: an outline, not yet a solid card. */
-    :host(.planning) { background: transparent; border: 1px dashed var(--border); padding: 10px 12px; }
-    :host(.planning:hover) { background: var(--hover); }
-    .meta.plan { margin-left: -3px; }
-    .top { display: flex; align-items: center; gap: 7px; min-height: 15px; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+    :host(.planning) { background: transparent; border-style: dashed; }
+    .title { color: var(--text); font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+    .title.naming { color: var(--text-3); }
+    .row { display: flex; align-items: center; gap: 7px; min-height: 16px; min-width: 0; color: var(--text-3); }
+    .who { color: var(--text-2); white-space: nowrap; }
+    .who.none { color: var(--text-3); }
+    .id, .meta { flex: none; margin-left: auto; white-space: nowrap; font-size: calc(11px * var(--text-scale, 1)); }
     .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
     .dot[data-status='needs_you'] { background: var(--st-needs-you); }
     .dot[data-status='limited'] { box-sizing: border-box; width: 7px; height: 7px; background: transparent; border: 1.5px solid var(--text-3); }
-    .merged { color: var(--text-2); }
-    .meta { margin-left: auto; white-space: nowrap; }
-    .add { color: var(--st-done); }
-    .del { color: var(--danger); }
-    .title.naming { color: var(--text-3); }
-    .title { color: var(--text); line-height: 1.4; overflow-wrap: anywhere; }
-    .line { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .needs { color: var(--st-needs-you); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
-    .needs .ask { color: var(--text-2); }
-    .reviewing { color: var(--st-running); }
-    .err { color: var(--danger); }
+    .line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .line[data-kind='needs'] { color: var(--st-needs-you); }
+    .line[data-kind='err'] { color: var(--danger); }
+    .tick { flex: none; }
+    .tick, .line[data-kind='ok'], .add { color: var(--st-done); }
+    .del { margin-left: 6px; color: var(--danger); }
+    .ask { color: var(--text-2); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+    .bar { height: 2px; margin-top: 3px; border-radius: 1px; background: var(--border); overflow: hidden; }
+    .bar i { display: block; height: 100%; background: var(--text-2); }
   `,
 })
 export class TicketCardComponent {
@@ -134,6 +135,41 @@ export class TicketCardComponent {
   protected readonly isEpic = computed(() => this.ticket().kind === 'epic');
   /** `T-90`, or `T-90.1` for the first sub-task of epic 90. */
   protected readonly label = computed(() => ticketLabel(this.ticket()));
+  protected readonly hasAgent = computed(() => !!this.ticket().agentId && this.ticket().state !== 'backlog');
+  /** Who has the ticket now. Ticket agents are always hmux's own Claude tabs. */
+  protected readonly who = computed(() => {
+    if (this.planning()) return 'Planning';
+    if (!this.hasAgent()) return this.ticket().state === 'backlog' ? 'Not started' : 'No agent';
+    if (this.reviewing() && !this.ticket().reviewQueuePosition) return 'Reviewer';
+    return this.isEpic() ? 'Lead' : 'Claude';
+  });
+  /** Epic only: [sub-tasks merged, sub-tasks]; null without sub-tasks. */
+  protected readonly merged = computed<[number, number] | null>(() => {
+    const t = this.ticket();
+    const total = t.subtaskIds?.length ?? 0;
+    return t.kind === 'epic' && total ? [t.subtasksMerged ?? 0, total] : null;
+  });
+  /** The one status line, most urgent first; null when there is nothing to say. */
+  protected readonly status = computed<CardStatus | null>(() => {
+    const t = this.ticket();
+    if (t.state === 'blocked') return { text: 'Needs you', kind: 'needs' };
+    if (t.state === 'review' && t.reviewQueuePosition) return { text: `In review queue · #${t.reviewQueuePosition}`, kind: 'reviewing' };
+    if (this.reviewing()) return { text: `Reviewing…${this.round() > 1 ? ` round ${this.round()}/${this.rounds()}` : ''}`, kind: 'reviewing' };
+    if (t.state === 'review' && t.lastError) return { text: `Merge failed: ${t.lastError}`, kind: 'err' };
+    // Merged work has no problems left to act on.
+    if (t.state === 'done') return { text: 'Merged', kind: 'ok' };
+    const problems = this.problems();
+    if (problems) return { text: problems, kind: 'err', title: [problems, ...this.conflicts()].join('\n') };
+    const plain = this.limitLine() || this.subLine();
+    if (plain) return { text: plain, kind: 'plain' };
+    const m = this.merged();
+    const count = m ? `${m[0]} of ${m[1]} merged` : '';
+    if (t.state === 'in_progress') return { text: [count, t.progress].filter(Boolean).join(' · ') || 'Running', kind: 'plain' };
+    if (this.planning()) return null;
+    const text = [count, this.tags()].filter(Boolean).join(' · ');
+    if (text) return { text, kind: t.state === 'review' && t.reviewVerdict === 'pass' ? 'ok' : 'plain' };
+    return t.state === 'review' ? { text: 'Ready for review', kind: 'plain' } : null;
+  });
   /** What a sub-task waiting on its lead is waiting for. */
   protected readonly subLine = computed(() => {
     const t = this.ticket();
@@ -174,10 +210,11 @@ export class TicketCardComponent {
     out[0] = out[0][0].toUpperCase() + out[0].slice(1);
     return out.join(' · ');
   });
-  /** Quiet provenance: who made it, whether it is still a draft. */
+  /** Quiet facts: what it waits for, how its review ended, who made it, whether it is still a draft. */
   protected readonly tags = computed(() => {
     const t = this.ticket();
     const out: string[] = [];
+    if (t.waiting && t.startsAfter != null) out.push(`After T-${t.startsAfter}`);
     if (t.state === 'review' && t.reviewVerdict === 'pass') out.push('Reviewer passed');
     if (t.state === 'review' && t.reviewVerdict === 'gave_up') out.push('Reviewer gave up');
     if (t.state === 'review' && t.reviewVerdict === 'failed') out.push('Reviewer failed');

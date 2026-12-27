@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · Ticket cards (options)</title>
+<style>
+@font-face { font-family:'Geist Sans'; font-weight:400; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2'); }
+@font-face { font-family:'Geist Sans'; font-weight:500; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-500-normal.woff2'); }
+@font-face { font-family:'Geist Sans'; font-weight:600; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-600-normal.woff2'); }
+@font-face { font-family:'Geist Mono'; font-weight:400; src:url('../../ui/node_modules/@fontsource/geist-mono/files/geist-mono-latin-400-normal.woff2'); }
+/* Tokens copied from ui/src/styles.css (dark, light). */
+.dark { --pane-bg:#0a0a0b; --sidebar-bg:#0f0f11; --surface:#141417; --hairline:#1c1c20; --border:#232328; --field-border:#3a3a40; --text:#ededef; --text-2:#a1a1a8; --text-3:#7c7c85; --hover:#141417; --selected:#1a1a1e; --danger:#ef6a6f; --st-running:#ededef; --st-needs-you:#f5a524; --st-done:#45c46e; --needs-you-bg:#15120b; --needs-you-line:color-mix(in srgb, var(--st-needs-you) 30%, transparent); --shade:#000000; --wash:#ffffff; --brand-claude:#c96f50; color-scheme:dark; }
+.light { --pane-bg:#ffffff; --sidebar-bg:#f7f7f8; --surface:#ffffff; --hairline:#ececef; --border:#e2e2e6; --field-border:#8e8e96; --text:#1b1b1f; --text-2:#4d4d55; --text-3:#66666e; --hover:#f2f2f4; --selected:#ececef; --danger:#c0303a; --st-running:#1b1b1f; --st-needs-you:#965400; --st-done:#177a40; --needs-you-bg:#fdf6e7; --needs-you-line:color-mix(in srgb, var(--st-needs-you) 30%, transparent); --shade:rgba(15, 15, 25, 0.55); --wash:rgba(0, 0, 0, 0.6); --brand-claude:#b85c3e; color-scheme:light; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--pane-bg); color:var(--text); font:13px/1.45 'Geist Sans',Geist,sans-serif; }
+.page { width:1440px; padding:28px 36px 48px; }
+h1 { margin:0 0 4px; font-size:15px; font-weight:600; }
+h2 { margin:32px 0 2px; font-size:13px; font-weight:600; }
+.caption { margin:0 0 10px; max-width:110ch; color:var(--text-3); font-size:12px; }
+.mono { font-family:'Geist Mono',monospace; font-variant-numeric:tabular-nums; }
+.frame { border:1px solid var(--hairline); border-radius:12px; background:var(--pane-bg); color:var(--text); padding:14px 24px 20px; margin-bottom:12px; }
+.cols { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:32px; }
+.ct { display:flex; gap:8px; padding:4px 0 12px; font-size:12.5px; font-weight:500; color:var(--text-2); }
+.ct span { color:var(--text-3); font-weight:400; }
+.cards { display:flex; flex-direction:column; gap:6px; }
+.card { display:flex; flex-direction:column; gap:5px; padding:11px 13px; border-radius:8px; background:var(--sidebar-bg); font-size:12.5px; min-width:0; }
+.r { display:flex; align-items:center; gap:7px; min-height:16px; color:var(--text-3); font-size:12px; min-width:0; }
+.r .end { margin-left:auto; flex:none; white-space:nowrap; font-size:11px; }
+.r .st { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.old .r.mono { font-size:11px; }
+.title { line-height:1.4; } .new .title { font-size:13px; font-weight:600; }
+.who { color:var(--text-2); }
+.dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--st-running); }
+.dot.n { background:var(--st-needs-you); }
+.need { color:var(--st-needs-you); } .ask { color:var(--text-2); font-size:12px; line-height:1.4; }
+.ok, .add { color:var(--st-done); } .del { color:var(--danger); }
+.tag { font-size:9px; font-weight:600; letter-spacing:.08em; border:1px solid var(--border); border-radius:3px; padding:0 4px; color:var(--text-3); }
+.bar { height:2px; margin-top:3px; border-radius:1px; background:var(--border); overflow:hidden; }
+.bar i { display:block; height:100%; background:var(--text-2); }
+svg { flex:none; } .cl { color:var(--brand-claude); }
+/* B, C: raised cards in column trays */
+.tray .cols { gap:12px; }
+.tray .col { background:var(--sidebar-bg); border:1px solid var(--hairline); border-radius:10px; padding:8px; min-height:330px; }
+.tray .ct { padding:4px 6px 10px; } .tray .ct span { margin-left:auto; }
+.tray .card { background:var(--surface); border:1px solid var(--border); padding:10px 12px; }
+.tray .card.blk { background:var(--needs-you-bg); border-color:var(--needs-you-line); }
+.five .cols { grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; }
+.five .col.ny { background:var(--needs-you-bg); border-color:var(--needs-you-line); }
+.five .col.ny .ct { color:var(--st-needs-you); }
+</style>
+</head>
+<body class="dark">
+<div class="page">
+<h1>Ticket cards</h1>
+<p class="caption">Same sample tickets in every option, dark then light. Today's card is first, for comparison.</p>
+<div id="o"></div>
+</div>
+<script>
+const cl='<svg class="cl" width="12" height="12" viewBox="0 0 24 24"><path fill="currentColor" d="m4.714 15.956l4.718-2.648l.079-.23l-.08-.128h-.23l-.79-.048l-2.695-.073l-2.337-.097l-2.265-.122l-.57-.121l-.535-.704l.055-.353l.48-.321l.685.06l1.518.104l2.277.157l1.651.098l2.447.255h.389l.054-.158l-.133-.097l-.103-.098l-2.356-1.596l-2.55-1.688l-1.336-.972l-.722-.491L2 6.223l-.158-1.008l.656-.722l.88.06l.224.061l.893.686l1.906 1.476l2.49 1.833l.364.304l.146-.104l.018-.072l-.164-.274l-1.354-2.446l-1.445-2.49l-.644-1.032l-.17-.619a3 3 0 0 1-.103-.729L6.287.133L6.7 0l.995.134l.42.364l.619 1.415L9.735 4.14l1.555 3.03l.455.898l.243.832l.09.255h.159V9.01l.127-1.706l.237-2.095l.23-2.695l.08-.76l.376-.91l.747-.492l.583.28l.48.685l-.067.444l-.286 1.851l-.558 2.903l-.365 1.942h.213l.243-.242l.983-1.306l1.652-2.064l.728-.82l.85-.904l.547-.431h1.032l.759 1.129l-.34 1.166l-1.063 1.347l-.88 1.142l-1.263 1.7l-.79 1.36l.074.11l.188-.02l2.853-.606l1.542-.28l1.84-.315l.832.388l.09.395l-.327.807l-1.967.486l-2.307.462l-3.436.813l-.043.03l.049.061l1.548.146l.662.036h1.62l3.018.225l.79.522l.473.638l-.08.485l-1.213.62l-1.64-.389l-3.825-.91l-1.31-.329h-.183v.11l1.093 1.068l2.003 1.81l2.508 2.33l.127.578l-.321.455l-.34-.049l-2.204-1.657l-.85-.747l-1.925-1.62h-.127v.17l.443.649l2.343 3.521l.122 1.08l-.17.353l-.607.213l-.668-.122l-1.372-1.924l-1.415-2.168l-1.141-1.943l-.14.08l-.674 7.254l-.316.37l-.728.28l-.607-.461l-.322-.747l.322-1.476l.388-1.924l.316-1.53l.285-1.9l.17-.632l-.012-.042l-.14.018l-1.432 1.967l-2.18 2.945l-1.724 1.845l-.413.164l-.716-.37l.066-.662l.401-.589l2.386-3.036l1.439-1.882l.929-1.086l-.006-.158h-.055L4.138 18.56l-1.13.146l-.485-.456l.06-.746l.231-.243l1.907-1.312Z"/></svg>';
+const tick='<svg class="ok" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+const diff=(f,a,d)=>`${f} files&nbsp; <span class="add">+${a}</span> <span class="del">−${d}</span>`;
+// c: column, s: status line, e: fact on the right (timer, diff, time taken)
+const T=[
+ {c:0,id:'T-101',t:'Search in the git log'},
+ {c:0,id:'T-102',t:'Rename a split from its tab',s:'After T-98'},
+ {c:1,id:'T-98',t:'Keep split sizes after a restart',w:'Claude',s:'Running the test suite',e:'12:41',run:1},
+ {c:1,id:'T-97',t:'Drag files into a chat',w:'Claude',ask:'Copy the file into the worktree, or link to the original?',e:'3:08',blk:1},
+ {c:1,id:'T-90',t:'Scheduled tickets',w:'Lead',s:'3 of 5 merged',e:'48:20',run:1,epic:[3,5]},
+ {c:2,id:'T-96',t:'Show the branch in the pane footer',w:'Reviewer',s:'Reviewing…',e:diff(4,86,12),rev:1},
+ {c:2,id:'T-95',t:'Terminal keeps its history on resize',w:'Claude',s:'Reviewer passed',e:diff(7,214,38),ok:1},
+ {c:3,id:'T-94',t:'Log why the tmux server stopped',w:'Claude',s:'Merged',e:'22m',ok:1},
+ {c:3,id:'T-93',t:'Close finished subagent tabs',w:'Claude',s:'Merged',e:'9m',ok:1}];
+const tag=t=>t.epic?'<span class="tag">EPIC</span>':'';
+const old=t=>`<div class="card"><div class="r mono">${t.run||t.blk?`<span class="dot${t.blk?' n':''}"></span>`:''}<span>${t.id}</span>${tag(t)}${t.epic?`<span>${t.epic.join('/')}</span>`:''}${t.e?`<span class="end">${t.e}</span>`:''}</div><div class="title">${t.t}</div>${t.blk?`<div class="ask"><span class="need">Needs you</span> — ${t.ask}</div>`:t.s&&t.c!==3&&!t.epic?`<div class="r"><span class="st">${t.s}</span></div>`:''}</div>`;
+const neu=t=>`<div class="card${t.blk?' blk':''}"><div class="title">${t.t}</div>
+<div class="r">${t.w?`${cl}<span class="who">${t.w}</span>`:'<span>Not started</span>'}${tag(t)}<span class="end mono">${t.id}</span></div>
+${t.blk?`<div class="ask">${t.ask}</div>`:''}${t.s||t.blk?`<div class="r">${t.ok?tick:t.run||t.blk?`<span class="dot${t.blk?' n':''}"></span>`:''}<span class="st${t.ok?' ok':t.blk?' need':''}">${t.blk?'Needs you':t.s}</span>${t.e?`<span class="end mono">${t.e}</span>`:''}</div>`:''}
+${t.epic?`<div class="bar"><i style="width:${100*t.epic[0]/t.epic[1]}%"></i></div>`:''}</div>`;
+const four=['Backlog','In Progress','Review','Done'];
+const col=(n,ts,f,k='')=>`<div class="col ${k}"><div class="ct">${n} <span>${ts.length}</span></div><div class="cards">${ts.map(f).join('')}</div></div>`;
+const board=f=>four.map((n,i)=>col(n,T.filter(t=>t.c===i),f)).join('');
+const five=()=>[[0,'Backlog'],[1,'In Progress'],[-1,'Needs you'],[2,'Review'],[3,'Done']].map(([i,n])=>i<0?col(n,T.filter(t=>t.blk),neu,'ny'):col(n,T.filter(t=>t.c===i&&!t.blk),neu)).join('');
+const O=[
+ ['Today','ID and timer first, then the title, then one status line.','old',()=>board(old)],
+ ['A · New order, same flat card','Title first in semibold, then who has it and the ID, then status with the timer or diff. Only an epic gets a bar, because its count is real.','new',()=>board(neu)],
+ ['B · New order, raised cards in trays (picked)','A, plus a hairline tray per column and raised cards. A ticket that needs you turns amber where it is, with its question still readable.','new tray',()=>board(neu)],
+ ['C · B, plus a Needs you column','Tickets that need you move to their own amber column. Hard to miss, but every column gets narrower and the amber one is empty most of the time.','new tray five',five]];
+document.getElementById('o').innerHTML=O.map(([h,c,k,f])=>`<h2>${h}</h2><p class="caption">${c}</p>${['dark','light'].map(m=>`<div class="frame ${m} ${k}"><div class="cols">${f()}</div></div>`).join('')}`).join('');
+</script>
+</body>
+</html>
