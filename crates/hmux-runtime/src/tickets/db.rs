@@ -5,9 +5,10 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde_json::Value;
 
+use super::trigger::{Fired, Trigger, TriggerInput};
 use super::{
     CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run, Ticket, TicketKind,
     TicketState,
@@ -145,6 +146,16 @@ ALTER TABLE tickets ADD COLUMN plan_change TEXT;
     r#"
 ALTER TABLE ticket_runs ADD COLUMN submitted_sha TEXT;
 "#,
+    r#"
+CREATE TABLE triggers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'schedule', spec TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '', acceptance TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1, next_run_ms INTEGER,
+    last_ticket_id INTEGER, last_ms INTEGER, skipped_ms INTEGER
+);
+CREATE INDEX triggers_project ON triggers (project_id);
+"#,
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -157,6 +168,9 @@ const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
      reviewed_sha, review_rounds, review_agent_id, review_raised, conflict_attempts, submitted_sha";
+
+const TRIGGER_COLS: &str = "id, project_id, name, spec, description, acceptance, enabled, \
+     next_run_ms, last_ticket_id, last_ms, skipped_ms";
 
 pub struct Db {
     conn: Connection,
@@ -300,6 +314,161 @@ fn insert_event(
     Ok(())
 }
 
+fn row_trigger(r: &Row) -> rusqlite::Result<Trigger> {
+    let spec: String = r.get(3)?;
+    Ok(Trigger {
+        id: r.get(0)?,
+        project_id: r.get(1)?,
+        name: r.get(2)?,
+        schedule: serde_json::from_str(&spec).map_err(|_| bad("spec", &spec))?,
+        description: r.get(4)?,
+        acceptance: r.get(5)?,
+        enabled: r.get(6)?,
+        next_run_ms: r.get(7)?,
+        last_ticket_id: r.get(8)?,
+        last_ms: r.get(9)?,
+        skipped_ms: r.get(10)?,
+    })
+}
+
+fn load_trigger(conn: &Connection, id: u32) -> Result<Option<Trigger>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {TRIGGER_COLS} FROM triggers WHERE id = ?1"),
+            [id],
+            row_trigger,
+        )
+        .optional()?)
+}
+
+fn update_trigger_row(conn: &Connection, t: &Trigger) -> Result<()> {
+    let n = conn.execute(
+        "UPDATE triggers SET name = ?3, spec = ?4, description = ?5, acceptance = ?6, \
+         enabled = ?7, next_run_ms = ?8, last_ticket_id = ?9, last_ms = ?10, skipped_ms = ?11 \
+         WHERE project_id = ?1 AND id = ?2",
+        params![
+            t.project_id,
+            t.id,
+            t.name,
+            serde_json::to_string(&t.schedule)?,
+            t.description,
+            t.acceptance,
+            t.enabled,
+            t.next_run_ms,
+            t.last_ticket_id,
+            t.last_ms,
+            t.skipped_ms
+        ],
+    )?;
+    if n == 0 {
+        bail!("no schedule {}", t.id);
+    }
+    Ok(())
+}
+
+/// The last ticket is finished once it is Done (archived or not) or gone.
+fn last_ticket_open(conn: &Connection, t: &Trigger) -> Result<bool> {
+    let Some(id) = t.last_ticket_id else {
+        return Ok(false);
+    };
+    Ok(load_ticket(conn, &t.project_id, id)?.is_some_and(|k| k.state != TicketState::Done))
+}
+
+/// Create the schedule's ticket and note it on `t`; the caller saves `t`.
+fn create_from_trigger(
+    conn: &Connection,
+    t: &mut Trigger,
+    title: &str,
+    now_ms: u64,
+) -> Result<Ticket> {
+    let new = NewTicket {
+        title: title.to_string(),
+        description: t.description.clone(),
+        acceptance: t.acceptance.clone(),
+        created_by: CreatedBy::Trigger(t.id),
+        proposed: false,
+        screenshots: Vec::new(),
+        starts_after: None,
+        kind: TicketKind::Task,
+        parent_id: None,
+    };
+    let ticket = insert_ticket(conn, &t.project_id, new, now_ms)?;
+    t.last_ticket_id = Some(ticket.id);
+    t.last_ms = Some(now_ms);
+    t.skipped_ms = None;
+    Ok(ticket)
+}
+
+/// Insert a new Backlog ticket and its `created` event. The caller holds the
+/// transaction.
+fn insert_ticket(conn: &Connection, project: &str, t: NewTicket, now_ms: u64) -> Result<Ticket> {
+    // Monotonic per-project counter: ids are never reused after a delete.
+    let id: u32 = conn.query_row(
+        "INSERT INTO ticket_counters (project_id, next_id) VALUES (?1, 2) \
+         ON CONFLICT(project_id) DO UPDATE SET next_id = next_id + 1 \
+         RETURNING next_id - 1",
+        [project],
+        |r| r.get(0),
+    )?;
+    let position: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(position), 0) + 1 FROM tickets \
+         WHERE project_id = ?1 AND state = 'backlog'",
+        [project],
+        |r| r.get(0),
+    )?;
+    // Stable per-epic sub-task number (the `.n` of `T-18.n`); a counter
+    // so a deleted sub-task's number is never handed out again.
+    let sub_no: Option<u32> = match t.parent_id {
+        Some(parent) => Some(conn.query_row(
+            "INSERT INTO subtask_counters (project_id, parent_id, next_no) VALUES (?1, ?2, 2) \
+             ON CONFLICT(project_id, parent_id) DO UPDATE SET next_no = next_no + 1 \
+             RETURNING next_no - 1",
+            params![project, parent],
+            |r| r.get(0),
+        )?),
+        None => None,
+    };
+    conn.execute(
+        "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
+         sub_status, position, blocked_reason, created_by, proposed, progress, behind_base, \
+         created_ms, updated_ms, screenshots, starts_after, kind, parent_id, sub_no) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 'backlog', NULL, ?6, NULL, ?7, ?8, NULL, 0, ?9, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            project,
+            id,
+            t.title,
+            t.description,
+            t.acceptance,
+            position,
+            t.created_by.to_db(),
+            t.proposed,
+            now_ms,
+            serde_json::to_string(&t.screenshots)?,
+            t.starts_after,
+            t.kind.as_str(),
+            t.parent_id,
+            sub_no
+        ],
+    )?;
+    insert_event(
+        conn,
+        project,
+        id,
+        None,
+        now_ms,
+        "created",
+        &serde_json::json!({
+            "created_by": t.created_by.to_db(),
+            "proposed": t.proposed,
+            "screenshots": t.screenshots.len(),
+            "starts_after": t.starts_after,
+            "kind": t.kind.as_str(),
+            "parent_id": t.parent_id,
+        }),
+    )?;
+    load_ticket(conn, project, id)?.ok_or_else(|| anyhow!("ticket vanished after insert"))
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Db> {
         let conn =
@@ -347,72 +516,7 @@ impl Db {
 
     pub fn create_ticket(&mut self, project: &str, t: NewTicket, now_ms: u64) -> Result<Ticket> {
         let tx = self.conn.transaction()?;
-        // Monotonic per-project counter: ids are never reused after a delete.
-        let id: u32 = tx.query_row(
-            "INSERT INTO ticket_counters (project_id, next_id) VALUES (?1, 2) \
-             ON CONFLICT(project_id) DO UPDATE SET next_id = next_id + 1 \
-             RETURNING next_id - 1",
-            [project],
-            |r| r.get(0),
-        )?;
-        let position: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(position), 0) + 1 FROM tickets \
-             WHERE project_id = ?1 AND state = 'backlog'",
-            [project],
-            |r| r.get(0),
-        )?;
-        // Stable per-epic sub-task number (the `.n` of `T-18.n`); a counter
-        // so a deleted sub-task's number is never handed out again.
-        let sub_no: Option<u32> = match t.parent_id {
-            Some(parent) => Some(tx.query_row(
-                "INSERT INTO subtask_counters (project_id, parent_id, next_no) VALUES (?1, ?2, 2) \
-                 ON CONFLICT(project_id, parent_id) DO UPDATE SET next_no = next_no + 1 \
-                 RETURNING next_no - 1",
-                params![project, parent],
-                |r| r.get(0),
-            )?),
-            None => None,
-        };
-        tx.execute(
-            "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
-             sub_status, position, blocked_reason, created_by, proposed, progress, behind_base, \
-             created_ms, updated_ms, screenshots, starts_after, kind, parent_id, sub_no) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 'backlog', NULL, ?6, NULL, ?7, ?8, NULL, 0, ?9, ?9, ?10, ?11, ?12, ?13, ?14)",
-            params![
-                project,
-                id,
-                t.title,
-                t.description,
-                t.acceptance,
-                position,
-                t.created_by.to_db(),
-                t.proposed,
-                now_ms,
-                serde_json::to_string(&t.screenshots)?,
-                t.starts_after,
-                t.kind.as_str(),
-                t.parent_id,
-                sub_no
-            ],
-        )?;
-        insert_event(
-            &tx,
-            project,
-            id,
-            None,
-            now_ms,
-            "created",
-            &serde_json::json!({
-                "created_by": t.created_by.to_db(),
-                "proposed": t.proposed,
-                "screenshots": t.screenshots.len(),
-                "starts_after": t.starts_after,
-                "kind": t.kind.as_str(),
-                "parent_id": t.parent_id,
-            }),
-        )?;
-        let ticket = load_ticket(&tx, project, id)?
-            .ok_or_else(|| anyhow!("ticket vanished after insert"))?;
+        let ticket = insert_ticket(&tx, project, t, now_ms)?;
         tx.commit()?;
         Ok(ticket)
     }
@@ -626,6 +730,18 @@ impl Db {
              WHERE project_id = ?1 AND state = 'done' AND archived = 0",
             [project],
         )?)
+    }
+
+    /// Hide one ticket from the board, like `archive_done`.
+    pub fn archive_ticket(&mut self, project: &str, id: u32) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE tickets SET archived = 1 WHERE project_id = ?1 AND id = ?2",
+            params![project, id],
+        )?;
+        if n == 0 {
+            bail!("no ticket T-{id}");
+        }
+        Ok(())
     }
 
     /// Show an archived ticket on the board again (an archived Done sub-task
@@ -997,6 +1113,117 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// A workspace's schedules, by id.
+    pub fn triggers(&self, project: &str) -> Result<Vec<Trigger>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {TRIGGER_COLS} FROM triggers WHERE project_id = ?1 ORDER BY id"
+        ))?;
+        let rows = stmt.query_map([project], row_trigger)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn all_triggers(&self) -> Result<Vec<Trigger>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT {TRIGGER_COLS} FROM triggers ORDER BY id"))?;
+        let rows = stmt.query_map([], row_trigger)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn trigger(&self, project: &str, id: u32) -> Result<Option<Trigger>> {
+        Ok(load_trigger(&self.conn, id)?.filter(|t| t.project_id == project))
+    }
+
+    pub fn create_trigger(
+        &mut self,
+        project: &str,
+        i: &TriggerInput,
+        next_ms: Option<u64>,
+    ) -> Result<Trigger> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO triggers (project_id, name, spec, description, acceptance, enabled, \
+             next_run_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                project,
+                i.name,
+                serde_json::to_string(&i.schedule)?,
+                i.description,
+                i.acceptance,
+                i.enabled,
+                next_ms
+            ],
+        )?;
+        let id = u32::try_from(tx.last_insert_rowid())?;
+        let trigger =
+            load_trigger(&tx, id)?.ok_or_else(|| anyhow!("schedule vanished after insert"))?;
+        tx.commit()?;
+        Ok(trigger)
+    }
+
+    pub fn update_trigger(&mut self, t: &Trigger) -> Result<()> {
+        update_trigger_row(&self.conn, t)
+    }
+
+    /// Remove a schedule. The tickets it created stay.
+    pub fn delete_trigger(&mut self, project: &str, id: u32) -> Result<()> {
+        let n = self.conn.execute(
+            "DELETE FROM triggers WHERE project_id = ?1 AND id = ?2",
+            params![project, id],
+        )?;
+        if n == 0 {
+            bail!("no schedule {id}");
+        }
+        Ok(())
+    }
+
+    /// Fire a due schedule, in one transaction. Not due any more (or off, or
+    /// gone): `NotDue`. Last ticket still open: note the skip and move on to
+    /// `next_ms`. Else create the ticket and move on.
+    pub fn fire_trigger(
+        &mut self,
+        id: u32,
+        title: &str,
+        now_ms: u64,
+        next_ms: u64,
+    ) -> Result<Fired> {
+        // Immediate: the due check and the writes must see the same data.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let due = load_trigger(&tx, id)?
+            .filter(|t| t.enabled && t.next_run_ms.is_some_and(|n| n <= now_ms));
+        let Some(mut t) = due else {
+            return Ok(Fired::NotDue);
+        };
+        let fired = if last_ticket_open(&tx, &t)? {
+            t.skipped_ms = Some(now_ms);
+            Fired::Skipped
+        } else {
+            Fired::Created(create_from_trigger(&tx, &mut t, title, now_ms)?)
+        };
+        t.next_run_ms = Some(next_ms);
+        update_trigger_row(&tx, &t)?;
+        tx.commit()?;
+        Ok(fired)
+    }
+
+    /// Like `fire_trigger`, but whether or not it is due or on, and without
+    /// moving the due time. Last ticket still open: `Skipped`, nothing written.
+    pub fn run_trigger_now(&mut self, id: u32, title: &str, now_ms: u64) -> Result<Fired> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut t = load_trigger(&tx, id)?.ok_or_else(|| anyhow!("no schedule {id}"))?;
+        if last_ticket_open(&tx, &t)? {
+            return Ok(Fired::Skipped);
+        }
+        let ticket = create_from_trigger(&tx, &mut t, title, now_ms)?;
+        update_trigger_row(&tx, &t)?;
+        tx.commit()?;
+        Ok(Fired::Created(ticket))
+    }
+
     /// Raw stored board config JSON. `None` project = global defaults.
     pub fn config_raw(&self, project: Option<&str>) -> Result<Option<Value>> {
         let key = project.unwrap_or(GLOBAL_CONFIG_KEY);
@@ -1030,6 +1257,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tickets::trigger::Schedule;
     use crate::tickets::StepStatus;
     use serde_json::json;
 
@@ -1750,5 +1978,227 @@ mod tests {
         db.set_config_raw(Some("A"), &json!({"a":3})).unwrap();
         assert_eq!(db.config_raw(None).unwrap().unwrap(), json!({"a":1}));
         assert_eq!(db.config_raw(Some("A")).unwrap().unwrap(), json!({"a":3}));
+    }
+
+    fn input(name: &str) -> TriggerInput {
+        TriggerInput {
+            name: name.into(),
+            schedule: Schedule::Hours { n: 6 },
+            description: "run the checks".into(),
+            acceptance: "all green".into(),
+            enabled: true,
+        }
+    }
+
+    /// A schedule in project "A" due at 100.
+    fn due_trigger(db: &mut Db) -> u32 {
+        db.create_trigger("A", &input("QA"), Some(100)).unwrap().id
+    }
+
+    fn get_trigger(db: &Db, id: u32) -> Trigger {
+        db.trigger("A", id).unwrap().unwrap()
+    }
+
+    fn created(f: Fired) -> Ticket {
+        match f {
+            Fired::Created(t) => t,
+            other => panic!("expected a ticket, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn trigger_round_trips() {
+        let mut db = Db::open_in_memory().unwrap();
+        let a = db.create_trigger("A", &input("one"), Some(100)).unwrap();
+        let mut off = input("two");
+        off.enabled = false;
+        off.schedule = Schedule::Days {
+            days: vec![1, 5],
+            at: "02:00".into(),
+        };
+        let b = db.create_trigger("B", &off, None).unwrap();
+        assert_eq!(
+            a,
+            Trigger {
+                id: a.id,
+                project_id: "A".into(),
+                name: "one".into(),
+                schedule: Schedule::Hours { n: 6 },
+                description: "run the checks".into(),
+                acceptance: "all green".into(),
+                enabled: true,
+                next_run_ms: Some(100),
+                last_ticket_id: None,
+                last_ms: None,
+                skipped_ms: None,
+            }
+        );
+        assert_eq!((&b.schedule, b.enabled), (&off.schedule, false));
+        assert_eq!(db.triggers("A").unwrap(), vec![a.clone()]);
+        assert_eq!(db.all_triggers().unwrap(), vec![a.clone(), b.clone()]);
+        assert_eq!(db.trigger("B", a.id).unwrap(), None, "other project");
+
+        let edited = Trigger {
+            name: "new".into(),
+            schedule: off.schedule.clone(),
+            description: "d".into(),
+            acceptance: "a".into(),
+            enabled: false,
+            next_run_ms: None,
+            last_ticket_id: Some(3),
+            last_ms: Some(4),
+            skipped_ms: Some(5),
+            ..a.clone()
+        };
+        db.update_trigger(&edited).unwrap();
+        assert_eq!(get_trigger(&db, a.id), edited);
+
+        assert!(db.delete_trigger("B", a.id).is_err(), "other project");
+        db.delete_trigger("A", a.id).unwrap();
+        assert_eq!(db.all_triggers().unwrap(), vec![b]);
+        assert!(db.update_trigger(&edited).is_err());
+    }
+
+    #[test]
+    fn fire_creates_ticket_and_moves_due() {
+        let mut db = Db::open_in_memory().unwrap();
+        let id = due_trigger(&mut db);
+        let t = created(db.fire_trigger(id, "QA 27 Dec", 150, 700).unwrap());
+        assert_eq!(t.project_id, "A");
+        assert_eq!(t.title, "QA 27 Dec");
+        assert_eq!(t.description, "run the checks");
+        assert_eq!(t.acceptance, "all green");
+        assert_eq!(t.created_by, CreatedBy::Trigger(id));
+        assert!(!t.proposed);
+        assert_eq!(t.state, TicketState::Backlog);
+        assert_eq!(db.ticket("A", t.id).unwrap(), Some(t.clone()));
+        let tr = get_trigger(&db, id);
+        assert_eq!(tr.next_run_ms, Some(700));
+        assert_eq!(tr.last_ticket_id, Some(t.id));
+        assert_eq!(tr.last_ms, Some(150));
+        assert_eq!(tr.skipped_ms, None);
+        // Deleting the schedule leaves its ticket.
+        db.delete_trigger("A", id).unwrap();
+        assert!(db.ticket("A", t.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn fire_twice_creates_one() {
+        let mut db = Db::open_in_memory().unwrap();
+        let id = due_trigger(&mut db);
+        created(db.fire_trigger(id, "QA", 150, 700).unwrap());
+        assert_eq!(db.fire_trigger(id, "QA", 150, 700).unwrap(), Fired::NotDue);
+        assert_eq!(db.tickets("A").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn fire_ignores_off_unscheduled_and_missing() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut off = input("off");
+        off.enabled = false;
+        let off = db.create_trigger("A", &off, Some(100)).unwrap().id;
+        let none = db.create_trigger("A", &input("none"), None).unwrap().id;
+        for id in [off, none, 99] {
+            assert_eq!(db.fire_trigger(id, "QA", 150, 700).unwrap(), Fired::NotDue);
+        }
+        assert!(db.tickets("A").unwrap().is_empty());
+    }
+
+    #[test]
+    fn fire_skips_while_last_ticket_open() {
+        for state in [TicketState::Backlog, TicketState::Blocked] {
+            let mut db = Db::open_in_memory().unwrap();
+            let id = due_trigger(&mut db);
+            let t = created(db.fire_trigger(id, "QA", 150, 700).unwrap());
+            to_state(&mut db, t.id, state);
+            assert_eq!(db.fire_trigger(id, "QA", 800, 900).unwrap(), Fired::Skipped);
+            let tr = get_trigger(&db, id);
+            assert_eq!(tr.skipped_ms, Some(800), "{state:?}");
+            assert_eq!(tr.next_run_ms, Some(900));
+            assert_eq!((tr.last_ticket_id, tr.last_ms), (Some(t.id), Some(150)));
+            assert_eq!(db.tickets("A").unwrap().len(), 1);
+            // Once it is Done the next time creates again and clears the skip.
+            to_state(&mut db, t.id, TicketState::Done);
+            created(db.fire_trigger(id, "QA", 1000, 1100).unwrap());
+            assert_eq!(get_trigger(&db, id).skipped_ms, None);
+        }
+    }
+
+    #[test]
+    fn fire_after_last_ticket_deleted_creates() {
+        let mut db = Db::open_in_memory().unwrap();
+        let id = due_trigger(&mut db);
+        let first = created(db.fire_trigger(id, "QA", 150, 700).unwrap());
+        db.delete_ticket("A", first.id).unwrap();
+        let second = created(db.fire_trigger(id, "QA", 800, 900).unwrap());
+        assert_ne!(first.id, second.id);
+    }
+
+    #[test]
+    fn fire_after_last_ticket_archived_creates() {
+        let mut db = Db::open_in_memory().unwrap();
+        let id = due_trigger(&mut db);
+        let first = created(db.fire_trigger(id, "QA", 150, 700).unwrap());
+        to_state(&mut db, first.id, TicketState::Done);
+        db.archive_ticket("A", first.id).unwrap();
+        assert!(db.tickets("A").unwrap().is_empty());
+        created(db.fire_trigger(id, "QA", 800, 900).unwrap());
+        assert!(db.archive_ticket("A", 99).is_err());
+    }
+
+    #[test]
+    fn failed_fire_changes_nothing() {
+        let mut db = Db::open_in_memory().unwrap();
+        let id = due_trigger(&mut db);
+        let before = get_trigger(&db, id);
+        db.conn.execute_batch("DROP TABLE tickets").unwrap();
+        assert!(db.fire_trigger(id, "QA", 150, 700).is_err());
+        assert_eq!(get_trigger(&db, id), before);
+    }
+
+    #[test]
+    fn run_now_leaves_due_time() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut off = input("off");
+        off.enabled = false;
+        let id = db.create_trigger("A", &off, Some(5000)).unwrap().id;
+        let t = created(db.run_trigger_now(id, "QA", 150).unwrap());
+        assert_eq!(t.created_by, CreatedBy::Trigger(id));
+        let after = get_trigger(&db, id);
+        assert_eq!(after.next_run_ms, Some(5000));
+        assert_eq!(
+            (after.last_ticket_id, after.last_ms),
+            (Some(t.id), Some(150))
+        );
+        // Still open: nothing changes, not even skipped_ms.
+        assert_eq!(db.run_trigger_now(id, "QA", 200).unwrap(), Fired::Skipped);
+        assert_eq!(get_trigger(&db, id), after);
+        assert!(db.run_trigger_now(99, "QA", 200).is_err());
+    }
+
+    #[test]
+    fn migrates_from_previous_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+                .unwrap();
+            let triggers = MIGRATIONS
+                .iter()
+                .position(|m| m.contains("CREATE TABLE triggers"))
+                .unwrap();
+            for m in &MIGRATIONS[..triggers] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [triggers as i64],
+            )
+            .unwrap();
+        }
+        let mut db = Db::open(&p).unwrap();
+        assert!(db.all_triggers().unwrap().is_empty());
+        due_trigger(&mut db);
     }
 }

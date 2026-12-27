@@ -20,6 +20,7 @@ pub mod reconcile;
 pub mod review;
 pub mod screenshots;
 pub mod tools;
+pub mod trigger;
 
 #[cfg(test)]
 #[path = "tests/fake_host.rs"]
@@ -98,16 +99,20 @@ pub enum CreatedBy {
     Chat,
     /// Raised by the reviewer of this ticket id (`review_raise_ticket`).
     Reviewer(u32),
+    /// Created by this schedule id.
+    Trigger(u32),
 }
 
 impl CreatedBy {
-    /// Stored form: `"user"`, `"chat"` or `"ticket:<n>"`.
+    /// Stored form: `"user"`, `"chat"`, `"ticket:<n>"`, `"review:<n>"`
+    /// or `"trigger:<n>"`.
     pub fn to_db(self) -> String {
         match self {
             CreatedBy::User => "user".to_string(),
             CreatedBy::Ticket(n) => format!("ticket:{n}"),
             CreatedBy::Chat => "chat".to_string(),
             CreatedBy::Reviewer(n) => format!("review:{n}"),
+            CreatedBy::Trigger(n) => format!("trigger:{n}"),
         }
     }
 
@@ -122,6 +127,9 @@ impl CreatedBy {
                     .parse()
                     .map(CreatedBy::Reviewer)
                     .unwrap_or(CreatedBy::User),
+                Some(("trigger", n)) => {
+                    n.parse().map(CreatedBy::Trigger).unwrap_or(CreatedBy::User)
+                }
                 _ => CreatedBy::User,
             },
         }
@@ -370,11 +378,13 @@ mod tests {
             CreatedBy::Chat,
             CreatedBy::Ticket(7),
             CreatedBy::Reviewer(3),
+            CreatedBy::Trigger(4),
         ] {
             assert_eq!(CreatedBy::from_db(&c.to_db()), c);
         }
         assert_eq!(CreatedBy::from_db("robot"), CreatedBy::User);
         assert_eq!(CreatedBy::from_db("ticket:x"), CreatedBy::User);
         assert_eq!(CreatedBy::from_db("review:x"), CreatedBy::User);
+        assert_eq!(CreatedBy::from_db("trigger:x"), CreatedBy::User);
     }
 }

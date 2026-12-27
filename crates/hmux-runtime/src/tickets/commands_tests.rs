@@ -362,6 +362,13 @@ fn dto_maps_blocked_kind_and_creator() {
             .as_deref(),
         Some("chat")
     );
+    t.created_by = CreatedBy::Trigger(1);
+    assert_eq!(
+        ticket_dto(&t, None, false, None)
+            .created_by_label
+            .as_deref(),
+        Some("schedule")
+    );
     let v = serde_json::to_value(&d).unwrap();
     assert_eq!(v["createdByLabel"], "T-2");
     assert_eq!(v["blockedKind"], "ask");

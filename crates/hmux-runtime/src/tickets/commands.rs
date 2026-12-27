@@ -252,6 +252,7 @@ fn ticket_dto(
             CreatedBy::Ticket(n) => Some(format!("T-{n}")),
             CreatedBy::Chat => Some("chat".to_string()),
             CreatedBy::Reviewer(n) => Some(format!("review of T-{n}")),
+            CreatedBy::Trigger(_) => Some("schedule".to_string()),
         },
         proposed: t.proposed,
         starts_after: t.starts_after,
