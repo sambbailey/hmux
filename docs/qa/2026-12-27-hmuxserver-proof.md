@@ -211,7 +211,7 @@ These are planned for stage 2. They are not failures.
 | c | | | | | | Log only: one `banner posted` per finished turn |
 | d | 2026-12-27 23:13Z | 27.0 | 526ca5f | server 40576 | server 40576 | PASS. "another hmux is using ...", OK closes the app |
 | e | 2026-12-27 23:12Z | 27.0 | 526ca5f | | server up at once | The message was not seen, so not shown to clear |
-| f | | | | | | Not run yet |
+| f | 2026-12-27 23:18Z | 27.0 | 0671db2 | server off, 3 agents still running | server 47072, same agents | PASS (smapp). "Could not load workspaces: hmux QA is switched off in System Settings > Login Items", on the first-run screen. Switched on again, the server came up by itself. Not noted: whether the open window recovered. Not run with plist |
 | g | 2026-12-27 23:12Z | 27.0 | 526ca5f | server 33335 | server 39245, same agents | PASS. Back in 0.5 s |
 
 Login Items name: "hmux QA" with its own icon (smapp). With plist the owner saw

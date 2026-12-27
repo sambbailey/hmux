@@ -279,10 +279,10 @@ In this order. Prod switches last.
 
 1. **Version and exit requests** answered with the token whatever protocol either side speaks; the app restarts an older server and refuses a newer one.
 2. **Move the rest into the server:** hooks, status line, skill and CLI link setup, old data migrations, keep-awake.
-3. **App state sent to the server:** window focus, usage card, dark mode; cleared when the connection drops.
+3. **App state sent to the server:** window focus, usage card, dark mode; cleared when the connection drops. Do window focus first of all stage 2 work: until then a finished agent's green dot stays after its tab is opened, and banners and sounds come for the agent on screen (the owner hit both in the checks). Test both.
 4. **App-only commands without a local runtime:** Finder, commands file, ticket files, banners, sounds.
 5. **Stop hmux and all agents**, and what stays stopped afterwards, including tickets and one catch-up ticket per schedule.
 6. **Opening the app hidden** when an agent needs the owner, decided by the server, with the alert kept until shown.
-7. **New UI:** start error, menu item, confirmation, first-quit alert. Design canvas and the owner's pick first.
+7. **New UI:** start error (also when switched off in Login Items: today that shows the first-run screen), menu item, confirmation, first-quit alert. Design canvas and the owner's pick first.
 8. **QA driver and `e2e-qa.sh`** through the server.
 9. **Switch:** QA for a day, then dev, then the owner's own hmux, then a release with the "going back" notes.
