@@ -41,7 +41,7 @@ pub fn install(m: Method, s: &Spec) -> anyhow::Result<()> {
 
 pub fn uninstall(m: Method, s: &Spec) -> anyhow::Result<()> {
     match m {
-        Method::Plist => uninstall_plist(&System, &agents_dir()?, &s.label),
+        Method::Plist => uninstall_plist(&System, &agents_dir()?, &s.label, BOOTSTRAP_PAUSE),
         Method::SmApp => unregister(&smapp::Agent::new(&s.label)?),
     }
 }
@@ -198,6 +198,8 @@ const STILL_GOING: [i32; 2] = [5, 37];
 const IN_PROGRESS: i32 = 36;
 const BOOTSTRAP_TRIES: usize = 25;
 const BOOTSTRAP_PAUSE: Duration = Duration::from_millis(200);
+/// How often an uninstall looks whether the job is gone: 5 s in all.
+const GONE_TRIES: u32 = 25;
 
 fn bootout(l: &dyn Launchctl, label: &str) -> anyhow::Result<()> {
     match l.bootout(label) {
@@ -236,9 +238,24 @@ fn install_plist(l: &dyn Launchctl, dir: &Path, s: &Spec, pause: Duration) -> an
     bootstrap(l, &plist_file(dir, &s.label), pause)
 }
 
-fn uninstall_plist(l: &dyn Launchctl, dir: &Path, label: &str) -> anyhow::Result<()> {
+/// Returns once the label is free for another job. The plist goes last: if
+/// this fails, the next start still sees it and tries again.
+fn uninstall_plist(
+    l: &dyn Launchctl,
+    dir: &Path,
+    label: &str,
+    pause: Duration,
+) -> anyhow::Result<()> {
     if l.loaded(label) {
         bootout(l, label)?;
+        let mut tries = 0;
+        while l.loaded(label) {
+            tries += 1;
+            if tries > GONE_TRIES {
+                bail!("{label} is still loaded 5 s after its bootout");
+            }
+            std::thread::sleep(pause);
+        }
     }
     let file = plist_file(dir, label);
     match std::fs::remove_file(&file) {
@@ -483,11 +500,18 @@ mod tests {
         loaded: Cell<bool>,
         /// Failures the next bootstraps return, in order.
         failures: RefCell<Vec<i32>>,
+        /// How many more times a job is reported after its bootout.
+        lingers: Cell<usize>,
         calls: RefCell<Vec<&'static str>>,
     }
 
     impl Launchctl for FakeLaunchctl {
         fn loaded(&self, _label: &str) -> bool {
+            let left = self.lingers.get();
+            if !self.loaded.get() && left > 0 {
+                self.lingers.set(left - 1);
+                return true;
+            }
             self.loaded.get()
         }
         fn bootstrap(&self, file: &Path) -> Result<(), Failed> {
@@ -562,17 +586,39 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let l = FakeLaunchctl::default();
         let s = spec();
-        uninstall_plist(&l, dir.path(), &s.label).unwrap();
+        uninstall_plist(&l, dir.path(), &s.label, Duration::ZERO).unwrap();
         assert!(l.calls.take().is_empty());
 
         let other = dir.path().join("com.example.other.plist");
         std::fs::write(&other, "x").unwrap();
         install_with(&l, dir.path(), &s).unwrap();
         l.calls.take();
-        uninstall_plist(&l, dir.path(), &s.label).unwrap();
+        uninstall_plist(&l, dir.path(), &s.label, Duration::ZERO).unwrap();
         assert_eq!(l.calls.take(), ["bootout"]);
         assert!(other.exists());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn uninstalling_waits_until_the_label_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = spec();
+        let l = FakeLaunchctl::default();
+        let uninstall = || uninstall_plist(&l, dir.path(), &s.label, Duration::ZERO);
+        install_with(&l, dir.path(), &s).unwrap();
+        l.lingers.set(3);
+        uninstall().unwrap();
+        assert_eq!(l.lingers.get(), 0);
+        assert!(!plist_file(dir.path(), &s.label).exists());
+
+        // Never free: an error, and the plist stays so that the next start
+        // tries again.
+        install_with(&l, dir.path(), &s).unwrap();
+        l.lingers.set(1000);
+        let err = uninstall().unwrap_err().to_string();
+        assert!(err.contains(&s.label), "{err}");
+        assert!(plist_file(dir.path(), &s.label).exists());
+        assert_eq!(BOOTSTRAP_PAUSE * GONE_TRIES, Duration::from_secs(5));
     }
 
     struct FakeService {

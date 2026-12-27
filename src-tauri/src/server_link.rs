@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, ensure};
+use anyhow::{bail, ensure, Context};
 use hmux_runtime::notify::{Banner, REMOTE_BANNER_EVENT};
 use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
@@ -37,36 +37,66 @@ fn method(word: &str) -> Option<Method> {
     }
 }
 
-/// How to run: as a client (and how to install the server), or None for
-/// normal. Also a line to log, once there is a log.
-pub fn choose_mode(env: Option<&str>, data_dir: &Path) -> (Option<Method>, Option<String>) {
-    let file = data_dir.join(MODE_FILE);
-    match env.map(str::trim).filter(|w| !w.is_empty()) {
-        Some("off") => match std::fs::remove_file(&file) {
-            Err(e) if e.kind() != ErrorKind::NotFound => {
-                (None, Some(format!("remove {}: {e}", file.display())))
-            }
-            _ => (None, None),
+/// How to run.
+pub struct Mode {
+    /// As a client, and how to install the server; None is normal.
+    pub method: Option<Method>,
+    /// The method remembered before this start.
+    pub previous: Option<Method>,
+    /// A line to log, once there is a log.
+    pub note: Option<String>,
+}
+
+/// The remembered method; None without a file. A file that makes no sense is
+/// an error: guessing normal mode would run agents beside the server.
+fn remembered(file: &Path) -> anyhow::Result<Option<Method>> {
+    let way_out = || {
+        format!(
+            "{} should hold smapp or plist; start once with {MODE_ENV}=smapp, plist or off to replace it",
+            file.display()
+        )
+    };
+    match std::fs::read_to_string(file) {
+        Ok(word) => match method(word.trim()) {
+            Some(m) => Ok(Some(m)),
+            None => bail!("{}, not {:?}", way_out(), word.trim()),
         },
-        Some(word) => match method(word) {
-            Some(m) => {
-                let saved = hmux_core::atomic::write(&file, word);
-                (Some(m), saved.err().map(|e| format!("{e:#}")))
-            }
-            None => (None, Some(format!("unknown {MODE_ENV} {word:?}: ignored"))),
-        },
-        None => match std::fs::read_to_string(&file) {
-            Ok(word) => match method(word.trim()) {
-                Some(m) => (Some(m), None),
-                None => {
-                    let note = format!("unknown {MODE_FILE} {:?}: ignored", word.trim());
-                    (None, Some(note))
-                }
-            },
-            Err(e) if e.kind() == ErrorKind::NotFound => (None, None),
-            Err(e) => (None, Some(format!("read {}: {e}", file.display()))),
-        },
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(way_out),
     }
+}
+
+pub fn choose_mode(env: Option<&str>, data_dir: &Path) -> anyhow::Result<Mode> {
+    let file = data_dir.join(MODE_FILE);
+    let before = remembered(&file);
+    let word = env.map(str::trim).filter(|w| !w.is_empty());
+    if word == Some("off") {
+        let note = match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                Some(format!("remove {}: {e}", file.display()))
+            }
+            _ => None,
+        };
+        return Ok(Mode {
+            method: None,
+            previous: before.ok().flatten(),
+            note,
+        });
+    }
+    if let Some((word, m)) = word.and_then(|w| Some((w, method(w)?))) {
+        let saved = hmux_core::atomic::write(&file, word);
+        return Ok(Mode {
+            method: Some(m),
+            previous: before.ok().flatten(),
+            note: saved.err().map(|e| format!("{e:#}")),
+        });
+    }
+    let before = before?;
+    Ok(Mode {
+        method: before,
+        previous: before,
+        note: word.map(|w| format!("unknown {MODE_ENV} {w:?}: ignored")),
+    })
 }
 
 // ---- installing ----
@@ -94,37 +124,42 @@ pub fn spec(bin: PathBuf, data_dir: &Path, test_run: bool, tmux_socket: Option<S
     }
 }
 
-/// Install the server with `m`, removing the other method's first. Calls
-/// launchctl, which can take seconds.
-pub fn install(m: Method, s: &Spec) -> anyhow::Result<()> {
+/// Install the server with `m`, removing the other method's first; `previous`
+/// is the method of the start before. Calls launchctl, which can take seconds.
+pub fn install(m: Method, previous: Option<Method>, s: &Spec) -> anyhow::Result<()> {
     ensure!(s.bin.is_file(), "{} is missing", s.bin.display());
     if m == Method::SmApp && s.label != FLAVOR.server_label() {
         bail!("a run with HMUX_DATA_DIR needs {MODE_ENV}=plist: the bundled plist has no data folder of its own");
     }
     switch(
         m,
+        previous,
         server_agent::plist_exists(s),
         |other| server_agent::uninstall(other, s),
         |m| server_agent::install(m, s),
     )
 }
 
+/// Both methods use one label, so each could take the other's job for its own
+/// and stop the server: remove only what an earlier start left.
 fn switch(
     m: Method,
+    previous: Option<Method>,
     plist_there: bool,
     remove: impl FnOnce(Method) -> anyhow::Result<()>,
     add: impl FnOnce(Method) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    let other = match m {
-        Method::Plist => Some(Method::SmApp),
-        // Both use one label: without a plist of ours, the loaded job is the
-        // one SMAppService runs, and removing it would stop the server.
-        Method::SmApp => plist_there.then_some(Method::Plist),
-    };
-    if let Some(other) = other {
-        if let Err(e) = remove(other) {
-            eventlog::log(format!("server: removing the {other:?} agent: {e:#}"));
+    match m {
+        Method::Plist if previous == Some(Method::SmApp) => {
+            if let Err(e) = remove(Method::SmApp) {
+                eventlog::log(format!("server: removing the SmApp agent: {e:#}"));
+            }
         }
+        // Left in place it would keep the label.
+        Method::SmApp if plist_there => {
+            remove(Method::Plist).context("could not remove the plist agent")?;
+        }
+        _ => {}
     }
     add(m)
 }
@@ -257,6 +292,17 @@ fn run(times: &Times, port: u16, token_file: &Path, shared: &Shared, on: &dyn Fn
     }
 }
 
+/// What an `error` frame says, safe to log: whatever is on the port has been
+/// sent the token, and may repeat it.
+fn peer_error(frame: &Value, token: &str) -> String {
+    let text = |key: &str| without_token(frame[key].as_str().unwrap_or("?"), token);
+    format!("the server says {}: {}", text("code"), text("message"))
+}
+
+fn without_token(text: &str, token: &str) -> String {
+    text.replace(token, "…")
+}
+
 fn send(ws: &mut WebSocket<TcpStream>, frame: Value) -> Result<(), String> {
     ws.send(Message::Text(frame.to_string().into()))
         .map_err(|e| format!("send: {e}"))
@@ -275,6 +321,9 @@ fn session(
         .map_err(|e| format!("read {}: {e}", token_file.display()))?
         .trim()
         .to_string();
+    if token.is_empty() {
+        return Err(format!("{} is empty", token_file.display()));
+    }
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let stream = TcpStream::connect_timeout(&addr, times.silent)
         .map_err(|e| format!("connect to {addr}: {e}"))?;
@@ -299,6 +348,7 @@ fn session(
     let mut asked: Option<Instant> = None;
     // Answers can overtake each other: an older one never replaces a newer.
     let (mut last_id, mut shown_id) = (0u64, 0u64);
+    let mut last_error = String::new();
     while !shared.stop.load(SeqCst) {
         if heard.elapsed() > times.silent {
             return Err("the server went silent".into());
@@ -344,17 +394,24 @@ fn session(
                 heard = Instant::now();
                 *lock(&shared.token) = Some(token.clone());
                 on(LinkEvent::Up {
-                    version: frame["daemon_version"].as_str().unwrap_or("").into(),
+                    version: without_token(frame["daemon_version"].as_str().unwrap_or(""), &token),
                 });
                 send(&mut ws, json!({ "type": "subscribe" }))?;
                 want_state = true;
             }
             (Some("error"), _) => {
-                let why = format!("the server says {}: {}", frame["code"], frame["message"]);
+                let why = peer_error(&frame, &token);
                 if !up {
                     return Err(why);
                 }
-                eventlog::log(format!("server link: {why}"));
+                // An answer to our get_state, the only call made here.
+                if frame["id"].is_u64() {
+                    want_state = true;
+                }
+                if why != last_error {
+                    eventlog::log(format!("server link: {why}"));
+                    last_error = why;
+                }
             }
             (Some("event"), true) => {
                 let event = frame["event"].as_str().unwrap_or("");
@@ -466,6 +523,7 @@ pub fn needs_runtime(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::{channel, Receiver};
     use std::thread::JoinHandle;
 
@@ -483,14 +541,28 @@ mod tests {
     /// A stand-in for the daemon, with the daemon's own handshake.
     struct Server {
         port: u16,
-        stop: Arc<AtomicBool>,
-        /// Stops reading and answering, without closing.
-        mute: Arc<AtomicBool>,
-        /// Frames to send to the client.
-        push: Arc<Mutex<Vec<Value>>>,
-        subscribed: Arc<AtomicBool>,
-        calls: Arc<Mutex<Vec<Instant>>>,
+        ctl: Arc<Ctl>,
         thread: Option<JoinHandle<()>>,
+    }
+
+    #[derive(Default)]
+    struct Ctl {
+        stop: AtomicBool,
+        /// Stops reading and answering, without closing.
+        mute: AtomicBool,
+        /// Calls to answer with an error first.
+        fail: AtomicUsize,
+        /// Frames to send to the client.
+        push: Mutex<Vec<Value>>,
+        subscribed: AtomicBool,
+        calls: Mutex<Vec<Instant>>,
+    }
+
+    impl std::ops::Deref for Server {
+        type Target = Ctl;
+        fn deref(&self) -> &Ctl {
+            &self.ctl
+        }
     }
 
     fn state() -> Value {
@@ -502,31 +574,31 @@ mod tests {
 
     impl Server {
         fn start(port: u16, token: &str) -> Server {
+            Server::start_failing(port, token, 0)
+        }
+
+        fn start_failing(port: u16, token: &str, fail: usize) -> Server {
             let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
             listener.set_nonblocking(true).unwrap();
-            let mut s = Server {
-                port: listener.local_addr().unwrap().port(),
-                stop: Arc::default(),
-                mute: Arc::default(),
-                push: Arc::default(),
-                subscribed: Arc::default(),
-                calls: Arc::default(),
-                thread: None,
-            };
-            let (stop, mute, push) = (s.stop.clone(), s.mute.clone(), s.push.clone());
-            let (subscribed, calls) = (s.subscribed.clone(), s.calls.clone());
-            let token = token.to_string();
-            s.thread = Some(std::thread::spawn(move || {
-                while !stop.load(SeqCst) {
+            let port = listener.local_addr().unwrap().port();
+            let ctl = Arc::new(Ctl {
+                fail: AtomicUsize::new(fail),
+                ..Ctl::default()
+            });
+            let (c, token) = (ctl.clone(), token.to_string());
+            let thread = std::thread::spawn(move || {
+                while !c.stop.load(SeqCst) {
                     match listener.accept() {
-                        Ok((stream, _)) => {
-                            serve(stream, &token, &stop, &mute, &push, &subscribed, &calls)
-                        }
+                        Ok((stream, _)) => serve(stream, &token, &c),
                         Err(_) => std::thread::sleep(Duration::from_millis(5)),
                     }
                 }
-            }));
-            s
+            });
+            Server {
+                port,
+                ctl,
+                thread: Some(thread),
+            }
         }
 
         fn send(&self, frame: Value) {
@@ -549,15 +621,7 @@ mod tests {
         let _ = ws.send(Message::Text(serde_json::to_string(f).unwrap().into()));
     }
 
-    fn serve(
-        stream: TcpStream,
-        token: &str,
-        stop: &AtomicBool,
-        mute: &AtomicBool,
-        push: &Mutex<Vec<Value>>,
-        subscribed: &AtomicBool,
-        calls: &Mutex<Vec<Instant>>,
-    ) {
+    fn serve(stream: TcpStream, token: &str, c: &Ctl) {
         stream.set_nonblocking(false).unwrap();
         let Ok(mut ws) = tungstenite::accept(stream) else {
             return;
@@ -566,13 +630,13 @@ mod tests {
             .set_read_timeout(Some(Duration::from_millis(5)))
             .unwrap();
         let mut session = Session::new(token.into());
-        while !stop.load(SeqCst) {
-            if mute.load(SeqCst) {
+        while !c.stop.load(SeqCst) {
+            if c.mute.load(SeqCst) {
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
             }
-            if subscribed.load(SeqCst) {
-                for f in push.lock().unwrap().drain(..) {
+            if c.subscribed.load(SeqCst) {
+                for f in c.push.lock().unwrap().drain(..) {
                     let _ = ws.send(Message::Text(f.to_string().into()));
                 }
             }
@@ -592,16 +656,27 @@ mod tests {
                     reply(&mut ws, &f);
                     break;
                 }
-                Outcome::Proceed(ClientFrame::Subscribe) => subscribed.store(true, SeqCst),
+                Outcome::Proceed(ClientFrame::Subscribe) => c.subscribed.store(true, SeqCst),
                 Outcome::Proceed(ClientFrame::Call { id, method, .. }) => {
                     assert_eq!(method, "get_state");
-                    calls.lock().unwrap().push(Instant::now());
-                    reply(&mut ws, &ServerFrame::Result { id, ok: state() });
+                    c.calls.lock().unwrap().push(Instant::now());
+                    let left = c.fail.load(SeqCst);
+                    let answer = if left > 0 {
+                        c.fail.store(left - 1, SeqCst);
+                        ServerFrame::Error {
+                            id: Some(id),
+                            code: "panicked".into(),
+                            message: "boom".into(),
+                        }
+                    } else {
+                        ServerFrame::Result { id, ok: state() }
+                    };
+                    reply(&mut ws, &answer);
                 }
                 Outcome::Proceed(f) => panic!("unexpected {f:?}"),
             }
         }
-        subscribed.store(false, SeqCst);
+        c.subscribed.store(false, SeqCst);
     }
 
     fn token_file(token: &str) -> (tempfile::TempDir, PathBuf) {
@@ -660,6 +735,48 @@ mod tests {
         assert_eq!(next(), up());
         assert_eq!(link.token().as_deref(), Some("tok"));
         assert_eq!(next(), LinkEvent::NeedsYou(2));
+    }
+
+    #[test]
+    fn asks_again_after_an_error_answer() {
+        let s = Server::start_failing(0, "tok", 2);
+        let (_dir, file) = token_file("tok");
+        let (_link, rx) = link(TIMES, s.port, &file);
+        let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(next(), up());
+        assert_eq!(next(), LinkEvent::NeedsYou(2));
+        let calls = s.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 3);
+        for pair in calls.windows(2) {
+            assert!(pair[1] - pair[0] >= Duration::from_millis(400));
+        }
+    }
+
+    #[test]
+    fn the_token_is_never_repeated_from_the_peer() {
+        let frame = json!({ "type": "error", "code": "bad s3cret", "message": "got s3cret!" });
+        let why = peer_error(&frame, "s3cret");
+        assert_eq!(why, "the server says bad …: got …!");
+
+        // A program that greets us with our own token.
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        let (_dir, file) = token_file("s3cret");
+        let (_link, rx) = link(FAST, port, &file);
+        let mut ws = tungstenite::accept(other.accept().unwrap().0).unwrap();
+        let _ = ws.read().unwrap();
+        let welcome = json!({ "type": "welcome", "daemon_version": "1 s3cret" });
+        ws.send(Message::Text(welcome.to_string().into())).unwrap();
+        let version = "1 …".to_string();
+        assert_eq!(next(&rx), LinkEvent::Up { version });
+    }
+
+    #[test]
+    fn an_empty_token_file_is_not_a_token() {
+        let s = Server::start(0, "");
+        let (_dir, file) = token_file("\n");
+        let (_link, rx) = link(FAST, s.port, &file);
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
     }
 
     #[test]
@@ -793,39 +910,74 @@ mod tests {
 
     // ---- the mode ----
 
+    /// The method now, and the one remembered before.
+    fn mode(env: Option<&str>, dir: &Path) -> (Option<Method>, Option<Method>) {
+        let c = choose_mode(env, dir).unwrap();
+        assert_eq!(c.note, None);
+        (c.method, c.previous)
+    }
+
     #[test]
     fn the_mode_is_remembered_until_it_is_turned_off() {
         let dir = tempfile::tempdir().unwrap();
         // Not created yet, as on a first start.
         let dir = dir.path().join("data");
         let file = dir.join("server-mode");
-        assert_eq!(choose_mode(None, &dir), (None, None));
-        for (word, method) in [("smapp", Method::SmApp), ("plist", Method::Plist)] {
-            assert_eq!(choose_mode(Some(word), &dir), (Some(method), None));
+        assert_eq!(mode(None, &dir), (None, None));
+        let mut before = None;
+        for (word, m) in [("smapp", Method::SmApp), ("plist", Method::Plist)] {
+            assert_eq!(mode(Some(word), &dir), (Some(m), before));
             assert_eq!(std::fs::read_to_string(&file).unwrap(), word);
-            assert_eq!(choose_mode(None, &dir), (Some(method), None));
-            assert_eq!(choose_mode(Some(""), &dir), (Some(method), None));
+            assert_eq!(mode(None, &dir), (Some(m), Some(m)));
+            assert_eq!(mode(Some(""), &dir), (Some(m), Some(m)));
+            before = Some(m);
         }
-        assert_eq!(choose_mode(Some("off"), &dir), (None, None));
+        assert_eq!(mode(Some("off"), &dir).0, None);
         assert!(!file.exists());
-        assert_eq!(choose_mode(Some("off"), &dir), (None, None));
-        assert_eq!(choose_mode(None, &dir), (None, None));
+        assert_eq!(mode(Some("off"), &dir).0, None);
+        assert_eq!(mode(None, &dir), (None, None));
     }
 
     #[test]
-    fn an_unknown_mode_is_normal_and_says_so() {
+    fn an_unknown_variable_keeps_the_remembered_mode_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("server-mode");
-        let (mode, note) = choose_mode(Some("launchd"), dir.path());
-        assert_eq!(mode, None);
-        assert!(note.unwrap().contains("launchd"));
+        let c = choose_mode(Some("launchd"), dir.path()).unwrap();
+        assert_eq!(c.method, None);
+        assert!(c.note.unwrap().contains("launchd"));
         assert!(!file.exists());
-        std::fs::write(&file, "bogus\n").unwrap();
-        let (mode, note) = choose_mode(None, dir.path());
-        assert_eq!(mode, None);
-        assert!(note.unwrap().contains("bogus"));
         std::fs::write(&file, "plist\n").unwrap();
-        assert_eq!(choose_mode(None, dir.path()), (Some(Method::Plist), None));
+        let c = choose_mode(Some("launchd"), dir.path()).unwrap();
+        assert_eq!(c.method, Some(Method::Plist));
+        assert!(c.note.unwrap().contains("launchd"));
+    }
+
+    /// Normal mode would run agents beside the server.
+    #[test]
+    fn a_mode_file_that_makes_no_sense_stops_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("server-mode");
+        let refused = |env| {
+            let err = format!("{:#}", choose_mode(env, dir.path()).err().unwrap());
+            assert!(err.contains(&file.display().to_string()), "{err}");
+        };
+        for text in ["bogus", ""] {
+            std::fs::write(&file, text).unwrap();
+            refused(None);
+            refused(Some("launchd"));
+        }
+        std::fs::write(&file, [0xff, 0xfe]).unwrap();
+        refused(None);
+        // Saying what to do is a way out.
+        assert_eq!(
+            choose_mode(Some("plist"), dir.path()).unwrap().method,
+            Some(Method::Plist)
+        );
+        std::fs::write(&file, "bogus").unwrap();
+        assert_eq!(choose_mode(Some("off"), dir.path()).unwrap().method, None);
+        assert!(!file.exists());
+        std::fs::create_dir(&file).unwrap();
+        refused(None);
     }
 
     // ---- installing ----
@@ -854,45 +1006,54 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("hmux-daemon");
         let s = spec(bin.clone(), dir.path(), true, None);
-        let err = install(Method::Plist, &s).unwrap_err().to_string();
+        let err = install(Method::Plist, None, &s).unwrap_err().to_string();
         assert!(err.contains("hmux-daemon"), "{err}");
         std::fs::write(&bin, "").unwrap();
-        let err = install(Method::SmApp, &s).unwrap_err().to_string();
+        let err = install(Method::SmApp, None, &s).unwrap_err().to_string();
         assert!(err.contains("plist"), "{err}");
     }
 
     #[test]
-    fn the_other_method_goes_first_and_its_failure_is_not_fatal() {
+    fn the_other_method_goes_first() {
         use std::cell::RefCell;
-        let run = |method, plist_there| {
+        let run = |m, previous, plist_there, removing: Result<(), &'static str>| {
             let calls = RefCell::new(Vec::new());
             let done = switch(
-                method,
+                m,
+                previous,
                 plist_there,
                 |m| {
                     calls.borrow_mut().push(("remove", m));
-                    anyhow::bail!("needs macOS 13")
+                    removing.map_err(anyhow::Error::msg)
                 },
                 |m| {
                     calls.borrow_mut().push(("add", m));
                     Ok(())
                 },
             );
-            done.unwrap();
-            calls.into_inner()
+            (calls.into_inner(), done.map_err(|e| format!("{e:#}")))
         };
-        assert_eq!(
-            run(Method::Plist, false),
-            [("remove", Method::SmApp), ("add", Method::Plist)]
-        );
-        assert_eq!(
-            run(Method::SmApp, true),
-            [("remove", Method::Plist), ("add", Method::SmApp)]
-        );
-        // One label for both: removing a plist that is not there would stop
-        // the server SMAppService runs.
-        assert_eq!(run(Method::SmApp, false), [("add", Method::SmApp)]);
-        let failed = switch(Method::SmApp, false, |_| Ok(()), |_| anyhow::bail!("no"));
+        let (sm, plist) = (Method::SmApp, Method::Plist);
+        // SMAppService going wrong does not stop a plist install.
+        let (calls, done) = run(plist, Some(sm), false, Err("needs macOS 13"));
+        assert_eq!(calls, [("remove", sm), ("add", plist)]);
+        assert_eq!(done, Ok(()));
+        // One label for both: SMAppService may report our own plist job.
+        for previous in [None, Some(plist)] {
+            let (calls, _) = run(plist, previous, true, Ok(()));
+            assert_eq!(calls, [("add", plist)]);
+        }
+        let (calls, done) = run(sm, Some(plist), true, Ok(()));
+        assert_eq!(calls, [("remove", plist), ("add", sm)]);
+        assert_eq!(done, Ok(()));
+        // The plist job would keep the label.
+        let (calls, done) = run(sm, Some(plist), true, Err("busy"));
+        assert_eq!(calls, [("remove", plist)]);
+        assert!(done.unwrap_err().contains("busy"));
+        // Without a plist of ours, the loaded job is SMAppService's.
+        let (calls, _) = run(sm, Some(sm), false, Ok(()));
+        assert_eq!(calls, [("add", sm)]);
+        let failed = switch(sm, None, false, |_| Ok(()), |_| anyhow::bail!("no"));
         assert_eq!(failed.unwrap_err().to_string(), "no");
     }
 

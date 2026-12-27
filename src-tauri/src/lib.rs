@@ -112,7 +112,11 @@ fn load_remotes(data_dir: &std::path::Path) -> Arc<remotes::Remotes> {
 /// Start as a client of the server: no runtime in this process, and nothing
 /// of the server's data is opened.
 #[cfg(all(target_os = "macos", feature = "qa"))]
-fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result<()> {
+fn startup_client(
+    app: &mut App,
+    method: server_agent::Method,
+    previous: Option<server_agent::Method>,
+) -> anyhow::Result<()> {
     use server_link::{Client, Link, LinkEvent};
 
     let paths = Paths::from_env_for(FLAVOR)?;
@@ -166,13 +170,15 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
     app.manage(client.clone());
     std::thread::Builder::new()
         .name("hmux-server-install".into())
-        .spawn(move || match server_link::install(method, &spec) {
-            Ok(()) => eventlog::log("server installed"),
-            Err(e) => {
-                eventlog::log(format!("server install failed: {e:#}"));
-                client.install_failed(format!("{e:#}"));
-            }
-        })?;
+        .spawn(
+            move || match server_link::install(method, previous, &spec) {
+                Ok(()) => eventlog::log("server installed"),
+                Err(e) => {
+                    eventlog::log(format!("server install failed: {e:#}"));
+                    client.install_failed(format!("{e:#}"));
+                }
+            },
+        )?;
     notifier.request_permission();
     eventlog::log("startup complete");
     Ok(())
@@ -209,15 +215,15 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     let mode_note = {
         let data_dir = Paths::from_env_for(FLAVOR)?.data_dir;
         let env = std::env::var(server_link::MODE_ENV).ok();
-        let (method, note) = server_link::choose_mode(env.as_deref(), &data_dir);
-        if let Some(method) = method {
+        let mode = server_link::choose_mode(env.as_deref(), &data_dir)?;
+        if let Some(method) = mode.method {
             std::fs::create_dir_all(&data_dir)?;
             // events.log is the server's.
             eventlog::init(data_dir.join("app.log"));
-            note.into_iter().for_each(eventlog::log);
-            return startup_client(app, method);
+            mode.note.into_iter().for_each(eventlog::log);
+            return startup_client(app, method, mode.previous);
         }
-        note
+        mode.note
     };
     // Mavvy (or Agmen) -> hmux data dir, before anything creates the new one. Skipped
     // when the data dir is overridden (tests, e2e), and always in dev.
@@ -802,6 +808,15 @@ mod server_ports {
 
 #[cfg(all(test, target_os = "macos", feature = "qa"))]
 mod client_mode {
+    #[test]
+    fn every_command_goes_through_the_guard() {
+        let src = include_str!("lib.rs");
+        let src = &src[..src.find("\n#[cfg(test)]").unwrap()];
+        let handlers: Vec<&str> = src.split(".invoke_handler(").skip(1).collect();
+        assert_eq!(handlers.len(), 1);
+        assert!(handlers[0].starts_with("guard_commands(tauri::generate_handler!["));
+    }
+
     /// The server owns the data folder's store, board and tmux.
     #[test]
     fn client_mode_never_opens_the_data() {
