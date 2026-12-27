@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { ActivityRow, HmuxApi, SubagentDto } from './api.service';
 import { BurnerListComponent } from './burner-list.component';
+import { BurnerPopup } from './burner-popup';
 import type { Burner } from './burners';
 
 const b = (id: string, state: Burner['state']): Burner => ({ id, name: `n-${id}`, state });
@@ -63,6 +64,33 @@ describe('BurnerListComponent', () => {
     expect(texts('.nm').length).toBe(5);
     expect(line('q').querySelector('.time')!.textContent!.trim()).toBe('quiet');
     expect(line('a').querySelector('.act')!.textContent).toBe('');
+  });
+
+  it('takes the keyboard when Enter opens it, also when focus had opened it before', async () => {
+    const popup = TestBed.inject(BurnerPopup);
+    const tab = document.createElement('div');
+    popup.open({ leadId: 'l', tab, keyboard: false });
+    const { f, el } = await render();
+    document.body.appendChild(el);
+    expect(el.contains(document.activeElement)).toBe(false);
+    popup.open({ leadId: 'l', tab, keyboard: true });
+    f.detectChanges();
+    expect(document.activeElement).toBe(el.querySelector('button'));
+    // A later refresh leaves the focus where the owner moved it.
+    const last = Array.from(el.querySelectorAll('button')).at(-1)!;
+    last.focus();
+    await vi.advanceTimersByTimeAsync(1_000);
+    f.componentRef.setInput('burners', [...ALL]);
+    f.detectChanges();
+    expect(document.activeElement).toBe(last);
+    el.remove();
+  });
+
+  it('one waiting for the usage limit is in a group of its own', async () => {
+    const { texts, line } = await render([b('w', 'limited'), b('a', 'active')]);
+    expect(texts('.head')).toEqual(['Active · 1', 'Waiting for limit · 1']);
+    expect(line('w').querySelector('.hmx-heat')!.getAttribute('data-heat')).toBe('limited');
+    expect(line('w').querySelector('.time')!.textContent!.trim()).toBe('');
   });
 
   it('a click picks it', async () => {

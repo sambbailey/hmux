@@ -10248,6 +10248,7 @@ fn a_background_command_keeps_the_tab_running_until_claudes_follow_up_ends() {
     wait_for("turn settled", || f.rt.state(&f.id) == AcpTabState::Ready);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(status(&f), Status::Running, "the build still goes");
+    assert!(f.rt.only_waits_for_bg(&f.id));
     assert_eq!(finished_count(&f), before, "no Finished yet");
 
     drop(file);
@@ -10260,8 +10261,10 @@ fn a_background_command_keeps_the_tab_running_until_claudes_follow_up_ends() {
         "Claude gets to read the result"
     );
     says(&f, "it built");
+    assert!(!f.rt.only_waits_for_bg(&f.id), "it is at work again");
     own_turn_ends(&f);
     assert_eq!(status(&f), Status::Done);
+    assert!(!f.rt.only_waits_for_bg(&f.id));
     assert_eq!(finished_count(&f), before + 1, "one Finished");
     let _ = std::fs::remove_dir_all(&dir);
 }

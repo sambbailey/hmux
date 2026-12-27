@@ -56,6 +56,9 @@ pub struct Subagent {
     /// shown, but no longer counted as the lead's work (see [`is_busy`]).
     #[serde(skip)]
     pub lead_moved_on: bool,
+    /// It asks for permission: the lead's needs-you is its doing. Set on the
+    /// shown copy only, from [`LeadSubs::prompting`].
+    pub needs_you: bool,
     /// Tool calls started and not finished.
     #[serde(skip)]
     pub open_tools: u32,
@@ -114,6 +117,7 @@ fn blank(sub: &SubRef, now: u64) -> Subagent {
         transcript: None,
         stale_done: false,
         lead_moved_on: false,
+        needs_you: false,
         open_tools: 0,
     }
 }
@@ -153,6 +157,10 @@ fn publish(l: &mut LeadSubs, agent_id: &str, now: u64, sink: &mut impl EventSink
             s.background && (!s.running || now.saturating_sub(s.started_ms) >= SHOW_AFTER_MS)
         })
         .cloned()
+        .map(|s| Subagent {
+            needs_you: l.prompting.as_ref() == Some(&s.id),
+            ..s
+        })
         .collect();
     shown.sort_by_key(|s| {
         let working = s.running || s.stale_done;
@@ -535,6 +543,31 @@ mod tests {
         std::fs::write(&p, "not json").unwrap();
         assert_eq!(read_meta(&p), None);
         assert_eq!(read_meta(&dir.path().join("missing.json")), None);
+    }
+
+    #[test]
+    fn the_subagent_that_asks_is_marked() {
+        let w = world();
+        write_meta(&w, "a1", BG);
+        write_meta(&w, "a2", BG);
+        let t0 = real_now();
+        let look = |at: u64| {
+            tick(&w.core, &w.projects, at, &mut Rec::default());
+            let mut s: Vec<_> = shown(&w).into_iter().map(|s| (s.id, s.needs_you)).collect();
+            s.sort();
+            s
+        };
+        let is = |a1, a2| vec![("a1".to_string(), a1), ("a2".to_string(), a2)];
+        tick(&w.core, &w.projects, t0, &mut Rec::default());
+        let t1 = t0 + SHOW_AFTER_MS;
+        assert_eq!(look(t1), is(false, false));
+        let ask = |id: Option<&str>| {
+            lock(&w.core.subagents).get_mut(&w.agent).unwrap().prompting = id.map(String::from);
+        };
+        ask(Some("a2"));
+        assert_eq!(look(t1), is(false, true));
+        ask(None);
+        assert_eq!(look(t1), is(false, false));
     }
 
     #[test]

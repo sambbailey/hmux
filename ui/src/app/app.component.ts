@@ -458,6 +458,14 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     // Theme: `<html data-theme>` always holds the resolved id (previews included).
     effect(() => applyTheme(this.resolvedTheme()));
+    // Nothing left to list: closed, not just undrawn, or it would still take the next Esc.
+    effect(() => {
+      const open = this.burnerPopup.shown();
+      if (!open) return;
+      const lead = this.store.agentById(open.leadId);
+      const empty = !lead || !(this.workingSubs(lead).length || this.finishedList(lead).length);
+      if (empty) untracked(() => this.burnerPopup.hide());
+    });
     // A preview never outlives Settings (closing mid-hover destroys the picker before it can end it).
     effect(() => {
       if (!this.settingsOpen()) untracked(() => this.themePreview.set(null));
@@ -1027,7 +1035,10 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   protected workingSubs(a: AgentDto): Burner[] {
-    return burnersOf(a, a.kind === 'acp' ? this.subNames.names(a.id) : [], (id, sub) => this.heats.heat(id, sub));
+    return burnersOf(a, a.kind === 'acp' ? this.subNames.names(a.id) : [], (id, sub) => this.heats.heat(id, sub), (id) => {
+      const s = this.store.agentById(id);
+      return !!s && limitWaitMs(s) !== null;
+    });
   }
 
   /** Finished subagents of a terminal tab that the sidebar still leads to (a Claude tab's chat lists its own). */

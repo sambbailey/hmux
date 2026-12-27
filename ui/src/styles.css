@@ -1030,6 +1030,7 @@ body {
 .hmx-heat[data-heat='active'] { background: var(--st-running); animation: mate-pulse 0.9s ease-in-out infinite; }
 .hmx-heat[data-heat='slow'] { background: var(--text-3); animation: mate-pulse 2.8s ease-in-out infinite; }
 .hmx-heat[data-heat='quiet'] { width: 7px; height: 7px; border: 1.5px solid var(--st-needs-you); }
+.hmx-heat[data-heat='limited'] { width: 7px; height: 7px; border: 1.5px solid var(--text-3); }
 .hmx-heat[data-heat='needs_you'] { background: var(--st-needs-you); }
 @media (prefers-reduced-motion: reduce) { .hmx-heat[data-heat] { animation: none; } }
 @keyframes mate-pulse { 50% { opacity: 0.35; } }

@@ -1,6 +1,6 @@
 import { afterRenderEffect, ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, output, signal, untracked } from '@angular/core';
 import { ActivityRow, HmuxApi, SubagentDto } from './api.service';
-import { BurnerPopup } from './burner-popup';
+import { BurnerPopup, PopupSpot } from './burner-popup';
 import type { Burner, BurnerState } from './burners';
 import { formatDuration } from './elapsed';
 
@@ -83,7 +83,7 @@ export class BurnerListComponent {
     const all = this.burners().map((b): Item => {
       const r = rows.get(b.id);
       const silent = r ? formatDuration(r.silentMs) : '';
-      const time = b.state === 'needs_you' ? '' : b.state === 'quiet' ? `quiet ${silent}`.trim() : silent;
+      const time = b.state === 'needs_you' || b.state === 'limited' ? '' : b.state === 'quiet' ? `quiet ${silent}`.trim() : silent;
       return { id: b.id, name: b.name, state: b.state, action: r?.lastAction ?? '', time };
     });
     const over = this.finished().map((s): Item => ({
@@ -96,6 +96,7 @@ export class BurnerListComponent {
       group('Gone quiet', of('quiet')),
       group('Active', of('active'), true),
       group('Slow', of('slow'), true),
+      group('Waiting for limit', of('limited'), true),
       group('Finished', over),
     ].filter((g) => g.items.length);
   });
@@ -104,7 +105,7 @@ export class BurnerListComponent {
     const poll = setInterval(() => void this.refresh(), POLL_MS);
     inject(DestroyRef).onDestroy(() => clearInterval(poll));
     // Beside (or under) the tab, moved to stay inside the window.
-    let moved = false;
+    let entered: PopupSpot | null = null;
     afterRenderEffect(() => {
       const spot = this.popup.shown();
       this.groups();
@@ -116,8 +117,8 @@ export class BurnerListComponent {
       const top = side ? t.top : t.bottom + GAP;
       const inside = (v: number, size: number, room: number) => Math.max(GAP, Math.min(v, room - size - GAP));
       this.at.set({ left: inside(left, me.width, window.innerWidth), top: inside(top, me.height, window.innerHeight) });
-      if (spot.keyboard && !moved) this.el.querySelector('button')?.focus();
-      moved = true;
+      if (spot.keyboard && spot !== entered) this.el.querySelector('button')?.focus();
+      entered = spot;
     });
     afterRenderEffect(() => {
       this.leadId();

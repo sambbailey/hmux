@@ -28,6 +28,18 @@ describe('burnersOf', () => {
     ]);
   });
 
+  it('a subagent waiting for the usage limit is not active', () => {
+    const names = [name('a', 'working'), name('b', 'working')];
+    expect(burnersOf(lead({ kind: 'acp' }), names, none, (id) => id === 'b').map((b) => b.state)).toEqual(['active', 'limited']);
+  });
+
+  it('a terminal subagent asking for permission needs you, until the lead no longer does', () => {
+    const subagents = [sub('a', 1), sub('b', 2, { needsYou: true })];
+    const states = (status: string) => burnersOf(lead({ status, subagents }), [], () => 'quiet').map((b) => b.state);
+    expect(states('needs_you')).toEqual(['quiet', 'needs_you']);
+    expect(states('running')).toEqual(['quiet', 'quiet']);
+  });
+
   it('burners without heat (an older runtime) are active', () => {
     expect(burnersOf(lead({ subagents: [sub('a', 1)] }), [], none)[0].state).toBe('active');
   });

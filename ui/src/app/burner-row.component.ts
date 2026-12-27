@@ -34,7 +34,7 @@ import { Burner, fold, RAIL_MAX, ROW_MAX } from './burners';
     :host(.rail) button { gap: 3px; width: 32px; }
     :host(.rail) .b { width: 4px; height: 4px; }
     :host(.rail) .hmx-heat { width: 4px; height: 4px; }
-    :host(.rail) .hmx-heat[data-heat='quiet'] { width: 5px; height: 5px; border-width: 1px; }
+    :host(.rail) .hmx-heat:is([data-heat='quiet'], [data-heat='limited']) { width: 5px; height: 5px; border-width: 1px; }
   `,
 })
 export class BurnerRowComponent {

@@ -2,7 +2,8 @@ import type { AgentDto, Heat } from './api.service';
 import { atWork } from './subagent-chips';
 import type { SubName } from './subagent-names.service';
 
-export type BurnerState = Heat | 'needs_you';
+/** `limited`: waiting for the usage limit, neither active nor quiet. */
+export type BurnerState = Heat | 'needs_you' | 'limited';
 /** One working subagent, as the small dot under its lead's name. */
 export interface Burner {
   id: string;
@@ -16,16 +17,18 @@ export const RAIL_MAX = 15;
 const MORE_SLOTS = 2;
 
 /** Working and needs-you subagents of a lead, in the order they started. `names` are a Claude tab's. */
-export function burnersOf(lead: AgentDto, names: SubName[], heat: (agentId: string, sub?: string) => Heat | null): Burner[] {
+export function burnersOf(lead: AgentDto, names: SubName[], heat: (agentId: string, sub?: string) => Heat | null, limited: (agentId: string) => boolean = () => false): Burner[] {
   if (lead.kind === 'acp') {
     return names
       .filter((s) => s.state === 'working' || s.state === 'needs_you')
-      .map((s) => ({ id: s.id, name: s.name, state: s.state === 'needs_you' ? 'needs_you' : (heat(s.id) ?? 'active') }));
+      .map((s) => ({ id: s.id, name: s.name, state: s.state === 'needs_you' ? 'needs_you' : limited(s.id) ? 'limited' : (heat(s.id) ?? 'active') }));
   }
+  // The runtime may name the one that asked a little longer than it waits; the lead's status knows better.
+  const asking = lead.status === 'needs_you';
   return (lead.subagents ?? [])
     .filter(atWork)
     .sort((a, b) => a.startedMs - b.startedMs)
-    .map((s) => ({ id: s.id, name: s.label || s.agentType, state: heat(lead.id, s.id) ?? 'active' }));
+    .map((s) => ({ id: s.id, name: s.label || s.agentType, state: asking && s.needsYou ? 'needs_you' : (heat(lead.id, s.id) ?? 'active') }));
 }
 
 const mustShow = (b: Burner) => b.state === 'quiet' || b.state === 'needs_you';

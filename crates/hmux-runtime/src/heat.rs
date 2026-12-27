@@ -61,7 +61,8 @@ pub fn silences(
     projects: &Path,
     now_ms: u64,
 ) -> HashMap<HeatKey, u64> {
-    silences_with(state, &|id| acp?.silent_ms(id), projects, now_ms)
+    let resting = |id: &str| acp.is_some_and(|a| a.only_waits_for_bg(id));
+    silences_with(state, &|id| acp?.silent_ms(id), &resting, projects, now_ms)
 }
 
 /// One agent's (or terminal subagent's) heat, as the UI gets it. It carries how
@@ -220,6 +221,7 @@ struct Row {
 fn silences_with(
     state: &CoreState,
     acp_silent: &dyn Fn(&str) -> Option<u64>,
+    acp_resting: &dyn Fn(&str) -> bool,
     projects: &Path,
     now_ms: u64,
 ) -> HashMap<HeatKey, u64> {
@@ -302,8 +304,10 @@ fn silences_with(
         if held.contains(&r.id) && sub.is_none() {
             continue;
         }
-        // An idle lead has no silence of its own, only its subagents'.
-        let mine = r.running.then(|| own(r));
+        // An idle lead has no silence of its own, only its subagents'. Nor has
+        // one that is done but for a background command (a dev server).
+        let rests = r.kind == AgentKind::Acp && acp_resting(&r.id);
+        let mine = (r.running && !rests).then(|| own(r));
         if let Some(ms) = mine.into_iter().chain(sub).min() {
             out.insert(HeatKey::agent(&r.id), ms);
         }
@@ -399,8 +403,12 @@ mod tests {
         }
         /// Silences with the chat tabs last heard from as in `acp`.
         fn look(&self, acp: &[(&str, u64)]) -> HashMap<HeatKey, u64> {
+            self.look_resting(acp, "")
+        }
+        /// The same, with chat tab `rests` only waiting for background commands.
+        fn look_resting(&self, acp: &[(&str, u64)], rests: &str) -> HashMap<HeatKey, u64> {
             let heard = |id: &str| acp.iter().find(|(i, _)| *i == id).map(|(_, ms)| *ms);
-            silences_with(&self.core, &heard, &self.projects(), NOW)
+            silences_with(&self.core, &heard, &|id| id == rests, &self.projects(), NOW)
         }
     }
 
@@ -419,6 +427,7 @@ mod tests {
             transcript: None,
             stale_done: !running,
             lead_moved_on: false,
+            needs_you: false,
             open_tools: 0,
         }
     }
@@ -500,6 +509,17 @@ mod tests {
         let c = w.child_of(&lead, 60 * MIN);
         lock(&w.core.limit_waits).insert(c, NOW / 1000 + 600);
         assert!(w.look(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_tab_waiting_for_background_commands_has_only_its_subagents_heat() {
+        let w = world();
+        let id = w.agent(AgentKind::Acp, Status::Running, 60 * MIN);
+        let heard = [(id.as_str(), 60 * MIN)];
+        assert_eq!(w.look(&heard)[&of(&id)], 60 * MIN);
+        assert!(w.look_resting(&heard, &id).is_empty());
+        w.child_of(&id, 20 * S);
+        assert_eq!(w.look_resting(&heard, &id)[&of(&id)], 20 * S);
     }
 
     #[test]

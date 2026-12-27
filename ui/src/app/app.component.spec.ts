@@ -2840,6 +2840,7 @@ describe('AppComponent', () => {
           h['subagents']({ agentId: 'a1', subagents: [] });
           await settle(f);
           expect(el.querySelector('hmx-burner-list')).toBeNull();
+          expect(TestBed.inject(BurnerPopup).shown()).toBeNull();
         });
 
         it('resting on the number of a title-bar tab opens the same list', async () => {

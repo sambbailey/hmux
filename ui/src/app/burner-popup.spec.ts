@@ -77,6 +77,39 @@ describe('BurnerPopup', () => {
     document.body.removeEventListener('keydown', heard);
   });
 
+  it('closes when the keyboard moves on, but not into the list', () => {
+    const { a, open } = setup();
+    const list = document.body.appendChild(document.createElement('hmx-burner-list'));
+    const row = list.appendChild(document.createElement('button'));
+    const leaveTo = (from: Element, to: Element | null) => from.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: to }));
+    a.querySelector('button')!.click();
+    TestBed.tick();
+    document.body.appendChild(a.closest('.tab')!);
+    leaveTo(a.querySelector('button')!, row);
+    leaveTo(row, null);
+    expect(open()).toBe('l');
+    leaveTo(row, document.body);
+    expect(open()).toBeNull();
+    a.closest('.tab')!.remove();
+    list.remove();
+  });
+
+  it('closes, or never opens, once its burners are gone', () => {
+    const { a, at, open, f } = setup();
+    a.querySelector('button')!.click();
+    f.componentInstance.id = null;
+    f.changeDetectorRef.markForCheck();
+    f.detectChanges();
+    expect(open()).toBeNull();
+    f.componentInstance.id = 'l';
+    f.changeDetectorRef.markForCheck();
+    f.detectChanges();
+    at('pointerenter');
+    f.destroy();
+    vi.advanceTimersByTime(1_000);
+    expect(open()).toBeNull();
+  });
+
   it('without subagents it does nothing, and lets the click through', () => {
     const { a, at, open, f } = setup(null);
     at('pointerenter');

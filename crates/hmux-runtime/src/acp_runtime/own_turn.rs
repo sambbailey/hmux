@@ -79,6 +79,17 @@ impl AcpRuntime {
         busy && !self.waits_for_subagent(agent_id)
     }
 
+    /// Claude has finished its turn and the tab only counts as Running for its
+    /// background commands: nothing more is due from it.
+    pub fn only_waits_for_bg(&self, agent_id: &str) -> bool {
+        self.tabs().get(agent_id).is_some_and(|t| {
+            t.after.waiting
+                && !t.after.own_turn
+                && t.state() == AcpTabState::Ready
+                && no_prompt_out(t)
+        })
+    }
+
     /// A prompt's turn ended: true when its Finished waits for background commands.
     pub(super) fn wait_for_bg(&self, agent_id: &str, tab: &mut Tab) -> bool {
         if tab.parent.is_some() || tab.bg.running() == 0 {

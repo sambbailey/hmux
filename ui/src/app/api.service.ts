@@ -82,6 +82,8 @@ export interface SubagentDto {
   running: boolean;
   /** Not running only because it went silent: it may still be at work. */
   silent?: boolean;
+  /** Its permission prompt is the one its lead last waited on. */
+  needsYou?: boolean;
   lastTool?: string | null;
   lastMessage?: string | null;
 }

@@ -1,4 +1,4 @@
-import { Directive, effect, ElementRef, inject, Injectable, input, signal } from '@angular/core';
+import { DestroyRef, Directive, effect, ElementRef, inject, Injectable, input, signal, untracked } from '@angular/core';
 
 /** Rest on the burners this long to open their list. */
 const OPEN_MS = 120;
@@ -18,6 +18,8 @@ export interface PopupSpot {
 export class BurnerPopup {
   readonly shown = signal<PopupSpot | null>(null);
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** Open, or about to be. */
+  private last: PopupSpot | null = null;
 
   constructor() {
     // While open it takes the next Esc (before the chat, where it stops Claude) and closes on a press elsewhere.
@@ -29,27 +31,41 @@ export class BurnerPopup {
         e.stopImmediatePropagation();
         this.hide(true);
       };
+      const outside = (t: Element) => !t.closest?.('hmx-burner-list') && !this.shown()?.tab.contains(t);
       const down = (e: Event) => {
-        const t = e.target as Element;
-        if (!t.closest?.('hmx-burner-list') && !this.shown()?.tab.contains(t)) this.hide();
+        if (outside(e.target as Element)) this.hide();
+      };
+      // The keyboard moving on closes it. No target: the window lost focus, or the focused row was redrawn.
+      const left = (e: FocusEvent) => {
+        const to = e.relatedTarget as Element | null;
+        if (to && !outside(e.target as Element) && outside(to)) this.hide();
       };
       document.addEventListener('keydown', key, true);
       document.addEventListener('pointerdown', down, true);
+      document.addEventListener('focusout', left, true);
       onCleanup(() => {
         document.removeEventListener('keydown', key, true);
         document.removeEventListener('pointerdown', down, true);
+        document.removeEventListener('focusout', left, true);
       });
     });
   }
 
   rest(spot: PopupSpot): void {
     clearTimeout(this.timer);
+    this.last = spot;
     this.timer = setTimeout(() => this.shown.set(spot), OPEN_MS);
   }
 
   open(spot: PopupSpot): void {
     clearTimeout(this.timer);
+    this.last = spot;
     this.shown.set(spot);
+  }
+
+  /** What opened it is gone, or has nothing to list any more. */
+  forget(spot: PopupSpot | null): void {
+    if (spot && this.last === spot) this.hide();
   }
 
   /** The pointer is on the list. */
@@ -93,8 +109,18 @@ export class BurnerAnchorDirective {
   protected readonly popup = inject(BurnerPopup);
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
 
+  /** The last one this opened. */
+  private mine: PopupSpot | null = null;
+
+  constructor() {
+    effect(() => {
+      if (!this.id()) untracked(() => this.popup.forget(this.mine));
+    });
+    inject(DestroyRef).onDestroy(() => this.popup.forget(this.mine));
+  }
+
   protected spot(keyboard = false): PopupSpot {
-    return { leadId: this.id()!, tab: this.el.closest<HTMLElement>('.tab') ?? this.el, keyboard };
+    return (this.mine = { leadId: this.id()!, tab: this.el.closest<HTMLElement>('.tab') ?? this.el, keyboard });
   }
 
   /** Only the burners are a button: a click on the title bar's icon still selects the tab. */
