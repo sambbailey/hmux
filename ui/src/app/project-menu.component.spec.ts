@@ -121,14 +121,34 @@ describe('ProjectMenuComponent', () => {
     expect(rows()[0].querySelector('.path')!.textContent).toBe('~/dev/w1');
     expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘1', '⌥⌘2', '⌥⌘3', '⌥⌘4']);
     expect(rows()[0].dataset['state']).toBe('needs_you');
-    expect(rows()[0].querySelector('.status')!.textContent!.trim()).toBe('2 need you');
-    expect(rows()[0].querySelector('.status')!.classList).toContain('needs');
+    expect(rows()[0].querySelector('.status .first')!.textContent!.trim()).toBe('2 need you');
+    expect(rows()[0].querySelector('.status .first')!.classList).toContain('needs');
     expect(rows()[1].querySelector('.done')).toBeTruthy();
     expect(rows()[1].querySelector('.status')!.textContent!.trim()).toBe('Done');
     expect(rows()[2].querySelector('.working')).toBeTruthy();
     expect(rows()[2].querySelector('.status')!.textContent!.trim()).toBe('Running');
     expect(rows()[3].querySelector('.status')).toBeNull();
-    expect(rows()[0].getAttribute('aria-label')).toBe('Remux, 2 need you');
+    expect(rows()[0].getAttribute('aria-label')).toBe('Remux, 2 need you, 1 running');
+  });
+
+  it('says how many tabs still run under a finished or needs-you status', async () => {
+    const { f, open, rows, host } = await setup();
+    host.wss.set([
+      ws('n', 'Needs', ['needs_you', 'running']),
+      ws('d', 'Mixed', ['done', 'running', 'running', 'running']),
+      ws('o', 'Only', ['done']),
+      ws('r', 'Run', ['running', 'running']),
+    ]);
+    f.detectChanges();
+    await open();
+    const lines = (i: number) => [...rows()[i].querySelectorAll('.status .part')].map((p) => p.textContent!.trim());
+    expect(lines(0)).toEqual(['1 needs you', '1 running']);
+    expect(lines(1)).toEqual(['Done', '3 running']);
+    expect(lines(2)).toEqual(['Done']);
+    expect(lines(3)).toEqual(['Running']);
+    expect(rows()[1].querySelector('.sdot.done')).toBeTruthy();
+    expect(rows()[1].querySelector('.sdot.working')).toBeTruthy();
+    expect(rows()[1].getAttribute('aria-label')).toBe('Mixed, done, 3 running');
   });
 
   it('marks the current project in words and starts the keyboard on the most urgent', async () => {

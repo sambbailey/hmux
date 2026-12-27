@@ -38,6 +38,8 @@ interface Row {
   needs: number;
   /** Status in words for an active project ("2 need you", "Done · 2m ago", "Running"); null when quiet. */
   words: string | null;
+  /** Tabs still running behind a needs-you or done status, said on a second line; 0 when `words` covers it. */
+  alsoRunning: number;
   path: string;
   /** The remote it lives on; null for this machine. */
   machine: string | null;
@@ -175,12 +177,15 @@ function split(name: string, term: string): [string, string, string] {
               </span>
             </span>
             @if (r.words) {
-              <span class="status" [class.needs]="r.state === 'needs_you'" aria-hidden="true">
-                @switch (r.state) {
-                  @case ('done') { <span class="sdot done"></span> }
-                  @case ('working') { <span class="sdot working pulse"></span> }
-                }
-                {{ r.words }}
+              <span class="status" aria-hidden="true">
+                <span class="part first" [class.needs]="r.state === 'needs_you'">
+                  @switch (r.state) {
+                    @case ('done') { <span class="sdot done"></span> }
+                    @case ('working') { <span class="sdot working pulse"></span> }
+                  }
+                  {{ r.words }}
+                </span>
+                @if (r.alsoRunning) { <span class="part"><span class="sdot working pulse"></span>{{ r.alsoRunning }} running</span> }
               </span>
             }
             <button
@@ -304,8 +309,9 @@ function split(name: string, term: string): [string, string, string] {
     .ghead { padding: 10px 10px 4px; }
     .reorder { margin: -2px -6px -2px auto; padding: 2px 6px; border-radius: 6px; color: var(--text-2); }
     .reorder:hover { background: var(--button-hover); color: var(--text); }
-    .status { flex: none; display: flex; align-items: center; gap: 6px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; }
-    .status.needs { color: var(--st-needs-you); }
+    .status { flex: none; display: flex; flex-direction: column; gap: 1px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; }
+    .part { display: flex; align-items: center; gap: 6px; }
+    .part.needs { color: var(--st-needs-you); }
     .sdot { width: 6px; height: 6px; border-radius: 50%; }
     .done { background: var(--st-done); }
     .working { background: var(--st-running); }
@@ -412,7 +418,8 @@ export class ProjectMenuComponent {
       const { state, needsCount } = railState(ws.agents.filter((a) => isBusy(a, now)));
       const status = RANK_STATUS[state];
       const changed = Math.max(0, ...ws.agents.filter((a) => a.status === status).map((a) => a.statusChangedMs ?? 0));
-      return { ws, i, m: machine(ws), state, needsCount, changed };
+      const alsoRunning = state === 'needs_you' || state === 'done' ? ws.agents.filter((a) => a.status === 'running').length : 0;
+      return { ws, i, m: machine(ws), state, needsCount, changed, alsoRunning };
     });
     const favs = all.filter((x) => x.ws.favorite);
     const active = all
@@ -420,7 +427,7 @@ export class ProjectMenuComponent {
       .sort((a, b) => RANK[a.state] - RANK[b.state] || b.changed - a.changed);
     const rest = all.filter((x) => !x.ws.favorite && x.state === 'quiet').sort((a, b) => a.m - b.m);
     const items = [...favs, ...active, ...rest];
-    return items.map(({ ws, i, m, state, needsCount, changed }, k) => {
+    return items.map(({ ws, i, m, state, needsCount, changed, alsoRunning }, k) => {
       const desc =
         state === 'needs_you' ? `${needsCount} need you` : state === 'quiet' ? 'quiet' : state;
       const rc = m > 0 ? remotes[m - 1] : null;
@@ -448,11 +455,12 @@ export class ProjectMenuComponent {
         state,
         needs: needsCount,
         words,
+        alsoRunning,
         path: tildePath(ws.path),
         machine: rc ? rc.name : null,
         parts: [ws.name, '', ''],
         hint: i < 9 ? `⌥⌘${i + 1}` : null,
-        label: `${ws.name}, ${desc}`,
+        label: `${ws.name}, ${desc}${alsoRunning ? `, ${alsoRunning} running` : ''}`,
       };
     });
   });
