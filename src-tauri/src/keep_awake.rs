@@ -1,4 +1,4 @@
-//! Holds off the Mac's idle sleep while local agents work. The decision is
+//! Holds off the Mac's idle sleep while local agents work, or always (Settings › General). The decision is
 //! `hmux_runtime::keep_awake`'s; the screen may still turn off, and closing
 //! the lid still sleeps. macOS drops the hold when hmux exits, even a crash.
 
@@ -29,7 +29,7 @@ pub fn apply(hold: &mut impl Hold, held: &mut bool, want: bool) -> bool {
 /// Watch the agents from a thread of its own.
 #[cfg(target_os = "macos")]
 pub fn start(app: AppHandle) {
-    use hmux_runtime::keep_awake::{any_working, Gate, TICK};
+    use hmux_runtime::keep_awake::{wanted, Gate, TICK};
     use tauri::Manager;
 
     use crate::app_state::{now_ms, AppState};
@@ -42,7 +42,7 @@ pub fn start(app: AppHandle) {
                 (macos::Activity::default(), false, Gate::default());
             loop {
                 let now = now_ms();
-                let want = gate.update(any_working(&app.state::<AppState>(), now), now);
+                let want = wanted(&app.state::<AppState>(), &mut gate, now);
                 if objc2::rc::autoreleasepool(|_| apply(&mut hold, &mut held, want)) {
                     let to = if held { "on" } else { "off" };
                     eventlog::log(format!("keep awake: {to}"));

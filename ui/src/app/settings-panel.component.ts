@@ -36,8 +36,11 @@ function errText(e: unknown): string {
 
 type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'error'; text: string };
 
+type Awake = 'off' | 'working' | 'always';
+
 /** Settings sections, in nav order. */
 export const SETTINGS_SECTIONS = [
+  { id: 'general', label: 'General' },
   { id: 'claude', label: 'Claude' },
   { id: 'cursor', label: 'Cursor' },
   { id: 'board', label: 'Board' },
@@ -87,6 +90,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
               @default {
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               @switch (s.id) {
+                @case ('general') { <path d="M2 4.75h6M12 4.75h2M2 11.25h2M8 11.25h6"/><circle cx="10" cy="4.75" r="1.75"/><circle cx="6" cy="11.25" r="1.75"/> }
                 @case ('board') { <rect x="2" y="2.75" width="3.5" height="10.5" rx="1"/><rect x="6.25" y="2.75" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.75" width="3.5" height="9" rx="1"/> }
                 @case ('remotes') { <rect x="2" y="2.75" width="12" height="4.25" rx="1.2"/><rect x="2" y="9" width="12" height="4.25" rx="1.2"/><path d="M4.5 4.9v.1M4.5 11.1v.1"/> }
                 @case ('notifications') { <path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 14h3"/> }
@@ -115,6 +119,24 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
         </header>
         <div class="body">
         @switch (section()) {
+          @case ('general') {
+          <section>
+            <h2>General</h2>
+            <div class="group">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Keep this Mac awake</div>
+                  <div class="note">While working: until a minute after your agents finish. Always: as long as hmux is open. Closing the lid still sleeps the Mac.</div>
+                </div>
+                <div class="hmx-seg awake" role="radiogroup" aria-label="Keep this Mac awake">
+                  @for (o of awakeOptions; track o.value) {
+                    <button type="button" role="radio" [attr.aria-checked]="awake() === o.value" (click)="setAwake(o.value)">{{ o.label }}</button>
+                  }
+                </div>
+              </div>
+            </div>
+          </section>
+          }
           @case ('claude') {
           <section>
             <h2>Claude</h2>
@@ -483,7 +505,8 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
       padding: 32px; box-sizing: border-box; background: color-mix(in srgb, var(--shade) 55%, transparent);
       animation: fade-in 140ms var(--ease);
     }
-    button { font: inherit; color: inherit; cursor: default; }
+    /* :where: weaker than the shared .hmx-seg button styles. */
+    :where(button) { font: inherit; color: inherit; cursor: default; }
     .dialog {
       display: flex; width: min(max(1000px, 82vw), 1400px, 100%); height: min(max(720px, 84vh), 1000px, 100%); overflow: hidden;
       background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 14px;
@@ -534,6 +557,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
       display: flex; align-items: center; justify-content: space-between; gap: 16px;
       min-height: 40px; box-sizing: border-box; padding: 10px 12px;
     }
+    .awake { flex: none; white-space: nowrap; }
     .row + .row { border-top: 1px solid var(--hairline); }
     .row.stack { flex-direction: column; align-items: stretch; gap: 6px; }
     .row.off .text { opacity: 0.55; }
@@ -593,6 +617,20 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     { value: 'knock', label: 'Knock' },
     { value: 'system', label: 'macOS' },
   ];
+
+  protected readonly awakeOptions: { value: Awake; label: string }[] = [
+    { value: 'off', label: 'Off' },
+    { value: 'working', label: 'While working' },
+    { value: 'always', label: 'Always' },
+  ];
+  protected readonly awake = computed<Awake>(() => {
+    const s = this.local();
+    return s.keepAwake === false ? 'off' : s.keepAwakeAlways ? 'always' : 'working';
+  });
+
+  protected setAwake(v: Awake): void {
+    this.patch({ keepAwake: v !== 'off', keepAwakeAlways: v === 'always' });
+  }
 
   /** Pick a sound and play it, so the choice is heard as it is made. */
   protected pickSound(sound: AlertSound): void {
@@ -681,7 +719,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   private readonly dialog = viewChild.required<ElementRef<HTMLElement>>('dialog');
   protected readonly sections = SETTINGS_SECTIONS;
   /** The section shown on the right. */
-  readonly section = signal<SettingsSection>('claude');
+  readonly section = signal<SettingsSection>('general');
   /** Board section scope: '' is the global defaults, else a workspace id. */
   protected readonly boardScope = signal('');
   protected readonly scopeOptions = computed<SelectOption[]>(() => [
