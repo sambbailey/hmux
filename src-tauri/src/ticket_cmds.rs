@@ -7,8 +7,9 @@ use tauri::AppHandle;
 use hmux_runtime::api;
 use hmux_runtime::tickets::commands::{
     BoardConfigDto, BoardConfirmDto, BoardDto, FileChangeDto, TicketCommitsDto, TicketDetailDto,
-    TicketDto, ValidationErrors,
+    TicketDto, TriggerDto, TriggersDto, ValidationErrors,
 };
+use hmux_runtime::tickets::trigger::{Schedule, TriggerInput};
 
 use crate::tauri_host::TauriHost;
 
@@ -324,6 +325,68 @@ pub fn board_config_get(
     workspace_id: Option<String>,
 ) -> Result<BoardConfigDto, String> {
     api::board_config_get(&TauriHost(app), api::BoardConfigGetArgs { workspace_id })
+}
+
+#[tauri::command(async)]
+pub fn trigger_list(app: AppHandle, workspace_id: String) -> Result<TriggersDto, String> {
+    api::trigger_list(&TauriHost(app), api::ProjectArgs { workspace_id })
+}
+
+#[tauri::command(async)]
+pub fn trigger_create(
+    app: AppHandle,
+    workspace_id: String,
+    input: TriggerInput,
+) -> Result<TriggerDto, String> {
+    api::trigger_create(
+        &TauriHost(app),
+        api::TriggerCreateArgs {
+            workspace_id,
+            input,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn trigger_update(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    input: TriggerInput,
+) -> Result<TriggerDto, String> {
+    api::trigger_update(
+        &TauriHost(app),
+        api::TriggerUpdateArgs {
+            workspace_id,
+            id,
+            input,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn trigger_delete(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+    api::trigger_delete(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn trigger_run_now(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+    api::trigger_run_now(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn trigger_preview(
+    app: AppHandle,
+    workspace_id: String,
+    schedule: Schedule,
+) -> Result<u64, String> {
+    api::trigger_preview(
+        &TauriHost(app),
+        api::TriggerPreviewArgs {
+            workspace_id,
+            schedule,
+        },
+    )
 }
 
 #[tauri::command(async)]

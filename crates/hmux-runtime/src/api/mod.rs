@@ -191,6 +191,12 @@ rpc_commands! {
     board_config_set(BoardConfigSetArgs) => board_config_set;
     board_confirms(NoArgs) => board_confirms;
     board_confirm_respond(ConfirmRespondArgs) => board_confirm_respond;
+    trigger_list(ProjectArgs) => trigger_list;
+    trigger_create(TriggerCreateArgs) => trigger_create;
+    trigger_update(TriggerUpdateArgs) => trigger_update;
+    trigger_delete(TicketArgs) => trigger_delete;
+    trigger_run_now(TicketArgs) => trigger_run_now;
+    trigger_preview(TriggerPreviewArgs) => trigger_preview;
     git_status(GitStatusArgs) => git_status;
     git_log(GitLogArgs) => git_log;
     git_graph(GitGraphArgs) => git_graph;

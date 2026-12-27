@@ -2342,6 +2342,33 @@ fn nothing_to_do_cleans_up() {
 }
 
 #[test]
+fn nothing_to_do_shows_as_the_schedules_last_result() {
+    use crate::tickets::commands::{trigger_create, trigger_list, trigger_run_now};
+    use crate::tickets::trigger::{Schedule, TriggerInput};
+    let Some(e) = env_with(json!({}), false) else {
+        return;
+    };
+    let input = TriggerInput {
+        name: "QA".into(),
+        schedule: Schedule::Hours { n: 6 },
+        description: String::new(),
+        acceptance: String::new(),
+        enabled: true,
+    };
+    let id = trigger_create(&e.eng, P, input).unwrap().id;
+    trigger_run_now(&e.eng, P, id).unwrap();
+    e.eng.idle();
+    nothing_to_do(&e, "all current").unwrap();
+    e.eng.idle();
+    let last = trigger_list(&e.eng, P).unwrap().triggers[0].last.clone();
+    let last = last.unwrap();
+    assert_eq!(
+        (last.result.as_str(), last.reason.as_deref()),
+        ("nothing_to_do", Some("all current"))
+    );
+}
+
+#[test]
 fn nothing_to_do_is_refused() {
     let refused = |e: &Env, reason: &str, why: &str| {
         assert_eq!(nothing_to_do(e, reason).unwrap_err(), why);

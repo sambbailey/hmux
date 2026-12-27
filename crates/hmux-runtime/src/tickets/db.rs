@@ -1204,7 +1204,7 @@ impl Db {
             params![project, id],
         )?;
         if n == 0 {
-            bail!("no schedule {id}");
+            bail!("no such schedule");
         }
         Ok(())
     }

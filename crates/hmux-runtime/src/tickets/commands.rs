@@ -5,13 +5,14 @@
 
 use std::path::{Path, PathBuf};
 
-use super::config::{self, SaveError};
+use super::config::{self, PermissionMode, SaveError};
 use super::confirm::{ConfirmAction, ConfirmRequest};
 use super::db::Db;
 use super::engine::{snapshot, StartOutcome, TicketEngine};
 use super::git::{self, FileChange};
 use super::machine::{block_kind, Input, BLOCK_ASK};
 use super::screenshots;
+use super::trigger::{next_due, Schedule, Trigger, TriggerInput};
 use super::{
     is_waiting, plan_stage, CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run,
     StepStatus, Ticket, TicketKind, TicketState,
@@ -1160,6 +1161,151 @@ pub fn board_config_set(
         }
     }
     board_config_get(eng, project).map_err(|e| ValidationErrors::general(format!("{e:#}")))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggersDto {
+    pub triggers: Vec<TriggerDto>,
+    /// The host's zone, which times of day are read in.
+    pub time_zone: Option<String>,
+    /// A schedule's ticket can reach the base branch with nobody watching.
+    pub unattended: bool,
+    pub auto_start: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerDto {
+    pub id: u32,
+    pub name: String,
+    pub schedule: Schedule,
+    pub description: String,
+    pub acceptance: String,
+    pub enabled: bool,
+    pub next_run_ms: Option<u64>,
+    pub skipped_ms: Option<u64>,
+    pub last: Option<TriggerLastDto>,
+}
+
+/// The schedule's last ticket, while it exists.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerLastDto {
+    pub ticket_id: u32,
+    pub label: String,
+    /// `waiting`, `running`, `needs_you`, `review`, `merged` or `nothing_to_do`.
+    pub result: String,
+    /// When the ticket last changed.
+    pub ms: u64,
+    /// `nothing_to_do` only: what the agent said it checked.
+    pub reason: Option<String>,
+}
+
+fn trigger_last(db: &Db, project: &str, id: u32) -> Result<Option<TriggerLastDto>> {
+    // By id, so an archived ticket is found too.
+    let Some(t) = db.ticket(project, id)? else {
+        return Ok(None);
+    };
+    let mut reason = None;
+    let result = match t.state {
+        TicketState::Backlog => "waiting",
+        TicketState::InProgress => "running",
+        TicketState::Blocked => "needs_you",
+        TicketState::Review => "review",
+        TicketState::Done => {
+            let ended = db.last_run(project, id)?.and_then(|r| r.outcome);
+            if ended.as_deref() == Some("nothing_to_do") {
+                reason = db
+                    .events(project, id)?
+                    .iter()
+                    .rev()
+                    .find(|e| e.kind == "nothing_to_do")
+                    .and_then(|e| e.payload.get("reason")?.as_str().map(String::from));
+                "nothing_to_do"
+            } else {
+                "merged"
+            }
+        }
+    };
+    Ok(Some(TriggerLastDto {
+        ticket_id: id,
+        label: t.label(),
+        result: result.into(),
+        ms: t.updated_ms,
+        reason,
+    }))
+}
+
+fn trigger_dto(db: &Db, t: Trigger) -> Result<TriggerDto> {
+    let last = match t.last_ticket_id {
+        Some(n) => trigger_last(db, &t.project_id, n)?,
+        None => None,
+    };
+    Ok(TriggerDto {
+        id: t.id,
+        name: t.name,
+        schedule: t.schedule,
+        description: t.description,
+        acceptance: t.acceptance,
+        enabled: t.enabled,
+        next_run_ms: t.next_run_ms,
+        skipped_ms: t.skipped_ms,
+        last,
+    })
+}
+
+pub fn trigger_list(eng: &TicketEngine, project: &str) -> Result<TriggersDto> {
+    let time_zone = eng.host().time_zone().iana_name().map(String::from);
+    eng.with_db(|db| {
+        let cfg = config::load(db, project)?;
+        let triggers = db
+            .triggers(project)?
+            .into_iter()
+            .map(|t| trigger_dto(db, t))
+            .collect::<Result<_>>()?;
+        Ok(TriggersDto {
+            triggers,
+            time_zone,
+            unattended: cfg.permission_mode == PermissionMode::BypassPermissions
+                && cfg.reviewer_enabled
+                && cfg.reviewer_auto_merge,
+            auto_start: cfg.auto_start,
+        })
+    })
+}
+
+pub fn trigger_create(
+    eng: &TicketEngine,
+    project: &str,
+    input: TriggerInput,
+) -> Result<TriggerDto> {
+    let t = eng.trigger_create(project, input)?;
+    eng.with_db(|db| trigger_dto(db, t))
+}
+
+pub fn trigger_update(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    input: TriggerInput,
+) -> Result<TriggerDto> {
+    let t = eng.trigger_update(project, id, input)?;
+    eng.with_db(|db| trigger_dto(db, t))
+}
+
+pub fn trigger_delete(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    eng.trigger_delete(project, id)
+}
+
+pub fn trigger_run_now(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    eng.trigger_run_now(project, id).map(drop)
+}
+
+/// When a schedule saved now would first be due, or why it cannot be.
+pub fn trigger_preview(eng: &TicketEngine, schedule: &Schedule) -> Result<u64> {
+    let tz = eng.host().time_zone();
+    next_due(schedule, None, eng.host().now_ms(), &tz)
 }
 
 /// A chat tab's board action waiting for the owner's Allow (`board-confirms`).

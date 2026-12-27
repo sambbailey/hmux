@@ -25,7 +25,7 @@ fn checked(mut i: TriggerInput) -> Result<TriggerInput> {
 
 fn load(db: &Db, project: &str, id: u32) -> Result<Trigger> {
     db.trigger(project, id)?
-        .ok_or_else(|| anyhow!("no schedule {id}"))
+        .ok_or_else(|| anyhow!("no such schedule"))
 }
 
 /// The schedule's name and today's date: "Nightly QA · 27 Dec".
