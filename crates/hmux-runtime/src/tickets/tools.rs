@@ -1068,17 +1068,22 @@ impl TicketEngine {
         })
     }
 
-    fn is_scheduled(&self, run: &Run) -> bool {
-        self.with_db(|db| db.ticket(&run.project_id, run.ticket_id))
-            .ok()
-            .flatten()
-            .is_some_and(|t| machine::scheduled(&t))
+    fn is_scheduled(&self, run: &Run) -> anyhow::Result<bool> {
+        let t = self.with_db(|db| db.ticket(&run.project_id, run.ticket_id))?;
+        Ok(t.is_some_and(|t| machine::scheduled(&t)))
     }
 
     /// End a scheduled ticket that found nothing to change. Its worktree and
     /// branch are deleted, so any doubt about work left in them refuses.
     fn tool_nothing_to_do(&self, run: &Run, reason: &str) -> Result<String, String> {
-        if !self.is_scheduled(run) {
+        let scheduled = self.is_scheduled(run).map_err(|e| {
+            eventlog::log(format!(
+                "nothing to do lookup {} failed: {e:#}",
+                run.agent_id
+            ));
+            "internal error".to_string()
+        })?;
+        if !scheduled {
             return Err("Only a scheduled ticket can end with nothing to do.".into());
         }
         let reason = reason.trim();
@@ -1086,8 +1091,16 @@ impl TicketEngine {
             return Err("Say what you checked and why nothing needs changing.".into());
         }
         let dir = &run.worktree_path;
-        let ahead = git::commits_past(dir, &run.base_sha)
-            .map_err(|e| format!("cannot read the branch: {e:#}"))?;
+        // Without its `.git` file, git would answer for a parent repo.
+        if !git::is_worktree_root(dir) {
+            return Err(
+                "This folder is no longer the ticket's worktree, so it can't be checked for work."
+                    .into(),
+            );
+        }
+        let unreadable = |e| format!("Cannot read your ticket's branch: {e:#}");
+        git::rev(dir, &format!("refs/heads/{}", run.branch)).map_err(unreadable)?;
+        let ahead = git::commits_past(dir, &run.base_sha).map_err(unreadable)?;
         // HEAD may have been moved off the ticket's branch, which goes too.
         if ahead > 0 || !git::contains(dir, &run.base_sha, &run.branch) {
             return Err("Your branch has commits: call ticket_submit_for_review.".into());
@@ -1347,7 +1360,7 @@ impl TicketTools for TicketEngine {
     }
 
     fn is_scheduled_agent(&self, agent_id: &str) -> bool {
-        matches!(self.with_db(|db| db.run_by_agent(agent_id)), Ok(Some(r)) if self.is_scheduled(&r))
+        matches!(self.with_db(|db| db.run_by_agent(agent_id)), Ok(Some(r)) if self.is_scheduled(&r).unwrap_or(false))
     }
 
     fn is_epic_lead(&self, agent_id: &str) -> bool {

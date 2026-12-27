@@ -9,6 +9,7 @@ use super::*;
 use crate::tickets::db::Db;
 use crate::tickets::engine::{AgentEvent, TicketEngine};
 use crate::tickets::fake_host::{FakeHost, HostCall};
+use crate::tickets::git;
 use crate::tickets::machine::Input;
 use crate::tickets::{config, CreatedBy, NewTicket, Ticket, TicketState};
 
@@ -2395,6 +2396,96 @@ fn nothing_to_do_is_refused_when_git_cannot_be_read() {
     assert!(nothing_to_do(&e, "r").is_err());
     assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
     assert!(dir.exists());
+}
+
+fn refused_keeping_the_worktree(e: &Env, why: &str) {
+    let err = nothing_to_do(e, "r").unwrap_err();
+    assert!(err.starts_with(why), "{err}");
+    assert_eq!(ticket(e, 1).state, TicketState::InProgress);
+    assert!(e
+        .eng
+        .detail(P, 1)
+        .unwrap()
+        .run
+        .unwrap()
+        .worktree_path
+        .exists());
+}
+
+#[test]
+fn nothing_to_do_counts_submodule_changes_that_git_config_hides() {
+    let Some(e) = scheduled_env(json!({})) else {
+        return;
+    };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    let dir = run.worktree_path;
+    // A gitlink in the base, so the branch has no commits of its own.
+    let sub = dir.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    run_git(&sub, &["init", "-q"]);
+    std::fs::write(sub.join("s.txt"), "s\n").unwrap();
+    run_git(&sub, &["add", "."]);
+    run_git(&sub, &["commit", "-q", "-m", "s"]);
+    run_git(&dir, &["add", "sub"]);
+    run_git(&dir, &["commit", "-q", "-m", "gitlink"]);
+    let base = git::rev(&dir, "HEAD").unwrap();
+    e.eng
+        .with_db(|db| db.exec(&format!("UPDATE ticket_runs SET base_sha = '{base}'")));
+    run_git(e._repo.path(), &["config", "diff.ignoreSubmodules", "all"]);
+    std::fs::write(sub.join("s.txt"), "changed\n").unwrap();
+    refused_keeping_the_worktree(&e, "You have uncommitted changes");
+}
+
+#[test]
+fn nothing_to_do_is_refused_when_the_folder_belongs_to_a_parent_repo() {
+    let Some(e) = scheduled_env(json!({})) else {
+        return;
+    };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    // A parent repo around the worktree, holding the same branch and base.
+    let parent = run.worktree_path.parent().unwrap();
+    run_git(parent, &["init", "-q"]);
+    let repo = e._repo.path().canonicalize().unwrap();
+    run_git(
+        parent,
+        &[
+            "fetch",
+            "-q",
+            repo.to_str().unwrap(),
+            &format!("{0}:{0}", run.branch),
+        ],
+    );
+    run_git(parent, &["checkout", "-q", &run.branch]);
+    std::fs::write(
+        parent.join(".git/info/exclude"),
+        format!(
+            "{}/\n",
+            run.worktree_path.file_name().unwrap().to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    std::fs::remove_file(run.worktree_path.join(".git")).unwrap();
+    refused_keeping_the_worktree(&e, "This folder is no longer the ticket's worktree");
+}
+
+#[test]
+fn nothing_to_do_says_when_the_branch_cannot_be_read() {
+    let Some(e) = scheduled_env(json!({})) else {
+        return;
+    };
+    e.eng
+        .with_db(|db| db.exec("UPDATE ticket_runs SET branch = 'gone'"));
+    refused_keeping_the_worktree(&e, "Cannot read your ticket's branch");
+}
+
+#[test]
+fn nothing_to_do_reports_a_database_error_as_internal() {
+    let Some(e) = scheduled_env(json!({})) else {
+        return;
+    };
+    e.eng
+        .with_db(|db| db.exec("UPDATE tickets SET state = 'nonsense'"));
+    assert_eq!(nothing_to_do(&e, "r").unwrap_err(), "internal error");
 }
 
 #[test]

@@ -209,6 +209,38 @@ fn removed_workspace_creates_nothing() {
 }
 
 #[test]
+fn zone_change_leaves_a_removed_workspace_alone() {
+    let Some(e) = board(json!({})) else { return };
+    let tr = add(&e, daily("02:00"));
+    tick_at(&e, utc(27, 11));
+    *e.host.project_dir.lock().unwrap() = None;
+    *e.host.zone.lock().unwrap() = TimeZone::get("America/New_York").unwrap();
+    let calls = e.host.calls();
+    tick_at(&e, utc(27, 12));
+    assert_eq!(get(&e, tr.id), tr);
+    assert_eq!(e.host.calls(), calls);
+}
+
+#[test]
+fn one_failing_schedule_does_not_stop_the_others() {
+    let Some(e) = board(json!({})) else { return };
+    let mut i = hours(6);
+    i.name = "Broken".into();
+    let broken = add(&e, i);
+    let fine = add(&e, hours(6));
+    e.eng.with_db(|db| {
+        db.exec(
+            "CREATE TRIGGER no_broken BEFORE INSERT ON tickets WHEN NEW.title LIKE 'Broken%' \
+             BEGIN SELECT RAISE(ABORT, 'broken'); END",
+        )
+    });
+    tick_at(&e, utc(27, 17));
+    assert_eq!(tickets(&e).len(), 1);
+    assert_eq!(tickets(&e)[0].created_by, CreatedBy::Trigger(fine.id));
+    assert_eq!(get(&e, broken.id), broken);
+}
+
+#[test]
 fn run_now_refuses_while_open() {
     let Some(e) = board(json!({})) else { return };
     let tr = add(&e, hours(6));

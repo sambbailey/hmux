@@ -522,6 +522,12 @@ impl Db {
         Ok(())
     }
 
+    /// Test hook: break the database to provoke errors.
+    #[cfg(test)]
+    pub(super) fn exec(&self, sql: &str) {
+        self.conn.execute_batch(sql).unwrap();
+    }
+
     pub fn create_ticket(&mut self, project: &str, t: NewTicket, now_ms: u64) -> Result<Ticket> {
         let tx = self.conn.transaction()?;
         let ticket = insert_ticket(&tx, project, t, now_ms)?;
@@ -1131,7 +1137,7 @@ impl Db {
         self.read_triggers("", [])
     }
 
-    /// An unreadable row is left out, so it cannot stop the other schedules.
+    /// An unreadable or invalid row is left out, so it cannot stop the other schedules.
     fn read_triggers(&self, filter: &str, p: impl rusqlite::Params) -> Result<Vec<Trigger>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {TRIGGER_COLS} FROM triggers {filter} ORDER BY id"
@@ -1139,10 +1145,14 @@ impl Db {
         let rows = stmt.query_map(p, |r| Ok((r.get::<_, u32>(0)?, row_trigger(r))))?;
         let mut out = Vec::new();
         for row in rows {
-            match row? {
-                (_, Ok(t)) => out.push(t),
+            let (id, row) = row?;
+            match row
+                .map_err(anyhow::Error::from)
+                .and_then(|t| t.schedule.validate().map(|()| t))
+            {
+                Ok(t) => out.push(t),
                 // Once per row: the schedule tick reads every 2 seconds.
-                (id, Err(e)) => {
+                Err(e) => {
                     if self.bad_triggers.borrow_mut().insert(id) {
                         eventlog::log(format!("schedule {id} is unreadable, skipped: {e}"));
                     }
@@ -2263,5 +2273,19 @@ mod tests {
         let mut db = Db::open(&p).unwrap();
         assert!(db.all_triggers().unwrap().is_empty());
         due_trigger(&mut db);
+    }
+
+    #[test]
+    fn invalid_spec_is_skipped_and_noted_once() {
+        let mut db = Db::open_in_memory().unwrap();
+        let bad = due_trigger(&mut db);
+        let good = due_trigger(&mut db);
+        db.exec(&format!(
+            "UPDATE triggers SET spec = '{{\"every\":\"hours\",\"n\":0}}' WHERE id = {bad}"
+        ));
+        let ids = |v: Vec<Trigger>| v.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(db.all_triggers().unwrap()), vec![good]);
+        assert_eq!(ids(db.triggers("A").unwrap()), vec![good]);
+        assert_eq!(*db.bad_triggers.borrow(), HashSet::from([bad]));
     }
 }

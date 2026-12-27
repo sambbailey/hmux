@@ -36,11 +36,13 @@ fn title(name: &str, now_ms: u64, tz: &TimeZone) -> Result<String> {
 
 /// Move the day schedules that are not due yet to `tz`. Returns the projects
 /// that changed. An overdue one is left to fire; `Hours` has no time of day.
-fn rezone(db: &mut Db, now_ms: u64, tz: &TimeZone) -> Result<Vec<String>> {
+/// Only the workspaces in `live` are touched.
+fn rezone(db: &mut Db, now_ms: u64, tz: &TimeZone, live: &BTreeSet<String>) -> Result<Vec<String>> {
     let mut changed = Vec::new();
     for mut t in db.all_triggers()? {
         let waiting = t.enabled && t.next_run_ms.is_some_and(|n| n > now_ms);
-        if !waiting || !matches!(t.schedule, Schedule::Days { .. }) {
+        let days = matches!(t.schedule, Schedule::Days { .. });
+        if !waiting || !days || !live.contains(&t.project_id) {
             continue;
         }
         let next = match next_due(&t.schedule, None, now_ms, tz) {
@@ -66,7 +68,7 @@ impl TicketEngine {
         let now = self.host().now_ms();
         let mut changed = BTreeSet::new();
         if lock(&self.inner.trigger_zone).as_ref() != Some(&tz) {
-            match self.with_db(|db| rezone(db, now, &tz)) {
+            match self.rezone_live(now, &tz) {
                 Ok(projects) => {
                     changed.extend(projects);
                     *lock(&self.inner.trigger_zone) = Some(tz.clone());
@@ -95,6 +97,20 @@ impl TicketEngine {
         for project in &changed {
             self.after(project);
         }
+    }
+
+    /// `rezone` for the workspaces that are there and trusted. The host is
+    /// asked between the two database locks, never under one.
+    fn rezone_live(&self, now_ms: u64, tz: &TimeZone) -> Result<Vec<String>> {
+        let live: BTreeSet<String> = self
+            .with_db(|db| db.all_triggers())?
+            .into_iter()
+            .map(|t| t.project_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|p| self.host().project_dir(p).is_some())
+            .collect();
+        self.with_db(|db| rezone(db, now_ms, tz, &live))
     }
 
     /// Read and fire under one lock, so an edit made since the tick listed the

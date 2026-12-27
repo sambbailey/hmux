@@ -103,12 +103,28 @@ pub fn is_dirty(dir: &Path) -> bool {
         .unwrap_or(true)
 }
 
-/// `is_dirty`, but untracked files count even when `status.showUntrackedFiles`
-/// hides them. Also true when git cannot be read.
+/// `is_dirty`, but untracked files and submodule changes count even when git
+/// config hides them. Also true when git cannot be read.
 pub fn has_uncommitted(dir: &Path) -> bool {
-    git(dir, &["status", "--porcelain", "--untracked-files=normal"])
-        .map(|s| !s.is_empty())
-        .unwrap_or(true)
+    let args = [
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+    ];
+    git(dir, &args).map(|s| !s.is_empty()).unwrap_or(true)
+}
+
+/// True when `dir` is the root of its own working tree, not merely a folder
+/// inside another repo's.
+pub fn is_worktree_root(dir: &Path) -> bool {
+    let Ok(top) = git(dir, &["rev-parse", "--show-toplevel"]) else {
+        return false;
+    };
+    matches!(
+        (std::fs::canonicalize(top), std::fs::canonicalize(dir)),
+        (Ok(a), Ok(b)) if a == b
+    )
 }
 
 /// Commits reachable from `HEAD` but not from `base`.
