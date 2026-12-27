@@ -170,6 +170,10 @@ pub struct Settings {
     /// `tmux attach` tabs.
     #[serde(skip_serializing_if = "is_true")]
     pub native_terminal: bool,
+    /// Hold off the Mac's idle sleep while local agents work. Not in the
+    /// Settings window: turn it off in settings.json and restart hmux.
+    #[serde(skip_serializing_if = "is_true")]
+    pub keep_awake: bool,
     /// Model alias (`opus`/`sonnet`/`haiku`, see [`crate::models`]) new
     /// Claude agents start with (`--model <alias>`); `None` = Claude Code's
     /// own default. A `--model` in `claude_args` wins.
@@ -238,6 +242,7 @@ impl Default for Settings {
             hmux_statusline: false,
             hmux_skill: false,
             native_terminal: true,
+            keep_awake: true,
             default_model: None,
             usage_meter: true,
             usage_background: true,
@@ -951,6 +956,18 @@ mod tests {
     }
 
     #[test]
+    fn keep_awake_is_on_unless_the_file_turns_it_off() {
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.keep_awake);
+        assert!(!serde_json::to_string(&s).unwrap().contains("keepAwake"));
+        let off: Settings = serde_json::from_str(r#"{"keepAwake": false}"#).unwrap();
+        assert!(!off.keep_awake);
+        assert!(serde_json::to_string(&off)
+            .unwrap()
+            .contains(r#""keepAwake":false"#));
+    }
+
+    #[test]
     fn invalid_fields_reset_individually_on_load() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
@@ -978,6 +995,7 @@ mod tests {
             hmux_statusline: true,
             hmux_skill: true,
             native_terminal: false,
+            keep_awake: false,
             default_model: Some("sonnet".into()),
             usage_meter: false,
             usage_background: false,
