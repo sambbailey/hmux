@@ -42,7 +42,41 @@ From `/usr/bin/log show --info --debug` (plain `log` is a zsh builtin), 2026-12-
 
 So Force Quit on an app an agent opened also ends processes macOS groups with it, including the tmux server and every agent.
 
-Not proven: why macOS put tmux in Chrome's list. Chrome checked in with its own coalition (261503), so the link is probably that it was opened from inside the tmux server's process tree. Test this before choosing a fix.
+How tmux got into Chrome's list (group ids are macOS coalitions; tmux and everything run in its panes were in 221046, the GUI Chrome in 261503):
+
+- `18:58:07.370` an agent's headless Chrome, run directly from `/Applications/Google Chrome.app/Contents/MacOS/`, checked in with coalition 221046.
+- `18:58:10.204` the GUI Chrome quit but left helper processes (crashpad, Helper), so loginwindow kept its icon in the Dock.
+- `18:58:10.212`-`.217` loginwindow queried coalition 221046 for the GUI Chrome and listed its pids, 53608 included.
+- `18:58:12.200` Force Quit was chosen on that leftover icon.
+
+What linked the two is unknown. The headless Chrome was the first suspect, but the real Chrome test below did not confirm it.
+
+### Reproduction attempt, 2026-12-27 19:04-19:08Z: link not reproduced
+Dummy app opened from two throwaway tmux servers, one started by an app that then quit, one by launchd. Read from `lsappinfo list` and loginwindow's log:
+
+- Opening the app from tmux: no link.
+- Also running its binary directly inside tmux: no link.
+- Same, with the app leaving a helper behind when it quits: icon stays in the Dock as Chrome's did, but tmux is not in its list.
+- No Force Quit of a dummy was seen in the Dock log.
+
+### Force Quit kills a tmux in the app's coalition: reproduced, 2026-12-27 19:11:41Z
+A test app that started a tmux server the way hmux does was left open and Force Quit from the Dock. Dock listed `coalition pids to consider killing:[, 81247, 81250, 81251, 81252]` (81250 was the tmux server) and sent each SIGTERM (`hard=NO`). The server was gone, its socket file left behind, as in the incident.
+
+What this means for Force Quit on hmux itself (not tried on prod):
+
+- If the running hmux started the tmux server, the server is in hmux's coalition, as in this test, and should die. `lsappinfo list` shows this is the case since 18:58:14Z.
+- If hmux was reopened after the server started, the outcome is unclear. macOS then shows the old coalition as "related" (`relatedCoalitionIDs`); reproduced with the test app. But Force Quit on `hmux QA` at 17:51:02Z did not list its older tmux server (30033), which survived.
+
+### Real Chrome, 2026-12-27 19:16-19:18Z: link not reproduced
+Chrome with a temporary profile was opened from a throwaway tmux whose host app had quit, headless Chrome was run in that tmux, then the GUI Chrome was quit normally. loginwindow never listed the tmux server:
+
+- headless Chrome that finishes by itself: no link.
+- headless Chrome with remote debugging, killed as the agent's script did, then a second run: no link. (The host app had also been reopened by then.)
+
+So headless Chrome in the same tmux is not enough to cause the link. A separate headless browser for agents is not a proven fix, and neither is starting tmux from launchd for the Chrome route.
+
+### Next time
+Since `3a1c074` hmux saves the Force Quit, the whole kill list and the signal to the server in events.log when the server dies while hmux runs (`system log:` lines). That should name the app; it may not explain the link.
 
 ## Not yet checked / ideas for the next agent
 - A shell or tool outside Claude transcripts (owner terminal, Xcode, scripts) running `tmux kill-server` with `$TMUX` pointing at hmux's socket: inside any hmux pane, plain `tmux kill-server` targets the hmux server.
