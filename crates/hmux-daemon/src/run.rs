@@ -135,6 +135,7 @@ pub fn start(o: &Options) -> Result<Running> {
     usage_poller::start(host.clone(), poller);
     teams_runtime::start(host.clone());
     subagents_runtime::start(host.clone());
+    hmux_runtime::heat::start(host.clone());
     boot::start_session_watch(host.clone());
 
     let addr: SocketAddr = ([127, 0, 0, 1], o.port).into();

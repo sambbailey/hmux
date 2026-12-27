@@ -95,6 +95,15 @@ pub fn subagent_transcript(
     )
 }
 
+/// What each working subagent of this lead did last, and how long ago it was heard from.
+#[tauri::command]
+pub fn agent_activity(
+    app: AppHandle,
+    agent_id: String,
+) -> CmdResult<Vec<hmux_runtime::heat::ActivityRow>> {
+    api::agent_activity(&TauriHost(app), api::AgentActivityArgs { agent_id })
+}
+
 /// Run blocking git work off the async runtime's threads.
 async fn git_blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,

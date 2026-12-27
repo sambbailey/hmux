@@ -233,6 +233,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     usage_poller::start(TauriHost(app.handle().clone()), poller);
     teams_runtime::start(TauriHost(app.handle().clone()));
     subagents_runtime::start(TauriHost(app.handle().clone()));
+    hmux_runtime::heat::start(TauriHost(app.handle().clone()));
     boot::start_session_watch(TauriHost(app.handle().clone()));
     keep_awake::start(app.handle().clone());
 
@@ -396,6 +397,7 @@ pub fn run() {
             ticket_cmds::board_confirm_respond,
             commands::focus_teammate,
             commands::subagent_transcript,
+            commands::agent_activity,
             commands::prefill_lead,
             commands::acp_prompt,
             commands::acp_cancel,

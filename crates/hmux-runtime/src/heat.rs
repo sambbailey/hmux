@@ -10,7 +10,9 @@ use hmux_core::store::AgentKind;
 use serde::Serialize;
 
 use crate::acp_runtime::AcpRuntime;
-use crate::app_state::{lock, CoreState};
+use crate::app_state::{lock, now_ms, CoreState};
+use crate::host::Host;
+use crate::subagent_transcript::Block;
 
 /// How often to look.
 pub const TICK: Duration = Duration::from_secs(2);
@@ -60,6 +62,148 @@ pub fn silences(
     now_ms: u64,
 ) -> HashMap<HeatKey, u64> {
     silences_with(state, &|id| acp?.silent_ms(id), projects, now_ms)
+}
+
+/// One agent's (or terminal subagent's) heat, as the UI gets it. It carries how
+/// long the silence is, not since when: a remote's clock may differ.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeatDto {
+    pub agent_id: String,
+    pub sub: Option<String>,
+    /// None: no longer working.
+    pub heat: Option<Heat>,
+    pub silent_ms: u64,
+}
+
+impl HeatDto {
+    fn new(key: &HeatKey, silent_ms: Option<u64>) -> HeatDto {
+        HeatDto {
+            agent_id: key.agent_id.clone(),
+            sub: key.sub.clone(),
+            heat: silent_ms.map(heat_of),
+            silent_ms: silent_ms.unwrap_or(0),
+        }
+    }
+}
+
+/// Every heat as of the last look.
+pub fn current(state: &CoreState) -> Vec<HeatDto> {
+    lock(&state.heats)
+        .iter()
+        .map(|(k, ms)| HeatDto::new(k, Some(*ms)))
+        .collect()
+}
+
+/// What the UI must hear when the silences go from `was` to `now`.
+fn changes(was: &HashMap<HeatKey, u64>, now: &HashMap<HeatKey, u64>) -> Vec<HeatDto> {
+    let changed = now
+        .iter()
+        .filter(|(k, ms)| was.get(k).map(|w| heat_of(*w)) != Some(heat_of(**ms)))
+        .map(|(k, ms)| HeatDto::new(k, Some(*ms)));
+    let ended = was
+        .keys()
+        .filter(|k| !now.contains_key(k))
+        .map(|k| HeatDto::new(k, None));
+    changed.chain(ended).collect()
+}
+
+/// Look every [`TICK`] on a background thread; `agent-heat` tells each change.
+pub fn start<H: Host>(host: H) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(TICK);
+        let state = host.state();
+        let projects = crate::claude_skill_setup::real_claude_dir()
+            .map(|d| d.join("projects"))
+            .unwrap_or_default();
+        let now = silences(state, state.acp.get(), &projects, now_ms());
+        let was = std::mem::replace(&mut *lock(&state.heats), now.clone());
+        for e in changes(&was, &now) {
+            match serde_json::to_value(e) {
+                Ok(v) => host.emit("agent-heat", v),
+                Err(e) => crate::eventlog::log(format!("emit agent-heat failed: {e}")),
+            }
+        }
+    });
+}
+
+/// One working plain subagent of a lead, for the list its burners open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityRow {
+    pub id: String,
+    pub silent_ms: u64,
+    pub last_action: Option<String>,
+}
+
+/// The working plain subagents of `lead`. Only reads: nothing is resumed.
+pub fn activity(state: &CoreState, acp: Option<&AcpRuntime>, lead: &str) -> Vec<ActivityRow> {
+    activity_with(state, &|id| acp?.last_action(id), lead)
+}
+
+fn activity_with(
+    state: &CoreState,
+    acp_action: &dyn Fn(&str) -> Option<String>,
+    lead: &str,
+) -> Vec<ActivityRow> {
+    let heats = lock(&state.heats).clone();
+    let children: Vec<String> = lock(&state.store)
+        .workspaces
+        .iter()
+        .flat_map(|w| w.agents.iter())
+        .filter(|a| {
+            a.acp
+                .as_ref()
+                .is_some_and(|i| i.parent_id.as_deref() == Some(lead) && !i.teammate)
+        })
+        .map(|a| a.id.0.clone())
+        .collect();
+    let mut rows: Vec<ActivityRow> = lock(&state.subagents)
+        .get(lead)
+        .map(|l| l.all.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| {
+            let key = HeatKey {
+                agent_id: lead.to_string(),
+                sub: Some(s.id.clone()),
+            };
+            Some(ActivityRow {
+                id: s.id.clone(),
+                silent_ms: *heats.get(&key)?,
+                last_action: s.last_tool.clone(),
+            })
+        })
+        .collect();
+    rows.extend(children.into_iter().filter_map(|id| {
+        Some(ActivityRow {
+            silent_ms: *heats.get(&HeatKey::agent(&id))?,
+            last_action: acp_action(&id),
+            id,
+        })
+    }));
+    rows
+}
+
+/// The newest tool call ("Bash cargo test") or "Thinking".
+pub(crate) fn last_action_of<'a>(
+    blocks: impl DoubleEndedIterator<Item = &'a Block>,
+) -> Option<String> {
+    const ARG_CAP: usize = 120;
+    blocks.rev().find_map(|b| match b {
+        Block::Thinking { .. } => Some("Thinking".to_string()),
+        Block::ToolUse { name, arg, .. } => {
+            let arg: String = arg
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(ARG_CAP)
+                .collect();
+            Some(format!("{name} {arg}").trim_end().to_string())
+        }
+        _ => None,
+    })
 }
 
 /// One agent, copied out so that no lock is held while files are read.
@@ -379,6 +523,89 @@ mod tests {
         let id = w.agent(AgentKind::Claude, Status::Idle, 60 * MIN);
         w.subs(&id, vec![sub("x", 20 * S, true)]);
         assert_eq!(w.look(&[])[&of(&id)], 20 * S);
+    }
+
+    #[test]
+    fn one_event_per_change() {
+        let mut was = HashMap::new();
+        let mut sent = Vec::new();
+        for ms in [1, 3, 16, 18, 181].map(|s| s * S) {
+            let next = HashMap::from([(of_sub("a", "x"), ms)]);
+            sent.extend(changes(&was, &next));
+            was = next;
+        }
+        sent.extend(changes(&was, &HashMap::new()));
+        let heats: Vec<_> = sent.iter().map(|e| (e.heat, e.silent_ms)).collect();
+        assert_eq!(
+            heats,
+            [
+                (Some(Heat::Active), S),
+                (Some(Heat::Slow), 16 * S),
+                (Some(Heat::Quiet), 181 * S),
+                (None, 0)
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&sent[1]).unwrap(),
+            serde_json::json!({"agentId": "a", "sub": "x", "heat": "slow", "silentMs": 16_000})
+        );
+    }
+
+    #[test]
+    fn activity_rows_name_the_last_action() {
+        let w = world();
+        let term = w.agent(AgentKind::Claude, Status::Running, 60 * MIN);
+        let bash = Subagent {
+            last_tool: Some("Bash".into()),
+            ..sub("x", 2 * S, true)
+        };
+        w.subs(&term, vec![bash]);
+        let chat = w.agent(AgentKind::Acp, Status::Running, 60 * MIN);
+        let (c, mate) = (w.child_of(&chat, 30 * MIN), w.child_of(&chat, 30 * MIN));
+        lock(&w.core.store)
+            .agent_mut(&AgentId(mate.clone()))
+            .unwrap()
+            .acp
+            .as_mut()
+            .unwrap()
+            .teammate = true;
+        *lock(&w.core.heats) = w.look(&[(&c, 4 * S), (&mate, S)]);
+        let did = |_: &str| Some("Read a.rs".to_string());
+        let row = |id: &str, silent_ms, act: &str| ActivityRow {
+            id: id.into(),
+            silent_ms,
+            last_action: Some(act.into()),
+        };
+        assert_eq!(
+            activity_with(&w.core, &did, &term),
+            [row("x", 2 * S, "Bash")]
+        );
+        assert_eq!(
+            activity_with(&w.core, &did, &chat),
+            [row(&c, 4 * S, "Read a.rs")],
+            "a teammate has its own tab"
+        );
+        assert!(activity_with(&w.core, &did, "gone").is_empty());
+    }
+
+    #[test]
+    fn the_last_action_is_the_newest_tool_or_thinking() {
+        let tool = Block::ToolUse {
+            id: "1".into(),
+            name: "Bash".into(),
+            arg: "cargo test\n--all".into(),
+            ts_ms: None,
+        };
+        let text = |t: &str| Block::Text { text: t.into() };
+        let think = Block::Thinking { text: "hm".into() };
+        let last = |b: &[Block]| last_action_of(b.iter());
+        assert_eq!(last(&[]), None);
+        assert_eq!(last(&[text("hi")]), None);
+        assert_eq!(
+            last(&[think.clone(), tool.clone(), text("ok")]).as_deref(),
+            Some("Bash cargo test")
+        );
+        assert_eq!(last(&[tool, think]).as_deref(), Some("Thinking"));
     }
 
     #[test]

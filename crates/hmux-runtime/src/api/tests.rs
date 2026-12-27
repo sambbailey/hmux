@@ -99,6 +99,24 @@ fn dispatch_bad_args_is_invalid() {
 }
 
 #[test]
+fn get_state_carries_heats() {
+    let h = host();
+    let state = |h: &TestHost| dispatch(h, "get_state", json!({})).unwrap();
+    assert_eq!(state(&h).get("heats"), None);
+    let key = crate::heat::HeatKey {
+        agent_id: "a1".into(),
+        sub: None,
+    };
+    h.state.heats.lock().unwrap().insert(key, 200_000);
+    assert_eq!(
+        state(&h)["heats"],
+        json!([{"agentId": "a1", "sub": null, "heat": "quiet", "silentMs": 200_000}])
+    );
+    let rows = dispatch(&h, "agent_activity", json!({"agentId": "gone"})).unwrap();
+    assert_eq!(rows, json!([]));
+}
+
+#[test]
 fn dispatch_get_state_matches_the_direct_call() {
     let h = host();
     let via_rpc = dispatch(&h, "get_state", json!({})).unwrap();

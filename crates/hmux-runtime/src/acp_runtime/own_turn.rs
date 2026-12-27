@@ -60,6 +60,13 @@ impl AcpRuntime {
         Some(heard.elapsed().as_millis() as u64)
     }
 
+    /// The newest tool call or thinking in this tab, in a few words.
+    pub fn last_action(&self, agent_id: &str) -> Option<String> {
+        let tabs = self.tabs();
+        let blocks = tabs.get(agent_id)?.conv.blocks_from(0);
+        crate::heat::last_action_of(blocks.iter().map(|b| &b.block))
+    }
+
     /// Whether the tab itself is working on a turn. Its status says Running for
     /// more: background commands, and subagents that work while it rests. Nor
     /// does a turn count that only waits for a subagent, which has its own tab.
