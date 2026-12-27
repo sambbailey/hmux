@@ -21,24 +21,42 @@ fine.
 3. Build and install:
 
    ```bash
-   scripts/build-qa.sh
+   HMUX_QA_BUILD=one scripts/build-qa.sh
    scripts/qa-server.sh install
    scripts/qa-server.sh status
    ```
 
 4. `status` should say the server is not installed. It may list QA agents left
-   from earlier QA runs. The server will pick those up. That is fine.
+   from earlier QA runs. "Start clean" below ends them.
 
 For every check, run `scripts/qa-server.sh status` before and after, and keep
 both outputs. `sw_vers -productVersion` gives the macOS version and
 `git rev-parse --short HEAD` the commit.
+
+In every `status`, check the `binary:` path: it must be in
+`~/Applications/hmux QA.app`. There are two copies of hmux QA (that one and the
+one in `target/`), and macOS may open either. If `status` says **WRONG COPY**,
+that run does not count.
+
+## Start clean
+
+Do this where a check says so. It stops an agent left by an earlier run from
+passing the check. **It ends every hmux QA tab, and whatever runs in it.** Your
+normal hmux and hmux Dev are not touched.
+
+1. Quit hmux QA.
+2. `scripts/qa-server.sh remove`
+3. `tmux -L hmux-qa kill-server` ("no server running" is fine).
+4. `scripts/qa-server.sh status`. Under `tmux` it must say `no server`.
+
+In later `status` outputs, tmux must be **LATER than the server**.
 
 In hmux QA, **+** in the title bar makes a new tab: **Terminal** is a shell
 agent, **Claude** is a Claude agent.
 
 ## Check 1: Force Quit
 
-Do it twice: first with `smapp`, then with `plist`.
+Do it twice: first with `smapp`, then with `plist`. **Start clean** before each.
 
 1. `scripts/qa-server.sh open smapp`
 2. Wait for the window to show your workspaces. Add a Terminal tab.
@@ -48,48 +66,59 @@ Do it twice: first with `smapp`, then with `plist`.
 5. In the Dock, Option-right-click **hmux QA** (not hmux) and pick **Force Quit**.
 6. `scripts/qa-server.sh status`.
 7. `scripts/qa-server.sh open smapp` again. The Terminal tab should still work.
-8. Quit hmux QA, then `scripts/qa-server.sh remove`.
-9. Repeat steps 1 to 8 with `plist` in place of `smapp`.
+8. **Start clean**, then repeat steps 1 to 7 with `plist` in place of `smapp`.
 
-Passes when: the server, tmux and the agent keep the same pids across the Force
-Quit.
+Passes when: tmux is later than the server, and the server, tmux and the agent
+keep the same pids across the Force Quit.
 
-Go from `smapp` to `plist` only through `remove`, as written above.
+Go from `smapp` to `plist` only through `remove` (part of **Start clean**).
 
 ## Check 2: a Claude agent under the server
 
 Use the method that passed check 1 (`smapp` if both did). Use it for all later
 checks. `<method>` below means that word.
 
-1. `mkdir -p ~/Documents/hmux-qa-proof && echo hello > ~/Documents/hmux-qa-proof/in.txt`
-2. `scripts/qa-server.sh open <method>`
-3. Add workspace `~/Documents/hmux-qa-proof` (workspace menu > Add workspace…).
-4. New **Claude** tab. Ask: `Read in.txt and write its text in capitals to out.txt.`
-5. Allow what it asks. Write down every macOS prompt and the app name it shows.
+1. **Start clean**.
+2. `mkdir -p ~/Documents/hmux-qa-proof && echo hello > ~/Documents/hmux-qa-proof/in.txt`
+3. `scripts/qa-server.sh open <method>`
+4. Add workspace `~/Documents/hmux-qa-proof` (workspace menu > Add workspace…).
+5. New **Claude** tab. Ask: `Read in.txt and write its text in capitals to out.txt.`
+6. Allow what it asks. Write down every macOS prompt and the app name it shows.
 
 Passes when: the turn finishes without signing in again.
 
 ## Check 3: update in place
 
-1. Keep the Claude tab from check 2. Ask: `Run "sleep 240" with a 10 minute timeout, then write done to three.txt.`
+1. Build the second version first, so the turn does not end while it builds:
+
+   ```bash
+   HMUX_QA_BUILD=two scripts/build-qa.sh
+   ```
+
+2. Keep the Claude tab from check 2. Ask: `Run "sleep 240" with a 10 minute timeout, then write done to three.txt.`
    Allow the command.
-2. While it is still working:
+3. While the sleep runs:
 
    ```bash
    scripts/qa-server.sh status
-   scripts/build-qa.sh
    scripts/qa-server.sh install --in-place
    scripts/qa-server.sh status
    scripts/qa-server.sh restart
    scripts/qa-server.sh status
    ```
 
-   The build takes a few minutes. If the turn may end first, use a longer sleep.
-3. Wait for the turn to end.
+4. Wait for the turn to end.
 
-Passes when: the agent's pids are the same throughout, the turn finishes, and
-the new version is running. In `status`, the `binary:` lines say "OLDER file"
-after the install and "the file on disk" after the restart, with a new server pid.
+Passes when all of these hold:
+
+- `sleep` is listed under the agent in the `status` just before the restart and
+  in the one just after it.
+- The agent's and tmux's pids are the same throughout, and the turn finishes.
+- `build:` says `one` before the restart and `two` after it, with a new server pid.
+- The `binary:` lines say "OLDER file" after the install and "the file on disk"
+  after the restart.
+
+After the restart tmux is **EARLIER than the server**. That is right here.
 
 ## Check 4: log out and in
 
@@ -113,7 +142,7 @@ Passes when: you say it feels the same.
 
 1. Allow notifications for hmux QA if asked (System Settings > Notifications).
 2. In the Claude tab, make sure it asks before running commands. Ask:
-   `Run "sleep 300", then "sleep 300" again, then "touch six.txt".`
+   `Run "sleep 300" with a 10 minute timeout, then the same sleep again, then "touch six.txt".`
    Allow the sleeps. Do not allow "always" for `touch`.
 3. After you allow the second sleep or see it start, close the window (red
    button). The app hides.
@@ -123,8 +152,8 @@ Passes when: you say it feels the same.
 
    ```bash
    D=~/Library/Application\ Support/hmux-qa
-   grep "hook " "$D/events.log" | tail -5
-   grep "banner " "$D/app.log" | tail -5
+   grep "→ needs_you" "$D/events.log" | tail -5
+   grep "banner posted" "$D/app.log" | tail -5
    ```
 
 Passes when: the banner and the Dock badge show within 5 s of the ask.
@@ -135,17 +164,16 @@ Note the answer for each.
 
 | # | Check | How | Expected |
 |---|---|---|---|
-| a | Starting twice keeps the server | With `plist`: open, `status`, quit hmux QA, open again, `status` | Same server pid |
-| b | Switching plist to smapp | Open with `plist`, quit, `open smapp`, `status` | The window shows your workspaces; no plist in `status` |
+| a | Starting twice keeps the server | `remove`. With `plist`: open, `status`, quit hmux QA, open again, `status` | Same server pid |
+| b | Switching plist to smapp | `remove`. Open with `plist`, quit, `scripts/qa-server.sh open smapp`, `status` | The window shows your workspaces; no plist in `status` |
 | c | Banners once | During check 6 | One banner per ask, not two |
-| d | A normal start is refused beside the server | With the server installed, quit hmux QA, then `open --env HMUX_QA_SERVER=off ~/Applications/hmux\ QA.app` | A dialog says "another hmux is using …" or "another hmux is running". OK closes the app. Then open with your method again |
+| d | A normal start is refused beside the server | With the server installed, quit hmux QA, then `scripts/qa-server.sh open off` | A dialog says "another hmux is using …" or "another hmux is running". OK closes the app. Then open with your method again |
 | e | "Could not load workspaces" goes away | Quit hmux QA, `scripts/qa-server.sh restart` and open it at once. If the message never shows, note that | Once the server is up, the workspaces show and the message is gone |
 | f | Switched off in Login Items | With `smapp`: switch hmux QA off in Login Items, quit hmux QA, open it | Write down the exact error. It should say where to switch it on. Then switch it on |
 | g | Server killed | `scripts/qa-server.sh kill-server`, wait 10 s, `status` | New server pid, same agent pids, the window reconnects |
-| h | Updater restart | Only if an update is offered; QA builds normally get none | The new app starts without a refusal dialog |
 
-Also worth doing for (f) with `plist`, and write down what it says (it may be a
-raw `launchctl` message).
+Also worth doing for (f) with `plist` (`remove` first), and write down what it
+says (it may be a raw `launchctl` message).
 
 ## Known gaps while hmux QA is a client
 
@@ -175,7 +203,7 @@ These are planned for stage 2. They are not failures.
 | 4 | | | | | | |
 | 5 | | | | | | |
 | 6 | | | | | | |
-| a to h | | | | | | |
+| a to g | | | | | | |
 
 Login Items name:
 
@@ -192,6 +220,8 @@ Prompts seen (and the app name on each):
 
 1. Quit hmux QA.
 2. `scripts/qa-server.sh remove`. It removes both methods.
-3. `rm -rf ~/Applications/hmux\ QA.app ~/Documents/hmux-qa-proof`
+3. `tmux -L hmux-qa kill-server`. This ends every hmux QA tab. Do not skip it:
+   agents left running would open hmux QA as a normal app when they need you.
+4. `rm -rf ~/Applications/hmux\ QA.app ~/Documents/hmux-qa-proof`
 
-The QA data and the QA tmux server stay.
+The QA data stays.

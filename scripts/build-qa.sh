@@ -10,7 +10,9 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-HMUX_DAEMON_FEATURES=qa scripts/copy-hook.sh
+# HMUX_QA_BUILD, if set, is built into the daemon, which logs it at startup
+# (docs/qa/2026-12-27-hmuxserver-proof.md, check 3).
+HMUX_QA_BUILD="${HMUX_QA_BUILD:-}" HMUX_DAEMON_FEATURES=qa scripts/copy-hook.sh
 "$root/node_modules/.bin/tauri" build --debug --bundles app \
   --features qa --config src-tauri/tauri.qa.conf.json
 

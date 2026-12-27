@@ -16,7 +16,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 if [ "${1:-}" = "--build" ]; then
   shift
-  HMUX_HOOK_PROFILE=release scripts/copy-hook.sh >/dev/null
+  HMUX_DAEMON_FEATURES=qa HMUX_HOOK_PROFILE=release scripts/copy-hook.sh >/dev/null
   node_modules/.bin/tauri build --bundles app --features qa --config src-tauri/tauri.qa.conf.json
 fi
 rounds="${1:-3}"

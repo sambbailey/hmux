@@ -17,8 +17,10 @@ usage() {
 usage: scripts/qa-server.sh <command>
 
   install [--in-place]  copy the built hmux QA.app to ~/Applications
-                        (--in-place: also while the app is open, for the update check)
+                        (--in-place: over the copy, as the updater does, also
+                        while the app is open; for the update check)
   open smapp|plist      open that copy as a client of its server
+  open off              open it as a normal app, for the refused-start check
   status                server, launchd, tmux, agents, app (read only)
   restart               restart the server (launchctl kickstart -k)
   remove                uninstall the server and check that it is gone
@@ -76,8 +78,14 @@ cmd_install() {
     die "hmux QA is running: quit it first (or --in-place for the update check)"
   fi
   mkdir -p "$HOME/Applications"
-  # Copy beside it, then swap, as the updater does: a running server keeps the
-  # old file instead of having its code rewritten under it.
+  if [ "$in_place" = --in-place ]; then
+    # What the updater does (install_in_place in src-tauri/src/updater.rs):
+    # rsync into the same bundle folder, which stays the same folder to macOS.
+    /usr/bin/rsync -a --delete --checksum "$BUILT/" "$APP/"
+    echo "installed in place: $APP"
+    return
+  fi
+  # Copy beside it, then swap.
   staging="$(mktemp -d "$HOME/Applications/.hmux-qa-install.XXXXXX")"
   ditto "$BUILT" "$staging/hmux QA.app"
   if [ -e "$APP" ]; then mv "$APP" "$staging/old.app"; fi
@@ -88,7 +96,7 @@ cmd_install() {
 
 cmd_open() {
   local mode="${1:-}"
-  case "$mode" in smapp | plist) ;; *) die "open needs smapp or plist" ;; esac
+  case "$mode" in smapp | plist | off) ;; *) die "open needs smapp, plist or off" ;; esac
   installed_app
   [ -z "$(app_pids)" ] || die "hmux QA is already running: quit it first"
   clean_env open --env "HMUX_QA_SERVER=$mode" "$APP"
@@ -124,10 +132,50 @@ server_binary() {
   else
     echo "           running an OLDER file: replaced since the server started"
   fi
+  if ! our_copy "$path"; then
+    echo "           WRONG COPY, not the one in ~/Applications: this check does not count"
+  fi
+}
+
+# Whether a program path is in the installed copy. A swapping install leaves
+# the old file reported under its staging folder.
+our_copy() {
+  case "$1" in
+    "$APP"/* | "$HOME/Applications/.hmux-qa-install."*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# When a pid started, as "Sun Dec 27 17:51:00 2026".
+started_at() { LC_ALL=C ps -o lstart= -p "$1" | awk '{ $1 = $1; print }'; }
+
+epoch() { LC_ALL=C date -j -f '%a %b %d %T %Y' "$1" +%s; }
+
+# tmux daemonises, so its parent says nothing: compare the start times. In
+# client mode only the server starts tmux.
+tmux_age() {
+  local server="$1" tmux="$2"
+  if [ -z "$server" ]; then
+    echo "  no running server to compare with"
+  elif [ "$(epoch "$tmux")" -ge "$(epoch "$server")" ]; then
+    echo "  LATER than the server: the server started it"
+  else
+    echo "  EARLIER than the server: this server did not start it. Right after a"
+    echo "  server restart (check 3); in checks 1 and 2 the run does not count."
+  fi
+}
+
+# The build id in the daemon's last startup line (HMUX_QA_BUILD).
+build_id() {
+  case "$1" in
+    *" flavor qa build "*) echo "${1##* flavor qa build }" ;;
+    *"daemon startup "*) echo "none (built without HMUX_QA_BUILD)" ;;
+    *) echo "unknown (no startup line in events.log)" ;;
+  esac
 }
 
 cmd_status() {
-  local pid version pids panes session pane command
+  local pid="" started="" version pids tmux_pid tmux_started panes session pane command
   date '+%Y-%m-%d %H:%M:%S %Z'
   echo "macOS $(sw_vers -productVersion)"
 
@@ -137,7 +185,8 @@ cmd_status() {
     echo "  launchd: loaded, $(service_field state), last exit: $(service_field 'last exit code')"
     if [ -n "$pid" ]; then
       echo "  pid:     $pid"
-      echo "  started: $(ps -o lstart= -p "$pid")"
+      started="$(started_at "$pid")"
+      echo "  started: $started"
       server_binary "$pid"
     fi
   else
@@ -146,6 +195,7 @@ cmd_status() {
   if [ -e "$PLIST" ]; then echo "  plist:   $PLIST"; else echo "  plist:   none in ~/Library/LaunchAgents"; fi
   version="$(grep 'server up, version' "$DATA/app.log" 2>/dev/null | tail -1 || true)"
   echo "  version: ${version:-unknown (no 'server up' line in app.log)}"
+  echo "  build:   $(build_id "$(grep 'daemon startup ' "$DATA/events.log" 2>/dev/null | tail -1 || true)")"
   echo "  mode:    $(cat "$DATA/server-mode" 2>/dev/null || echo 'none remembered')"
 
   echo "app:"
@@ -153,12 +203,16 @@ cmd_status() {
   if [ -n "$pids" ]; then echo "  running, pid $pids"; else echo "  not running"; fi
 
   echo "tmux (socket $TMUX_SOCK):"
-  panes="$(tmux -L "$TMUX_SOCK" list-panes -a -F '#{pid}|#{session_name}|#{pane_pid}|#{pane_current_command}' 2>/dev/null || true)"
-  if [ -z "$panes" ]; then
+  # Asked on its own: a tmux server without sessions has no panes to list.
+  tmux_pid="$(tmux -L "$TMUX_SOCK" display-message -p '#{pid}' 2>/dev/null || true)"
+  if [ -z "$tmux_pid" ]; then
     echo "  no server"
     return
   fi
-  echo "  server pid ${panes%%|*}"
+  tmux_started="$(started_at "$tmux_pid")"
+  echo "  server pid $tmux_pid, started $tmux_started"
+  tmux_age "$started" "$tmux_started"
+  panes="$(tmux -L "$TMUX_SOCK" list-panes -a -F '#{pid}|#{session_name}|#{pane_pid}|#{pane_current_command}' 2>/dev/null || true)"
   echo "agents (session, pane pid, then what runs in it):"
   while IFS='|' read -r _ session pane command; do
     case "$session" in
@@ -199,6 +253,7 @@ cmd_remove() {
   fi
   [ "$result" = 0 ] || die "removal failed: see $DATA/app.log"
   echo "removed. Left alone: the QA data, its tmux server and the app copy."
+  echo "To end the QA tmux server, and every hmux QA tab: tmux -L $TMUX_SOCK kill-server"
   echo "To delete the app copy: rm -rf \"$APP\""
 }
 
