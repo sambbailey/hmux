@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · ⌘J hint on toasts (options)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). */
+:root {
+  --pane-bg: #0a0a0b; --surface: #141417; --hairline: #1c1c20; --border: #232328;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85; --selected: #1a1a1e;
+  --st-needs-you: #f5a524; --st-done: #45c46e;
+  --font-sans: 'Geist Sans', Geist, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, monospace;
+  color-scheme: dark;
+}
+@font-face { font-family: 'Geist Sans'; font-weight: 400; src: url(../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2); }
+@font-face { font-family: 'Geist Sans'; font-weight: 600; src: url(../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-600-normal.woff2); }
+@font-face { font-family: 'Geist Mono'; src: url(../../ui/node_modules/@fontsource/geist-mono/files/geist-mono-latin-400-normal.woff2); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.page { padding: 32px 40px; display: grid; grid-template-columns: 360px 360px; gap: 36px 40px; }
+header { grid-column: 1 / -1; }
+h1 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+p { color: var(--text-3); font-size: 12px; margin: 0 0 12px; min-height: 35px; }
+.frame { border: 1px solid var(--hairline); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px; }
+.toast { width: 320px; display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / 45%); }
+.mark { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--st-done); }
+.needs .mark { background: var(--st-needs-you); }
+.body { flex: 1; min-width: 0; }
+.title, .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title { font-weight: 600; }
+.sub { color: var(--text-2); }
+.x { flex: none; width: 22px; height: 22px; display: grid; place-items: center; color: var(--text-3); }
+.key { flex: none; font: 11px var(--font-mono); color: var(--text-3); }
+.chip { padding: 2px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--selected); color: var(--text-2); }
+.row { display: flex; gap: 8px; align-items: baseline; }
+.row .sub { flex: 1; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header><h1>⌘J hint on agent toasts</h1><p style="min-height:0;margin:0">⌘J opens the newest toast (the bottom one), so only that one shows the key.</p></header>
+</div>
+<script>
+const X = '<span class="x"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></span>';
+const toast = (cls, title, sub, side = '', end = '') => `<div class="toast ${cls}"><span class="mark"></span><div class="body"><div class="title">${title}</div><div class="row"><div class="sub">${sub}</div>${end}</div></div>${side}${X}</div>`;
+const key = '<span class="key">⌘J</span>', chip = '<span class="key chip">⌘J</span>';
+const opts = [
+  ['A · Quiet key (recommended)', 'Plain mono text before the ×, like the hints in ⌘K.', key, ''],
+  ['B · Key chip', 'The same place, in a small bordered chip. Easier to spot, a little louder.', chip, ''],
+  ['C · On the second line', 'At the end of the message line. The title keeps its full width.', '', key],
+  ['D · No hint', 'As today. The shortcut is only in the README.', '', ''],
+];
+document.querySelector('.page').insertAdjacentHTML('beforeend', opts.map(([h, p, side, end]) => `<section><h2>${h}</h2><p>${p}</p><div class="frame">${toast('needs', 'migrations needs you', 'Run the migration on staging?')}${toast('', 'api refactor is done', 'All 42 tests pass, ready for you to review', side, end)}</div></section>`).join(''));
+</script>
+</body>
+</html>

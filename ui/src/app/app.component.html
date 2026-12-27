@@ -360,10 +360,13 @@
          (mouseenter)="toasts.pause(t.id)" (mouseleave)="toasts.resume(t.id)"
          (focusin)="toasts.pause(t.id)" (focusout)="toasts.resume(t.id)">
       <span class="toast-mark" aria-hidden="true"></span>
-      <button type="button" class="toast-body" (click)="openAgentToast(t)">
+      <button type="button" class="toast-body" [attr.aria-keyshortcuts]="$last ? 'Meta+J' : null" (click)="openAgentToast(t)">
         <span class="toast-title">{{ t.title }}</span>
         <span class="toast-sub">{{ t.body }}</span>
       </button>
+      @if ($last) {
+        <span class="toast-key mono" aria-hidden="true" (click)="openAgentToast(t)">⌘J</span>
+      }
       <button type="button" class="toast-close" aria-label="Dismiss" (click)="toasts.read(t); $event.stopPropagation()">
         <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
       </button>
