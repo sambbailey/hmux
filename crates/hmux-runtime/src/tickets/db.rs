@@ -2,6 +2,8 @@
 //! Every state change goes through [`Db::transition`]: one transaction that
 //! also appends `ticket_events` rows.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -13,6 +15,7 @@ use super::{
     CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run, Ticket, TicketKind,
     TicketState,
 };
+use crate::eventlog;
 
 /// Ordered, forward-only. Index + 1 is the schema version.
 const MIGRATIONS: &[&str] = &[
@@ -174,6 +177,8 @@ const TRIGGER_COLS: &str = "id, project_id, name, spec, description, acceptance,
 
 pub struct Db {
     conn: Connection,
+    /// Unreadable schedule rows already logged.
+    bad_triggers: RefCell<HashSet<u32>>,
 }
 
 fn bad(col: &str, v: &str) -> rusqlite::Error {
@@ -483,7 +488,10 @@ impl Db {
 
     fn init(conn: Connection) -> Result<Db> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let mut db = Db { conn };
+        let mut db = Db {
+            conn,
+            bad_triggers: RefCell::default(),
+        };
         db.migrate()?;
         Ok(db)
     }
@@ -732,14 +740,15 @@ impl Db {
         )?)
     }
 
-    /// Hide one ticket from the board, like `archive_done`.
+    /// Hide one Done ticket from the board, like `archive_done`.
     pub fn archive_ticket(&mut self, project: &str, id: u32) -> Result<()> {
         let n = self.conn.execute(
-            "UPDATE tickets SET archived = 1 WHERE project_id = ?1 AND id = ?2",
+            "UPDATE tickets SET archived = 1 \
+             WHERE project_id = ?1 AND id = ?2 AND state = 'done'",
             params![project, id],
         )?;
         if n == 0 {
-            bail!("no ticket T-{id}");
+            bail!("no Done ticket T-{id}");
         }
         Ok(())
     }
@@ -1115,19 +1124,32 @@ impl Db {
 
     /// A workspace's schedules, by id.
     pub fn triggers(&self, project: &str) -> Result<Vec<Trigger>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {TRIGGER_COLS} FROM triggers WHERE project_id = ?1 ORDER BY id"
-        ))?;
-        let rows = stmt.query_map([project], row_trigger)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        self.read_triggers("WHERE project_id = ?1", [project])
     }
 
     pub fn all_triggers(&self) -> Result<Vec<Trigger>> {
-        let mut stmt = self
-            .conn
-            .prepare(&format!("SELECT {TRIGGER_COLS} FROM triggers ORDER BY id"))?;
-        let rows = stmt.query_map([], row_trigger)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        self.read_triggers("", [])
+    }
+
+    /// An unreadable row is left out, so it cannot stop the other schedules.
+    fn read_triggers(&self, filter: &str, p: impl rusqlite::Params) -> Result<Vec<Trigger>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {TRIGGER_COLS} FROM triggers {filter} ORDER BY id"
+        ))?;
+        let rows = stmt.query_map(p, |r| Ok((r.get::<_, u32>(0)?, row_trigger(r))))?;
+        let mut out = Vec::new();
+        for row in rows {
+            match row? {
+                (_, Ok(t)) => out.push(t),
+                // Once per row: the schedule tick reads every 2 seconds.
+                (id, Err(e)) => {
+                    if self.bad_triggers.borrow_mut().insert(id) {
+                        eventlog::log(format!("schedule {id} is unreadable, skipped: {e}"));
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn trigger(&self, project: &str, id: u32) -> Result<Option<Trigger>> {
@@ -2174,6 +2196,47 @@ mod tests {
         assert_eq!(db.run_trigger_now(id, "QA", 200).unwrap(), Fired::Skipped);
         assert_eq!(get_trigger(&db, id), after);
         assert!(db.run_trigger_now(99, "QA", 200).is_err());
+    }
+
+    #[test]
+    fn unreadable_spec_row_is_skipped() {
+        let mut db = Db::open_in_memory().unwrap();
+        let bad = due_trigger(&mut db);
+        let good = due_trigger(&mut db);
+        db.conn
+            .execute("UPDATE triggers SET spec = '{' WHERE id = ?1", [bad])
+            .unwrap();
+        let ids = |v: Vec<Trigger>| v.iter().map(|t| t.id).collect::<Vec<_>>();
+        for _ in 0..2 {
+            assert_eq!(ids(db.triggers("A").unwrap()), vec![good]);
+            assert_eq!(ids(db.all_triggers().unwrap()), vec![good]);
+        }
+    }
+
+    #[test]
+    fn archive_ticket_takes_only_done() {
+        let mut db = Db::open_in_memory().unwrap();
+        let t = db.create_ticket("A", nt("open"), 1).unwrap();
+        assert!(db.archive_ticket("A", t.id).is_err());
+        assert_eq!(db.tickets("A").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn fire_is_one_transaction() {
+        let mut db = Db::open_in_memory().unwrap();
+        let id = due_trigger(&mut db);
+        let before = get_trigger(&db, id);
+        db.conn
+            .execute_batch(
+                "CREATE TRIGGER no_update BEFORE UPDATE ON triggers \
+                 BEGIN SELECT RAISE(ABORT, 'no'); END",
+            )
+            .unwrap();
+        assert!(db.fire_trigger(id, "QA", 150, 700).is_err());
+        assert!(db.tickets("A").unwrap().is_empty());
+        assert!(db.run_trigger_now(id, "QA", 150).is_err());
+        assert!(db.tickets("A").unwrap().is_empty());
+        assert_eq!(get_trigger(&db, id), before);
     }
 
     #[test]

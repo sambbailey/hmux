@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use jiff::tz::TimeZone;
+
 use crate::acp_runtime::subagents::StartPicks;
 use crate::tickets::config::BoardConfig;
 use crate::tickets::confirm::ConfirmRequest;
@@ -74,6 +76,7 @@ pub struct FakeHost {
     calls: Mutex<Vec<HostCall>>,
     next_agent: AtomicU64,
     clock: AtomicU64,
+    pub zone: Mutex<TimeZone>,
     dead: Mutex<HashSet<String>>,
     /// The agents' tmux server died.
     pub tmux_died: std::sync::atomic::AtomicBool,
@@ -103,6 +106,7 @@ impl FakeHost {
             calls: Mutex::new(Vec::new()),
             next_agent: AtomicU64::new(1),
             clock: AtomicU64::new(1_000),
+            zone: Mutex::new(TimeZone::UTC),
             dead: Mutex::new(HashSet::new()),
             tmux_died: Default::default(),
             limited_until: Mutex::new(None),
@@ -119,6 +123,10 @@ impl FakeHost {
 
     pub fn set_chat(&self, agent: &str, lines: Vec<(bool, String)>) {
         self.chats.lock().unwrap().insert(agent.to_string(), lines);
+    }
+
+    pub fn set_now(&self, ms: u64) {
+        self.clock.store(ms, Ordering::SeqCst);
     }
 
     pub fn calls(&self) -> Vec<HostCall> {
@@ -338,5 +346,9 @@ impl TicketHost for FakeHost {
 
     fn now_ms(&self) -> u64 {
         self.clock.fetch_add(1, Ordering::SeqCst)
+    }
+
+    fn time_zone(&self) -> TimeZone {
+        self.zone.lock().unwrap().clone()
     }
 }

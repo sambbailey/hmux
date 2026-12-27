@@ -1,0 +1,269 @@
+//! Engine tests for schedules. A child of `engine_tests`, for its helpers.
+
+use jiff::{civil::date, tz::TimeZone};
+
+use super::*;
+use crate::tickets::trigger::{Schedule, Trigger, TriggerInput};
+
+const HOUR: u64 = 60 * 60 * 1000;
+
+fn utc(day: i8, hour: i8) -> u64 {
+    let z = TimeZone::UTC
+        .to_zoned_datetime(date(2026, 12, day).at(hour, 0, 0, 0))
+        .unwrap();
+    u64::try_from(z.timestamp().as_millisecond()).unwrap()
+}
+
+/// A board at 27 Dec 10:00 UTC.
+fn board(cfg: Value) -> Option<Env> {
+    let e = env(cfg)?;
+    e.host.set_now(utc(27, 10));
+    Some(e)
+}
+
+fn input(schedule: Schedule) -> TriggerInput {
+    TriggerInput {
+        name: "Nightly QA".into(),
+        schedule,
+        description: "run the checks".into(),
+        acceptance: "all green".into(),
+        enabled: true,
+    }
+}
+
+fn hours(n: u32) -> TriggerInput {
+    input(Schedule::Hours { n })
+}
+
+fn daily(at: &str) -> TriggerInput {
+    input(Schedule::Days {
+        days: (1..=7).collect(),
+        at: at.into(),
+    })
+}
+
+fn add(e: &Env, i: TriggerInput) -> Trigger {
+    e.eng.trigger_create(P, i).unwrap()
+}
+
+fn get(e: &Env, id: u32) -> Trigger {
+    e.eng.with_db(|db| db.trigger(P, id)).unwrap().unwrap()
+}
+
+fn tickets(e: &Env) -> Vec<Ticket> {
+    e.eng.with_db(|db| db.tickets(P)).unwrap()
+}
+
+fn tick_at(e: &Env, ms: u64) {
+    e.host.set_now(ms);
+    e.eng.trigger_tick();
+    e.eng.idle();
+}
+
+#[test]
+fn due_schedule_creates_and_starts_a_ticket() {
+    let Some(e) = board(json!({})) else { return };
+    let tr = add(&e, hours(6));
+    assert!(e.host.calls().contains(&HostCall::BoardChanged));
+    tick_at(&e, utc(27, 15));
+    assert!(tickets(&e).is_empty(), "not due yet");
+    tick_at(&e, utc(27, 16));
+    let t = state(&e, 1);
+    assert_eq!(t.title, "Nightly QA · 27 Dec");
+    assert_eq!(t.created_by, CreatedBy::Trigger(tr.id));
+    assert_eq!(t.state, TicketState::InProgress);
+    let after = get(&e, tr.id);
+    assert_eq!(after.last_ticket_id, Some(1));
+    // Anchored on the old due time, not on when the tick ran.
+    assert_eq!(after.next_run_ms, Some(utc(27, 22)));
+}
+
+#[test]
+fn long_downtime_creates_one() {
+    let Some(e) = board(json!({})) else { return };
+    let tr = add(&e, hours(6));
+    let late = utc(30, 17);
+    tick_at(&e, late);
+    tick_at(&e, late + 2_000);
+    assert_eq!(tickets(&e).len(), 1);
+    assert_eq!(get(&e, tr.id).next_run_ms, Some(utc(30, 22)));
+}
+
+#[test]
+fn blocked_last_ticket_skips() {
+    let Some(e) = board(json!({})) else { return };
+    let tr = add(&e, hours(6));
+    tick_at(&e, utc(27, 16));
+    e.eng.input(P, 1, Input::OwnerStopped).unwrap();
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    tick_at(&e, utc(27, 22));
+    assert_eq!(tickets(&e).len(), 1);
+    let after = get(&e, tr.id);
+    assert!(after.skipped_ms.is_some_and(|ms| ms >= utc(27, 22)));
+    assert_eq!(after.next_run_ms, Some(utc(28, 4)));
+}
+
+#[test]
+fn off_does_nothing() {
+    let Some(e) = board(json!({})) else { return };
+    let mut i = hours(6);
+    i.enabled = false;
+    let tr = add(&e, i);
+    assert_eq!(tr.next_run_ms, None);
+    tick_at(&e, utc(29, 10));
+    assert!(tickets(&e).is_empty());
+    assert_eq!(get(&e, tr.id), tr);
+}
+
+#[test]
+fn switching_on_does_not_catch_up() {
+    let Some(e) = board(json!({})) else { return };
+    let tr = add(&e, hours(6));
+    let mut i = hours(6);
+    i.enabled = false;
+    let off = e.eng.trigger_update(P, tr.id, i).unwrap();
+    assert_eq!(off.next_run_ms, None);
+    e.host.set_now(utc(29, 10));
+    let on = e.eng.trigger_update(P, tr.id, hours(6)).unwrap();
+    assert!(on.next_run_ms.is_some_and(|n| n >= utc(29, 16)));
+    tick_at(&e, utc(29, 11));
+    assert!(tickets(&e).is_empty());
+}
+
+#[test]
+fn usage_limit_leaves_it_in_backlog() {
+    let Some(e) = board(json!({})) else { return };
+    add(&e, hours(6));
+    *e.host.limited_until.lock().unwrap() = Some(u64::MAX);
+    tick_at(&e, utc(27, 16));
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+}
+
+#[test]
+fn auto_start_off_leaves_it_in_backlog() {
+    let Some(e) = board(json!({"auto_start": false})) else {
+        return;
+    };
+    add(&e, hours(6));
+    tick_at(&e, utc(27, 16));
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+}
+
+#[test]
+fn text_edit_keeps_the_due_time() {
+    let Some(e) = board(json!({})) else { return };
+    let tr = add(&e, hours(6));
+    tick_at(&e, utc(27, 16));
+    e.host.set_now(utc(27, 18));
+    let mut i = hours(6);
+    i.name = "  Weekly  ".into();
+    i.description = "new".into();
+    let after = e.eng.trigger_update(P, tr.id, i).unwrap();
+    assert_eq!(
+        (after.name.as_str(), after.description.as_str()),
+        ("Weekly", "new")
+    );
+    assert_eq!(after.next_run_ms, Some(utc(27, 22)));
+    assert_eq!(after.last_ticket_id, Some(1));
+    assert_eq!(get(&e, tr.id), after);
+}
+
+#[test]
+fn new_schedule_moves_it() {
+    let Some(e) = board(json!({})) else { return };
+    let tr = add(&e, hours(6));
+    let after = e.eng.trigger_update(P, tr.id, hours(2)).unwrap();
+    let next = after.next_run_ms.unwrap();
+    assert!((utc(27, 12)..utc(27, 12) + 60_000).contains(&next));
+}
+
+#[test]
+fn zone_change_moves_future_day_schedules() {
+    let Some(e) = board(json!({})) else { return };
+    let days = add(&e, daily("02:00"));
+    let every = add(&e, hours(48));
+    tick_at(&e, utc(27, 11));
+    assert_eq!(get(&e, days.id).next_run_ms, Some(utc(28, 2)));
+    *e.host.zone.lock().unwrap() = TimeZone::get("America/New_York").unwrap();
+    tick_at(&e, utc(27, 12));
+    assert_eq!(get(&e, days.id).next_run_ms, Some(utc(28, 7)));
+    assert_eq!(get(&e, every.id), every);
+    // Overdue when the zone changes back: it still fires, once.
+    *e.host.zone.lock().unwrap() = TimeZone::UTC;
+    tick_at(&e, utc(28, 8));
+    tick_at(&e, utc(28, 8) + 2_000);
+    assert_eq!(tickets(&e).len(), 1);
+    assert_eq!(get(&e, days.id).next_run_ms, Some(utc(29, 2)));
+}
+
+#[test]
+fn removed_workspace_creates_nothing() {
+    let Some(e) = board(json!({})) else { return };
+    let tr = add(&e, hours(6));
+    *e.host.project_dir.lock().unwrap() = None;
+    let calls = e.host.calls();
+    tick_at(&e, utc(27, 16) + HOUR);
+    assert!(tickets(&e).is_empty());
+    assert_eq!(get(&e, tr.id), tr);
+    assert_eq!(e.host.calls(), calls);
+}
+
+#[test]
+fn run_now_refuses_while_open() {
+    let Some(e) = board(json!({})) else { return };
+    let tr = add(&e, hours(6));
+    let t = e.eng.trigger_run_now(P, tr.id).unwrap();
+    assert_eq!(t.title, "Nightly QA · 27 Dec");
+    assert_eq!(state(&e, t.id).state, TicketState::InProgress);
+    let err = e.eng.trigger_run_now(P, tr.id).unwrap_err();
+    assert_eq!(err.to_string(), "T-1 is not done yet");
+    assert_eq!(get(&e, tr.id).next_run_ms, tr.next_run_ms);
+}
+
+#[test]
+fn run_now_works_while_off() {
+    let Some(e) = board(json!({})) else { return };
+    let mut i = hours(6);
+    i.enabled = false;
+    let tr = add(&e, i);
+    e.eng.trigger_run_now(P, tr.id).unwrap();
+    assert_eq!(tickets(&e).len(), 1);
+    assert_eq!(get(&e, tr.id).next_run_ms, None);
+}
+
+#[test]
+fn empty_name_is_refused() {
+    let Some(e) = board(json!({})) else { return };
+    let tr = add(&e, hours(6));
+    let mut i = hours(6);
+    i.name = "  ".into();
+    for err in [
+        e.eng.trigger_create(P, i.clone()).unwrap_err(),
+        e.eng.trigger_update(P, tr.id, i).unwrap_err(),
+    ] {
+        assert_eq!(err.to_string(), "Give the schedule a name");
+    }
+    assert_eq!(e.eng.with_db(|db| db.triggers(P)).unwrap(), vec![tr]);
+}
+
+#[test]
+fn bad_schedule_is_refused_even_while_off() {
+    let Some(e) = board(json!({})) else { return };
+    let tr = add(&e, hours(6));
+    let mut i = hours(0);
+    i.enabled = false;
+    assert!(e.eng.trigger_create(P, i.clone()).is_err());
+    assert!(e.eng.trigger_update(P, tr.id, i).is_err());
+    assert_eq!(e.eng.with_db(|db| db.triggers(P)).unwrap(), vec![tr]);
+}
+
+#[test]
+fn delete_keeps_the_tickets() {
+    let Some(e) = board(json!({})) else { return };
+    let tr = add(&e, hours(6));
+    e.eng.trigger_run_now(P, tr.id).unwrap();
+    e.eng.trigger_delete(P, tr.id).unwrap();
+    assert!(e.eng.with_db(|db| db.triggers(P)).unwrap().is_empty());
+    assert_eq!(tickets(&e).len(), 1);
+    assert!(e.eng.trigger_delete(P, tr.id).is_err());
+}

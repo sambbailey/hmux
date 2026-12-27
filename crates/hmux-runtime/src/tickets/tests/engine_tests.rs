@@ -4051,3 +4051,6 @@ fn limit_tick_is_quiet_when_nothing_changed() {
     e.eng.idle();
     assert_eq!(e.host.calls().len(), before);
 }
+
+#[path = "trigger_tests.rs"]
+mod trigger_tests;

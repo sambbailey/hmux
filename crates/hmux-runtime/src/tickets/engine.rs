@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
+use jiff::tz::TimeZone;
 use serde_json::json;
 
 use super::config::{self, AgentTicketMode, BoardConfig, PermissionMode};
@@ -76,6 +77,8 @@ pub(super) struct Inner {
     pub(super) limit_held: AtomicBool,
     /// What `limit_tick` last saw: the usage limit is hit.
     pub(super) limit_seen: AtomicBool,
+    /// What `trigger_tick` last saw: the host's time zone.
+    pub(super) trigger_zone: Mutex<Option<TimeZone>>,
     /// Serialises `ticket_plan_open`, so two callers never create two planners.
     pub(super) plan_open: Mutex<()>,
     /// Epics whose reset cascade is running. Their sub-tasks do not start
@@ -156,6 +159,7 @@ impl TicketEngine {
                 sched: Mutex::new(()),
                 limit_held: AtomicBool::new(false),
                 limit_seen: AtomicBool::new(false),
+                trigger_zone: Mutex::new(None),
                 plan_open: Mutex::new(()),
                 resetting: Mutex::new(HashSet::new()),
                 rsched: Mutex::new(()),

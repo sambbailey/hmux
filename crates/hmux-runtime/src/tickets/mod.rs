@@ -21,6 +21,7 @@ pub mod review;
 pub mod screenshots;
 pub mod tools;
 pub mod trigger;
+mod trigger_run;
 
 #[cfg(test)]
 #[path = "tests/fake_host.rs"]

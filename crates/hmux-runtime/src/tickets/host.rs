@@ -9,6 +9,7 @@ use anyhow::anyhow;
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::status::{alert_surface, AlertSurface, Status, ViewCtx};
 use hmux_core::store::{AgentKind, AgentWorktree};
+use jiff::tz::TimeZone;
 use serde_json::json;
 
 use super::config::BoardConfig;
@@ -103,6 +104,10 @@ pub trait TicketHost: Send + Sync {
     /// Mark the tab as needing the user (on) or not (off).
     fn set_needs_you(&self, agent_id: &str, on: bool);
     fn now_ms(&self) -> u64;
+    /// The zone schedules' times of day are read in.
+    fn time_zone(&self) -> TimeZone {
+        TimeZone::system()
+    }
 }
 
 /// The app's implementation: tabs are Claude (ACP) agents in the store, the
