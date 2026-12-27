@@ -11,6 +11,7 @@ use anyhow::{bail, Context};
 
 use crate::FLAVOR;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     SmApp,
     Plist,
@@ -105,6 +106,11 @@ fn escape(text: &str) -> String {
 
 fn plist_file(dir: &Path, label: &str) -> PathBuf {
     dir.join(format!("{label}.plist"))
+}
+
+/// Whether our own plist is in ~/Library/LaunchAgents.
+pub fn plist_exists(s: &Spec) -> bool {
+    agents_dir().is_ok_and(|dir| plist_file(&dir, &s.label).exists())
 }
 
 fn differs(dir: &Path, s: &Spec) -> bool {

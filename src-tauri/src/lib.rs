@@ -18,6 +18,8 @@ pub mod remote_cmds;
 pub mod remotes;
 #[cfg(all(target_os = "macos", feature = "qa"))]
 pub mod server_agent;
+#[cfg(all(target_os = "macos", feature = "qa"))]
+pub mod server_link;
 pub mod ssh_tunnel;
 pub mod tauri_host;
 pub mod ticket_cmds;
@@ -84,7 +86,139 @@ fn on_banner_click(app: &AppHandle, click: BannerClick) {
     );
 }
 
+/// The notifier when there is no `AppState` to hold it (client mode).
+pub type ClientNotifier = Arc<dyn notify::Notifier>;
+
+/// This platform's notifier, its clicks handled on the main thread.
+fn app_notifier(app: &AppHandle) -> Box<dyn notify::Notifier> {
+    let handle = app.clone();
+    let on_click: ClickFn = Arc::new(move |click: BannerClick| {
+        let h = handle.clone();
+        let _ = handle.run_on_main_thread(move || on_banner_click(&h, click));
+    });
+    let log: LogFn = Arc::new(|line: String| eventlog::log(line));
+    platform_notifier(on_click, log)
+}
+
+fn load_remotes(data_dir: &std::path::Path) -> Arc<remotes::Remotes> {
+    Arc::new(remotes::Remotes::load(
+        data_dir.join("remotes.json"),
+        remotes::default_secrets(),
+        ssh_tunnel::ssh_spawn(),
+        ssh_tunnel::tcp_probe(),
+    ))
+}
+
+/// Start as a client of the server: no runtime in this process, and nothing
+/// of the server's data is opened.
+#[cfg(all(target_os = "macos", feature = "qa"))]
+fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result<()> {
+    use server_link::{Client, Link, LinkEvent};
+
+    let paths = Paths::from_env_for(FLAVOR)?;
+    // launchd starts the server in another folder.
+    let data_dir = std::path::absolute(&paths.data_dir)?;
+    eventlog::log(format!(
+        "startup as a client ({method:?}) data_dir {} flavor {}",
+        data_dir.display(),
+        FLAVOR.as_str()
+    ));
+    window_state::restore(app.handle(), &data_dir);
+    updater::note_launch(app.handle(), &data_dir);
+    window_theme::apply(app.handle(), &Settings::load(&paths.settings));
+    let notifier: ClientNotifier = app_notifier(app.handle()).into();
+    app.manage(notifier.clone());
+    app.manage(load_remotes(&data_dir));
+    app.manage(voice::VoiceState::new());
+
+    let exe = std::env::current_exe()?;
+    let test_run = std::env::var_os("HMUX_DATA_DIR").is_some_and(|d| !d.is_empty());
+    let spec = server_link::spec(
+        exe.with_file_name("hmux-daemon"),
+        &data_dir,
+        test_run,
+        std::env::var("HMUX_TMUX_SOCKET").ok(),
+    );
+    let (handle, banners) = (app.handle().clone(), notifier.clone());
+    let link = Link::start(
+        spec.port,
+        server_link::token_file_in(&data_dir),
+        move |event| match event {
+            LinkEvent::Up { version } => eventlog::log(format!("server up, version {version}")),
+            LinkEvent::Down => {
+                eventlog::log("server down");
+                lifecycle::set_server_count(&handle, 0);
+            }
+            LinkEvent::NeedsYou(count) => lifecycle::set_server_count(&handle, count),
+            LinkEvent::Banner(banner) => objc2::rc::autoreleasepool(|_| {
+                // The sound picked in Settings, which the server may have changed.
+                notify::set_alert_sound(&Settings::load(&paths.settings).alert_sound);
+                banners.notify(banner);
+            }),
+        },
+    );
+    // The bundled plist cannot name a log file; the server's own is all there is.
+    let log = match method {
+        server_agent::Method::Plist => spec.log.clone(),
+        server_agent::Method::SmApp => data_dir.join("events.log"),
+    };
+    let client = Arc::new(Client::new(link, spec.port, log));
+    app.manage(client.clone());
+    std::thread::Builder::new()
+        .name("hmux-server-install".into())
+        .spawn(move || match server_link::install(method, &spec) {
+            Ok(()) => eventlog::log("server installed"),
+            Err(e) => {
+                eventlog::log(format!("server install failed: {e:#}"));
+                client.install_failed(format!("{e:#}"));
+            }
+        })?;
+    notifier.request_permission();
+    eventlog::log("startup complete");
+    Ok(())
+}
+
+/// Commands need the runtime, except a few. Without one in this process (a
+/// client, or a failed start) they are refused: `Manager::state` would panic,
+/// and on the main thread that ends the app.
+fn guard_commands(
+    handler: impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        #[cfg(all(target_os = "macos", feature = "qa"))]
+        if server_link::needs_runtime(invoke.message.command())
+            && invoke
+                .message
+                .webview_ref()
+                .try_state::<AppState>()
+                .is_none()
+        {
+            let why = format!(
+                "{}: the runtime is not in this app",
+                invoke.message.command()
+            );
+            invoke.resolver.reject(why);
+            return true;
+        }
+        handler(invoke)
+    }
+}
+
 fn startup(app: &mut App) -> anyhow::Result<()> {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    let mode_note = {
+        let data_dir = Paths::from_env_for(FLAVOR)?.data_dir;
+        let env = std::env::var(server_link::MODE_ENV).ok();
+        let (method, note) = server_link::choose_mode(env.as_deref(), &data_dir);
+        if let Some(method) = method {
+            std::fs::create_dir_all(&data_dir)?;
+            // events.log is the server's.
+            eventlog::init(data_dir.join("app.log"));
+            note.into_iter().for_each(eventlog::log);
+            return startup_client(app, method);
+        }
+        note
+    };
     // Mavvy (or Agmen) -> hmux data dir, before anything creates the new one. Skipped
     // when the data dir is overridden (tests, e2e), and always in dev.
     let data_migration = match (
@@ -101,6 +235,8 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     app.manage(claim.lock);
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    mode_note.into_iter().for_each(eventlog::log);
     window_state::restore(app.handle(), &paths.data_dir);
     updater::note_launch(app.handle(), &paths.data_dir);
     // `hmux` for agents: link it next to the data, never fatal.
@@ -157,13 +293,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
 
     install_hooks_step();
 
-    let handle = app.handle().clone();
-    let on_click: ClickFn = Arc::new(move |click: BannerClick| {
-        let h = handle.clone();
-        let _ = handle.run_on_main_thread(move || on_banner_click(&h, click));
-    });
-    let log: LogFn = Arc::new(|line: String| eventlog::log(line));
-    let notifier = platform_notifier(on_click, log);
+    let notifier = app_notifier(app.handle());
 
     // Missing/corrupt settings → defaults; never blocks startup.
     let settings = Settings::load(&paths.settings);
@@ -204,12 +334,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         }
     };
     core.start_usage_history();
-    app.manage(Arc::new(remotes::Remotes::load(
-        core.paths.data_dir.join("remotes.json"),
-        remotes::default_secrets(),
-        ssh_tunnel::ssh_spawn(),
-        ssh_tunnel::tcp_probe(),
-    )));
+    app.manage(load_remotes(&core.paths.data_dir));
     app.manage(AppState::new(core.clone(), tmux));
     app.manage(voice::VoiceState::new());
     let _ = app
@@ -353,7 +478,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(guard_commands(tauri::generate_handler![
             #[cfg(feature = "qa")]
             commands::qa_result,
             commands::get_state,
@@ -474,6 +599,7 @@ pub fn run() {
             commands::add_command,
             commands::edit_commands_file,
             commands::app_version,
+            commands::server_connection,
             commands::app_flavor,
             commands::set_system_dark,
             commands::get_settings,
@@ -522,7 +648,7 @@ pub fn run() {
             updater::update_available,
             updater::install_update,
             updater::updated_to_version,
-        ])
+        ]))
         .setup(|app| {
             updater::start(app.handle());
             if let Err(e) = startup(app).and_then(|_| lifecycle::setup(app)) {
@@ -638,5 +764,62 @@ mod qa_bundle_config {
         assert!(!config("tauri.dev.conf.json")
             .to_string()
             .contains("hmux-daemon"));
+    }
+}
+
+#[cfg(test)]
+mod server_ports {
+    use hmux_core::flavor::Flavor;
+
+    /// The page may only connect to ports its CSP names.
+    #[test]
+    fn every_csp_allows_the_server_ports() {
+        const TEST_RUNS: u16 = 47603;
+        let ports = [Flavor::Prod, Flavor::Dev, Flavor::Qa].map(Flavor::server_port);
+        for name in [
+            "tauri.conf.json",
+            "tauri.dev.conf.json",
+            "tauri.qa.conf.json",
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+            let config: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let csp = config["app"]["security"]["csp"].as_str().unwrap();
+            let connect = csp
+                .split(';')
+                .find(|d| d.trim().starts_with("connect-src"))
+                .unwrap();
+            for port in ports.into_iter().chain([TEST_RUNS]) {
+                let source = format!("ws://127.0.0.1:{port}");
+                assert!(
+                    connect.split_whitespace().any(|s| s == source),
+                    "{name} lacks {source}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos", feature = "qa"))]
+mod client_mode {
+    /// The server owns the data folder's store, board and tmux.
+    #[test]
+    fn client_mode_never_opens_the_data() {
+        let src = include_str!("lib.rs");
+        let start = src.find("\nfn startup_client(").expect("startup_client");
+        let body = &src[start..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("Link::start"), "found the wrong function");
+        for bad in [
+            "Store::load",
+            "Tmux::new",
+            "Db::open",
+            "boot::",
+            "AppState",
+            "keep_awake",
+            "event_log",
+        ] {
+            assert!(!body.contains(bad), "startup_client uses {bad}");
+        }
     }
 }

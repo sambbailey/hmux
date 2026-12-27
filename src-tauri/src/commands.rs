@@ -3,7 +3,7 @@
 use hmux_core::ids::WorkspaceId;
 use hmux_core::store::{AgentKind, Group};
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::app_state::{lock, AppState};
 use crate::eventlog;
@@ -31,20 +31,49 @@ pub fn get_state(app: AppHandle) -> CmdResult<StateDto> {
 /// banner and sound settings.
 #[tauri::command]
 pub fn show_banner(
-    state: State<'_, AppState>,
+    app: AppHandle,
     agent_id: String,
     title: String,
     body: String,
     sound: bool,
     ticket: Option<hmux_runtime::notify::TicketRef>,
 ) {
-    state.notifier.notify(hmux_runtime::notify::Banner {
+    let banner = hmux_runtime::notify::Banner {
         agent_id,
         title,
         body,
         sound,
         ticket,
-    });
+    };
+    if let Some(state) = app.try_state::<AppState>() {
+        state.notifier.notify(banner);
+    } else if let Some(notifier) = app.try_state::<crate::ClientNotifier>() {
+        notifier.notify(banner);
+    }
+}
+
+/// Where the page finds its runtime when that is a server on this machine.
+#[derive(serde::Serialize)]
+pub struct ServerConnection {
+    pub port: u16,
+    pub token: String,
+}
+
+/// The server hmux QA is a client of, once it answers (up to 15 s, off the
+/// UI thread); None when the runtime is in the app.
+#[tauri::command]
+pub async fn server_connection(app: AppHandle) -> CmdResult<Option<ServerConnection>> {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    if let Some(client) = app.try_state::<std::sync::Arc<crate::server_link::Client>>() {
+        let client = client.inner().clone();
+        let wait = std::time::Duration::from_secs(15);
+        let (port, token) = tauri::async_runtime::spawn_blocking(move || client.connection(wait))
+            .await
+            .map_err(err)??;
+        return Ok(Some(ServerConnection { port, token }));
+    }
+    let _ = app;
+    Ok(None)
 }
 
 /// Settings › Sound: play `sound` (`pop`, `knock`, `system`) now, on this machine.

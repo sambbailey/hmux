@@ -22,6 +22,8 @@ mod tests {
         "ticket_open_file",
         "ticket_open_mock",
         "qa_result",
+        // Where this machine's server is, for the page to connect to.
+        "server_connection",
         // A remote's banner, shown by this machine.
         "show_banner",
         // Settings › Sound preview: plays on the machine you are at.

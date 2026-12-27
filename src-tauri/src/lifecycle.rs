@@ -170,12 +170,21 @@ fn refresh_counts_detached(app: &AppHandle) {
     TRAY_REFRESH.kick(std::sync::Arc::new(move || refresh_counts(&app)));
 }
 
+/// The needs-you count when the runtime, and so the store, is in a server.
+static SERVER_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Show `count` from the server, off the calling thread.
+pub fn set_server_count(app: &AppHandle, count: usize) {
+    SERVER_COUNT.store(count, std::sync::atomic::Ordering::SeqCst);
+    refresh_counts_detached(app);
+}
+
 /// Recompute the needs-you count and push it to the tray title and dock badge.
 pub fn refresh_counts(app: &AppHandle) {
-    let Some(state) = app.try_state::<AppState>() else {
-        return;
+    let count = match app.try_state::<AppState>() {
+        Some(state) => needs_you_count(&lock(&state.store)),
+        None => SERVER_COUNT.load(std::sync::atomic::Ordering::SeqCst),
     };
-    let count = needs_you_count(&lock(&state.store));
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_title(tray_title(count));
     }
@@ -213,11 +222,12 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
             if let Some(remotes) = app.try_state::<std::sync::Arc<crate::remotes::Remotes>>() {
                 remotes.shutdown();
             }
-            if let Some(state) = app.try_state::<AppState>() {
-                state.detach_all();
-                if let Some(rt) = state.acp.get() {
-                    rt.detach_all();
-                }
+            let Some(state) = app.try_state::<AppState>() else {
+                return eventlog::log("exit: no runtime in this process");
+            };
+            state.detach_all();
+            if let Some(rt) = state.acp.get() {
+                rt.detach_all();
             }
             eventlog::log(
                 "exit: panes detached, tmux sessions left running, Claude tabs left running",

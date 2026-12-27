@@ -541,8 +541,12 @@ mod tests {
     }
 
     #[test]
-    fn the_csp_allows_websockets_to_the_tunnel_ports_and_no_others() {
-        let want: Vec<String> = TUNNEL_PORTS.map(|p| p.to_string()).collect();
+    fn the_csp_allows_websockets_to_our_own_ports_and_no_others() {
+        // The local servers (prod, dev, QA, test runs), then the tunnels.
+        let want: Vec<String> = (47600..=47603)
+            .chain(TUNNEL_PORTS)
+            .map(|p| p.to_string())
+            .collect();
         for conf in [
             include_str!("../tauri.conf.json"),
             include_str!("../tauri.dev.conf.json"),
