@@ -75,6 +75,27 @@ Chrome with a temporary profile was opened from a throwaway tmux whose host app 
 
 So headless Chrome in the same tmux is not enough to cause the link. A separate headless browser for agents is not a proven fix, and neither is starting tmux from launchd for the Chrome route.
 
+### Fix tested, 2026-12-27 20:47-20:52Z: a LaunchAgent survives Force Quit
+Throwaway app, Force Quit from the Dock:
+
+- The Dock signals every process in the group, so in the 18:58Z death the agents were signalled directly as well as tmux. Splitting agents over several tmux servers would not have helped.
+- tmux started by the app dies, also when the app was reopened after tmux started. That answers the open question above: Force Quit on a reopened hmux should end its agents too.
+- tmux started by a launchd job the app loaded from a temporary folder survives only if the app was reopened since. Otherwise the Dock unloads it ("Unloading one-shot jobs").
+- tmux started by a job in `~/Library/LaunchAgents` survives in the same app session ("agent managed by BTM").
+- tmux started by a hidden helper app that the app opened (21:01Z) dies, though the helper has its own group: the Dock looks at "children & related applications" and also quits "subordinate" hidden ones, with everything in their groups.
+
+Design: `docs/superpowers/specs/2026-12-27-tmux-launchd-design.md`. It does not address the Chrome route.
+
+### hmux-daemon as a local server: tested, 2026-12-27 21:06-21:08Z
+The real `hmux-daemon` (debug build), with its own home, data and tmux socket, as a LaunchAgent loaded by a throwaway app. No Claude agent was run, only a shell agent. After a Dock Force Quit of that app, which stayed closed:
+
+- The daemon, its tmux server and the agent kept running ("agent managed by BTM").
+- Its tmux server was ended with SIGTERM: the daemon revived the agent in about 2 seconds.
+- The daemon was ended with SIGKILL: launchd restarted it, and it found the same agent on the same tmux server.
+- An overdue schedule created its ticket, once the test workspace was trusted. hmux holds schedules in untrusted workspaces.
+
+macOS showed one "can run in the background" notice, when the item was first added, and none for the daemon's restart.
+
 ### Next time
 Since `3a1c074` hmux saves the Force Quit, the whole kill list and the signal to the server in events.log when the server dies while hmux runs (`system log:` lines). That should name the app; it may not explain the link.
 
