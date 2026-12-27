@@ -72,6 +72,23 @@ export class SubagentNames {
     this.hide(leadId, (s) => s.id === id);
   }
 
+  /** A subagent the owner picked elsewhere (the sidebar's list): its lead's chat pane shows its work. */
+  private readonly asked = signal<{ leadId: string; id: string } | null>(null);
+
+  requestPin(leadId: string, id: string): void {
+    this.asked.set({ leadId, id });
+  }
+
+  /** What to show in `leadId`'s chat, once its name is there; `pinTaken` when shown. */
+  pinRequest(leadId: string): string | null {
+    const a = this.asked();
+    return a?.leadId === leadId && this.names(leadId).some((s) => s.id === a.id) ? a.id : null;
+  }
+
+  pinTaken(): void {
+    this.asked.set(null);
+  }
+
   private hide(leadId: string, which: (s: SubName) => boolean): void {
     this.leads.update((all) => {
       const l = all[leadId];

@@ -63,6 +63,13 @@ describe('AgentIconComponent', () => {
     }
   });
 
+  it('a count of two digits gets its own room, clear of the name', () => {
+    const wide = (count: number, status = 'running') =>
+      dot({ agent: { id: 'a', name: 'n', status }, connecting: false, count })!.closest('.kind')!.classList.contains('wide');
+    expect([wide(0), wide(9), wide(10), wide(13)]).toEqual([false, false, true, true]);
+    expect(wide(13, 'needs_you')).toBe(false);
+  });
+
   it('a running dot still pulses on its own', () => {
     expect(dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false, count: 0 })!.classList.contains('pulse')).toBe(true);
   });

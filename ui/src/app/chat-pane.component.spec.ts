@@ -1726,6 +1726,26 @@ describe('ChatPaneComponent subagent names', () => {
     const name = (el: HTMLElement, i = 0) => qa(el, '.foot .sn')[i];
     const status = (el: HTMLElement) => q(el, '.f-status')!;
 
+    it('a request from the sidebar keeps it on screen, also when asked before its name was there', async () => {
+      const { f, el, api, names } = await open({ type: 'running' }, []);
+      names.requestPin('a1', 's2');
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      names.update('a1', [dto('s1', 'tests'), dto('s2', 'docs')]);
+      await flush(f);
+      expect(peek(el)).toBe('docs');
+      names.requestPin('a1', 's2');
+      await flush(f);
+      expect(peek(el), 'asking again never goes back').toBe('docs');
+      status(el).click();
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      names.requestPin('other', 's1');
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      expect(api.acpResume?.mock.calls ?? []).toEqual([]);
+    });
+
     it('focus shows it, leaving returns; the lead scroller is the same element', async () => {
       const { f, el } = await open();
       const body = q(el, '.body');

@@ -416,7 +416,7 @@
               (dblclick)="editingId.set(a.id)"
               (contextmenu)="openMenu($event, a)"
             >
-              <hmx-agent-icon [agent]="a" [connecting]="paneLoading.ids().has(a.id)" [count]="sideTabs() ? 0 : workingCount(a)" [heat]="heats.tabHeat(a)" />
+              <hmx-agent-icon [agent]="a" [connecting]="paneLoading.ids().has(a.id)" [count]="sideTabs() ? 0 : workingCount(a)" [heat]="heats.tabHeat(a)" [hmxBurnerAnchor]="!sideTabs() && workingCount(a) ? a.id : null" />
               @if (editingId() === a.id) {
                 <input
                   #rename
@@ -480,7 +480,7 @@
                 </button>
               }
               @if (bs.length || finishedSubs(a)) {
-                <hmx-burner-row [burners]="bs" [rail]="sideRail()" [finished]="finishedSubs(a)" />
+                <hmx-burner-row [burners]="bs" [rail]="sideRail()" [finished]="finishedSubs(a)" [hmxBurnerAnchor]="a.id" />
               }
             </div>
 
@@ -643,3 +643,12 @@
       <hmx-new-agent-menu (pick)="newAgent($event)" />
   }
 </ng-template>
+@if (burnerPopup.shown(); as p) {
+  @if (store.agentById(p.leadId); as lead) {
+    @let working = workingSubs(lead);
+    @let over = finishedList(lead);
+    @if (working.length || over.length) {
+      <hmx-burner-list [leadId]="lead.id" [burners]="working" [finished]="over" (picked)="openWork(lead, $event)" />
+    }
+  }
+}

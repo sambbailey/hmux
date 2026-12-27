@@ -47,6 +47,8 @@ import { ProjectMenuComponent } from './project-menu.component';
 import { AgentKindListComponent } from './agent-kind-list.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
+import { BurnerListComponent } from './burner-list.component';
+import { BurnerAnchorDirective, BurnerPopup } from './burner-popup';
 import { BurnerRowComponent } from './burner-row.component';
 import { Burner, burnersOf } from './burners';
 import { atWork, chipState, subagentTitle } from './subagent-chips';
@@ -132,7 +134,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, BurnerAnchorDirective, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -179,7 +181,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Tab strip overflow: thumb position/size in % of the strip, or null when it all fits. */
   readonly stripScroll = signal<{ left: number; width: number; atStart: boolean; atEnd: boolean } | null>(null);
   /** Projects, tabs and the selection (see `WorkspaceStore`). */
-  private readonly store = inject(WorkspaceStore);
+  protected readonly store = inject(WorkspaceStore);
   readonly workspaces = this.store.workspaces;
   /** The first state load finished (or failed): until then there is nothing to
    * show, and the first-run card must not flash while projects are on their way. */
@@ -1024,13 +1026,31 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.sideTabs() ? this.workingSubs(a) : [];
   }
 
-  private workingSubs(a: AgentDto): Burner[] {
+  protected workingSubs(a: AgentDto): Burner[] {
     return burnersOf(a, a.kind === 'acp' ? this.subNames.names(a.id) : [], (id, sub) => this.heats.heat(id, sub));
   }
 
   /** Finished subagents of a terminal tab that the sidebar still leads to (a Claude tab's chat lists its own). */
   protected finishedSubs(a: AgentDto): number {
-    return this.sideTabs() && a.kind !== 'acp' ? (a.subagents ?? []).filter((s) => !atWork(s)).length : 0;
+    return this.sideTabs() ? this.finishedList(a).length : 0;
+  }
+
+  protected finishedList(a: AgentDto): SubagentDto[] {
+    return a.kind === 'acp' ? [] : (a.subagents ?? []).filter((s) => !atWork(s));
+  }
+
+  protected readonly burnerPopup = inject(BurnerPopup);
+
+  /** Picked in the burners' list: show that subagent's work, as its name in the chat or its chip does. */
+  protected openWork(lead: AgentDto, id: string): void {
+    this.burnerPopup.hide();
+    const sub = (lead.subagents ?? []).find((s) => s.id === id);
+    if (lead.kind !== 'acp') {
+      if (sub) this.openSubagent(lead, sub);
+      return;
+    }
+    this.pickAgent(lead.id);
+    this.subNames.requestPin(lead.id, id);
   }
 
   /** Subagents working for this tab: the number on its icon. */

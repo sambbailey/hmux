@@ -31,6 +31,7 @@ import type {
   AcpQueued,
   AcpQueueEvent,
   AcpSubagentDto,
+  SubagentDto,
   BgOutputDto,
   BgTaskDto,
   TeamTaskDto,
@@ -52,6 +53,7 @@ import type {
   TranscriptChunk,
   ActivityRow,
   AgentStatusEvent,
+  Heat,
   HeatDto,
   AgentUpdatedEvent,
   HmuxApi,
@@ -216,8 +218,8 @@ export function mockShell(cwd: string): string[] {
   ];
 }
 
-/** `?mock=1&scenario=empty` (no agents), `new` (no workspace) or `limit` (the usage limit is hit). */
-export type MockScenario = 'full' | 'empty' | 'new' | 'limit';
+/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit) or `crowd` (leads with many subagents). */
+export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd';
 
 /** The `limit` scenario: the Claude tab waits, and the limit lifts in 40 minutes. */
 const MOCK_LIMIT_S = Math.floor(Date.now() / 1000) + 2_400;
@@ -266,7 +268,45 @@ const MOCK_HOME = (): WorkspaceDto => ({
   groups: [],
 });
 
+/** The scene of docs/design/agent-heat-mock.html, a lead with 25 subagents, and one whose subagents all finished. */
+const CROWD: [string, Heat, string][] = [
+  ['Read the auth flow', 'active', 'Read session.rs'], ['Reproduce the flake', 'active', 'Bash npm test login'], ['Map token refresh', 'slow', 'Thinking'],
+  ['Audit middleware', 'active', 'Grep verify_token'], ['Port session store', 'quiet', 'Bash cargo build'], ['Update login tests', 'active', 'Edit login.spec.ts'],
+  ['Check CI history', 'slow', 'Bash gh run list'], ['Trim old helpers', 'active', 'Edit helpers.ts'], ['Write migration', 'active', 'Write 014_tokens.sql'],
+  ['Review error copy', 'slow', 'Thinking'], ['Fix logout race', 'active', 'Edit logout.rs'], ['Scan for secrets', 'slow', 'Bash rg'], ['Doc the new flow', 'active', 'Write auth.md'],
+];
+const MOCK_SILENT_MS: Record<Heat, number> = { active: 2_000, slow: 40_000, quiet: 360_000 };
+function crowdState(): StateDto {
+  const subs = (n: number, heat: (i: number) => Heat) =>
+    Array.from({ length: n }, (_, i): SubagentDto => {
+      const quiet = heat(i) === 'quiet';
+      return { id: `s${i}`, agentType: 'general-purpose', label: CROWD[i % CROWD.length][0], startedMs: Date.now() - 600_000 + i, running: !quiet, silent: quiet };
+    });
+  const scene = (i: number) => CROWD[i][1];
+  const last = (i: number): Heat => (i === 24 ? 'quiet' : i % 3 ? 'active' : 'slow');
+  const over = subs(2, () => 'active').map((s) => ({ ...s, running: false, lastMessage: 'All done' }));
+  const heats: HeatDto[] = [
+    ...['c1', 'c2', 'c8'].map((agentId): HeatDto => ({ agentId, sub: null, heat: 'active', silentMs: 1_000 })),
+    { agentId: 'c3', sub: null, heat: 'slow', silentMs: 40_000 },
+    { agentId: 'c4', sub: null, heat: 'quiet', silentMs: 540_000 },
+    ...CROWD.map((_, i): HeatDto => ({ agentId: 'c1', sub: `s${i}`, heat: scene(i), silentMs: MOCK_SILENT_MS[scene(i)] })),
+    ...Array.from({ length: 25 }, (_, i): HeatDto => ({ agentId: 'c8', sub: `s${i}`, heat: last(i), silentMs: MOCK_SILENT_MS[last(i)] })),
+  ];
+  const agents: AgentDto[] = [
+    { id: 'c1', name: 'Refactor auth flow', status: 'running', subagents: subs(13, scene) },
+    { id: 'c2', name: 'Fix login tests', status: 'running' },
+    { id: 'c3', name: 'Nightly test run', status: 'running' },
+    { id: 'c4', name: 'Migrate settings', status: 'running' },
+    { id: 'c5', name: 'Release notes', status: 'needs_you' },
+    { id: 'c6', name: 'Theme lint', status: 'done', subagents: over },
+    { id: 'c7', name: 'dev server', status: 'idle', kind: 'shell' },
+    { id: 'c8', name: 'Rename everything', status: 'running', subagents: subs(25, last) },
+  ];
+  return { selectedWorkspaceId: 'w1', heats, workspaces: [{ id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', lastAgentId: 'c1', groups: [], agents }] };
+}
+
 function initialState(scenario: MockScenario): StateDto {
+  if (scenario === 'crowd') return crowdState();
   if (scenario === 'new') return { workspaces: [], selectedWorkspaceId: null };
   if (scenario === 'empty') {
     return {
@@ -1450,8 +1490,10 @@ export class MockHmuxApi implements Api {
   }
   async acpRemoveSubagent(_leadId: string, _who: string): Promise<void> {}
   async prefillLead(_agentId: string, _text: string): Promise<void> {}
-  async agentActivity(_agentId: string): Promise<ActivityRow[]> {
-    return [];
+  async agentActivity(agentId: string): Promise<ActivityRow[]> {
+    return (this.state.heats ?? [])
+      .filter((h) => h.agentId === agentId && h.sub)
+      .map((h) => ({ id: h.sub!, silentMs: h.silentMs, lastAction: CROWD[Number(h.sub!.slice(1)) % CROWD.length][2] }));
   }
   onAgentHeat(cb: (e: HeatDto) => void): Promise<Unlisten> {
     return this.on('agent-heat', cb);

@@ -20,7 +20,7 @@ import { TERMINAL_ICON } from './terminal-icon';
   selector: 'hmx-agent-icon',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <span class="kind" [class.shell]="kind() === 'shell'" [class.cursor]="cursor()">
+    <span class="kind" [class.shell]="kind() === 'shell'" [class.cursor]="cursor()" [class.wide]="shownCount() > 9">
       @if (kind() === 'shell') {
         <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           <path [attr.d]="terminalPath" fill="currentColor" fill-rule="evenodd"/>
@@ -40,10 +40,10 @@ import { TERMINAL_ICON } from './terminal-icon';
       @if (dot(); as d) {
         <span class="dot" [attr.data-dot]="d" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || connecting()"></span>
       }
-      @if (count() > 0 && agent().status !== 'needs_you') {
+      @if (shownCount() > 0) {
         <span class="count" aria-hidden="true">
           <!-- Tracked by value: a new number is a new element, so it rolls in. -->
-          @for (n of [count()]; track n) {
+          @for (n of [shownCount()]; track n) {
             <span class="n">{{ n }}</span>
           }
         </span>
@@ -53,6 +53,8 @@ import { TERMINAL_ICON } from './terminal-icon';
   styles: `
     :host { display: contents; }
     .kind { position: relative; flex: none; display: grid; place-items: center; width: 14px; height: 14px; color: var(--brand-claude); }
+    /* Two digits reach past the icon: keep them off the name. */
+    .kind.wide { margin-right: 5px; }
     .kind.shell { color: var(--icon-dim); }
     .kind.cursor { color: var(--text-2); }
     .kind svg { display: block; }
@@ -102,6 +104,7 @@ export class AgentIconComponent {
   readonly connecting = input(false);
   /** Its subagents working right now. */
   readonly count = input(0);
+  protected readonly shownCount = computed(() => (this.agent().status === 'needs_you' ? 0 : this.count()));
   /** Whether it is active, slow or quiet; null: unknown, a plain running dot. */
   readonly heat = input<Heat | null>(null);
   protected readonly shownHeat = computed(() => (this.dot() === 'running' && !this.connecting() ? this.heat() : null));

@@ -1,3 +1,5 @@
+import { BurnerPopup } from './burner-popup';
+import { SubagentNames } from './subagent-names.service';
 import { RemotesService } from './remotes.service';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -162,6 +164,7 @@ function setup(
     onAgentUpdated: async (cb: any) => ((handlers['updated'] = cb), () => {}),
     onAgentModel: async (cb: any) => ((handlers['model'] = cb), () => {}),
     onTeammatesChanged: async (cb: any) => ((handlers['teammates'] = cb), () => {}),
+    agentActivity: vi.fn(async () => []),
     onAgentHeat: async (cb: any) => ((handlers['heat'] = cb), () => {}),
     onSubagentsChanged: async (cb: any) => ((handlers['subagents'] = cb), () => {}),
     onAcpSubagents: async (cb: any) => ((handlers['acpSubs'] = cb), () => {}),
@@ -2817,6 +2820,40 @@ describe('AppComponent', () => {
           expect(heats(side(f)[0])).toEqual(['active', 'active']);
         });
 
+        it('resting on the burners lists them; a pick opens its work', async () => {
+          const { f, h } = await open(withSubs(3, 2));
+          const el = f.nativeElement as HTMLElement;
+          expect(el.querySelector('hmx-burner-list')).toBeNull();
+          side(f)[0].querySelector<HTMLButtonElement>('hmx-burner-row button')!.click();
+          await settle(f);
+          const list = el.querySelector('hmx-burner-list')!;
+          expect(list.closest('nav')).toBeNull();
+          expect(Array.from(list.querySelectorAll('.nm')).map((n) => n.textContent)).toEqual(['task 0', 'task 1', 'task 2']);
+          list.querySelector<HTMLButtonElement>('[data-sub="s1"]')!.click();
+          await settle(f);
+          expect(el.querySelector('hmx-burner-list')).toBeNull();
+          expect(el.querySelector('hmx-subagent-panel .title')!.textContent).toContain('task 1');
+          expect(side(f)[0].classList).toContain('selected');
+          // The last one going closes an open list.
+          side(f)[0].querySelector<HTMLButtonElement>('hmx-burner-row button')!.click();
+          await settle(f);
+          h['subagents']({ agentId: 'a1', subagents: [] });
+          await settle(f);
+          expect(el.querySelector('hmx-burner-list')).toBeNull();
+        });
+
+        it('resting on the number of a title-bar tab opens the same list', async () => {
+          setup(withSubs(2));
+          const f = await render();
+          TestBed.inject(BurnerPopup).open({ leadId: 'a2', tab: rows(f)[1], keyboard: false });
+          await settle(f);
+          expect(f.nativeElement.querySelector('hmx-burner-list')).toBeNull();
+          rows(f)[0].querySelector('hmx-agent-icon')!.dispatchEvent(new Event('pointerenter'));
+          await new Promise((r) => setTimeout(r, 150));
+          await settle(f);
+          expect(f.nativeElement.querySelectorAll('hmx-burner-list .nm').length).toBe(2);
+        });
+
         it('finished ones leave the row, but can still be reached', async () => {
           const { f } = await open(withSubs(2, 0));
           expect(heats(side(f)[0])).toEqual([]);
@@ -4585,6 +4622,13 @@ describe('Claude tab subagents', () => {
       expect(nav().querySelectorAll('hmx-burner-row .hmx-heat').length).toBe(1);
       expect(nav().querySelector('.tab.mate .name')!.textContent).toBe('mate');
       expect(nav().querySelector('.tab.mate hmx-burner-row')).toBeNull();
+      const ask = vi.spyOn(TestBed.inject(SubagentNames), 'requestPin');
+      nav().querySelector<HTMLButtonElement>('hmx-burner-row button')!.click();
+      await settle(f);
+      f.nativeElement.querySelector('hmx-burner-list [data-sub="s1"]').click();
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('c1');
+      expect(ask.mock.calls).toEqual([['c1', 's1']]);
     });
 
     it('has no tab and no chip, working or finished', async () => {
