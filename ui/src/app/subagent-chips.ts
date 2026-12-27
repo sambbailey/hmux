@@ -10,18 +10,23 @@ export interface ChipState {
   running: number;
 }
 
+/** Running, or only silent for a while: it may still be at work. */
+export function atWork(s: SubagentDto): boolean {
+  return s.running || s.silent === true;
+}
+
 /** The runtime sends them sorted (running first); this only caps and counts. */
 export function chipState(agent: AgentDto): ChipState {
   const all = agent.subagents ?? [];
   return {
     chips: all.slice(0, MAX_CHIPS),
     overflow: all.slice(MAX_CHIPS),
-    running: all.filter((s) => s.running).length,
+    running: all.filter(atWork).length,
   };
 }
 
 /** Tooltip: label · type · state · current tool (running) or last message (finished). */
 export function subagentTitle(s: SubagentDto): string {
-  const detail = s.running ? s.lastTool : s.lastMessage?.split('\n')[0]?.slice(0, 80);
-  return [s.label, s.agentType, s.running ? 'running' : 'finished', detail].filter((p): p is string => !!p).join(' · ');
+  const detail = atWork(s) ? s.lastTool : s.lastMessage?.split('\n')[0]?.slice(0, 80);
+  return [s.label, s.agentType, s.running ? 'running' : s.silent ? 'quiet' : 'finished', detail].filter((p): p is string => !!p).join(' · ');
 }

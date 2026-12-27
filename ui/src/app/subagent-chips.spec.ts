@@ -30,6 +30,8 @@ describe('subagentTitle', () => {
   it('names the type, the state, the current tool and the last message', () => {
     expect(subagentTitle(sa('1', true, { lastTool: 'Bash' }))).toBe('agent 1 · general-purpose · running · Bash');
     expect(subagentTitle(sa('1', false, { lastMessage: 'All done' }))).toBe('agent 1 · general-purpose · finished · All done');
+    expect(subagentTitle(sa('1', false, { silent: true, lastTool: 'Bash' }))).toBe('agent 1 · general-purpose · quiet · Bash');
+    expect(chipState(lead([sa('1', false, { silent: true }), sa('2', false)])).running).toBe(1);
     expect(subagentTitle(sa('1', true, { label: null }))).toBe('general-purpose · running');
   });
 });

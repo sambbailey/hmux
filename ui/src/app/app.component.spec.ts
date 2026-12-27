@@ -2791,6 +2791,55 @@ describe('AppComponent', () => {
       const chips = (f: { nativeElement: HTMLElement }) =>
         Array.from(f.nativeElement.querySelectorAll<HTMLElement>('.chrome .chip'));
 
+      describe('burners in the sidebar', () => {
+        const side = (f: { nativeElement: HTMLElement }) => Array.from(f.nativeElement.querySelectorAll<HTMLElement>('nav.agent-side .tab:not(.mate)'));
+        const heats = (el: Element) => Array.from(el.querySelectorAll('hmx-burner-row .hmx-heat')).map((d) => d.getAttribute('data-heat'));
+        const open = async (state: StateDto) => {
+          const h = setup(state);
+          const f = await render();
+          f.componentInstance.toggleSideTabs();
+          await settle(f);
+          return { f, h };
+        };
+
+        it('a lead has one per working subagent, instead of the number and the chips', async () => {
+          const state = withSubs(3, 2, { status: 'running' });
+          state.heats = [{ agentId: 'a1', sub: 's1', heat: 'quiet', silentMs: 6 * 60_000 }];
+          const { f, h } = await open(state);
+          const [lead, solo] = side(f);
+          expect(heats(lead)).toEqual(['active', 'quiet']);
+          expect(lead.querySelector('hmx-agent-icon .count')).toBeNull();
+          expect(f.nativeElement.querySelector('.chip, .grp.tray')).toBeNull();
+          expect(lead.querySelector('.sr')!.textContent).toBe('Running, 2 agents working, 1 quiet');
+          expect(solo.querySelector('hmx-burner-row')).toBeNull();
+          h['heat']({ agentId: 'a1', sub: 's1', heat: 'active', silentMs: 0 });
+          await settle(f);
+          expect(heats(side(f)[0])).toEqual(['active', 'active']);
+        });
+
+        it('finished ones leave the row, but can still be reached', async () => {
+          const { f } = await open(withSubs(2, 0));
+          expect(heats(side(f)[0])).toEqual([]);
+          expect(side(f)[0].querySelector('hmx-burner-row .fin')!.textContent!.trim()).toBe('✓ 2');
+        });
+
+        it('tabs in the title bar keep the number and have no row', async () => {
+          setup(withSubs(2));
+          const f = await render();
+          expect(rows(f)[0].querySelector('hmx-agent-icon .count')!.textContent!.trim()).toBe('2');
+          expect(f.nativeElement.querySelector('hmx-burner-row')).toBeNull();
+        });
+      });
+
+      it('a silent subagent still counts as working', async () => {
+        const state = withSubs(2, 1);
+        Object.assign(state.workspaces[0].agents[0].subagents![1], { silent: true });
+        setup(state);
+        const f = await render();
+        expect(chips(f)[1].classList).not.toContain('done');
+        expect(rows(f)[0].querySelector('hmx-agent-icon .count')!.textContent!.trim()).toBe('2');
+      });
+
       it('two running subagents are two quiet chips and a 2 on the icon while the lead stays idle', async () => {
         setup(withSubs(2));
         const f = await render();
@@ -4525,6 +4574,18 @@ describe('Claude tab subagents', () => {
     const toast = (over: Record<string, unknown> = {}) => ({ agentId: 's1', title: 'Claude', body: 'tests needs permission', kind: 'needs-you', sound: false, ...over });
     const unread = () => TestBed.inject(NotificationCenter).items().filter((n) => !n.read);
     beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
+
+    it('is a burner under its lead in the sidebar; a teammate is not', async () => {
+      const two: StateDto = structuredClone(withSub);
+      two.workspaces[0].agents.push({ id: 'm1', name: 'mate', status: 'running', kind: 'acp', parentId: 'c1' });
+      const { f } = await open(two, [sub('s1', 'tests'), member('m1', 'mate')]);
+      const nav = () => (f.nativeElement as HTMLElement).querySelector('nav.agent-side')!;
+      f.componentInstance.toggleSideTabs();
+      await settle(f);
+      expect(nav().querySelectorAll('hmx-burner-row .hmx-heat').length).toBe(1);
+      expect(nav().querySelector('.tab.mate .name')!.textContent).toBe('mate');
+      expect(nav().querySelector('.tab.mate hmx-burner-row')).toBeNull();
+    });
 
     it('has no tab and no chip, working or finished', async () => {
       for (const over of [{}, { running: false, ownerTouched: true, state: { type: 'ready' } }]) {

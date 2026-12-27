@@ -47,7 +47,9 @@ import { ProjectMenuComponent } from './project-menu.component';
 import { AgentKindListComponent } from './agent-kind-list.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
-import { chipState, subagentTitle } from './subagent-chips';
+import { BurnerRowComponent } from './burner-row.component';
+import { Burner, burnersOf } from './burners';
+import { atWork, chipState, subagentTitle } from './subagent-chips';
 import { chipsFor, isTeammateTab, landing, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
 import { HeatService } from './heat.service';
 import { SubagentNames } from './subagent-names.service';
@@ -130,7 +132,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -901,6 +903,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
   protected readonly mateColor = mateColor;
   protected readonly chipState = chipState;
+  protected readonly atWork = atWork;
   protected readonly subagentTitle = subagentTitle;
   protected readonly chipsOpen = signal<string | null>(null);
 
@@ -1016,6 +1019,20 @@ export class AppComponent implements OnInit, OnDestroy {
     return [...this.matesOf(agents, lead).filter((s) => open.has(s.id)), ...reviewsOf(agents, lead.id)];
   }
 
+  /** The dots under this tab's name in the sidebar: its working subagents. */
+  protected burners(a: AgentDto): Burner[] {
+    return this.sideTabs() ? this.workingSubs(a) : [];
+  }
+
+  private workingSubs(a: AgentDto): Burner[] {
+    return burnersOf(a, a.kind === 'acp' ? this.subNames.names(a.id) : [], (id, sub) => this.heats.heat(id, sub));
+  }
+
+  /** Finished subagents of a terminal tab that the sidebar still leads to (a Claude tab's chat lists its own). */
+  protected finishedSubs(a: AgentDto): number {
+    return this.sideTabs() && a.kind !== 'acp' ? (a.subagents ?? []).filter((s) => !atWork(s)).length : 0;
+  }
+
   /** Subagents working for this tab: the number on its icon. */
   protected workingCount(a: AgentDto): number {
     return a.kind === 'acp' ? this.subNames.working(a.id) : chipState(a).running;
@@ -1025,7 +1042,8 @@ export class AppComponent implements OnInit, OnDestroy {
   protected tabStatusText(a: AgentDto): string {
     const n = this.workingCount(a);
     const quiet = this.heats.tabQuiet(a, this.now());
-    return this.statusText(a) + (quiet ? `, quiet ${quiet}` : '') + (n ? `, ${n} agent${n === 1 ? '' : 's'} working` : '');
+    const still = this.workingSubs(a).filter((b) => b.state === 'quiet').length;
+    return this.statusText(a) + (quiet ? `, quiet ${quiet}` : '') + (n ? `, ${n} agent${n === 1 ? '' : 's'} working` : '') + (still ? `, ${still} quiet` : '');
   }
 
   private matesOf(agents: AgentDto[], lead: AgentDto): AgentDto[] {
