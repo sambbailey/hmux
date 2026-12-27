@@ -43,6 +43,15 @@ describe('whenText', () => {
     expect(whenText(at(12, 27, 23, 30), at(12, 27, 16), 'Asia/Tokyo')).toBe('Today 08:30');
   });
 
+  it('counts calendar days across a daylight-saving change', () => {
+    // Europe/London moves its clocks forward at 01:00 UTC on 28 March 2027.
+    const london = (ms: number, now: number) => whenText(ms, now, 'Europe/London');
+    expect(london(Date.UTC(2027, 2, 28, 1), Date.UTC(2027, 2, 27, 12))).toBe('Tomorrow 02:00');
+    // 23:30 BST on the 28th: an hour later is already the 29th.
+    expect(london(Date.UTC(2027, 2, 28, 23, 30), Date.UTC(2027, 2, 28, 22, 30))).toBe('Tomorrow 00:30');
+    expect(london(Date.UTC(2027, 3, 1, 5), Date.UTC(2027, 2, 27, 12))).toBe('Thu 06:00');
+  });
+
   it('uses the local zone when the host gives none', () => {
     const local = new Date(2026, 11, 27, 14, 5).getTime();
     expect(whenText(local, new Date(2026, 11, 27, 9).getTime(), null)).toBe('Today 14:05');

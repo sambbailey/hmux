@@ -570,6 +570,64 @@ describe('BoardComponent schedules', () => {
     field.remove();
   });
 
+  async function openList(over: Record<string, unknown> = {}) {
+    const all = await setup(board([]), over);
+    button(all.el)!.click();
+    all.fixture.detectChanges();
+    await all.fixture.whenStable();
+    return all;
+  }
+
+  it('leaves the list open on an Esc something above it already took', async () => {
+    const { fixture, el } = await openList();
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    esc.preventDefault();
+    document.dispatchEvent(esc);
+    fixture.detectChanges();
+    expect(menu(el)).not.toBeNull();
+  });
+
+  it('closes the list for good when a refetch fails', async () => {
+    const list = vi.fn(async () => triggers());
+    const { fixture, el, fire } = await openList({ triggerList: list });
+    list.mockRejectedValueOnce('gone');
+    fire({ workspaceId: 'w1' });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(button(el)).toBeNull();
+    fire({ workspaceId: 'w1' });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(button(el)).not.toBeNull();
+    expect(menu(el)).toBeNull();
+  });
+
+  it('leaves focus on a focusable control the outside click landed on', async () => {
+    const { fixture, el } = await openList();
+    const field = document.body.appendChild(document.createElement('input'));
+    field.focus();
+    field.click();
+    fixture.detectChanges();
+    expect(menu(el)).toBeNull();
+    expect(document.activeElement).toBe(field);
+    field.remove();
+  });
+
+  it('a click on empty board space still returns focus to the button', async () => {
+    const { fixture, el } = await openList();
+    el.querySelector<HTMLElement>('.cols')!.click();
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(button(el));
+  });
+
+  it('refetches when the list opens, not when it closes', async () => {
+    const { fixture, el, api } = await openList();
+    expect(api.triggerList).toHaveBeenCalledTimes(2);
+    button(el)!.click();
+    fixture.detectChanges();
+    expect(api.triggerList).toHaveBeenCalledTimes(2);
+  });
+
   it('turns amber when a schedule is stuck', async () => {
     const { el } = await setup(board([]), { triggerList: vi.fn(async () => triggers([stuck])) });
     expect(button(el)!.classList).toContain('stuck');

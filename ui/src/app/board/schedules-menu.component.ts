@@ -3,6 +3,9 @@ import { TriggerDto } from '../api.service';
 import { resultText, scheduleText, whenText } from './schedule-text';
 import { SchedulesService } from './schedules.service';
 
+/** What a click can focus; `tabindex="-1"` areas (the board itself) don't count. */
+const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select, textarea, label, a[href], [tabindex]:not([tabindex="-1"])';
+
 /**
  * The board's list of schedules (docs/design/scheduled-tickets-mock.html,
  * option B). It only asks to be closed; the board owns whether it is open.
@@ -15,7 +18,7 @@ import { SchedulesService } from './schedules.service';
     role: 'dialog',
     'aria-label': 'Schedules',
     tabindex: '-1',
-    '(document:keydown.escape)': 'closed.emit()',
+    '(document:keydown.escape)': 'onEsc($event)',
   },
   template: `
     @for (r of rows(); track r.t.id) {
@@ -73,7 +76,8 @@ export class SchedulesMenuComponent {
   readonly anchor = input<HTMLElement>();
   readonly edit = output<TriggerDto>();
   readonly add = output<void>();
-  readonly closed = output<void>();
+  /** True when the button should take focus back. */
+  readonly closed = output<boolean>();
 
   protected readonly rows = computed(() => {
     const data = this.svc.data();
@@ -94,9 +98,15 @@ export class SchedulesMenuComponent {
     inject(DestroyRef).onDestroy(() => document.removeEventListener('click', onClick, true));
   }
 
+  protected onEsc(e: Event): void {
+    // Something above the list took this Esc.
+    if (!e.defaultPrevented) this.closed.emit(true);
+  }
+
   private onDocClick(e: Event): void {
     const path = e.composedPath();
     const anchor = this.anchor();
-    if (!path.includes(this.host.nativeElement) && !(anchor && path.includes(anchor))) this.closed.emit();
+    if (path.includes(this.host.nativeElement) || (anchor && path.includes(anchor))) return;
+    this.closed.emit(!path.some((n) => n instanceof Element && n.matches(FOCUSABLE)));
   }
 }

@@ -44,9 +44,9 @@ function errText(e: unknown): string {
         <label class="show-sub"><input type="checkbox" [checked]="svc.showSubtasks()" (change)="svc.setShowSubtasks($any($event.target).checked)" />Show sub-tasks</label>
       }
       @if (board()?.isGit && schedules.data()) {
-        <button #schedBtn type="button" class="hmx-pill sched" [class.open]="schedulesOpen()" [class.stuck]="schedules.stuck()" aria-haspopup="dialog" [attr.aria-expanded]="schedulesOpen()" (click)="schedulesOpen.set(!schedulesOpen())"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Schedules</button>
+        <button #schedBtn type="button" class="hmx-pill sched" [class.open]="schedulesOpen()" [class.stuck]="schedules.stuck()" aria-haspopup="dialog" [attr.aria-expanded]="schedulesOpen()" (click)="toggleSchedules()"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Schedules</button>
         @if (schedulesOpen()) {
-          <hmx-schedules-menu [anchor]="schedBtn" (closed)="schedulesOpen.set(false); schedBtn.focus()" />
+          <hmx-schedules-menu [anchor]="schedBtn" (closed)="schedulesOpen.set(false); $event && schedBtn.focus()" />
         }
       }
       @if (board()?.isGit) {
@@ -201,6 +201,10 @@ export class BoardComponent implements OnInit {
   private readonly toasted = new Map<number, string>();
 
   constructor() {
+    // A failed refetch hides the button: don't let the list come back by itself later.
+    effect(() => {
+      if (!this.schedules.data()) this.schedulesOpen.set(false);
+    });
     // Keyboard focus moves in from the (inert) panes underneath.
     afterNextRender(() => this.host.nativeElement.focus());
     // A failed merge leaves the ticket in Review: say so once when the error appears.
@@ -293,6 +297,12 @@ export class BoardComponent implements OnInit {
       this.svc.close();
       this.schedules.close();
     });
+  }
+
+  protected toggleSchedules(): void {
+    this.schedulesOpen.update((open) => !open);
+    // Board settings changes don't always send board-changed.
+    if (this.schedulesOpen()) void this.schedules.refetch();
   }
 
   protected column(i: number): TicketDto[] {
