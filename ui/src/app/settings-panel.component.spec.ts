@@ -28,7 +28,8 @@ class Host {
   closes = 0;
   previews: (string | null)[] = [];
   workspaces = [{ id: 'w1', name: 'alpha' }, { id: 'w2', name: 'beta' }];
-  initialSection: SettingsSection | undefined = undefined;
+  /** Most tests are about the Claude page; the app opens on General. */
+  initialSection: SettingsSection | undefined = 'claude';
   initialBoardWorkspace: string | undefined = undefined;
   onSaved(s: SettingsDto) {
     this.saves.push(s);
@@ -129,7 +130,7 @@ describe('SettingsPanelComponent', () => {
   });
 
   it('is a modal dialog with a section nav, showing one section at a time', async () => {
-    const { f, el } = setup();
+    const { f, el } = setup({}, { initialSection: undefined });
     await settle(f);
     const dialog = el.querySelector('[role=dialog]')!;
     expect(dialog.getAttribute('aria-modal')).toBe('true');
@@ -137,8 +138,10 @@ describe('SettingsPanelComponent', () => {
     expect(el.querySelector('button.back')).toBeNull();
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
-    expect(items).toEqual(['Claude', 'Cursor', 'Board', 'Remotes', 'Notifications', 'Appearance', 'About']);
-    expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Claude');
+    expect(items).toEqual(['General', 'Claude', 'Cursor', 'Board', 'Remotes', 'Notifications', 'Appearance', 'About']);
+    expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('General');
+    expect(el.querySelector('h2')!.textContent).toBe('General');
+    await nav(f, 'Claude');
     expect(el.querySelector('h2')!.textContent).toBe('Claude');
     expect(el.textContent).toContain('Claude Code');
     expect(el.querySelector('.version')).toBeNull();
@@ -228,14 +231,23 @@ describe('SettingsPanelComponent', () => {
     expect(q('.preview').textContent).toBe('claude');
   });
 
-  it('keeps a hand-edited keepAwake when another setting is saved', async () => {
-    const { f, q, api, host } = setup();
+  it('keep awake: off, while working or always', async () => {
+    const { f, el, api, host } = setup({}, { initialSection: 'general' });
+    const radio = (label: string) =>
+      Array.from(el.querySelectorAll<HTMLButtonElement>('[aria-label="Keep this Mac awake"] [role=radio]')).find((b) => b.textContent!.trim() === label)!;
+    const picked = () => el.querySelector('[aria-label="Keep this Mac awake"] [aria-checked="true"]')!.textContent!.trim();
+    await settle(f);
+    expect(picked()).toBe('While working');
+    for (const [label, keepAwake, keepAwakeAlways] of [['Always', true, true], ['Off', false, false], ['While working', true, false]] as const) {
+      radio(label).click();
+      await settle(f);
+      expect(api.updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ keepAwake, keepAwakeAlways }));
+      expect(picked()).toBe(label);
+    }
+    // Turned off by hand in settings.json before this control existed.
     host.settings.set({ ...DEFAULT_SETTINGS, keepAwake: false });
     await settle(f);
-    await nav(f, 'Notifications');
-    q<HTMLButtonElement>('button[role=switch][aria-label="Show banners"]').click();
-    await settle(f);
-    expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, keepAwake: false, banners: false });
+    expect(picked()).toBe('Off');
   });
 
   it('toggles save immediately and show Saved', async () => {

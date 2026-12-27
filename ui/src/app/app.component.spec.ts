@@ -1727,6 +1727,8 @@ describe('AppComponent', () => {
       await settle(f);
       expect(ev.defaultPrevented).toBe(true);
       expect(panel(f)).toBeTruthy();
+      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Claude'))!.click();
+      await settle(f);
       const flags = el(f).querySelector<HTMLInputElement>('input.flags')!;
       flags.focus();
       press({ code: 'Comma', metaKey: true }, flags);
@@ -1739,6 +1741,8 @@ describe('AppComponent', () => {
       setup(twoAgents);
       const f = await render();
       gear(f).click();
+      await settle(f);
+      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Claude'))!.click();
       await settle(f);
       const flags = el(f).querySelector<HTMLInputElement>('input.flags')!;
       flags.focus();
