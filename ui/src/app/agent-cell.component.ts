@@ -3,6 +3,7 @@ import { AgentDto, SubagentDto } from './api.service';
 import { BgTasks } from './bg-tasks';
 import { isVoiceEligible } from './voice';
 import { agentStatusLabel, claudeLike, limitWaitMs } from './status';
+import { HeatService } from './heat.service';
 import { formatWhen } from './usage';
 import { showsModel } from './model';
 import { showsEffort } from './effort';
@@ -48,6 +49,8 @@ import { PickerShortcuts } from './picker-shortcuts.service';
       <span class="st" [attr.data-status]="dot() ? agent().status : 'shell'">{{ statusText() }}</span>
       @if (limitResets(); as t) {
         <span class="st-time mono">· resets {{ t }}</span>
+      } @else if (quiet(); as t) {
+        <span class="st-time quiet mono">· quiet {{ t }}</span>
       } @else if (claude() && (agent().status === 'running' || waitingOnBg()) && elapsed(); as t) {
         <span class="st-time mono">· {{ t }}</span>
       }
@@ -109,6 +112,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
       .st[data-status='needs_you'] { color: var(--st-needs-you); }
       .st[data-status='stopped'] { color: var(--st-stopped); }
       .sp { flex: 1; }
+      .st-time.quiet { color: var(--st-needs-you); }
       .st-time { font-size: calc(11px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; }
       .pane-body { flex: 1; min-height: 0; padding: 2px 20px 12px 24px; animation: fade-in 160ms var(--ease); }
       .pane-body.footed { padding-bottom: 6px; }
@@ -119,6 +123,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 })
 export class AgentCellComponent {
   protected readonly bg = inject(BgTasks);
+  private readonly heats = inject(HeatService);
   private readonly pane = viewChild<{ focus(): void }>('pane');
   private readonly modelPicker = viewChild(ModelPickerComponent);
   private readonly effortPicker = viewChild(EffortPickerComponent);
@@ -168,6 +173,11 @@ export class AgentCellComponent {
   protected readonly limitResets = computed(() => {
     const at = limitWaitMs(this.agent());
     return at === null ? null : formatWhen(at, Date.now());
+  });
+  /** How long a running tab has been silent ("9m"), once it is quiet. */
+  protected readonly quiet = computed(() => {
+    this.elapsed(); // changes every second: count along with it
+    return this.heats.tabQuiet(this.agent(), Date.now());
   });
   protected readonly hasModel = computed(() => showsModel(this.agent()));
   protected readonly hasEffort = computed(() => showsEffort(this.agent()));

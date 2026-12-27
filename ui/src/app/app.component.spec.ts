@@ -1,3 +1,5 @@
+import { BurnerPopup } from './burner-popup';
+import { SubagentNames } from './subagent-names.service';
 import { RemotesService } from './remotes.service';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -162,6 +164,8 @@ function setup(
     onAgentUpdated: async (cb: any) => ((handlers['updated'] = cb), () => {}),
     onAgentModel: async (cb: any) => ((handlers['model'] = cb), () => {}),
     onTeammatesChanged: async (cb: any) => ((handlers['teammates'] = cb), () => {}),
+    agentActivity: vi.fn(async () => []),
+    onAgentHeat: async (cb: any) => ((handlers['heat'] = cb), () => {}),
     onSubagentsChanged: async (cb: any) => ((handlers['subagents'] = cb), () => {}),
     onAcpSubagents: async (cb: any) => ((handlers['acpSubs'] = cb), () => {}),
     subagentTranscript: vi.fn(async () => ({ rows: [{ kind: 'user', text: 'Do it' }], offset: 5 })),
@@ -2023,6 +2027,27 @@ describe('AppComponent', () => {
       expect(tab.title).toBe('agent 1 — Waiting for limit · ⌘1');
     });
 
+    it('a_quiet_tab_says_for_how_long_instead_of_its_timer', async () => {
+      const agent = (id: string, status: string) => ({ id, name: id, status, kind: 'claude' as const, statusChangedMs: Date.now() - 65_000 });
+      const h = setup({
+        workspaces: [{ groups: [], id: 'w1', name: 'Remux', path: '/r', agents: [agent('a1', 'running'), agent('a2', 'needs_you'), agent('a3', 'running')] }],
+        heats: [{ agentId: 'a1', sub: null, heat: 'quiet', silentMs: 9 * 60_000 }, { agentId: 'a2', sub: null, heat: 'quiet', silentMs: 9 * 60_000 }],
+      });
+      const f = await render();
+      const tab = (i: number) => rows(f)[i];
+      expect(tab(0).querySelector('.elapsed')?.textContent?.trim()).toBe('quiet 9m');
+      expect(tab(0).querySelector('.elapsed')?.classList.contains('quiet')).toBe(true);
+      expect(tab(0).querySelector('.dot')?.getAttribute('data-heat')).toBe('quiet');
+      expect(tab(0).querySelector('.sr')?.textContent).toBe('Running, quiet 9m');
+      expect(tab(1).querySelector('.pill')?.textContent).toBe('!');
+      expect(tab(1).querySelector('.elapsed')).toBeNull();
+      expect(tab(2).querySelector('.elapsed')?.textContent).toBe('1:05');
+      expect(tab(2).querySelector('.dot')?.hasAttribute('data-heat')).toBe(false);
+      h['heat']({ agentId: 'a1', sub: null, heat: 'active', silentMs: 0 });
+      await settle(f);
+      expect(tab(0).querySelector('.elapsed')?.textContent).toBe('1:05');
+    });
+
     it('a_terminal_running_claude_presents_as_claude', async () => {
       vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
       vi.setSystemTime(1_000_000 + 65_000);
@@ -2831,6 +2856,90 @@ describe('AppComponent', () => {
       });
       const chips = (f: { nativeElement: HTMLElement }) =>
         Array.from(f.nativeElement.querySelectorAll<HTMLElement>('.chrome .chip'));
+
+      describe('burners in the sidebar', () => {
+        const side = (f: { nativeElement: HTMLElement }) => Array.from(f.nativeElement.querySelectorAll<HTMLElement>('nav.agent-side .tab:not(.mate)'));
+        const heats = (el: Element) => Array.from(el.querySelectorAll('hmx-burner-row .hmx-heat')).map((d) => d.getAttribute('data-heat'));
+        const open = async (state: StateDto) => {
+          const h = setup(state);
+          const f = await render();
+          f.componentInstance.toggleSideTabs();
+          await settle(f);
+          return { f, h };
+        };
+
+        it('a lead has one per working subagent, instead of the number and the chips', async () => {
+          const state = withSubs(3, 2, { status: 'running' });
+          state.heats = [{ agentId: 'a1', sub: 's1', heat: 'quiet', silentMs: 6 * 60_000 }];
+          const { f, h } = await open(state);
+          const [lead, solo] = side(f);
+          expect(heats(lead)).toEqual(['active', 'quiet']);
+          expect(lead.querySelector('hmx-agent-icon .count')).toBeNull();
+          expect(f.nativeElement.querySelector('.chip, .grp.tray')).toBeNull();
+          expect(lead.querySelector('.sr')!.textContent).toBe('Running, 2 agents working, 1 quiet');
+          expect(solo.querySelector('hmx-burner-row')).toBeNull();
+          h['heat']({ agentId: 'a1', sub: 's1', heat: 'active', silentMs: 0 });
+          await settle(f);
+          expect(heats(side(f)[0])).toEqual(['active', 'active']);
+        });
+
+        it('resting on the burners lists them; a pick opens its work', async () => {
+          const { f, h } = await open(withSubs(3, 2));
+          const el = f.nativeElement as HTMLElement;
+          expect(el.querySelector('hmx-burner-list')).toBeNull();
+          side(f)[0].querySelector<HTMLButtonElement>('hmx-burner-row button')!.click();
+          await settle(f);
+          const list = el.querySelector('hmx-burner-list')!;
+          expect(list.closest('nav')).toBeNull();
+          expect(Array.from(list.querySelectorAll('.nm')).map((n) => n.textContent)).toEqual(['task 0', 'task 1', 'task 2']);
+          list.querySelector<HTMLButtonElement>('[data-sub="s1"]')!.click();
+          await settle(f);
+          expect(el.querySelector('hmx-burner-list')).toBeNull();
+          expect(el.querySelector('hmx-subagent-panel .title')!.textContent).toContain('task 1');
+          expect(side(f)[0].classList).toContain('selected');
+          // The last one going closes an open list.
+          side(f)[0].querySelector<HTMLButtonElement>('hmx-burner-row button')!.click();
+          await settle(f);
+          h['subagents']({ agentId: 'a1', subagents: [] });
+          await settle(f);
+          expect(el.querySelector('hmx-burner-list')).toBeNull();
+          expect(TestBed.inject(BurnerPopup).shown()).toBeNull();
+        });
+
+        it('resting on the number of a title-bar tab opens the same list', async () => {
+          setup(withSubs(2));
+          const f = await render();
+          TestBed.inject(BurnerPopup).open({ leadId: 'a2', tab: rows(f)[1], keyboard: false });
+          await settle(f);
+          expect(f.nativeElement.querySelector('hmx-burner-list')).toBeNull();
+          rows(f)[0].querySelector('hmx-agent-icon')!.dispatchEvent(new Event('pointerenter'));
+          await new Promise((r) => setTimeout(r, 150));
+          await settle(f);
+          expect(f.nativeElement.querySelectorAll('hmx-burner-list .nm').length).toBe(2);
+        });
+
+        it('finished ones leave the row, but can still be reached', async () => {
+          const { f } = await open(withSubs(2, 0));
+          expect(heats(side(f)[0])).toEqual([]);
+          expect(side(f)[0].querySelector('hmx-burner-row .fin')!.textContent!.trim()).toBe('✓ 2');
+        });
+
+        it('tabs in the title bar keep the number and have no row', async () => {
+          setup(withSubs(2));
+          const f = await render();
+          expect(rows(f)[0].querySelector('hmx-agent-icon .count')!.textContent!.trim()).toBe('2');
+          expect(f.nativeElement.querySelector('hmx-burner-row')).toBeNull();
+        });
+      });
+
+      it('a silent subagent still counts as working', async () => {
+        const state = withSubs(2, 1);
+        Object.assign(state.workspaces[0].agents[0].subagents![1], { silent: true });
+        setup(state);
+        const f = await render();
+        expect(chips(f)[1].classList).not.toContain('done');
+        expect(rows(f)[0].querySelector('hmx-agent-icon .count')!.textContent!.trim()).toBe('2');
+      });
 
       it('two running subagents are two quiet chips and a 2 on the icon while the lead stays idle', async () => {
         setup(withSubs(2));
@@ -4566,6 +4675,25 @@ describe('Claude tab subagents', () => {
     const toast = (over: Record<string, unknown> = {}) => ({ agentId: 's1', title: 'Claude', body: 'tests needs permission', kind: 'needs-you', sound: false, ...over });
     const unread = () => TestBed.inject(NotificationCenter).items().filter((n) => !n.read);
     beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
+
+    it('is a burner under its lead in the sidebar; a teammate is not', async () => {
+      const two: StateDto = structuredClone(withSub);
+      two.workspaces[0].agents.push({ id: 'm1', name: 'mate', status: 'running', kind: 'acp', parentId: 'c1' });
+      const { f } = await open(two, [sub('s1', 'tests'), member('m1', 'mate')]);
+      const nav = () => (f.nativeElement as HTMLElement).querySelector('nav.agent-side')!;
+      f.componentInstance.toggleSideTabs();
+      await settle(f);
+      expect(nav().querySelectorAll('hmx-burner-row .hmx-heat').length).toBe(1);
+      expect(nav().querySelector('.tab.mate .name')!.textContent).toBe('mate');
+      expect(nav().querySelector('.tab.mate hmx-burner-row')).toBeNull();
+      const ask = vi.spyOn(TestBed.inject(SubagentNames), 'requestPin');
+      nav().querySelector<HTMLButtonElement>('hmx-burner-row button')!.click();
+      await settle(f);
+      f.nativeElement.querySelector('hmx-burner-list [data-sub="s1"]').click();
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('c1');
+      expect(ask.mock.calls).toEqual([['c1', 's1']]);
+    });
 
     it('has no tab and no chip, working or finished', async () => {
       for (const over of [{}, { running: false, ownerTouched: true, state: { type: 'ready' } }]) {

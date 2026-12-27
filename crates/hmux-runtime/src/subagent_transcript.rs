@@ -583,6 +583,8 @@ mod resolve_tests {
             finished_ms: None,
             transcript: None,
             stale_done: false,
+            lead_moved_on: false,
+            needs_you: false,
             open_tools: 0,
         };
         core.subagents.lock().unwrap().insert(

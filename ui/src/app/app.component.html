@@ -397,16 +397,18 @@
           (wheel)="onStripWheel($event)"
         >
           <ng-template #tabTpl let-a let-i="i">
-            <div class="grp" [class.tray]="a.teammates?.length || a.subagents?.length || hasSubTabs(w.agents, a)">
+            <div class="grp" [class.tray]="a.teammates?.length || (!sideTabs() && a.subagents?.length) || hasSubTabs(w.agents, a)">
+            @let bs = burners(a);
             <div
               class="tab"
               role="presentation"
+              [class.with-burners]="bs.length || (finishedSubs(a) && !sideRail())"
               [attr.data-tab]="a.id"
               [class.marked]="marks().has(a.id)"
               [class.dragging]="drag.state()?.agentId === a.id"
               [class.drop-over]="drag.state() && dropTabId() === a.id"
               (pointerdown)="onTabDown($event, a)"
-              [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && a.id === selectedId() && !focusedPane()[a.id] && !openSubFor(a)"
+              [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && a.id === selectedId() && !focusedPane()[a.id] && (sideTabs() || !openSubFor(a))"
               [class.editing]="editingId() === a.id"
               [attr.data-status]="a.status"
               [title]="tabTitle(a, i)"
@@ -414,7 +416,7 @@
               (dblclick)="editingId.set(a.id)"
               (contextmenu)="openMenu($event, a)"
             >
-              <hmx-agent-icon [agent]="a" [connecting]="paneLoading.ids().has(a.id)" [count]="workingCount(a)" />
+              <hmx-agent-icon [agent]="a" [connecting]="paneLoading.ids().has(a.id)" [count]="sideTabs() ? 0 : workingCount(a)" [heat]="heats.tabHeat(a)" [hmxBurnerAnchor]="!sideTabs() && workingCount(a) ? a.id : null" />
               @if (editingId() === a.id) {
                 <input
                   #rename
@@ -446,6 +448,8 @@
                     @case ('running') {
                       @if (limitResets(a); as t) {
                         <span class="meta elapsed until mono" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>{{ t }}</span>
+                      } @else if (heats.tabQuiet(a, now()); as t) {
+                        <span class="meta elapsed quiet mono" aria-hidden="true">quiet {{ t }}</span>
                       } @else if (elapsed(a); as t) {
                         <span class="meta elapsed mono" aria-hidden="true">{{ t }}</span>
                       }
@@ -474,6 +478,9 @@
                 >
                   <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
                 </button>
+              }
+              @if (bs.length || finishedSubs(a)) {
+                <hmx-burner-row [burners]="bs" [rail]="sideRail()" [finished]="finishedSubs(a)" [hmxBurnerAnchor]="a.id" />
               }
             </div>
 
@@ -548,12 +555,12 @@
                 </button>
               }
               @let cs = chipState(a);
-              @if (cs.chips.length) {
+              @if (cs.chips.length && !sideTabs()) {
                 @for (c of cs.chips; track c.id) {
-                  <button type="button" class="chip" [class.done]="!c.running" [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && openSubFor(a)?.id === c.id" [attr.aria-pressed]="openSubFor(a)?.id === c.id" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
+                  <button type="button" class="chip" [class.done]="!atWork(c)" [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && openSubFor(a)?.id === c.id" [attr.aria-pressed]="openSubFor(a)?.id === c.id" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
                     <span class="chip-dot" aria-hidden="true"></span>
                     <span class="name">{{ c.label || c.agentType }}</span>
-                    @if (c.running) {
+                    @if (atWork(c)) {
                       <span class="chip-time mono" aria-hidden="true">{{ sinceStart(c.startedMs) }}</span>
                     } @else {
                       <svg class="chip-check" aria-hidden="true" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
@@ -566,7 +573,7 @@
                     @if (chipsOpen() === a.id) {
                       <ul class="chip-pop hmx-pop">
                         @for (c of cs.overflow; track c.id) {
-                          <li [title]="subagentTitle(c)" (click)="chipsOpen.set(null); openSubagent(a, c)">{{ c.label || c.agentType }} <span class="mono">{{ c.running ? sinceStart(c.startedMs) : '✓' }}</span></li>
+                          <li [title]="subagentTitle(c)" (click)="chipsOpen.set(null); openSubagent(a, c)">{{ c.label || c.agentType }} <span class="mono">{{ atWork(c) ? sinceStart(c.startedMs) : '✓' }}</span></li>
                         }
                       </ul>
                     }
@@ -636,3 +643,12 @@
       <hmx-new-agent-menu (pick)="newAgent($event)" />
   }
 </ng-template>
+@if (burnerPopup.shown(); as p) {
+  @if (store.agentById(p.leadId); as lead) {
+    @let working = workingSubs(lead);
+    @let over = finishedList(lead);
+    @if (working.length || over.length) {
+      <hmx-burner-list [leadId]="lead.id" [burners]="working" [finished]="over" (picked)="openWork(lead, $event)" />
+    }
+  }
+}

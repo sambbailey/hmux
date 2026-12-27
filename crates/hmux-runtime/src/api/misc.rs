@@ -151,6 +151,21 @@ pub fn subagent_transcript<H: Host>(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentActivityArgs {
+    pub agent_id: String,
+}
+
+/// What each working subagent of this lead did last, and how long ago it was heard from.
+pub fn agent_activity<H: Host>(
+    host: &H,
+    a: AgentActivityArgs,
+) -> Result<Vec<crate::heat::ActivityRow>, String> {
+    let state = host.state();
+    Ok(crate::heat::activity(state, state.acp.get(), &a.agent_id))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct SavePastedImageArgs {
     pub data: String,
     pub mime: String,

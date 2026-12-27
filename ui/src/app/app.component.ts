@@ -47,8 +47,13 @@ import { ProjectMenuComponent } from './project-menu.component';
 import { AgentKindListComponent } from './agent-kind-list.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
-import { chipState, subagentTitle } from './subagent-chips';
+import { BurnerListComponent } from './burner-list.component';
+import { BurnerAnchorDirective, BurnerPopup } from './burner-popup';
+import { BurnerRowComponent } from './burner-row.component';
+import { Burner, burnersOf } from './burners';
+import { atWork, chipState, subagentTitle } from './subagent-chips';
 import { chipsFor, isTeammateTab, landing, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
+import { HeatService } from './heat.service';
 import { SubagentNames } from './subagent-names.service';
 import { BgTasks } from './bg-tasks';
 import { PaneLoading } from './pane-loading.service';
@@ -129,7 +134,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, BurnerAnchorDirective, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -176,7 +181,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Tab strip overflow: thumb position/size in % of the strip, or null when it all fits. */
   readonly stripScroll = signal<{ left: number; width: number; atStart: boolean; atEnd: boolean } | null>(null);
   /** Projects, tabs and the selection (see `WorkspaceStore`). */
-  private readonly store = inject(WorkspaceStore);
+  protected readonly store = inject(WorkspaceStore);
   readonly workspaces = this.store.workspaces;
   /** The first state load finished (or failed): until then there is nothing to
    * show, and the first-run card must not flash while projects are on their way. */
@@ -453,6 +458,14 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     // Theme: `<html data-theme>` always holds the resolved id (previews included).
     effect(() => applyTheme(this.resolvedTheme()));
+    // Nothing left to list: closed, not just undrawn, or it would still take the next Esc.
+    effect(() => {
+      const open = this.burnerPopup.shown();
+      if (!open) return;
+      const lead = this.store.agentById(open.leadId);
+      const empty = !lead || !(this.workingSubs(lead).length || this.finishedList(lead).length);
+      if (empty) untracked(() => this.burnerPopup.hide());
+    });
     // A preview never outlives Settings (closing mid-hover destroys the picker before it can end it).
     effect(() => {
       if (!this.settingsOpen()) untracked(() => this.themePreview.set(null));
@@ -625,6 +638,7 @@ export class AppComponent implements OnInit, OnDestroy {
         ),
       ),
       this.api.onTeammatesChanged((e) => this.onTeammates(e.agentId, e.teammates)),
+      this.api.onAgentHeat((e) => this.heats.apply(e)),
       this.api.onSubagentsChanged((e) => this.store.patchAgent(e.agentId, { subagents: e.subagents })),
       this.api.onAcpSubagents((e) => void this.refreshSubs(e.agentId)),
       this.api.onWorkspacesChanged(() => void this.refetch()),
@@ -899,6 +913,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
   protected readonly mateColor = mateColor;
   protected readonly chipState = chipState;
+  protected readonly atWork = atWork;
   protected readonly subagentTitle = subagentTitle;
   protected readonly chipsOpen = signal<string | null>(null);
 
@@ -1002,6 +1017,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly openSubTabIds = signal<ReadonlySet<string>>(new Set());
   private readonly seenSubs = new Set<string>();
   private readonly subNames = inject(SubagentNames);
+  protected readonly heats = inject(HeatService);
   protected readonly top = topLevel;
 
   protected hasSubTabs(agents: AgentDto[], lead: AgentDto): boolean {
@@ -1013,6 +1029,41 @@ export class AppComponent implements OnInit, OnDestroy {
     return [...this.matesOf(agents, lead).filter((s) => open.has(s.id)), ...reviewsOf(agents, lead.id)];
   }
 
+  /** The dots under this tab's name in the sidebar: its working subagents. */
+  protected burners(a: AgentDto): Burner[] {
+    return this.sideTabs() ? this.workingSubs(a) : [];
+  }
+
+  protected workingSubs(a: AgentDto): Burner[] {
+    return burnersOf(a, a.kind === 'acp' ? this.subNames.names(a.id) : [], (id, sub) => this.heats.heat(id, sub), (id) => {
+      const s = this.store.agentById(id);
+      return !!s && limitWaitMs(s) !== null;
+    });
+  }
+
+  /** Finished subagents of a terminal tab that the sidebar still leads to (a Claude tab's chat lists its own). */
+  protected finishedSubs(a: AgentDto): number {
+    return this.sideTabs() ? this.finishedList(a).length : 0;
+  }
+
+  protected finishedList(a: AgentDto): SubagentDto[] {
+    return a.kind === 'acp' ? [] : (a.subagents ?? []).filter((s) => !atWork(s));
+  }
+
+  protected readonly burnerPopup = inject(BurnerPopup);
+
+  /** Picked in the burners' list: show that subagent's work, as its name in the chat or its chip does. */
+  protected openWork(lead: AgentDto, id: string): void {
+    this.burnerPopup.hide();
+    const sub = (lead.subagents ?? []).find((s) => s.id === id);
+    if (lead.kind !== 'acp') {
+      if (sub) this.openSubagent(lead, sub);
+      return;
+    }
+    this.pickAgent(lead.id);
+    this.subNames.requestPin(lead.id, id);
+  }
+
   /** Subagents working for this tab: the number on its icon. */
   protected workingCount(a: AgentDto): number {
     return a.kind === 'acp' ? this.subNames.working(a.id) : chipState(a).running;
@@ -1021,7 +1072,9 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The tab's status in words, with its working subagents. */
   protected tabStatusText(a: AgentDto): string {
     const n = this.workingCount(a);
-    return this.statusText(a) + (n ? `, ${n} agent${n === 1 ? '' : 's'} working` : '');
+    const quiet = this.heats.tabQuiet(a, this.now());
+    const still = this.workingSubs(a).filter((b) => b.state === 'quiet').length;
+    return this.statusText(a) + (quiet ? `, quiet ${quiet}` : '') + (n ? `, ${n} agent${n === 1 ? '' : 's'} working` : '') + (still ? `, ${still} quiet` : '');
   }
 
   private matesOf(agents: AgentDto[], lead: AgentDto): AgentDto[] {
@@ -2089,6 +2142,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Fetch the state; keep the selection if it still exists, else the backend's. */
   private async refetch(): Promise<void> {
     const seq = this.store.beginFetch();
+    const asked = Date.now();
     let state: StateDto;
     try {
       state = await this.api.getState();
@@ -2098,6 +2152,7 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     if (!this.store.isNewestFetch(seq) || this.destroyed) return;
+    this.heats.seed(state.heats, asked);
     this.applyState(state, seq);
     this.loaded.set(true);
     this.refreshAllSubs();

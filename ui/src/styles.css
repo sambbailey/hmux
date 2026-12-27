@@ -1025,6 +1025,14 @@ body {
   flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--icon-dim)); opacity: 0.55;
 }
 :is(.chrome, .agent-side) .mate-dot[data-status='running'] { opacity: 1; animation: mate-pulse 1.8s ease-in-out infinite; }
+/* A working agent's heat: active, slow, quiet (silent for minutes), or needs you. */
+.hmx-heat { box-sizing: border-box; flex: none; display: block; width: 6px; height: 6px; border-radius: 50%; }
+.hmx-heat[data-heat='active'] { background: var(--st-running); animation: mate-pulse 0.9s ease-in-out infinite; }
+.hmx-heat[data-heat='slow'] { background: var(--text-3); animation: mate-pulse 2.8s ease-in-out infinite; }
+.hmx-heat[data-heat='quiet'] { width: 7px; height: 7px; border: 1.5px solid var(--st-needs-you); }
+.hmx-heat[data-heat='limited'] { width: 7px; height: 7px; border: 1.5px solid var(--text-3); }
+.hmx-heat[data-heat='needs_you'] { background: var(--st-needs-you); }
+@media (prefers-reduced-motion: reduce) { .hmx-heat[data-heat] { animation: none; } }
 @keyframes mate-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { :is(.chrome, .agent-side) .mate-dot[data-status='running'] { animation: none; } }
 
@@ -1072,6 +1080,12 @@ nav.agent-side .tabs { flex-direction: column; align-items: stretch; height: aut
 nav.agent-side .scroll-ind, nav.agent-side .tlist-wrap { display: none; }
 nav.agent-side .tab { max-width: none; min-height: 32px; --icon-cut: var(--sidebar-bg); }
 nav.agent-side .tab .tab-btn { flex: 1 1 auto; }
+/* A lead's burners: a second line under its name. */
+nav.agent-side .tab.with-burners { flex-wrap: wrap; row-gap: 5px; padding-top: 6px; padding-bottom: 8px; }
+nav.agent-side .tab.with-burners .tab-btn { flex: 1 1 60px; height: auto; }
+nav.agent-side .tab hmx-burner-row { flex: 0 0 calc(100% - 2px); margin: 0 -20px 0 22px; }
+nav.agent-side.rail .tab.with-burners { flex-direction: column; flex-wrap: nowrap; row-gap: 7px; padding: 10px 0 7px; }
+nav.agent-side.rail .tab hmx-burner-row { flex: none; margin: 0; }
 nav.agent-side .tab[data-status='needs_you']:not(.selected) { --icon-cut: var(--needs-you-bg); background: var(--needs-you-bg); }
 nav.agent-side .close, nav.agent-side .restart { top: 7px; }
 nav.agent-side .grp.tray, nav.agent-side .cluster { flex-direction: column; align-items: stretch; padding: 3px; }

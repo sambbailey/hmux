@@ -12,6 +12,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { atWork } from './subagent-chips';
 import { HmuxApi, SubagentDto, TranscriptBlock } from './api.service';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
 import { EMPTY_TOTALS, Totals, VERBS, addStats, formatElapsed, statusLine, stuckFor } from './transcript-status';
@@ -39,7 +40,7 @@ const VERB_MS = 4000;
   template: `
     <header class="head">
       <span class="title">From main · {{ sub().label || sub().agentType }}</span>
-      <span class="meta">{{ sub().agentType }} · {{ sub().running ? 'running' : 'finished' }} · read-only</span>
+      <span class="meta">{{ sub().agentType }} · {{ atWork(sub()) ? 'running' : 'finished' }} · read-only</span>
       <span class="spacer"></span>
       <button type="button" class="msg-lead" (click)="messageLead.emit()">Message via lead</button>
       <button type="button" class="close-panel" aria-label="Close" (click)="closed.emit()">✕</button>
@@ -51,7 +52,7 @@ const VERB_MS = 4000;
       @if (!loaded()) {
         <div class="loading" role="status">Loading transcript…</div>
       }
-      <hmx-transcript-blocks [items]="items()" [hiddenCount]="hidden()" [running]="sub().running" />
+      <hmx-transcript-blocks [items]="items()" [hiddenCount]="hidden()" [running]="atWork(sub())" />
     </div>
     <footer class="foot">
       @if (runningTool(); as r) {
@@ -97,16 +98,17 @@ export class SubagentPanelComponent implements OnInit {
 
   protected readonly items = computed(() => buildView(this.blocks()));
   protected readonly status = computed(() =>
-    statusLine(this.totals(), this.sub().running, this.now(), VERBS[Math.floor(this.now() / VERB_MS) % VERBS.length]),
+    statusLine(this.totals(), atWork(this.sub()), this.now(), VERBS[Math.floor(this.now() / VERB_MS) % VERBS.length]),
   );
   /** The call in flight in the last group of a running subagent: busy, not stuck. */
   protected readonly runningTool = computed(() => {
-    if (!this.sub().running) return null;
+    if (!atWork(this.sub())) return null;
     const last = [...this.items()].reverse().find((i): i is GroupItem => i.type === 'group');
     const call = last?.active ? last.calls.filter((c) => !c.result && c.startedMs !== null).at(-1) : undefined;
     return call ? { name: call.name, since: call.startedMs! } : null;
   });
-  protected readonly stuck = computed(() => stuckFor(this.totals(), this.sub().running, this.now(), STUCK_MS));
+  protected readonly atWork = atWork;
+  protected readonly stuck = computed(() => stuckFor(this.totals(), atWork(this.sub()), this.now(), STUCK_MS));
   protected readonly elapsed = formatElapsed;
 
   private readonly api = inject(HmuxApi);

@@ -712,6 +712,15 @@ export class ChatPaneComponent implements OnInit {
         if (this.hovered() && !ids.has(this.hovered()!)) this.hovered.set(null);
       });
     });
+    // Picked in the sidebar's list of subagents.
+    effect(() => {
+      const id = this.subs.pinRequest(this.agent().id);
+      if (!id) return;
+      untracked(() => {
+        this.pinned.set(id);
+        this.subs.pinTaken();
+      });
+    });
     // Dismissal lasts until the `/` word is gone.
     effect(() => {
       if (this.slashQuery() === null) untracked(() => this.slashDismissed.set(false));

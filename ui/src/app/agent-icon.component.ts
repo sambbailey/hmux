@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import { AgentDto } from './api.service';
+import { AgentDto, Heat } from './api.service';
 import { effectiveKind, limitWaitMs } from './status';
 import { BRAND_ICONS } from './brand-icons';
 import { TERMINAL_ICON } from './terminal-icon';
@@ -12,14 +12,15 @@ import { TERMINAL_ICON } from './terminal-icon';
  * Dots: running pulses white, needs-you is amber with a soft ring, done is
  * green, idle a subtle grey, stopped red, a live shell a hollow ring (a shell
  * running Claude Code gets Claude's icon and dots, see `effectiveKind`), waiting
- * for the usage limit a still, thicker hollow dot. While
+ * for the usage limit a still, thicker hollow dot. A running one shows its heat
+ * (`.hmx-heat` in styles.css) when that is known. While
  * its pane connects the dot flashes.
  */
 @Component({
   selector: 'hmx-agent-icon',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <span class="kind" [class.shell]="kind() === 'shell'" [class.cursor]="cursor()">
+    <span class="kind" [class.shell]="kind() === 'shell'" [class.cursor]="cursor()" [class.wide]="shownCount() > 9">
       @if (kind() === 'shell') {
         <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           <path [attr.d]="terminalPath" fill="currentColor" fill-rule="evenodd"/>
@@ -37,12 +38,12 @@ import { TERMINAL_ICON } from './terminal-icon';
         <span class="ic-term" aria-hidden="true"><svg width="6" height="6" viewBox="0 0 6 6"><path d="M1 1.2 2.6 3 1 4.8M3.4 5h1.8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       }
       @if (dot(); as d) {
-        <span class="dot" [attr.data-dot]="d" [class.pulse]="d === 'running' || connecting()"></span>
+        <span class="dot" [attr.data-dot]="d" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || connecting()"></span>
       }
-      @if (count() > 0 && agent().status !== 'needs_you') {
+      @if (shownCount() > 0) {
         <span class="count" aria-hidden="true">
           <!-- Tracked by value: a new number is a new element, so it rolls in. -->
-          @for (n of [count()]; track n) {
+          @for (n of [shownCount()]; track n) {
             <span class="n">{{ n }}</span>
           }
         </span>
@@ -52,15 +53,19 @@ import { TERMINAL_ICON } from './terminal-icon';
   styles: `
     :host { display: contents; }
     .kind { position: relative; flex: none; display: grid; place-items: center; width: 14px; height: 14px; color: var(--brand-claude); }
+    /* Two digits reach past the icon: keep them off the name. */
+    .kind.wide { margin-right: 5px; }
     .kind.shell { color: var(--icon-dim); }
     .kind.cursor { color: var(--text-2); }
     .kind svg { display: block; }
     /* No colour transition: the dot must change with its label, not after it. */
     .dot {
       position: absolute; right: -3px; bottom: -3px; width: 6px; height: 6px; box-sizing: border-box;
-      border-radius: 50%; background: var(--st-idle);
+      border-radius: 50%;
       box-shadow: 0 0 0 2px var(--icon-cut, var(--pane-bg));
     }
+    .dot:not(.hmx-heat) { background: var(--st-idle); }
+    .dot.hmx-heat[data-heat='quiet'] { width: 7px; height: 7px; background: var(--icon-cut, var(--pane-bg)); }
     /* Claude Code (the CLI in a terminal) wears a small >_ badge on the
        logo's top-left; hmux's own Claude tab has the plain logo. */
     /* A ticket's planning chat wears three short "plan lines" in the same slot. */
@@ -69,7 +74,7 @@ import { TERMINAL_ICON } from './terminal-icon';
       border-radius: 2.5px; background: var(--icon-cut, var(--pane-bg)); color: var(--text-2);
     }
     .ic-term svg, .ic-plan svg { display: block; }
-    .dot[data-dot='running'] { background: var(--st-running); }
+    .dot[data-dot='running']:not(.hmx-heat) { background: var(--st-running); }
     .dot[data-dot='done'] { background: var(--st-done); }
     .dot[data-dot='needs_you'] {
       background: var(--st-needs-you);
@@ -99,6 +104,10 @@ export class AgentIconComponent {
   readonly connecting = input(false);
   /** Its subagents working right now. */
   readonly count = input(0);
+  protected readonly shownCount = computed(() => (this.agent().status === 'needs_you' ? 0 : this.count()));
+  /** Whether it is active, slow or quiet; null: unknown, a plain running dot. */
+  readonly heat = input<Heat | null>(null);
+  protected readonly shownHeat = computed(() => (this.dot() === 'running' && !this.connecting() ? this.heat() : null));
 
   protected readonly cursorPath = BRAND_ICONS.cursor.path;
   /** hmux's own Cursor tab: the Cursor mark instead of the Claude logo. */

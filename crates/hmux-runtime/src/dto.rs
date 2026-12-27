@@ -104,6 +104,9 @@ pub struct StateDto {
     /// From [`Store::resolve_selection`]: an existing workspace, or none
     /// only when there are no workspaces.
     pub selected_workspace_id: Option<String>,
+    /// How long each working agent has been silent (see `heat`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub heats: Vec<crate::heat::HeatDto>,
 }
 
 impl From<&Agent> for AgentDto {
@@ -233,6 +236,7 @@ impl WorkspaceDto {
 
 pub fn state_dto(store: &Store) -> StateDto {
     StateDto {
+        heats: Vec::new(),
         workspaces: store
             .workspaces
             .iter()

@@ -232,6 +232,7 @@ rpc_commands! {
     focus_teammate(FocusTeammateArgs) => focus_teammate;
     prefill_lead(PrefillLeadArgs) => prefill_lead;
     subagent_transcript(SubagentTranscriptArgs) => subagent_transcript;
+    agent_activity(AgentActivityArgs) => agent_activity;
     save_pasted_image(SavePastedImageArgs) => save_pasted_image;
     image_preview(ImagePreviewArgs) => image_preview;
     cursor_auth_status(NoArgs) => cursor_auth_status;
@@ -253,6 +254,7 @@ pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {
     fill_teammates(&mut dto, &lock(&state.teammates));
     fill_subagents(&mut dto, &lock(&state.subagents));
     fill_limit_waits(&mut dto, &lock(&state.limit_waits));
+    dto.heats = crate::heat::current(state);
     Ok(dto)
 }
 

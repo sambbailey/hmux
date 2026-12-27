@@ -20,6 +20,8 @@ const SHOW_AFTER_MS: u64 = 2_000;
 const STALE_MS: u64 = 120_000;
 /// A tool call silent for longer than this was abandoned (see [`is_busy`]).
 const LONG_TOOL_MS: u64 = 2 * 60 * 60 * 1000;
+/// One that went silent with no tool call open is shown this long, then goes.
+const SILENT_SHOW_MS: u64 = 600_000;
 const LAST_MESSAGE_CAP: usize = 500;
 /// A lead turn counts as having seen a subagent's result only if it came
 /// this long after the subagent finished.
@@ -46,9 +48,17 @@ pub struct Subagent {
     #[serde(skip)]
     pub transcript: Option<String>,
     /// Marked done only because it went quiet (not stopped, not `finished`):
-    /// a later hook from it revives it (a long tool call).
-    #[serde(skip)]
+    /// a later hook from it revives it (a long tool call). The UI still shows
+    /// it as at work, gone quiet.
+    #[serde(rename = "silent")]
     pub stale_done: bool,
+    /// The lead did something of its own since this one went silent: still
+    /// shown, but no longer counted as the lead's work (see [`is_busy`]).
+    #[serde(skip)]
+    pub lead_moved_on: bool,
+    /// It asks for permission: the lead's needs-you is its doing. Set on the
+    /// shown copy only, from [`LeadSubs::prompting`].
+    pub needs_you: bool,
     /// Tool calls started and not finished.
     #[serde(skip)]
     pub open_tools: u32,
@@ -106,6 +116,8 @@ fn blank(sub: &SubRef, now: u64) -> Subagent {
         finished_ms: None,
         transcript: None,
         stale_done: false,
+        lead_moved_on: false,
+        needs_you: false,
         open_tools: 0,
     }
 }
@@ -129,7 +141,9 @@ pub fn is_busy(core: &CoreState, agent_id: &str, now: u64) -> bool {
         l.all.iter().any(|s| {
             let quiet = now.saturating_sub(s.last_activity_ms);
             (s.running && quiet <= STALE_MS)
-                || (s.open_tools > 0 && (s.running || s.stale_done) && quiet <= LONG_TOOL_MS)
+                || (s.open_tools > 0
+                    && (s.running || (s.stale_done && !s.lead_moved_on))
+                    && quiet <= LONG_TOOL_MS)
         })
     })
 }
@@ -143,11 +157,16 @@ fn publish(l: &mut LeadSubs, agent_id: &str, now: u64, sink: &mut impl EventSink
             s.background && (!s.running || now.saturating_sub(s.started_ms) >= SHOW_AFTER_MS)
         })
         .cloned()
+        .map(|s| Subagent {
+            needs_you: l.prompting.as_ref() == Some(&s.id),
+            ..s
+        })
         .collect();
     shown.sort_by_key(|s| {
+        let working = s.running || s.stale_done;
         (
-            !s.running,
-            if s.running {
+            !working,
+            if working {
                 s.started_ms
             } else {
                 u64::MAX - s.finished_ms.unwrap_or(0)
@@ -187,6 +206,7 @@ pub fn apply_event(
         s.running = true;
         s.finished_ms = None;
         s.stale_done = false;
+        s.lead_moved_on = false;
     }
     match event {
         HookEvent::SubagentStarted if s.finished_ms.is_none() => s.running = true,
@@ -200,6 +220,7 @@ pub fn apply_event(
             transcript_path,
         } => {
             s.running = false;
+            s.stale_done = false;
             s.open_tools = 0;
             s.finished_ms = Some(now);
             s.last_message = last_message.as_deref().map(cap);
@@ -247,9 +268,14 @@ pub fn lead_activity(
     // A chip that finished only just now belongs to the turn already ending.
     let moved_past = |s: &Subagent| {
         !s.running
+            && !(s.stale_done && s.background)
             && s.finished_ms
                 .is_none_or(|f| now.saturating_sub(f) >= SEEN_AFTER_MS)
     };
+    // One that only went silent may still be at work: it stays, unless hidden anyway.
+    for s in l.all.iter_mut().filter(|s| s.stale_done && s.background) {
+        s.lead_moved_on = true;
+    }
     let dismissed: Vec<String> = l
         .all
         .iter()
@@ -316,8 +342,9 @@ pub fn tick(core: &CoreState, projects: &Path, now: u64, sink: &mut impl EventSi
                 if let Some(m) = read_meta(&dir.join(format!("agent-{}.meta.json", s.id))) {
                     s.label = m.description.or(s.label.take());
                     s.background = m.background;
-                    if m.finished && s.running {
+                    if m.finished && (s.running || s.stale_done) {
                         s.running = false;
+                        s.stale_done = false;
                         s.finished_ms = Some(now);
                     }
                 }
@@ -363,6 +390,23 @@ pub fn tick(core: &CoreState, projects: &Path, now: u64, sink: &mut impl EventSi
                 s.stale_done = true;
             }
         }
+        // Killed ones never say so: a silent one is shown for a while, then goes.
+        let given_up = |s: &Subagent| {
+            let limit = if s.open_tools > 0 {
+                LONG_TOOL_MS
+            } else {
+                SILENT_SHOW_MS
+            };
+            s.stale_done && now.saturating_sub(s.last_activity_ms) > limit
+        };
+        let gone: Vec<String> = l
+            .all
+            .iter()
+            .filter(|s| given_up(s))
+            .map(|s| s.id.clone())
+            .collect();
+        l.all.retain(|s| !gone.contains(&s.id));
+        l.dismissed.extend(gone);
         publish(l, &id, now, sink);
     }
 }
@@ -499,6 +543,31 @@ mod tests {
         std::fs::write(&p, "not json").unwrap();
         assert_eq!(read_meta(&p), None);
         assert_eq!(read_meta(&dir.path().join("missing.json")), None);
+    }
+
+    #[test]
+    fn the_subagent_that_asks_is_marked() {
+        let w = world();
+        write_meta(&w, "a1", BG);
+        write_meta(&w, "a2", BG);
+        let t0 = real_now();
+        let look = |at: u64| {
+            tick(&w.core, &w.projects, at, &mut Rec::default());
+            let mut s: Vec<_> = shown(&w).into_iter().map(|s| (s.id, s.needs_you)).collect();
+            s.sort();
+            s
+        };
+        let is = |a1, a2| vec![("a1".to_string(), a1), ("a2".to_string(), a2)];
+        tick(&w.core, &w.projects, t0, &mut Rec::default());
+        let t1 = t0 + SHOW_AFTER_MS;
+        assert_eq!(look(t1), is(false, false));
+        let ask = |id: Option<&str>| {
+            lock(&w.core.subagents).get_mut(&w.agent).unwrap().prompting = id.map(String::from);
+        };
+        ask(Some("a2"));
+        assert_eq!(look(t1), is(false, true));
+        ask(None);
+        assert_eq!(look(t1), is(false, false));
     }
 
     #[test]
@@ -687,6 +756,115 @@ mod tests {
         assert!(shown(&w)[0].running);
         tick(&w.core, &w.projects, t0 + 130_000, &mut rec);
         assert!(!shown(&w)[0].running, "abandoned: treated as finished");
+    }
+
+    const SEC: u64 = 1_000;
+    const MIN: u64 = 60 * SEC;
+
+    fn hook(w: &World, id: &str, e: HookEvent, at: u64) {
+        apply_event(&w.core, &w.agent, &sref(id), &e, at, &mut Rec::default());
+    }
+    fn look(w: &World, at: u64) {
+        tick(&w.core, &w.projects, at, &mut Rec::default());
+    }
+    fn tool() -> HookEvent {
+        HookEvent::ToolStarting {
+            tool_name: "Bash".into(),
+        }
+    }
+    /// One background subagent that started at the returned time and went silent.
+    fn silent_world() -> (World, u64) {
+        let w = world();
+        write_meta(&w, "a1", BG);
+        let t0 = real_now();
+        hook(&w, "a1", HookEvent::SubagentStarted, t0);
+        look(&w, t0 + 121 * SEC);
+        (w, t0)
+    }
+
+    #[test]
+    fn silent_subagent_stays_shown() {
+        let (w, t0) = silent_world();
+        let s = shown(&w);
+        assert_eq!(s.len(), 1);
+        assert!(!s[0].running);
+        assert!(s[0].stale_done);
+        assert!(!has_running(&w.core, &w.agent, t0 + 121 * SEC));
+        assert_eq!(serde_json::to_value(&s[0]).unwrap()["silent"], true);
+    }
+
+    #[test]
+    fn silent_subagent_goes_after_ten_minutes() {
+        let (w, t0) = silent_world();
+        look(&w, t0 + 590 * SEC);
+        assert_eq!(shown(&w).len(), 1);
+        look(&w, t0 + 602 * SEC);
+        assert!(shown(&w).is_empty());
+        let map = w.core.subagents.lock().unwrap();
+        assert!(map[&w.agent].all.is_empty());
+        assert!(map[&w.agent].dismissed.contains("a1"));
+    }
+
+    #[test]
+    fn silent_with_open_tool_stays_two_hours() {
+        let w = world();
+        write_meta(&w, "a1", BG);
+        let t0 = real_now();
+        hook(&w, "a1", tool(), t0);
+        look(&w, t0 + 3 * MIN);
+        look(&w, t0 + 60 * MIN);
+        assert_eq!(shown(&w).len(), 1);
+        look(&w, t0 + 121 * MIN);
+        assert!(shown(&w).is_empty());
+    }
+
+    #[test]
+    fn finish_after_silence_is_not_silent() {
+        let (w, t0) = silent_world();
+        let end = HookEvent::SubagentStopped {
+            last_message: None,
+            transcript_path: None,
+        };
+        hook(&w, "a1", end, t0 + 3 * MIN);
+        assert!(!shown(&w)[0].stale_done, "stopped");
+
+        let (w, t0) = silent_world();
+        write_meta(&w, "a1", r#"{"requestShape":"background","finished":true}"#);
+        look(&w, t0 + 3 * MIN);
+        assert!(!shown(&w)[0].stale_done, "finished on disk");
+    }
+
+    #[test]
+    fn lead_activity_keeps_silent_ones() {
+        let (w, t0) = silent_world();
+        let lead = |at| lead_activity(&w.core, &w.agent, &tool(), at, &mut Rec::default());
+        lead(t0 + 3 * MIN);
+        assert_eq!(shown(&w).len(), 1);
+        // One the lead moved past never keeps the lead busy, shown or not.
+        hook(&w, "a1", tool(), t0 + 4 * MIN);
+        look(&w, t0 + 7 * MIN);
+        assert!(is_busy(&w.core, &w.agent, t0 + 7 * MIN));
+        lead(t0 + 8 * MIN);
+        assert_eq!(shown(&w).len(), 1);
+        assert!(!is_busy(&w.core, &w.agent, t0 + 8 * MIN));
+        // Once it really finishes, it clears like any other.
+        let end = HookEvent::SubagentStopped {
+            last_message: None,
+            transcript_path: None,
+        };
+        hook(&w, "a1", end, t0 + 9 * MIN);
+        lead(t0 + 10 * MIN);
+        assert!(shown(&w).is_empty());
+    }
+
+    #[test]
+    fn late_hook_revives_a_removed_one() {
+        let (w, t0) = silent_world();
+        look(&w, t0 + 11 * MIN);
+        assert!(shown(&w).is_empty());
+        hook(&w, "a1", HookEvent::ToolFinished, t0 + 12 * MIN);
+        look(&w, t0 + 12 * MIN + 3 * SEC);
+        assert!(shown(&w)[0].running);
     }
 
     #[test]

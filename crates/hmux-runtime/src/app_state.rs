@@ -104,6 +104,10 @@ pub struct CoreState {
     /// Claude tabs waiting for the usage limit, and when it lifts (Unix seconds).
     /// Kept by the ACP runtime's `limit_poll`.
     pub limit_waits: Mutex<std::collections::HashMap<String, u64>>,
+    /// How long each working agent has been silent, as of the last look (see `heat`).
+    pub heats: Mutex<std::collections::HashMap<crate::heat::HeatKey, u64>>,
+    /// When each terminal lead's own Claude Code last sent a hook (Unix ms).
+    pub lead_heard: Mutex<std::collections::HashMap<String, u64>>,
     /// Usage samples over time (`hmux.db`); unset until [`CoreState::start_usage_history`]
     /// succeeds. Fed from [`CoreState::apply_usage`], never under the `usage` lock.
     pub history: std::sync::OnceLock<crate::usage_history::UsageHistory>,
@@ -150,6 +154,8 @@ impl CoreState {
             refused_until: Default::default(),
             left_account: Default::default(),
             limit_waits: Default::default(),
+            heats: Default::default(),
+            lead_heard: Default::default(),
             history: std::sync::OnceLock::new(),
             teammates: Mutex::new(Default::default()),
             subagents: Mutex::new(Default::default()),
