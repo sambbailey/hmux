@@ -21,6 +21,8 @@
           [remotes]="remoteChips()"
           (add)="addWorkspace($event)"
           (contextMenu)="openWorkspaceMenu($event)"
+          (reorder)="reorderWorkspaces($event)"
+          (favorite)="toggleFavorite($event)"
         />
       }
       @if (flavorTag(); as tag) {

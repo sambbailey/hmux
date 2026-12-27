@@ -65,6 +65,30 @@ describe('WorkspaceMenuService', () => {
     for (const i of menu.items) expect(i.close).toHaveBeenCalledTimes(1);
   });
 
+  it('offers Move Up / Move Down, greyed where it can go no further', async () => {
+    const down = vi.fn();
+    const noop = () => {};
+    await new WorkspaceMenuService().open(ws([]), { rename: noop, reveal: noop, remove: noop, move: { up: null, down } });
+    const item = (id: string) => menu.items.find((i) => i.id === id);
+    expect(menu.items.map((i) => i.id ?? i.item)).toEqual(['rename', 'reveal', 'Separator', 'move-up', 'move-down', 'Separator', 'remove']);
+    expect([item('move-up').enabled, item('move-down').enabled]).toEqual([false, true]);
+    item('move-down').action();
+    expect(down).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers Add to / Remove from Favorites, on Home too', async () => {
+    const favorite = vi.fn();
+    const noop = () => {};
+    const h = { rename: noop, reveal: noop, remove: noop, favorite };
+    const text = () => menu.items.find((i) => i.id === 'favorite').text;
+    await new WorkspaceMenuService().open(ws([]), h);
+    expect(text()).toBe('Add to Favorites');
+    await new WorkspaceMenuService().open({ ...ws([]), favorite: true, isHome: true }, h);
+    expect(text()).toBe('Remove from Favorites');
+    menu.items.find((i) => i.id === 'favorite').action();
+    expect(favorite).toHaveBeenCalledTimes(1);
+  });
+
   it('home menu offers Reveal only', async () => {
     const calls: string[] = [];
     await new WorkspaceMenuService().open({ ...ws([]), name: 'Home', isHome: true }, {

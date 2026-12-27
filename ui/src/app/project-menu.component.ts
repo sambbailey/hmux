@@ -15,6 +15,8 @@ import { ConnState } from './transport';
 import { initials, isBusy, railState, tileColour } from './rail';
 import { tildePath } from './paths';
 import { ago } from './notifications.service';
+import { movable } from './workspace-order';
+import { WorkspaceOrderComponent } from './workspace-order.component';
 
 /** A remote as the menu shows it: a section header over its workspaces and an "Add workspace on" row. */
 export interface RemoteChip {
@@ -28,7 +30,7 @@ interface Row {
   /** Git repo (board and git panel) vs plain folder; null when the backend did not say. */
   repo: boolean | null;
   home: boolean;
-  /** Section header this row opens (Active, Workspaces or a machine); null otherwise. */
+  /** Section header this row opens (Favorites, Active, Workspaces or a machine); null otherwise. */
   group: { name: string; state: ConnState | null } | null;
   initials: string;
   colour: string;
@@ -64,6 +66,7 @@ function split(name: string, term: string): [string, string, string] {
 @Component({
   selector: 'hmx-project-menu',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [WorkspaceOrderComponent],
   host: { '(document:pointerdown)': 'onDocPointer($event)' },
   template: `
     <button
@@ -91,9 +94,19 @@ function split(name: string, term: string): [string, string, string] {
       <div
         #panel
         class="panel"
+        [class.ordering]="ordering()"
         (keydown)="onKeydown($event)"
         (mousedown)="keepFocus($event)"
       >
+        @if (ordering()) {
+        <hmx-workspace-order
+          [workspaces]="workspaces()"
+          [selectedId]="selectedId()"
+          [remotes]="remotes()"
+          (reorder)="reorder.emit($event)"
+          (done)="ordering.set(false)"
+        />
+        } @else {
         <input
           #search
           class="search"
@@ -116,12 +129,13 @@ function split(name: string, term: string): [string, string, string] {
         <div class="list">
         @if (terms().length) {
           @if (!rows().length) { <div class="none" role="status">No workspaces match “{{ query().trim() }}”</div> }
-        } @else if (!rows()[0]?.group) { <div class="head">Workspaces</div> }
+        } @else if (!rows()[0]?.group) { <div class="head">Workspaces @if (canReorder()) { <button type="button" class="reorder" tabindex="-1" title="Change the order of your workspaces" (click)="ordering.set(true)">Reorder</button> }</div> }
         @for (r of rows(); track r.ws.id; let i = $index) {
           @if (r.group; as g) {
-            <div class="head" [class.ghead]="!!g.state || g.name !== 'Active'" role="presentation">
+            <div class="head" [class.ghead]="i > 0 || (g.name !== 'Active' && g.name !== 'Favorites')" role="presentation">
               @if (g.state) { <span class="hmx-conn-dot" [attr.data-state]="g.state" [title]="g.name + ' is ' + g.state"></span> }
               {{ g.name }}
+              @if (canReorder() && i === reorderAt()) { <button type="button" class="reorder" tabindex="-1" title="Change the order of your workspaces" (click)="ordering.set(true)">Reorder</button> }
             </div>
           }
           <div
@@ -169,6 +183,17 @@ function split(name: string, term: string): [string, string, string] {
                 {{ r.words }}
               </span>
             }
+            <button
+              type="button"
+              class="star"
+              tabindex="-1"
+              [attr.aria-pressed]="!!r.ws.favorite"
+              [attr.aria-label]="'Favorite ' + r.ws.name"
+              [title]="r.ws.favorite ? 'Remove from favorites' : 'Add to favorites'"
+              (click)="$event.stopPropagation(); favorite.emit(r.ws)"
+            >
+              <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" [attr.fill]="r.ws.favorite ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg>
+            </button>
             @if (r.hint) {
               <span class="hint mono" aria-hidden="true">{{ r.hint }}</span>
             }
@@ -177,7 +202,7 @@ function split(name: string, term: string): [string, string, string] {
               class="more"
               tabindex="-1"
               [attr.aria-label]="'More actions for ' + r.ws.name"
-              [title]="r.home ? 'Reveal in Finder' : 'Rename, reveal, remove'"
+              [title]="r.home ? 'Reveal, favorite' : 'Rename, reveal, remove'"
               (click)="$event.stopPropagation(); onContext($event, r.ws)"
             >
               <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
@@ -207,6 +232,7 @@ function split(name: string, term: string): [string, string, string] {
         }
         </div>
         </div>
+        }
       </div>
     }
   `,
@@ -240,6 +266,7 @@ function split(name: string, term: string): [string, string, string] {
       box-shadow: var(--shadow-pop); animation: pop 140ms var(--ease);
     }
     @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
+    .panel.ordering { overflow: visible; }
     .search {
       flex: none; box-sizing: border-box; width: 100%; height: 42px; padding: 0 16px; background: none; outline: none;
       border: 0; border-bottom: 1px solid var(--hairline); font: inherit; font-size: calc(13px * var(--text-scale, 1)); color: var(--text);
@@ -251,7 +278,7 @@ function split(name: string, term: string): [string, string, string] {
     .none { padding: 12px 10px; font-size: calc(12.5px * var(--text-scale, 1)); color: var(--text-3); overflow-wrap: anywhere; }
     mark { background: none; color: var(--text); font-weight: 600; }
     .on { flex: none; }
-    .head { padding: 6px 10px 6px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
+    .head { display: flex; align-items: center; gap: 6px; padding: 6px 10px 6px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
     .row {
       display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 6px 0 8px; border-radius: 8px;
       color: var(--text-2);
@@ -274,7 +301,9 @@ function split(name: string, term: string): [string, string, string] {
     .path { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
     .ptext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .kind { flex: none; }
-    .ghead { display: flex; align-items: center; gap: 6px; padding: 10px 10px 4px; }
+    .ghead { padding: 10px 10px 4px; }
+    .reorder { margin: -2px -6px -2px auto; padding: 2px 6px; border-radius: 6px; color: var(--text-2); }
+    .reorder:hover { background: var(--button-hover); color: var(--text); }
     .status { flex: none; display: flex; align-items: center; gap: 6px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; }
     .status.needs { color: var(--st-needs-you); }
     .sdot { width: 6px; height: 6px; border-radius: 50%; }
@@ -283,12 +312,13 @@ function split(name: string, term: string): [string, string, string] {
     .pulse { animation: pulse 1.8s ease-in-out infinite; }
     @keyframes pulse { 50% { opacity: 0.3; } }
     .hint { flex: none; width: 22px; text-align: right; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
-    .more {
+    .more, .star {
       flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--text-3);
       opacity: 0; transition: opacity 120ms var(--ease);
     }
-    .row.active .more { opacity: 1; }
-    .more:hover { background: var(--button-hover); color: var(--text); }
+    .star { margin: 0 -8px 0 -6px; }
+    .row.active .more, .row.active .star { opacity: 1; }
+    .more:hover, .star:hover { background: var(--button-hover); color: var(--text); }
     .sep { height: 1px; margin: 6px 4px; background: var(--hairline); }
     .row.add { min-height: 36px; }
     @media (prefers-reduced-motion: reduce) { .pulse, .panel { animation: none; } .trigger svg { transition: none; } }
@@ -305,7 +335,16 @@ export class ProjectMenuComponent {
   /** Right-click or "…" on a project: the native Rename / Reveal / Remove menu. */
   readonly contextMenu = output<WorkspaceDto>();
 
+  /** Reorder mode moved a workspace: its machine's ids in their new order. */
+  readonly reorder = output<string[]>();
+  /** The star on a row: add to the favorites, or take out. */
+  readonly favorite = output<WorkspaceDto>();
+
   readonly open = signal(false);
+  /** Reorder mode: the panel is one draggable list in saved order. */
+  protected readonly ordering = signal(false);
+  /** Some machine has two workspaces that can trade places. */
+  protected readonly canReorder = computed(() => this.workspaces().some((w) => movable(this.workspaces(), w.id).length > 1));
   /** Keyboard/hover row: 0..n-1 workspaces, then the "Add workspace…" rows; -1 when a search finds nothing. */
   readonly active = signal(0);
   /** What is typed in the search box. */
@@ -356,7 +395,8 @@ export class ProjectMenuComponent {
   );
 
   /**
-   * Projects with tabs that need you, just finished or are running come first under Active, as in ⌘K
+   * Favorites come first and never move: saved order, whatever their state. Then other projects
+   * with tabs that need you, just finished or are running, under Active, as in ⌘K
    * (needs you, then done, then running; newest change first). The rest follow grouped by machine:
    * this computer first, then each remote in order. ⌥⌘N hints keep the workspace order.
    */
@@ -374,24 +414,23 @@ export class ProjectMenuComponent {
       const changed = Math.max(0, ...ws.agents.filter((a) => a.status === status).map((a) => a.statusChangedMs ?? 0));
       return { ws, i, m: machine(ws), state, needsCount, changed };
     });
+    const favs = all.filter((x) => x.ws.favorite);
     const active = all
-      .filter((x) => x.state !== 'quiet')
+      .filter((x) => !x.ws.favorite && x.state !== 'quiet')
       .sort((a, b) => RANK[a.state] - RANK[b.state] || b.changed - a.changed);
-    const rest = all.filter((x) => x.state === 'quiet').sort((a, b) => a.m - b.m);
-    const items = [...active, ...rest];
+    const rest = all.filter((x) => !x.ws.favorite && x.state === 'quiet').sort((a, b) => a.m - b.m);
+    const items = [...favs, ...active, ...rest];
     return items.map(({ ws, i, m, state, needsCount, changed }, k) => {
       const desc =
         state === 'needs_you' ? `${needsCount} need you` : state === 'quiet' ? 'quiet' : state;
       const rc = m > 0 ? remotes[m - 1] : null;
-      const r = k - active.length;
-      const group =
-        k === 0 && active.length
-          ? { name: 'Active', state: null }
-          : r >= 0 && grouped && (r === 0 || rest[r - 1].m !== m)
-            ? { name: rc ? rc.name : 'This computer', state: rc ? rc.state : null }
-            : r === 0 && active.length
-              ? { name: 'Workspaces', state: null }
-              : null;
+      const r = k - favs.length - active.length;
+      let group: Row['group'] = null;
+      if (k === 0 && favs.length) group = { name: 'Favorites', state: null };
+      else if (k === favs.length && active.length) group = { name: 'Active', state: null };
+      else if (r >= 0 && grouped && (r === 0 || rest[r - 1].m !== m))
+        group = { name: rc ? rc.name : 'This computer', state: rc ? rc.state : null };
+      else if (r === 0 && k > 0) group = { name: 'Workspaces', state: null };
       let words: string | null = null;
       if (state === 'needs_you') words = `${needsCount} ${needsCount === 1 ? 'needs' : 'need'} you`;
       else if (state === 'working') words = 'Running';
@@ -435,6 +474,12 @@ export class ProjectMenuComponent {
     return [...byName, ...other];
   });
 
+  /** The row whose heading carries "Reorder": the first after Favorites and Active, else the first. */
+  protected readonly reorderAt = computed(() => {
+    const rows = this.rows();
+    return Math.max(rows.findIndex((r) => r.group && r.group.name !== 'Active' && r.group.name !== 'Favorites'), 0);
+  });
+
   constructor() {
     // Focus the search box when the menu opens so typing, arrows / Enter / Esc reach it.
     afterRenderEffect(() => {
@@ -454,15 +499,17 @@ export class ProjectMenuComponent {
   show(): void {
     this.now.set(Date.now());
     this.query.set('');
+    this.ordering.set(false);
     this.active.set(this.startRow());
     this.open.set(true);
   }
 
   /** Where the keyboard starts with nothing searched. */
   private startRow(): number {
-    // With active projects the most urgent is first; otherwise start on the current one.
+    // The most urgent project, wherever it is listed; with none active, the current one.
     const rows = this.rows();
-    const i = rows[0]?.state !== 'quiet' ? 0 : rows.findIndex((r) => r.ws.id === this.selectedId());
+    const top = Math.min(...rows.map((r) => RANK[r.state]));
+    const i = rows.findIndex((r) => (top < RANK['quiet'] ? RANK[r.state] === top : r.ws.id === this.selectedId()));
     return Math.max(0, i);
   }
 
@@ -499,6 +546,10 @@ export class ProjectMenuComponent {
 
   protected onKeydown(e: KeyboardEvent): void {
     if (e.isComposing) return;
+    if (this.ordering()) {
+      if (e.key === 'Tab') this.close();
+      return;
+    }
     const n = this.rows().length + this.adds().length;
     switch (e.key) {
       case 'ArrowDown':

@@ -56,6 +56,15 @@ describe('RoutingTransport', () => {
     expect(s.selectedWorkspaceId).toBe('wl');
   });
 
+  it("sends a reorder to the machine whose workspaces it names", async () => {
+    const { local, box, r } = setup();
+    await r.call('get_state');
+    await r.call('reorder_workspaces', { ids: ['wr'] });
+    await r.call('reorder_workspaces', { ids: ['wl'] });
+    expect(box.calls.at(-1)).toEqual(['reorder_workspaces', { ids: ['wr'] }]);
+    expect(local.calls.at(-1)).toEqual(['reorder_workspaces', { ids: ['wl'] }]);
+  });
+
   it('sends a command to the connection that owns its workspace or agent', async () => {
     const { local, box, r } = setup();
     await r.call('get_state');
