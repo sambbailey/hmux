@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { HmuxApi } from './api.service';
 import { Transport } from './transport';
 import { RoutingTransport } from './transport-routing';
-import { LocalTransport, ServerAddress } from './transport-server';
+import { LocalTransport, ServerAddress, serverUrl } from './transport-server';
 import { TauriTransport } from './transport-tauri';
 import { defaultBackoff, WsTransport } from './transport-ws';
 import { AgentMenuService } from './agent-menu.service';
@@ -39,7 +39,7 @@ export function createLocalTransport(win: Window): Transport {
     serverConnection,
     ({ port, token }) =>
       new WsTransport({
-        url: `ws://127.0.0.1:${port}`,
+        url: serverUrl(port),
         token,
         backoffMs: (n) => Math.min(defaultBackoff(n), 1000),
       }),

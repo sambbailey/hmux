@@ -1,4 +1,4 @@
-import { BehaviorSubject, Observable, Subject, Subscription } from 'rxjs';
+import { BehaviorSubject, Observable, skip, Subject } from 'rxjs';
 import { ConnState, PtyHandle, Transport } from './transport';
 
 /** Commands the app answers itself in client mode (checked by api_coverage.rs). */
@@ -67,10 +67,15 @@ export interface ServerAddress {
   token: string;
 }
 
+export function serverUrl(port: number): string {
+  return `ws://127.0.0.1:${port}`;
+}
+
 /** A link to the server, as `WsTransport` is. */
 export interface ServerLink extends Transport {
   connect(): void;
-  close(): void;
+  relink(to: { url: string; token: string }): void;
+  failOpens(reason: string): void;
   /** Why the handshake was refused, if it was. */
   readonly failure: string | null;
 }
@@ -82,22 +87,12 @@ interface Waiting {
   fail: (reason: string) => void;
 }
 
+/** A subscription made while there is no link to hold it. */
 interface Sub {
   event: string;
   cb: (data: unknown) => void;
   off?: () => void;
-}
-
-/** A terminal on the server, kept so a new link can ask for it again. */
-interface Pty {
-  agentId: string;
-  cols: number;
-  rows: number;
-  onBytes: (b: Uint8Array) => void;
-  inner?: PtyHandle;
-  /** Both set while the first open is unanswered. */
-  opened?: (h: PtyHandle) => void;
-  failed?: (reason: unknown) => void;
+  dead?: boolean;
 }
 
 /**
@@ -112,18 +107,21 @@ export class LocalTransport implements Transport {
   readonly state$: Observable<ConnState> = this.state.asObservable();
   readonly resync$: Observable<void> = this.resync.asObservable();
 
+  /** Where calls go; null while asking. */
   private target: Transport | null = null;
   private client = false;
+  /** Made once, then relinked: it keeps the subscriptions and terminals. */
   private link: ServerLink | null = null;
-  private linkSubs: Subscription[] = [];
+  private server: ServerTransport | null = null;
   /** Why the last ask failed; null while asking or connected. */
   private down: string | null = null;
   private askedAt = 0;
-  /** Events may have been missed: resync on the next connect. */
+  /** Whether the link was ever up: from then on it resyncs by itself. */
+  private up = false;
+  /** Events may have been missed before the link was first up. */
   private stale = false;
   private readonly waiting: Waiting[] = [];
-  private readonly subs = new Set<Sub>();
-  private readonly ptys = new Set<Pty>();
+  private readonly held = new Set<Sub>();
 
   constructor(
     private readonly app: Transport,
@@ -138,30 +136,24 @@ export class LocalTransport implements Transport {
   }
 
   openPty(agentId: string, cols: number, rows: number, onBytes: (b: Uint8Array) => void): Promise<PtyHandle> {
-    return this.send((t) => {
-      if (!this.client) return t.openPty(agentId, cols, rows, onBytes);
-      return new Promise<PtyHandle>((resolve, reject) => {
-        const p: Pty = { agentId, cols, rows, onBytes, opened: resolve, failed: reject };
-        this.ptys.add(p);
-        this.open(p, t);
-      });
-    });
+    return this.send((t) => t.openPty(agentId, cols, rows, onBytes));
   }
 
   on<T>(event: string, cb: (data: T) => void): Promise<() => void> {
-    const place = (t: Transport | null): Promise<() => void> => {
+    const place = (): Promise<() => void> => {
       if (!this.client || APP_EVENTS.has(event)) return this.app.on<T>(event, cb);
+      if (this.server) return this.server.on<T>(event, cb);
       const sub: Sub = { event, cb: cb as (data: unknown) => void };
-      this.subs.add(sub);
-      if (t) this.attach(sub, t);
+      this.held.add(sub);
       return Promise.resolve(() => {
-        this.subs.delete(sub);
+        sub.dead = true;
+        this.held.delete(sub);
         sub.off?.();
       });
     };
-    if (this.target || this.client) return place(this.target);
+    if (this.target || this.client) return place();
     return new Promise((resolve) => {
-      this.waiting.push({ run: (t) => resolve(place(t)), fail: () => resolve(place(null)) });
+      this.waiting.push({ run: () => resolve(place()), fail: () => resolve(place()) });
     });
   }
 
@@ -197,37 +189,44 @@ export class LocalTransport implements Transport {
 
   private useServer(a: ServerAddress): void {
     this.client = true;
+    if (this.link && this.server) {
+      this.link.relink({ url: serverUrl(a.port), token: a.token });
+      this.use(this.server);
+      return;
+    }
     const link = this.makeLink(a);
-    const target = new ServerTransport(this.app, link);
+    const server = new ServerTransport(this.app, link);
     this.link = link;
-    this.target = target;
-    for (const s of this.subs) this.attach(s, target);
-    for (const p of this.ptys) this.open(p, target);
-    this.flush((w) => w.run(target));
-    this.linkSubs = [
-      link.state$.subscribe((s) => {
-        if (link.failure) return this.relink();
-        this.state.next(s);
-        if (s === 'connected' && this.stale) {
-          this.stale = false;
-          // After the link has sent its subscribe, so the refetch misses nothing.
-          queueMicrotask(() => this.resync.next());
-        }
-      }),
-      link.resync$.subscribe(() => this.resync.next()),
-    ];
+    this.server = server;
+    for (const sub of this.held) {
+      void server.on(sub.event, sub.cb).then((off) => (sub.dead ? off() : (sub.off = off)));
+    }
+    this.held.clear();
+    this.use(server);
+    // skip: the first value is where the link starts, not a drop.
+    link.state$.pipe(skip(1)).subscribe((s) => {
+      if (link.failure) return this.refused();
+      this.state.next(s);
+      if (s === 'reconnecting') this.stale = true;
+      if (s !== 'connected') return;
+      // After the link has sent its subscribe, so the refetch misses nothing.
+      if (this.stale && !this.up) queueMicrotask(() => this.resync.next());
+      this.stale = false;
+      this.up = true;
+    });
+    link.resync$.subscribe(() => this.resync.next());
     link.connect();
   }
 
+  private use(server: ServerTransport): void {
+    this.target = server;
+    this.flush((w) => w.run(server));
+  }
+
   /** The server refused the link: ask where it is now. */
-  private relink(): void {
-    for (const s of this.linkSubs.splice(0)) s.unsubscribe();
-    this.link?.close();
-    this.link = null;
+  private refused(): void {
     this.target = null;
     this.stale = true;
-    for (const s of this.subs) s.off = undefined;
-    for (const p of this.ptys) p.inner = undefined;
     this.state.next('reconnecting');
     setTimeout(() => this.connect(), Math.max(0, this.askedAt + ASK_EVERY_MS - Date.now()));
   }
@@ -237,60 +236,11 @@ export class LocalTransport implements Transport {
     this.down = reason;
     this.stale = true;
     this.state.next('offline');
-    for (const p of this.ptys) {
-      if (!p.failed) continue;
-      this.ptys.delete(p);
-      p.failed(reason);
-    }
+    this.link?.failOpens(reason);
     this.flush((w) => w.fail(reason));
   }
 
   private flush(f: (w: Waiting) => void): void {
     for (const w of this.waiting.splice(0)) f(w);
-  }
-
-  private attach(sub: Sub, t: Transport): void {
-    void t.on(sub.event, sub.cb).then((off) => {
-      if (this.target !== t) return;
-      if (this.subs.has(sub)) sub.off = off;
-      else off();
-    });
-  }
-
-  private open(p: Pty, t: Transport): void {
-    const { cols, rows } = p;
-    t.openPty(p.agentId, cols, rows, p.onBytes).then(
-      (h) => {
-        if (this.target !== t) return;
-        p.inner = h;
-        // Resized while the server was being asked.
-        if (p.cols !== cols || p.rows !== rows) void h.resize(p.cols, p.rows);
-        p.opened?.(this.handle(p, h));
-        p.opened = p.failed = undefined;
-      },
-      (e) => {
-        if (this.target !== t || !p.failed) return;
-        this.ptys.delete(p);
-        p.failed(e);
-      },
-    );
-  }
-
-  /** Stays the same across links; `gen` is the first one's. */
-  private handle(p: Pty, first: PtyHandle): PtyHandle {
-    return {
-      gen: first.gen,
-      native: first.native,
-      write: async (data, binary) => p.inner?.write(data, binary),
-      resize: async (cols, rows) => {
-        p.cols = cols;
-        p.rows = rows;
-        await p.inner?.resize(cols, rows);
-      },
-      close: async () => {
-        this.ptys.delete(p);
-        await p.inner?.close();
-      },
-    };
   }
 }

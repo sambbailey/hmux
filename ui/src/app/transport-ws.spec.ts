@@ -268,4 +268,53 @@ describe('WsTransport', () => {
     await Promise.resolve();
     expect(sock().frames().map((f) => f.type)).toEqual(['hello']);
   });
+
+  it('relinks to a new address after a refusal, keeping terminals and subscriptions', async () => {
+    const t = make();
+    await ready(t);
+    const seen = vi.fn();
+    const resync = vi.fn();
+    t.resync$.subscribe(resync);
+    await t.on('acp-blocks', seen);
+    const opening = t.openPty('a1', 80, 24, () => {});
+    sock().text({ type: 'pty_opened', id: 1, generation: 7, native: false });
+    await opening;
+    sock().text({ type: 'error', id: null, code: 'unauthorized', message: 'bad token' });
+    t.relink({ url: 'ws://127.0.0.1:2', token: 'new' });
+    expect(t.failure).toBeNull();
+    const call = t.call('x'); // waits for the new link
+    expect(sock().url).toBe('ws://127.0.0.1:2');
+    sock().open();
+    sock().text(welcome);
+    expect(sock().frames()).toEqual([
+      { type: 'hello', protocol: 1, token: 'new', client: 'hmux-app' },
+      { type: 'subscribe' },
+      { type: 'pty_open', id: 1, agent_id: 'a1', cols: 80, rows: 24, native: false },
+      { type: 'call', id: expect.any(Number), method: 'x', args: {} },
+    ]);
+    expect(resync).toHaveBeenCalledTimes(1);
+    sock().text({ type: 'event', event: 'acp-blocks', data: 1 });
+    expect(seen).toHaveBeenCalledWith(1);
+    sock().text({ type: 'result', id: sock().frames()[3].id, ok: 2 });
+    await expect(call).resolves.toBe(2);
+  });
+
+  it('fails only unanswered opens on request, and stays closed once closed', async () => {
+    const t = make();
+    await ready(t);
+    const first = t.openPty('a1', 80, 24, () => {});
+    sock().text({ type: 'pty_opened', id: 1, generation: 7, native: true });
+    await first;
+    const second = expect(t.openPty('a2', 80, 24, () => {})).rejects.toBe('gone');
+    t.failOpens('gone');
+    await second;
+    t.relink({ url: 'ws://127.0.0.1:2', token: 'new' });
+    sock().open();
+    sock().text(welcome);
+    expect(sock().frames().filter((f) => f.type === 'pty_open').map((f) => f.agent_id)).toEqual(['a1']);
+    t.close();
+    const n = FakeSocket.all.length;
+    t.relink({ url: 'ws://127.0.0.1:3', token: 'x' });
+    expect(FakeSocket.all.length).toBe(n);
+  });
 });

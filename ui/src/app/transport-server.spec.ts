@@ -70,13 +70,11 @@ function make() {
   const app = new Fake();
   const asks: { resolve: (a: ServerAddress | null) => void; reject: (e: string) => void }[] = [];
   const sockets: Socket[] = [];
-  const tokens: string[] = [];
   const t = new LocalTransport(
     app,
     () => new Promise((resolve, reject) => asks.push({ resolve, reject })),
-    (a) => {
-      tokens.push(a.token);
-      return new WsTransport({
+    (a) =>
+      new WsTransport({
         url: `ws://127.0.0.1:${a.port}`,
         token: a.token,
         backoffMs: () => 100,
@@ -85,14 +83,13 @@ function make() {
           sockets.push(s);
           return s;
         },
-      });
-    },
+      }),
   );
   const states: ConnState[] = [];
   let resyncs = 0;
   t.state$.subscribe((s) => states.push(s));
   t.resync$.subscribe(() => resyncs++);
-  return { app, asks, sockets, tokens, t, states, resyncs: () => resyncs };
+  return { app, asks, sockets, t, states, resyncs: () => resyncs };
 }
 
 describe('ServerTransport', () => {
@@ -165,7 +162,7 @@ describe('LocalTransport', () => {
     void m.t.on('focus-agent', () => {});
     m.asks[0].resolve({ port: 47602, token: 'one' });
     await tick();
-    expect(m.states).toEqual(['reconnecting', 'reconnecting']);
+    expect(m.states).toEqual(['reconnecting']);
     m.sockets[0].welcome();
     expect(m.states.at(-1)).toBe('connected');
     const [frame] = m.sockets[0].of('call');
@@ -253,9 +250,9 @@ describe('LocalTransport', () => {
     expect(m.asks.length).toBe(2);
     m.asks[1].resolve({ port: 47602, token: 'two' });
     await tick();
-    expect(m.tokens).toEqual(['one', 'two']);
     const s = m.sockets[2];
     s.welcome();
+    expect(s.sent[0]['token']).toBe('two');
     expect(s.of('subscribe').length).toBe(1);
     expect(s.of('pty_open')).toEqual([{ type: 'pty_open', id: 1, agent_id: 'a1', cols: 100, rows: 30, native: true }]);
     await tick();
@@ -290,6 +287,18 @@ describe('LocalTransport', () => {
     expect(m.asks.length).toBe(2);
   });
 
+  it('rejects an unanswered open when the new address cannot be had', async () => {
+    const m = make();
+    const pty = expect(m.t.openPty('a1', 80, 24, () => {})).rejects.toBe('no server');
+    m.asks[0].resolve({ port: 47602, token: 'one' });
+    await tick();
+    await vi.advanceTimersByTimeAsync(3000);
+    m.sockets[0].refuse();
+    await tick();
+    m.asks[1].reject('no server');
+    await pty;
+  });
+
   it('never falls back to the app once in client mode', async () => {
     const m = make();
     m.asks[0].resolve({ port: 47602, token: 'one' });
@@ -301,5 +310,104 @@ describe('LocalTransport', () => {
     m.asks[1].resolve(null);
     await call;
     expect(m.app.log).toEqual([]);
+  });
+
+  /** Open terminals `a1`.. on a first link, then have the server refuse it. */
+  async function relinking(natives: boolean[]) {
+    const m = make();
+    const bytes: number[][] = natives.map(() => []);
+    const opening = natives.map((_, i) => m.t.openPty(`a${i + 1}`, 80, 24, (b) => bytes[i].push(...b)));
+    m.asks[0].resolve({ port: 47602, token: 'one' });
+    await tick();
+    m.sockets[0].welcome();
+    natives.forEach((native, i) => m.sockets[0].text({ type: 'pty_opened', id: i + 1, generation: i + 1, native }));
+    const handles = await Promise.all(opening);
+    await vi.advanceTimersByTimeAsync(3000);
+    m.sockets[0].drop();
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[1].refuse();
+    await tick();
+    /** The server answers with its new token and welcomes. */
+    const back = async () => {
+      m.asks[1].resolve({ port: 47602, token: 'two' });
+      await tick();
+      const s = m.sockets.at(-1)!;
+      s.welcome();
+      await tick();
+      return s;
+    };
+    return { ...m, handles, bytes, back };
+  }
+  const output = (s: Socket, id: number, byte: number) => s.onmessage?.({ data: new Uint8Array([0, 0, 0, id, byte]).buffer });
+
+  it('leaves nothing open for a terminal closed while it is reopened', async () => {
+    const m = await relinking([true]);
+    const s = await m.back();
+    expect(s.of('pty_open').length).toBe(1);
+    await m.handles[0].close();
+    s.text({ type: 'pty_opened', id: 1, generation: 9, native: true });
+    await tick();
+    output(s, 1, 65);
+    expect(s.of('pty_close').length).toBe(1);
+    expect(m.bytes[0]).toEqual([]);
+    s.drop();
+    await vi.advanceTimersByTimeAsync(100);
+    const next = m.sockets.at(-1)!;
+    next.welcome();
+    expect(next.of('pty_open')).toEqual([]);
+  });
+
+  it('does not subscribe again what was unsubscribed during a relink', async () => {
+    const m = make();
+    const got: unknown[] = [];
+    m.asks[0].resolve({ port: 47602, token: 'one' });
+    await tick();
+    const off = await m.t.on('agent-status', (e) => got.push(e));
+    m.sockets[0].welcome();
+    await vi.advanceTimersByTimeAsync(3000);
+    m.sockets[0].drop();
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[1].refuse();
+    await tick();
+    off();
+    m.asks[1].resolve({ port: 47602, token: 'two' });
+    await tick();
+    m.sockets[2].welcome();
+    m.sockets[2].text({ type: 'event', event: 'agent-status', data: 'x' });
+    expect(got).toEqual([]);
+  });
+
+  it('keeps the other terminals when one is refused on a relink', async () => {
+    const m = await relinking([true, true, true]);
+    const s = await m.back();
+    s.text({ type: 'error', id: null, code: 'pty_failed', message: 'unknown agent a1' });
+    s.text({ type: 'pty_opened', id: 2, generation: 8, native: true });
+    s.text({ type: 'pty_opened', id: 3, generation: 9, native: true });
+    await tick();
+    for (const i of [1, 2]) {
+      output(s, i + 1, 65);
+      await m.handles[i].write('k');
+      expect(m.bytes[i]).toEqual([65]);
+    }
+    expect(s.of('pty_input').map((f) => f['id'])).toEqual([2, 3]);
+  });
+
+  it('asks for the same kind of stream over a relink', async () => {
+    const m = await relinking([false]);
+    const s = await m.back();
+    expect(s.of('pty_open')[0]['native']).toBe(false);
+  });
+
+  it('resyncs once when the first socket drops before its welcome', async () => {
+    const m = make();
+    const call = expect(m.t.call('get_state')).rejects.toBe('not connected');
+    m.asks[0].resolve({ port: 47602, token: 'one' });
+    await tick();
+    m.sockets[0].drop();
+    await call;
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[1].welcome();
+    await tick();
+    expect(m.resyncs()).toBe(1);
   });
 });

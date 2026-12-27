@@ -76,7 +76,7 @@ export class WsTransport implements Transport {
   private readonly ptys = new Map<number, Pty>();
   private subscribed = false;
 
-  constructor(private readonly o: WsOptions) {}
+  constructor(private o: WsOptions) {}
 
   /** Why the link is permanently offline (refused handshake), if it is. */
   get failure(): string | null {
@@ -130,6 +130,35 @@ export class WsTransport implements Transport {
     this.failCalls('closed');
     this.failWaiting('closed');
     this.state.next('offline');
+  }
+
+  /**
+   * Start over at a new address after a refused handshake (a restarted local
+   * server). Subscriptions and terminals are kept. Not used for remotes.
+   */
+  relink(to: { url: string; token: string }): void {
+    if (this.fatal === 'closed') return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
+    this.o = { ...this.o, ...to };
+    this.fatal = null;
+    this.ready = false;
+    this.triedOnce = false;
+    this.attempt = 0;
+    this.state.next('reconnecting');
+    this.connect();
+  }
+
+  /** Reject the terminals still waiting for their first open, and forget them. */
+  failOpens(reason: string): void {
+    for (const [id, p] of this.ptys) {
+      if (!p.failed) continue;
+      p.failed(reason);
+      this.ptys.delete(id);
+    }
   }
 
   call<T>(method: string, args: object = {}): Promise<T> {
