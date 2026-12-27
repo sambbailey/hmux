@@ -12,6 +12,7 @@ use hmux_core::spool;
 use hmux_core::status::{alert_surface, transition, Alert, AlertSurface, Status, ViewCtx};
 use hmux_core::store::AgentKind;
 use hmux_core::usage::Usage;
+use hmux_core::usage_alert;
 use serde::Serialize;
 
 use crate::app_state::{lock, now_ms, status_name, CoreState};
@@ -626,7 +627,94 @@ pub fn handle_usage(state: &CoreState, usage: Usage, sink: &mut impl EventSink) 
     if state.apply_usage(usage) {
         if let Some(current) = state.usage() {
             sink.usage_changed(&UsageDto::from(&current));
+            alert_red_usage(state, &current, sink);
         }
+    }
+}
+
+/// Which windows already raised an alert, kept across restarts.
+fn usage_alerts_path(state: &CoreState) -> std::path::PathBuf {
+    state.paths.data_dir.join("usage-alerts.json")
+}
+
+/// Let every window alert again.
+pub(crate) fn forget_red_usage(state: &CoreState) {
+    let _held = lock(&state.usage_alert_lock);
+    if let Err(e) = std::fs::remove_file(usage_alerts_path(state)) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eventlog::log(format!("usage alerts not reset: {e}"));
+        }
+    }
+}
+
+/// Tell the owner, once per window, that plan usage turned red: a banner even while
+/// hmux is focused (no tab shows it), and a notification center entry.
+fn alert_red_usage(state: &CoreState, usage: &Usage, sink: &mut impl EventSink) {
+    let settings = state.settings();
+    if !settings.usage_meter {
+        return;
+    }
+    let now = now_ms() / 1000;
+    let alerts = {
+        let _held = lock(&state.usage_alert_lock);
+        let path = usage_alerts_path(state);
+        let old: usage_alert::Alerted = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let mut alerted = old.clone();
+        let alerts = usage_alert::due(&mut alerted, usage, now);
+        if alerted != old {
+            let saved = serde_json::to_vec(&alerted)
+                .map_err(anyhow::Error::from)
+                .and_then(|b| hmux_core::atomic::write(&path, b));
+            if let Err(e) = saved {
+                eventlog::log(format!("usage alerts save failed: {e:#}"));
+            }
+        }
+        alerts
+    };
+    for alert in alerts {
+        let (title, body) = usage_alert::text(&alert, now, local_time);
+        let banners = settings.banners;
+        let sound = banners && settings.sound && state.sound_gate.allow(std::time::Instant::now());
+        eventlog::log(format!(
+            "usage alert \"{title}\" \"{body}\" banner={banners} sound={sound}"
+        ));
+        if banners {
+            state.notifier.notify(Banner {
+                agent_id: String::new(),
+                title: title.clone(),
+                body: body.clone(),
+                sound,
+                ticket: None,
+            });
+        }
+        sink.agent_toast(AgentToastEvent {
+            agent_id: None,
+            title,
+            body,
+            kind: "needs-you".into(),
+            sound: false,
+            toast: false,
+            ticket: None,
+        });
+    }
+}
+
+/// Unix seconds `at` on this machine's clock.
+fn local_time(at: u64) -> usage_alert::LocalTime {
+    let t = at as libc::time_t;
+    // SAFETY: `tm` is plain data, and localtime_r only writes the one it is given.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    };
+    usage_alert::LocalTime {
+        weekday: tm.tm_wday as u8,
+        hour: tm.tm_hour as u8,
+        minute: tm.tm_min as u8,
     }
 }
 
@@ -2134,11 +2222,14 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct UsageSink(Vec<UsageDto>);
+    struct UsageSink(Vec<UsageDto>, Vec<AgentToastEvent>);
     impl EventSink for UsageSink {
         fn agent_status(&mut self, _: &str, _: Status, _: bool) {}
         fn usage_changed(&mut self, u: &UsageDto) {
             self.0.push(u.clone());
+        }
+        fn agent_toast(&mut self, event: AgentToastEvent) {
+            self.1.push(event);
         }
     }
 
@@ -2152,6 +2243,80 @@ mod tests {
             observed_ms: ms,
             source: hmux_core::usage::UsageSource::default(),
         }
+    }
+
+    fn red(ms: u64, pct: f64) -> Usage {
+        let mut u = usage(ms, pct);
+        u.five_hour.as_mut().unwrap().resets_at = Some(4_000_000_000);
+        u
+    }
+
+    #[test]
+    fn red_usage_notifies_once_even_after_restart() {
+        let f = fixture();
+        let mut sink = UsageSink::default();
+        handle_usage(&f.state, red(1, 92.0), &mut sink);
+        handle_usage(&f.state, red(2, 93.0), &mut sink);
+        assert_eq!(f.banners.lock().unwrap().len(), 1);
+        assert_eq!(f.banners.lock().unwrap()[0].title, "Claude usage 92%");
+        assert_eq!(f.banners.lock().unwrap()[0].agent_id, "");
+        assert_eq!(sink.1.len(), 1);
+        assert!(!sink.1[0].toast && sink.1[0].agent_id.is_none());
+
+        // Restart: same data dir, fresh state.
+        let paths = f.state.paths.clone();
+        let fake = FakeNotifier::default();
+        let banners = fake.0.clone();
+        let state = CoreState::new(Store::load(&paths.store).unwrap(), paths, Box::new(fake));
+        handle_usage(&state, red(3, 94.0), &mut sink);
+        assert!(banners.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn red_usage_with_banners_off_only_records() {
+        let f = fixture();
+        f.state.settings.lock().unwrap().banners = false;
+        let mut sink = UsageSink::default();
+        handle_usage(&f.state, red(1, 92.0), &mut sink);
+        assert!(f.banners.lock().unwrap().is_empty());
+        assert_eq!(sink.1.len(), 1);
+    }
+
+    #[test]
+    fn corrupt_alert_state_still_alerts() {
+        let f = fixture();
+        std::fs::write(f.state.paths.data_dir.join("usage-alerts.json"), "{nope").unwrap();
+        handle_usage(&f.state, red(1, 92.0), &mut UsageSink::default());
+        assert_eq!(f.banners.lock().unwrap().len(), 1);
+    }
+
+    /// Another account's window can reset before the one already alerted for.
+    #[test]
+    fn red_usage_of_a_new_account_notifies_again() {
+        let f = fixture();
+        let mut sink = UsageSink::default();
+        handle_usage(&f.state, red(1, 92.0), &mut sink);
+        f.state.forget_account(2);
+        let mut other = red(3, 95.0);
+        other.five_hour.as_mut().unwrap().resets_at = Some(3_900_000_000);
+        handle_usage(&f.state, other, &mut sink);
+        let titles: Vec<_> = f
+            .banners
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| b.title.clone())
+            .collect();
+        assert_eq!(titles, ["Claude usage 92%", "Claude usage 95%"]);
+    }
+
+    #[test]
+    fn red_usage_with_the_meter_off_is_silent() {
+        let f = fixture();
+        f.state.settings.lock().unwrap().usage_meter = false;
+        let mut sink = UsageSink::default();
+        handle_usage(&f.state, red(1, 92.0), &mut sink);
+        assert!(f.banners.lock().unwrap().is_empty() && sink.1.is_empty());
     }
 
     #[test]

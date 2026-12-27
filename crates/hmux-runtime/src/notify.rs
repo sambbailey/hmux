@@ -16,6 +16,7 @@ pub struct TicketRef {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Banner {
+    /// Empty: about no agent (plan usage); a click only brings hmux forward.
     pub agent_id: String,
     pub title: String,
     pub body: String,
@@ -132,7 +133,8 @@ pub trait Notifier: Send + Sync {
     fn notify(&self, b: Banner);
 }
 
-/// What a banner click opens: the agent's tab, or its ticket when set.
+/// What a banner click opens: the agent's tab, or its ticket when set, or just
+/// hmux when the agent id is empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BannerClick {
     pub agent_id: String,
@@ -153,10 +155,11 @@ pub fn banner_info(b: &Banner) -> Vec<(&'static str, String)> {
     v
 }
 
-/// Read back what [`banner_info`] wrote. None without an agent id; a missing
+/// Read back what [`banner_info`] wrote. None without an agent id (an empty one is
+/// an alert about no agent); a missing
 /// or unreadable ticket key drops just the ticket.
 pub fn click_from_info(get: impl Fn(&str) -> Option<String>) -> Option<BannerClick> {
-    let agent_id = get("agentId").filter(|s| !s.is_empty())?;
+    let agent_id = get("agentId")?;
     let ticket = match (
         get("workspaceId"),
         get("ticketId").and_then(|s| s.parse::<u32>().ok()),
@@ -242,6 +245,17 @@ mod tests {
             }
         );
         assert_eq!(click_from_info(|_| None), None, "no agent id: no click");
+    }
+
+    /// A usage alert belongs to no agent; its click still brings hmux forward.
+    #[test]
+    fn banner_without_an_agent_still_clicks() {
+        let m = info_map(&Banner {
+            agent_id: String::new(),
+            ..banner(None)
+        });
+        let click = click_from_info(|k| m.get(k).cloned());
+        assert_eq!(click.map(|c| c.agent_id).as_deref(), Some(""));
     }
 
     #[test]
