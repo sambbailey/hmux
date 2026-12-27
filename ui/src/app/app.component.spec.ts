@@ -1137,7 +1137,7 @@ describe('AppComponent', () => {
     });
 
     it('ticket_tab_has_icon', async () => {
-      // The icon sits outside .tab-btn, so the collapsed rail (which hides .tab-btn) still shows it.
+      // The icon sits outside .tab-btn, so the collapsed rail (which makes .tab-btn invisible) still shows it.
       setup(twoAgents);
       const f = await render();
       await openFromBoard(f, 42);
@@ -1145,7 +1145,7 @@ describe('AppComponent', () => {
     });
 
     it('clicking_the_ticket_tab_icon_shows_the_ticket_again', async () => {
-      // In the collapsed rail the tab's button is hidden: the icon (and the tab around it) must still switch to it.
+      // In the collapsed rail the tab's button is invisible: the icon (and the tab around it) must still switch to it.
       setup(twoAgents);
       const f = await render();
       await openFromBoard(f, 42);
@@ -5727,5 +5727,125 @@ describe('sidebar groups', () => {
     expect(bar.querySelector('.side-terms, .side-head, .new-term')).toBeNull();
     expect(tabIds(bar)).toEqual(['t1', 'a']);
     f.destroy();
+  });
+
+  describe('name label on the rail', () => {
+    const over = (el: Element) => el.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    const label = (f: { nativeElement: HTMLElement }) => f.nativeElement.querySelector<HTMLElement>('hmx-rail-label');
+    async function hovered(state: StateDto = mixed, id = 't1') {
+      const r = await sidebar(state, { rail: true });
+      const tab = r.nav.querySelector<HTMLElement>(`[data-tab="${id}"]`)!;
+      over(tab);
+      r.f.detectChanges();
+      return { ...r, tab };
+    }
+
+    it('rail_label_shows_name_state_and_number', async () => {
+      const { f, tab } = await hovered();
+      expect(label(f)!.textContent).toContain('cargo test');
+      expect(label(f)!.querySelector('.state.stopped')!.textContent).toBe('Stopped');
+      expect(label(f)!.textContent).toContain('⌘2');
+      expect(label(f)!.closest('.tabs')).toBeNull();
+      tab.dispatchEvent(new Event('pointerleave'));
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('says_who_created_a_tab', async () => {
+      const s = structuredClone(mixed);
+      s.workspaces[0].agents[1].createdBy = 'lead';
+      const { f } = await hovered(s, 'a');
+      expect(label(f)!.textContent).toContain('⌘1 · created by lead');
+      f.destroy();
+    });
+
+    it('label_on_keyboard_focus', async () => {
+      const { f, nav } = await sidebar(mixed, { rail: true });
+      const btn = nav.querySelector<HTMLElement>('[data-tab="t1"] .tab-btn')!;
+      document.body.appendChild(f.nativeElement);
+      btn.focus();
+      f.detectChanges();
+      expect(label(f)!.textContent).toContain('cargo test');
+      btn.blur();
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('label_goes_with_its_tab', async () => {
+      const { f, h } = await hovered();
+      h['removed']({ agentId: 't1' });
+      await settle(f);
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('label_hides_on_scroll_and_press', async () => {
+      const { f, nav, tab } = await hovered();
+      nav.querySelector('.tabs')!.dispatchEvent(new Event('scroll'));
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      over(tab);
+      f.detectChanges();
+      expect(label(f)).toBeTruthy();
+      tab.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 }));
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('no_label_while_renaming', async () => {
+      const { f } = await hovered();
+      f.componentInstance.editingId.set('t1');
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('no_label_while_dragging', async () => {
+      const { f } = await hovered();
+      (TestBed.inject(TabDrag).state as any).set({ agentId: 'a', x: 0, y: 0 });
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('burners_hide_the_label', async () => {
+      const s = structuredClone(mixed);
+      s.workspaces[0].agents[1] = { ...s.workspaces[0].agents[1], status: 'running', subagents: [{ id: 's1', agentType: 'Explore', label: 'tests', running: true, startedMs: 1 }] as any };
+      const { f, tab } = await hovered(s, 'a');
+      const row = tab.querySelector('hmx-burner-row')!;
+      over(row);
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      over(tab);
+      f.detectChanges();
+      expect(label(f)).toBeTruthy();
+      TestBed.inject(BurnerPopup).shown.set({ leadId: 'a', tab, keyboard: false });
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('system_tooltip_only_off_the_rail', async () => {
+      const { f, nav } = await sidebar(mixed, { rail: true });
+      const title = (root: Element) => root.querySelector('[data-tab="t1"]')!.getAttribute('title');
+      expect(title(nav)).toBeNull();
+      f.componentInstance.toggleSideRail();
+      await settle(f);
+      expect(title(nav)).toBe('cargo test — Stopped · ⌘2');
+      over(nav.querySelector('[data-tab="t1"]')!);
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.componentInstance.toggleSideRail();
+      f.componentInstance.toggleSideTabs();
+      await settle(f);
+      expect(title(f.nativeElement.querySelector('.chrome')!)).toBe('cargo test — Stopped · ⌘1');
+      over(f.nativeElement.querySelector('[data-tab="t1"]')!);
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
   });
 });

@@ -47,6 +47,7 @@ import { ProjectMenuComponent } from './project-menu.component';
 import { AgentKindListComponent } from './agent-kind-list.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
+import { RailLabelComponent, type RailLabel } from './rail-label.component';
 import { BurnerListComponent } from './burner-list.component';
 import { BurnerAnchorDirective, BurnerPopup } from './burner-popup';
 import { BurnerRowComponent } from './burner-row.component';
@@ -134,7 +135,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, BurnerAnchorDirective, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -914,10 +915,43 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Tab tooltip: name, status, its ⌘N shortcut (first nine only) and the agent that opened it. */
   tabTitle(agent: AgentDto, index: number): string {
-    const key = index < 9 ? ` · ⌘${index + 1}` : '';
-    const by = agent.createdBy ? ` · created by ${agent.createdBy}` : '';
-    return `${agent.name} — ${this.statusText(agent)}${key}${by}`;
+    return [`${agent.name} — ${this.statusText(agent)}`, ...this.tabHints(agent, index)].join(' · ');
   }
+
+  private tabHints(agent: AgentDto, index: number): string[] {
+    return [...(index < 9 ? [`⌘${index + 1}`] : []), ...(agent.createdBy ? [`created by ${agent.createdBy}`] : [])];
+  }
+
+  /** The sidebar is shown and collapsed. */
+  protected readonly onRail = computed(() => this.sideTabs() && this.sideRail());
+  /** Tab under the pointer or keyboard focus: an agent's id, or a ticket's number. */
+  protected readonly hovered = signal<{ tab: HTMLElement; id: string | number } | null>(null);
+
+  /** Not over its burners: those open their own list. */
+  protected hoverTab(e: Event, id: string | number): void {
+    const burners = (e.target as Element).closest('hmx-burner-row');
+    this.hovered.set(burners ? null : { tab: e.currentTarget as HTMLElement, id });
+  }
+
+  /** Keyboard focus only: a click focuses the tab too. */
+  protected focusTab(e: Event, id: string | number): void {
+    if ((e.target as Element).matches(':focus-visible')) this.hoverTab(e, id);
+  }
+
+  /** What the collapsed sidebar says beside that tab; null when there is nothing to say or something else is in front. */
+  protected readonly railLabel = computed<RailLabel | null>(() => {
+    const h = this.hovered();
+    if (!h || !this.onRail() || this.editingId() || this.drag.state() || this.burnerPopup.shown()) return null;
+    if (typeof h.id === 'number') {
+      if (!this.ticketTabIds().includes(h.id)) return null;
+      return { tab: h.tab, name: `T-${h.id} ${this.ticketTitle(h.id)}`, state: '', stopped: false, hint: '' };
+    }
+    const tabs = this.shownTabs(this.workspace()?.agents ?? []);
+    const i = tabs.findIndex((a) => a.id === h.id);
+    const a = tabs[i];
+    if (!a) return null;
+    return { tab: h.tab, name: a.name, state: this.statusText(a), stopped: a.status === 'stopped', hint: this.tabHints(a, i).join(' · ') };
+  });
 
   /** Tab ×: same as the menu's Remove (confirm first). */
   closeTab(agent: AgentDto): Promise<void> {

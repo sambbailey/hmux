@@ -1125,11 +1125,14 @@ nav.agent-side .side-collapse {
 }
 nav.agent-side .side-collapse:hover { background: var(--hover); color: var(--text); }
 nav.agent-side .side-collapse:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-/* Rail: icons only; the name and state live in the tooltip. */
+/* Rail: icons only; the name and state live in hmx-rail-label. The tab's button covers the icon
+   unseen, so the keyboard still reaches it; the burners stay above it. */
 nav.agent-side.rail { width: 52px; padding: 8px 6px; align-items: center; }
 nav.agent-side.rail .tabs-wrap, nav.agent-side.rail .tabs { width: 40px; }
 nav.agent-side.rail .tab { justify-content: center; padding: 0; min-height: 36px; gap: 0; }
-nav.agent-side.rail .tab .tab-btn, nav.agent-side.rail .elapsed, nav.agent-side.rail .sub-badge,
+nav.agent-side.rail .tab .tab-btn { position: absolute; inset: 0; height: auto; opacity: 0; }
+nav.agent-side.rail .tab hmx-burner-row { position: relative; }
+nav.agent-side.rail .elapsed, nav.agent-side.rail .sub-badge,
 nav.agent-side.rail .restart, nav.agent-side.rail .tab.mate, nav.agent-side.rail .chip, nav.agent-side.rail .chip-more-wrap,
 nav.agent-side.rail .tray-toggle, nav.agent-side.rail .cluster-glyph { display: none; }
 nav.agent-side.rail .pill { position: absolute; top: 2px; right: 1px; min-width: 14px; padding: 0 3px; font-size: 9px; line-height: 14px; }
