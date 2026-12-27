@@ -9,6 +9,7 @@ pub use hmux_runtime::{
 };
 mod api_coverage;
 pub mod commands;
+pub mod keep_awake;
 pub mod lifecycle;
 pub mod notify;
 #[cfg(feature = "qa")]
@@ -233,6 +234,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     teams_runtime::start(TauriHost(app.handle().clone()));
     subagents_runtime::start(TauriHost(app.handle().clone()));
     boot::start_session_watch(TauriHost(app.handle().clone()));
+    keep_awake::start(app.handle().clone());
 
     autotest_step(app.handle());
 
