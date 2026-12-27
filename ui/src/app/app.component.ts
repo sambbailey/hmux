@@ -1674,10 +1674,10 @@ export class AppComponent implements OnInit, OnDestroy {
   /**
    * Strip order: a group's members sit together (in layout order) where its
    * first member is; solo tabs stay put. A group with under two live top-level
-   * members shows as plain tabs.
+   * members shows as plain tabs. In the sidebar terminals come after agents.
    */
   protected stripItems(agents: AgentDto[]): StripItem[] {
-    return stripItems(this.top(agents), this.workspace()?.groups ?? []);
+    return stripItems(this.top(agents), this.workspace()?.groups ?? [], this.sideTabs());
   }
 
   /** Top-level tabs in the order the strip shows them (group members together). */

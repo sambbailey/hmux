@@ -5628,3 +5628,38 @@ describe('split groups', () => {
     });
   });
 });
+
+describe('sidebar groups', () => {
+  /** A terminal opened before the agent. */
+  const mixed: StateDto = {
+    workspaces: [
+      { groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [
+        { id: 't1', name: 'cargo test', status: 'stopped', kind: 'shell' },
+        { id: 'a', name: 'qa notes', status: 'idle', kind: 'claude' },
+      ] },
+    ],
+  };
+  const digit = (n: number) => document.dispatchEvent(new KeyboardEvent('keydown', { code: `Digit${n}`, key: `${n}`, metaKey: true, bubbles: true }));
+
+  beforeEach(() => localStorage.removeItem('hmux.sideRail'));
+  afterEach(() => localStorage.removeItem('hmux.sideRail'));
+
+  it('sidebar_numbers_agents_first', async () => {
+    setup(mixed);
+    const f = await render();
+    digit(2);
+    await settle(f);
+    digit(1);
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('t1');
+    f.componentInstance.toggleSideTabs();
+    await settle(f);
+    digit(1);
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a');
+    digit(2);
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('t1');
+    f.destroy();
+  });
+});
