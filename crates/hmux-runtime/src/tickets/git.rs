@@ -103,6 +103,14 @@ pub fn is_dirty(dir: &Path) -> bool {
         .unwrap_or(true)
 }
 
+/// `is_dirty`, but untracked files count even when `status.showUntrackedFiles`
+/// hides them. Also true when git cannot be read.
+pub fn has_uncommitted(dir: &Path) -> bool {
+    git(dir, &["status", "--porcelain", "--untracked-files=normal"])
+        .map(|s| !s.is_empty())
+        .unwrap_or(true)
+}
+
 /// Commits reachable from `HEAD` but not from `base`.
 pub fn commits_past(dir: &Path, base: &str) -> Result<u32> {
     let n = git(dir, &["rev-list", "--count", &format!("{base}..HEAD")])?;

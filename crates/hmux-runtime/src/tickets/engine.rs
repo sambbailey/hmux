@@ -443,6 +443,7 @@ impl TicketEngine {
             Input::TurnEnded
                 | Input::LeadTurnEnded { .. }
                 | Input::Submit { .. }
+                | Input::NothingToDo { .. }
                 | Input::Ask { .. }
         );
         let facts = (is_submit || is_send_back || matches!(input, Input::ChecksPassed))

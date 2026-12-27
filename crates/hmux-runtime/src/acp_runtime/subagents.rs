@@ -483,6 +483,9 @@ impl AcpRuntime {
                     if t.has_approved_plan(agent_id) {
                         f.push("planned");
                     }
+                    if t.is_scheduled_agent(agent_id) {
+                        f.push("scheduled");
+                    }
                     if t.is_epic_lead(agent_id) {
                         f.push("epic");
                     } else if t.is_subtask_agent(agent_id) {

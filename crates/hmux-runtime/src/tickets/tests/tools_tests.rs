@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::tickets::db::Db;
-use crate::tickets::engine::TicketEngine;
+use crate::tickets::engine::{AgentEvent, TicketEngine};
 use crate::tickets::fake_host::{FakeHost, HostCall};
 use crate::tickets::machine::Input;
 use crate::tickets::{config, CreatedBy, NewTicket, Ticket, TicketState};
@@ -2300,4 +2300,131 @@ mod plan_open_race {
             .count();
         assert_eq!(tabs, 1);
     }
+}
+
+/// A project with one started ticket that a schedule created.
+fn scheduled_env(cfg: Value) -> Option<Env> {
+    let e = env_with(cfg, false)?;
+    let mut t = new_ticket("Check deps", false, None);
+    t.created_by = CreatedBy::Trigger(1);
+    e.eng.create(P, t).unwrap();
+    e.eng.idle();
+    Some(e)
+}
+
+fn nothing_to_do(e: &Env, reason: &str) -> Result<String, String> {
+    call(e, "ticket_nothing_to_do", json!({"reason": reason}))
+}
+
+#[test]
+fn nothing_to_do_cleans_up() {
+    let Some(e) = scheduled_env(json!({})) else {
+        return;
+    };
+    assert!(e.eng.is_scheduled_agent(AGENT));
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    nothing_to_do(&e, "all current").unwrap();
+    e.eng.idle();
+    assert!(!run.worktree_path.exists());
+    let branches = Command::new("git")
+        .args(["branch", "--list", &run.branch])
+        .current_dir(e._repo.path())
+        .output()
+        .unwrap();
+    assert!(branches.stdout.is_empty());
+    assert!(e.eng.tickets(P).unwrap().is_empty());
+    assert_eq!(ticket(&e, 1).state, TicketState::Done);
+    assert!(e
+        .host
+        .calls()
+        .contains(&HostCall::Archive(AGENT.to_string())));
+}
+
+#[test]
+fn nothing_to_do_is_refused() {
+    let refused = |e: &Env, reason: &str, why: &str| {
+        assert_eq!(nothing_to_do(e, reason).unwrap_err(), why);
+        assert_eq!(ticket(e, 1).state, TicketState::InProgress);
+        assert!(e
+            .eng
+            .detail(P, 1)
+            .unwrap()
+            .run
+            .unwrap()
+            .worktree_path
+            .exists());
+    };
+    let Some(e) = env(json!({})) else { return };
+    assert!(!e.eng.is_scheduled_agent(AGENT));
+    refused(
+        &e,
+        "r",
+        "Only a scheduled ticket can end with nothing to do.",
+    );
+
+    let e = scheduled_env(json!({})).unwrap();
+    refused(
+        &e,
+        "  ",
+        "Say what you checked and why nothing needs changing.",
+    );
+    let dir = e.eng.detail(P, 1).unwrap().run.unwrap().worktree_path;
+    let dirty = "You have uncommitted changes: commit and submit them, or discard them first.";
+    // Untracked files count, even where the owner's git hides them.
+    run_git(
+        e._repo.path(),
+        &["config", "status.showUntrackedFiles", "no"],
+    );
+    std::fs::write(dir.join("new.txt"), "x").unwrap();
+    refused(&e, "r", dirty);
+    let has_commits = "Your branch has commits: call ticket_submit_for_review.";
+    commit_file(&e, "w.txt");
+    refused(&e, "r", has_commits);
+    // Commits stay on the ticket's branch when HEAD is moved off them.
+    run_git(&dir, &["checkout", "-q", "--detach", "HEAD~1"]);
+    refused(&e, "r", has_commits);
+}
+
+#[test]
+fn nothing_to_do_is_refused_when_git_cannot_be_read() {
+    let Some(e) = scheduled_env(json!({})) else {
+        return;
+    };
+    let dir = e.eng.detail(P, 1).unwrap().run.unwrap().worktree_path;
+    std::fs::remove_file(dir.join(".git")).unwrap();
+    assert!(nothing_to_do(&e, "r").is_err());
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+    assert!(dir.exists());
+}
+
+#[test]
+fn nothing_to_do_late_agent_events_change_nothing() {
+    let Some(e) = scheduled_env(json!({})) else {
+        return;
+    };
+    nothing_to_do(&e, "all current").unwrap();
+    e.eng.idle();
+    let before = e.eng.detail(P, 1).unwrap().events.len();
+    let calls = e.host.calls().len();
+    e.eng.on_agent_event(AGENT, AgentEvent::TurnEnded);
+    e.eng
+        .on_agent_event(AGENT, AgentEvent::Exited { error: None });
+    e.eng.idle();
+    assert_eq!(ticket(&e, 1).state, TicketState::Done);
+    assert!(e.eng.tickets(P).unwrap().is_empty());
+    assert_eq!(e.eng.detail(P, 1).unwrap().events.len(), before);
+    assert_eq!(e.host.calls().len(), calls);
+}
+
+#[test]
+fn nothing_to_do_is_named_in_a_scheduled_tickets_first_prompt() {
+    let Some(e) = scheduled_env(json!({})) else {
+        return;
+    };
+    assert!(prompts(&e)[0].contains("ticket_nothing_to_do"));
+    let e = scheduled_env(json!({"prompt_template": "Do {{title}}."})).unwrap();
+    assert!(prompts(&e)[0].starts_with("Do Check deps."));
+    assert!(prompts(&e)[0].contains("ticket_nothing_to_do"));
+    let e = env(json!({})).unwrap();
+    assert!(!prompts(&e)[0].contains("ticket_nothing_to_do"));
 }
