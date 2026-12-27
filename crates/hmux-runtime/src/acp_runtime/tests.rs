@@ -4489,6 +4489,7 @@ fn awake(f: &Fx, now: u64) -> bool {
     crate::keep_awake::any_working_in(&f.core, Some(&f.rt), now)
 }
 
+#[cfg(target_os = "macos")]
 const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
 
 #[cfg(target_os = "macos")]

@@ -157,72 +157,6 @@ pub fn seed_prompt(brief: &str) -> String {
     )
 }
 
-#[cfg(test)]
-mod seed_tests {
-    use super::{reply_since_last_prompt, seed_prompt, Block, ChatBlock};
-
-    fn cb(block: Block, parent: Option<&str>) -> ChatBlock {
-        ChatBlock {
-            block,
-            parent: parent.map(String::from),
-            diff: None,
-        }
-    }
-    fn text(t: &str) -> ChatBlock {
-        cb(Block::Text { text: t.into() }, None)
-    }
-    fn prompt(t: &str) -> ChatBlock {
-        cb(Block::Prompt { text: t.into() }, None)
-    }
-
-    #[test]
-    fn reply_is_the_top_level_text_after_the_last_prompt_joined() {
-        let blocks = [
-            prompt("a"),
-            text("old"),
-            prompt("brief?"),
-            text("one"),
-            cb(
-                Block::ToolUse {
-                    id: "t".into(),
-                    name: "n".into(),
-                    arg: String::new(),
-                    ts_ms: None,
-                },
-                None,
-            ),
-            text("two"),
-        ];
-        assert_eq!(
-            reply_since_last_prompt(&blocks).as_deref(),
-            Some("one\n\ntwo")
-        );
-    }
-
-    #[test]
-    fn a_turn_with_no_text_has_no_reply_not_the_previous_one() {
-        let blocks = [prompt("a"), text("old"), prompt("brief?")];
-        assert_eq!(reply_since_last_prompt(&blocks), None);
-    }
-
-    #[test]
-    fn subagent_text_is_not_the_reply() {
-        let blocks = [
-            prompt("brief?"),
-            cb(Block::Text { text: "sub".into() }, Some("tool-1")),
-            text("mine"),
-        ];
-        assert_eq!(reply_since_last_prompt(&blocks).as_deref(), Some("mine"));
-    }
-
-    #[test]
-    fn seed_prompt_wraps_brief() {
-        let s = seed_prompt("  Goal: ship it \n");
-        assert!(s.contains("Goal: ship it"));
-        assert!(s.contains("you're ready"));
-    }
-}
-
 /// A message typed while Claude was busy, sent when the turn ends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AcpQueued {
@@ -400,3 +334,69 @@ pub type Attacher = Arc<dyn Fn(&str) -> Option<Spawned> + Send + Sync>;
 /// Ends an agent's tmux host (and removes its files) when hmux has no
 /// connection to it: one never reconnected, or lost.
 pub type Killer = Arc<dyn Fn(&str) + Send + Sync>;
+
+#[cfg(test)]
+mod seed_tests {
+    use super::{reply_since_last_prompt, seed_prompt, Block, ChatBlock};
+
+    fn cb(block: Block, parent: Option<&str>) -> ChatBlock {
+        ChatBlock {
+            block,
+            parent: parent.map(String::from),
+            diff: None,
+        }
+    }
+    fn text(t: &str) -> ChatBlock {
+        cb(Block::Text { text: t.into() }, None)
+    }
+    fn prompt(t: &str) -> ChatBlock {
+        cb(Block::Prompt { text: t.into() }, None)
+    }
+
+    #[test]
+    fn reply_is_the_top_level_text_after_the_last_prompt_joined() {
+        let blocks = [
+            prompt("a"),
+            text("old"),
+            prompt("brief?"),
+            text("one"),
+            cb(
+                Block::ToolUse {
+                    id: "t".into(),
+                    name: "n".into(),
+                    arg: String::new(),
+                    ts_ms: None,
+                },
+                None,
+            ),
+            text("two"),
+        ];
+        assert_eq!(
+            reply_since_last_prompt(&blocks).as_deref(),
+            Some("one\n\ntwo")
+        );
+    }
+
+    #[test]
+    fn a_turn_with_no_text_has_no_reply_not_the_previous_one() {
+        let blocks = [prompt("a"), text("old"), prompt("brief?")];
+        assert_eq!(reply_since_last_prompt(&blocks), None);
+    }
+
+    #[test]
+    fn subagent_text_is_not_the_reply() {
+        let blocks = [
+            prompt("brief?"),
+            cb(Block::Text { text: "sub".into() }, Some("tool-1")),
+            text("mine"),
+        ];
+        assert_eq!(reply_since_last_prompt(&blocks).as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn seed_prompt_wraps_brief() {
+        let s = seed_prompt("  Goal: ship it \n");
+        assert!(s.contains("Goal: ship it"));
+        assert!(s.contains("you're ready"));
+    }
+}
