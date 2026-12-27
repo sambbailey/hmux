@@ -572,3 +572,67 @@ fn programs_see_the_theme_colours() {
         "{r:?}"
     );
 }
+
+/// tmux moves history back onto the screen when a pane grows and rewraps it when
+/// the width changes; xterm does not do either the same way.
+#[test]
+fn resizing_shows_the_pane_as_tmux_holds_it() {
+    let g = Guard::new(&format!("{COUNT} count 1 60; printf 'END> '; sleep 60"));
+    let v = g.view(60, 24);
+    assert!(v.sees("END> "), "{}", v.text());
+    let resets = || {
+        let b = v.buf.lock().unwrap();
+        b.windows(2).filter(|w| *w == b"\x1bc").count()
+    };
+    for (cols, rows) in [(60, 40), (100, 40), (100, 20)] {
+        std::thread::sleep(Duration::from_millis(300));
+        let before = resets();
+        v.session.resize(cols, rows).unwrap();
+        assert!(until(5, || resets() > before), "{cols}x{rows}: not redrawn");
+        let cursor = || {
+            g.raw(&["display-message", "-p", "-t", S, "#{cursor_x},#{cursor_y}"])
+                .trim()
+                .to_string()
+        };
+        assert!(
+            until(5, || v.cursor() == Some(cursor())),
+            "{cols}x{rows}: {:?} is not {}",
+            v.cursor(),
+            cursor()
+        );
+        assert_eq!(v.numbers(), (1..=60).collect::<Vec<_>>());
+    }
+    // The size it has already: nothing to redraw.
+    std::thread::sleep(Duration::from_millis(500));
+    let before = resets();
+    v.session.resize(100, 20).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(resets(), before);
+}
+
+/// A full-screen program draws itself again; a redraw from here would flicker.
+#[test]
+fn resizing_a_full_screen_program_does_not_redraw_it() {
+    let g = Guard::new("printf '\\033[?1049hFULL'; sleep 60");
+    let v = g.view(80, 24);
+    assert!(v.sees("FULL"), "{}", v.text());
+    std::thread::sleep(Duration::from_millis(500));
+    let resets = || {
+        let b = v.buf.lock().unwrap();
+        b.windows(2).filter(|w| *w == b"\x1bc").count()
+    };
+    let before = resets();
+    v.session.resize(100, 40).unwrap();
+    assert!(until(5, || g
+        .raw(&[
+            "display-message",
+            "-p",
+            "-t",
+            S,
+            "#{pane_width}x#{pane_height}"
+        ])
+        .trim()
+        == "100x40"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(resets(), before);
+}

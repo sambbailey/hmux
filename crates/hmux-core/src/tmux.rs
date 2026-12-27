@@ -663,7 +663,8 @@ impl Tmux {
     }
 
     /// Bring a server started by an older hmux up to today's config: stay up when
-    /// empty, refuse `kill-server`. No server running is fine (its config does it).
+    /// empty, refuse `kill-server`, keep cleared screens out of history. No server
+    /// running is fine (its config does it).
     pub fn guard(&self, log: &Path) -> anyhow::Result<()> {
         let log = log.to_string_lossy();
         let out = self.run(&[
@@ -681,6 +682,11 @@ impl Tmux {
             "-s",
             KILL_SERVER_ALIAS_OPTION,
             KILL_SERVER_ALIAS,
+            ";",
+            "set-option",
+            "-gwq",
+            "scroll-on-clear",
+            "off",
         ])?;
         let err = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() && !is_no_server(&err) {

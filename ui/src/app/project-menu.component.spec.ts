@@ -19,6 +19,8 @@ const ws = (id: string, name: string, statuses: string[]): WorkspaceDto => ({ gr
     (select)="selected.push($event)"
     (add)="adds = adds + 1; addedOn.push($event)"
     (contextMenu)="menus.push($event)"
+    (reorder)="orders.push($event)"
+    (favorite)="starred.push($event.id)"
   />`,
 })
 class Host {
@@ -33,8 +35,14 @@ class Host {
   addedOn: (string | null)[] = [];
   selected: string[] = [];
   menus: WorkspaceDto[] = [];
+  orders: string[][] = [];
+  starred: string[] = [];
   adds = 0;
 }
+
+/** The section headings' words, without the Reorder button. */
+const heads = (el: HTMLElement) =>
+  [...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.replace(/Reorder\s*$/, '').trim());
 
 async function setup() {
   const f = TestBed.createComponent(Host);
@@ -157,8 +165,8 @@ describe('ProjectMenuComponent', () => {
     expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘5', '⌥⌘4', '⌥⌘3', '⌥⌘2', '⌥⌘1']);
     expect(rows()[0].querySelector('.status')!.textContent!.trim()).toBe('1 needs you');
     expect(rows()[1].querySelector('.status')!.textContent!.trim()).toBe('Done · 2m ago');
-    expect([...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.trim())).toEqual(['Active', 'Workspaces']);
-    expect(rows()[4].previousElementSibling!.textContent!.trim()).toBe('Workspaces');
+    expect(heads(el)).toEqual(['Active', 'Workspaces']);
+    expect(rows()[4].previousElementSibling!.textContent!.trim().replace(/\s*Reorder$/, '')).toBe('Workspaces');
   });
 
   it('a tab that finished over an hour ago is quiet, not Active', async () => {
@@ -168,7 +176,7 @@ describe('ProjectMenuComponent', () => {
     f.detectChanges();
     await open();
     expect(rows().every((r) => !r.querySelector('.status'))).toBe(true);
-    expect([...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.trim())).toEqual(['Workspaces']);
+    expect(heads(el)).toEqual(['Workspaces']);
   });
 
   it('keeps one Workspaces heading when nothing is active', async () => {
@@ -176,7 +184,7 @@ describe('ProjectMenuComponent', () => {
     host.wss.set([ws('w1', 'A', []), ws('w2', 'B', ['idle'])]);
     f.detectChanges();
     await open();
-    expect([...el.querySelectorAll('.panel .head')].map((h) => h.textContent!.trim())).toEqual(['Workspaces']);
+    expect(heads(el)).toEqual(['Workspaces']);
   });
 
   it('click selects and closes', async () => {
@@ -234,6 +242,134 @@ describe('ProjectMenuComponent', () => {
     expect(host.selected).toEqual([]);
     el.querySelector<HTMLElement>('.row.add')!.click();
     expect(host.adds).toBe(1);
+  });
+
+  it('favorites stay on top in saved order, whatever their state, and leave the other sections', async () => {
+    const { f, el, open, names, rows, host } = await setup();
+    host.wss.update((l) => l.map((w) => (w.id === 'w4' || w.id === 'w3' ? { ...w, favorite: true } : w)));
+    f.detectChanges();
+    await open();
+    expect(heads(el)).toEqual(['Favorites', 'Active']);
+    expect(names()).toEqual(['Census', 'Quiet', 'Remux', 'Scran']);
+    expect(rows()[0].querySelector('.status')!.textContent).toContain('Running');
+    expect(rows()[2].classList).toContain('active'); // the keyboard starts on what needs you most
+    expect(rows()[0].querySelector('.star')!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('with only quiet favorites the rest keep their Workspaces heading', async () => {
+    const { f, el, open, names, host } = await setup();
+    host.wss.set([ws('a', 'A', []), { ...ws('b', 'B', []), favorite: true }]);
+    f.detectChanges();
+    await open();
+    expect(heads(el)).toEqual(['Favorites', 'Workspaces']);
+    expect(names()).toEqual(['B', 'A']);
+  });
+
+  it('the star emits favorite without picking the row', async () => {
+    const { open, rows, host, panel } = await setup();
+    await open();
+    rows()[1].querySelector<HTMLButtonElement>('.star')!.click();
+    expect(host.starred).toEqual(['w2']);
+    expect(host.selected).toEqual([]);
+    expect(panel()).toBeTruthy();
+  });
+
+  describe('reorder mode', () => {
+    async function ordering() {
+      const s = await setup();
+      s.host.wss.set([{ ...ws('h', 'Home', []), isHome: true }, ...s.host.wss()]);
+      s.f.detectChanges();
+      await s.open();
+      s.el.querySelector<HTMLButtonElement>('.reorder')!.click();
+      s.f.detectChanges();
+      await s.f.whenStable();
+      const list = () => s.el.querySelector<HTMLElement>('hmx-workspace-order .list');
+      const press = async (k: string, altKey = false) => {
+        list()!.dispatchEvent(new KeyboardEvent('keydown', { key: k, altKey, bubbles: true, cancelable: true }));
+        s.f.detectChanges();
+        await s.f.whenStable();
+      };
+      // jsdom has no layout: 44px rows from the top.
+      const layout = () =>
+        s.rows().forEach((r, i) => (r.getBoundingClientRect = () => ({ top: i * 44, height: 44, bottom: i * 44 + 44 }) as DOMRect));
+      const point = async (type: string, y: number, on: EventTarget = window) => {
+        on.dispatchEvent(new MouseEvent(type, { clientY: y, bubbles: true, button: 0 }));
+        s.f.detectChanges();
+        await s.f.whenStable();
+      };
+      return { ...s, list, press, layout, point };
+    }
+
+    it('lists every workspace in saved order, Active ones too, and Done goes back', async () => {
+      const { names, el, f, search } = await ordering();
+      expect(names()).toEqual(['Home', 'Remux', 'Scran', 'Census', 'Quiet']);
+      expect(search()).toBeNull();
+      el.querySelector<HTMLButtonElement>('hmx-workspace-order button')!.click();
+      f.detectChanges();
+      await f.whenStable();
+      expect(search()).toBeTruthy();
+    });
+
+    it('dragging a row to a gap sends the new order', async () => {
+      const { rows, layout, point, host, el } = await ordering();
+      layout();
+      await point('pointerdown', 4 * 44 + 10, rows()[4]);
+      await point('pointermove', 44 + 5);
+      expect(el.querySelector('.lift .name')!.textContent).toBe('Quiet');
+      expect(rows()[1].classList).toContain('before');
+      await point('pointerup', 44 + 5);
+      expect(host.orders).toEqual([['h', 'w4', 'w1', 'w2', 'w3']]);
+      expect(el.querySelector('.lift')).toBeNull();
+    });
+
+    it('above Home lands just under it; Home itself does not drag', async () => {
+      const { rows, layout, point, host, el } = await ordering();
+      layout();
+      await point('pointerdown', 2 * 44 + 10, rows()[2]);
+      await point('pointermove', 1);
+      await point('pointerup', 1);
+      expect(host.orders).toEqual([['h', 'w2', 'w1', 'w3', 'w4']]);
+      await point('pointerdown', 10, rows()[0]);
+      await point('pointermove', 100);
+      expect(el.querySelector('.lift')).toBeNull();
+      await point('pointerup', 100);
+      expect(host.orders.length).toBe(1);
+    });
+
+    it('Esc drops the drag but not the mode; a click moves nothing', async () => {
+      const { rows, layout, point, host, el, list } = await ordering();
+      layout();
+      await point('pointerdown', 54, rows()[1]);
+      await point('pointermove', 200);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+      await point('pointerup', 200);
+      expect(el.querySelector('.lift')).toBeNull();
+      expect(list()).toBeTruthy();
+      await point('pointerdown', 54, rows()[1]);
+      await point('pointerup', 54);
+      expect(host.orders).toEqual([]);
+    });
+
+    it('⌥↓ moves the highlighted workspace, and Esc leaves the mode, not the menu', async () => {
+      const { press, host, list, panel } = await ordering();
+      await press('ArrowDown', true); // starts on the current one, Scran
+      expect(host.orders).toEqual([['h', 'w1', 'w3', 'w2', 'w4']]);
+      await press('Escape');
+      expect(list()).toBeNull();
+      expect(panel()).toBeTruthy();
+    });
+
+    it('is not offered while searching or with nothing to reorder', async () => {
+      const { f, el, open, type, host } = await setup();
+      await open();
+      expect(el.querySelectorAll('.reorder').length).toBe(1);
+      await type('re');
+      expect(el.querySelector('.reorder')).toBeNull();
+      await type('');
+      host.wss.set([ws('w1', 'Remux', [])]);
+      f.detectChanges();
+      expect(el.querySelector('.reorder')).toBeNull();
+    });
   });
 
   it('identity hues render through --ident-strength so Light/Nord can soften them', () => {

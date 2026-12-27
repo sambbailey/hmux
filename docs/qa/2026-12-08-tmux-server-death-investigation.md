@@ -1,6 +1,6 @@
 # Investigation: all agents died at once (tmux server death), 2026-12-06
 
-Status: **open, root cause not found**. Bug: B-13 in `docs/qa/QA.md`. Investigated 2026-12-08.
+Status: **cause of the 2026-12-27 death found (macOS Dock force quit, see below); not fixed**. The 2026-12-06 and 2026-12-16 deaths fit but their system logs have expired. Bug: B-13 in `docs/qa/QA.md`. Investigated 2026-12-08.
 
 ## Symptom (owner report)
 "I had 6 agents running and I think the SDKs crashed."
@@ -24,6 +24,25 @@ Reading: Claude tabs run their adapter inside a tmux host session (`hmc-…`) on
 - **hmux production code**: every `kill_server()` call site is in a test fixture on a private socket (`term_ops.rs`, `app_state.rs`, `acp_runtime/host.rs`, `acp_runtime/tests.rs`, `api/tests.rs`, `hmux-core/tests/*`, `hmux-daemon/tests/server.rs`, `qa_driver.rs`). `migrate.rs` tests use `-L hmux` but with `TMUX_TMPDIR` set to a temp dir, so isolated. The daemon test fixture at the time (`688f601`, 17:48) already used a private `hmux-test-daemon-*` socket.
 - **Agent commands**: Claude transcripts (`~/.claude/projects/**/*.jsonl`) with timestamps 17:40–18:02 contain no `tmux`/`kill-server`/`pkill tmux`. Nearby: an agent ran `strings` on the Claude binary into `/tmp` (18:01:46); hmux-daemon work was being committed (17:46–18:46).
 - macOS unified log for that window has expired (`log show` empty).
+
+## Seen again: 2026-12-27 18:58:12Z
+- Server pid 53608, up 6.3 days (540991 s), went away while 12 agents ran; its socket file was still there. ACP hosts report exit 0 from `18:58:12.384`. The app stayed up and recovery brought all 12 back by `18:58:15.611`.
+- No tmux crash report. hmux's captured system log has only tmux's own "Retrieve User by ID" lines at `18:58:12.316`-`.318`, about 70 ms before the first exit.
+- Agent transcripts from 18:56:30 to the death have no command naming tmux or `kill-server`.
+- The agent's `kill 66712 66657` (issued `18:58:11.656`) was a coincidence: the system log shows who signalled tmux.
+- Two agents also ended a turn at `18:58:12.267` and `.294`.
+
+### Cause: Force Quit on Chrome in the Dock
+From `/usr/bin/log show --info --debug` (plain `log` is a zsh builtin), 2026-12-27:
+
+- `18:52:38.444` an agent (session 1ef44365) ran `open -a "Google Chrome" <mock>`; launchd started Chrome as pid 62652 at `.593`.
+- `18:58:12.200` DockHelper: menu item chosen, "invocation type Mouse"; Dock: `Calling force quit asn=(0x0 0x7047040)` (Chrome 62652).
+- `18:58:12.223` Dock: `"Google Chrome" (62652), coalition pids to consider killing:[… 53608 …]`. 53608 is the tmux server.
+- `18:58:12.231` Dock: `killPID: pid=53608 hard=NO succeeded`, repeated 10 times until `.282`. `hard=NO` is SIGTERM, on which tmux exits cleanly: no crash report, and hosts report exit 0.
+
+So Force Quit on an app an agent opened also ends processes macOS groups with it, including the tmux server and every agent.
+
+Not proven: why macOS put tmux in Chrome's list. Chrome checked in with its own coalition (261503), so the link is probably that it was opened from inside the tmux server's process tree. Test this before choosing a fix.
 
 ## Not yet checked / ideas for the next agent
 - A shell or tool outside Claude transcripts (owner terminal, Xcode, scripts) running `tmux kill-server` with `$TMUX` pointing at hmux's socket: inside any hmux pane, plain `tmux kill-server` targets the hmux server.

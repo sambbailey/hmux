@@ -246,6 +246,9 @@ pub struct Workspace {
     /// answer stored and count as trusted.
     #[serde(default = "trusted_before_asking")]
     pub trusted: bool,
+    /// Kept at the top of the workspace menu.
+    #[serde(default)]
+    pub favorite: bool,
 }
 
 fn trusted_before_asking() -> bool {
@@ -516,6 +519,7 @@ impl Store {
             last_agent_id: None,
             groups: vec![],
             trusted: false,
+            favorite: false,
         });
         Ok((id, true))
     }
@@ -528,6 +532,14 @@ impl Store {
             .find(|w| &w.id == id)
             .ok_or_else(|| anyhow!("unknown workspace {id}"))?;
         w.trusted = true;
+        Ok(())
+    }
+
+    /// Add the workspace to the favorites, or take it out.
+    pub fn set_favorite(&mut self, id: &WorkspaceId, favorite: bool) -> anyhow::Result<()> {
+        self.workspace_mut(id)
+            .ok_or_else(|| anyhow!("unknown workspace {id}"))?
+            .favorite = favorite;
         Ok(())
     }
 
@@ -1830,6 +1842,20 @@ mod tests {
     }
 
     #[test]
+    fn set_favorite_marks_one_and_rejects_unknown() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, w) = three(&d);
+        s.set_favorite(&w[1], true).unwrap();
+        let favs = |s: &Store| s.workspaces.iter().map(|w| w.favorite).collect::<Vec<_>>();
+        assert_eq!(favs(&s), [false, true, false]);
+        s.set_favorite(&w[1], false).unwrap();
+        assert_eq!(favs(&s), [false; 3]);
+        assert!(s
+            .set_favorite(&WorkspaceId("wnope00".into()), true)
+            .is_err());
+    }
+
+    #[test]
     fn reorder_requires_permutation() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, w) = three(&d);
@@ -2282,6 +2308,7 @@ mod tests {
             last_agent_id: None,
             groups: vec![],
             trusted: true,
+            favorite: false,
         });
         s.ensure_home(&real).unwrap();
         assert_eq!(s.workspaces.len(), 1);
@@ -2341,6 +2368,7 @@ mod tests {
                 last_agent_id: None,
                 groups: vec![],
                 trusted: true,
+                favorite: false,
             });
         }
         s.ensure_home(&home).unwrap();
@@ -2366,6 +2394,7 @@ mod tests {
             last_agent_id: None,
             groups: vec![],
             trusted: true,
+            favorite: false,
         });
         assert!(
             s.ensure_home(&real).unwrap(),

@@ -160,6 +160,7 @@ describe('HmuxApi', () => {
     await api.selectWorkspace('w1');
     await api.renameWorkspace('w1', 'Remux');
     await api.reorderWorkspaces(['w2', 'w1']);
+    await api.setFavorite('w1', true);
     await api.removeWorkspace('w1');
     await api.revealWorkspace('w2');
     await api.createWorkspace('', '/p');
@@ -167,6 +168,7 @@ describe('HmuxApi', () => {
       ['select_workspace', { workspaceId: 'w1' }],
       ['rename_workspace', { workspaceId: 'w1', name: 'Remux' }],
       ['reorder_workspaces', { ids: ['w2', 'w1'] }],
+      ['set_favorite', { workspaceId: 'w1', favorite: true }],
       ['remove_workspace', { workspaceId: 'w1' }],
       ['reveal_workspace', { workspaceId: 'w2' }],
       ['create_workspace', { name: '', path: '/p' }],
