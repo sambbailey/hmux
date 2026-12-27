@@ -734,6 +734,8 @@ fn tab_switches_are_taken_in_order() {
     let a = running_agent(&f);
     let mut page = Client::connect(f.handle.addr());
     page.hello();
+    // Held while the calls arrive: any that overtake each other would pile up here.
+    let held = f.host.state().view.lock().unwrap();
     for i in 0..200u64 {
         for (id, agent) in [(2 * i + 1, None), (2 * i + 2, Some(&a))] {
             page.send(ClientFrame::Call {
@@ -743,8 +745,13 @@ fn tab_switches_are_taken_in_order() {
             });
         }
     }
-    for _ in 0..400 {
-        assert!(matches!(page.recv(), ServerFrame::Result { .. }));
+    std::thread::sleep(Duration::from_millis(200));
+    drop(held);
+    for want in 1..=400u64 {
+        let ServerFrame::Result { id, .. } = page.recv() else {
+            panic!("not a result");
+        };
+        assert_eq!(id, want, "answered out of order");
     }
     assert_eq!(view(&f).1, Some(a));
 }
