@@ -71,6 +71,7 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 | `⌘1`–`⌘9` | Switch to tab N in the current workspace |
 | `⌥⌘1`–`⌥⌘9` | Switch to workspace N |
 | `⌘W` | Close the selected tab |
+| `⌘J` | Go to the agent or ticket of the newest alert; press again for the next one |
 
 ## How it works
 

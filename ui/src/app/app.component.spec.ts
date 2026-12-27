@@ -686,6 +686,96 @@ describe('AppComponent', () => {
 
       });
 
+      describe('⌘J', () => {
+        const press = (target: HTMLElement = document.body) => {
+          const e = new KeyboardEvent('keydown', { code: 'KeyJ', key: 'j', metaKey: true, bubbles: true, cancelable: true });
+          target.dispatchEvent(e);
+          return e;
+        };
+        const center = () => TestBed.inject(NotificationCenter);
+
+        it('opens_the_newest_toast_then_the_next', async () => {
+          const h = setup(twoProjects);
+          const f = await render();
+          h['toast'](ev(1));
+          h['toast']({ ...ev(2), agentId: 'b1' });
+          h['toast']({ ...ev(3), agentId: 'b1' });
+          expect(press().defaultPrevented).toBe(true);
+          await settle(f);
+          expect(f.componentInstance.selectedId()).toBe('b1');
+          expect(f.componentInstance.agentToasts().map((t) => t.title)).toEqual(['T1']);
+          press();
+          await settle(f);
+          expect(f.componentInstance.selectedId()).toBe('a2');
+          expect(f.componentInstance.agentToasts()).toEqual([]);
+          expect(center().unread()).toBe(0);
+        });
+
+        it('shows_the_key_on_the_newest_toast_only', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          h['toast'](ev(1));
+          h['toast'](ev(2));
+          f.detectChanges();
+          expect(stack(f).map((t) => t.querySelector('.toast-key')?.textContent ?? null)).toEqual([null, '⌘J']);
+          expect(stack(f).map((t) => t.querySelector('.toast-body')!.getAttribute('aria-keyshortcuts'))).toEqual([null, 'Meta+J']);
+        });
+
+        it('with_no_toast_opens_the_newest_unread_entry_that_has_a_link', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          h['toast']({ ...ev(1), toast: false });
+          center().add({ kind: 'info', title: 'Updated', body: '' });
+          press();
+          await settle(f);
+          expect(f.componentInstance.selectedId()).toBe('a2');
+          expect(center().items().map((n) => [n.title, n.read])).toEqual([['Updated', false], ['T1', true]]);
+        });
+
+        it('opens_the_ticket_of_a_ticket_toast', async () => {
+          const h = setup(twoProjects);
+          const f = await render();
+          h['toast']({ ...ev(1), ticket: { workspaceId: 'w2', ticketId: 4 } });
+          press();
+          await settle(f);
+          expect(f.componentInstance.ticketTabOpen()).toBe(4);
+          expect(f.componentInstance.agentToasts()).toEqual([]);
+          localStorage.removeItem('hmux.ticketTabs.w2');
+        });
+
+        it('works_while_typing_in_a_field', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          const input = document.body.appendChild(document.createElement('input'));
+          input.focus();
+          h['toast'](ev(1));
+          press(input);
+          await settle(f);
+          input.remove();
+          expect(f.componentInstance.selectedId()).toBe('a2');
+        });
+
+        it('leaves_a_new_ticket_draft_alone', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          f.componentInstance.paletteCapture.set(true);
+          const was = f.componentInstance.selectedId();
+          h['toast'](ev(1));
+          press();
+          expect(f.componentInstance.selectedId()).toBe(was);
+          expect(f.componentInstance.agentToasts().length).toBe(1);
+        });
+
+        it('does_nothing_when_nothing_is_unread', async () => {
+          setup(twoAgents);
+          const f = await render();
+          const was = f.componentInstance.selectedId();
+          press();
+          await settle(f);
+          expect(f.componentInstance.selectedId()).toBe(was);
+        });
+      });
+
       it('dismiss_button_removes_only_that_toast_and_does_not_focus', async () => {
         const h = setup(twoAgents);
         const f = await render();

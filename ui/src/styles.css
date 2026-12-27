@@ -1265,6 +1265,7 @@ textarea.hmx-addcmd-in { resize: none; min-height: 64px; line-height: 1.5; }
 .toast-stack .toast-title, .toast-stack .toast-sub { display: block; }
 .toast-stack .toast-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toast-stack .toast-sub { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast-stack .toast-key { flex: none; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); cursor: pointer; }
 .toast-stack .toast.needs .toast-mark { background: var(--st-needs-you); }
 .toast-stack .toast.done .toast-mark { background: var(--st-done); }
 

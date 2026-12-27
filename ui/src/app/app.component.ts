@@ -705,6 +705,27 @@ export class AppComponent implements OnInit, OnDestroy {
     this.toasts.read(t);
   }
 
+  /** ⌘J: open the newest agent toast, else the newest unread notification that leads somewhere. */
+  jumpToLatest(): void {
+    // The New ticket and Add command forms hold typed text: don't leave them behind.
+    if (this.paletteCapture() || this.addingCommand()) return;
+    const latest = this.agentToasts().at(-1) ?? this.notifications.items().find((n) => !n.read && (n.agentId || n.ticket));
+    if (!latest) return;
+    this.closePalette();
+    this.usageHistoryOpen.set(false);
+    const { ticket, agentId } = latest;
+    // One press covers every alert about the same place, so the next press moves on.
+    if (ticket) {
+      this.openTicket(ticket.workspaceId, ticket.ticketId);
+      this.notifications.markTicketRead(ticket.workspaceId, ticket.ticketId);
+    } else if (agentId) {
+      this.focusAgent(agentId);
+      this.notifications.markAgentRead(agentId);
+    }
+    const read = new Set(this.notifications.items().filter((n) => n.read).map((n) => n.id));
+    this.agentToasts().filter((t) => t === latest || read.has(t.nid)).forEach((t) => this.toasts.read(t));
+  }
+
   ngOnDestroy(): void {
     this.drag.cancel();
     this.toasts.clear();
@@ -1910,7 +1931,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /**
    * ⌘1-9 -> agent N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T -> new Claude tab / terminal / Claude Code agent, ⌘W -> close the selected tab
    * (not while typing in a field);
-   * ⌘, toggles settings and ⌘K the palette anywhere; Esc closes settings unless a tab
+   * ⌘, toggles settings, ⌘K the palette and ⌘J opens the newest alert anywhere; Esc closes settings unless a tab
    * rename field has it.
    */
   private readonly onKeydown = (e: KeyboardEvent): void => {
@@ -1992,6 +2013,11 @@ export class AppComponent implements OnInit, OnDestroy {
     if (s.kind === 'gitPane') {
       e.preventDefault();
       this.toggleGitPane();
+      return;
+    }
+    if (s.kind === 'jump') {
+      e.preventDefault();
+      if (!e.repeat) this.jumpToLatest();
       return;
     }
     if (s.kind === 'board') {
