@@ -18,6 +18,8 @@ const SHOW_AFTER_MS: u64 = 2_000;
 /// A running agent with no hook or transcript activity for this long is done
 /// (killed or abandoned agents never get `finished`).
 const STALE_MS: u64 = 120_000;
+/// A tool call silent for longer than this was abandoned (see [`is_busy`]).
+const LONG_TOOL_MS: u64 = 2 * 60 * 60 * 1000;
 const LAST_MESSAGE_CAP: usize = 500;
 /// A lead turn counts as having seen a subagent's result only if it came
 /// this long after the subagent finished.
@@ -47,6 +49,9 @@ pub struct Subagent {
     /// a later hook from it revives it (a long tool call).
     #[serde(skip)]
     pub stale_done: bool,
+    /// Tool calls started and not finished.
+    #[serde(skip)]
+    pub open_tools: u32,
 }
 
 /// Everything tracked for one lead, and the part of it the UI shows.
@@ -101,6 +106,7 @@ fn blank(sub: &SubRef, now: u64) -> Subagent {
         finished_ms: None,
         transcript: None,
         stale_done: false,
+        open_tools: 0,
     }
 }
 
@@ -114,6 +120,17 @@ pub fn has_running(core: &CoreState, agent_id: &str, now: u64) -> bool {
         l.all
             .iter()
             .any(|s| s.running && now.saturating_sub(s.last_activity_ms) <= STALE_MS)
+    })
+}
+
+/// Whether this lead has a subagent at work, a long silent tool call included.
+pub fn is_busy(core: &CoreState, agent_id: &str, now: u64) -> bool {
+    lock(&core.subagents).get(agent_id).is_some_and(|l| {
+        l.all.iter().any(|s| {
+            let quiet = now.saturating_sub(s.last_activity_ms);
+            (s.running && quiet <= STALE_MS)
+                || (s.open_tools > 0 && (s.running || s.stale_done) && quiet <= LONG_TOOL_MS)
+        })
     })
 }
 
@@ -173,12 +190,17 @@ pub fn apply_event(
     }
     match event {
         HookEvent::SubagentStarted if s.finished_ms.is_none() => s.running = true,
-        HookEvent::ToolStarting { tool_name } => s.last_tool = Some(tool_name.clone()),
+        HookEvent::ToolStarting { tool_name } => {
+            s.last_tool = Some(tool_name.clone());
+            s.open_tools += 1;
+        }
+        HookEvent::ToolFinished => s.open_tools = s.open_tools.saturating_sub(1),
         HookEvent::SubagentStopped {
             last_message,
             transcript_path,
         } => {
             s.running = false;
+            s.open_tools = 0;
             s.finished_ms = Some(now);
             s.last_message = last_message.as_deref().map(cap);
             s.transcript = transcript_path.clone();
@@ -477,6 +499,38 @@ mod tests {
         std::fs::write(&p, "not json").unwrap();
         assert_eq!(read_meta(&p), None);
         assert_eq!(read_meta(&dir.path().join("missing.json")), None);
+    }
+
+    #[test]
+    fn a_silent_tool_call_is_busy_until_it_ends_or_two_hours_pass() {
+        const MIN: u64 = 60_000;
+        let w = world();
+        write_meta(&w, "a1", BG);
+        let t0 = real_now();
+        let mut rec = Rec::default();
+        let start = || HookEvent::ToolStarting {
+            tool_name: "Bash".into(),
+        };
+        let mut hook =
+            |e: HookEvent, at: u64| apply_event(&w.core, &w.agent, &sref("a1"), &e, at, &mut rec);
+        // Two calls at once; the short one ending leaves the long one going.
+        hook(start(), t0);
+        hook(start(), t0);
+        hook(HookEvent::ToolFinished, t0);
+        tick(&w.core, &w.projects, t0 + 10 * MIN, &mut Rec::default());
+        assert!(!has_running(&w.core, &w.agent, t0 + 10 * MIN));
+        assert!(is_busy(&w.core, &w.agent, t0 + 10 * MIN));
+        assert!(!is_busy(&w.core, &w.agent, t0 + 121 * MIN), "abandoned");
+        hook(HookEvent::ToolFinished, t0 + 10 * MIN);
+        assert!(is_busy(&w.core, &w.agent, t0 + 11 * MIN));
+        assert!(!is_busy(&w.core, &w.agent, t0 + 13 * MIN), "no tool open");
+        hook(start(), t0 + 13 * MIN);
+        let end = HookEvent::SubagentStopped {
+            last_message: None,
+            transcript_path: None,
+        };
+        hook(end, t0 + 14 * MIN);
+        assert!(!is_busy(&w.core, &w.agent, t0 + 14 * MIN));
     }
 
     #[test]

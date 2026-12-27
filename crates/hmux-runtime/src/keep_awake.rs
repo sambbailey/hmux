@@ -5,9 +5,10 @@
 use std::time::Duration;
 
 use hmux_core::status::Status;
+use hmux_core::store::AgentKind;
 
-use crate::acp_runtime::bg_tasks::BgState;
-use crate::app_state::{lock, AppState};
+use crate::acp_runtime::{bg_tasks::BgState, AcpRuntime};
+use crate::app_state::{lock, AppState, CoreState};
 use crate::{subagents_runtime, teams_runtime};
 
 /// How often to look.
@@ -23,6 +24,7 @@ const RELEASE_AFTER_MS: u64 = 60_000;
 /// What one agent is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Work {
+    /// Running: a turn of its own is going.
     pub status: Status,
     /// Waiting for the usage limit, which lifts then (Unix seconds).
     pub limited_until: Option<u64>,
@@ -48,23 +50,32 @@ pub fn is_working(w: &Work, now_ms: u64) -> bool {
 
 /// Whether any local agent needs the computer awake (never with the setting off).
 pub fn any_working(state: &AppState, now_ms: u64) -> bool {
+    any_working_in(state, state.acp.get(), now_ms)
+}
+
+pub(crate) fn any_working_in(state: &CoreState, acp: Option<&AcpRuntime>, now_ms: u64) -> bool {
     if !lock(&state.settings).keep_awake {
         return false;
     }
-    let agents: Vec<(String, Status)> = lock(&state.store)
+    let agents: Vec<(String, AgentKind, Status)> = lock(&state.store)
         .workspaces
         .iter()
         .flat_map(|w| w.agents.iter())
-        .map(|a| (a.id.0.clone(), a.status))
+        .map(|a| (a.id.0.clone(), a.kind, a.status))
         .collect();
     // One lock at a time: other threads take some of these together.
-    agents.into_iter().any(|(id, status)| {
+    agents.into_iter().any(|(id, kind, stored)| {
+        // A chat tab's status is also Running for work counted on its own here.
+        let status = match (kind, stored) {
+            (AgentKind::Acp, Status::Stopped) => Status::Stopped,
+            (AgentKind::Acp, _) if acp.is_some_and(|acp| acp.in_turn(&id)) => Status::Running,
+            (AgentKind::Acp, _) => Status::Idle,
+            _ => stored,
+        };
         let limited_until = lock(&state.limit_waits).get(&id).copied();
-        let helpers = subagents_runtime::has_running(state, &id, now_ms)
+        let helpers = subagents_runtime::is_busy(state, &id, now_ms)
             || teams_runtime::has_running(state, &id);
-        let bg_started_ms = state
-            .acp
-            .get()
+        let bg_started_ms = acp
             .map(|acp| acp.bg_tasks(&id))
             .unwrap_or_default()
             .iter()
@@ -107,10 +118,9 @@ impl Gate {
 mod tests {
     use super::*;
     use hmux_core::paths::Paths;
-    use hmux_core::store::{AgentKind, Store};
+    use hmux_core::store::Store;
     use hmux_core::tmux::Tmux;
 
-    use crate::app_state::CoreState;
     use crate::notify::{Banner, Notifier};
 
     const NOW: u64 = 1_800_000_000_000;

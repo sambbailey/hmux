@@ -4485,6 +4485,59 @@ fn no_finished_for_the_lead_while_a_wake_is_still_owed() {
     assert_eq!(dones, 1, "the lead was not Done while a wake was owed");
 }
 
+fn awake(f: &Fx, now: u64) -> bool {
+    crate::keep_awake::any_working_in(&f.core, Some(&f.rt), now)
+}
+
+const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_forgotten_dev_server_keeps_the_mac_awake_two_hours_only() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let (_file, dir) = bg_task(&f, "ka1");
+    own_turn_ends(&f);
+    assert_eq!(status(&f), Status::Running, "held for the command");
+    let now = crate::app_state::now_ms();
+    assert!(awake(&f, now));
+    assert!(!awake(&f, now + TWO_HOURS_MS));
+    // A turn Claude starts by itself is work, whatever the command's age.
+    says(&f, "looking at the log");
+    assert!(awake(&f, now + TWO_HOURS_MS));
+    own_turn_ends(&f);
+    assert!(!awake(&f, now + TWO_HOURS_MS));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_subagents_long_limit_wait_is_not_hidden_by_its_lead() {
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
+    let s = spawn(&f, "tests", "go");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    wait_for("rolled up", || status(&f) == Status::Running);
+    let now = crate::app_state::now_ms();
+    assert!(awake(&f, now), "the subagent works");
+    let reset = now / 1000 + 3 * 24 * 3600;
+    lock(&f.core.limit_waits).insert(s.id.clone(), reset);
+    assert!(!awake(&f, now), "the lead is at rest");
+    // The lead's own turn only waits for that subagent.
+    f.rt.prompt(&f.id, "wait for it").unwrap();
+    wait_for("lead running", || f.rt.state(&f.id) == AcpTabState::Running);
+    assert!(awake(&f, now), "the lead works");
+    let (rt, lead) = (f.rt.clone(), f.id.clone());
+    let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
+    wait_for("foreground registered", || {
+        f.rt.foreground_waits(&f.id) == 1
+    });
+    assert!(!awake(&f, now), "the lead only waits");
+    f.rt.stop(&s.id);
+    let _ = rx.recv_timeout(Duration::from_secs(3));
+}
+
 #[test]
 fn stopping_a_subagent_the_lead_waits_on_errors_the_wait() {
     let f = fx(Script {

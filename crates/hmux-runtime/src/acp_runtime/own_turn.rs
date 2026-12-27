@@ -54,6 +54,18 @@ pub(super) fn last_text(tab: &Tab) -> Option<String> {
 }
 
 impl AcpRuntime {
+    /// Whether the tab itself is working on a turn. Its status says Running for
+    /// more: background commands, and subagents that work while it rests. Nor
+    /// does a turn count that only waits for a subagent, which has its own tab.
+    pub fn in_turn(&self, agent_id: &str) -> bool {
+        let busy = self.tabs().get(agent_id).is_some_and(|t| match t.state() {
+            AcpTabState::Starting | AcpTabState::Running => true,
+            AcpTabState::Ready => t.after.own_turn,
+            _ => false,
+        });
+        busy && !self.waits_for_subagent(agent_id)
+    }
+
     /// A prompt's turn ended: true when its Finished waits for background commands.
     pub(super) fn wait_for_bg(&self, agent_id: &str, tab: &mut Tab) -> bool {
         if tab.parent.is_some() || tab.bg.running() == 0 {

@@ -36,9 +36,9 @@ hmux should run agents unattended. A Mac left alone with the lid open can go to 
 
 The Mac is kept awake while any of these is true for a local agent:
 
-- Its status is Running and it isn't waiting for a usage limit.
+- It is working on a turn and isn't waiting for a usage limit. A chat tab shown as Running only because of a background command or a subagent doesn't count by itself: those have their own rules below.
 - It is waiting for a usage limit that resets within 5 hours. Longer waits let the Mac sleep.
-- One of its subagents or teammates is running.
+- One of its subagents or teammates is running. A terminal subagent's silent tool call counts for up to 2 hours.
 - A background command of its Claude chat tab is running and started less than 2 hours ago.
 
 Idle, Done, Stopped and Needs You don't keep it awake on their own.
