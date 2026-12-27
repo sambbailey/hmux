@@ -187,7 +187,7 @@
 } @else {
   <div class="body">
   @if (sideTabs()) {
-    <nav class="agent-side" [class.rail]="sideRail()" aria-label="Agents" data-strip>
+    <nav class="agent-side" [class.rail]="sideRail()" aria-label="Agents and terminals" data-strip>
       <ng-container *ngTemplateOutlet="stripTpl" />
       <button type="button" class="side-collapse" [title]="sideRail() ? 'Expand sidebar (⌘\\)' : 'Collapse sidebar (⌘\\)'" [attr.aria-label]="sideRail() ? 'Expand sidebar' : 'Collapse sidebar'" [attr.aria-expanded]="!sideRail()" (click)="toggleSideRail()">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M6 2.5v11"/></svg>
@@ -392,7 +392,7 @@
           class="tabs"
           data-strip
           role="tablist"
-          aria-label="Agents"
+          [attr.aria-label]="sideTabs() ? 'Agents and terminals' : 'Agents'"
           data-tauri-drag-region
           [class.fade-l]="stripScroll()?.atStart === false"
           [class.fade-r]="stripScroll()?.atEnd === false"
@@ -585,28 +585,63 @@
               }
             </div>
           </ng-template>
-          @for (item of stripItems(w.agents); track item.key) {
-            @if (item.grouped) {
-              <div class="cluster" role="group" [attr.data-group]="item.key" [attr.aria-label]="'Split group of ' + item.members.length" [title]="'Split: ' + item.members.length + ' tabs side by side'">
-                <hmx-group-glyph class="cluster-glyph" [tree]="item.tree!" [focused]="activeGroup()?.id === item.key ? cellIdOf(selectedId()) : null" />
-                @for (m of item.members; track m.a.id) {
-                  <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: m.a, i: m.i }" />
+          <ng-template #itemsTpl let-items>
+            @for (item of items; track item.key) {
+              @if (item.grouped) {
+                <div class="cluster" role="group" [attr.data-group]="item.key" [attr.aria-label]="'Split group of ' + item.members.length" [title]="'Split: ' + item.members.length + ' tabs side by side'">
+                  <hmx-group-glyph class="cluster-glyph" [tree]="item.tree!" [focused]="activeGroup()?.id === item.key ? cellIdOf(selectedId()) : null" />
+                  @for (m of item.members; track m.a.id) {
+                    <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: m.a, i: m.i }" />
+                  }
+                </div>
+              } @else {
+                <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: item.members[0].a, i: item.members[0].i }" />
+              }
+            }
+          </ng-template>
+          <ng-template #ticketTabsTpl>
+            @for (tid of ticketTabIds(); track tid) {
+              <div class="tab ticket-tab" role="presentation" [attr.data-ticket]="tid" [class.selected]="ticketTabOpen() === tid && !settingsOpen()" [title]="'T-' + tid + ' ' + ticketTitle(tid)" (click)="showTicketTab(tid)" (auxclick)="$event.button === 1 && closeTicketTab(tid)">
+                <hmx-ticket-tab-icon [ticket]="ticketOf(tid)" [planner]="plannerFor(tid)" />
+                <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="ticketTabOpen() === tid">
+                  <span class="tid mono">T-{{ tid }}</span><span class="name">{{ ticketTitle(tid) }}</span>
+                </button>
+                <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close T-' + tid" title="Close tab" (click)="$event.stopPropagation(); closeTicketTab(tid)">
+                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+            }
+          </ng-template>
+          @if (sideTabs()) {
+            @let groups = sideGroups(w.agents);
+            @if (!sideRail()) {
+              <div class="side-head"><span>Agents</span><hmx-new-agent-menu floating (pick)="newAgent($event)" /></div>
+            }
+            <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.agents }" />
+            <ng-container *ngTemplateOutlet="ticketTabsTpl" />
+            @if (sideRail()) {
+              <hmx-new-agent-menu floating (pick)="newAgent($event)" />
+            }
+            @if (groups.terminals.length) {
+              <div class="side-terms" role="group" aria-label="Terminals">
+                <ng-template #newTermTpl>
+                  <button type="button" class="new-term" title="New terminal (⇧⌘T)" aria-label="New terminal" (click)="newAgent('shell')">
+                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
+                  </button>
+                </ng-template>
+                <span class="side-line" aria-hidden="true"></span>
+                @if (!sideRail()) {
+                  <div class="side-head"><span>Terminals</span><ng-container *ngTemplateOutlet="newTermTpl" /></div>
+                }
+                <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.terminals }" />
+                @if (sideRail()) {
+                  <ng-container *ngTemplateOutlet="newTermTpl" />
                 }
               </div>
-            } @else {
-              <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: item.members[0].a, i: item.members[0].i }" />
             }
-          }
-          @for (tid of ticketTabIds(); track tid) {
-            <div class="tab ticket-tab" role="presentation" [attr.data-ticket]="tid" [class.selected]="ticketTabOpen() === tid && !settingsOpen()" [title]="'T-' + tid + ' ' + ticketTitle(tid)" (click)="showTicketTab(tid)" (auxclick)="$event.button === 1 && closeTicketTab(tid)">
-              <hmx-ticket-tab-icon [ticket]="ticketOf(tid)" [planner]="plannerFor(tid)" />
-              <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="ticketTabOpen() === tid">
-                <span class="tid mono">T-{{ tid }}</span><span class="name">{{ ticketTitle(tid) }}</span>
-              </button>
-              <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close T-' + tid" title="Close tab" (click)="$event.stopPropagation(); closeTicketTab(tid)">
-                <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-              </button>
-            </div>
+          } @else {
+            <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: stripItems(w.agents) }" />
+            <ng-container *ngTemplateOutlet="ticketTabsTpl" />
           }
         </div>
         @if (stripScroll(); as sc) {
@@ -643,7 +678,9 @@
           }
         </div>
       }
-      <hmx-new-agent-menu (pick)="newAgent($event)" />
+      @if (!sideTabs()) {
+        <hmx-new-agent-menu (pick)="newAgent($event)" />
+      }
   }
 </ng-template>
 @if (burnerPopup.shown(); as p) {

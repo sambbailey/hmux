@@ -5662,4 +5662,70 @@ describe('sidebar groups', () => {
     expect(f.componentInstance.selectedId()).toBe('t1');
     f.destroy();
   });
+
+  const only = (kind: 'shell' | 'claude'): StateDto => {
+    const s = structuredClone(mixed);
+    s.workspaces[0].agents = s.workspaces[0].agents.filter((a) => a.kind === kind);
+    return s;
+  };
+  async function sidebar(state: StateDto, o: { rail?: boolean; over?: Record<string, unknown> } = {}) {
+    const h = setup(state, o.over);
+    const f = await render();
+    f.componentInstance.toggleSideTabs();
+    if (o.rail) f.componentInstance.toggleSideRail();
+    await settle(f);
+    return { f, h, nav: (f.nativeElement as HTMLElement).querySelector<HTMLElement>('nav.agent-side')! };
+  }
+  const tabIds = (root: Element) => Array.from(root.querySelectorAll<HTMLElement>('[data-tab]')).map((t) => t.dataset['tab']);
+  const inOrder = (...els: (Element | null)[]) =>
+    els.every((e, i) => !!e && (i === 0 || !!(els[i - 1]!.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING)));
+
+  it('sidebar_groups', async () => {
+    const { f, nav } = await sidebar(mixed, { rail: true });
+    expect(nav.getAttribute('aria-label')).toBe('Agents and terminals');
+    expect(tabIds(nav.querySelector('.side-terms')!)).toEqual(['t1']);
+    expect(inOrder(nav.querySelector('[data-tab="a"]'), nav.querySelector('hmx-new-agent-menu'), nav.querySelector('.side-terms'), nav.querySelector('.side-collapse'))).toBe(true);
+    f.destroy();
+  });
+
+  it('new_terminal_button', async () => {
+    const createAgent = vi.fn(async () => ({ id: 'n', name: 'zsh', status: 'idle', kind: 'shell' }));
+    const { f, nav } = await sidebar(mixed, { over: { createAgent } });
+    nav.querySelector<HTMLButtonElement>('.new-term')!.click();
+    await settle(f);
+    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
+    f.destroy();
+  });
+
+  it('no_terminals', async () => {
+    const { f, nav } = await sidebar(only('claude'));
+    expect(nav.querySelector('.side-terms, .new-term')).toBeNull();
+    expect(nav.querySelector('hmx-new-agent-menu')).toBeTruthy();
+    f.destroy();
+  });
+
+  it('only_terminals', async () => {
+    const { f, nav } = await sidebar(only('shell'), { rail: true });
+    expect(inOrder(nav.querySelector('hmx-new-agent-menu'), nav.querySelector('.side-terms'))).toBe(true);
+    f.destroy();
+  });
+
+  it('headings', async () => {
+    const { f, nav } = await sidebar(mixed);
+    expect(Array.from(nav.querySelectorAll('.side-head')).map((h) => h.textContent!.trim())).toEqual(['Agents', 'Terminals']);
+    expect(nav.querySelector('.side-head hmx-new-agent-menu')).toBeTruthy();
+    f.componentInstance.toggleSideRail();
+    await settle(f);
+    expect(nav.querySelector('.side-head')).toBeNull();
+    f.destroy();
+  });
+
+  it('title_bar_is_unchanged', async () => {
+    setup(mixed);
+    const f = await render();
+    const bar = (f.nativeElement as HTMLElement).querySelector('.chrome')!;
+    expect(bar.querySelector('.side-terms, .side-head, .new-term')).toBeNull();
+    expect(tabIds(bar)).toEqual(['t1', 'a']);
+    f.destroy();
+  });
 });

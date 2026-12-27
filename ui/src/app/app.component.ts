@@ -81,7 +81,7 @@ import { Toasts, type AgentToast } from './toasts.service';
 import { WorkspaceStore } from './workspace-store';
 import { paletteEntries, type PaletteActions } from './palette-entries';
 import { AddCommandComponent } from './add-command.component';
-import { dropRect, groupsAfterDrop, stripItems, type StripItem } from './strip';
+import { dropRect, groupsAfterDrop, isTerminalItem, stripItems, type StripItem } from './strip';
 
 /** Matches the backend limit (hmux-core `MAX_AGENT_NAME`). */
 const MAX_NAME = 40;
@@ -1678,6 +1678,12 @@ export class AppComponent implements OnInit, OnDestroy {
    */
   protected stripItems(agents: AgentDto[]): StripItem[] {
     return stripItems(this.top(agents), this.workspace()?.groups ?? [], this.sideTabs());
+  }
+
+  /** The sidebar's two groups, in `stripItems` order. */
+  protected sideGroups(agents: AgentDto[]): { agents: StripItem[]; terminals: StripItem[] } {
+    const items = this.stripItems(agents);
+    return { agents: items.filter((i) => !isTerminalItem(i)), terminals: items.filter(isTerminalItem) };
   }
 
   /** Top-level tabs in the order the strip shows them (group members together). */
