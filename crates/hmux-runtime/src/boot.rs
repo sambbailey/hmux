@@ -2,7 +2,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use hmux_core::data_lock::{DataLock, InUse};
+use hmux_core::ipc::HookServer;
+use hmux_core::paths::Paths;
 use hmux_core::store::Store;
 
 use crate::app_state::lock;
@@ -13,7 +17,42 @@ use crate::tmux_recovery::{self, BootDeath};
 use crate::{acp_runtime, eventlog};
 
 /// How often agent tmux sessions are checked for a live pane.
-const SESSION_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+const SESSION_WATCH_INTERVAL: Duration = Duration::from_secs(2);
+/// How long [`claim`] waits for another hmux to let go: the updater can start
+/// the new app while the old one is still exiting.
+const CLAIM_WAIT: Duration = Duration::from_secs(2);
+const CLAIM_RETRY: Duration = Duration::from_millis(50);
+
+/// What makes this process the one hmux on its data folder. Keep `lock` for
+/// the life of the process. `hooks` is bound, not yet served: hand it to
+/// [`crate::hooks_runtime::start`].
+pub struct Claim {
+    pub lock: DataLock,
+    pub hooks: HookServer,
+}
+
+/// Take the data folder's lock, then the hook socket (which an hmux from
+/// before the lock holds alone). Call it before reading or writing anything
+/// in the folder.
+pub fn claim(paths: &Paths) -> anyhow::Result<Claim> {
+    let deadline = Instant::now() + CLAIM_WAIT;
+    loop {
+        match try_claim(paths) {
+            Err(e) if e.is::<InUse>() && Instant::now() < deadline => {
+                std::thread::sleep(CLAIM_RETRY)
+            }
+            done => return done,
+        }
+    }
+}
+
+/// One try. A refused socket drops the lock again, so two starters can't each
+/// hold half.
+fn try_claim(paths: &Paths) -> anyhow::Result<Claim> {
+    let lock = DataLock::acquire(&paths.data_dir)?;
+    let hooks = HookServer::bind(&paths.socket)?;
+    Ok(Claim { lock, hooks })
+}
 
 /// Background reconcile: an agent whose session was killed externally or
 /// whose process exited (dead pane, kept by remain-on-exit) becomes Stopped
@@ -167,6 +206,8 @@ pub fn reconcile_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hmux_core::hook_event::{HookEvent, HookMessage};
+    use hmux_core::ipc;
 
     #[test]
     fn home_step_logs_save_failure_and_carries_on() {
@@ -199,5 +240,65 @@ mod tests {
             ensure_home_step(&mut store, None),
             "home workspace skipped: no home dir"
         );
+    }
+
+    fn hook() -> HookMessage {
+        HookMessage {
+            agent_id: "a000001".into(),
+            event: HookEvent::PromptSubmitted,
+            ts_ms: 1,
+            pane: None,
+            sub: None,
+            origin: None,
+        }
+    }
+
+    #[test]
+    fn claim_refuses_while_an_older_hmux_holds_the_socket() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::at(d.path());
+        // An hmux from before the lock: the socket, and no lock.
+        let older = HookServer::bind(&paths.socket).unwrap();
+        let e = claim(&paths).err().expect("refused").to_string();
+        assert!(e.contains("another hmux is running"), "{e}");
+        drop(older);
+        claim(&paths).unwrap();
+    }
+
+    #[test]
+    fn claim_waits_for_an_owner_that_is_exiting() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::at(d.path());
+        let first = claim(&paths).unwrap();
+        let exiting = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(first);
+        });
+        claim(&paths).unwrap();
+        exiting.join().unwrap();
+    }
+
+    #[test]
+    fn claim_does_not_wait_on_any_other_error() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let start = Instant::now();
+        assert!(claim(&Paths::at(&file.join("data"))).is_err());
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_message_sent_between_claim_and_serving_is_delivered() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::at(d.path());
+        let claim = claim(&paths).unwrap();
+        ipc::send(&paths.socket, &hook(), Duration::from_millis(300)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        claim.hooks.spawn(move |m| {
+            let _ = tx.lock().unwrap().send(m);
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), hook());
     }
 }

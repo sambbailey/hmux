@@ -2,7 +2,7 @@
 //! reconnects and a daemon restart. HOME, data dir and tmux socket are private
 //! to each run, so the user's Claude settings and agents are never touched.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -64,12 +64,19 @@ impl Env {
             .to_string()
     }
 
-    fn start(&self) -> Daemon {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hmux-daemon"))
-            .args(["serve", "--port", "0", "--data-dir"])
+    /// `hmux-daemon serve` on this env's data dir.
+    fn command(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hmux-daemon"));
+        c.args(["serve", "--port", "0", "--data-dir"])
             .arg(self.data())
             .env("HOME", self.home())
-            .env("HMUX_TMUX_SOCKET", &self.socket)
+            .env("HMUX_TMUX_SOCKET", &self.socket);
+        c
+    }
+
+    fn start(&self) -> Daemon {
+        let mut child = self
+            .command()
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -242,4 +249,64 @@ fn daemon_end_to_end() {
         binary: false,
     });
     assert!(c.pty_until(2, "again-2").contains("again-2"));
+}
+
+/// The files a second hmux must not touch (`None`: not there).
+fn owned_files(data: &std::path::Path) -> Vec<Option<Vec<u8>>> {
+    ["store.json", "hmux.db", "daemon-token"]
+        .map(|f| std::fs::read(data.join(f)).ok())
+        .to_vec()
+}
+
+#[test]
+fn a_second_daemon_refuses_before_touching_anything() {
+    let env = Env::new();
+    let d = env.start();
+    let mut c = Client::connect(d.addr, &env.token());
+    c.call(1, "get_state", json!({}));
+    // Let the first daemon's own writes finish.
+    let mut before = owned_files(&env.data());
+    let mut since = Instant::now();
+    while since.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = owned_files(&env.data());
+        if now != before {
+            before = now;
+            since = Instant::now();
+        }
+    }
+
+    let child = env
+        .command()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut second = Daemon {
+        child,
+        addr: d.addr,
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = second.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the second daemon kept running");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(!status.success(), "{status}");
+    let mut err = String::new();
+    second
+        .child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert!(err.contains("another hmux"), "{err}");
+    assert!(owned_files(&env.data()) == before, "files changed");
+    // Nor did it write to the first one's log.
+    let log = std::fs::read_to_string(env.data().join("events.log")).unwrap();
+    assert_eq!(log.matches("daemon startup").count(), 1, "{log}");
+    c.call(2, "get_state", json!({}));
 }

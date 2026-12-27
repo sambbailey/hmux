@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use hmux_core::data_lock::DataLock;
 use hmux_core::paths::Paths;
 use hmux_core::settings::Settings;
 use hmux_core::store::Store;
@@ -59,11 +60,15 @@ pub fn data_dir(o: &Options) -> Result<PathBuf> {
 pub struct Running {
     pub handle: ServerHandle,
     pub token_file: PathBuf,
+    /// Held while the daemon runs: no other hmux uses its data folder.
+    pub lock: DataLock,
 }
 
 /// Bring the runtime up, then serve it on 127.0.0.1.
 pub fn start(o: &Options) -> Result<Running> {
     let paths = Paths::at(&data_dir(o)?);
+    // Before anything is read or written: a second hmux must do no damage.
+    let claim = boot::claim(&paths)?;
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
     eventlog::log(format!(
@@ -131,7 +136,7 @@ pub fn start(o: &Options) -> Result<Running> {
     let engine_host = host.clone();
     boot::finish_acp(&host, hook, acp_host, move |e| engine_host.set_engine(e));
 
-    hooks_runtime::start(host.clone())?;
+    hooks_runtime::start(host.clone(), claim.hooks)?;
     usage_poller::start(host.clone(), poller);
     teams_runtime::start(host.clone());
     subagents_runtime::start(host.clone());
@@ -141,7 +146,11 @@ pub fn start(o: &Options) -> Result<Running> {
     let addr: SocketAddr = ([127, 0, 0, 1], o.port).into();
     let handle = serve(host, addr, token).with_context(|| format!("bind {addr}"))?;
     eventlog::log(format!("daemon listening {}", handle.addr()));
-    Ok(Running { handle, token_file })
+    Ok(Running {
+        handle,
+        token_file,
+        lock: claim.lock,
+    })
 }
 
 #[cfg(test)]

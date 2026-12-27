@@ -93,6 +93,10 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         _ => vec![],
     };
     let paths = Paths::from_env_for(FLAVOR)?;
+    // Before anything is read or written: a second hmux must do no damage. A
+    // refusal is not logged: events.log belongs to the other one.
+    let claim = boot::claim(&paths)?;
+    app.manage(claim.lock);
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
     window_state::restore(app.handle(), &paths.data_dir);
@@ -223,7 +227,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     #[cfg(feature = "qa")]
     app.manage(Arc::new(qa_driver::QaResults::new()));
 
-    hooks_runtime::start(TauriHost(app.handle().clone()))?;
+    hooks_runtime::start(TauriHost(app.handle().clone()), claim.hooks)?;
     let mut poller = usage_poller::Poller::new(app.state::<AppState>().core.clone());
     if let Some(p) = hmux_core::usage_desktop::default_path() {
         poller = poller.with_desktop_path(p);

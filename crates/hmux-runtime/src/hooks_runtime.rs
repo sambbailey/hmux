@@ -794,9 +794,9 @@ pub fn ends_board_confirms(state: &CoreState, msg: &HookMessage) -> bool {
         && !matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p)
 }
 
-pub fn start<H: Host>(app: H) -> anyhow::Result<()> {
+/// Serve the hook socket that [`crate::boot::claim`] bound, then drain the spool.
+pub fn start<H: Host>(app: H, server: HookServer) -> anyhow::Result<()> {
     let core: Arc<CoreState> = app.state().core.clone();
-    let server = HookServer::bind(&core.paths.socket)?;
     eventlog::log(format!(
         "hook server listening {}",
         core.paths.socket.display()

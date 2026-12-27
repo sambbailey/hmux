@@ -5,7 +5,20 @@ use std::fs::File;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use anyhow::{anyhow, Context};
+use anyhow::Context;
+
+/// Refused because another hmux holds the lock or the socket, so it is worth
+/// trying again while that one exits.
+#[derive(Debug)]
+pub struct InUse(pub String);
+
+impl std::fmt::Display for InUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InUse {}
 
 /// Exclusive lock on a data folder. Held until dropped. The lock file stays
 /// on disk: the lock lives on the open file, not on the name.
@@ -32,7 +45,8 @@ impl DataLock {
         match file.try_lock() {
             Ok(()) => Ok(DataLock { _file: file }),
             Err(std::fs::TryLockError::WouldBlock) => {
-                Err(anyhow!("another hmux is using {}", data_dir.display()))
+                let msg = format!("another hmux is using {}", data_dir.display());
+                Err(InUse(msg).into())
             }
             Err(std::fs::TryLockError::Error(e)) => {
                 Err(e).with_context(|| format!("lock {}", path.display()))
@@ -97,5 +111,18 @@ mod tests {
         );
         drop(lock);
         acquire_soon(d.path());
+    }
+
+    #[test]
+    fn a_missing_folder_is_made_and_the_lock_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("a/b");
+        let _lock = DataLock::acquire(&dir).unwrap();
+        let mode = std::fs::metadata(dir.join("hmux.lock"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }
