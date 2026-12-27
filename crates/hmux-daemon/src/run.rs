@@ -184,6 +184,22 @@ mod tests {
     }
 
     #[test]
+    fn default_data_dir_follows_the_feature() {
+        let want = if cfg!(feature = "qa") {
+            "hmux-qa"
+        } else if cfg!(feature = "dev") {
+            "hmux-dev"
+        } else {
+            "hmux"
+        };
+        let o = Options {
+            port: 1,
+            data_dir: None,
+        };
+        assert_eq!(data_dir(&o).unwrap().file_name().unwrap(), want);
+    }
+
+    #[test]
     fn args_reject_unknown_and_missing() {
         assert!(parse_args(&a(&["--nope"])).is_err());
         assert!(parse_args(&a(&["--port"])).is_err());

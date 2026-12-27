@@ -56,6 +56,8 @@ step() { echo; echo "== $*"; "$@"; }
 step cargo fmt --all -- --check
 step cargo clippy --workspace --all-targets -- -D warnings
 step cargo test --workspace
+step cargo test -p hmux-daemon --features dev
+step cargo test -p hmux-daemon --features qa
 step cargo audit
 '
 ui_steps='

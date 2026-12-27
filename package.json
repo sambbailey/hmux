@@ -18,7 +18,7 @@
     "e2e": "scripts/e2e-phase1.sh",
     "e2e:qa": "scripts/e2e-qa.sh",
     "ci:local": "scripts/ci-local.sh",
-    "test": "cargo test --workspace && cargo test -p hmux --features dev && cargo test -p hmux --features qa && npm --prefix ui test -- --watch=false",
+    "test": "cargo test --workspace && cargo test -p hmux --features dev && cargo test -p hmux --features qa && cargo test -p hmux-daemon --features dev && cargo test -p hmux-daemon --features qa && npm --prefix ui test -- --watch=false",
     "tauri": "tauri"
   },
   "devDependencies": {
