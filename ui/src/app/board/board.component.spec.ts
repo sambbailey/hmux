@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { BoardChangedEvent, BoardDto, HmuxApi, TicketDto, TicketState } from '../api.service';
 import { BoardComponent } from './board.component';
+import { trigger, triggers } from './schedules.testing';
 
 function ticket(id: number, state: TicketState, over: Partial<TicketDto> = {}): TicketDto {
   return {
@@ -17,8 +18,9 @@ function board(tickets: TicketDto[], over: Partial<BoardDto> = {}): BoardDto {
 }
 
 async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
-  let changed: (e: BoardChangedEvent) => void = () => {};
+  const listeners: ((e: BoardChangedEvent) => void)[] = [];
   const api = {
+    triggerList: vi.fn(async () => triggers()),
     boardState: vi.fn(async () => b),
     ticketCreate: vi.fn(async () => ticket(9, 'backlog')),
     ticketReorder: vi.fn(async () => {}),
@@ -27,7 +29,7 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
     boardGitInit: vi.fn(async () => {}),
     confirmAction: vi.fn(async () => true),
     onBoardChanged: vi.fn(async (cb: (e: BoardChangedEvent) => void) => {
-      changed = cb;
+      listeners.push(cb);
       return () => {};
     }),
     onFileDrop: vi.fn(async () => () => {}),
@@ -58,7 +60,7 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
     const f = await mount(ws);
     return { fixture: f, el: f.nativeElement as HTMLElement };
   };
-  return { fixture, el, api, notes, reopen, fire: (e: BoardChangedEvent) => changed(e) };
+  return { fixture, el, api, notes, reopen, fire: (e: BoardChangedEvent) => listeners.forEach((cb) => cb(e)) };
 }
 
 describe('BoardComponent', () => {
@@ -517,5 +519,81 @@ describe('BoardComponent', () => {
       const rows = [...el.querySelectorAll('.sub-list .sub-row')].map((r) => [...r.children].map((c) => c.textContent?.trim()).filter(Boolean).join(' '));
       expect(rows).toEqual(['T-90.1 Ticket 91', 'T-90.2 Ticket 92']);
     });
+  });
+});
+
+describe('BoardComponent schedules', () => {
+  beforeEach(() => localStorage.clear());
+  const button = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('.sched');
+  const menu = (el: HTMLElement) => el.querySelector('hmx-schedules-menu');
+  const stuck = trigger(1, { last: { ticketId: 9, label: 'T-9', result: 'needs_you', ms: 0, reason: null } });
+
+  it('a button left of New ticket opens and closes the list', async () => {
+    const { fixture, el } = await setup(board([]));
+    expect(button(el)!.textContent!.trim()).toBe('Schedules');
+    expect(button(el)!.compareDocumentPosition(el.querySelector('.new-btn')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(button(el)!.getAttribute('aria-expanded')).toBe('false');
+    button(el)!.click();
+    fixture.detectChanges();
+    expect(menu(el)).not.toBeNull();
+    expect(button(el)!.getAttribute('aria-expanded')).toBe('true');
+    button(el)!.click();
+    fixture.detectChanges();
+    expect(menu(el)).toBeNull();
+  });
+
+  it.each([
+    ['Esc', () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))],
+    ['an outside click', () => document.body.click()],
+  ])('%s closes the list and focuses the button', async (_name, act) => {
+    const { fixture, el } = await setup(board([]));
+    button(el)!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    act();
+    fixture.detectChanges();
+    expect(menu(el)).toBeNull();
+    expect(document.activeElement).toBe(button(el));
+  });
+
+  it('leaves focus with what an outside click opened', async () => {
+    const { fixture, el } = await setup(board([]));
+    const field = document.body.appendChild(document.createElement('input'));
+    fixture.componentInstance.newTicket.subscribe(() => field.focus());
+    button(el)!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    el.querySelector<HTMLButtonElement>('.new-btn')!.click();
+    fixture.detectChanges();
+    expect(menu(el)).toBeNull();
+    expect(document.activeElement).toBe(field);
+    field.remove();
+  });
+
+  it('turns amber when a schedule is stuck', async () => {
+    const { el } = await setup(board([]), { triggerList: vi.fn(async () => triggers([stuck])) });
+    expect(button(el)!.classList).toContain('stuck');
+  });
+
+  it('is plain otherwise', async () => {
+    const { el } = await setup(board([]), { triggerList: vi.fn(async () => triggers([trigger(1)])) });
+    expect(button(el)!.classList).not.toContain('stuck');
+  });
+
+  it('has no button, and says nothing, when the list fails', async () => {
+    const { el, notes } = await setup(board([]), { triggerList: vi.fn(async () => { throw 'unknown method'; }) });
+    expect(button(el)).toBeNull();
+    expect(notes).toEqual([]);
+  });
+
+  it('has no button without a git repo', async () => {
+    const { el } = await setup(board([], { isGit: false }));
+    expect(button(el)).toBeNull();
+  });
+
+  it('refetches when this board changes', async () => {
+    const { api, fire } = await setup(board([]));
+    fire({ workspaceId: 'w1' });
+    expect(api.triggerList).toHaveBeenCalledTimes(2);
   });
 });

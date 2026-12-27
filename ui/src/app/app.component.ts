@@ -1867,6 +1867,8 @@ export class AppComponent implements OnInit, OnDestroy {
       // The new-ticket draft takes the first Esc (collapses or cancels itself).
       // A ticket drawer does too.
       if (active?.closest('hmx-new-ticket, hmx-ticket-drawer, hmx-review-drawer')) return;
+      // So does the board's open schedules list, wherever focus is.
+      if (document.querySelector('hmx-schedules-menu')) return;
       e.preventDefault();
       this.boardOpen.set(false);
       return;

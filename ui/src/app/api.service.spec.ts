@@ -210,6 +210,26 @@ describe('HmuxApi', () => {
     expect(invoke.mock.calls).toEqual([['set_groups', { workspaceId: 'w1', groups }]]);
   });
 
+  it('schedule methods invoke the trigger commands', async () => {
+    const api = new HmuxApi();
+    const schedule = { every: 'hours' as const, n: 6 };
+    const input = { name: 'QA', schedule, description: '', acceptance: '', enabled: true };
+    await api.triggerList('w1');
+    await api.triggerCreate('w1', input);
+    await api.triggerUpdate('w1', 2, input);
+    await api.triggerDelete('w1', 2);
+    await api.triggerRunNow('w1', 2);
+    await api.triggerPreview('w1', schedule);
+    expect(invoke.mock.calls).toEqual([
+      ['trigger_list', { workspaceId: 'w1' }],
+      ['trigger_create', { workspaceId: 'w1', input }],
+      ['trigger_update', { workspaceId: 'w1', id: 2, input }],
+      ['trigger_delete', { workspaceId: 'w1', id: 2 }],
+      ['trigger_run_now', { workspaceId: 'w1', id: 2 }],
+      ['trigger_preview', { workspaceId: 'w1', schedule }],
+    ]);
+  });
+
   it('settings commands invoke the right commands', async () => {
     const api = new HmuxApi();
     const settings = { claudeArgs: '--x', banners: true, sound: false, fontSize: 14, hmuxStatusline: true, hmuxSkill: false, usageMeter: true, usageBackground: true, usagePollMins: 2, agentTeams: false, agentFolders: 'same' as const, theme: 'dark' as const };

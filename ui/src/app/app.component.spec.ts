@@ -1501,6 +1501,23 @@ describe('AppComponent', () => {
       expect(el(f).querySelector('hmx-command-palette hmx-new-ticket textarea')).toBeTruthy();
     });
 
+    it('esc_leaves_the_board_open_while_the_schedules_list_is', async () => {
+      setup(twoAgents);
+      const f = await render();
+      document.body.appendChild(f.nativeElement);
+      btn(f).click();
+      await settle(f);
+      const list = document.body.appendChild(document.createElement('hmx-schedules-menu'));
+      const esc = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      esc();
+      await settle(f);
+      expect(board(f)).not.toBeNull();
+      list.remove();
+      esc();
+      await settle(f);
+      expect(board(f)).toBeNull();
+    });
+
     it('board_errors_show_as_a_toast', async () => {
       setup(twoAgents);
       const f = await render();

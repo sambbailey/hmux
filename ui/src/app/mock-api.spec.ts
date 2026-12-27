@@ -27,3 +27,19 @@ describe('mock board', () => {
     expect(building.planChange?.after.files).toContain('workspace.rs');
   });
 });
+
+describe('mock schedules', () => {
+  it('has the three schedules of the mock, and a switch sticks', async () => {
+    const api = new MockHmuxApi();
+    const before = await api.triggerList('w');
+    expect(before.triggers.map((t) => [t.name, t.enabled, t.last?.result])).toEqual([
+      ['Nightly QA', true, 'nothing_to_do'],
+      ['Update dependencies', true, 'needs_you'],
+      ['Security pass', false, 'merged'],
+    ]);
+    const { id, name, schedule, description, acceptance } = before.triggers[0];
+    await api.triggerUpdate('w', id, { name, schedule, description, acceptance, enabled: false });
+    const after = (await api.triggerList('w')).triggers[0];
+    expect([after.enabled, after.nextRunMs]).toEqual([false, null]);
+  });
+});

@@ -870,6 +870,37 @@ export interface BoardConfigDto {
 export interface BoardConfigErrors {
   errors: { key: string; message: string }[];
 }
+/** When a schedule runs: every n hours, or at a time on some days (1 = Monday). */
+export type ScheduleDto = { every: 'hours'; n: number } | { every: 'days'; days: number[]; at: string };
+/** What the user sets on a schedule. */
+export interface TriggerInput {
+  name: string;
+  schedule: ScheduleDto;
+  description: string;
+  acceptance: string;
+  enabled: boolean;
+}
+/** The last ticket a schedule made and where it stands. */
+export interface TriggerLastDto {
+  ticketId: number;
+  label: string;
+  result: 'waiting' | 'running' | 'needs_you' | 'review' | 'merged' | 'nothing_to_do';
+  ms: number;
+  reason: string | null;
+}
+export interface TriggerDto extends TriggerInput {
+  id: number;
+  nextRunMs: number | null;
+  skippedMs: number | null;
+  last: TriggerLastDto | null;
+}
+export interface TriggersDto {
+  triggers: TriggerDto[];
+  /** The host's IANA zone, or null when it can't name it. */
+  timeZone: string | null;
+  unattended: boolean;
+  autoStart: boolean;
+}
 export interface BoardChangedEvent {
   workspaceId: string;
 }
@@ -1573,6 +1604,26 @@ export class HmuxApi {
   /** Hide every Done ticket from the board; resolves to how many were archived. */
   ticketArchiveDone(workspaceId: string): Promise<number> {
     return this.t.call<number>('ticket_archive_done', { workspaceId });
+  }
+  triggerList(workspaceId: string): Promise<TriggersDto> {
+    return this.t.call<TriggersDto>('trigger_list', { workspaceId });
+  }
+  triggerCreate(workspaceId: string, input: TriggerInput): Promise<TriggerDto> {
+    return this.t.call<TriggerDto>('trigger_create', { workspaceId, input });
+  }
+  triggerUpdate(workspaceId: string, id: number, input: TriggerInput): Promise<TriggerDto> {
+    return this.t.call<TriggerDto>('trigger_update', { workspaceId, id, input });
+  }
+  triggerDelete(workspaceId: string, id: number): Promise<void> {
+    return this.t.call<void>('trigger_delete', { workspaceId, id });
+  }
+  /** Make a schedule's ticket now; rejects while its last one is not done. */
+  triggerRunNow(workspaceId: string, id: number): Promise<void> {
+    return this.t.call<void>('trigger_run_now', { workspaceId, id });
+  }
+  /** When a schedule would first run (ms). */
+  triggerPreview(workspaceId: string, schedule: ScheduleDto): Promise<number> {
+    return this.t.call<number>('trigger_preview', { workspaceId, schedule });
   }
   ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
     return this.t.call<TicketDetailDto>('ticket_detail', { workspaceId, id });
