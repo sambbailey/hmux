@@ -139,6 +139,18 @@ Only a real limit shows these. Next time one is hit, check:
 - Restart hmux during the wait: the tab still waits, then carries on.
 - With several agents waiting, how much of the new window they use at once.
 
+## Scheduled tickets, 2026-12-27
+
+Covered by cargo and UI tests only; not run in the app (ticket agents must not launch apps). All **not run**. Use hmux QA:
+
+1. An hourly schedule: a ticket appears when due, named after the schedule and the date, and goes through the board.
+2. Run now: the ticket appears at once and the next due time stays; with the last ticket not Done, the form says why.
+3. A run that finds nothing: the agent calls `ticket_nothing_to_do`, the ticket leaves the board and the schedule reads "Nothing to do · <time>".
+4. A time missed while hmux was closed: reopening makes one ticket, not one per missed time.
+5. A remote workspace: the form says "the server’s time" and the ticket is created on the server.
+6. Closing a ticket with "nothing to do" in the real app: the agent's own tab closes during its call; nothing errors or is left behind.
+7. New ticket still takes keyboard focus (it doesn't in headless Chrome).
+
 ## Fixed (re-verify on the next run)
 | ID | Fix |
 |---|---|

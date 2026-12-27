@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 
 use super::config::{BoardConfig, EpicQuestionsTo};
-use super::{Run, Ticket, TicketKind, TicketState, REBASE_QUEUED, REBASE_SENT};
+use super::{CreatedBy, Run, Ticket, TicketKind, TicketState, REBASE_QUEUED, REBASE_SENT};
 
 pub const BLOCK_ASK: &str = "ask";
 pub const BLOCK_PERMISSION: &str = "permission";
@@ -84,6 +84,11 @@ pub enum Input {
         summary: String,
         has_commits: bool,
         dirty: bool,
+    },
+    /// A scheduled check found nothing to change. The tool has already made
+    /// sure the branch holds no work.
+    NothingToDo {
+        reason: String,
     },
     ChecksPassed,
     ChecksFailed {
@@ -166,6 +171,7 @@ impl Input {
             Input::Ask { .. } => "ask",
             Input::Answered { .. } => "answered",
             Input::Submit { .. } => "submit",
+            Input::NothingToDo { .. } => "nothing_to_do",
             Input::ChecksPassed => "checks_passed",
             Input::ChecksFailed { .. } => "checks_failed",
             Input::Approve => "approve",
@@ -206,6 +212,8 @@ pub enum Effect {
     },
     StopAgent,
     Notify(TicketState),
+    /// Take the Done ticket off the board.
+    ArchiveTicket,
     FlagBehindBaseOthers,
     /// A sub-task merged into its epic branch.
     SubtaskMerged,
@@ -288,6 +296,12 @@ pub(super) fn busy(t: &Ticket) -> bool {
         t.sub_status.as_deref(),
         Some(SUB_RUNNING_CHECKS) | Some(SUB_MERGING) | Some(SUB_REVIEWING)
     )
+}
+
+/// A ticket a schedule created, which may end with nothing to do. Never an
+/// epic: its sub-tasks hold work of their own.
+pub(super) fn scheduled(t: &Ticket) -> bool {
+    matches!(t.created_by, CreatedBy::Trigger(_)) && t.kind == TicketKind::Task
 }
 
 /// A sub-task parked in Review for its lead (not busy: the owner may act).
@@ -435,6 +449,8 @@ pub fn step(
 ) -> Result<Step, MachineError> {
     let mut s = Step::stay(t);
     let is_ask = matches!(input, Input::Ask { .. });
+    // Ends quietly: there is nothing for the owner to look at.
+    let quiet = matches!(input, Input::NothingToDo { .. });
     let reason = apply(t, run, cfg, input, &mut s)?;
     // A sub-task's question goes to the lead, not the owner.
     let asks_lead = is_ask && sub_asks_lead(t, cfg);
@@ -449,7 +465,7 @@ pub fn step(
             s.base_conflicts.clear();
         }
         let reviewing = s.sub_status.as_deref() == Some(SUB_REVIEWING);
-        if cfg.notify_on.contains(&s.to) && !reviewing && !asks_lead {
+        if cfg.notify_on.contains(&s.to) && !reviewing && !asks_lead && !quiet {
             s.effects.push(Effect::Notify(s.to));
         }
     } else if s.to == TicketState::Blocked && cfg.notify_on.contains(&s.to) && !asks_lead {
@@ -696,10 +712,12 @@ fn apply(
                 return Ok("");
             }
             if !has_commits && cfg.require_commits_to_submit {
-                s.prompt(
-                    "nudge_prompt",
-                    Some("Make at least one commit before submitting."),
-                );
+                let nudge = if scheduled(t) {
+                    "Make at least one commit, or call ticket_nothing_to_do if there was nothing to change."
+                } else {
+                    "Make at least one commit before submitting."
+                };
+                s.prompt("nudge_prompt", Some(nudge));
                 s.event("submit_rejected", json!({"reason": "no commits"}));
                 return Ok("");
             }
@@ -718,6 +736,20 @@ fn apply(
                 s.effects.push(Effect::RunChecks);
                 Ok("")
             }
+        }
+        Input::NothingToDo { reason } => {
+            if !scheduled(t) || !agent_active || busy(t) {
+                return Err(not_allowed(t, &input));
+            }
+            s.go(Done);
+            s.event("nothing_to_do", json!({"reason": reason}));
+            s.effects.push(Effect::ArchiveTab);
+            s.effects.push(Effect::RemoveWorktree {
+                delete_branch: true,
+            });
+            s.effects.push(Effect::ArchiveTicket);
+            s.run_delta.ended = Some("nothing_to_do".into());
+            Ok("nothing to do")
         }
         Input::ChecksPassed => {
             if !in_progress || t.sub_status.as_deref() != Some(SUB_RUNNING_CHECKS) {
@@ -810,8 +842,13 @@ fn apply(
                 );
                 Ok("")
             } else if !conflict {
+                // The state stays Review, so nothing below alerts: the owner
+                // was not told either while it was reviewing and merging.
                 s.sub_status = None;
                 s.event("merge_error", json!({"error": error}));
+                if cfg.notify_on.contains(&TicketState::Review) {
+                    s.effects.push(Effect::Notify(TicketState::Review));
+                }
                 Ok("")
             } else if t.parent_id.is_some() {
                 // A sub-task's conflict is the lead's to resolve, a few times.
@@ -1055,7 +1092,6 @@ fn reset_from(t: &Ticket, input: &Input, s: &mut Step) -> Result<&'static str, M
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tickets::CreatedBy;
 
     fn ticket(state: TicketState) -> Ticket {
         Ticket {
@@ -1135,6 +1171,86 @@ mod tests {
             check_command: "make test".into(),
             ..cfg()
         }
+    }
+
+    fn scheduled(state: TicketState) -> Ticket {
+        let mut t = ticket(state);
+        t.created_by = CreatedBy::Trigger(1);
+        t
+    }
+
+    fn nothing() -> Input {
+        Input::NothingToDo {
+            reason: "checked, all current".into(),
+        }
+    }
+
+    #[test]
+    fn nothing_to_do_finishes() {
+        for archive_tab_on_done in [true, false] {
+            let c = BoardConfig {
+                archive_tab_on_done,
+                delete_branch_on_merge: false,
+                notify_on: vec![TicketState::Done],
+                ..cfg_checks()
+            };
+            let t = scheduled(TicketState::InProgress);
+            let s = step(&t, Some(&run(0, 0)), &c, nothing()).unwrap();
+            assert_eq!(s.to, TicketState::Done);
+            assert_eq!(
+                s.effects,
+                vec![
+                    Effect::ArchiveTab,
+                    Effect::RemoveWorktree {
+                        delete_branch: true
+                    },
+                    Effect::ArchiveTicket,
+                ]
+            );
+            assert_eq!(s.run_delta.ended.as_deref(), Some("nothing_to_do"));
+            assert!(s.events.contains(&(
+                "nothing_to_do".to_string(),
+                json!({"reason": "checked, all current"})
+            )));
+        }
+    }
+
+    #[test]
+    fn nothing_to_do_not_allowed() {
+        let mut checking = scheduled(TicketState::InProgress);
+        checking.sub_status = Some(SUB_RUNNING_CHECKS.into());
+        let mut epic = scheduled(TicketState::InProgress);
+        epic.kind = TicketKind::Epic;
+        for t in [
+            ticket(TicketState::InProgress),
+            checking,
+            epic,
+            scheduled(TicketState::Review),
+        ] {
+            assert!(step(&t, None, &cfg(), nothing()).is_err(), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_to_do_is_named_when_a_scheduled_ticket_submits_without_commits() {
+        let nudge = |t: &Ticket| {
+            let s = step(t, None, &cfg(), submit(false, false)).unwrap();
+            s.effects
+                .iter()
+                .find_map(|e| match e {
+                    Effect::Prompt(_, extra) => extra.clone(),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            nudge(&scheduled(TicketState::InProgress)),
+            "Make at least one commit, or call ticket_nothing_to_do if there was nothing to change."
+        );
+        assert_eq!(
+            nudge(&ticket(TicketState::InProgress)),
+            "Make at least one commit before submitting."
+        );
     }
 
     fn submit(has_commits: bool, dirty: bool) -> Input {
@@ -2756,6 +2872,46 @@ mod tests {
             .effects
             .iter()
             .any(|e| matches!(e, Effect::TellLead { .. })));
+    }
+
+    #[test]
+    fn failed_merge_left_for_the_owner_alerts_once() {
+        let fail = |t: &Ticket, c: &BoardConfig, conflict| {
+            let input = Input::MergeFailed {
+                error: "dirty".into(),
+                conflict,
+            };
+            step(t, None, c, input).unwrap().effects
+        };
+        let alerts = |effects: Vec<Effect>| -> Vec<Effect> {
+            effects
+                .into_iter()
+                .filter(|e| matches!(e, Effect::Notify(_)))
+                .collect()
+        };
+        let flat = sub(TicketState::Review, SUB_MERGING);
+        assert_eq!(
+            alerts(fail(&flat, &cfg(), false)),
+            vec![Effect::Notify(TicketState::Review)]
+        );
+        let quiet = BoardConfig {
+            notify_on: vec![TicketState::Blocked],
+            ..cfg()
+        };
+        assert!(alerts(fail(&flat, &quiet, false)).is_empty());
+        // A sub-task's failed merge is the lead's to fix.
+        let child = subtask(TicketState::Review, Some(SUB_MERGING));
+        assert!(alerts(fail(&child, &cfg(), false)).is_empty());
+        // A conflict goes back to the agent, or blocks with its own alert.
+        assert!(alerts(fail(&flat, &cfg(), true)).is_empty());
+        let no_rebase = BoardConfig {
+            auto_rebase_on_behind: false,
+            ..cfg()
+        };
+        assert_eq!(
+            alerts(fail(&flat, &no_rebase, true)),
+            vec![Effect::Notify(TicketState::Blocked)]
+        );
     }
 
     #[test]

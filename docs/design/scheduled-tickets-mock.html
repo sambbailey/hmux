@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · Scheduled tickets (options)</title>
+<style>
+@font-face { font-family:'Geist Sans'; font-weight:400; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2'); }
+@font-face { font-family:'Geist Sans'; font-weight:500; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-500-normal.woff2'); }
+@font-face { font-family:'Geist Sans'; font-weight:600; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-600-normal.woff2'); }
+@font-face { font-family:'Geist Mono'; font-weight:400; src:url('../../ui/node_modules/@fontsource/geist-mono/files/geist-mono-latin-400-normal.woff2'); }
+/* Tokens copied from ui/src/styles.css (dark, light). */
+.dark { --pane-bg:#0a0a0b; --sidebar-bg:#0f0f11; --surface:#141417; --pop-bg:#111113; --input-bg:#0a0a0b; --hairline:#1c1c20; --border:#232328; --field-border:#3a3a40; --text:#ededef; --text-2:#a1a1a8; --text-3:#7c7c85; --selected:#1a1a1e; --row-active:#1f1f24; --primary-bg:#ededef; --primary-fg:#0a0a0b; --accent-fill:#45c46e; --switch-off:#2c2c32; --switch-knob:#fff; --st-running:#ededef; --st-needs-you:#f5a524; --shadow-pop:0 16px 48px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.4); color-scheme:dark; }
+.light { --pane-bg:#ffffff; --sidebar-bg:#f7f7f8; --surface:#ffffff; --pop-bg:#ffffff; --input-bg:#ffffff; --hairline:#ececef; --border:#e2e2e6; --field-border:#8e8e96; --text:#1b1b1f; --text-2:#4d4d55; --text-3:#66666e; --selected:#ececef; --row-active:#e6e6ea; --primary-bg:#1b1b1f; --primary-fg:#ffffff; --accent-fill:#1f9d55; --switch-off:#c9c9cf; --switch-knob:#fff; --st-running:#1b1b1f; --st-needs-you:#965400; --shadow-pop:0 16px 48px rgba(0,0,0,.16),0 2px 8px rgba(0,0,0,.08); color-scheme:light; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--pane-bg); color:var(--text); font:13px/1.45 'Geist Sans',Geist,sans-serif; }
+.page { padding:28px 36px 48px; width:1400px; }
+h1 { margin:0 0 4px; font-size:15px; font-weight:600; }
+h2 { margin:30px 0 2px; font-size:13px; font-weight:600; }
+.caption { color:var(--text-3); font-size:12px; margin:0 0 10px; max-width:110ch; }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+.frame { position:relative; border:1px solid var(--hairline); border-radius:12px; overflow:hidden; background:var(--pane-bg); color:var(--text); padding:16px 18px 18px; }
+.mono { font-family:'Geist Mono',monospace; font-variant-numeric:tabular-nums; }
+.sub { font-size:13px; font-weight:600; margin:0 0 8px 2px; display:flex; align-items:center; }
+.sp { flex:1; }
+.group { background:var(--surface); border:1px solid var(--hairline); border-radius:8px; }
+.row { display:flex; align-items:center; gap:14px; padding:10px 12px; }
+.row + .row { border-top:1px solid var(--hairline); }
+.row .t { flex:1; min-width:0; }
+.note { font-size:12px; color:var(--text-3); margin-top:2px; }
+.off .nm { color:var(--text-3); }
+.need { color:var(--st-needs-you); }
+.next { font-size:12px; color:var(--text-2); white-space:nowrap; }
+.sw { flex:none; position:relative; width:32px; height:18px; border-radius:9px; background:var(--switch-off); }
+.sw::after { content:''; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:var(--switch-knob); }
+.sw.on { background:var(--accent-fill); } .sw.on::after { left:16px; }
+.pill { display:inline-flex; align-items:center; gap:7px; height:30px; padding:0 11px; border:1px solid var(--border); border-radius:8px; color:var(--text-3); font-size:12px; white-space:nowrap; }
+.pill.open { background:var(--selected); color:var(--text); }
+.btn { display:inline-flex; align-items:center; height:28px; padding:0 12px; border-radius:7px; font-size:12px; color:var(--text-2); }
+.btn.p { background:var(--primary-bg); color:var(--primary-fg); font-weight:500; }
+.head { display:flex; align-items:center; gap:10px; margin-bottom:14px; }
+.head b { font-size:15px; font-weight:600; } .head .c { color:var(--text-3); font-size:12px; }
+.cols { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.ct { font-size:12px; color:var(--text-2); margin-bottom:8px; } .ct span { color:var(--text-3); }
+.card { display:flex; flex-direction:column; gap:5px; padding:11px 13px; border-radius:8px; background:var(--sidebar-bg); font-size:12.5px; margin-bottom:8px; }
+.card .top { display:flex; align-items:center; gap:7px; font-size:11px; color:var(--text-3); }
+.card .line { color:var(--text-3); font-size:12px; }
+.dot { width:6px; height:6px; border-radius:50%; background:var(--st-running); }
+.pop { position:absolute; right:18px; top:52px; width:410px; background:var(--pop-bg); border:1px solid var(--border); border-radius:10px; box-shadow:var(--shadow-pop); padding:4px; }
+.pop .row { border:0; border-radius:6px; padding:9px 10px; } .pop .row.hov { background:var(--row-active); }
+.pop .foot { border-top:1px solid var(--hairline); margin-top:4px; padding:9px 10px 7px; color:var(--text-2); font-size:12.5px; }
+.sched { display:flex; align-items:center; gap:8px; padding:7px 4px; font-size:12px; color:var(--text-2); }
+.sched .mono { margin-left:auto; font-size:11.5px; color:var(--text-3); }
+.sched svg { color:var(--text-3); flex:none; }
+.lbl { font-size:11px; color:var(--text-3); margin:14px 4px 2px; }
+.dlg { width:560px; margin:6px auto; background:var(--sidebar-bg); border:1px solid var(--border); border-radius:14px; box-shadow:var(--shadow-pop); overflow:hidden; }
+.dlg > div { padding:12px 16px; } .dlg .dh { border-bottom:1px solid var(--hairline); font-weight:600; }
+.dlg .dh span { color:var(--text-3); font-weight:400; margin-left:8px; }
+.f { display:grid; grid-template-columns:84px 1fr; gap:10px 12px; align-items:start; } .f label { color:var(--text-3); font-size:12px; padding-top:6px; }
+.in { background:var(--input-bg); border:1px solid var(--field-border); border-radius:6px; padding:6px 8px; min-height:32px; }
+.in.big { min-height:84px; }
+.seg { display:inline-flex; border:1px solid var(--border); border-radius:8px; padding:2px; } .seg span { height:24px; line-height:24px; padding:0 10px; border-radius:6px; font-size:12px; color:var(--text-3); }
+.seg .on { background:var(--selected); color:var(--text); }
+.when { display:flex; gap:10px; align-items:center; }
+.dlg .df { display:flex; align-items:center; gap:6px; border-top:1px solid var(--hairline); }
+</style>
+</head>
+<body class="dark">
+<div class="page">
+  <h1>Scheduled tickets</h1>
+  <p class="caption">Three places for the list. The form at the end is the same for all of them. Dark, then light.</p>
+  <div id="o"></div>
+</div>
+<script>
+const clock='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+const S=[
+ {n:'Nightly QA',w:'Every day at 02:00',l:'Nothing to do · today 02:14',x:'Tomorrow 02:00',on:1},
+ {n:'Update dependencies',w:'Mondays at 06:00',l:'T-93 needs you, so the next run waits',x:'Mon 06:00',on:1,need:1},
+ {n:'Security pass',w:'Sundays at 03:00',l:'T-88 merged · 20 Dec',x:'Off',on:0}];
+const row=(s,i,hov)=>`<div class="row${s.on?'':' off'}${hov&&i===0?' hov':''}"><div class="t"><div class="nm">${s.n}</div><div class="note">${s.w}</div><div class="note${s.need?' need':''}">${s.l}</div></div><span class="next">${s.x}</span><span class="sw${s.on?' on':''}"></span></div>`;
+const card=(id,t,l,run)=>`<div class="card"><div class="top mono">${run?'<span class="dot"></span>':''}${id}</div><div>${t}</div>${l?`<div class="line">${l}</div>`:''}</div>`;
+const board=(pill,extra,after)=>`<div class="head"><b>hmux</b><span class="c">1 of 4 running</span><span class="sp"></span>${pill}<span class="pill">+ New ticket</span></div>
+<div class="cols"><div><div class="ct">Backlog <span>1</span></div>${card('T-95','Search in the git log')}${extra}</div><div><div class="ct">In Progress <span>1</span></div>${card('T-94','Nightly QA · 27 Dec','Running the test suite',1)}</div></div>${after}`;
+const O=[
+ ['A · In Settings → Board','A Schedules group above Running, shown when a workspace is picked. Nothing new on the board. Quietest, but you have to open Settings to see what is coming or what went wrong.',
+  ()=>`<div class="sub">Schedules<span class="sp"></span><span class="pill">+ Add schedule</span></div><div class="group">${S.map((s,i)=>row(s,i)).join('')}</div>`],
+ ['B · A Schedules button on the board (my pick)','A pill in the board header opens the list; a row opens the form. The pill turns amber when a schedule is stuck. One click away, and the columns stay as they are.',
+  ()=>`<div style="min-height:300px">${board(`<span class="pill open">${clock}Schedules</span>`,'',`<div class="pop">${S.map((s,i)=>row(s,i,1)).join('')}<div class="foot">+ Add schedule…</div></div>`)}</div>`],
+ ['C · Coming up, under Backlog','What is due next, as quiet lines at the foot of the Backlog column. You always see it, but it takes room on every board and a long Backlog pushes it out of sight.',
+  ()=>board('',`<div class="lbl">Coming up</div>${S.filter(s=>s.on).map(s=>`<div class="sched">${clock}${s.n}<span class="mono">${s.x}</span></div>`).join('')}<div class="sched" style="color:var(--text-3)">+ Add schedule…</div>`,'')],
+ ['The form (all options)','Opens from a row. Add schedule opens the same form, without Run now and Delete. The amber line shows only when Bypass permissions and auto-merge are both on.',
+  ()=>`<div class="dlg"><div class="dh">Edit schedule<span>hmux</span></div><div class="f"><label>Name</label><div class="in">Nightly QA</div><label>When</label><div><div class="seg"><span>Hours</span><span class="on">Every day</span><span>Weekdays</span><span>Days…</span></div><div class="when" style="margin-top:8px"><span style="color:var(--text-3)">at</span><div class="in mono" style="font-size:12px;width:76px">02:00</div><span class="note" style="margin:0">Next: tomorrow 02:00, this Mac’s time</span></div></div><label>Task</label><div class="in big">Run the full test suite and the app’s smoke checks. Fix what is broken. If nothing is, say so.</div><label>Done when</label><div class="in">All tests pass</div><label></label><div class="note need" style="margin:0">Runs commands without asking and merges by itself (your board settings).</div></div><div class="df"><span class="btn">Run now</span><span class="btn">Delete…</span><span class="sp"></span><span class="btn">Cancel</span><span class="btn p">Save</span></div></div>`]];
+document.getElementById('o').innerHTML=O.map(o=>`<h2>${o[0]}</h2><p class="caption">${o[1]}</p><div class="pair"><div class="frame dark">${o[2]()}</div><div class="frame light">${o[2]()}</div></div>`).join('');
+</script>
+</body>
+</html>

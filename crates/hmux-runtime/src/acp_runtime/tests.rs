@@ -9385,9 +9385,14 @@ struct FakeTicketTools {
     subtasks: Mutex<Vec<String>>,
     /// Planning chats of Backlog tickets.
     planners: Mutex<Vec<String>>,
+    /// Ticket agents whose ticket a schedule created.
+    scheduled: Mutex<Vec<String>>,
 }
 
 impl super::TicketTools for FakeTicketTools {
+    fn is_scheduled_agent(&self, agent_id: &str) -> bool {
+        lock(&self.scheduled).iter().any(|a| a == agent_id)
+    }
     fn is_subtask_agent(&self, agent_id: &str) -> bool {
         lock(&self.subtasks).iter().any(|a| a == agent_id)
     }
@@ -9465,6 +9470,7 @@ fn ticket_tools_for(f: &Fx, agents: &[&str]) -> Arc<FakeTicketTools> {
         leads: Mutex::new(Vec::new()),
         subtasks: Mutex::new(Vec::new()),
         planners: Mutex::new(Vec::new()),
+        scheduled: Mutex::new(Vec::new()),
     });
     f.rt.set_ticket_tools(t.clone());
     t
@@ -9512,11 +9518,17 @@ fn ticket_feature_only_for_ticket_leads() {
         Some(""),
         "no engine wired yet"
     );
-    ticket_tools_for(&f, &[&f.id]);
+    let tools = ticket_tools_for(&f, &[&f.id]);
     assert_eq!(
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
         Some("tickets")
     );
+    lock(&tools.scheduled).push(f.id.clone());
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some("tickets,scheduled")
+    );
+    lock(&tools.scheduled).clear();
     assert_eq!(
         env_of(&f.rt.mcp_servers(&lead2), "HMUX_MCP_FEATURES").as_deref(),
         Some("board"),

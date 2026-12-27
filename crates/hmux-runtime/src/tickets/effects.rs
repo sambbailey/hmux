@@ -142,6 +142,9 @@ impl TicketEngine {
                     let agent = run.map(|r| r.agent_id.as_str());
                     self.host().notify(project, ticket, agent, state)
                 }
+                Effect::ArchiveTicket => {
+                    self.with_db(|db| db.archive_ticket(project, ticket.id))?;
+                }
                 Effect::Merge => {
                     let (p, id) = (project.to_string(), ticket.id);
                     self.spawn_worker(project, ticket.id, move |eng| eng.merge_run(&p, id))?;
@@ -693,6 +696,9 @@ impl TicketEngine {
             if let Some((_, b)) = v.extra.iter().find(|(k, _)| k == "plan_block") {
                 text = format!("{}\n{}", text.trim_end(), b);
             }
+        }
+        if machine::scheduled(&ticket) {
+            text = format!("{}\n\n{}", text.trim_end(), prompt::SCHEDULED_NOTE);
         }
         // The owner's screenshots ride along as images on the first prompt.
         self.host()

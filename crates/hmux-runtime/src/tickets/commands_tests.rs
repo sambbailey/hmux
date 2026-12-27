@@ -7,6 +7,7 @@ use serde_json::json;
 use super::*;
 use crate::tickets::db::Db;
 use crate::tickets::fake_host::FakeHost;
+use crate::tickets::trigger::{Schedule, TriggerInput};
 use crate::tickets::{config, CreatedBy, NewTicket, Run};
 
 const P: &str = "p";
@@ -361,6 +362,13 @@ fn dto_maps_blocked_kind_and_creator() {
             .created_by_label
             .as_deref(),
         Some("chat")
+    );
+    t.created_by = CreatedBy::Trigger(1);
+    assert_eq!(
+        ticket_dto(&t, None, false, None)
+            .created_by_label
+            .as_deref(),
+        Some("schedule")
     );
     let v = serde_json::to_value(&d).unwrap();
     assert_eq!(v["createdByLabel"], "T-2");
@@ -2305,4 +2313,181 @@ mod plan_steps {
         assert!(s.plan_approved_ms.is_none(), "re-approve copies again");
         assert!(s.plan.iter().all(|p| p.status == StepStatus::Todo));
     }
+}
+
+fn trigger_input(name: &str) -> TriggerInput {
+    TriggerInput {
+        name: name.into(),
+        schedule: Schedule::Hours { n: 6 },
+        description: "d".into(),
+        acceptance: "a".into(),
+        enabled: true,
+    }
+}
+
+/// A schedule of `project` that has run once: `(schedule id, ticket id)`.
+fn ran(eng: &TicketEngine, project: &str) -> (u32, u32) {
+    let id = trigger_create(eng, project, trigger_input("QA"))
+        .unwrap()
+        .id;
+    trigger_run_now(eng, project, id).unwrap();
+    let ticket = trigger_list(eng, project).unwrap().triggers;
+    let ticket = ticket.iter().find(|t| t.id == id).unwrap();
+    (id, ticket.last.as_ref().unwrap().ticket_id)
+}
+
+#[test]
+fn trigger_list_reports_each_result() {
+    let (eng, _wt) = engine(None);
+    let states = [
+        ("backlog", "waiting"),
+        ("in_progress", "running"),
+        ("blocked", "needs_you"),
+        ("review", "your_review"),
+        ("done", "merged"),
+        ("done", "nothing_to_do"),
+    ];
+    for (state, result) in states {
+        let (id, ticket) = ran(&eng, P);
+        eng.with_db(|db| {
+            db.exec(&format!(
+                "UPDATE tickets SET state = '{state}', updated_ms = 77 WHERE id = {ticket}"
+            ));
+            if result == "nothing_to_do" {
+                db.exec(&format!(
+                    "UPDATE tickets SET archived = 1 WHERE id = {ticket}; \
+                     INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, \
+                     worktree_path, base_sha, config_json, started_ms, ended_ms, outcome, \
+                     nudges, check_failures, created_count) VALUES ('{P}', {ticket}, 'a', 'b', \
+                     '/w', 's', '{{}}', 1, 2, 'nothing_to_do', 0, 0, 0)"
+                ));
+                db.add_event(
+                    P,
+                    ticket,
+                    "nothing_to_do",
+                    &json!({"reason": "all current"}),
+                    3,
+                )
+                .unwrap();
+            }
+        });
+        let list = trigger_list(&eng, P).unwrap();
+        let t = list.triggers.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(
+            t.last,
+            Some(TriggerLastDto {
+                ticket_id: ticket,
+                label: format!("T-{ticket}"),
+                result: result.into(),
+                ms: 77,
+                reason: (result == "nothing_to_do").then(|| "all current".into()),
+            })
+        );
+    }
+}
+
+#[test]
+fn a_review_is_the_owners_only_with_nothing_in_flight() {
+    let (eng, _wt) = engine(None);
+    let (_, ticket) = ran(&eng, P);
+    let result = |sub: &str| {
+        eng.with_db(|db| {
+            db.exec(&format!(
+                "UPDATE tickets SET state = 'review', sub_status = {sub} WHERE id = {ticket}"
+            ))
+        });
+        let mut list = trigger_list(&eng, P).unwrap();
+        list.triggers.remove(0).last.unwrap().result
+    };
+    let event = |kind: &str| {
+        eng.with_db(|db| db.add_event(P, ticket, kind, &json!({"error": "dirty"}), 3))
+            .unwrap();
+    };
+    for sub in ["'reviewing'", "'merging'", "'waiting for main checkout'"] {
+        assert_eq!(result(sub), "review", "{sub}");
+    }
+    assert_eq!(result("NULL"), "your_review");
+    event("merge_error");
+    assert_eq!(result("NULL"), "merge_failed");
+    // Approved again: in flight, then the new failure or nothing.
+    event("approve");
+    assert_eq!(result("'merging'"), "review");
+    assert_eq!(result("NULL"), "your_review");
+}
+
+#[test]
+fn trigger_last_gone_after_delete() {
+    let (eng, _wt) = engine(None);
+    let (_, ticket) = ran(&eng, P);
+    ticket_delete(&eng, P, ticket).unwrap();
+    assert_eq!(trigger_list(&eng, P).unwrap().triggers[0].last, None);
+}
+
+#[test]
+fn trigger_list_carries_the_schedule_and_board_settings() {
+    let (eng, _wt) = engine(None);
+    let made = trigger_create(&eng, P, trigger_input(" QA ")).unwrap();
+    let list = trigger_list(&eng, P).unwrap();
+    assert_eq!(list.triggers, vec![made.clone()]);
+    assert_eq!((made.name.as_str(), made.last), ("QA", None));
+    assert!(made.next_run_ms.is_some());
+    assert_eq!(list.time_zone.as_deref(), Some("UTC"));
+    assert!(!list.auto_start);
+    let off = TriggerInput {
+        enabled: false,
+        ..trigger_input("QA")
+    };
+    let off = trigger_update(&eng, P, made.id, off).unwrap();
+    assert_eq!((off.enabled, off.next_run_ms), (false, None));
+}
+
+#[test]
+fn unattended_needs_all_three() {
+    let (eng, _wt) = engine(None);
+    for bits in 0..8u8 {
+        let mode = if bits & 1 != 0 {
+            "bypass_permissions"
+        } else {
+            "accept_edits"
+        };
+        let cfg = json!({
+            "permission_mode": mode,
+            "reviewer_enabled": bits & 2 != 0,
+            "reviewer_auto_merge": bits & 4 != 0,
+        });
+        eng.with_db(|db| config::save_override(db, Some(P), &cfg))
+            .unwrap();
+        assert_eq!(
+            trigger_list(&eng, P).unwrap().unattended,
+            bits == 7,
+            "{cfg}"
+        );
+    }
+}
+
+#[test]
+fn trigger_commands_check_the_workspace() {
+    let (eng, _wt) = engine(None);
+    let id = trigger_create(&eng, P, trigger_input("QA")).unwrap().id;
+    for err in [
+        trigger_update(&eng, "other", id, trigger_input("x")).unwrap_err(),
+        trigger_delete(&eng, "other", id).unwrap_err(),
+        trigger_run_now(&eng, "other", id).unwrap_err(),
+    ] {
+        assert_eq!(err.to_string(), "no such schedule");
+    }
+    assert!(trigger_list(&eng, "other").unwrap().triggers.is_empty());
+    assert_eq!(trigger_list(&eng, P).unwrap().triggers[0].name, "QA");
+    trigger_delete(&eng, P, id).unwrap();
+}
+
+#[test]
+fn trigger_preview_gives_the_next_time_or_why_not() {
+    let (eng, _wt) = engine(None);
+    let next = trigger_preview(&eng, &Schedule::Hours { n: 2 }).unwrap();
+    let two_hours = 2 * 60 * 60 * 1000;
+    let now = eng.host().now_ms();
+    assert!(next <= now + two_hours && next + 60_000 > now + two_hours);
+    let err = trigger_preview(&eng, &Schedule::Hours { n: 0 }).unwrap_err();
+    assert_eq!(err.to_string(), "hours must be between 1 and 168");
 }

@@ -85,6 +85,11 @@ import type {
   MergePreviewDto,
   MergeResultDto,
   StashDto,
+  ScheduleDto,
+  TriggerDto,
+  TriggerInput,
+  TriggerLastDto,
+  TriggersDto,
 } from './api.service';
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } from './workspace-menu.service';
@@ -383,6 +388,30 @@ export function mockUsage(kind: MockUsage, now = Date.now()): UsageDto | null {
 }
 
 const DAY = 86_400_000;
+
+/** The next time a schedule is due after `now`, on this machine's clock. */
+function mockNextRun(s: ScheduleDto, now: number): number {
+  if (s.every === 'hours') return now + s.n * 3_600_000;
+  const [h, m] = s.at.split(':').map(Number);
+  const d = new Date(now);
+  d.setHours(h, m, 0, 0);
+  while (d.getTime() <= now || !s.days.includes(d.getDay() || 7)) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+
+function mockSchedules(now: number): TriggerDto[] {
+  const today = new Date(now);
+  today.setHours(2, 14, 0, 0);
+  const make = (id: number, name: string, days: number[], at: string, enabled: boolean, last: TriggerLastDto): TriggerDto => {
+    const schedule: ScheduleDto = { every: 'days', days, at };
+    return { id, name, schedule, description: '', acceptance: '', enabled, nextRunMs: enabled ? mockNextRun(schedule, now) : null, skippedMs: null, last };
+  };
+  return [
+    make(1, 'Nightly QA', [1, 2, 3, 4, 5, 6, 7], '02:00', true, { ticketId: 94, label: 'T-94', result: 'nothing_to_do', ms: today.getTime(), reason: 'All tests pass' }),
+    make(2, 'Update dependencies', [1], '06:00', true, { ticketId: 93, label: 'T-93', result: 'needs_you', ms: now - DAY, reason: 'A major version needs your go-ahead' }),
+    make(3, 'Security pass', [7], '03:00', false, { ticketId: 88, label: 'T-88', result: 'merged', ms: now - 7 * DAY, reason: null }),
+  ];
+}
 
 /** A week's curve ending at `endPct` at `upTo`, plus its local-day burn. */
 function mockWeek(start: number, upTo: number, endPct: number, bounds: number[]): UsageWeekDto {
@@ -1441,6 +1470,40 @@ export class MockHmuxApi implements Api {
   }
   async ticketCommitChanges(_w: string, _id: number, _hash: string): Promise<FileChangeDto[]> {
     return [];
+  }
+  // Schedules: in memory, one list per workspace (the three of docs/design/scheduled-tickets-mock.html).
+  private schedules = new Map<string, TriggerDto[]>();
+  private nextSchedule = 4;
+  private schedulesOf(ws: string): TriggerDto[] {
+    let list = this.schedules.get(ws);
+    if (!list) this.schedules.set(ws, (list = mockSchedules(Date.now())));
+    return list;
+  }
+  async triggerList(workspaceId: string): Promise<TriggersDto> {
+    return { triggers: this.schedulesOf(workspaceId).map((t) => ({ ...t })), timeZone: null, unattended: false, autoStart: true };
+  }
+  async triggerCreate(workspaceId: string, input: TriggerInput): Promise<TriggerDto> {
+    const t: TriggerDto = { ...input, id: this.nextSchedule++, nextRunMs: input.enabled ? await this.triggerPreview(workspaceId, input.schedule) : null, skippedMs: null, last: null };
+    this.schedulesOf(workspaceId).push(t);
+    this.boardChanged(workspaceId);
+    return { ...t };
+  }
+  async triggerUpdate(workspaceId: string, id: number, input: TriggerInput): Promise<TriggerDto> {
+    const t = this.schedulesOf(workspaceId).find((x) => x.id === id);
+    if (!t) throw 'no such schedule';
+    Object.assign(t, input, { nextRunMs: input.enabled ? await this.triggerPreview(workspaceId, input.schedule) : null });
+    this.boardChanged(workspaceId);
+    return { ...t };
+  }
+  async triggerDelete(workspaceId: string, id: number): Promise<void> {
+    this.schedules.set(workspaceId, this.schedulesOf(workspaceId).filter((t) => t.id !== id));
+    this.boardChanged(workspaceId);
+  }
+  async triggerRunNow(workspaceId: string, _id: number): Promise<void> {
+    this.boardChanged(workspaceId);
+  }
+  async triggerPreview(_workspaceId: string, schedule: ScheduleDto): Promise<number> {
+    return mockNextRun(schedule, Date.now());
   }
   private boardConfig: Record<string, unknown> = { auto_start: true, max_concurrent: 2, columns: ['Backlog', 'In Progress', 'Review', 'Done'] };
   async boardConfigGet(_workspaceId?: string): Promise<BoardConfigDto> {

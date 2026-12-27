@@ -349,6 +349,10 @@ pub trait TicketTools: Send + Sync {
     fn has_approved_plan(&self, _agent_id: &str) -> bool {
         false
     }
+    /// True when this ticket agent's ticket was created by a schedule.
+    fn is_scheduled_agent(&self, _agent_id: &str) -> bool {
+        false
+    }
     /// True when this agent leads an epic: its active run is on an epic ticket.
     fn is_epic_lead(&self, _agent_id: &str) -> bool {
         false
