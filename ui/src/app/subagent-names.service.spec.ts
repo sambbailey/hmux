@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { AcpSubagentDto } from './api.service';
-import { SubagentNames } from './subagent-names.service';
+import { DONE_MS, SubagentNames } from './subagent-names.service';
 
 const sub = (id: string, over: Partial<AcpSubagentDto> = {}): AcpSubagentDto => ({
   id,
@@ -86,5 +86,53 @@ describe('SubagentNames', () => {
     expect(ids()).toEqual(['a']);
     s.update('c1', [finished('a')]);
     expect(ids()).toEqual([]);
+  });
+
+  describe('two minutes after finishing', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('a finished name goes, also when it is listed again meanwhile', () => {
+      s.update('c1', [sub('a'), sub('b')]);
+      s.update('c1', [finished('a'), sub('b')]);
+      vi.advanceTimersByTime(DONE_MS - 1);
+      s.update('c1', [finished('a'), sub('b')]);
+      expect(ids()).toEqual(['a', 'b']);
+      vi.advanceTimersByTime(1);
+      expect(ids()).toEqual(['b']);
+      s.update('c1', [finished('a'), sub('b')]);
+      expect(ids()).toEqual(['b']);
+    });
+
+    it('a failed one stays', () => {
+      s.update('c1', [sub('a')]);
+      s.update('c1', [sub('a', { running: false, state: { type: 'crashed', stderr_tail: '' } })]);
+      vi.advanceTimersByTime(DONE_MS * 2);
+      expect(states()).toEqual(['failed']);
+    });
+
+    it('one being looked at stays until it no longer is', () => {
+      s.update('c1', [sub('a')]);
+      s.update('c1', [finished('a')]);
+      s.setViewed('c1', ['a']);
+      vi.advanceTimersByTime(DONE_MS);
+      expect(ids()).toEqual(['a']);
+      s.setViewed('c1', []);
+      expect(ids()).toEqual([]);
+    });
+
+    it('one that works again gets the full time after its next finish', () => {
+      s.update('c1', [sub('a')]);
+      s.update('c1', [finished('a')]);
+      vi.advanceTimersByTime(DONE_MS - 1);
+      s.update('c1', [sub('a')]);
+      vi.advanceTimersByTime(DONE_MS);
+      expect(states()).toEqual(['working']);
+      s.update('c1', [finished('a')]);
+      vi.advanceTimersByTime(DONE_MS - 1);
+      expect(ids()).toEqual(['a']);
+      vi.advanceTimersByTime(1);
+      expect(ids()).toEqual([]);
+    });
   });
 });

@@ -18,6 +18,9 @@ interface Lead {
   hidden: ReadonlySet<string>;
 }
 
+/** How long a finished name stays. */
+export const DONE_MS = 120_000;
+
 const FAILED = ['crashed', 'not_logged_in', 'claude_not_installed'];
 const over = (s: SubName) => s.state === 'done' || s.state === 'failed';
 
@@ -29,15 +32,27 @@ function stateOf(s: AcpSubagentDto): SubState {
 
 /**
  * The plain subagents (not teammates) of each Claude tab, as names in the
- * lead's chat. A finished name stays until the owner's next message.
+ * lead's chat. A finished name stays for `DONE_MS`, or until the owner's next
+ * message if that is sooner; a failed one, or one being looked at, has no time limit.
  */
 @Injectable({ providedIn: 'root' })
 export class SubagentNames {
   private readonly leads = signal<Record<string, Lead>>({});
+  /** Finished longer than `DONE_MS` ago. */
+  private readonly expired = signal<ReadonlySet<string>>(new Set());
+  /** Per lead, the ones whose work is on screen. */
+  private readonly viewed = signal<Record<string, readonly string[]>>({});
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** The backend listed `leadId`'s subagents. */
   update(leadId: string, dtos: AcpSubagentDto[]): void {
     const subs = dtos.filter((d) => !d.teammate).map((d): SubName => ({ id: d.id, name: d.name, state: stateOf(d), tab: d.state }));
+    const gone = (this.leads()[leadId]?.subs ?? []).filter((p) => !subs.some((s) => s.id === p.id));
+    for (const s of gone) this.unexpire(s.id);
+    for (const s of subs) {
+      if (s.state !== 'done') this.unexpire(s.id);
+      else if (!this.timers.has(s.id) && !this.expired().has(s.id)) this.timers.set(s.id, setTimeout(() => this.expire(s.id), DONE_MS));
+    }
     this.leads.update((all) => {
       const before = all[leadId];
       // First listing: what has already finished is from before a relaunch.
@@ -54,7 +69,14 @@ export class SubagentNames {
   /** The names to show, in the order they started. */
   names(leadId: string): SubName[] {
     const l = this.leads()[leadId];
-    return l ? l.subs.filter((s) => !over(s) || !l.hidden.has(s.id)) : [];
+    if (!l) return [];
+    const viewed = this.viewed()[leadId] ?? [];
+    return l.subs.filter((s) => !over(s) || (!l.hidden.has(s.id) && (!this.expired().has(s.id) || viewed.includes(s.id))));
+  }
+
+  /** The chat shows the work of these: their names stay while it does. */
+  setViewed(leadId: string, ids: readonly string[]): void {
+    this.viewed.update((all) => ({ ...all, [leadId]: ids }));
   }
 
   /** How many are working right now. */
@@ -87,6 +109,18 @@ export class SubagentNames {
 
   pinTaken(): void {
     this.asked.set(null);
+  }
+
+  private expire(id: string): void {
+    this.timers.delete(id);
+    this.expired.update((e) => new Set(e).add(id));
+  }
+
+  /** It works again, or is gone: a later finish counts from the start. */
+  private unexpire(id: string): void {
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+    if (this.expired().has(id)) this.expired.update((e) => new Set([...e].filter((x) => x !== id)));
   }
 
   private hide(leadId: string, which: (s: SubName) => boolean): void {
