@@ -8,6 +8,7 @@ pub use hmux_runtime::{
     tab_mcp, teams_runtime, term_ops, tickets, usage_history, usage_poller,
 };
 mod api_coverage;
+mod command_guard;
 pub mod commands;
 pub mod keep_awake;
 pub mod lifecycle;
@@ -41,6 +42,7 @@ use tauri::{App, AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use app_state::{autotest_command, lock, AppState, CoreState};
+use command_guard::guard_commands;
 use hooks_runtime::{AgentIdEvent, AppSink};
 use notify::{platform_notifier, BannerClick, ClickFn, LogFn};
 use tauri_host::TauriHost;
@@ -182,32 +184,6 @@ fn startup_client(
     notifier.request_permission();
     eventlog::log("startup complete");
     Ok(())
-}
-
-/// Commands need the runtime, except a few. Without one in this process (a
-/// client, or a failed start) they are refused: `Manager::state` would panic,
-/// and on the main thread that ends the app.
-fn guard_commands(
-    handler: impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static,
-) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
-    move |invoke| {
-        #[cfg(all(target_os = "macos", feature = "qa"))]
-        if server_link::needs_runtime(invoke.message.command())
-            && invoke
-                .message
-                .webview_ref()
-                .try_state::<AppState>()
-                .is_none()
-        {
-            let why = format!(
-                "{}: the runtime is not in this app",
-                invoke.message.command()
-            );
-            invoke.resolver.reject(why);
-            return true;
-        }
-        handler(invoke)
-    }
 }
 
 fn startup(app: &mut App) -> anyhow::Result<()> {
@@ -827,15 +803,6 @@ mod server_ports {
 
 #[cfg(all(test, target_os = "macos", feature = "qa"))]
 mod client_mode {
-    #[test]
-    fn every_command_goes_through_the_guard() {
-        let src = include_str!("lib.rs");
-        let src = &src[..src.find("\n#[cfg(test)]").unwrap()];
-        let handlers: Vec<&str> = src.split(".invoke_handler(").skip(1).collect();
-        assert_eq!(handlers.len(), 1);
-        assert!(handlers[0].starts_with("guard_commands(tauri::generate_handler!["));
-    }
-
     /// The server owns the data folder's store, board and tmux.
     #[test]
     fn client_mode_never_opens_the_data() {

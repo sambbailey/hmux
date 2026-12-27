@@ -88,6 +88,8 @@ pub fn plist(s: &Spec) -> String {
 	<true/>
 	<key>AbandonProcessGroup</key>
 	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
 	<key>AssociatedBundleIdentifiers</key>
 	<string>{app}</string>
 	<key>StandardOutPath</key>
@@ -433,6 +435,7 @@ mod tests {
         for key in ["RunAtLoad", "KeepAlive", "AbandonProcessGroup"] {
             assert_eq!(raw(&file, key), "true", "{key}");
         }
+        assert_eq!(raw(&file, "ProcessType"), "Interactive");
         assert_eq!(raw(&file, "Label"), s.label);
         assert_eq!(
             raw(&file, "StandardOutPath"),
@@ -502,6 +505,7 @@ mod tests {
         for key in ["RunAtLoad", "KeepAlive", "AbandonProcessGroup"] {
             assert_eq!(raw(&file, key), "true", "{key}");
         }
+        assert_eq!(raw(&file, "ProcessType"), "Interactive");
     }
 
     #[derive(Default)]

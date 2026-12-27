@@ -793,14 +793,11 @@ pub fn ends_board_confirms(state: &CoreState, msg: &HookMessage) -> bool {
 }
 
 /// Drain the spool, then serve the hook socket that [`crate::boot::claim`]
-/// bound. In that order: nothing is spooled once the socket is bound, so what
-/// is spooled is older than what has queued on it since.
+/// bound. In that order: hooks sent since the bind queue on the socket, so what
+/// is spooled is older. The one exception is a message too big for the socket's
+/// buffer, which times out meanwhile and is spooled; the second drain takes it.
 pub fn start<H: Host>(app: H, server: HookServer) -> anyhow::Result<()> {
     let core: Arc<CoreState> = app.state().core.clone();
-    eventlog::log(format!(
-        "hook server listening {}",
-        core.paths.socket.display()
-    ));
     let live = |s: &str| tmux_session_live(&app, s);
     drain_spool(&core, &mut AppSink(app.clone()), &live);
     let server_core = core.clone();
@@ -856,7 +853,10 @@ pub fn start<H: Host>(app: H, server: HookServer) -> anyhow::Result<()> {
             crate::term_ops::handle(state, req, &mut AppSink(request_app.clone()))
         },
     );
-    // A message too big for the socket's buffer times out during startup and is spooled late.
+    eventlog::log(format!(
+        "hook server listening {}",
+        core.paths.socket.display()
+    ));
     drain_spool(&core, &mut AppSink(app.clone()), &live);
     Ok(())
 }

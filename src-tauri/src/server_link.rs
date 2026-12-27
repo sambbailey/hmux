@@ -549,40 +549,6 @@ impl Client {
     }
 }
 
-// ---- commands ----
-
-/// The commands that work without a runtime in this process. All others are
-/// refused then: most reach it with `Manager::state`, which panics.
-const WITHOUT_RUNTIME: &[&str] = &[
-    "app_flavor",
-    "app_version",
-    "clipboard_read_text",
-    "clipboard_write_text",
-    "install_update",
-    "open_url",
-    "preview_alert_sound",
-    "qa_result",
-    "remote_add",
-    "remote_connect",
-    "remote_disconnect",
-    "remote_remove",
-    "remote_status",
-    "remote_update",
-    "remotes_list",
-    "server_connection",
-    "show_banner",
-    "update_available",
-    "updated_to_version",
-    "voice_cancel",
-    "voice_start",
-    "voice_status",
-    "voice_stop",
-];
-
-pub fn needs_runtime(command: &str) -> bool {
-    !WITHOUT_RUNTIME.contains(&command)
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
@@ -1162,36 +1128,5 @@ mod tests {
         assert_eq!(calls, [("add", sm)]);
         let failed = switch(sm, None, false, |_| Ok(()), |_| anyhow::bail!("no"));
         assert_eq!(failed.unwrap_err().to_string(), "no");
-    }
-
-    // ---- commands ----
-
-    /// A listed command that reached for the runtime would panic.
-    #[test]
-    fn commands_let_through_do_not_use_the_runtime() {
-        let sources = [
-            include_str!("commands.rs"),
-            include_str!("clipboard.rs"),
-            include_str!("updater.rs"),
-            include_str!("remote_cmds.rs"),
-            include_str!("voice/mod.rs"),
-        ]
-        .concat();
-        for name in WITHOUT_RUNTIME {
-            let at = [format!("pub fn {name}("), format!("pub async fn {name}(")]
-                .iter()
-                .find_map(|f| sources.find(f.as_str()))
-                .unwrap_or_else(|| panic!("{name} is not a command"));
-            let body = &sources[at..];
-            let body = &body[..body.find("\n}\n").unwrap()];
-            for bad in ["TauriHost", "State<'_, AppState>", ".state::<AppState>"] {
-                assert!(!body.contains(bad), "{name} uses {bad}");
-            }
-            assert!(!needs_runtime(name));
-            assert!(!hmux_runtime::api::METHODS.contains(name), "{name}");
-        }
-        for name in ["get_state", "attach_pane", "reveal_workspace", "new_one"] {
-            assert!(needs_runtime(name), "{name}");
-        }
     }
 }

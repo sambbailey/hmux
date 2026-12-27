@@ -21,5 +21,8 @@
 	<true/>
 	<key>AbandonProcessGroup</key>
 	<true/>
+	<!-- Without it launchd throttles the server and the agents under it. -->
+	<key>ProcessType</key>
+	<string>Interactive</string>
 </dict>
 </plist>

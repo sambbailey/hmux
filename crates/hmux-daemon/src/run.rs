@@ -64,6 +64,20 @@ pub struct Running {
     pub lock: DataLock,
 }
 
+/// `build` tells two builds of one commit apart, for the update check
+/// (scripts/qa-server.sh status).
+fn startup_line(data_dir: &std::path::Path, build: Option<&str>) -> String {
+    let mut line = format!(
+        "daemon startup data_dir {} flavor {}",
+        data_dir.display(),
+        FLAVOR.as_str()
+    );
+    if let Some(build) = build.filter(|b| !b.is_empty()) {
+        line.push_str(&format!(" build {build}"));
+    }
+    line
+}
+
 /// Bring the runtime up, then serve it on 127.0.0.1.
 pub fn start(o: &Options) -> Result<Running> {
     let paths = Paths::at(&data_dir(o)?);
@@ -71,11 +85,7 @@ pub fn start(o: &Options) -> Result<Running> {
     let claim = boot::claim(&paths)?;
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
-    eventlog::log(format!(
-        "daemon startup data_dir {} flavor {}",
-        paths.data_dir.display(),
-        FLAVOR.as_str()
-    ));
+    eventlog::log(startup_line(&paths.data_dir, option_env!("HMUX_QA_BUILD")));
     let token = load_or_create_token(&paths.data_dir)?;
     let token_file = token_path(&paths.data_dir);
     let hub = Arc::new(Hub::default());
@@ -206,6 +216,15 @@ mod tests {
             data_dir: None,
         };
         assert_eq!(data_dir(&o).unwrap().file_name().unwrap(), want);
+    }
+
+    #[test]
+    fn the_startup_line_names_the_build_only_when_there_is_one() {
+        let dir = std::path::Path::new("/x y");
+        let plain = format!("daemon startup data_dir /x y flavor {}", FLAVOR.as_str());
+        assert_eq!(startup_line(dir, None), plain);
+        assert_eq!(startup_line(dir, Some("")), plain);
+        assert_eq!(startup_line(dir, Some("two")), format!("{plain} build two"));
     }
 
     #[test]
