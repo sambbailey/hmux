@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- hmux QA's daemon, registered with SMAppService. The data folder comes
+     from the daemon's qa build. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.hmux.app.qa.server</string>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/hmux-daemon</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>hmux-daemon</string>
+		<string>serve</string>
+		<string>--port</string>
+		<string>47602</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>AbandonProcessGroup</key>
+	<true/>
+</dict>
+</plist>

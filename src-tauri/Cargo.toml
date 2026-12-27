@@ -11,7 +11,7 @@ description = "hmux — desktop manager for Claude Code agents"
 dev = ["hmux-runtime/dev"]
 # Build the "hmux QA" flavour: a third app (own bundle id, data dir and tmux
 # socket) that runs beside prod and dev, for testers. Behaves like dev.
-qa = ["hmux-runtime/qa"]
+qa = ["hmux-runtime/qa", "dep:objc2-service-management"]
 
 [lib]
 name = "hmux_lib"
@@ -46,6 +46,7 @@ objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-user-notifications = "0.3"
 block2 = "0.6"
+objc2-service-management = { version = "0.3", optional = true }
 keyring = { version = "3", features = ["apple-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

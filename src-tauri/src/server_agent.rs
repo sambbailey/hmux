@@ -1,0 +1,652 @@
+//! Installs the bundled hmux-daemon as a launchd agent. Two methods, until
+//! a hands-on test picks one: our own plist in ~/Library/LaunchAgents, or the
+//! bundled plist registered with SMAppService.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use anyhow::{bail, Context};
+
+use crate::FLAVOR;
+
+pub enum Method {
+    SmApp,
+    Plist,
+}
+
+pub struct Spec {
+    pub label: String,
+    pub bin: PathBuf,
+    pub port: u16,
+    pub data_dir: PathBuf,
+    /// Set for test runs only; launchd does not pass the app's environment on.
+    pub tmux_socket: Option<String>,
+    pub log: PathBuf,
+}
+
+pub fn install(m: Method, s: &Spec) -> anyhow::Result<()> {
+    match m {
+        Method::Plist => install_plist(&System, &agents_dir()?, s, BOOTSTRAP_PAUSE),
+        Method::SmApp => {
+            if s.tmux_socket.is_some() {
+                bail!("SMAppService runs the bundled plist, which cannot set a tmux socket");
+            }
+            register(&smapp::Agent::new(&s.label)?)
+        }
+    }
+}
+
+pub fn uninstall(m: Method, s: &Spec) -> anyhow::Result<()> {
+    match m {
+        Method::Plist => uninstall_plist(&System, &agents_dir()?, &s.label),
+        Method::SmApp => unregister(&smapp::Agent::new(&s.label)?),
+    }
+}
+
+// ---- the plist ----
+
+pub fn plist(s: &Spec) -> String {
+    let path = |p: &Path| escape(&p.to_string_lossy());
+    let args: String = [
+        path(&s.bin),
+        "serve".into(),
+        "--port".into(),
+        s.port.to_string(),
+        "--data-dir".into(),
+        path(&s.data_dir),
+    ]
+    .iter()
+    .map(|a| format!("\t\t<string>{a}</string>\n"))
+    .collect();
+    let env = s.tmux_socket.as_ref().map_or_else(String::new, |socket| {
+        format!(
+            "\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>HMUX_TMUX_SOCKET</key>\n\t\t<string>{}</string>\n\t</dict>\n",
+            escape(socket)
+        )
+    });
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{label}</string>
+	<key>ProgramArguments</key>
+	<array>
+{args}	</array>
+{env}	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>AbandonProcessGroup</key>
+	<true/>
+	<key>AssociatedBundleIdentifiers</key>
+	<string>{app}</string>
+	<key>StandardOutPath</key>
+	<string>{log}</string>
+	<key>StandardErrorPath</key>
+	<string>{log}</string>
+</dict>
+</plist>
+"#,
+        label = escape(&s.label),
+        app = FLAVOR.app_id(),
+        log = path(&s.log),
+    )
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn plist_file(dir: &Path, label: &str) -> PathBuf {
+    dir.join(format!("{label}.plist"))
+}
+
+fn differs(dir: &Path, s: &Spec) -> bool {
+    std::fs::read_to_string(plist_file(dir, &s.label)).ok() != Some(plist(s))
+}
+
+/// Writes only when the content differs. Whether it wrote.
+pub fn write_plist(dir: &Path, s: &Spec) -> anyhow::Result<bool> {
+    if !differs(dir, s) {
+        return Ok(false);
+    }
+    let file = plist_file(dir, &s.label);
+    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    std::fs::write(&file, plist(s)).with_context(|| format!("write {}", file.display()))?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))
+        .with_context(|| format!("set the mode of {}", file.display()))?;
+    Ok(true)
+}
+
+fn agents_dir() -> anyhow::Result<PathBuf> {
+    Ok(dirs::home_dir()
+        .context("no home folder")?
+        .join("Library/LaunchAgents"))
+}
+
+// ---- launchctl ----
+
+/// A launchctl call that failed, with launchctl's own message.
+struct Failed {
+    code: Option<i32>,
+    message: String,
+}
+
+trait Launchctl {
+    fn loaded(&self, label: &str) -> bool;
+    fn bootstrap(&self, file: &Path) -> Result<(), Failed>;
+    fn bootout(&self, label: &str) -> Result<(), Failed>;
+}
+
+struct System;
+
+fn domain() -> String {
+    // SAFETY: getuid cannot fail.
+    format!("gui/{}", unsafe { libc::getuid() })
+}
+
+fn launchctl(command: &mut Command) -> Result<(), Failed> {
+    let out = command.output().map_err(|e| Failed {
+        code: None,
+        message: format!("launchctl: {e}"),
+    })?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(Failed {
+        code: out.status.code(),
+        message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+    })
+}
+
+impl Launchctl for System {
+    fn loaded(&self, label: &str) -> bool {
+        let target = format!("{}/{label}", domain());
+        launchctl(Command::new("/bin/launchctl").args(["print", &target])).is_ok()
+    }
+
+    fn bootstrap(&self, file: &Path) -> Result<(), Failed> {
+        launchctl(
+            Command::new("/bin/launchctl")
+                .args(["bootstrap", &domain()])
+                .arg(file),
+        )
+    }
+
+    fn bootout(&self, label: &str) -> Result<(), Failed> {
+        let target = format!("{}/{label}", domain());
+        launchctl(Command::new("/bin/launchctl").args(["bootout", &target]))
+    }
+}
+
+/// While the job bootout stopped is still going away, bootstrap fails with
+/// EIO or EALREADY.
+const STILL_GOING: [i32; 2] = [5, 37];
+/// bootout's EINPROGRESS: the job is on its way out.
+const IN_PROGRESS: i32 = 36;
+const BOOTSTRAP_TRIES: usize = 25;
+const BOOTSTRAP_PAUSE: Duration = Duration::from_millis(200);
+
+fn bootout(l: &dyn Launchctl, label: &str) -> anyhow::Result<()> {
+    match l.bootout(label) {
+        Err(e) if e.code != Some(IN_PROGRESS) && l.loaded(label) => bail!(e.message),
+        _ => Ok(()),
+    }
+}
+
+fn bootstrap(l: &dyn Launchctl, file: &Path, pause: Duration) -> anyhow::Result<()> {
+    let mut tries = 1;
+    loop {
+        match l.bootstrap(file) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if tries < BOOTSTRAP_TRIES && e.code.is_some_and(|c| STILL_GOING.contains(&c)) =>
+            {
+                tries += 1;
+                std::thread::sleep(pause);
+            }
+            Err(e) => bail!(e.message),
+        }
+    }
+}
+
+fn install_plist(l: &dyn Launchctl, dir: &Path, s: &Spec, pause: Duration) -> anyhow::Result<()> {
+    let changed = differs(dir, s);
+    let loaded = l.loaded(&s.label);
+    if loaded && !changed {
+        return Ok(());
+    }
+    // Before writing: if this fails, the next install still sees a change.
+    if loaded {
+        bootout(l, &s.label)?;
+    }
+    write_plist(dir, s)?;
+    bootstrap(l, &plist_file(dir, &s.label), pause)
+}
+
+fn uninstall_plist(l: &dyn Launchctl, dir: &Path, label: &str) -> anyhow::Result<()> {
+    if l.loaded(label) {
+        bootout(l, label)?;
+    }
+    let file = plist_file(dir, label);
+    match std::fs::remove_file(&file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("remove {}", file.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+// ---- SMAppService ----
+
+#[derive(Clone, Copy, PartialEq)]
+enum Status {
+    NotRegistered,
+    Enabled,
+    RequiresApproval,
+    NotFound,
+}
+
+trait Service {
+    fn status(&self) -> Status;
+    fn register(&self) -> anyhow::Result<()>;
+    fn unregister(&self) -> anyhow::Result<()>;
+}
+
+const SWITCHED_OFF: &str = "hmux QA is switched off in System Settings > Login Items";
+
+fn register(svc: &dyn Service) -> anyhow::Result<()> {
+    match svc.status() {
+        Status::Enabled => return Ok(()),
+        Status::RequiresApproval => bail!(SWITCHED_OFF),
+        _ => {}
+    }
+    let result = svc.register();
+    if svc.status() == Status::RequiresApproval {
+        bail!(SWITCHED_OFF);
+    }
+    result
+}
+
+fn unregister(svc: &dyn Service) -> anyhow::Result<()> {
+    match svc.status() {
+        Status::NotRegistered | Status::NotFound => Ok(()),
+        _ => svc.unregister(),
+    }
+}
+
+mod smapp {
+    use anyhow::anyhow;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyClass;
+    use objc2_foundation::{NSError, NSString};
+    use objc2_service_management::{SMAppService, SMAppServiceStatus};
+
+    use super::{Service, Status};
+
+    pub struct Agent(Retained<SMAppService>);
+
+    impl Agent {
+        /// The bundled `Contents/Library/LaunchAgents/<label>.plist`.
+        pub fn new(label: &str) -> anyhow::Result<Agent> {
+            // The app runs on older systems than the class does.
+            if AnyClass::get(c"SMAppService").is_none() {
+                return Err(anyhow!("SMAppService needs macOS 13 or later"));
+            }
+            let name = NSString::from_str(&format!("{label}.plist"));
+            // SAFETY: the class exists and takes any string.
+            Ok(Agent(unsafe {
+                SMAppService::agentServiceWithPlistName(&name)
+            }))
+        }
+    }
+
+    fn message(e: Retained<NSError>) -> anyhow::Error {
+        anyhow!("{}", e.localizedDescription())
+    }
+
+    impl Service for Agent {
+        fn status(&self) -> Status {
+            // SAFETY: a plain property read.
+            match unsafe { self.0.status() } {
+                SMAppServiceStatus::Enabled => Status::Enabled,
+                SMAppServiceStatus::RequiresApproval => Status::RequiresApproval,
+                SMAppServiceStatus::NotRegistered => Status::NotRegistered,
+                _ => Status::NotFound,
+            }
+        }
+
+        fn register(&self) -> anyhow::Result<()> {
+            // SAFETY: no arguments beyond the error out-pointer.
+            unsafe { self.0.registerAndReturnError() }.map_err(message)
+        }
+
+        fn unregister(&self) -> anyhow::Result<()> {
+            // SAFETY: as above.
+            unsafe { self.0.unregisterAndReturnError() }.map_err(message)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn spec() -> Spec {
+        Spec {
+            label: "com.hmux.app.qa.server".into(),
+            bin: "/Applications/hmux QA.app/Contents/MacOS/hmux-daemon".into(),
+            port: 47602,
+            data_dir: "/tmp/hmux-qa-data".into(),
+            tmux_socket: None,
+            log: "/tmp/hmux-qa-data/server.log".into(),
+        }
+    }
+
+    /// `key` of the plist file, read back by plutil, as JSON.
+    fn extract(file: &Path, key: &str) -> Option<serde_json::Value> {
+        let out = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", key, "json", "-o", "-"])
+            .arg(file)
+            .output()
+            .unwrap();
+        out.status
+            .success()
+            .then(|| serde_json::from_slice(&out.stdout).unwrap())
+    }
+
+    fn raw(file: &Path, key: &str) -> String {
+        let out = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", key, "raw", "-o", "-"])
+            .arg(file)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{key} is missing");
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .trim_end()
+            .to_string()
+    }
+
+    fn written(s: &Spec) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        write_plist(dir.path(), s).unwrap();
+        let file = dir.path().join(format!("{}.plist", s.label));
+        (dir, file)
+    }
+
+    #[test]
+    fn the_plist_runs_the_bundled_daemon() {
+        let s = spec();
+        let (_dir, file) = written(&s);
+        assert_eq!(
+            extract(&file, "ProgramArguments").unwrap(),
+            serde_json::json!([
+                "/Applications/hmux QA.app/Contents/MacOS/hmux-daemon",
+                "serve",
+                "--port",
+                "47602",
+                "--data-dir",
+                "/tmp/hmux-qa-data"
+            ])
+        );
+        for key in ["RunAtLoad", "KeepAlive", "AbandonProcessGroup"] {
+            assert_eq!(raw(&file, key), "true", "{key}");
+        }
+        assert_eq!(raw(&file, "Label"), s.label);
+        assert_eq!(
+            raw(&file, "StandardOutPath"),
+            "/tmp/hmux-qa-data/server.log"
+        );
+        assert_eq!(
+            raw(&file, "StandardErrorPath"),
+            "/tmp/hmux-qa-data/server.log"
+        );
+        assert_eq!(raw(&file, "AssociatedBundleIdentifiers"), FLAVOR.app_id());
+        assert!(!plist(&s).to_lowercase().contains("token"));
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+    }
+
+    #[test]
+    fn paths_are_escaped() {
+        let mut s = spec();
+        s.data_dir = "/tmp/a & b <c>".into();
+        let (_dir, file) = written(&s);
+        assert_eq!(
+            extract(&file, "ProgramArguments").unwrap()[5],
+            "/tmp/a & b <c>"
+        );
+    }
+
+    #[test]
+    fn a_test_run_gets_its_own_tmux_socket() {
+        let (_dir, file) = written(&spec());
+        assert_eq!(extract(&file, "EnvironmentVariables"), None);
+        let mut s = spec();
+        s.tmux_socket = Some("hmux-test-1".into());
+        let (_dir, file) = written(&s);
+        assert_eq!(
+            extract(&file, "EnvironmentVariables").unwrap(),
+            serde_json::json!({ "HMUX_TMUX_SOCKET": "hmux-test-1" })
+        );
+    }
+
+    #[test]
+    fn a_moved_app_rewrites_the_plist() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = spec();
+        assert!(write_plist(dir.path(), &s).unwrap());
+        assert!(!write_plist(dir.path(), &s).unwrap());
+        s.bin = "/elsewhere/hmux-daemon".into();
+        assert!(write_plist(dir.path(), &s).unwrap());
+    }
+
+    /// The bundled plist is a fixed file: it must agree with the flavour.
+    #[test]
+    fn the_bundled_plist_matches_the_flavour() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("launchd")
+            .join(format!("{}.plist", FLAVOR.server_label()));
+        assert_eq!(raw(&file, "Label"), FLAVOR.server_label());
+        assert_eq!(raw(&file, "BundleProgram"), "Contents/MacOS/hmux-daemon");
+        assert_eq!(
+            extract(&file, "ProgramArguments").unwrap(),
+            serde_json::json!([
+                "hmux-daemon",
+                "serve",
+                "--port",
+                FLAVOR.server_port().to_string()
+            ])
+        );
+        for key in ["RunAtLoad", "KeepAlive", "AbandonProcessGroup"] {
+            assert_eq!(raw(&file, key), "true", "{key}");
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeLaunchctl {
+        loaded: Cell<bool>,
+        /// Failures the next bootstraps return, in order.
+        failures: RefCell<Vec<i32>>,
+        calls: RefCell<Vec<&'static str>>,
+    }
+
+    impl Launchctl for FakeLaunchctl {
+        fn loaded(&self, _label: &str) -> bool {
+            self.loaded.get()
+        }
+        fn bootstrap(&self, file: &Path) -> Result<(), Failed> {
+            assert!(file.is_file(), "bootstrap before the plist was written");
+            self.calls.borrow_mut().push("bootstrap");
+            let mut failures = self.failures.borrow_mut();
+            if !failures.is_empty() {
+                let code = failures.remove(0);
+                return Err(Failed {
+                    code: Some(code),
+                    message: format!("Bootstrap failed: {code}"),
+                });
+            }
+            self.loaded.set(true);
+            Ok(())
+        }
+        fn bootout(&self, _label: &str) -> Result<(), Failed> {
+            self.calls.borrow_mut().push("bootout");
+            self.loaded.set(false);
+            Ok(())
+        }
+    }
+
+    fn install_with(l: &FakeLaunchctl, dir: &Path, s: &Spec) -> anyhow::Result<()> {
+        install_plist(l, dir, s, Duration::ZERO)
+    }
+
+    #[test]
+    fn installing_loads_once_and_reloads_only_a_changed_plist() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = FakeLaunchctl::default();
+        let mut s = spec();
+        install_with(&l, dir.path(), &s).unwrap();
+        assert_eq!(l.calls.take(), ["bootstrap"]);
+        install_with(&l, dir.path(), &s).unwrap();
+        assert!(l.calls.take().is_empty());
+        s.bin = "/elsewhere/hmux-daemon".into();
+        install_with(&l, dir.path(), &s).unwrap();
+        assert_eq!(l.calls.take(), ["bootout", "bootstrap"]);
+        // Written before, but not loaded (a failed or removed job).
+        l.loaded.set(false);
+        install_with(&l, dir.path(), &s).unwrap();
+        assert_eq!(l.calls.take(), ["bootstrap"]);
+    }
+
+    #[test]
+    fn a_job_still_going_away_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = FakeLaunchctl::default();
+        l.failures.replace(vec![5, 37]);
+        install_with(&l, dir.path(), &spec()).unwrap();
+        assert_eq!(l.calls.take(), ["bootstrap"; 3]);
+    }
+
+    #[test]
+    fn a_bootstrap_that_keeps_failing_reports_launchctl() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = FakeLaunchctl::default();
+        l.failures.replace(vec![5; 100]);
+        let err = install_with(&l, dir.path(), &spec()).unwrap_err();
+        assert_eq!(err.to_string(), "Bootstrap failed: 5");
+        assert_eq!(l.calls.take().len(), BOOTSTRAP_TRIES);
+        // Any other failure is not retried.
+        l.failures.replace(vec![78]);
+        let err = install_with(&l, dir.path(), &spec()).unwrap_err();
+        assert_eq!(err.to_string(), "Bootstrap failed: 78");
+        assert_eq!(l.calls.take().len(), 1);
+    }
+
+    #[test]
+    fn uninstalling_removes_only_its_own_plist() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = FakeLaunchctl::default();
+        let s = spec();
+        uninstall_plist(&l, dir.path(), &s.label).unwrap();
+        assert!(l.calls.take().is_empty());
+
+        let other = dir.path().join("com.example.other.plist");
+        std::fs::write(&other, "x").unwrap();
+        install_with(&l, dir.path(), &s).unwrap();
+        l.calls.take();
+        uninstall_plist(&l, dir.path(), &s.label).unwrap();
+        assert_eq!(l.calls.take(), ["bootout"]);
+        assert!(other.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    struct FakeService {
+        status: Cell<Status>,
+        /// Status after a register, and whether it fails.
+        register: (Status, bool),
+        calls: RefCell<Vec<&'static str>>,
+    }
+
+    impl Service for FakeService {
+        fn status(&self) -> Status {
+            self.status.get()
+        }
+        fn register(&self) -> anyhow::Result<()> {
+            self.calls.borrow_mut().push("register");
+            self.status.set(self.register.0);
+            anyhow::ensure!(!self.register.1, "not permitted");
+            Ok(())
+        }
+        fn unregister(&self) -> anyhow::Result<()> {
+            self.calls.borrow_mut().push("unregister");
+            self.status.set(Status::NotRegistered);
+            Ok(())
+        }
+    }
+
+    fn service(now: Status, register: (Status, bool)) -> FakeService {
+        FakeService {
+            status: Cell::new(now),
+            register,
+            calls: RefCell::default(),
+        }
+    }
+
+    #[test]
+    fn registers_only_when_it_is_not_enabled() {
+        for now in [Status::NotRegistered, Status::NotFound] {
+            let svc = service(now, (Status::Enabled, false));
+            register(&svc).unwrap();
+            assert_eq!(svc.calls.take(), ["register"]);
+            register(&svc).unwrap();
+            assert!(svc.calls.take().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_switched_off_item_says_where_to_switch_it_on() {
+        const WANT: &str = "hmux QA is switched off in System Settings > Login Items";
+        let off = Status::RequiresApproval;
+        for svc in [
+            service(off, (off, false)),
+            service(Status::NotRegistered, (off, false)),
+            service(Status::NotRegistered, (off, true)),
+        ] {
+            assert_eq!(register(&svc).unwrap_err().to_string(), WANT);
+        }
+        let svc = service(Status::NotFound, (Status::NotFound, true));
+        assert_eq!(register(&svc).unwrap_err().to_string(), "not permitted");
+    }
+
+    #[test]
+    fn unregistering_nothing_succeeds() {
+        for now in [Status::NotRegistered, Status::NotFound] {
+            let svc = service(now, (now, false));
+            unregister(&svc).unwrap();
+            assert!(svc.calls.take().is_empty());
+        }
+        for now in [Status::Enabled, Status::RequiresApproval] {
+            let svc = service(now, (now, false));
+            unregister(&svc).unwrap();
+            assert_eq!(svc.calls.take(), ["unregister"]);
+        }
+    }
+
+    /// Refused before ServiceManagement is asked, so nothing is registered.
+    #[test]
+    fn smapp_refuses_a_test_run() {
+        let mut s = spec();
+        s.tmux_socket = Some("hmux-test-1".into());
+        let err = install(Method::SmApp, &s).unwrap_err();
+        assert!(err.to_string().contains("tmux socket"), "{err}");
+    }
+}

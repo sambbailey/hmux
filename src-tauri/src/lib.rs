@@ -16,6 +16,8 @@ pub mod notify;
 pub mod qa_driver;
 pub mod remote_cmds;
 pub mod remotes;
+#[cfg(all(target_os = "macos", feature = "qa"))]
+pub mod server_agent;
 pub mod ssh_tunnel;
 pub mod tauri_host;
 pub mod ticket_cmds;
@@ -600,5 +602,41 @@ mod flavor_tests {
             "hmux's bin dir leads PATH: {:?}",
             get("PATH")
         );
+    }
+}
+
+#[cfg(test)]
+mod qa_bundle_config {
+    fn config(name: &str) -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// An overlay replaces arrays, so QA repeats the whole sidecar list.
+    #[test]
+    fn qa_adds_only_the_daemon_to_the_sidecars() {
+        let mut want = config("tauri.conf.json")["bundle"]["externalBin"].clone();
+        want.as_array_mut()
+            .unwrap()
+            .push("binaries/hmux-daemon".into());
+        assert_eq!(config("tauri.qa.conf.json")["bundle"]["externalBin"], want);
+    }
+
+    #[test]
+    fn only_qa_ships_the_launch_agent() {
+        const DEST: &str = "Library/LaunchAgents/com.hmux.app.qa.server.plist";
+        let files = &config("tauri.qa.conf.json")["bundle"]["macOS"]["files"];
+        assert_eq!(files[DEST], "launchd/com.hmux.app.qa.server.plist");
+        for other in [
+            "tauri.conf.json",
+            "tauri.dev.conf.json",
+            "tauri.macos.conf.json",
+        ] {
+            let text = config(other).to_string();
+            assert!(!text.contains("LaunchAgents"), "{other}");
+        }
+        assert!(!config("tauri.dev.conf.json")
+            .to_string()
+            .contains("hmux-daemon"));
     }
 }

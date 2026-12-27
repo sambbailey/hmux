@@ -18,6 +18,17 @@ for bin in hmux-hook hmux-cli; do
   echo "copied $bin -> src-tauri/binaries/$bin-$triple"
 done
 
+# The daemon sidecar, for bundles that carry it (QA: scripts/build-qa.sh).
+if [ -n "${HMUX_DAEMON_FEATURES:-}" ]; then
+  if [ "$profile" = "release" ]; then
+    cargo build -p hmux-daemon --features "$HMUX_DAEMON_FEATURES" --release
+  else
+    cargo build -p hmux-daemon --features "$HMUX_DAEMON_FEATURES"
+  fi
+  cp "target/$profile/hmux-daemon" "src-tauri/binaries/hmux-daemon-$triple"
+  echo "copied hmux-daemon -> src-tauri/binaries/hmux-daemon-$triple"
+fi
+
 # The Claude (ACP) tab's adapter sidecar.
 "$root/scripts/fetch-acp-adapter.sh"
 
