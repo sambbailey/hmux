@@ -856,6 +856,8 @@ pub fn start<H: Host>(app: H, server: HookServer) -> anyhow::Result<()> {
             crate::term_ops::handle(state, req, &mut AppSink(request_app.clone()))
         },
     );
+    // A message too big for the socket's buffer times out during startup and is spooled late.
+    drain_spool(&core, &mut AppSink(app.clone()), &live);
     Ok(())
 }
 
@@ -2203,21 +2205,50 @@ mod tests {
         }
     }
 
-    #[test]
-    fn start_handles_spooled_messages_before_queued_ones() {
-        let f = fixture();
-        let paths = f.state.paths.clone();
-        let tmux = hmux_core::tmux::Tmux::new("hmux-test-unused", paths.tmux_conf.clone()).unwrap();
+    fn start_host(f: Fixture) -> (tempfile::TempDir, StartHost) {
+        let tmux_conf = f.state.paths.tmux_conf.clone();
+        let tmux = hmux_core::tmux::Tmux::new("hmux-test-unused", tmux_conf).unwrap();
         let core = Arc::new(f.state);
         let host = StartHost {
             poller: Arc::new(crate::usage_poller::Poller::new(core.clone())),
-            state: Arc::new(crate::app_state::AppState::new(core.clone(), tmux)),
+            state: Arc::new(crate::app_state::AppState::new(core, tmux)),
             events: Default::default(),
         };
+        (f._dir, host)
+    }
+
+    /// The statuses `host` has emitted, waiting up to 5 s for `n` of them.
+    fn emitted_statuses(host: &StartHost, n: usize) -> Vec<serde_json::Value> {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let got: Vec<_> = host
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(name, _)| name == "agent-status")
+                .map(|(_, p)| p["status"].clone())
+                .collect();
+            if got.len() >= n || std::time::Instant::now() >= end {
+                return got;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn needs_you_then_done() -> [serde_json::Value; 2] {
+        [Status::NeedsYou, Status::Done].map(|s| serde_json::to_value(s).unwrap())
+    }
+
+    #[test]
+    fn start_handles_spooled_messages_before_queued_ones() {
+        let f = fixture();
+        let (paths, agent) = (f.state.paths.clone(), f.agent.clone());
+        let (_dir, host) = start_host(f);
         let server = HookServer::bind(&paths.socket).unwrap();
         // Older: spooled while hmux was down. Newer: sent once the socket was claimed.
-        spool::append(&paths.spool, &msg(&f.agent, perm())).unwrap();
-        let newer = msg(&f.agent, HookEvent::Stopped { last_message: None });
+        spool::append(&paths.spool, &msg(&agent, perm())).unwrap();
+        let newer = msg(&agent, HookEvent::Stopped { last_message: None });
         hmux_core::ipc::send(&paths.socket, &newer, std::time::Duration::from_secs(1)).unwrap();
         // Hold the drain back, so a server already serving would get in first.
         let spooled = std::fs::File::open(&paths.spool).unwrap();
@@ -2228,20 +2259,28 @@ mod tests {
         drop(spooled);
         started.join().unwrap().unwrap();
 
-        let statuses = || -> Vec<serde_json::Value> {
-            let events = host.events.lock().unwrap();
-            events
-                .iter()
-                .filter(|(name, _)| name == "agent-status")
-                .map(|(_, p)| p["status"].clone())
-                .collect()
-        };
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while statuses().len() < 2 && std::time::Instant::now() < end {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let want = [Status::NeedsYou, Status::Done].map(|s| serde_json::to_value(s).unwrap());
-        assert_eq!(statuses(), want);
+        assert_eq!(emitted_statuses(&host, 2), needs_you_then_done());
+    }
+
+    #[test]
+    fn start_picks_up_a_message_spooled_while_it_drained() {
+        let f = fixture();
+        let (paths, agent) = (f.state.paths.clone(), f.agent.clone());
+        let (_dir, host) = start_host(f);
+        let server = HookServer::bind(&paths.socket).unwrap();
+        spool::append(&paths.spool, &msg(&agent, perm())).unwrap();
+        // Holds the first drain after it has taken the spool.
+        let spooled = std::fs::File::open(&paths.spool).unwrap();
+        spooled.lock().unwrap();
+        let starter = host.clone();
+        let started = std::thread::spawn(move || start(starter, server));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        // A send that timed out: a new spool file, not the one being drained.
+        let late = msg(&agent, HookEvent::Stopped { last_message: None });
+        spool::append(&paths.spool, &late).unwrap();
+        drop(spooled);
+        started.join().unwrap().unwrap();
+        assert_eq!(emitted_statuses(&host, 2), needs_you_then_done());
     }
 
     #[test]
