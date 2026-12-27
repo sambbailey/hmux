@@ -97,6 +97,17 @@ fn planned_tools() -> Vec<Value> {
     ]
 }
 
+/// The extra tool of a ticket a schedule created (feature `scheduled`).
+fn nothing_to_do_tool() -> Value {
+    json!({
+        "name": "ticket_nothing_to_do",
+        "description": "End this scheduled ticket when the check found nothing to change. Only with no commits and no uncommitted changes. This closes the ticket and your tab.",
+        "inputSchema": {"type": "object", "properties": {
+            "reason": {"type": "string", "description": "What you checked and why nothing needs changing."}
+        }, "required": ["reason"]}
+    })
+}
+
 /// The ticket tools a lead working a board ticket gets (feature `tickets`).
 fn ticket_tools() -> Vec<Value> {
     vec![
@@ -413,7 +424,8 @@ fn board_tools() -> Vec<Value> {
 /// The tools a Claude tab's bridge offers: a teammate gets only the team tools;
 /// a lead gets the subagent tools, plus the team tools and the `teammate`
 /// option with the `teams` feature, the `worktree` option with `worktree`, the
-/// `ticket_*` tools with `tickets`, the `epic_*` tools with `epic`, and the `board_*` tools with `board`. A
+/// `ticket_*` tools with `tickets`, the `epic_*` tools with `epic`, `ticket_nothing_to_do` with `tickets` and
+/// `scheduled`, and the `board_*` tools with `board`. A
 /// ticket's reviewer (`review`) gets only the `review_*` tools.
 ///
 /// A terminal Claude Code tab (role [`TAB_ROLE`]) gets only the `board_*`
@@ -498,6 +510,9 @@ pub fn tools_for(role: &str, features: &str) -> Value {
         tools.extend(ticket_tools());
         if has("planned") {
             tools.extend(planned_tools());
+        }
+        if has("scheduled") {
+            tools.push(nothing_to_do_tool());
         }
     }
     if has("epic") {
@@ -776,6 +791,22 @@ mod tests {
             for n in PLANNED {
                 assert!(!names(&t).contains(&n), "{n} listed for {f:?}");
             }
+        }
+    }
+
+    #[test]
+    fn nothing_to_do_only_when_scheduled() {
+        let t = listed("lead", "tickets,scheduled");
+        let tool = t
+            .iter()
+            .find(|t| t["name"] == "ticket_nothing_to_do")
+            .unwrap();
+        assert_eq!(tool["inputSchema"]["required"], json!(["reason"]));
+        for f in ["tickets", "scheduled", "review,scheduled"] {
+            assert!(
+                !names(&listed("lead", f)).contains(&"ticket_nothing_to_do"),
+                "{f}"
+            );
         }
     }
 

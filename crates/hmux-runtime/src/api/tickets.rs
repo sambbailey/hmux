@@ -8,9 +8,10 @@ use crate::host::Host;
 use crate::tickets::commands as c;
 use crate::tickets::commands::{
     BoardConfigDto, BoardConfirmDto, BoardDto, FileChangeDto, TicketCommitsDto, TicketDetailDto,
-    TicketDto, ValidationErrors,
+    TicketDto, TriggerDto, TriggersDto, ValidationErrors,
 };
 use crate::tickets::engine::{StartOutcome, TicketEngine};
+use crate::tickets::trigger::{Schedule, TriggerInput};
 
 use super::NoArgs;
 
@@ -303,6 +304,53 @@ pub fn ticket_commit_changes<H: Host>(
     a: TicketCommitChangesArgs,
 ) -> Result<Vec<FileChangeDto>, String> {
     c::ticket_commit_changes(engine(host)?, &a.workspace_id, a.id, &a.hash).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerCreateArgs {
+    pub workspace_id: String,
+    pub input: TriggerInput,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerUpdateArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    pub input: TriggerInput,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerPreviewArgs {
+    pub workspace_id: String,
+    pub schedule: Schedule,
+}
+
+pub fn trigger_list<H: Host>(host: &H, a: ProjectArgs) -> Result<TriggersDto, String> {
+    c::trigger_list(engine(host)?, &a.workspace_id).map_err(msg)
+}
+
+pub fn trigger_create<H: Host>(host: &H, a: TriggerCreateArgs) -> Result<TriggerDto, String> {
+    c::trigger_create(engine(host)?, &a.workspace_id, a.input).map_err(msg)
+}
+
+pub fn trigger_update<H: Host>(host: &H, a: TriggerUpdateArgs) -> Result<TriggerDto, String> {
+    c::trigger_update(engine(host)?, &a.workspace_id, a.id, a.input).map_err(msg)
+}
+
+pub fn trigger_delete<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {
+    c::trigger_delete(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+pub fn trigger_run_now<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {
+    c::trigger_run_now(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+/// The workspace picks the host; the time itself does not depend on it.
+pub fn trigger_preview<H: Host>(host: &H, a: TriggerPreviewArgs) -> Result<u64, String> {
+    c::trigger_preview(engine(host)?, &a.schedule).map_err(msg)
 }
 
 #[derive(Debug, Deserialize)]

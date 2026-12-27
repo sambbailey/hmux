@@ -467,6 +467,48 @@ fn ticket_create_update_delete_through_dispatch() {
 }
 
 #[test]
+fn trigger_create_list_delete_through_dispatch() {
+    let h = host_with_board();
+    let input = json!({
+        "name": "QA",
+        "schedule": {"every": "days", "days": [1], "at": "02:00"},
+        "description": "d",
+        "acceptance": "a",
+        "enabled": true,
+    });
+    let made = dispatch(
+        &h,
+        "trigger_create",
+        json!({"workspaceId": "p", "input": input}),
+    )
+    .unwrap();
+    assert!(made["nextRunMs"].is_u64(), "{made}");
+    assert_eq!(made["last"], Value::Null);
+    let list = dispatch(&h, "trigger_list", json!({"workspaceId": "p"})).unwrap();
+    assert_eq!(list["triggers"][0], made);
+    assert_eq!(list["unattended"], false);
+    assert_eq!(list["autoStart"], true);
+    assert!(list.get("timeZone").is_some(), "{list}");
+    let args = json!({"workspaceId": "p", "id": made["id"], "input": input});
+    let updated = dispatch(&h, "trigger_update", args).unwrap();
+    assert_eq!(updated["id"], made["id"]);
+    let next = dispatch(
+        &h,
+        "trigger_preview",
+        json!({"workspaceId": "p", "schedule": {"every": "hours", "n": 1}}),
+    )
+    .unwrap();
+    assert!(next.is_u64(), "{next}");
+    let one = json!({"workspaceId": "p", "id": made["id"]});
+    dispatch(&h, "trigger_run_now", one.clone()).unwrap();
+    let list = dispatch(&h, "trigger_list", json!({"workspaceId": "p"})).unwrap();
+    assert_eq!(list["triggers"][0]["last"]["ticketId"], 1);
+    dispatch(&h, "trigger_delete", one).unwrap();
+    let list = dispatch(&h, "trigger_list", json!({"workspaceId": "p"})).unwrap();
+    assert_eq!(list["triggers"], json!([]));
+}
+
+#[test]
 fn board_config_set_reports_field_errors_structurally() {
     let h = host_with_board();
     let err = dispatch(

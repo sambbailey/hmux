@@ -1,9 +1,12 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { HmuxApi, TicketDto, TicketState } from '../api.service';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { HmuxApi, TicketDto, TicketState, TriggerDto } from '../api.service';
 import { WorkspaceStore } from '../workspace-store';
 import { isPlanning, plannerOf } from './planning';
 import { BoardService } from './board.service';
 import { TicketCardComponent, ticketDot, ticketLabel } from './ticket-card.component';
+import { ScheduleDialogComponent } from './schedule-dialog.component';
+import { SchedulesMenuComponent } from './schedules-menu.component';
+import { SchedulesService } from './schedules.service';
 
 /** Done tickets shown before "Show more"; each click reveals this many more. */
 const DONE_PAGE = 10;
@@ -26,9 +29,9 @@ function errText(e: unknown): string {
  */
 @Component({
   selector: 'hmx-board',
-  imports: [TicketCardComponent],
+  imports: [TicketCardComponent, SchedulesMenuComponent, ScheduleDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { tabindex: '-1' },
+  host: { tabindex: '-1', '[class.modal]': 'form()' },
   template: `
     <header class="head">
       <h1 class="name">{{ workspaceName() }}</h1>
@@ -40,6 +43,12 @@ function errText(e: unknown): string {
       <span class="spacer"></span>
       @if (hasEpics()) {
         <label class="show-sub"><input type="checkbox" [checked]="svc.showSubtasks()" (change)="svc.setShowSubtasks($any($event.target).checked)" />Show sub-tasks</label>
+      }
+      @if (board()?.isGit && schedules.data()) {
+        <button #schedBtn type="button" class="hmx-pill sched" [class.open]="schedulesOpen()" [class.stuck]="schedules.stuck()" aria-haspopup="dialog" [attr.aria-expanded]="schedulesOpen()" (click)="toggleSchedules()"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Schedules</button>
+        @if (schedulesOpen()) {
+          <hmx-schedules-menu [anchor]="schedBtn" (edit)="openForm($event)" (add)="openForm(null)" (closed)="schedulesOpen.set(false); $event && schedBtn.focus()" />
+        }
       }
       @if (board()?.isGit) {
         <button type="button" class="new-btn" (click)="newTicket.emit()"><svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New ticket</button>
@@ -108,17 +117,25 @@ function errText(e: unknown): string {
         <div class="loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Setting up board…</div>
       }
     </div>
+    @if (form(); as f) {
+      <hmx-schedule-dialog [workspaceId]="workspaceId()" [workspaceName]="workspaceName()" [trigger]="f.trigger" (closed)="closeForm()" />
+    }
   `,
   styles: `
     /* A page: it fills the main area (the panes stay mounted, inert, beneath it). */
     :host { outline: none; position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--pane-bg); }
+    /* The form's backdrop covers the title bar too. */
+    :host(.modal) { z-index: 100; }
     button { font: inherit; color: inherit; cursor: default; }
-    .head { flex: none; display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 8px 40px 0; box-sizing: border-box; flex-wrap: wrap; }
+    .head { position: relative; flex: none; display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 8px 40px 0; box-sizing: border-box; flex-wrap: wrap; }
     /* The project name is already in the title bar's picker: keep it for screen readers only. */
     .name { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
     .count { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .live { width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
     .spacer { flex: 1; }
+    .sched { gap: 7px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .sched.open { background: var(--selected); color: var(--text); }
+    .sched.stuck { color: var(--st-needs-you); }
     .new-btn {
       display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent;
       color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));
@@ -178,6 +195,11 @@ export class BoardComponent implements OnInit {
   private readonly api = inject(HmuxApi);
   protected readonly svc = inject(BoardService);
   private readonly destroyRef = inject(DestroyRef);
+  protected readonly schedules = inject(SchedulesService);
+  protected readonly schedulesOpen = signal(false);
+  /** The add / edit form, while open (`trigger` null adds one). */
+  protected readonly form = signal<{ trigger: TriggerDto | null } | null>(null);
+  private readonly schedulesButton = viewChild<ElementRef<HTMLButtonElement>>('schedBtn');
   private readonly store = inject(WorkspaceStore);
   /** Tickets Claude is planning right now (dashed Planning cards). */
   protected readonly planningIds = computed(() => {
@@ -190,6 +212,10 @@ export class BoardComponent implements OnInit {
   private readonly toasted = new Map<number, string>();
 
   constructor() {
+    // No data hides the button: don't let the list come back by itself later.
+    effect(() => {
+      if (!this.schedules.data()) this.schedulesOpen.set(false);
+    });
     // Keyboard focus moves in from the (inert) panes underneath.
     afterNextRender(() => this.host.nativeElement.focus());
     // A failed merge leaves the ticket in Review: say so once when the error appears.
@@ -274,12 +300,30 @@ export class BoardComponent implements OnInit {
 
   ngOnInit(): void {
     this.svc.open(this.workspaceId(), (m) => this.notify.emit(m)).catch((e) => this.notify.emit(errText(e)));
+    void this.schedules.open(this.workspaceId(), (m) => this.notify.emit(m));
     const tick = setInterval(() => this.now.set(Date.now()), 1000);
     this.destroyRef.onDestroy(() => {
       clearInterval(tick);
       this.endDrag();
       this.svc.close();
+      this.schedules.close();
     });
+  }
+
+  protected toggleSchedules(): void {
+    this.schedulesOpen.update((open) => !open);
+    // Board settings changes don't always send board-changed.
+    if (this.schedulesOpen()) void this.schedules.refetch();
+  }
+
+  protected openForm(trigger: TriggerDto | null): void {
+    this.schedulesOpen.set(false);
+    this.form.set({ trigger });
+  }
+
+  protected closeForm(): void {
+    this.form.set(null);
+    (this.schedulesButton()?.nativeElement ?? this.host.nativeElement).focus();
   }
 
   protected column(i: number): TicketDto[] {
