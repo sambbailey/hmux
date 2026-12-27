@@ -46,7 +46,8 @@ normal hmux and hmux Dev are not touched.
 
 1. Quit hmux QA.
 2. `scripts/qa-server.sh remove`
-3. `tmux -L hmux-qa kill-server` ("no server running" is fine).
+3. `scripts/qa-server.sh close-tabs`. It ends every hmux QA tab and the QA tmux
+   server.
 4. `scripts/qa-server.sh status`. Under `tmux` it must say `no server`.
 
 In later `status` outputs, tmux must be **LATER than the server**.
@@ -220,8 +221,9 @@ Prompts seen (and the app name on each):
 
 1. Quit hmux QA.
 2. `scripts/qa-server.sh remove`. It removes both methods.
-3. `tmux -L hmux-qa kill-server`. This ends every hmux QA tab. Do not skip it:
-   agents left running would open hmux QA as a normal app when they need you.
-4. `rm -rf ~/Applications/hmux\ QA.app ~/Documents/hmux-qa-proof`
+3. `scripts/qa-server.sh close-tabs`. This ends every hmux QA tab. Do not skip
+   it: agents left running would open hmux QA as a normal app when they need you.
+4. `scripts/qa-server.sh status`. Under `tmux` it must say `no server`.
+5. `rm -rf ~/Applications/hmux\ QA.app ~/Documents/hmux-qa-proof`
 
 The QA data stays.

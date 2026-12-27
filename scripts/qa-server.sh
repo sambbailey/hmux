@@ -25,6 +25,8 @@ usage: scripts/qa-server.sh <command>
   restart               restart the server (launchctl kickstart -k)
   remove                uninstall the server and check that it is gone
   kill-server           SIGKILL the server process only (crash check)
+  close-tabs            end every hmux QA tab and the QA tmux server (after
+                        remove, with hmux QA quit)
 USAGE
 }
 
@@ -55,6 +57,9 @@ clean_env() {
   done
   env ${args[@]+"${args[@]}"} "$@"
 }
+
+# The QA tmux server's pid, also with no sessions; empty when there is none.
+tmux_pid() { tmux -L "$TMUX_SOCK" display-message -p '#{pid}' 2>/dev/null || true; }
 
 service() { launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null; }
 
@@ -175,7 +180,7 @@ build_id() {
 }
 
 cmd_status() {
-  local pid="" started="" version pids tmux_pid tmux_started panes session pane command
+  local pid="" started="" version pids tmux tmux_started panes session pane command
   date '+%Y-%m-%d %H:%M:%S %Z'
   echo "macOS $(sw_vers -productVersion)"
 
@@ -204,15 +209,19 @@ cmd_status() {
 
   echo "tmux (socket $TMUX_SOCK):"
   # Asked on its own: a tmux server without sessions has no panes to list.
-  tmux_pid="$(tmux -L "$TMUX_SOCK" display-message -p '#{pid}' 2>/dev/null || true)"
-  if [ -z "$tmux_pid" ]; then
+  tmux="$(tmux_pid)"
+  if [ -z "$tmux" ]; then
     echo "  no server"
     return
   fi
-  tmux_started="$(started_at "$tmux_pid")"
-  echo "  server pid $tmux_pid, started $tmux_started"
+  tmux_started="$(started_at "$tmux")"
+  echo "  server pid $tmux, started $tmux_started"
   tmux_age "$started" "$tmux_started"
   panes="$(tmux -L "$TMUX_SOCK" list-panes -a -F '#{pid}|#{session_name}|#{pane_pid}|#{pane_current_command}' 2>/dev/null || true)"
+  if [ -z "$panes" ]; then
+    echo "  no sessions"
+    return
+  fi
   echo "agents (session, pane pid, then what runs in it):"
   while IFS='|' read -r _ session pane command; do
     case "$session" in
@@ -253,7 +262,7 @@ cmd_remove() {
   fi
   [ "$result" = 0 ] || die "removal failed: see $DATA/app.log"
   echo "removed. Left alone: the QA data, its tmux server and the app copy."
-  echo "To end the QA tmux server, and every hmux QA tab: tmux -L $TMUX_SOCK kill-server"
+  echo "To end the QA tmux server, and every hmux QA tab: scripts/qa-server.sh close-tabs"
   echo "To delete the app copy: rm -rf \"$APP\""
 }
 
@@ -269,6 +278,37 @@ cmd_kill_server() {
   echo "killed server pid $pid"
 }
 
+# The tmux server refuses kill-server (crates/hmux-core/src/tmux.rs), so close
+# its sessions one by one and then let the empty server exit. Left running, the
+# next hmux server would adopt it.
+cmd_close_tabs() {
+  local sessions name i
+  [ -z "$(app_pids)" ] || die "hmux QA is running: quit it first"
+  if service >/dev/null; then die "launchd still has $LABEL: run remove first"; fi
+  if [ -z "$(tmux_pid)" ]; then
+    echo "no tmux server on socket $TMUX_SOCK: nothing to close"
+    return
+  fi
+  sessions="$(tmux -L "$TMUX_SOCK" list-sessions -F '#{session_name}')" ||
+    die "cannot list the sessions on socket $TMUX_SOCK"
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    echo "closing $name"
+    tmux -L "$TMUX_SOCK" kill-session -t "=$name" || die "could not close $name"
+  done <<<"$sessions"
+  sessions="$(tmux -L "$TMUX_SOCK" list-sessions -F '#{session_name}')" ||
+    die "cannot list the sessions on socket $TMUX_SOCK"
+  [ -z "$sessions" ] || die "sessions are still there: $(tr '\n' ' ' <<<"$sessions")"
+  tmux -L "$TMUX_SOCK" set-option -s exit-empty on
+  for i in $(seq 1 25); do
+    [ -n "$(tmux_pid)" ] || break
+    sleep 0.2
+  done
+  [ -z "$(tmux_pid)" ] ||
+    die "the empty tmux server on socket $TMUX_SOCK is STILL there after $i tries"
+  echo "every hmux QA tab is closed and the tmux server is gone"
+}
+
 case "${1:-}" in
   install) cmd_install "${2:-}" ;;
   open) cmd_open "${2:-}" ;;
@@ -276,6 +316,7 @@ case "${1:-}" in
   restart) cmd_restart ;;
   remove) cmd_remove ;;
   kill-server) cmd_kill_server ;;
+  close-tabs) cmd_close_tabs ;;
   "" | -h | --help | help) usage ;;
   *)
     usage >&2
