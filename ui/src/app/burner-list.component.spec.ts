@@ -58,6 +58,40 @@ describe('BurnerListComponent', () => {
     expect(agentActivity).toHaveBeenCalledTimes(3);
   });
 
+  it('does not ask again while an answer is due, except for another lead', async () => {
+    let answer!: (rows: ActivityRow[]) => void;
+    agentActivity.mockImplementation(() => new Promise((r) => (answer = r)));
+    const { f, line } = await render();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(agentActivity.mock.calls).toEqual([['l']]);
+    const late = answer;
+    f.componentRef.setInput('leadId', 'l2');
+    f.detectChanges();
+    expect(agentActivity.mock.calls).toEqual([['l'], ['l2']]);
+    late([row('a', 3_000, 'old lead')]);
+    answer([row('a', 4_000, 'Edit b.ts')]);
+    await vi.advanceTimersByTimeAsync(0);
+    f.detectChanges();
+    expect(line('a').querySelector('.act')!.textContent).toBe('Edit b.ts');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(agentActivity).toHaveBeenCalledTimes(3);
+  });
+
+  it('the focused row keeps the focus when it changes group, and the list when it goes', async () => {
+    const { f, el, line } = await render();
+    document.body.appendChild(el);
+    (line('a') as HTMLElement).focus();
+    const show = (burners: Burner[]) => {
+      f.componentRef.setInput('burners', burners);
+      f.detectChanges();
+    };
+    show(ALL.map((x) => (x.id === 'a' ? b('a', 'quiet') : x)));
+    expect(document.activeElement).toBe(line('a'));
+    show(ALL.filter((x) => x.id !== 'a'));
+    expect(document.activeElement).toBe(el.querySelector('button'));
+    el.remove();
+  });
+
   it('a runtime that cannot say keeps the rows', async () => {
     agentActivity.mockRejectedValue('unknown method');
     const { texts, line } = await render();

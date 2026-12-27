@@ -2,7 +2,7 @@
 //! (see `docs/superpowers/specs/2026-12-27-agent-heat-design.md`).
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hmux_core::status::Status;
@@ -20,6 +20,9 @@ pub const TICK: Duration = Duration::from_secs(2);
 const SLOW_MS: u64 = 15_000;
 /// Silent this long: quiet. It may be stuck or on a long build; nobody can tell.
 const QUIET_MS: u64 = 180_000;
+/// How often to search every project for a session's transcript once it is
+/// known: resuming in another folder starts a second file.
+const SEARCH_MS: u64 = 60_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,10 +62,12 @@ pub fn silences(
     state: &CoreState,
     acp: Option<&AcpRuntime>,
     projects: &Path,
+    transcripts: &mut Transcripts,
     now_ms: u64,
 ) -> HashMap<HeatKey, u64> {
     let resting = |id: &str| acp.is_some_and(|a| a.only_waits_for_bg(id));
-    silences_with(state, &|id| acp?.silent_ms(id), &resting, projects, now_ms)
+    let heard = |id: &str| acp?.silent_ms(id);
+    silences_with(state, &heard, &resting, projects, transcripts, now_ms)
 }
 
 /// One agent's (or terminal subagent's) heat, as the UI gets it. It carries how
@@ -111,13 +116,20 @@ fn changes(was: &HashMap<HeatKey, u64>, now: &HashMap<HeatKey, u64>) -> Vec<Heat
 
 /// Look every [`TICK`] on a background thread; `agent-heat` tells each change.
 pub fn start<H: Host>(host: H) {
+    let mut transcripts = Transcripts::default();
     std::thread::spawn(move || loop {
         std::thread::sleep(TICK);
         let state = host.state();
         let projects = crate::claude_skill_setup::real_claude_dir()
             .map(|d| d.join("projects"))
             .unwrap_or_default();
-        let now = silences(state, state.acp.get(), &projects, now_ms());
+        let now = silences(
+            state,
+            state.acp.get(),
+            &projects,
+            &mut transcripts,
+            now_ms(),
+        );
         let was = std::mem::replace(&mut *lock(&state.heats), now.clone());
         for e in changes(&was, &now) {
             match serde_json::to_value(e) {
@@ -223,12 +235,13 @@ fn silences_with(
     acp_silent: &dyn Fn(&str) -> Option<u64>,
     acp_resting: &dyn Fn(&str) -> bool,
     projects: &Path,
+    transcripts: &mut Transcripts,
     now_ms: u64,
 ) -> HashMap<HeatKey, u64> {
-    let rows: Vec<Row> = lock(&state.store)
-        .workspaces
-        .iter()
-        .flat_map(|w| w.agents.iter())
+    let store = lock(&state.store);
+    let agents = || store.workspaces.iter().flat_map(|w| w.agents.iter());
+    let known: HashSet<String> = agents().map(|a| a.id.0.clone()).collect();
+    let rows: Vec<Row> = agents()
         .filter(|a| a.status != Status::Stopped)
         .filter(|a| a.kind != AgentKind::Shell || a.claude_active)
         .map(|a| Row {
@@ -240,8 +253,13 @@ fn silences_with(
             parent: a.acp.as_ref().and_then(|i| i.parent_id.clone()),
         })
         .collect();
+    drop(store);
     let waiting: HashSet<String> = lock(&state.limit_waits).keys().cloned().collect();
-    let heard = lock(&state.lead_heard).clone();
+    let heard = {
+        let mut heard = lock(&state.lead_heard);
+        heard.retain(|id, _| known.contains(id));
+        heard.clone()
+    };
 
     let mut out = HashMap::new();
     // The freshest subagent of each lead.
@@ -268,14 +286,14 @@ fn silences_with(
             }
         }
     }
-    let own = |r: &Row| {
+    let mut own = |r: &Row| {
         let last = if r.kind == AgentKind::Acp {
             acp_silent(&r.id)
         } else {
             let written = r
                 .session
                 .as_deref()
-                .and_then(|s| transcript_ms(projects, s));
+                .and_then(|s| transcripts.written_ms(projects, s, now_ms));
             let at = heard.get(&r.id).copied().max(written);
             at.map(|at| now_ms.saturating_sub(at))
         };
@@ -315,27 +333,51 @@ fn silences_with(
     out
 }
 
-/// When Claude Code last wrote session `id`'s transcript (Unix ms).
-fn transcript_ms(projects: &Path, id: &str) -> Option<u64> {
+/// Where the sessions' transcripts are, so that not every look goes through
+/// every project's folder.
+#[derive(Default)]
+pub struct Transcripts {
+    /// Session id: its newest file, and when all folders were last searched.
+    found: HashMap<String, (PathBuf, u64)>,
+}
+
+impl Transcripts {
+    /// When Claude Code last wrote session `id`'s transcript (Unix ms).
+    fn written_ms(&mut self, projects: &Path, id: &str, now_ms: u64) -> Option<u64> {
+        self.found
+            .retain(|_, (_, at)| now_ms.saturating_sub(*at) <= 2 * SEARCH_MS);
+        if let Some((path, at)) = self.found.get(id) {
+            if now_ms.saturating_sub(*at) < SEARCH_MS {
+                if let Some(ms) = modified_ms(path) {
+                    return Some(ms);
+                }
+            }
+        }
+        let (ms, path) = newest_transcript(projects, id)?;
+        self.found.insert(id.to_string(), (path, now_ms));
+        Some(ms)
+    }
+}
+
+fn modified_ms(path: &Path) -> Option<u64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    let since = t.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(since.as_millis() as u64)
+}
+
+/// Session `id`'s transcript, the newest one if several projects have it.
+fn newest_transcript(projects: &Path, id: &str) -> Option<(u64, PathBuf)> {
     let name = format!("{id}.jsonl");
     std::fs::read_dir(projects)
         .ok()?
         .flatten()
-        .filter_map(|d| {
-            std::fs::metadata(d.path().join(&name))
-                .ok()?
-                .modified()
-                .ok()
-        })
-        .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
+        .map(|d| d.path().join(&name))
+        .filter_map(|p| Some((modified_ms(&p)?, p)))
         .max()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use hmux_core::ids::{AgentId, WorkspaceId};
     use hmux_core::paths::Paths;
     use hmux_core::store::{AcpAgentInfo, Store};
@@ -408,7 +450,15 @@ mod tests {
         /// The same, with chat tab `rests` only waiting for background commands.
         fn look_resting(&self, acp: &[(&str, u64)], rests: &str) -> HashMap<HeatKey, u64> {
             let heard = |id: &str| acp.iter().find(|(i, _)| *i == id).map(|(_, ms)| *ms);
-            silences_with(&self.core, &heard, &|id| id == rests, &self.projects(), NOW)
+            let resting = |id: &str| id == rests;
+            silences_with(
+                &self.core,
+                &heard,
+                &resting,
+                &self.projects(),
+                &mut Transcripts::default(),
+                NOW,
+            )
         }
     }
 
@@ -481,6 +531,43 @@ mod tests {
         f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(NOW - 3 * S))
             .unwrap();
         assert_eq!(w.look(&[])[&of(&id)], 3 * S);
+    }
+
+    #[test]
+    fn a_found_transcript_is_not_searched_for_on_every_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |project: &str, at: u64| {
+            let d = dir.path().join(project);
+            std::fs::create_dir_all(&d).unwrap();
+            let f = std::fs::File::create(d.join("s.jsonl")).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + Duration::from_millis(at))
+                .unwrap();
+        };
+        let mut t = Transcripts::default();
+        let mut look = |at: u64| t.written_ms(dir.path(), "s", at);
+        assert_eq!(look(NOW), None);
+        write("a", NOW - 9 * S);
+        assert_eq!(look(NOW), Some(NOW - 9 * S), "a new one shows at once");
+        write("a", NOW - 5 * S);
+        assert_eq!(look(NOW + S), Some(NOW - 5 * S), "its writes are seen");
+        write("b", NOW - S);
+        assert_eq!(look(NOW + S), Some(NOW - 5 * S), "no new search yet");
+        assert_eq!(look(NOW + MIN), Some(NOW - S), "resumed in another folder");
+        std::fs::remove_dir_all(dir.path().join("b")).unwrap();
+        assert_eq!(look(NOW + MIN + S), Some(NOW - 5 * S), "searched again");
+        t.written_ms(dir.path(), "other", NOW + 10 * MIN);
+        assert!(t.found.is_empty(), "sessions nobody asks for are dropped");
+    }
+
+    #[test]
+    fn a_removed_agent_is_forgotten() {
+        let w = world();
+        let id = w.agent(AgentKind::Claude, Status::Idle, MIN);
+        w.heard(&id, S);
+        w.heard("gone", S);
+        w.look(&[]);
+        let heard = lock(&w.core.lead_heard).clone();
+        assert_eq!(heard.into_keys().collect::<Vec<_>>(), [id]);
     }
 
     #[test]

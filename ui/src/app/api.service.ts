@@ -1268,13 +1268,14 @@ export class HmuxApi {
   onAcpSubagents(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {
     return this.on('acp-subagents', cb);
   }
-  /** Rows of a background subagent's transcript from byte `fromOffset`. */
+  /** The working subagents of a lead: how long each has been silent, and what it did last. */
   agentActivity(agentId: string): Promise<ActivityRow[]> {
     return this.t.call<ActivityRow[]>('agent_activity', { agentId });
   }
   onAgentHeat(cb: (e: HeatDto) => void): Promise<Unlisten> {
     return this.on<HeatDto>('agent-heat', cb);
   }
+  /** Rows of a background subagent's transcript from byte `fromOffset`. */
   subagentTranscript(agentId: string, subId: string, fromOffset: number): Promise<TranscriptChunk> {
     return this.t.call<TranscriptChunk>('subagent_transcript', { agentId, subId, fromOffset });
   }

@@ -29,6 +29,7 @@ interface Item {
     '(pointerenter)': 'popup.keep()',
     '(pointerleave)': 'popup.leave()',
     '(keydown)': 'move($event)',
+    '(focusin)': 'focused = $any($event.target).dataset.sub',
   },
   template: `
     @for (g of groups(); track g.title) {
@@ -120,6 +121,13 @@ export class BurnerListComponent {
       if (spot.keyboard && spot !== entered) this.el.querySelector('button')?.focus();
       entered = spot;
     });
+    // A row that changes group is drawn anew, and one that finished is gone: the keyboard stays in the list.
+    afterRenderEffect(() => {
+      this.groups();
+      if (!this.focused || document.activeElement !== document.body) return;
+      const all = Array.from(this.el.querySelectorAll('button'));
+      (all.find((b) => b.dataset['sub'] === this.focused) ?? all[0])?.focus();
+    });
     afterRenderEffect(() => {
       this.leadId();
       untracked(() => {
@@ -129,15 +137,25 @@ export class BurnerListComponent {
     });
   }
 
+  /** The question still out: a slow remote gets one at a time, and a late answer about another lead is dropped. */
+  private asking: { lead: string } | null = null;
+
   private async refresh(): Promise<void> {
     const lead = this.leadId();
+    if (this.asking?.lead === lead) return;
+    const ask = (this.asking = { lead });
     try {
       const rows = await this.api.agentActivity(lead);
-      if (lead === this.leadId()) this.rows.set(new Map(rows.map((r) => [r.id, r])));
+      if (this.asking === ask) this.rows.set(new Map(rows.map((r) => [r.id, r])));
     } catch {
       // An older runtime, or a remote that is away: names and heats still show.
+    } finally {
+      if (this.asking === ask) this.asking = null;
     }
   }
+
+  /** The row the keyboard is on. */
+  protected focused: string | undefined;
 
   /** ↑ and ↓ go through the rows. */
   protected move(e: KeyboardEvent): void {
