@@ -1,7 +1,11 @@
 import { inject, Provider } from '@angular/core';
+import { invoke } from '@tauri-apps/api/core';
 import { HmuxApi } from './api.service';
+import { Transport } from './transport';
 import { RoutingTransport } from './transport-routing';
+import { LocalTransport, ServerAddress } from './transport-server';
 import { TauriTransport } from './transport-tauri';
+import { defaultBackoff, WsTransport } from './transport-ws';
 import { AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { MockAgentMenuService, MockHmuxApi, MOCK_GIT_KINDS, MockScenario, MockUsage, MockWorkspaceMenuService } from './mock-api';
@@ -14,6 +18,32 @@ import { MockAgentMenuService, MockHmuxApi, MOCK_GIT_KINDS, MockScenario, MockUs
 export function useMockApi(win: Window): boolean {
   if ('__TAURI_INTERNALS__' in win) return false;
   return new URLSearchParams(win.location?.search ?? '').get('mock') === '1';
+}
+
+/** Null when the runtime is in the app; rejects when its server is not there. */
+async function serverConnection(): Promise<ServerAddress | null> {
+  try {
+    return (await invoke<ServerAddress | null>('server_connection')) ?? null;
+  } catch (e) {
+    if (/server_connection not found/.test(String(e))) return null;
+    throw e;
+  }
+}
+
+/** This machine's runtime: the app's own, or the server hmux QA is a client of. */
+export function createLocalTransport(win: Window): Transport {
+  const app = new TauriTransport();
+  if (!('__TAURI_INTERNALS__' in win)) return app;
+  return new LocalTransport(
+    app,
+    serverConnection,
+    ({ port, token }) =>
+      new WsTransport({
+        url: `ws://127.0.0.1:${port}`,
+        token,
+        backoffMs: (n) => Math.min(defaultBackoff(n), 1000),
+      }),
+  );
 }
 
 /** With a router the API reaches the app's own runtime and any remotes. */
@@ -43,7 +73,7 @@ export function createWorkspaceMenu(win: Window): WorkspaceMenuService {
 
 export function provideHmuxApi(): Provider[] {
   return [
-    { provide: RoutingTransport, useFactory: () => new RoutingTransport(new TauriTransport()) },
+    { provide: RoutingTransport, useFactory: () => new RoutingTransport(createLocalTransport(window)) },
     { provide: HmuxApi, useFactory: () => createHmuxApi(window, inject(RoutingTransport)) },
     { provide: AgentMenuService, useFactory: () => createAgentMenu(window) },
     { provide: WorkspaceMenuService, useFactory: () => createWorkspaceMenu(window) },

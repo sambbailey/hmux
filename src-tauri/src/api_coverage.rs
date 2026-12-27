@@ -152,4 +152,28 @@ mod tests {
             .collect();
         assert!(dead.is_empty(), "UI listens, runtime never emits: {dead:?}");
     }
+
+    /// The quoted names in `export const <name> ... new Set([...])`.
+    fn ts_set<'a>(src: &'a str, name: &str) -> std::collections::BTreeSet<&'a str> {
+        let decl = src
+            .find(&format!("export const {name}"))
+            .unwrap_or_else(|| panic!("no {name}"));
+        let list = &src[decl..];
+        let list = &list[list.find('[').unwrap() + 1..list.find(']').unwrap()];
+        list.split('\'').skip(1).step_by(2).collect()
+    }
+
+    /// In client mode the UI keeps these for the app and sends the server the rest.
+    #[test]
+    fn the_ui_client_mode_lists_match() {
+        let ts = include_str!("../../ui/src/app/transport-server.ts");
+        let methods = APP_ONLY
+            .iter()
+            .copied()
+            .filter(|m| *m != "attach_pane")
+            .collect();
+        assert_eq!(ts_set(ts, "APP_METHODS"), methods);
+        let events = APP_ONLY_EVENTS.iter().copied().collect();
+        assert_eq!(ts_set(ts, "APP_EVENTS"), events);
+    }
 }

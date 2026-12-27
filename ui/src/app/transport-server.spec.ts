@@ -1,0 +1,305 @@
+import { BehaviorSubject, Subject } from 'rxjs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConnState, PtyHandle, Transport } from './transport';
+import { RoutingTransport } from './transport-routing';
+import { APP_EVENTS, LocalTransport, ServerAddress, ServerTransport } from './transport-server';
+import { WebSocketLike, WsTransport } from './transport-ws';
+
+class Fake implements Transport {
+  log: string[] = [];
+  listeners = new Map<string, (d: unknown) => void>();
+  readonly state = new BehaviorSubject<ConnState>('connected');
+  readonly resync = new Subject<void>();
+  readonly state$ = this.state.asObservable();
+  readonly resync$ = this.resync.asObservable();
+  async call<T>(method: string): Promise<T> {
+    this.log.push(`call ${method}`);
+    return method as T;
+  }
+  async on<T>(event: string, cb: (d: T) => void): Promise<() => void> {
+    this.log.push(`on ${event}`);
+    this.listeners.set(event, cb as (d: unknown) => void);
+    return () => this.listeners.delete(event);
+  }
+  async openPty(agentId: string): Promise<PtyHandle> {
+    this.log.push(`pty ${agentId}`);
+    return { gen: 1, native: true, write: async () => {}, resize: async () => {}, close: async () => {} };
+  }
+}
+
+class Socket implements WebSocketLike {
+  binaryType = 'blob';
+  readyState = 0;
+  sent: Record<string, unknown>[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: string | ArrayBuffer }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  send(d: string) {
+    this.sent.push(JSON.parse(d));
+  }
+  close() {
+    this.drop();
+  }
+  drop() {
+    this.readyState = 3;
+    this.onclose?.();
+  }
+  text(o: object) {
+    this.onmessage?.({ data: JSON.stringify(o) });
+  }
+  welcome() {
+    this.readyState = 1;
+    this.onopen?.();
+    this.text({ type: 'welcome' });
+  }
+  refuse() {
+    this.readyState = 1;
+    this.onopen?.();
+    this.text({ type: 'error', code: 'unauthorized', message: 'bad token' });
+    this.drop();
+  }
+  of(type: string) {
+    return this.sent.filter((f) => f['type'] === type);
+  }
+}
+
+const tick = () => vi.advanceTimersByTimeAsync(0);
+
+/** A LocalTransport whose `server_connection` answers are given by hand. */
+function make() {
+  const app = new Fake();
+  const asks: { resolve: (a: ServerAddress | null) => void; reject: (e: string) => void }[] = [];
+  const sockets: Socket[] = [];
+  const tokens: string[] = [];
+  const t = new LocalTransport(
+    app,
+    () => new Promise((resolve, reject) => asks.push({ resolve, reject })),
+    (a) => {
+      tokens.push(a.token);
+      return new WsTransport({
+        url: `ws://127.0.0.1:${a.port}`,
+        token: a.token,
+        backoffMs: () => 100,
+        socketFactory: () => {
+          const s = new Socket();
+          sockets.push(s);
+          return s;
+        },
+      });
+    },
+  );
+  const states: ConnState[] = [];
+  let resyncs = 0;
+  t.state$.subscribe((s) => states.push(s));
+  t.resync$.subscribe(() => resyncs++);
+  return { app, asks, sockets, tokens, t, states, resyncs: () => resyncs };
+}
+
+describe('ServerTransport', () => {
+  it('sends app methods to the app, the rest to the server', async () => {
+    const app = new Fake();
+    const server = new Fake();
+    const t = new ServerTransport(app, server);
+    for (const m of ['voice_start', 'clipboard_write_text', 'remotes_list', 'get_state', 'ticket_create']) await t.call(m);
+    await t.openPty('a1', 80, 24, () => {});
+    expect(app.log).toEqual(['call voice_start', 'call clipboard_write_text', 'call remotes_list']);
+    expect(server.log).toEqual(['call get_state', 'call ticket_create', 'pty a1']);
+  });
+
+  it('takes app events from the app, the rest from the server', async () => {
+    const app = new Fake();
+    const server = new Fake();
+    const t = new ServerTransport(app, server);
+    const events = ['focus-agent', 'open-ticket', 'update-available', 'voice:event', 'agent-status', 'usage-changed'];
+    for (const e of events) await t.on(e, () => {});
+    expect([...APP_EVENTS]).toEqual(events.slice(0, 4));
+    expect(app.log).toEqual(events.slice(0, 4).map((e) => `on ${e}`));
+    expect(server.log).toEqual(['on agent-status', 'on usage-changed']);
+  });
+
+  it("drops the server's remote-banner but not a remote's", async () => {
+    const server = new Fake();
+    const router = new RoutingTransport(new ServerTransport(new Fake(), server));
+    const remote = new Fake();
+    router.addRemote('r1', remote);
+    const got: unknown[] = [];
+    await router.on('remote-banner', (e) => got.push(e));
+    expect(server.log).toEqual([]);
+    remote.listeners.get('remote-banner')!('hi');
+    expect(got).toEqual(['hi']);
+  });
+
+  it("has the server's state and resync", () => {
+    const server = new Fake();
+    const t = new ServerTransport(new Fake(), server);
+    expect(t.state$).toBe(server.state$);
+    expect(t.resync$).toBe(server.resync$);
+  });
+});
+
+describe('LocalTransport', () => {
+  beforeEach(() => vi.useFakeTimers({ now: 10_000 }));
+  afterEach(() => vi.useRealTimers());
+
+  it('keeps the runtime in the app on null, with earlier calls in order', async () => {
+    const m = make();
+    const call = m.t.call('get_state');
+    const sub = m.t.on('agent-status', () => {});
+    const pty = m.t.openPty('a1', 80, 24, () => {});
+    await tick();
+    expect(m.app.log).toEqual([]);
+    m.asks[0].resolve(null);
+    await expect(call).resolves.toBe('get_state');
+    await sub;
+    await pty;
+    expect(m.app.log).toEqual(['call get_state', 'on agent-status', 'pty a1']);
+    void m.t.call('later');
+    expect(m.app.log.at(-1)).toBe('call later'); // no extra tick
+    expect(m.states.at(-1)).toBe('connected');
+    expect(m.sockets).toEqual([]);
+  });
+
+  it('is reconnecting until the server is connected, then sends what waited', async () => {
+    const m = make();
+    const call = m.t.call('get_state');
+    void m.t.on('focus-agent', () => {});
+    m.asks[0].resolve({ port: 47602, token: 'one' });
+    await tick();
+    expect(m.states).toEqual(['reconnecting', 'reconnecting']);
+    m.sockets[0].welcome();
+    expect(m.states.at(-1)).toBe('connected');
+    const [frame] = m.sockets[0].of('call');
+    expect(frame['method']).toBe('get_state');
+    m.sockets[0].text({ type: 'result', id: frame['id'], ok: 1 });
+    await expect(call).resolves.toBe(1);
+    expect(m.resyncs()).toBe(0);
+  });
+
+  it('rejects with the reason, asks again at most every 2 s, and recovers', async () => {
+    const m = make();
+    const waiting = expect(m.t.call('get_state')).rejects.toBe('no server');
+    const pty = expect(m.t.openPty('a1', 80, 24, () => {})).rejects.toBe('no server');
+    const got: unknown[] = [];
+    const sub = m.t.on('agent-status', (e) => got.push(e));
+    const appSub = m.t.on('focus-agent', () => {});
+    m.asks[0].reject('no server');
+    await waiting;
+    await pty;
+    await sub;
+    await appSub;
+    expect(m.states.at(-1)).toBe('offline');
+    await expect(m.t.call('get_state')).rejects.toBe('no server');
+    await m.t.on('acp-state', () => {});
+    expect(m.asks.length).toBe(1);
+    expect(m.app.log).toEqual(['on focus-agent']);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const again = m.t.call('get_state');
+    void m.t.call('get_state');
+    expect(m.asks.length).toBe(2);
+    m.asks[1].resolve({ port: 47602, token: 'one' });
+    await tick();
+    m.sockets[0].welcome();
+    expect(m.sockets[0].of('subscribe').length).toBe(1);
+    await tick();
+    expect(m.resyncs()).toBe(1);
+    m.sockets[0].text({ type: 'event', event: 'agent-status', data: 'x' });
+    expect(got).toEqual(['x']);
+    m.sockets[0].text({ type: 'result', id: m.sockets[0].of('call')[0]['id'], ok: 2 });
+    await expect(again).resolves.toBe(2);
+    expect(m.app.log).toEqual(['on focus-agent']);
+  });
+
+  it('asks for open terminals again after a reconnect and resyncs once', async () => {
+    const m = make();
+    const pty = m.t.openPty('a1', 80, 24, () => {});
+    m.asks[0].resolve({ port: 47602, token: 'one' });
+    await tick();
+    m.sockets[0].welcome();
+    m.sockets[0].text({ type: 'pty_opened', id: 1, generation: 7, native: true });
+    await pty;
+    m.sockets[0].drop();
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[1].welcome();
+    expect(m.sockets[1].of('pty_open').length).toBe(1);
+    expect(m.resyncs()).toBe(1);
+    expect(m.asks.length).toBe(1);
+  });
+
+  it('gets a new token when refused, keeping subscriptions and terminals', async () => {
+    const m = make();
+    const bytes: number[] = [];
+    const got: unknown[] = [];
+    const sub = m.t.on('agent-status', (e) => got.push(e));
+    const gone = m.t.on('acp-state', (e) => got.push(e));
+    void m.t.on('focus-agent', () => {});
+    const opening = m.t.openPty('a1', 80, 24, (b) => bytes.push(...b));
+    m.asks[0].resolve({ port: 47602, token: 'one' });
+    await tick();
+    await sub;
+    (await gone)();
+    m.sockets[0].welcome();
+    m.sockets[0].text({ type: 'pty_opened', id: 1, generation: 7, native: true });
+    const handle = await opening;
+
+    await vi.advanceTimersByTimeAsync(3000);
+    m.sockets[0].drop();
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[1].refuse();
+    expect(m.states.at(-1)).toBe('reconnecting');
+    const during = m.t.call('get_state');
+    await handle.resize(100, 30);
+    await tick();
+    expect(m.asks.length).toBe(2);
+    m.asks[1].resolve({ port: 47602, token: 'two' });
+    await tick();
+    expect(m.tokens).toEqual(['one', 'two']);
+    const s = m.sockets[2];
+    s.welcome();
+    expect(s.of('subscribe').length).toBe(1);
+    expect(s.of('pty_open')).toEqual([{ type: 'pty_open', id: 1, agent_id: 'a1', cols: 100, rows: 30, native: true }]);
+    await tick();
+    expect(m.resyncs()).toBe(1);
+
+    s.text({ type: 'pty_opened', id: 1, generation: 1, native: true });
+    await tick();
+    expect(handle.gen).toBe(7);
+    await handle.write('k');
+    expect(s.of('pty_input')).toEqual([{ type: 'pty_input', id: 1, data: 'k' }]);
+    s.onmessage?.({ data: new Uint8Array([0, 0, 0, 1, 65]).buffer });
+    expect(bytes).toEqual([65]);
+    s.text({ type: 'event', event: 'agent-status', data: 'x' });
+    s.text({ type: 'event', event: 'acp-state', data: 'y' });
+    expect(got).toEqual(['x']);
+    expect(s.of('call').length).toBe(1);
+    s.text({ type: 'result', id: s.of('call')[0]['id'], ok: 3 });
+    await expect(during).resolves.toBe(3);
+    await handle.close();
+    expect(s.of('pty_close').length).toBe(1);
+    expect(m.app.log).toEqual(['on focus-agent']);
+  });
+
+  it('spaces out asks when the new link is refused too', async () => {
+    const m = make();
+    m.asks[0].resolve({ port: 47602, token: 'one' });
+    await tick();
+    m.sockets[0].refuse();
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(m.asks.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(m.asks.length).toBe(2);
+  });
+
+  it('never falls back to the app once in client mode', async () => {
+    const m = make();
+    m.asks[0].resolve({ port: 47602, token: 'one' });
+    await tick();
+    await vi.advanceTimersByTimeAsync(3000);
+    m.sockets[0].refuse();
+    await tick();
+    const call = expect(m.t.call('get_state')).rejects.toContain('server');
+    m.asks[1].resolve(null);
+    await call;
+    expect(m.app.log).toEqual([]);
+  });
+});
