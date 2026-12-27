@@ -27,7 +27,7 @@ function normal(s: ScheduleDto): ScheduleDto {
 @Component({
   selector: 'hmx-schedule-dialog',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'hmx-modal-backdrop', '(click)': 'onBackdrop($event)', '(keydown)': 'onTab($event)', '(document:keydown.escape)': 'onEsc($event)' },
+  host: { class: 'hmx-modal-backdrop', '(mousedown)': 'onPress($event)', '(click)': 'onBackdrop($event)', '(keydown)': 'onTab($event)', '(document:keydown.escape)': 'onEsc($event)' },
   template: `
     <form class="hmx-modal dlg" role="dialog" aria-modal="true" aria-labelledby="sched-title" tabindex="-1" (submit)="$event.preventDefault(); save()">
       <div class="dh">
@@ -141,6 +141,8 @@ export class ScheduleDialogComponent implements OnInit {
   /** When the schedule as typed would first run, from the host. */
   private readonly preview = signal<number | null>(null);
   private previewSeq = 0;
+  /** A click counts as the backdrop's only if the press began there. */
+  private pressedBackdrop = false;
 
   /** The schedule as typed; null while it is not one. */
   private readonly schedule = computed<ScheduleDto | null>(() => {
@@ -171,6 +173,8 @@ export class ScheduleDialogComponent implements OnInit {
     if (ms === null) return '';
     const when = whenText(ms, Date.now(), this.svc.data()?.timeZone ?? null).replace(/^(Today|Tomorrow)/, (w) => w.toLowerCase());
     const remote = !!this.store.workspaces().find((w) => w.id === this.workspaceId())?.connectionId;
+    // A server whose zone has no name: the time above is in this machine's zone, so claim neither.
+    if (remote && !this.svc.data()?.timeZone) return `Next: ${when}`;
     return `Next: ${when}, ${remote ? 'the server’s time' : 'this Mac’s time'}`;
   });
 
@@ -180,6 +184,7 @@ export class ScheduleDialogComponent implements OnInit {
       const schedule = this.schedule();
       // Drops whatever is still on its way for the schedule before this one.
       const seq = ++this.previewSeq;
+      this.preview.set(null);
       if (!schedule || !this.changed()) return;
       const timer = setTimeout(async () => {
         const ms = await this.api.triggerPreview(this.workspaceId(), schedule).catch(() => null);
@@ -273,8 +278,12 @@ export class ScheduleDialogComponent implements OnInit {
     this.el.nativeElement.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
   }
 
+  protected onPress(e: MouseEvent): void {
+    this.pressedBackdrop = e.target === this.el.nativeElement;
+  }
+
   protected onBackdrop(e: MouseEvent): void {
-    if (e.target === this.el.nativeElement && !this.busy()) this.closed.emit();
+    if (this.pressedBackdrop && e.target === this.el.nativeElement && !this.busy()) this.closed.emit();
   }
 
   protected onEsc(e: Event): void {

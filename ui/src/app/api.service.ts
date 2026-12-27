@@ -886,7 +886,7 @@ export interface TriggerInput {
 export interface TriggerLastDto {
   ticketId: number;
   label: string;
-  result: 'waiting' | 'running' | 'needs_you' | 'review' | 'merged' | 'nothing_to_do';
+  result: 'waiting' | 'running' | 'needs_you' | 'review' | 'your_review' | 'merge_failed' | 'merged' | 'nothing_to_do';
   ms: number;
   reason: string | null;
 }

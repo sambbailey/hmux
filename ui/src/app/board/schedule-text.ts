@@ -1,4 +1,4 @@
-import type { ScheduleDto, TriggerDto } from '../api.service';
+import type { ScheduleDto, TriggerDto, TriggerLastDto } from '../api.service';
 
 export type { ScheduleDto };
 
@@ -42,12 +42,17 @@ export function whenText(ms: number, now: number, timeZone: string | null): stri
   return `${then.date} ${then.time}`;
 }
 
+/** A last ticket that waits on the user, so the next run waits too. */
+export function needsYou(result: TriggerLastDto['result']): boolean {
+  return result === 'needs_you' || result === 'your_review' || result === 'merge_failed';
+}
+
 /** What a schedule's last ticket came to; null when it never ran. */
 export function resultText(t: TriggerDto, now: number, timeZone: string | null): { text: string; needsYou: boolean } | null {
   const last = t.last;
   if (!last) return null;
-  const past = () => {
-    const then = wall(last.ms, timeZone);
+  const past = (ms = last.ms) => {
+    const then = wall(ms, timeZone);
     return then.day === wall(now, timeZone).day ? `today ${then.time}` : then.date;
   };
   const text = {
@@ -57,6 +62,10 @@ export function resultText(t: TriggerDto, now: number, timeZone: string | null):
     running: () => `${last.label} running`,
     review: () => `${last.label} in review`,
     waiting: () => `${last.label} waiting in Backlog`,
+    your_review: () => `${last.label} waits for your review, so the next run waits`,
+    merge_failed: () => `${last.label} didn’t merge, so the next run waits`,
   }[last.result]();
-  return { text, needsYou: last.result === 'needs_you' };
+  // A ticket that waits on the user says so already.
+  const skipped = t.skippedMs && ['running', 'review', 'waiting'].includes(last.result) ? ` · skipped ${past(t.skippedMs)}` : '';
+  return { text: text + skipped, needsYou: needsYou(last.result) };
 }

@@ -58,10 +58,16 @@ async function setup(opts: Opts = {}) {
     await settle();
   };
   const save = () => button('Save');
+  /** A press on one element, released so that the click lands on `target`. */
+  const press = async (down: HTMLElement, target: HTMLElement = down) => {
+    down.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    target.click();
+    await settle();
+  };
   const value = (label: string) => q<HTMLInputElement>(`[aria-label="${label}"]`).value;
   const picked = () => [...el.querySelectorAll('[aria-label="When"] [aria-checked="true"]')].map((b) => b.textContent!.trim());
   const text = (sel: string) => el.querySelector(sel)?.textContent?.trim() ?? null;
-  return { api, el, out, fixture, q, button, click, type, settle, save, value, picked, text };
+  return { api, el, out, fixture, q, button, click, press, type, settle, save, value, picked, text };
 }
 
 beforeEach(() => vi.useFakeTimers({ now: NOW }));
@@ -221,8 +227,7 @@ describe('ScheduleDialogComponent', () => {
     expect(d.button('Cancel').disabled).toBe(true);
     d.q('form').dispatchEvent(new Event('submit', { cancelable: true }));
     d.q('form').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    d.el.click();
-    await d.settle();
+    await d.press(d.el);
     expect(d.api.triggerCreate).toHaveBeenCalledTimes(1);
     expect(d.out.closed).toBe(0);
   });
@@ -304,7 +309,37 @@ describe('ScheduleDialogComponent', () => {
   it('Cancel and the backdrop close', async () => {
     const d = await setup();
     await d.click('Cancel');
-    d.el.click();
+    await d.press(d.el);
     expect(d.out.closed).toBe(2);
+  });
+
+  it('a drag that began in the form and ended on the backdrop keeps the form', async () => {
+    const d = await setup();
+    await d.press(d.el);
+    expect(d.out.closed).toBe(1);
+    await d.press(d.q('textarea'), d.el);
+    expect(d.out.closed).toBe(1);
+  });
+
+  it('drops the old preview as soon as the schedule changes', async () => {
+    const d = await setup();
+    await d.settle(300);
+    expect(d.text('.next')).not.toBeNull();
+    await d.type('Time', '03:00');
+    expect(d.text('.next')).toBeNull();
+  });
+
+  it('a remote whose zone has no name claims none', async () => {
+    const d = await setup({ connectionId: 'r1', data: { timeZone: null }, trigger: trigger(1, { nextRunMs: Date.now() + 3_600_000 }) });
+    expect(d.text('.next')).toMatch(/^Next: (today|tomorrow) \d\d:\d\d$/);
+  });
+
+  it('saving keeps a switch flipped since the form opened', async () => {
+    const d = await setup({ trigger: trigger(1) });
+    d.api.triggerList.mockResolvedValue(triggers([trigger(1, { enabled: false })]));
+    await TestBed.inject(SchedulesService).refetch();
+    await d.type('Name', 'Other');
+    await d.click('Save');
+    expect(d.api.triggerUpdate).toHaveBeenCalledWith('w1', 1, expect.objectContaining({ enabled: false }));
   });
 });

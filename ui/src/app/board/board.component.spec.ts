@@ -1,3 +1,4 @@
+import { SchedulesService } from './schedules.service';
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { BoardChangedEvent, BoardDto, HmuxApi, TicketDto, TicketState } from '../api.service';
@@ -587,12 +588,20 @@ describe('BoardComponent schedules', () => {
     expect(menu(el)).not.toBeNull();
   });
 
-  it('closes the list for good when a refetch fails', async () => {
+  it('keeps the button and the open list when a refetch fails', async () => {
     const list = vi.fn(async () => triggers());
     const { fixture, el, fire } = await openList({ triggerList: list });
     list.mockRejectedValueOnce('gone');
     fire({ workspaceId: 'w1' });
     await fixture.whenStable();
+    fixture.detectChanges();
+    expect(button(el)).not.toBeNull();
+    expect(menu(el)).not.toBeNull();
+  });
+
+  it('closes the list for good when there is no data to show', async () => {
+    const { fixture, el, fire } = await openList({ triggerList: vi.fn(async () => triggers()) });
+    TestBed.inject(SchedulesService).data.set(null);
     fixture.detectChanges();
     expect(button(el)).toBeNull();
     fire({ workspaceId: 'w1' });

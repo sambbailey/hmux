@@ -1534,6 +1534,37 @@ describe('AppComponent', () => {
       form.remove();
     });
 
+    it('app_shortcuts_do_nothing_while_the_schedule_form_is_open', async () => {
+      setup(twoAgents);
+      const f = await render();
+      document.body.appendChild(f.nativeElement);
+      btn(f).click();
+      await settle(f);
+      const form = document.body.appendChild(document.createElement('hmx-schedule-dialog'));
+      const c = f.componentInstance as any;
+      const tabs = () => c.workspace().agents.length;
+      const before = { ws: c.workspace().id, tabs: tabs() };
+      const keys: KeyboardEventInit[] = [
+        { code: 'KeyK' }, { code: 'KeyB' }, { code: 'KeyG' }, { code: 'Comma' },
+        { code: 'Digit2', altKey: true }, { code: 'Digit2' }, { code: 'KeyT' }, { code: 'KeyW' },
+      ];
+      for (const key of keys) {
+        // Taken, so the window's own ⌘W does not get it either.
+        expect(press({ metaKey: true, ...key }).defaultPrevented).toBe(true);
+        await settle(f);
+      }
+      expect(board(f)).not.toBeNull();
+      expect(c.paletteOpen()).toBe(false);
+      expect(c.settingsOpen()).toBe(false);
+      expect({ ws: c.workspace().id, tabs: tabs() }).toEqual(before);
+      // Copy, paste and the rest are not app shortcuts.
+      expect(press({ metaKey: true, code: 'KeyV' }).defaultPrevented).toBe(false);
+      form.remove();
+      press({ metaKey: true, code: 'KeyB' });
+      await settle(f);
+      expect(board(f)).toBeNull();
+    });
+
     it('board_errors_show_as_a_toast', async () => {
       setup(twoAgents);
       const f = await render();

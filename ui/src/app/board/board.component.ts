@@ -210,7 +210,7 @@ export class BoardComponent implements OnInit {
   private readonly toasted = new Map<number, string>();
 
   constructor() {
-    // A failed refetch hides the button: don't let the list come back by itself later.
+    // No data hides the button: don't let the list come back by itself later.
     effect(() => {
       if (!this.schedules.data()) this.schedulesOpen.set(false);
     });

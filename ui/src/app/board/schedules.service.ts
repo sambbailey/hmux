@@ -1,17 +1,18 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { HmuxApi, TriggerDto, TriggersDto } from '../api.service';
+import { needsYou } from './schedule-text';
 
 /**
  * The open workspace's schedules, refetched when its board changes. `data` is
- * null while there is nothing to show: a remote with an older daemon has no
- * schedules, so a failed list is not reported.
+ * null until a first list works: a remote with an older daemon has no
+ * schedules, so a failed list is not reported. A later failure keeps the last one.
  */
 @Injectable({ providedIn: 'root' })
 export class SchedulesService {
   private readonly api = inject(HmuxApi);
   readonly data = signal<TriggersDto | null>(null);
   /** A schedule's last ticket needs the user, so its next run waits. */
-  readonly stuck = computed(() => this.data()?.triggers.some((t) => t.last?.result === 'needs_you') ?? false);
+  readonly stuck = computed(() => this.data()?.triggers.some((t) => !!t.last && needsYou(t.last.result)) ?? false);
   private ws: string | null = null;
   private seq = 0;
   private unlisten: Promise<() => void> | null = null;
@@ -39,13 +40,12 @@ export class SchedulesService {
     const ws = this.ws;
     if (!ws) return;
     const seq = ++this.seq;
-    let data: TriggersDto | null = null;
     try {
-      data = await this.api.triggerList(ws);
+      const data = await this.api.triggerList(ws);
+      if (seq === this.seq) this.data.set(data);
     } catch {
-      /* no schedules on this host: the board hides the button */
+      /* no schedules on this host (the board hides the button), or a dropped connection */
     }
-    if (seq === this.seq) this.data.set(data);
   }
 
   /** Switch a schedule on or off; a refusal goes to `open`'s `onError`. */

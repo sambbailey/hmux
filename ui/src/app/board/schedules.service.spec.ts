@@ -32,6 +32,22 @@ describe('SchedulesService', () => {
     expect(errors).toEqual([]);
   });
 
+  it('a failed refetch keeps the last list, a failed first load for a workspace does not', async () => {
+    const { api, svc } = setup();
+    await svc.open('w1');
+    api.triggerList.mockRejectedValue('connection lost');
+    await svc.refetch();
+    expect(svc.data()?.triggers.length).toBe(1);
+    await svc.open('w2');
+    expect(svc.data()).toBeNull();
+  });
+
+  it.each(['your_review', 'merge_failed'] as const)('is stuck on %s', async (result) => {
+    const { svc } = setup(triggers([trigger(1, { last: { ...LAST, result } })]));
+    await svc.open('w1');
+    expect(svc.stuck()).toBe(true);
+  });
+
   it('ignores a late reply for a workspace that is no longer open', async () => {
     const { api, svc } = setup();
     let late!: (d: TriggersDto) => void;

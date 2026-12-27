@@ -1916,6 +1916,11 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     const s = matchShortcut(e);
     if (!s) return;
+    // The schedule form holds typed text: no shortcut may cover it or leave it behind.
+    if (document.querySelector('hmx-schedule-dialog')) {
+      e.preventDefault();
+      return;
+    }
     if (s.kind === 'git') {
       e.preventDefault();
       this.toggleGit();

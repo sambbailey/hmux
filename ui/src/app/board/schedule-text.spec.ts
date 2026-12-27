@@ -76,4 +76,20 @@ describe('resultText', () => {
     expect(text({ result: 'review' })).toEqual({ text: 'T-93 in review', needsYou: false });
     expect(text({ result: 'waiting' })).toEqual({ text: 'T-93 waiting in Backlog', needsYou: false });
   });
+
+  it('flags a review that is yours, and a merge that failed', () => {
+    expect(text({ result: 'your_review' })).toEqual({ text: 'T-93 waits for your review, so the next run waits', needsYou: true });
+    expect(text({ result: 'merge_failed' })).toEqual({ text: 'T-93 didn’t merge, so the next run waits', needsYou: true });
+  });
+
+  it('says when a run was skipped behind a ticket that is not flagged', () => {
+    const skipped = (result: TriggerLastDto['result'], skippedMs = at(12, 27, 2)) =>
+      resultText({ ...trigger({ result }), skippedMs }, NOW, 'UTC')!.text;
+    expect(skipped('running')).toBe('T-93 running · skipped today 02:00');
+    expect(skipped('review')).toBe('T-93 in review · skipped today 02:00');
+    expect(skipped('waiting')).toBe('T-93 waiting in Backlog · skipped today 02:00');
+    expect(skipped('running', at(12, 20, 2))).toBe('T-93 running · skipped 20 Dec');
+    expect(skipped('needs_you')).toBe('T-93 needs you, so the next run waits');
+    expect(skipped('merged')).toBe('T-93 merged · today 12:00');
+  });
 });
