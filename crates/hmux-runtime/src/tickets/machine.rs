@@ -842,8 +842,13 @@ fn apply(
                 );
                 Ok("")
             } else if !conflict {
+                // The state stays Review, so nothing below alerts: the owner
+                // was not told either while it was reviewing and merging.
                 s.sub_status = None;
                 s.event("merge_error", json!({"error": error}));
+                if cfg.notify_on.contains(&TicketState::Review) {
+                    s.effects.push(Effect::Notify(TicketState::Review));
+                }
                 Ok("")
             } else if t.parent_id.is_some() {
                 // A sub-task's conflict is the lead's to resolve, a few times.
@@ -2867,6 +2872,46 @@ mod tests {
             .effects
             .iter()
             .any(|e| matches!(e, Effect::TellLead { .. })));
+    }
+
+    #[test]
+    fn failed_merge_left_for_the_owner_alerts_once() {
+        let fail = |t: &Ticket, c: &BoardConfig, conflict| {
+            let input = Input::MergeFailed {
+                error: "dirty".into(),
+                conflict,
+            };
+            step(t, None, c, input).unwrap().effects
+        };
+        let alerts = |effects: Vec<Effect>| -> Vec<Effect> {
+            effects
+                .into_iter()
+                .filter(|e| matches!(e, Effect::Notify(_)))
+                .collect()
+        };
+        let flat = sub(TicketState::Review, SUB_MERGING);
+        assert_eq!(
+            alerts(fail(&flat, &cfg(), false)),
+            vec![Effect::Notify(TicketState::Review)]
+        );
+        let quiet = BoardConfig {
+            notify_on: vec![TicketState::Blocked],
+            ..cfg()
+        };
+        assert!(alerts(fail(&flat, &quiet, false)).is_empty());
+        // A sub-task's failed merge is the lead's to fix.
+        let child = subtask(TicketState::Review, Some(SUB_MERGING));
+        assert!(alerts(fail(&child, &cfg(), false)).is_empty());
+        // A conflict goes back to the agent, or blocks with its own alert.
+        assert!(alerts(fail(&flat, &cfg(), true)).is_empty());
+        let no_rebase = BoardConfig {
+            auto_rebase_on_behind: false,
+            ..cfg()
+        };
+        assert_eq!(
+            alerts(fail(&flat, &no_rebase, true)),
+            vec![Effect::Notify(TicketState::Blocked)]
+        );
     }
 
     #[test]

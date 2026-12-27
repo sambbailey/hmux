@@ -1194,7 +1194,8 @@ pub struct TriggerDto {
 pub struct TriggerLastDto {
     pub ticket_id: u32,
     pub label: String,
-    /// `waiting`, `running`, `needs_you`, `review`, `merged` or `nothing_to_do`.
+    /// `waiting`, `running`, `needs_you`, `review` (in flight), `your_review`,
+    /// `merge_failed`, `merged` or `nothing_to_do`.
     pub result: String,
     /// When the ticket last changed.
     pub ms: u64,
@@ -1212,7 +1213,12 @@ fn trigger_last(db: &Db, project: &str, id: u32) -> Result<Option<TriggerLastDto
         TicketState::Backlog => "waiting",
         TicketState::InProgress => "running",
         TicketState::Blocked => "needs_you",
-        TicketState::Review => "review",
+        // Reviewing, merging or waiting to merge by itself.
+        TicketState::Review if t.sub_status.is_some() => "review",
+        TicketState::Review => match last_merge_error(&db.events(project, id)?) {
+            Some(_) => "merge_failed",
+            None => "your_review",
+        },
         TicketState::Done => {
             let ended = db.last_run(project, id)?.and_then(|r| r.outcome);
             if ended.as_deref() == Some("nothing_to_do") {
@@ -1256,7 +1262,14 @@ fn trigger_dto(db: &Db, t: Trigger) -> Result<TriggerDto> {
 }
 
 pub fn trigger_list(eng: &TicketEngine, project: &str) -> Result<TriggersDto> {
-    let time_zone = eng.host().time_zone().iana_name().map(String::from);
+    let tz = eng.host().time_zone();
+    // A zone that cannot be read behaves as UTC. Any other nameless zone has
+    // offsets of its own, which the UI cannot be told.
+    let time_zone = if tz.is_unknown() {
+        Some("UTC".into())
+    } else {
+        tz.iana_name().map(String::from)
+    };
     eng.with_db(|db| {
         let cfg = config::load(db, project)?;
         let triggers = db

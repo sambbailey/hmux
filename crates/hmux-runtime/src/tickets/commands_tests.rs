@@ -2343,7 +2343,7 @@ fn trigger_list_reports_each_result() {
         ("backlog", "waiting"),
         ("in_progress", "running"),
         ("blocked", "needs_you"),
-        ("review", "review"),
+        ("review", "your_review"),
         ("done", "merged"),
         ("done", "nothing_to_do"),
     ];
@@ -2384,6 +2384,35 @@ fn trigger_list_reports_each_result() {
             })
         );
     }
+}
+
+#[test]
+fn a_review_is_the_owners_only_with_nothing_in_flight() {
+    let (eng, _wt) = engine(None);
+    let (_, ticket) = ran(&eng, P);
+    let result = |sub: &str| {
+        eng.with_db(|db| {
+            db.exec(&format!(
+                "UPDATE tickets SET state = 'review', sub_status = {sub} WHERE id = {ticket}"
+            ))
+        });
+        let mut list = trigger_list(&eng, P).unwrap();
+        list.triggers.remove(0).last.unwrap().result
+    };
+    let event = |kind: &str| {
+        eng.with_db(|db| db.add_event(P, ticket, kind, &json!({"error": "dirty"}), 3))
+            .unwrap();
+    };
+    for sub in ["'reviewing'", "'merging'", "'waiting for main checkout'"] {
+        assert_eq!(result(sub), "review", "{sub}");
+    }
+    assert_eq!(result("NULL"), "your_review");
+    event("merge_error");
+    assert_eq!(result("NULL"), "merge_failed");
+    // Approved again: in flight, then the new failure or nothing.
+    event("approve");
+    assert_eq!(result("'merging'"), "review");
+    assert_eq!(result("NULL"), "your_review");
 }
 
 #[test]

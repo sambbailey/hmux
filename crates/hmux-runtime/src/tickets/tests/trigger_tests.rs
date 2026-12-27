@@ -3,6 +3,7 @@
 use jiff::{civil::date, tz::TimeZone};
 
 use super::*;
+use crate::tickets::commands::trigger_list;
 use crate::tickets::trigger::{Schedule, Trigger, TriggerInput};
 
 const HOUR: u64 = 60 * 60 * 1000;
@@ -298,4 +299,65 @@ fn delete_keeps_the_tickets() {
     assert!(e.eng.with_db(|db| db.triggers(P)).unwrap().is_empty());
     assert_eq!(tickets(&e).len(), 1);
     assert!(e.eng.trigger_delete(P, tr.id).is_err());
+}
+
+#[test]
+fn failed_auto_merge_alerts_once_and_shows_why_the_next_run_waits() {
+    let Some(e) = board(json!({"reviewer_enabled": true, "reviewer_auto_merge": true})) else {
+        return;
+    };
+    let tr = add(&e, hours(6));
+    tick_at(&e, utc(27, 16));
+    to_review(&e, 1, "b.txt", "b\n");
+    assert_eq!(state(&e, 1).sub_status.as_deref(), Some("reviewing"));
+    // Uncommitted work in the base checkout overlaps the ticket's: the merge
+    // waits for it, then gives up.
+    std::fs::write(e.repo_path.join("b.txt"), "the owner's\n").unwrap();
+    let pass = Input::ReviewPass {
+        summary: "good".into(),
+    };
+    e.eng.input(P, 1, pass).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    assert!(has_event(&e, 1, "merge_error"));
+    tick_at(&e, utc(27, 22));
+    assert_eq!(tickets(&e).len(), 1);
+    assert!(get(&e, tr.id).skipped_ms.is_some());
+    let list = trigger_list(&e.eng, P).unwrap();
+    assert_eq!(
+        list.triggers[0].last.as_ref().unwrap().result,
+        "merge_failed"
+    );
+    let alerts: Vec<HostCall> = e
+        .host
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, HostCall::Notify { .. } | HostCall::Alert { .. }))
+        .collect();
+    assert!(
+        matches!(
+            alerts[..],
+            [HostCall::Notify {
+                id: 1,
+                state: TicketState::Review,
+                ..
+            }]
+        ),
+        "{alerts:?}"
+    );
+}
+
+#[test]
+fn zone_without_a_name_is_utc_only_when_it_is() {
+    let Some(e) = board(json!({})) else { return };
+    let sent = |zone: TimeZone| {
+        *e.host.zone.lock().unwrap() = zone;
+        trigger_list(&e.eng, P).unwrap().time_zone
+    };
+    // jiff's stand-in when the host's zone cannot be read; it behaves as UTC.
+    assert_eq!(sent(TimeZone::unknown()).as_deref(), Some("UTC"));
+    assert_eq!(sent(TimeZone::fixed(jiff::tz::offset(2))), None);
+    let london = TimeZone::get("Europe/London").unwrap();
+    assert_eq!(sent(london).as_deref(), Some("Europe/London"));
 }
