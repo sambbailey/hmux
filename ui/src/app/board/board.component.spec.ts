@@ -628,6 +628,24 @@ describe('BoardComponent schedules', () => {
     expect(api.triggerList).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['a row', '.row .main', 'Edit schedule'],
+    ['the footer', '.foot', 'Add schedule'],
+  ])('%s opens the form over the board, and closing it returns focus to the button', async (_name, sel, title) => {
+    const { fixture, el } = await openList({ triggerList: vi.fn(async () => triggers([trigger(1)])), triggerPreview: vi.fn(async () => 0) });
+    el.querySelector<HTMLButtonElement>(`hmx-schedules-menu ${sel}`)!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(menu(el)).toBeNull();
+    expect(el.querySelector('hmx-schedule-dialog h2')!.textContent).toBe(title);
+    expect(el.classList).toContain('modal');
+    [...el.querySelectorAll<HTMLButtonElement>('hmx-schedule-dialog button')].find((b) => b.textContent!.trim() === 'Cancel')!.click();
+    fixture.detectChanges();
+    expect(el.querySelector('hmx-schedule-dialog')).toBeNull();
+    expect(el.classList).not.toContain('modal');
+    expect(document.activeElement).toBe(button(el));
+  });
+
   it('turns amber when a schedule is stuck', async () => {
     const { el } = await setup(board([]), { triggerList: vi.fn(async () => triggers([stuck])) });
     expect(button(el)!.classList).toContain('stuck');

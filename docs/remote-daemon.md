@@ -65,6 +65,12 @@ panel. A plain folder runs agents and terminals only (a server managing Podman o
 Docker, say). The workspace menu marks which is which. A folder's context menu offers
 **Enable Board (git init)…**, which asks first: hmux never runs `git init` on its own.
 
+## Schedules
+
+A remote workspace's schedules run on the server, in the server's time zone, and keep
+creating tickets while the app is disconnected. A time missed while the daemon was
+down makes one ticket when it is back.
+
 ## Signing in to Claude and Cursor on the server
 
 Sign in once, on the server, as the user the daemon runs as: run `claude` in a

@@ -1,9 +1,10 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { HmuxApi, TicketDto, TicketState } from '../api.service';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { HmuxApi, TicketDto, TicketState, TriggerDto } from '../api.service';
 import { WorkspaceStore } from '../workspace-store';
 import { isPlanning, plannerOf } from './planning';
 import { BoardService } from './board.service';
 import { TicketCardComponent, ticketDot, ticketLabel } from './ticket-card.component';
+import { ScheduleDialogComponent } from './schedule-dialog.component';
 import { SchedulesMenuComponent } from './schedules-menu.component';
 import { SchedulesService } from './schedules.service';
 
@@ -28,9 +29,9 @@ function errText(e: unknown): string {
  */
 @Component({
   selector: 'hmx-board',
-  imports: [TicketCardComponent, SchedulesMenuComponent],
+  imports: [TicketCardComponent, SchedulesMenuComponent, ScheduleDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { tabindex: '-1' },
+  host: { tabindex: '-1', '[class.modal]': 'form()' },
   template: `
     <header class="head">
       <h1 class="name">{{ workspaceName() }}</h1>
@@ -46,7 +47,7 @@ function errText(e: unknown): string {
       @if (board()?.isGit && schedules.data()) {
         <button #schedBtn type="button" class="hmx-pill sched" [class.open]="schedulesOpen()" [class.stuck]="schedules.stuck()" aria-haspopup="dialog" [attr.aria-expanded]="schedulesOpen()" (click)="toggleSchedules()"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Schedules</button>
         @if (schedulesOpen()) {
-          <hmx-schedules-menu [anchor]="schedBtn" (closed)="schedulesOpen.set(false); $event && schedBtn.focus()" />
+          <hmx-schedules-menu [anchor]="schedBtn" (edit)="openForm($event)" (add)="openForm(null)" (closed)="schedulesOpen.set(false); $event && schedBtn.focus()" />
         }
       }
       @if (board()?.isGit) {
@@ -116,10 +117,15 @@ function errText(e: unknown): string {
         <div class="loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Setting up board…</div>
       }
     </div>
+    @if (form(); as f) {
+      <hmx-schedule-dialog [workspaceId]="workspaceId()" [workspaceName]="workspaceName()" [trigger]="f.trigger" (closed)="closeForm()" />
+    }
   `,
   styles: `
     /* A page: it fills the main area (the panes stay mounted, inert, beneath it). */
     :host { outline: none; position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--pane-bg); }
+    /* The form's backdrop covers the title bar too. */
+    :host(.modal) { z-index: 100; }
     button { font: inherit; color: inherit; cursor: default; }
     .head { position: relative; flex: none; display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 8px 40px 0; box-sizing: border-box; flex-wrap: wrap; }
     /* The project name is already in the title bar's picker: keep it for screen readers only. */
@@ -189,6 +195,9 @@ export class BoardComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   protected readonly schedules = inject(SchedulesService);
   protected readonly schedulesOpen = signal(false);
+  /** The add / edit form, while open (`trigger` null adds one). */
+  protected readonly form = signal<{ trigger: TriggerDto | null } | null>(null);
+  private readonly schedulesButton = viewChild<ElementRef<HTMLButtonElement>>('schedBtn');
   private readonly store = inject(WorkspaceStore);
   /** Tickets Claude is planning right now (dashed Planning cards). */
   protected readonly planningIds = computed(() => {
@@ -303,6 +312,16 @@ export class BoardComponent implements OnInit {
     this.schedulesOpen.update((open) => !open);
     // Board settings changes don't always send board-changed.
     if (this.schedulesOpen()) void this.schedules.refetch();
+  }
+
+  protected openForm(trigger: TriggerDto | null): void {
+    this.schedulesOpen.set(false);
+    this.form.set({ trigger });
+  }
+
+  protected closeForm(): void {
+    this.form.set(null);
+    (this.schedulesButton()?.nativeElement ?? this.host.nativeElement).focus();
   }
 
   protected column(i: number): TicketDto[] {
