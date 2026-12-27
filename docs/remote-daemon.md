@@ -4,6 +4,9 @@
 24/7 on a server. The desktop app connects to it as a **Remote** and shows its
 workspaces, tabs and terminals next to your local ones.
 
+With the lid open, the desktop app keeps a Mac awake while its local agents work.
+Closing the lid still puts it to sleep: for that, run them on a server.
+
 ```
 your Mac (hmux app) ──ssh -L──▶ server: hmux-daemon (127.0.0.1:7777) ──▶ tmux ──▶ agents
 ```

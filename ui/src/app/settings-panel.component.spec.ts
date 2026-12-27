@@ -228,6 +228,16 @@ describe('SettingsPanelComponent', () => {
     expect(q('.preview').textContent).toBe('claude');
   });
 
+  it('keeps a hand-edited keepAwake when another setting is saved', async () => {
+    const { f, q, api, host } = setup();
+    host.settings.set({ ...DEFAULT_SETTINGS, keepAwake: false });
+    await settle(f);
+    await nav(f, 'Notifications');
+    q<HTMLButtonElement>('button[role=switch][aria-label="Show banners"]').click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, keepAwake: false, banners: false });
+  });
+
   it('toggles save immediately and show Saved', async () => {
     const { f, q, api, host } = setup();
     await settle(f);

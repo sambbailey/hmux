@@ -1341,6 +1341,13 @@ impl AcpRuntime {
         subs
     }
 
+    /// The lead sits in a wait for one of its subagents.
+    pub(super) fn waits_for_subagent(&self, lead: &str) -> bool {
+        lock(&self.0.subs.foreground)
+            .get(lead)
+            .is_some_and(|l| !l.is_empty())
+    }
+
     #[cfg(test)]
     pub(super) fn foreground_waits(&self, lead: &str) -> usize {
         lock(&self.0.subs.foreground).get(lead).map_or(0, Vec::len)

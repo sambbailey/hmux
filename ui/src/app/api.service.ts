@@ -448,6 +448,8 @@ export interface SettingsDto {
   contextWindow?: number | null;
   /** Claude tabs load your Claude Code settings, plugins, skills, hooks and CLAUDE.md, and start with its model, effort and mode. */
   useDefaultSettings?: boolean;
+  /** Off only when turned off in settings.json (no control here): sent back as it came. */
+  keepAwake?: boolean;
   /** UI theme; `system` follows macOS between `themeDark` and `themeLight`. */
   theme: ThemeId;
   /** The dark theme System uses (default `dark`). */
