@@ -1607,6 +1607,7 @@ mod tests {
             finished_ms: None,
             transcript: None,
             stale_done: false,
+            lead_moved_on: false,
             open_tools: 0,
         };
         let mut map = std::collections::HashMap::new();
