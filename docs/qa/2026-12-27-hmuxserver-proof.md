@@ -184,7 +184,8 @@ These are planned for stage 2. They are not failures.
   not work.
 - A remote's banner and in-app sounds do not work.
 - The server does not know about window focus or dark mode. Banners show even
-  with the agent in front. A theme change needs an app restart.
+  with the agent in front, and a finished agent keeps its green dot
+  after its tab is opened. A theme change needs an app restart.
 - The `hmux qa` driver does not work.
 - No `hmux` command link is set up, so agents in a fresh data folder have no
   `hmux` on their path.
@@ -197,18 +198,28 @@ These are planned for stage 2. They are not failures.
 
 | Check | Date and time | macOS | Commit | `status` before | `status` after | Result |
 |---|---|---|---|---|---|---|
-| 1 smapp | | | | | | |
-| 1 plist | | | | | | |
-| 2 | | | | | | |
-| 3 | | | | | | |
-| 4 | | | | | | |
-| 5 | | | | | | |
-| 6 | | | | | | |
-| a to g | | | | | | |
+| 1 smapp | 2026-12-27 22:55-22:57Z | 27.0 | 526ca5f | server 23186, tmux 23217, 6 agents | same pids, app gone | PASS. Tab worked after reopening |
+| 1 plist | 2026-12-27 22:57-22:59Z | 27.0 | 526ca5f | server 25831, tmux 25870, 6 agents | same pids, app gone | PASS. Force Quit seen in the system log |
+| 2 | 2026-12-27 23:02Z | 27.0 | 526ca5f | server 29679, tmux 29733 | same | PASS (smapp). No sign-in |
+| 3 | 2026-12-27 23:03-23:07Z | 27.0 | 526ca5f | server 29679, build one, `sleep` running | server 33335, build two, same tmux, agent and `sleep` | PASS (smapp). Server away for about 1 s, turn finished |
+| 4 | | | | | | Not run yet |
+| 5 | 2026-12-27 23:09Z | 27.0 | 526ca5f | | | PASS. The finished dot stayed green, see known gaps |
+| 6 | 2026-12-27 23:10Z | 27.0 | 526ca5f | | | PARTIAL. Banners arrive after about 10 s. Not tested: 10 minutes hidden, a permission ask, the Dock badge |
+| a | 2026-12-27 23:13Z | 27.0 | 526ca5f | server 39649 | server 39649 | PASS |
+| b | 2026-12-27 23:13Z | 27.0 | 526ca5f | server 39649 | no server | FAIL. macOS said Enabled with no job in launchd. Fixed in 0671db2 |
+| b again | 2026-12-27 23:17Z | 27.0 | 0671db2 | server 45238 | server 45439, same agents | PASS, also smapp to plist, and `remove` after either |
+| c | | | | | | Log only: one `banner posted` per finished turn |
+| d | 2026-12-27 23:13Z | 27.0 | 526ca5f | server 40576 | server 40576 | PASS. "another hmux is using ...", OK closes the app |
+| e | 2026-12-27 23:12Z | 27.0 | 526ca5f | | server up at once | The message was not seen, so not shown to clear |
+| f | | | | | | Not run yet |
+| g | 2026-12-27 23:12Z | 27.0 | 526ca5f | server 33335 | server 39245, same agents | PASS. Back in 0.5 s |
 
-Login Items name:
+Login Items name: "hmux QA" with its own icon (smapp). With plist the owner saw
+nothing new.
 
-Prompts seen (and the app name on each):
+Prompts seen (and the app name on each): one, for the Documents folder, when the
+workspace was opened. macOS logged it for `com.hmux.app.qa`. The agent did not
+cause another.
 
 ## Deciding
 
