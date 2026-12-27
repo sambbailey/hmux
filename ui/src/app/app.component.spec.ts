@@ -5781,14 +5781,26 @@ describe('sidebar groups', () => {
       f.destroy();
     });
 
-    it('label_hides_on_scroll_and_press', async () => {
+    it('label_follows_a_scroll_until_its_tab_is_out_of_view', async () => {
+      // Tabbing to a tab out of view scrolls it in: that scroll must not take its label away.
       const { f, nav, tab } = await hovered();
-      nav.querySelector('.tabs')!.dispatchEvent(new Event('scroll'));
-      f.detectChanges();
+      const list = nav.querySelector<HTMLElement>('.tabs')!;
+      list.getBoundingClientRect = () => ({ top: 50, bottom: 500 }) as DOMRect;
+      const scrollTo = (top: number) => {
+        tab.getBoundingClientRect = () => ({ top, bottom: top + 36, height: 36, right: 46 }) as DOMRect;
+        list.dispatchEvent(new Event('scroll'));
+        f.detectChanges();
+      };
+      scrollTo(200);
+      await settle(f);
+      expect(label(f)!.style.top).toBe('218px');
+      scrollTo(10);
       expect(label(f)).toBeNull();
-      over(tab);
-      f.detectChanges();
-      expect(label(f)).toBeTruthy();
+      f.destroy();
+    });
+
+    it('label_hides_on_press', async () => {
+      const { f, tab } = await hovered();
       tab.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 }));
       f.detectChanges();
       expect(label(f)).toBeNull();

@@ -396,7 +396,7 @@
           data-tauri-drag-region
           [class.fade-l]="stripScroll()?.atStart === false"
           [class.fade-r]="stripScroll()?.atEnd === false"
-          (scroll)="hovered.set(null); measureStrip()"
+          (scroll)="onStripScroll($event)"
           (wheel)="onStripWheel($event)"
         >
           <ng-template #tabTpl let-a let-i="i">

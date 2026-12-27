@@ -938,6 +938,18 @@ export class AppComponent implements OnInit, OnDestroy {
     if ((e.target as Element).matches(':focus-visible')) this.hoverTab(e, id);
   }
 
+  /** The label moves with its tab, until that is scrolled out of view. */
+  protected onStripScroll(e: Event): void {
+    const h = this.hovered();
+    if (h) {
+      const list = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      const tab = h.tab.getBoundingClientRect();
+      const middle = (tab.top + tab.bottom) / 2;
+      this.hovered.set(middle < list.top || middle > list.bottom ? null : { ...h });
+    }
+    this.measureStrip();
+  }
+
   /** What the collapsed sidebar says beside that tab; null when there is nothing to say or something else is in front. */
   protected readonly railLabel = computed<RailLabel | null>(() => {
     const h = this.hovered();

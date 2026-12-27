@@ -223,8 +223,8 @@ export function mockShell(cwd: string): string[] {
   ];
 }
 
-/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit) or `crowd` (leads with many subagents). */
-export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd';
+/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) or `terminals` (agents and terminals mixed). */
+export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals';
 
 /** The `limit` scenario: the Claude tab waits, and the limit lifts in 40 minutes. */
 const MOCK_LIMIT_S = Math.floor(Date.now() / 1000) + 2_400;
@@ -281,6 +281,26 @@ const CROWD: [string, Heat, string][] = [
   ['Review error copy', 'slow', 'Thinking'], ['Fix logout race', 'active', 'Edit logout.rs'], ['Scan for secrets', 'slow', 'Bash rg'], ['Doc the new flow', 'active', 'Write auth.md'],
 ];
 const MOCK_SILENT_MS: Record<Heat, number> = { active: 2_000, slow: 40_000, quiet: 360_000 };
+
+/** The `terminals` scenario: three agents and five terminals, opened in turns. */
+function terminalsState(): StateDto {
+  const shell = (id: string, name: string, status: AgentDto['status'] = 'idle'): AgentDto => ({ id, name, status, kind: 'shell' });
+  const agents: AgentDto[] = [
+    shell('t1', 'dev server'),
+    { id: 'c1', name: 'scheduled tickets', status: 'running', statusChangedMs: Date.now() - 252_000 },
+    { ...shell('t2', 'cargo test', 'stopped'), runName: 'cargo test' },
+    shell('t3', 'zsh'),
+    { id: 'c2', name: 'resize history', status: 'needs_you' },
+    shell('t4', 'tauri dev'),
+    { id: 'c3', name: 'qa notes', status: 'done' },
+    shell('t5', 'daemon logs'),
+  ];
+  return {
+    selectedWorkspaceId: 'w1',
+    workspaces: [MOCK_HOME(), { id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', agents, lastAgentId: 'c1', groups: [] }],
+  };
+}
+
 function crowdState(): StateDto {
   const subs = (n: number, heat: (i: number) => Heat) =>
     Array.from({ length: n }, (_, i): SubagentDto => {
@@ -312,6 +332,7 @@ function crowdState(): StateDto {
 
 function initialState(scenario: MockScenario): StateDto {
   if (scenario === 'crowd') return crowdState();
+  if (scenario === 'terminals') return terminalsState();
   if (scenario === 'new') return { workspaces: [], selectedWorkspaceId: null };
   if (scenario === 'empty') {
     return {
