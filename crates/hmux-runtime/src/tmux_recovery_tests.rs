@@ -170,6 +170,32 @@ fn a_server_is_dead_only_when_its_process_is_gone_too() {
     assert_eq!(classify(Some(id(1)), Some(id(2)), lives), hidden);
 }
 
+/// From the death of 2026-12-27 (B-13), shortened.
+#[test]
+fn the_postmortem_keeps_the_force_quit_that_took_the_server_down() {
+    let tmux = "2026-12-27 18:58:12.235 A  tmux[53608:47fec81] (libsystem_info.dylib) Retrieve User by ID\n";
+    let click = "2026-12-27 18:58:12.200 Df Dock[71324:5a259b5] [com.apple.dock:tile] Calling force quit asn=(0x0 0x7047040)";
+    let list = format!(
+        "2026-12-27 18:58:12.223 Db Dock[71324:5a259b5] [com.apple.launchservices:quitsupport] _LSForceQuitApplication: asn=0x0-0x7047040 \"Google Chrome\" (62652), coalition pids to consider killing:[{}, 53608].",
+        ", 18423".repeat(80)
+    );
+    let kill = "2026-12-27 18:58:12.231 Db Dock[71324:5a259b5] [com.apple.launchservices:quitsupport] killPID: pid=53608/<private> hard=NO succeeded";
+    let out = format!(
+        "Timestamp               Ty Process[PID:TID]\n{click}\n{list}\n{kill}\n{}",
+        tmux.repeat(100)
+    );
+    let kept = postmortem_lines(&out);
+    assert_eq!(kept[..3], [click.to_string(), list, kill.to_string()]);
+    assert_eq!(kept.len(), 33, "tmux's own chatter is capped");
+    assert!(postmortem_lines("").is_empty());
+}
+
+#[test]
+fn the_postmortem_asks_for_the_signal_to_this_server() {
+    assert!(postmortem_predicate(Some(53608)).contains(r#""killPID: pid=53608/""#));
+    assert!(!postmortem_predicate(None).contains("killPID"));
+}
+
 #[test]
 fn the_third_death_within_an_hour_stops_the_revival() {
     let mut deaths = vec![];

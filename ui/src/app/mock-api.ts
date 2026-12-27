@@ -726,6 +726,10 @@ export class MockHmuxApi implements Api {
     this.emit('workspaces-changed', {});
     return structuredClone(ws);
   }
+  async setFavorite(workspaceId: string, favorite: boolean): Promise<void> {
+    this.workspace(workspaceId).favorite = favorite;
+    this.emit('workspaces-changed', {});
+  }
   async reorderWorkspaces(ids: string[]): Promise<void> {
     const byId = new Map(this.state.workspaces.map((w) => [w.id, w]));
     if (ids.length !== byId.size || !ids.every((id) => byId.has(id))) {

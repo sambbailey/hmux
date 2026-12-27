@@ -111,6 +111,7 @@ rpc_commands! {
     create_workspace(CreateWorkspaceArgs) => create_workspace;
     rename_workspace(RenameWorkspaceArgs) => rename_workspace;
     trust_workspace(WorkspaceIdArgs) => trust_workspace;
+    set_favorite(SetFavoriteArgs) => set_favorite;
     reorder_workspaces(ReorderWorkspacesArgs) => reorder_workspaces;
     set_groups(SetGroupsArgs) => set_groups;
     remove_workspace(WorkspaceIdArgs) => remove_workspace;

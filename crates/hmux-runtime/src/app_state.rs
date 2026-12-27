@@ -709,6 +709,24 @@ impl CoreState {
         Ok(())
     }
 
+    /// Add to or take out of the favorites, persist and emit
+    /// `workspaces-changed`.
+    pub fn set_favorite(
+        &self,
+        workspace_id: &str,
+        favorite: bool,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<()> {
+        {
+            let mut store = lock(&self.store);
+            store.set_favorite(&WorkspaceId(workspace_id.to_string()), favorite)?;
+            store.save()?;
+        }
+        eventlog::log(format!("workspace favorite={favorite} {workspace_id}"));
+        sink.workspaces_changed();
+        Ok(())
+    }
+
     /// Reorder to `ids` (a permutation of all workspace ids), persist and
     /// emit `workspaces-changed`.
     pub fn reorder_workspaces(
@@ -3270,6 +3288,16 @@ mod tests {
                 .reorder_workspaces(std::slice::from_ref(&w2.0), &mut sink)
                 .is_err());
             assert_eq!(sink.0, vec![Ev::WorkspacesChanged, Ev::WorkspacesChanged]);
+        }
+
+        #[test]
+        fn set_favorite_persists_and_emits() {
+            let f = fx();
+            let mut sink = RecSink::default();
+            f.state.set_favorite(&f.ws.0, true, &mut sink).unwrap();
+            assert!(reload(&f).workspace(&f.ws).unwrap().favorite);
+            assert!(f.state.set_favorite("wnope00", true, &mut sink).is_err());
+            assert_eq!(sink.0, vec![Ev::WorkspacesChanged]);
         }
 
         #[test]

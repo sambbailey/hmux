@@ -325,6 +325,8 @@ export interface WorkspaceDto {
   /** False: the owner has not trusted the folder, so hmux runs no git there and the board and
    *  git are off. Absent (an older remote): trusted. */
   trusted?: boolean;
+  /** Kept at the top of the workspace menu. */
+  favorite?: boolean;
 }
 export interface FsEntryDto {
   name: string;
@@ -969,6 +971,9 @@ export class HmuxApi {
   /** Trust the workspace's folder: turns on git, the board and the project's own Claude settings. */
   trustWorkspace(workspaceId: string): Promise<WorkspaceDto> {
     return this.t.call<WorkspaceDto>('trust_workspace', { workspaceId });
+  }
+  setFavorite(workspaceId: string, favorite: boolean): Promise<void> {
+    return this.t.call('set_favorite', { workspaceId, favorite });
   }
   reorderWorkspaces(ids: string[]): Promise<void> {
     return this.t.call('reorder_workspaces', { ids });

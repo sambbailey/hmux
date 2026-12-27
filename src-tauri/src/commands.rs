@@ -618,6 +618,18 @@ pub fn trust_workspace(app: AppHandle, workspace_id: String) -> CmdResult<Worksp
     api::trust_workspace(&TauriHost(app), api::WorkspaceIdArgs { workspace_id })
 }
 
+/// Add a workspace to the favorites or take it out.
+#[tauri::command]
+pub fn set_favorite(app: AppHandle, workspace_id: String, favorite: bool) -> CmdResult<()> {
+    api::set_favorite(
+        &TauriHost(app),
+        api::SetFavoriteArgs {
+            workspace_id,
+            favorite,
+        },
+    )
+}
+
 /// Reorder the rail; `ids` must be a permutation of all workspace ids.
 /// Emits `workspaces-changed`.
 #[tauri::command]

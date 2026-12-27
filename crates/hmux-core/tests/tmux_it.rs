@@ -104,6 +104,57 @@ fn an_agent_cannot_kill_the_server_and_the_attempt_is_logged() {
     }
 }
 
+/// zsh clears from the top-left corner when it draws its prompt again after a
+/// resize. tmux would keep each of those screens as history.
+#[test]
+fn a_redrawn_prompt_leaves_no_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let paths = hmux_core::paths::Paths::at(&data);
+    paths.ensure().unwrap();
+    // One server from hmux's config, one started by an older hmux.
+    let old_conf = dir.path().join("old.conf");
+    std::fs::write(&old_conf, "").unwrap();
+    for (kind, conf) in [("new", paths.tmux_conf.clone()), ("old", old_conf)] {
+        let name = format!(
+            "hmux-test-clear-{kind}-{}-{}",
+            std::process::id(),
+            rand_hex()
+        );
+        let g = Guard {
+            tmux: Tmux::new(&name, conf).unwrap(),
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let script = "read x; printf 'prompt\\033[H\\033[JDONE'; sleep 60";
+        g.tmux
+            .new_session(&spec("hmx-w1-a1", &["/bin/sh", "-c", script], vec![]))
+            .unwrap();
+        if kind == "old" {
+            g.tmux.guard(&paths.event_log).unwrap();
+        }
+        let raw = |args: &[&str]| g.tmux.raw(args).unwrap();
+        raw(&["send-keys", "-t", "hmx-w1-a1", "Enter"]);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !raw(&["capture-pane", "-p", "-t", "hmx-w1-a1"]).contains("DONE")
+            && std::time::Instant::now() < end
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(
+            raw(&[
+                "display-message",
+                "-p",
+                "-t",
+                "hmx-w1-a1",
+                "#{history_size}"
+            ])
+            .trim(),
+            "0",
+            "{kind}"
+        );
+    }
+}
+
 #[test]
 fn create_list_kill() {
     let g = setup();

@@ -93,6 +93,8 @@ pub struct WorkspaceDto {
     /// The owner trusts the folder. Until then hmux runs no git here, so the
     /// board and the git panel are off.
     pub trusted: bool,
+    /// Kept at the top of the workspace menu.
+    pub favorite: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -213,6 +215,7 @@ impl WorkspaceDto {
             is_home: store.is_home(w),
             is_repo: is_repo(&w.path),
             trusted: hmux_core::trust::workspace_trusted(w),
+            favorite: w.favorite,
             id: w.id.0.clone(),
             name: w.name.clone(),
             path: w.path.to_string_lossy().into_owned(),

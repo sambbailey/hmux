@@ -144,6 +144,7 @@ pub fn spawn(
         retry_at: Instant::now() + RETRY,
         paused: None,
         fits: true,
+        window: format!("{cols}x{rows}"),
         collecting: None,
         history: None,
         screen: Vec::new(),
@@ -286,6 +287,8 @@ struct Driver<D, B> {
     paused: Option<String>,
     /// The window has this viewer's size (another viewer may have set its own).
     fits: bool,
+    /// The window's size when the layout was last looked at, as `80x24`.
+    window: String,
     collecting: Option<(Question, u64, Vec<Reply>)>,
     /// Lines of history at the last capture.
     history: Option<i64>,
@@ -353,7 +356,7 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
                 Question::Layout,
                 "",
                 "display-message -p -t '{}' '#{pane_id} #{window_panes} #{window_zoomed_flag} \
-                 #{window_width}x#{window_height} {size}'",
+                 #{window_width}x#{window_height} {size} #{alternate_on}'",
             ),
             Event::PaneDied => self.ask_snapshot(""),
             Event::Exit => {}
@@ -541,7 +544,10 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
         let line = String::from_utf8_lossy(line).into_owned();
         let mut w = line.split(' ');
         let (pane, panes, zoomed) = (w.next().unwrap_or(""), w.next(), w.next());
-        let fits = w.next() == w.next();
+        let window = w.next().unwrap_or("").to_string();
+        let fits = w.next() == Some(window.as_str());
+        let full_screen = w.next() == Some("1");
+        let resized = std::mem::replace(&mut self.window, window.clone()) != window;
         let fitted = std::mem::replace(&mut self.fits, fits);
         if self.pane().is_some_and(|p| p != pane) {
             self.zoom_tried = false;
@@ -551,8 +557,13 @@ impl<D: FnMut(&[u8]), B: Fn() -> usize> Driver<D, B> {
         } else if zoomed == Some("1") {
             self.zoom_tried = false;
         }
-        if fits && !fitted && self.state != State::Waiting {
-            // What came meanwhile was laid out for another viewer's size.
+        // What came while it did not fit was laid out for another viewer's size.
+        // And a resize moves lines between tmux's history and its screen in ways
+        // xterm does not follow; a full-screen program has none and redraws itself.
+        if fits
+            && self.state != State::Waiting
+            && (!fitted || (resized && self.state == State::Live && !full_screen))
+        {
             self.ask_snapshot("");
         }
     }
