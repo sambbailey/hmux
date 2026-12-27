@@ -1,8 +1,9 @@
 //! The daemon's [`Host`]: no window, events go to the connected clients.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use hmux_runtime::app_state::AppState;
+use hmux_runtime::hooks_runtime::AppSink;
 use hmux_runtime::host::Host;
 use hmux_runtime::notify::{banner_payload, Banner, Notifier, REMOTE_BANNER_EVENT};
 use hmux_runtime::tickets::engine::TicketEngine;
@@ -11,6 +12,17 @@ use serde_json::Value;
 
 use crate::hub::Hub;
 
+/// Which connection last told us what the user sees: only its end takes that
+/// back. Held while a report is applied; nothing that holds a core lock may
+/// take it.
+#[derive(Default)]
+struct Reporters {
+    /// Sent `app_active`.
+    active: Option<u64>,
+    /// Sent the agent in front or the overlay.
+    view: Option<u64>,
+}
+
 #[derive(Clone)]
 pub struct DaemonHost {
     state: Arc<AppState>,
@@ -18,6 +30,7 @@ pub struct DaemonHost {
     /// Set once the board opens; the engine itself needs this host.
     engine: Arc<OnceLock<TicketEngine>>,
     hub: Arc<Hub>,
+    reporters: Arc<Mutex<Reporters>>,
 }
 
 impl DaemonHost {
@@ -32,6 +45,7 @@ impl DaemonHost {
             poller,
             engine: Arc::new(OnceLock::new()),
             hub,
+            reporters: Arc::default(),
         }
     }
 
@@ -41,6 +55,41 @@ impl DaemonHost {
 
     pub fn hub(&self) -> &Arc<Hub> {
         &self.hub
+    }
+
+    fn reporters(&self) -> MutexGuard<'_, Reporters> {
+        self.reporters.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Connection `conn` says whether the app's window is active.
+    pub fn report_active(&self, conn: u64, active: bool) {
+        let mut r = self.reporters();
+        r.active = Some(conn);
+        self.state
+            .set_app_active(active, &mut AppSink(self.clone()));
+    }
+
+    /// Run `f`, which applies what `conn` says is on screen.
+    pub fn report_view<R>(&self, conn: u64, f: impl FnOnce() -> R) -> R {
+        let mut r = self.reporters();
+        r.view = Some(conn);
+        f()
+    }
+
+    /// Take back what `conn` was the last to report.
+    pub fn connection_ended(&self, conn: u64) {
+        let mut r = self.reporters();
+        let mut sink = AppSink(self.clone());
+        if r.active == Some(conn) {
+            r.active = None;
+            self.state.set_app_active(false, &mut sink);
+        }
+        if r.view == Some(conn) {
+            r.view = None;
+            // The agent first: uncovering it would mark it as looked at.
+            self.state.set_focused_agent(None, &mut sink);
+            self.state.set_overlay_open(false, &mut sink);
+        }
     }
 }
 

@@ -191,6 +191,7 @@ fn connection(
     for (_, (agent_id, gen)) in ptys.drain() {
         let _ = api::detach_pane(&host, api::DetachPaneArgs { agent_id, gen });
     }
+    host.connection_ended(conn);
     result
 }
 
@@ -315,6 +316,15 @@ fn act(
 ) {
     match f {
         ClientFrame::Hello { .. } => {}
+        // What is on screen is taken in the order it was said, on this thread.
+        ClientFrame::Call { id, method, args }
+            if matches!(method.as_str(), "set_focused_agent" | "set_overlay_open") =>
+        {
+            let frame =
+                host.report_view(conn, || guarded(id, || api::dispatch(host, &method, args)));
+            out.push(Out::Frame(frame));
+        }
+        ClientFrame::AppActive { active } => host.report_active(conn, active),
         ClientFrame::Call { id, method, args } => {
             let (host, out) = (host.clone(), out.clone());
             // A call may take long (git, a login): never hold up the socket.

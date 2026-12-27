@@ -269,10 +269,14 @@ const TIMES: Times = Times {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LinkEvent {
-    Up { version: String },
+    Up {
+        version: String,
+    },
     Down,
     Banner(Banner),
     NeedsYou(usize),
+    /// A toast that wants the alert sound: the server has no speakers.
+    Sound,
 }
 
 /// Where the daemon keeps its token.
@@ -307,6 +311,8 @@ struct Shared {
     stop: AtomicBool,
     /// The token the server welcomed; None while there is no connection.
     token: Mutex<Option<String>>,
+    /// Whether the window is visible and focused.
+    active: AtomicBool,
 }
 
 /// The connection to the server, kept up from a thread of its own until this
@@ -339,6 +345,11 @@ impl Link {
     /// The token of the connection that is up now.
     pub fn token(&self) -> Option<String> {
         lock(&self.0.token).clone()
+    }
+
+    /// Passed to the server, now and on every new connection.
+    pub fn set_active(&self, active: bool) {
+        self.0.active.store(active, SeqCst);
     }
 }
 
@@ -418,6 +429,8 @@ fn session(
     )?;
 
     let mut up = false;
+    // What this connection was last told.
+    let mut told: Option<bool> = None;
     let (mut heard, mut pinged) = (Instant::now(), Instant::now());
     let mut want_state = false;
     let mut asked: Option<Instant> = None;
@@ -432,6 +445,11 @@ fn session(
             ws.send(Message::Ping(Default::default()))
                 .map_err(|e| format!("ping: {e}"))?;
             pinged = Instant::now();
+        }
+        let active = shared.active.load(SeqCst);
+        if up && told != Some(active) {
+            send(&mut ws, json!({ "type": "app_active", "active": active }))?;
+            told = Some(active);
         }
         if want_state && asked.is_none_or(|t| t.elapsed() >= REFETCH_EVERY) {
             last_id += 1;
@@ -494,6 +512,10 @@ fn session(
                     if let Some(b) = banner(&frame["data"]) {
                         on(LinkEvent::Banner(b));
                     }
+                } else if event == "agent-toast" {
+                    if frame["data"]["sound"] == true {
+                        on(LinkEvent::Sound);
+                    }
                 } else if REFETCH_ON.contains(&event) {
                     want_state = true;
                 }
@@ -530,6 +552,10 @@ impl Client {
             log,
             install_error: Mutex::new(None),
         }
+    }
+
+    pub fn set_active(&self, active: bool) {
+        self.link.set_active(active);
     }
 
     pub fn install_failed(&self, why: String) {
@@ -597,6 +623,8 @@ mod tests {
         push: Mutex<Vec<Value>>,
         subscribed: AtomicBool,
         calls: Mutex<Vec<Instant>>,
+        /// Every frame after the handshake.
+        received: Mutex<Vec<ClientFrame>>,
     }
 
     impl std::ops::Deref for Server {
@@ -691,7 +719,11 @@ mod tests {
                 }
                 Err(_) => break,
             };
-            match session.on_frame(serde_json::from_str(&text).unwrap()) {
+            let outcome = session.on_frame(serde_json::from_str(&text).unwrap());
+            if let Outcome::Proceed(f) = &outcome {
+                c.received.lock().unwrap().push(f.clone());
+            }
+            match outcome {
                 Outcome::Reply(f) => reply(&mut ws, &f),
                 Outcome::Close(f) => {
                     reply(&mut ws, &f);
@@ -714,6 +746,7 @@ mod tests {
                     };
                     reply(&mut ws, &answer);
                 }
+                Outcome::Proceed(ClientFrame::AppActive { .. }) => {}
                 Outcome::Proceed(f) => panic!("unexpected {f:?}"),
             }
         }
@@ -890,6 +923,58 @@ mod tests {
         let (_dir, file) = token_file("\n");
         let (_link, rx) = link(FAST, s.port, &file);
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    /// The `app_active` values the stand-in has been sent.
+    fn reported(s: &Server) -> Vec<bool> {
+        let frames = s.received.lock().unwrap();
+        let active = |f: &ClientFrame| match f {
+            ClientFrame::AppActive { active } => Some(*active),
+            _ => None,
+        };
+        frames.iter().filter_map(active).collect()
+    }
+
+    fn reports(s: &Server, want: &[bool], within: Duration) {
+        let end = Instant::now() + within;
+        while reported(s) != want {
+            assert!(Instant::now() < end, "{:?}, not {want:?}", reported(s));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn tells_the_server_whether_the_window_is_active() {
+        let s = Server::start(0, "tok");
+        let (_dir, file) = token_file("tok");
+        let (link, rx) = link(FAST, s.port, &file);
+        assert_eq!(next(&rx), up());
+        reports(&s, &[false], Duration::from_secs(3));
+        link.set_active(true);
+        reports(&s, &[false, true], Duration::from_millis(500));
+        link.set_active(true);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(reported(&s), [false, true]);
+
+        let port = s.port;
+        drop(s);
+        assert_eq!(next(&rx), LinkEvent::Down);
+        let s = Server::start(port, "tok");
+        assert_eq!(next(&rx), up());
+        reports(&s, &[true], Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_toast_with_a_sound_becomes_a_sound() {
+        let s = Server::start(0, "tok");
+        let (_dir, file) = token_file("tok");
+        let (_link, rx) = link(TIMES, s.port, &file);
+        assert_eq!(next(&rx), up());
+        s.event("agent-toast", json!({ "sound": false }));
+        s.event("agent-toast", json!({ "sound": true }));
+        assert_eq!(next(&rx), LinkEvent::Sound);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(rx.try_iter().all(|e| e != LinkEvent::Sound));
     }
 
     #[test]

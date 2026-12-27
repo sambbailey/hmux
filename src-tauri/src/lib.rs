@@ -146,6 +146,9 @@ fn startup_client(
         std::env::var("HMUX_TMUX_SOCKET").ok(),
     );
     let (handle, banners) = (app.handle().clone(), notifier.clone());
+    // The sound picked in Settings, which the server may have changed.
+    let settings = paths.settings.clone();
+    let use_picked_sound = move || notify::set_alert_sound(&Settings::load(&settings).alert_sound);
     let link = Link::start(
         spec.port,
         server_link::token_file_in(&data_dir),
@@ -157,10 +160,13 @@ fn startup_client(
             }
             LinkEvent::NeedsYou(count) => lifecycle::set_server_count(&handle, count),
             LinkEvent::Banner(banner) => objc2::rc::autoreleasepool(|_| {
-                // The sound picked in Settings, which the server may have changed.
-                notify::set_alert_sound(&Settings::load(&paths.settings).alert_sound);
+                use_picked_sound();
                 banners.notify(banner);
             }),
+            LinkEvent::Sound => {
+                use_picked_sound();
+                notify::play_alert_sound();
+            }
         },
     );
     // The bundled plist cannot name a log file; the server's own is all there is.
@@ -170,6 +176,15 @@ fn startup_client(
     };
     let client = Arc::new(Client::new(link, spec.port, log));
     app.manage(client.clone());
+    // No focus event comes when the window is already active at launch. Not the
+    // link's thread: asking waits for the main thread.
+    let (handle, watcher) = (app.handle().clone(), client.clone());
+    std::thread::Builder::new()
+        .name("hmux-window-active".into())
+        .spawn(move || loop {
+            watcher.set_active(lifecycle::window_active(&handle));
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        })?;
     std::thread::Builder::new()
         .name("hmux-server-install".into())
         .spawn(
@@ -445,6 +460,10 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         let app = window.app_handle();
         if let Some(state) = app.try_state::<AppState>() {
             state.set_app_active(*focused, &mut AppSink(TauriHost(app.clone())));
+        }
+        #[cfg(all(target_os = "macos", feature = "qa"))]
+        if let Some(client) = app.try_state::<Arc<server_link::Client>>() {
+            client.set_active(*focused);
         }
     }
 }

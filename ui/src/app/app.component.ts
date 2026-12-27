@@ -40,6 +40,7 @@ import { formatWhen } from './usage';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { PaneAction, PaneActions } from './pane-actions.service';
+import { repeatPaneFocus } from './pane-focus';
 import { closeTargets, rangeIds, toggled } from './tab-select';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { applyOrder, movable, movedBy } from './workspace-order';
@@ -252,6 +253,10 @@ export class AppComponent implements OnInit, OnDestroy {
     return ws ? this.ticketTabs.tabs(ws) : [];
   });
   readonly boardOpen = this.boardSvc.visible;
+  /** The board, Settings or a full view covers the tabs. */
+  private readonly covered = computed(
+    () => this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null,
+  );
   /** ⌘K command palette, also a modal over the pane. */
   readonly paletteOpen = signal(false);
   /** ⌘K → New ticket: the palette shows the New ticket capture instead of its list. */
@@ -481,7 +486,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Tell the backend when the board or Settings covers the tabs, so a
     // pane under it still gets its toasts and banners.
     effect(() => {
-      const open = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null;
+      const open = this.covered();
       untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
     });
     // Looking at a tab or an open ticket reads its notifications (they stay in the center).
@@ -650,7 +655,12 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onAcpSubagents((e) => void this.refreshSubs(e.agentId)),
       this.api.onWorkspacesChanged(() => void this.refetch()),
       // A remote came up, went away or reconnected: events may have been missed.
-      this.api.onResync(() => void this.refetch()),
+      this.api.onResync(() => {
+        // The backend may be new: say what is on screen, the cover first.
+        this.api.setOverlayOpen(this.covered()).catch(() => {});
+        repeatPaneFocus(this.api);
+        void this.refetch();
+      }),
       // A remote's alert: its machine has no screen, so this one shows the banner.
       this.api.onRemoteBanner((b) => void this.api.showBanner(b).catch(() => {})),
       this.api.onFileDrop((e) => this.onFileDrop(e)),

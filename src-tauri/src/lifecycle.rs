@@ -47,6 +47,13 @@ pub fn show_main(app: &AppHandle) {
     }
 }
 
+/// Whether the main window is visible and focused. Off the main thread this
+/// waits for it.
+pub fn window_active(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
+}
+
 /// Second launch (single-instance callback): bring the existing window
 /// forward unless the new launch asked for `--background`.
 pub fn on_second_instance(app: &AppHandle, args: Vec<String>, _cwd: String) {

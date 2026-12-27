@@ -53,6 +53,10 @@ pub enum ClientFrame {
     PtyClose {
         id: u32,
     },
+    /// The app's window is visible and focused, or not. No reply.
+    AppActive {
+        active: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

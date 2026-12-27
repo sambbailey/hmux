@@ -21,6 +21,7 @@ import { TicketTabsService } from './board/ticket-tabs.service';
 import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
 import { WorkspaceStore } from './workspace-store';
 import { GitViewService } from './git/git-view.service';
+import { claimPaneFocus } from './pane-focus';
 
 // The notification center persists to localStorage; start each test empty.
 // The app template lazy-loads some views with @defer, which leaves AppComponent
@@ -3893,6 +3894,20 @@ describe('AppComponent', () => {
       h['resync']({});
       await settle(f);
       expect(getState.mock.calls.length).toBe(before + 1);
+    });
+
+    it('a_resync_repeats_what_is_on_screen', async () => {
+      const h = setup(three, {});
+      const f = await render();
+      f.componentInstance.boardOpen.set(true);
+      await settle(f);
+      claimPaneFocus(h.api, 'a1');
+      h.api.setOverlayOpen.mockClear();
+      h.api.setFocusedAgent.mockClear();
+      h['resync']({});
+      expect(h.api.setOverlayOpen).toHaveBeenCalledWith(true);
+      expect(h.api.setFocusedAgent).toHaveBeenCalledWith('a1');
+      expect(h.api.setOverlayOpen.mock.invocationCallOrder[0]).toBeLessThan(h.api.setFocusedAgent.mock.invocationCallOrder[0]);
     });
 
     it('a_remote_banner_is_shown_by_this_machine', async () => {

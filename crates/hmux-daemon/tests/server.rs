@@ -4,22 +4,22 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use hmux_core::hook_event::{HookEvent, HookMessage};
+use hmux_core::ids::AgentId;
 use hmux_core::paths::Paths;
-use hmux_core::store::Store;
+use hmux_core::status::Status;
+use hmux_core::store::{AgentKind, Store};
 use hmux_core::tmux::Tmux;
-use hmux_daemon::host::DaemonHost;
+use hmux_daemon::host::{DaemonHost, HubNotifier};
+use hmux_daemon::hub::Hub;
 use hmux_daemon::protocol::{split_pty_frame, ClientFrame, ServerFrame, PROTOCOL_VERSION};
 use hmux_daemon::server::{serve, ServerHandle};
 use hmux_runtime::app_state::{AppState, CoreState};
+use hmux_runtime::hooks_runtime::{handle_msg_with, AppSink};
+use hmux_runtime::host::Host;
 use hmux_runtime::notify::{Banner, Notifier};
 use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
-
-struct NoNotify;
-impl Notifier for NoNotify {
-    fn request_permission(&self) {}
-    fn notify(&self, _b: Banner) {}
-}
 
 struct Fx {
     handle: ServerHandle,
@@ -52,10 +52,12 @@ fn fx() -> Fx {
     let kill = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
     let mut store = Store::load(&paths.store).unwrap();
     store.add_workspace("Scran", dir.path()).unwrap();
-    let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
+    let hub = Arc::new(Hub::default());
+    let banners = Box::new(HubNotifier::new(hub.clone()));
+    let core = Arc::new(CoreState::new(store, paths, banners));
     let poller = Arc::new(hmux_runtime::usage_poller::Poller::new(core.clone()));
     let state = Arc::new(AppState::new(core, tmux));
-    let host = DaemonHost::new(state, poller);
+    let host = DaemonHost::with_hub(state, poller, hub);
     let handle = serve(host.clone(), "127.0.0.1:0".parse().unwrap(), TOKEN.into()).unwrap();
     Fx {
         handle,
@@ -317,7 +319,6 @@ fn claude_tab_events_reach_a_subscribed_client() {
 
 #[test]
 fn a_banner_on_the_daemon_reaches_subscribed_clients_as_an_event() {
-    use hmux_daemon::host::HubNotifier;
     use hmux_runtime::notify::TicketRef;
     let f = fx();
     let mut c = Client::connect(f.handle.addr());
@@ -540,4 +541,210 @@ fn opened_reports_the_mode() {
         }
         assert_eq!((mode, first), (Some(ask), Some(ask)));
     }
+}
+
+/// A Claude tab that is working.
+fn running_agent(f: &Fx) -> String {
+    let mut store = f.host.state().store.lock().unwrap();
+    let ws = store.workspaces[0].id.clone();
+    let id = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
+    store.agent_mut(&id).unwrap().status = Status::Running;
+    id.0
+}
+
+fn hook(f: &Fx, agent: &str, event: HookEvent) {
+    let msg = HookMessage {
+        agent_id: agent.into(),
+        event,
+        ts_ms: 1,
+        pane: None,
+        sub: None,
+        origin: None,
+    };
+    let mut sink = AppSink(f.host.clone());
+    handle_msg_with(&f.host.state().core, msg, &mut sink, &|_| true);
+}
+
+/// Every event sent before the answer to a `get_state` made now.
+fn events(c: &mut Client) -> Vec<(String, Value)> {
+    const ID: u64 = 1_000_000;
+    c.send(ClientFrame::Call {
+        id: ID,
+        method: "get_state".into(),
+        args: json!({}),
+    });
+    let mut seen = Vec::new();
+    loop {
+        match c.recv() {
+            ServerFrame::Event { event, data } => seen.push((event, data)),
+            ServerFrame::Result { id: ID, .. } => return seen,
+            _ => {}
+        }
+    }
+}
+
+fn status(f: &Fx, agent: &str) -> Status {
+    let store = f.host.state().store.lock().unwrap();
+    store.agent(&AgentId(agent.into())).unwrap().status
+}
+
+/// The app's own connection and the page's, the window active and `agent` on screen.
+fn watching(f: &Fx, agent: &str) -> (Client, Client) {
+    let mut link = Client::connect(f.handle.addr());
+    let mut page = Client::connect(f.handle.addr());
+    link.hello();
+    page.hello();
+    page.send(ClientFrame::Subscribe);
+    link.send(ClientFrame::AppActive { active: true });
+    link.call(1, "get_state", json!({}));
+    page.call(1, "set_focused_agent", json!({ "agentId": agent }));
+    (link, page)
+}
+
+/// What the server holds: active, the agent in front, overlay open.
+fn view(f: &Fx) -> (bool, Option<String>, bool) {
+    let v = f.host.state().view.lock().unwrap();
+    (v.app_active, v.focused_agent.clone(), v.overlay_open)
+}
+
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn opening_a_finished_agents_tab_clears_its_dot() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (mut link, mut page) = (
+        Client::connect(f.handle.addr()),
+        Client::connect(f.handle.addr()),
+    );
+    link.hello();
+    page.hello();
+    page.send(ClientFrame::Subscribe);
+    link.send(ClientFrame::AppActive { active: true });
+    link.call(1, "get_state", json!({}));
+    hook(&f, &a, HookEvent::Stopped { last_message: None });
+    assert_eq!(status(&f, &a), Status::Done, "nobody was looking at it");
+    events(&mut page);
+    page.call(2, "set_focused_agent", json!({ "agentId": a }));
+    assert_eq!(status(&f, &a), Status::Idle);
+}
+
+#[test]
+fn the_agent_on_screen_raises_no_banner_and_no_sound() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (mut link, mut page) = watching(&f, &a);
+    hook(
+        &f,
+        &a,
+        HookEvent::PermissionRequested {
+            tool_name: "Bash".into(),
+        },
+    );
+    hook(&f, &a, HookEvent::PromptSubmitted);
+    hook(&f, &a, HookEvent::Stopped { last_message: None });
+    let seen = events(&mut page);
+    assert!(
+        !seen
+            .iter()
+            .any(|(e, _)| e == "remote-banner" || e == "agent-toast"),
+        "{seen:?}"
+    );
+    assert_eq!(status(&f, &a), Status::Idle, "no green dot either");
+
+    // The same ask with the window in the background does raise one.
+    link.send(ClientFrame::AppActive { active: false });
+    link.call(2, "get_state", json!({}));
+    hook(
+        &f,
+        &a,
+        HookEvent::PermissionRequested {
+            tool_name: "Bash".into(),
+        },
+    );
+    assert!(events(&mut page).iter().any(|(e, _)| e == "remote-banner"));
+}
+
+#[test]
+fn a_dropped_connection_brings_the_banners_back() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (link, mut page) = watching(&f, &a);
+    drop(link);
+    eventually("still active", || !view(&f).0);
+    events(&mut page);
+    hook(
+        &f,
+        &a,
+        HookEvent::PermissionRequested {
+            tool_name: "Bash".into(),
+        },
+    );
+    assert!(events(&mut page).iter().any(|(e, _)| e == "remote-banner"));
+
+    // The page's connection takes what it reported with it.
+    let f = fx();
+    let a = running_agent(&f);
+    let (_link, mut page) = watching(&f, &a);
+    page.call(2, "set_overlay_open", json!({ "open": true }));
+    hook(&f, &a, HookEvent::PromptSubmitted);
+    f.host
+        .state()
+        .store
+        .lock()
+        .unwrap()
+        .agent_mut(&AgentId(a.clone()))
+        .unwrap()
+        .status = Status::Done;
+    drop(page);
+    eventually("still reported", || {
+        let (_, focused, overlay) = view(&f);
+        focused.is_none() && !overlay
+    });
+    assert_eq!(status(&f, &a), Status::Done, "nobody looked at it");
+}
+
+#[test]
+fn an_old_connection_does_not_clear_the_next_ones_report() {
+    let f = fx();
+    let a = running_agent(&f);
+    let report = || {
+        let mut c = Client::connect(f.handle.addr());
+        c.hello();
+        c.send(ClientFrame::AppActive { active: true });
+        c.call(1, "set_focused_agent", json!({ "agentId": a }));
+        c
+    };
+    let first = report();
+    let _second = report();
+    drop(first);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(view(&f), (true, Some(a.clone()), false));
+}
+
+#[test]
+fn tab_switches_are_taken_in_order() {
+    let f = fx();
+    let a = running_agent(&f);
+    let mut page = Client::connect(f.handle.addr());
+    page.hello();
+    for i in 0..200u64 {
+        for (id, agent) in [(2 * i + 1, None), (2 * i + 2, Some(&a))] {
+            page.send(ClientFrame::Call {
+                id,
+                method: "set_focused_agent".into(),
+                args: json!({ "agentId": agent }),
+            });
+        }
+    }
+    for _ in 0..400 {
+        assert!(matches!(page.recv(), ServerFrame::Result { .. }));
+    }
+    assert_eq!(view(&f).1, Some(a));
 }

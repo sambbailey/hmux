@@ -22,3 +22,8 @@ export function releasePaneFocus(api: FocusApi, agentId: string): void {
   owner = null;
   api.setFocusedAgent(null).catch(() => {});
 }
+
+/** Say it again, for a backend that may be new. */
+export function repeatPaneFocus(api: FocusApi): void {
+  if (owner !== null) api.setFocusedAgent(owner).catch(() => {});
+}
