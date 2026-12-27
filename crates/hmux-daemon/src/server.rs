@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use hmux_runtime::api;
 use hmux_runtime::pty_stream::PtyOut;
+use serde::Deserialize;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
@@ -299,6 +300,16 @@ fn fail(out: &ClientOut, id: Option<u64>, code: &str, message: String) {
     }));
 }
 
+/// Whether a call says what is on screen. One with bad arguments says nothing:
+/// it is answered like any other call and takes over no report.
+fn is_view_report(method: &str, args: &serde_json::Value) -> bool {
+    match method {
+        "set_focused_agent" => api::FocusedAgentArgs::deserialize(args).is_ok(),
+        "set_overlay_open" => api::OverlayArgs::deserialize(args).is_ok(),
+        _ => false,
+    }
+}
+
 /// Carry out one authenticated frame.
 /// The stream id → (pane key, attach generation) of one connection. The key
 /// is unique per connection and stream, so another client opening the same
@@ -317,9 +328,7 @@ fn act(
     match f {
         ClientFrame::Hello { .. } => {}
         // What is on screen is taken in the order it was said, on this thread.
-        ClientFrame::Call { id, method, args }
-            if matches!(method.as_str(), "set_focused_agent" | "set_overlay_open") =>
-        {
+        ClientFrame::Call { id, method, args } if is_view_report(&method, &args) => {
             let frame =
                 host.report_view(conn, || guarded(id, || api::dispatch(host, &method, args)));
             out.push(Out::Frame(frame));

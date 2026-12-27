@@ -755,3 +755,18 @@ fn tab_switches_are_taken_in_order() {
     }
     assert_eq!(view(&f).1, Some(a));
 }
+
+#[test]
+fn a_view_call_with_bad_arguments_does_not_take_over_the_report() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (_link, page) = watching(&f, &a);
+    let mut other = Client::connect(f.handle.addr());
+    other.hello();
+    for (id, method) in [(1, "set_focused_agent"), (2, "set_overlay_open")] {
+        let answer = other.call(id, method, json!({ "open": "yes", "agentId": 3 }));
+        assert!(matches!(answer, ServerFrame::Error { .. }), "{answer:?}");
+    }
+    drop(page);
+    eventually("the page's report stayed", || view(&f).1.is_none());
+}
