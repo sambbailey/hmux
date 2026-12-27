@@ -462,6 +462,9 @@ pub fn handle_msg_with(
             return;
         }
     }
+    if msg.sub.is_none() {
+        lock(&state.lead_heard).insert(msg.agent_id.clone(), now_ms());
+    }
     if let HookEvent::SessionStart { claude_session_id } = &msg.event {
         agent.claude_session_id = Some(claude_session_id.clone());
     }
@@ -1670,6 +1673,20 @@ mod tests {
         handle_msg(&f.state, msg(&f.agent, stop()), &mut sink);
         assert_eq!(lead_status(&f), Status::Done);
         assert_eq!(f.banners.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_the_leads_own_hooks_count_as_heard() {
+        let f = fixture();
+        let mut sink = RecSink::default();
+        let heard = || f.state.lead_heard.lock().unwrap().contains_key(&f.agent);
+        start_sub(&f, &mut sink);
+        assert!(!heard(), "a subagent's hook");
+        with_teammates(&f, vec![tm("%1", "alpha", Status::Running)]);
+        handle_msg(&f.state, msg_pane(&f.agent, stop(), "%1"), &mut sink);
+        assert!(!heard(), "a teammate's hook");
+        handle_msg(&f.state, msg_pane(&f.agent, stop(), "%0"), &mut sink);
+        assert!(heard());
     }
 
     #[test]

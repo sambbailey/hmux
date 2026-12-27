@@ -26,6 +26,7 @@ pub mod cli_link;
 pub mod dto;
 pub mod eventlog;
 pub mod git_panel;
+pub mod heat;
 pub mod hooks_runtime;
 pub mod hooks_setup;
 pub mod host;

@@ -54,6 +54,12 @@ pub(super) fn last_text(tab: &Tab) -> Option<String> {
 }
 
 impl AcpRuntime {
+    /// How long ago this tab's agent last said something; None when it never has.
+    pub fn silent_ms(&self, agent_id: &str) -> Option<u64> {
+        let heard = self.tabs().get(agent_id)?.heard?;
+        Some(heard.elapsed().as_millis() as u64)
+    }
+
     /// Whether the tab itself is working on a turn. Its status says Running for
     /// more: background commands, and subagents that work while it rests. Nor
     /// does a turn count that only waits for a subagent, which has its own tab.

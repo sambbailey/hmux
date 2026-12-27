@@ -1,0 +1,395 @@
+//! How long each working agent has been silent
+//! (see `docs/superpowers/specs/2026-12-27-agent-heat-design.md`).
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::time::Duration;
+
+use hmux_core::status::Status;
+use hmux_core::store::AgentKind;
+use serde::Serialize;
+
+use crate::acp_runtime::AcpRuntime;
+use crate::app_state::{lock, CoreState};
+
+/// How often to look.
+pub const TICK: Duration = Duration::from_secs(2);
+/// Silent this long: slow (thinking, or a command with nothing to show).
+const SLOW_MS: u64 = 15_000;
+/// Silent this long: quiet. It may be stuck or on a long build; nobody can tell.
+const QUIET_MS: u64 = 180_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Heat {
+    Active,
+    Slow,
+    Quiet,
+}
+
+pub fn heat_of(silent_ms: u64) -> Heat {
+    match silent_ms {
+        ms if ms < SLOW_MS => Heat::Active,
+        ms if ms < QUIET_MS => Heat::Slow,
+        _ => Heat::Quiet,
+    }
+}
+
+/// `sub` is a terminal tab's subagent id; None is the agent itself.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HeatKey {
+    pub agent_id: String,
+    pub sub: Option<String>,
+}
+
+impl HeatKey {
+    fn agent(id: &str) -> HeatKey {
+        HeatKey {
+            agent_id: id.to_string(),
+            sub: None,
+        }
+    }
+}
+
+/// How long each working agent has been silent. Not working or limit-waiting: absent.
+/// `projects` is Claude's folder of session transcripts.
+pub fn silences(
+    state: &CoreState,
+    acp: Option<&AcpRuntime>,
+    projects: &Path,
+    now_ms: u64,
+) -> HashMap<HeatKey, u64> {
+    silences_with(state, &|id| acp?.silent_ms(id), projects, now_ms)
+}
+
+/// One agent, copied out so that no lock is held while files are read.
+struct Row {
+    id: String,
+    kind: AgentKind,
+    running: bool,
+    /// Since its status last changed: a new turn never starts out silent.
+    since_ms: u64,
+    session: Option<String>,
+    parent: Option<String>,
+}
+
+fn silences_with(
+    state: &CoreState,
+    acp_silent: &dyn Fn(&str) -> Option<u64>,
+    projects: &Path,
+    now_ms: u64,
+) -> HashMap<HeatKey, u64> {
+    let rows: Vec<Row> = lock(&state.store)
+        .workspaces
+        .iter()
+        .flat_map(|w| w.agents.iter())
+        .filter(|a| a.status != Status::Stopped)
+        .filter(|a| a.kind != AgentKind::Shell || a.claude_active)
+        .map(|a| Row {
+            id: a.id.0.clone(),
+            kind: a.kind,
+            running: a.status == Status::Running,
+            since_ms: now_ms.saturating_sub(a.status_changed_ms),
+            session: a.claude_session_id.clone(),
+            parent: a.acp.as_ref().and_then(|i| i.parent_id.clone()),
+        })
+        .collect();
+    let waiting: HashSet<String> = lock(&state.limit_waits).keys().cloned().collect();
+    let heard = lock(&state.lead_heard).clone();
+
+    let mut out = HashMap::new();
+    // The freshest subagent of each lead.
+    let mut below: HashMap<String, u64> = HashMap::new();
+    let mut freshen = |lead: &str, ms: u64| {
+        below
+            .entry(lead.to_string())
+            .and_modify(|m| *m = ms.min(*m))
+            .or_insert(ms);
+    };
+    for (lead, l) in lock(&state.subagents).iter() {
+        for s in l.all.iter().filter(|s| s.running || s.stale_done) {
+            let ms = now_ms.saturating_sub(s.last_activity_ms);
+            freshen(lead, ms);
+            if s.background {
+                let sub = Some(s.id.clone());
+                out.insert(
+                    HeatKey {
+                        agent_id: lead.clone(),
+                        sub,
+                    },
+                    ms,
+                );
+            }
+        }
+    }
+    let own = |r: &Row| {
+        let last = if r.kind == AgentKind::Acp {
+            acp_silent(&r.id)
+        } else {
+            let written = r
+                .session
+                .as_deref()
+                .and_then(|s| transcript_ms(projects, s));
+            let at = heard.get(&r.id).copied().max(written);
+            at.map(|at| now_ms.saturating_sub(at))
+        };
+        last.map_or(r.since_ms, |ms| ms.min(r.since_ms))
+    };
+    // Subagents first, so that their leads can take the freshest.
+    let (children, leads): (Vec<Row>, Vec<Row>) =
+        rows.into_iter().partition(|r| r.parent.is_some());
+    // Leads with a subagent that waits for the usage limit: that wait isn't silence.
+    let mut held: HashSet<String> = HashSet::new();
+    for r in children.iter().filter(|r| r.running) {
+        let lead = r.parent.clone().unwrap_or_default();
+        if waiting.contains(&r.id) {
+            held.insert(lead);
+            continue;
+        }
+        let ms = own(r);
+        freshen(&lead, ms);
+        out.insert(HeatKey::agent(&r.id), ms);
+    }
+    for r in &leads {
+        let sub = below.get(&r.id).copied();
+        if waiting.contains(&r.id) || !(r.running || sub.is_some()) {
+            continue;
+        }
+        if held.contains(&r.id) && sub.is_none() {
+            continue;
+        }
+        // An idle lead has no silence of its own, only its subagents'.
+        let mine = r.running.then(|| own(r));
+        if let Some(ms) = mine.into_iter().chain(sub).min() {
+            out.insert(HeatKey::agent(&r.id), ms);
+        }
+    }
+    out
+}
+
+/// When Claude Code last wrote session `id`'s transcript (Unix ms).
+fn transcript_ms(projects: &Path, id: &str) -> Option<u64> {
+    let name = format!("{id}.jsonl");
+    std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .filter_map(|d| {
+            std::fs::metadata(d.path().join(&name))
+                .ok()?
+                .modified()
+                .ok()
+        })
+        .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .max()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use hmux_core::ids::{AgentId, WorkspaceId};
+    use hmux_core::paths::Paths;
+    use hmux_core::store::{AcpAgentInfo, Store};
+
+    use super::*;
+    use crate::notify::{Banner, Notifier};
+    use crate::subagents_runtime::{LeadSubs, Subagent};
+
+    const NOW: u64 = 1_800_000_000_000;
+    const S: u64 = 1_000;
+    const MIN: u64 = 60 * S;
+
+    struct NoNotify;
+    impl Notifier for NoNotify {
+        fn request_permission(&self) {}
+        fn notify(&self, _: Banner) {}
+    }
+
+    struct World {
+        dir: tempfile::TempDir,
+        core: CoreState,
+        ws: WorkspaceId,
+    }
+
+    fn world() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let mut store = Store::load(&paths.store).unwrap();
+        let ws = store.add_workspace("p", dir.path()).unwrap().0;
+        let core = CoreState::new(store, paths, Box::new(NoNotify));
+        World { dir, core, ws }
+    }
+
+    impl World {
+        fn projects(&self) -> PathBuf {
+            self.dir.path().join("projects")
+        }
+        /// An agent whose status changed `ago` ms ago.
+        fn agent(&self, kind: AgentKind, status: Status, ago: u64) -> String {
+            let mut store = lock(&self.core.store);
+            let id = store.add_agent(&self.ws, Some("a"), kind).unwrap();
+            let a = store.agent_mut(&id).unwrap();
+            a.status = status;
+            a.status_changed_ms = NOW - ago;
+            a.claude_session_id = Some(format!("sess-{}", id.0));
+            id.0
+        }
+        fn child_of(&self, lead: &str, ago: u64) -> String {
+            let id = self.agent(AgentKind::Acp, Status::Running, ago);
+            let mut store = lock(&self.core.store);
+            let a = store.agent_mut(&AgentId(id.clone())).unwrap();
+            a.acp.get_or_insert_with(AcpAgentInfo::default).parent_id = Some(lead.into());
+            id
+        }
+        fn heard(&self, id: &str, ago: u64) {
+            lock(&self.core.lead_heard).insert(id.into(), NOW - ago);
+        }
+        fn subs(&self, lead: &str, subs: Vec<Subagent>) {
+            let l = LeadSubs {
+                all: subs.clone(),
+                shown: subs,
+                ..Default::default()
+            };
+            lock(&self.core.subagents).insert(lead.into(), l);
+        }
+        /// Silences with the chat tabs last heard from as in `acp`.
+        fn look(&self, acp: &[(&str, u64)]) -> HashMap<HeatKey, u64> {
+            let heard = |id: &str| acp.iter().find(|(i, _)| *i == id).map(|(_, ms)| *ms);
+            silences_with(&self.core, &heard, &self.projects(), NOW)
+        }
+    }
+
+    fn sub(id: &str, ago: u64, running: bool) -> Subagent {
+        Subagent {
+            id: id.into(),
+            agent_type: "t".into(),
+            label: None,
+            started_ms: 0,
+            running,
+            last_tool: None,
+            last_message: None,
+            background: true,
+            last_activity_ms: NOW - ago,
+            finished_ms: None,
+            transcript: None,
+            stale_done: !running,
+            lead_moved_on: false,
+            open_tools: 0,
+        }
+    }
+    fn of(id: &str) -> HeatKey {
+        HeatKey {
+            agent_id: id.into(),
+            sub: None,
+        }
+    }
+    fn of_sub(id: &str, sub: &str) -> HeatKey {
+        HeatKey {
+            sub: Some(sub.into()),
+            ..of(id)
+        }
+    }
+
+    #[test]
+    fn thresholds() {
+        assert_eq!(heat_of(14_999), Heat::Active);
+        assert_eq!(heat_of(15_000), Heat::Slow);
+        assert_eq!(heat_of(179_999), Heat::Slow);
+        assert_eq!(heat_of(180_000), Heat::Quiet);
+    }
+
+    #[test]
+    fn lead_takes_its_freshest_subagent() {
+        let w = world();
+        let term = w.agent(AgentKind::Claude, Status::Running, 60 * MIN);
+        w.heard(&term, 20 * MIN);
+        w.subs(&term, vec![sub("x", 2 * S, true), sub("y", 5 * MIN, false)]);
+        let chat = w.agent(AgentKind::Acp, Status::Running, 60 * MIN);
+        let (c1, c2) = (w.child_of(&chat, 30 * MIN), w.child_of(&chat, 30 * MIN));
+        let h = w.look(&[(&chat, 20 * MIN), (&c1, 2 * S), (&c2, 5 * MIN)]);
+        assert_eq!(h[&of(&term)], 2 * S);
+        assert_eq!(h[&of_sub(&term, "x")], 2 * S);
+        assert_eq!(h[&of_sub(&term, "y")], 5 * MIN, "silent_terminal_subagent");
+        assert_eq!(h[&of(&chat)], 2 * S);
+        assert_eq!(h[&of(&c1)], 2 * S);
+        assert_eq!(h[&of(&c2)], 5 * MIN);
+    }
+
+    #[test]
+    fn terminal_lead_counts_its_transcript() {
+        let w = world();
+        let id = w.agent(AgentKind::Claude, Status::Running, 60 * MIN);
+        w.heard(&id, 5 * MIN);
+        assert_eq!(w.look(&[])[&of(&id)], 5 * MIN);
+        let dir = w.projects().join("p1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = std::fs::File::create(dir.join(format!("sess-{id}.jsonl"))).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(NOW - 3 * S))
+            .unwrap();
+        assert_eq!(w.look(&[])[&of(&id)], 3 * S);
+    }
+
+    #[test]
+    fn new_turn_starts_active() {
+        let w = world();
+        let term = w.agent(AgentKind::Claude, Status::Running, S);
+        w.heard(&term, 600 * MIN);
+        let chat = w.agent(AgentKind::Acp, Status::Running, S);
+        let h = w.look(&[(&chat, 600 * MIN)]);
+        assert_eq!((h[&of(&term)], h[&of(&chat)]), (S, S));
+    }
+
+    #[test]
+    fn limit_wait_has_no_heat() {
+        let w = world();
+        let id = w.agent(AgentKind::Acp, Status::Running, 60 * MIN);
+        assert!(w.look(&[]).contains_key(&of(&id)));
+        lock(&w.core.limit_waits).insert(id.clone(), NOW / 1000 + 600);
+        assert!(w.look(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_lead_of_a_limit_waiting_subagent_is_not_quiet() {
+        let w = world();
+        let lead = w.agent(AgentKind::Acp, Status::Running, 60 * MIN);
+        let c = w.child_of(&lead, 60 * MIN);
+        lock(&w.core.limit_waits).insert(c, NOW / 1000 + 600);
+        assert!(w.look(&[]).is_empty());
+    }
+
+    #[test]
+    fn idle_done_and_needs_you_have_no_heat() {
+        let w = world();
+        for s in [
+            Status::Idle,
+            Status::Done,
+            Status::NeedsYou,
+            Status::Stopped,
+        ] {
+            w.agent(AgentKind::Claude, s, MIN);
+            w.agent(AgentKind::Acp, s, MIN);
+        }
+        assert!(w.look(&[]).is_empty());
+    }
+
+    #[test]
+    fn an_idle_lead_with_working_subagents_has_heat() {
+        let w = world();
+        let id = w.agent(AgentKind::Claude, Status::Idle, 60 * MIN);
+        w.subs(&id, vec![sub("x", 20 * S, true)]);
+        assert_eq!(w.look(&[])[&of(&id)], 20 * S);
+    }
+
+    #[test]
+    fn plain_shell_has_no_heat() {
+        let w = world();
+        let id = w.agent(AgentKind::Shell, Status::Running, MIN);
+        assert!(w.look(&[]).is_empty());
+        lock(&w.core.store)
+            .agent_mut(&AgentId(id.clone()))
+            .unwrap()
+            .claude_active = true;
+        assert!(w.look(&[]).contains_key(&of(&id)));
+    }
+}
