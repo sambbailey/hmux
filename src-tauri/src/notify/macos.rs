@@ -106,12 +106,11 @@ fn click_of(response: &UNNotificationResponse) -> Option<BannerClick> {
         let v = info
             .objectForKey(&NSString::from_str(k))
             .and_then(|obj| obj.downcast::<NSString>().ok())
-            .map(|s| s.to_string())
-            .filter(|s| !s.is_empty());
+            .map(|s| s.to_string());
         if k == AGENT_ID_KEY {
             v.or_else(|| (!thread.is_empty()).then(|| thread.clone()))
         } else {
-            v
+            v.filter(|s| !s.is_empty())
         }
     })
 }

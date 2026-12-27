@@ -42,13 +42,17 @@ use tauri_host::TauriHost;
 
 pub use hmux_runtime::FLAVOR;
 
-/// Bring the main window forward focused on `agent_id` (banner click).
-pub fn focus_agent(app: &AppHandle, agent_id: String) {
+fn show_main_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
+}
+
+/// Bring the main window forward focused on `agent_id` (banner click).
+pub fn focus_agent(app: &AppHandle, agent_id: String) {
+    show_main_window(app);
     if let Some(state) = app.try_state::<AppState>() {
         state.set_focused_agent(Some(agent_id.clone()), &mut AppSink(TauriHost(app.clone())));
     }
@@ -57,16 +61,16 @@ pub fn focus_agent(app: &AppHandle, agent_id: String) {
 }
 
 /// A banner was clicked: a ticket alert opens the ticket on its board (the
-/// UI does the switching); any other opens the agent's tab.
+/// UI does the switching), one about no agent only shows hmux, any other opens the
+/// agent's tab.
 fn on_banner_click(app: &AppHandle, click: BannerClick) {
     let Some(t) = click.ticket else {
+        if click.agent_id.is_empty() {
+            return show_main_window(app);
+        }
         return focus_agent(app, click.agent_id);
     };
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
+    show_main_window(app);
     eventlog::log(format!("open-ticket {} T-{}", t.workspace_id, t.ticket_id));
     let _ = app.emit(
         "open-ticket",

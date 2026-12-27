@@ -116,6 +116,8 @@ pub struct CoreState {
     pub lead_claude: Mutex<std::collections::HashMap<String, u32>>,
     /// One alert sound per burst (see `notify::SoundGate`).
     pub sound_gate: crate::notify::SoundGate,
+    /// Held while the saved red-usage alerts are read and updated.
+    pub usage_alert_lock: Mutex<()>,
     /// The `hmux-hook` sidecar terminal Claude tabs run as their MCP server
     /// (board tools); unset: they launch without one.
     pub board_hook: Mutex<Option<PathBuf>>,
@@ -153,6 +155,7 @@ impl CoreState {
             subagents: Mutex::new(Default::default()),
             lead_claude: Mutex::new(Default::default()),
             sound_gate: Default::default(),
+            usage_alert_lock: Mutex::new(()),
             board_hook: Mutex::new(None),
             is_ticket_tab: Mutex::new(None),
             system_dark: std::sync::atomic::AtomicBool::new(true),
@@ -211,6 +214,9 @@ impl CoreState {
                 eventlog::log(format!("old account's usage not removed: {e}"));
             }
         }
+        drop(cur);
+        // The new account's windows have raised no alert yet.
+        crate::hooks_runtime::forget_red_usage(self);
     }
 
     /// Whether `u` tells of the account hmux switched away from: read before the
