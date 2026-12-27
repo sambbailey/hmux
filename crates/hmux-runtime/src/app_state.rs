@@ -649,6 +649,13 @@ impl CoreState {
         path: &Path,
         sink: &mut impl EventSink,
     ) -> anyhow::Result<WorkspaceId> {
+        let id = self.add_workspace(name, path)?;
+        self.select_workspace(&id.0, sink)?;
+        Ok(id)
+    }
+
+    /// [`CoreState::create_workspace`] without selecting it.
+    pub fn add_workspace(&self, name: &str, path: &Path) -> anyhow::Result<WorkspaceId> {
         let name = if name.trim().is_empty() {
             let canon = std::fs::canonicalize(path)
                 .with_context(|| format!("{} is not an existing directory", path.display()))?;
@@ -674,7 +681,6 @@ impl CoreState {
         } else {
             eventlog::log(format!("workspace exists {id} for {}", path.display()));
         }
-        self.select_workspace(&id.0, sink)?;
         Ok(id)
     }
 

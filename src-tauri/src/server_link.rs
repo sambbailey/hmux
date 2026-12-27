@@ -542,6 +542,8 @@ pub struct Client {
     /// Where to look when the server does not answer.
     log: PathBuf,
     install_error: Mutex<Option<String>>,
+    /// How many focus events have come.
+    focus_events: Mutex<u64>,
 }
 
 impl Client {
@@ -551,11 +553,29 @@ impl Client {
             port,
             log,
             install_error: Mutex::new(None),
+            focus_events: Mutex::new(0),
         }
     }
 
+    /// A focus event.
     pub fn set_active(&self, active: bool) {
+        let mut events = lock(&self.focus_events);
+        *events += 1;
         self.link.set_active(active);
+    }
+
+    /// Take this before reading the window for [`Client::polled_active`].
+    pub fn focus_events(&self) -> u64 {
+        *lock(&self.focus_events)
+    }
+
+    /// What a read of the window said, unless a focus event has come since
+    /// it started: that is newer.
+    pub fn polled_active(&self, since: u64, active: bool) {
+        let events = lock(&self.focus_events);
+        if *events == since {
+            self.link.set_active(active);
+        }
     }
 
     pub fn install_failed(&self, why: String) {
@@ -962,6 +982,27 @@ mod tests {
         let s = Server::start(port, "tok");
         assert_eq!(next(&rx), up());
         reports(&s, &[true], Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_poll_read_from_before_a_focus_event_does_not_count() {
+        let s = Server::start(0, "tok");
+        let (_dir, file) = token_file("tok");
+        let (link, rx) = link(FAST, s.port, &file);
+        assert_eq!(next(&rx), up());
+        reports(&s, &[false], Duration::from_secs(3));
+        let client = Client::new(link, s.port, PathBuf::new());
+        client.polled_active(client.focus_events(), true);
+        reports(&s, &[false, true], Duration::from_secs(3));
+        // The window loses focus while the next poll is reading.
+        let since = client.focus_events();
+        client.set_active(false);
+        reports(&s, &[false, true, false], Duration::from_secs(3));
+        client.polled_active(since, true);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(reported(&s), [false, true, false]);
+        client.polled_active(client.focus_events(), true);
+        reports(&s, &[false, true, false, true], Duration::from_secs(3));
     }
 
     #[test]

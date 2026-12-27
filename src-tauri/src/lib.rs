@@ -182,7 +182,8 @@ fn startup_client(
     std::thread::Builder::new()
         .name("hmux-window-active".into())
         .spawn(move || loop {
-            watcher.set_active(lifecycle::window_active(&handle));
+            let since = watcher.focus_events();
+            watcher.polled_active(since, lifecycle::window_active(&handle));
             std::thread::sleep(std::time::Duration::from_secs(1));
         })?;
     std::thread::Builder::new()

@@ -33,6 +33,15 @@ pub fn create_workspace<H: Host>(host: &H, a: CreateWorkspaceArgs) -> Result<Wor
     workspace_dto(state, &id)
 }
 
+/// `create_workspace` without the selecting, for a host that does that itself.
+pub fn add_workspace<H: Host>(host: &H, a: CreateWorkspaceArgs) -> Result<WorkspaceDto, String> {
+    let state = host.state();
+    let id = state
+        .add_workspace(&a.name, Path::new(&a.path))
+        .map_err(msg)?;
+    workspace_dto(state, &id)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenameWorkspaceArgs {

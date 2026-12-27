@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hmux_runtime::api;
+use hmux_runtime::hooks_runtime::{AppSink, EventSink};
 use hmux_runtime::pty_stream::PtyOut;
 use serde::Deserialize;
 use tungstenite::protocol::WebSocketConfig;
@@ -155,6 +156,21 @@ fn send_frame(ws: &mut WebSocket<TcpStream>, f: &ServerFrame) -> Result<(), tung
     ws.send(Message::Text(text.into()))
 }
 
+/// Takes back what a connection reported when it ends, also by a panic.
+struct Ending {
+    host: DaemonHost,
+    conn: u64,
+    /// For its calls that are still running.
+    gone: Arc<AtomicBool>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.gone.store(true, Ordering::SeqCst);
+        self.host.connection_ended(self.conn);
+    }
+}
+
 fn connection(
     stream: TcpStream,
     host: DaemonHost,
@@ -177,7 +193,13 @@ fn connection(
     let mut session = Session::new(token);
     let mut ptys: HashMap<u32, (String, u64)> = HashMap::new();
     let conn = NEXT_CONN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let gone = Arc::new(AtomicBool::new(false));
     let started = Instant::now();
+    let _ending = Ending {
+        host: host.clone(),
+        conn,
+        gone: gone.clone(),
+    };
     let result = run(
         &mut ws,
         &host,
@@ -187,12 +209,12 @@ fn connection(
         &mut ptys,
         started,
         conn,
+        &gone,
         slot,
     );
     for (_, (agent_id, gen)) in ptys.drain() {
         let _ = api::detach_pane(&host, api::DetachPaneArgs { agent_id, gen });
     }
-    host.connection_ended(conn);
     result
 }
 
@@ -206,6 +228,7 @@ fn run(
     ptys: &mut HashMap<u32, (String, u64)>,
     started: Instant,
     conn: u64,
+    gone: &Arc<AtomicBool>,
     slot: PreauthSlot,
 ) -> Result<(), tungstenite::Error> {
     let mut slot = Some(slot);
@@ -277,7 +300,7 @@ fn run(
                         while Instant::now() < end && ws.read().is_ok() {}
                         return Ok(());
                     }
-                    Outcome::Proceed(f) => act(f, host, out, ptys, conn),
+                    Outcome::Proceed(f) => act(f, host, out, ptys, conn, gone),
                 }
             }
             Ok(Message::Close(_)) => return Ok(()),
@@ -306,8 +329,32 @@ fn is_view_report(method: &str, args: &serde_json::Value) -> bool {
     match method {
         "set_focused_agent" => api::FocusedAgentArgs::deserialize(args).is_ok(),
         "set_overlay_open" => api::OverlayArgs::deserialize(args).is_ok(),
+        "select_workspace" => api::SelectWorkspaceArgs::deserialize(args).is_ok(),
         _ => false,
     }
+}
+
+/// `api::create_workspace`, selecting the new workspace as a report of `conn`.
+fn create_workspace(
+    host: &DaemonHost,
+    args: serde_json::Value,
+    conn: u64,
+    gone: &AtomicBool,
+) -> api::ApiResult {
+    let Ok(a) = api::CreateWorkspaceArgs::deserialize(&args) else {
+        // Bad arguments: the usual answer for them.
+        return api::dispatch(host, "create_workspace", args);
+    };
+    let workspace = api::add_workspace(host, a)?;
+    let select = api::SelectWorkspaceArgs {
+        workspace_id: workspace.id.clone(),
+    };
+    match host.report_view_unless(conn, gone, || api::select_workspace(host, select)) {
+        Some(selected) => selected?,
+        // Nobody to show it to; the others still have to hear of it.
+        None => AppSink(host.clone()).workspaces_changed(),
+    }
+    serde_json::to_value(workspace).map_err(|e| api::ApiError::from(e.to_string()))
 }
 
 /// Carry out one authenticated frame.
@@ -324,6 +371,7 @@ fn act(
     out: &ClientOut,
     ptys: &mut HashMap<u32, (String, u64)>,
     conn: u64,
+    gone: &Arc<AtomicBool>,
 ) {
     match f {
         ClientFrame::Hello { .. } => {}
@@ -334,6 +382,14 @@ fn act(
             out.push(Out::Frame(frame));
         }
         ClientFrame::AppActive { active } => host.report_active(conn, active),
+        // Slow (the disk), so on its own thread; only the selecting is a report.
+        ClientFrame::Call { id, method, args } if method == "create_workspace" => {
+            let (host, out, gone) = (host.clone(), out.clone(), gone.clone());
+            std::thread::spawn(move || {
+                let frame = guarded(id, || create_workspace(&host, args, conn, &gone));
+                out.push(Out::Frame(frame));
+            });
+        }
         ClientFrame::Call { id, method, args } => {
             let (host, out) = (host.clone(), out.clone());
             // A call may take long (git, a login): never hold up the socket.

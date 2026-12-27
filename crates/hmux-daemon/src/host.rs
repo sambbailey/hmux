@@ -1,5 +1,6 @@
 //! The daemon's [`Host`]: no window, events go to the connected clients.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use hmux_runtime::app_state::AppState;
@@ -72,23 +73,54 @@ impl DaemonHost {
     /// Run `f`, which applies what `conn` says is on screen.
     pub fn report_view<R>(&self, conn: u64, f: impl FnOnce() -> R) -> R {
         let mut r = self.reporters();
-        r.view = Some(conn);
+        self.take_view(&mut r, conn);
         f()
+    }
+
+    /// As [`DaemonHost::report_view`], for a call that took its time: `f` is
+    /// not run once `conn` has ended (`gone`).
+    pub fn report_view_unless<R>(
+        &self,
+        conn: u64,
+        gone: &AtomicBool,
+        f: impl FnOnce() -> R,
+    ) -> Option<R> {
+        let mut r = self.reporters();
+        // Set before `connection_ended` takes the lock: this report is either
+        // skipped here or cleared there.
+        if gone.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.take_view(&mut r, conn);
+        Some(f())
+    }
+
+    /// Make `conn` the one saying what is on screen. What another said goes:
+    /// its end will no longer take it back.
+    fn take_view(&self, r: &mut Reporters, conn: u64) {
+        if r.view.is_some_and(|other| other != conn) {
+            self.clear_view();
+        }
+        r.view = Some(conn);
+    }
+
+    fn clear_view(&self) {
+        let mut sink = AppSink(self.clone());
+        // The agent first: uncovering it would mark it as looked at.
+        self.state.set_focused_agent(None, &mut sink);
+        self.state.set_overlay_open(false, &mut sink);
     }
 
     /// Take back what `conn` was the last to report.
     pub fn connection_ended(&self, conn: u64) {
         let mut r = self.reporters();
-        let mut sink = AppSink(self.clone());
         if r.active == Some(conn) {
             r.active = None;
-            self.state.set_app_active(false, &mut sink);
+            self.state.set_app_active(false, &mut AppSink(self.clone()));
         }
         if r.view == Some(conn) {
             r.view = None;
-            // The agent first: uncovering it would mark it as looked at.
-            self.state.set_focused_agent(None, &mut sink);
-            self.state.set_overlay_open(false, &mut sink);
+            self.clear_view();
         }
     }
 }

@@ -708,9 +708,8 @@ export class AppComponent implements OnInit, OnDestroy {
       this.toasts.add(e);
       return;
     }
-    const covered = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null;
     // Its card is already in view: keep a record, but don't point at it.
-    const seen = e.toast !== false && !covered && this.selectedId() === agentId;
+    const seen = e.toast !== false && !this.covered() && this.selectedId() === agentId;
     this.toasts.add({ ...e, agentId, ...(seen ? { toast: false } : {}) });
     if (seen) this.notifications.markAgentRead(agentId);
   }

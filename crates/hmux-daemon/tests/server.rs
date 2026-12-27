@@ -770,3 +770,123 @@ fn a_view_call_with_bad_arguments_does_not_take_over_the_report() {
     drop(page);
     eventually("the page's report stayed", || view(&f).1.is_none());
 }
+
+fn set_status(f: &Fx, agent: &str, status: Status) {
+    let mut store = f.host.state().store.lock().unwrap();
+    store.agent_mut(&AgentId(agent.into())).unwrap().status = status;
+}
+
+/// A second workspace whose tab is `agent`, the first one's being `first`.
+fn second_workspace(f: &Fx, first: &str) -> (String, String, String) {
+    let dir = f._dir.path().join("other");
+    std::fs::create_dir(&dir).unwrap();
+    let mut store = f.host.state().store.lock().unwrap();
+    let one = store.workspaces[0].id.clone();
+    let (two, _) = store.add_workspace("Other", &dir).unwrap();
+    let agent = store.add_agent(&two, None, AgentKind::Claude).unwrap();
+    store.set_last_agent(&one, Some(&AgentId(first.into())));
+    store.set_last_agent(&two, Some(&agent));
+    (one.0, two.0, agent.0)
+}
+
+#[test]
+fn taking_over_the_report_does_not_keep_the_old_ones_agent() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (_link, old) = watching(&f, &a);
+    set_status(&f, &a, Status::Done);
+    // The page again, before its old connection has ended: the overlay first.
+    let mut new = Client::connect(f.handle.addr());
+    new.hello();
+    new.call(1, "set_overlay_open", json!({ "open": false }));
+    drop(old);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(view(&f), (true, None, false));
+    assert_eq!(status(&f, &a), Status::Done, "nobody looked at it");
+}
+
+#[test]
+fn taking_over_the_report_does_not_keep_the_old_ones_overlay() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (_link, mut old) = watching(&f, &a);
+    old.call(2, "set_overlay_open", json!({ "open": true }));
+    let mut new = Client::connect(f.handle.addr());
+    new.hello();
+    new.call(1, "set_focused_agent", json!({ "agentId": a }));
+    drop(old);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(view(&f), (true, Some(a), false));
+}
+
+#[test]
+fn workspace_switches_are_taken_in_order_and_go_with_their_connection() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (one, two, b) = second_workspace(&f, &a);
+    let mut page = Client::connect(f.handle.addr());
+    page.hello();
+    // Held while the calls arrive: any that overtake each other would pile up here.
+    let held = f.host.state().view.lock().unwrap();
+    for i in 0..100u64 {
+        for (id, ws) in [(2 * i + 1, &one), (2 * i + 2, &two)] {
+            page.send(ClientFrame::Call {
+                id,
+                method: "select_workspace".into(),
+                args: json!({ "workspaceId": ws }),
+            });
+        }
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    drop(held);
+    for want in 1..=200u64 {
+        let ServerFrame::Result { id, .. } = page.recv() else {
+            panic!("not a result");
+        };
+        assert_eq!(id, want, "answered out of order");
+    }
+    assert_eq!(view(&f).1, Some(b));
+    drop(page);
+    eventually("the switch stayed", || view(&f).1.is_none());
+}
+
+#[test]
+fn a_created_workspaces_focus_goes_with_its_connection() {
+    let f = fx();
+    let a = running_agent(&f);
+    second_workspace(&f, &a);
+    let path = f._dir.path().to_str().unwrap().to_string();
+    let args = json!({ "name": "", "path": path });
+    let mut page = Client::connect(f.handle.addr());
+    page.hello();
+    let ServerFrame::Result { ok, .. } = page.call(1, "create_workspace", args) else {
+        panic!("not a result");
+    };
+    assert_eq!(ok["name"], "Scran");
+    assert_eq!(view(&f).1, Some(a));
+    drop(page);
+    eventually("the focus stayed", || view(&f).1.is_none());
+}
+
+#[test]
+fn a_workspace_created_after_its_connection_dropped_leaves_no_agent_in_front() {
+    let f = fx();
+    let a = running_agent(&f);
+    second_workspace(&f, &a);
+    let path = f._dir.path().to_str().unwrap().to_string();
+    let mut page = Client::connect(f.handle.addr());
+    page.hello();
+    // Held so that the call is still running when the connection ends.
+    let held = f.host.state().store.lock().unwrap();
+    page.send(ClientFrame::Call {
+        id: 1,
+        method: "create_workspace".into(),
+        args: json!({ "name": "", "path": path }),
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    drop(page);
+    std::thread::sleep(Duration::from_millis(500));
+    drop(held);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(view(&f).1, None);
+}
