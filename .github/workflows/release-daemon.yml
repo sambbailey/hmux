@@ -124,7 +124,10 @@ jobs:
   publish:
     name: Attach to the release
     needs: [plan, build]
-    if: needs.plan.outputs.publish == 'true'
+    # Attach what was built even if one target failed: a macOS job that never got a
+    # runner must not hold back the Linux builds. get-daemon.sh picks the newest
+    # release that has a build for the machine.
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
