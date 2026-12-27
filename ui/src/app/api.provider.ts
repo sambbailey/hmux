@@ -4,7 +4,7 @@ import { RoutingTransport } from './transport-routing';
 import { TauriTransport } from './transport-tauri';
 import { AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
-import { MockAgentMenuService, MockHmuxApi, MOCK_GIT_KINDS, MockScenario, MockUsage, MockWorkspaceMenuService } from './mock-api';
+import type { MockScenario, MockUsage } from './mock-api';
 
 /**
  * Dev-only browser mock: on only when the page runs outside Tauri (no
@@ -16,6 +16,13 @@ export function useMockApi(win: Window): boolean {
   return new URLSearchParams(win.location?.search ?? '').get('mock') === '1';
 }
 
+let mock: typeof import('./mock-api');
+
+/** Load the mock before Angular boots, only when it is on: it is a chunk of its own, not part of the app's bundle. */
+export async function loadMockApi(win: Window): Promise<void> {
+  if (useMockApi(win)) mock = await import('./mock-api');
+}
+
 /** With a router the API reaches the app's own runtime and any remotes. */
 export function createHmuxApi(win: Window, router?: RoutingTransport): HmuxApi {
   if (!useMockApi(win)) return router ? HmuxApi.over(router) : new HmuxApi();
@@ -25,19 +32,19 @@ export function createHmuxApi(win: Window, router?: RoutingTransport): HmuxApi {
   const pick = known.find((k) => k === scenario) ?? 'full';
   const usageKinds: MockUsage[] = ['normal', 'hot', 'stale', 'none'];
   const usage = usageKinds.find((k) => k === params.get('usage')) ?? 'normal';
-  const git = MOCK_GIT_KINDS.find((k) => k === params.get('git')) ?? 'dirty-ahead';
-  return new MockHmuxApi(pick, params.get('still') === '1', usage, git) as unknown as HmuxApi;
+  const git = mock.MOCK_GIT_KINDS.find((k) => k === params.get('git')) ?? 'dirty-ahead';
+  return new mock.MockHmuxApi(pick, params.get('still') === '1', usage, git) as unknown as HmuxApi;
 }
 
 export function createAgentMenu(win: Window): AgentMenuService {
   return useMockApi(win)
-    ? (new MockAgentMenuService() as unknown as AgentMenuService)
+    ? (new mock.MockAgentMenuService() as unknown as AgentMenuService)
     : new AgentMenuService();
 }
 
 export function createWorkspaceMenu(win: Window): WorkspaceMenuService {
   return useMockApi(win)
-    ? (new MockWorkspaceMenuService() as unknown as WorkspaceMenuService)
+    ? (new mock.MockWorkspaceMenuService() as unknown as WorkspaceMenuService)
     : new WorkspaceMenuService();
 }
 

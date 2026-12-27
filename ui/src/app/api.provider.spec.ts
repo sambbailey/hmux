@@ -3,7 +3,7 @@ import { vi } from 'vitest';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), Channel: class {} }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
-import { useMockApi, createHmuxApi, createAgentMenu, createWorkspaceMenu } from './api.provider';
+import { useMockApi, loadMockApi, createHmuxApi, createAgentMenu, createWorkspaceMenu } from './api.provider';
 import { HmuxApi } from './api.service';
 import { MockHmuxApi, MockAgentMenuService, MockWorkspaceMenuService } from './mock-api';
 import { AgentMenuService } from './agent-menu.service';
@@ -16,6 +16,9 @@ function win(search: string, tauri: boolean) {
 }
 
 describe('api provider selection', () => {
+  // As main.ts does before Angular boots.
+  beforeAll(() => loadMockApi(win('?mock=1', false)));
+
   it('uses the mock only outside Tauri with ?mock=1', () => {
     expect(useMockApi(win('?mock=1', false))).toBe(true);
     expect(useMockApi(win('?foo=2&mock=1', false))).toBe(true);
