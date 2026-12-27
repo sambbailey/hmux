@@ -741,8 +741,6 @@ pub fn drain_spool(
     }
 }
 
-/// Bind the hook socket, start the server thread, then drain the spool.
-/// Binding fails if another hmux holds the socket.
 /// Ask the main window whether it is really frontmost before deciding on a
 /// banner. Focus-change events alone are not reliable (none arrives when the
 /// window is already key at launch), which let banners through while the
@@ -794,13 +792,17 @@ pub fn ends_board_confirms(state: &CoreState, msg: &HookMessage) -> bool {
         && !matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p)
 }
 
-/// Serve the hook socket that [`crate::boot::claim`] bound, then drain the spool.
+/// Drain the spool, then serve the hook socket that [`crate::boot::claim`]
+/// bound. In that order: nothing is spooled once the socket is bound, so what
+/// is spooled is older than what has queued on it since.
 pub fn start<H: Host>(app: H, server: HookServer) -> anyhow::Result<()> {
     let core: Arc<CoreState> = app.state().core.clone();
     eventlog::log(format!(
         "hook server listening {}",
         core.paths.socket.display()
     ));
+    let live = |s: &str| tmux_session_live(&app, s);
+    drain_spool(&core, &mut AppSink(app.clone()), &live);
     let server_core = core.clone();
     let server_app = app.clone();
     let usage_core = core.clone();
@@ -854,8 +856,6 @@ pub fn start<H: Host>(app: H, server: HookServer) -> anyhow::Result<()> {
             crate::term_ops::handle(state, req, &mut AppSink(request_app.clone()))
         },
     );
-    let live = |s: &str| tmux_session_live(&app, s);
-    drain_spool(&core, &mut AppSink(app.clone()), &live);
     Ok(())
 }
 
@@ -2176,6 +2176,72 @@ mod tests {
         assert_eq!(stored(&f).status, Status::Stopped);
         assert!(sink.0.is_empty());
         assert!(f.banners.lock().unwrap().is_empty());
+    }
+
+    #[derive(Clone)]
+    struct StartHost {
+        state: Arc<crate::app_state::AppState>,
+        events: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+        poller: Arc<crate::usage_poller::Poller>,
+    }
+
+    impl Host for StartHost {
+        fn emit(&self, event: &str, payload: serde_json::Value) {
+            self.events.lock().unwrap().push((event.into(), payload));
+        }
+        fn state(&self) -> &crate::app_state::AppState {
+            &self.state
+        }
+        fn ticket_engine(&self) -> Option<&crate::tickets::engine::TicketEngine> {
+            None
+        }
+        fn poller(&self) -> &Arc<crate::usage_poller::Poller> {
+            &self.poller
+        }
+        fn window_active(&self) -> Option<bool> {
+            None
+        }
+    }
+
+    #[test]
+    fn start_handles_spooled_messages_before_queued_ones() {
+        let f = fixture();
+        let paths = f.state.paths.clone();
+        let tmux = hmux_core::tmux::Tmux::new("hmux-test-unused", paths.tmux_conf.clone()).unwrap();
+        let core = Arc::new(f.state);
+        let host = StartHost {
+            poller: Arc::new(crate::usage_poller::Poller::new(core.clone())),
+            state: Arc::new(crate::app_state::AppState::new(core.clone(), tmux)),
+            events: Default::default(),
+        };
+        let server = HookServer::bind(&paths.socket).unwrap();
+        // Older: spooled while hmux was down. Newer: sent once the socket was claimed.
+        spool::append(&paths.spool, &msg(&f.agent, perm())).unwrap();
+        let newer = msg(&f.agent, HookEvent::Stopped { last_message: None });
+        hmux_core::ipc::send(&paths.socket, &newer, std::time::Duration::from_secs(1)).unwrap();
+        // Hold the drain back, so a server already serving would get in first.
+        let spooled = std::fs::File::open(&paths.spool).unwrap();
+        spooled.lock().unwrap();
+        let starter = host.clone();
+        let started = std::thread::spawn(move || start(starter, server));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        drop(spooled);
+        started.join().unwrap().unwrap();
+
+        let statuses = || -> Vec<serde_json::Value> {
+            let events = host.events.lock().unwrap();
+            events
+                .iter()
+                .filter(|(name, _)| name == "agent-status")
+                .map(|(_, p)| p["status"].clone())
+                .collect()
+        };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while statuses().len() < 2 && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let want = [Status::NeedsYou, Status::Done].map(|s| serde_json::to_value(s).unwrap());
+        assert_eq!(statuses(), want);
     }
 
     #[test]
