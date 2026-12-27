@@ -2,6 +2,11 @@ import { AgentDto, GroupDto, LayoutNode } from './api.service';
 import { applyDrop, DropZone, groupOf, leaves, removeFromGroups } from './group-layout';
 import { DragTarget } from './tab-drag';
 
+/** Terminal and command tabs only. By `kind`: Claude started in a terminal must not move it. */
+export function isTerminalItem(item: StripItem): boolean {
+  return item.members.every((m) => m.a.kind === 'shell');
+}
+
 /** One entry of the tab strip: a solo tab, or a split group's tabs together. */
 export interface StripItem {
   key: string;
@@ -14,12 +19,12 @@ export interface StripItem {
 /**
  * Strip order: a group's members sit together (in layout order) where its
  * first member is; solo tabs stay put. A group with under two live top-level
- * members shows as plain tabs.
+ * members shows as plain tabs. `terminalsLast` (the sidebar) moves terminal
+ * items after all others.
  */
-export function stripItems(tops: AgentDto[], groups: GroupDto[]): StripItem[] {
+export function stripItems(tops: AgentDto[], groups: GroupDto[], terminalsLast = false): StripItem[] {
   const out: StripItem[] = [];
   const seen = new Set<string>();
-  let shown = 0;
   tops.forEach((a) => {
     if (seen.has(a.id)) return;
     const g = groupOf(groups, a.id);
@@ -30,17 +35,16 @@ export function stripItems(tops: AgentDto[], groups: GroupDto[]): StripItem[] {
         })
       : [];
     if (g && members.length >= 2) {
-      members.forEach((m) => {
-        seen.add(m.a.id);
-        m.i = shown++;
-      });
+      members.forEach((m) => seen.add(m.a.id));
       out.push({ key: g.id, grouped: true, tree: g.tree, members });
     } else {
       seen.add(a.id);
-      out.push({ key: a.id, grouped: false, members: [{ a, i: shown++ }] });
+      out.push({ key: a.id, grouped: false, members: [{ a, i: -1 }] });
     }
   });
-  return out;
+  const items = terminalsLast ? [...out.filter((i) => !isTerminalItem(i)), ...out.filter(isTerminalItem)] : out;
+  items.flatMap((i) => i.members).forEach((m, i) => (m.i = i));
+  return items;
 }
 
 export interface Rect {

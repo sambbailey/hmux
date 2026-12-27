@@ -1,5 +1,5 @@
 import { AgentDto, GroupDto, LayoutNode } from './api.service';
-import { dropRect, groupsAfterDrop, stripItems } from './strip';
+import { dropRect, groupsAfterDrop, isTerminalItem, stripItems } from './strip';
 
 const agent = (id: string, extra: Partial<AgentDto> = {}): AgentDto => ({ id, name: id, status: 'idle', ...extra }) as AgentDto;
 const leaf = (agentId: string): LayoutNode => ({ type: 'leaf', agentId });
@@ -27,6 +27,31 @@ describe('stripItems', () => {
   it('a_group_with_one_live_member_shows_as_a_plain_tab', () => {
     const items = stripItems([agent('a')], [pair('g', 'a', 'gone')]);
     expect(items).toEqual([{ key: 'a', grouped: false, members: [{ a: agent('a'), i: 0 }] }]);
+  });
+});
+
+describe('stripItems with terminals last', () => {
+  const t = (id: string) => agent(id, { kind: 'shell' });
+
+  it('terminals_go_last_and_are_numbered_as_shown', () => {
+    const items = stripItems([t('t1'), agent('a'), t('t2'), agent('b')], [], true);
+    expect(items.map((i) => [i.key, i.members[0].i])).toEqual([['a', 0], ['b', 1], ['t1', 2], ['t2', 3]]);
+  });
+
+  it('without_the_option_the_order_is_unchanged', () => {
+    expect(stripItems([t('t1'), agent('a')], []).map((i) => i.key)).toEqual(['t1', 'a']);
+  });
+
+  it('a_mixed_split_goes_with_the_agents_and_an_all_terminal_one_with_the_terminals', () => {
+    const tops = [t('t1'), t('t2'), t('t3'), agent('a')];
+    const items = stripItems(tops, [pair('tt', 't1', 't2'), pair('mix', 't3', 'a')], true);
+    expect(items.map((i) => [i.key, isTerminalItem(i)])).toEqual([['mix', false], ['tt', true]]);
+    expect(items.flatMap((i) => i.members.map((m) => m.i))).toEqual([0, 1, 2, 3]);
+  });
+
+  it('claude_in_a_terminal_stays_with_the_terminals', () => {
+    const claude = agent('t1', { kind: 'shell', claudeActive: true });
+    expect(stripItems([claude, agent('a')], [], true).map((i) => i.key)).toEqual(['a', 't1']);
   });
 });
 

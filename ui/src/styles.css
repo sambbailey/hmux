@@ -1098,9 +1098,25 @@ nav.agent-side .mini-dot { display: none; }
 nav.agent-side .tab.mate { max-width: none; padding-left: 26px; min-height: 28px; }
 nav.agent-side .chip, nav.agent-side .chip-more-wrap { max-width: none; margin-left: 26px; }
 nav.agent-side .chip-pop { top: 0; left: calc(100% + 6px); right: auto; }
-nav.agent-side hmx-new-agent-menu { order: 1; align-self: flex-start; }
-nav.agent-side hmx-new-agent-menu .panel { top: 0; bottom: auto; left: calc(100% + 8px); z-index: 40; }
-nav.agent-side.rail hmx-new-agent-menu .panel { left: calc(100% + 14px); }
+/* Agents first, then every terminal in its own group; the whole list scrolls as one. */
+nav.agent-side .side-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 2px 0 12px;
+  color: var(--text-3); font-size: calc(12px * var(--text-scale, 1));
+}
+nav.agent-side .side-head hmx-new-agent-menu .new { width: 26px; height: 26px; margin: 0; }
+nav.agent-side .side-terms { flex: none; display: flex; flex-direction: column; gap: 2px; }
+nav.agent-side .side-line { flex: none; height: 1px; margin: 6px 4px; background: var(--divider); }
+nav.agent-side .new-term {
+  flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text-2); cursor: default;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+nav.agent-side .new-term:hover { background: var(--hover); color: var(--text); }
+nav.agent-side .new-term:active { background: var(--selected); color: var(--text); }
+nav.agent-side .new-term:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+nav.agent-side.rail .side-line { width: 28px; margin: 6px auto; }
+nav.agent-side.rail .new-term { align-self: center; width: 30px; height: 30px; }
+nav.agent-side.rail hmx-new-agent-menu .new { margin: 0; }
 /* margin-left: in the rail the button is centred (x 10.5); expanded it sits at the
    same x, so collapsing and expanding never moves it under the pointer. */
 nav.agent-side .side-collapse {
@@ -1109,11 +1125,14 @@ nav.agent-side .side-collapse {
 }
 nav.agent-side .side-collapse:hover { background: var(--hover); color: var(--text); }
 nav.agent-side .side-collapse:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-/* Rail: icons only; the name and state live in the tooltip. */
+/* Rail: icons only; the name and state live in hmx-rail-label. The tab's button covers the icon
+   unseen, so the keyboard still reaches it; the burners stay above it. */
 nav.agent-side.rail { width: 52px; padding: 8px 6px; align-items: center; }
 nav.agent-side.rail .tabs-wrap, nav.agent-side.rail .tabs { width: 40px; }
 nav.agent-side.rail .tab { justify-content: center; padding: 0; min-height: 36px; gap: 0; }
-nav.agent-side.rail .tab .tab-btn, nav.agent-side.rail .elapsed, nav.agent-side.rail .sub-badge,
+nav.agent-side.rail .tab .tab-btn { position: absolute; inset: 0; height: auto; opacity: 0; }
+nav.agent-side.rail .tab hmx-burner-row { position: relative; }
+nav.agent-side.rail .elapsed, nav.agent-side.rail .sub-badge,
 nav.agent-side.rail .restart, nav.agent-side.rail .tab.mate, nav.agent-side.rail .chip, nav.agent-side.rail .chip-more-wrap,
 nav.agent-side.rail .tray-toggle, nav.agent-side.rail .cluster-glyph { display: none; }
 nav.agent-side.rail .pill { position: absolute; top: 2px; right: 1px; min-width: 14px; padding: 0 3px; font-size: 9px; line-height: 14px; }

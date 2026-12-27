@@ -1137,7 +1137,7 @@ describe('AppComponent', () => {
     });
 
     it('ticket_tab_has_icon', async () => {
-      // The icon sits outside .tab-btn, so the collapsed rail (which hides .tab-btn) still shows it.
+      // The icon sits outside .tab-btn, so the collapsed rail (which makes .tab-btn invisible) still shows it.
       setup(twoAgents);
       const f = await render();
       await openFromBoard(f, 42);
@@ -1145,7 +1145,7 @@ describe('AppComponent', () => {
     });
 
     it('clicking_the_ticket_tab_icon_shows_the_ticket_again', async () => {
-      // In the collapsed rail the tab's button is hidden: the icon (and the tab around it) must still switch to it.
+      // In the collapsed rail the tab's button is invisible: the icon (and the tab around it) must still switch to it.
       setup(twoAgents);
       const f = await render();
       await openFromBoard(f, 42);
@@ -5628,6 +5628,286 @@ describe('split groups', () => {
       expect(f.componentInstance.selectedId()).toBe('a2');
       const gv = f.debugElement.query((d: any) => d.name === 'hmx-group-view');
       expect(gv.componentInstance.focusedId()).toBe('a2');
+      f.destroy();
+    });
+  });
+});
+
+describe('sidebar groups', () => {
+  /** A terminal opened before the agent. */
+  const mixed: StateDto = {
+    workspaces: [
+      { groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [
+        { id: 't1', name: 'cargo test', status: 'stopped', kind: 'shell' },
+        { id: 'a', name: 'qa notes', status: 'idle', kind: 'claude' },
+      ] },
+    ],
+  };
+  const digit = (n: number) => document.dispatchEvent(new KeyboardEvent('keydown', { code: `Digit${n}`, key: `${n}`, metaKey: true, bubbles: true }));
+
+  beforeEach(() => localStorage.removeItem('hmux.sideRail'));
+  afterEach(() => localStorage.removeItem('hmux.sideRail'));
+
+  it('sidebar_numbers_agents_first', async () => {
+    setup(mixed);
+    const f = await render();
+    digit(2);
+    await settle(f);
+    digit(1);
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('t1');
+    f.componentInstance.toggleSideTabs();
+    await settle(f);
+    digit(1);
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a');
+    digit(2);
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('t1');
+    f.destroy();
+  });
+
+  const only = (kind: 'shell' | 'claude'): StateDto => {
+    const s = structuredClone(mixed);
+    s.workspaces[0].agents = s.workspaces[0].agents.filter((a) => a.kind === kind);
+    return s;
+  };
+  async function sidebar(state: StateDto, o: { rail?: boolean; over?: Record<string, unknown> } = {}) {
+    const h = setup(state, o.over);
+    const f = await render();
+    f.componentInstance.toggleSideTabs();
+    if (o.rail) f.componentInstance.toggleSideRail();
+    await settle(f);
+    return { f, h, nav: (f.nativeElement as HTMLElement).querySelector<HTMLElement>('nav.agent-side')! };
+  }
+  const tabIds = (root: Element) => Array.from(root.querySelectorAll<HTMLElement>('[data-tab]')).map((t) => t.dataset['tab']);
+  const inOrder = (...els: (Element | null)[]) =>
+    els.every((e, i) => !!e && (i === 0 || !!(els[i - 1]!.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING)));
+
+  it('sidebar_groups', async () => {
+    const { f, nav } = await sidebar(mixed, { rail: true });
+    expect(nav.getAttribute('aria-label')).toBe('Agents and terminals');
+    expect(tabIds(nav.querySelector('.side-terms')!)).toEqual(['t1']);
+    expect(inOrder(nav.querySelector('[data-tab="a"]'), nav.querySelector('hmx-new-agent-menu'), nav.querySelector('.side-terms'), nav.querySelector('.side-collapse'))).toBe(true);
+    f.destroy();
+  });
+
+  it('new_terminal_button', async () => {
+    const createAgent = vi.fn(async () => ({ id: 'n', name: 'zsh', status: 'idle', kind: 'shell' }));
+    const { f, nav } = await sidebar(mixed, { over: { createAgent } });
+    nav.querySelector<HTMLButtonElement>('.new-term')!.click();
+    await settle(f);
+    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
+    f.destroy();
+  });
+
+  it('no_terminals', async () => {
+    const { f, nav } = await sidebar(only('claude'));
+    expect(nav.querySelector('.side-terms, .new-term')).toBeNull();
+    expect(nav.querySelector('hmx-new-agent-menu')).toBeTruthy();
+    f.destroy();
+  });
+
+  it('only_terminals', async () => {
+    const { f, nav } = await sidebar(only('shell'), { rail: true });
+    expect(inOrder(nav.querySelector('hmx-new-agent-menu'), nav.querySelector('.side-terms'))).toBe(true);
+    f.destroy();
+  });
+
+  it('headings', async () => {
+    const { f, nav } = await sidebar(mixed);
+    expect(Array.from(nav.querySelectorAll('.side-head')).map((h) => h.textContent!.trim())).toEqual(['Agents', 'Terminals']);
+    expect(nav.querySelector('.side-head hmx-new-agent-menu')).toBeTruthy();
+    f.componentInstance.toggleSideRail();
+    await settle(f);
+    expect(nav.querySelector('.side-head')).toBeNull();
+    f.destroy();
+  });
+
+  it('title_bar_is_unchanged', async () => {
+    setup(mixed);
+    const f = await render();
+    const bar = (f.nativeElement as HTMLElement).querySelector('.chrome')!;
+    expect(bar.querySelector('.side-terms, .side-head, .new-term')).toBeNull();
+    expect(tabIds(bar)).toEqual(['t1', 'a']);
+    f.destroy();
+  });
+
+  it('closing_a_tab_selects_the_next_one_on_screen', async () => {
+    const s = structuredClone(mixed);
+    s.workspaces[0].agents = [
+      { id: 'a1', name: 'a1', status: 'idle', kind: 'claude' },
+      { id: 't1', name: 't1', status: 'idle', kind: 'shell' },
+      { id: 'a2', name: 'a2', status: 'idle', kind: 'claude' },
+    ];
+    for (const side of [true, false]) {
+      TestBed.resetTestingModule();
+      const h = setup(structuredClone(s));
+      const f = await render();
+      if (side) f.componentInstance.toggleSideTabs();
+      f.componentInstance.select('a1');
+      await settle(f);
+      h['removed']({ agentId: 'a1' });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe(side ? 'a2' : 't1');
+      f.destroy();
+    }
+  });
+
+  describe('name label on the rail', () => {
+    const over = (el: Element) => el.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    const label = (f: { nativeElement: HTMLElement }) => f.nativeElement.querySelector<HTMLElement>('hmx-rail-label');
+    async function hovered(state: StateDto = mixed, id = 't1') {
+      const r = await sidebar(state, { rail: true });
+      const tab = r.nav.querySelector<HTMLElement>(`[data-tab="${id}"]`)!;
+      over(tab);
+      r.f.detectChanges();
+      return { ...r, tab };
+    }
+
+    it('rail_label_shows_name_state_and_number', async () => {
+      const { f, tab } = await hovered();
+      expect(label(f)!.textContent).toContain('cargo test');
+      expect(label(f)!.querySelector('.state.stopped')!.textContent).toBe('Stopped');
+      expect(label(f)!.textContent).toContain('⌘2');
+      expect(label(f)!.closest('.tabs')).toBeNull();
+      tab.dispatchEvent(new Event('pointerleave'));
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('says_who_created_a_tab', async () => {
+      const s = structuredClone(mixed);
+      s.workspaces[0].agents[1].createdBy = 'lead';
+      const { f } = await hovered(s, 'a');
+      expect(label(f)!.textContent).toContain('⌘1 · created by lead');
+      f.destroy();
+    });
+
+    it('label_on_keyboard_focus', async () => {
+      const { f, nav } = await sidebar(mixed, { rail: true });
+      const btn = nav.querySelector<HTMLElement>('[data-tab="t1"] .tab-btn')!;
+      document.body.appendChild(f.nativeElement);
+      btn.focus();
+      f.detectChanges();
+      expect(label(f)!.textContent).toContain('cargo test');
+      btn.blur();
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('label_goes_with_its_tab', async () => {
+      const { f, h } = await hovered();
+      h['removed']({ agentId: 't1' });
+      await settle(f);
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('label_goes_when_its_tab_is_redrawn', async () => {
+      // A split that dissolves draws its last tab anew: the old element is gone, and never says the pointer left.
+      const s = structuredClone(mixed);
+      s.workspaces[0].agents.push({ id: 't2', name: 'zsh', status: 'idle', kind: 'shell' });
+      s.workspaces[0].groups = [{ id: 'g', tree: { type: 'split', dir: 'row', ratio: 0.5, a: { type: 'leaf', agentId: 't1' }, b: { type: 'leaf', agentId: 't2' } } }];
+      const { f, h, tab } = await hovered(s, 't2');
+      expect(label(f)).toBeTruthy();
+      h['removed']({ agentId: 't1' });
+      await settle(f);
+      f.detectChanges();
+      expect(tab.isConnected).toBe(false);
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('a_split_has_no_system_tooltip_on_the_rail', async () => {
+      const s = structuredClone(mixed);
+      s.workspaces[0].groups = [{ id: 'g', tree: { type: 'split', dir: 'row', ratio: 0.5, a: { type: 'leaf', agentId: 't1' }, b: { type: 'leaf', agentId: 'a' } } }];
+      const { f, nav } = await sidebar(s, { rail: true });
+      expect(nav.querySelector('.cluster')!.getAttribute('title')).toBeNull();
+      f.componentInstance.toggleSideRail();
+      await settle(f);
+      expect(nav.querySelector('.cluster')!.getAttribute('title')).toBe('Split: 2 tabs side by side');
+      f.destroy();
+    });
+
+    it('label_follows_a_scroll_until_its_tab_is_out_of_view', async () => {
+      // Tabbing to a tab out of view scrolls it in: that scroll must not take its label away.
+      const { f, nav, tab } = await hovered();
+      const list = nav.querySelector<HTMLElement>('.tabs')!;
+      list.getBoundingClientRect = () => ({ top: 50, bottom: 500 }) as DOMRect;
+      const scrollTo = (top: number) => {
+        tab.getBoundingClientRect = () => ({ top, bottom: top + 36, height: 36, right: 46 }) as DOMRect;
+        list.dispatchEvent(new Event('scroll'));
+        f.detectChanges();
+      };
+      scrollTo(200);
+      await settle(f);
+      expect(label(f)!.style.top).toBe('218px');
+      scrollTo(10);
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('label_hides_on_press', async () => {
+      const { f, tab } = await hovered();
+      tab.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 }));
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('no_label_while_renaming', async () => {
+      const { f } = await hovered();
+      f.componentInstance.editingId.set('t1');
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('no_label_while_dragging', async () => {
+      const { f } = await hovered();
+      (TestBed.inject(TabDrag).state as any).set({ agentId: 'a', x: 0, y: 0 });
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('burners_hide_the_label', async () => {
+      const s = structuredClone(mixed);
+      s.workspaces[0].agents[1] = { ...s.workspaces[0].agents[1], status: 'running', subagents: [{ id: 's1', agentType: 'Explore', label: 'tests', running: true, startedMs: 1 }] as any };
+      const { f, tab } = await hovered(s, 'a');
+      const row = tab.querySelector('hmx-burner-row')!;
+      over(row);
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      over(tab);
+      f.detectChanges();
+      expect(label(f)).toBeTruthy();
+      TestBed.inject(BurnerPopup).shown.set({ leadId: 'a', tab, keyboard: false });
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('system_tooltip_only_off_the_rail', async () => {
+      const { f, nav } = await sidebar(mixed, { rail: true });
+      const title = (root: Element) => root.querySelector('[data-tab="t1"]')!.getAttribute('title');
+      expect(title(nav)).toBeNull();
+      f.componentInstance.toggleSideRail();
+      await settle(f);
+      expect(title(nav)).toBe('cargo test — Stopped · ⌘2');
+      over(nav.querySelector('[data-tab="t1"]')!);
+      f.detectChanges();
+      expect(label(f)).toBeNull();
+      f.componentInstance.toggleSideRail();
+      f.componentInstance.toggleSideTabs();
+      await settle(f);
+      expect(title(f.nativeElement.querySelector('.chrome')!)).toBe('cargo test — Stopped · ⌘1');
+      over(f.nativeElement.querySelector('[data-tab="t1"]')!);
+      f.detectChanges();
+      expect(label(f)).toBeNull();
       f.destroy();
     });
   });
