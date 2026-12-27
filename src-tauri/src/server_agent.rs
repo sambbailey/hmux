@@ -34,7 +34,12 @@ pub fn install(m: Method, s: &Spec) -> anyhow::Result<()> {
             if s.tmux_socket.is_some() {
                 bail!("SMAppService runs the bundled plist, which cannot set a tmux socket");
             }
-            register(&smapp::Agent::new(&s.label)?)
+            register(
+                &smapp::Agent::new(&s.label)?,
+                &System,
+                &s.label,
+                BOOTSTRAP_PAUSE,
+            )
         }
     }
 }
@@ -49,6 +54,16 @@ pub fn uninstall(m: Method, s: &Spec) -> anyhow::Result<()> {
 /// Whether SMAppService has the agent registered, switched on or not.
 pub fn smapp_registered(label: &str) -> bool {
     smapp::Agent::new(label).is_ok_and(|svc| registered(&svc))
+}
+
+/// Whether nothing is left of the agent: no job in launchd and no SMAppService
+/// registration.
+pub fn gone(label: &str) -> bool {
+    match smapp::Agent::new(label) {
+        Ok(svc) => gone_with(&System, &svc, label),
+        // Without the class there is nothing to be registered with.
+        Err(_) => !System.loaded(label),
+    }
 }
 
 // ---- the plist ----
@@ -273,6 +288,10 @@ fn uninstall_plist(
     }
 }
 
+fn gone_with(l: &dyn Launchctl, svc: &dyn Service, label: &str) -> bool {
+    !l.loaded(label) && !registered(svc)
+}
+
 // ---- SMAppService ----
 
 #[derive(Clone, Copy, PartialEq)]
@@ -291,17 +310,40 @@ trait Service {
 
 const SWITCHED_OFF: &str = "hmux QA is switched off in System Settings > Login Items";
 
-fn register(svc: &dyn Service) -> anyhow::Result<()> {
-    match svc.status() {
-        Status::Enabled => return Ok(()),
+/// SMAppService can say Enabled when launchd has no job (seen after our own
+/// plist job under the same label was removed). Only a new registration
+/// brings it back. A running job is left alone.
+fn register(
+    svc: &dyn Service,
+    l: &dyn Launchctl,
+    label: &str,
+    pause: Duration,
+) -> anyhow::Result<()> {
+    let stale = match svc.status() {
+        Status::Enabled if l.loaded(label) => return Ok(()),
+        Status::Enabled => true,
         Status::RequiresApproval => bail!(SWITCHED_OFF),
-        _ => {}
+        _ => false,
+    };
+    if stale {
+        svc.unregister()?;
     }
     let result = svc.register();
     if svc.status() == Status::RequiresApproval {
         bail!(SWITCHED_OFF);
     }
-    result
+    result?;
+    if stale {
+        let mut tries = 0;
+        while !l.loaded(label) {
+            tries += 1;
+            if tries > GONE_TRIES {
+                bail!("{label} is still not loaded 5 s after registering it again");
+            }
+            std::thread::sleep(pause);
+        }
+    }
+    Ok(())
 }
 
 fn registered(svc: &dyn Service) -> bool {
@@ -515,11 +557,18 @@ mod tests {
         failures: RefCell<Vec<i32>>,
         /// How many more times a job is reported after its bootout.
         lingers: Cell<usize>,
+        /// How many looks before a registered job is reported.
+        arrives: Cell<usize>,
         calls: RefCell<Vec<&'static str>>,
     }
 
     impl Launchctl for FakeLaunchctl {
         fn loaded(&self, _label: &str) -> bool {
+            let wait = self.arrives.get();
+            if wait > 0 {
+                self.arrives.set(wait - 1);
+                return false;
+            }
             let left = self.lingers.get();
             if !self.loaded.get() && left > 0 {
                 self.lingers.set(left - 1);
@@ -634,14 +683,16 @@ mod tests {
         assert_eq!(BOOTSTRAP_PAUSE * GONE_TRIES, Duration::from_secs(5));
     }
 
-    struct FakeService {
+    struct FakeService<'a> {
         status: Cell<Status>,
         /// Status after a register, and whether it fails.
         register: (Status, bool),
+        /// Where a register that leaves it enabled puts the job.
+        launchd: Option<&'a FakeLaunchctl>,
         calls: RefCell<Vec<&'static str>>,
     }
 
-    impl Service for FakeService {
+    impl Service for FakeService<'_> {
         fn status(&self) -> Status {
             self.status.get()
         }
@@ -649,6 +700,9 @@ mod tests {
             self.calls.borrow_mut().push("register");
             self.status.set(self.register.0);
             anyhow::ensure!(!self.register.1, "not permitted");
+            if let Some(l) = self.launchd {
+                l.loaded.set(self.register.0 == Status::Enabled);
+            }
             Ok(())
         }
         fn unregister(&self) -> anyhow::Result<()> {
@@ -658,38 +712,76 @@ mod tests {
         }
     }
 
-    fn service(now: Status, register: (Status, bool)) -> FakeService {
+    fn service<'a>(now: Status, register: (Status, bool)) -> FakeService<'a> {
         FakeService {
             status: Cell::new(now),
             register,
+            launchd: None,
             calls: RefCell::default(),
         }
+    }
+
+    fn register_with(svc: &FakeService, l: &FakeLaunchctl) -> anyhow::Result<()> {
+        register(svc, l, &spec().label, Duration::ZERO)
     }
 
     #[test]
     fn registers_only_when_it_is_not_enabled() {
         for now in [Status::NotRegistered, Status::NotFound] {
-            let svc = service(now, (Status::Enabled, false));
-            register(&svc).unwrap();
+            let l = FakeLaunchctl::default();
+            let mut svc = service(now, (Status::Enabled, false));
+            svc.launchd = Some(&l);
+            register_with(&svc, &l).unwrap();
             assert_eq!(svc.calls.take(), ["register"]);
-            register(&svc).unwrap();
+            register_with(&svc, &l).unwrap();
             assert!(svc.calls.take().is_empty());
         }
     }
 
     #[test]
+    fn enabled_without_a_job_is_registered_again() {
+        let l = FakeLaunchctl::default();
+        let mut svc = service(Status::Enabled, (Status::Enabled, false));
+        svc.launchd = Some(&l);
+        register_with(&svc, &l).unwrap();
+        assert_eq!(svc.calls.take(), ["unregister", "register"]);
+        assert!(l.loaded.get());
+
+        // launchd can take a moment to have it.
+        l.loaded.set(false);
+        l.arrives.set(4);
+        register_with(&svc, &l).unwrap();
+        assert_eq!(l.arrives.get(), 0);
+    }
+
+    #[test]
+    fn a_job_that_never_loads_is_an_error() {
+        let l = FakeLaunchctl::default();
+        let svc = service(Status::Enabled, (Status::Enabled, false));
+        let err = register_with(&svc, &l).unwrap_err().to_string();
+        assert_eq!(svc.calls.take(), ["unregister", "register"]);
+        assert!(err.contains(&spec().label), "{err}");
+        assert!(err.contains("not loaded"), "{err}");
+    }
+
+    #[test]
     fn a_switched_off_item_says_where_to_switch_it_on() {
         const WANT: &str = "hmux QA is switched off in System Settings > Login Items";
+        let l = FakeLaunchctl::default();
         let off = Status::RequiresApproval;
         for svc in [
             service(off, (off, false)),
             service(Status::NotRegistered, (off, false)),
             service(Status::NotRegistered, (off, true)),
+            service(Status::Enabled, (off, false)),
         ] {
-            assert_eq!(register(&svc).unwrap_err().to_string(), WANT);
+            assert_eq!(register_with(&svc, &l).unwrap_err().to_string(), WANT);
         }
         let svc = service(Status::NotFound, (Status::NotFound, true));
-        assert_eq!(register(&svc).unwrap_err().to_string(), "not permitted");
+        assert_eq!(
+            register_with(&svc, &l).unwrap_err().to_string(),
+            "not permitted"
+        );
     }
 
     #[test]
@@ -716,6 +808,22 @@ mod tests {
             let svc = service(now, (now, false));
             unregister(&svc).unwrap();
             assert_eq!(svc.calls.take(), ["unregister"]);
+        }
+    }
+
+    #[test]
+    fn gone_needs_no_job_and_no_registration() {
+        for (loaded, now, want) in [
+            (false, Status::NotRegistered, true),
+            (false, Status::NotFound, true),
+            (true, Status::NotRegistered, false),
+            (false, Status::Enabled, false),
+            (false, Status::RequiresApproval, false),
+        ] {
+            let l = FakeLaunchctl::default();
+            l.loaded.set(loaded);
+            let svc = service(now, (now, false));
+            assert_eq!(gone_with(&l, &svc, &spec().label), want);
         }
     }
 

@@ -106,17 +106,20 @@ pub fn choose_mode(env: Option<&str>, data_dir: &Path) -> anyhow::Result<Mode> {
 /// can unregister its SMAppService agent.
 pub const REMOVE: &str = "remove";
 
-/// Both methods, SMAppService first (a bootout would take its job from under
-/// it) and only where it was used. Whether all of it worked.
+/// Both methods, the plist first (SMAppService can take its job, under the same
+/// label, for its own), and SMAppService only where it was used. A refused
+/// unregister is fine if `gone` then finds nothing left. Whether all of it
+/// worked.
 fn remove_server(
     data_dir: &Path,
     smapp_registered: bool,
     mut uninstall: impl FnMut(Method) -> anyhow::Result<()>,
+    gone: impl Fn() -> bool,
 ) -> bool {
     let file = data_dir.join(MODE_FILE);
     let smapp = smapp_registered || matches!(remembered(&file), Ok(Some(Method::SmApp)));
     let mut ok = true;
-    for m in [Method::SmApp, Method::Plist] {
+    for m in [Method::Plist, Method::SmApp] {
         if m == Method::SmApp && !smapp {
             continue;
         }
@@ -124,7 +127,11 @@ fn remove_server(
             Ok(()) => eventlog::log(format!("server: {m:?} agent uninstalled")),
             Err(e) => {
                 eventlog::log(format!("server: removing the {m:?} agent: {e:#}"));
-                ok = false;
+                if m == Method::SmApp && gone() {
+                    eventlog::log("server: nothing of the SmApp agent is left");
+                } else {
+                    ok = false;
+                }
             }
         }
     }
@@ -158,7 +165,12 @@ pub fn run_remove() -> i32 {
     // Uninstalling needs only the label.
     let s = spec(PathBuf::new(), &data_dir, test_run, None);
     let registered = server_agent::smapp_registered(&s.label);
-    let ok = remove_server(&data_dir, registered, |m| server_agent::uninstall(m, &s));
+    let ok = remove_server(
+        &data_dir,
+        registered,
+        |m| server_agent::uninstall(m, &s),
+        || server_agent::gone(&s.label),
+    );
     i32::from(!ok)
 }
 
@@ -747,18 +759,23 @@ mod tests {
             std::fs::write(&file, word).unwrap();
         }
         let mut removed = Vec::new();
-        let ok = remove_server(dir.path(), registered, |m| {
-            removed.push(m);
-            ensure!(!fail, "not permitted");
-            Ok(())
-        });
+        let ok = remove_server(
+            dir.path(),
+            registered,
+            |m| {
+                removed.push(m);
+                ensure!(!fail, "not permitted");
+                Ok(())
+            },
+            || false,
+        );
         assert!(!file.exists(), "server-mode is left");
         (ok, removed)
     }
 
     #[test]
     fn removing_uninstalls_what_is_there_and_forgets_the_mode() {
-        let both = vec![Method::SmApp, Method::Plist];
+        let both = vec![Method::Plist, Method::SmApp];
         assert_eq!(removal(None, false, false), (true, vec![Method::Plist]));
         assert_eq!(
             removal(Some("plist"), false, false),
@@ -780,7 +797,30 @@ mod tests {
     fn a_mode_file_that_cannot_be_deleted_is_a_failure() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(MODE_FILE)).unwrap();
-        assert!(!remove_server(dir.path(), false, |_| Ok(())));
+        assert!(!remove_server(dir.path(), false, |_| Ok(()), || true));
+    }
+
+    /// A removal where unregistering fails; `left` is whether the job or the
+    /// registration is still there afterwards.
+    fn refused(failing: Method, left: bool) -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        remove_server(
+            dir.path(),
+            true,
+            |m| {
+                ensure!(m != failing, "not permitted");
+                Ok(())
+            },
+            || !left,
+        )
+    }
+
+    #[test]
+    fn a_refused_unregister_counts_only_when_nothing_is_left() {
+        assert!(refused(Method::SmApp, false));
+        assert!(!refused(Method::SmApp, true));
+        // The plist's own failure is never excused.
+        assert!(!refused(Method::Plist, false));
     }
 
     #[test]
