@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
+use hmux_core::paths::Paths;
 use hmux_runtime::notify::{Banner, REMOTE_BANNER_EVENT};
 use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
@@ -97,6 +98,68 @@ pub fn choose_mode(env: Option<&str>, data_dir: &Path) -> anyhow::Result<Mode> {
         previous: before,
         note: word.map(|w| format!("unknown {MODE_ENV} {w:?}: ignored")),
     })
+}
+
+// ---- removing ----
+
+/// `HMUX_QA_SERVER=remove`: uninstall the server and exit. Only the app itself
+/// can unregister its SMAppService agent.
+pub const REMOVE: &str = "remove";
+
+/// Both methods, SMAppService first (a bootout would take its job from under
+/// it) and only where it was used. Whether all of it worked.
+fn remove_server(
+    data_dir: &Path,
+    smapp_registered: bool,
+    mut uninstall: impl FnMut(Method) -> anyhow::Result<()>,
+) -> bool {
+    let file = data_dir.join(MODE_FILE);
+    let smapp = smapp_registered || matches!(remembered(&file), Ok(Some(Method::SmApp)));
+    let mut ok = true;
+    for m in [Method::SmApp, Method::Plist] {
+        if m == Method::SmApp && !smapp {
+            continue;
+        }
+        match uninstall(m) {
+            Ok(()) => eventlog::log(format!("server: {m:?} agent uninstalled")),
+            Err(e) => {
+                eventlog::log(format!("server: removing the {m:?} agent: {e:#}"));
+                ok = false;
+            }
+        }
+    }
+    match std::fs::remove_file(&file) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            eventlog::log(format!("server: remove {}: {e}", file.display()));
+            ok = false;
+        }
+        _ => eventlog::log(format!("server: {MODE_FILE} removed")),
+    }
+    ok
+}
+
+/// The whole run of `HMUX_QA_SERVER=remove`: no window, no runtime. The exit
+/// status.
+pub fn run_remove() -> i32 {
+    let data_dir = Paths::from_env_for(FLAVOR).and_then(|p| {
+        let dir = std::path::absolute(p.data_dir)?;
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    });
+    let data_dir = match data_dir {
+        Ok(dir) => dir,
+        Err(e) => {
+            eventlog::log(format!("server: removal failed: {e:#}"));
+            return 1;
+        }
+    };
+    eventlog::init(data_dir.join("app.log"));
+    let test_run = std::env::var_os("HMUX_DATA_DIR").is_some_and(|d| !d.is_empty());
+    // Uninstalling needs only the label.
+    let s = spec(PathBuf::new(), &data_dir, test_run, None);
+    let registered = server_agent::smapp_registered(&s.label);
+    let ok = remove_server(&data_dir, registered, |m| server_agent::uninstall(m, &s));
+    i32::from(!ok)
 }
 
 // ---- installing ----
@@ -708,6 +771,50 @@ mod tests {
         LinkEvent::Up {
             version: env!("CARGO_PKG_VERSION").into(),
         }
+    }
+
+    /// Runs a removal over fakes: whether it worked and what it uninstalled.
+    fn removal(mode: Option<&str>, registered: bool, fail: bool) -> (bool, Vec<Method>) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(MODE_FILE);
+        if let Some(word) = mode {
+            std::fs::write(&file, word).unwrap();
+        }
+        let mut removed = Vec::new();
+        let ok = remove_server(dir.path(), registered, |m| {
+            removed.push(m);
+            ensure!(!fail, "not permitted");
+            Ok(())
+        });
+        assert!(!file.exists(), "server-mode is left");
+        (ok, removed)
+    }
+
+    #[test]
+    fn removing_uninstalls_what_is_there_and_forgets_the_mode() {
+        let both = vec![Method::SmApp, Method::Plist];
+        assert_eq!(removal(None, false, false), (true, vec![Method::Plist]));
+        assert_eq!(
+            removal(Some("plist"), false, false),
+            (true, vec![Method::Plist])
+        );
+        assert_eq!(removal(Some("smapp"), false, false), (true, both.clone()));
+        assert_eq!(removal(None, true, false), (true, both.clone()));
+        assert_eq!(removal(Some("plist"), true, false), (true, both.clone()));
+        // A garbled file is no reason to keep anything.
+        assert_eq!(
+            removal(Some("?"), false, false),
+            (true, vec![Method::Plist])
+        );
+        // One failure does not stop the rest.
+        assert_eq!(removal(Some("smapp"), false, true), (false, both));
+    }
+
+    #[test]
+    fn a_mode_file_that_cannot_be_deleted_is_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(MODE_FILE)).unwrap();
+        assert!(!remove_server(dir.path(), false, |_| Ok(())));
     }
 
     #[test]

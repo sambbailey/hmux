@@ -475,6 +475,11 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before the app exists: nothing else may open the data folder.
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    if std::env::var(server_link::MODE_ENV).is_ok_and(|w| w.trim() == server_link::REMOVE) {
+        std::process::exit(server_link::run_remove());
+    }
     tauri::Builder::default()
         // Must be the first plugin registered.
         .plugin(tauri_plugin_single_instance::init(
@@ -770,6 +775,20 @@ mod qa_bundle_config {
         assert!(!config("tauri.dev.conf.json")
             .to_string()
             .contains("hmux-daemon"));
+    }
+}
+
+/// Removing the server must not start anything: no plugin, window or runtime.
+#[cfg(test)]
+mod server_removal {
+    #[test]
+    fn happens_before_the_app_is_built() {
+        let src = include_str!("lib.rs");
+        let run = &src[src.find("pub fn run() {").unwrap()..];
+        let remove = run
+            .find("server_link::run_remove()")
+            .expect("no remove mode");
+        assert!(remove < run.find("tauri::Builder::default()").unwrap());
     }
 }
 

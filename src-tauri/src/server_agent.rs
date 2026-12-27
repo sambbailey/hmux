@@ -46,6 +46,11 @@ pub fn uninstall(m: Method, s: &Spec) -> anyhow::Result<()> {
     }
 }
 
+/// Whether SMAppService has the agent registered, switched on or not.
+pub fn smapp_registered(label: &str) -> bool {
+    smapp::Agent::new(label).is_ok_and(|svc| registered(&svc))
+}
+
 // ---- the plist ----
 
 pub fn plist(s: &Spec) -> String {
@@ -295,6 +300,10 @@ fn register(svc: &dyn Service) -> anyhow::Result<()> {
         bail!(SWITCHED_OFF);
     }
     result
+}
+
+fn registered(svc: &dyn Service) -> bool {
+    matches!(svc.status(), Status::Enabled | Status::RequiresApproval)
 }
 
 fn unregister(svc: &dyn Service) -> anyhow::Result<()> {
@@ -677,6 +686,19 @@ mod tests {
         }
         let svc = service(Status::NotFound, (Status::NotFound, true));
         assert_eq!(register(&svc).unwrap_err().to_string(), "not permitted");
+    }
+
+    #[test]
+    fn registered_is_enabled_or_waiting_for_approval() {
+        for (now, want) in [
+            (Status::Enabled, true),
+            (Status::RequiresApproval, true),
+            (Status::NotRegistered, false),
+            (Status::NotFound, false),
+        ] {
+            let svc = service(now, (now, false));
+            assert_eq!(registered(&svc), want);
+        }
     }
 
     #[test]
