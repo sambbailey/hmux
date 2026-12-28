@@ -6,6 +6,7 @@ import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { SettingsPanelComponent, SettingsSection } from './settings-panel.component';
 import { DEFAULT_SETTINGS } from './settings';
 import { MODELS } from './model';
+import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
 
 @Component({
@@ -51,6 +52,7 @@ function setup(over: Partial<Record<string, unknown>> = {}, hostInit: Partial<Ho
     providers: [
       { provide: HmuxApi, useValue: api },
       { provide: RemotesService, useValue: remotes },
+      { provide: PhoneAlertsService, useValue: { on: signal(true), phones: signal([]) } },
     ],
   });
   const f = TestBed.createComponent(Host);

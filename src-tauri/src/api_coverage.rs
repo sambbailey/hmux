@@ -62,17 +62,17 @@ mod tests {
     /// neither the UI's nor commands of the app.
     const SERVER_ONLY: &[&str] = &["stop_all", "reopened"];
 
-    /// The iPhone app's: it talks to the server without this app.
-    const PHONE_ONLY: &[&str] = &[
-        "open_questions",
-        "answer_open_question",
-        "phone_register",
-        // The Mac app's, once Settings has them (stage 2 plan, Task 6).
+    /// The UI asks each connected server itself (phone-alerts.service.ts); not commands
+    /// of the app.
+    const EACH_SERVER: &[&str] = &[
         "phone_alerts",
         "phone_alerts_sync",
         "phone_test",
         "owner_here",
     ];
+
+    /// The iPhone app's: it talks to the server without this app.
+    const PHONE_ONLY: &[&str] = &["open_questions", "answer_open_question", "phone_register"];
 
     fn command_names(src: &str) -> Vec<String> {
         let mut out = Vec::new();
@@ -127,7 +127,10 @@ mod tests {
         let orphans: Vec<_> = METHODS
             .iter()
             .filter(|m| {
-                !APP_USED.contains(m) && !SERVER_ONLY.contains(m) && !PHONE_ONLY.contains(m)
+                !APP_USED.contains(m)
+                    && !SERVER_ONLY.contains(m)
+                    && !PHONE_ONLY.contains(m)
+                    && !EACH_SERVER.contains(m)
             })
             .filter(|m| !names.iter().any(|n| n == *m))
             .collect();
@@ -145,6 +148,15 @@ mod tests {
             assert!(METHODS.contains(m), "{m} is not a method");
             assert!(app.contains(&format!("\"{m}\"")), "the app never calls {m}");
             assert!(!ui.contains(&format!("'{m}'")), "the UI calls {m}");
+        }
+    }
+
+    #[test]
+    fn each_server_method_is_called_by_the_phone_alerts() {
+        let ui = include_str!("../../ui/src/app/phone-alerts.service.ts");
+        for m in EACH_SERVER {
+            assert!(METHODS.contains(m), "{m} is not a method");
+            assert!(ui.contains(&format!("'{m}'")), "nothing calls {m}");
         }
     }
 
