@@ -269,7 +269,7 @@ pub fn teammate_preamble(name: &str, lead: &str, roster: &[String]) -> String {
         roster.join(", ")
     };
     format!(
-        "You are teammate \"{name}\" in a team led by \"{lead}\". Teammates: {mates}. Your final reply reaches the lead automatically, so use `team_message` for other teammates, or to ask the lead something mid-task. Use `team_tasks`, `task_add`, `task_claim` and `task_done` for the shared task list; keep the list current. Never ask the user about closing anyone. Your job:"
+        "You are teammate \"{name}\" in a team led by \"{lead}\". Teammates: {mates}. Your final reply reaches the lead automatically, so use `team_message` for other teammates, or to ask the lead (address it as \"lead\") something mid-task. Use `team_tasks`, `task_add`, `task_claim` and `task_done` for the shared task list; keep the list current. Never ask the user about closing anyone. Your job:"
     )
 }
 

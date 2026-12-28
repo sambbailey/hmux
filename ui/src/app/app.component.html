@@ -429,7 +429,7 @@
                   #rename
                   class="rename"
                   aria-label="Agent name"
-                  [value]="a.name"
+                  [value]="editingName()"
                   [attr.maxlength]="maxName"
                   (click)="$event.stopPropagation()"
                   (dblclick)="$event.stopPropagation()"

@@ -2298,6 +2298,39 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
+    it('a_title_arriving_mid_rename_keeps_what_was_typed', async () => {
+      const renameAgent = vi.fn(async (_id: string, name: string) => ({ ...twoAgents.workspaces[0].agents[0], name }));
+      const h = setup(twoAgents, { renameAgent });
+      const f = await render();
+      const id = twoAgents.workspaces[0].agents[0].id;
+      rows(f)[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      await settle(f);
+      renameInput(f).value = 'billing';
+      h['updated']({ agentId: id, name: 'Fix login' });
+      await settle(f);
+      expect(renameInput(f).value).toBe('billing');
+      // The typed name wins even when it is the title that just arrived.
+      renameInput(f).value = 'Fix login';
+      renameInput(f).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await settle(f);
+      expect(renameAgent).toHaveBeenCalledWith(id, 'Fix login');
+      f.destroy();
+    });
+
+    it('closing_an_untouched_rename_after_a_title_arrives_renames_nothing', async () => {
+      const renameAgent = vi.fn();
+      const h = setup(twoAgents, { renameAgent });
+      const f = await render();
+      rows(f)[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      await settle(f);
+      h['updated']({ agentId: twoAgents.workspaces[0].agents[0].id, name: 'Fix login' });
+      await settle(f);
+      renameInput(f).dispatchEvent(new Event('blur'));
+      await settle(f);
+      expect(renameAgent).not.toHaveBeenCalled();
+      f.destroy();
+    });
+
     it('cmd_t_ignored_while_renaming', async () => {
       const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created(kind));
       setup(mixed, { createAgent });

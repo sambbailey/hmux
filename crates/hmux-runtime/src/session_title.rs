@@ -3,6 +3,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use hmux_core::hook_event::{HookEvent, HookMessage};
 use hmux_core::ids::AgentId;
@@ -58,6 +59,31 @@ fn session_file(projects: &Path, session: &str) -> Option<PathBuf> {
             file.canonicalize().ok()
         })
         .find(|p| p.starts_with(&root) && p.is_file())
+}
+
+/// The session a `/clear` sent to a chat tab at `since` started. The adapter
+/// keeps reporting the old one, `session`, so it is looked for beside that:
+/// the first file made since then that opens with a `/clear`.
+pub fn cleared_session(projects: &Path, session: &str, since: SystemTime) -> Option<String> {
+    // Some file systems stamp files with a clock a tick behind.
+    let since = since - Duration::from_millis(20);
+    std::fs::read_dir(session_file(projects, session)?.parent()?)
+        .ok()?
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.created().ok()?, e.path())))
+        .filter(|(made, p)| {
+            *made >= since && p.extension().is_some_and(|x| x == "jsonl") && opens_with_clear(p)
+        })
+        .min()
+        .and_then(|(_, p)| Some(p.file_stem()?.to_str()?.to_string()))
+}
+
+fn opens_with_clear(file: &Path) -> bool {
+    let mut head = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|f| f.take(64 * 1024).read_to_end(&mut head))
+        .is_ok()
+        && String::from_utf8_lossy(&head).contains("<command-name>/clear</command-name>")
 }
 
 /// Whether [`on_hook`] has anything to do for `event`.
@@ -183,6 +209,24 @@ mod tests {
         let d = projects(&ai("Fix login"));
         std::fs::write(d.path().join("x.jsonl"), ai("Outside")).unwrap();
         assert_eq!(read_title(d.path(), "../x"), None);
+    }
+
+    #[test]
+    fn finds_the_session_a_clear_started() {
+        const CLEAR: &str = "{\"message\":{\"content\":\"<command-name>/clear</command-name>\"}}\n";
+        let d = projects(FILLER);
+        let write = |name: &str, text: &str| {
+            std::fs::write(d.path().join("-p").join(name), text).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        };
+        write("earlier.jsonl", CLEAR);
+        let since = SystemTime::now();
+        assert_eq!(cleared_session(d.path(), "s", since), None);
+        write("another-tab.jsonl", FILLER);
+        write("mine.jsonl", CLEAR);
+        write("later.jsonl", CLEAR);
+        let found = cleared_session(d.path(), "s", since);
+        assert_eq!(found.as_deref(), Some("mine"));
     }
 
     struct Fx {

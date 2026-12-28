@@ -32,6 +32,7 @@ mod reconnect;
 mod session_config;
 pub mod subagents;
 pub mod teams;
+mod titles;
 mod turn;
 mod types;
 mod wire;
@@ -193,6 +194,11 @@ struct Tab {
     cursor_defaults: bool,
     /// Skip the auto-compact after the next turn (the handoff brief turn).
     skip_auto_compact: bool,
+    /// When the last `/clear` was sent.
+    clear_sent: Option<std::time::SystemTime>,
+    /// The conversation was cleared on this connection: the adapter still
+    /// sends the old session's title (see [`titles`]).
+    cleared: Option<titles::Cleared>,
     /// The lead's agent id when this tab is a subagent.
     parent: Option<String>,
     /// This subagent is a teammate (adopted from the store like `parent`).

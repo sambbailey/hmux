@@ -332,6 +332,14 @@ fn fake_adapter(
                         break;
                     }
                     prompt_id = Some(id.clone());
+                    if m["params"]["prompt"][0]["text"] == "/clear" {
+                        // As the real adapter: it reads the old session's title again.
+                        for u in &script.session_info {
+                            let mut u = u.clone();
+                            u["sessionUpdate"] = json!("session_info_update");
+                            send(&mut out, update(sid, u));
+                        }
+                    }
                     if script.two_permissions {
                         perm_sent = true;
                         for (rid, tool) in [(900, "Bash"), (901, "Write")] {
@@ -1814,14 +1822,54 @@ fn clear_sent_mid_turn_puts_the_default_name_back() {
     let f = fx(Script {
         session_info: vec![json!({"title": "Fix login"})],
         queueing: true,
-        lead_hang: true,
+        hang: true,
+        fold_after_ms: Some(400),
         ..Script::default()
     });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("title", || tab_name(&f) == "Fix login");
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.prompt(&f.id, "/clear").unwrap();
+    wait_for("sent", || queue_sent(&f) == [("/clear".to_string(), true)]);
+    assert_eq!(tab_name(&f), "Fix login", "Claude has not taken it in yet");
     wait_for("default name", || tab_name(&f) == "Claude");
+}
+
+/// After `/clear` the adapter only knows the old session's title; the new
+/// conversation's is in the session file Claude Code started.
+#[test]
+fn a_conversation_after_clear_gets_its_own_title() {
+    let f = titled(json!({"title": "Fix login"}));
+    turn(&f, "hi");
+    let dir = f._dir.path().join("home/.claude/projects/-p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = f.rt.session_id(&f.id).unwrap();
+    std::fs::write(dir.join(format!("{old}.jsonl")), "{}\n").unwrap();
+    turn(&f, "/clear");
+    std::fs::write(
+        dir.join("new.jsonl"),
+        concat!(
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
+            "\n",
+            r#"{"type":"ai-title","aiTitle":"Billing export","sessionId":"new"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    turn(&f, "now billing");
+    wait_for("the new title", || tab_name(&f) == "Billing export");
+    let names: Vec<String> = lock(&f.sink.renames).iter().map(|r| r.1.clone()).collect();
+    assert_eq!(names, ["Fix login", "Claude", "Billing export"]);
+}
+
+#[test]
+fn a_teammate_reaches_its_lead_by_the_name_it_started_with() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let a = spawn_tm(&f, "alpha");
+    f.core.auto_name_agent(&f.id, "Fix login").unwrap();
+    f.rt.team_message(&a.id, "Claude", "status?").unwrap();
+    f.rt.team_message(&a.id, "Fix login", "status?").unwrap();
 }
 
 #[test]

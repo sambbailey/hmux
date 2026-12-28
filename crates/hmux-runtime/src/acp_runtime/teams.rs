@@ -71,7 +71,11 @@ impl AcpRuntime {
             .agent(&AgentId(lead.to_string()))
             .filter(|a| a.acp.is_some())
             .ok_or(AcpError::UnknownAgent)?;
-        if who.eq_ignore_ascii_case("lead") || lead_agent.name == who {
+        // Teammates may know it by the name it had before its session got a title.
+        if who.eq_ignore_ascii_case("lead")
+            || lead_agent.name == who
+            || lead_agent.default_name.as_deref() == Some(who)
+        {
             return Ok(lead.to_string());
         }
         let subs = store.subagents_of(&AgentId(lead.to_string()));

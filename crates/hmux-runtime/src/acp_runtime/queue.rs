@@ -299,13 +299,15 @@ impl AcpRuntime {
             return self.announce_queue(agent_id, tab);
         };
         let id = conn.next_id + 1;
+        if titles::is_clear(&q.text) {
+            tab.clear_sent = Some(std::time::SystemTime::now());
+        }
         let params = json!({"sessionId": sid, "prompt": prompt_content(&q.text, &q.files)});
         if !Self::request(conn, "session/prompt", Pending::Queued(id), params) {
             conn.pending.remove(&id);
             tab.queue.push_back(q);
             return self.announce_queue(agent_id, tab);
         }
-        self.reset_name_on_clear(agent_id, &q.text);
         q.sent = true;
         tab.waiting.push_back((id, q));
         self.announce_queue(agent_id, tab);
@@ -333,6 +335,9 @@ impl AcpRuntime {
         };
         if let Some(conn) = tab.conn.as_mut() {
             conn.pending.insert(id, Pending::Prompt);
+        }
+        if titles::is_clear(&q.text) {
+            self.conversation_cleared(agent_id, tab);
         }
         let at = tab.conv.len();
         tab.conv.push_prompt(&shown_prompt(&q.text, &q.files));
@@ -447,15 +452,6 @@ impl AcpRuntime {
         true
     }
 
-    /// `/clear` starts a new conversation: the old one's title goes.
-    fn reset_name_on_clear(&self, agent_id: &str, text: &str) {
-        if text.trim() == "/clear" {
-            if let Some(name) = self.0.core.reset_auto_name(agent_id) {
-                self.0.sink.agent_renamed(agent_id, &name);
-            }
-        }
-    }
-
     pub(super) fn send_prompt(
         &self,
         agent_id: &str,
@@ -469,7 +465,10 @@ impl AcpRuntime {
         if tab.conn.is_none() {
             return;
         }
-        self.reset_name_on_clear(agent_id, &text);
+        if titles::is_clear(&text) {
+            tab.clear_sent = Some(std::time::SystemTime::now());
+            self.conversation_cleared(agent_id, tab);
+        }
         tab.turn_origin = Some(tab.next_origin.take().unwrap_or_default());
         self.new_turn_for_sub(agent_id, tab);
         let carries = tab.parent.is_none() || tab.teammate;

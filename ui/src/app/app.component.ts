@@ -158,6 +158,11 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly maxName = MAX_NAME;
   /** Agent whose name is being edited inline. */
   readonly editingId = signal<string | null>(null);
+  /** Its name when editing began: a title arriving meanwhile must not replace what is typed. */
+  protected readonly editingName = computed(() => {
+    const id = this.editingId();
+    return untracked(() => this.store.agentById(id)?.name ?? '');
+  });
   /** Workspace whose name is being edited inline (pane header). */
   readonly editingWsId = signal<string | null>(null);
   /** Bumped per agent on restart so its pane remounts and re-attaches. */
@@ -1974,8 +1979,9 @@ export class AppComponent implements OnInit, OnDestroy {
   async commitRename(agent: AgentDto, value: string): Promise<void> {
     // Enter then blur (or Esc then blur) must act only once.
     if (this.editingId() !== agent.id) return;
+    const before = this.editingName();
     this.editingId.set(null);
-    if (!value.trim() || value.trim() === agent.name) return;
+    if (!value.trim() || value.trim() === before) return;
     await this.run('rename', async () => {
       const a = await this.api.renameAgent(agent.id, value);
       this.store.patchAgent(agent.id, { name: a.name });
