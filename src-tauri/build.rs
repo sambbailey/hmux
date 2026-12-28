@@ -20,6 +20,7 @@ fn ensure_sidecar_placeholder() {
         "claude-agent-acp",
         "codex-acp",
         "hmux-voice",
+        "hmux-sim",
         "hmux-daemon",
     ] {
         let file = dir.join(format!("{name}-{triple}{ext}"));

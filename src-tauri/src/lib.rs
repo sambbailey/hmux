@@ -798,9 +798,10 @@ mod qa_bundle_config {
     #[test]
     fn every_mac_bundle_has_the_daemon() {
         let mut want = config("tauri.conf.json")["bundle"]["externalBin"].clone();
-        want.as_array_mut()
-            .unwrap()
-            .push("binaries/hmux-daemon".into());
+        want.as_array_mut().unwrap().extend([
+            "binaries/hmux-sim".into(),
+            "binaries/hmux-daemon".into(),
+        ]);
         for flavor in ALL {
             let c = mac(flavor);
             assert_eq!(c["bundle"]["externalBin"], want, "{flavor:?}");
