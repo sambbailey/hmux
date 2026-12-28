@@ -69,7 +69,7 @@ fn setup(agent: &str) -> (tempfile::TempDir, PathBuf, String) {
         Path::new("/x/hmux-hook"),
         Path::new("/x/hmux.sock"),
         agent,
-        false,
+        "board",
     )
     .unwrap();
     let t = token_in(&p);
@@ -107,7 +107,7 @@ fn config_runs_the_hook_as_a_board_only_tab_server() {
 fn each_launch_gets_a_fresh_token_and_the_old_one_stops_working() {
     let (_d, dir, old) = setup("a1");
     assert!(token_ok(&dir, "a1", &old));
-    let p = write_config(&dir, Path::new("/h"), Path::new("/s"), "a1", false).unwrap();
+    let p = write_config(&dir, Path::new("/h"), Path::new("/s"), "a1", "board").unwrap();
     let new = token_in(&p);
     assert_ne!(old, new);
     assert!(!token_ok(&dir, "a1", &old));
@@ -123,7 +123,14 @@ fn each_launch_gets_a_fresh_token_and_the_old_one_stops_working() {
 #[test]
 fn unsafe_agent_ids_get_no_file() {
     let d = tempfile::tempdir().unwrap();
-    assert!(write_config(d.path(), Path::new("/h"), Path::new("/s"), "../evil", false).is_err());
+    assert!(write_config(
+        d.path(),
+        Path::new("/h"),
+        Path::new("/s"),
+        "../evil",
+        "board"
+    )
+    .is_err());
     assert!(!token_ok(d.path(), "../evil", "x"));
 }
 

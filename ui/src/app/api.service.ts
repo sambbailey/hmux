@@ -547,6 +547,8 @@ export interface SettingsDto {
   keepAwakeAlways?: boolean;
   /** Offer iOS simulators and show their tabs; absent = on. */
   showSimulators?: boolean;
+  /** With `showSimulators`: Claude may open them too; absent = on. */
+  agentSimulators?: boolean;
   /** UI theme; `system` follows macOS between `themeDark` and `themeLight`. */
   theme: ThemeId;
   /** The dark theme System uses (default `dark`). */

@@ -7,11 +7,13 @@ import { SimSettingsComponent } from './sim-settings.component';
 
 @Component({
   imports: [SimSettingsComponent],
-  template: `<hmx-sim-settings [show]="show()" (showChange)="changes.push($event)" />`,
+  template: `<hmx-sim-settings [show]="show()" (showChange)="changes.push($event)" [agents]="agents()" (agentsChange)="agentChanges.push($event)" />`,
 })
 class Host {
   show = signal(true);
   changes: boolean[] = [];
+  agents = signal(true);
+  agentChanges: boolean[] = [];
 }
 
 const device = (udid: string, name: string, os = 'iOS 26.5'): SimDeviceDto => ({ udid, name, os, tablet: false, state: 'off', touch: null, bootError: null });
@@ -59,6 +61,21 @@ describe('SimSettingsComponent', () => {
     expect(sw.getAttribute('aria-checked')).toBe('false');
     expect(text()).not.toContain('By workspace');
     expect(el.querySelector('hmx-select')).toBeNull();
+  });
+
+  it('agents_have_a_switch_of_their_own', async () => {
+    const { host, el, settle } = await setup();
+    const sw = () => el.querySelector<HTMLElement>('[aria-label="Agents can use simulators"]');
+    expect(sw()!.getAttribute('aria-checked')).toBe('true');
+    sw()!.click();
+    expect(host.agentChanges).toEqual([false]);
+    expect(host.changes).toEqual([]);
+    host.agents.set(false);
+    await settle();
+    expect(sw()!.getAttribute('aria-checked')).toBe('false');
+    host.show.set(false);
+    await settle();
+    expect(sw()).toBeNull();
   });
 
   it('opens_on_the_current_workspace_and_lists_local_ones_only', async () => {

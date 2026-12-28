@@ -136,6 +136,9 @@ pub struct CoreState {
     /// Rules about the user (see `about_you`). Unset: this machine does not
     /// have the feature (the remote daemon never sets it).
     pub about_you: std::sync::OnceLock<crate::about_you::AboutYou>,
+    /// Whether this machine can have simulators now. Unset: agents never get
+    /// them (a remote server never sets it).
+    pub sim_probe: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
     /// Context window per model ([`hmux_core::models::window_key`]), as
     /// terminal Claude tabs' statuslines report it: the account's real
     /// window, which the ACP adapter may not know (runtime only).
@@ -180,6 +183,7 @@ impl CoreState {
             is_ticket_tab: Mutex::new(None),
             system_dark: std::sync::atomic::AtomicBool::new(true),
             about_you: std::sync::OnceLock::new(),
+            sim_probe: std::sync::OnceLock::new(),
             context_windows: Mutex::new(Default::default()),
             recovery: Mutex::new(Default::default()),
             recovery_tick: Mutex::new(()),
@@ -195,8 +199,8 @@ impl CoreState {
 
     /// The `claude` flags of terminal Claude tab `id`'s next launch, before
     /// `args` (the user's flags): `--mcp-config` naming hmux's board tools
-    /// server, with a fresh token, and, while rules are being learnt, the flag
-    /// that lets `suggest_rule` run without a permission prompt. Just `args`
+    /// server, with a fresh token, and the flag that lets `suggest_rule` and
+    /// `sim_open`, where offered, run without a permission prompt. Just `args`
     /// when the sidecar is unknown or the config cannot be written.
     pub fn with_board_mcp(&self, id: &AgentId, args: &str) -> String {
         let Some(hook) = lock(&self.board_hook).clone() else {
@@ -204,11 +208,20 @@ impl CoreState {
         };
         let dir = crate::tab_mcp::config_dir(&self.paths.data_dir);
         let rules = self.learns_rules();
-        match crate::tab_mcp::write_config(&dir, &hook, &self.paths.socket, &id.0, rules) {
+        let sims = self.agents_get_simulators();
+        let mut features = vec!["board"];
+        if rules {
+            features.push("rules");
+        }
+        if sims {
+            features.push("sims");
+        }
+        let features = features.join(",");
+        match crate::tab_mcp::write_config(&dir, &hook, &self.paths.socket, &id.0, &features) {
             Ok(path) => {
                 let mut flags = crate::tab_mcp::launch_flag(&path);
-                if rules {
-                    flags = crate::tab_mcp::with_flag(&flags, crate::tab_mcp::ALLOW_RULES_FLAG);
+                if let Some(allow) = crate::tab_mcp::allow_flag(rules, sims) {
+                    flags = crate::tab_mcp::with_flag(&flags, &allow);
                 }
                 crate::tab_mcp::with_flag(&flags, args)
             }
@@ -217,6 +230,17 @@ impl CoreState {
                 args.to_string()
             }
         }
+    }
+
+    /// This is the owner's own Mac, with Xcode.
+    pub fn has_simulators(&self) -> bool {
+        self.sim_probe.get().is_some_and(|can| can())
+    }
+
+    /// Agents that lead a tab may open simulators here.
+    pub fn agents_get_simulators(&self) -> bool {
+        let s = self.settings();
+        s.show_simulators && s.agent_simulators && self.has_simulators()
     }
 
     /// This machine has About you and learning is on.
@@ -2170,6 +2194,38 @@ mod tests {
             core.about_you.get().unwrap().set_enabled(false).unwrap();
             assert_eq!(core.with_board_mcp(&a, "--model opus"), plain);
             assert_eq!(features(), "board");
+        }
+
+        #[test]
+        fn terminal_claude_launch_allows_sim_open() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, a, _) = core(&dir);
+            *lock(&core.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
+            assert!(core.sim_probe.set(Box::new(|| true)).is_ok());
+            let file =
+                crate::tab_mcp::config_dir(&core.paths.data_dir).join(format!("{}.json", a.0));
+            let launch = |allowed: &str, features: &str| {
+                assert_eq!(
+                    core.with_board_mcp(&a, "--model opus"),
+                    format!(
+                        "--mcp-config '{}' --allowedTools={allowed} --model opus",
+                        file.display()
+                    )
+                );
+                let v: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                assert_eq!(
+                    v["mcpServers"]["hmux"]["env"]["HMUX_MCP_FEATURES"],
+                    features
+                );
+            };
+            launch("mcp__hmux__sim_open", "board,sims");
+            let about = crate::about_you::AboutYou::new(dir.path(), None, Box::new(|_| {}));
+            assert!(core.about_you.set(about).is_ok());
+            launch(
+                "mcp__hmux__suggest_rule,mcp__hmux__sim_open",
+                "board,rules,sims",
+            );
         }
 
         #[test]

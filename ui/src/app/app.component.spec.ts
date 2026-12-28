@@ -6674,6 +6674,88 @@ describe('simulator tabs', () => {
     f.destroy();
   });
 
+  describe('one an agent opens', () => {
+    const acp = { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [], onAcpConfig: async () => () => {}, onAcpConfigError: async () => () => {}, acpConfig: async () => [], onAcpQueue: async () => () => {}, onAcpNotice: async () => () => {}, acpQueue: async () => [] };
+    const chats = (split: boolean): StateDto => {
+      const s = withSim(split);
+      const w = s.workspaces[0];
+      return { ...s, workspaces: [{ ...w, sims: split ? w.sims : [], agents: w.agents.map((a) => ({ ...a, kind: 'acp' as const })) }] };
+    };
+    /** `id`'s chat, before a1 opens a simulator; `opens` lets the news in. */
+    async function chatting(id: string) {
+      let state = chats(false);
+      const r = await start({ over: { ...acp, getState: async () => state } });
+      document.body.appendChild(r.el);
+      r.f.componentInstance.pickAgent(id);
+      await settle(r.f);
+      const opens = async () => {
+        state = chats(true);
+        r.h['wsChanged']({});
+        for (let i = 0; i < 3; i++) await settle(r.f);
+        expect(r.tab()).toBeTruthy();
+      };
+      const box = () => r.el.querySelector<HTMLTextAreaElement>('hmx-chat-pane textarea')!;
+      return { ...r, opens, box };
+    }
+
+    it('does_not_take_the_selection_or_the_keyboard_from_another_tab', async () => {
+      const { f, el, opens, box } = await chatting('a2');
+      const typing = box();
+      typing.focus();
+      await opens();
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      expect(document.activeElement).toBe(typing);
+      expect(el.querySelector('hmx-group-view')).toBeNull();
+      f.destroy();
+    });
+
+    it('beside_the_tab_in_view_leaves_what_is_being_typed_there', async () => {
+      const { f, el, opens, box } = await chatting('a1');
+      box().focus();
+      box().value = 'and then';
+      box().dispatchEvent(new Event('input'));
+      await opens();
+      expect(f.componentInstance.selectedId()).toBe('a1');
+      expect(el.querySelector('hmx-group-view hmx-sim-pane')).toBeTruthy();
+      expect(box().value).toBe('and then');
+      expect(document.activeElement).toBe(box());
+      f.destroy();
+    });
+
+    it('leaves_the_keyboard_on_a_dialogs_button', async () => {
+      const { f, el, opens } = await chatting('a1');
+      const dialog = el.appendChild(document.createElement('div'));
+      dialog.setAttribute('aria-modal', 'true');
+      const cancel = dialog.appendChild(document.createElement('button'));
+      cancel.focus();
+      await opens();
+      expect(document.activeElement).toBe(cancel);
+      f.destroy();
+    });
+
+    it('another_tab_picked_from_a_field_still_gets_the_keyboard', async () => {
+      const { f, el, box } = await chatting('a1');
+      const field = el.appendChild(document.createElement('textarea'));
+      field.focus();
+      f.componentInstance.pickAgent('a2');
+      await settle(f);
+      await settle(f);
+      expect(document.activeElement).toBe(box());
+      f.destroy();
+    });
+
+    it('leaves_the_keyboard_in_the_command_palette', async () => {
+      const { f, opens } = await chatting('a1');
+      press({ code: 'KeyK', key: 'k', metaKey: true });
+      await settle(f);
+      const field = document.querySelector<HTMLInputElement>('hmx-command-palette input')!;
+      field.focus();
+      await opens();
+      expect(document.activeElement).toBe(field);
+      f.destroy();
+    });
+  });
+
   it('command_w_closes_the_tab_and_leaves_the_device_running', async () => {
     const { h, f, tab } = await start({ split: true });
     f.componentInstance.pickAgent('sim-1');

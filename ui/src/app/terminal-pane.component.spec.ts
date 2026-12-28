@@ -425,6 +425,26 @@ describe('TerminalPaneComponent', () => {
     f.destroy();
   });
 
+  it('a_pane_built_anew_leaves_the_keyboard_in_a_field_outside_it', () => {
+    const field = document.body.appendChild(document.createElement('input'));
+    const mount = (id: string) => {
+      const f = TestBed.createComponent(TerminalPaneComponent);
+      f.componentRef.setInput('agentId', id);
+      f.detectChanges();
+      return f;
+    };
+    const old = mount('a1');
+    old.destroy();
+    field.focus();
+    term.focus.mockClear();
+    const again = mount('a1');
+    expect(term.focus).not.toHaveBeenCalled();
+    again.destroy();
+    mount('a2').destroy();
+    expect(term.focus).toHaveBeenCalled();
+    field.remove();
+  });
+
   it('clears_backend_focus_on_destroy_if_still_focused', async () => {
     const f = make();
     await f.whenStable();
