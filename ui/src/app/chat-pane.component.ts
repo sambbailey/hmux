@@ -104,6 +104,8 @@ function cannotRun(type: AcpTabState['type']): boolean {
       @if (items().length === 0 && !pending().length) {
         @if (resuming()) {
           <div class="loading" role="status">Loading conversation…</div>
+        } @else if (unloaded()) {
+          <div class="loading">Not loaded <button type="button" class="secondary" style="margin-left: 8px" (click)="load()">Load conversation</button></div>
         } @else if (loaded()) {
           <div class="welcome">
             @if (harness(); as h) {
@@ -497,6 +499,8 @@ export class ChatPaneComponent implements OnInit, Findable {
    * and so is the model / mode / context footer.
    */
   readonly embedded = input(false);
+  /** Only looking (Overview's panel): showing it never starts the agent, and Esc is the panel's. */
+  readonly peek = input(false);
   /** Composer placeholder; null keeps "Message <who>…". */
   readonly placeholder = input<string | null>(null);
   /** The tab isn't logged in and the user asked to log in. */
@@ -508,6 +512,9 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly loaded = signal(false);
   /** A stored conversation is being loaded (the tab was opened after a relaunch). */
   protected readonly resuming = signal(false);
+  /** Peeking at a stored conversation nobody has loaded yet. */
+  protected readonly unloaded = computed(() => this.peek() && this.loaded() && !this.nothingStored() && this.agent().stored !== false && this.state().type === 'not_started');
+  private readonly nothingStored = signal(false);
   protected readonly draft = signal('');
   protected readonly now = signal(Date.now());
   /** Files are being dragged over the window. */
@@ -652,6 +659,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly footHint = computed(() => {
     if (this.viewing()) return 'esc to go back';
     const queued = !this.hasDraft() && this.queue().length > 0;
+    if (this.stoppable() && this.peek()) return this.hasDraft() ? '⏎ queue' : queued ? '⌘⏎ send queued now' : '';
     if (this.stoppable()) return this.hasDraft() ? '⏎ queue · esc to stop' : queued ? '⌘⏎ send queued now · esc to stop' : 'esc to stop';
     if (this.busy()) return '';
     if (queued) return '⏎ send queued';
@@ -871,7 +879,7 @@ export class ChatPaneComponent implements OnInit, Findable {
           .acpState(id)
           .then(async (s) => {
             this.state.set(s);
-            if (s.type === 'not_started' && (await this.api.acpResume(id))) this.resuming.set(true);
+            if (s.type === 'not_started' && !this.peek()) await this.load();
           })
           .catch(() => {});
         void this.api.acpCommands(id).then((c) => this.adapterCommands.update((cur) => (cur.length ? cur : c))).catch(() => {});
@@ -886,6 +894,13 @@ export class ChatPaneComponent implements OnInit, Findable {
       if (this.active() && !(remount && typingOutsidePanes())) this.field()?.nativeElement.focus({ preventScroll: true });
       this.resize();
     });
+  }
+
+  /** Start the agent with its stored conversation, if it has one. */
+  protected async load(): Promise<void> {
+    const resumes = await this.api.acpResume(this.agent().id).catch(() => false);
+    if (resumes) this.resuming.set(true);
+    else this.nothingStored.set(true);
   }
 
   /** Fetch blocks from `from` and replace the tail from there. */
@@ -1129,7 +1144,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     } else if (e.key === 'Escape' && this.expanded()) {
       e.preventDefault();
       this.toggleExpanded();
-    } else if (e.key === 'Escape' && this.stoppable()) {
+    } else if (e.key === 'Escape' && this.stoppable() && !this.peek()) {
       e.preventDefault();
       this.cancel();
     }

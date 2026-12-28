@@ -15,7 +15,7 @@ const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status
 
 @Component({
   imports: [ChatPaneComponent],
-  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [readOnly]="readOnly()" [embedded]="embedded()" (login)="logins = logins + 1" />`,
+  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [readOnly]="readOnly()" [embedded]="embedded()" [peek]="peek()" (login)="logins = logins + 1" />`,
 })
 class Host {
   agent = signal(agent());
@@ -24,6 +24,7 @@ class Host {
   active = signal(true);
   readOnly = signal(false);
   embedded = signal(false);
+  peek = signal(false);
   logins = 0;
   pane = viewChild.required(ChatPaneComponent);
 }
@@ -855,6 +856,64 @@ describe('ChatPaneComponent', () => {
     await flush(t.f);
     expect(q(t.el, '.loading')).toBeNull();
     expect(t.el.textContent).toContain('answer');
+  });
+
+  describe('peek', () => {
+    const peeking = (state: AcpTabState, over: Partial<AgentDto> = {}) => {
+      const t = setup(state);
+      t.f.componentInstance.peek.set(true);
+      t.f.componentInstance.agent.set({ ...agent(), ...over });
+      return t;
+    };
+    const load = (t: { el: HTMLElement }) => [...t.el.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Load conversation');
+
+    it('does not start the agent by itself, but offers to load', async () => {
+      const t = peeking({ type: 'not_started' }, { stored: true });
+      t.api.acpResume.mockResolvedValue(true);
+      await flush(t.f);
+      expect(t.api.acpResume).not.toHaveBeenCalled();
+      expect(q(t.el, '.welcome')).toBeNull();
+      expect(t.el.textContent).toContain('Not loaded');
+      load(t)!.click();
+      await flush(t.f);
+      expect(t.api.acpResume).toHaveBeenCalledOnce();
+      expect(load(t)).toBeUndefined();
+      expect(q(t.el, '.loading')).not.toBeNull();
+    });
+
+    it('a tab with nothing stored shows the usual empty chat', async () => {
+      const t = peeking({ type: 'not_started' }, { stored: false });
+      await flush(t.f);
+      expect(load(t)).toBeUndefined();
+      expect(q(t.el, '.welcome')).not.toBeNull();
+    });
+
+    it('an older hmux does not say: it offers, and shows the empty chat when nothing was there', async () => {
+      const t = peeking({ type: 'not_started' });
+      await flush(t.f);
+      load(t)!.click();
+      await flush(t.f);
+      expect(load(t)).toBeUndefined();
+      expect(q(t.el, '.welcome')).not.toBeNull();
+    });
+
+    it('sending starts it', async () => {
+      const t = peeking({ type: 'not_started' }, { stored: true });
+      await flush(t.f);
+      type(t.el, 'go on');
+      key(t.el, 'Enter');
+      expect(t.api.acpPrompt).toHaveBeenCalled();
+    });
+
+    it('Esc does not stop the turn: it is left to the panel', async () => {
+      const t = peeking({ type: 'running' });
+      await flush(t.f);
+      const free = key(t.el, 'Escape');
+      expect(t.api.acpCancel).not.toHaveBeenCalled();
+      expect(free).toBe(true);
+      expect(t.el.textContent).not.toContain('esc to stop');
+      expect(q(t.el, '.stop')).not.toBeNull();
+    });
   });
 
   it('nothing to resume: the welcome shows', async () => {
