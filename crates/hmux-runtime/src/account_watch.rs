@@ -41,6 +41,15 @@ pub fn default_config() -> Option<PathBuf> {
         .map(|d| d.join(".claude.json"))
 }
 
+fn saved_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("claude-account")
+}
+
+/// The account hmux last saw, as of the last run.
+pub fn saved_account(data_dir: &Path) -> Option<String> {
+    std::fs::read_to_string(saved_path(data_dir)).ok()
+}
+
 pub struct AccountWatch {
     config: PathBuf,
     /// Keeps the last account's ids across restarts.
@@ -51,13 +60,17 @@ pub struct AccountWatch {
 
 impl AccountWatch {
     pub fn new(config: PathBuf, data_dir: &Path) -> AccountWatch {
-        let saved = data_dir.join("claude-account");
         AccountWatch {
-            last: std::fs::read_to_string(&saved).ok(),
+            last: saved_account(data_dir),
             config,
-            saved,
+            saved: saved_path(data_dir),
             read_at: None,
         }
+    }
+
+    /// The last account seen.
+    pub fn account(&self) -> Option<&str> {
+        self.last.as_deref()
     }
 
     /// The new account, once, when it differs from the last one seen. Being logged

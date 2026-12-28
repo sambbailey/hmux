@@ -255,9 +255,20 @@ impl CoreState {
                 eventlog::log(format!("old account's usage not removed: {e}"));
             }
         }
+        // Under the lock: a reading applied after this is not the old account's.
+        if let Some(h) = self.history.get() {
+            h.forget_account();
+        }
         drop(cur);
         // The new account's windows have raised no alert yet.
         crate::hooks_runtime::forget_red_usage(self);
+    }
+
+    /// Who is logged in now (`None`: not known), for the usage history.
+    pub fn set_usage_account(&self, account: Option<&str>) {
+        if let Some(h) = self.history.get() {
+            h.set_account(account);
+        }
     }
 
     /// Whether `u` tells of the account hmux switched away from: read before the
@@ -314,7 +325,10 @@ impl CoreState {
     /// `usage.json` reading when it is newer than the last stored row (readings
     /// taken while hmux was closed). A failure is logged and history stays off.
     pub fn start_usage_history(&self) {
-        match crate::usage_history::UsageHistory::start(&self.paths.data_dir.join("hmux.db")) {
+        // `usage.json` was read for the account last seen.
+        let account = crate::account_watch::saved_account(&self.paths.data_dir);
+        let path = self.paths.data_dir.join("hmux.db");
+        match crate::usage_history::UsageHistory::start(&path, account) {
             Ok(h) => {
                 let _ = self.history.set(h);
                 if let Some(u) = self.usage() {
@@ -3767,6 +3781,55 @@ mod tests {
             assert!(v.recording);
             assert_eq!(v.recording_since_ms, Some(T));
             assert_eq!(v.this_week.unwrap().points.len(), 1);
+        }
+
+        /// The new account's week resets before the old one's, whose session is full.
+        #[test]
+        fn another_account_has_its_own_history_and_forecast() {
+            use crate::usage_history::analysis::VerdictDto;
+            const H: u64 = 3600;
+            let at = |t: u64, five: (f64, u64), seven: (f64, u64)| {
+                let win = |(pct, hours): (f64, u64)| {
+                    Some(UsageWindow {
+                        pct,
+                        resets_at: Some(T / 1000 + hours * H),
+                    })
+                };
+                Usage {
+                    five_hour: win(five),
+                    seven_day: win(seven),
+                    observed_ms: t,
+                    source: UsageSource::ClaudeCode,
+                }
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let core = core_at(dir.path());
+            core.start_usage_history();
+            core.set_usage_account(Some("old"));
+            core.apply_usage(at(T, (100.0, 2), (11.0, 100)));
+            let full = |v: &VerdictDto| matches!(v, VerdictDto::Reached { .. });
+            assert!(full(&core.usage_history_view(&[], T).session_verdict));
+
+            core.forget_account(T + 1_000);
+            let v = core.usage_history_view(&[], T + 1_000);
+            assert!(!full(&v.session_verdict) && v.this_week.is_none());
+            // Whose reading this is is not known yet.
+            core.apply_usage(at(T + 2_000, (6.0, 3), (32.0, 26)));
+            assert!(rows(&core).is_empty());
+
+            core.set_usage_account(Some("new"));
+            core.apply_usage(at(T + 3_000, (7.0, 3), (32.0, 26)));
+            let r = rows(&core);
+            assert_eq!(r.len(), 1);
+            assert_eq!(r[0].five_hour_pct, Some(7.0));
+            let v = core.usage_history_view(&[], T + 4_000);
+            assert!(!full(&v.session_verdict));
+            assert_eq!(v.this_week.unwrap().points[0].pct, 32.0);
+
+            // Back to the first one: its history is still there.
+            core.forget_account(T + 5_000);
+            core.set_usage_account(Some("old"));
+            assert_eq!(rows(&core)[0].five_hour_pct, Some(100.0));
         }
 
         #[test]
