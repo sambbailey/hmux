@@ -3017,7 +3017,7 @@ fn a_key_release_is_not_the_owners_touch() {
     let release = json!({"t": "key", "usage": 43, "down": false});
     let s = sim_beside();
     s.call("sim_press", good("sim_press")).unwrap();
-    assert!(!sim_control::owner_input(&s.h, SIM_ON, &release));
+    assert!(sim_control::owner_input(&s.h, SIM_ON, &release));
     let held = s.h.state.sim_control.holder(SIM_ON);
     assert_eq!(held, Some((false, s.agent.clone())));
     // Free: it goes through, and leaves the device to agents.

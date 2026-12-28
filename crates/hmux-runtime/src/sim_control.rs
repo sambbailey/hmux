@@ -341,11 +341,9 @@ pub fn owner_input<H: Host>(host: &H, udid: &str, event: &Value) -> bool {
     match event["t"].as_str() {
         // A pane that loses focus must not lift the agent's finger.
         Some("letgo") => return lock(&control.table).holds.get(udid).is_none_or(|h| h.owner),
-        // A release with no press is no sign that the owner wants the device:
-        // Tab or Enter may have moved the focus into the picture.
-        Some("key") if event["down"] == false => {
-            return lock(&control.table).holds.get(udid).is_none_or(|h| h.owner)
-        }
+        // Letting go is no sign that the owner wants the device. It always
+        // goes through: a key pressed before the agent came must not stay down.
+        Some("key") if event["down"] == false => return true,
         Some("touch" | "key" | "text" | "paste" | "home" | "rotate") => {}
         _ => return true,
     }
