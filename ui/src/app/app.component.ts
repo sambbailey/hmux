@@ -973,13 +973,23 @@ export class AppComponent implements OnInit, OnDestroy {
     this.addingCommand.set(false);
   }
 
+  /** Tabs as drawn, agent ids and ticket numbers: what ⌘N counts. At the side terminals follow the tickets. */
+  private readonly drawnTabs = computed<(string | number)[]>(() => {
+    const agents = this.workspace()?.agents ?? [];
+    const ids = (items: StripItem[]) => items.flatMap((it) => it.members.map((m) => m.a.id));
+    if (!this.sideTabs()) return [...ids(this.stripItems(agents)), ...this.ticketTabIds()];
+    const groups = this.sideGroups(agents);
+    return [...ids(groups.agents), ...this.ticketTabIds(), ...ids(groups.terminals)];
+  });
+
   /** Tab tooltip: name, status, its ⌘N shortcut (first nine only) and the agent that opened it. */
-  tabTitle(agent: AgentDto, index: number): string {
-    return [`${agent.name} — ${this.statusText(agent)}`, ...this.tabHints(agent, index)].join(' · ');
+  tabTitle(agent: AgentDto, _stripIndex: number): string {
+    return [`${agent.name} — ${this.statusText(agent)}`, ...this.tabHints(agent)].join(' · ');
   }
 
-  private tabHints(agent: AgentDto, index: number): string[] {
-    return [...(index < 9 ? [`⌘${index + 1}`] : []), ...(agent.createdBy ? [`created by ${agent.createdBy}`] : [])];
+  private tabHints(agent: AgentDto): string[] {
+    const index = this.drawnTabs().indexOf(agent.id);
+    return [...(index >= 0 && index < 9 ? [`⌘${index + 1}`] : []), ...(agent.createdBy ? [`created by ${agent.createdBy}`] : [])];
   }
 
   /** The sidebar is shown and collapsed. */
@@ -1018,11 +1028,9 @@ export class AppComponent implements OnInit, OnDestroy {
       if (!this.ticketTabIds().includes(h.id)) return null;
       return { tab: h.tab, name: `T-${h.id} ${this.ticketTitle(h.id)}`, state: '', stopped: false, hint: '' };
     }
-    const tabs = this.shownTabs(this.workspace()?.agents ?? []);
-    const i = tabs.findIndex((a) => a.id === h.id);
-    const a = tabs[i];
+    const a = this.shownTabs(this.workspace()?.agents ?? []).find((t) => t.id === h.id);
     if (!a) return null;
-    return { tab: h.tab, name: a.name, state: this.statusText(a), stopped: a.status === 'stopped', hint: this.tabHints(a, i).join(' · ') };
+    return { tab: h.tab, name: a.name, state: this.statusText(a), stopped: a.status === 'stopped', hint: this.tabHints(a).join(' · ') };
   });
 
   /** Tab ×: same as the menu's Remove (confirm first). */
@@ -2051,7 +2059,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * ⌘1-9 -> agent N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T -> new Claude tab / terminal / Claude Code agent, ⌘W -> close the selected tab
+   * ⌘1-9 -> tab N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T -> new Claude tab / terminal / Claude Code agent, ⌘W -> close the selected tab
    * (not while typing in a field);
    * ⌘, toggles settings, ⌘K the palette and ⌘J opens the newest alert anywhere; Esc closes settings unless a tab
    * rename field has it.
@@ -2179,8 +2187,9 @@ export class AppComponent implements OnInit, OnDestroy {
       const ws = this.workspaces()[s.index];
       if (ws) this.pickWorkspace(ws.id);
     } else {
-      const agent = this.shownTabs(this.workspace()?.agents ?? [])[s.index];
-      if (agent) this.pickAgent(agent.id);
+      const tab = this.drawnTabs()[s.index];
+      if (typeof tab === 'number') this.showTicketTab(tab);
+      else if (tab) this.pickAgent(tab);
     }
   };
 

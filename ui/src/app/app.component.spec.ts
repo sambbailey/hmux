@@ -6,6 +6,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Component, input, output, signal } from '@angular/core';
 import { AppComponent, tildePath } from './app.component';
 import { AgentKind, HmuxApi, StateDto } from './api.service';
+import { DEFAULT_SETTINGS } from './settings';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { ChatPaneComponent } from './chat-pane.component';
 import { AgentCellComponent } from './agent-cell.component';
@@ -1200,6 +1201,71 @@ describe('AppComponent', () => {
       ],
     };
     beforeEach(() => localStorage.clear());
+
+    describe('⌘N counts ticket tabs in drawn order', () => {
+      const withTerm: StateDto = {
+        workspaces: [
+          { groups: [], id: 'w1', name: 'One', path: '/1', agents: [
+            { id: 'a1', name: 'agent 1', status: 'running' },
+            { id: 't1', name: 'zsh', status: 'idle', kind: 'shell' },
+            { id: 'a2', name: 'agent 2', status: 'running' },
+          ] },
+        ],
+      };
+      const key = async (f: any, n: number) => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { code: `Digit${n}`, metaKey: true, bubbles: true, cancelable: true }));
+        await settle(f);
+      };
+      const withTickets = async (side: boolean) => {
+        setup(withTerm, side ? { getSettings: vi.fn(async () => ({ ...DEFAULT_SETTINGS, agentTabs: 'side' })) } : {});
+        const f = await render();
+        await settle(f);
+        f.componentInstance.openTicketTab(7);
+        f.componentInstance.openTicketTab(9);
+        f.componentInstance.pickAgent('a1');
+        await settle(f);
+        return f;
+      };
+      const title = (f: any, id: string) => el(f).querySelector(`.tab[data-tab="${id}"]`)!.getAttribute('title')!;
+
+      it('tabs on top: ticket tabs follow the agent tabs', async () => {
+        const f = await withTickets(false);
+        await key(f, 4);
+        expect(f.componentInstance.ticketTabOpen()).toBe(7);
+        await key(f, 5);
+        expect(f.componentInstance.ticketTabOpen()).toBe(9);
+        await key(f, 5);
+        expect(f.componentInstance.ticketTabOpen()).toBe(9);
+      });
+
+      it('tabs at the side: agents, ticket tabs, then terminals, and the hint says the same', async () => {
+        const f = await withTickets(true);
+        await key(f, 3);
+        expect(f.componentInstance.ticketTabOpen()).toBe(7);
+        await key(f, 5);
+        expect(f.componentInstance.ticketTabOpen()).toBeNull();
+        expect(f.componentInstance.selectedId()).toBe('t1');
+        expect(title(f, 't1')).toContain('⌘5');
+        expect(title(f, 'a2')).toContain('⌘2');
+      });
+
+      it('goes from a ticket tab back to an agent', async () => {
+        const f = await withTickets(false);
+        await key(f, 4);
+        expect(f.componentInstance.ticketTabOpen()).toBe(7);
+        await key(f, 3);
+        expect(f.componentInstance.ticketTabOpen()).toBeNull();
+        expect(f.componentInstance.selectedId()).toBe('a2');
+      });
+
+      it('a number past the last tab does nothing', async () => {
+        const f = await withTickets(false);
+        await key(f, 4);
+        await key(f, 6);
+        expect(f.componentInstance.ticketTabOpen()).toBe(7);
+        expect(f.componentInstance.selectedId()).toBe('a1');
+      });
+    });
 
     it('focusAgent_on_planner_opens_its_ticket_tab', async () => {
       setup({ workspaces: [{ groups: [], id: 'w1', name: 'One', path: '/1', agents: [{ id: 'a1', name: 'agent 1', status: 'running' }, { id: 'pl', name: 'Plan T-9', status: 'needs_you', kind: 'acp', planOf: 'T-9' } as any] }] });
