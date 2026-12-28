@@ -186,7 +186,11 @@ export class WsTransport implements Transport {
         resolve({
           gen,
           native,
-          write: async (data, binary) => this.sendIfReady(binary ? { type: 'pty_input', id, data, binary } : { type: 'pty_input', id, data }),
+          write: async (data, binary) => {
+            // Input that can't be sent must not look delivered.
+            if (!this.ready || this.ws?.readyState !== OPEN) throw new Error('not connected');
+            this.sendRaw(binary ? { type: 'pty_input', id, data, binary } : { type: 'pty_input', id, data });
+          },
           resize: async (c, r) => {
             pty.cols = c;
             pty.rows = r;

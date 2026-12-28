@@ -12,6 +12,8 @@ export interface VoiceApi {
   onVoiceEvent(cb: (e: VoiceEvent) => void): Promise<() => void>;
   /** Types into a terminal pane (local or remote). */
   writePane(agentId: string, data: string): Promise<void>;
+  /** A lost link came back. */
+  onResync?(cb: () => void): Promise<unknown>;
 }
 
 /** Where a session's text goes: the Claude tab's message box, or typed into a terminal pane. */
@@ -62,6 +64,10 @@ export class VoiceService {
     private readonly sounds: VoiceSounds = { start() {}, stop() {} },
   ) {
     win.addEventListener('blur', () => this.stop());
+    // Writes sent as a link dropped may never have arrived.
+    void Promise.resolve()
+      .then(() => api.onResync?.(() => this.detach()))
+      .catch(() => {});
     // A backend that can't answer (an older daemon, a failed call) means no dictation.
     this.ready = Promise.all([Promise.resolve().then(() => api.voiceStatus()), Promise.resolve().then(() => api.onVoiceEvent((e) => this.onEvent(e)))]).then(
       ([s]) => this.supported.set(s.supported),
@@ -136,8 +142,9 @@ export class VoiceService {
     const owner = this.ownerId();
     if (this.target() !== 'pane' || owner === null || this.detached) return;
     // A newline or escape from the engine must never reach the terminal.
-    const clean = next.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ');
+    const clean = next.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').normalize('NFC');
     const data = typingDelta(this.typed, clean);
+    if (data === null) return this.detach();
     if (!data) return;
     this.typed = clean;
     this.writes = this.writes

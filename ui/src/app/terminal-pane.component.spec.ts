@@ -839,6 +839,24 @@ describe('TerminalPaneComponent', () => {
       expect(sent()).toEqual(['ls', ' -a']);
     });
 
+    it('a Space held past the end of the session types nothing until released', async () => {
+      const { api } = await recording();
+      keyHandler()(alt('keyup', { altKey: false, code: 'AltLeft', key: 'Alt' }));
+      api.emit({ t: 'ended' });
+      expect(keyHandler()(alt('keydown', { altKey: false, repeat: true }))).toBe(false);
+      keyHandler()(alt('keyup', { altKey: false }));
+      expect(keyHandler()(alt('keydown', { altKey: false }))).toBe(true);
+    });
+
+    for (const [name, key] of [['⌘1', '1'], ['⌘F', 'f'], ['⌘C', 'c']]) {
+      it(`${name} is not typing and does not detach`, async () => {
+        const { say, sent } = await recording();
+        keyHandler()(new KeyboardEvent('keydown', { key, code: key === '1' ? 'Digit1' : 'Key' + key.toUpperCase(), metaKey: true, cancelable: true }));
+        await say('ls -a');
+        expect(sent()).toEqual(['ls', ' -a']);
+      });
+    }
+
     it('no bar when nothing is recording', async () => {
       const { el } = await rig();
       expect(el.querySelector('hmx-voice-bar')).toBeNull();

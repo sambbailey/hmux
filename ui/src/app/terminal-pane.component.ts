@@ -284,7 +284,10 @@ export class TerminalPaneComponent implements OnInit, OnDestroy, Findable {
     term.textarea?.addEventListener('focus', () => {
       if (this.active()) this.reportFocus();
     });
-    term.textarea?.addEventListener('blur', () => this.clearFocus());
+    term.textarea?.addEventListener('blur', () => {
+      this.spaceHeld = false;
+      this.clearFocus();
+    });
 
     this.observer = new ResizeObserver(() => {
       clearTimeout(this.resizeTimer);
@@ -390,20 +393,27 @@ export class TerminalPaneComponent implements OnInit, OnDestroy, Findable {
     if (this.dictating()) this.voiceSvc.detach();
   }
 
+  /** The Space that started dictation is still down. */
+  private spaceHeld = false;
+
   /** Hold ⌥Space to dictate, release to type it, Esc to drop it. True = handled. */
   private onVoiceKey(e: KeyboardEvent): boolean {
     if (isVoiceHotkey(e)) {
       e.preventDefault();
+      this.spaceHeld = e.type !== 'keyup';
       if (e.type === 'keydown' && !e.repeat) void this.voiceSvc.start(this.agentId(), 'pane');
       else if (e.type === 'keyup') this.voiceSvc.stop();
       return true;
     }
-    if (!this.dictating()) return false;
-    // ⌥ let go before Space: its auto-repeat must not type spaces into the live text.
-    if (e.type === 'keydown' && e.code === 'Space' && e.repeat) {
-      e.preventDefault();
-      return true;
+    // ⌥ let go before Space: its auto-repeat must not type spaces, even once dictation has ended.
+    if (this.spaceHeld && e.code === 'Space') {
+      if (e.type === 'keydown' && e.repeat) {
+        e.preventDefault();
+        return true;
+      }
+      this.spaceHeld = false;
     }
+    if (!this.dictating()) return false;
     if (e.type === 'keyup' && (e.code === 'Space' || e.key === 'Alt')) {
       this.voiceSvc.stop();
       return true;
@@ -413,7 +423,8 @@ export class TerminalPaneComponent implements OnInit, OnDestroy, Findable {
       this.voiceSvc.cancel();
       return true;
     }
-    if (e.type === 'keydown' && !MODIFIER_KEYS.has(e.key)) this.takeOver();
+    // App shortcuts and copy send the pane nothing.
+    if (e.type === 'keydown' && !MODIFIER_KEYS.has(e.key) && matchShortcut(e) === null && !isCopyKey(e)) this.takeOver();
     return false;
   }
 

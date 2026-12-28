@@ -21,6 +21,11 @@ class FakeApi implements VoiceApi {
     this.cb = cb;
     return () => (this.cb = null);
   }
+  resync: (() => void) | null = null;
+  async onResync(cb: () => void) {
+    this.resync = cb;
+    return () => (this.resync = null);
+  }
   writes: [string, string][] = [];
   async writePane(id: string, data: string) {
     this.writes.push([id, data]);
@@ -219,6 +224,30 @@ describe('VoiceService', () => {
       v.cancel();
       await flush();
       expect(sent()).toEqual([]);
+    });
+
+    it('never sends DELs over a character made of several code points', async () => {
+      const { v, say, sent } = await pane();
+      await say('I \u2764\ufe0f it');
+      await say('I love it');
+      v.cancel();
+      await flush();
+      expect(sent()).toEqual(['I \u2764\ufe0f it']);
+    });
+
+    it('accented text is typed composed, one DEL per letter', async () => {
+      const { say, sent } = await pane();
+      await say('cafe\u0301');
+      await say('cafe');
+      expect(sent()).toEqual(['caf\u00e9', '\x7fe']);
+    });
+
+    it('a reconnect detaches: a write may have been lost', async () => {
+      const { api, say, sent } = await pane();
+      await say('a');
+      api.resync!();
+      await say('a b');
+      expect(sent()).toEqual(['a']);
     });
 
     it('a new session starts from nothing', async () => {
