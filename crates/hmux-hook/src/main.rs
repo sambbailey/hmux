@@ -122,7 +122,7 @@ fn run() {
 }
 
 /// Send to the app; if it is down, spool the message and relaunch the app for
-/// attention events.
+/// attention events (unless a server does that).
 fn deliver(msg: &HookMessage) {
     let sent = match env_nonempty("SOCKET") {
         Some(sock) => ipc::send(&PathBuf::from(sock), msg, SEND_TIMEOUT),
@@ -142,9 +142,19 @@ fn deliver(msg: &HookMessage) {
         }
         None => eprintln!("hmux-hook: HMUX_SPOOL (or MAVVY_/AGMEN_SPOOL) unset; event dropped"),
     }
-    if msg.event.is_attention() {
+    if msg.event.is_attention() && !server_owned() {
         relaunch::relaunch();
     }
+}
+
+/// A background server owns this agent: it reads the spool when it is back,
+/// and opens the app itself.
+fn server_owned() -> bool {
+    env_nonempty("SOCKET").is_some_and(|s| {
+        PathBuf::from(s)
+            .with_file_name(hmux_core::paths::SERVER_OWNED)
+            .exists()
+    })
 }
 
 /// Fields `parse_hook` reads.

@@ -1,7 +1,8 @@
 //! The daemon over a real loopback socket.
 
 use std::net::{SocketAddr, TcpStream};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hmux_core::hook_event::{HookEvent, HookMessage};
@@ -10,6 +11,7 @@ use hmux_core::paths::Paths;
 use hmux_core::status::Status;
 use hmux_core::store::{AgentKind, Store};
 use hmux_core::tmux::Tmux;
+use hmux_daemon::attention::{About, Attention, Clock, Opener, Raised, Server, GRACE};
 use hmux_daemon::host::{DaemonHost, HubNotifier};
 use hmux_daemon::hub::Hub;
 use hmux_daemon::protocol::{split_pty_frame, Ask, ClientFrame, ServerFrame, PROTOCOL_VERSION};
@@ -17,7 +19,11 @@ use hmux_daemon::server::{serve, ServerHandle};
 use hmux_runtime::app_state::{AppState, CoreState};
 use hmux_runtime::hooks_runtime::{handle_msg_with, AppSink};
 use hmux_runtime::host::Host;
-use hmux_runtime::notify::{Banner, Notifier};
+use hmux_runtime::notify::{Banner, Notifier, TicketRef};
+use hmux_runtime::tickets::db::Db;
+use hmux_runtime::tickets::engine::TicketEngine;
+use hmux_runtime::tickets::host::AppTicketHost;
+use hmux_runtime::tickets::{CreatedBy, NewTicket, Ticket, TicketKind, TicketState};
 use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
 
@@ -39,6 +45,11 @@ const TOKEN: &str = "test-token";
 const BUILD: &str = "6-7";
 
 fn fx() -> Fx {
+    fx_with(|host| host)
+}
+
+/// `f` finishes the host before it is served.
+fn fx_with(f: impl FnOnce(DaemonHost) -> DaemonHost) -> Fx {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::at(dir.path());
@@ -58,7 +69,7 @@ fn fx() -> Fx {
     let core = Arc::new(CoreState::new(store, paths, banners));
     let poller = Arc::new(hmux_runtime::usage_poller::Poller::new(core.clone()));
     let state = Arc::new(AppState::new(core, tmux));
-    let host = DaemonHost::with_hub(state, poller, hub);
+    let host = f(DaemonHost::with_hub(state, poller, hub));
     let handle = serve(
         host.clone(),
         "127.0.0.1:0".parse().unwrap(),
@@ -355,7 +366,6 @@ fn claude_tab_events_reach_a_subscribed_client() {
 
 #[test]
 fn a_banner_on_the_daemon_reaches_subscribed_clients_as_an_event() {
-    use hmux_runtime::notify::TicketRef;
     let f = fx();
     let mut c = Client::connect(f.handle.addr());
     c.hello();
@@ -1025,4 +1035,184 @@ fn a_control_frame_names_the_build_and_only_the_token_can_ask_to_exit() {
     assert!(!fx.handle.exit_asked(Duration::from_millis(200)));
     assert_eq!(control(addr, TOKEN, Ask::Exit).1, want);
     assert!(fx.handle.exit_asked(Duration::from_secs(5)));
+}
+
+/// Counts instead of opening the app.
+#[derive(Clone, Default)]
+struct Opens(Arc<AtomicUsize>);
+
+impl Opener for Opens {
+    fn open(&self) {
+        self.0.fetch_add(1, SeqCst);
+    }
+}
+
+/// Moves only when told to.
+struct HandClock(Instant, Mutex<Duration>);
+
+impl Clock for HandClock {
+    fn now(&self) -> Instant {
+        self.0 + *self.1.lock().unwrap()
+    }
+}
+
+struct Attended {
+    f: Fx,
+    attention: Arc<Attention>,
+    clock: Arc<HandClock>,
+    opens: Opens,
+}
+
+impl Attended {
+    fn new() -> Attended {
+        let opens = Opens::default();
+        let clock = Arc::new(HandClock(Instant::now(), Mutex::default()));
+        let attention = Arc::new(Attention::new(Box::new(opens.clone()), clock.clone()));
+        let f = fx_with(|h| h.with_attention(attention.clone()));
+        Attended {
+            f,
+            attention,
+            clock,
+            opens,
+        }
+    }
+
+    /// Whether hmux is opened now, long after the last link was lost.
+    fn opens(&self) -> bool {
+        *self.clock.1.lock().unwrap() += GRACE;
+        let before = self.opens.0.load(SeqCst);
+        self.attention.tick();
+        self.opens.0.load(SeqCst) > before
+    }
+
+    fn raise(&self, title: &str, about: About) {
+        self.attention.raised(Raised {
+            banner: Banner {
+                agent_id: String::new(),
+                title: title.into(),
+                body: "b".into(),
+                sound: false,
+                ticket: None,
+            },
+            needs_owner: Some(about),
+        });
+    }
+
+    /// Connected and subscribed, calling itself `name`.
+    fn client(&self, name: &str) -> Client {
+        let mut c = Client::connect(self.f.handle.addr());
+        c.send(ClientFrame::Hello {
+            protocol: PROTOCOL_VERSION,
+            token: TOKEN.into(),
+            client: name.into(),
+        });
+        assert!(matches!(c.recv(), ServerFrame::Welcome { .. }));
+        c.send(ClientFrame::Subscribe);
+        events(&mut c);
+        c
+    }
+}
+
+/// (title, alert id) of the banners `c` was sent.
+fn alerts(c: &mut Client) -> Vec<(String, String)> {
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    events(c)
+        .into_iter()
+        .filter(|(e, _)| e == "remote-banner")
+        .map(|(_, d)| (text(&d["title"]), text(&d["alertId"])))
+        .collect()
+}
+
+#[test]
+fn only_the_apps_own_link_counts_as_the_app() {
+    let t = Attended::new();
+    let mut page = t.client("hmux-app");
+    t.raise("asks", About::Everyone);
+    assert_eq!(alerts(&mut page).len(), 1);
+    assert!(t.opens());
+    let _link = t.client("hmux-app-link");
+    t.raise("asks", About::Everyone);
+    assert!(!t.opens());
+}
+
+#[test]
+fn a_new_link_is_sent_what_is_kept_until_it_says_shown() {
+    let t = Attended::new();
+    t.raise("asks", About::Everyone);
+    let mut link = t.client("hmux-app-link");
+    t.attention.tick();
+    let got = alerts(&mut link);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, "asks");
+
+    let bad = link.call(1, "alert_shown", json!({}));
+    assert!(matches!(bad, ServerFrame::Error { code, .. } if code == "invalid_args"));
+    let ok = link.call(2, "alert_shown", json!({ "alertId": got[0].1 }));
+    assert!(matches!(ok, ServerFrame::Result { .. }), "{ok:?}");
+    let mut next = t.client("hmux-app-link");
+    t.attention.tick();
+    assert_eq!(alerts(&mut next), []);
+}
+
+/// The app was killed: its socket ends without a goodbye.
+#[test]
+fn a_link_that_just_ends_is_noticed() {
+    let t = Attended::new();
+    let link = t.client("hmux-app-link");
+    t.raise("asks", About::Everyone);
+    assert!(!t.opens());
+    drop(link);
+    eventually("the lost link was not noticed", || t.opens());
+}
+
+#[test]
+fn a_daemon_without_attention_knows_no_alert_shown() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    let r = c.call(1, "alert_shown", json!({ "alertId": "1" }));
+    assert!(matches!(r, ServerFrame::Error { code, .. } if code == "not_found"));
+}
+
+#[test]
+fn an_agent_and_a_ticket_need_the_owner_only_while_they_say_so() {
+    let f = fx();
+    let agent = running_agent(&f);
+    let about = About::Agent(agent.clone());
+    assert!(!f.host.still_needed(&about));
+    let tool_name = "Bash".into();
+    hook(&f, &agent, HookEvent::PermissionRequested { tool_name });
+    assert_eq!(status(&f, &agent), Status::NeedsYou);
+    assert!(f.host.still_needed(&about));
+    assert!(!f.host.still_needed(&About::Agent("gone".into())));
+
+    let host = Arc::new(AppTicketHost::new(f.host.clone()));
+    let engine = TicketEngine::new(Db::open_in_memory().unwrap(), host);
+    f.host.set_engine(engine.clone());
+    let new = NewTicket {
+        title: "Fix".into(),
+        description: String::new(),
+        acceptance: String::new(),
+        created_by: CreatedBy::User,
+        proposed: false,
+        screenshots: vec![],
+        starts_after: None,
+        kind: TicketKind::default(),
+        parent_id: None,
+    };
+    let id = engine
+        .with_db(|db| db.create_ticket("w1", new, 1))
+        .unwrap()
+        .id;
+    let about = About::Ticket(TicketRef {
+        workspace_id: "w1".into(),
+        ticket_id: id,
+    });
+    assert!(!f.host.still_needed(&about));
+    let block = |t: &mut Ticket| {
+        t.state = TicketState::Blocked;
+        Ok(vec![])
+    };
+    engine.with_db(|db| db.transition("w1", id, block)).unwrap();
+    assert!(f.host.still_needed(&about));
 }

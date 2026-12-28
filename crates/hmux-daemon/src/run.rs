@@ -3,13 +3,14 @@
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use hmux_core::build_id;
 use hmux_core::data_lock::DataLock;
-use hmux_core::paths::Paths;
+use hmux_core::paths::{Paths, SERVER_OWNED};
 use hmux_core::settings::Settings;
 use hmux_core::store::Store;
 use hmux_core::tmux::Tmux;
@@ -18,6 +19,7 @@ use hmux_runtime::app_state::{set_own_exe, sidecar_path, AppState, CoreState};
 use hmux_runtime::{boot, eventlog, hooks_runtime, hooks_setup, keep_awake, usage_poller, FLAVOR};
 use hmux_runtime::{subagents_runtime, teams_runtime};
 
+use crate::attention::{Attention, Opener, SystemClock};
 use crate::host::{DaemonHost, HubNotifier};
 use crate::hub::Hub;
 use crate::server::{serve, ServerHandle};
@@ -81,6 +83,40 @@ pub fn data_dir(o: &Options, env: Option<OsString>) -> Result<PathBuf> {
     })
 }
 
+/// Opens the app with macOS.
+struct OpenApp;
+
+impl Opener for OpenApp {
+    fn open(&self) {
+        eventlog::log("an agent needs the owner: opening hmux");
+        let opened = Command::new("/usr/bin/open")
+            .args(["-g", "-b", FLAVOR.app_id(), "--args", "--background"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        match opened {
+            Ok(s) if s.success() => {}
+            Ok(s) => eventlog::log(format!("open: {s}")),
+            Err(e) => eventlog::log(format!("open: {e}")),
+        }
+    }
+}
+
+/// For a server on a data folder of its own: the installed app is not its app.
+struct NoApp;
+
+impl Opener for NoApp {
+    fn open(&self) {
+        eventlog::log("an agent needs the owner: no app to open for this data folder");
+    }
+}
+
+/// Whether this server opens the installed app. `env_dir`: `HMUX_DATA_DIR`.
+fn opens_app(o: &Options, env_dir: Option<&OsString>) -> bool {
+    o.local && o.data_dir.is_none() && env_dir.is_none()
+}
+
 pub struct Running {
     pub handle: ServerHandle,
     pub token_file: PathBuf,
@@ -123,6 +159,7 @@ pub fn start(o: &Options) -> Result<Running> {
         set_own_exe(real_path(&exe));
     }
     let env_dir = std::env::var_os("HMUX_DATA_DIR").filter(|d| !d.is_empty());
+    let opens_app = opens_app(o, env_dir.as_ref());
     // Before anything creates the data folder.
     let data_migration = if o.local {
         boot::migrate_data(FLAVOR, o.data_dir.is_some() || env_dir.is_some())
@@ -137,6 +174,10 @@ pub fn start(o: &Options) -> Result<Running> {
     let exe_dir = boot::exe_dir();
     if o.local {
         boot::link_command(&paths, &exe_dir);
+        let owned = paths.data_dir.join(SERVER_OWNED);
+        if let Err(e) = std::fs::write(&owned, "") {
+            eventlog::log(format!("{} not written: {e}", owned.display()));
+        }
     }
     eventlog::log(startup_line(&paths.data_dir, option_env!("HMUX_QA_BUILD")));
     for line in data_migration {
@@ -216,6 +257,20 @@ pub fn start(o: &Options) -> Result<Running> {
         keep_awake::hold::start(host.clone());
     }
 
+    let host = if o.local {
+        let opener: Box<dyn Opener> = if opens_app {
+            Box::new(OpenApp)
+        } else {
+            Box::new(NoApp)
+        };
+        let attention = Arc::new(Attention::new(opener, Arc::new(SystemClock)));
+        let host = host.with_attention(attention.clone());
+        attention.start()?;
+        host
+    } else {
+        host
+    };
+
     let addr: SocketAddr = ([127, 0, 0, 1], o.port).into();
     let handle = serve(host, addr, token, build).with_context(|| format!("bind {addr}"))?;
     eventlog::log(format!("daemon listening {}", handle.addr()));
@@ -263,6 +318,19 @@ mod tests {
         let o = parse_args(&a(&["--port", "9", "--data-dir", "/x"]), Path::new(EXE)).unwrap();
         assert_eq!(o.port, 9);
         assert_eq!(o.data_dir, Some("/x".into()));
+    }
+
+    #[test]
+    fn only_a_local_server_on_the_real_data_folder_opens_the_app() {
+        let o = |local, data_dir: Option<&str>| Options {
+            port: 1,
+            data_dir: data_dir.map(PathBuf::from),
+            local,
+        };
+        assert!(opens_app(&o(true, None), None));
+        assert!(!opens_app(&o(true, Some("/x")), None));
+        assert!(!opens_app(&o(true, None), Some(&"/x".into())));
+        assert!(!opens_app(&o(false, None), None));
     }
 
     #[test]

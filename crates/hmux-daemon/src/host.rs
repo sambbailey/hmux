@@ -1,16 +1,22 @@
 //! The daemon's [`Host`]: no window, events go to the connected clients.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use hmux_runtime::app_state::AppState;
+use hmux_core::ids::AgentId;
+use hmux_core::status::Status;
+use hmux_runtime::app_state::{lock, AppState};
+use hmux_runtime::eventlog;
 use hmux_runtime::hooks_runtime::AppSink;
 use hmux_runtime::host::Host;
 use hmux_runtime::notify::{banner_payload, Banner, Notifier, REMOTE_BANNER_EVENT};
 use hmux_runtime::tickets::engine::TicketEngine;
+use hmux_runtime::tickets::TicketState;
 use hmux_runtime::usage_poller::Poller;
 use serde_json::Value;
 
+use crate::attention::{About, Attention, Server};
 use crate::hub::Hub;
 
 /// Which connection last told us what the user sees: only its end takes that
@@ -32,6 +38,10 @@ pub struct DaemonHost {
     engine: Arc<OnceLock<TicketEngine>>,
     hub: Arc<Hub>,
     reporters: Arc<Mutex<Reporters>>,
+    /// Only this Mac's own server opens the app.
+    attention: Option<Arc<Attention>>,
+    /// The connections that are an app's own link.
+    links: Arc<Mutex<HashSet<u64>>>,
 }
 
 impl DaemonHost {
@@ -47,6 +57,39 @@ impl DaemonHost {
             engine: Arc::new(OnceLock::new()),
             hub,
             reporters: Arc::default(),
+            attention: None,
+            links: Arc::default(),
+        }
+    }
+
+    /// From here on `attention` is told of the app's link, and asks this host.
+    pub fn with_attention(mut self, attention: Arc<Attention>) -> DaemonHost {
+        // Without it in the copy: the two would keep each other alive.
+        attention.attach(Arc::new(self.clone()));
+        self.attention = Some(attention);
+        self
+    }
+
+    pub fn attention(&self) -> Option<&Arc<Attention>> {
+        self.attention.as_ref()
+    }
+
+    /// `conn` is an app's own link, and receives events from now on.
+    pub fn app_link_up(&self, conn: u64) {
+        if let Some(a) = &self.attention {
+            if lock(&self.links).insert(conn) {
+                eventlog::log("app link up");
+                a.link_up();
+            }
+        }
+    }
+
+    fn app_link_down(&self, conn: u64) {
+        if let Some(a) = &self.attention {
+            if lock(&self.links).remove(&conn) {
+                eventlog::log("app link down");
+                a.link_down();
+            }
         }
     }
 
@@ -114,6 +157,7 @@ impl DaemonHost {
 
     /// Take back what `conn` was the last to report.
     pub fn connection_ended(&self, conn: u64) {
+        self.app_link_down(conn);
         let mut r = self.reporters();
         if r.active == Some(conn) {
             r.active = None;
@@ -145,6 +189,41 @@ impl Host for DaemonHost {
 
     fn window_active(&self) -> Option<bool> {
         None
+    }
+}
+
+impl Server for DaemonHost {
+    fn quiet(&self) -> bool {
+        self.state.core.quiet()
+    }
+
+    fn still_needed(&self, about: &About) -> bool {
+        match about {
+            About::Agent(id) => lock(&self.state.core.store)
+                .agent(&AgentId(id.clone()))
+                .is_some_and(|a| a.status == Status::NeedsYou),
+            About::Ticket(t) => {
+                let Some(engine) = self.engine.get() else {
+                    return true;
+                };
+                match engine.with_db(|db| db.ticket(&t.workspace_id, t.ticket_id)) {
+                    Ok(t) => t.is_some_and(|t| t.state == TicketState::Blocked),
+                    Err(e) => {
+                        eventlog::log(format!("alert kept, its ticket was not read: {e:#}"));
+                        true
+                    }
+                }
+            }
+            About::Everyone => true,
+        }
+    }
+
+    fn send(&self, banner: &Banner, alert_id: Option<&str>) {
+        let mut payload = banner_payload(banner);
+        if let Some(id) = alert_id {
+            payload["alertId"] = id.into();
+        }
+        self.hub.publish(REMOTE_BANNER_EVENT, payload);
     }
 }
 

@@ -367,6 +367,7 @@ fn a_remote_daemon_can_not_be_stopped_by_a_client() {
     let d = env.start();
     let mut c = Client::connect(d.addr, &env.token());
     let (_, agent) = one_shell(&env, &mut c);
+    assert!(!env.data().join("server-owned").exists());
     for method in ["stop_all", "reopened"] {
         let e = c.try_call(3, method, json!({})).unwrap_err();
         assert!(e.contains("only this Mac's own"), "{e}");
@@ -382,6 +383,7 @@ fn a_stopped_local_daemon_stays_stopped_over_a_restart() {
     let mut d = start_local(&env);
     let mut c = Client::connect(d.addr, &env.token());
     let (ws, agent) = one_shell(&env, &mut c);
+    assert_eq!(std::fs::read(env.data().join("server-owned")).unwrap(), b"");
     let report = c.call(3, "stop_all", json!({}));
     assert_eq!(report, json!({"stopped": 1, "failed": []}));
     assert_eq!(pane_pids(&env), Vec::<String>::new());

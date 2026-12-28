@@ -1,0 +1,252 @@
+//! Opens hmux when an agent needs the owner and no app is there, and keeps
+//! the alert until the app has shown it. Only this Mac's own server has one.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use hmux_runtime::notify::{Banner, TicketRef};
+
+/// What the app calls itself in the `hello` of its own link. Its window's
+/// connection says something else: that alone shows no alerts.
+pub const APP_LINK: &str = "hmux-app-link";
+
+/// After the server's start and after a lost link: an app that is starting,
+/// updating or reconnecting needs no opening.
+pub const GRACE: Duration = Duration::from_secs(20);
+pub const RETRY: Duration = Duration::from_secs(2);
+pub const MAX_TRIES: u32 = 6;
+const TICK: Duration = Duration::from_millis(500);
+
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Instant;
+}
+
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// Starts the app, hidden.
+pub trait Opener: Send + Sync {
+    fn open(&self);
+}
+
+/// Who an alert says needs the owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum About {
+    Agent(String),
+    Ticket(TicketRef),
+    /// All agents at once ("Agents stopped"): never out of date.
+    Everyone,
+}
+
+/// A banner on its way to the owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Raised {
+    pub banner: Banner,
+    /// Set when the owner is needed: then hmux is opened for it.
+    pub needs_owner: Option<About>,
+}
+
+/// What [`Attention`] asks of the server around it.
+pub trait Server: Send + Sync {
+    /// Everything was stopped and hmux was not opened since.
+    fn quiet(&self) -> bool;
+    fn still_needed(&self, about: &About) -> bool;
+    /// To every connected client. `alert_id`: the app shows an id once.
+    /// Must not take a core lock: whoever raises a banner may hold one.
+    fn send(&self, banner: &Banner, alert_id: Option<&str>);
+}
+
+#[derive(Debug, Clone)]
+struct Kept {
+    id: String,
+    banner: Banner,
+    about: About,
+}
+
+struct Inner {
+    /// Not confirmed by the app yet, oldest first.
+    kept: Vec<Kept>,
+    next: u64,
+    /// Links that are up: a new one can come before the old one's end is seen.
+    links: usize,
+    /// A link came up: it has not been sent what is kept.
+    resend: bool,
+    /// The server's start, or the end of the last link.
+    alone_since: Instant,
+    /// Since the last new alert.
+    tries: u32,
+    last_try: Option<Instant>,
+}
+
+impl Inner {
+    fn may_open(&self, now: Instant) -> bool {
+        self.links == 0
+            && !self.kept.is_empty()
+            && self.tries < MAX_TRIES
+            && now.saturating_duration_since(self.alone_since) >= GRACE
+            && self
+                .last_try
+                .is_none_or(|t| now.saturating_duration_since(t) >= RETRY)
+    }
+}
+
+/// Its own lock is never held while the server is asked something.
+pub struct Attention {
+    opener: Box<dyn Opener>,
+    clock: Arc<dyn Clock>,
+    /// Set by [`Attention::attach`]; the server itself needs this first.
+    server: OnceLock<Arc<dyn Server>>,
+    /// Starts every id, so that one from before a restart never comes again.
+    run: u128,
+    inner: Mutex<Inner>,
+}
+
+impl Attention {
+    pub fn new(open: Box<dyn Opener>, clock: Arc<dyn Clock>) -> Attention {
+        let run = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let inner = Mutex::new(Inner {
+            kept: vec![],
+            next: 1,
+            links: 0,
+            resend: false,
+            alone_since: clock.now(),
+            tries: 0,
+            last_try: None,
+        });
+        Attention {
+            opener: open,
+            clock,
+            server: OnceLock::new(),
+            run,
+            inner,
+        }
+    }
+
+    /// The server is ready for apps: the wait for one counts from here.
+    pub fn attach(&self, server: Arc<dyn Server>) {
+        if self.server.set(server).is_ok() {
+            let now = self.clock.now();
+            self.inner().alone_since = now;
+        }
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Send a banner, and keep one that needs the owner until it is shown.
+    pub fn raised(&self, r: Raised) {
+        let server = self.server.get();
+        let mut id = None;
+        if let Some(about) = r.needs_owner {
+            if !server.is_some_and(|s| s.quiet()) {
+                let mut i = self.inner();
+                let new = format!("{}-{}", self.run, i.next);
+                i.next += 1;
+                i.kept.push(Kept {
+                    id: new.clone(),
+                    banner: r.banner.clone(),
+                    about,
+                });
+                i.tries = 0;
+                id = Some(new);
+            }
+        }
+        // Before it is attached nobody can be connected.
+        if let Some(s) = server {
+            s.send(&r.banner, id.as_deref());
+        }
+    }
+
+    /// An app's link can receive events. What is kept follows on the next tick.
+    pub fn link_up(&self) {
+        let mut i = self.inner();
+        i.links += 1;
+        i.resend = true;
+        // An app that comes up and goes again is not opened over and over.
+        if i.tries > 0 {
+            i.tries = MAX_TRIES;
+        }
+    }
+
+    pub fn link_down(&self) {
+        let now = self.clock.now();
+        let mut i = self.inner();
+        i.links = i.links.saturating_sub(1);
+        if i.links == 0 {
+            i.alone_since = now;
+        }
+    }
+
+    /// The app has shown the alert `id`.
+    pub fn shown(&self, id: &str) {
+        self.inner().kept.retain(|k| k.id != id);
+    }
+
+    /// Send what is kept to a new link, or open the app. Asks the server
+    /// about its agents: not to be called with a core lock held.
+    pub fn tick(&self) {
+        let Some(server) = self.server.get() else {
+            return;
+        };
+        if server.quiet() {
+            self.inner().kept.clear();
+            return;
+        }
+        let (resend, kept) = {
+            let mut i = self.inner();
+            let resend = i.links > 0 && std::mem::take(&mut i.resend);
+            if !resend && !i.may_open(self.clock.now()) {
+                return;
+            }
+            (resend, i.kept.clone())
+        };
+        let over: HashSet<String> = kept
+            .into_iter()
+            .filter(|k| !server.still_needed(&k.about))
+            .map(|k| k.id)
+            .collect();
+        let (send, open) = {
+            let mut i = self.inner();
+            i.kept.retain(|k| !over.contains(&k.id));
+            let now = self.clock.now();
+            // A link may have come up meanwhile.
+            let open = i.may_open(now);
+            if open {
+                i.tries += 1;
+                i.last_try = Some(now);
+            }
+            (if resend { i.kept.clone() } else { vec![] }, open)
+        };
+        for k in &send {
+            server.send(&k.banner, Some(&k.id));
+        }
+        if open {
+            self.opener.open();
+        }
+    }
+
+    /// [`Attention::tick`] on a thread of its own, for as long as the server runs.
+    pub fn start(self: &Arc<Self>) -> std::io::Result<()> {
+        let this = self.clone();
+        std::thread::Builder::new()
+            .name("hmux-attention".into())
+            .spawn(move || loop {
+                std::thread::sleep(TICK);
+                this.tick();
+            })
+            .map(drop)
+    }
+}
+
+#[cfg(test)]
+#[path = "attention_tests.rs"]
+mod tests;

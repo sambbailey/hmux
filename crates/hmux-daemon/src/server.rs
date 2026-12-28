@@ -17,6 +17,7 @@ use serde::Deserialize;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
+use crate::attention::{Attention, APP_LINK};
 use crate::host::DaemonHost;
 use crate::hub::{ClientOut, Out};
 use crate::protocol::{
@@ -264,6 +265,7 @@ fn run(
     control: &Control,
 ) -> Result<(), tungstenite::Error> {
     let mut slot = Some(slot);
+    let mut app_link = false;
     loop {
         // Everything queued for this client goes out first.
         loop {
@@ -316,8 +318,11 @@ fn run(
                         continue;
                     }
                 };
+                let link =
+                    matches!(&frame, ClientFrame::Hello { client, .. } if client == APP_LINK);
                 let outcome = session.on_frame(frame);
                 if session.ready() && slot.take().is_some() {
+                    app_link = link;
                     // Authenticated: give the slot back and allow large calls.
                     ws.set_config(|c| {
                         c.max_message_size = Some(MAX_MESSAGE);
@@ -350,7 +355,14 @@ fn run(
                         }
                         sent?;
                     }
-                    Outcome::Proceed(f) => act(f, host, out, ptys, conn, gone),
+                    Outcome::Proceed(f) => {
+                        let subscribed = matches!(f, ClientFrame::Subscribe);
+                        act(f, host, out, ptys, conn, gone);
+                        // Not before: it would miss what is sent to a new link.
+                        if subscribed && app_link {
+                            host.app_link_up(conn);
+                        }
+                    }
                 }
             }
             Ok(Message::Close(_)) => return Ok(()),
@@ -385,6 +397,22 @@ fn is_view_report(method: &str, args: &serde_json::Value) -> bool {
         "set_usage_card_open" => api::CardOpenArgs::deserialize(args).is_ok(),
         _ => false,
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AlertShownArgs {
+    alert_id: String,
+}
+
+/// The app has shown an alert: it is not sent again.
+fn alert_shown(attention: &Attention, args: serde_json::Value) -> api::ApiResult {
+    let a = AlertShownArgs::deserialize(args).map_err(|e| api::ApiError {
+        code: "invalid_args".into(),
+        message: e.to_string(),
+    })?;
+    attention.shown(&a.alert_id);
+    Ok(serde_json::Value::Null)
 }
 
 /// `api::create_workspace`, selecting the new workspace as a report of `conn`.
@@ -444,6 +472,10 @@ fn act(
             });
         }
         ClientFrame::Call { id, method, args } => {
+            if let Some(a) = host.attention().filter(|_| method == "alert_shown") {
+                out.push(Out::Frame(guarded(id, || alert_shown(a, args))));
+                return;
+            }
             let (host, out) = (host.clone(), out.clone());
             // A call may take long (git, a login): never hold up the socket.
             std::thread::spawn(move || {
