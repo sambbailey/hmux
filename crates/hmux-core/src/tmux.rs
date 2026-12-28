@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context};
@@ -69,7 +70,11 @@ pub struct Tmux {
 /// hook thread forever.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Run `c` capturing stdout/stderr, killing it after `timeout`.
+/// How long the output may take to end after the command has, at the least.
+const READ_AT_LEAST: Duration = Duration::from_secs(1);
+
+/// Run `c` capturing stdout/stderr, killing it after `timeout`. Also an error
+/// when it has ended but another process keeps its output open.
 pub(crate) fn output_with_timeout(
     mut c: Command,
     timeout: Duration,
@@ -83,13 +88,15 @@ pub(crate) fn output_with_timeout(
         .with_context(|| format!("running {what}"))?;
     // Drain both pipes on threads so a chatty child cannot block on a full pipe.
     let drain = |r: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut r) = r {
                 let _ = r.read_to_end(&mut buf);
             }
-            buf
-        })
+            let _ = tx.send(buf);
+        });
+        rx
     };
     let out = drain(
         child
@@ -119,10 +126,21 @@ pub(crate) fn output_with_timeout(
         }
         std::thread::sleep(Duration::from_millis(5));
     };
+    let read_by = deadline.max(Instant::now() + READ_AT_LEAST);
+    let read = |rx: mpsc::Receiver<Vec<u8>>| {
+        match rx.recv_timeout(read_by.saturating_duration_since(Instant::now())) {
+            Ok(buf) => Ok(buf),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Ok(Vec::new()),
+            // The readers are left detached, as above.
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                bail!("{what} timed out after {}s", timeout.as_secs_f32())
+            }
+        }
+    };
     Ok(Output {
         status,
-        stdout: out.join().unwrap_or_default(),
-        stderr: err.join().unwrap_or_default(),
+        stdout: read(out)?,
+        stderr: read(err)?,
     })
 }
 
@@ -1135,6 +1153,49 @@ mod tests {
         let e = t.kill_session_if_exists("x").unwrap_err();
         assert!(format!("{e:#}").contains("timed out"), "{e:#}");
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    fn sh(script: &str, timeout: Duration) -> anyhow::Result<Output> {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", script]);
+        output_with_timeout(c, timeout, "sh")
+    }
+
+    /// The command has ended, but what it started still has its pipes.
+    #[test]
+    fn output_held_open_by_a_grandchild_times_out() {
+        // On a thread, so that waiting for ever fails here.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let out = sh("sleep 30 & echo hi", Duration::from_secs(1));
+            let _ = tx.send((out, start.elapsed()));
+        });
+        let (out, took) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("still waiting");
+        let e = out.unwrap_err();
+        assert!(format!("{e:#}").contains("timed out"), "{e:#}");
+        assert!(took < Duration::from_millis(2500), "{took:?}");
+    }
+
+    /// The reads get a second of their own, however little time is left.
+    #[test]
+    fn output_that_ends_soon_after_the_command_is_whole() {
+        let out = sh(
+            "(sleep 0.5; echo late) & echo hi",
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        assert_eq!(out.stdout, b"hi\nlate\n");
+    }
+
+    #[test]
+    fn long_output_is_whole() {
+        let script = "head -c 3000000 /dev/zero; head -c 1000000 /dev/zero >&2; exit 3";
+        let out = sh(script, Duration::from_secs(10)).unwrap();
+        assert_eq!((out.stdout.len(), out.stderr.len()), (3_000_000, 1_000_000));
+        assert_eq!(out.status.code(), Some(3));
     }
 
     #[test]
