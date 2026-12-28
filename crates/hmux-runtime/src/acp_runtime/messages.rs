@@ -35,6 +35,13 @@ impl AcpRuntime {
                             self.0.sink.commands_changed(agent_id, &tab.commands);
                         } else if u["sessionUpdate"] == "config_option_update" {
                             self.apply_config(agent_id, tab, &u["configOptions"]);
+                        } else if u["sessionUpdate"] == "session_info_update" {
+                            if let Some(name) = u["title"]
+                                .as_str()
+                                .and_then(|t| self.0.core.auto_name_agent(agent_id, t))
+                            {
+                                self.0.sink.agent_renamed(agent_id, &name);
+                            }
                         } else if u["sessionUpdate"] == "usage_update" {
                             // The adapter guesses 1M until Claude reports a window, and
                             // may report the model's maximum rather than the plan's: the

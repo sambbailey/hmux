@@ -603,6 +603,33 @@ impl CoreState {
         Ok(name)
     }
 
+    /// Name a tab after its Claude session's title, unless its name is the
+    /// owner's. Returns the new name when it changed: the caller announces it.
+    pub fn auto_name_agent(&self, agent_id: &str, title: &str) -> Option<String> {
+        self.change_auto_name(agent_id, |s, id| s.auto_name_agent(id, title))
+    }
+
+    /// `/clear`: an auto-named tab gets its default name back. Returns it when
+    /// the name changed: the caller announces it.
+    pub fn reset_auto_name(&self, agent_id: &str) -> Option<String> {
+        self.change_auto_name(agent_id, Store::reset_auto_name)
+    }
+
+    fn change_auto_name(
+        &self,
+        agent_id: &str,
+        change: impl FnOnce(&mut Store, &AgentId) -> Option<String>,
+    ) -> Option<String> {
+        let mut store = lock(&self.store);
+        let name = change(&mut store, &AgentId(agent_id.to_string()))?;
+        if let Err(e) = store.save() {
+            eventlog::log(format!("store save failed: {e:#}"));
+        }
+        // Never the name itself: it can quote the owner's message.
+        eventlog::log(format!("agent auto-named {agent_id}"));
+        Some(name)
+    }
+
     /// Set `agent` as its workspace's last agent; saves only on change.
     fn record_last_agent(&self, agent: &AgentId) {
         let mut store = lock(&self.store);
