@@ -1173,6 +1173,10 @@ nav.agent-side.rail .side-collapse { margin-left: 0; }
   outline: none; animation: hmx-pop-in 160ms var(--ease);
 }
 @keyframes hmx-fade-in { from { opacity: 0; } to { opacity: 1; } }
+/* Waiting for the server: the starting screen and the title bar's pill. */
+.hmx-spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--border); border-top-color: var(--text-2); animation: hmx-spin 0.8s linear infinite; }
+@keyframes hmx-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .hmx-spin { animation: none; } }
 @keyframes hmx-pop-in { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .hmx-modal-backdrop, .hmx-modal { animation: none; } }
 

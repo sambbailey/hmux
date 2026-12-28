@@ -17,6 +17,10 @@ export const APP_METHODS: ReadonlySet<string> = new Set([
   'ticket_open_mock',
   'qa_result',
   'server_connection',
+  'server_retry',
+  'open_login_items',
+  'show_server_log',
+  'quit_app',
   'show_banner',
   'preview_alert_sound',
   'voice_status',
@@ -71,12 +75,33 @@ export function serverUrl(port: number): string {
   return `ws://127.0.0.1:${port}`;
 }
 
+/** Why the server did not start, as `server_connection` rejects (start_error.rs). */
+export interface StartError {
+  code: 'none' | 'off' | 'port' | 'newer' | 'older';
+  message: string;
+  /** The app's version, and the running server's. */
+  app: string;
+  server: string | null;
+  port: number;
+  /** Who has the port. */
+  program: string | null;
+  log: string[];
+}
+
+/** A rejection that says no code (a plain string) is `none`. */
+function startError(e: unknown): StartError {
+  if (typeof e === 'object' && e !== null && 'code' in e) return e as StartError;
+  return { code: 'none', message: String(e), app: '', server: null, port: 0, program: null, log: [] };
+}
+
 /** A link to the server, as `WsTransport` is. */
 export interface ServerLink extends Transport {
   connect(): void;
   relink(to: { url: string; token: string }): void;
   /** Why the handshake was refused, if it was. */
   readonly failure: string | null;
+  /** Throw away what was held for the server, and hold no more until it is back. */
+  dropHeld(): void;
 }
 
 const ASK_EVERY_MS = 2000;
@@ -108,6 +133,11 @@ export class LocalTransport implements Transport {
   private readonly resync = new Subject<void>();
   readonly state$: Observable<ConnState> = this.state.asObservable();
   readonly resync$: Observable<void> = this.resync.asObservable();
+  private readonly error = new BehaviorSubject<StartError | null>(null);
+  /** Why the server is not there; null again once connected. */
+  readonly startError$: Observable<StartError | null> = this.error.asObservable();
+  /** An ask is unanswered. */
+  private asking = false;
 
   /** Where calls go; null while asking. */
   private target: Transport | null = null;
@@ -137,6 +167,8 @@ export class LocalTransport implements Transport {
 
   call<T>(method: string, args?: object): Promise<T> {
     if (APP_METHODS.has(method)) return this.app.call<T>(method, args);
+    // The link holds a prompt until it is back, also while its address is asked for.
+    if (method === 'acp_prompt' && this.server) return this.server.call<T>(method, args);
     return this.send((t) => t.call<T>(method, args));
   }
 
@@ -171,6 +203,28 @@ export class LocalTransport implements Transport {
     });
   }
 
+  /** A client of a server whose link is down. */
+  get away(): boolean {
+    return this.client && this.state.value !== 'connected';
+  }
+
+  /** "Try again": have the app install the server anew, then ask at once. */
+  retry(): void {
+    void this.app
+      .call('server_retry')
+      .catch(() => {})
+      .then(() => {
+        if (this.asking) return;
+        if (this.next !== null) clearTimeout(this.next);
+        this.next = null;
+        this.connect();
+      });
+  }
+
+  giveUp(): void {
+    this.link?.dropHeld();
+  }
+
   private send<T>(go: (t: Transport) => Promise<T>): Promise<T> {
     if (this.target) return go(this.target);
     if (this.down !== null) return Promise.reject(this.down);
@@ -182,13 +236,18 @@ export class LocalTransport implements Transport {
   private connect(): void {
     this.down = null;
     this.askedAt = Date.now();
+    this.asking = true;
     this.ask().then(
       (a) => {
+        this.asking = false;
         if (a) this.useServer(a);
-        else if (this.server) this.fail('the server is not available');
+        else if (this.server) this.fail(startError('the server is not available'));
         else this.useApp();
       },
-      (e) => this.fail(String(e)),
+      (e) => {
+        this.asking = false;
+        this.fail(startError(e));
+      },
     );
   }
 
@@ -198,6 +257,7 @@ export class LocalTransport implements Transport {
     this.client = false;
     this.target = this.app;
     this.state.next('connected');
+    this.error.next(null);
     const moved = this.moveHeld(this.app);
     this.flush((w) => w.run(this.app));
     if (missed) void moved.then(() => this.resync.next());
@@ -231,6 +291,7 @@ export class LocalTransport implements Transport {
       this.state.next(s);
       if (s === 'reconnecting') this.stale = true;
       if (s !== 'connected') return;
+      this.error.next(null);
       // After the link has sent its subscribe, so the refetch misses nothing.
       if (this.stale && !this.up) queueMicrotask(() => this.resync.next());
       this.stale = false;
@@ -260,11 +321,13 @@ export class LocalTransport implements Transport {
     }, ms);
   }
 
-  private fail(reason: string): void {
+  private fail(error: StartError): void {
+    const reason = error.message;
     this.client = true;
     this.down = reason;
     this.stale = true;
     this.state.next('offline');
+    this.error.next(error);
     const all = this.waiting.splice(0);
     this.waiting.push(...all.filter((w) => !w.fail));
     for (const w of all) w.fail?.(reason);

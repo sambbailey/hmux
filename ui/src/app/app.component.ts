@@ -15,6 +15,10 @@ import {
   viewChild,
 } from '@angular/core';
 import { RemotesService } from './remotes.service';
+import { Phase, SERVER_STATUS } from './server-state';
+import { StartError } from './transport-server';
+import { StartScreenComponent } from './start-screen.component';
+import { PaneClipboard } from './clipboard';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
@@ -137,7 +141,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -146,6 +150,17 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(HmuxApi);
   private readonly pickerShortcuts = inject(PickerShortcuts);
   private readonly remotes = inject(RemotesService);
+  /** Set where the runtime may be a server (see `server-state.ts`). */
+  protected readonly server = inject(SERVER_STATUS, { optional: true });
+  private readonly clipboard = inject(PaneClipboard);
+  protected readonly serverPhase = signal<Phase>('ok');
+  protected readonly startError = signal<StartError | null>(null);
+  /** The start screen covers the window. */
+  protected readonly covering = computed(() => ['starting', 'slow', 'error'].includes(this.serverPhase()));
+  /** The name on the start screens; the app answers it with the server down. */
+  protected readonly productName = signal('hmux');
+  /** A load failed because the server was away: read again once it is back. */
+  private missedLoad = false;
   /** Remotes as the project menu shows them. */
   protected readonly remoteChips = computed<RemoteChip[]>(() =>
     this.remotes.remotes().map((r) => ({ id: r.id, name: r.name, state: this.remotes.status()[r.id]?.state ?? 'reconnecting' })),
@@ -490,6 +505,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   constructor() {
     this.drag.onDrop = (id, target) => this.dropTab(id, target);
+    this.watchServer();
     inject(PaneActions).handle((action, agent, err) => void this.onPaneAction(action, agent, err));
     // Appearance > Font size scales all UI text (CSS calc against --text-scale; see uiTextScale).
     effect(() => {
@@ -576,7 +592,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Settings or the palette closing hands the keyboard back to the terminal.
     let wasOpen = false;
     afterRenderEffect(() => {
-      const open = this.settingsOpen() || this.paletteOpen() || this.boardOpen() || this.fullViewOpen();
+      const open = this.settingsOpen() || this.paletteOpen() || this.boardOpen() || this.fullViewOpen() || this.covering();
       if (wasOpen && !open) this.focusMain();
       wasOpen = open;
     });
@@ -639,6 +655,29 @@ export class AppComponent implements OnInit, OnDestroy {
         { injector: this.injector },
       );
     });
+  }
+
+  private watchServer(): void {
+    const server = this.server;
+    if (!server) return;
+    const error = server.error$.subscribe((e) => this.startError.set(e));
+    const phase = server.phase$.subscribe((p) => {
+      this.serverPhase.set(p);
+      if (p === 'error') server.giveUp();
+      if (p === 'ok' && this.missedLoad) {
+        this.missedLoad = false;
+        void this.refetch();
+      }
+    });
+    this.unlisteners.push(() => error.unsubscribe(), () => phase.unsubscribe());
+  }
+
+  protected retryServer(): void {
+    this.server?.retry();
+  }
+
+  protected copyLog(text: string): void {
+    this.clipboard.writeText(text).catch(() => {});
   }
 
   async ngOnInit(): Promise<void> {
@@ -717,6 +756,7 @@ export class AppComponent implements OnInit, OnDestroy {
     void this.claudeModels.refresh();
     this.loadOnce('version', () => this.api.appVersion(), (v) => this.version.set(v));
     this.loadOnce('flavor', () => this.api.appFlavor(), (f) => {
+      this.productName.set(f === 'qa' ? 'hmux QA' : f === 'dev' ? 'hmux Dev' : 'hmux');
       this.flavorTag.set(
         f === 'dev'
           ? { label: 'Dev', tone: 'dev', title: 'hmux Dev build: separate data, tmux server and app from hmux' }
@@ -2081,6 +2121,8 @@ export class AppComponent implements OnInit, OnDestroy {
    * rename field has it.
    */
   private readonly onKeydown = (e: KeyboardEvent): void => {
+    // No shortcut reaches what the start screen covers.
+    if (this.covering()) return;
     const active = document.activeElement;
     // The notifications panel takes the first Esc (closes itself).
     if (e.key === 'Escape' && active?.closest('hmx-notifications .panel')) return;
@@ -2333,6 +2375,11 @@ export class AppComponent implements OnInit, OnDestroy {
     try {
       state = await this.api.getState();
     } catch (e) {
+      // The title bar or the start screen already says so, and there is no answer yet.
+      if (this.server?.away) {
+        this.missedLoad = true;
+        return;
+      }
       this.loadError = `Could not load workspaces: ${errText(e)}`;
       this.error.set(this.loadError);
       this.loaded.set(true);

@@ -277,6 +277,20 @@ describe('ChatPaneComponent', () => {
     expect(input(t.el).value).toBe('');
   });
 
+  it('two_prompts_that_fail_together_both_come_back', async () => {
+    const fails: ((e: string) => void)[] = [];
+    const t = setup({ type: 'ready' }, [], { acpPrompt: vi.fn(() => new Promise<void>((_, reject) => fails.push(reject))) });
+    await flush(t.f);
+    for (const text of ['first', 'second']) {
+      type(t.el, text);
+      key(t.el, 'Enter');
+      await flush(t.f);
+    }
+    fails.forEach((fail) => fail('not connected'));
+    await flush(t.f);
+    expect(input(t.el).value).toBe('first\n\nsecond');
+  });
+
   it('shift_enter_inserts_newline', async () => {
     const t = setup({ type: 'ready' });
     await flush(t.f);

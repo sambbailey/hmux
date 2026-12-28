@@ -1103,8 +1103,8 @@ export class ChatPaneComponent implements OnInit, Findable {
     this.scrollToBottom();
     if (queued) {
       void this.api.acpPrompt(this.agent().id, text, files).catch(() => {
-        this.setFiles(files);
-        this.setDraft(text);
+        this.setFiles([...this.files(), ...files]);
+        this.setDraft(this.givenBack(text));
       });
       return;
     }
@@ -1113,10 +1113,16 @@ export class ChatPaneComponent implements OnInit, Findable {
     void this.api.acpPrompt(this.agent().id, text, files).catch(() => {
       // Busy or failed: give the text and files back.
       this.pending.set(null);
-      this.setFiles(files);
-      this.draft.set(text);
-      this.drafts.set(this.agent().id, text);
+      this.setFiles([...this.files(), ...files]);
+      const back = this.givenBack(text);
+      this.draft.set(back);
+      this.drafts.set(this.agent().id, back);
     });
+  }
+
+  /** An unsent prompt goes under what the box holds, so none is lost when several fail. */
+  private givenBack(text: string): string {
+    return [this.draft(), text].filter(Boolean).join('\n\n');
   }
 
   /** Follow the reply only while the user is at the bottom. */

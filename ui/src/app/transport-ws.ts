@@ -23,6 +23,11 @@ export interface WsOptions {
   backoffMs?: (attempt: number) => number;
   /** How long a call may wait for the first connection before it fails. */
   firstConnectMs?: number;
+  /**
+   * Keep what is typed while the link is down (terminal input and chat prompts)
+   * and send it when it is back. Only for this Mac's server.
+   */
+  holdInput?: boolean;
 }
 
 interface Pending {
@@ -43,12 +48,20 @@ interface Pty {
   failed?: (message: string) => void;
   /** A `pty_open` is unanswered. */
   asked?: boolean;
+  /** Opened on this connection: input goes straight out. */
+  live?: boolean;
+  /** Input typed while it was not, oldest first. */
+  held: { data: string; binary?: boolean }[];
+  heldBytes: number;
+  /** Something did not fit: nothing after it is held either. */
+  full?: boolean;
 }
 
 /** A refused handshake: retrying cannot help, so the link stays offline. */
 const FATAL_CODES = new Set(['protocol_mismatch', 'unauthorized', 'hello_required']);
 
 const PROTOCOL = 1;
+const HELD_BYTES = 64 * 1024;
 const OPEN = 1;
 
 export function defaultBackoff(attempt: number): number {
@@ -78,6 +91,10 @@ export class WsTransport implements Transport {
   private readonly listeners = new Map<string, Set<(d: unknown) => void>>();
   private readonly ptys = new Map<number, Pty>();
   private subscribed = false;
+  /** Prompts made while the link was down; sent after the resync. */
+  private readonly prompts: { method: string; args: object; p: Pending }[] = [];
+  /** The link was given up on: nothing is held until it is back. */
+  private givenUp = false;
 
   constructor(private o: WsOptions) {}
 
@@ -111,6 +128,7 @@ export class WsTransport implements Transport {
       this.ws = null;
       this.ready = false;
       this.triedOnce = true;
+      this.notLive();
       this.failCalls('connection lost');
       this.failWaiting('not connected');
       if (this.fatal) return;
@@ -132,6 +150,7 @@ export class WsTransport implements Transport {
     ws?.close();
     this.failCalls('closed');
     this.failWaiting('closed');
+    this.failPrompts('closed');
     this.state.next('offline');
   }
 
@@ -149,10 +168,17 @@ export class WsTransport implements Transport {
     this.o = { ...this.o, ...to };
     this.fatal = null;
     this.ready = false;
+    this.notLive();
     this.triedOnce = false;
     this.attempt = 0;
     this.state.next('reconnecting');
     this.connect();
+  }
+
+  dropHeld(): void {
+    this.givenUp = true;
+    this.failPrompts('not connected');
+    for (const p of this.ptys.values()) this.drop(p);
   }
 
   /** Reject the terminals still waiting for their first open, and forget them. */
@@ -165,6 +191,12 @@ export class WsTransport implements Transport {
   }
 
   call<T>(method: string, args: object = {}): Promise<T> {
+    // A call already sent is never sent again; only one not yet sent waits.
+    if (method === 'acp_prompt' && this.o.holdInput && !this.ready && !this.givenUp && this.fatal !== 'closed') {
+      return new Promise<T>((resolve, reject) => {
+        this.prompts.push({ method, args, p: { resolve: resolve as (v: unknown) => void, reject } });
+      });
+    }
     if (this.fatal) return Promise.reject(this.fatal);
     return new Promise<T>((resolve, reject) => {
       const id = this.nextId++;
@@ -207,7 +239,7 @@ export class WsTransport implements Transport {
     wanted?: () => boolean,
   ): Promise<PtyHandle> {
     const id = this.nextPty++;
-    const pty: Pty = { agentId, cols, rows, native: true, onBytes, wanted };
+    const pty: Pty = { agentId, cols, rows, native: true, onBytes, wanted, held: [], heldBytes: 0 };
     this.ptys.set(id, pty);
     return new Promise<PtyHandle>((resolve, reject) => {
       pty.failed = (m) => reject(m);
@@ -219,7 +251,10 @@ export class WsTransport implements Transport {
         resolve({
           gen,
           native,
-          write: async (data, binary) => this.sendIfReady(binary ? { type: 'pty_input', id, data, binary } : { type: 'pty_input', id, data }),
+          write: async (data, binary) => {
+            if (this.o.holdInput && !pty.live && !this.givenUp) this.hold(pty, data, binary);
+            else this.sendIfReady(this.inputFrame(id, data, binary));
+          },
           resize: async (c, r) => {
             pty.cols = c;
             pty.rows = r;
@@ -245,6 +280,35 @@ export class WsTransport implements Transport {
     this.sendRaw({ type: 'pty_open', id, agent_id: p.agentId, cols: p.cols, rows: p.rows, native: p.native });
   }
 
+  private inputFrame(id: number, data: string, binary?: boolean): object {
+    return binary ? { type: 'pty_input', id, data, binary } : { type: 'pty_input', id, data };
+  }
+
+  private hold(p: Pty, data: string, binary?: boolean): void {
+    // Raw input is one byte a character.
+    const bytes = binary ? data.length : new TextEncoder().encode(data).length;
+    if (p.full || p.heldBytes + bytes > HELD_BYTES) {
+      p.full = true;
+      return;
+    }
+    p.held.push({ data, binary });
+    p.heldBytes += bytes;
+  }
+
+  private drop(p: Pty): void {
+    p.held = [];
+    p.heldBytes = 0;
+    p.full = false;
+  }
+
+  private notLive(): void {
+    for (const p of this.ptys.values()) p.live = false;
+  }
+
+  private failPrompts(why: string): void {
+    for (const w of this.prompts.splice(0)) w.p.reject(why);
+  }
+
   private sendRaw(frame: object): void {
     if (this.ws && this.ws.readyState === OPEN) this.ws.send(JSON.stringify(frame));
   }
@@ -257,6 +321,7 @@ export class WsTransport implements Transport {
     switch (f['type']) {
       case 'welcome':
         this.ready = true;
+        this.givenUp = false;
         this.attempt = 0;
         this.state.next('connected');
         if (this.subscribed) this.sendRaw({ type: 'subscribe' });
@@ -269,6 +334,7 @@ export class WsTransport implements Transport {
         }
         if (this.everReady) this.resync.next();
         this.everReady = true;
+        for (const w of this.prompts.splice(0)) void this.call(w.method, w.args).then(w.p.resolve, w.p.reject);
         break;
       case 'result': {
         const p = this.calls.get(f['id'] as number);
@@ -315,12 +381,20 @@ export class WsTransport implements Transport {
         break;
       }
       case 'event':
+        // Its terminal ended or was started anew: what was typed was not meant for what runs now.
+        if (f['event'] === 'pane-restarted' || f['event'] === 'pane-exited') {
+          const agent = (f['data'] as { agentId?: string } | null)?.agentId;
+          for (const p of this.ptys.values()) if (p.agentId === agent) this.drop(p);
+        }
         for (const cb of this.listeners.get(f['event'] as string) ?? []) cb(f['data']);
         break;
       case 'pty_opened': {
         const p = this.ptys.get(f['id'] as number);
         if (!p) break;
         p.asked = false;
+        p.live = true;
+        for (const i of p.held) this.sendRaw(this.inputFrame(f['id'] as number, i.data, i.binary));
+        this.drop(p);
         p.opened?.(f['generation'] as number, f['native'] === true);
         break;
       }

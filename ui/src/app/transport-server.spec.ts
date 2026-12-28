@@ -2,7 +2,7 @@ import { BehaviorSubject, Subject } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnState, PtyHandle, Transport } from './transport';
 import { RoutingTransport } from './transport-routing';
-import { APP_EVENTS, LocalTransport, ServerAddress, ServerTransport } from './transport-server';
+import { APP_EVENTS, LocalTransport, ServerAddress, ServerTransport, StartError } from './transport-server';
 import { WebSocketLike, WsTransport } from './transport-ws';
 
 class Fake implements Transport {
@@ -68,7 +68,7 @@ const tick = () => vi.advanceTimersByTimeAsync(0);
 /** A LocalTransport whose `server_connection` answers are given by hand. */
 function make() {
   const app = new Fake();
-  const asks: { resolve: (a: ServerAddress | null) => void; reject: (e: string) => void }[] = [];
+  const asks: { resolve: (a: ServerAddress | null) => void; reject: (e: unknown) => void }[] = [];
   const sockets: Socket[] = [];
   const t = new LocalTransport(
     app,
@@ -77,6 +77,7 @@ function make() {
       new WsTransport({
         url: `ws://127.0.0.1:${a.port}`,
         token: a.token,
+        holdInput: true,
         backoffMs: () => 100,
         socketFactory: () => {
           const s = new Socket();
@@ -581,5 +582,235 @@ describe('LocalTransport', () => {
     m.sockets[1].welcome();
     await tick();
     expect(m.resyncs()).toBe(1);
+  });
+});
+
+describe('LocalTransport start errors', () => {
+  beforeEach(() => vi.useFakeTimers({ now: 10_000 }));
+  afterEach(() => vi.useRealTimers());
+
+  const older = { code: 'older', message: 'old server', app: '2', server: '1', port: 4, program: null, log: ['l'] };
+
+  function watched() {
+    const m = make();
+    const errors: (StartError | null)[] = [];
+    m.t.startError$.subscribe((e) => errors.push(e));
+    return { ...m, errors };
+  }
+
+  it('a rejected ask is a start error', async () => {
+    const m = watched();
+    m.asks[0].reject(older);
+    await tick();
+    expect(m.errors.at(-1)).toEqual(older);
+    await expect(m.t.call('get_state')).rejects.toBe('old server');
+  });
+
+  it('it clears when the server answers', async () => {
+    const m = watched();
+    m.asks[0].reject(older);
+    await tick();
+    await vi.advanceTimersByTimeAsync(2000);
+    m.asks[1].resolve({ port: 1, token: 't' });
+    await tick();
+    expect(m.errors.at(-1)).not.toBeNull();
+    m.sockets[0].welcome();
+    expect(m.errors.at(-1)).toBeNull();
+  });
+
+  it('retry asks at once', async () => {
+    const m = watched();
+    m.asks[0].reject(older);
+    await tick();
+    m.t.retry();
+    await tick();
+    expect(m.app.log).toEqual(['call server_retry']);
+    expect(m.asks.length).toBe(2);
+    // The ask that was due is not made as well.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(m.asks.length).toBe(2);
+  });
+
+  it('an unknown rejection is code none', async () => {
+    const m = watched();
+    m.asks[0].reject('the server is not there');
+    await tick();
+    expect(m.errors.at(-1)).toEqual({ code: 'none', message: 'the server is not there', app: '', server: null, port: 0, program: null, log: [] });
+  });
+
+  it('is away only as a client whose link is down', async () => {
+    const m = make();
+    expect(m.t.away).toBe(false);
+    m.asks[0].resolve({ port: 1, token: 't' });
+    await tick();
+    expect(m.t.away).toBe(true);
+    m.sockets[0].welcome();
+    expect(m.t.away).toBe(false);
+  });
+
+  it('holds a prompt sent while the server is asked for again, and fails it when given up', async () => {
+    const m = make();
+    m.asks[0].resolve({ port: 1, token: 't' });
+    await tick();
+    m.sockets[0].welcome();
+    m.sockets[0].refuse();
+    let failed: unknown = null;
+    m.t.call('acp_prompt', { agentId: 'a', text: 'hi' }).catch((e) => (failed = e));
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(failed).toBeNull();
+    m.t.giveUp();
+    await tick();
+    expect(failed).toBe('not connected');
+  });
+});
+
+describe('typing while reconnecting', () => {
+  beforeEach(() => vi.useFakeTimers({ now: 10_000 }));
+  afterEach(() => vi.useRealTimers());
+
+  async function open(holdInput = true) {
+    const sockets: Socket[] = [];
+    const t = new WsTransport({
+      url: 'ws://x',
+      token: 't',
+      holdInput,
+      backoffMs: () => 100,
+      socketFactory: () => {
+        const s = new Socket();
+        sockets.push(s);
+        return s;
+      },
+    });
+    t.connect();
+    sockets[0].welcome();
+    const resyncs: number[] = [];
+    t.resync$.subscribe(() => resyncs.push(sockets.at(-1)!.sent.length));
+    const h = t.openPty('a1', 80, 24, () => {});
+    sockets[0].text({ type: 'pty_opened', id: 1, generation: 1 });
+    const pty = await h;
+    /** Drop the link and come back up to the welcome. */
+    const reconnect = async () => {
+      sockets.at(-1)!.drop();
+      await vi.advanceTimersByTimeAsync(100);
+      return sockets.at(-1)!;
+    };
+    const opened = (s: Socket) => s.text({ type: 'pty_opened', id: 1, generation: 2 });
+    const input = (s: Socket) => s.of('pty_input').map((f) => f['data']);
+    return { t, sockets, pty, reconnect, opened, input, resyncs };
+  }
+
+  it('keys typed while reconnecting arrive in order after pty_opened', async () => {
+    const m = await open();
+    m.sockets[0].drop();
+    await m.pty.write('a');
+    await vi.advanceTimersByTimeAsync(100);
+    await m.pty.write('b');
+    m.sockets[1].welcome();
+    await m.pty.write('c');
+    expect(m.input(m.sockets[1])).toEqual([]);
+    m.opened(m.sockets[1]);
+    await m.pty.write('d');
+    expect(m.input(m.sockets[1])).toEqual(['a', 'b', 'c', 'd']);
+    expect(m.sockets[1].sent.map((f) => f['type']).indexOf('pty_open')).toBeLessThan(m.sockets[1].sent.map((f) => f['type']).indexOf('pty_input'));
+  });
+
+  it('holds 64 KiB and no more, with no gaps', async () => {
+    const m = await open();
+    m.sockets[0].drop();
+    await m.pty.write('x'.repeat(64 * 1024 - 1));
+    await m.pty.write('é');
+    await m.pty.write('y');
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[1].welcome();
+    m.opened(m.sockets[1]);
+    expect(m.input(m.sockets[1]).map((d) => String(d).length)).toEqual([64 * 1024 - 1]);
+  });
+
+  it.each(['pane-restarted', 'pane-exited'])('they are dropped on %s for the agent', async (event) => {
+    const m = await open();
+    m.sockets[0].drop();
+    await m.pty.write('rm -rf\r');
+    await vi.advanceTimersByTimeAsync(100);
+    const s = m.sockets[1];
+    s.welcome();
+    s.text({ type: 'event', event, data: { agentId: 'a1' } });
+    m.opened(s);
+    expect(m.input(s)).toEqual([]);
+  });
+
+  it('they are dropped when the terminal ended', async () => {
+    const m = await open();
+    m.sockets[0].drop();
+    await m.pty.write('a');
+    await vi.advanceTimersByTimeAsync(100);
+    const s = m.sockets[1];
+    s.welcome();
+    s.text({ type: 'pty_closed', id: 1 });
+    m.opened(s);
+    expect(m.input(s)).toEqual([]);
+  });
+
+  it('they are dropped, and no more held, when the link is given up', async () => {
+    const m = await open();
+    m.sockets[0].drop();
+    await m.pty.write('a');
+    m.t.dropHeld();
+    await m.pty.write('b');
+    await vi.advanceTimersByTimeAsync(100);
+    const s = m.sockets[1];
+    s.welcome();
+    m.opened(s);
+    expect(m.input(s)).toEqual([]);
+    // Back up: the next drop holds again.
+    const again = await m.reconnect();
+    await m.pty.write('c');
+    again.welcome();
+    m.opened(again);
+    expect(m.input(again)).toEqual(['c']);
+  });
+
+  it('a prompt made while down is sent after the resync', async () => {
+    const m = await open();
+    m.sockets[0].drop();
+    const sent = m.t.call('acp_prompt', { agentId: 'a1', text: 'hi' });
+    await vi.advanceTimersByTimeAsync(100);
+    const s = m.sockets[1];
+    s.welcome();
+    const calls = s.of('call');
+    expect(calls.map((f) => f['method'])).toEqual(['acp_prompt']);
+    expect(m.resyncs[0]).toBeLessThanOrEqual(s.sent.indexOf(calls[0]));
+    s.text({ type: 'result', id: calls[0]['id'], ok: null });
+    await expect(sent).resolves.toBeNull();
+    await expect(m.t.call('get_state')).toBeDefined();
+  });
+
+  it('other calls made while down are not held', async () => {
+    const m = await open();
+    m.sockets[0].drop();
+    await expect(m.t.call('create_agent')).rejects.toBe('not connected');
+  });
+
+  it('a sent prompt is never sent twice', async () => {
+    const m = await open();
+    let failed: unknown = null;
+    m.t.call('acp_prompt', { agentId: 'a1', text: 'hi' }).catch((e) => (failed = e));
+    const s = await m.reconnect();
+    s.welcome();
+    await tick();
+    expect(failed).toBe('connection lost');
+    expect(s.of('call')).toEqual([]);
+  });
+
+  it('a remote holds nothing', async () => {
+    const m = await open(false);
+    m.sockets[0].drop();
+    await m.pty.write('a');
+    await expect(m.t.call('acp_prompt', { agentId: 'a1', text: 'hi' })).rejects.toBe('not connected');
+    await vi.advanceTimersByTimeAsync(100);
+    const s = m.sockets[1];
+    s.welcome();
+    m.opened(s);
+    expect(m.input(s)).toEqual([]);
+    expect(s.of('call')).toEqual([]);
   });
 });

@@ -13,6 +13,8 @@ import { AgentCellComponent } from './agent-cell.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
+import { BehaviorSubject } from 'rxjs';
+import { Phase, SERVER_STATUS } from './server-state';
 import { TabDrag } from './tab-drag';
 import { MODELS, ModelChoice, modelByValue } from './model';
 import { BoardComponent } from './board/board.component';
@@ -436,6 +438,86 @@ describe('AppComponent', () => {
       resolve({ workspaces: [] });
       await settle(f);
       expect(create(f)?.textContent).toContain('Choose folder');
+      f.destroy();
+    });
+
+    function serverStatus() {
+      const phase = new BehaviorSubject<Phase>('quiet');
+      return {
+        phase$: phase,
+        error$: new BehaviorSubject(null),
+        away: true,
+        retry: vi.fn(),
+        giveUp: vi.fn(),
+        openLoginItems: vi.fn(),
+        showLog: vi.fn(),
+        quit: vi.fn(),
+        phase,
+      };
+    }
+
+    it('the_first_run_card_waits_for_the_first_answer_of_the_server', async () => {
+      const server = serverStatus();
+      let calls = 0;
+      setup({ workspaces: [] }, {
+        getState: async () => {
+          if (!calls++) throw new Error('not connected');
+          return { workspaces: [] };
+        },
+      });
+      TestBed.overrideProvider(SERVER_STATUS, { useValue: server });
+      const f = await render();
+      await settle(f);
+      const el = f.nativeElement as HTMLElement;
+      expect(create(f)).toBeNull();
+      expect(el.textContent).not.toContain('Could not load workspaces');
+      server.phase.next('starting');
+      await vi.waitFor(() => {
+        f.detectChanges();
+        expect(el.querySelector('hmx-start-screen')?.textContent).toContain('Starting hmux…');
+      });
+      server.away = false;
+      server.phase.next('ok');
+      await settle(f);
+      expect(el.querySelector('hmx-start-screen')).toBeNull();
+      expect(create(f)?.textContent).toContain('Choose folder');
+      f.destroy();
+    });
+
+    it('reconnecting_keeps_the_screen_and_adds_a_pill_and_the_card_gives_up_held_input', async () => {
+      const server = serverStatus();
+      server.away = false;
+      server.phase.next('ok');
+      let down = false;
+      const h = setup(twoAgents, {
+        getState: async () => {
+          if (down) throw new Error('not connected');
+          return twoAgents;
+        },
+      });
+      TestBed.overrideProvider(SERVER_STATUS, { useValue: server });
+      const f = await render();
+      await settle(f);
+      const el = f.nativeElement as HTMLElement;
+      down = server.away = true;
+      server.phase.next('reconnecting');
+      (h as unknown as Record<string, (e: unknown) => void>)['wsChanged'](null);
+      await settle(f);
+      expect(el.querySelector('.chrome .reconnecting')?.textContent?.trim()).toBe('Reconnecting…');
+      expect(el.querySelectorAll('.chrome .tab').length).toBe(2);
+      expect(el.textContent).not.toContain('Could not load workspaces');
+      expect(server.giveUp).not.toHaveBeenCalled();
+      server.phase.next('error');
+      f.detectChanges();
+      expect(server.giveUp).toHaveBeenCalled();
+      await vi.waitFor(() => {
+        f.detectChanges();
+        expect(el.querySelector('hmx-start-screen h4')?.textContent).toBe('hmux didn’t start');
+      });
+      // The work stays mounted under the card.
+      expect(el.querySelectorAll('.chrome .tab').length).toBe(2);
+      el.querySelector<HTMLButtonElement>('hmx-start-screen .btns button')!.click();
+      expect(server.retry).toHaveBeenCalled();
       f.destroy();
     });
 

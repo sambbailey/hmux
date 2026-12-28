@@ -1,6 +1,7 @@
-import { inject, Provider } from '@angular/core';
+import { inject, InjectionToken, Provider } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { HmuxApi } from './api.service';
+import { SERVER_STATUS, ServerStatus, serverStatus } from './server-state';
 import { Transport } from './transport';
 import { RoutingTransport } from './transport-routing';
 import { LocalTransport, ServerAddress, serverUrl } from './transport-server';
@@ -42,6 +43,7 @@ export function createLocalTransport(win: Window): Transport {
         url: serverUrl(port),
         token,
         backoffMs: (n) => Math.min(defaultBackoff(n), 1000),
+        holdInput: true,
       }),
   );
 }
@@ -78,9 +80,19 @@ export function createWorkspaceMenu(win: Window): WorkspaceMenuService {
     : new WorkspaceMenuService();
 }
 
+/** Null where there is no server to wait for. The mock's `&server=` shows each screen. */
+export function createServerStatus(win: Window, local: Transport): ServerStatus | null {
+  if (useMockApi(win)) return mock.mockServerStatus(new URLSearchParams(win.location.search).get('server'));
+  return local instanceof LocalTransport ? serverStatus(local) : null;
+}
+
+const LOCAL_TRANSPORT = new InjectionToken<Transport>('local transport');
+
 export function provideHmuxApi(): Provider[] {
   return [
-    { provide: RoutingTransport, useFactory: () => new RoutingTransport(createLocalTransport(window)) },
+    { provide: LOCAL_TRANSPORT, useFactory: () => createLocalTransport(window) },
+    { provide: RoutingTransport, useFactory: () => new RoutingTransport(inject(LOCAL_TRANSPORT)) },
+    { provide: SERVER_STATUS, useFactory: () => createServerStatus(window, inject(LOCAL_TRANSPORT)) },
     { provide: HmuxApi, useFactory: () => createHmuxApi(window, inject(RoutingTransport)) },
     { provide: AgentMenuService, useFactory: () => createAgentMenu(window) },
     { provide: WorkspaceMenuService, useFactory: () => createWorkspaceMenu(window) },
