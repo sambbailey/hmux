@@ -91,6 +91,7 @@ describe('OpenQuestionsService', () => {
     events['acp-state']();
     await settle();
     expect(keys()).toContain('local l');
+    expect(s.heard().has(LOCAL)).toBe(true);
     expect(error).not.toHaveBeenCalled();
   });
 

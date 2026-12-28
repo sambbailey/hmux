@@ -4,7 +4,11 @@ import { vi } from 'vitest';
 import { AgentDto, WorkspaceDto } from '../api.service';
 import type { Burner } from '../burners';
 import { BurnerPopup } from '../burner-popup';
+import { OpenQuestion } from '../open-question';
+import { OpenQuestionsService } from './open-questions.service';
+import { OverviewViewService } from './overview-view.service';
 import { OverviewComponent, OverviewHost } from './overview.component';
+import { Asked } from './wall-questions';
 import { ServerCalls } from './server-calls.service';
 
 const NOW = 10_000_000;
@@ -20,11 +24,21 @@ const LIST = [
 describe('OverviewComponent', () => {
   const stop = vi.fn();
   const watchActions = vi.fn(() => stop);
+  const open = signal<Asked[]>([]);
+  const heard = signal<ReadonlySet<string>>(new Set(['local']));
+  const watch = vi.fn(() => () => {});
+  const answer = vi.fn<OpenQuestionsService['answer']>();
   beforeEach(() => {
+    open.set([]);
+    heard.set(new Set(['local']));
+    answer.mockReset().mockResolvedValue('answered');
     stop.mockClear();
     watchActions.mockClear();
     TestBed.configureTestingModule({
-      providers: [{ provide: ServerCalls, useValue: { lastActions: signal(new Map([['Panes', 'Edit pane.rs']])), watchActions } }],
+      providers: [
+        { provide: OpenQuestionsService, useValue: { open, heard, watch, answer } },
+        { provide: ServerCalls, useValue: { lastActions: signal(new Map([['Panes', 'Edit pane.rs']])), watchActions } },
+      ],
     });
   });
 
@@ -117,5 +131,213 @@ describe('OverviewComponent', () => {
     expect(stop).not.toHaveBeenCalled();
     f.destroy();
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  describe('questions', () => {
+    const base = { askedMs: NOW - 240_000, workspaceId: 'hmux', workspaceName: 'hmux' };
+    const permission = (key: string, agentId: string, over: object = {}): Asked => ({
+      connection: 'local',
+      q: { ...base, key, agentId, from: agentId, kind: 'permission', title: `Bash ${key}`, options: [{ id: 'yes', label: 'Allow', kind: 'allow_once' }, { id: 'no', label: 'Reject', kind: 'reject_once' }], ...over } as OpenQuestion,
+    });
+    const choice = (key: string, agentId: string, fields = 1): Asked => ({
+      connection: 'local',
+      q: {
+        ...base, key, agentId, from: agentId, kind: 'question', message: 'Which one?',
+        fields: [...Array.from({ length: fields }, (_, i) => ({ key: `q${i}`, title: 'Which', kind: 'single' as const, options: [{ value: 'a', title: 'First' }] })), { key: 'o', title: 'Other', kind: 'text' }],
+      },
+    });
+    const ticket = (over: object = {}): Asked => ({
+      connection: 'local',
+      q: { ...base, key: 't1', agentId: 'Tickets', from: 'T-87', kind: 'ticket', ticketId: 87, ticketTitle: 'Find bar', question: 'Ship it?', detail: null, file: null, approval: true, planChange: false, ...over } as OpenQuestion,
+    });
+    const setup = (list = LIST) => {
+      const r = render(list);
+      const row = (id: string) => r.el.querySelector<HTMLElement>(`[data-agent="${id}"]`)!.closest<HTMLElement>('.row')!;
+      const buttons = (e: HTMLElement) => [...e.querySelectorAll<HTMLButtonElement>('hmx-wall-ask button')];
+      const press = (e: HTMLElement, label: string) => buttons(e).find((b) => b.textContent!.trim() === label)!.click();
+      const settle = async (ms = 0) => (await vi.advanceTimersByTimeAsync(ms), r.f.detectChanges());
+      const labels = (e: HTMLElement) => buttons(e).map((b) => b.textContent!.trim());
+      const needYou = () => [...r.el.querySelectorAll('.hmx-seg button')][1].textContent!.replace(/\s+/g, ' ').trim();
+      return { ...r, row, buttons, press, settle, labels, needYou, view: TestBed.inject(OverviewViewService) };
+    };
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => (TestBed.inject(OverviewViewService).close(), vi.useRealTimers()));
+
+    it('a permission is answered from its row', async () => {
+      open.set([permission('k1', 'Panes')]);
+      const { row, labels, press, settle, view, needYou } = setup();
+      expect(row('Panes').classList).toContain('ask');
+      expect(row('Panes').textContent).toContain('Bash k1');
+      expect(row('Panes').querySelector('.time')!.textContent).toBe('4m');
+      expect(labels(row('Panes'))).toEqual(['Allow', 'Reject']);
+      expect(needYou()).toBe('Need you 2');
+      press(row('Panes'), 'Allow');
+      await settle();
+      expect(answer.mock.calls).toEqual([['local', 'k1', { type: 'option', optionId: 'yes' }]]);
+      expect(view.panel()).toBeNull();
+    });
+
+    it('two agents asking each get their own answer', () => {
+      open.set([permission('k1', 'Panes'), permission('k2', 'Cart')]);
+      const { row, press } = setup();
+      press(row('Cart'), 'Reject');
+      press(row('Panes'), 'Allow');
+      expect(answer.mock.calls.map((c) => [c[1], c[2]])).toEqual([['k2', { type: 'option', optionId: 'no' }], ['k1', { type: 'option', optionId: 'yes' }]]);
+    });
+
+    it('one click, one answer', async () => {
+      let land: (r: 'answered') => void = () => {};
+      answer.mockImplementation(() => new Promise((r) => (land = r)));
+      open.set([permission('k1', 'Panes'), permission('k2', 'Panes')]);
+      const { f, row, buttons, press, settle } = setup();
+      press(row('Panes'), 'Allow');
+      f.detectChanges();
+      expect(buttons(row('Panes')).every((b) => b.disabled)).toBe(true);
+      press(row('Panes'), 'Allow');
+      // The next question takes its place: a double click must not answer that one.
+      open.set([permission('k2', 'Panes')]);
+      land('answered');
+      await settle();
+      press(row('Panes'), 'Allow');
+      expect(answer).toHaveBeenCalledTimes(1);
+      await settle(500);
+      press(row('Panes'), 'Allow');
+      expect(answer).toHaveBeenLastCalledWith('local', 'k2', { type: 'option', optionId: 'yes' });
+    });
+
+    it('says when it was already answered, for 4 s', async () => {
+      answer.mockImplementation(async () => (open.set([]), 'gone'));
+      open.set([permission('k1', 'Panes'), ticket()]);
+      const { el, row, press, settle, show } = setup();
+      show('Need you');
+      press(row('Panes'), 'Allow');
+      await settle();
+      expect(row('Panes').textContent).toContain('Already answered');
+      await settle(4_000);
+      expect(el.textContent).not.toContain('Already answered');
+      open.set([ticket()]);
+      await settle();
+      press(el.querySelector<HTMLElement>('.row.ticket')!, 'Approve');
+      await settle();
+      expect(el.querySelector('.row.ticket')!.textContent).toContain('Already answered');
+      await settle(4_000);
+      expect(el.querySelector('.row.ticket')).toBeNull();
+    });
+
+    it('the keyboard stays in the row it answered', async () => {
+      open.set([permission('k1', 'Panes')]);
+      const { f, row, buttons, settle } = setup();
+      document.body.appendChild(f.nativeElement);
+      answer.mockImplementation(async () => (open.set([]), 'answered'));
+      buttons(row('Panes'))[0].focus();
+      buttons(row('Panes'))[0].click();
+      await settle(500);
+      expect((document.activeElement as HTMLElement).dataset['agent']).toBe('Panes');
+      f.nativeElement.remove();
+    });
+
+    it('a failure says why, and the buttons come back', async () => {
+      answer.mockRejectedValue('the board is not ready');
+      open.set([permission('k1', 'Panes')]);
+      const { row, buttons, press, settle } = setup();
+      press(row('Panes'), 'Allow');
+      await settle();
+      expect(row('Panes').querySelector('[role=status]')!.textContent).toContain('the board is not ready');
+      expect(buttons(row('Panes')).some((b) => b.disabled)).toBe(false);
+    });
+
+    it('a subagent’s question starts with its name, and says how many more wait', () => {
+      open.set([permission('k1', 'sub'), permission('k2', 'Panes', { askedMs: NOW })]);
+      const list = [ws('hmux', [agent('Panes', { status: 'running' }), agent('sub', { name: 'tests', parentId: 'Panes' })])];
+      const { row } = setup(list);
+      expect(row('Panes').querySelector('.q')!.textContent).toContain('tests: Bash k1');
+      expect(row('Panes').textContent).toContain('+1 more');
+    });
+
+    it('Other… and Answer… open the panel, which then has the buttons', () => {
+      open.set([choice('k1', 'Panes'), choice('k2', 'Cart', 2)]);
+      const { f, row, labels, press, view } = setup();
+      expect(labels(row('Panes'))).toEqual(['First', 'Other…']);
+      expect(labels(row('Cart'))).toEqual(['Answer…']);
+      // The panel itself is not under test: only that it is asked for.
+      vi.spyOn(view, 'show').mockImplementation((id) => view.panel.set(id));
+      f.componentRef.setInput('workspaces', LIST.map((w) => ({ ...w, agents: w.agents.map((a) => ({ ...a, kind: 'shell' as const })) })));
+      f.detectChanges();
+      press(row('Panes'), 'Other…');
+      expect(view.panel()).toBe('Panes');
+      f.detectChanges();
+      expect(labels(row('Panes'))).toEqual([]);
+      expect(row('Panes').textContent).toContain('Which one?');
+      press(row('Cart'), 'Answer…');
+      expect(view.panel()).toBe('Cart');
+      expect(answer).not.toHaveBeenCalled();
+    });
+
+    it('a ticket has its own row, first in its box, and is counted once', () => {
+      open.set([ticket()]);
+      const { f, box, row, labels, press, needYou } = setup();
+      const first = box('hmux').querySelector<HTMLElement>('.row')!;
+      expect(first.textContent).toContain('T-87');
+      expect(first.textContent).toContain('Find bar');
+      expect(first.textContent).toContain('Ship it?');
+      expect(labels(first)).toEqual(['Approve', 'Request changes…']);
+      expect(needYou()).toBe('Need you 1');
+      expect(row('Tickets').classList).not.toContain('ask');
+      const opened: unknown[] = [];
+      f.componentInstance.openTicket.subscribe((t) => opened.push(t));
+      press(first, 'Request changes…');
+      first.querySelector<HTMLElement>('.pick')!.click();
+      expect(opened).toEqual([{ workspaceId: 'hmux', ticketId: 87 }, { workspaceId: 'hmux', ticketId: 87 }]);
+      press(first, 'Approve');
+      expect(answer).toHaveBeenCalledWith('local', 't1', { type: 'approve' });
+    });
+
+    it('a ticket’s agent with a card of its own is amber too', () => {
+      open.set([ticket(), permission('k1', 'Tickets')]);
+      const { row, needYou } = setup();
+      expect(row('Tickets').classList).toContain('ask');
+      expect(needYou()).toBe('Need you 2');
+    });
+
+    it('a plan change is only reviewed, another question only answered', () => {
+      open.set([ticket({ planChange: true }), ticket({ key: 't2', approval: false })]);
+      const { el, labels } = setup();
+      expect([...el.querySelectorAll<HTMLElement>('.row.ticket')].map(labels)).toEqual([['Review…'], ['Answer…']]);
+    });
+
+    it('the filter’s text finds a ticket by its number and its title', () => {
+      open.set([ticket()]);
+      const { f, el } = setup();
+      const type = (t: string) => {
+        const i = el.querySelector<HTMLInputElement>('.find input')!;
+        i.value = t;
+        i.dispatchEvent(new Event('input'));
+        f.detectChanges();
+        return el.querySelectorAll('.row.ticket').length;
+      };
+      expect([type('t-87'), type('find'), type('nothing')]).toEqual([1, 1, 0]);
+    });
+
+    it('a terminal that asks is opened, and so is a chat whose machine cannot say what it asks', () => {
+      const list = [ws('hmux', [agent('cc', { kind: 'claude', status: 'needs_you' }), agent('chat', { status: 'needs_you' })]), ws('r', [agent('old', { status: 'needs_you' })], { connectionId: 'r1' })];
+      const { f, row, labels, press } = setup(list);
+      expect(row('cc').textContent).toContain('Needs permission: Bash');
+      expect(labels(row('cc'))).toEqual(['Open']);
+      expect(labels(row('chat'))).toEqual([]);
+      expect(labels(row('old'))).toEqual(['Open']);
+      const opened: string[] = [];
+      f.componentInstance.openAgent.subscribe((id) => opened.push(id));
+      press(row('cc'), 'Open');
+      expect(opened).toEqual(['cc']);
+    });
+
+    it('long labels wrap inside the row', () => {
+      open.set([permission('k1', 'Panes', { options: [{ id: 'yes', label: 'x'.repeat(200), kind: 'allow_once' }] })]);
+      const { f, row, buttons } = setup();
+      document.body.appendChild(f.nativeElement);
+      const css = getComputedStyle(buttons(row('Panes'))[0]);
+      expect([css.whiteSpace, css.overflowWrap, css.maxWidth]).toEqual(['normal', 'anywhere', '100%']);
+      f.nativeElement.remove();
+    });
   });
 });

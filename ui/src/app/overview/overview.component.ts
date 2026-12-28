@@ -5,11 +5,17 @@ import { BurnerAnchorDirective } from '../burner-popup';
 import { BurnerRowComponent } from '../burner-row.component';
 import { Burner } from '../burners';
 import { HeatService } from '../heat.service';
+import { ago } from '../notifications.service';
 import { NewAgentMenuComponent } from '../new-agent-menu.component';
 import { OverviewPanelComponent } from './overview-panel.component';
 import { OverviewViewService } from './overview-view.service';
 import { ServerCalls } from './server-calls.service';
-import { columnsFor, deal, matches, wallBoxes, WallContext, wallCounts, WallFilter } from './wall';
+import { Reply } from '../open-question';
+import { LOCAL } from '../transport-routing';
+import { OpenQuestionsService } from './open-questions.service';
+import { columnsFor, deal, matches, ticketMatches, wallBoxes, WallContext, wallCounts, WallFilter, WallRow } from './wall';
+import { WallAskComponent } from './wall-ask.component';
+import { Asked, atWorkOnTickets, withQuestions } from './wall-questions';
 
 /** What the app knows of an agent that its state does not say. */
 export interface OverviewHost extends Pick<WallContext, 'elapsed' | 'reason' | 'tabOpen'> {
@@ -23,6 +29,20 @@ export interface OverviewHost extends Pick<WallContext, 'elapsed' | 'reason' | '
   hasTeammates(a: AgentDto): boolean;
 }
 
+/** An answer given in a row. */
+interface Note {
+  row: string;
+  key: string;
+  text: string;
+  /** Shown by itself for a while; else only while its question is. */
+  gone: Asked | null;
+}
+
+/** How long "Already answered" shows. */
+const GONE_MS = 4_000;
+/** The next question comes up where the last one was: a double click must not answer it too. */
+const SETTLE_MS = 400;
+
 const FILTERS: [WallFilter, string][] = [
   ['all', 'All'],
   ['needs_you', 'Need you'],
@@ -35,7 +55,7 @@ const FILTERS: [WallFilter, string][] = [
 @Component({
   selector: 'hmx-overview',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentIconComponent, BurnerAnchorDirective, BurnerRowComponent, NewAgentMenuComponent, OverviewPanelComponent],
+  imports: [AgentIconComponent, BurnerAnchorDirective, BurnerRowComponent, NewAgentMenuComponent, OverviewPanelComponent, WallAskComponent],
   host: { '(window:resize)': 'width.set(windowWidth())' },
   template: `
     <div class="wall">
@@ -63,13 +83,26 @@ const FILTERS: [WallFilter, string][] = [
                   <span class="sp"></span>
                   <hmx-new-agent-menu floating [simulators]="simulators()" (pick)="create.emit({ workspaceId: b.ws.id, kind: $event })" (simulator)="createSim.emit(b.ws.id)" />
                 </header>
+                @for (t of b.tickets; track t.q.key) {
+                  <div class="row ticket ask">
+                    <div class="top">
+                      <button type="button" class="pick" (click)="toTicket(t)">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M5 7h6M5 10h3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                        <span class="nm"><span class="mono id">{{ t.q.from }}</span> {{ titleOfTicket(t) }}</span>
+                      </button>
+                      <span class="time mono warn">{{ since(t) }}</span>
+                    </div>
+                    <hmx-wall-ask [asks]="[t]" [note]="noteOf(t.q.key, t)" [busy]="busy().has(t.q.key)" (reply)="answer(t.q.key, $event.asked, $event.reply)" (ticket)="toTicket(t)" />
+                  </div>
+                }
                 @for (r of b.shown; track r.agent.id) {
                   <div class="row" [class.under]="r.under" [class.ask]="r.state === 'needs_you'" [class.dim]="r.state === 'idle' || r.state === 'done'" [class.on]="view.panel() === r.agent.id">
+                    <div class="top">
                     <button type="button" class="pick" [attr.data-agent]="r.agent.id" [attr.aria-pressed]="view.panel() === r.agent.id" (click)="toggle(r.agent.id)" (dblclick)="openAgent.emit(r.agent.id)">
                       <hmx-agent-icon [agent]="r.agent" [connecting]="false" [heat]="heats.tabHeat(r.agent)" />
                       <span class="txt">
                         <span class="nm" [title]="r.agent.name">{{ r.agent.name }}</span>
-                        <span class="line" [class.mono]="r.state !== 'needs_you'">{{ r.line }}</span>
+                        @if (!r.asks) { <span class="line" [class.mono]="r.state !== 'needs_you'">{{ r.line }}</span> }
                       </span>
                     </button>
                     @let subs = host().burners(r.agent);
@@ -78,10 +111,16 @@ const FILTERS: [WallFilter, string][] = [
                       <hmx-burner-row [burners]="subs" [finished]="over" [hmxBurnerAnchor]="r.agent.id" />
                     }
                     <span class="time mono" [class.warn]="r.state === 'needs_you' || r.state === 'quiet'">{{ r.time }}</span>
+                    </div>
+                    @let note = noteOf(r.agent.id, r.asks?.[0]);
+                    @let opens = toOpen(r, b.ws);
+                    @if (r.asks || note || opens) {
+                      <hmx-wall-ask [asks]="r.asks ?? []" [who]="whoAsks(r, b.ws)" [note]="note" [busy]="busy().has(r.agent.id)" [inPanel]="view.panel() === r.agent.id" [opens]="opens"
+                        (reply)="answer(r.agent.id, $event.asked, $event.reply)" (panel)="view.show(r.agent.id)" (jump)="openAgent.emit(r.agent.id)" />
+                    }
                   </div>
-                } @empty {
-                  @if (narrowed()) { <p class="none">None here</p> }
                 }
+                @if (narrowed() && !b.shown.length && !b.tickets.length) { <p class="none">None here</p> }
               </section>
             }
           </div>
@@ -122,7 +161,11 @@ const FILTERS: [WallFilter, string][] = [
     .ws:hover { background: var(--button-hover); }
     .mach { flex: none; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
     .sp { flex: 1 1 0; }
-    .row { display: flex; align-items: center; gap: 10px; padding-right: 12px; border-radius: 8px; }
+    .row { border-radius: 8px; }
+    .top { display: flex; align-items: center; gap: 10px; padding-right: 12px; }
+    .ticket svg { flex: none; color: var(--text-2); }
+    .ticket .nm { flex: 1; min-width: 0; }
+    .id { font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
     .row:hover { background: var(--hover); --icon-cut: var(--hover); }
     .row.under { padding-left: 16px; }
     .row.ask { background: var(--needs-you-bg); box-shadow: inset 0 0 0 1px var(--needs-you-line); --icon-cut: var(--needs-you-bg); }
@@ -148,6 +191,7 @@ export class OverviewComponent {
   readonly simulators = input(false);
   readonly openWorkspace = output<string>();
   readonly openAgent = output<string>();
+  readonly openTicket = output<{ workspaceId: string; ticketId: number }>();
   readonly create = output<{ workspaceId: string; kind: NewAgentKind }>();
   readonly createSim = output<string>();
   readonly login = output<AgentDto>();
@@ -156,6 +200,7 @@ export class OverviewComponent {
   protected readonly heats = inject(HeatService);
   protected readonly view = inject(OverviewViewService);
   private readonly calls = inject(ServerCalls);
+  private readonly questions = inject(OpenQuestionsService);
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly panel = viewChild(OverviewPanelComponent);
   protected readonly filters = FILTERS;
@@ -168,12 +213,19 @@ export class OverviewComponent {
   private readonly boxes = computed(() => {
     const now = this.now();
     const { elapsed, reason, tabOpen } = this.host();
-    return wallBoxes(this.workspaces(), { now, lastActions: this.calls.lastActions(), elapsed, reason, tabOpen, quiet: (a) => this.heats.tabQuiet(a, now) });
+    const open = this.questions.open();
+    const boxes = wallBoxes(atWorkOnTickets(this.workspaces(), open), { now, lastActions: this.calls.lastActions(), elapsed, reason, tabOpen, quiet: (a) => this.heats.tabQuiet(a, now) });
+    return withQuestions(boxes, open, now);
   });
   protected readonly counts = computed(() => wallCounts(this.boxes()));
   protected readonly columns = computed(() => {
     const [filter, text] = [this.filter(), this.text()];
-    const boxes = this.boxes().map((b) => ({ ws: b.ws, shown: b.rows.filter((r) => matches(r, b, filter, text)) }));
+    const notes = this.notes();
+    const boxes = this.boxes().map((b) => ({
+      ws: b.ws,
+      tickets: [...notes.flatMap((n) => (n.gone?.q.kind === 'ticket' && n.gone.q.workspaceId === b.ws.id ? [n.gone] : [])), ...(b.tickets ?? []).filter((t) => ticketMatches(t, b, filter, text))],
+      shown: b.rows.filter((r) => matches(r, b, filter, text) || notes.some((n) => n.gone && n.row === r.agent.id)),
+    }));
     return deal(boxes, columnsFor(this.width()));
   });
 
@@ -190,7 +242,10 @@ export class OverviewComponent {
   });
 
   constructor() {
-    inject(DestroyRef).onDestroy(this.calls.watchActions());
+    const destroy = inject(DestroyRef);
+    destroy.onDestroy(this.calls.watchActions());
+    destroy.onDestroy(this.questions.watch());
+    destroy.onDestroy(() => this.timers.forEach(clearTimeout));
     // Its agent was removed.
     effect(() => {
       if (this.view.panel() && !this.open()) untracked(() => this.view.panel.set(null));
@@ -210,6 +265,72 @@ export class OverviewComponent {
   protected toggle(id: string): void {
     if (this.view.panel() === id) this.view.panel.set(null);
     else this.view.show(id);
+  }
+
+  /** Rows whose answer is on its way. */
+  protected readonly busy = signal<ReadonlySet<string>>(new Set());
+  private readonly notes = signal<Note[]>([]);
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+
+  protected noteOf(row: string, asked: Asked | undefined): string | null {
+    return this.notes().find((n) => n.row === row && (n.gone || n.key === asked?.q.key))?.text ?? null;
+  }
+
+  /** `row` is the agent's id, or a ticket question's key. The answer goes to the question that was on screen. */
+  protected async answer(row: string, asked: Asked, reply: Reply): Promise<void> {
+    if (this.busy().has(row)) return;
+    const key = asked.q.key;
+    this.busy.update((b) => new Set(b).add(row));
+    this.notes.update((l) => l.filter((n) => n.row !== row));
+    const last = document.activeElement?.closest('.row');
+    const inRow = !!last && this.el.contains(last);
+    const free = () => this.busy.update((b) => new Set([...b].filter((id) => id !== row)));
+    try {
+      if ((await this.questions.answer(asked.connection, key, reply)) === 'gone') {
+        const note: Note = { row, key, text: 'Already answered', gone: asked };
+        this.notes.update((l) => [...l, note]);
+        this.later(GONE_MS, () => this.notes.update((l) => l.filter((n) => n !== note)));
+      }
+      this.later(SETTLE_MS, () => {
+        free();
+        // Its button went with the question.
+        if (inRow && last.isConnected && (!document.activeElement || document.activeElement === document.body)) last.querySelector<HTMLElement>('.pick')?.focus();
+      });
+    } catch (e) {
+      this.notes.update((l) => [...l, { row, key, text: String(e), gone: null }]);
+      free();
+    }
+  }
+
+  private later(ms: number, run: () => void): void {
+    const t = setTimeout(() => (this.timers.delete(t), run()), ms);
+    this.timers.add(t);
+  }
+
+  /** It needs you and nothing of it can be answered here: a terminal's own prompt, or a chat on an older hmux. */
+  protected toOpen(r: WallRow, ws: WorkspaceDto): boolean {
+    return r.state === 'needs_you' && !r.asks && (r.agent.kind !== 'acp' || !this.questions.heard().has(ws.connectionId ?? LOCAL));
+  }
+
+  /** The subagent's name, when it is not the row's agent that asks. */
+  protected whoAsks(r: WallRow, ws: WorkspaceDto): string | null {
+    const id = r.asks?.[0].q.agentId;
+    return !id || id === r.agent.id ? null : (ws.agents.find((a) => a.id === id)?.name ?? null);
+  }
+
+  protected toTicket(a: Asked): void {
+    if (a.q.kind !== 'ticket') return;
+    const { workspaceId, ticketId } = a.q;
+    if (ticketId === undefined) this.openWorkspace.emit(workspaceId);
+    else this.openTicket.emit({ workspaceId, ticketId });
+  }
+
+  protected titleOfTicket(a: Asked): string {
+    return a.q.kind === 'ticket' ? (a.q.ticketTitle ?? '') : '';
+  }
+
+  protected since(a: Asked): string {
+    return ago(a.q.askedMs, this.now());
   }
 
   /** Esc: one step back in the panel. False when it is not open. */

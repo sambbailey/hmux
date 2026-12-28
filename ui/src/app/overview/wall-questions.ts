@@ -1,4 +1,6 @@
 import { signal } from '@angular/core';
+import type { WorkspaceDto } from '../api.service';
+import { ago } from '../notifications.service';
 import { OpenQuestion, Reply } from '../open-question';
 import { QuestionForm } from '../question-form';
 import { WallBox } from './wall';
@@ -60,4 +62,28 @@ export function placeQuestions(open: Asked[], boxes: WallBox[]): { tickets: Map<
     if (row) put(byAgent, row, a);
   }
   return { tickets, byAgent };
+}
+
+/**
+ * A ticket's question has its own row, so the agent that asked it is at work
+ * like any other, unless it also has a card open.
+ */
+export function atWorkOnTickets(workspaces: WorkspaceDto[], open: Asked[]): WorkspaceDto[] {
+  const tickets = new Set(open.filter((a) => a.q.kind === 'ticket').map((a) => a.q.agentId));
+  for (const a of open) if (a.q.kind !== 'ticket') tickets.delete(a.q.agentId);
+  const waits = (a: WorkspaceDto['agents'][number]) => a.status === 'needs_you' && tickets.has(a.id);
+  return workspaces.map((w) => (w.agents.some(waits) ? { ...w, agents: w.agents.map((a) => (waits(a) ? { ...a, status: 'running' } : a)) } : w));
+}
+
+/** The boxes with their questions: a row that has one needs you. */
+export function withQuestions(boxes: WallBox[], open: Asked[], now: number): WallBox[] {
+  const { tickets, byAgent } = placeQuestions(open, boxes);
+  return boxes.map((b) => ({
+    ...b,
+    tickets: tickets.get(b.ws.id) ?? [],
+    rows: b.rows.map((r) => {
+      const asks = byAgent.get(r.agent.id);
+      return asks ? { ...r, asks, state: 'needs_you' as const, time: ago(asks[0].q.askedMs, now) } : r;
+    }),
+  }));
 }

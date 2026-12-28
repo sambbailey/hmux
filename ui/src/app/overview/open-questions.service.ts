@@ -41,6 +41,9 @@ export class OpenQuestionsService {
       .sort((a, b) => a.q.askedMs - b.q.askedMs);
   });
 
+  /** The machines that say what they wait for; an older hmux does not. */
+  readonly heard = computed<ReadonlySet<string>>(() => new Set(Object.keys(this.lists())));
+
   constructor() {
     effect(() => {
       const up = this.up();

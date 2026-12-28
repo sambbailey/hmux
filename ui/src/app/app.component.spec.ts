@@ -28,6 +28,7 @@ import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
 import { WorkspaceStore } from './workspace-store';
 import { GitViewService } from './git/git-view.service';
 import { claimPaneFocus, clearPaneFocus } from './pane-focus';
+import { OpenQuestionsService } from './overview/open-questions.service';
 import { ServerCalls } from './overview/server-calls.service';
 import { EditorView } from '@codemirror/view';
 import { FilesViewComponent } from './files/files-view.component';
@@ -214,6 +215,7 @@ function setup(
   TestBed.configureTestingModule({
     providers: [
       { provide: HmuxApi, useValue: api },
+      { provide: OpenQuestionsService, useValue: { open: signal([]), heard: signal(new Set(['local'])), watch: () => () => {} } },
       { provide: ServerCalls, useValue: { lastActions: signal(new Map()), watchActions: () => () => {}, terminalText: async () => '$ ls' } },
       { provide: RemotesService, useValue: remotesStub },
       { provide: PhoneAlertsService, useValue: { on: signal(true), phones: signal([]), start: () => {} } },

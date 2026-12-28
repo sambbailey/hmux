@@ -5,6 +5,7 @@ import { ago } from '../notifications.service';
 import { isRunning } from '../rail';
 import { commandState, limitWaitMs, tabStatusLabel } from '../status';
 import { stripItems } from '../strip';
+import type { Asked } from './wall-questions';
 
 export type WallFilter = 'all' | 'needs_you' | 'quiet' | 'working' | 'done';
 
@@ -17,11 +18,15 @@ export interface WallRow {
   time: string;
   /** The lead's id, for a teammate or reviewer. */
   under: string | null;
+  /** What it, or a plain subagent of it, asks; the longest-waiting first. */
+  asks?: Asked[];
 }
 
 export interface WallBox {
   ws: WorkspaceDto;
   rows: WallRow[];
+  /** Its tickets' questions: each has a row of its own. */
+  tickets?: Asked[];
 }
 
 export interface WallContext {
@@ -80,7 +85,8 @@ function rowOf(agent: AgentDto, under: string | null, ctx: WallContext): WallRow
 export function wallCounts(boxes: WallBox[]): Record<WallFilter, number> {
   const rows = boxes.flatMap((b) => b.rows);
   const of = (s: WallRow['state']) => rows.filter((r) => r.state === s).length;
-  return { all: rows.length, needs_you: of('needs_you'), quiet: of('quiet'), working: of('working'), done: of('done') };
+  const tickets = boxes.reduce((n, b) => n + (b.tickets?.length ?? 0), 0);
+  return { all: rows.length + tickets, needs_you: of('needs_you') + tickets, quiet: of('quiet'), working: of('working'), done: of('done') };
 }
 
 /** From the window's width, not the wall's: opening the side panel moves nothing. */
@@ -98,4 +104,11 @@ export function matches(row: WallRow, box: WallBox, filter: WallFilter, text: st
   if (filter !== 'all' && row.state !== filter) return false;
   const t = text.trim().toLowerCase();
   return !t || row.agent.name.toLowerCase().includes(t) || box.ws.name.toLowerCase().includes(t);
+}
+
+export function ticketMatches(a: Asked, box: WallBox, filter: WallFilter, text: string): boolean {
+  if (filter !== 'all' && filter !== 'needs_you') return false;
+  const t = text.trim().toLowerCase();
+  const title = a.q.kind === 'ticket' ? (a.q.ticketTitle ?? '') : '';
+  return !t || `${a.q.from} ${title}`.toLowerCase().includes(t) || box.ws.name.toLowerCase().includes(t);
 }
