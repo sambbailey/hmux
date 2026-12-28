@@ -99,6 +99,9 @@ pub struct WorkspaceDto {
     pub trusted: bool,
     /// Kept at the top of the workspace menu.
     pub favorite: bool,
+    /// Simulator tabs. A split names them like agents.
+    pub sims: Vec<hmux_core::store::SimTab>,
+    pub sim_choice: hmux_core::store::SimChoice,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -224,6 +227,8 @@ impl WorkspaceDto {
             is_repo: is_repo(&w.path),
             trusted: hmux_core::trust::workspace_trusted(w),
             favorite: w.favorite,
+            sims: w.sims.clone(),
+            sim_choice: w.sim_choice.clone(),
             id: w.id.0.clone(),
             name: w.name.clone(),
             path: w.path.to_string_lossy().into_owned(),

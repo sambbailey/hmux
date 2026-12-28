@@ -582,6 +582,15 @@ pub fn run() {
             commands::rename_workspace,
             commands::trust_workspace,
             commands::set_groups,
+            commands::list_simulators,
+            commands::open_simulator,
+            commands::switch_simulator,
+            commands::close_simulator,
+            commands::boot_simulator,
+            commands::shutdown_simulator,
+            commands::repair_simulator,
+            commands::simulator_screenshot,
+            commands::set_simulator_choice,
             commands::set_favorite,
             commands::reorder_workspaces,
             commands::remove_workspace,
@@ -798,10 +807,9 @@ mod qa_bundle_config {
     #[test]
     fn every_mac_bundle_has_the_daemon() {
         let mut want = config("tauri.conf.json")["bundle"]["externalBin"].clone();
-        want.as_array_mut().unwrap().extend([
-            "binaries/hmux-sim".into(),
-            "binaries/hmux-daemon".into(),
-        ]);
+        want.as_array_mut()
+            .unwrap()
+            .extend(["binaries/hmux-sim".into(), "binaries/hmux-daemon".into()]);
         for flavor in ALL {
             let c = mac(flavor);
             assert_eq!(c["bundle"]["externalBin"], want, "{flavor:?}");

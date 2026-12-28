@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use hmux_core::store::{AgentKind, Group};
+use hmux_core::store::{AgentKind, Group, SimChoice, SimTab};
+use hmux_runtime::simulators::SimListDto;
 use serde_json::{json, Value};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager};
@@ -777,6 +778,80 @@ pub fn set_groups(app: AppHandle, workspace_id: String, groups: Vec<Group>) -> C
         api::SetGroupsArgs {
             workspace_id,
             groups,
+        },
+    )
+}
+
+/// The simulators on this Mac, or why there are none.
+#[tauri::command(async)]
+pub fn list_simulators(app: AppHandle) -> CmdResult<SimListDto> {
+    api::list_simulators(&TauriHost(app), api::NoArgs {})
+}
+
+/// Open a simulator's tab and start the device if it is off.
+#[tauri::command(async)]
+pub fn open_simulator(
+    app: AppHandle,
+    workspace_id: String,
+    udid: Option<String>,
+    beside_id: Option<String>,
+) -> CmdResult<SimTab> {
+    api::open_simulator(
+        &TauriHost(app),
+        api::OpenSimulatorArgs {
+            workspace_id,
+            udid,
+            beside_id,
+        },
+    )
+}
+
+/// Show another device in a simulator tab.
+#[tauri::command(async)]
+pub fn switch_simulator(app: AppHandle, tab_id: String, udid: String) -> CmdResult<()> {
+    api::switch_simulator(&TauriHost(app), api::SwitchSimulatorArgs { tab_id, udid })
+}
+
+/// Close a simulator tab; the device keeps running.
+#[tauri::command]
+pub fn close_simulator(app: AppHandle, tab_id: String) -> CmdResult<()> {
+    api::close_simulator(&TauriHost(app), api::SimTabArgs { tab_id })
+}
+
+#[tauri::command(async)]
+pub fn boot_simulator(app: AppHandle, udid: String) -> CmdResult<()> {
+    api::boot_simulator(&TauriHost(app), api::SimulatorArgs { udid })
+}
+
+#[tauri::command(async)]
+pub fn shutdown_simulator(app: AppHandle, udid: String) -> CmdResult<()> {
+    api::shutdown_simulator(&TauriHost(app), api::SimulatorArgs { udid })
+}
+
+/// Make a simulator take taps again; closes the apps open on it.
+#[tauri::command(async)]
+pub fn repair_simulator(app: AppHandle, udid: String) -> CmdResult<()> {
+    api::repair_simulator(&TauriHost(app), api::SimulatorArgs { udid })
+}
+
+/// Save a simulator's screen to the Desktop; answers the file's path.
+#[tauri::command(async)]
+pub fn simulator_screenshot(app: AppHandle, udid: String) -> CmdResult<String> {
+    api::simulator_screenshot(&TauriHost(app), api::SimulatorArgs { udid })
+}
+
+/// Which simulators a workspace uses, and which opens first.
+#[tauri::command]
+pub fn set_simulator_choice(
+    app: AppHandle,
+    workspace_id: String,
+    choice: SimChoice,
+) -> CmdResult<()> {
+    api::set_simulator_choice(
+        &TauriHost(app),
+        api::SimulatorChoiceArgs {
+            workspace_id,
+            choice,
         },
     )
 }

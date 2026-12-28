@@ -248,6 +248,9 @@ pub struct Settings {
     pub theme_light: String,
     /// Agent tabs in the title bar (`top`) or a left sidebar (`side`): one of [`AGENT_TABS`].
     pub agent_tabs: String,
+    /// iOS simulators as tabs. Off: no way to open one, and theirs are hidden.
+    #[serde(skip_serializing_if = "is_true")]
+    pub show_simulators: bool,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -289,6 +292,7 @@ impl Default for Settings {
             theme_dark: DEFAULT_THEME_DARK.into(),
             theme_light: DEFAULT_THEME_LIGHT.into(),
             agent_tabs: "top".into(),
+            show_simulators: true,
         }
     }
 }
@@ -1176,6 +1180,7 @@ mod tests {
             theme_dark: "gruvbox".into(),
             theme_light: "latte".into(),
             agent_tabs: "side".into(),
+            show_simulators: false,
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);

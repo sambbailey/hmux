@@ -87,7 +87,9 @@ impl Simctl {
 
     fn run(&self, args: &[&str], input: Option<&str>, timeout: Duration) -> Result<String, String> {
         let mut c = Command::new(&self.path);
-        c.args(args);
+        // Without it `pbcopy` takes the text for Mac Roman; a server started by
+        // launchd has no language set.
+        c.args(args).env("LC_ALL", "en_US.UTF-8");
         let what = format!("simctl {}", args.first().unwrap_or(&""));
         let input = input.map(|s| s.as_bytes().to_vec());
         let o = output_with_input(c, input, timeout, &what).map_err(|e| format!("{e:#}"))?;
@@ -423,11 +425,13 @@ esac"#;
     #[test]
     fn pasted_text_goes_on_stdin_only() {
         let f = fake(
-            "cat > \"$D/clip\"; echo oops >&2; exit \"$(cat \"$D/code\" 2>/dev/null || echo 0)\"",
+            "cat > \"$D/clip\"; echo \"$LC_ALL\" > \"$D/lang\"; echo oops >&2; exit \"$(cat \"$D/code\" 2>/dev/null || echo 0)\"",
         );
         f.ctl.paste(U, "gehéim 🙂").unwrap();
         let clip = std::fs::read_to_string(f.dir.path().join("clip")).unwrap();
         assert_eq!(clip, "gehéim 🙂");
+        let lang = std::fs::read_to_string(f.dir.path().join("lang")).unwrap();
+        assert!(lang.contains("UTF-8"), "{lang}");
         std::fs::write(f.dir.path().join("code"), "1").unwrap();
         let e = f.ctl.paste(U, "gehéim").unwrap_err();
         assert!(!e.contains("gehéim") && !f.log().contains("geh"), "{e}");
