@@ -6,16 +6,22 @@
 #import "wire.h"
 static void run(Sim *sim, Video *video, Still *still, NSDictionary *o) {
   NSString *t = o[@"t"], *s = o[@"s"];
+  // `given`: the device was given input.
+  BOOL given = YES;
   if ([t isEqual:@"touch"]) [sim touch:o[@"phase"] x:[o[@"x"] doubleValue] y:[o[@"y"] doubleValue]];
   else if ([t isEqual:@"key"]) [sim key:[o[@"usage"] unsignedIntValue] down:[o[@"down"] boolValue]];
   else if ([t isEqual:@"text"] && [s isKindOfClass:NSString.class]) [sim text:s];
   else if ([t isEqual:@"home"]) [sim home];
   else if ([t isEqual:@"rotate"]) { if ([sim rotate]) video.about = sim.about; }
-  else if ([t isEqual:@"size"]) video.maxHeight = MAX(100, [o[@"maxHeight"] intValue]);
-  else if ([t isEqual:@"video"]) { video.on = [o[@"on"] boolValue]; if (![o[@"on"] boolValue]) [sim letGo]; }
-  else if ([t isEqual:@"keyframe"]) [video fullPicture];
-  else if ([t isEqual:@"letgo"]) [sim letGo];
-  else if ([t isEqual:@"look"]) [still look:[o[@"n"] intValue] about:sim.about];
+  else if ([t isEqual:@"letgo"]) given = [sim letGo];
+  else {
+    given = NO;
+    if ([t isEqual:@"size"]) video.maxHeight = MAX(100, [o[@"maxHeight"] intValue]);
+    else if ([t isEqual:@"video"]) { video.on = [o[@"on"] boolValue]; if (![o[@"on"] boolValue]) given = [sim letGo]; }
+    else if ([t isEqual:@"keyframe"]) [video fullPicture];
+    else if ([t isEqual:@"look"]) [still look:[o[@"n"] intValue] about:sim.about];
+  }
+  if (given) [still input];
 }
 int main(int argc, char **argv) { @autoreleasepool {
   NSString *cmd = argc > 1 ? @(argv[1]) : @"";

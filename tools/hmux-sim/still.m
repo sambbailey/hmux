@@ -2,13 +2,13 @@
 #import "wire.h"
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
-static const uint64_t Quiet = 300 * NSEC_PER_MSEC, Longest = 2 * NSEC_PER_SEC;
+static const uint64_t Quiet = 300 * NSEC_PER_MSEC, React = 800 * NSEC_PER_MSEC, Longest = 2 * NSEC_PER_SEC;
 static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 @implementation Still {
   // Its own, so that the video never waits for a picture.
   dispatch_queue_t _q;
   IOSurface *_last;
-  uint64_t _changed;
+  uint64_t _changed, _input;
   CIContext *_ci;
 }
 - (instancetype)init {
@@ -21,12 +21,16 @@ static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
   uint64_t at = now_ns();
   dispatch_async(_q, ^{ self->_last = s; self->_changed = at; });
 }
+- (void)input {
+  uint64_t at = now_ns();
+  dispatch_async(_q, ^{ self->_input = at; });
+}
 - (void)look:(int)n about:(NSDictionary *)about {
   uint64_t asked = now_ns();
   dispatch_async(_q, ^{ [self answer:n about:about asked:asked]; });
 }
 - (void)answer:(int)n about:(NSDictionary *)about asked:(uint64_t)asked {
-  uint64_t now = now_ns(), end = asked + Longest, settled = MAX(asked, _changed) + Quiet;
+  uint64_t now = now_ns(), end = asked + Longest, settled = MAX(MAX(asked, _changed) + Quiet, _input + React);
   if (_last && now >= MIN(settled, end)) return [self send:n about:about];
   if (now >= end) return;
   // Settled and still here: there is no picture yet.

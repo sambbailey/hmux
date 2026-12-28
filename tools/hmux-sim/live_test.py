@@ -94,6 +94,8 @@ try:
     simctl('terminate', udid, 'com.apple.Preferences'); simctl('launch', udid, 'com.apple.Preferences'); time.sleep(2); s.quiet()
     before = s.look(1)[1]; s.tap(.5, .45); t = time.time(); first = s.look(2)[1]; took = time.time() - t; time.sleep(1.5); later = s.look(3)[1]
     report('look_waits_for_a_tap_to_settle', differ(before, later) > 3 and differ(first, later) < 3, f'{took:.2f}s, from before {differ(before, later):.1f}, from later {differ(first, later):.1f}')
+    time.sleep(1.5); s.quiet(); s.say(t='letgo'); t = time.time(); about, jpeg = s.look(8); took = time.time() - t
+    report('look_without_recent_input_is_quick', about.get('n') == 8 and took < 1, f'{took:.2f}s')
     s.say(t='size', maxHeight=700); i = info_of(s.find(1, 2)); report('size', 0 < i.get('height', 0) <= 700, i.get('height')); s.quiet()
     s.say(t='video', on=False); time.sleep(.2); s.quiet(.1, 1); s.say(t='home'); report('no_video_while_off', s.next(1) is None)
     t = time.time(); about, jpeg = s.look(4); took = time.time() - t; report('look_while_video_is_off', about.get('n') == 4 and jpeg[:2] == b'\xff\xd8' and took < 2, f'{took:.2f}s')

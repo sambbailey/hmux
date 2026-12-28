@@ -4,7 +4,9 @@
 @interface Still : NSObject
 /// The screen now shows `s`.
 - (void)changed:(IOSurface *)s;
-/// Answers with WireStill once no new picture came for 300 ms, after 2 s at
-/// the latest; not at all if there was none to take by then.
+/// The device was given input: it may take a while to show it.
+- (void)input;
+/// Answers with WireStill once no new picture came for 300 ms and 800 ms have
+/// passed since the last input, after 2 s at the latest; not at all if there was none to take by then.
 - (void)look:(int)n about:(NSDictionary *)about;
 @end
