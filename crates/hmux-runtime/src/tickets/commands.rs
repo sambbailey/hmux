@@ -897,13 +897,41 @@ fn ask_of(db: &Db, project: &str, t: &Ticket) -> Result<Option<(OwnerAsk, bool)>
     Ok(Some((ask, flag("lead"))))
 }
 
+/// Every field `t`'s open plan change rewrites, as the board shows them, so the
+/// owner sees all of what they approve.
+fn plan_change_text(t: &Ticket) -> Option<String> {
+    let c = t.plan_change.as_ref()?;
+    let old = t.plan.iter().find(|s| s.n == c.n)?;
+    let files = |s: &PlanStep| {
+        let name = |f: &String| match s.new_files.contains(f) {
+            true => format!("{f} · new"),
+            false => f.clone(),
+        };
+        s.files.iter().map(name).collect::<Vec<_>>().join(", ")
+    };
+    let row = |label: &str, was: &str, now: &str| {
+        (was != now).then(|| format!("{label}\nWas: {was}\nNow: {now}"))
+    };
+    let rows: Vec<String> = [
+        row("title", &old.title, &c.after.title),
+        row("change", &old.change, &c.after.change),
+        row("check", &old.check, &c.after.check),
+        row("files", &files(old), &files(&c.after)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!rows.is_empty()).then(|| rows.join("\n\n"))
+}
+
 /// Every question in `project` that waits on the owner. One a sub-task put to
 /// its epic's lead does not.
 pub fn owner_asks(eng: &TicketEngine, project: &str) -> Result<Vec<OwnerAsk>> {
     eng.with_db(|db| {
         let mut out = vec![];
         for t in db.tickets(project)? {
-            if let Some((ask, false)) = ask_of(db, project, &t)? {
+            if let Some((mut ask, false)) = ask_of(db, project, &t)? {
+                ask.detail = plan_change_text(&t).or(ask.detail);
                 out.push(ask);
             }
         }

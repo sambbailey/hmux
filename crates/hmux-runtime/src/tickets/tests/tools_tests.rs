@@ -2923,6 +2923,37 @@ fn owner_asks_lists_the_open_question() {
 }
 
 #[test]
+fn a_plan_change_says_everything_it_changes() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let before = ticket(&e, 1).plan[1].clone();
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || {
+        let args =
+            json!({"n": 2, "reason": "no such API", "title": "New title", "check": "new check"});
+        eng.call(AGENT, "ticket_plan_change", &args)
+    });
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    let a = one_ask(&e);
+    assert!(a.plan_change && a.approval);
+    assert_eq!(
+        a.detail.as_deref(),
+        Some(
+            format!(
+                "title\nWas: {}\nNow: New title\n\ncheck\nWas: {}\nNow: new check",
+                before.title, before.check
+            )
+            .as_str()
+        )
+    );
+    assert!(answer_owner_ask(&e.eng, P, 1, a.ask_id, AskReply::Approve).unwrap());
+    h.join().unwrap().unwrap();
+    assert_eq!(ticket(&e, 1).plan[1].title, "New title");
+}
+
+#[test]
 fn a_question_for_the_lead_is_not_the_owners() {
     for (to, shown) in [("lead", 0), ("owner", 1)] {
         let Some(e) = epic_env(json!({"max_concurrent": 3, "epic_questions_to": to})) else {

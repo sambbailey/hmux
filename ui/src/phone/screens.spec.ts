@@ -11,8 +11,8 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }));
 
 const mac: Machine = { id: 'mac', name: 'MacBook', up: true, lastSeen: 1, error: null, trouble: null };
 const base = { askedMs: 0, workspaceId: 'w', workspaceName: 'hmux' };
-const typed: OpenQuestion = { ...base, key: 't', from: 'T-87', kind: 'ticket', question: 'Which day?', detail: 'Long story', file: 'docs/a.md', approval: false };
-const approval: OpenQuestion = { ...base, key: 'a', from: 'T-91', kind: 'ticket', question: 'Like this?', detail: null, file: null, approval: true };
+const typed: OpenQuestion = { ...base, key: 't', from: 'T-87', kind: 'ticket', question: 'Which day?', detail: 'Long story', file: 'docs/a.md', approval: false, planChange: false };
+const approval: OpenQuestion = { ...base, key: 'a', from: 'T-91', kind: 'ticket', question: 'Like this?', detail: null, file: null, approval: true, planChange: false };
 const choice: OpenQuestion = {
   ...base, key: 'c', from: 'Claude', kind: 'question', message: 'Keep it?',
   fields: [
@@ -41,7 +41,7 @@ describe('hmux on the iPhone', () => {
   const waiting = signal<Waiting[]>([]);
   const remotes = signal<RemoteDto[]>([]);
   let sent: Reply[];
-  let result: () => Promise<'answered' | 'gone'>;
+  let result: () => Promise<'answered' | 'gone' | 'unknown'>;
   let links: { remotes: typeof remotes; init: () => Promise<void>; add: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn>; connect: ReturnType<typeof vi.fn> };
   let fx: ComponentFixture<PhoneComponent>;
   let el: HTMLElement;
@@ -139,6 +139,25 @@ describe('hmux on the iPhone', () => {
     await type('Hide it');
     await tap('Answer');
     expect(sent).toEqual([{ type: 'fields', content: { k_other: 'Hide it' } }]);
+  });
+
+  it('does not say nothing was sent when that is not known', async () => {
+    result = async () => 'unknown';
+    await open(approval);
+    await tap('Approve');
+    expect(text()).toContain('Could not tell if MacBook got it. Check again once it is connected.');
+    waiting.set([]);
+    await fx.whenStable();
+    expect(text()).toContain('No longer waiting for you');
+    expect(text()).toContain('Your answer probably arrived.');
+    expect(text()).not.toContain('Nothing was sent');
+  });
+
+  it('shows what a plan change changes without a tap', async () => {
+    const change: OpenQuestion = { ...approval, key: 'pc', question: 'Plan change', detail: 'Was: old', planChange: true };
+    waiting.set([{ machine: mac, q: change }]);
+    await open(change);
+    expect(el.querySelector('details')!.open).toBe(true);
   });
 
   it('goes to the box that Other or Request changes opens', async () => {

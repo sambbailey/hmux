@@ -9,7 +9,7 @@ export type OpenQuestion = {
   /** `T-87`, a tab's name, or `<subagent> · <lead>`. */
   from: string;
 } & (
-  | { kind: 'ticket'; question: string; detail: string | null; file: string | null; approval: boolean }
+  | { kind: 'ticket'; question: string; detail: string | null; file: string | null; approval: boolean; planChange: boolean }
   | { kind: 'question'; message: string; fields: QuestionField[] }
   | { kind: 'permission'; title: string; options: PermissionOption[] }
 );

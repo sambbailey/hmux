@@ -30,13 +30,19 @@ pub struct OpenQuestion {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum Ask {
     Ticket {
         question: String,
         detail: Option<String>,
         file: Option<String>,
         approval: bool,
+        /// `detail` is what approving changes in the plan.
+        plan_change: bool,
     },
     Question {
         message: String,
@@ -162,6 +168,7 @@ pub(crate) fn list(
                         detail: a.detail,
                         file: a.file,
                         approval: a.approval,
+                        plan_change: a.plan_change,
                     },
                 });
             }

@@ -47,7 +47,7 @@ fn remote_update(
 /// The machine's host key goes with it, so one set up anew can be added again.
 #[tauri::command]
 fn remote_remove(remotes: Machines<'_>, phone: State<'_, Phone>, id: String) -> CmdResult<()> {
-    let host = host_of(&remotes, &id);
+    let host = find(&remotes, &id).map(|r| r.ssh_host);
     remotes.remove(&id)?;
     if let Some(h) = host.filter(|h| !remotes.list().iter().any(|r| r.ssh_host == *h)) {
         phone.ssh.forget(&h)?;
@@ -68,16 +68,22 @@ async fn remote_connect(
 ) -> CmdResult<Connection> {
     let (remotes, ssh) = (remotes.inner().clone(), phone.ssh.clone());
     tauri::async_runtime::spawn_blocking(move || {
-        let host = host_of(&remotes, &id).ok_or("no such remote")?;
-        ssh::connect(&remotes, &ssh, &id, &host)
+        let r = find(&remotes, &id).ok_or("no such remote")?;
+        ssh::connect(&remotes, &ssh, &id, &r.ssh_host, r.daemon_port)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-fn host_of(remotes: &Remotes, id: &str) -> Option<String> {
-    let list = remotes.list();
-    list.into_iter().find(|r| r.id == id).map(|r| r.ssh_host)
+/// Why a machine that was connected no longer is.
+#[tauri::command]
+fn remote_why(remotes: Machines<'_>, phone: State<'_, Phone>, id: String) -> Option<String> {
+    let r = find(&remotes, &id)?;
+    phone.ssh.why(&r.ssh_host, r.daemon_port)
+}
+
+fn find(remotes: &Remotes, id: &str) -> Option<Remote> {
+    remotes.list().into_iter().find(|r| r.id == id)
 }
 
 /// The line that lets this phone in, as `~/.ssh/authorized_keys` wants it.
@@ -118,6 +124,7 @@ pub fn run() {
             remote_remove,
             remote_disconnect,
             remote_connect,
+            remote_why,
             phone_key
         ])
         .run(tauri::generate_context!())

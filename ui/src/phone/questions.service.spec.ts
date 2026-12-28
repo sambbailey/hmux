@@ -7,7 +7,7 @@ import { ConnState, PtyHandle, Transport } from '../app/transport';
 import { RoutingTransport } from '../app/transport-routing';
 import { NoLocal } from './no-local';
 import { OpenQuestion } from './questions';
-import { QuestionsService } from './questions.service';
+import { QuestionsService, TUNNEL_WHY } from './questions.service';
 
 class Fake implements Transport {
   readonly state$ = new BehaviorSubject<ConnState>('connected');
@@ -34,7 +34,7 @@ class Fake implements Transport {
 }
 
 const q = (key: string, askedMs: number): OpenQuestion => ({
-  key, askedMs, workspaceId: 'w', workspaceName: 'hmux', from: 'T-1', kind: 'ticket', question: key, detail: null, file: null, approval: false,
+  key, askedMs, workspaceId: 'w', workspaceName: 'hmux', from: 'T-1', kind: 'ticket', question: key, detail: null, file: null, approval: false, planChange: false,
 });
 const up: RemoteStatus = { state: 'connected' };
 const settle = () => vi.advanceTimersByTimeAsync(150);
@@ -42,12 +42,14 @@ const settle = () => vi.advanceTimersByTimeAsync(150);
 describe('QuestionsService', () => {
   const remotes = signal<RemoteDto[]>([]);
   const status = signal<Record<string, RemoteStatus>>({});
+  let why: string | null;
   let mac: Fake;
   let box: Fake;
   let s: QuestionsService;
 
   beforeEach(async () => {
     vi.useFakeTimers();
+    why = null;
     const router = new RoutingTransport(new NoLocal());
     mac = new Fake();
     box = new Fake();
@@ -64,6 +66,7 @@ describe('QuestionsService', () => {
       providers: [
         { provide: RoutingTransport, useValue: router },
         { provide: RemotesService, useValue: { remotes, status } },
+        { provide: TUNNEL_WHY, useValue: async () => why },
       ],
     });
     s = TestBed.inject(QuestionsService);
@@ -148,7 +151,7 @@ describe('QuestionsService', () => {
   it('does not guess when the machine stays away', async () => {
     mac.reply = () => Promise.reject('connection lost');
     mac.list = () => Promise.reject('not connected');
-    const r = expect(s.answer(find('m1'), { type: 'approve' })).rejects.toBe('Could not tell if MacBook got it. Check again once it is connected.');
+    const r = expect(s.answer(find('m1'), { type: 'approve' })).resolves.toBe('unknown');
     await vi.advanceTimersByTimeAsync(11_000);
     await r;
     expect(keys()).toContain('m1');
@@ -180,6 +183,30 @@ describe('QuestionsService', () => {
     await vi.advanceTimersByTimeAsync(4_000);
     expect(trouble()).toContain('did not answer');
     setStatus('mac', up);
+    expect(trouble()).toBeNull();
+  });
+
+  it('gives the real reason once a machine is silent, when the tunnel knows it', async () => {
+    why = 'SSH works, but hmux did not answer on port 47600 of m. Check that it is running.';
+    setStatus('mac', { state: 'reconnecting' });
+    const trouble = () => s.machines().find((m) => m.id === 'mac')!.trouble;
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(trouble()).toBe(why);
+    why = null;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(trouble()).toContain('Check that WireGuard is on');
+  });
+
+  it('says when a connected machine cannot give its questions', async () => {
+    const trouble = () => s.machines().find((m) => m.id === 'box')!.trouble;
+    box.list = () => Promise.reject('disk is full');
+    await s.refresh();
+    expect(trouble()).toBe('Could not read its questions: disk is full');
+    box.list = () => Promise.reject('connection lost');
+    await s.refresh();
+    expect(trouble()).toBe('Could not read its questions: disk is full');
+    box.list = async () => [];
+    await s.refresh();
     expect(trouble()).toBeNull();
   });
 

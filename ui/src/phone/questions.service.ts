@@ -1,4 +1,5 @@
-import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import { DestroyRef, Injectable, InjectionToken, computed, effect, inject, signal, untracked } from '@angular/core';
+import { invoke } from '@tauri-apps/api/core';
 import { RemotesService } from '../app/remotes.service';
 import { RoutingTransport } from '../app/transport-routing';
 import { OpenQuestion, Reply } from './questions';
@@ -17,6 +18,12 @@ export interface Waiting {
   machine: Machine;
   q: OpenQuestion;
 }
+
+/** Why the tunnel to a machine leads nowhere, if it knows (replaced in tests). */
+export const TUNNEL_WHY = new InjectionToken<(id: string) => Promise<string | null>>('tunnel why', {
+  providedIn: 'root',
+  factory: () => (id) => invoke<string | null>('remote_why', { id }),
+});
 
 /** Several changes at once are one fetch. */
 const BURST_MS = 100;
@@ -41,7 +48,11 @@ export class QuestionsService {
 
   private readonly lists = signal<Record<string, OpenQuestion[]>>({});
   private readonly seen = signal<Record<string, number>>({});
-  private readonly outdated = signal<Record<string, boolean>>({});
+  /** Connected, and still no questions from it: why. */
+  private readonly refused = signal<Record<string, string | null>>({});
+  /** What the tunnel of a silent machine says. */
+  private readonly why = signal<Record<string, string | null>>({});
+  private readonly tunnelWhy = inject(TUNNEL_WHY);
   /** Per machine, the latest fetch: an older reply that lands late is dropped. */
   private readonly seq = new Map<string, number>();
   private burst: ReturnType<typeof setTimeout> | null = null;
@@ -55,7 +66,7 @@ export class QuestionsService {
     this.remotes.remotes().map((r) => {
       const st = this.remotes.status()[r.id];
       const up = st?.state === 'connected';
-      const error = up && this.outdated()[r.id] ? `Update hmux on ${r.name}.` : (st?.error ?? null);
+      const error = (up ? this.refused()[r.id] : null) ?? st?.error ?? null;
       const since = this.downSince()[r.id];
       const silent = !up && since !== undefined && this.now() - since >= PATIENCE_MS;
       return {
@@ -64,7 +75,7 @@ export class QuestionsService {
         up,
         lastSeen: this.seen()[r.id] ?? null,
         error,
-        trouble: error ?? (silent ? SILENT : null),
+        trouble: error ?? (silent ? (this.why()[r.id] ?? SILENT) : null),
       };
     }),
   );
@@ -84,7 +95,10 @@ export class QuestionsService {
   );
 
   constructor() {
-    const tick = setInterval(() => this.now.set(Date.now()), TICK_MS);
+    const tick = setInterval(() => {
+      this.now.set(Date.now());
+      this.askWhy();
+    }, TICK_MS);
     inject(DestroyRef).onDestroy(() => clearInterval(tick));
     effect(() => {
       const status = this.remotes.status();
@@ -96,6 +110,17 @@ export class QuestionsService {
     effect(() => {
       if (this.up()) untracked(() => this.soon());
     });
+  }
+
+  /** Of the machines that have been silent for a while. */
+  private askWhy(): void {
+    for (const m of this.machines()) {
+      if (m.up || !m.trouble || m.error) continue;
+      void this.tunnelWhy(m.id).then(
+        (why) => this.why.update((w) => ({ ...w, [m.id]: why })),
+        () => {},
+      );
+    }
   }
 
   private soon(): void {
@@ -117,10 +142,13 @@ export class QuestionsService {
       if (this.seq.get(id) !== n) return null;
       this.lists.update((l) => ({ ...l, [id]: list }));
       this.seen.update((s) => ({ ...s, [id]: Date.now() }));
-      this.outdated.update((o) => ({ ...o, [id]: false }));
+      this.refused.update((r) => ({ ...r, [id]: null }));
       return list;
     } catch (e) {
-      if (String(e).includes('no such method')) this.outdated.update((o) => ({ ...o, [id]: true }));
+      if (this.seq.get(id) !== n || e === 'not connected' || UNKNOWN.has(e as string)) return null;
+      const name = this.machines().find((m) => m.id === id)?.name;
+      const why = String(e).includes('no such method') ? `Update hmux on ${name}.` : `Could not read its questions: ${e}`;
+      this.refused.update((r) => ({ ...r, [id]: why }));
       return null;
     }
   }
@@ -131,8 +159,11 @@ export class QuestionsService {
     return n;
   }
 
-  /** `gone`: it had already been answered. Rejects with a sentence to show. */
-  async answer(w: Waiting, reply: Reply): Promise<'answered' | 'gone'> {
+  /**
+   * `gone`: it had already been answered. `unknown`: it was sent, and whether it
+   * arrived cannot be found out now. Rejects with a sentence to show.
+   */
+  async answer(w: Waiting, reply: Reply): Promise<'answered' | 'gone' | 'unknown'> {
     const { id, name } = w.machine;
     const key = w.q.key;
     if (!this.machines().some((m) => m.id === id && m.up)) throw `Not connected to ${name}.`;
@@ -153,7 +184,7 @@ export class QuestionsService {
       if (list.some((q) => q.key === key)) throw 'It was not sent. Try again.';
       return 'answered';
     }
-    throw `Could not tell if ${name} got it. Check again once it is connected.`;
+    return 'unknown';
   }
 
   private drop(id: string, key: string): void {

@@ -4,14 +4,13 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use russh::client::{self, Handle};
-use russh::keys::known_hosts::learn_known_hosts_path;
-use russh::keys::{
-    check_known_hosts_path, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
-};
+use russh::keys::known_hosts::{known_host_keys_path, learn_known_hosts_path};
+use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::{Channel, ChannelOpenFailure};
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
@@ -28,12 +27,15 @@ fn runtime() -> &'static Runtime {
     RT.get_or_init(|| Runtime::new().expect("a runtime"))
 }
 
+/// By host and hmux's port there: a Mac may run more than one hmux.
+type Reasons = HashMap<(String, u16), String>;
+
 pub struct Ssh {
     key: Arc<PrivateKey>,
     /// Hosts seen before, as OpenSSH writes them.
     known_hosts: PathBuf,
     port: u16,
-    why: Mutex<HashMap<String, String>>,
+    why: Mutex<Reasons>,
 }
 
 fn silent(host: &str) -> String {
@@ -47,8 +49,9 @@ pub fn connect(
     ssh: &Ssh,
     id: &str,
     host: &str,
+    port: u16,
 ) -> Result<Connection, String> {
-    ssh.clear(host);
+    ssh.clear(host, port);
     let (tx, rx) = std::sync::mpsc::channel();
     let (all, wanted) = (remotes.clone(), id.to_string());
     std::thread::spawn(move || tx.send(all.connect(&wanted)));
@@ -57,10 +60,10 @@ pub fn connect(
             Ok(Ok(c)) => return Ok(c),
             Ok(Err(e)) => {
                 remotes.disconnect(id);
-                return Err(ssh.why(host).unwrap_or(e));
+                return Err(ssh.why(host, port).unwrap_or(e));
             }
             Err(_) => {
-                if let Some(why) = ssh.why(host) {
+                if let Some(why) = ssh.why(host, port) {
                     remotes.disconnect(id);
                     return Err(why);
                 }
@@ -107,23 +110,16 @@ impl Ssh {
             let ssh = ssh.clone();
             let task = runtime().spawn(async move {
                 let r = ssh.forward(&f).await;
-                let mut why = ssh.why.lock().unwrap_or_else(|p| p.into_inner());
-                match r {
-                    Ok(()) => why.insert(f.host, "The connection was lost.".into()),
-                    Err(e) => why.insert(f.host, e),
-                };
+                let why = r.err().unwrap_or("The connection was lost.".into());
+                ssh.reasons().insert((f.host, f.remote), why);
             });
             Ok(Box::new(Task(task)) as Box<dyn Proc>)
         })
     }
 
-    /// Why the last try for `host` failed.
-    pub fn why(&self, host: &str) -> Option<String> {
-        self.why
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(host)
-            .cloned()
+    /// Why hmux on `port` of `host` could not be reached last time.
+    pub fn why(&self, host: &str, port: u16) -> Option<String> {
+        self.reasons().get(&(host.to_string(), port)).cloned()
     }
 
     /// Its key is learned anew next time.
@@ -143,11 +139,12 @@ impl Ssh {
         std::fs::write(&self.known_hosts, kept).map_err(|e| e.to_string())
     }
 
-    fn clear(&self, host: &str) {
-        self.why
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(host);
+    fn reasons(&self) -> MutexGuard<'_, Reasons> {
+        self.why.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn clear(&self, host: &str, port: u16) {
+        self.reasons().remove(&(host.to_string(), port));
     }
 
     async fn connect(&self, f: &Forward) -> Result<Handle<Host>, String> {
@@ -190,10 +187,15 @@ impl Ssh {
     }
 
     /// Until the connection ends. The local port opens only once it is up.
-    async fn forward(&self, f: &Forward) -> Result<(), String> {
-        let session = tokio::time::timeout(CONNECT_WITHIN, self.connect(f))
-            .await
-            .map_err(|_| silent(&f.host))??;
+    async fn forward(self: &Arc<Self>, f: &Forward) -> Result<(), String> {
+        let session = tokio::time::timeout(CONNECT_WITHIN, async {
+            let session = self.connect(f).await?;
+            let ch = through(&session, &f.host, f.remote).await?;
+            let _ = ch.close().await;
+            Ok::<_, String>(session)
+        })
+        .await
+        .map_err(|_| silent(&f.host))??;
         let local = TcpListener::bind(("127.0.0.1", f.local))
             .await
             .map_err(|e| e.to_string())?;
@@ -204,7 +206,7 @@ impl Ssh {
             tokio::select! {
                 c = local.accept() => {
                     let (c, _) = c.map_err(|e| e.to_string())?;
-                    open.spawn(pass(session.clone(), c, f.remote));
+                    open.spawn(self.clone().pass(session.clone(), c, f.host.clone(), f.remote));
                 }
                 Some(_) = open.join_next() => {}
                 _ = tokio::time::sleep(Duration::from_millis(200)) => {}
@@ -214,17 +216,45 @@ impl Ssh {
             }
         }
     }
+
+    async fn pass(
+        self: Arc<Self>,
+        session: Arc<Handle<Host>>,
+        mut c: TcpStream,
+        host: String,
+        port: u16,
+    ) {
+        c.set_nodelay(true).ok();
+        match through(&session, &host, port).await {
+            Ok(ch) => {
+                self.clear(&host, port);
+                let _ = copy_bidirectional(&mut c, &mut ch.into_stream()).await;
+            }
+            Err(why) => {
+                self.reasons().insert((host, port), why);
+            }
+        }
+    }
 }
 
-async fn pass(session: Arc<Handle<Host>>, mut c: TcpStream, remote: u16) {
-    c.set_nodelay(true).ok();
-    let Ok(ch) = session
-        .channel_open_direct_tcpip("127.0.0.1", remote.into(), "127.0.0.1", 0)
+/// A way through to hmux on the machine, or why there is none.
+async fn through(
+    session: &Handle<Host>,
+    host: &str,
+    port: u16,
+) -> Result<Channel<client::Msg>, String> {
+    session
+        .channel_open_direct_tcpip("127.0.0.1", port.into(), "127.0.0.1", 0)
         .await
-    else {
-        return;
-    };
-    let _ = copy_bidirectional(&mut c, &mut ch.into_stream()).await;
+        .map_err(|e| match e {
+            russh::Error::ChannelOpenFailure(ChannelOpenFailure::AdministrativelyProhibited) => {
+                format!("{host} does not let this phone reach port {port}. Copy this remote's line again and replace the old one in ~/.ssh/authorized_keys there.")
+            }
+            russh::Error::ChannelOpenFailure(_) => {
+                format!("SSH works, but hmux did not answer on port {port} of {host}. Check that it is running.")
+            }
+            _ => "The connection was lost.".into(),
+        })
 }
 
 /// The server's key: kept the first time, and the same ever after.
@@ -244,13 +274,16 @@ impl client::Handler for Host {
     ) -> Result<bool, Self::Error> {
         let why = match key {
             PublicKeyOrCertificate::PublicKey { key, .. } => {
-                match check_known_hosts_path(&self.host, self.port, key, &self.known) {
-                    Ok(true) => return Ok(true),
-                    Ok(false) => match learn_known_hosts_path(&self.host, self.port, key, &self.known) {
+                // Any key already kept for it counts, whatever its type: russh's own
+                // check takes a key of another type for a host never seen.
+                match known_host_keys_path(&self.host, self.port, &self.known) {
+                    Ok(kept) if kept.iter().any(|(_, k)| k == key) => return Ok(true),
+                    Ok(kept) if kept.is_empty() => match learn_known_hosts_path(&self.host, self.port, key, &self.known) {
                         Ok(()) => return Ok(true),
                         Err(e) => format!("Could not keep {}'s key: {e}", self.host),
                     },
-                    Err(_) => format!("{}'s SSH key has changed, so it may not be your machine. If you set it up anew, remove it here and add it again.", self.host),
+                    Ok(_) => format!("{}'s SSH key has changed, so it may not be your machine. If you set it up anew, remove it here and add it again.", self.host),
+                    Err(e) => format!("Could not read the key kept for {}: {e}", self.host),
                 }
             }
             _ => format!("{} sent a certificate, not a key", self.host),
@@ -294,9 +327,13 @@ mod tests {
     }
 
     fn keygen(path: &std::path::Path) {
+        keygen_of("ed25519", path);
+    }
+
+    fn keygen_of(kind: &str, path: &std::path::Path) {
         let _ = std::fs::remove_file(path);
         let ok = Command::new("ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .args(["-q", "-t", kind, "-N", "", "-f"])
             .arg(path)
             .status()
             .unwrap();
@@ -371,6 +408,10 @@ mod tests {
         .unwrap()
     }
 
+    fn last(ssh: &Ssh) -> Option<String> {
+        ssh.why.lock().unwrap().values().next().cloned()
+    }
+
     fn until(within: u64, what: &str, f: impl Fn() -> bool) {
         let end = Instant::now() + Duration::from_secs(within);
         while !f() {
@@ -428,17 +469,13 @@ mod tests {
         let d = sshd(&crate::keys::generate());
         let ssh = Ssh::new(crate::keys::generate(), known(&d), d.port);
         let t = open(&ssh, echo());
-        until(10, "a reason", || ssh.why("127.0.0.1").is_some());
-        assert!(
-            ssh.why("127.0.0.1").unwrap().contains("key"),
-            "{:?}",
-            ssh.why("127.0.0.1")
-        );
+        until(10, "a reason", || last(&ssh).is_some());
+        assert!(last(&ssh).unwrap().contains("key"), "{:?}", last(&ssh));
         assert_ne!(t.status(), Status::Up);
     }
 
-    #[test]
-    fn another_host_key_is_refused() {
+    /// A server that is set up anew, with a key of `kind`.
+    fn refuses_new_key(kind: &str) {
         let key = crate::keys::generate();
         let mut d = sshd(&key);
         let ssh = Ssh::new(key, known(&d), d.port);
@@ -447,16 +484,22 @@ mod tests {
         drop(t);
         let _ = d.child.kill();
         let _ = d.child.wait();
-        keygen(&d.dir.path().join("host"));
+        keygen_of(kind, &d.dir.path().join("host"));
         d.child = start(d.dir.path(), d.port);
         let t = open(&ssh, echo());
-        until(10, "a reason", || ssh.why("127.0.0.1").is_some());
-        assert!(
-            ssh.why("127.0.0.1").unwrap().contains("changed"),
-            "{:?}",
-            ssh.why("127.0.0.1")
-        );
+        until(10, "a reason", || last(&ssh).is_some());
+        assert!(last(&ssh).unwrap().contains("changed"), "{:?}", last(&ssh));
         assert_ne!(t.status(), Status::Up);
+    }
+
+    #[test]
+    fn another_host_key_is_refused() {
+        refuses_new_key("ed25519");
+    }
+
+    #[test]
+    fn a_host_key_of_another_type_is_refused() {
+        refuses_new_key("rsa");
     }
 
     #[test]
@@ -490,6 +533,10 @@ mod tests {
 
     /// Connects as the app does; the error and how long it took.
     fn failure(ssh: &Arc<Ssh>, host: &str) -> (String, Duration) {
+        failure_at(ssh, host, "me", 1)
+    }
+
+    fn failure_at(ssh: &Arc<Ssh>, host: &str, user: &str, port: u16) -> (String, Duration) {
         let dir = tempfile::tempdir().unwrap();
         let remotes = Arc::new(Remotes::load(
             dir.path().join("remotes.json"),
@@ -500,12 +547,12 @@ mod tests {
         let input = hmux_remotes::remotes::RemoteInput {
             name: "x".into(),
             ssh_host: host.into(),
-            ssh_user: Some("me".into()),
-            daemon_port: 1,
+            ssh_user: Some(user.into()),
+            daemon_port: port,
         };
         let id = remotes.add(&input, "tok").unwrap().id;
         let start = Instant::now();
-        let e = connect(&remotes, ssh, &id, host).unwrap_err();
+        let e = connect(&remotes, ssh, &id, host, port).unwrap_err();
         assert_eq!(remotes.status(&id), None, "it does not go on trying");
         (e, start.elapsed())
     }
@@ -522,6 +569,71 @@ mod tests {
         let (e, took) = failure(&ssh, "127.0.0.1");
         assert_eq!(e, "127.0.0.1 refused SSH. On a Mac, turn on Remote Login.");
         assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    fn closed_port() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    }
+
+    #[test]
+    fn says_when_ssh_works_and_hmux_does_not() {
+        let key = crate::keys::generate();
+        let d = sshd(&key);
+        let ssh = Ssh::new(key, known(&d), d.port);
+        let port = closed_port();
+        let user = std::env::var("USER").unwrap();
+        let (e, _) = failure_at(&ssh, "127.0.0.1", &user, port);
+        assert_eq!(
+            e,
+            format!("SSH works, but hmux did not answer on port {port} of 127.0.0.1. Check that it is running.")
+        );
+    }
+
+    #[test]
+    fn says_when_the_keys_line_is_for_another_port() {
+        let key = crate::keys::generate();
+        let d = sshd(&key);
+        let line = std::fs::read_to_string(d.dir.path().join("authorized")).unwrap();
+        std::fs::write(
+            d.dir.path().join("authorized"),
+            format!("restrict,port-forwarding,permitopen=\"127.0.0.1:1\" {line}"),
+        )
+        .unwrap();
+        let ssh = Ssh::new(key, known(&d), d.port);
+        let port = echo();
+        let user = std::env::var("USER").unwrap();
+        let (e, _) = failure_at(&ssh, "127.0.0.1", &user, port);
+        assert!(e.contains("does not let this phone reach port"), "{e}");
+        assert!(e.contains(&port.to_string()), "{e}");
+    }
+
+    /// hmux ends while the tunnel stays up, then comes back.
+    #[test]
+    fn knows_why_a_tunnel_that_is_up_leads_nowhere() {
+        let key = crate::keys::generate();
+        let d = sshd(&key);
+        let ssh = Ssh::new(key, known(&d), d.port);
+        let hmux = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = hmux.local_addr().unwrap().port();
+        let t = open(&ssh, port);
+        until(10, "up", || t.status() == Status::Up);
+        assert_eq!(ssh.why("127.0.0.1", port), None);
+        drop(hmux);
+        until(5, "a reason", || {
+            let _ = TcpStream::connect(("127.0.0.1", t.local_port));
+            ssh.why("127.0.0.1", port).is_some()
+        });
+        assert_eq!(
+            ssh.why("127.0.0.1", port + 1),
+            None,
+            "another hmux on that machine"
+        );
+        let _hmux = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        until(5, "no reason", || {
+            let _ = TcpStream::connect(("127.0.0.1", t.local_port));
+            ssh.why("127.0.0.1", port).is_none()
+        });
     }
 
     #[test]

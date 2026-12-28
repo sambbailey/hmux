@@ -20,7 +20,7 @@ import { WhoComponent } from './who.component';
     @if (gone()) {
       <div class="ph-center" role="status">
         <b>No longer waiting for you</b>
-        <span>It was answered or withdrawn. Nothing was sent.</span>
+        <span>{{ unsure() ? 'Your answer probably arrived.' : 'It was answered or withdrawn. Nothing was sent.' }}</span>
         <button type="button" class="ph-b" (click)="done.emit()">Back</button>
       </div>
     } @else {
@@ -31,7 +31,7 @@ import { WhoComponent } from './who.component';
         @if (sub(); as s) { <p class="ph-sub">{{ s }}</p> }
         @if (ticket(); as t) {
           @if (t.detail) {
-            <details class="ph-more">
+            <details class="ph-more" [open]="t.planChange">
               <summary><svg class="ph-ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 8l4 4 4-4" /></svg>Details</summary>
               <div>{{ t.detail }}</div>
             </details>
@@ -109,6 +109,8 @@ export class QuestionScreenComponent {
   /** Which "Other" boxes are open, by key. */
   protected readonly other = signal<Record<string, boolean>>({});
   private readonly refused = signal(false);
+  /** An answer was sent, and nobody knows whether it arrived. */
+  protected readonly unsure = signal(false);
 
   private readonly q = computed(() => this.w().q);
   private readonly fields = computed(() => {
@@ -179,8 +181,13 @@ export class QuestionScreenComponent {
     this.busy.set(true);
     this.failed.set('');
     try {
-      if ((await this.questions.answer(this.w(), reply)) === 'gone') this.refused.set(true);
-      else this.done.emit();
+      const did = await this.questions.answer(this.w(), reply);
+      if (did === 'gone') this.refused.set(true);
+      else if (did === 'answered') this.done.emit();
+      else {
+        this.unsure.set(true);
+        this.failed.set(`Could not tell if ${this.w().machine.name} got it. Check again once it is connected.`);
+      }
     } catch (e) {
       this.failed.set(String(e));
     }
