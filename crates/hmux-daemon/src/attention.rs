@@ -73,8 +73,12 @@ struct Inner {
 }
 
 impl Inner {
-    /// Its id.
+    /// Its id. An earlier ask of the same agent or ticket has been answered, or
+    /// this one is it again.
     fn keep(&mut self, run: u128, about: About, banner: Banner) -> String {
+        if about != About::Everyone {
+            self.kept.retain(|k| k.about != about);
+        }
         let id = format!("{run}-{}", self.next);
         self.next += 1;
         self.kept.push(Kept {
@@ -203,8 +207,7 @@ impl Attention {
         i.alone_since = now;
         for (at, about, b) in std::mem::take(&mut i.in_app) {
             let unseen = now.saturating_duration_since(at) <= UNSEEN;
-            // One that is kept already says so.
-            if unseen && !quiet && !i.kept.iter().any(|k| k.about == about) {
+            if unseen && !quiet {
                 i.keep(self.run, about, b);
             }
         }

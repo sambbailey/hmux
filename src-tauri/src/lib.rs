@@ -183,7 +183,7 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
         move |event| match event {
             LinkEvent::Up { version } => {
                 eventlog::log(format!("server up, version {version}"));
-                handle.state::<Launch>().linked();
+                handle.state::<Launch>().linked(std::time::Instant::now());
                 reopen_detached(&handle);
             }
             LinkEvent::Down => {
@@ -271,7 +271,11 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
     #[cfg(all(target_os = "macos", feature = "qa"))]
-    mode_note.into_iter().for_each(eventlog::log);
+    {
+        mode_note.into_iter().for_each(eventlog::log);
+        // Left behind by a server that was turned off but not removed.
+        server_link::disown(&paths.data_dir);
+    }
     window_state::restore(app.handle(), &paths.data_dir);
     updater::note_launch(app.handle(), &paths.data_dir);
     let exe_dir = boot::exe_dir();
@@ -843,6 +847,15 @@ mod shared_startup {
     fn body<'a>(src: &'a str, start: &str) -> &'a str {
         let body = &src[src.find(start).unwrap_or_else(|| panic!("no {start}"))..];
         &body[..body.find("\n}\n").unwrap()]
+    }
+
+    /// Before the claim a server could still hold the folder.
+    #[test]
+    fn a_runtime_in_the_app_disowns_the_server_once_the_folder_is_its_own() {
+        let app = body(include_str!("lib.rs"), "\nfn startup(");
+        let claim = app.find("boot::claim(").expect("claim");
+        let disown = app.find("server_link::disown(").expect("no disown");
+        assert!(claim < disown);
     }
 
     #[test]

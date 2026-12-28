@@ -115,7 +115,7 @@ pub fn choose_mode(env: Option<&str>, data_dir: &Path, test_run: bool) -> anyhow
 
 // ---- removing ----
 
-/// The server is uninstalled: hmux-hook opens the app again itself.
+/// No server has this data folder (any more): hmux-hook opens the app again itself.
 pub fn disown(data_dir: &Path) {
     match std::fs::remove_file(data_dir.join(SERVER_OWNED)) {
         Err(e) if e.kind() != ErrorKind::NotFound => {
@@ -897,6 +897,8 @@ const REOPENED_RETRY: Duration = Duration::from_secs(1);
 
 /// How long after its launch the app may still be asked to open again.
 const OPENED_FOR: Duration = Duration::from_secs(15);
+/// How long after the link is up a request from just before that may come.
+const OPENED_LATE: Duration = Duration::from_secs(2);
 
 /// The server opens the app hidden, and asks again every 2 s until the link
 /// is up. macOS passes that on as a click on the Dock icon, which would show
@@ -904,7 +906,8 @@ const OPENED_FOR: Duration = Duration::from_secs(15);
 pub struct Launch {
     background: bool,
     at: Instant,
-    linked: AtomicBool,
+    /// When the first link came up.
+    linked: Mutex<Option<Instant>>,
 }
 
 impl Launch {
@@ -913,19 +916,19 @@ impl Launch {
         Launch {
             background,
             at,
-            linked: AtomicBool::new(false),
+            linked: Mutex::new(None),
         }
     }
 
-    /// The link is up: the server asks no more.
-    pub fn linked(&self) {
-        self.linked.store(true, SeqCst);
+    /// The link is up at `now`: the server asks no more.
+    pub fn linked(&self, now: Instant) {
+        lock(&self.linked).get_or_insert(now);
     }
 
     /// Whether to show the window when asked to open again at `now`.
     pub fn shows(&self, now: Instant) -> bool {
         !self.background
-            || self.linked.load(SeqCst)
+            || lock(&self.linked).is_some_and(|up| now.saturating_duration_since(up) >= OPENED_LATE)
             || now.saturating_duration_since(self.at) >= OPENED_FOR
     }
 }
@@ -1846,9 +1849,34 @@ mod tests {
         assert!(!hidden.shows(after(0)));
         assert!(!hidden.shows(after(14)));
         assert!(hidden.shows(after(15)));
-        hidden.linked();
-        assert!(hidden.shows(after(2)));
+        hidden.linked(after(3));
+        // The server may have asked just before it saw the link.
+        assert!(!hidden.shows(after(4)));
+        assert!(hidden.shows(after(5)));
+        // Only the first link counts, and never beyond the 15 s.
+        hidden.linked(after(10));
+        assert!(hidden.shows(after(11)));
+        let slow = Launch::new(true, at);
+        slow.linked(after(14));
+        assert!(slow.shows(after(15)));
         assert!(Launch::new(false, at).shows(after(0)));
+    }
+
+    #[test]
+    fn disowning_removes_the_file_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("store.json"), "{}").unwrap();
+        for there in [true, false] {
+            if there {
+                std::fs::write(dir.path().join(SERVER_OWNED), "").unwrap();
+            }
+            disown(dir.path());
+            let left: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(left, ["store.json"]);
+        }
     }
 
     #[test]

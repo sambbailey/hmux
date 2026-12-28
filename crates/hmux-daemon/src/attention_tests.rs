@@ -308,6 +308,29 @@ fn nothing_opens_after_stop() {
     assert_eq!((f.opens(), f.sent()), (0, vec![]));
 }
 
+#[test]
+fn an_agent_that_asks_again_has_one_alert_the_newer() {
+    for about in [agent("a1"), ticket(4)] {
+        let f = Fx::alone();
+        f.a.raised(raised("first", Some(about.clone())));
+        f.a.raised(raised("other", Some(agent("a2"))));
+        // Answered meanwhile, which by the next look does not show.
+        f.a.raised(raised("second", Some(about.clone())));
+        assert_eq!(left(&f), ["other", "second"], "{about:?}");
+        f.a.link_down();
+        f.a.in_app(raised("third", Some(about)));
+        assert_eq!(left(&f), ["other", "third"]);
+    }
+}
+
+#[test]
+fn news_about_everyone_does_not_replace_other_news() {
+    let f = Fx::alone();
+    f.a.raised(raised("Agents unreachable", Some(About::Everyone)));
+    f.a.raised(raised("Agents stopped", Some(About::Everyone)));
+    assert_eq!(left(&f), ["Agents unreachable", "Agents stopped"]);
+}
+
 /// An app that was there for long, and an ask `ms` before its link went.
 fn asked_before_the_drop(ms: u64, about: About) -> Fx {
     let f = Fx::alone();
@@ -400,5 +423,5 @@ fn each_asker_gets_one_alert_when_the_last_link_goes() {
     f.a.link_down();
     // Its alert was on its way as the link went.
     f.a.in_app(raised("four", Some(agent("a4"))));
-    assert_eq!(left(&f), ["three", "one again", "two", "four"]);
+    assert_eq!(left(&f), ["one again", "two", "three again", "four"]);
 }
