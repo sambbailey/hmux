@@ -139,6 +139,8 @@ rpc_commands! {
     get_usage_history(UsageHistoryArgs) => get_usage_history;
     get_usage_status(NoArgs) => get_usage_status;
     refresh_usage(NoArgs) => refresh_usage;
+    get_agent_limits(NoArgs) => get_agent_limits;
+    refresh_agent_limits(AgentLimitsArgs) => refresh_agent_limits;
     set_usage_card_open(CardOpenArgs) => set_usage_card_open;
     get_settings(NoArgs) => get_settings;
     get_context_windows(NoArgs) => get_context_windows;

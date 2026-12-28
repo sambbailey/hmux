@@ -12,19 +12,31 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { HmuxApi, type UsageDto, type UsageHistoryDto, type UsageStatusDto } from './api.service';
+import { HmuxApi, type AgentLimitsDto, type UsageDto, type UsageHistoryDto, type UsageStatusDto } from './api.service';
+import { BRAND_ICONS } from './brand-icons';
 import { GaugeRingComponent } from './gauge-ring.component';
+import { HARNESSES, type HarnessId } from './harness';
 import { UsageHistoryPeekComponent } from './usage-history-peek.component';
-import { type Forecast, forecast, freshnessFooter, type Gauge, gauges, hasUsage, isStale, WEEK_WINDOW_MS } from './usage';
+import { type Forecast, forecast, freshnessFooter, type Gauge, gauges, isStale, limitGauges, limitsFooter, WEEK_WINDOW_MS } from './usage';
 
 /** How often the reset countdowns refresh while nothing else changes. */
 const TICK_MS = 30_000;
+/** An agent whose plan the meter knows, and what it says about it. */
+interface Plan {
+  id: 'claude' | AgentLimitsDto['agent'];
+  name: string;
+  icon: string;
+  plan: string | null;
+  gauges: Gauge[];
+}
 /** Grace before a hover-opened card closes, so the pointer can cross to it. */
 const LEAVE_MS = 160;
 
 /**
- * Title-bar Claude plan usage: a ring + percent per window (session, week)
- * in a pill styled like the ⌘K button. Hover or click opens a card with
+ * Title-bar plan usage of the open tab's agent (Claude's over a terminal): its
+ * icon, then a ring + percent per window (session, week, month) in a pill
+ * styled like the ⌘K button. The card ends with a line per other agent.
+ * Forecasts and history are Claude's only. Hover or click opens a card with
  * bars, where each is heading and reset times; the pill itself says when the
  * session will run out before its reset. Esc or a click outside closes it. Hidden until any
  * usage was ever observed; dimmed when the data is over 6 h old.
@@ -52,12 +64,13 @@ const LEAVE_MS = 160;
         [attr.aria-label]="ariaLabel()"
         (click)="toggle()"
       >
+        <svg class="ic" [attr.data-agent]="shown()!.id" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="shown()!.icon" fill="currentColor" fill-rule="evenodd" /></svg>
         @for (g of gauges(); track g.key; let last = $last) {
           <span class="gauge" [class.top]="g.key === topKey()" [class.runs-out]="g.key === 'session' && sessionOut()" [attr.data-level]="g.level" [attr.data-key]="g.key">
             <hmx-gauge-ring [pct]="g.pct" />
             <span class="pct">{{ g.pct }}%</span>
             @if (g.key === 'session' && sessionOut(); as at) {
-              <span class="out" [attr.data-early]="forecasts().session?.level">out {{ at }}</span>
+              <span class="out" [attr.data-early]="forecasts()['session']?.level">out {{ at }}</span>
             } @else {
               <span class="label">{{ g.label }}</span>
             }
@@ -68,23 +81,31 @@ const LEAVE_MS = 160;
         }
       </button>
       @if (open()) {
-        <div class="hmx-pop card" role="dialog" aria-label="Claude plan usage">
+        <div class="hmx-pop card" role="dialog" [attr.aria-label]="shown()!.name + ' plan usage'">
+          <div class="head">
+            <svg class="ic" [attr.data-agent]="shown()!.id" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="shown()!.icon" fill="currentColor" fill-rule="evenodd" /></svg>
+            <span class="title">{{ shown()!.name }}</span>
+            @if (shown()!.plan; as p) {
+              <span class="plan hmx-pop-muted">{{ p }}</span>
+            }
+          </div>
           @for (g of gauges(); track g.key) {
             @let fc = forecasts()[g.key];
+            @let past = g.key === 'week' && shown()!.id === 'claude';
             <div
               class="row"
-              [class.hoverable]="g.key === 'week'"
+              [class.hoverable]="past"
               [attr.data-level]="g.level"
               [attr.data-key]="g.key"
-              [attr.tabindex]="g.key === 'week' ? 0 : null"
-              [attr.role]="g.key === 'week' ? 'button' : null"
-              [attr.aria-label]="g.key === 'week' ? 'Weekly usage history' : null"
-              (pointerenter)="g.key === 'week' && peekOn($event)"
-              (pointerleave)="g.key === 'week' && peekLater()"
-              (focus)="g.key === 'week' && peekOn($event)"
-              (blur)="g.key === 'week' && peek.set(false)"
-              (click)="g.key === 'week' && openHistory()"
-              (keydown.enter)="g.key === 'week' && openHistory()"
+              [attr.tabindex]="past ? 0 : null"
+              [attr.role]="past ? 'button' : null"
+              [attr.aria-label]="past ? 'Weekly usage history' : null"
+              (pointerenter)="past && peekOn($event)"
+              (pointerleave)="past && peekLater()"
+              (focus)="past && peekOn($event)"
+              (blur)="past && peek.set(false)"
+              (click)="past && openHistory()"
+              (keydown.enter)="past && openHistory()"
             >
               <div class="row-head">
                 <span class="title">{{ g.title }}</span>
@@ -107,6 +128,22 @@ const LEAVE_MS = 160;
           @if (peek()) {
             <div class="peek-wrap" [style.top.px]="peekTop()" (pointerenter)="clearPeek()" (pointerleave)="peek.set(false)">
               <hmx-usage-history-peek class="hmx-pop" />
+            </div>
+          }
+          @if (others().length) {
+            <div class="others">
+              <div class="hmx-pop-muted">Other agents</div>
+              @for (o of others(); track o.id) {
+                <div class="other" [attr.data-other]="o.id">
+                  <svg class="ic" [attr.data-agent]="o.id" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="o.icon" fill="currentColor" fill-rule="evenodd" /></svg>
+                  <span class="other-name">{{ o.name }}</span>
+                  <span class="other-use">
+                    @for (g of o.gauges; track g.key; let last = $last) {
+                      <span [class.warn]="g.level === 'warn'" [class.crit]="g.level === 'crit'">{{ g.pct }}% {{ g.label }}</span>{{ last ? '' : ' · ' }}
+                    }
+                  </span>
+                </div>
+              }
             </div>
           }
           @if (footer(); as f) {
@@ -134,6 +171,8 @@ const LEAVE_MS = 160;
     :host(.hidden) { display: none; }
     .pill.stale { opacity: 0.55; }
     .pill.stale:hover, .pill.stale.open { opacity: 0.85; }
+    .ic { flex: none; display: block; color: var(--text-2); }
+    .ic[data-agent='claude'] { color: var(--brand-claude); }
     .gauge { display: flex; align-items: center; gap: 6px; }
     [data-level] { --lvl: var(--text); }
     [data-level='warn'] { --lvl: var(--st-needs-you); }
@@ -157,10 +196,16 @@ const LEAVE_MS = 160;
 
     /* Look: .hmx-pop (styles.css), shared with the model picker. */
     .card {
-      position: absolute; top: calc(100% - 6px); right: 0; width: 248px;
+      position: absolute; top: calc(100% - 6px); right: 0; width: 284px;
       padding: 12px 14px; display: flex; flex-direction: column; gap: 14px;
       white-space: normal; /* the title bar is nowrap; the card's text must wrap */
     }
+    .head, .other { display: flex; align-items: center; gap: 8px; }
+    .plan, .other-use { margin-left: auto; }
+    .others { display: flex; flex-direction: column; gap: 9px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+    .other { color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .other-use .warn { color: var(--st-needs-you); }
+    .other-use .crit { color: var(--danger); }
     .row { display: flex; flex-direction: column; gap: 7px; }
     .row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: calc(12.5px * var(--text-scale, 1)); }
     .title { color: var(--text); font-weight: 500; }
@@ -193,6 +238,10 @@ const LEAVE_MS = 160;
 })
 export class UsageMeterComponent implements OnDestroy {
   readonly usage = input<UsageDto | null>(null);
+  /** The Codex and Grok Build accounts, as far as known. */
+  readonly limits = input<AgentLimitsDto[]>([]);
+  /** Whose tab is open; null is Claude, and any tab without limits of its own to show. */
+  readonly agent = input<HarnessId | null>(null);
   /** Fixed clock (tests); null follows the wall clock. */
   readonly now = input<number | null>(null);
   /** Poll state ("next check in 4m" while backing off). */
@@ -226,6 +275,11 @@ export class UsageMeterComponent implements OnDestroy {
     // The backend may be new: say it again.
     const resync = this.api?.onResync?.(() => void this.api?.setUsageCardOpen(this.open())?.catch(() => {}));
     inject(DestroyRef).onDestroy(() => void resync?.then((un) => un()));
+    // Another tab's agent: an old refusal was not about it.
+    effect(() => {
+      this.agent();
+      untracked(() => this.refreshNote.set(null));
+    });
     // Each new reading moves the forecast; so may a while without one, so look again on opening.
     effect(() => {
       this.usage();
@@ -234,16 +288,32 @@ export class UsageMeterComponent implements OnDestroy {
     });
   }
   private readonly t = computed(() => this.now() ?? this.clock());
-  readonly visible = computed(() => hasUsage(this.usage()));
-  readonly gauges = computed(() => gauges(this.usage(), this.t()));
+  /** Every agent with something to show. */
+  private readonly plans = computed<Plan[]>(() => {
+    const t = this.t();
+    const claude: Plan = { id: 'claude', name: 'Claude', icon: BRAND_ICONS.claude.path, plan: null, gauges: gauges(this.usage(), t) };
+    const rest = this.limits().map((l): Plan => {
+      const h = HARNESSES[l.agent];
+      return { id: l.agent, name: h.label, icon: h.icon, plan: l.plan, gauges: limitGauges(l, t) };
+    });
+    return [claude, ...rest].filter((p) => p.gauges.length);
+  });
+  /** The open tab's. */
+  readonly shown = computed(() => this.plans().find((p) => p.id === (this.agent() ?? 'claude')) ?? null);
+  readonly others = computed(() => this.plans().filter((p) => p !== this.shown()));
+  readonly visible = computed(() => !!this.shown());
+  readonly gauges = computed(() => this.shown()?.gauges ?? []);
+  /** The open tab's Codex or Grok Build reading; null in Claude's. */
+  private readonly limit = computed(() => this.limits().find((l) => l.agent === this.agent()) ?? null);
   private readonly verdicts = signal<UsageHistoryDto | null>(null);
-  readonly forecasts = computed<Record<Gauge['key'], Forecast | null>>(() => {
+  readonly forecasts = computed<Record<string, Forecast | null>>(() => {
+    if (this.agent()) return { session: null, week: null };
     const d = this.stale() ? null : this.verdicts();
-    const used = (key: Gauge['key']) => this.gauges().find((g) => g.key === key)?.pct;
+    const used = (key: string) => this.gauges().find((g) => g.key === key)?.pct;
     return { session: forecast(d?.sessionVerdict, this.t(), used('session')), week: forecast(d?.verdict, this.t(), used('week'), WEEK_WINDOW_MS) };
   });
   /** When the session runs out, if that is before its reset. */
-  readonly sessionOut = computed(() => this.forecasts().session?.out ?? null);
+  readonly sessionOut = computed(() => this.forecasts()['session']?.out ?? null);
   /** The one kept when the title bar is narrow: a session about to run out, else the fuller gauge. */
   readonly topKey = computed(() => {
     if (this.sessionOut()) return 'session';
@@ -251,17 +321,19 @@ export class UsageMeterComponent implements OnDestroy {
     return gs.length ? gs.reduce((m, g) => (g.pct > m.pct ? g : m)).key : null;
   });
   readonly stale = computed(() => {
-    const u = this.usage();
+    const u = this.agent() ? this.limit() : this.usage();
     return !!u && isStale(u, this.t());
   });
   readonly footer = computed(() => {
+    const l = this.limit();
+    if (l) return limitsFooter(l, this.t());
     const u = this.usage();
     return u ? freshnessFooter(u, this.status(), this.t()) : null;
   });
   readonly ariaLabel = computed(() => {
     const parts = this.gauges().map((g) => [g.aria, this.forecasts()[g.key]?.text].filter(Boolean).join(', '));
     const f = this.footer();
-    return `Claude plan usage. ${parts.join('. ')}${f ? `. ${f}` : ''}`;
+    return `${this.shown()?.name} plan usage. ${parts.join('. ')}${f ? `. ${f}` : ''}`;
   });
 
   private loads = 0;
@@ -279,7 +351,8 @@ export class UsageMeterComponent implements OnDestroy {
     this.refreshing.set(true);
     this.refreshNote.set(null);
     try {
-      await this.api.refreshUsage();
+      const l = this.limit();
+      await (l ? this.api.refreshAgentLimits(l.agent) : this.api.refreshUsage());
     } catch (e) {
       this.refreshNote.set(String(e));
     } finally {

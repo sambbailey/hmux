@@ -397,6 +397,15 @@ impl CoreState {
         lock(&self.settings).clone()
     }
 
+    /// Whether any workspace has a chat tab that runs `agent` (`"codex"`, …).
+    pub fn has_acp_agent(&self, agent: &str) -> bool {
+        lock(&self.store)
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.agents)
+            .any(|a| a.acp.as_ref().is_some_and(|i| i.agent == agent))
+    }
+
     /// Trim + validate `new`, save it atomically to `paths.settings`, then
     /// make it current. Invalid input (or a failed save) changes nothing.
     /// Running agents are never touched.

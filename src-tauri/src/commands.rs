@@ -1138,6 +1138,18 @@ pub fn refresh_usage(app: AppHandle) -> CmdResult<()> {
     api::refresh_usage(&TauriHost(app), api::NoArgs {})
 }
 
+/// What the Codex and Grok Build accounts have left, as far as known.
+#[tauri::command]
+pub fn get_agent_limits(app: AppHandle) -> Vec<hmux_runtime::agent_limits::AgentLimitsDto> {
+    api::get_agent_limits(&TauriHost(app), api::NoArgs {}).unwrap_or_default()
+}
+
+/// ↻ Refresh in a Codex or Grok Build tab.
+#[tauri::command]
+pub fn refresh_agent_limits(app: AppHandle, agent: String) -> CmdResult<()> {
+    api::refresh_agent_limits(&TauriHost(app), api::AgentLimitsArgs { agent })
+}
+
 /// The usage card opened/closed; open counts as foreground for polling.
 #[tauri::command]
 pub fn set_usage_card_open(app: AppHandle, open: bool) {

@@ -23,7 +23,7 @@ import { PaneClipboard } from './clipboard';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
-import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentLimitsDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitPaneComponent } from './git/git-pane.component';
@@ -311,6 +311,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }));
   /** Claude plan usage (title-bar meter); null until any was observed. */
   readonly usage = signal<UsageDto | null>(null);
+  /** What the Codex and Grok Build accounts have left. */
+  readonly accountLimits = signal<AgentLimitsDto[]>([]);
   /** Usage poll state for the card's footer. */
   readonly usageStatus = signal<UsageStatusDto | null>(null);
   /** A newer hmux ready to install: shows the title bar's Update pill. */
@@ -397,6 +399,11 @@ export class AppComponent implements OnInit, OnDestroy {
   /** String keys, so status events and refetches (new objects, same ids) don't re-run effects reading them. */
   private readonly workspaceKey = computed(() => this.workspace()?.id ?? null);
   private readonly selectedAgentKey = computed(() => this.selectedAgent()?.id ?? null);
+  /** Whose limits the title-bar meter shows: the open tab's harness, else Claude (null). */
+  protected readonly meterAgent = computed(() => {
+    const a = this.selectedAgent();
+    return a ? (harnessOf(a)?.id ?? null) : null;
+  });
   readonly mac = IS_MAC;
   private readonly paletteActions: PaletteActions = {
     focusAgent: (id) => this.focusAgent(id),
@@ -731,6 +738,10 @@ export class AppComponent implements OnInit, OnDestroy {
         this.settings.set(s);
       }),
       this.api.onUsageChanged((u) => this.usage.set(u)),
+      this.api.onAgentLimits((l) => {
+        this.have.add('agentLimits');
+        this.accountLimits.set(l);
+      }),
       this.api.onUsageStatus((s) => this.usageStatus.set(s)),
       this.api.onUpdateAvailable((u) => this.update.set(u)),
     ]);
@@ -772,6 +783,9 @@ export class AppComponent implements OnInit, OnDestroy {
     // Defaults until (or if never) loaded: a missing settings file is not an error.
     this.readSettings().catch(() => {});
     this.loadOnce('usageStatus', () => this.api.getUsageStatus(), (s) => this.usageStatus.set(s));
+    this.loadOnce('agentLimits', () => this.api.getAgentLimits(), (l) => {
+      if (!this.accountLimits().length) this.accountLimits.set(l);
+    });
     this.loadOnce('update', () => this.api.updateAvailable(), (u) => u && this.update.set(u));
     // An event that raced ahead of this fetch is newer; keep it.
     this.loadOnce('usage', () => this.api.getUsage(), (u) => {

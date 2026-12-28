@@ -177,7 +177,7 @@ pub fn find_cursor_agent(path_env: Option<&OsStr>, home: Option<&Path>) -> Optio
 
 /// An agent's own command line `program` in `cwd`, with a scrubbed environment
 /// plus the login `PATH`.
-pub(super) fn cli_spec(
+pub(crate) fn cli_spec(
     program: PathBuf,
     args: &[&str],
     cwd: &Path,

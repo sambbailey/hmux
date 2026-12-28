@@ -160,6 +160,9 @@ function setup(
     ...over,
     onUpdateAvailable: async (cb: any) => ((handlers['update'] = cb), () => {}),
     onUsageChanged: async (cb: any) => ((handlers['usage'] = cb), () => {}),
+    onAgentLimits: async (cb: any) => ((handlers['limits'] = cb), () => {}),
+    getAgentLimits: async () => [],
+    refreshAgentLimits: async () => {},
     onUsageStatus: async () => () => {},
     getUsageStatus: async () => ({ nextCheckMs: null, backingOff: false }),
     setUsageCardOpen: async () => {},
@@ -1566,6 +1569,18 @@ describe('AppComponent', () => {
       await settle(f);
       expect(setOverlayOpen).toHaveBeenLastCalledWith(true);
       f.destroy();
+    });
+
+    it('the usage meter follows the open tab', async () => {
+      const h = setup({ ...twoAgents, workspaces: twoAgents.workspaces.map((w) => ({ ...w, agents: w.agents.map((a) => (a.id === 'a2' ? { ...a, kind: 'acp' as const, acpAgent: 'codex' as const } : a)) })) }, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [], onAcpConfig: async () => () => {}, onAcpConfigError: async () => () => {}, acpConfig: async () => [], onAcpQueue: async () => () => {}, onAcpNotice: async () => () => {}, acpQueue: async () => [] });
+      const f = await render();
+      h['limits']([{ agent: 'codex', plan: 'Go', windows: [{ minutes: 43_200, pct: 2, resetsAt: null }], observedMs: Date.now() }]);
+      f.componentInstance.focusAgent('a2');
+      f.detectChanges();
+      expect(el(f).querySelector('hmx-usage-meter .label')!.textContent).toBe('Month');
+      f.componentInstance.focusAgent('a1');
+      f.detectChanges();
+      expect(el(f).querySelector('hmx-usage-meter .pill')).toBeNull();
     });
 
     describe('usage history', () => {

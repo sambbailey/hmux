@@ -693,6 +693,20 @@ export interface UsageDto {
   observedMs: number;
   source: UsageSource;
 }
+/** One limit of a Codex or Grok Build account. */
+export interface LimitWindowDto extends UsageWindowDto {
+  /** How long the window is; null when the agent doesn't say. */
+  minutes: number | null;
+}
+/** What a Codex or Grok Build account has left (`get_agent_limits`, `agent-limits-changed`). */
+export interface AgentLimitsDto {
+  agent: 'codex' | 'grok';
+  plan: string | null;
+  /** Shortest first; never empty. */
+  windows: LimitWindowDto[];
+  /** Unix ms when it was observed. */
+  observedMs: number;
+}
 /** One reading on a week's curve. */
 export interface UsagePointDto {
   tMs: number;
@@ -1525,6 +1539,17 @@ export class HmuxApi {
   /** ↻ Refresh. Rejects with "next check in Ns" inside the 30 s floor or while backing off. */
   refreshUsage(): Promise<void> {
     return this.t.call<void>('refresh_usage');
+  }
+  /** What the Codex and Grok Build accounts have left; an agent without limits is not in it. */
+  getAgentLimits(): Promise<AgentLimitsDto[]> {
+    return this.t.call<AgentLimitsDto[]>('get_agent_limits');
+  }
+  onAgentLimits(cb: (e: AgentLimitsDto[]) => void): Promise<Unlisten> {
+    return this.on<AgentLimitsDto[]>('agent-limits-changed', cb);
+  }
+  /** ↻ Refresh in a Codex or Grok Build tab; rejects like `refreshUsage`. */
+  refreshAgentLimits(agent: AgentLimitsDto['agent']): Promise<void> {
+    return this.t.call<void>('refresh_agent_limits', { agent });
   }
   /** The usage card opened/closed; open counts as foreground for polling. */
   setUsageCardOpen(open: boolean): Promise<void> {

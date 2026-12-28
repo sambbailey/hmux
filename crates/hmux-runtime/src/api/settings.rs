@@ -2,6 +2,7 @@
 
 use serde::Deserialize;
 
+use crate::agent_limits::AgentLimitsDto;
 use crate::app_state::now_ms;
 use crate::dto::{SettingsDto, UsageDto};
 use crate::hooks_setup::{self, HooksStatus};
@@ -40,6 +41,21 @@ pub fn get_usage_status<H: Host>(host: &H, _: NoArgs) -> Result<UsageStatusDto, 
 /// the 30 s floor or during backoff.
 pub fn refresh_usage<H: Host>(host: &H, _: NoArgs) -> Result<(), String> {
     host.poller().request_refresh(now_ms())
+}
+
+/// What the Codex and Grok Build accounts have left, as far as known.
+pub fn get_agent_limits<H: Host>(host: &H, _: NoArgs) -> Result<Vec<AgentLimitsDto>, String> {
+    Ok(host.poller().limits.current())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AgentLimitsArgs {
+    pub agent: String,
+}
+
+/// ↻ Refresh in a Codex or Grok Build tab.
+pub fn refresh_agent_limits<H: Host>(host: &H, a: AgentLimitsArgs) -> Result<(), String> {
+    host.poller().limits.request_refresh(&a.agent, now_ms())
 }
 
 #[derive(Debug, Deserialize)]

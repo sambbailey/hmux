@@ -1,8 +1,9 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
 import { vi } from 'vitest';
-import { HmuxApi, type UsageDto, type UsageStatusDto, type UsageVerdictDto } from './api.service';
-import { forecast } from './usage';
+import { HmuxApi, type AgentLimitsDto, type UsageDto, type UsageStatusDto, type UsageVerdictDto } from './api.service';
+import type { HarnessId } from './harness';
+import { forecast, limitGauges } from './usage';
 import { UsageMeterComponent } from './usage-meter.component';
 
 const NOW = new Date(2026, 10, 28, 20, 38).getTime();
@@ -20,10 +21,12 @@ const sample = (over: Partial<UsageDto> = {}): UsageDto => ({
 
 @Component({
   imports: [UsageMeterComponent],
-  template: `<hmx-usage-meter [usage]="usage()" [status]="status()" [now]="now" (history)="history = history + 1" /><button class="outside">x</button>`,
+  template: `<hmx-usage-meter [usage]="usage()" [limits]="limits()" [agent]="agent()" [status]="status()" [now]="now" (history)="history = history + 1" /><button class="outside">x</button>`,
 })
 class Host {
   usage = signal<UsageDto | null>(sample());
+  limits = signal<AgentLimitsDto[]>([]);
+  agent = signal<HarnessId | null>(null);
   status = signal<UsageStatusDto | null>(null);
   now = NOW;
   history = 0;
@@ -32,6 +35,7 @@ class Host {
 async function setup(u: UsageDto | null = sample(), apiOver: Record<string, unknown> = {}) {
   const api = {
     refreshUsage: vi.fn(async () => {}),
+    refreshAgentLimits: vi.fn(async () => {}),
     setUsageCardOpen: vi.fn(async () => {}),
     ...apiOver,
   };
@@ -340,5 +344,68 @@ describe('UsageMeterComponent', () => {
     // The footer is a flex row in a fixed-width card: without these the text overflows it.
     expect(st.minWidth).toBe('0px');
     expect(st.overflowWrap).toBe('anywhere');
+  });
+});
+
+describe('UsageMeterComponent follows the open tab', () => {
+  const DAY = 24 * HOUR;
+  const codex: AgentLimitsDto = { agent: 'codex', plan: 'Go', windows: [{ minutes: 43_200, pct: 2, resetsAt: sec(NOW + 30 * DAY) }], observedMs: NOW - 3 * MIN };
+  const grok: AgentLimitsDto = { agent: 'grok', plan: 'Premium', windows: [{ minutes: 10_080, pct: 92.6, resetsAt: sec(NOW + 2 * DAY) }], observedMs: NOW };
+  const open = async (agent: HarnessId | null, limits = [codex, grok], u: UsageDto | null = sample()) => {
+    const t = await setup(u);
+    t.f.componentInstance.limits.set(limits);
+    t.f.componentInstance.agent.set(agent);
+    await t.settle();
+    t.pill()?.click();
+    await t.settle();
+    return t;
+  };
+  const text = (e: Element | null) => e?.textContent?.replace(/\s+/g, ' ').trim();
+  const others = (t: Awaited<ReturnType<typeof setup>>) => [...t.card()!.querySelectorAll('.other')].map(text);
+
+  it('a Codex tab shows the Codex account, with the others under it', async () => {
+    const t = await open('codex');
+    expect(text(t.pill())).toBe('2%Month');
+    expect(t.pill()!.getAttribute('aria-label')).toContain('Codex plan usage. Month · 30-day window: 2% used, resets 28 Dec');
+    expect(text(t.card()!.querySelector('.head'))).toBe('CodexGo');
+    expect(others(t)).toEqual(['Claude26% Session · 71% Week', 'Grok Build93% Week']);
+    expect(text(t.card()!.querySelector('.fresh'))).toBe('Updated 3m ago');
+  });
+
+  it('a Claude tab keeps its own, and lists only agents that report limits', async () => {
+    const t = await open(null, [grok]);
+    expect(text(t.pill())).toBe('26%Session71%Week');
+    expect(others(t)).toEqual(['Grok Build93% Week']);
+    expect(t.card()!.querySelector('.other-use .crit')).toBeTruthy();
+  });
+
+  it("another agent's week has no Claude history or forecast", async () => {
+    const t = await open('grok');
+    const week = t.card()!.querySelector<HTMLElement>('.row[data-key="week"]')!;
+    expect(week.getAttribute('role')).toBeNull();
+    week.click();
+    expect(t.f.componentInstance.history).toBe(0);
+    expect(week.querySelector('.forecast')).toBeNull();
+  });
+
+  it('is hidden in a tab whose agent reports nothing, and works without Claude usage', async () => {
+    expect((await open('cursor')).pill()).toBeNull();
+    TestBed.resetTestingModule();
+    expect((await open('codex', [grok])).pill()).toBeNull();
+    TestBed.resetTestingModule();
+    expect(text((await open('grok', [grok], null)).pill())).toBe('93%Week');
+  });
+
+  it('refresh asks the open agent', async () => {
+    const t = await open('grok');
+    t.card()!.querySelector<HTMLButtonElement>('.refresh')!.click();
+    await t.settle();
+    expect(t.api.refreshAgentLimits).toHaveBeenCalledWith('grok');
+    expect(t.api.refreshUsage).not.toHaveBeenCalled();
+  });
+
+  it('names windows by their length', () => {
+    const label = (minutes: number | null) => limitGauges({ ...codex, windows: [{ minutes, pct: 1, resetsAt: null }] }, NOW)[0].label;
+    expect([300, 1440, 4320, 10_080, 43_200, null].map(label)).toEqual(['Session', 'Day', '3 days', 'Week', 'Month', 'Limit']);
   });
 });

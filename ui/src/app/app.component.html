@@ -62,7 +62,7 @@
         }
       }
       @if (settings().usageMeter) {
-        <hmx-usage-meter [usage]="usage()" [status]="usageStatus()" (history)="openUsageHistory()" />
+        <hmx-usage-meter [usage]="usage()" [limits]="accountLimits()" [agent]="meterAgent()" [status]="usageStatus()" (history)="openUsageHistory()" />
       }
       <button
         type="button"

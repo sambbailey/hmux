@@ -17,6 +17,7 @@ use hmux_core::usage_probe::{run_probe_logged, ProbeConfig, ProbeOutcome};
 use serde::Serialize;
 
 use crate::account_watch::{self, AccountWatch};
+use crate::agent_limits::{self, AgentLimits};
 use crate::api::misc::account_seen;
 use crate::app_state::{lock, now_ms, CoreState};
 use crate::eventlog;
@@ -49,6 +50,8 @@ pub struct Poller {
     st: Mutex<PollerState>,
     /// Claude Desktop's `plan-usage-history.json`, the fallback when a probe fails.
     desktop_path: Option<PathBuf>,
+    /// The Codex and Grok Build accounts.
+    pub limits: AgentLimits,
 }
 
 /// One probe: given the probe start time (ms, stamped as `observed_ms`).
@@ -60,6 +63,7 @@ impl Poller {
             core,
             st: Mutex::new(PollerState::default()),
             desktop_path: None,
+            limits: AgentLimits::default(),
         }
     }
 
@@ -217,8 +221,28 @@ impl Poller {
     }
 }
 
-/// Spawn the polling thread: one policy step per second.
+/// Ask Codex and Grok Build what their accounts have left, on a thread of its
+/// own: a slow answer must not hold up Claude's.
+fn start_agent_limits<H: Host>(app: H, poller: Arc<Poller>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let core = &poller.core;
+        if !core.settings().usage_meter {
+            continue;
+        }
+        let card_open = poller.card_open();
+        let active = lock(&core.view).app_active;
+        let wanted = |agent: &str| card_open || active && core.has_acp_agent(agent);
+        let sink = &mut AppSink(app.clone());
+        poller
+            .limits
+            .tick(now_ms(), wanted, &agent_limits::probe, sink);
+    });
+}
+
+/// Spawn the polling threads: one policy step per second.
 pub fn start<H: Host>(app: H, poller: Arc<Poller>) {
+    start_agent_limits(app.clone(), poller.clone());
     let data_dir = app.state().paths.data_dir.clone();
     let core = app.state().core.clone();
     let mut accounts = account_watch::default_config().map(|c| AccountWatch::new(c, &data_dir));

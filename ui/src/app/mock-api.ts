@@ -76,6 +76,7 @@ import type {
   LastCommitDto,
   UndoDto,
   GraphDto,
+  AgentLimitsDto,
   UsageDto,
   UsageHistoryDto,
   UsageWeekDto,
@@ -413,6 +414,17 @@ export function mockUsage(kind: MockUsage, now = Date.now()): UsageDto | null {
     observedMs: kind === 'stale' ? now - 7 * 60 * 60_000 : now - 40_000,
     source: 'claude_code',
   };
+}
+
+/** Sample Codex and Grok Build limits: a month, and a week that resets in two days. */
+export function mockAgentLimits(kind: MockUsage, now = Date.now()): AgentLimitsDto[] {
+  if (kind === 'none') return [];
+  const at = (days: number) => Math.floor(now / 1000) + days * 86_400;
+  const observedMs = kind === 'stale' ? now - 7 * 60 * 60_000 : now - 40_000;
+  return [
+    { agent: 'codex', plan: 'Go', windows: [{ minutes: 43_200, pct: 2, resetsAt: at(30) }], observedMs },
+    { agent: 'grok', plan: 'Premium', windows: [{ minutes: 10_080, pct: kind === 'hot' ? 93 : 16.8, resetsAt: at(2) }], observedMs },
+  ];
 }
 
 const DAY = 86_400_000;
@@ -1700,6 +1712,13 @@ export class MockHmuxApi implements Api {
     return this.on('usage-changed', cb);
   }
   async refreshUsage(): Promise<void> {}
+  async getAgentLimits(): Promise<AgentLimitsDto[]> {
+    return mockAgentLimits(this.usageKind);
+  }
+  onAgentLimits(cb: (e: AgentLimitsDto[]) => void): Promise<Unlisten> {
+    return this.on('agent-limits-changed', cb);
+  }
+  async refreshAgentLimits(_agent: AgentLimitsDto['agent']): Promise<void> {}
   async setUsageCardOpen(_open: boolean): Promise<void> {}
   async getContextWindows(): Promise<Record<string, number>> {
     return { 'claude-opus-5-5': 400_000 };
