@@ -172,7 +172,7 @@ fn the_agent_on_screen_raises_no_banner_and_no_sound() {
 - [ ] **Step 7: Implement the UI side.** `onResync` calls `setOverlayOpen` with the current value, then `repeatPaneFocus`, then `refetch`.
 - [ ] **Step 8: Run** the Step 4 commands, then `cargo test --workspace`, `cargo test -p hmux-daemon --features qa` and `cargo clippy -p hmux --features qa --all-targets -- -D warnings`. Expected: PASS.
 - [ ] **Step 9: Update** "Known gaps" in the proof doc: remove window focus, the green dot and in-app sounds; keep dark mode. Commit `fix(qa): the server knows which agent is on screen`
-- [ ] **Step 10 (owner): Try it in hmux QA.** Build and install, run `scripts/qa-server.sh restart` once so the new server runs, then check:
+- [x] **Step 10 (owner): Try it in hmux QA.** Build and install, run `scripts/qa-server.sh restart` once so the new server runs, then check:
   1. An agent finishes in another tab: green dot, in-app toast with sound. Opening its tab clears the dot.
   2. An agent finishes, or asks for permission, in the tab on screen: no banner, no sound.
   3. The same with another app in front: a banner.

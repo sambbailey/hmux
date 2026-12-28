@@ -201,7 +201,7 @@ These are planned for stage 2. They are not failures.
 | 2 | 2026-12-27 23:02Z | 27.0 | 526ca5f | server 29679, tmux 29733 | same | PASS (smapp). No sign-in |
 | 3 | 2026-12-27 23:03-23:07Z | 27.0 | 526ca5f | server 29679, build one, `sleep` running | server 33335, build two, same tmux, agent and `sleep` | PASS (smapp). Server away for about 1 s, turn finished |
 | 4 | | | | | | Not run yet |
-| 5 | 2026-12-27 23:09Z | 27.0 | 526ca5f | | | PASS. The finished dot stayed green, see known gaps |
+| 5 | 2026-12-27 23:09Z | 27.0 | 526ca5f | | | PASS. The finished dot stayed green, fixed in 7f68ee5 |
 | 6 | 2026-12-27 23:10Z | 27.0 | 526ca5f | | | PARTIAL. Banners arrive after about 10 s. Not tested: 10 minutes hidden, a permission ask, the Dock badge |
 | a | 2026-12-27 23:13Z | 27.0 | 526ca5f | server 39649 | server 39649 | PASS |
 | b | 2026-12-27 23:13Z | 27.0 | 526ca5f | server 39649 | no server | FAIL. macOS said Enabled with no job in launchd. Fixed in 0671db2 |
@@ -211,6 +211,7 @@ These are planned for stage 2. They are not failures.
 | e | 2026-12-27 23:12Z | 27.0 | 526ca5f | | server up at once | The message was not seen, so not shown to clear |
 | f | 2026-12-27 23:18Z | 27.0 | 0671db2 | server off, 3 agents still running | server 47072, same agents | PASS (smapp). "Could not load workspaces: hmux QA is switched off in System Settings > Login Items", on the first-run screen. Switched on again, the server came up by itself. Not noted: whether the open window recovered. Not run with plist |
 | g | 2026-12-27 23:12Z | 27.0 | 526ca5f | server 33335 | server 39245, same agents | PASS. Back in 0.5 s |
+| focus | 2026-12-28 10:40Z | 27.0 | 7f68ee5 | server 7780, build focus | server 8268, same tmux and agents | PASS (smapp). The owner reports the sound, notification and green dot fixed, also after a server restart. Permission ask on screen: not noted |
 
 Login Items name: "hmux QA" with its own icon (smapp). With plist the owner saw
 nothing new.
