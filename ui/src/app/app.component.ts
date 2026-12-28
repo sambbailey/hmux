@@ -633,7 +633,6 @@ export class AppComponent implements OnInit, OnDestroy {
     // Capture phase: runs before xterm's textarea handlers see the key.
     window.addEventListener('keydown', this.onKeydown, true);
     void this.remotes.init();
-    void this.claudeModels.refresh();
     const subs = await Promise.all([
       this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
@@ -703,6 +702,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** The first load, besides the state; again on a resync, for a server that came up late. */
   private loadRest(): void {
+    void this.claudeModels.refresh();
     this.loadOnce('version', () => this.api.appVersion(), (v) => this.version.set(v));
     this.loadOnce('flavor', () => this.api.appFlavor(), (f) => {
       this.flavorTag.set(

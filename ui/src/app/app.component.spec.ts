@@ -13,7 +13,7 @@ import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
 import { TabDrag } from './tab-drag';
-import { MODELS, ModelChoice } from './model';
+import { MODELS, ModelChoice, modelByValue } from './model';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
 import { TicketPageComponent } from './board/ticket-page.component';
@@ -4024,6 +4024,17 @@ describe('AppComponent', () => {
       expect(c.usage()).toEqual({ observedMs: 1 });
       expect(c.usageStatus()).toEqual({ nextCheckMs: 5, backingOff: false });
       expect(c.update()).toEqual({ version: '9.9.9' });
+    });
+
+    it('a_resync_asks_for_the_model_list_once', async () => {
+      const claudeModels = vi.fn(async () => [{ value: 'haiku', name: 'Haiku 5.5' }]).mockImplementationOnce(down);
+      const h = setup(three, { claudeModels });
+      const f = await render();
+      expect(modelByValue('haiku')?.label).not.toBe('Haiku 5.5');
+      h['resync']({});
+      await settle(f);
+      expect(claudeModels).toHaveBeenCalledTimes(2);
+      expect(modelByValue('haiku')?.label).toBe('Haiku 5.5');
     });
 
     it('a_resync_reads_settings_again_and_nothing_else_already_loaded', async () => {
