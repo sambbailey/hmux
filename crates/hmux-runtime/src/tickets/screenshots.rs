@@ -42,6 +42,15 @@ pub(super) fn safe_component(s: &str) -> String {
     }
 }
 
+/// Refuse more screenshots than one ticket may carry.
+pub fn check_count(n: usize) -> Result<()> {
+    ensure!(
+        n <= MAX_SCREENSHOTS,
+        "a ticket can have at most {MAX_SCREENSHOTS} screenshots"
+    );
+    Ok(())
+}
+
 /// Check `sources` (absolute image paths) and copy them under `root` in a new
 /// directory of their own. Returns the stored paths, in order. Nothing is
 /// left behind on error.
@@ -49,10 +58,7 @@ pub fn store(root: &Path, project: &str, stamp: u64, sources: &[String]) -> Resu
     if sources.is_empty() {
         return Ok(Vec::new());
     }
-    ensure!(
-        sources.len() <= MAX_SCREENSHOTS,
-        "a ticket can have at most {MAX_SCREENSHOTS} screenshots"
-    );
+    check_count(sources.len())?;
     let mut picked = Vec::with_capacity(sources.len());
     for s in sources {
         let p = Path::new(s);
@@ -96,6 +102,17 @@ pub fn store(root: &Path, project: &str, stamp: u64, sources: &[String]) -> Resu
         let _ = std::fs::remove_dir_all(&dir);
     }
     copied
+}
+
+/// Delete single stored screenshots, and a folder once it is empty.
+pub fn remove_files(root: &Path, stored: &[String]) {
+    for p in stored.iter().map(Path::new).filter(|p| p.starts_with(root)) {
+        let _ = std::fs::remove_file(p);
+        if let Some(dir) = p.parent().filter(|d| *d != root) {
+            // Fails, as it should, while the folder still holds others.
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
 }
 
 /// Delete stored screenshots (their folder, when it lies under `root`).

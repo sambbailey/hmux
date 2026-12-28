@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::config::{self, PermissionMode, SaveError};
 use super::confirm::{ConfirmAction, ConfirmRequest};
 use super::db::Db;
-use super::engine::{snapshot, StartOutcome, TicketEngine};
+use super::engine::{parent_ready, snapshot, StartOutcome, TicketEngine};
 use super::git::{self, FileChange};
 use super::machine::{block_kind, Input, BLOCK_ASK};
 use super::screenshots;
@@ -305,6 +305,21 @@ fn is_naming(t: &Ticket, naming_title: Option<&str>, planner_edited: bool) -> bo
         && !planner_edited
         && t.state == TicketState::Backlog
         && t.plan_approved_ms.is_none()
+}
+
+/// The ticket's title is a stopgap its planner should replace, not the owner's.
+pub(super) fn title_is_stopgap(eng: &TicketEngine, project: &str, t: &Ticket) -> Result<bool> {
+    let events = eng.with_db(|db| db.events(project, t.id))?;
+    Ok(naming_from(t, &events))
+}
+
+fn naming_from(t: &Ticket, events: &[super::EventRow]) -> bool {
+    let title = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "naming")
+        .and_then(|e| e.payload["title"].as_str());
+    is_naming(t, title, events.iter().any(|e| e.kind == "plan_edit"))
 }
 
 /// Record that the ticket's current title is a stopgap to be replaced.
@@ -649,6 +664,10 @@ pub fn ticket_create(
     Ok(dto)
 }
 
+/// The event of an owner taking a ticket out of the queue. It holds a
+/// chat-created ticket too, which auto mode would otherwise release.
+pub(super) const PARKED_EVENT: &str = "parked";
+
 /// Edit a ticket's text. Only Backlog tickets are editable: once an agent has
 /// the ticket, its prompt is fixed.
 pub fn ticket_update(
@@ -659,18 +678,85 @@ pub fn ticket_update(
     description: Option<String>,
     acceptance: Option<String>,
 ) -> Result<()> {
+    ticket_edit(eng, project, id, title, description, acceptance, None)
+}
+
+/// Replace a Backlog ticket's screenshots. `paths` mixes ones the ticket
+/// already has (kept as they are) and newly picked files (copied in); stored
+/// files left out of it are deleted.
+pub fn ticket_set_screenshots(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    paths: &[String],
+) -> Result<()> {
+    ticket_edit(eng, project, id, None, None, None, Some(paths))
+}
+
+/// `ticket_update` and `ticket_set_screenshots` as one change: all or nothing.
+pub fn ticket_edit(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    title: Option<String>,
+    description: Option<String>,
+    acceptance: Option<String>,
+    shots: Option<&[String]>,
+) -> Result<()> {
     if title.as_deref().is_some_and(|t| t.trim().is_empty()) {
         bail!("a ticket needs a title");
     }
+    let root = eng.host().screenshots_root();
     let now = eng.host().now_ms();
+    let editable = |t: &Ticket| {
+        if t.state != TicketState::Backlog {
+            bail!(
+                "{} is {}; only backlog tickets can be edited",
+                t.label(),
+                t.state.as_str()
+            );
+        }
+        Ok(())
+    };
+    // New files are copied before the database lock and undone if it refuses.
+    let mut added = Vec::new();
+    let mut next = None;
+    if let Some(paths) = shots {
+        let t = eng
+            .with_db(|db| db.ticket(project, id))?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        editable(&t)?;
+        screenshots::check_count(paths.len())?;
+        let is_new = |p: &&String| !t.screenshots.contains(p);
+        let new: Vec<String> = paths.iter().filter(is_new).cloned().collect();
+        added = screenshots::store(&root, project, now, &new)?;
+        let mut copies = added.iter();
+        next = Some(
+            paths
+                .iter()
+                .map(|p| {
+                    if is_new(&p) {
+                        copies.next().unwrap_or(p).clone()
+                    } else {
+                        p.clone()
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    let mut dropped = Vec::new();
     eng.with_db(|db| {
         db.transition(project, id, |t| {
-            if t.state != TicketState::Backlog {
-                bail!(
-                    "{} is {}; only backlog tickets can be edited",
-                    t.label(),
-                    t.state.as_str()
-                );
+            editable(t)?;
+            if let Some(next) = next {
+                if next
+                    .iter()
+                    .any(|p| !added.contains(p) && !t.screenshots.contains(p))
+                {
+                    bail!("{}'s screenshots changed meanwhile; try again", t.label());
+                }
+                dropped = std::mem::replace(&mut t.screenshots, next);
+                dropped.retain(|p| !t.screenshots.contains(p));
             }
             if let Some(v) = title {
                 t.title = v.trim().to_string();
@@ -684,7 +770,9 @@ pub fn ticket_update(
             t.updated_ms = now;
             Ok(vec![("edited".to_string(), json!({}))])
         })
-    })?;
+    })
+    .inspect_err(|_| screenshots::remove(&root, &added))?;
+    screenshots::remove_files(&root, &dropped);
     eng.after(project);
     Ok(())
 }
@@ -712,6 +800,36 @@ pub fn ticket_ready(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
             t.proposed = false;
             t.updated_ms = now;
             Ok(vec![("marked_ready".to_string(), json!({}))])
+        })
+    })?;
+    eng.after(project);
+    Ok(())
+}
+
+/// Take a queued ticket out of the queue: it waits in Backlog until marked
+/// ready or started by hand. A parked ticket stays parked.
+pub fn ticket_park(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    let now = eng.host().now_ms();
+    eng.with_db(|db| {
+        // A sub-task can't start before its epic does, and parked it would not
+        // start with it either.
+        let held_by_epic = match db.ticket(project, id)?.and_then(|t| t.parent_id) {
+            Some(epic) => !parent_ready(db, project, epic)?,
+            None => false,
+        };
+        db.transition(project, id, |t| {
+            if t.state != TicketState::Backlog || super::machine::busy(t) {
+                bail!("{} has already started", t.label());
+            }
+            if t.plan_approved_ms.is_some() {
+                bail!("{}'s plan is approved; it starts when it can", t.label());
+            }
+            if t.proposed || held_by_epic {
+                return Ok(vec![]);
+            }
+            t.proposed = true;
+            t.updated_ms = now;
+            Ok(vec![(PARKED_EVENT.to_string(), json!({}))])
         })
     })?;
     eng.after(project);
@@ -1106,13 +1224,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
     ticket.mock_path = existing_mock(eng, project, id).map(|p| p.to_string_lossy().into_owned());
     let edited = d.events.iter().any(|e| e.kind == "plan_edit");
     ticket.plan_stage = plan_stage(&d.ticket, edited).to_string();
-    let naming_title = d
-        .events
-        .iter()
-        .rev()
-        .find(|e| e.kind == "naming")
-        .and_then(|e| e.payload["title"].as_str());
-    ticket.naming = is_naming(&d.ticket, naming_title, edited);
+    ticket.naming = naming_from(&d.ticket, &d.events);
     if d.ticket.starts_after.is_some() {
         let all = eng.with_db(|db| db.tickets(project))?;
         ticket.waiting = is_waiting(&d.ticket, &all);

@@ -308,7 +308,7 @@
       <hmx-git-commit-view [workspaceId]="workspace()!.id" [commit]="pc" (closed)="paneCommit.set(null)" />
     }
     @if (ticketTabOpen() !== null && workspace(); as tw) {
-      @for (k of [tw.id + ':' + ticketTabOpen()]; track k) {
+      @for (k of [ticketTabKey(ticketTabOpen()!)]; track k) {
         <hmx-ticket-page [workspaceId]="tw.id" [ticketId]="ticketTabOpen()!" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (closed)="closeTicketTab(ticketTabOpen()!)" />
       }
     }
@@ -359,11 +359,9 @@
   }
   </div>
   @if (paletteOpen()) {
-    <hmx-command-palette [items]="paletteItems()" [capture]="paletteCapture()" (close)="closePalette()">
+    <hmx-command-palette [items]="paletteItems()" [capture]="paletteCapture()" [ticketRows]="paletteTicketRows()" (close)="closePalette()">
       @if (paletteCapture() && addingCommand() && workspace(); as w) {
         <hmx-add-command [workspaceId]="w.id" [projectName]="w.name" (close)="closePalette()" />
-      } @else if (paletteCapture() && workspace(); as w) {
-        <hmx-new-ticket [workspaceId]="w.id" [workspaceName]="w.name" (closed)="closePalette()" (created)="ticketCreated($event.id, $event.plan)" />
       }
     </hmx-command-palette>
   }
@@ -638,13 +636,14 @@
             }
           </ng-template>
           <ng-template #ticketTabsTpl>
-            @for (tid of ticketTabIds(); track tid) {
-              <div class="tab ticket-tab" role="presentation" [attr.data-ticket]="tid" [class.selected]="ticketTabOpen() === tid && !settingsOpen()" [attr.title]="onRail() ? null : 'T-' + tid + ' ' + ticketTitle(tid)" (pointerover)="hoverTab($event, tid)" (pointerleave)="hovered.set(null)" (pointerdown)="hovered.set(null)" (focusin)="focusTab($event, tid)" (focusout)="hovered.set(null)" (click)="showTicketTab(tid)" (auxclick)="$event.button === 1 && closeTicketTab(tid)">
+            @for (row of ticketTabRows(); track row.key) {
+              @let tid = row.id;
+              <div class="tab ticket-tab" role="presentation" [attr.data-ticket]="tid" [class.selected]="ticketTabOpen() === tid && !settingsOpen()" [attr.title]="onRail() ? null : ticketTabName(tid)" (pointerover)="hoverTab($event, tid)" (pointerleave)="hovered.set(null)" (pointerdown)="hovered.set(null)" (focusin)="focusTab($event, tid)" (focusout)="hovered.set(null)" (click)="showTicketTab(tid)" (auxclick)="$event.button === 1 && closeTicketTab(tid)">
                 <hmx-ticket-tab-icon [ticket]="ticketOf(tid)" [planner]="plannerFor(tid)" />
                 <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="ticketTabOpen() === tid">
-                  <span class="tid mono">T-{{ tid }}</span><span class="name">{{ ticketTitle(tid) }}</span>
+                  @if (tid === newTicketId) { <span class="name">New ticket</span> } @else { <span class="tid mono">T-{{ tid }}</span><span class="name">{{ ticketTitle(tid) }}</span> }
                 </button>
-                <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close T-' + tid" title="Close tab" (click)="$event.stopPropagation(); closeTicketTab(tid)">
+                <button type="button" class="close" tabindex="-1" [attr.aria-label]="tid === newTicketId ? 'Close new ticket' : 'Close T-' + tid" title="Close tab" (click)="$event.stopPropagation(); closeTicketTab(tid)">
                   <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
                 </button>
               </div>

@@ -2,6 +2,8 @@
 
 Status: approved by owner 2026-12-21. Replaces the "Where the chat lives" call in `2026-12-09-plan-first-tickets-design.md`. Mock: `docs/design/planning-tab-mock.html` (layout 2C, icon A, write-it-yourself M1).
 
+Superseded 2026-12-28 by `2026-12-28-one-page-ticket-design.md` for layout 2C, the ⌘K New ticket box and write-it-yourself M1. The planning tab icon and one-tab-per-ticket parts still stand.
+
 Amended 2026-12-21 (owner): every board card opens in a tab and the quick-look modal is removed; writing a ticket yourself is M1; agent-made drafts open the same way.
 
 ## Intent

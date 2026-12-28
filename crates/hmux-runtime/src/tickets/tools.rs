@@ -1329,7 +1329,8 @@ impl TicketTools for TicketEngine {
     fn plan_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
         use super::plan::{
             plan_add_step, plan_add_subtask, plan_remove_step, plan_save_design, plan_save_mock,
-            plan_save_steps, plan_ticket_update, plan_update_step, StepInput, StepPatch,
+            plan_save_steps, plan_ticket_edit, plan_update_step, StepInput, StepPatch, TicketText,
+            Unread,
         };
         // The ticket always comes from the store: any id in `args` is ignored.
         let (project, id) = match self.with_db(|db| db.plan_by_agent(agent_id)) {
@@ -1348,8 +1349,16 @@ impl TicketTools for TicketEngine {
                 let kids = self
                     .with_db(|db| db.children(&project, id))
                     .unwrap_or_default();
+                let named = super::commands::title_is_stopgap(self, &project, &t)
+                    .map_err(|e| e.to_string())?;
+                lock(&self.inner.plan_seen).insert((project.clone(), id), TicketText::of(&t));
+                let whose = if named {
+                    "stopgap, replace it"
+                } else {
+                    "the owner's, keep it unless they ask"
+                };
                 let mut out = format!(
-                    "{} ({}): {}\n\nDescription:\n{}\n\nAcceptance criteria:\n{}\n",
+                    "{} ({}): {}\nTitle: {whose}\n\nDescription:\n{}\n\nAcceptance criteria:\n{}\n",
                     t.label(),
                     t.state.as_str(),
                     t.title,
@@ -1388,16 +1397,45 @@ impl TicketTools for TicketEngine {
                 }
                 Ok(out)
             }
-            "plan_ticket_update" => plan_ticket_update(
-                self,
-                &project,
-                id,
-                s("title"),
-                s("description"),
-                s("acceptance"),
-            )
-            .map(|ev| format!("Updated T-{id}.{}", undo(ev)))
-            .map_err(|e| e.to_string()),
+            "plan_ticket_update" => {
+                let key = (project.clone(), id);
+                let seen = lock(&self.inner.plan_seen).get(&key).cloned();
+                let (title, description, acceptance) =
+                    (s("title"), s("description"), s("acceptance"));
+                let edit = plan_ticket_edit(
+                    self,
+                    &project,
+                    id,
+                    seen.as_ref(),
+                    title.clone(),
+                    description.clone(),
+                    acceptance.clone(),
+                );
+                match edit {
+                    Ok(ev) => {
+                        // Only what it wrote: the other fields may hold words it has not read.
+                        if let Some(seen) = lock(&self.inner.plan_seen).get_mut(&key) {
+                            if let Some(v) = title {
+                                seen.title = v.trim().to_string();
+                            }
+                            if let Some(v) = description {
+                                seen.description = v;
+                            }
+                            if let Some(v) = acceptance {
+                                seen.acceptance = v;
+                            }
+                        }
+                        Ok(format!("Updated T-{id}.{}", undo(ev)))
+                    }
+                    Err(e) => {
+                        // The refusal shows it the text, so it has read it now.
+                        if let Some(u) = e.downcast_ref::<Unread>() {
+                            lock(&self.inner.plan_seen).insert(key, u.now.clone());
+                        }
+                        Err(e.to_string())
+                    }
+                }
+            }
             "plan_add_subtask" => plan_add_subtask(
                 self,
                 &project,

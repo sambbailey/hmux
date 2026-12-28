@@ -15,14 +15,14 @@ import { AgentIconComponent } from './agent-icon.component';
 import { BRAND_ICONS } from './brand-icons';
 import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
 import { SimIconComponent } from './sim/sim-icon.component';
-import { filterPalette, PaletteItem } from './palette';
+import { filterPalette, PaletteItem, withTicketRows } from './palette';
 
 /** A palette row; agents carry their DTO for the kind icon, projects their tile. */
 export interface PaletteEntry extends PaletteItem {
   agent?: AgentDto;
   tile?: { initials: string; colour: string };
   /** Leading glyph for actions. */
-  icon?: 'plus' | 'terminal' | 'command' | 'claude' | 'gear' | 'folder' | 'home' | 'phone' | 'tablet';
+  icon?: 'plus' | 'ticket' | 'terminal' | 'command' | 'claude' | 'gear' | 'folder' | 'home' | 'phone' | 'tablet';
   /** `needs`: a needs-you tab; its hint (the reason) is in the needs-you colour. */
   tone?: 'needs';
 }
@@ -34,7 +34,7 @@ export interface PaletteEntry extends PaletteItem {
   imports: [AgentIconComponent, SimIconComponent],
   template: `
     <div class="backdrop hmx-cmd-backdrop" (pointerdown)="onBackdrop($event)">
-      <div class="dialog hmx-cmd" [class.capture]="capture()" role="dialog" aria-modal="true" [attr.aria-label]="capture() ? 'New ticket' : 'Command palette'">
+      <div class="dialog hmx-cmd" [class.capture]="capture()" role="dialog" aria-modal="true" [attr.aria-label]="capture() ? 'Add command' : 'Command palette'">
         @if (capture()) {
           <ng-content />
         } @else {
@@ -48,7 +48,7 @@ export interface PaletteEntry extends PaletteItem {
             aria-controls="cp-list"
             aria-autocomplete="list"
             [attr.aria-activedescendant]="results().length ? 'cp-opt-' + active() : null"
-            placeholder="Switch agent or workspace, or run a command…"
+            [placeholder]="ticketRows() ? 'Switch agent, run a command, or type a ticket…' : 'Switch agent or workspace, or run a command…'"
             spellcheck="false"
             autocomplete="off"
             [value]="query()"
@@ -93,6 +93,9 @@ export interface PaletteEntry extends PaletteItem {
                     @case ('command') {
                       <svg class="ic-command" width="14" height="14" viewBox="0 0 16 16"><path [attr.d]="commandPath" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/></svg>
                     }
+                    @case ('ticket') {
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7h6M5 10h3.5"/></svg>
+                    }
                     @case ('gear') {
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
                     }
@@ -126,7 +129,7 @@ export interface PaletteEntry extends PaletteItem {
   `,
   styles: `
     :host { position: fixed; inset: 0; z-index: 50; }
-    /* Look and rows: the shared .hmx-cmd styles (styles.css), also used by the New ticket capture. */
+    /* Look and rows: the shared .hmx-cmd styles (styles.css), also used by Add command. */
     .backdrop { position: absolute; inset: 0; }
     .dialog { max-height: min(460px, calc(100vh - 128px)); }
     .dialog.capture { max-height: calc(100vh - 128px); }
@@ -146,13 +149,19 @@ export class CommandPaletteComponent {
   protected readonly terminalPath = TERMINAL_ICON;
   protected readonly commandPath = COMMAND_ICON;
   readonly items = input.required<PaletteEntry[]>();
+  /** Rows for a new ticket from the typed text; null when there is no board. */
+  readonly ticketRows = input<((text: string) => PaletteEntry[]) | null>(null);
   readonly close = output<void>();
 
   readonly query = signal('');
   readonly active = signal(0);
-  readonly results = computed(() => filterPalette(this.items(), this.query()));
+  readonly results = computed(() => {
+    const found = filterPalette(this.items(), this.query());
+    const make = this.ticketRows();
+    return make ? withTicketRows(found, this.query(), make) : found;
+  });
 
-  /** Showing the New ticket capture (projected) instead of the search and list. */
+  /** Showing Add command (projected) instead of the search and list. */
   readonly capture = input(false);
 
   private readonly inputRef = viewChild<ElementRef<HTMLInputElement>>('q');
@@ -193,7 +202,9 @@ export class CommandPaletteComponent {
         if (n) this.active.update((i) => (i - 1 + n) % n);
         break;
       case 'Enter':
-        this.runAt(this.active());
+        // Confirming an input method's word is not a pick.
+        if (e.isComposing || e.keyCode === 229) return;
+        this.runAt(e.metaKey || e.ctrlKey ? this.results().findIndex((r) => r.cmdEnter) : this.active());
         break;
       case 'Escape':
         this.close.emit();

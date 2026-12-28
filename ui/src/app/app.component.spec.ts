@@ -24,6 +24,8 @@ import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
 import { TicketPageComponent } from './board/ticket-page.component';
 import { TicketTabsService } from './board/ticket-tabs.service';
+import { TicketEditorService } from './board/ticket-editor.service';
+import { ChatDrafts } from './chat-pane.component';
 import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
 import { WorkspaceStore } from './workspace-store';
 import { GitViewService } from './git/git-view.service';
@@ -1877,7 +1879,7 @@ describe('AppComponent', () => {
       expect(board(f)).toBeNull();
     });
 
-    it('plus_opens_new_ticket_box', async () => {
+    it('plus_opens_the_blank_ticket', async () => {
       setup(twoAgents, {
         boardState: vi.fn(async () => ({ isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], tickets: [], running: 0, maxConcurrent: 2 })),
         boardConfigGet: vi.fn(async () => ({ effective: {}, overridden: [] })),
@@ -1890,7 +1892,8 @@ describe('AppComponent', () => {
       await settle(f);
       el(f).querySelector<HTMLButtonElement>('.new-btn')!.click();
       await settle(f);
-      expect(el(f).querySelector('hmx-command-palette hmx-new-ticket textarea')).toBeTruthy();
+      expect(f.componentInstance.ticketTabOpen()).toBe(0);
+      expect(el(f).querySelector('hmx-command-palette')).toBeNull();
     });
 
     it('esc_leaves_the_board_open_while_the_schedules_list_is', async () => {
@@ -4609,27 +4612,179 @@ describe('AppComponent', () => {
       vi.useRealTimers();
     });
 
-    it('created_opens_ticket_tab_with_plan', async () => {
-      const ticketCreate = vi.fn(async () => ({ id: 9 }));
-      setup(multi, { ticketCreate, onBoardChanged: vi.fn(async () => () => {}), onFileDrop: vi.fn(async () => () => {}) });
-      const f = await render();
-      press({ code: 'KeyK', key: 'k', metaKey: true });
-      await settle(f);
-      f.componentInstance.paletteItems().find((i) => i.id === 'new:ticket')!.run();
-      await settle(f);
-      const pal = el(f).querySelector('hmx-command-palette')!;
-      expect(pal.querySelector('.dialog')!.getAttribute('aria-label')).toBe('New ticket');
-      const ta = pal.querySelector('hmx-new-ticket textarea') as HTMLTextAreaElement;
-      ta.value = 'From anywhere';
-      ta.dispatchEvent(new Event('input'));
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-      await settle(f);
-      await settle(f);
-      expect(ticketCreate).toHaveBeenCalledWith('w1', 'From anywhere', 'From anywhere', '', [], true, 'task', undefined, true);
-      expect(el(f).querySelector('hmx-command-palette')).toBeNull();
-      expect(TestBed.inject(TicketTabsService).tabs('w1')).toEqual([9]);
-      expect(TestBed.inject(TicketTabsService).wantsPlan('w1', 9)).toBe(true);
-      localStorage.removeItem('hmux.ticketTabs.w1');
+    describe('new ticket', () => {
+      afterEach(() => {
+        TestBed.inject(BoardService).clearDraft('w1');
+        localStorage.clear();
+      });
+      const ticketCreate = vi.fn(async () => ({ id: 9, updatedMs: 1 }));
+      const start = async () => {
+        localStorage.clear();
+        ticketCreate.mockClear();
+        setup(multi, { ticketCreate, ticketUpdate: vi.fn(async () => {}), onBoardChanged: vi.fn(async () => () => {}), onFileDrop: vi.fn(async () => () => {}) });
+        const f = await render();
+        document.body.appendChild(f.nativeElement);
+        return { f, app: f.componentInstance, tabs: TestBed.inject(TicketTabsService), editor: TestBed.inject(TicketEditorService), drafts: TestBed.inject(ChatDrafts) };
+      };
+      const typeIn = async (f: any, text: string) => {
+        press({ code: 'KeyK', key: 'k', metaKey: true });
+        await settle(f);
+        const input = el(f).querySelector<HTMLInputElement>('hmx-command-palette input')!;
+        input.value = text;
+        input.dispatchEvent(new Event('input'));
+        await settle(f);
+        return [...el(f).querySelectorAll<HTMLElement>('hmx-command-palette .item')].slice(-2);
+      };
+      const ticketTab = (f: any) => el(f).querySelector<HTMLElement>('.ticket-tab')!;
+
+      it('⌘K New ticket opens the blank tab and creates nothing', async () => {
+        const { f, app, tabs } = await start();
+        press({ code: 'KeyK', key: 'k', metaKey: true });
+        await settle(f);
+        app.paletteItems().find((i) => i.id === 'new:ticket')!.run();
+        await settle(f);
+        expect(el(f).querySelector('hmx-command-palette')).toBeNull();
+        expect(tabs.active()).toEqual({ ws: 'w1', id: 0 });
+        expect(ticketTab(f).textContent!.trim()).toBe('New ticket');
+        expect(ticketTab(f).title).toBe('New ticket');
+        app.newTicket();
+        await settle(f);
+        expect(tabs.tabs('w1')).toEqual([0]);
+        expect(ticketCreate).not.toHaveBeenCalled();
+      });
+
+      it('Write “…” puts the text in the title', async () => {
+        const { f, editor, tabs } = await start();
+        const [write] = await typeIn(f, 'snooze needs-you toast');
+        expect(write.textContent).toContain('Write “snooze needs-you toast”');
+        write.click();
+        await settle(f);
+        expect(tabs.active()).toEqual({ ws: 'w1', id: 0 });
+        expect(editor.session('w1', 0).text().title).toBe('snooze needs-you toast');
+        editor.session('w1', 0).drop();
+      });
+
+      it('Plan “…” with Claude opens it to plan', async () => {
+        const { f, tabs, drafts } = await start();
+        const [, plan] = await typeIn(f, 'snooze needs-you toast');
+        expect(plan.textContent).toContain('Plan “snooze needs-you toast” with Claude');
+        plan.click();
+        await settle(f);
+        expect(tabs.wantsPlan('w1', 0)).toBe(true);
+        expect(drafts.get(tabs.keyOf('w1', 0))).toBe('snooze needs-you toast');
+      });
+
+      it('words already on the blank page become a ticket before new ones', async () => {
+        const { f, app, editor, tabs } = await start();
+        editor.session('w1', 0).set('title', 'First');
+        tabs.openNew('w1');
+        app.newTicket({ title: 'Second' });
+        await settle(f);
+        expect(ticketCreate).toHaveBeenCalledTimes(1);
+        expect(tabs.tabs('w1')).toEqual([9, 0]);
+        expect(editor.session('w1', 0).text().title).toBe('Second');
+        editor.session('w1', 0).drop();
+      });
+
+      it('an unsent message on the blank page is kept when another is planned', async () => {
+        const { f, app, tabs, drafts } = await start();
+        drafts.set(tabs.keyOf('w1', 0), 'half an idea');
+        app.newTicket({ plan: 'Second' });
+        await settle(f);
+        expect(ticketCreate).toHaveBeenCalledExactlyOnceWith('w1', 'half an idea', 'half an idea', '', [], true);
+        expect(drafts.get(tabs.keyOf('w1', 0))).toBe('Second');
+      });
+
+      it('⌘K words wait in Claude\'s box when the old page cannot be saved', async () => {
+        const { f, app, editor, tabs, drafts } = await start();
+        editor.session('w1', 0).set('title', 'First');
+        ticketCreate.mockRejectedValueOnce(new Error('disk full'));
+        drafts.set(tabs.keyOf('w1', 0), 'half a thought');
+        app.newTicket({ title: 'Second' });
+        await settle(f);
+        expect(editor.session('w1', 0).text().title).toBe('First');
+        expect(drafts.get(tabs.keyOf('w1', 0))).toBe('half a thought\n\nSecond');
+        editor.session('w1', 0).drop();
+      });
+
+      it('a restored tab closed unopened saves its words', async () => {
+        const { f, app } = await start();
+        TestBed.inject(BoardService).patchDraft('w1', { title: 'Left over' });
+        TestBed.inject(TicketTabsService).restoreNew('w1');
+        await settle(f);
+        el(f).querySelector<HTMLButtonElement>('.ticket-tab .close')!.click();
+        await settle(f);
+        expect(ticketCreate).toHaveBeenCalledTimes(1);
+        expect(app.ticketTabOpen()).toBeNull();
+      });
+
+      it('Esc in ⌘K gives the caret back to the ticket', async () => {
+        const { f, app } = await start();
+        app.newTicket();
+        await settle(f);
+        const field = el(f).querySelector('hmx-ticket-page')!.appendChild(document.createElement('textarea'));
+        field.dataset['appShortcuts'] = '';
+        field.focus();
+        press({ code: 'KeyK', key: 'k', metaKey: true }, field);
+        await settle(f);
+        press({ key: 'Escape' }, document.activeElement!);
+        await settle(f);
+        expect(el(f).querySelector('hmx-command-palette')).toBeNull();
+        expect(document.activeElement).toBe(field);
+      });
+
+      it('becoming a ticket keeps the page and the tab', async () => {
+        const { f, app, tabs } = await start();
+        app.newTicket();
+        await settle(f);
+        const page = el(f).querySelector('hmx-ticket-page');
+        const tab = ticketTab(f);
+        tabs.promote('w1', 42);
+        await settle(f);
+        expect(el(f).querySelector('hmx-ticket-page')).toBe(page);
+        expect(ticketTab(f)).toBe(tab);
+        expect(tab.textContent).toContain('T-42');
+      });
+
+      it('closing a blank tab leaves nothing; an unsent message is saved', async () => {
+        const { f, app, tabs, drafts } = await start();
+        app.newTicket();
+        await settle(f);
+        el(f).querySelector<HTMLButtonElement>('.ticket-tab .close')!.click();
+        await settle(f);
+        expect(tabs.tabs('w1')).toEqual([]);
+        expect(ticketCreate).not.toHaveBeenCalled();
+        app.newTicket();
+        await settle(f);
+        drafts.set(tabs.keyOf('w1', 0), 'half an idea');
+        el(f).querySelector<HTMLButtonElement>('.ticket-tab .close')!.click();
+        await settle(f);
+        expect(ticketCreate).toHaveBeenCalledTimes(1);
+        expect(tabs.tabs('w1')).toEqual([]);
+      });
+
+      it('a tab that cannot be saved stays, and is shown', async () => {
+        const { f, app, tabs, editor } = await start();
+        editor.session('w1', 0).set('title', 'Keep me');
+        tabs.restoreNew('w1');
+        ticketCreate.mockRejectedValueOnce(new Error('disk full'));
+        await settle(f);
+        el(f).querySelector<HTMLButtonElement>('.ticket-tab .close')!.click();
+        await settle(f);
+        expect(app.ticketTabOpen()).toBe(0);
+        editor.session('w1', 0).drop();
+      });
+
+      it('words from before a relaunch get their blank tab back, without showing it', async () => {
+        localStorage.clear();
+        localStorage.setItem('hmux.boardDraft.w1', JSON.stringify({ title: 'Left over' }));
+        setup(multi);
+        const f = await render();
+        await settle(f);
+        expect(ticketTab(f).textContent).toContain('New ticket');
+        expect(f.componentInstance.ticketTabOpen()).toBeNull();
+        localStorage.clear();
+      });
     });
 
     describe('git panel', () => {

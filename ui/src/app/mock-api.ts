@@ -1235,6 +1235,23 @@ export class MockHmuxApi implements Api {
         }
         if (/many/i.test(text)) for (const n of ['Look at the clock helper', 'Compare the test runners', 'Find other timers', 'Check the session store']) this.acpSpawn(agentId, n, []);
         if (/background/i.test(text)) setTimeout(() => this.acpStream(agentId, 'Three agents are on it. I will report back when they finish.', () => this.acpFinish(agentId)), 2300);
+      } else if (/\bask one\b/i.test(text)) {
+        // One single-choice question: rows in a ticket's box.
+        setTimeout(() => {
+          if (t.state.type !== 'running') return;
+          this.acpSet(agentId, {
+            type: 'question', request_id: `q${now}`, message: 'Please answer the following question.',
+            fields: [
+              { key: 'question_0', title: 'Scope', description: 'Should snoozing one toast also quiet the others from the same agent?', kind: 'single', options: [
+                { value: 'One', title: 'Only that toast (recommended)', description: 'Others still show' },
+                { value: 'Agent', title: 'Every toast from that agent', description: 'Until it asks again' },
+                { value: 'All', title: 'Everything for ten minutes', description: 'Like Do Not Disturb' },
+              ] },
+              { key: 'question_0_custom', title: 'Other', description: 'Type your own answer, or add a note to the option you chose above (optional).', kind: 'text' },
+            ],
+          });
+          this.setStatus(agentId, 'needs_you');
+        }, 1200);
       } else if (/\b(ask|question)\b/i.test(text)) {
         setTimeout(() => {
           if (t.state.type !== 'running') return;
@@ -1537,6 +1554,12 @@ export class MockHmuxApi implements Api {
     t.proposed = false;
     this.boardChanged(workspaceId);
   }
+  async ticketPark(workspaceId: string, id: number): Promise<void> {
+    const t = this.ticketOf(workspaceId, id);
+    if (t.state !== 'backlog') throw `T-${id} has already started`;
+    t.proposed = true;
+    this.boardChanged(workspaceId);
+  }
   async ticketCreate(workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false, _kind: 'task' | 'epic' = 'task', _parentId: number | null = null, naming = false): Promise<TicketDto> {
     if (!title.trim()) throw 'a ticket needs a title';
     if (screenshots.length > 5) throw 'a ticket can have at most 5 screenshots';
@@ -1560,6 +1583,8 @@ export class MockHmuxApi implements Api {
     const had = this.planners.get(key);
     if (had) return had;
     const t = this.ticketOf(workspaceId, id);
+    // A ticket that says "signed out" shows what planning looks like when Claude can't start.
+    if (/signed out/i.test(`${t.title} ${t.description}`)) throw 'Claude is signed out on this Mac';
     const agent = await this.createAgent(workspaceId, `Plan T-${id}`);
     const ws = this.state.workspaces.find((w) => w.id === workspaceId);
     const a = ws?.agents.find((x) => x.id === agent.id);
@@ -1583,10 +1608,11 @@ export class MockHmuxApi implements Api {
     return this.ticketStart(workspaceId, id);
   }
   async ticketPlanChangeApprove(_workspaceId: string, _id: number): Promise<void> {}
-  async ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string }): Promise<void> {
+  async ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string; screenshots?: string[] }): Promise<void> {
     const t = this.ticketOf(workspaceId, id);
     if (t.state !== 'backlog') throw `T-${id} is ${t.state}; only backlog tickets can be edited`;
-    Object.assign(t, fields);
+    if ((fields.screenshots?.length ?? 0) > 5) throw 'a ticket can have at most 5 screenshots';
+    Object.assign(t, fields, { updatedMs: Math.max(t.updatedMs + 1, Date.now()) });
     this.boardChanged(workspaceId);
   }
   async boardGitInit(workspaceId: string): Promise<void> {

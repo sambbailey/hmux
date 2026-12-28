@@ -78,9 +78,10 @@ import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
 import { BoardCountService } from './board/board-count.service';
-import { NewTicketComponent } from './board/new-ticket.component';
+import { ChatDrafts } from './chat-pane.component';
 import { TicketPageComponent } from './board/ticket-page.component';
-import { TicketTabsService } from './board/ticket-tabs.service';
+import { TicketEditorService } from './board/ticket-editor.service';
+import { NEW_TICKET, TicketTabsService } from './board/ticket-tabs.service';
 import { TicketTabIconComponent } from './board/ticket-tab-icon.component';
 import { plannerOf } from './board/planning';
 import { DEFAULT_SETTINGS, uiTextScale } from './settings';
@@ -92,7 +93,7 @@ import { WorkspaceStore } from './workspace-store';
 import { SimStore } from './sim/sim-store';
 import { SimIconComponent } from './sim/sim-icon.component';
 import { SimPaneComponent } from './sim/sim-pane.component';
-import { paletteEntries, type PaletteActions } from './palette-entries';
+import { paletteEntries, type PaletteActions, ticketRows } from './palette-entries';
 import { AddCommandComponent } from './add-command.component';
 import { dropRect, groupsAfterDrop, isTerminalItem, stripItems, type StripItem } from './strip';
 
@@ -148,7 +149,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, SimIconComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, SimIconComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -275,6 +276,10 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Changed files in the current project, for the git side-pane icon's badge. */
   protected readonly gitChanged = computed(() => this.gitView.changed()[this.workspace()?.id ?? ''] ?? 0);
   private readonly ticketTabs = inject(TicketTabsService);
+  private readonly ticketEditor = inject(TicketEditorService);
+  private readonly chatDrafts = inject(ChatDrafts);
+  private readonly ticketPage = viewChild(TicketPageComponent);
+  protected readonly newTicketId = NEW_TICKET;
   /** The ticket tab on screen in this workspace, if any. */
   readonly ticketTabOpen = computed(() => {
     const a = this.ticketTabs.active();
@@ -284,6 +289,8 @@ export class AppComponent implements OnInit, OnDestroy {
     const ws = this.workspace()?.id;
     return ws ? this.ticketTabs.tabs(ws) : [];
   });
+  /** The strip's ticket tabs with what identifies each: a blank tab keeps its key when it gets its ticket. */
+  protected readonly ticketTabRows = computed(() => this.ticketTabIds().map((id) => ({ id, key: this.ticketTabKey(id) })));
   readonly boardOpen = this.boardSvc.visible;
   /** The board, Settings or a full view covers the tabs. */
   private readonly covered = computed(
@@ -295,9 +302,9 @@ export class AppComponent implements OnInit, OnDestroy {
   );
   /** ⌘K command palette, also a modal over the pane. */
   readonly paletteOpen = signal(false);
-  /** ⌘K → New ticket: the palette shows the New ticket capture instead of its list. */
+  /** The palette shows a form (Add command…) instead of its list. */
   readonly paletteCapture = signal(false);
-  /** The capture slot shows ⌘K Add command… (not New ticket). */
+  /** That form is Add command…. */
   readonly addingCommand = signal(false);
   /** Wall clock for the running timers; ticks each second only while one is shown. */
   readonly now = signal(Date.now());
@@ -469,6 +476,8 @@ export class AppComponent implements OnInit, OnDestroy {
       this.paletteActions,
     ),
   );
+  /** ⌘K's rows that make a ticket out of the typed text; none without a board. */
+  protected readonly paletteTicketRows = computed(() => (this.boardAvailable() ? (text: string) => ticketRows(text, (t) => this.newTicket(t)) : null));
   /** Whether each workspace was on its board (not its tabs) when you left it. */
   private boardWas: Record<string, boolean> = {};
   /** A focus-agent event that arrived before the state did. */
@@ -643,6 +652,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Keep the selected tab in view when the strip overflows (⌘N, banners).
     afterRenderEffect(() => {
       this.selectedId();
+      this.ticketTabOpen();
       const tab = this.stripRef()?.nativeElement.querySelector<HTMLElement>('.tab.selected');
       this.workspace();
       tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
@@ -868,7 +878,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** ⌘J: open the newest agent toast, else the newest unread notification that leads somewhere. */
   jumpToLatest(): void {
-    // The New ticket and Add command forms hold typed text: don't leave them behind.
+    // The Add command form holds typed text: don't leave it behind.
     if (this.paletteCapture() || this.addingCommand()) return;
     const latest = this.agentToasts().at(-1) ?? this.notifications.items().find((n) => !n.read && (n.agentId || n.ticket));
     if (!latest) return;
@@ -1013,6 +1023,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   togglePalette(): void {
+    if (!this.paletteOpen()) this.beforePalette = document.activeElement as HTMLElement | null;
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.settingsOpen.set(false);
@@ -1137,7 +1148,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!h || !this.onRail() || this.editingId() || this.drag.state() || this.burnerPopup.shown()) return null;
     if (typeof h.id === 'number') {
       if (!this.ticketTabIds().includes(h.id)) return null;
-      return { tab: h.tab, name: `T-${h.id} ${this.ticketTitle(h.id)}`, state: '', stopped: false, hint: '' };
+      return { tab: h.tab, name: this.ticketTabName(h.id), state: '', stopped: false, hint: '' };
     }
     const a = this.shownTabs(this.workspace()?.agents ?? []).find((t) => t.id === h.id);
     if (!a) return null;
@@ -1510,18 +1521,42 @@ export class AppComponent implements OnInit, OnDestroy {
     this.setView(this.settingsOpen() ? true : !this.boardOpen());
   }
 
-  /** ⌘K New ticket: the palette turns into the New ticket capture, over whatever is on screen. */
-  newTicket(): void {
-    if (!this.workspace() || !this.boardAvailable()) return;
-    this.addingCommand.set(false);
-    this.paletteCapture.set(true);
-    this.paletteOpen.set(true);
+  /** The blank ticket in its tab (⌘K, the board's buttons), started with a title or straight into planning when given one. */
+  newTicket(opts: { title?: string; plan?: string } = {}): void {
+    const ws = this.workspace()?.id;
+    if (!ws || !this.boardAvailable()) return;
+    this.closePalette();
+    void this.openBlank(ws, opts);
   }
 
-  /** ⌘K New ticket made a ticket: ⌘K closes and the ticket's tab opens (planning when asked). */
-  protected ticketCreated(id: number, plan: boolean): void {
-    this.closePalette();
-    this.openTicketTab(id, { plan });
+  private async openBlank(ws: string, { title, plan }: { title?: string; plan?: string }): Promise<void> {
+    const { text } = this.ticketEditor.session(ws, NEW_TICKET);
+    let saved = true;
+    // One blank page: what it holds becomes a ticket before new words go on it.
+    if (plan) saved = await this.ticketEditor.saveBlank(ws, ...this.takeMessage(ws));
+    else if (title && Object.values(text()).some((v) => v.trim())) saved = await this.ticketEditor.saveBlank(ws);
+    if (this.workspace()?.id !== ws) return;
+    this.boardSvc.select(ws, null);
+    this.setView(false);
+    // Unsaved, the old page stays; the new words wait in Claude's box.
+    if (plan || !saved) {
+      const key = this.ticketTabs.keyOf(ws, NEW_TICKET);
+      this.chatDrafts.set(key, [this.chatDrafts.get(key), plan ?? title].filter(Boolean).join('\n\n'));
+    }
+    this.ticketTabs.openNew(ws, { plan: saved && !!plan });
+    if (saved && title) this.ticketEditor.session(ws, NEW_TICKET).set('title', title);
+    if (!plan) setTimeout(() => this.ticketPage()?.focusTitle?.());
+  }
+
+  /** The blank page's unsent message to Claude, taken out of its box. */
+  private takeMessage(ws: string): [string, string[]] {
+    // A page not opened since a relaunch has its message in storage.
+    this.ticketEditor.session(ws, NEW_TICKET);
+    const key = this.ticketTabs.keyOf(ws, NEW_TICKET);
+    const message: [string, string[]] = [this.chatDrafts.get(key), this.chatDrafts.files(key)];
+    this.chatDrafts.set(key, '');
+    this.chatDrafts.setFiles(key, []);
+    return message;
   }
 
   showTabs(): void {
@@ -1980,8 +2015,17 @@ export class AppComponent implements OnInit, OnDestroy {
     return `${id}:${this.paneGen()[id] ?? 0}`;
   }
 
+  /** What had the keyboard when ⌘K opened. */
+  private beforePalette: HTMLElement | null = null;
+
   /** Hand the keyboard back to the focused cell's terminal. */
   private focusMain(): void {
+    if (this.ticketTabOpen() !== null) {
+      // The terminal is behind the ticket: back to where the caret was on it.
+      if (this.beforePalette?.isConnected) this.beforePalette.focus({ preventScroll: true });
+      this.beforePalette = null;
+      return;
+    }
     (this.groupRef() ?? this.paneRef() ?? this.simPaneRef())?.focus();
   }
 
@@ -2320,9 +2364,8 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     if (e.key === 'Escape' && this.boardOpen() && !this.settingsOpen() && !this.paletteOpen()) {
       if (typingInField(active) && !active?.closest('hmx-board')) return;
-      // The new-ticket draft takes the first Esc (collapses or cancels itself).
-      // A ticket drawer does too.
-      if (active?.closest('hmx-new-ticket, hmx-ticket-drawer, hmx-review-drawer')) return;
+      // A ticket drawer takes the first Esc.
+      if (active?.closest('hmx-ticket-drawer, hmx-review-drawer')) return;
       // So do the board's schedules list and form, wherever focus is.
       if (document.querySelector('hmx-schedules-menu, hmx-schedule-dialog')) return;
       e.preventDefault();
@@ -2471,9 +2514,24 @@ export class AppComponent implements OnInit, OnDestroy {
     this.ticketTabs.activate(ws, id);
   }
 
+  /** Save what's typed, then close; a tab that can't be saved stays, and is shown. */
   protected closeTicketTab(id: number): void {
     const ws = this.workspace()?.id;
-    if (ws) this.ticketTabs.close(ws, id);
+    if (!ws) return;
+    const closing = id === NEW_TICKET ? this.ticketEditor.closeBlank(ws, ...this.takeMessage(ws)) : this.ticketEditor.close(ws, id);
+    void closing.then((closed) => {
+      if (!closed && this.workspace()?.id === ws) this.showTicketTab(this.ticketEditor.session(ws, id).id() ?? NEW_TICKET);
+    });
+  }
+
+  /** A ticket tab's name: `T-42 Snooze a toast`, or `New ticket`. */
+  protected ticketTabName(id: number): string {
+    return id === NEW_TICKET ? 'New ticket' : `T-${id} ${this.ticketTitle(id)}`;
+  }
+
+  /** What a ticket tab is tracked by: it stays the same when a blank one gets its ticket. */
+  protected ticketTabKey(id: number): string {
+    return this.ticketTabs.keyOf(this.workspace()?.id ?? '', id);
   }
 
   protected gitPaneTitle(): string {
@@ -2519,6 +2577,9 @@ export class AppComponent implements OnInit, OnDestroy {
     if (ws) this.ticketTabs.activate(ws, null);
   }
 
+  /** Workspaces whose left-over new ticket has its tab back. */
+  private readonly draftsRestored = new Set<string>();
+
   /** The banner text of a failed fetch, so that the next good one can take it down. */
   private loadError: string | null = null;
 
@@ -2559,6 +2620,11 @@ export class AppComponent implements OnInit, OnDestroy {
     this.notifications.keepAgents(new Set(list.flatMap((w) => w.agents.map((a) => a.id))));
     this.store.syncLastAgents(list);
     this.workspaces.set(list);
+    for (const w of list) {
+      if (this.draftsRestored.has(w.id)) continue;
+      this.draftsRestored.add(w.id);
+      this.ticketEditor.restore(w.id);
+    }
     const cur = this.selectedWorkspaceId();
     const keep = list.find((w) => w.id === cur);
     const ws = keep ?? list.find((w) => w.id === state.selectedWorkspaceId) ?? list[0] ?? null;

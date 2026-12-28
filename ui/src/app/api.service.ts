@@ -1821,7 +1821,12 @@ export class HmuxApi {
   ticketReady(workspaceId: string, id: number): Promise<void> {
     return this.t.call<void>('ticket_ready', { workspaceId, id });
   }
-  ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string }): Promise<void> {
+  /** Take a queued ticket out of the queue; it waits until marked ready or started. */
+  ticketPark(workspaceId: string, id: number): Promise<void> {
+    return this.t.call<void>('ticket_park', { workspaceId, id });
+  }
+  /** `screenshots` is the whole new list: stored paths to keep plus newly picked files. */
+  ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string; screenshots?: string[] }): Promise<void> {
     return this.t.call<void>('ticket_update', { workspaceId, id, ...fields });
   }
   /** Open (or reuse) a Backlog ticket's planning chat; resolves to its agent id. */

@@ -49,6 +49,94 @@ fn last_event(eng: &TicketEngine, project: &str, id: u32, kind: &str) -> Result<
         .ok_or_else(|| anyhow!("no {kind} event on T-{id}"))
 }
 
+/// A ticket's words, as a planner last read them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TicketText {
+    pub title: String,
+    pub description: String,
+    pub acceptance: String,
+}
+
+impl TicketText {
+    pub fn of(t: &Ticket) -> TicketText {
+        TicketText {
+            title: t.title.clone(),
+            description: t.description.clone(),
+            acceptance: t.acceptance.clone(),
+        }
+    }
+}
+
+/// A planner's edit would replace words it has not read: the owner's win.
+#[derive(Debug)]
+pub struct Unread {
+    /// The fields changed since the planner's last read; empty when it never read.
+    changed: Vec<&'static str>,
+    pub now: TicketText,
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.changed.is_empty() {
+            write!(f, "You have not read this ticket yet.")?;
+        } else {
+            write!(
+                f,
+                "The owner changed the {} since you read the ticket.",
+                self.changed.join(" and ")
+            )?;
+        }
+        write!(
+            f,
+            " Nothing was saved. It says now:\n\nTitle: {}\n\nDescription:\n{}\n\nAcceptance criteria:\n{}\n\nKeep the owner's words and send the edit again if it is still needed.",
+            self.now.title, self.now.description, self.now.acceptance
+        )
+    }
+}
+
+impl std::error::Error for Unread {}
+
+/// `plan_ticket_update` for a live planner: refused (as `Unread`) when a field
+/// it sets is not what it last read. `seen` is that last read.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_ticket_edit(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    seen: Option<&TicketText>,
+    title: Option<String>,
+    description: Option<String>,
+    acceptance: Option<String>,
+) -> Result<i64> {
+    let sets = (title.is_some(), description.is_some(), acceptance.is_some());
+    edit_text(eng, project, id, title, description, acceptance, |t| {
+        let now = TicketText::of(t);
+        let Some(seen) = seen else {
+            return Err(Unread {
+                changed: vec![],
+                now,
+            }
+            .into());
+        };
+        let changed: Vec<&'static str> = [
+            ("title", sets.0 && seen.title != now.title),
+            ("description", sets.1 && seen.description != now.description),
+            (
+                "acceptance criteria",
+                sets.2 && seen.acceptance != now.acceptance,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, differs)| differs.then_some(name))
+        .collect();
+        if changed.is_empty() {
+            Ok(())
+        } else {
+            Err(Unread { changed, now }.into())
+        }
+    })
+}
+
 /// Edit a Backlog ticket's text for its planner. Returns the `plan_edit` event id.
 pub fn plan_ticket_update(
     eng: &TicketEngine,
@@ -58,6 +146,18 @@ pub fn plan_ticket_update(
     description: Option<String>,
     acceptance: Option<String>,
 ) -> Result<i64> {
+    edit_text(eng, project, id, title, description, acceptance, |_| Ok(()))
+}
+
+fn edit_text(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    title: Option<String>,
+    description: Option<String>,
+    acceptance: Option<String>,
+    check: impl FnOnce(&Ticket) -> Result<()>,
+) -> Result<i64> {
     if title.as_deref().is_some_and(|t| t.trim().is_empty()) {
         bail!("a ticket needs a title");
     }
@@ -65,6 +165,7 @@ pub fn plan_ticket_update(
     eng.with_db(|db| {
         db.transition(project, id, |t| {
             require_backlog(t)?;
+            check(t)?;
             let before = text_of(t);
             if let Some(v) = title {
                 t.title = v.trim().to_string();
