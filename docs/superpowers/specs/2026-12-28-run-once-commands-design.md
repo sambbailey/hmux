@@ -11,7 +11,7 @@ A saved ⌘K command should run, finish and stay finished. Until now its tab dro
 - No shell follows the command. Its output stays readable; the tab says Done, Failed (with the exit code) or Stopped, and how long it took.
 - ⟳ stays in view once the command has ended and runs it again. While it runs, ⟳ shows on hover and restarts it.
 - ⌘K on an ended command runs it again in the same tab, as the project's file now has it. On a running one it goes to the tab.
-- Command tabs have their own icon: the Terminal window with a bolt cut out.
+- Command tabs have their own icon: a filled bolt, no window (`docs/design/command-bolt-icon-mock.html`, option 4).
 - Plain terminals and terminals that agents open (`hmux term new`) still end at a prompt.
 
 ## Approaches

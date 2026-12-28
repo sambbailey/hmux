@@ -6,7 +6,7 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
 
 /**
  * Kind icon (the Claude logo, with a >_ badge for Claude Code; or the
- * Terminal tile, with a bolt for a saved command) with a status dot on its corner,
+ * Terminal tile, or a bolt for a saved command) with a status dot on its corner,
  * cut out of whatever surface it sits on (`--icon-cut`, default the pane).
  *
  * Dots: running pulses white, needs-you is amber with a soft ring, done is
@@ -23,7 +23,11 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
     <span class="kind" [class.shell]="kind() === 'shell'" [class.cursor]="cursor()" [class.wide]="shownCount() > 9">
       @if (kind() === 'shell') {
         <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-          <path [attr.d]="agent().runName ? commandPath : terminalPath" fill="currentColor" fill-rule="evenodd"/>
+          @if (agent().runName) {
+            <path [attr.d]="commandPath" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>
+          } @else {
+            <path [attr.d]="terminalPath" fill="currentColor" fill-rule="evenodd"/>
+          }
         </svg>
       } @else if (cursor()) {
         <svg class="ic-cursor" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="cursorPath" fill="currentColor"/></svg>
