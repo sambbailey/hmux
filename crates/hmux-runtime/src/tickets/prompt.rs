@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{PlanStep, StepStatus};
+use super::{EventRow, PlanStep, StepStatus};
 
 pub const DEFAULT_PROMPT: &str = "\
 Your single goal is ticket {{label}}: \"{{title}}\".
@@ -61,7 +61,7 @@ fn steps_text(steps: &[PlanStep], progress: bool) -> String {
             let status = match s.status {
                 StepStatus::Todo => "Not marked done",
                 StepStatus::Done => "Marked done",
-                StepStatus::Changed => "Changed with the owner's approval",
+                StepStatus::Changed => "Changed, not marked done since",
             };
             out.push_str(&format!("   Status: {status}\n"));
             if !s.note.is_empty() {
@@ -147,6 +147,53 @@ pub fn review_plan_block(steps: &[PlanStep]) -> String {
         REVIEW_PLAN_PROMPT.trim_end(),
         steps_text(steps, true)
     )
+}
+
+/// Rides in every reviewer prompt when the agent settled something without
+/// the owner: its decisions in this run, and the plan steps it changed since
+/// the plan was approved, with their original text. `None` when it did not.
+pub fn review_decisions_block(
+    events: &[EventRow],
+    run_id: i64,
+    approved_ms: Option<u64>,
+) -> Option<String> {
+    let mut out = String::new();
+    for e in events {
+        let p = &e.payload;
+        let text = |k: &str| p[k].as_str().unwrap_or_default();
+        let level = p["level"].as_u64().unwrap_or_default();
+        match e.kind.as_str() {
+            "decided" if e.run_id == Some(run_id) => {
+                out.push_str(&format!("\n- Level {level}: {}\n", text("question")));
+                if !text("detail").is_empty() {
+                    out.push_str(&format!("  Details: {}\n", text("detail")));
+                }
+                out.push_str(&format!("  Decided: {}\n", text("decision")));
+            }
+            "plan_change_applied" if approved_ms.is_some_and(|a| e.ms >= a) => {
+                out.push_str(&format!(
+                    "\n- Level {level}: changed step {}: {}\n",
+                    p["n"],
+                    text("reason")
+                ));
+                if let Ok(was) = serde_json::from_value::<PlanStep>(p["before"].clone()) {
+                    out.push_str(&format!(
+                        "  Was: {}\n  Files: {}\n  Change: {}\n  Check: {}\n",
+                        was.title,
+                        was.files.join(", "),
+                        was.change,
+                        was.check
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    (!out.is_empty()).then(|| {
+        format!(
+            "\nThe agent settled these without asking the owner, rating each from 1 (routine) to 10 (the owner's call). Accept sound ones. Send back any that changes what the owner approved, or could lose data, spend money or publish something, and was rated too low.\n{out}"
+        )
+    })
 }
 
 pub const DEFAULT_NUDGE: &str = "\
@@ -645,6 +692,72 @@ mod tests {
         assert!(EXECUTE_PLAN_PROMPT.contains("Approving the plan approved everything in it"));
         assert!(EXECUTE_PLAN_PROMPT.contains("not run"));
         assert!(REVIEW_PLAN_PROMPT.contains("not grounds to send back"));
+    }
+
+    #[test]
+    fn execute_prompt_fixes_without_asking() {
+        for want in ["Fix it and carry on", "ticket_plan_change", "`level`"] {
+            assert!(EXECUTE_PLAN_PROMPT.contains(want), "{want}");
+        }
+        for old in [
+            "Follow it exactly",
+            "no neighbouring fixes",
+            "The owner answers",
+        ] {
+            assert!(!EXECUTE_PLAN_PROMPT.contains(old), "{old}");
+        }
+    }
+
+    fn event(kind: &str, run: i64, ms: u64, payload: serde_json::Value) -> EventRow {
+        EventRow {
+            id: 1,
+            ticket_id: 1,
+            run_id: Some(run),
+            ms,
+            kind: kind.into(),
+            payload,
+        }
+    }
+
+    fn changed_event(ms: u64) -> EventRow {
+        let after = step(2, "Second v2");
+        event(
+            "plan_change_applied",
+            1,
+            ms,
+            serde_json::json!({"n": 2, "reason": "no such API", "level": 4, "before": step(2, "Second"), "after": after}),
+        )
+    }
+
+    fn decided_event(run: i64) -> EventRow {
+        event(
+            "decided",
+            run,
+            10,
+            serde_json::json!({"question": "which db?", "detail": null, "decision": "sqlite", "level": 5}),
+        )
+    }
+
+    #[test]
+    fn review_lists_what_the_agent_settled_alone() {
+        let out = review_decisions_block(&[decided_event(2), changed_event(20)], 2, Some(15))
+            .expect("a block");
+        for want in [
+            "Level 5: which db?",
+            "Decided: sqlite",
+            "Level 4: changed step 2: no such API",
+            "Was: Second",
+            "Check: cargo test a",
+        ] {
+            assert!(out.contains(want), "{want}: {out}");
+        }
+    }
+
+    #[test]
+    fn review_skips_other_runs_and_earlier_plans() {
+        let events = [decided_event(1), changed_event(10)];
+        assert_eq!(review_decisions_block(&events, 2, Some(15)), None);
+        assert_eq!(review_decisions_block(&[], 2, None), None);
     }
 
     #[test]

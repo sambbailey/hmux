@@ -1606,6 +1606,22 @@ fn reviewer_of_subtask_gets_overview() {
 }
 
 #[test]
+fn reviewer_is_told_what_the_agent_decided_alone() {
+    let Some(e) = env(json!({"reviewer_enabled": true, "check_command": "true"})) else {
+        return;
+    };
+    let args = json!({"question": "which db?", "decision": "sqlite", "level": 5});
+    call(&e, "ticket_ask", args).unwrap();
+    submit_subtask(&e, 1);
+    let sent = prompts(&e);
+    assert!(
+        sent.iter()
+            .any(|p| p.contains("Level 5: which db?") && p.contains("Decided: sqlite")),
+        "{sent:?}"
+    );
+}
+
+#[test]
 fn reviewer_of_flat_ticket_is_told_it_is_not_in_an_epic() {
     let Some((e, rv)) = under_review(json!({})) else {
         return;

@@ -72,6 +72,7 @@ const GROUPS: Group[] = [
       { key: 'agent_ticket_mode', label: 'Tickets agents create', note: 'Start them, or hold them in Backlog for you.', kind: 'select', options: opt([['auto', 'Start automatically'], ['hold', 'Hold for me']]) },
       { key: 'max_created_per_run', label: 'Tickets an agent may create', note: 'Per run.', kind: 'int' },
       { key: 'max_nudges', label: 'Nudges', note: 'Reminders when an agent stops without submitting.', kind: 'int' },
+      { key: 'agents_decide_up_to', label: 'Agents decide up to', note: 'Agents rate each question from 1 to 10. Up to this level they decide and carry on. 0 always asks you. Level 10 always asks you.', kind: 'int' },
       { key: 'ask_timeout_secs', label: 'Question timeout', note: 'Seconds to wait for your answer.', kind: 'int' },
       { key: 'confirm_timeout_secs', label: 'Chat confirm timeout', note: 'Seconds Claude chat waits for your Allow.', kind: 'int' },
       { key: 'blocked_after_secs', label: 'Blocked after', note: 'Seconds a stalled agent waits before the ticket shows as blocked.', kind: 'int' },

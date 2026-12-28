@@ -279,6 +279,15 @@ describe('TicketDrawerComponent', () => {
     expect(btn(el, 'Delete')).not.toBeNull();
   });
 
+  it('shows what the agent settled itself, with its level', () => {
+    expect(eventLine(ev(1, 'decided', { question: 'which db?', decision: 'sqlite', level: 5 }))).toEqual({
+      label: 'Agent decided (level 5)', detail: 'which db?\nsqlite',
+    });
+    expect(eventLine(ev(2, 'plan_change_applied', { n: 2, reason: 'no such API', level: 4 }))).toEqual({
+      label: 'Plan updated (level 4)', detail: 'Step 2: no such API',
+    });
+  });
+
   it('escape closes the drawer', async () => {
     const { el, out } = await setup(ticket());
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

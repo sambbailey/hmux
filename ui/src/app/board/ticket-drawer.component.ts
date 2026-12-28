@@ -44,6 +44,8 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'progress': return { label: 'Progress', detail: str(p, 'text') };
     case 'ask': return { label: 'Asked', detail: str(p, 'question') };
     case 'answer': return { label: 'Answered', detail: str(p, 'answer') };
+    case 'decided': return { label: `Agent decided (level ${num(p, 'level')})`, detail: `${str(p, 'question')}\n${str(p, 'decision')}` };
+    case 'plan_change_applied': return { label: `Plan updated (level ${num(p, 'level')})`, detail: `Step ${num(p, 'n')}: ${str(p, 'reason')}` };
     case 'submit': return { label: 'Submitted', detail: str(p, 'summary') };
     case 'submit_rejected': return { label: 'Submit rejected', detail: str(p, 'reason') };
     case 'send_back': return { label: 'Sent back', detail: str(p, 'notes') };
