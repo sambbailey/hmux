@@ -314,6 +314,7 @@ fn board_list_groups_by_column_with_flags() {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             },
         )
         .unwrap();
@@ -345,6 +346,7 @@ fn board_get_includes_open_question_verbatim() {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             },
         )
         .unwrap();
@@ -374,6 +376,7 @@ fn board_get_shows_the_asks_detail_and_file() {
                 detail: Some("Grouped tabs.\nDark only.".into()),
                 file: Some("docs/m.html".into()),
                 approval: true,
+                level: None,
             },
         )
         .unwrap();
@@ -442,6 +445,7 @@ fn board_answer_delivers_to_open_question() {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             },
         )
         .unwrap();
@@ -706,6 +710,7 @@ fn resume_allowed_with_note() {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             },
         )
         .unwrap();

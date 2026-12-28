@@ -38,4 +38,7 @@ Unrelated bugs still go to `ticket_create`.
 - While the ticket is blocked, the agent cannot decide anything, so it cannot get round a question it already asked.
 - A changed step must be marked done again, even if it was done before.
 - The advisor's "escalate when the agent asks" fires only when the owner is really asked.
+- In an epic, a rated question above the limit goes to the owner, never to the lead, whatever "Sub-task questions go to" says. That setting still covers questions with no level.
+- A ticket marked blocked only because it looked stuck (an old permission prompt or a stopped turn) lets its agent decide and carries on, as it already does for asking and submitting.
+- The reviewer also sees the owner's answers. An epic's reviewer sees each sub-task's current steps, decisions and answers.
 - An agent's rating is its own judgment. The timeline and the reviewer are the check on it.

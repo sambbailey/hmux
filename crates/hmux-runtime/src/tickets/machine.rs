@@ -4,7 +4,9 @@
 use serde_json::{json, Value};
 
 use super::config::{BoardConfig, EpicQuestionsTo};
-use super::{CreatedBy, Run, Ticket, TicketKind, TicketState, REBASE_QUEUED, REBASE_SENT};
+use super::{
+    CreatedBy, PlanStep, Run, Ticket, TicketKind, TicketState, REBASE_QUEUED, REBASE_SENT,
+};
 
 pub const BLOCK_ASK: &str = "ask";
 pub const BLOCK_PERMISSION: &str = "permission";
@@ -76,6 +78,16 @@ pub enum Input {
         detail: Option<String>,
         file: Option<String>,
         approval: bool,
+        /// The agent's rating, 1 to 10. A rated question that gets here is
+        /// above what agents may decide, so only the owner answers it.
+        level: Option<u32>,
+    },
+    /// The agent settled something itself: log it (`event`, `payload`), and
+    /// put the changed plan step in place if there is one.
+    Decided {
+        event: &'static str,
+        payload: Value,
+        step: Option<PlanStep>,
     },
     Answered {
         answer: String,
@@ -169,6 +181,7 @@ impl Input {
             Input::PermissionStale => "permission_stale",
             Input::TabExited { .. } => "tab_exited",
             Input::Ask { .. } => "ask",
+            Input::Decided { .. } => "decide",
             Input::Answered { .. } => "answered",
             Input::Submit { .. } => "submit",
             Input::NothingToDo { .. } => "nothing_to_do",
@@ -265,6 +278,8 @@ pub struct Step {
     pub effects: Vec<Effect>,
     pub events: Vec<(String, Value)>,
     pub run_delta: RunDelta,
+    /// A plan step the agent changed, to replace the one with its number.
+    pub plan_step: Option<PlanStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,6 +339,7 @@ impl Step {
             effects: Vec::new(),
             events: Vec::new(),
             run_delta: RunDelta::default(),
+            plan_step: None,
         }
     }
 
@@ -448,12 +464,11 @@ pub fn step(
     input: Input,
 ) -> Result<Step, MachineError> {
     let mut s = Step::stay(t);
-    let is_ask = matches!(input, Input::Ask { .. });
+    // A sub-task's question goes to the lead, not the owner.
+    let asks_lead = matches!(&input, Input::Ask { level, .. } if sub_asks_lead(t, cfg, *level));
     // Ends quietly: there is nothing for the owner to look at.
     let quiet = matches!(input, Input::NothingToDo { .. });
     let reason = apply(t, run, cfg, input, &mut s)?;
-    // A sub-task's question goes to the lead, not the owner.
-    let asks_lead = is_ask && sub_asks_lead(t, cfg);
     // `state` event and notification only when the state actually changes.
     if s.to != t.state {
         s.event(
@@ -495,8 +510,8 @@ pub fn step(
     Ok(s)
 }
 
-fn sub_asks_lead(t: &Ticket, cfg: &BoardConfig) -> bool {
-    t.parent_id.is_some() && cfg.epic_questions_to == EpicQuestionsTo::Lead
+fn sub_asks_lead(t: &Ticket, cfg: &BoardConfig, level: Option<u32>) -> bool {
+    level.is_none() && t.parent_id.is_some() && cfg.epic_questions_to == EpicQuestionsTo::Lead
 }
 
 /// An agent's turn ended while it should be working: nudge it with
@@ -654,6 +669,7 @@ fn apply(
             detail,
             file,
             approval,
+            level,
         } => {
             if busy(t) {
                 return Ok("");
@@ -664,9 +680,9 @@ fn apply(
             s.block(BLOCK_ASK, question);
             s.event(
                 "ask",
-                json!({"question": question, "detail": detail, "file": file, "approval": approval}),
+                json!({"question": question, "detail": detail, "file": file, "approval": approval, "level": level}),
             );
-            if sub_asks_lead(t, cfg) {
+            if sub_asks_lead(t, cfg, *level) {
                 s.tell_lead(
                     "epic_question_prompt",
                     vec![
@@ -681,6 +697,21 @@ fn apply(
                 s.escalate(cfg, "agent asked a question");
             }
             Ok("agent asked a question")
+        }
+        Input::Decided {
+            event,
+            payload,
+            step,
+        } => {
+            if !agent_active || busy(t) {
+                return Err(not_allowed(t, &input));
+            }
+            if t.state == Blocked {
+                s.go(InProgress);
+            }
+            s.event(event, payload.clone());
+            s.plan_step = step.clone();
+            Ok("agent carried on")
         }
         Input::Answered { answer } => {
             if t.state != Blocked || reason_kind != Some(BLOCK_ASK) {
@@ -1418,6 +1449,7 @@ mod tests {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             };
             let s = step(&b, None, &cfg(), ask).unwrap();
             assert_eq!(s.to, TicketState::Blocked);
@@ -1463,6 +1495,7 @@ mod tests {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             },
         )
         .unwrap();
@@ -1505,6 +1538,7 @@ mod tests {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             }
         )));
     }
@@ -1712,6 +1746,7 @@ mod tests {
             detail: None,
             file: None,
             approval: false,
+            level: None,
         };
         let s = step(&t, None, &advisor_cfg(), ask()).unwrap();
         assert!(escalated(&s));
@@ -1743,6 +1778,7 @@ mod tests {
                     detail: None,
                     file: None,
                     approval: false,
+                    level: None,
                 }
             )
             .unwrap()
@@ -2314,6 +2350,7 @@ mod tests {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             },
         )
         .unwrap();
@@ -2953,6 +2990,7 @@ mod tests {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             },
         )
         .unwrap();
@@ -2977,6 +3015,7 @@ mod tests {
                 detail: Some("Grouped tabs, needs-you dot.".into()),
                 file: Some("docs/m.html".into()),
                 approval: true,
+                level: None,
             },
         )
         .unwrap();
@@ -3001,6 +3040,7 @@ mod tests {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             },
         )
         .unwrap();
@@ -3016,6 +3056,7 @@ mod tests {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             },
         )
         .unwrap();

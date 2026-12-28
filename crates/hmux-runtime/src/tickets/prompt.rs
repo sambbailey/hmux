@@ -149,51 +149,89 @@ pub fn review_plan_block(steps: &[PlanStep]) -> String {
     )
 }
 
-/// Rides in every reviewer prompt when the agent settled something without
-/// the owner: its decisions in this run, and the plan steps it changed since
-/// the plan was approved, with their original text. `None` when it did not.
+/// `{{plan_block}}` of an approved epic's reviewer prompt: the epic's own
+/// steps, then each sub-task's as they stand now. The epic's copy of those
+/// is the plan as first approved, before its agents changed or finished any.
+pub fn epic_review_plan_block(steps: &[PlanStep], subs: &[(String, Vec<PlanStep>)]) -> String {
+    let own: Vec<PlanStep> = steps.iter().filter(|s| s.sub.is_none()).cloned().collect();
+    let mut out = review_plan_block(&own);
+    for (label, steps) in subs {
+        out.push_str(&format!("\n{label}:\n{}", steps_text(steps, true)));
+    }
+    out
+}
+
+/// Rides in a reviewer prompt: what the agent settled without the owner in
+/// this run, the plan steps it changed since the plan was approved (with
+/// their original text), and what it asked and was told. `is_sub`: an unrated
+/// question may have been answered by the epic's lead. `None` when empty.
 pub fn review_decisions_block(
     events: &[EventRow],
     run_id: i64,
     approved_ms: Option<u64>,
+    is_sub: bool,
 ) -> Option<String> {
-    let mut out = String::new();
+    let mut alone = String::new();
+    let mut answered = String::new();
+    let mut asked: Option<&serde_json::Value> = None;
     for e in events {
         let p = &e.payload;
         let text = |k: &str| p[k].as_str().unwrap_or_default();
         let level = p["level"].as_u64().unwrap_or_default();
+        let this_run = e.run_id == Some(run_id);
         match e.kind.as_str() {
-            "decided" if e.run_id == Some(run_id) => {
-                out.push_str(&format!("\n- Level {level}: {}\n", text("question")));
+            "decided" if this_run => {
+                alone.push_str(&format!("\n- Level {level}: {}\n", text("question")));
                 if !text("detail").is_empty() {
-                    out.push_str(&format!("  Details: {}\n", text("detail")));
+                    alone.push_str(&format!("  Details: {}\n", text("detail")));
                 }
-                out.push_str(&format!("  Decided: {}\n", text("decision")));
+                alone.push_str(&format!("  Decided: {}\n", text("decision")));
             }
             "plan_change_applied" if approved_ms.is_some_and(|a| e.ms >= a) => {
-                out.push_str(&format!(
+                alone.push_str(&format!(
                     "\n- Level {level}: changed step {}: {}\n",
                     p["n"],
                     text("reason")
                 ));
                 if let Ok(was) = serde_json::from_value::<PlanStep>(p["before"].clone()) {
-                    out.push_str(&format!(
-                        "  Was: {}\n  Files: {}\n  Change: {}\n  Check: {}\n",
+                    alone.push_str(&format!(
+                        "  Was: {}\n  Files: {} (new: {})\n  Change: {}\n  Check: {}\n",
                         was.title,
                         was.files.join(", "),
+                        was.new_files.join(", "),
                         was.change,
                         was.check
                     ));
                 }
             }
+            "ask" if this_run => asked = Some(p),
+            "answer" if this_run => {
+                let Some(q) = asked.take() else { continue };
+                let who = if is_sub && !q["level"].is_u64() {
+                    "The owner or the epic lead"
+                } else {
+                    "The owner"
+                };
+                answered.push_str(&format!(
+                    "\n- Asked: {}\n",
+                    q["question"].as_str().unwrap_or_default()
+                ));
+                if let Some(d) = q["detail"].as_str().filter(|d| !d.is_empty()) {
+                    answered.push_str(&format!("  Details: {d}\n"));
+                }
+                answered.push_str(&format!("  {who} answered: {}\n", text("answer")));
+            }
             _ => {}
         }
     }
-    (!out.is_empty()).then(|| {
-        format!(
-            "\nThe agent settled these without asking the owner, rating each from 1 (routine) to 10 (the owner's call). Accept sound ones. Send back any that changes what the owner approved, or could lose data, spend money or publish something, and was rated too low.\n{out}"
-        )
-    })
+    let mut out = String::new();
+    if !alone.is_empty() {
+        out.push_str(&format!("\nThe agent settled these without asking the owner, rating each from 1 (routine) to 10 (the owner's call). Accept sound ones. Send back any that changes what the owner approved, or could lose data, spend money or publish something, and was rated too low.\n{alone}"));
+    }
+    if !answered.is_empty() {
+        out.push_str(&format!("\nThe agent asked these and was answered. The owner's answers override the ticket and the plan where they differ.\n{answered}"));
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 pub const DEFAULT_NUDGE: &str = "\
@@ -740,8 +778,9 @@ mod tests {
 
     #[test]
     fn review_lists_what_the_agent_settled_alone() {
-        let out = review_decisions_block(&[decided_event(2), changed_event(20)], 2, Some(15))
-            .expect("a block");
+        let out =
+            review_decisions_block(&[decided_event(2), changed_event(20)], 2, Some(15), false)
+                .expect("a block");
         for want in [
             "Level 5: which db?",
             "Decided: sqlite",
@@ -756,8 +795,8 @@ mod tests {
     #[test]
     fn review_skips_other_runs_and_earlier_plans() {
         let events = [decided_event(1), changed_event(10)];
-        assert_eq!(review_decisions_block(&events, 2, Some(15)), None);
-        assert_eq!(review_decisions_block(&[], 2, None), None);
+        assert_eq!(review_decisions_block(&events, 2, Some(15), false), None);
+        assert_eq!(review_decisions_block(&[], 2, None, false), None);
     }
 
     #[test]

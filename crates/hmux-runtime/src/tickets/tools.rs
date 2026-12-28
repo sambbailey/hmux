@@ -36,7 +36,6 @@ fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// A ticket given as `"T-3"`, `"3"` or `3`, or a sub-task as `"T-18.1"` / `"18.1"`.
 /// How much a question or plan change is the owner's to settle, 1 to 10.
 /// `None` when the agent gave no level.
 fn level_arg(args: &Value) -> Result<Option<u32>, String> {
@@ -50,16 +49,7 @@ fn level_arg(args: &Value) -> Result<Option<u32>, String> {
     }
 }
 
-/// Whether the agent may settle something itself now: only while it is at
-/// work, never to get round a question the owner still has.
-fn may_decide(t: &Ticket) -> Result<()> {
-    match t.state {
-        TicketState::InProgress => Ok(()),
-        TicketState::Blocked => Err(anyhow!(WAITING_TEXT)),
-        _ => Err(anyhow!("You cannot decide this right now.")),
-    }
-}
-
+/// A ticket given as `"T-3"`, `"3"` or `3`, or a sub-task as `"T-18.1"` / `"18.1"`.
 fn ticket_ref(v: Option<&Value>) -> Option<TicketRef> {
     super::board_tools::parse_ref(v).ok()
 }
@@ -286,6 +276,17 @@ impl TicketEngine {
                     && sub.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
                 if !asking {
                     return Err(format!("{lbl} has no open question"));
+                }
+                // The agent rated it above what agents may decide.
+                let rated = self
+                    .with_db(|db| db.events(project, n))
+                    .map_err(|e| e.to_string())?
+                    .iter()
+                    .rev()
+                    .find(|e| e.kind == "ask")
+                    .is_some_and(|e| e.payload["level"].is_u64());
+                if rated {
+                    return Err(format!("{lbl}'s question is for the owner to answer."));
                 }
                 self.answer(project, n, text).map_err(|e| e.to_string())?;
                 Ok(format!("Answered {lbl}."))
@@ -822,7 +823,12 @@ impl TicketEngine {
             if same {
                 return Err(format!("Nothing in step {n} changes. Fix the problem, note it in ticket_step_done or your review summary, and carry on."));
             }
-            return self.apply_plan_change(run, level, &reason, before, after);
+            after.status = StepStatus::Changed;
+            let payload =
+                json!({"n": n, "reason": reason, "level": level, "before": before, "after": after});
+            let title = after.title.clone();
+            self.decided(run, "plan_change_applied", payload, Some(after))?;
+            return Ok(format!("Step {n} updated to \"{title}\". Carry on."));
         }
         let change = PlanChange {
             n,
@@ -843,7 +849,7 @@ impl TicketEngine {
         self.host().board_changed(project);
         let res = self.tool_ask(
             run,
-            &json!({"question": format!("Plan change for step {n}: {reason}")}),
+            &json!({"question": format!("Plan change for step {n}: {reason}"), "level": args.get("level")}),
         );
         if res.is_err() {
             let _ = self.clear_plan_change(project, id);
@@ -851,75 +857,38 @@ impl TicketEngine {
         res
     }
 
-    /// A plan change the agent may settle itself: the step is updated and
-    /// logged for the owner and the reviewer, and the agent carries on.
-    fn apply_plan_change(
+    /// Log something the agent settled itself, and carry on. Refused while a
+    /// question is open, so it is never a way round the owner.
+    fn decided(
         &self,
         run: &Run,
-        level: u32,
-        reason: &str,
-        before: PlanStep,
-        mut after: PlanStep,
-    ) -> Result<String, String> {
+        event: &'static str,
+        payload: Value,
+        step: Option<PlanStep>,
+    ) -> Result<(), String> {
         let (project, id) = (run.project_id.as_str(), run.ticket_id);
-        let now = self.host().now_ms();
-        after.status = StepStatus::Changed;
-        let n = after.n;
-        let payload =
-            json!({"n": n, "reason": reason, "level": level, "before": before, "after": after});
-        self.with_db(|db| {
-            let t = db.transition(project, id, |t| {
-                may_decide(t)?;
-                t.updated_ms = now;
-                Ok(vec![("plan_change_applied".to_string(), payload)])
-            })?;
-            let mut plan = t.plan.clone();
-            if let Some(s) = plan.iter_mut().find(|s| s.n == n) {
-                *s = after.clone();
-            }
-            db.set_plan(project, id, &plan)
-        })
-        .map_err(|e| e.to_string())?;
-        self.host().board_changed(project);
-        Ok(format!(
-            "Step {n} updated to \"{}\". Carry on.",
-            after.title
-        ))
-    }
-
-    /// A question the agent may settle itself: its decision is logged for the
-    /// owner and the reviewer, and it carries on.
-    fn decide(
-        &self,
-        run: &Run,
-        level: u32,
-        question: &str,
-        detail: Option<&str>,
-        decision: &str,
-    ) -> Result<String, String> {
         if lock(&self.inner.signal.0).asks.contains_key(&run.id) {
             return Err("You already have a question open.".into());
         }
-        let (project, id) = (run.project_id.as_str(), run.ticket_id);
-        let now = self.host().now_ms();
-        let payload =
-            json!({"question": question, "detail": detail, "decision": decision, "level": level});
-        self.with_db(|db| {
-            db.transition(project, id, |t| {
-                may_decide(t)?;
-                if decision.is_empty() {
-                    return Err(anyhow!(NEEDS_DECISION_TEXT));
-                }
-                t.updated_ms = now;
-                Ok(vec![("decided".to_string(), payload)])
-            })
-            .map(|_| ())
-        })
+        let t = self
+            .with_db(|db| db.ticket(project, id))
+            .map_err(|e| e.to_string())?
+            .ok_or("no such ticket")?;
+        if t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK) {
+            return Err(WAITING_TEXT.into());
+        }
+        self.input(
+            project,
+            id,
+            Input::Decided {
+                event,
+                payload,
+                step,
+            },
+        )
         .map_err(|e| e.to_string())?;
         self.host().board_changed(project);
-        Ok(format!(
-            "This one is yours to decide. Go with your decision and carry on: {decision}"
-        ))
+        Ok(())
     }
 
     fn tool_create(&self, run: &Run, args: &Value) -> Result<String, String> {
@@ -999,9 +968,17 @@ impl TicketEngine {
             .collect::<Vec<_>>()
             .join("\n\n");
         let detail = (!detail.is_empty()).then_some(detail);
+        let level = level_arg(args)?;
         if let Some(level) = self.own_level(&run.project_id, args)? {
             let decision = arg(args, "decision").trim();
-            return self.decide(run, level, question, detail.as_deref(), decision);
+            if decision.is_empty() {
+                return Err(NEEDS_DECISION_TEXT.into());
+            }
+            let payload = json!({"question": question, "detail": detail, "decision": decision, "level": level});
+            self.decided(run, "decided", payload, None)?;
+            return Ok(format!(
+                "This one is yours to decide. Go with your decision and carry on: {decision}"
+            ));
         }
         let file = Some(arg(args, "file").trim().to_string()).filter(|f| !f.is_empty());
         let approval = args
@@ -1030,6 +1007,7 @@ impl TicketEngine {
                 detail,
                 file,
                 approval,
+                level,
             },
         ) {
             Ok(t) => {

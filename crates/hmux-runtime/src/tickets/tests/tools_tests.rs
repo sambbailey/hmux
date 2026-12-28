@@ -1622,6 +1622,116 @@ fn reviewer_is_told_what_the_agent_decided_alone() {
 }
 
 #[test]
+fn reviewer_is_told_what_the_owner_answered() {
+    let Some(e) = env(json!({
+        "ask_timeout_secs": 1,
+        "reviewer_enabled": true,
+        "check_command": "true",
+    })) else {
+        return;
+    };
+    let args = json!({"question": "Drop the export button?", "level": 9});
+    call(&e, "ticket_ask", args).unwrap();
+    e.eng.answer(P, 1, "yes, drop it").unwrap();
+    submit_subtask(&e, 1);
+    let sent = prompts(&e);
+    assert!(
+        sent.iter()
+            .any(|p| p.contains("Asked: Drop the export button?")
+                && p.contains("The owner answered: yes, drop it")),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn a_rated_question_from_a_subtask_goes_to_the_owner_not_the_lead() {
+    let Some(e) = epic_env(json!({
+        "max_concurrent": 3,
+        "epic_questions_to": "lead",
+        "ask_timeout_secs": 1,
+    })) else {
+        return;
+    };
+    let args = json!({"question": "Delete the old table?", "level": 10});
+    e.eng.call(&agent(&e, 2), "ticket_ask", &args).unwrap();
+    e.eng.idle();
+    assert!(!prompts(&e)
+        .iter()
+        .any(|p| p.contains("asks: Delete the old table?")));
+    let err = ecall(&e, "epic_answer", json!({"subtask": 2, "text": "ok"})).unwrap_err();
+    assert_eq!(err, "T-1.1's question is for the owner to answer.");
+    assert_eq!(ticket(&e, 2).state, TicketState::Blocked);
+    e.eng.answer(P, 2, "no").unwrap();
+    assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn a_stale_block_does_not_stop_the_agent_deciding() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
+        return;
+    };
+    approved(&e);
+    e.eng.input(P, 1, Input::PermissionStale).unwrap();
+    assert_eq!(ticket(&e, 1).state, TicketState::Blocked);
+    let args = json!({"question": "q?", "decision": "a", "level": 3});
+    call(&e, "ticket_ask", args).unwrap();
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+    e.eng.input(P, 1, Input::PermissionStale).unwrap();
+    let args = json!({"n": 2, "reason": "r", "level": 3, "title": "New"});
+    call(&e, "ticket_plan_change", args).unwrap();
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+    assert_eq!(ticket(&e, 1).plan[1].title, "New");
+}
+
+#[test]
+fn epic_reviewer_sees_the_subtasks_current_steps_and_decisions() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3, "reviewer_enabled": true})) else {
+        return;
+    };
+    let mut own = step(1, "Old title");
+    own.sub = Some(2);
+    e.eng
+        .with_db(|db| {
+            for id in [1, 2] {
+                db.set_plan(P, id, &[own.clone()])?;
+                db.transition(P, id, |t| {
+                    t.plan_approved_ms = Some(5);
+                    Ok(vec![])
+                })?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    let sub = agent(&e, 2);
+    let args = json!({"n": 1, "reason": "no such API", "level": 4, "title": "New title"});
+    e.eng.call(&sub, "ticket_plan_change", &args).unwrap();
+    let args = json!({"n": 1, "note": "done it"});
+    e.eng.call(&sub, "ticket_step_done", &args).unwrap();
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.state = TicketState::Review;
+                t.sub_status = Some(SUB_REVIEWING.into());
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    e.eng.start_reviewer(P, 1).unwrap();
+    let sent = prompts(&e);
+    let text = sent.last().unwrap();
+    for want in [
+        "T-1.1",
+        "1. New title",
+        "Status: Marked done",
+        "Level 4: changed step 1: no such API",
+        "Was: Old title",
+    ] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    assert!(!text.contains("1. Old title"), "{text}");
+}
+
+#[test]
 fn reviewer_of_flat_ticket_is_told_it_is_not_in_an_epic() {
     let Some((e, rv)) = under_review(json!({})) else {
         return;
