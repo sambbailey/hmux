@@ -1436,7 +1436,7 @@ export class MockHmuxApi implements Api {
     const t = this.ticketOf(workspaceId, id);
     if (t.state !== 'backlog') throw `T-${id} is ${t.state}; only backlog tickets can be edited`;
     if ((fields.screenshots?.length ?? 0) > 5) throw 'a ticket can have at most 5 screenshots';
-    Object.assign(t, fields);
+    Object.assign(t, fields, { updatedMs: Math.max(t.updatedMs + 1, Date.now()) });
     this.boardChanged(workspaceId);
   }
   async boardGitInit(workspaceId: string): Promise<void> {

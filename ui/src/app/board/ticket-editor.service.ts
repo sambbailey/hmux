@@ -1,0 +1,330 @@
+import { Injectable, inject, signal } from '@angular/core';
+import { HmuxApi, TicketDto } from '../api.service';
+import { BoardService, MAX_SCREENSHOTS } from './board.service';
+import { NEW_TICKET, TicketTabsService } from './ticket-tabs.service';
+import { ticketTitle } from './ticket-title';
+
+/** How long the owner pauses before their words are saved. */
+export const AUTOSAVE_MS = 600;
+
+export type TicketField = 'title' | 'description' | 'acceptance';
+export type TicketWords = Record<TicketField, string>;
+export type EditState = 'blank' | 'saving' | 'saved' | 'failed';
+
+const FIELDS: readonly TicketField[] = ['title', 'description', 'acceptance'];
+/** The backend's refusals once an agent has the ticket. */
+const STARTED = /only backlog tickets can be edited|has already started/;
+
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const hasWords = (t: TicketWords): boolean => FIELDS.some((f) => t[f].trim());
+const same = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+const joined = (a: string, b: string): string => (a.trim() && b.trim() ? `${a.trimEnd()}\n\n${b}` : a.trim() ? a : b);
+
+interface Deps {
+  api: HmuxApi;
+  board: BoardService;
+  tabs: TicketTabsService;
+  /** The ticket started before these words were saved: keep them on the blank page. */
+  handOver(ws: string, words: Partial<TicketWords>, screenshots: string[]): void;
+}
+
+/**
+ * One ticket page's words, from blank to queued. Saves itself: at a pause, on
+ * leaving a field, and on close. One request is out at a time; whatever was
+ * typed meanwhile goes in the next one, so a blank page makes one ticket.
+ */
+export class TicketEditSession {
+  private readonly idSig = signal<number | null>(null);
+  private readonly textSig = signal<TicketWords>({ title: '', description: '', acceptance: '' });
+  private readonly shotsSig = signal<string[]>([]);
+  private readonly stateSig = signal<EditState>('blank');
+  private readonly errorSig = signal('');
+  readonly id = this.idSig.asReadonly();
+  readonly text = this.textSig.asReadonly();
+  readonly screenshots = this.shotsSig.asReadonly();
+  readonly state = this.stateSig.asReadonly();
+  readonly error = this.errorSig.asReadonly();
+
+  /** The ticket's own words as last known. */
+  private stored: TicketWords = { title: '', description: '', acceptance: '' };
+  private readonly dirty = new Set<TicketField>();
+  private shotsDirty = false;
+  private focused: TicketField | null = null;
+  /** Changes held back from the field with the caret. */
+  private held: Partial<TicketWords> = {};
+  private queued = false;
+  /** Tickets this old or older predate our last save. */
+  private staleMs = -1;
+  private seenMs = -1;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private running: Promise<void> | null = null;
+
+  constructor(private readonly ws: string, id: number | null, private readonly deps: Deps) {
+    this.idSig.set(id);
+    if (id === null) this.loadDraft();
+    else this.stateSig.set('saved');
+  }
+
+  /** Take the blank page's words from the workspace's draft. */
+  loadDraft(): void {
+    const { title, description, acceptance, screenshots } = this.deps.board.draft(this.ws);
+    this.textSig.set({ title, description, acceptance });
+    this.shotsSig.set(screenshots);
+  }
+
+  set(field: TicketField, value: string): void {
+    this.put(field, value);
+    this.dirty.add(field);
+    delete this.held[field];
+    if (this.id() === null) this.deps.board.patchDraft(this.ws, { [field]: value });
+    this.schedule();
+  }
+
+  setScreenshots(paths: string[]): void {
+    this.shotsSig.set(paths.slice(0, MAX_SCREENSHOTS));
+    this.shotsDirty = true;
+    if (this.id() === null) this.deps.board.patchDraft(this.ws, { screenshots: this.screenshots() });
+    this.schedule();
+  }
+
+  /** The caret moved to `field` (null: left the page's fields). */
+  focus(field: TicketField | null): void {
+    const left = this.focused;
+    this.focused = field;
+    if (left === null || left === field) return;
+    const held = this.held[left];
+    delete this.held[left];
+    if (held !== undefined && !this.dirty.has(left)) this.put(left, held);
+    // A saved ticket always has a title.
+    if (left === 'title' && this.id() !== null && !this.text().title.trim()) {
+      this.put('title', this.stored.title);
+      this.dirty.delete('title');
+    }
+    if (this.dirty.size || this.shotsDirty) void this.flush();
+  }
+
+  /** The ticket as the board has it now. */
+  sync(t: TicketDto): void {
+    if (t.updatedMs <= this.staleMs) return;
+    this.seenMs = Math.max(this.seenMs, t.updatedMs);
+    this.queued = t.state === 'backlog' && !t.proposed;
+    for (const f of FIELDS) {
+      this.stored[f] = t[f];
+      if (this.dirty.has(f)) continue;
+      if (t[f] === this.text()[f]) delete this.held[f];
+      else if (this.focused === f) this.held[f] = t[f];
+      else this.put(f, t[f]);
+    }
+    const shots = t.screenshots ?? [];
+    if (!this.shotsDirty && !same(shots, this.screenshots())) this.shotsSig.set(shots);
+  }
+
+  /** Save now. Resolves to the ticket's number, null while there is none. */
+  async flush(): Promise<number | null> {
+    clearTimeout(this.timer);
+    this.running ??= this.drain().finally(() => (this.running = null));
+    await this.running;
+    return this.id();
+  }
+
+  /**
+   * Make sure there is a ticket to plan. On a page with no words the message
+   * becomes the detail and Claude names the ticket; otherwise the message is
+   * the caller's to send. Rejects when the ticket can't be saved.
+   */
+  async createForPlan(message: string, files: string[]): Promise<number> {
+    if ((await this.flush()) === null && !hasWords(this.text()) && message.trim()) {
+      this.setScreenshots([...this.screenshots(), ...files.filter((f) => !this.screenshots().includes(f))]);
+      this.put('description', message);
+      clearTimeout(this.timer);
+      this.running = this.drain(true).finally(() => (this.running = null));
+      await this.running;
+      if (this.id() === null) {
+        // The message is still in Claude's box: don't leave it here as well.
+        this.put('description', '');
+        this.dirty.delete('description');
+      }
+    }
+    const id = this.id();
+    if (id === null || this.state() === 'failed') throw new Error(this.error() || 'nothing to plan yet');
+    if (this.queued) await this.park(id);
+    return id;
+  }
+
+  /** Forget pending work: the ticket is gone. */
+  drop(): void {
+    clearTimeout(this.timer);
+    this.dirty.clear();
+    this.shotsDirty = false;
+  }
+
+  private put(field: TicketField, value: string): void {
+    this.textSig.update((t) => (t[field] === value ? t : { ...t, [field]: value }));
+  }
+
+  private schedule(): void {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.flush(), AUTOSAVE_MS);
+  }
+
+  /** The edits a saved ticket is missing. A title is never sent empty. */
+  private pending(): Partial<TicketWords> & { screenshots?: string[] } {
+    const out: Partial<TicketWords> & { screenshots?: string[] } = {};
+    for (const f of FIELDS) if (this.dirty.has(f) && (f !== 'title' || this.text().title.trim())) out[f] = this.text()[f];
+    if (this.shotsDirty) out.screenshots = this.screenshots();
+    return out;
+  }
+
+  private async drain(naming = false): Promise<void> {
+    while (this.id() === null ? hasWords(this.text()) : Object.keys(this.pending()).length) {
+      this.stateSig.set('saving');
+      this.errorSig.set('');
+      try {
+        if (this.id() === null) await this.create(naming);
+        else await this.update();
+      } catch (e) {
+        const message = errText(e);
+        if (this.id() !== null && STARTED.test(message)) {
+          this.giveUp();
+          break;
+        }
+        this.errorSig.set(message);
+        this.stateSig.set('failed');
+        return;
+      }
+    }
+    this.errorSig.set('');
+    this.stateSig.set(this.id() === null ? 'blank' : 'saved');
+  }
+
+  private async create(naming: boolean): Promise<void> {
+    const { api, board, tabs } = this.deps;
+    const sent = this.text();
+    const shots = this.screenshots();
+    const title = sent.title.trim() || ticketTitle(sent.description) || ticketTitle(sent.acceptance);
+    this.dirty.clear();
+    this.shotsDirty = false;
+    let t: TicketDto;
+    try {
+      t = naming
+        ? await api.ticketCreate(this.ws, title, sent.description, sent.acceptance, shots, true, 'task', undefined, true)
+        : await api.ticketCreate(this.ws, title, sent.description, sent.acceptance, shots, true);
+    } catch (e) {
+      for (const f of FIELDS) if (sent[f]) this.dirty.add(f);
+      this.shotsDirty = true;
+      throw e;
+    }
+    this.stored = { title, description: sent.description, acceptance: sent.acceptance };
+    this.seenMs = t.updatedMs;
+    if (!this.dirty.has('title') && !this.text().title.trim()) {
+      if (this.focused === 'title') this.held.title = title;
+      else this.put('title', title);
+    }
+    this.adopt(shots, t.screenshots ?? []);
+    // Same tab, now the ticket's: before anything reads the new number.
+    tabs.promote(this.ws, t.id);
+    this.idSig.set(t.id);
+    board.clearDraft(this.ws);
+  }
+
+  private async update(): Promise<void> {
+    const id = this.id()!;
+    const sent = this.pending();
+    const seen = this.seenMs;
+    if (this.queued) await this.park(id);
+    await this.deps.api.ticketUpdate(this.ws, id, sent);
+    this.staleMs = Math.max(this.staleMs, seen);
+    for (const f of FIELDS) {
+      const v = sent[f];
+      if (v === undefined) continue;
+      this.stored[f] = f === 'title' ? v.trim() : v;
+      if (this.text()[f] === v) this.dirty.delete(f);
+    }
+    if (sent.screenshots && same(sent.screenshots, this.screenshots())) this.shotsDirty = false;
+  }
+
+  /** Swap picked files for the ticket's own copies of them. */
+  private adopt(sent: string[], stored: string[]): void {
+    this.shotsSig.update((cur) => cur.map((p) => stored[sent.indexOf(p)] ?? p));
+  }
+
+  private async park(id: number): Promise<void> {
+    await this.deps.api.ticketPark(this.ws, id);
+    this.queued = false;
+  }
+
+  /** An agent has the ticket: its words are fixed, ours go to a blank page. */
+  private giveUp(): void {
+    const { screenshots, ...words } = this.pending();
+    this.dirty.clear();
+    this.shotsDirty = false;
+    this.held = {};
+    this.textSig.set({ ...this.stored });
+    this.deps.handOver(this.ws, words, screenshots ?? []);
+  }
+}
+
+/** The open ticket pages' edit sessions. They live here, not in a component, so a pending save outlives its page. */
+@Injectable({ providedIn: 'root' })
+export class TicketEditorService {
+  private readonly tabs = inject(TicketTabsService);
+  private readonly board = inject(BoardService);
+  private readonly sessions = new Map<string, TicketEditSession>();
+  private readonly deps: Deps = {
+    api: inject(HmuxApi),
+    board: this.board,
+    tabs: this.tabs,
+    handOver: (ws, words, shots) => this.keepOnBlank(ws, words, shots),
+  };
+
+  session(ws: string, id: number): TicketEditSession {
+    const key = this.tabs.keyOf(ws, id);
+    let s = this.sessions.get(key);
+    if (!s) {
+      s = new TicketEditSession(ws, id === NEW_TICKET ? null : id, this.deps);
+      this.sessions.set(key, s);
+    }
+    return s;
+  }
+
+  /** Save what's unsaved, then close the tab. It stays open when that fails, saying so. */
+  async close(ws: string, id: number): Promise<void> {
+    const key = this.tabs.keyOf(ws, id);
+    const s = this.sessions.get(key);
+    if (s) {
+      await s.flush();
+      if (s.state() === 'failed') return;
+      this.sessions.delete(key);
+    }
+    this.tabs.close(ws, s?.id() ?? id);
+  }
+
+  /** Close the blank tab. A message Claude never got is kept in the detail, so nothing typed is lost. */
+  closeBlank(ws: string, message: string): Promise<void> {
+    const s = this.session(ws, NEW_TICKET);
+    if (message.trim()) s.set('description', joined(s.text().description, message));
+    return this.close(ws, NEW_TICKET);
+  }
+
+  /** The ticket was deleted: close its tab and save nothing. */
+  discard(ws: string, id: number): void {
+    const key = this.tabs.keyOf(ws, id);
+    this.sessions.get(key)?.drop();
+    this.sessions.delete(key);
+    this.tabs.close(ws, id);
+  }
+
+  private keepOnBlank(ws: string, words: Partial<TicketWords>, shots: string[]): void {
+    const had = this.board.draft(ws);
+    const title = had.title.trim() ? had.title : (words.title ?? '');
+    const spare = had.title.trim() ? (words.title ?? '') : '';
+    this.board.patchDraft(ws, {
+      title,
+      description: joined(joined(had.description, spare), words.description ?? ''),
+      acceptance: joined(had.acceptance, words.acceptance ?? ''),
+      screenshots: [...new Set([...had.screenshots, ...shots])].slice(0, MAX_SCREENSHOTS),
+    });
+    this.sessions.get(this.tabs.keyOf(ws, NEW_TICKET))?.loadDraft();
+    this.tabs.restoreNew(ws);
+  }
+}

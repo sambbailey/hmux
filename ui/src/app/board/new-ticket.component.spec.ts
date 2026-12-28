@@ -4,7 +4,7 @@ import { HmuxApi, TicketDto } from '../api.service';
 import { VoiceService } from '../voice.service';
 import { FakeVoiceApi, fakeVoice } from '../voice.testing';
 import { BoardService } from './board.service';
-import { NewTicketComponent, ticketTitle } from './new-ticket.component';
+import { NewTicketComponent } from './new-ticket.component';
 
 function ticket(id = 7): TicketDto {
   return { id, title: 't', state: 'backlog' } as TicketDto;
@@ -37,15 +37,6 @@ const type = (el: HTMLElement, text: string) => {
 };
 const key = (ta: HTMLElement, meta = false) => ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: meta, bubbles: true, cancelable: true }));
 
-describe('ticketTitle', () => {
-  it('uses the first line', () => expect(ticketTitle('add commands\nmore text')).toBe('add commands'));
-  it('cuts long text at 60 chars on a word boundary', () => {
-    const t = ticketTitle('add commands to the workspaces so it can run web, api, all the different commands to run stuff');
-    expect(t).toBe('add commands to the workspaces so it can run web, api, all');
-  });
-  it('hard-cuts a single long word', () => expect(ticketTitle('x'.repeat(80))).toBe('x'.repeat(60)));
-});
-
 describe('NewTicketComponent', () => {
   it('enter_creates_naming_draft_and_emits_plan_true', async () => {
     const { f, el, api, created, board } = await setup();
@@ -55,7 +46,7 @@ describe('NewTicketComponent', () => {
     await f.whenStable();
     expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'add a button', 'add a button\nto the toolbar', '', ['/a.png'], true, 'task', undefined, true);
     expect(created).toHaveBeenCalledWith({ id: 7, plan: true });
-    expect(board.draft('w1')).toEqual({ description: '', screenshots: [] });
+    expect(board.draft('w1')).toEqual({ title: '', description: '', acceptance: '', screenshots: [] });
   });
 
   it('cmd_enter_splits_first_line_title_and_emits_plan_false', async () => {
