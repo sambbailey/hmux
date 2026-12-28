@@ -319,9 +319,15 @@ pub fn add(
     hmux_core::atomic::write(&path, text)
 }
 
-/// [`write_if_missing`], refused when a link leads the file out of the project.
-pub fn ensure_file(project: &Path) -> anyhow::Result<PathBuf> {
+/// Refused when a link leads `.hmux/commands.json` out of the project.
+pub(crate) fn check_inside(project: &Path) -> anyhow::Result<()> {
     crate::api::files::resolve(project, HMUX_FILE).map_err(anyhow::Error::msg)?;
+    Ok(())
+}
+
+/// [`write_if_missing`], refused by [`check_inside`].
+pub fn ensure_file(project: &Path) -> anyhow::Result<PathBuf> {
+    check_inside(project)?;
     write_if_missing(project)
 }
 

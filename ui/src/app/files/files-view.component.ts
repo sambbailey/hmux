@@ -766,7 +766,12 @@ export class FilesViewComponent implements OnDestroy {
     // A new project: restore its session and load its tree.
     effect(() => {
       const ws = this.workspaceId();
-      untracked(() => (this.ready = this.load(ws)));
+      untracked(() => {
+        // A request left over from another project is not opened later.
+        const a = this.svc.asked();
+        if (a && a.workspaceId !== ws) this.svc.asked.set(null);
+        this.ready = this.load(ws);
+      });
     });
     // Declared after the load, so `ready` is this project's by the time it runs.
     effect(() => {
@@ -922,7 +927,10 @@ export class FilesViewComponent implements OnDestroy {
     const a = this.svc.asked();
     if (!a || a.workspaceId !== this.workspaceId()) return;
     this.svc.asked.set(null);
+    // A tab left holding an error is read again: the file may be fine now.
+    const stale = this.openFiles().find((f) => f.path === a.path && !f.state && f.note !== 'Loading…');
     await this.openFile(a.path);
+    if (stale) await this.readInto(stale);
     // Already in front, openFile does nothing: the keyboard still goes to the editor.
     if (this.active() === a.path) this.showActive();
   }

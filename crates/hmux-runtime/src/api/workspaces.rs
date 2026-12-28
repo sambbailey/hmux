@@ -124,6 +124,12 @@ fn folder<H: Host>(host: &H, id: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("unknown workspace {id}"))
 }
 
+pub(super) fn is_home<H: Host>(host: &H, id: &str) -> bool {
+    lock(&host.state().store)
+        .home_id()
+        .is_some_and(|h| h.0 == id)
+}
+
 /// The workspace's folder, for the app to show.
 pub fn workspace_path<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<PathBuf, String> {
     folder(host, &a.workspace_id)
@@ -140,8 +146,7 @@ pub fn commands_file<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<PathBuf, S
 /// only, which is the owner's own, so their links are followed.
 pub fn home_commands_file<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<PathBuf, String> {
     let root = folder(host, &a.workspace_id)?;
-    let home = lock(&host.state().store).home_id();
-    if home.is_none_or(|h| h.0 != a.workspace_id) {
+    if !is_home(host, &a.workspace_id) {
         return Err("not the home workspace".into());
     }
     crate::project_commands::write_if_missing(&root).map_err(|e| e.to_string())

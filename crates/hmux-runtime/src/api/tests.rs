@@ -1450,6 +1450,65 @@ fn commands_file_refuses_a_file_linked_outside() {
     assert_eq!(std::fs::read_to_string(&script).unwrap(), "echo hi");
 }
 
+/// `commands_file` and `add_command` both refuse, and `to` is left alone.
+#[cfg(unix)]
+fn refuses_the_commands_file(h: &TestHost, ws: &str) {
+    let add = json!({"workspaceId": ws, "name": "x", "command": "y"});
+    for (method, args) in [
+        ("commands_file", json!({"workspaceId": ws})),
+        ("add_command", add),
+    ] {
+        let err = dispatch(h, method, args).unwrap_err();
+        assert_eq!(
+            err.message, ".hmux/commands.json is outside the workspace",
+            "{method}"
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_dangling_link_outside_is_refused_and_kept() {
+    let outside = tempfile::tempdir().unwrap();
+    let gone = outside.path().join("gone");
+    for (name, to) in [
+        (".hmux/commands.json", gone.clone()),
+        (".hmux", gone.clone()),
+        // Relative, and through a folder that isn't there.
+        (".hmux/commands.json", "nope/../../../gone".into()),
+    ] {
+        let h = host();
+        let ws = link_in_project(&h, name, &to);
+        refuses_the_commands_file(&h, &ws);
+        let root = dispatch(&h, "workspace_path", json!({"workspaceId": ws})).unwrap();
+        let link = std::path::Path::new(root.as_str().unwrap()).join(name);
+        assert_eq!(std::fs::read_link(link).unwrap(), to);
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn add_command_refuses_a_folder_linked_outside() {
+    let h = host();
+    let outside = tempfile::tempdir().unwrap();
+    let ws = link_in_project(&h, ".hmux", outside.path());
+    refuses_the_commands_file(&h, &ws);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+#[cfg(unix)]
+fn add_command_refuses_a_file_linked_outside() {
+    let h = host();
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("other.json");
+    std::fs::write(&file, "[]").unwrap();
+    let ws = link_in_project(&h, ".hmux/commands.json", &file);
+    refuses_the_commands_file(&h, &ws);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]");
+}
+
 #[test]
 #[cfg(unix)]
 fn home_commands_file_answers_for_home_only() {
@@ -1467,6 +1526,10 @@ fn home_commands_file_answers_for_home_only() {
     let out = dispatch(&h, "home_commands_file", json!({"workspaceId": id})).unwrap();
     assert!(out.as_str().unwrap().ends_with(".hmux/commands.json"));
     assert!(dotfiles.path().join("commands.json").is_file());
+    let add = json!({"workspaceId": id, "name": "mine", "command": "true"});
+    dispatch(&h, "add_command", add).unwrap();
+    let saved = std::fs::read_to_string(dotfiles.path().join("commands.json")).unwrap();
+    assert!(saved.contains("mine"), "{saved}");
 
     let root = dispatch(&h, "workspace_path", json!({"workspaceId": other})).unwrap();
     let file = std::path::Path::new(root.as_str().unwrap()).join(".hmux/commands.json");

@@ -960,7 +960,7 @@ pub fn run_command(
 }
 
 /// The project's `.hmux/commands.json`, created when missing, for the Files view.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn commands_file(app: AppHandle, workspace_id: String) -> CmdResult<std::path::PathBuf> {
     api::commands_file(&TauriHost(app), api::WorkspaceIdArgs { workspace_id })
 }
