@@ -276,6 +276,7 @@ pub fn start(o: &Options) -> Result<Running> {
     phone_alerts::start(host.clone(), Arc::new(apns));
     if o.local {
         keep_awake::hold::start(host.clone());
+        phone_alerts::presence::start(host.clone());
     }
 
     let host = match attention {

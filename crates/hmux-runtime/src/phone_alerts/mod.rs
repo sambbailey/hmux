@@ -1,5 +1,6 @@
 //! Alerts on the owner's iPhone when an agent waits for them.
 
+pub mod presence;
 mod rule;
 #[cfg(test)]
 mod rule_tests;
