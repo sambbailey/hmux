@@ -847,8 +847,14 @@ impl TicketEngine {
         // were always held is released too. Other parked tickets (owner
         // drafts, reviewer follow-ups, `hold`-mode tickets) stay parked.
         let release_chat = cfg.agent_ticket_mode == AgentTicketMode::Auto;
+        // Except one the owner took out of the queue themselves.
+        let owner_parked = |id: u32| {
+            self.with_db(|db| db.events(project, id))
+                .is_ok_and(|evs| evs.iter().any(|e| e.kind == super::commands::PARKED_EVENT))
+        };
         for t in tickets.iter().filter(|t| {
-            let parked = t.proposed && !(release_chat && t.created_by == CreatedBy::Chat);
+            let parked = t.proposed
+                && !(release_chat && t.created_by == CreatedBy::Chat && !owner_parked(t.id));
             // A plan the owner has not approved is not the scheduler's to start.
             let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
             t.state == TicketState::Backlog

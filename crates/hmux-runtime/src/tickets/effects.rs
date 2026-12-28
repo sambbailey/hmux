@@ -656,6 +656,7 @@ impl TicketEngine {
         };
         let mut v = self.with_epic_vars(&ticket, vars(&ticket, Some(&run), &cfg, "", ""));
         let planner = self.with_db(|db| db.plan_agent(project, id))?;
+        let mut agreed = String::new();
         if ticket.plan_approved_ms.is_some() {
             // An approved plan is the contract; the chat that led to it is not.
             let block = if ticket.kind == TicketKind::Epic {
@@ -684,11 +685,16 @@ impl TicketEngine {
                     super::plan::planning_notes(&self.host().chat_lines(p), PLANNING_NOTES_CAP)
                 })
                 .unwrap_or_default();
-            let block = if notes.is_empty() {
+            let chat = if notes.is_empty() {
                 String::new()
             } else {
                 format!("\nPlanning chat with the owner (newest last):\n{notes}\n")
             };
+            agreed = prompt::agreed_design_block(
+                &ticket.design,
+                super::commands::existing_mock(self, project, id).as_deref(),
+            );
+            let block = format!("{agreed}{chat}");
             v.extra.push(("planning".into(), notes));
             v.extra.push(("planning_block".into(), block));
         }
@@ -698,6 +704,9 @@ impl TicketEngine {
             if let Some((_, b)) = v.extra.iter().find(|(k, _)| k == "plan_block") {
                 text = format!("{}\n{}", text.trim_end(), b);
             }
+        }
+        if !agreed.is_empty() && !first.contains("{{planning_block}}") {
+            text = format!("{}\n{agreed}", text.trim_end());
         }
         if machine::scheduled(&ticket) {
             text = format!("{}\n\n{}", text.trim_end(), prompt::SCHEDULED_NOTE);

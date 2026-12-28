@@ -100,6 +100,15 @@ pub fn execute_plan_block(design: &str, mock: Option<&Path>, steps: &[PlanStep])
     )
 }
 
+/// What the owner agreed with the planner when no steps were saved: the design
+/// and its mock. Empty when there is neither.
+pub fn agreed_design_block(design: &str, mock: Option<&Path>) -> String {
+    let mock = mock.map_or(String::new(), |p| {
+        format!("\nAgreed mock (build it as drawn): {}\n", p.display())
+    });
+    format!("{}{mock}", design_text(design))
+}
+
 /// `{{plan_block}}` of an approved epic's lead: the design and every step
 /// grouped by the sub-task that carries it, as context; steps with no
 /// sub-task are the lead's own and come with the execution rules.

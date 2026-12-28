@@ -95,6 +95,91 @@ fn create_with_screenshots_copies_them_and_delete_removes_them() {
     assert!(Path::new(&shot).exists(), "the original is untouched");
 }
 
+/// An image outside hmux's folder, as the owner picks it.
+fn image(dir: &Path, name: &str) -> String {
+    let p = dir.join(name);
+    std::fs::write(&p, name.as_bytes()).unwrap();
+    p.to_string_lossy().into_owned()
+}
+
+fn ticket_with_shots(eng: &TicketEngine, shots: &[String]) -> TicketDto {
+    ticket_create(eng, P, "t", "", "", shots, true, "task", None).unwrap()
+}
+
+fn shots_of(eng: &TicketEngine, id: u32) -> Vec<String> {
+    eng.with_db(|db| db.ticket(P, id))
+        .unwrap()
+        .unwrap()
+        .screenshots
+}
+
+#[test]
+fn set_screenshots_keeps_stored_and_copies_new() {
+    let (eng, wt) = engine(None);
+    let src = tempfile::tempdir().unwrap();
+    let t = ticket_with_shots(&eng, &[image(src.path(), "a.png")]);
+    let kept = t.screenshots[0].clone();
+    let new = image(src.path(), "b.png");
+    ticket_set_screenshots(&eng, P, t.id, &[kept.clone(), new]).unwrap();
+    let got = shots_of(&eng, t.id);
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0], kept);
+    let root = wt.path().join(".screenshots");
+    assert!(got.iter().all(|p| Path::new(p).starts_with(&root)));
+    assert_eq!(std::fs::read(&got[0]).unwrap(), b"a.png");
+    assert_eq!(std::fs::read(&got[1]).unwrap(), b"b.png");
+}
+
+#[test]
+fn set_screenshots_removes_dropped_files() {
+    let (eng, _wt) = engine(None);
+    let src = tempfile::tempdir().unwrap();
+    let t = ticket_with_shots(
+        &eng,
+        &[image(src.path(), "a.png"), image(src.path(), "b.png")],
+    );
+    let (a, b) = (t.screenshots[0].clone(), t.screenshots[1].clone());
+    ticket_set_screenshots(&eng, P, t.id, std::slice::from_ref(&b)).unwrap();
+    assert_eq!(shots_of(&eng, t.id), vec![b.clone()]);
+    assert!(!Path::new(&a).exists());
+    assert!(Path::new(&b).is_file(), "its neighbour stays");
+    ticket_set_screenshots(&eng, P, t.id, &[]).unwrap();
+    assert!(shots_of(&eng, t.id).is_empty());
+    assert!(!Path::new(&b).exists());
+}
+
+#[test]
+fn set_screenshots_refuses_six_and_changes_nothing() {
+    let (eng, _wt) = engine(None);
+    let src = tempfile::tempdir().unwrap();
+    let t = ticket_with_shots(&eng, &[image(src.path(), "a.png")]);
+    let mut six = t.screenshots.clone();
+    six.extend((0..5).map(|i| image(src.path(), &format!("{i}.png"))));
+    let err = ticket_set_screenshots(&eng, P, t.id, &six).unwrap_err();
+    assert!(err.to_string().contains("at most 5"), "{err}");
+    assert_eq!(shots_of(&eng, t.id), t.screenshots);
+    assert!(Path::new(&t.screenshots[0]).is_file());
+}
+
+#[test]
+fn set_screenshots_refused_outside_backlog() {
+    let (eng, wt) = engine(None);
+    let src = tempfile::tempdir().unwrap();
+    let t = ticket_with_shots(&eng, &[image(src.path(), "a.png")]);
+    eng.with_db(|db| {
+        db.transition(P, t.id, |t| {
+            t.state = TicketState::InProgress;
+            Ok(vec![])
+        })
+    })
+    .unwrap();
+    let new = image(src.path(), "b.png");
+    assert!(ticket_set_screenshots(&eng, P, t.id, &[new]).is_err());
+    assert_eq!(shots_of(&eng, t.id), t.screenshots);
+    let folders = std::fs::read_dir(wt.path().join(".screenshots").join(P)).unwrap();
+    assert_eq!(folders.count(), 1, "the refused copy is cleaned up");
+}
+
 #[test]
 fn create_rejects_six_screenshots_and_creates_nothing() {
     let (eng, _wt) = engine(None);

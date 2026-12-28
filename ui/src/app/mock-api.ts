@@ -1380,6 +1380,12 @@ export class MockHmuxApi implements Api {
     t.proposed = false;
     this.boardChanged(workspaceId);
   }
+  async ticketPark(workspaceId: string, id: number): Promise<void> {
+    const t = this.ticketOf(workspaceId, id);
+    if (t.state !== 'backlog') throw `T-${id} has already started`;
+    t.proposed = true;
+    this.boardChanged(workspaceId);
+  }
   async ticketCreate(workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false, _kind: 'task' | 'epic' = 'task', _parentId: number | null = null, naming = false): Promise<TicketDto> {
     if (!title.trim()) throw 'a ticket needs a title';
     if (screenshots.length > 5) throw 'a ticket can have at most 5 screenshots';
@@ -1426,9 +1432,10 @@ export class MockHmuxApi implements Api {
     return this.ticketStart(workspaceId, id);
   }
   async ticketPlanChangeApprove(_workspaceId: string, _id: number): Promise<void> {}
-  async ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string }): Promise<void> {
+  async ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string; screenshots?: string[] }): Promise<void> {
     const t = this.ticketOf(workspaceId, id);
     if (t.state !== 'backlog') throw `T-${id} is ${t.state}; only backlog tickets can be edited`;
+    if ((fields.screenshots?.length ?? 0) > 5) throw 'a ticket can have at most 5 screenshots';
     Object.assign(t, fields);
     this.boardChanged(workspaceId);
   }

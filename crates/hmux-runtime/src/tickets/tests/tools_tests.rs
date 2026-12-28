@@ -2003,6 +2003,94 @@ mod planning {
         );
     }
 
+    /// T-1 planned to an agreed design and mock but no steps, then started.
+    /// Returns the building agent's first prompt and the mock's path.
+    fn start_with_design_only(cfg: Value) -> Option<(String, String)> {
+        let e = env_with(cfg, true)?;
+        let p = ticket_plan_open(&e.eng, P, 1).unwrap();
+        e.host.set_chat(&p, vec![(true, "Same as tabs".into())]);
+        crate::tickets::plan::plan_save_design(&e.eng, P, 1, "Use a timer".into()).unwrap();
+        let mock =
+            crate::tickets::plan::plan_save_mock(&e.eng, P, 1, "<p>mock</p>".into()).unwrap();
+        ticket_start(&e.eng, P, 1).unwrap();
+        e.eng.idle();
+        let run = e.eng.with_db(|db| db.active_run(P, 1)).unwrap().unwrap();
+        let text = prompt_to(&e, &run.agent_id).unwrap();
+        Some((text, mock.to_string_lossy().into_owned()))
+    }
+
+    #[test]
+    fn start_without_steps_passes_the_agreed_design() {
+        let Some((text, mock)) = start_with_design_only(json!({"auto_start": false})) else {
+            return;
+        };
+        assert!(text.contains("Use a timer"), "{text}");
+        assert!(
+            text.contains(&format!("Agreed mock (build it as drawn): {mock}")),
+            "{text}"
+        );
+        assert!(text.contains("Owner: Same as tabs"), "{text}");
+    }
+
+    #[test]
+    fn start_without_steps_passes_the_design_to_an_old_template() {
+        let cfg = json!({"auto_start": false, "prompt_template": "Do {{title}}."});
+        let Some((text, mock)) = start_with_design_only(cfg) else {
+            return;
+        };
+        assert!(text.starts_with("Do Add widget."), "{text}");
+        assert_eq!(text.matches("Use a timer").count(), 1, "{text}");
+        assert!(text.contains(&mock), "{text}");
+    }
+
+    #[test]
+    fn park_takes_a_queued_ticket_out_of_the_queue() {
+        use crate::tickets::commands::{ticket_park, ticket_ready};
+        let Some(e) = env_with(json!({"auto_start": false}), false) else {
+            return;
+        };
+        for by in [CreatedBy::User, CreatedBy::Chat] {
+            let mut t = new_ticket("Queued", true, None);
+            t.created_by = by;
+            let id = e.eng.create(P, t).unwrap().id;
+            ticket_ready(&e.eng, P, id).unwrap();
+            ticket_park(&e.eng, P, id).unwrap();
+            // Parked already: nothing to do, no error.
+            ticket_park(&e.eng, P, id).unwrap();
+        }
+        e.eng
+            .with_db(|db| config::save_override(db, Some(P), &json!({"auto_start": true})))
+            .unwrap();
+        e.eng.schedule(P);
+        e.eng.idle();
+        for id in [1, 2] {
+            let t = e.eng.with_db(|db| db.ticket(P, id)).unwrap().unwrap();
+            assert_eq!(
+                (t.state, t.proposed),
+                (TicketState::Backlog, true),
+                "T-{id}"
+            );
+        }
+        // Queued again, it starts: only the parking held it back.
+        ticket_ready(&e.eng, P, 1).unwrap();
+        e.eng.idle();
+        assert!(ticket_park(&e.eng, P, 1).is_err(), "in progress");
+    }
+
+    #[test]
+    fn park_refuses_an_approved_ticket() {
+        let Some(e) = backlog_env() else { return };
+        e.eng
+            .with_db(|db| {
+                db.transition(P, 1, |t| {
+                    t.plan_approved_ms = Some(1);
+                    Ok(vec![])
+                })
+            })
+            .unwrap();
+        assert!(crate::tickets::commands::ticket_park(&e.eng, P, 1).is_err());
+    }
+
     #[test]
     fn start_without_planner_has_no_planning_block() {
         let Some(e) = backlog_env() else { return };

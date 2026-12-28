@@ -177,6 +177,7 @@ rpc_commands! {
     board_git_init(ProjectArgs) => board_git_init;
     ticket_create(TicketCreateArgs) => ticket_create;
     ticket_ready(TicketArgs) => ticket_ready;
+    ticket_park(TicketArgs) => ticket_park;
     ticket_update(TicketUpdateArgs) => ticket_update;
     ticket_plan_open(TicketArgs) => ticket_plan_open;
     ticket_plan_undo(TicketPlanUndoArgs) => ticket_plan_undo;

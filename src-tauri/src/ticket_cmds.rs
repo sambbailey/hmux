@@ -60,6 +60,11 @@ pub fn ticket_ready(app: AppHandle, workspace_id: String, id: u32) -> Result<(),
 }
 
 #[tauri::command(async)]
+pub fn ticket_park(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+    api::ticket_park(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
 pub fn ticket_plan_open(app: AppHandle, workspace_id: String, id: u32) -> Result<String, String> {
     api::ticket_plan_open(&TauriHost(app), api::TicketArgs { workspace_id, id })
 }
@@ -98,6 +103,7 @@ pub fn ticket_update(
     title: Option<String>,
     description: Option<String>,
     acceptance: Option<String>,
+    screenshots: Option<Vec<String>>,
 ) -> Result<(), String> {
     api::ticket_update(
         &TauriHost(app),
@@ -107,6 +113,7 @@ pub fn ticket_update(
             title,
             description,
             acceptance,
+            screenshots,
         },
     )
 }
