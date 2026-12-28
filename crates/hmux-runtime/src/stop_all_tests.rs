@@ -20,7 +20,9 @@ use crate::notify::{Banner, Notifier};
 use crate::tickets::engine::TicketEngine;
 use crate::tickets::machine::{block_kind, Input, BLOCK_STOPPED};
 use crate::tickets::trigger::{Schedule, TriggerInput};
-use crate::tickets::{config, CreatedBy, NewTicket, Ticket, TicketKind, TicketState};
+use crate::tickets::{
+    config, CreatedBy, NewTicket, PlanChange, PlanStep, StepStatus, Ticket, TicketKind, TicketState,
+};
 use crate::{api, boot, tmux_recovery};
 
 struct NoNotify;
@@ -694,6 +696,92 @@ fn a_blocked_ticket_stays_blocked_while_stopped() {
     api::dispatch(&h, "acp_prompt", tab(asking)).unwrap();
     assert_eq!(h.ticket(asking).state, TicketState::InProgress);
     wait_for("the answer", || h.prompts_with("blue") == 1);
+}
+
+fn step(title: &str) -> PlanStep {
+    PlanStep {
+        n: 1,
+        title: title.into(),
+        files: vec!["a.txt".into()],
+        new_files: vec![],
+        change: "c".into(),
+        check: "true".into(),
+        sub: None,
+        status: StepStatus::Todo,
+        note: String::new(),
+    }
+}
+
+#[test]
+fn a_plan_change_is_not_approved_while_stopped() {
+    let h = start(&world(json!({})));
+    let id = h.add("one");
+    h.at_work(id);
+    let change = PlanChange {
+        n: 1,
+        reason: "no such API".into(),
+        after: step("Second"),
+    };
+    let set = h.eng().with_db(|db| {
+        db.set_plan(h.ws(), id, &[step("First")])?;
+        db.set_plan_change(h.ws(), id, Some(&change))
+    });
+    set.unwrap();
+    h.edit(id, |t| {
+        t.state = TicketState::Blocked;
+        t.blocked_reason = Some("ask: Plan change for step 1: no such API".into());
+    });
+    h.call("stop_all").unwrap();
+    let before = h.ticket(id);
+    let events = || h.eng().with_db(|db| db.events(h.ws(), id)).unwrap().len();
+    let had = events();
+    let approve = || {
+        let args = json!({"workspaceId": h.ws(), "id": id});
+        api::dispatch(&h, "ticket_plan_change_approve", args)
+    };
+    assert_eq!(approve().unwrap_err().message, "hmux is stopped");
+    assert_eq!(h.ticket(id), before);
+    assert_eq!(events(), had);
+
+    h.call("reopened").unwrap();
+    approve().unwrap();
+    let t = h.ticket(id);
+    assert_eq!(t.state, TicketState::InProgress);
+    assert_eq!(t.plan[0].title, "Second");
+    wait_for("the answer", || h.prompts_with("Plan change approved") == 1);
+}
+
+#[test]
+fn a_plan_is_neither_opened_nor_approved_while_stopped() {
+    let h = start(&world(json!({"auto_start": false})));
+    let (planned, bare) = (h.add("one"), h.add("two"));
+    let planner = h.chat();
+    let set = h.eng().with_db(|db| {
+        db.set_design(h.ws(), planned, "Keep it small.")?;
+        db.set_plan(h.ws(), planned, &[step("First")])?;
+        db.set_plan_agent(h.ws(), planned, &planner)
+    });
+    set.unwrap();
+    h.call("stop_all").unwrap();
+    let on =
+        |method: &str, id: u32| api::dispatch(&h, method, json!({"workspaceId": h.ws(), "id": id}));
+    for (method, id) in [
+        ("ticket_plan_approve", planned),
+        ("ticket_plan_open", planned),
+        ("ticket_plan_open", bare),
+    ] {
+        let before = h.ticket(id);
+        let e = on(method, id).unwrap_err();
+        assert_eq!(e.message, "hmux is stopped", "{method}");
+        assert_eq!(h.ticket(id), before, "{method}");
+    }
+    let planner_of = |id: u32| h.eng().with_db(|db| db.plan_agent(h.ws(), id)).unwrap();
+    assert_eq!(planner_of(planned), Some(planner));
+    assert_eq!(planner_of(bare), None);
+
+    h.call("reopened").unwrap();
+    on("ticket_plan_approve", planned).unwrap();
+    h.at_work(planned);
 }
 
 #[test]

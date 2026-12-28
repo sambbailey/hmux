@@ -723,6 +723,7 @@ pub(super) fn reset_plan(db: &mut super::db::Db, project: &str, id: u32) -> Resu
 /// Safe to repeat: when the start fails or the ticket is queued, the approval
 /// stays and a second call re-checks the sub-tasks and retries the start.
 pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<StartOutcome> {
+    eng.needs_agent()?;
     let now = eng.host().now_ms();
     let planner = eng.with_db(|db| {
         let t = db

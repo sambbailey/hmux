@@ -272,9 +272,7 @@ impl TicketEngine {
     pub fn start_if_free(&self, project: &str, id: u32) -> Result<StartOutcome> {
         let outcome = {
             let _g = lock(&self.inner.sched);
-            if self.host().quiet() {
-                return Err(Stopped.into());
-            }
+            self.needs_agent()?;
             let (running, max) = self.slots(project)?;
             let ticket = self.with_db(|db| db.ticket(project, id))?;
             let is_backlog = ticket
@@ -345,6 +343,15 @@ impl TicketEngine {
         t
     }
 
+    /// Refuse a change that ends in prompting or starting an agent while hmux is
+    /// stopped. Ask before saving any of it.
+    pub(super) fn needs_agent(&self) -> Result<()> {
+        if self.host().quiet() {
+            return Err(Stopped.into());
+        }
+        Ok(())
+    }
+
     /// The owner puts a ticket back to work: after a stop of everything, the
     /// project's other tickets go on as well. Before the input is applied, which
     /// prompts the agent. Refused while hmux is stopped: no agent would take it up.
@@ -356,9 +363,7 @@ impl TicketEngine {
             Input::SendBack { .. } => &[TicketState::Review],
             _ => return Ok(()),
         };
-        if self.host().quiet() {
-            return Err(Stopped.into());
-        }
+        self.needs_agent()?;
         if self.host().holds_project(project).is_none() {
             return Ok(());
         }
