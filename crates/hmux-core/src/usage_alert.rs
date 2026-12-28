@@ -38,6 +38,43 @@ pub struct Alerted {
     pub five_hour: Option<Mark>,
     #[serde(default)]
     pub seven_day: Option<Mark>,
+    /// Windows already told they will run out early.
+    #[serde(default)]
+    pub five_hour_out: Option<Mark>,
+    #[serde(default)]
+    pub seven_day_out: Option<Mark>,
+}
+
+/// A window forecast to run out before it resets. Times are unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunOut {
+    pub window: WindowKind,
+    pub at: u64,
+    pub resets_at: u64,
+}
+
+/// A run-out this close is told to the minute, else to the quarter hour
+/// (as the meter shows it, `ui/src/app/usage.ts`).
+const EXACT_WITHIN_SECS: u64 = 30 * 60;
+const TIME_STEP_SECS: u64 = 15 * 60;
+
+/// Whether `out` is new for its window, marking it if so.
+pub fn due_run_out(state: &mut Alerted, out: &RunOut, now_secs: u64) -> bool {
+    let mark = match out.window {
+        WindowKind::Session => &mut state.five_hour_out,
+        WindowKind::Week => &mut state.seven_day_out,
+    };
+    let told = mark
+        .as_ref()
+        .and_then(|m| m.resets_at)
+        .is_some_and(|r| now_secs < r && out.resets_at <= r + SAME_WINDOW_SECS);
+    if told || out.resets_at <= now_secs {
+        return false;
+    }
+    *mark = Some(Mark {
+        resets_at: Some(out.resets_at),
+    });
+    true
 }
 
 /// The alerts `usage` calls for (Session first), updating `state`.
@@ -99,17 +136,51 @@ pub fn text(a: &RedAlert, now_secs: u64, local: impl Fn(u64) -> LocalTime) -> (S
     };
     let body = match a.resets_at {
         None => name.to_string(),
-        Some(r) => {
-            let t = local(r);
-            let day = if r.saturating_sub(now_secs) < DAY_SECS {
-                String::new()
-            } else {
-                format!("{} ", WEEKDAYS[usize::from(t.weekday % 7)])
-            };
-            format!("{name} resets {day}{:02}:{:02}", t.hour, t.minute)
-        }
+        Some(r) => format!("{name} resets {}", when(r, now_secs, local)),
     };
     (format!("Claude usage {}%", a.pct), body)
+}
+
+/// `(title, body)`: "Claude session running out", "Runs out ~14:15, resets 15:30".
+pub fn run_out_text(
+    out: &RunOut,
+    now_secs: u64,
+    local: impl Fn(u64) -> LocalTime,
+) -> (String, String) {
+    let name = match out.window {
+        WindowKind::Session => "session",
+        WindowKind::Week => "week",
+    };
+    let (at, about) = if out.at.saturating_sub(now_secs) < EXACT_WITHIN_SECS {
+        (out.at, "")
+    } else {
+        let near = (out.at + TIME_STEP_SECS / 2) / TIME_STEP_SECS * TIME_STEP_SECS;
+        let before = if near < out.resets_at {
+            near
+        } else {
+            near - TIME_STEP_SECS
+        };
+        (before, "~")
+    };
+    (
+        format!("Claude {name} running out"),
+        format!(
+            "Runs out {about}{}, resets {}",
+            when(at, now_secs, &local),
+            when(out.resets_at, now_secs, &local)
+        ),
+    )
+}
+
+/// "21:50", with the weekday ("Mon 09:00") from a day away.
+fn when(at: u64, now_secs: u64, local: impl Fn(u64) -> LocalTime) -> String {
+    let t = local(at);
+    let day = if at.saturating_sub(now_secs) < DAY_SECS {
+        String::new()
+    } else {
+        format!("{} ", WEEKDAYS[usize::from(t.weekday % 7)])
+    };
+    format!("{day}{:02}:{:02}", t.hour, t.minute)
 }
 
 #[cfg(test)]
@@ -182,6 +253,84 @@ mod tests {
         assert!(due(&mut s, &u(Some((95.0, None)), None), NOW).is_empty());
         assert!(due(&mut s, &u(Some((80.0, None)), None), NOW).is_empty());
         assert_eq!(due(&mut s, &u(Some((95.0, None)), None), NOW).len(), 1);
+    }
+
+    #[test]
+    fn run_out_alerts_once_per_window() {
+        let mut s = Alerted::default();
+        let o = |resets_at| RunOut {
+            window: WindowKind::Session,
+            at: NOW + 1800,
+            resets_at,
+        };
+        assert!(due_run_out(&mut s, &o(NOW + 3600), NOW));
+        assert!(!due_run_out(&mut s, &o(NOW + 3600), NOW + 60));
+        assert!(!due_run_out(&mut s, &o(NOW + 3605), NOW + 60), "jitter");
+        assert!(due_run_out(&mut s, &o(NOW + 3600 + 18_000), NOW + 3700));
+        let week = RunOut {
+            window: WindowKind::Week,
+            ..o(NOW + 3600 + 18_000)
+        };
+        assert!(
+            due_run_out(&mut s, &week, NOW + 3700),
+            "windows are independent"
+        );
+    }
+
+    #[test]
+    fn a_reset_window_has_no_run_out() {
+        let out = RunOut {
+            window: WindowKind::Session,
+            at: NOW,
+            resets_at: NOW,
+        };
+        assert!(!due_run_out(&mut Alerted::default(), &out, NOW));
+    }
+
+    #[test]
+    fn old_alert_file_keeps_its_marks() {
+        let s: Alerted = serde_json::from_str(r#"{"five_hour":{"resets_at":5}}"#).unwrap();
+        assert_eq!(s.five_hour, Some(Mark { resets_at: Some(5) }));
+        assert_eq!(s.five_hour_out, None);
+    }
+
+    #[test]
+    fn run_out_wording_and_rounding() {
+        // UTC clock, so the figures can be read off the unix time.
+        let utc = |t: u64| LocalTime {
+            weekday: ((t / DAY_SECS + 4) % 7) as u8,
+            hour: (t / 3600 % 24) as u8,
+            minute: (t / 60 % 60) as u8,
+        };
+        let now = 100 * DAY_SECS + 12 * 3600;
+        let t = |h: u64, m: u64| 100 * DAY_SECS + h * 3600 + m * 60;
+        let o = |window, at, resets_at| RunOut {
+            window,
+            at,
+            resets_at,
+        };
+        let body = |out: RunOut| run_out_text(&out, now, utc).1;
+        let s = WindowKind::Session;
+        assert_eq!(
+            run_out_text(&o(s, t(14, 11), t(15, 30)), now, utc).0,
+            "Claude session running out"
+        );
+        assert_eq!(
+            body(o(s, t(14, 11), t(15, 30))),
+            "Runs out ~14:15, resets 15:30"
+        );
+        assert_eq!(
+            body(o(s, t(12, 20), t(15, 30))),
+            "Runs out 12:20, resets 15:30"
+        );
+        assert_eq!(
+            body(o(s, t(14, 11), t(14, 14))),
+            "Runs out ~14:00, resets 14:14"
+        );
+        let w = o(WindowKind::Week, t(48 + 9, 0), t(72 + 9, 0));
+        assert_eq!(run_out_text(&w, now, utc).0, "Claude week running out");
+        // Day 100 is a Saturday.
+        assert_eq!(body(w), "Runs out ~Mon 09:00, resets Tue 09:00");
     }
 
     #[test]
