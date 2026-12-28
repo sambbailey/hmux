@@ -4,7 +4,7 @@
     "command": "scripts/build-dmg.sh --open"
   },
   {
-    "name": "Install last build",
-    "command": "SKIP_BUILD=1 scripts/install-prod.sh"
+    "name": "Build and install",
+    "command": "scripts/install-prod.sh"
   }
 ]
