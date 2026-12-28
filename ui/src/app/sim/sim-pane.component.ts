@@ -237,6 +237,8 @@ export class SimPaneComponent {
   private handle: SimHandle | null = null;
   private video: SimVideo | null = null;
   private asked = 0;
+  /** Keys pressed here and not yet released, by the physical key: modifiers change `e.key`. */
+  private readonly pressed = new Map<string, number>();
   private waiting: ReturnType<typeof setTimeout> | undefined;
   private readonly finger = new SimTouch(
     (phase, p) => this.handle?.input({ t: 'touch', phase, ...unturned(p, untracked(this.orientation)) }),
@@ -413,6 +415,7 @@ export class SimPaneComponent {
     this.handle?.close();
     this.video?.close();
     this.handle = this.video = null;
+    this.pressed.clear();
     this.picture.set('opening');
   }
 
@@ -486,6 +489,17 @@ export class SimPaneComponent {
   }
 
   protected key(e: KeyboardEvent): void {
+    const at = e.code || e.key;
+    if (e.type === 'keyup') {
+      // A release whose press was elsewhere (Tab into the picture, Enter on Hand back) is not the device's.
+      const usage = this.pressed.get(at);
+      if (usage === undefined) return;
+      this.pressed.delete(at);
+      e.preventDefault();
+      e.stopPropagation();
+      this.handle?.input({ t: 'key', usage, down: false });
+      return;
+    }
     if (!this.live()) return;
     if (e.type === 'keydown' && isPasteKey(e)) {
       e.preventDefault();
@@ -498,7 +512,9 @@ export class SimPaneComponent {
     if (!event && !(e.repeat && !e.metaKey)) return;
     e.preventDefault();
     e.stopPropagation();
-    if (event) this.handle?.input(event);
+    if (!event) return;
+    if (event.t === 'key') this.pressed.set(at, event.usage);
+    this.handle?.input(event);
   }
 
   private pointOf(e: MouseEvent): { x: number; y: number; w: number; h: number; inside: boolean } {
@@ -539,6 +555,7 @@ export class SimPaneComponent {
   }
 
   protected letGo(): void {
+    this.pressed.clear();
     if (this.handle) this.finger.letGo();
   }
 }

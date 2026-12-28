@@ -211,6 +211,50 @@ describe('SimPaneComponent', () => {
       expect(s().sent).toEqual([{ t: 'key', usage: 41, down: true }, { t: 'text', s: 'a' }, { t: 'key', usage: 41, down: false }]);
     });
 
+    const keyboard = (type: 'keydown' | 'keyup', key: string, o: KeyboardEventInit = {}) => keys().dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, cancelable: true, ...o }));
+
+    it('a_release_whose_press_was_elsewhere_is_not_sent', async () => {
+      await live();
+      // Tabbing into the picture.
+      keyboard('keyup', 'Tab', { code: 'Tab' });
+      expect(s().sent).toEqual([]);
+      keyboard('keydown', 'Tab', { code: 'Tab' });
+      keyboard('keyup', 'Tab', { code: 'Tab' });
+      keyboard('keyup', 'Tab', { code: 'Tab' });
+      expect(s().sent).toEqual([{ t: 'key', usage: 43, down: true }, { t: 'key', usage: 43, down: false }]);
+    });
+
+    it('a_release_is_of_the_key_pressed_whatever_it_reads_by_then', async () => {
+      await live();
+      keyboard('keydown', 'Enter', { code: 'Enter' });
+      keyboard('keyup', 'Process', { code: 'Enter', keyCode: 229 });
+      expect(s().sent).toEqual([{ t: 'key', usage: 40, down: true }, { t: 'key', usage: 40, down: false }]);
+    });
+
+    it('letting_go_forgets_the_held_keys', async () => {
+      await live();
+      keys().focus();
+      keyboard('keydown', 'Enter', { code: 'Enter' });
+      window.dispatchEvent(new Event('blur'));
+      s().sent.length = 0;
+      keyboard('keyup', 'Enter', { code: 'Enter' });
+      expect(s().sent).toEqual([]);
+    });
+
+    it('another_device_in_the_tab_gets_no_release_of_the_old_ones_keys', async () => {
+      await live();
+      keyboard('keydown', 'Enter', { code: 'Enter' });
+      f.componentRef.setInput('tab', { id: 'sim-1', kind: 'simulator', udid: 'U3', name: 'iPad' });
+      list([devices[0], devices[1], device({ udid: 'U3', name: 'iPad', tablet: true })]);
+      await cd();
+      s().on(info());
+      s().on(picture);
+      await cd();
+      expect(s().udid).toBe('U3');
+      keyboard('keyup', 'Enter', { code: 'Enter' });
+      expect(s().sent).toEqual([]);
+    });
+
     it('command_v_pastes_the_clipboard_and_other_shortcuts_pass', async () => {
       await live();
       const press = (key: string) => {
@@ -462,6 +506,20 @@ describe('SimPaneComponent', () => {
       expect(document.activeElement).toBe(keys());
       // Focusing is not using it.
       expect(s().sent).toEqual(sent);
+    });
+
+    it('the_release_of_the_enter_that_handed_back_is_not_sent', async () => {
+      devices = [device({ user: { by: 'owner', agentId: 'a1', name: 'Fix login' } })];
+      await live();
+      const button = inStatus('Hand back')!;
+      button.focus();
+      await click('Hand back');
+      list([device()]);
+      await cd();
+      expect(document.activeElement).toBe(keys());
+      s().sent.length = 0;
+      keys().dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+      expect(s().sent).toEqual([]);
     });
 
     it('a_hold_that_ends_takes_no_focus_from_elsewhere', async () => {
