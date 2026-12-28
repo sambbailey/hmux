@@ -14,7 +14,6 @@ static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 - (instancetype)init {
   self = [super init];
   _q = dispatch_queue_create("still", DISPATCH_QUEUE_SERIAL);
-  _ci = [CIContext context];
   return self;
 }
 - (void)setAbout:(NSDictionary *)about {
@@ -41,6 +40,8 @@ static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(next - now)), _q, ^{ [self answer:n asked:asked]; });
 }
 - (void)send:(int)n {
+  // At the first look: most helpers only ever show a pane. Only _q comes here.
+  if (!_ci) _ci = [CIContext context];
   int turned = [_about[@"orientation"] intValue];
   CIImage *img = [[CIImage imageWithIOSurface:(__bridge IOSurfaceRef)_last] imageByApplyingCGOrientation:
       turned == 90 ? kCGImagePropertyOrientationRight : turned == 180 ? kCGImagePropertyOrientationDown : turned == 270 ? kCGImagePropertyOrientationLeft : kCGImagePropertyOrientationUp];
