@@ -1,0 +1,56 @@
+#import "still.h"
+#import "wire.h"
+#import <CoreImage/CoreImage.h>
+#import <ImageIO/ImageIO.h>
+static const uint64_t Quiet = 300 * NSEC_PER_MSEC, Longest = 2 * NSEC_PER_SEC;
+static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+@implementation Still {
+  // Its own, so that the video never waits for a picture.
+  dispatch_queue_t _q;
+  IOSurface *_last;
+  uint64_t _changed;
+  CIContext *_ci;
+}
+- (instancetype)init {
+  self = [super init];
+  _q = dispatch_queue_create("still", DISPATCH_QUEUE_SERIAL);
+  _ci = [CIContext context];
+  return self;
+}
+- (void)changed:(IOSurface *)s {
+  uint64_t at = now_ns();
+  dispatch_async(_q, ^{ self->_last = s; self->_changed = at; });
+}
+- (void)look:(int)n about:(NSDictionary *)about {
+  uint64_t asked = now_ns();
+  dispatch_async(_q, ^{ [self answer:n about:about asked:asked]; });
+}
+- (void)answer:(int)n about:(NSDictionary *)about asked:(uint64_t)asked {
+  uint64_t now = now_ns(), end = asked + Longest, settled = MAX(asked, _changed) + Quiet;
+  if (_last && now >= MIN(settled, end)) return [self send:n about:about];
+  if (now >= end) return;
+  // Settled and still here: there is no picture yet.
+  uint64_t next = MIN(settled > now ? settled : now + Quiet, end);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(next - now)), _q, ^{ [self answer:n about:about asked:asked]; });
+}
+- (void)send:(int)n about:(NSDictionary *)about {
+  int turned = [about[@"orientation"] intValue];
+  CIImage *img = [[CIImage imageWithIOSurface:(__bridge IOSurfaceRef)_last] imageByApplyingCGOrientation:
+      turned == 90 ? kCGImagePropertyOrientationRight : turned == 180 ? kCGImagePropertyOrientationDown : turned == 270 ? kCGImagePropertyOrientationLeft : kCGImagePropertyOrientationUp];
+  CGSize from = img.extent.size;
+  double k = MIN(1, 1000 / MAX(from.width, from.height));
+  double w = round(from.width * k), h = round(from.height * k);
+  // Clamped and cut to whole pixels, or the edges come out half transparent.
+  img = [[[img imageByClampingToExtent] imageByApplyingTransform:CGAffineTransformMakeScale(w / from.width, h / from.height) highQualityDownsample:YES] imageByCroppingToRect:CGRectMake(0, 0, w, h)];
+  CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  NSData *jpeg = [_ci JPEGRepresentationOfImage:img colorSpace:rgb options:@{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality : @0.8}];
+  CGColorSpaceRelease(rgb);
+  if (!jpeg) return;
+  NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"n" : @(n), @"width" : @((int)w), @"height" : @((int)h), @"orientation" : @(turned), @"input" : about[@"input"]} options:0 error:nil];
+  uint32_t len = OSSwapHostToBigInt32((uint32_t)json.length);
+  NSMutableData *d = [NSMutableData dataWithBytes:&len length:4];
+  [d appendData:json];
+  [d appendData:jpeg];
+  wire_send(1, WireStill, d);
+}
+@end

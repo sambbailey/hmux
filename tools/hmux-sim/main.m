@@ -1,9 +1,10 @@
 // hmux-sim: shows one iOS simulator and takes input for it. The background
 // server runs it; see docs/superpowers/specs/2026-12-28-simulator-pane-design.md.
 #import "sim.h"
+#import "still.h"
 #import "video.h"
 #import "wire.h"
-static void run(Sim *sim, Video *video, NSDictionary *o) {
+static void run(Sim *sim, Video *video, Still *still, NSDictionary *o) {
   NSString *t = o[@"t"], *s = o[@"s"];
   if ([t isEqual:@"touch"]) [sim touch:o[@"phase"] x:[o[@"x"] doubleValue] y:[o[@"y"] doubleValue]];
   else if ([t isEqual:@"key"]) [sim key:[o[@"usage"] unsignedIntValue] down:[o[@"down"] boolValue]];
@@ -14,6 +15,7 @@ static void run(Sim *sim, Video *video, NSDictionary *o) {
   else if ([t isEqual:@"video"]) { video.on = [o[@"on"] boolValue]; if (![o[@"on"] boolValue]) [sim letGo]; }
   else if ([t isEqual:@"keyframe"]) [video fullPicture];
   else if ([t isEqual:@"letgo"]) [sim letGo];
+  else if ([t isEqual:@"look"]) [still look:[o[@"n"] intValue] about:sim.about];
 }
 int main(int argc, char **argv) { @autoreleasepool {
   NSString *cmd = argc > 1 ? @(argv[1]) : @"";
@@ -38,14 +40,15 @@ int main(int argc, char **argv) { @autoreleasepool {
   }
   Video *video = [[Video alloc] initWithMaxHeight:atoi(argv[4])];
   video.about = sim.about;
-  [sim watch:^(IOSurface *s) { [video show:s]; }];
+  Still *still = [Still new];
+  [sim watch:^(IOSurface *s) { [video show:s]; [still changed:s]; }];
   [sim whenHere:^{ [video alive]; } gone:^{ wire_json(1, WireError, @{@"code" : @"shutdown", @"message" : @"the simulator was shut down"}); _exit(0); }];
   char *line = NULL;
   size_t cap = 0;
   ssize_t n;
   while ((n = getline(&line, &cap, stdin)) > 0) @autoreleasepool {
     id o = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:(size_t)n] options:0 error:nil];
-    if ([o isKindOfClass:NSDictionary.class]) run(sim, video, o);
+    if ([o isKindOfClass:NSDictionary.class]) run(sim, video, still, o);
   }
   [sim letGo];
   usleep(100000);  // for the message to go out
