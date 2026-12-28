@@ -98,6 +98,8 @@ struct State {
     /// Looks that wait for their picture, by the number sent with each.
     looks: HashMap<u64, Sender<SimPicture>>,
     next_look: u64,
+    /// The helper's own word for why it ends. None is started after one.
+    why: Option<String>,
     stopping: bool,
 }
 
@@ -296,7 +298,7 @@ impl SimDriver for SimHub {
         device.renew(&mut s);
         got.map_err(|e| match e {
             RecvTimeoutError::Timeout => "the simulator showed no picture".into(),
-            RecvTimeoutError::Disconnected => ENDED.into(),
+            RecvTimeoutError::Disconnected => s.why.clone().unwrap_or_else(|| ENDED.into()),
         })
     }
 
@@ -487,7 +489,10 @@ impl Device {
         let mut s = lock(&self.state);
         // No answer will come: whoever waits for one is told now.
         s.looks.clear();
-        if let Some(mut c) = s.child.take() {
+        let child = s.child.take();
+        // Waited for without the lock: `act` must not wait on a helper.
+        drop(s);
+        if let Some(mut c) = child {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -625,6 +630,7 @@ impl Device {
                         lock(&self.hub.turned).remove(&self.udid);
                     }
                     end = End::Said(code.to_string());
+                    s.why = e["message"].as_str().map(String::from);
                 }
                 _ => {}
             }
@@ -645,7 +651,9 @@ impl Device {
         let about: Value = serde_json::from_slice(about).unwrap_or_default();
         let number = |k: &str| about[k].as_u64().unwrap_or(0) as u32;
         // An agent may have turned it while no video, and so no info, was sent.
-        lock(&self.hub.turned).insert(self.udid.clone(), number("orientation").into());
+        if let Some(turned) = about["orientation"].as_u64() {
+            lock(&self.hub.turned).insert(self.udid.clone(), turned);
+        }
         if let Some(to) = about["n"].as_u64().and_then(|n| s.looks.remove(&n)) {
             let _ = to.send(SimPicture {
                 jpeg: jpeg.to_vec(),
@@ -1236,6 +1244,35 @@ log('start ' + ' '.join(sys.argv[1:]))
         for d in lock(&f.hub.inner.devices).values() {
             assert!(lock(&d.state).looks.is_empty());
         }
+    }
+
+    #[test]
+    fn a_look_says_why_the_helper_gave_up() {
+        let f = fx(
+            "def on(o):\n  if o['t'] == 'look':\n    send(4, json.dumps(dict(code='shutdown', message='it is off')).encode())\n    sys.exit()\nlines(on)",
+        );
+        assert_eq!(f.hub.look(UDID).unwrap_err(), "it is off");
+    }
+
+    #[test]
+    fn a_look_that_outlasts_the_linger_is_still_answered() {
+        // Longer than the linger and the second a helper gets to end.
+        let f = fx_with(
+            "def on(o):\n  if o['t'] == 'look':\n    time.sleep(1.5)\n    still(o['n'])\nlines(on)",
+            Duration::from_millis(100),
+        );
+        assert_eq!(f.hub.look(UDID).unwrap().jpeg, b"jpg1");
+        f.logged("end");
+    }
+
+    #[test]
+    fn a_pane_that_joins_a_looks_helper_gets_info_and_a_picture_at_its_size() {
+        let f = fx(LOOKS);
+        f.hub.look(UDID).unwrap();
+        let (_v, o, r) = f.open(1, 800);
+        assert_eq!((next(&o, &r).1, next(&o, &r).1), (INFO, FULL));
+        f.logged(r#""maxHeight":800"#);
+        assert_eq!(f.starts(), 1);
     }
 
     #[test]
