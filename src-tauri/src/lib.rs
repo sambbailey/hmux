@@ -124,7 +124,8 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
     ));
     window_state::restore(app.handle(), &data_dir);
     updater::note_launch(app.handle(), &data_dir);
-    window_theme::apply(app.handle(), &Settings::load(&paths.settings));
+    let at_start = Settings::load(&paths.settings);
+    window_theme::apply(app.handle(), &at_start);
     let notifier: ClientNotifier = app_notifier(app.handle()).into();
     app.manage(notifier.clone());
     app.manage(load_remotes(&data_dir));
@@ -146,6 +147,8 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
     // The sound picked in Settings, which the server may have changed.
     let settings = paths.settings.clone();
     let use_picked_sound = move || notify::set_alert_sound(&Settings::load(&settings).alert_sound);
+    // What the window shows now.
+    let applied = std::sync::Mutex::new(at_start);
     let link = Link::start(
         spec.port,
         server_link::token_file_in(&data_dir),
@@ -163,12 +166,15 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
             }),
             LinkEvent::Settings(settings) => {
                 notify::set_alert_sound(&settings.alert_sound);
+                let mut applied = applied.lock().unwrap_or_else(|e| e.into_inner());
+                if !window_theme::theme_changed(&applied, &settings) {
+                    return;
+                }
                 // Posted, not waited for: this is the link's thread.
-                let app = handle.clone();
-                if let Err(e) =
-                    handle.run_on_main_thread(move || window_theme::apply(&app, &settings))
-                {
-                    eventlog::log(format!("window-theme: {e}"));
+                let (app, new) = (handle.clone(), settings.clone());
+                match handle.run_on_main_thread(move || window_theme::apply(&app, &new)) {
+                    Ok(()) => *applied = settings,
+                    Err(e) => eventlog::log(format!("window-theme: {e}")),
                 }
             }
             LinkEvent::Sound => {

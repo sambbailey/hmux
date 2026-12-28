@@ -21,6 +21,12 @@ pub fn chrome_for(s: &Settings, system_dark: bool) -> (Option<Theme>, (u8, u8, u
     (appearance, info.bg)
 }
 
+/// Whether the window looks different under `new`: only the theme settings count.
+pub fn theme_changed(was: &Settings, new: &Settings) -> bool {
+    (&was.theme, &was.theme_dark, &was.theme_light)
+        != (&new.theme, &new.theme_dark, &new.theme_light)
+}
+
 /// Apply the theme settings to the main window. Errors are ignored (logged by the caller's
 /// settings log); a missing window is fine early in startup.
 pub fn apply(app: &AppHandle, settings: &Settings) {
@@ -107,6 +113,29 @@ mod tests {
         };
         assert_eq!(chrome_for(&s, true), (None, (0x1e, 0x1e, 0x2e)));
         assert_eq!(chrome_for(&s, false), (None, (0xfd, 0xf6, 0xe3)));
+    }
+
+    #[test]
+    fn only_the_theme_settings_change_the_window() {
+        let was = with("system");
+        assert!(!theme_changed(&was, &was));
+        let other = Settings {
+            alert_sound: "knock".into(),
+            font_size: was.font_size + 1,
+            ..was.clone()
+        };
+        assert!(!theme_changed(&was, &other));
+        assert!(theme_changed(&was, &with("nord")));
+        let dark = Settings {
+            theme_dark: "mocha".into(),
+            ..was.clone()
+        };
+        assert!(theme_changed(&was, &dark));
+        let light = Settings {
+            theme_light: "latte".into(),
+            ..was.clone()
+        };
+        assert!(theme_changed(&was, &light));
     }
 
     #[test]

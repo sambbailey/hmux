@@ -197,7 +197,7 @@ export class UsageMeterComponent implements OnDestroy {
       untracked(() => void this.api?.setUsageCardOpen(open)?.catch(() => {}));
     });
     // The backend may be new: say it again.
-    const resync = this.api?.onResync?.(() => void this.api?.setUsageCardOpen(this.open()).catch(() => {}));
+    const resync = this.api?.onResync?.(() => void this.api?.setUsageCardOpen(this.open())?.catch(() => {}));
     inject(DestroyRef).onDestroy(() => void resync?.then((un) => un()));
   }
   private readonly t = computed(() => this.now() ?? this.clock());
