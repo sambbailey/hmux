@@ -1788,6 +1788,7 @@ pub fn session_path(login: &str, bin_dir: Option<&Path>) -> String {
 pub fn agent_env(paths: &Paths, id: &AgentId) -> Vec<(String, String)> {
     vec![
         ("HMUX_AGENT_ID".into(), id.0.clone()),
+        (crate::machine::SIM_ENV.into(), id.0.clone()),
         (
             "HMUX_SOCKET".into(),
             paths.socket.to_string_lossy().into_owned(),
