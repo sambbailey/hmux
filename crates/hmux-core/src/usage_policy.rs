@@ -22,6 +22,8 @@ pub struct PollInputs {
     pub foreground: bool,
     /// Foreground interval setting: 1, 2 or 5.
     pub interval_min: u8,
+    /// The build's own floor under both intervals (0: none).
+    pub min_interval_ms: u64,
     /// "Check usage in the background".
     pub background_enabled: bool,
     pub backoff_until_ms: Option<u64>,
@@ -53,7 +55,7 @@ pub fn is_due(i: &PollInputs) -> bool {
     // Only the last poll gates the next one. A statusLine push says nothing
     // about freshness: it is stamped on arrival but can carry a stale cached
     // snapshot, and sessions push every few seconds.
-    let interval = poll_interval_ms(i.foreground, i.interval_min);
+    let interval = poll_interval_ms(i.foreground, i.interval_min).max(i.min_interval_ms);
     i.last_poll_ms
         .is_none_or(|t| i.now_ms.saturating_sub(t) >= interval)
 }
@@ -74,7 +76,7 @@ pub fn backoff_delay_secs(consecutive_failures: u32, retry_after_secs: Option<u6
 
 /// Epoch ms of the next poll if nothing changes (for "next check in 4m").
 pub fn next_check_ms(i: &PollInputs) -> u64 {
-    let interval = poll_interval_ms(i.foreground, i.interval_min);
+    let interval = poll_interval_ms(i.foreground, i.interval_min).max(i.min_interval_ms);
     [i.last_poll_ms.map(|t| t + interval), i.backoff_until_ms]
         .into_iter()
         .flatten()
@@ -95,6 +97,7 @@ mod tests {
             last_poll_ms: Some(8 * MIN),
             foreground: true,
             interval_min: 1,
+            min_interval_ms: 0,
             background_enabled: true,
             backoff_until_ms: None,
             window_reset: false,
@@ -119,6 +122,21 @@ mod tests {
         assert!(is_due(&i));
         i.last_poll_ms = None;
         assert!(is_due(&i), "never polled");
+    }
+
+    #[test]
+    fn min_interval_holds_back_both_intervals() {
+        let mut i = base();
+        i.now_ms = 100 * MIN;
+        i.min_interval_ms = 30 * MIN;
+        for foreground in [true, false] {
+            i.foreground = foreground;
+            i.last_poll_ms = Some(70 * MIN + 1);
+            assert!(!is_due(&i));
+            i.last_poll_ms = Some(70 * MIN);
+            assert!(is_due(&i));
+            assert_eq!(next_check_ms(&i), 100 * MIN);
+        }
     }
 
     #[test]

@@ -52,6 +52,8 @@ pub struct Poller {
     desktop_path: Option<PathBuf>,
     /// The Codex and Grok Build accounts.
     pub limits: AgentLimits,
+    /// Floor between automatic checks (dev and QA builds; 0: none).
+    min_interval_ms: u64,
 }
 
 /// One probe: given the probe start time (ms, stamped as `observed_ms`).
@@ -64,12 +66,20 @@ impl Poller {
             st: Mutex::new(PollerState::default()),
             desktop_path: None,
             limits: AgentLimits::default(),
+            min_interval_ms: 0,
         }
     }
 
     /// Use Claude Desktop's usage file as a fallback when the probe fails.
     pub fn with_desktop_path(mut self, path: PathBuf) -> Poller {
         self.desktop_path = Some(path);
+        self
+    }
+
+    /// Never check automatically more often than this
+    /// ([`hmux_core::flavor::Flavor::usage_min_interval_ms`]).
+    pub fn with_min_interval(mut self, ms: u64) -> Poller {
+        self.min_interval_ms = ms;
         self
     }
 
@@ -207,12 +217,19 @@ impl Poller {
                 .map(|r| r * 1000)
                 .any(|r| r <= now_ms && st.last_poll_ms.is_none_or(|p| p < r))
         });
+        // A held-back build is restarted often: the saved reading counts as its
+        // last check, or every restart would ask again.
+        let saved_ms = usage
+            .as_ref()
+            .filter(|u| self.min_interval_ms > 0 && u.source == UsageSource::ClaudeCode)
+            .map(|u| u.observed_ms);
         PollInputs {
             now_ms,
             last_push_ms,
-            last_poll_ms: st.last_poll_ms,
+            last_poll_ms: st.last_poll_ms.or(saved_ms),
             foreground: lock(&self.core.view).app_active || st.card_open,
             interval_min: settings.usage_poll_mins,
+            min_interval_ms: self.min_interval_ms,
             background_enabled: settings.usage_background,
             backoff_until_ms: st.backoff_until_ms,
             window_reset,
@@ -567,6 +584,34 @@ mod tests {
         p.tick(T0 + 2 * MIN, &ok(5.0), &mut sink);
         assert!(!p.status(T0 + 2 * MIN).backing_off);
         assert_eq!(p.status(T0 + 2 * MIN).next_check_ms, Some(T0 + 3 * MIN));
+    }
+
+    #[test]
+    fn min_interval_holds_back_checks_and_survives_a_restart() {
+        let (_d, core, p) = setup(true);
+        let p = p.with_min_interval(30 * MIN);
+        let mut sink = Rec::default();
+        let calls = Cell::new(0);
+        let probe = |t: u64| {
+            calls.set(calls.get() + 1);
+            ok(2.0)(t)
+        };
+        p.tick(T0, &probe, &mut sink);
+        p.tick(T0 + 29 * MIN, &probe, &mut sink);
+        assert_eq!(calls.get(), 1);
+        // Refresh still checks at once.
+        assert_eq!(p.request_refresh(T0 + 29 * MIN), Ok(()));
+        p.tick(T0 + 29 * MIN, &probe, &mut sink);
+        assert_eq!(calls.get(), 2);
+        // Restarted: the saved reading counts as the last check.
+        let p = Poller::new(core.clone()).with_min_interval(30 * MIN);
+        p.tick(T0 + 58 * MIN, &probe, &mut sink);
+        assert_eq!(calls.get(), 2);
+        p.tick(T0 + 59 * MIN, &probe, &mut sink);
+        assert_eq!(calls.get(), 3);
+        // Prod (no floor) checks as soon as it starts.
+        Poller::new(core).tick(T0 + 59 * MIN + 1_000, &probe, &mut sink);
+        assert_eq!(calls.get(), 4);
     }
 
     #[test]
