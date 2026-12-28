@@ -164,6 +164,7 @@ impl<H: Host> EventSink for AppSink<H> {
                 agent_id: agent_id.to_string(),
             },
         );
+        crate::sim_control::prune(&self.0);
     }
 
     fn agent_renamed(&mut self, agent_id: &str, name: &str) {
@@ -187,6 +188,8 @@ impl<H: Host> EventSink for AppSink<H> {
 
     fn workspaces_changed(&mut self) {
         self.emit("workspaces-changed", serde_json::json!({}));
+        // A simulator's tab may have gone.
+        crate::sim_control::prune(&self.0);
     }
 
     fn usage_changed(&mut self, usage: &UsageDto) {
@@ -236,6 +239,8 @@ impl<H: Host> EventSink for AppSink<H> {
             run_end,
         };
         self.emit("agent-status", ev);
+        // Also reached for ACP tabs, through `AppAcpSink`.
+        crate::sim_control::agent_status(&self.0, agent_id, status);
     }
 }
 

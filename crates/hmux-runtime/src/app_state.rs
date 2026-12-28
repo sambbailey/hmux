@@ -995,6 +995,7 @@ pub struct AppState {
     /// CPU and memory readings for the title bar.
     pub machine: crate::machine::Sampler,
     pub sims: crate::simulators::Simulators,
+    pub sim_control: crate::sim_control::SimControl,
 }
 
 impl Deref for AppState {
@@ -1015,6 +1016,7 @@ impl AppState {
             acp: std::sync::OnceLock::new(),
             machine: Default::default(),
             sims: Default::default(),
+            sim_control: Default::default(),
         }
     }
 

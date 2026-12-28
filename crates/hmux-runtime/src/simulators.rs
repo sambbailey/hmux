@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::app_state::lock;
 use crate::eventlog;
 use crate::host::Host;
-use crate::sim_control::SimDriver;
+use crate::sim_control::{self, SimDriver};
 use crate::simctl::{SimDevice, SimState, Simctl, Touch};
 
 pub const CHANGED_EVENT: &str = "simulators-changed";
@@ -28,6 +28,25 @@ pub struct SimDeviceDto {
     pub touch: Option<Touch>,
     /// Why the last start failed.
     pub boot_error: Option<String>,
+    /// None while nobody holds it.
+    pub user: Option<SimUserDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SimUserBy {
+    Agent,
+    Owner,
+}
+
+/// Who is in control of a device.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimUserDto {
+    pub by: SimUserBy,
+    /// The owner's: the agent it was taken from.
+    pub agent_id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -47,6 +66,8 @@ pub struct Simulators {
     inner: Mutex<Inner>,
     /// Held during a look, so that an older one never lands on a newer.
     looking: Mutex<()>,
+    /// Held from storing a list until it is sent, so that they arrive in order.
+    sending: Mutex<()>,
     driver: OnceLock<Arc<dyn SimDriver>>,
 }
 
@@ -66,6 +87,7 @@ impl Default for Simulators {
             find: Mutex::new(Box::new(Simctl::find)),
             inner: Mutex::default(),
             looking: Mutex::default(),
+            sending: Mutex::default(),
             driver: OnceLock::new(),
         }
     }
@@ -125,6 +147,7 @@ impl Simulators {
                     SimDeviceDto {
                         touch: s.touch.get(&d.udid).copied().flatten(),
                         boot_error: s.boot_errors.get(&d.udid).cloned(),
+                        user: None,
                         device: d,
                     }
                 })
@@ -138,20 +161,39 @@ pub fn refresh<H: Host>(host: &H) -> SimListDto {
     let sims = &host.state().sims;
     let _one = lock(&sims.looking);
     let now = sims.look();
-    let changed = {
+    if now.reason.is_none() {
+        sim_control::drop_gone(host, Some(&now));
+    }
+    let now = send(host, Some(now)).expect("given one");
+    if now.reason.is_none() {
+        check_shown(host, &now);
+    }
+    now
+}
+
+/// Send the last list again, with who holds what now; no `simctl`.
+pub(crate) fn resend<H: Host>(host: &H) {
+    send(host, None);
+}
+
+/// Puts into `now`, or else the last list, who holds what, and tells the UI if
+/// that differs from what it has.
+fn send<H: Host>(host: &H, now: Option<SimListDto>) -> Option<SimListDto> {
+    let sims = &host.state().sims;
+    let _one = lock(&sims.sending);
+    let (now, changed) = {
         let mut s = lock(&sims.inner);
+        let mut now = now.or_else(|| s.sent.clone())?;
+        host.state().sim_control.fill(&mut now.devices);
         let changed = s.sent.as_ref() != Some(&now);
         s.sent = Some(now.clone());
-        changed
+        (now, changed)
     };
     if changed {
         let payload = serde_json::to_value(&now).expect("serialises");
         host.emit(CHANGED_EVENT, payload);
     }
-    if now.reason.is_none() {
-        check_shown(host, &now);
-    }
-    now
+    Some(now)
 }
 
 /// A running device that a tab shows may have been started by something else:

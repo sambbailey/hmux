@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use hmux_core::paths::Paths;
+use hmux_core::store::AgentKind;
 use hmux_core::store::Store;
 use hmux_core::tmux::Tmux;
 use serde_json::{json, Value};
@@ -9,6 +10,7 @@ use super::*;
 use crate::app_state::{AppState, CoreState};
 use crate::host::Host;
 use crate::notify::{Banner, Notifier};
+use crate::sim_control::{self, testing::FakeDriver, Caller, Denied};
 use crate::tickets::engine::TicketEngine;
 
 struct NoNotify;
@@ -2347,4 +2349,159 @@ fn a_chat_may_call_it_but_not_its_teammate_or_a_planner() {
     assert_eq!(sim_ws(&h)["sims"], json!([]));
     assert_eq!(call(&ids[0], &tokens[0]), "ok");
     assert_eq!(sim_ws(&h)["groups"][0]["tree"]["a"]["agentId"], ids[0]);
+}
+
+/// `sim_host` with a driver, and an agent of the workspace.
+fn held_host() -> (TestHost, String) {
+    let (h, _) = sim_host("");
+    h.state
+        .sims
+        .set_driver(Arc::new(Default::default()) as Arc<FakeDriver>);
+    let ws = lock(&h.state.store).workspaces[0].id.clone();
+    let agent = lock(&h.state.store)
+        .add_agent(&ws, Some("Fix login"), AgentKind::Claude)
+        .unwrap();
+    (h, agent.0)
+}
+
+fn agent_acts(h: &TestHost, udid: &str, agent: &str) -> Result<(), Denied> {
+    let by = Caller {
+        agent_id: agent,
+        name: "Fix login",
+    };
+    sim_control::act(h, udid, by, false, |_| Ok(vec![])).map(Result::unwrap)
+}
+
+fn user_of(h: &TestHost, udid: &str) -> Value {
+    let l = dispatch(h, "list_simulators", json!({})).unwrap();
+    sim_in(&l, udid)["user"].clone()
+}
+
+#[test]
+fn it_ends_after_60_s_of_quiet_and_the_ui_is_told() {
+    let (h, agent) = held_host();
+    dispatch(&h, "list_simulators", json!({})).unwrap();
+    agent_acts(&h, SIM_ON, &agent).unwrap();
+    let user = json!({"by": "agent", "agentId": agent, "name": "Fix login"});
+    assert_eq!(sim_in(sim_events(&h).last().unwrap(), SIM_ON)["user"], user);
+    let sent = sim_events(&h).len();
+    h.state
+        .sim_control
+        .advance(std::time::Duration::from_secs(59));
+    assert_eq!(user_of(&h, SIM_ON), user);
+    assert_eq!(sim_events(&h).len(), sent, "nothing new, nothing sent");
+    h.state
+        .sim_control
+        .advance(std::time::Duration::from_secs(2));
+    sim_event_when(&h, |l| sim_in(l, SIM_ON)["user"].is_null());
+    assert_eq!(sim_events(&h).len(), sent + 1);
+    dispatch(&h, "list_simulators", json!({})).unwrap();
+    assert_eq!(sim_events(&h).len(), sent + 1);
+}
+
+#[test]
+fn take_over_and_hand_back_are_commands_and_the_list_says_who() {
+    let (h, agent) = held_host();
+    dispatch(&h, "list_simulators", json!({})).unwrap();
+    agent_acts(&h, SIM_ON, &agent).unwrap();
+    // The tab is what keeps the owner's hold.
+    let ws = first_ws_id(&h);
+    dispatch(
+        &h,
+        "open_simulator",
+        json!({"workspaceId": ws, "udid": SIM_ON}),
+    )
+    .unwrap();
+    dispatch(&h, "take_over_simulator", json!({"udid": SIM_ON})).unwrap();
+    let user = json!({"by": "owner", "agentId": agent, "name": "Fix login"});
+    assert_eq!(sim_in(sim_events(&h).last().unwrap(), SIM_ON)["user"], user);
+    assert_eq!(user_of(&h, SIM_ON), user);
+    dispatch(&h, "hand_back_simulator", json!({"udid": SIM_ON})).unwrap();
+    assert!(sim_in(sim_events(&h).last().unwrap(), SIM_ON)["user"].is_null());
+}
+
+#[test]
+fn the_owners_hold_ends_with_the_last_tab() {
+    let (h, agent) = held_host();
+    let first = first_ws_id(&h);
+    let second = h._dir.path().join("second");
+    std::fs::create_dir(&second).unwrap();
+    let second = h.state.add_workspace("Two", &second).unwrap().0;
+    let open = |ws: &str| {
+        let args = json!({"workspaceId": ws, "udid": SIM_ON});
+        dispatch(&h, "open_simulator", args).unwrap()["id"].clone()
+    };
+    let held = || {
+        h.state
+            .sim_control
+            .holder(SIM_ON)
+            .is_some_and(|(owner, _)| owner)
+    };
+    let take = || {
+        agent_acts(&h, SIM_ON, &agent).unwrap();
+        dispatch(&h, "take_over_simulator", json!({"udid": SIM_ON})).unwrap();
+        assert!(held());
+    };
+
+    let (a, b) = (open(&first), open(&second));
+    take();
+    dispatch(&h, "close_simulator", json!({"tabId": a})).unwrap();
+    assert!(held());
+    dispatch(&h, "close_simulator", json!({"tabId": b})).unwrap();
+    assert!(!held());
+
+    let (a, b) = (open(&first), open(&second));
+    take();
+    for (tab, still) in [(a, true), (b.clone(), false)] {
+        dispatch(&h, "switch_simulator", json!({"tabId": tab, "udid": SIM})).unwrap();
+        assert_eq!(held(), still);
+    }
+
+    // A closed workspace takes its tab along.
+    dispatch(&h, "switch_simulator", json!({"tabId": b, "udid": SIM_ON})).unwrap();
+    take();
+    dispatch(&h, "remove_workspace", json!({"workspaceId": second})).unwrap();
+    assert!(!held());
+}
+
+#[test]
+fn the_owners_hold_ends_when_the_device_is_off_or_the_agent_is_gone() {
+    let (h, agent) = held_host();
+    let ws = first_ws_id(&h);
+    dispatch(
+        &h,
+        "open_simulator",
+        json!({"workspaceId": ws, "udid": SIM_ON}),
+    )
+    .unwrap();
+    let take = |udid: &str| {
+        agent_acts(&h, udid, &agent).unwrap();
+        dispatch(&h, "take_over_simulator", json!({"udid": udid})).unwrap();
+    };
+
+    take(SIM_ON);
+    dispatch(&h, "list_simulators", json!({})).unwrap();
+    assert!(h.state.sim_control.holder(SIM_ON).is_some());
+    // `SIM` is off: nobody holds what is not running.
+    agent_acts(&h, SIM, &agent).unwrap();
+    assert!(user_of(&h, SIM).is_null());
+    assert!(h.state.sim_control.holder(SIM).is_none());
+
+    assert!(!user_of(&h, SIM_ON).is_null());
+    dispatch(&h, "remove_agent", json!({"agentId": agent})).unwrap();
+    assert!(h.state.sim_control.holder(SIM_ON).is_none());
+    assert!(sim_in(sim_events(&h).last().unwrap(), SIM_ON)["user"].is_null());
+}
+
+#[test]
+fn an_agents_turn_ending_frees_it_and_the_ui_is_told() {
+    let (h, agent) = held_host();
+    dispatch(&h, "list_simulators", json!({})).unwrap();
+    agent_acts(&h, SIM_ON, &agent).unwrap();
+    let mut sink = crate::hooks_runtime::AppSink(h.clone());
+    h.state
+        .set_status_direct(&agent, hmux_core::status::Status::Idle, "test", &mut sink)
+        .unwrap();
+    assert!(h.state.sim_control.holder(SIM_ON).is_none());
+    assert!(sim_in(sim_events(&h).last().unwrap(), SIM_ON)["user"].is_null());
 }

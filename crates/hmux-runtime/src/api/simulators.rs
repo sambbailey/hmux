@@ -8,6 +8,7 @@ use super::NoArgs;
 use crate::app_state::lock;
 use crate::hooks_runtime::{AppSink, EventSink};
 use crate::host::Host;
+use crate::sim_control;
 use crate::simulators::{self, SimListDto};
 
 #[derive(Debug, Deserialize)]
@@ -112,6 +113,18 @@ pub fn close_simulator<H: Host>(host: &H, a: SimTabArgs) -> Result<(), String> {
         s.close_sim(&AgentId(a.tab_id));
         Ok(())
     })
+}
+
+/// Take the device from the agent that holds it.
+pub fn take_over_simulator<H: Host>(host: &H, a: SimulatorArgs) -> Result<(), String> {
+    sim_control::take_over(host, &a.udid);
+    Ok(())
+}
+
+/// Let agents use it again.
+pub fn hand_back_simulator<H: Host>(host: &H, a: SimulatorArgs) -> Result<(), String> {
+    sim_control::hand_back(host, &a.udid);
+    Ok(())
 }
 
 pub fn boot_simulator<H: Host>(host: &H, a: SimulatorArgs) -> Result<(), String> {
