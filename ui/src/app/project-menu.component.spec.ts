@@ -492,6 +492,51 @@ describe('ProjectMenuComponent', () => {
       expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘2', '⌥⌘1']);
     });
 
+    describe('a remote whose only workspace is active', () => {
+      const far = (o: Partial<WorkspaceDto> = {}) => ({ ...ws('far', 'Home', ['running']), connectionId: 'r1', ...o });
+      const start = async (sel: string, remote = far()) => {
+        const s = await setup();
+        s.host.remotes.set([{ id: 'r1', name: 'Box', state: 'connected' }]);
+        s.host.wss.set([ws('w1', 'Local', []), remote]);
+        s.host.sel.set(sel);
+        s.f.detectChanges();
+        await s.open();
+        return s;
+      };
+      const machines = (rows: HTMLElement[]) => rows.map((r) => r.querySelector('.on')?.textContent ?? null);
+
+      it('keeps its heading, above this computer while it is current', async () => {
+        const { el, rows, names } = await start('far');
+        expect(heads(el)).toEqual(['Active', 'Box', 'This computer']);
+        expect(names()).toEqual(['Home', 'Home', 'Local']);
+        expect(machines(rows())).toEqual(['Box', null, null]);
+        expect(rows()[0].getAttribute('aria-label')).toBe('Home on Box, working');
+      });
+
+      it('sits after this computer while a local workspace is current', async () => {
+        const { el, names } = await start('w1');
+        expect(heads(el)).toEqual(['Active', 'This computer', 'Box']);
+        expect(names()).toEqual(['Home', 'Local', 'Home']);
+      });
+
+      it('names the machine on a favorite and keeps the heading', async () => {
+        const { el, rows } = await start('w1', far({ favorite: true, agents: [] }));
+        expect(heads(el)).toEqual(['Favorites', 'This computer', 'Box']);
+        expect(machines(rows())).toEqual(['Box', null, null]);
+      });
+
+      it('is found once by search, and both rows pick it', async () => {
+        const { type, names, rows, open, host } = await start('far');
+        await type('box');
+        expect(names()).toEqual(['Home']);
+        await type('');
+        rows()[1].click();
+        await open();
+        rows()[0].click();
+        expect(host.selected).toEqual(['far', 'far']);
+      });
+    });
+
     it('marks a remote current project with its machine and link state', async () => {
       const { f, trigger, host } = await setup();
       host.remotes.set([{ id: 'r1', name: 'devbox', state: 'connected' }]);

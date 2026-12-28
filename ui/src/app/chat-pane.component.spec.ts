@@ -248,6 +248,52 @@ describe('ChatPaneComponent', () => {
     expect(claims()).toBe(2);
   });
 
+  describe('keyboard in a split', () => {
+    /** The caret in another pane of the split. */
+    const other = () => {
+      const cell = document.body.appendChild(document.createElement('hmx-agent-cell'));
+      const field = cell.appendChild(document.createElement('textarea'));
+      field.focus();
+      return { cell, field };
+    };
+    const loaded = async (f: ComponentFixture<unknown>) => {
+      await flush(f);
+      await new Promise((r) => setTimeout(r, 5));
+      await flush(f);
+    };
+
+    it('an inactive chat leaves the keyboard alone when it opens', async () => {
+      const { cell, field } = other();
+      const t = setup({ type: 'ready' });
+      t.f.componentInstance.active.set(false);
+      await loaded(t.f);
+      expect(input(t.el)).toBeTruthy();
+      expect(document.activeElement).toBe(field);
+      cell.remove();
+    });
+
+    it('a chat that becomes the active pane takes the keyboard from the other one', async () => {
+      const t = setup({ type: 'ready' });
+      t.f.componentInstance.active.set(false);
+      await loaded(t.f);
+      const { cell } = other();
+      t.f.componentInstance.active.set(true);
+      await loaded(t.f);
+      expect(document.activeElement).toBe(input(t.el));
+      cell.remove();
+    });
+
+    it('but not from the page: text in it may be being selected', async () => {
+      const t = setup({ type: 'ready' });
+      t.f.componentInstance.active.set(false);
+      await loaded(t.f);
+      (document.activeElement as HTMLElement | null)?.blur();
+      t.f.componentInstance.active.set(true);
+      await loaded(t.f);
+      expect(document.activeElement).toBe(document.body);
+    });
+  });
+
   // A focus left behind makes a finished tab you are not looking at go
   // straight to Idle, with no Done check and no banner.
   it('gives up focus when it goes inactive or is destroyed', async () => {

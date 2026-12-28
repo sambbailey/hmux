@@ -719,7 +719,12 @@ export class ChatPaneComponent implements OnInit, Findable {
       const gained = now && !wasActive;
       wasActive = now;
       const id = untracked(() => this.agent().id);
-      if (gained && this.initialised) claimPaneFocus(this.api, id);
+      if (gained && this.initialised) {
+        claimPaneFocus(this.api, id);
+        // Picked by keyboard: another pane of the split still has the caret, and would get what is typed.
+        const cell = document.activeElement?.closest('hmx-agent-cell');
+        if (cell && !cell.contains(this.host)) untracked(() => this.focus());
+      }
       else if (!now) releasePaneFocus(this.api, id);
     });
     // A Cursor, Codex or Grok tab that isn't logged in: notice when the login happens elsewhere.
@@ -876,7 +881,8 @@ export class ChatPaneComponent implements OnInit, Findable {
       });
     this.destroyRef.onDestroy(() => subs.forEach((p) => void p.then((un) => un())));
     setTimeout(() => {
-      this.field()?.nativeElement.focus({ preventScroll: true });
+      // An unfocused cell of a split must not take the keyboard: that would make it the focused one.
+      if (this.active()) this.field()?.nativeElement.focus({ preventScroll: true });
       this.resize();
     });
   }
