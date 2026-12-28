@@ -277,7 +277,11 @@ pub enum LinkEvent {
     },
     Down,
     Banner(Banner),
-    NeedsYou(usize),
+    /// What `get_state` says, for the badge and the menu.
+    Counts {
+        needs_you: usize,
+        working: usize,
+    },
     /// A toast that wants the alert sound: the server has no speakers.
     Sound,
     /// The settings were saved: the window's theme and the sound follow.
@@ -289,13 +293,24 @@ pub fn token_file_in(data_dir: &Path) -> PathBuf {
     data_dir.join("daemon-token")
 }
 
+fn agents(state: &Value) -> impl Iterator<Item = &Value> {
+    fn list(v: &Value) -> impl Iterator<Item = &Value> {
+        v.as_array().into_iter().flatten()
+    }
+    list(&state["workspaces"]).flat_map(|w| list(&w["agents"]))
+}
+
 /// Agents that need the owner, in a `get_state` answer.
 pub fn needs_you(state: &Value) -> usize {
-    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
-    list(&state["workspaces"])
-        .iter()
-        .flat_map(|w| list(&w["agents"]))
-        .filter(|a| a["status"] == "needs_you")
+    agents(state).filter(|a| a["status"] == "needs_you").count()
+}
+
+/// Agents at work in a `get_state` answer: running, and neither a plain
+/// terminal nor a subagent.
+pub fn working(state: &Value) -> usize {
+    agents(state)
+        .filter(|a| a["status"] == "running" && a["parentId"].is_null())
+        .filter(|a| a["kind"] != "shell" || a["claudeActive"] == true)
         .count()
 }
 
@@ -678,7 +693,11 @@ fn session(
                     shared.answer(id, Ok(frame["ok"].clone()));
                 } else if id > shown_id {
                     shown_id = id;
-                    on(LinkEvent::NeedsYou(needs_you(&frame["ok"])));
+                    let state = &frame["ok"];
+                    on(LinkEvent::Counts {
+                        needs_you: needs_you(state),
+                        working: working(state),
+                    });
                 }
             }
             _ => {}
@@ -717,6 +736,78 @@ pub fn verdict(mine: (&str, &str), theirs: (&str, &str), asked: bool) -> Verdict
     }
 }
 
+// ---- stopping everything ----
+
+/// How long the server may take to end every agent.
+pub const STOP_WAIT: Duration = Duration::from_secs(60);
+
+/// What is needed to take the server away again.
+pub struct Installed {
+    pub method: Method,
+    pub spec: Spec,
+}
+
+/// "Stop hmux and all agents", one step at a time.
+pub trait Steps {
+    /// Has the server end every agent.
+    fn server(&self) -> Result<(), String>;
+    fn uninstall(&self) -> Result<(), String>;
+    /// Waits until nothing of the server is left.
+    fn gone(&self) -> Result<(), String>;
+    fn quit(&self);
+}
+
+/// Ends at the first step that fails, so hmux stays open.
+pub fn run_stop(steps: &dyn Steps) -> Result<(), String> {
+    steps.server()?;
+    steps.uninstall()?;
+    steps.gone()?;
+    steps.quit();
+    Ok(())
+}
+
+/// What the server's `StopReport` means.
+pub fn stop_report(report: &Value) -> Result<(), String> {
+    let failed = report["failed"]
+        .as_array()
+        .ok_or("the server did not say what it stopped")?;
+    if failed.is_empty() {
+        return Ok(());
+    }
+    let failed: Vec<&str> = failed.iter().filter_map(Value::as_str).collect();
+    Err(failed.join("\n"))
+}
+
+/// Whether the server is told that hmux was opened: once a run, and never
+/// during a stop.
+#[derive(Default)]
+pub struct Opening {
+    sent: bool,
+    stopping: bool,
+}
+
+impl Opening {
+    /// Whether to send it now.
+    pub fn on_up(&mut self) -> bool {
+        let send = !self.sent && !self.stopping;
+        self.sent |= send;
+        send
+    }
+
+    pub fn not_sent(&mut self) {
+        self.sent = false;
+    }
+
+    /// False when a stop is already under way.
+    pub fn begin_stop(&mut self) -> bool {
+        !std::mem::replace(&mut self.stopping, true)
+    }
+
+    pub fn end_stop(&mut self) {
+        self.stopping = false;
+    }
+}
+
 // ---- what the app holds ----
 
 /// Managed by the app in client mode.
@@ -728,6 +819,7 @@ pub struct Client {
     install_error: Mutex<Option<String>>,
     /// How many focus events have come.
     focus_events: Mutex<u64>,
+    opening: Mutex<Opening>,
 }
 
 impl Client {
@@ -738,12 +830,34 @@ impl Client {
             log,
             install_error: Mutex::new(None),
             focus_events: Mutex::new(0),
+            opening: Mutex::default(),
         }
     }
 
     /// See [`Link::call`].
     pub fn call(&self, method: &str, args: Value, wait: Duration) -> Result<Value, String> {
         self.link.call(method, args, wait)
+    }
+
+    /// The link is up: tell the server, the first time, that hmux was opened.
+    /// Not from the link's own thread.
+    pub fn reopen(&self) {
+        if !lock(&self.opening).on_up() {
+            return;
+        }
+        if let Err(e) = self.call("reopened", json!({}), Duration::from_secs(10)) {
+            eventlog::log(format!("server: reopened: {e}"));
+            lock(&self.opening).not_sent();
+        }
+    }
+
+    /// False when a stop is already under way.
+    pub fn begin_stop(&self) -> bool {
+        lock(&self.opening).begin_stop()
+    }
+
+    pub fn end_stop(&self) {
+        lock(&self.opening).end_stop();
     }
 
     /// A focus event.
@@ -859,6 +973,14 @@ mod tests {
         type Target = Ctl;
         fn deref(&self) -> &Ctl {
             &self.ctl
+        }
+    }
+
+    /// What the link reads from [`state`].
+    fn counts() -> LinkEvent {
+        LinkEvent::Counts {
+            needs_you: 2,
+            working: 1,
         }
     }
 
@@ -1042,7 +1164,7 @@ mod tests {
     fn next(rx: &Receiver<LinkEvent>) -> LinkEvent {
         loop {
             match rx.recv_timeout(Duration::from_secs(3)).expect("no event") {
-                LinkEvent::NeedsYou(_) => {}
+                LinkEvent::Counts { .. } => {}
                 e => return e,
             }
         }
@@ -1256,7 +1378,7 @@ mod tests {
         let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(next(), up());
         assert_eq!(link.token().as_deref(), Some("tok"));
-        assert_eq!(next(), LinkEvent::NeedsYou(2));
+        assert_eq!(next(), counts());
     }
 
     #[test]
@@ -1266,7 +1388,7 @@ mod tests {
         let (_link, rx) = link(TIMES, s.port, &file);
         let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(next(), up());
-        assert_eq!(next(), LinkEvent::NeedsYou(2));
+        assert_eq!(next(), counts());
         let calls = s.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 3);
         for pair in calls.windows(2) {
@@ -1734,7 +1856,7 @@ mod tests {
         let (link, rx) = link(TIMES, s.port, &file);
         assert_eq!(next(&rx), up());
         let count = rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(count, LinkEvent::NeedsYou(2));
+        assert_eq!(count, counts());
         (Arc::new(link), rx, dir)
     }
 
@@ -1865,6 +1987,97 @@ mod tests {
     }
 
     #[test]
+    fn working_leaves_out_shells_and_subagents() {
+        let agent = |status: &str, kind: &str, extra: Value| {
+            let mut a = json!({ "status": status, "kind": kind, "claudeActive": false });
+            a.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            a
+        };
+        let state = json!({ "workspaces": [
+            { "agents": [
+                agent("running", "claude", json!({})),
+                agent("running", "shell", json!({})),
+                // A terminal running Claude Code is an agent.
+                agent("running", "shell", json!({ "claudeActive": true })),
+                agent("running", "acp", json!({ "parentId": "a1" })),
+                agent("needs_you", "claude", json!({})),
+            ] },
+            { "agents": [agent("running", "acp", json!({})), agent("idle", "acp", json!({}))] },
+        ] });
+        assert_eq!(working(&state), 3);
+        assert_eq!(working(&json!(null)), 0);
+    }
+
+    struct FakeSteps {
+        fail_at: &'static str,
+        ran: std::cell::RefCell<Vec<&'static str>>,
+    }
+
+    impl FakeSteps {
+        fn step(&self, name: &'static str) -> Result<(), String> {
+            self.ran.borrow_mut().push(name);
+            if self.fail_at == name {
+                return Err(format!("{name} failed"));
+            }
+            Ok(())
+        }
+    }
+
+    impl Steps for FakeSteps {
+        fn server(&self) -> Result<(), String> {
+            self.step("server")
+        }
+        fn uninstall(&self) -> Result<(), String> {
+            self.step("uninstall")
+        }
+        fn gone(&self) -> Result<(), String> {
+            self.step("gone")
+        }
+        fn quit(&self) {
+            let _ = self.step("quit");
+        }
+    }
+
+    #[test]
+    fn stop_runs_in_order_and_ends_at_the_first_failure() {
+        let all = ["server", "uninstall", "gone", "quit"];
+        for (fail_at, ran) in [("", 4), ("server", 1), ("uninstall", 2), ("gone", 3)] {
+            let steps = FakeSteps {
+                fail_at,
+                ran: Default::default(),
+            };
+            let result = run_stop(&steps);
+            assert_eq!(steps.ran.take(), all[..ran], "{fail_at}");
+            let want = (!fail_at.is_empty()).then(|| format!("{fail_at} failed"));
+            assert_eq!(result.err(), want);
+        }
+    }
+
+    #[test]
+    fn a_report_with_failures_is_a_failed_stop() {
+        assert_eq!(stop_report(&json!({ "stopped": 2, "failed": [] })), Ok(()));
+        let report = json!({ "stopped": 1, "failed": ["tab a1", "tab a2"] });
+        assert_eq!(stop_report(&report), Err("tab a1\ntab a2".into()));
+        assert!(stop_report(&json!(null)).is_err());
+    }
+
+    #[test]
+    fn reopened_is_sent_once_and_not_during_a_stop() {
+        let mut opening = Opening::default();
+        assert!(opening.begin_stop());
+        assert!(!opening.begin_stop());
+        assert!(!opening.on_up());
+        opening.end_stop();
+        assert!(opening.on_up());
+        assert!(!opening.on_up());
+        // Not heard by the server: the next Up sends it again.
+        opening.not_sent();
+        assert!(opening.on_up());
+    }
+
+    #[test]
     fn the_count_is_only_read_from_get_state_answers() {
         let s = Server::start(0, "tok");
         let (link, rx, _dir) = up_link(&s);
@@ -1876,9 +2089,6 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
         // And a count still gets through afterwards.
         s.event("agent-status", json!({}));
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(3)).unwrap(),
-            LinkEvent::NeedsYou(2)
-        );
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), counts());
     }
 }

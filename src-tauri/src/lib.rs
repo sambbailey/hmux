@@ -11,6 +11,8 @@ mod api_coverage;
 mod command_guard;
 pub mod commands;
 pub mod lifecycle;
+#[cfg(all(target_os = "macos", feature = "qa"))]
+pub mod mac_alert;
 pub mod notify;
 #[cfg(feature = "qa")]
 pub mod qa_driver;
@@ -108,6 +110,25 @@ fn load_remotes(data_dir: &std::path::Path) -> Arc<remotes::Remotes> {
     ))
 }
 
+/// Tell the server the owner opened hmux. Not on the link's thread, which
+/// reads the answer.
+#[cfg(all(target_os = "macos", feature = "qa"))]
+fn reopen_detached(app: &AppHandle) {
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("hmux-server-reopened".into())
+        .spawn(move || loop {
+            // The link can be up before the client is managed.
+            if let Some(client) = app.try_state::<Arc<server_link::Client>>() {
+                return client.reopen();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        });
+    if let Err(e) = spawned {
+        eventlog::log(format!("server: reopened not sent: {e}"));
+    }
+}
+
 /// Start as a client of the server: no runtime in this process, and nothing
 /// of the server's data is opened.
 #[cfg(all(target_os = "macos", feature = "qa"))]
@@ -154,12 +175,19 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
         server_link::token_file_in(&data_dir),
         build,
         move |event| match event {
-            LinkEvent::Up { version } => eventlog::log(format!("server up, version {version}")),
+            LinkEvent::Up { version } => {
+                eventlog::log(format!("server up, version {version}"));
+                reopen_detached(&handle);
+            }
             LinkEvent::Down => {
                 eventlog::log("server down");
                 lifecycle::set_server_count(&handle, 0);
+                lifecycle::set_server_working(&handle, None);
             }
-            LinkEvent::NeedsYou(count) => lifecycle::set_server_count(&handle, count),
+            LinkEvent::Counts { needs_you, working } => {
+                lifecycle::set_server_count(&handle, needs_you);
+                lifecycle::set_server_working(&handle, Some(working));
+            }
             LinkEvent::Banner(banner) => objc2::rc::autoreleasepool(|_| {
                 use_picked_sound();
                 banners.notify(banner);
@@ -190,6 +218,8 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
     };
     let client = Arc::new(Client::new(link, spec.port, log));
     app.manage(client.clone());
+    let installed = Arc::new(server_link::Installed { method, spec });
+    app.manage(installed.clone());
     // No focus event comes when the window is already active at launch. Not the
     // link's thread: asking waits for the main thread.
     let (handle, watcher) = (app.handle().clone(), client.clone());
@@ -202,13 +232,15 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
         })?;
     std::thread::Builder::new()
         .name("hmux-server-install".into())
-        .spawn(move || match server_link::install(method, &spec) {
-            Ok(()) => eventlog::log("server installed"),
-            Err(e) => {
-                eventlog::log(format!("server install failed: {e:#}"));
-                client.install_failed(format!("{e:#}"));
-            }
-        })?;
+        .spawn(
+            move || match server_link::install(method, &installed.spec) {
+                Ok(()) => eventlog::log("server installed"),
+                Err(e) => {
+                    eventlog::log(format!("server install failed: {e:#}"));
+                    client.install_failed(format!("{e:#}"));
+                }
+            },
+        )?;
     notifier.request_permission();
     eventlog::log("startup complete");
     Ok(())

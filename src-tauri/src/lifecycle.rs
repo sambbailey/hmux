@@ -6,9 +6,9 @@
 use hmux_core::status::Status;
 use hmux_core::store::Store;
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
-use tauri::{App, AppHandle, Listener, Manager, RunEvent, WindowEvent};
+use tauri::{App, AppHandle, Listener, Manager, RunEvent, WindowEvent, Wry};
 
 use crate::app_state::{lock, AppState};
 use crate::eventlog;
@@ -17,6 +17,7 @@ pub const TRAY_ID: &str = "hmux-tray";
 pub const BACKGROUND_ARG: &str = "--background";
 const MENU_OPEN: &str = "open";
 const MENU_QUIT: &str = "quit";
+const MENU_STOP: &str = "stop";
 
 /// Number of agents whose status is NeedsYou.
 pub fn needs_you_count(store: &Store) -> usize {
@@ -93,11 +94,113 @@ pub fn setup(app: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One row of the menu bar menu.
+#[derive(Debug, PartialEq)]
+pub enum Row {
+    /// Disabled: how many agents are working.
+    Status(String),
+    Line,
+    Open(String),
+    Quit(String),
+    Stop(String),
+}
+
+fn status_text(working: Option<usize>) -> String {
+    match working {
+        Some(0) => "No agents working".into(),
+        Some(1) => "1 agent working".into(),
+        Some(n) => format!("{n} agents working"),
+        None => "Reconnecting…".into(),
+    }
+}
+
+/// `client`: the agents run in a server, so quitting and stopping differ.
+/// `working` is None while the link to it is down.
+pub fn menu_rows(client: bool, working: Option<usize>) -> Vec<Row> {
+    let name = crate::FLAVOR.product_name();
+    let open = Row::Open(format!("Open {name}"));
+    if !client {
+        return vec![open, Row::Quit(format!("Quit {name}"))];
+    }
+    vec![
+        Row::Status(status_text(working)),
+        Row::Line,
+        open,
+        Row::Quit(format!("Quit {name}, keep agents running")),
+        Row::Line,
+        Row::Stop(format!("Stop {name} and all agents…")),
+    ]
+}
+
+/// The disabled row, kept to change its text.
+struct StatusRow(MenuItem<Wry>);
+
+/// Agents at work, as the server last said; `usize::MAX` while unknown.
+static SERVER_WORKING: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// How many agents are working; None while the link to the server is down.
+pub fn working_count() -> Option<usize> {
+    let n = SERVER_WORKING.load(std::sync::atomic::Ordering::SeqCst);
+    (n != usize::MAX).then_some(n)
+}
+
+/// Show `working` in the menu. The text is set on the main thread, which the
+/// caller does not wait for.
+pub fn set_server_working(app: &AppHandle, working: Option<usize>) {
+    SERVER_WORKING.store(
+        working.unwrap_or(usize::MAX),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(row) = handle.try_state::<StatusRow>() {
+            let _ = row.0.set_text(status_text(working_count()));
+        }
+    });
+}
+
+fn is_client(app: &AppHandle) -> bool {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    return app
+        .try_state::<std::sync::Arc<crate::server_link::Client>>()
+        .is_some();
+    #[cfg(not(all(target_os = "macos", feature = "qa")))]
+    {
+        let _ = app;
+        false
+    }
+}
+
 fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
     let name = crate::FLAVOR.product_name();
-    let open = MenuItem::with_id(app, MENU_OPEN, format!("Open {name}"), true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, MENU_QUIT, format!("Quit {name}"), true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut items: Vec<Box<dyn IsMenuItem<Wry>>> = Vec::new();
+    for row in menu_rows(is_client(app.handle()), working_count()) {
+        let (id, text) = match row {
+            Row::Line => {
+                items.push(Box::new(PredefinedMenuItem::separator(app)?));
+                continue;
+            }
+            Row::Status(text) => {
+                let item = MenuItem::new(app, text, false, None::<&str>)?;
+                app.manage(StatusRow(item.clone()));
+                items.push(Box::new(item));
+                continue;
+            }
+            Row::Open(text) => (MENU_OPEN, text),
+            Row::Quit(text) => (MENU_QUIT, text),
+            Row::Stop(text) => (MENU_STOP, text),
+        };
+        items.push(Box::new(MenuItem::with_id(
+            app,
+            id,
+            text,
+            true,
+            None::<&str>,
+        )?));
+    }
+    let items: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|i| i.as_ref()).collect();
+    let menu = Menu::with_items(app, &items)?;
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_icon())
         .icon_as_template(true)
@@ -110,10 +213,133 @@ fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
                 eventlog::log("quit requested from tray");
                 app.exit(0);
             }
+            #[cfg(all(target_os = "macos", feature = "qa"))]
+            MENU_STOP => stop::asked(app),
             _ => {}
         })
         .build(app)?;
     Ok(tray)
+}
+
+/// "Stop hmux and all agents…": the words, and the steps behind them.
+#[cfg(all(target_os = "macos", feature = "qa"))]
+mod stop {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use tauri::{AppHandle, Manager};
+
+    use crate::mac_alert::{self, Alert, Button};
+    use crate::server_link::{self, Client, Installed, Steps};
+    use crate::{eventlog, server_agent, FLAVOR};
+
+    /// How long the server's job may take to go.
+    const GONE_WAIT: Duration = Duration::from_secs(10);
+
+    pub fn stop_note(working: Option<usize>) -> Alert {
+        let name = FLAVOR.product_name();
+        let agents = working.map(|n| match n {
+            0 => "No agents are working right now.".into(),
+            1 => "1 agent is working. It will stop in the middle of what it’s doing.".into(),
+            n => format!(
+                "{n} agents are working. They will stop in the middle of what they’re doing."
+            ),
+        });
+        let rest = format!(
+            "Terminals and schedules stop too. Conversations are kept, and nothing starts again until you open {name}."
+        );
+        Alert {
+            title: format!("Stop {name} and all agents?"),
+            paragraphs: agents.into_iter().chain([rest]).collect(),
+            cancel: "Cancel".into(),
+            action: "Stop everything".into(),
+            default: Button::Cancel,
+            destructive: true,
+        }
+    }
+
+    pub fn stop_failed(why: String) -> Alert {
+        Alert {
+            title: format!("{} couldn’t stop everything", FLAVOR.product_name()),
+            paragraphs: vec![why],
+            cancel: String::new(),
+            action: "OK".into(),
+            default: Button::Action,
+            destructive: false,
+        }
+    }
+
+    struct AppSteps {
+        app: AppHandle,
+        client: Arc<Client>,
+        installed: Arc<Installed>,
+    }
+
+    impl Steps for AppSteps {
+        fn server(&self) -> Result<(), String> {
+            let report =
+                self.client
+                    .call("stop_all", serde_json::json!({}), server_link::STOP_WAIT)?;
+            server_link::stop_report(&report)
+        }
+
+        fn uninstall(&self) -> Result<(), String> {
+            let i = &self.installed;
+            server_agent::uninstall(i.method, &i.spec).map_err(|e| format!("{e:#}"))
+        }
+
+        fn gone(&self) -> Result<(), String> {
+            let label = &self.installed.spec.label;
+            let end = Instant::now() + GONE_WAIT;
+            while !server_agent::gone(label) {
+                if Instant::now() >= end {
+                    return Err(format!("{label} is still there"));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Ok(())
+        }
+
+        fn quit(&self) {
+            eventlog::log("stop: everything stopped, quitting");
+            self.app.exit(0);
+        }
+    }
+
+    /// The menu bar item: ask, then stop, off the main thread.
+    pub fn asked(app: &AppHandle) {
+        let (Some(client), Some(installed)) = (
+            app.try_state::<Arc<Client>>(),
+            app.try_state::<Arc<Installed>>(),
+        ) else {
+            return;
+        };
+        let steps = AppSteps {
+            app: app.clone(),
+            client: client.inner().clone(),
+            installed: installed.inner().clone(),
+        };
+        let spawned = std::thread::Builder::new()
+            .name("hmux-stop".into())
+            .spawn(move || run(steps));
+        if let Err(e) = spawned {
+            eventlog::log(format!("stop: {e}"));
+        }
+    }
+
+    fn run(steps: AppSteps) {
+        if !steps.client.begin_stop() {
+            return;
+        }
+        if mac_alert::ask(&steps.app, stop_note(super::working_count())) {
+            eventlog::log("stop: asked from the menu bar");
+            if let Err(why) = server_link::run_stop(&steps) {
+                eventlog::log(format!("stop failed: {why}"));
+                mac_alert::ask(&steps.app, stop_failed(why));
+            }
+        }
+        steps.client.end_stop();
+    }
 }
 
 /// Menu bar glyph: the "A" monogram as a black-on-transparent template
@@ -336,6 +562,73 @@ mod tests {
         done_rx
             .recv_timeout(std::time::Duration::from_secs(2))
             .unwrap();
+    }
+
+    #[test]
+    fn the_menu_rows_for_0_1_2_and_unknown() {
+        let name = crate::FLAVOR.product_name();
+        for (working, first) in [
+            (Some(0), "No agents working"),
+            (Some(1), "1 agent working"),
+            (Some(2), "2 agents working"),
+            (None, "Reconnecting…"),
+        ] {
+            assert_eq!(
+                menu_rows(true, working),
+                [
+                    Row::Status(first.into()),
+                    Row::Line,
+                    Row::Open(format!("Open {name}")),
+                    Row::Quit(format!("Quit {name}, keep agents running")),
+                    Row::Line,
+                    Row::Stop(format!("Stop {name} and all agents…")),
+                ]
+            );
+            assert_eq!(
+                menu_rows(false, working),
+                [
+                    Row::Open(format!("Open {name}")),
+                    Row::Quit(format!("Quit {name}")),
+                ]
+            );
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[test]
+    fn the_stop_text_for_0_1_2_and_unknown() {
+        use super::stop::{stop_failed, stop_note};
+        use crate::mac_alert::Button;
+        let name = crate::FLAVOR.product_name();
+        let rest = format!("Terminals and schedules stop too. Conversations are kept, and nothing starts again until you open {name}.");
+        for (working, first) in [
+            (Some(0), Some("No agents are working right now.")),
+            (
+                Some(1),
+                Some("1 agent is working. It will stop in the middle of what it’s doing."),
+            ),
+            (
+                Some(2),
+                Some("2 agents are working. They will stop in the middle of what they’re doing."),
+            ),
+            (None, None),
+        ] {
+            let a = stop_note(working);
+            assert_eq!(a.title, format!("Stop {name} and all agents?"));
+            let mut want: Vec<String> = first.map(String::from).into_iter().collect();
+            want.push(rest.clone());
+            assert_eq!(a.paragraphs, want);
+            assert_eq!(
+                (a.cancel.as_str(), a.action.as_str()),
+                ("Cancel", "Stop everything")
+            );
+            assert_eq!(a.default, Button::Cancel);
+            assert!(a.destructive);
+        }
+        let a = stop_failed("tmux is gone".into());
+        assert_eq!(a.title, format!("{name} couldn’t stop everything"));
+        assert_eq!(a.paragraphs, ["tmux is gone"]);
+        assert_eq!((a.cancel.as_str(), a.action.as_str()), ("", "OK"));
     }
 
     use super::*;

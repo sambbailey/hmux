@@ -1715,6 +1715,7 @@ dependencies = [
  "libc",
  "notify-rust",
  "objc2",
+ "objc2-app-kit",
  "objc2-foundation",
  "objc2-service-management",
  "objc2-user-notifications",
