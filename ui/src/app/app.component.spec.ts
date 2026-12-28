@@ -1,6 +1,7 @@
 import { SimStore } from './sim/sim-store';
 import { BurnerPopup } from './burner-popup';
 import { SubagentNames } from './subagent-names.service';
+import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -213,6 +214,7 @@ function setup(
     providers: [
       { provide: HmuxApi, useValue: api },
       { provide: RemotesService, useValue: remotesStub },
+      { provide: PhoneAlertsService, useValue: { on: signal(true), phones: signal([]), start: () => {} } },
       { provide: AgentMenuService, useValue: menu },
       { provide: WorkspaceMenuService, useValue: wsMenu },
     ],

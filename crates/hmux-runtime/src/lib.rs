@@ -36,6 +36,7 @@ pub mod host;
 pub mod keep_awake;
 pub mod machine;
 pub mod notify;
+pub mod phone_alerts;
 pub mod project_commands;
 pub mod pty_stream;
 pub mod session_title;

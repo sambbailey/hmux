@@ -1,5 +1,6 @@
 //! The hmux daemon: the runtime served over a local WebSocket.
 
+pub mod apns;
 pub mod attention;
 pub mod host;
 pub mod hub;

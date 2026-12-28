@@ -17,6 +17,7 @@ use hmux_daemon::hub::Hub;
 use hmux_daemon::protocol::{split_pty_frame, Ask, ClientFrame, ServerFrame, PROTOCOL_VERSION};
 use hmux_daemon::server::{serve, ServerHandle};
 use hmux_daemon::sim::SimHub;
+use hmux_runtime::acp_runtime::TicketTools;
 use hmux_runtime::app_state::{AppState, CoreState};
 use hmux_runtime::hooks_runtime::{handle_msg_with, AppSink};
 use hmux_runtime::host::Host;
@@ -1317,6 +1318,20 @@ fn a_daemon_without_attention_knows_no_alert_shown() {
     assert!(matches!(r, ServerFrame::Error { code, .. } if code == "not_found"));
 }
 
+fn new_ticket(title: &str) -> NewTicket {
+    NewTicket {
+        title: title.into(),
+        description: String::new(),
+        acceptance: String::new(),
+        created_by: CreatedBy::User,
+        proposed: false,
+        screenshots: vec![],
+        starts_after: None,
+        kind: TicketKind::default(),
+        parent_id: None,
+    }
+}
+
 #[test]
 fn an_agent_and_a_ticket_need_the_owner_only_while_they_say_so() {
     let f = fx();
@@ -1332,19 +1347,8 @@ fn an_agent_and_a_ticket_need_the_owner_only_while_they_say_so() {
     let host = Arc::new(AppTicketHost::new(f.host.clone()));
     let engine = TicketEngine::new(Db::open_in_memory().unwrap(), host);
     f.host.set_engine(engine.clone());
-    let new = NewTicket {
-        title: "Fix".into(),
-        description: String::new(),
-        acceptance: String::new(),
-        created_by: CreatedBy::User,
-        proposed: false,
-        screenshots: vec![],
-        starts_after: None,
-        kind: TicketKind::default(),
-        parent_id: None,
-    };
     let id = engine
-        .with_db(|db| db.create_ticket("w1", new, 1))
+        .with_db(|db| db.create_ticket("w1", new_ticket("Fix"), 1))
         .unwrap()
         .id;
     let about = About::Ticket(TicketRef {
@@ -1358,4 +1362,67 @@ fn an_agent_and_a_ticket_need_the_owner_only_while_they_say_so() {
     };
     engine.with_db(|db| db.transition("w1", id, block)).unwrap();
     assert!(f.host.still_needed(&about));
+}
+
+#[test]
+fn a_ticket_question_is_listed_and_answered_once_over_the_socket() {
+    let f = fx();
+    let agent = running_agent(&f);
+    let ws = f.host.state().store.lock().unwrap().workspaces[0]
+        .id
+        .0
+        .clone();
+    let host = Arc::new(AppTicketHost::new(f.host.clone()));
+    let engine = TicketEngine::new(Db::open_in_memory().unwrap(), host);
+    f.host.set_engine(engine.clone());
+    let id = engine
+        .with_db(|db| db.create_ticket(&ws, new_ticket("Fix"), 1))
+        .unwrap()
+        .id;
+    let run = json!({
+        "id": 0, "ticket_id": id, "project_id": ws, "agent_id": agent,
+        "branch": "b", "worktree_path": "/nowhere", "base_sha": "", "config_json": "{}",
+        "started_ms": 1, "ended_ms": null, "outcome": null, "nudges": 0,
+        "check_failures": 0, "created_count": 0, "reviewed_sha": null,
+    });
+    let run = serde_json::from_value(run).unwrap();
+    engine.with_db(|db| db.insert_run(&run)).unwrap();
+    let start = |t: &mut Ticket| {
+        t.state = TicketState::InProgress;
+        Ok(vec![])
+    };
+    engine.with_db(|db| db.transition(&ws, id, start)).unwrap();
+
+    // The agent's own call, waiting for the owner.
+    let asking = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            engine.call(&agent, "ticket_ask", &json!({"question": "Which port?"}))
+        })
+    };
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    let list = |c: &mut Client| match c.call(1, "open_questions", json!({})) {
+        ServerFrame::Result { ok, .. } => ok,
+        other => panic!("{other:?}"),
+    };
+    let since = Instant::now();
+    let mut open = list(&mut c);
+    while open == json!([]) && since.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+        open = list(&mut c);
+    }
+    assert_eq!(open[0]["kind"], "ticket");
+    assert_eq!(open[0]["question"], "Which port?");
+    assert_eq!(open[0]["workspaceName"], "Scran");
+
+    let args = json!({"key": open[0]["key"], "reply": {"type": "text", "text": "8080"}});
+    let mut answer = |args: &Value| match c.call(2, "answer_open_question", args.clone()) {
+        ServerFrame::Result { ok, .. } => ok,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(answer(&args), json!({"answered": true}));
+    assert_eq!(asking.join().unwrap().unwrap(), "8080");
+    assert_eq!(answer(&args), json!({"answered": false}));
+    assert_eq!(list(&mut c), json!([]));
 }

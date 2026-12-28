@@ -1,5 +1,5 @@
 import type { MachineStatsDto } from './api.service';
-import { loadRows, memLine, memPct, memText } from './machine';
+import { CPU_HIGH, level, loadRows, memLevel, memLine, memPct, memText } from './machine';
 
 const GB = 1024 ** 3;
 const stats = (over: Partial<MachineStatsDto> = {}): MachineStatsDto => ({
@@ -17,6 +17,14 @@ describe('machine', () => {
     expect(memPct(stats())).toBe(71);
     expect(memLine(stats())).toBe('22.7 of 32 GB · pressure normal');
     expect(memLine(stats({ pressure: 'warn' }))).toBe('22.7 of 32 GB · running low');
+  });
+
+  it('turns amber, then red, by percent', () => {
+    expect([79, 80, 94, 95].map((p) => level(p, CPU_HIGH))).toEqual(['ok', 'warn', 'warn', 'crit']);
+    const mem = (pct: number, pressure: MachineStatsDto['pressure'] = 'normal') => memLevel(stats({ memUsedBytes: pct * GB, memTotalBytes: 100 * GB, pressure }));
+    expect([mem(79), mem(80), mem(91), mem(92)]).toEqual(['ok', 'warn', 'warn', 'crit']);
+    // macOS can say so sooner.
+    expect([mem(60, 'warn'), mem(60, 'critical'), mem(95, 'warn')]).toEqual(['warn', 'crit', 'crit']);
   });
 
   it('lists tabs, then hmux and everything else', () => {

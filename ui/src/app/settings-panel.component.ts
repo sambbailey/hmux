@@ -1,3 +1,4 @@
+import { PhoneAlertsGroupComponent } from './phone-alerts-group.component';
 import { NgTemplateOutlet } from '@angular/common';
 import { HARNESSES, Harness, HarnessId } from './harness';
 import { type ThemeId } from './theme';
@@ -67,7 +68,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
  */
 @Component({
   selector: 'hmx-settings-panel',
-  imports: [NgTemplateOutlet, SelectComponent, BoardSettingsComponent, SimSettingsComponent, RemotesPanelComponent, ThemePickerComponent, AboutYouSettingsComponent],
+  imports: [PhoneAlertsGroupComponent, NgTemplateOutlet, SelectComponent, BoardSettingsComponent, SimSettingsComponent, RemotesPanelComponent, ThemePickerComponent, AboutYouSettingsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
@@ -459,6 +460,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 </div>
               </div>
             </div>
+            <hmx-phone-alerts-group />
           </section>
           }
           @case ('appearance') {

@@ -5,6 +5,7 @@ ui/dist/
 .angular/
 src-tauri/binaries/
 src-tauri/gen/
+phone/gen/schemas/
 .DS_Store
 .claude/
 
