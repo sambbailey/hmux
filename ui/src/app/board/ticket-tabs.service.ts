@@ -77,6 +77,11 @@ export class TicketTabsService {
     return this.keys.get(`${ws}:${id}`) ?? `${ws}:${id}`;
   }
 
+  /** This tab was the blank one before it had a ticket. */
+  beganBlank(ws: string, id: number): boolean {
+    return this.keys.has(`${ws}:${id}`);
+  }
+
   /** The tab was opened to plan with Claude and its planner isn't open yet. */
   wantsPlan(ws: string, id: number): boolean {
     return this.planWanted().has(`${ws}:${id}`);

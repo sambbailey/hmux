@@ -18,16 +18,14 @@ describe('PlanBoxComponent', () => {
     TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }, ...(voice ? [{ provide: VoiceService, useValue: voice }] : [])] });
     const make = () => {
       const f = TestBed.createComponent(PlanBoxComponent);
-      for (const [k, v] of Object.entries({ ownerKey: 'w:new:0', hasTitle: false, busy: false, line: null, ...inputs })) f.componentRef.setInput(k, v);
+      for (const [k, v] of Object.entries({ ownerKey: 'w:new:0', hasTitle: false, busy: false, ...inputs })) f.componentRef.setInput(k, v);
       const plan = vi.fn();
-      const retry = vi.fn();
       const text = vi.fn();
       f.componentInstance.plan.subscribe(plan);
-      f.componentInstance.retry.subscribe(retry);
       f.componentInstance.hasTextChange.subscribe(text);
       f.detectChanges();
       const el = f.nativeElement as HTMLElement;
-      return { f, el, plan, retry, text, box: el.querySelector('textarea') as HTMLTextAreaElement, go: el.querySelector('button.plan') as HTMLButtonElement };
+      return { f, el, plan, text, box: el.querySelector('textarea') as HTMLTextAreaElement, go: el.querySelector('button.plan') as HTMLButtonElement };
     };
     return { ...make(), make, api, drop: (paths: string[]) => drop({ type: 'drop', paths }) };
   }
@@ -115,13 +113,6 @@ describe('PlanBoxComponent', () => {
     f.componentInstance.reload();
     f.detectChanges();
     expect(box.value).toBe('from the page');
-  });
-
-  it('says what went wrong, with Try again', () => {
-    const { el, retry } = setup({ line: { text: 'Claude couldn’t start. Your ticket is saved.', retry: true } });
-    expect(el.querySelector('.hmx-dockline')?.textContent).toContain('Claude couldn’t start. Your ticket is saved.');
-    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Try again')!.click();
-    expect(retry).toHaveBeenCalled();
   });
 
   it('picked and dropped images go with the message, other files by path in the text', async () => {

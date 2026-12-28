@@ -1432,6 +1432,7 @@ hmx-chat-pane .body { scrollbar-gutter: stable; overflow-x: hidden; }
 .hmx-msgbox { border: 1px solid var(--field-border); border-radius: 8px; background: var(--pop-bg); transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease); }
 .hmx-msgbox:focus-within { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
 /* Docked under a ticket (one-page ticket): one line that grows, its buttons beside it. */
+.hmx-dock { flex: none; padding: 0 20px 20px; }
 .hmx-dock .hmx-msgbox { border-radius: 10px; }
 .hmx-msgrow { display: flex; align-items: flex-end; gap: 6px; padding: 8px 8px 8px 14px; }
 .hmx-msgrow > hmx-claude-mark { flex: none; align-self: flex-start; margin: 6px 4px 0 0; }

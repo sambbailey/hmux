@@ -4,14 +4,11 @@ import { TicketBarComponent } from './ticket-bar.component';
 
 @Component({
   imports: [TicketBarComponent],
-  template: `<hmx-ticket-bar [label]="'T-90'" [title]="title" [state]="'Done'" [dot]="'done'" [naming]="naming" [editable]="editable" (closed)="closed = closed + 1" (rename)="renamed = $event"><button class="act">Reset</button></hmx-ticket-bar>`,
+  template: `<hmx-ticket-bar [label]="'T-90'" [title]="title" [state]="'Done'" [dot]="'done'" (closed)="closed = closed + 1"><button class="act">Reset</button></hmx-ticket-bar>`,
 })
 class Host {
   title = 'Zero-intervention tickets';
-  naming = false;
-  editable = false;
   closed = 0;
-  renamed = '';
 }
 
 function render(over: Partial<Host> = {}) {
@@ -33,26 +30,9 @@ describe('TicketBarComponent', () => {
     expect(h.closed).toBe(1);
   });
 
-  it('naming shows Naming… in the muted style', () => {
-    const { el } = render({ naming: true });
-    expect(el.querySelector('.tt.ph')?.textContent?.trim()).toBe('Naming…');
-  });
-
-  it('an editable title renames on blur when changed', () => {
-    const { f, el, h } = render({ editable: true });
-    el.querySelector<HTMLElement>('.tt')!.click();
-    f.detectChanges();
-    const input = el.querySelector<HTMLInputElement>('input.tt')!;
-    input.value = 'New name';
-    input.dispatchEvent(new Event('input'));
-    input.dispatchEvent(new Event('blur'));
-    expect(h.renamed).toBe('New name');
-  });
-
-  it('a read-only title does not edit on click', () => {
-    const { f, el } = render();
-    el.querySelector<HTMLElement>('.tt')!.click();
-    f.detectChanges();
-    expect(el.querySelector('input')).toBeNull();
+  it('with no title it shows only the number and the state', () => {
+    const { el } = render({ title: '' });
+    expect(el.querySelector('.tt')).toBeNull();
+    expect(el.querySelector('.st')?.textContent?.trim()).toBe('Done');
   });
 });

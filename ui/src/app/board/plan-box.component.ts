@@ -10,13 +10,6 @@ import { BoardService, MAX_SCREENSHOTS, isScreenshot } from './board.service';
 import { growTextarea } from './grow';
 import { ScreenshotStripComponent } from './screenshot-strip.component';
 
-/** The line above Claude's box. */
-export interface DockLine {
-  text: string;
-  /** Something failed: a red dot and Try again. */
-  retry: boolean;
-}
-
 /**
  * Claude's box under a ticket nobody has planned yet (one-page ticket, frames
  * A and A2): say what's needed, then ↵ or Plan with Claude. The unsent message
@@ -28,13 +21,6 @@ export interface DockLine {
   imports: [ClaudeMarkComponent, ScreenshotStripComponent, VoicePillComponent],
   host: { '(keydown)': 'onKey($event)', '(keyup)': 'onKeyup($event)' },
   template: `
-    @if (line(); as l) {
-      <div class="hmx-dockline" [attr.role]="l.retry ? 'alert' : 'status'">
-        @if (l.retry) { <span class="dot" data-kind="bad"></span> }
-        <span class="t">{{ l.text }}</span>
-        @if (l.retry) { <button type="button" class="hmx-tb strong" (click)="retry.emit()">Try again</button> }
-      </div>
-    }
     <div class="hmx-msgbox">
       <hmx-screenshot-strip [hidden]="!files().length" [screenshots]="files()" (screenshotsChange)="setFiles($event)" />
       <div class="hmx-msgrow">
@@ -65,9 +51,7 @@ export class PlanBoxComponent implements OnInit {
   readonly hasTitle = input(false);
   /** Claude is being opened. */
   readonly busy = input(false);
-  readonly line = input<DockLine | null>(null);
   readonly plan = output<{ message: string; files: string[] }>();
-  readonly retry = output<void>();
   readonly hasTextChange = output<boolean>();
 
   protected readonly text = signal('');
