@@ -1,0 +1,51 @@
+[
+  {
+    "key": "sample:approve", "minutesAgo": 42, "workspaceName": "hmux", "from": "T-87",
+    "kind": "ticket", "question": "Ready to merge the new sidebar?",
+    "detail": "All tests pass. Collapsed state is now kept per workspace, and the old toggle is gone.",
+    "file": null, "approval": true, "planChange": false
+  },
+  {
+    "key": "sample:plan", "minutesAgo": 31, "workspaceName": "Scran", "from": "T-12",
+    "kind": "ticket", "question": "Change the plan: split the import into two steps?",
+    "detail": "Step 1 reads the file and shows what will change.\nStep 2 writes it.\n\nThis adds one screen, and a bad file no longer leaves half an import behind.",
+    "file": "docs/plans/import.md", "approval": true, "planChange": true
+  },
+  {
+    "key": "sample:text", "minutesAgo": 18, "workspaceName": "Scran", "from": "T-15",
+    "kind": "ticket", "question": "Which port should the staging server use?",
+    "detail": null, "file": null, "approval": false, "planChange": false
+  },
+  {
+    "key": "sample:choice", "minutesAgo": 9, "workspaceName": "hmux", "from": "Fix login",
+    "kind": "question", "message": "How should expired sessions behave?",
+    "fields": [
+      {
+        "key": "q0", "kind": "single", "title": "Sessions", "description": "How should expired sessions behave?",
+        "options": [
+          { "value": "Renew silently", "title": "Renew silently", "description": "The user never notices" },
+          { "value": "Ask to sign in", "title": "Ask to sign in", "description": "Keeps what they were typing" },
+          { "value": "Sign out", "title": "Sign out", "description": "Simplest, loses unsaved work", "preview": "session.clear()\nrouter.go('/login')" }
+        ]
+      },
+      { "key": "q0_other", "kind": "text", "title": "Other" },
+      {
+        "key": "q1", "kind": "multi", "title": "Platforms", "description": "Where should this ship first?",
+        "options": [
+          { "value": "Mac", "title": "Mac" },
+          { "value": "iPhone", "title": "iPhone" },
+          { "value": "Linux", "title": "Linux" }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "sample:permission", "minutesAgo": 2, "workspaceName": "hmux", "from": "reviewer · Fix login",
+    "kind": "permission", "title": "npm install --save-dev playwright",
+    "options": [
+      { "id": "allow", "label": "Allow once", "kind": "allow_once" },
+      { "id": "always", "label": "Always allow", "kind": "allow_always" },
+      { "id": "reject", "label": "Reject", "kind": "reject_once" }
+    ]
+  }
+]
