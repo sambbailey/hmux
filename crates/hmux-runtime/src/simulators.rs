@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -18,6 +18,11 @@ pub const CHANGED_EVENT: &str = "simulators-changed";
 /// How often they are looked at while a tab shows one: they can be started
 /// and shut down elsewhere.
 const LOOK_EVERY: Duration = Duration::from_secs(15);
+/// How long a tool waits for a device to start. The `hmux-hook mcp` bridge
+/// waits hours for a reply, but the MCP client above it may give up after 60 s,
+/// and the action and the look after it take some of that too.
+const START_WAIT: Duration = Duration::from_secs(20);
+const START_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +74,7 @@ pub struct Simulators {
     /// Held from storing a list until it is sent, so that they arrive in order.
     sending: Mutex<()>,
     driver: OnceLock<Arc<dyn SimDriver>>,
+    start_wait: Mutex<Duration>,
 }
 
 #[derive(Default)]
@@ -89,6 +95,7 @@ impl Default for Simulators {
             looking: Mutex::default(),
             sending: Mutex::default(),
             driver: OnceLock::new(),
+            start_wait: Mutex::new(START_WAIT),
         }
     }
 }
@@ -97,6 +104,31 @@ impl Simulators {
     /// For tests: `f` instead of looking for Xcode.
     pub fn set_find(&self, f: impl Fn() -> Result<Simctl, String> + Send + Sync + 'static) {
         *lock(&self.find) = Box::new(f);
+    }
+
+    /// For tests: how long `wait_started` waits.
+    #[cfg(test)]
+    pub(crate) fn set_start_wait(&self, d: Duration) {
+        *lock(&self.start_wait) = d;
+    }
+
+    /// By what is known already: no `simctl`.
+    fn is_starting(&self, udid: &str) -> bool {
+        let s = lock(&self.inner);
+        let listed = s.sent.iter().flat_map(|l| &l.devices);
+        s.starting.contains(udid)
+            || listed
+                .into_iter()
+                .any(|d| d.device.udid == udid && d.device.state == SimState::Starting)
+    }
+
+    /// Blocks while the device is starting, but not for ever. Call it with no
+    /// lock held.
+    pub(crate) fn wait_started(&self, udid: &str) {
+        let end = Instant::now() + *lock(&self.start_wait);
+        while self.is_starting(udid) && Instant::now() < end {
+            std::thread::sleep(START_POLL);
+        }
     }
 
     pub fn ctl(&self) -> Result<Simctl, String> {

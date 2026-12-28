@@ -2996,6 +2996,82 @@ fn a_take_over_does_not_move_a_call_to_another_device() {
 }
 
 #[test]
+fn sim_open_moves_later_calls_to_that_device_without_holding_it() {
+    let (s, _) = sim_two();
+    sim_open(&s.h, &s.agent, &s.token, SIM_ON).unwrap();
+    assert_eq!(s.h.state.sim_control.holder(SIM_ON), None);
+    s.call("sim_type", good("sim_type")).unwrap();
+    assert_eq!(s.sent_to(), [SIM_ON]);
+
+    let (s, _) = sim_two();
+    sim_control::take_over(&s.h, SIM);
+    sim_open(&s.h, &s.agent, &s.token, SIM_ON).unwrap();
+    let text = s.text("sim_look", json!({}));
+    assert!(text.starts_with(&s.label(SIM_ON)), "{text}");
+    s.call("sim_type", good("sim_type")).unwrap();
+    assert_eq!(s.sent_to(), [SIM_ON]);
+}
+
+#[test]
+fn a_key_release_is_not_the_owners_touch() {
+    let release = json!({"t": "key", "usage": 43, "down": false});
+    let s = sim_beside();
+    s.call("sim_press", good("sim_press")).unwrap();
+    assert!(!sim_control::owner_input(&s.h, SIM_ON, &release));
+    let held = s.h.state.sim_control.holder(SIM_ON);
+    assert_eq!(held, Some((false, s.agent.clone())));
+    // Free: it goes through, and leaves the device to agents.
+    sim_control::agent_status(&s.h, &s.agent, hmux_core::status::Status::Idle);
+    assert!(sim_control::owner_input(&s.h, SIM_ON, &release));
+    s.call("sim_press", good("sim_press")).unwrap();
+    // The owner's.
+    sim_control::take_over(&s.h, SIM_ON);
+    assert!(sim_control::owner_input(&s.h, SIM_ON, &release));
+}
+
+/// A `bootstatus` that returns only once the file `sim/hold` is gone.
+const SLOW_BOOT: &str = r#"[ "$1" = bootstatus ] && while [ -e "$D/hold" ]; do sleep 0.02; done"#;
+
+/// `sim_driven` with `SIM` opened and hmux still starting it.
+fn sim_starting(wait: std::time::Duration) -> (Sim, std::path::PathBuf) {
+    let s = sim_driven(SLOW_BOOT);
+    s.h.state.sims.set_start_wait(wait);
+    let hold = s.h._dir.path().join("sim/hold");
+    std::fs::write(&hold, "").unwrap();
+    s.open(SIM);
+    (s, hold)
+}
+
+#[test]
+fn a_call_waits_for_a_device_that_is_still_starting() {
+    let (s, hold) = sim_starting(std::time::Duration::from_secs(10));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::remove_file(&hold).unwrap();
+        });
+        let text = s.text("sim_look", json!({}));
+        assert!(text.starts_with(&s.label(SIM)), "{text}");
+    });
+}
+
+#[test]
+fn a_call_gives_up_on_a_start_that_takes_too_long() {
+    let (s, hold) = sim_starting(std::time::Duration::from_millis(100));
+    let (code, msg) = s.refused("sim_look", json!({}));
+    assert_eq!(code, "starting");
+    assert_eq!(
+        msg,
+        format!(
+            "{} is still starting. Try again in a few seconds.",
+            s.label(SIM)
+        )
+    );
+    assert!(s.acted().is_empty());
+    std::fs::remove_file(hold).unwrap();
+}
+
+#[test]
 fn a_quiet_minute_does_not_move_a_call_to_another_device() {
     let (s, _) = sim_two();
     s.h.state
@@ -3070,9 +3146,10 @@ fn off_starting_and_dead_touch_say_what_to_do() {
 
     let s =
         sim_driven(r#"[ "$1" = list ] && { sed 's/"Booted"/"Booting"/' "$D/off.json"; exit; }"#);
+    s.h.state.sims.set_start_wait(std::time::Duration::ZERO);
     s.open(SIM_ON);
     let starting = format!(
-        "{} is still starting. Run \"xcrun simctl bootstatus {SIM_ON}\", then try again.",
+        "{} is still starting. Try again in a few seconds.",
         s.label(SIM_ON)
     );
     for tool in FIVE {

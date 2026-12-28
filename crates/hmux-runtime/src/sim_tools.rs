@@ -189,6 +189,7 @@ fn open<H: Host>(host: &H, ws: &WorkspaceId, agent: &str, name: &str) -> Result<
         beside_id: Some(agent.into()),
     };
     let tab = open_simulator(host, args).map_err(fail)?;
+    sim_control::set_last_used(host, agent, &device.udid);
     let place = if open_before.contains(&device.udid) {
         "is already open in this workspace"
     } else if share_a_split(host, ws, agent, &tab) {
@@ -279,13 +280,19 @@ fn on_screen<H: Host>(
     name: &str,
     input: Option<Input>,
 ) -> Result<Value, Refusal> {
-    let l = listed(host, ws)?;
-    let device = target(host, ws, agent, name, &l)?;
+    let mut l = listed(host, ws)?;
+    let mut device = target(host, ws, agent, name, &l)?;
+    if device.state == SimState::Starting {
+        // `bootstatus` returns before hmux's own start has finished.
+        host.state().sims.wait_started(&device.udid);
+        l = listed(host, ws)?;
+        device = target(host, ws, agent, &device.udid, &l)?;
+    }
     let (udid, label) = (device.udid.as_str(), label(&device));
     match device.state {
         SimState::On => {}
         SimState::Starting => {
-            let why = format!("{label} is still starting. Run \"xcrun simctl bootstatus {udid}\", then try again.");
+            let why = format!("{label} is still starting. Try again in a few seconds.");
             return Err(("starting", why));
         }
         SimState::Off | SimState::Stopping => {

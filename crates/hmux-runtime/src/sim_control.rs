@@ -82,7 +82,7 @@ struct Table {
     touched: HashMap<String, Instant>,
     /// Devices whose last look said they take no input.
     deaf: HashSet<String>,
-    /// The device each agent last looked at or acted on. It outlives the hold.
+    /// The device each agent last opened, looked at or acted on. It outlives the hold.
     used: HashMap<String, String>,
     next: u64,
     /// Added to the clock; only tests move it.
@@ -341,6 +341,11 @@ pub fn owner_input<H: Host>(host: &H, udid: &str, event: &Value) -> bool {
     match event["t"].as_str() {
         // A pane that loses focus must not lift the agent's finger.
         Some("letgo") => return lock(&control.table).holds.get(udid).is_none_or(|h| h.owner),
+        // A release with no press is no sign that the owner wants the device:
+        // Tab or Enter may have moved the focus into the picture.
+        Some("key") if event["down"] == false => {
+            return lock(&control.table).holds.get(udid).is_none_or(|h| h.owner)
+        }
         Some("touch" | "key" | "text" | "paste" | "home" | "rotate") => {}
         _ => return true,
     }
@@ -429,7 +434,14 @@ pub(crate) fn takes_input<H: Host>(host: &H, udid: &str) -> bool {
     !lock(&host.state().sim_control.table).deaf.contains(udid)
 }
 
-/// The device this agent last looked at or acted on, held by it or not.
+/// Makes `udid` the one this agent's calls without a name mean; takes no hold.
+pub(crate) fn set_last_used<H: Host>(host: &H, agent_id: &str, udid: &str) {
+    lock(&host.state().sim_control.table)
+        .used
+        .insert(agent_id.into(), udid.into());
+}
+
+/// The device this agent last opened, looked at or acted on, held by it or not.
 pub(crate) fn last_used<H: Host>(host: &H, agent_id: &str) -> Option<String> {
     lock(&host.state().sim_control.table)
         .used
