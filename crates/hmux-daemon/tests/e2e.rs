@@ -7,7 +7,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use hmux_daemon::protocol::{split_pty_frame, ClientFrame, ServerFrame, PROTOCOL_VERSION};
+use hmux_daemon::protocol::{split_pty_frame, Ask, ClientFrame, ServerFrame, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
 
@@ -249,6 +249,70 @@ fn daemon_end_to_end() {
         binary: false,
     });
     assert!(c.pty_until(2, "again-2").contains("again-2"));
+}
+
+/// The pid of every pane on the env's tmux server.
+fn pane_pids(env: &Env) -> Vec<String> {
+    let out = Command::new("tmux")
+        .args(["-L", &env.socket, "list-panes", "-a", "-F", "#{pane_pid}"])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_daemon_asked_to_exit_leaves_its_agents() {
+    let env = Env::new();
+    let mut d = env.start();
+    let work = env.dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connect(d.addr, &env.token());
+    let ws = c.call(1, "create_workspace", json!({"name": "e2e", "path": work}));
+    let agent = c.call(
+        2,
+        "create_agent",
+        json!({"workspaceId": ws["id"], "kind": "shell"}),
+    );
+    let agent_id = agent["id"].as_str().unwrap().to_string();
+    c.send(ClientFrame::PtyOpen {
+        id: 1,
+        agent_id: agent_id.clone(),
+        cols: 80,
+        rows: 24,
+        native: false,
+    });
+    c.send(ClientFrame::PtyInput {
+        id: 1,
+        data: "echo e2e-$((6*7))\n".into(),
+        binary: false,
+    });
+    assert!(c.pty_until(1, "e2e-42").contains("e2e-42"));
+    let before = pane_pids(&env);
+    assert_eq!(before.len(), 1, "{before:?}");
+
+    c.send(ClientFrame::Control {
+        token: env.token(),
+        ask: Ask::Exit,
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = d.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the daemon kept running");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status}");
+
+    let d = env.start();
+    let mut c = Client::connect(d.addr, &env.token());
+    let ids = agent_ids(&c.call(1, "get_state", json!({})));
+    assert!(ids.contains(&agent_id), "{ids:?}");
+    assert_eq!(pane_pids(&env), before);
 }
 
 /// The files a second hmux must not touch (`None`: not there).

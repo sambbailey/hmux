@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,9 @@ use tungstenite::{Message, WebSocket};
 
 use crate::host::DaemonHost;
 use crate::hub::{ClientOut, Out};
-use crate::protocol::{pty_frame, ClientFrame, Outcome, ServerFrame, Session};
+use crate::protocol::{
+    pty_frame, Ask, ClientFrame, Outcome, ServerFrame, Session, PROTOCOL_VERSION,
+};
 
 /// Frames queued per client before it counts as too slow.
 static NEXT_CONN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -88,9 +90,23 @@ fn guarded(
 pub struct ServerHandle {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
+    exit: Receiver<()>,
+}
+
+/// What a connection needs to answer `control`.
+#[derive(Clone)]
+struct Control {
+    /// The build id of the running server.
+    build: Arc<str>,
+    exit: Sender<()>,
 }
 
 impl ServerHandle {
+    /// Whether a client has asked the server to exit, waiting up to `within`.
+    pub fn exit_asked(&self, within: Duration) -> bool {
+        self.exit.recv_timeout(within).is_ok()
+    }
+
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
@@ -104,7 +120,12 @@ impl ServerHandle {
 
 /// Serve `host` on `bind`, which must be a loopback address (reach it from
 /// another machine through an SSH tunnel).
-pub fn serve(host: DaemonHost, bind: SocketAddr, token: String) -> io::Result<ServerHandle> {
+pub fn serve(
+    host: DaemonHost,
+    bind: SocketAddr,
+    token: String,
+    build: String,
+) -> io::Result<ServerHandle> {
     if !bind.ip().is_loopback() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -116,6 +137,11 @@ pub fn serve(host: DaemonHost, bind: SocketAddr, token: String) -> io::Result<Se
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let preauth = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (exit_tx, exit) = channel();
+    let control = Control {
+        build: build.into(),
+        exit: exit_tx,
+    };
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             if flag.load(Ordering::SeqCst) {
@@ -127,12 +153,13 @@ pub fn serve(host: DaemonHost, bind: SocketAddr, token: String) -> io::Result<Se
                 continue;
             };
             let (host, token) = (host.clone(), token.clone());
+            let control = control.clone();
             std::thread::spawn(move || {
-                let _ = connection(stream, host, token, slot);
+                let _ = connection(stream, host, token, slot, control);
             });
         }
     });
-    Ok(ServerHandle { addr, stop })
+    Ok(ServerHandle { addr, stop, exit })
 }
 
 /// Terminal bytes of one attached stream, queued for the client.
@@ -176,6 +203,7 @@ fn connection(
     host: DaemonHost,
     token: String,
     slot: PreauthSlot,
+    control: Control,
 ) -> Result<(), tungstenite::Error> {
     stream.set_nodelay(true).ok();
     // The upgrade must arrive in time, and a stalled reader must not pin us.
@@ -211,6 +239,7 @@ fn connection(
         conn,
         &gone,
         slot,
+        &control,
     );
     for (_, (agent_id, gen)) in ptys.drain() {
         let _ = api::detach_pane(&host, api::DetachPaneArgs { agent_id, gen });
@@ -230,6 +259,7 @@ fn run(
     conn: u64,
     gone: &Arc<AtomicBool>,
     slot: PreauthSlot,
+    control: &Control,
 ) -> Result<(), tungstenite::Error> {
     let mut slot = Some(slot);
     loop {
@@ -299,6 +329,22 @@ fn run(
                         let end = Instant::now() + Duration::from_millis(500);
                         while Instant::now() < end && ws.read().is_ok() {}
                         return Ok(());
+                    }
+                    // Answered here: it needs no `hello`.
+                    Outcome::Proceed(ClientFrame::Control { ask, .. }) => {
+                        let sent = send_frame(
+                            ws,
+                            &ServerFrame::Control {
+                                version: env!("CARGO_PKG_VERSION").into(),
+                                protocol: PROTOCOL_VERSION,
+                                build: control.build.to_string(),
+                            },
+                        );
+                        // Also when the asker has not waited for the answer.
+                        if ask == Ask::Exit {
+                            let _ = control.exit.send(());
+                        }
+                        sent?;
                     }
                     Outcome::Proceed(f) => act(f, host, out, ptys, conn, gone),
                 }
@@ -374,7 +420,7 @@ fn act(
     gone: &Arc<AtomicBool>,
 ) {
     match f {
-        ClientFrame::Hello { .. } => {}
+        ClientFrame::Hello { .. } | ClientFrame::Control { .. } => {}
         // What is on screen is taken in the order it was said, on this thread.
         ClientFrame::Call { id, method, args } if is_view_report(&method, &args) => {
             let frame =

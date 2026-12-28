@@ -54,7 +54,7 @@ fn pick_update<T>(cached: Option<T>, fresh: Result<Option<T>, String>) -> Result
     }
 }
 
-fn parse_version(v: &str) -> Option<Vec<u64>> {
+pub(crate) fn parse_version(v: &str) -> Option<Vec<u64>> {
     v.trim().split('.').map(|p| p.parse().ok()).collect()
 }
 

@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
 
 use crate::server_agent::{self, Method, Spec};
+use crate::updater::parse_version;
 use crate::{eventlog, FLAVOR};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -311,6 +312,10 @@ struct Shared {
     stop: AtomicBool,
     /// The token the server welcomed; None while there is no connection.
     token: Mutex<Option<String>>,
+    /// Why the server that answers is not used, for the owner to read.
+    refused: Mutex<Option<String>>,
+    /// It has been asked to restart: once in a run of the app.
+    asked: AtomicBool,
     /// Whether the window is visible and focused.
     active: AtomicBool,
 }
@@ -321,21 +326,28 @@ pub struct Link(Arc<Shared>);
 
 impl Link {
     /// `on` runs on the link's thread: it must not wait for the main thread.
-    pub fn start(port: u16, token_file: PathBuf, on: impl Fn(LinkEvent) + Send + 'static) -> Link {
-        Link::start_with(TIMES, port, token_file, on)
+    /// `build` is the build id of the hmux-daemon beside the app.
+    pub fn start(
+        port: u16,
+        token_file: PathBuf,
+        build: String,
+        on: impl Fn(LinkEvent) + Send + 'static,
+    ) -> Link {
+        Link::start_with(TIMES, port, token_file, build, on)
     }
 
     fn start_with(
         times: Times,
         port: u16,
         token_file: PathBuf,
+        build: String,
         on: impl Fn(LinkEvent) + Send + 'static,
     ) -> Link {
         let shared = Arc::new(Shared::default());
         let link = Link(shared.clone());
         let spawned = std::thread::Builder::new()
             .name("hmux-server-link".into())
-            .spawn(move || run(&times, port, &token_file, &shared, &on));
+            .spawn(move || run(&times, port, &token_file, &build, &shared, &on));
         if let Err(e) = spawned {
             eventlog::log(format!("server link unavailable: {e}"));
         }
@@ -359,10 +371,19 @@ impl Drop for Link {
     }
 }
 
-fn run(times: &Times, port: u16, token_file: &Path, shared: &Shared, on: &dyn Fn(LinkEvent)) {
+fn run(
+    times: &Times,
+    port: u16,
+    token_file: &Path,
+    build: &str,
+    shared: &Shared,
+    on: &dyn Fn(LinkEvent),
+) {
     let mut logged = String::new();
     while !shared.stop.load(SeqCst) {
-        let ended = session(times, port, token_file, shared, on);
+        let mut refused = None;
+        let ended = session(times, port, token_file, build, shared, on, &mut refused);
+        *lock(&shared.refused) = refused;
         if lock(&shared.token).take().is_some() {
             logged.clear();
             on(LinkEvent::Down);
@@ -394,13 +415,16 @@ fn send(ws: &mut WebSocket<TcpStream>, frame: Value) -> Result<(), String> {
         .map_err(|e| format!("send: {e}"))
 }
 
-/// One connection, from connecting to the reason it ended.
+/// One connection, from connecting to the reason it ended. `refused` is set
+/// when that reason is for the owner.
 fn session(
     times: &Times,
     port: u16,
     token_file: &Path,
+    build: &str,
     shared: &Shared,
     on: &dyn Fn(LinkEvent),
+    refused: &mut Option<String>,
 ) -> Result<(), String> {
     // Every time: the server replaces a token that may have leaked.
     let token = std::fs::read_to_string(token_file)
@@ -423,11 +447,14 @@ fn session(
     ws.get_mut()
         .set_read_timeout(Some(TICK))
         .map_err(|e| format!("socket: {e}"))?;
+    // First which server it is: `hello` is only for one this app can use.
     send(
         &mut ws,
-        json!({ "type": "hello", "protocol": PROTOCOL, "token": token, "client": "hmux-app" }),
+        json!({ "type": "control", "token": token, "ask": "version" }),
     )?;
 
+    // Asked to exit: nothing left to do but wait for it to close.
+    let mut exiting = false;
     let mut up = false;
     // What this connection was last told.
     let mut told: Option<bool> = None;
@@ -482,6 +509,42 @@ fn session(
             continue;
         };
         match (frame["type"].as_str(), up) {
+            (Some("control"), false) if !exiting => {
+                let text = |key: &str| without_token(frame[key].as_str().unwrap_or("?"), &token);
+                let (version, theirs) = (text("version"), text("build"));
+                let mine = env!("CARGO_PKG_VERSION");
+                let asked = shared.asked.load(SeqCst);
+                let why = match verdict((mine, build), (&version, &theirs), asked) {
+                    Verdict::Use => {
+                        send(
+                            &mut ws,
+                            json!({ "type": "hello", "protocol": PROTOCOL, "token": token, "client": "hmux-app" }),
+                        )?;
+                        continue;
+                    }
+                    Verdict::Restart => {
+                        eventlog::log(format!(
+                            "server link: asking the server ({version}, build {theirs}) to restart"
+                        ));
+                        shared.asked.store(true, SeqCst);
+                        send(
+                            &mut ws,
+                            json!({ "type": "control", "token": token, "ask": "exit" }),
+                        )?;
+                        // Trying again before it is gone would find it unchanged.
+                        exiting = true;
+                        continue;
+                    }
+                    Verdict::Newer => format!(
+                        "The hmux server ({version}) is newer than this app ({mine}). Open the newer hmux."
+                    ),
+                    Verdict::StillOlder => {
+                        format!("The hmux server is still version {version}; this app is {mine}.")
+                    }
+                };
+                *refused = Some(why.clone());
+                return Err(why);
+            }
             (Some("welcome"), false) => {
                 up = true;
                 heard = Instant::now();
@@ -495,6 +558,13 @@ fn session(
             (Some("error"), _) => {
                 let why = peer_error(&frame, &token);
                 if !up {
+                    // It does not know `control`.
+                    if frame["code"] == "invalid_frame" {
+                        return Err(format!(
+                            "{why}; this server is too old to be asked its version: \
+                             run scripts/qa-server.sh restart once"
+                        ));
+                    }
                     return Err(why);
                 }
                 // An answer to our get_state, the only call made here.
@@ -531,6 +601,36 @@ fn session(
         }
     }
     Ok(())
+}
+
+// ---- versions ----
+
+/// What to do with a server, from its answer to `version`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Verdict {
+    Use,
+    Restart,
+    Newer,
+    StillOlder,
+}
+
+/// `mine` and `theirs` are (version, build). `asked`: it has already been
+/// asked to restart, which is done once in a run of the app.
+pub fn verdict(mine: (&str, &str), theirs: (&str, &str), asked: bool) -> Verdict {
+    let (my, their) = (parse_version(mine.0), parse_version(theirs.0));
+    if their > my {
+        Verdict::Newer
+    } else if their < my {
+        if asked {
+            Verdict::StillOlder
+        } else {
+            Verdict::Restart
+        }
+    } else if mine.1 != theirs.1 && !asked {
+        Verdict::Restart
+    } else {
+        Verdict::Use
+    }
 }
 
 // ---- what the app holds ----
@@ -591,6 +691,9 @@ impl Client {
                 *lock(&self.install_error) = None;
                 return Ok((self.port, token));
             }
+            if let Some(why) = lock(&self.link.0.refused).clone() {
+                return Err(why);
+            }
             if let Some(why) = lock(&self.install_error).clone() {
                 return Err(why);
             }
@@ -614,7 +717,7 @@ mod tests {
     use std::sync::mpsc::{channel, Receiver};
     use std::thread::JoinHandle;
 
-    use hmux_daemon::protocol::{ClientFrame, Outcome, ServerFrame, Session};
+    use hmux_daemon::protocol::{Ask, ClientFrame, Outcome, ServerFrame, Session};
     use hmux_runtime::notify::{banner_payload, TicketRef};
 
     use super::*;
@@ -632,8 +735,18 @@ mod tests {
         thread: Option<JoinHandle<()>>,
     }
 
+    /// The build the link under test has beside it.
+    const BUILD: &str = "6-7";
+
     #[derive(Default)]
     struct Ctl {
+        /// The version answered to `control`; None for this app's.
+        version: Mutex<Option<String>>,
+        /// What an exit turns the version into, as a restart would.
+        after_exit: Mutex<Option<String>>,
+        /// `control` asks, in order.
+        asks: Mutex<Vec<Ask>>,
+        hellos: AtomicUsize,
         stop: AtomicBool,
         /// Stops reading and answering, without closing.
         mute: AtomicBool,
@@ -664,6 +777,18 @@ mod tests {
     impl Server {
         fn start(port: u16, token: &str) -> Server {
             Server::start_failing(port, token, 0)
+        }
+
+        /// One that says it is `version` until asked to exit, `after` then.
+        fn versioned(token: &str, version: &str, after: Option<&str>) -> Server {
+            let s = Server::start(0, token);
+            *s.version.lock().unwrap() = Some(version.into());
+            *s.after_exit.lock().unwrap() = after.map(str::to_string);
+            s
+        }
+
+        fn asks(&self) -> Vec<Ask> {
+            self.asks.lock().unwrap().clone()
         }
 
         fn start_failing(port: u16, token: &str, fail: usize) -> Server {
@@ -744,7 +869,28 @@ mod tests {
                 c.received.lock().unwrap().push(f.clone());
             }
             match outcome {
-                Outcome::Reply(f) => reply(&mut ws, &f),
+                Outcome::Proceed(ClientFrame::Control { ask, .. }) => {
+                    c.asks.lock().unwrap().push(ask);
+                    let version = c.version.lock().unwrap().clone();
+                    let answer = ServerFrame::Control {
+                        version: version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").into()),
+                        protocol: PROTOCOL,
+                        build: BUILD.into(),
+                    };
+                    reply(&mut ws, &answer);
+                    if ask == Ask::Exit {
+                        if let Some(next) = c.after_exit.lock().unwrap().clone() {
+                            *c.version.lock().unwrap() = Some(next);
+                        }
+                        break;
+                    }
+                }
+                Outcome::Reply(f) => {
+                    if matches!(f, ServerFrame::Welcome { .. }) {
+                        c.hellos.fetch_add(1, SeqCst);
+                    }
+                    reply(&mut ws, &f)
+                }
                 Outcome::Close(f) => {
                     reply(&mut ws, &f);
                     break;
@@ -782,7 +928,7 @@ mod tests {
 
     fn link(times: Times, port: u16, file: &Path) -> (Link, Receiver<LinkEvent>) {
         let (tx, rx) = channel();
-        let link = Link::start_with(times, port, file.into(), move |e| {
+        let link = Link::start_with(times, port, file.into(), BUILD.into(), move |e| {
             let _ = tx.send(e);
         });
         (link, rx)
@@ -893,6 +1039,75 @@ mod tests {
     }
 
     #[test]
+    fn an_older_server_is_restarted_once_and_a_newer_one_never() {
+        let v = |mine, theirs, asked| verdict(mine, theirs, asked);
+        assert_eq!(v(("0.5.0", "b"), ("0.5.0", "b"), false), Verdict::Use);
+        assert_eq!(v(("0.5.0", "b"), ("0.4.9", "a"), false), Verdict::Restart);
+        assert_eq!(v(("0.5.0", "b"), ("0.4.9", "a"), true), Verdict::StillOlder);
+        assert_eq!(v(("0.5.0", "b"), ("0.5.1", "c"), false), Verdict::Newer);
+        // A rebuild with the same version (dev, QA).
+        assert_eq!(v(("0.5.0", "b"), ("0.5.0", "a"), false), Verdict::Restart);
+        assert_eq!(v(("0.5.0", "b"), ("0.5.0", "a"), true), Verdict::Use);
+    }
+
+    #[test]
+    fn an_older_server_is_asked_to_exit_once_then_used() {
+        let s = Server::versioned("tok", "0.0.1", Some(env!("CARGO_PKG_VERSION")));
+        let (_dir, file) = token_file("tok");
+        let (_link, rx) = link(FAST, s.port, &file);
+        assert_eq!(next(&rx), up());
+        assert_eq!(s.asks(), [Ask::Version, Ask::Exit, Ask::Version]);
+        assert_eq!(s.hellos.load(SeqCst), 1);
+    }
+
+    /// The error `connection` gives, which must not take the whole wait.
+    fn refusal(s: &Server) -> String {
+        let (_dir, file) = token_file("tok");
+        let (link, _rx) = link(FAST, s.port, &file);
+        let client = Client::new(link, s.port, "/x/server.log".into());
+        let start = Instant::now();
+        let why = client.connection(Duration::from_secs(15)).err().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5), "{why}");
+        // It keeps trying.
+        let tried = s.asks().len();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(s.asks().len() > tried);
+        why
+    }
+
+    #[test]
+    fn a_newer_server_is_left_alone_and_said_so() {
+        let s = Server::versioned("tok", "999.0.0", None);
+        assert_eq!(
+            refusal(&s),
+            format!(
+                "The hmux server (999.0.0) is newer than this app ({}). Open the newer hmux.",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert!(
+            s.asks().iter().all(|a| *a == Ask::Version),
+            "{:?}",
+            s.asks()
+        );
+        assert_eq!(s.hellos.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn a_server_still_older_after_the_restart_is_said_so_not_asked_again() {
+        let s = Server::versioned("tok", "0.0.1", None);
+        assert_eq!(
+            refusal(&s),
+            format!(
+                "The hmux server is still version 0.0.1; this app is {}.",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert_eq!(s.asks().iter().filter(|a| **a == Ask::Exit).count(), 1);
+        assert_eq!(s.hellos.load(SeqCst), 0);
+    }
+
+    #[test]
     fn asks_for_the_state_when_it_comes_up() {
         let s = Server::start(0, "tok");
         let (_dir, file) = token_file("tok\n");
@@ -930,6 +1145,13 @@ mod tests {
         let (_dir, file) = token_file("s3cret");
         let (_link, rx) = link(FAST, port, &file);
         let mut ws = tungstenite::accept(other.accept().unwrap().0).unwrap();
+        let _ = ws.read().unwrap();
+        let control = ServerFrame::Control {
+            version: env!("CARGO_PKG_VERSION").into(),
+            protocol: PROTOCOL,
+            build: BUILD.into(),
+        };
+        reply(&mut ws, &control);
         let _ = ws.read().unwrap();
         let welcome = json!({ "type": "welcome", "daemon_version": "1 s3cret" });
         ws.send(Message::Text(welcome.to_string().into())).unwrap();

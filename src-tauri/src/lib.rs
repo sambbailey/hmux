@@ -145,6 +145,11 @@ fn startup_client(
         test_run,
         std::env::var("HMUX_TMUX_SOCKET").ok(),
     );
+    // Once: after an update in place this app is still the old one.
+    let build = hmux_core::build_id::of(&spec.bin).unwrap_or_else(|e| {
+        eventlog::log(format!("server build id unknown: {e}"));
+        String::new()
+    });
     let (handle, banners) = (app.handle().clone(), notifier.clone());
     // The sound picked in Settings, which the server may have changed.
     let settings = paths.settings.clone();
@@ -152,6 +157,7 @@ fn startup_client(
     let link = Link::start(
         spec.port,
         server_link::token_file_in(&data_dir),
+        build,
         move |event| match event {
             LinkEvent::Up { version } => eventlog::log(format!("server up, version {version}")),
             LinkEvent::Down => {

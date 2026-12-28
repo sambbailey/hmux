@@ -3,8 +3,10 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
+use hmux_core::build_id;
 use hmux_core::data_lock::DataLock;
 use hmux_core::paths::Paths;
 use hmux_core::settings::Settings;
@@ -62,6 +64,7 @@ pub struct Running {
     pub token_file: PathBuf,
     /// Held while the daemon runs: no other hmux uses its data folder.
     pub lock: DataLock,
+    state: Arc<AppState>,
 }
 
 /// `build` tells two builds of one commit apart, for the update check
@@ -80,12 +83,18 @@ fn startup_line(data_dir: &std::path::Path, build: Option<&str>) -> String {
 
 /// Bring the runtime up, then serve it on 127.0.0.1.
 pub fn start(o: &Options) -> Result<Running> {
+    // First: the file can be replaced while we run.
+    let build = std::env::current_exe().and_then(|e| build_id::of(&e));
     let paths = Paths::at(&data_dir(o)?);
     // Before anything is read or written: a second hmux must do no damage.
     let claim = boot::claim(&paths)?;
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
     eventlog::log(startup_line(&paths.data_dir, option_env!("HMUX_QA_BUILD")));
+    let build = build.unwrap_or_else(|e| {
+        eventlog::log(format!("daemon build id unknown: {e}"));
+        String::new()
+    });
     let token = load_or_create_token(&paths.data_dir)?;
     let token_file = token_path(&paths.data_dir);
     let hub = Arc::new(Hub::default());
@@ -154,13 +163,27 @@ pub fn start(o: &Options) -> Result<Running> {
     boot::start_session_watch(host.clone());
 
     let addr: SocketAddr = ([127, 0, 0, 1], o.port).into();
-    let handle = serve(host, addr, token).with_context(|| format!("bind {addr}"))?;
+    let handle = serve(host, addr, token, build).with_context(|| format!("bind {addr}"))?;
     eventlog::log(format!("daemon listening {}", handle.addr()));
     Ok(Running {
         handle,
         token_file,
         lock: claim.lock,
+        state,
     })
+}
+
+impl Running {
+    /// Block until a client asks the server to exit, then let go of panes and
+    /// Claude tabs as the app does on quit.
+    pub fn wait(self) {
+        self.handle.exit_asked(Duration::MAX);
+        self.state.detach_all();
+        if let Some(rt) = self.state.acp.get() {
+            rt.detach_all();
+        }
+        eventlog::log("daemon exit: panes detached, tmux sessions and Claude tabs left running");
+    }
 }
 
 #[cfg(test)]

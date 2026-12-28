@@ -2,6 +2,7 @@
 //! IPC, spool, hook installer and PTY bridge. No Tauri dependency.
 
 pub mod atomic;
+pub mod build_id;
 pub mod claude_sessions;
 pub mod control;
 pub mod data_lock;

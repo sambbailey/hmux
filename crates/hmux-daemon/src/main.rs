@@ -32,10 +32,8 @@ fn main() {
         Ok(running) => {
             println!("listening {}", running.handle.addr());
             println!("token file {}", running.token_file.display());
-            // The server runs on its own threads; park this one.
-            loop {
-                std::thread::park();
-            }
+            // The server runs on its own threads.
+            running.wait();
         }
         Err(e) => {
             eprintln!("hmux-daemon: {e:#}");

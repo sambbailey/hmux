@@ -12,7 +12,7 @@ use hmux_core::store::{AgentKind, Store};
 use hmux_core::tmux::Tmux;
 use hmux_daemon::host::{DaemonHost, HubNotifier};
 use hmux_daemon::hub::Hub;
-use hmux_daemon::protocol::{split_pty_frame, ClientFrame, ServerFrame, PROTOCOL_VERSION};
+use hmux_daemon::protocol::{split_pty_frame, Ask, ClientFrame, ServerFrame, PROTOCOL_VERSION};
 use hmux_daemon::server::{serve, ServerHandle};
 use hmux_runtime::app_state::{AppState, CoreState};
 use hmux_runtime::hooks_runtime::{handle_msg_with, AppSink};
@@ -36,6 +36,7 @@ impl Drop for Fx {
 }
 
 const TOKEN: &str = "test-token";
+const BUILD: &str = "6-7";
 
 fn fx() -> Fx {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -58,7 +59,13 @@ fn fx() -> Fx {
     let poller = Arc::new(hmux_runtime::usage_poller::Poller::new(core.clone()));
     let state = Arc::new(AppState::new(core, tmux));
     let host = DaemonHost::with_hub(state, poller, hub);
-    let handle = serve(host.clone(), "127.0.0.1:0".parse().unwrap(), TOKEN.into()).unwrap();
+    let handle = serve(
+        host.clone(),
+        "127.0.0.1:0".parse().unwrap(),
+        TOKEN.into(),
+        BUILD.into(),
+    )
+    .unwrap();
     Fx {
         handle,
         host,
@@ -134,9 +141,14 @@ impl Client {
 #[test]
 fn refuses_a_non_loopback_bind() {
     let f = fx();
-    let err = serve(f.host.clone(), "0.0.0.0:0".parse().unwrap(), TOKEN.into())
-        .err()
-        .expect("must refuse");
+    let err = serve(
+        f.host.clone(),
+        "0.0.0.0:0".parse().unwrap(),
+        TOKEN.into(),
+        BUILD.into(),
+    )
+    .err()
+    .expect("must refuse");
     assert!(err.to_string().contains("loopback"), "{err}");
 }
 
@@ -889,4 +901,47 @@ fn a_workspace_created_after_its_connection_dropped_leaves_no_agent_in_front() {
     drop(held);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(view(&f).1, None);
+}
+
+/// Send `ask` on a socket that has said no hello, and read the answer.
+fn control(addr: SocketAddr, token: &str, ask: Ask) -> (WebSocket<TcpStream>, ServerFrame) {
+    let stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://{addr}"), stream).unwrap();
+    let frame = ClientFrame::Control {
+        token: token.into(),
+        ask,
+    };
+    ws.send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+        .unwrap();
+    let answer = loop {
+        if let Message::Text(t) = ws.read().unwrap() {
+            break serde_json::from_str(&t).unwrap();
+        }
+    };
+    (ws, answer)
+}
+
+#[test]
+fn a_control_frame_names_the_build_and_only_the_token_can_ask_to_exit() {
+    let fx = fx();
+    let addr = fx.handle.addr();
+    let want = ServerFrame::Control {
+        version: env!("CARGO_PKG_VERSION").into(),
+        protocol: PROTOCOL_VERSION,
+        build: BUILD.into(),
+    };
+    assert_eq!(control(addr, TOKEN, Ask::Version).1, want);
+    assert!(!fx.handle.exit_asked(Duration::from_millis(100)));
+    let (mut ws, refused) = control(addr, "nope", Ask::Exit);
+    let ServerFrame::Error { code, .. } = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(code, "unauthorized");
+    assert!(matches!(ws.read(), Ok(Message::Close(_)) | Err(_)));
+    assert!(!fx.handle.exit_asked(Duration::from_millis(200)));
+    assert_eq!(control(addr, TOKEN, Ask::Exit).1, want);
+    assert!(fx.handle.exit_asked(Duration::from_secs(5)));
 }
