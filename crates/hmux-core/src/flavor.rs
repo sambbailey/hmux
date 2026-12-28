@@ -79,6 +79,16 @@ impl Flavor {
         }
     }
 
+    /// Shortest time between automatic plan-usage checks. All flavours share
+    /// one Claude login, and its usage endpoint answers 429 when asked too
+    /// often: dev and QA hold back so prod's checks get through.
+    pub fn usage_min_interval_ms(self) -> u64 {
+        match self {
+            Flavor::Prod => 0,
+            Flavor::Dev | Flavor::Qa => 30 * 60_000,
+        }
+    }
+
     /// launchd label of the flavour's daemon agent: `<app id>.server`.
     pub fn server_label(self) -> String {
         format!("{}.server", self.app_id())
@@ -159,5 +169,12 @@ mod tests {
         assert_eq!(Flavor::Qa.server_label(), "com.hmux.app.qa.server");
         assert_eq!(Flavor::Prod.server_label(), "com.hmux.app.server");
         assert_eq!(Flavor::Dev.server_label(), "com.hmux.app.dev.server");
+    }
+
+    #[test]
+    fn only_dev_and_qa_hold_back_usage_checks() {
+        assert_eq!(Flavor::Prod.usage_min_interval_ms(), 0);
+        assert_eq!(Flavor::Dev.usage_min_interval_ms(), 30 * 60_000);
+        assert_eq!(Flavor::Qa.usage_min_interval_ms(), 30 * 60_000);
     }
 }

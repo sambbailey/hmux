@@ -353,7 +353,8 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     app.manage(Arc::new(qa_driver::QaResults::new()));
 
     hooks_runtime::start(TauriHost(app.handle().clone()), claim.hooks)?;
-    let mut poller = usage_poller::Poller::new(app.state::<AppState>().core.clone());
+    let mut poller = usage_poller::Poller::new(app.state::<AppState>().core.clone())
+        .with_min_interval(hmux_runtime::FLAVOR.usage_min_interval_ms());
     if let Some(p) = hmux_core::usage_desktop::default_path() {
         poller = poller.with_desktop_path(p);
     }
