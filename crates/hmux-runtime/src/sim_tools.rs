@@ -246,8 +246,9 @@ fn target<H: Host>(
             ),
         });
     }
-    let held = sim_control::held_by(host, agent);
-    if let Some(d) = open.iter().find(|d| Some(&d.udid) == held.as_ref()) {
+    // Whether or not it still holds it: it must not drift to another.
+    let used = sim_control::last_used(host, agent);
+    if let Some(d) = open.iter().find(|d| Some(&d.udid) == used.as_ref()) {
         return Ok(d.clone());
     }
     let beside: Vec<&SimDevice> = open
@@ -368,7 +369,8 @@ fn on_screen<H: Host>(
         );
     }
 
-    // From here on it is done: no reply may read as if it were not.
+    // From here on it is done: no reply may read as if it were not. The
+    // exception is input that this Xcode ignores, when only the picture says so.
     let seen = sim_control::look(host, udid, by)
         .unwrap_or_else(|_| Err("another agent is using it now".into()));
     let taken = match sim_control::owner_has(host, udid) {

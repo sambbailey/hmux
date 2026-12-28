@@ -2599,6 +2599,21 @@ impl Sim {
         *lock(&self.driver.shows) = Some(Ok(p));
     }
 
+    fn open_alone(&self, udid: &str) -> Value {
+        let args = json!({"workspaceId": first_ws_id(&self.h), "udid": udid});
+        dispatch(&self.h, "open_simulator", args).unwrap()["id"].clone()
+    }
+
+    /// The devices that anything but a lifted finger was queued for.
+    fn sent_to(&self) -> Vec<String> {
+        let letgo = [send(json!({"t": "letgo"}))];
+        let acted = self.acted().into_iter();
+        acted
+            .filter(|(_, steps)| *steps != letgo)
+            .map(|(udid, _)| udid)
+            .collect()
+    }
+
     fn label(&self, udid: &str) -> String {
         let l = dispatch(&self.h, "list_simulators", json!({})).unwrap();
         let d = sim_in(&l, udid);
@@ -2717,6 +2732,35 @@ fn a_tap_lands_where_the_picture_showed_it() {
     assert_eq!(
         s.touches()[1],
         json!({"udid": SIM_ON, "from": {"x": 0.25, "y": 0.25}, "to": null})
+    );
+}
+
+#[test]
+fn a_turned_picture_is_turned_back_for_the_device() {
+    let s = sim_beside();
+    for (orientation, x, y) in [(90, 0.125, 0.75), (180, 0.75, 0.875), (270, 0.875, 0.25)] {
+        s.shows(picture(800, 400, orientation));
+        s.call("sim_look", json!({})).unwrap();
+        s.call("sim_tap", json!({"x": 200, "y": 50})).unwrap();
+        let want = [finger("down", x, y), wait(60), finger("up", x, y)];
+        assert_eq!(s.last_steps(), want, "{orientation}");
+    }
+    // Still 270: across the picture is down the upright device.
+    s.call(
+        "sim_swipe",
+        json!({"from_x": 200, "from_y": 50, "to_x": 600, "to_y": 50}),
+    )
+    .unwrap();
+    let mut want = vec![finger("down", 0.875, 0.25)];
+    for i in 1..=16 {
+        let y = 0.25 + 0.5 * f64::from(i) / 16.0;
+        want.extend([wait(20), finger("move", 0.875, y)]);
+    }
+    want.extend([wait(100), finger("up", 0.875, 0.75)]);
+    assert_eq!(s.last_steps(), want);
+    assert_eq!(
+        s.touches().pop().unwrap(),
+        json!({"udid": SIM_ON, "from": {"x": 0.25, "y": 0.125}, "to": {"x": 0.75, "y": 0.125}})
     );
 }
 
@@ -2900,37 +2944,87 @@ fn which_device_without_a_name() {
         let text = s.text("sim_look", json!({}));
         text.split(", 4 by 8").next().unwrap().to_string()
     };
-    let open_alone = |s: &Sim, udid: &str| {
-        let args = json!({"workspaceId": first_ws_id(&s.h), "udid": udid});
-        dispatch(&s.h, "open_simulator", args).unwrap();
-    };
-
     // The only one open.
     let s = sim_driven("");
-    open_alone(&s, SIM_ON);
+    s.open_alone(SIM_ON);
     assert_eq!(looked(&s), s.label(SIM_ON));
 
     // Of two, the one in the caller's split.
     let s = sim_driven("");
     std::fs::write(s.h._dir.path().join("sim/booted"), "").unwrap();
-    open_alone(&s, SIM);
+    s.open_alone(SIM);
     s.open(SIM_ON);
     assert_eq!(looked(&s), s.label(SIM_ON));
 
-    // Of two, the one it holds: that of its last call.
+    // Of two, the one of its last call.
     s.call("sim_look", json!({"name": s.label(SIM)})).unwrap();
     assert_eq!(looked(&s), s.label(SIM));
 
     // Neither.
     let s = sim_driven("");
     std::fs::write(s.h._dir.path().join("sim/booted"), "").unwrap();
-    open_alone(&s, SIM);
-    open_alone(&s, SIM_ON);
+    s.open_alone(SIM);
+    s.open_alone(SIM_ON);
     let (_, msg) = s.refused("sim_look", json!({}));
     assert!(
         msg.contains(&s.label(SIM)) && msg.contains(&s.label(SIM_ON)),
         "{msg}"
     );
+}
+
+/// Two running devices: `SIM_ON` beside the agent and `SIM` in a tab of its
+/// own, which the agent used last. Also returns `SIM`'s tab.
+fn sim_two() -> (Sim, Value) {
+    let s = sim_driven("");
+    std::fs::write(s.h._dir.path().join("sim/booted"), "").unwrap();
+    let tab = s.open_alone(SIM);
+    s.open(SIM_ON);
+    s.call("sim_look", json!({ "name": SIM })).unwrap();
+    (s, tab)
+}
+
+#[test]
+fn a_take_over_does_not_move_a_call_to_another_device() {
+    let (s, _) = sim_two();
+    sim_control::take_over(&s.h, SIM);
+    for tool in ["sim_type", "sim_press"] {
+        let (code, msg) = s.refused(tool, good(tool));
+        assert_eq!(code, "taken_over", "{tool}: {msg}");
+        assert!(msg.contains(&s.label(SIM)), "{msg}");
+    }
+    assert!(s.sent_to().is_empty(), "{:?}", s.sent_to());
+}
+
+#[test]
+fn a_quiet_minute_does_not_move_a_call_to_another_device() {
+    let (s, _) = sim_two();
+    s.h.state
+        .sim_control
+        .advance(std::time::Duration::from_secs(61));
+    s.call("sim_type", good("sim_type")).unwrap();
+    assert_eq!(s.sent_to(), [SIM]);
+}
+
+#[test]
+fn a_gone_agents_last_device_is_forgotten() {
+    let (s, _) = sim_two();
+    sim_control::agent_status(&s.h, &s.agent, hmux_core::status::Status::Idle);
+    assert_eq!(sim_control::last_used(&s.h, &s.agent).as_deref(), Some(SIM));
+    dispatch(&s.h, "remove_agent", json!({"agentId": s.agent})).unwrap();
+    assert_eq!(sim_control::last_used(&s.h, &s.agent), None);
+}
+
+#[test]
+fn the_device_used_last_is_passed_over_once_closed_or_not_allowed() {
+    let (s, tab) = sim_two();
+    dispatch(&s.h, "close_simulator", json!({ "tabId": tab })).unwrap();
+    s.call("sim_press", good("sim_press")).unwrap();
+    assert_eq!(s.sent_to(), [SIM_ON]);
+
+    let (s, _) = sim_two();
+    sim_allow(&s.h, SIM_ON, "Work phone");
+    s.call("sim_press", good("sim_press")).unwrap();
+    assert_eq!(s.sent_to(), [SIM_ON]);
 }
 
 #[test]
@@ -3026,7 +3120,10 @@ fn a_device_that_takes_no_input_is_said_to() {
 
 #[test]
 fn typed_text_is_nowhere_but_on_the_device() {
-    let log = std::env::temp_dir().join(format!("hmux-sim-type-{}.log", std::process::id()));
+    // The log's path is set once per process, and no other test sets it. Once
+    // its directory is gone, later lines go nowhere.
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("events.log");
     crate::eventlog::init(log.clone());
     let s = sim_beside();
     let typed = json!({"text": "hunter2"});

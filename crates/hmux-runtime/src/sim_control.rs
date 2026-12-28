@@ -82,6 +82,8 @@ struct Table {
     touched: HashMap<String, Instant>,
     /// Devices whose last look said they take no input.
     deaf: HashSet<String>,
+    /// The device each agent last looked at or acted on. It outlives the hold.
+    used: HashMap<String, String>,
     next: u64,
     /// Added to the clock; only tests move it.
     skew: Duration,
@@ -254,6 +256,7 @@ pub fn look<H: Host>(
             h.last = now;
             h.id
         });
+        t.used.insert(by.agent_id.into(), udid.into());
         (mine, new, expired)
     };
     match mine {
@@ -300,17 +303,20 @@ pub fn act<H: Host>(
         let mut t = lock(&host.state().sim_control.table);
         let expired = t.expire(udid);
         let (now, owner_recent) = (t.now(), t.owner_recent(udid));
-        let hold = match t.holds.get_mut(udid) {
+        let hold = match t.holds.get(udid) {
             Some(h) if h.owner => Err(Denied::TakenOver),
             Some(h) if h.agent_id != by.agent_id => Err(Denied::OtherAgent(h.name.clone())),
-            Some(h) => Ok(h),
+            Some(_) => Ok(()),
             None if owner_recent => Err(Denied::OwnerBusy),
             None => {
-                let h = t.begin(udid, by);
-                began = Some(h.id);
-                Ok(h)
+                began = Some(t.begin(udid, by).id);
+                Ok(())
             }
         };
+        if !matches!(hold, Err(Denied::OtherAgent(_))) {
+            t.used.insert(by.agent_id.into(), udid.into());
+        }
+        let hold = hold.map(|_| t.holds.get_mut(udid).expect("just held"));
         // Queued under the lock, so that a take-over can't slip in between.
         let done = hold.and_then(|h| {
             h.last = now;
@@ -423,19 +429,32 @@ pub(crate) fn takes_input<H: Host>(host: &H, udid: &str) -> bool {
     !lock(&host.state().sim_control.table).deaf.contains(udid)
 }
 
-/// The device this agent holds; the last one it called, of several.
-pub fn held_by<H: Host>(host: &H, agent_id: &str) -> Option<String> {
-    let t = lock(&host.state().sim_control.table);
-    t.holds
-        .iter()
-        .filter(|(_, h)| !h.owner && h.agent_id == agent_id && !t.left(h).is_zero())
-        .max_by_key(|(_, h)| h.last)
-        .map(|(udid, _)| udid.clone())
+/// The device this agent last looked at or acted on, held by it or not.
+pub(crate) fn last_used<H: Host>(host: &H, agent_id: &str) -> Option<String> {
+    lock(&host.state().sim_control.table)
+        .used
+        .get(agent_id)
+        .cloned()
+}
+
+/// Forgets what agents that are gone used last.
+fn forget_gone<H: Host>(host: &H) {
+    let control = &host.state().sim_control;
+    let mut agents: Vec<String> = lock(&control.table).used.keys().cloned().collect();
+    {
+        let store = lock(&host.state().store);
+        agents.retain(|a| store.agent(&AgentId(a.clone())).is_none());
+    }
+    let mut t = lock(&control.table);
+    for a in agents {
+        t.used.remove(&a);
+    }
 }
 
 /// Drops the holds that have nothing to hold on to: the agent is gone, no tab
 /// shows the owner's device any more, or `list` says the device is off.
 pub(crate) fn drop_gone<H: Host>(host: &H, list: Option<&SimListDto>) -> bool {
+    forget_gone(host);
     let control = &host.state().sim_control;
     let held: Vec<(String, u64, bool, String)> = lock(&control.table)
         .holds
@@ -653,12 +672,34 @@ mod tests {
     fn the_first_call_takes_the_hold_and_a_second_agent_is_refused() {
         for first in [TestHost::look, TestHost::act] {
             let h = host();
-            assert_eq!(held_by(&h, "a1"), None);
+            assert_eq!(h.holder(), None);
             first(&h, A).unwrap();
-            assert_eq!(held_by(&h, "a1").as_deref(), Some(UDID));
+            assert_eq!(h.holder(), Some((false, "a1".into())));
             assert_eq!(h.look(B), Err(other()));
             assert_eq!(h.act(B), Err(other()));
         }
+    }
+
+    #[test]
+    fn only_a_refusal_for_another_agent_is_no_use_of_a_device() {
+        let h = host();
+        let used = |by: Caller| last_used(&h, by.agent_id);
+        h.look(A).unwrap();
+        assert_eq!(used(A).as_deref(), Some(UDID));
+        h.look(B).unwrap_err();
+        h.act(B).unwrap_err();
+        assert_eq!(used(B), None);
+
+        // The owner's: refused, or only looked at.
+        for call in [TestHost::look, TestHost::act, TestHost::tap] {
+            let h = host();
+            h.owner("touch");
+            let _ = call(&h, A);
+            assert_eq!(last_used(&h, "a1").as_deref(), Some(UDID));
+        }
+        let h = host();
+        h.tap(A).unwrap_err();
+        assert_eq!(last_used(&h, "a1").as_deref(), Some(UDID));
     }
 
     #[test]
@@ -691,7 +732,7 @@ mod tests {
         assert_eq!(h.act(B), Err(other()));
         h.advance(2);
         h.act(B).unwrap();
-        assert_eq!(held_by(&h, "a1"), None);
+        assert_eq!(h.holder(), Some((false, "a2".into())));
     }
 
     #[test]
@@ -723,7 +764,6 @@ mod tests {
             h.look(A).unwrap();
             h.look(B).unwrap();
             assert_eq!(h.holder(), Some((true, "a1".into())));
-            assert_eq!(held_by(&h, "a1"), None);
         }
     }
 
