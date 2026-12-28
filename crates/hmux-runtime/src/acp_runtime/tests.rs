@@ -10855,6 +10855,31 @@ fn a_teammate_and_a_reviewer_are_refused_suggest_rule() {
 }
 
 #[test]
+fn a_lead_lists_sims_only_while_agents_may_use_them() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    assert_eq!(features(&f, &f.id).as_deref(), Some(""), "no probe");
+    let xcode = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let has = xcode.clone();
+    let probe = move || has.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(f.core.sim_probe.set(Box::new(probe)).is_ok());
+    assert_eq!(features(&f, &f.id).as_deref(), Some(""), "no Xcode");
+    xcode.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(features(&f, &f.id).as_deref(), Some("sims"));
+    let tools = ticket_tools_for(&f, &[]);
+    lock(&tools.planners).push(f.id.clone());
+    assert_eq!(features(&f, &f.id).as_deref(), Some("plan"));
+    lock(&tools.planners).clear();
+    assert_eq!(features(&f, &f.id).as_deref(), Some("board,sims"));
+    let off = hmux_core::settings::Settings {
+        agent_simulators: false,
+        ..f.core.settings()
+    };
+    f.core.update_settings(off).unwrap();
+    assert_eq!(features(&f, &f.id).as_deref(), Some("board"));
+}
+
+#[test]
 fn claude_leads_and_ticket_agents_may_use_simulators() {
     let f = fx(Script::default());
     teams_on(&f);

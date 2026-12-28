@@ -259,6 +259,8 @@ pub fn start(o: &Options) -> Result<Running> {
     // A remote server has none: the rules are kept on the user's own machine.
     if o.local {
         boot::start_about_you(host.clone(), &core, FLAVOR);
+        let xcode = || hmux_runtime::simctl::Simctl::find().is_ok();
+        let _ = core.sim_probe.set(Box::new(xcode));
     }
     let _ = state.acp.set(acp_runtime::AcpRuntime::new(
         core,

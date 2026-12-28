@@ -509,6 +509,9 @@ impl AcpRuntime {
             if self.0.core.learns_rules() && !read_only {
                 f.push("rules");
             }
+            if self.0.core.agents_get_simulators() && self.may_use_simulators(agent_id) {
+                f.push("sims");
+            }
             ("lead", f.join(","))
         } else if self.is_teammate(agent_id) {
             ("teammate", "teams".to_string())
