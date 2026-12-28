@@ -151,6 +151,8 @@ pub struct CoreState {
     pub(crate) stopped: Mutex<Option<crate::stop_all::Mark>>,
     /// Held by the one stop of everything running.
     pub(crate) stopping: Mutex<()>,
+    /// The iPhones to alert. Takes no other lock under its own.
+    pub phone_alerts: crate::phone_alerts::PhoneAlerts,
 }
 
 impl CoreState {
@@ -184,6 +186,9 @@ impl CoreState {
             local_server: false,
             stopped: Mutex::new(None),
             stopping: Mutex::new(()),
+            phone_alerts: crate::phone_alerts::PhoneAlerts::load(
+                paths.data_dir.join("phones.json"),
+            ),
             paths,
         }
     }

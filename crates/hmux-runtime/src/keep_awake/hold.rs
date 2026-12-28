@@ -41,7 +41,7 @@ pub fn start<H: Host>(host: H) {
                 (macos::Activity::default(), false, Gate::default());
             loop {
                 let now = now_ms();
-                let want = wanted(host.state(), &mut gate, now);
+                let want = wanted(&host, &mut gate, now);
                 if objc2::rc::autoreleasepool(|_| apply(&mut hold, &mut held, want)) {
                     let to = if held { "on" } else { "off" };
                     eventlog::log(format!("keep awake: {to}"));

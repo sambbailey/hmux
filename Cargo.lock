@@ -1251,6 +1251,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
 dependencies = [
  "futures-core",
+ "futures-sink",
 ]
 
 [[package]]
@@ -1632,6 +1633,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "h2"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8"
+dependencies = [
+ "atomic-waker",
+ "bytes",
+ "fnv",
+ "futures-core",
+ "futures-sink",
+ "http",
+ "indexmap 2.14.2",
+ "slab",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1710,8 +1730,8 @@ dependencies = [
  "getrandom 0.3.4",
  "hmux-core",
  "hmux-daemon",
+ "hmux-remotes",
  "hmux-runtime",
- "keyring",
  "libc",
  "notify-rust",
  "objc2",
@@ -1754,10 +1774,14 @@ name = "hmux-daemon"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "base64 0.21.7",
  "dirs 6.0.0",
  "getrandom 0.3.4",
  "hmux-core",
  "hmux-runtime",
+ "reqwest",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
@@ -1772,6 +1796,17 @@ dependencies = [
  "dirs 6.0.0",
  "hmux-core",
  "libc",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "hmux-remotes"
+version = "0.5.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "keyring",
+ "serde",
  "serde_json",
  "tempfile",
 ]
@@ -1872,7 +1907,9 @@ checksum = "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3"
 dependencies = [
  "atomic-waker",
  "bytes",
+ "futures-channel",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "httparse",
@@ -3667,8 +3704,10 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "futures-channel",
  "futures-core",
  "futures-util",
+ "h2",
  "http",
  "http-body",
  "http-body-util",
@@ -5156,6 +5195,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "libc",
  "pin-project-lite",
  "tokio",
 ]

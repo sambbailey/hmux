@@ -9689,6 +9689,24 @@ fn replayed_question_rebuilds_card_and_answered_one_does_not() {
         "no banner for a question asked while closed"
     );
 
+    // Another start of the server: a new id to answer it by, the same question.
+    let again = fx(Script::default());
+    let replay = |id| {
+        let ask = out(elicit_req(id));
+        vec![sent(prompt_req(2, "go")), ask, LIVE.into()]
+    };
+    let _h = attach(&again, vec![(again.id.clone(), replay(41))]);
+    assert_eq!(again.rt.reconnect_all(), 1);
+    wait_for("needs you", || status(&again) == Status::NeedsYou);
+    let (a, b) = (one_card(&f), one_card(&again));
+    assert_ne!(a.card_id, b.card_id);
+    assert_eq!(a.lasting_id, b.lasting_id);
+    let other = fx(Script::default());
+    let _h = attach(&other, vec![(other.id.clone(), replay(42))]);
+    assert_eq!(other.rt.reconnect_all(), 1);
+    wait_for("needs you", || status(&other) == Status::NeedsYou);
+    assert_ne!(one_card(&other).lasting_id, a.lasting_id);
+
     let g = fx(Script::default());
     let answer = json!({"jsonrpc": "2.0", "id": 41, "result": {"action": "decline"}});
     let _h = attach(
@@ -10834,4 +10852,238 @@ fn a_teammate_and_a_reviewer_are_refused_suggest_rule() {
     lock(&tools.reviewers).push(f.id.clone());
     assert_eq!(call(&f.id), "unsupported");
     assert!(about.dto().suggestions.is_empty());
+}
+
+// ---- open cards from afar, and the one list of questions ----
+
+use crate::api::questions::{answer as answer_open, list as list_open, Ask, Reply};
+use crate::tickets::{db::Db, engine::TicketEngine, fake_host::FakeHost, CreatedBy, NewTicket};
+
+fn one_card(f: &Fx) -> OpenCard {
+    wait_for("a card", || f.rt.open_cards().len() == 1);
+    f.rt.open_cards().remove(0)
+}
+
+#[test]
+fn open_cards_lists_a_question_and_a_permission() {
+    let f = fx(Script {
+        question: Some(colour_q()),
+        sub_permission: true,
+        ..Script::default()
+    });
+    assert_eq!(f.rt.open_cards(), vec![]);
+    f.rt.prompt(&f.id, "ask me").unwrap();
+    let c = one_card(&f);
+    assert_eq!((c.agent_id, c.card), (f.id.clone(), f.rt.state(&f.id)));
+    assert!(f
+        .rt
+        .answer_card(
+            &f.id,
+            &c.card_id,
+            CardReply::Fields(json!({"question_0": "Blue"}))
+        )
+        .unwrap());
+    wait_for("answered", || {
+        texts(&f).last().map(String::as_str) == Some("answered")
+    });
+
+    let g = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
+    g.rt.prompt(&g.id, "write").unwrap();
+    let c = one_card(&g);
+    assert!(matches!(c.card, AcpTabState::Permission { .. }));
+    assert!(g
+        .rt
+        .answer_card(&g.id, &c.card_id, CardReply::Option("reject".into()))
+        .unwrap());
+    wait_for("sent", || {
+        lock(&g.fake.seen).permission_answers
+            == [json!({"outcome": {"outcome": "selected", "optionId": "reject"}})]
+    });
+}
+
+#[test]
+fn a_card_id_is_not_reused() {
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
+    let allow = || CardReply::Option("allow-once".into());
+    f.rt.prompt(&f.id, "one").unwrap();
+    let first = one_card(&f);
+    assert!(f.rt.answer_card(&f.id, &first.card_id, allow()).unwrap());
+    wait_for("done", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert!(!f.rt.answer_card(&f.id, &first.card_id, allow()).unwrap());
+
+    // The fake adapter asks with the same request id again.
+    f.rt.prompt(&f.id, "two").unwrap();
+    let second = one_card(&f);
+    assert_eq!(first.card, second.card);
+    assert_ne!(first.card_id, second.card_id);
+    assert!(!f.rt.answer_card(&f.id, &first.card_id, allow()).unwrap());
+    assert_eq!(f.rt.open_cards(), vec![second.clone()]);
+    assert_eq!(lock(&f.fake.seen).permission_answers.len(), 1);
+    assert!(f.rt.answer_card(&f.id, &second.card_id, allow()).unwrap());
+}
+
+#[test]
+fn the_second_card_shows_once_the_first_is_answered() {
+    let f = fx(Script {
+        two_permissions: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "go").unwrap();
+    let first = one_card(&f);
+    f.rt.answer_card(
+        &f.id,
+        &first.card_id,
+        CardReply::Option("allow-once".into()),
+    )
+    .unwrap();
+    wait_for("the next card", || {
+        f.rt.open_cards()
+            .first()
+            .is_some_and(|c| c.card_id != first.card_id)
+    });
+    let AcpTabState::Permission { request_id, .. } = one_card(&f).card else {
+        panic!()
+    };
+    assert_eq!(request_id, "901");
+}
+
+#[test]
+fn a_reply_of_the_wrong_kind_is_an_error() {
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "write").unwrap();
+    one_card(&f);
+    let key = list_open(&f.core, None, Some(&f.rt)).unwrap()[0]
+        .key
+        .clone();
+    let send = |key: &str, r: Reply| answer_open(None, Some(&f.rt), key, r);
+    for r in [
+        Reply::Approve,
+        Reply::Skip,
+        Reply::Text { text: "x".into() },
+        Reply::Option {
+            option_id: "nope".into(),
+        },
+    ] {
+        assert!(send(&key, r.clone()).is_err(), "{r:?}");
+    }
+    assert!(send("nonsense", Reply::Skip).is_err());
+    assert_eq!(f.rt.open_cards().len(), 1, "still open");
+    let allow = || Reply::Option {
+        option_id: "allow-once".into(),
+    };
+    assert_eq!(send(&key, allow()), Ok(true));
+    assert_eq!(send(&key, allow()), Ok(false), "answering twice");
+}
+
+#[test]
+fn a_subagents_question_names_its_lead() {
+    let f = fx(Script {
+        sub_permission: true,
+        ..Script::default()
+    });
+    spawn(&f, "tests", "go");
+    one_card(&f);
+    let q = list_open(&f.core, None, Some(&f.rt)).unwrap().remove(0);
+    let lead = lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .name
+        .clone();
+    assert_eq!(q.from, format!("tests · {lead}"));
+    assert_eq!(q.workspace_name, "p");
+}
+
+#[test]
+fn open_questions_puts_the_longest_waiting_first() {
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
+    // A board on a second workspace, with one ticket at work.
+    let repo = tempfile::tempdir().unwrap();
+    let wt = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "t"],
+        &["config", "user.email", "t@t"],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        let st = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    }
+    let dir = repo.path().canonicalize().unwrap();
+    let ws = lock(&f.core.store).add_workspace("board", &dir).unwrap().0;
+    let host = Arc::new(FakeHost::new(Some(dir), wt.path().to_path_buf()));
+    let eng = TicketEngine::new(Db::open_in_memory().unwrap(), host);
+    eng.create(&ws.0, ticket_named("Add widget")).unwrap();
+    eng.idle();
+
+    f.rt.prompt(&f.id, "write").unwrap();
+    let card = one_card(&f);
+    // The fake board's clock is its own: only the order by time is checked.
+    let ask = {
+        let eng = eng.clone();
+        std::thread::spawn(move || {
+            crate::acp_runtime::TicketTools::call(
+                &eng,
+                "agent-1",
+                "ticket_ask",
+                &json!({"question": "which?"}),
+            )
+        })
+    };
+    let all = || list_open(&f.core, Some(&eng), Some(&f.rt)).unwrap();
+    wait_for("both", || all().len() == 2);
+    let l = all();
+    assert!(l[0].asked_ms <= l[1].asked_ms);
+    let t = l.iter().find(|q| q.from == "T-1").unwrap();
+    assert_eq!(t.workspace_name, "board");
+    assert!(
+        matches!(&t.ask, Ask::Ticket { question, approval: false, .. } if question == "which?")
+    );
+    let c = l.iter().find(|q| q.from != "T-1").unwrap();
+    assert_eq!(
+        (c.asked_ms, c.workspace_name.as_str()),
+        (card.opened_ms, "p")
+    );
+
+    let wire = serde_json::to_value(t).unwrap();
+    assert_eq!(wire["kind"], "ticket");
+    assert_eq!(wire["workspaceId"], ws.0);
+    let text = |s: &str| Reply::Text { text: s.into() };
+    let send = |r: Reply| answer_open(Some(&eng), Some(&f.rt), &t.key, r);
+    assert!(send(Reply::Skip).is_err());
+    assert_eq!(send(text("this")), Ok(true));
+    assert_eq!(send(text("again")), Ok(false));
+    assert_eq!(ask.join().unwrap().unwrap(), "this");
+    assert_eq!(all().len(), 1);
+}
+
+fn ticket_named(title: &str) -> NewTicket {
+    NewTicket {
+        title: title.into(),
+        description: "d".into(),
+        acceptance: "a".into(),
+        created_by: CreatedBy::User,
+        proposed: false,
+        screenshots: vec![],
+        starts_after: None,
+        kind: Default::default(),
+        parent_id: None,
+    }
 }

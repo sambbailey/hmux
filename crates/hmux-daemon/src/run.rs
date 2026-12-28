@@ -18,8 +18,9 @@ use hmux_runtime::acp_runtime::{self, app::AppAcpSink};
 use hmux_runtime::app_state::{set_own_exe, sidecar_path, AppState, CoreState};
 use hmux_runtime::notify::Notifier;
 use hmux_runtime::{boot, eventlog, hooks_runtime, hooks_setup, keep_awake, usage_poller, FLAVOR};
-use hmux_runtime::{subagents_runtime, teams_runtime};
+use hmux_runtime::{phone_alerts, subagents_runtime, teams_runtime};
 
+use crate::apns::Apns;
 use crate::attention::{Attention, Opener, SystemClock};
 use crate::host::{AttentionNotifier, DaemonHost, HubNotifier};
 use crate::hub::Hub;
@@ -271,8 +272,11 @@ pub fn start(o: &Options) -> Result<Running> {
     subagents_runtime::start(host.clone());
     hmux_runtime::heat::start(host.clone());
     boot::start_session_watch(host.clone());
+    let apns = Apns::new(state.core.paths.data_dir.clone());
+    phone_alerts::start(host.clone(), Arc::new(apns));
     if o.local {
         keep_awake::hold::start(host.clone());
+        phone_alerts::presence::start(host.clone());
     }
 
     let host = match attention {

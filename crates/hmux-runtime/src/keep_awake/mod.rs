@@ -11,6 +11,7 @@ use hmux_core::store::AgentKind;
 
 use crate::acp_runtime::{bg_tasks::BgState, AcpRuntime};
 use crate::app_state::{lock, AppState, CoreState};
+use crate::host::Host;
 use crate::{subagents_runtime, teams_runtime};
 
 /// How often to look.
@@ -20,6 +21,8 @@ const MAX_LIMIT_WAIT_MS: u64 = 5 * 60 * 60 * 1000;
 /// A background command counts this long: a forgotten dev server must not
 /// keep the computer awake for good.
 const MAX_BG_MS: u64 = 2 * 60 * 60 * 1000;
+/// A question the owner can answer on their iPhone counts this long.
+const MAX_ASK_MS: u64 = 8 * 60 * 60 * 1000;
 /// Kept awake this long after work ends, to bridge the gap between two tasks.
 const RELEASE_AFTER_MS: u64 = 60_000;
 
@@ -94,13 +97,34 @@ pub(crate) fn any_working_in(state: &CoreState, acp: Option<&AcpRuntime>, now_ms
     })
 }
 
-/// Whether to keep the computer awake now, by the setting and the agents' work.
-pub fn wanted(state: &AppState, gate: &mut Gate, now_ms: u64) -> bool {
+/// Whether one of the questions asked at these times keeps the computer awake.
+pub fn waits(asked_ms: &[u64], now_ms: u64) -> bool {
+    asked_ms
+        .iter()
+        .any(|&at| now_ms.saturating_sub(at) < MAX_ASK_MS)
+}
+
+/// The computer has to be awake for the owner's answer to reach it.
+fn question_waits<H: Host>(host: &H, now_ms: u64) -> bool {
+    if !host.state().phone_alerts.alerting() {
+        return false;
+    }
+    let open = crate::api::open_questions(host, crate::api::NoArgs {}).unwrap_or_default();
+    let asked: Vec<u64> = open.iter().map(|q| q.asked_ms).collect();
+    waits(&asked, now_ms)
+}
+
+/// Whether to keep the computer awake now, by the setting, the agents' work and
+/// the questions open.
+pub fn wanted<H: Host>(host: &H, gate: &mut Gate, now_ms: u64) -> bool {
+    let state = host.state();
     let (on, always) = {
         let s = lock(&state.settings);
         (s.keep_awake, s.keep_awake_always)
     };
-    decide(on, always, gate, now_ms, || any_working(state, now_ms))
+    decide(on, always, gate, now_ms, || {
+        any_working(state, now_ms) || question_waits(host, now_ms)
+    })
 }
 
 fn decide(
@@ -202,6 +226,14 @@ mod tests {
         };
         assert!(is_working(&bg(2 * H - 1), NOW));
         assert!(!is_working(&bg(2 * H), NOW));
+    }
+
+    #[test]
+    fn a_question_counts_for_eight_hours() {
+        assert!(!waits(&[], NOW));
+        assert!(waits(&[NOW - 8 * H + 1], NOW));
+        assert!(!waits(&[NOW - 8 * H], NOW));
+        assert!(waits(&[NOW - 9 * H, NOW], NOW), "a newer one");
     }
 
     #[test]

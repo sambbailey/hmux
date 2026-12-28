@@ -59,6 +59,19 @@
                 "fonts": true
               }
             },
+            "phone": {
+              "browser": "src/phone/main.ts",
+              "index": "src/phone/index.html",
+              "outputPath": "dist/phone",
+              "styles": [
+                "node_modules/@fontsource/geist-sans/latin-400.css",
+                "node_modules/@fontsource/geist-sans/latin-500.css",
+                "node_modules/@fontsource/geist-sans/latin-600.css",
+                "node_modules/@fontsource/geist-mono/latin-400.css",
+                "src/styles.css",
+                "src/phone/phone.css"
+              ]
+            },
             "development": {
               "optimization": false,
               "extractLicenses": false,

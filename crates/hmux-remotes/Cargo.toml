@@ -1,0 +1,17 @@
+[package]
+name = "hmux-remotes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The hmux servers on other machines: the saved list, their tokens, and an SSH tunnel to each. Shared by the Mac app and the iPhone app."
+
+[dependencies]
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[dev-dependencies]
+tempfile.workspace = true

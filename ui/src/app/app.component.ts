@@ -15,6 +15,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
 import { Phase, SERVER_STATUS } from './server-state';
 import { StartError } from './transport-server';
@@ -154,6 +155,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly voice = inject(VoiceService);
   private readonly pickerShortcuts = inject(PickerShortcuts);
   private readonly remotes = inject(RemotesService);
+  private readonly phoneAlerts = inject(PhoneAlertsService);
   /** Set where the runtime may be a server (see `server-state.ts`). */
   protected readonly server = inject(SERVER_STATUS, { optional: true });
   private readonly clipboard = inject(PaneClipboard);
@@ -696,6 +698,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Capture phase: runs before xterm's textarea handlers see the key.
     window.addEventListener('keydown', this.onKeydown, true);
     void this.remotes.init();
+    this.phoneAlerts.start();
     const subs = await Promise.all([
       this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive, e.runEnd)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),

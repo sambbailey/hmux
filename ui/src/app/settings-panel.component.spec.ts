@@ -6,6 +6,7 @@ import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { SettingsPanelComponent, SettingsSection } from './settings-panel.component';
 import { DEFAULT_SETTINGS } from './settings';
 import { MODELS } from './model';
+import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
 
 @Component({
@@ -51,6 +52,7 @@ function setup(over: Partial<Record<string, unknown>> = {}, hostInit: Partial<Ho
     providers: [
       { provide: HmuxApi, useValue: api },
       { provide: RemotesService, useValue: remotes },
+      { provide: PhoneAlertsService, useValue: { on: signal(true), phones: signal([]) } },
     ],
   });
   const f = TestBed.createComponent(Host);
@@ -122,6 +124,17 @@ describe('SettingsPanelComponent', () => {
     expect(boardConfigGet).toHaveBeenCalledWith('w2');
     expect(el.querySelector('.board-scope')!.textContent).toContain('beta');
     expect(host.closes).toBe(0);
+  });
+
+  it('has the iPhone group under Notifications only', async () => {
+    const { el, q, f } = setup();
+    const nav = (t: string) => Array.from(el.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === t)!;
+    nav('General').click();
+    f.detectChanges();
+    expect(q('hmx-phone-alerts-group')).toBeNull();
+    nav('Notifications').click();
+    f.detectChanges();
+    expect(q('hmx-phone-alerts-group')).toBeTruthy();
   });
 
   it('has a Remotes section that lists and adds remotes', async () => {

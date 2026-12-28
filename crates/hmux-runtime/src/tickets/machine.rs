@@ -677,12 +677,13 @@ fn apply(
             if !agent_active {
                 return Err(not_allowed(t, &input));
             }
+            let lead = sub_asks_lead(t, cfg, *level);
             s.block(BLOCK_ASK, question);
             s.event(
                 "ask",
-                json!({"question": question, "detail": detail, "file": file, "approval": approval, "level": level}),
+                json!({"question": question, "detail": detail, "file": file, "approval": approval, "level": level, "lead": lead}),
             );
-            if sub_asks_lead(t, cfg, *level) {
+            if lead {
                 s.tell_lead(
                     "epic_question_prompt",
                     vec![

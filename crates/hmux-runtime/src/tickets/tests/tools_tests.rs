@@ -2879,3 +2879,160 @@ fn nothing_to_do_is_named_in_a_scheduled_tickets_first_prompt() {
     let e = env(json!({})).unwrap();
     assert!(!prompts(&e)[0].contains("ticket_nothing_to_do"));
 }
+
+// ---- the owner's open questions ----
+
+use crate::tickets::commands::{answer_owner_ask, owner_asks, AskReply, OwnerAsk};
+
+type Asking = std::thread::JoinHandle<Result<String, String>>;
+
+fn ask_as(e: &Env, agent: &str, id: u32, args: Value) -> Asking {
+    let (eng, agent) = (e.eng.clone(), agent.to_string());
+    let h = std::thread::spawn(move || eng.call(&agent, "ticket_ask", &args));
+    wait_until("blocked on ask", || {
+        ticket(e, id).state == TicketState::Blocked
+    });
+    h
+}
+
+fn one_ask(e: &Env) -> OwnerAsk {
+    let mut l = owner_asks(&e.eng, P).unwrap();
+    assert_eq!(l.len(), 1, "{l:?}");
+    l.remove(0)
+}
+
+#[test]
+fn owner_asks_lists_the_open_question() {
+    let Some(e) = env(json!({})) else { return };
+    assert_eq!(owner_asks(&e.eng, P).unwrap(), vec![]);
+    let h = ask_as(
+        &e,
+        AGENT,
+        1,
+        json!({"question": "Like this?", "detail": "More", "file": "m.html", "approval": true}),
+    );
+    let a = one_ask(&e);
+    assert_eq!((a.project.as_str(), a.ticket), (P, 1));
+    assert_eq!(a.question, "Like this?");
+    assert_eq!(a.detail.as_deref(), Some("More"));
+    assert_eq!(a.file.as_deref(), Some("m.html"));
+    assert!(a.approval && !a.plan_change);
+    assert!(answer_owner_ask(&e.eng, P, 1, a.ask_id, AskReply::Text("ok".into())).unwrap());
+    assert_eq!(h.join().unwrap().unwrap(), "ok");
+    assert_eq!(owner_asks(&e.eng, P).unwrap(), vec![]);
+}
+
+#[test]
+fn a_plan_change_says_everything_it_changes() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let before = ticket(&e, 1).plan[1].clone();
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || {
+        let args =
+            json!({"n": 2, "reason": "no such API", "title": "New title", "check": "new check"});
+        eng.call(AGENT, "ticket_plan_change", &args)
+    });
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    let a = one_ask(&e);
+    assert!(a.plan_change && a.approval);
+    assert_eq!(
+        a.detail.as_deref(),
+        Some(
+            format!(
+                "title\nWas: {}\nNow: New title\n\ncheck\nWas: {}\nNow: new check",
+                before.title, before.check
+            )
+            .as_str()
+        )
+    );
+    assert!(answer_owner_ask(&e.eng, P, 1, a.ask_id, AskReply::Approve).unwrap());
+    h.join().unwrap().unwrap();
+    assert_eq!(ticket(&e, 1).plan[1].title, "New title");
+}
+
+#[test]
+fn a_question_for_the_lead_is_not_the_owners() {
+    for (to, shown) in [("lead", 0), ("owner", 1)] {
+        let Some(e) = epic_env(json!({"max_concurrent": 3, "epic_questions_to": to})) else {
+            return;
+        };
+        let h = ask_as(&e, &agent(&e, 2), 2, json!({"question": "which?"}));
+        assert_eq!(owner_asks(&e.eng, P).unwrap().len(), shown, "{to}");
+        e.eng.answer(P, 2, "this").unwrap();
+        h.join().unwrap().unwrap();
+    }
+}
+
+#[test]
+fn a_late_answer_does_not_reach_the_next_question() {
+    let Some(e) = env(json!({})) else { return };
+    let h = ask_as(&e, AGENT, 1, json!({"question": "one?"}));
+    let first = one_ask(&e).ask_id;
+    e.eng.answer(P, 1, "1").unwrap();
+    assert_eq!(h.join().unwrap().unwrap(), "1");
+    let late = || answer_owner_ask(&e.eng, P, 1, first, AskReply::Text("late".into())).unwrap();
+    assert!(!late(), "nothing is open");
+
+    let h = ask_as(&e, AGENT, 1, json!({"question": "two?"}));
+    assert!(!late(), "another question is open");
+    assert_eq!(ticket(&e, 1).state, TicketState::Blocked);
+    let second = one_ask(&e);
+    assert_eq!(second.question, "two?");
+    assert!(answer_owner_ask(&e.eng, P, 1, second.ask_id, AskReply::Text("2".into())).unwrap());
+    assert_eq!(h.join().unwrap().unwrap(), "2");
+}
+
+#[test]
+fn an_ask_whose_call_timed_out_is_answered_with_a_prompt() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
+        return;
+    };
+    ask_as(&e, AGENT, 1, json!({"question": "slow?"}))
+        .join()
+        .unwrap()
+        .unwrap();
+    let id = one_ask(&e).ask_id;
+    assert!(answer_owner_ask(&e.eng, P, 1, id, AskReply::Text("here".into())).unwrap());
+    assert!(prompts(&e).iter().any(|p| p.contains("here")));
+}
+
+#[test]
+fn approving_a_plan_change_updates_the_step() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let h = spawn_change(
+        &e,
+        json!({"n": 2, "reason": "no such API", "title": "Second v2"}),
+    );
+    wait_until("blocked on the change", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    let a = one_ask(&e);
+    assert!(a.approval && a.plan_change);
+    assert!(!answer_owner_ask(&e.eng, P, 1, a.ask_id - 1, AskReply::Approve).unwrap());
+    assert_eq!(ticket(&e, 1).plan[1].title, "Second");
+    assert!(answer_owner_ask(&e.eng, P, 1, a.ask_id, AskReply::Approve).unwrap());
+    assert!(h.join().unwrap().unwrap().contains("Plan change approved"));
+    let t = ticket(&e, 1);
+    assert_eq!(t.plan[1].title, "Second v2");
+    assert!(t.plan_change.is_none());
+}
+
+#[test]
+fn approve_and_changes_use_the_macs_words() {
+    let Some(e) = env(json!({})) else { return };
+    for (reply, want) in [
+        (AskReply::Approve, "Approved. Go ahead."),
+        (
+            AskReply::Changes("bigger".into()),
+            "Changes requested: bigger",
+        ),
+    ] {
+        let h = ask_as(&e, AGENT, 1, json!({"question": "ok?", "approval": true}));
+        assert!(answer_owner_ask(&e.eng, P, 1, one_ask(&e).ask_id, reply).unwrap());
+        assert_eq!(h.join().unwrap().unwrap(), want);
+    }
+}

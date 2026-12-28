@@ -2,6 +2,7 @@
 //! runtime and native notifications.
 
 pub mod clipboard;
+pub use hmux_remotes::{remotes, ssh_tunnel};
 pub use hmux_runtime::{
     acp_runtime, agent_model, app_state, boot, claude_skill_setup, cli_link, eventlog, git_panel,
     hooks_runtime, hooks_setup, host, statusline_setup, subagent_transcript, subagents_runtime,
@@ -17,12 +18,10 @@ pub mod notify;
 #[cfg(feature = "qa")]
 pub mod qa_driver;
 pub mod remote_cmds;
-pub mod remotes;
 #[cfg(target_os = "macos")]
 pub mod server_agent;
 #[cfg(target_os = "macos")]
 pub mod server_link;
-pub mod ssh_tunnel;
 #[cfg(target_os = "macos")]
 pub mod start_error;
 pub mod tauri_host;
