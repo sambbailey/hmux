@@ -1480,3 +1480,23 @@ fn removing_a_tab_drops_its_suggestions() {
     dispatch(&h, "remove_agent", json!({"agentId": id})).unwrap();
     assert!(about.dto().suggestions.is_empty());
 }
+
+#[test]
+fn removing_a_workspace_drops_its_suggestions() {
+    let h = host();
+    learning(&h);
+    let ws = first_ws_id(&h);
+    let id = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "name": "one", "kind": "shell"}),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let about = h.state.about_you.get().unwrap();
+    about.suggest(&id, "Be brief").unwrap();
+    dispatch(&h, "remove_workspace", json!({"workspaceId": ws})).unwrap();
+    assert!(about.dto().suggestions.is_empty());
+}

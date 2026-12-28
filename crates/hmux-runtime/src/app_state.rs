@@ -1185,6 +1185,7 @@ impl AppState {
         store.remove_agent(&id);
         let saved = store.save();
         drop(store);
+        self.drop_rule_cards(agent_id);
         crate::acp_runtime::AcpRuntime::release_worktrees(worktrees);
         saved?;
         {
@@ -1196,6 +1197,13 @@ impl AppState {
         eventlog::log(format!("agent removed {agent_id} session {session}"));
         sink.agent_removed(agent_id);
         Ok(())
+    }
+
+    /// A closed tab's waiting rule cards go with it, however it was closed.
+    fn drop_rule_cards(&self, agent_id: &str) {
+        if let Some(about) = self.about_you.get() {
+            about.drop_agent(agent_id);
+        }
     }
 
     /// Remove a workspace and all its agents. Under one store lock, each
@@ -1250,6 +1258,7 @@ impl AppState {
             if !has_tmux {
                 self.acp_forget(id);
             }
+            self.drop_rule_cards(id);
         }
         crate::acp_runtime::AcpRuntime::release_worktrees(worktrees);
         let agents: Vec<String> = agents.into_iter().map(|(id, _, _)| id).collect();
