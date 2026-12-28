@@ -2495,8 +2495,8 @@ describe('AppComponent', () => {
       const f = await render();
       (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
       await settle(f);
-      // Rows: Claude, Claude Code, Cursor, Terminal.
-      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[3].click();
+      // Rows: Claude, Claude Code, Codex, Grok Build, Terminal.
+      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[4].click();
       await settle(f);
       expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
       expect(rows(f).length).toBe(4);
@@ -2764,15 +2764,15 @@ describe('AppComponent', () => {
     }
   });
 
-  it('plus_menu_cursor_row_starts_a_cursor_tab', async () => {
-    const createAgent = vi.fn(async () => ({ id: 'a9', name: 'Cursor', status: 'idle', kind: 'shell' as const }));
+  it('plus_menu_grok_row_starts_a_grok_build_tab', async () => {
+    const createAgent = vi.fn(async () => ({ id: 'a9', name: 'Grok Build', status: 'idle', kind: 'shell' as const }));
     setup(twoAgents, { createAgent });
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[2].click();
+    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[3].click();
     await settle(f);
-    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'cursor');
+    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'grok');
   });
 
   it('plus_button_starts_a_new_agent_tab', async () => {
@@ -2781,7 +2781,7 @@ describe('AppComponent', () => {
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    // Rows: Claude, Claude Code, Cursor, Terminal.
+    // Rows: Claude, Claude Code, Codex, Grok Build, Terminal.
     (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[1].click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'claude');
@@ -4572,7 +4572,7 @@ describe('AppComponent', () => {
       expect(ids).toEqual([
         // Active tabs from every project first: needs you, done, running.
         'agent:b1', 'agent:b2', 'agent:a2', 'agent:a1', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
+        'new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);

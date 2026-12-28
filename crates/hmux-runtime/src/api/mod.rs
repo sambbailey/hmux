@@ -248,6 +248,10 @@ rpc_commands! {
     image_preview(ImagePreviewArgs) => image_preview;
     cursor_auth_status(NoArgs) => cursor_auth_status;
     cursor_models(NoArgs) => cursor_models;
+    codex_auth_status(NoArgs) => codex_auth_status;
+    codex_models(NoArgs) => codex_models;
+    grok_auth_status(NoArgs) => grok_auth_status;
+    grok_models(NoArgs) => grok_models;
     claude_models(NoArgs) => claude_models;
     acp_auth_status(NoArgs) => acp_auth_status;
     acp_auth_login(NoArgs) => acp_auth_login;

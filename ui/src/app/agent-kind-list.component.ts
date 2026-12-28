@@ -2,6 +2,7 @@ import { BRAND_ICONS } from './brand-icons';
 import { TERMINAL_ICON } from './terminal-icon';
 import { ChangeDetectionStrategy, Component, output, signal } from '@angular/core';
 import { NewAgentKind } from './api.service';
+import { HARNESSES, Harness } from './harness';
 
 interface Entry {
   kind: NewAgentKind;
@@ -9,13 +10,15 @@ interface Entry {
   /** What the tab opens, so the two Claude rows read apart. */
   sub: string;
   hint: string;
+  harness?: Harness;
 }
 
 /** The entries (the shortcuts are handled by the app's keydown). */
 const ENTRIES: Entry[] = [
   { kind: 'acp', label: 'Claude', sub: 'Chat view', hint: '⌘T' },
   { kind: 'claude', label: 'Claude Code', sub: 'In a terminal', hint: '⌥⌘T' },
-  { kind: 'cursor', label: 'Cursor', sub: 'Agent CLI', hint: '' },
+  { kind: 'codex', label: 'Codex', sub: 'Agent CLI', hint: '⌥⌘C', harness: HARNESSES.codex },
+  { kind: 'grok', label: 'Grok Build', sub: 'Agent CLI', hint: '⌥⌘G', harness: HARNESSES.grok },
   { kind: 'shell', label: 'Terminal', sub: 'Plain shell', hint: '⇧⌘T' },
 ];
 
@@ -27,7 +30,7 @@ const DEFAULT_INDEX = ENTRIES.findIndex((e) => e.kind === 'acp');
 let nextId = 0;
 
 /**
- * The list of agent kinds (Claude, Claude Code, Cursor, Terminal) shared by the title-bar "+" popout
+ * The list of agent kinds (Claude, Claude Code, Codex, Grok Build, Terminal) shared by the title-bar "+" popout
  * and the empty-workspace screen. Arrows + Enter/Space pick when it has focus; a click picks too.
  */
 @Component({
@@ -50,8 +53,8 @@ let nextId = 0;
         (click)="pick.emit(e.kind)"
       >
         <span class="lead" aria-hidden="true">
-          @if (e.kind === 'cursor') {
-            <svg class="ic-cursor" width="14" height="14" viewBox="0 0 24 24"><path [attr.d]="cursorPath" fill="currentColor"/></svg>
+          @if (e.harness; as h) {
+            <svg class="ic-harness" [class]="'ic-' + h.id" width="14" height="14" viewBox="0 0 24 24"><path [attr.d]="h.icon" fill="currentColor" fill-rule="evenodd"/></svg>
           } @else if (e.kind !== 'shell') {
             <svg class="ic-claude" width="14" height="14" viewBox="0 0 24 24"><path [attr.d]="claudePath" fill="currentColor"/></svg>
           } @else {
@@ -77,7 +80,7 @@ let nextId = 0;
     .lead svg { display: block; }
     .ic-claude { color: var(--brand-claude); }
     .ic-shell { color: var(--icon-dim); }
-    .ic-cursor { color: var(--icon-dim); }
+    .ic-harness { color: var(--icon-dim); }
     .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
     .label { white-space: nowrap; font-size: calc(12.5px * var(--text-scale, 1)); }
     .sub { white-space: nowrap; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
@@ -93,7 +96,6 @@ let nextId = 0;
 export class AgentKindListComponent {
   protected readonly claudePath = BRAND_ICONS.claude.path;
   protected readonly terminalPath = TERMINAL_ICON;
-  protected readonly cursorPath = BRAND_ICONS.cursor.path;
   protected readonly entries = ENTRIES;
   protected readonly keys = KEYS;
   protected readonly idPrefix = `akl-${nextId++}-opt-`;

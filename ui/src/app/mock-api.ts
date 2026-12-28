@@ -3,6 +3,7 @@
  * canned data (`ng serve`, then open `/?mock=1`). Selected by api.provider.ts;
  * never active inside Tauri.
  */
+import { HARNESSES } from './harness';
 import { of } from 'rxjs';
 import type { ServerStatus } from './server-state';
 import type { StartError } from './transport-server';
@@ -65,7 +66,7 @@ import type {
   AppFlavor,
   SettingsDto,
   ClaudeModelDto,
-  CursorModelDto,
+  HarnessModelDto,
   StateDto,
   GitFileDiffDto,
   GitLogDto,
@@ -851,10 +852,11 @@ export class MockHmuxApi implements Api {
   /** Like the backend: a shell is named after itself (zsh). */
   async createAgent(workspaceId: string, name?: string, newKind: NewAgentKind = 'claude'): Promise<AgentDto> {
     const n = this.nextId++;
-    const kind: AgentKind = newKind === 'cursor' ? 'acp' : newKind;
-    const fallback = newKind === 'shell' ? 'zsh' : newKind === 'cursor' ? 'Cursor' : kind === 'acp' ? 'Claude' : `agent ${n}`;
+    const harness = newKind === 'codex' || newKind === 'grok' ? newKind : null;
+    const kind: AgentKind = harness ? 'acp' : (newKind as AgentKind);
+    const fallback = newKind === 'shell' ? 'zsh' : harness ? HARNESSES[harness].label : kind === 'acp' ? 'Claude' : `agent ${n}`;
     const agent: AgentDto = { id: `a${n}`, name: name ?? fallback, status: 'idle', kind, statusChangedMs: Date.now() };
-    if (kind === 'acp') agent.acpAgent = newKind === 'cursor' ? 'cursor' : 'claude';
+    if (kind === 'acp') agent.acpAgent = harness ?? 'claude';
     if (kind === 'claude') Object.assign(agent, mockModelFor(this.settings.defaultModel));
     this.state.workspaces.find((w) => w.id === workspaceId)?.agents.push(agent);
     return { ...agent };
@@ -1174,16 +1176,23 @@ export class MockHmuxApi implements Api {
   async acpState(agentId: string): Promise<AcpTabState> {
     return this.acpTab(agentId).state;
   }
-  async acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor'): Promise<AgentDto> {
-    return this.createAgent(workspaceId, acpAgent === 'cursor' ? 'Cursor login' : 'Claude login', 'shell');
+  async acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok'): Promise<AgentDto> {
+    return this.createAgent(workspaceId, `${acpAgent && acpAgent !== 'claude' ? HARNESSES[acpAgent].label : 'Claude'} login`, 'shell');
   }
-  async cursorAuthStatus(): Promise<boolean> {
+  async harnessAuthStatus(): Promise<boolean> {
     return true;
   }
   async claudeModels(): Promise<ClaudeModelDto[]> {
     return MOCK_CLAUDE_MODELS;
   }
-  async cursorModels(): Promise<CursorModelDto[]> {
+  async harnessModels(id: 'cursor' | 'codex' | 'grok'): Promise<HarnessModelDto[]> {
+    if (id === 'grok') return [{ id: 'grok-4.7', name: 'Grok 4.7' }];
+    if (id === 'codex') {
+      return [
+        { id: 'gpt-6-luna', name: '6 Luna' },
+        { id: 'gpt-5.6-luna', name: '5.6 Luna' },
+      ];
+    }
     return [
       { id: 'auto', name: 'Auto' },
       { id: 'composer-2.5', name: 'Composer 2.5' },

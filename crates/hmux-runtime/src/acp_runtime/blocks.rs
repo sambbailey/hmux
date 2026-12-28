@@ -67,6 +67,8 @@ struct Call {
     name: String,
     use_at: usize,
     result_at: Option<usize>,
+    /// Output streamed so far through `_meta.terminal_output_delta` (Codex).
+    output: String,
 }
 
 /// One Claude tab's conversation, built from its updates.
@@ -266,9 +268,21 @@ impl Conversation {
             .get("title")
             .and_then(Value::as_str)
             .filter(|t| !t.is_empty());
+        // Codex's commands: the title is the command as typed, the raw input wraps it in a shell.
+        let terminal = u.pointer("/_meta/terminal_info").is_some();
+        // Grok's are named by the tool and later by a sentence; its raw input has the command.
+        let grok_command = u
+            .pointer("/_meta/x.ai~1tool/kind")
+            .is_some_and(|k| k == "execute");
+        let named = if terminal || grok_command {
+            Some("Bash".into())
+        } else {
+            named
+        };
         let arg_of = |name: &str| {
             let from_input = u
                 .get("rawInput")
+                .filter(|_| !(terminal && title.is_some()))
                 .map(|i| arg_summary(name, i))
                 .unwrap_or_default();
             if !from_input.is_empty() {
@@ -304,6 +318,7 @@ impl Conversation {
                         name,
                         use_at: at,
                         result_at: None,
+                        output: String::new(),
                     },
                 );
                 changed.push(at);
@@ -325,7 +340,22 @@ impl Conversation {
                 }
             }
         }
-        let status = u.get("status").and_then(Value::as_str);
+        let mut late = None;
+        if let Some(data) = u
+            .pointer("/_meta/terminal_output_delta/data")
+            .and_then(Value::as_str)
+        {
+            let call = self.calls.get_mut(id).expect("registered above");
+            // Only the first MAX_TEXT characters are ever shown.
+            let room = MAX_TEXT.saturating_sub(call.output.chars().count());
+            call.output.extend(data.chars().take(room));
+            // A replayed command is reported done first; its output follows.
+            late = call.result_at.map(|at| match &self.blocks[at].block {
+                Block::ToolResult { is_error: true, .. } => "failed",
+                _ => "completed",
+            });
+        }
+        let status = u.get("status").and_then(Value::as_str).or(late);
         if matches!(status, Some("completed") | Some("failed")) {
             let call = self.calls.get(id).cloned().expect("registered above");
             let is_error = status == Some("failed");
@@ -335,6 +365,11 @@ impl Conversation {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string()
+            } else {
+                raw
+            };
+            let raw = if raw.is_empty() {
+                call.output.clone()
             } else {
                 raw
             };
@@ -546,6 +581,78 @@ mod tests {
             uses, 1,
             "repeated tool_call for one id updates, not duplicates"
         );
+    }
+
+    /// As recorded from grok 2.0.25: the title changes to a sentence on the way.
+    #[test]
+    fn grok_command_shows_as_bash_with_its_output() {
+        let mut c = Conversation::default();
+        let meta = json!({"x.ai/tool": {"name": "run_terminal_command", "kind": "execute"}});
+        c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "g1", "title": "run_terminal_command",
+            "rawInput": {"command": "echo hi", "description": "Print hi"}, "_meta": meta}));
+        c.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "g1", "kind": "execute", "title": "Execute `echo hi`",
+            "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "hi\n"}}],
+            "rawInput": {"command": "echo hi", "description": "Print hi"}, "_meta": meta}));
+        let blocks = c.blocks_from(0);
+        assert!(
+            blocks.iter().any(|b| matches!(&b.block, Block::ToolUse { name, arg, .. } if name == "Bash" && arg == "echo hi")),
+            "{blocks:?}"
+        );
+        assert!(
+            blocks
+                .iter()
+                .any(|b| matches!(&b.block, Block::ToolResult { text, .. } if text == "hi\n")),
+            "{blocks:?}"
+        );
+    }
+
+    /// As recorded from codex-acp 2.18.0: output comes in `_meta`, not `content`.
+    #[test]
+    fn codex_command_shows_as_bash_with_its_streamed_output() {
+        let mut c = Conversation::default();
+        c.apply(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "e1", "name": "exec_command", "kind": "execute",
+            "title": "ls -la", "status": "in_progress", "content": [{"type": "terminal", "terminalId": "e1"}],
+            "rawInput": {"command": "/bin/zsh -lc 'ls -la'", "cwd": "/p"},
+            "_meta": {"terminal_info": {"cwd": "/p", "terminal_id": "e1"}}}),
+        );
+        c.apply(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "e1",
+            "_meta": {"terminal_output_delta": {"data": "a.txt\n", "terminal_id": "e1"}}}),
+        );
+        c.apply(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "completed",
+            "_meta": {"terminal_output_delta": {"data": "b.txt\n", "terminal_id": "e1"},
+                      "terminal_exit": {"exit_code": 0, "signal": null, "terminal_id": "e1"}}}),
+        );
+        let b = c.blocks_from(0);
+        assert!(
+            matches!(&b[0].block, Block::ToolUse { name, arg, .. } if name == "Bash" && arg == "ls -la"),
+            "{:?}",
+            b[0].block
+        );
+        assert!(
+            matches!(&b[1].block, Block::ToolResult { text, is_error: false, .. } if text == "a.txt\nb.txt\n"),
+            "{:?}",
+            b[1].block
+        );
+    }
+
+    #[test]
+    fn codex_replayed_output_arriving_after_completed_fills_the_result() {
+        let mut c = Conversation::default();
+        c.apply(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "e1", "title": "ls", "status": "completed",
+            "_meta": {"terminal_info": {"terminal_id": "e1"}}}),
+        );
+        let changed = c.apply(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "e1",
+            "_meta": {"terminal_output_delta": {"data": "a.txt", "terminal_id": "e1"}}}),
+        );
+        assert_eq!(changed, [1]);
+        let b = c.blocks_from(0);
+        assert_eq!(b.len(), 2, "the same result, filled in");
+        assert!(matches!(&b[1].block, Block::ToolResult { text, .. } if text == "a.txt"));
     }
 
     #[test]

@@ -197,6 +197,7 @@ impl AcpRuntime {
             Some(method) => {
                 let kind = match method {
                     "initialize" => Pending::Initialize,
+                    "authenticate" => Pending::Authenticate,
                     "session/new" => Pending::New,
                     "session/load" => Pending::Load,
                     "session/set_mode" => Pending::SetMode,

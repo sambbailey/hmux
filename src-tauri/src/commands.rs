@@ -1522,6 +1522,48 @@ pub async fn cursor_models(
     .map_err(|e| e.to_string())?
 }
 
+/// Whether `codex` is logged in. `Err` when it isn't installed.
+#[tauri::command]
+pub async fn codex_auth_status(app: AppHandle) -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::codex_auth_status(&TauriHost(app), api::NoArgs {})
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The models a new Codex tab offers. `Err` is `not_installed`,
+/// `not_logged_in` or `failed`.
+#[tauri::command]
+pub async fn codex_models(
+    app: AppHandle,
+) -> CmdResult<Vec<crate::acp_runtime::cursor_models::CursorModel>> {
+    tauri::async_runtime::spawn_blocking(move || api::codex_models(&TauriHost(app), api::NoArgs {}))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Whether `grok` is logged in. `Err` when it isn't installed.
+#[tauri::command]
+pub async fn grok_auth_status(app: AppHandle) -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::grok_auth_status(&TauriHost(app), api::NoArgs {})
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The models a new Grok Build tab offers. `Err` is `not_installed`,
+/// `not_logged_in` or `failed`.
+#[tauri::command]
+pub async fn grok_models(
+    app: AppHandle,
+) -> CmdResult<Vec<crate::acp_runtime::cursor_models::CursorModel>> {
+    tauri::async_runtime::spawn_blocking(move || api::grok_models(&TauriHost(app), api::NoArgs {}))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// The models the user's Claude Code offers (cached). `Err` is
 /// `not_installed`, `not_logged_in` or `failed`.
 #[tauri::command]
@@ -2025,7 +2067,7 @@ mod tests {
         let v = serde_json::to_value(SettingsDto::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light", "agentTabs": "top"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "codexMode": "agent", "grokMode": "manual", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light", "agentTabs": "top"})
         );
         let d: SettingsDto =
             serde_json::from_value(serde_json::json!({"claudeArgs": "--x", "fontSize": 15}))

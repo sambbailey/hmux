@@ -22,7 +22,7 @@ pub enum AgentKind {
 /// What an [`AgentKind::Acp`] agent runs, and the ACP session to resume.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpAgentInfo {
-    /// Which ACP agent (`"claude"`).
+    /// Which ACP agent (`"claude"`, `"cursor"`, `"codex"` or `"grok"`).
     pub agent: String,
     /// The ACP session id, once one was created; `session/load` resumes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,10 +91,10 @@ pub struct InFlight {
 }
 
 impl AcpAgentInfo {
-    /// A Claude chat tab (the default); Cursor tabs lack subagents, teams,
-    /// background-task tracking and Claude's `_meta` options.
+    /// A Claude chat tab (the default); Cursor, Codex and Grok tabs lack subagents,
+    /// teams, background-task tracking and Claude's `_meta` options.
     pub fn is_claude(&self) -> bool {
-        self.agent != "cursor"
+        !matches!(self.agent.as_str(), "cursor" | "codex" | "grok")
     }
 
     /// Put the in-flight wakes and notes back in front of the owed ones (their prompt
@@ -791,18 +791,19 @@ impl Store {
         Ok(id)
     }
 
-    /// Add an ACP agent (`agent`: `"claude"` or `"cursor"`) named `name`, or
-    /// "Claude" / "Cursor" by default. It has no tmux session.
+    /// Add an ACP agent (`agent`: `"claude"`, `"cursor"` or `"codex"`) named
+    /// `name`, or "Claude" / "Cursor" / "Codex" / "Grok Build" by default. It has no tmux session.
     pub fn add_acp_agent(
         &mut self,
         ws: &WorkspaceId,
         name: Option<&str>,
         agent: &str,
     ) -> anyhow::Result<AgentId> {
-        let default_name = if agent == "cursor" {
-            "Cursor"
-        } else {
-            "Claude"
+        let default_name = match agent {
+            "cursor" => "Cursor",
+            "codex" => "Codex",
+            "grok" => "Grok Build",
+            _ => "Claude",
         };
         let id = self.add_agent(ws, Some(name.unwrap_or(default_name)), AgentKind::Acp)?;
         let a = self.agent_mut(&id).expect("just added");
@@ -1428,6 +1429,28 @@ mod tests {
         assert!(raw.contains(r#""owner_touched":true"#), "{raw}");
         let back: AcpAgentInfo = serde_json::from_str(&raw).unwrap();
         assert_eq!(back, with);
+    }
+
+    #[test]
+    fn add_acp_agent_codex_is_named_codex_and_is_not_claude() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Store::load(&d.path().join("s.json")).unwrap();
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let a = s.add_acp_agent(&ws, None, "codex").unwrap();
+        let ag = s.agent(&a).unwrap();
+        assert_eq!(ag.name, "Codex");
+        assert!(!ag.acp.as_ref().unwrap().is_claude());
+    }
+
+    #[test]
+    fn add_acp_agent_grok_is_named_grok_build_and_is_not_claude() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Store::load(&d.path().join("s.json")).unwrap();
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let a = s.add_acp_agent(&ws, None, "grok").unwrap();
+        let ag = s.agent(&a).unwrap();
+        assert_eq!(ag.name, "Grok Build");
+        assert!(!ag.acp.as_ref().unwrap().is_claude());
     }
 
     #[test]

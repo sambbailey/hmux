@@ -1526,17 +1526,18 @@ impl AppState {
         )
     }
 
-    /// Open a Terminal tab named "Cursor login" running `cursor-agent login`,
-    /// for a Cursor tab that isn't logged in. hmux never sees the login.
-    pub fn open_cursor_login(
+    /// Open a Terminal tab named `name` running `<bin> login`, for a Cursor,
+    /// Codex or Grok tab that isn't logged in. hmux never sees the login.
+    pub fn open_agent_login(
         &self,
         ws: &WorkspaceId,
-        cursor_agent: &Path,
+        name: &str,
+        bin: &Path,
     ) -> anyhow::Result<AgentId> {
-        let command = cursor_login_command(&default_shell(), cursor_agent);
+        let command = agent_login_command(&default_shell(), bin);
         self.spawn_agent_full(
             ws,
-            Some("Cursor login"),
+            Some(name),
             AgentKind::Shell,
             Some(command),
             None,
@@ -1570,7 +1571,7 @@ impl AppState {
         self.spawn_agent_full(ws, name, kind, command, None, None, vec![])
     }
 
-    /// Add an ACP chat tab running `acp_agent` (`"claude"` or `"cursor"`).
+    /// Add an ACP chat tab running `acp_agent` (`"claude"`, `"cursor"`, `"codex"` or `"grok"`).
     /// No tmux session: the adapter starts lazily (AcpRuntime).
     pub fn spawn_acp_agent(
         &self,
@@ -1579,7 +1580,7 @@ impl AppState {
         acp_agent: &str,
     ) -> anyhow::Result<AgentId> {
         anyhow::ensure!(
-            matches!(acp_agent, "claude" | "cursor"),
+            matches!(acp_agent, "claude" | "cursor" | "codex" | "grok"),
             "unknown ACP agent {acp_agent}"
         );
         let mut store = lock(&self.store);
@@ -1804,10 +1805,10 @@ pub fn claude_login_command(shell: &str, claude: &Path) -> Vec<String> {
 
 /// A Terminal tab that runs `cursor-agent login`, then stays open as a login
 /// shell.
-pub fn cursor_login_command(shell: &str, cursor_agent: &Path) -> Vec<String> {
+pub fn agent_login_command(shell: &str, bin: &Path) -> Vec<String> {
     let line = format!(
         "{} login; exec {} -l",
-        sh_quote(&cursor_agent.to_string_lossy()),
+        sh_quote(&bin.to_string_lossy()),
         sh_quote(shell)
     );
     vec![shell.into(), "-l".into(), "-c".into(), line]
@@ -1850,8 +1851,8 @@ mod tests {
     }
 
     #[test]
-    fn cursor_login_command_runs_cursor_agent_login_then_a_shell() {
-        let c = cursor_login_command(
+    fn agent_login_command_runs_login_then_a_shell() {
+        let c = agent_login_command(
             "/bin/zsh",
             std::path::Path::new("/Users/x/.local/bin/cursor-agent"),
         );
@@ -3040,7 +3041,7 @@ mod tests {
                 back.agent(&id).unwrap().acp.as_ref().unwrap().agent,
                 "cursor"
             );
-            assert!(f.state.spawn_acp_agent(&f.ws, None, "grok").is_err());
+            assert!(f.state.spawn_acp_agent(&f.ws, None, "gemini").is_err());
             let c = spawn_acp(&f);
             assert_eq!(
                 lock(&f.state.store)

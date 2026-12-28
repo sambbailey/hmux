@@ -18,6 +18,13 @@ use crate::notify::{Banner, Notifier};
 /// How the fake adapter behaves.
 #[derive(Clone, Default)]
 struct Script {
+    /// The stored login the agent asks to be named in `authenticate` (Grok).
+    auth_method: Option<&'static str>,
+    /// `authenticate` fails.
+    auth_error: bool,
+    /// `models` in the session result, and the tokens sent beside an update.
+    models: Value,
+    tokens: Option<u64>,
     /// Every session call fails with ACP's auth-required error.
     logged_out: bool,
     /// Advertise `loadSession`.
@@ -89,6 +96,7 @@ struct Script {
 
 #[derive(Default)]
 struct Seen {
+    auth: Option<Value>,
     /// Every request/notification method the client sent, in order.
     methods: Vec<String>,
     /// Params of the last `session/new` / `session/load`.
@@ -176,8 +184,17 @@ fn fake_adapter(
                     lock(&seen).initialize = Some(m["params"].clone());
                     json!({"jsonrpc": "2.0", "id": id, "result": {
                     "protocolVersion": 1, "agentCapabilities": {"loadSession": script.load, "_meta": {"claudeCode": {"promptQueueing": script.queueing}}}, "authMethods": [],
-                    "_meta": {"steering": {"supported": script.steering}}}})
+                    "_meta": {"steering": {"supported": script.steering}, "defaultAuthMethodId": script.auth_method}}})
                 }),
+                (Some("authenticate"), Some(id)) => {
+                    lock(&seen).auth = Some(m["params"].clone());
+                    let answer = if script.auth_error {
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "token expired"}})
+                    } else {
+                        json!({"jsonrpc": "2.0", "id": id, "result": {}})
+                    };
+                    send(&mut out, answer);
+                }
                 (Some("_session/steering"), Some(id)) => {
                     lock(&seen).steers.push(m["params"].clone());
                     if let Some(msg) = &script.steer_error {
@@ -234,7 +251,7 @@ fn fake_adapter(
                     } else {
                         send(
                             &mut out,
-                            json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": sid, "configOptions": cfg}}),
+                            json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": sid, "configOptions": cfg, "models": script.models}}),
                         );
                     }
                     if !script.commands.is_empty() {
@@ -245,6 +262,14 @@ fn fake_adapter(
                                 json!({"sessionUpdate": "available_commands_update", "availableCommands": script.commands}),
                             ),
                         );
+                    }
+                    if let Some(n) = script.tokens {
+                        let mut u = update(
+                            sid,
+                            json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}),
+                        );
+                        u["params"]["_meta"] = json!({"totalTokens": n});
+                        send(&mut out, u);
                     }
                     for u in &script.usage {
                         let mut u = u.clone();
@@ -1101,13 +1126,7 @@ fn auth_required_sets_not_logged_in_without_alert() {
 
 /// A fixture whose only tab is a Cursor tab.
 fn fx_cursor(script: Script) -> Fx {
-    let f = fx(script);
-    {
-        let mut store = lock(&f.core.store);
-        let a = store.agent_mut(&AgentId(f.id.clone())).unwrap();
-        a.acp.as_mut().unwrap().agent = "cursor".into();
-    }
-    f
+    fx_agent("cursor", script)
 }
 
 #[test]
@@ -1122,6 +1141,102 @@ fn cursor_tab_launches_cursor_spec_not_claude_adapter() {
     assert_eq!(p["_meta"], json!({}));
     assert_eq!(p["mcpServers"], json!([]));
     assert!(!seen.methods.iter().any(|m| m == "session/set_mode"));
+}
+
+fn fx_agent(agent: &str, script: Script) -> Fx {
+    let f = fx(script);
+    {
+        let mut store = lock(&f.core.store);
+        let a = store.agent_mut(&AgentId(f.id.clone())).unwrap();
+        a.acp.as_mut().unwrap().agent = agent.into();
+    }
+    f
+}
+
+#[test]
+fn grok_names_its_stored_login_before_the_session_and_sends_its_mode() {
+    let f = fx_agent(
+        "grok",
+        Script {
+            auth_method: Some("cached_token"),
+            ..Script::default()
+        },
+    );
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            grok_mode: "auto".into(),
+            ..f.core.settings()
+        })
+        .unwrap();
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.launch_agents, ["grok"]);
+    assert_eq!(
+        seen.methods[..3],
+        ["initialize", "authenticate", "session/new"]
+    );
+    assert_eq!(seen.auth, Some(json!({"methodId": "cached_token"})));
+    assert_eq!(
+        seen.session_params.as_ref().unwrap()["_meta"],
+        json!({"autoMode": true, "yoloMode": false})
+    );
+}
+
+#[test]
+fn a_grok_login_that_no_longer_works_is_not_logged_in() {
+    let f = fx_agent(
+        "grok",
+        Script {
+            auth_method: Some("cached_token"),
+            auth_error: true,
+            ..Script::default()
+        },
+    );
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("not logged in", || {
+        f.rt.state(&f.id) == AcpTabState::NotLoggedIn
+    });
+}
+
+#[test]
+fn grok_context_is_its_tokens_over_the_current_models_window() {
+    let f = fx_agent(
+        "grok",
+        Script {
+            tokens: Some(64_000),
+            models: json!({"availableModels": [
+                {"modelId": "default", "_meta": {"totalContextTokens": 256_000}},
+                {"modelId": "opus", "_meta": {"totalContextTokens": 64_000}}]}),
+            ..cfg_script()
+        },
+    );
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("context", || !lock(&f.sink.contexts).is_empty());
+    assert_eq!(
+        lock(&f.sink.contexts).last().unwrap(),
+        &(f.id.clone(), Some(25))
+    );
+}
+
+#[test]
+fn codex_context_uses_its_own_window_not_the_one_picked_for_claude() {
+    let f = fx_agent(
+        "codex",
+        Script {
+            usage: vec![json!({"used": 129_200, "size": 258_400})],
+            ..Script::default()
+        },
+    );
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            context_window: Some(1_000_000),
+            ..f.core.settings()
+        })
+        .unwrap();
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("context", || !lock(&f.sink.contexts).is_empty());
+    assert_eq!(*lock(&f.sink.contexts), vec![(f.id.clone(), Some(50))]);
 }
 
 #[test]
@@ -1456,6 +1571,88 @@ fn real_adapter_answers_a_prompt() {
     assert!(matches!(st, Status::Done | Status::Idle), "{st:?}");
     println!("REAL OK: reply={reply:?} status={st:?}");
     rt.forget(&id);
+}
+
+/// The real adapter and the user's real Codex: runs one command, then a second
+/// runtime loads the stored session. Spends a little quota, so only on request:
+/// `HMUX_CODEX_DIR=<folder with codex-acp> cargo test -p hmux-runtime --lib real_codex -- --ignored`
+#[test]
+#[ignore]
+fn real_codex_runs_a_command_and_resumes() {
+    real_agent_runs_a_command_and_resumes("codex");
+}
+
+/// The same with the user's real Grok Build:
+/// `cargo test -p hmux-runtime --lib real_grok -- --ignored`
+#[test]
+#[ignore]
+fn real_grok_runs_a_command_and_resumes() {
+    real_agent_runs_a_command_and_resumes("grok");
+}
+
+fn real_agent_runs_a_command_and_resumes(agent: &'static str) {
+    let exe_dir = std::path::PathBuf::from(std::env::var_os("HMUX_CODEX_DIR").unwrap_or_default());
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path());
+    paths.ensure().unwrap();
+    let mut store = Store::load(&paths.store).unwrap();
+    let ws = store.add_workspace("p", dir.path()).unwrap().0;
+    let id = store.add_acp_agent(&ws, None, agent).unwrap().0;
+    let core = Arc::new(CoreState::new(
+        store,
+        paths,
+        Box::new(RecNotify(Arc::new(Banners::default()))),
+    ));
+    let launcher: Launcher = Arc::new(move |_: &str, cwd: &Path, name: &str| {
+        assert_eq!(name, agent);
+        let env = std::env::vars_os().collect();
+        let path = hmux_core::paths::login_path();
+        let (path, home) = (Some(std::ffi::OsStr::new(&path)), dirs::home_dir());
+        let spec = match agent {
+            "grok" => grok::spec(cwd, env, path, home.as_deref())?,
+            _ => codex::spec(&exe_dir, cwd, env, path, home.as_deref())?,
+        };
+        Ok(app::spawn_adapter(spec.command()).unwrap())
+    });
+    let wait = |rt: &AcpRuntime, what: &str, min: usize| {
+        let start = Instant::now();
+        while !(rt.state(&id) == AcpTabState::Ready && rt.blocks(&id, 0).len() >= min) {
+            assert!(
+                start.elapsed() < Duration::from_secs(90),
+                "{what}: {:?} {:?}",
+                rt.state(&id),
+                rt.blocks(&id, 0)
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        rt.blocks(&id, 0)
+    };
+    let ran = |blocks: &[ChatBlock]| {
+        blocks
+            .iter()
+            .any(|b| matches!(&b.block, Block::ToolResult { text, .. } if text.contains("hmux-ok")))
+    };
+    let rt = AcpRuntime::new(core.clone(), Arc::new(RecSink::default()), launcher.clone());
+    assert!(rt.resume(&id), "starts on open");
+    wait(&rt, "start", 0);
+    // Whatever model Codex's own config names, the tab must be able to answer.
+    println!("MODEL {:?}", rt.config(&id).first());
+    rt.prompt(&id, "Run exactly this command, then stop: echo hmux-ok")
+        .unwrap();
+    let blocks = wait(&rt, "turn", 3);
+    assert!(ran(&blocks), "{blocks:?}");
+    let context = lock(&core.store)
+        .agent(&AgentId(id.clone()))
+        .and_then(|a| a.context_pct);
+    println!("CONTEXT {context:?}");
+    assert!(context.is_some(), "context use reported");
+    rt.stop(&id);
+    let again = AcpRuntime::new(core, Arc::new(RecSink::default()), launcher);
+    assert!(again.resume(&id));
+    let blocks = wait(&again, "resume", 3);
+    println!("RESUMED {blocks:#?}");
+    assert!(ran(&blocks), "replayed output: {blocks:?}");
+    again.forget(&id);
 }
 
 #[test]
@@ -10193,6 +10390,114 @@ fn resumed_cursor_session_keeps_its_own_model_and_mode() {
         seen.methods
     );
     assert!(seen.set_configs.is_empty());
+}
+
+/// A fixture whose only tab is a Codex tab.
+fn fx_codex(script: Script) -> Fx {
+    let f = fx(script);
+    let mut store = lock(&f.core.store);
+    let a = store.agent_mut(&AgentId(f.id.clone())).unwrap();
+    a.acp.as_mut().unwrap().agent = "codex".into();
+    drop(store);
+    f
+}
+
+fn codex_cfg() -> Script {
+    let opt = |id: &str, category: &str, current: &str, values: &[&str]| {
+        let options: Vec<_> = values
+            .iter()
+            .map(|v| json!({"value": v, "name": v}))
+            .collect();
+        json!({"id": id, "name": id, "category": category, "type": "select", "currentValue": current, "options": options})
+    };
+    Script {
+        config: vec![
+            opt("model", "model", "gpt-5.5", &["gpt-5.5", "gpt-6-luna"]),
+            opt(
+                "reasoning_effort",
+                "thought_level",
+                "medium",
+                &["low", "medium", "high"],
+            ),
+            opt(
+                "mode",
+                "mode",
+                "agent",
+                &["read-only", "workspace-write", "agent"],
+            ),
+        ],
+        ..Script::default()
+    }
+}
+
+#[test]
+fn new_codex_session_gets_codex_defaults_and_nothing_of_claudes() {
+    let f = fx_codex(codex_cfg());
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            codex_model: Some("gpt-6-luna".into()),
+            codex_mode: "read-only".into(),
+            cursor_mode: "plan".into(),
+            ..f.core.settings()
+        })
+        .unwrap();
+    ready(&f);
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.launch_agents, ["codex"]);
+    let p = seen.session_params.as_ref().unwrap();
+    assert_eq!(p["_meta"], json!({}));
+    assert_eq!(p["mcpServers"], json!([]));
+    assert_eq!(
+        seen.set_mode,
+        Some(json!({"sessionId": "sess-1", "modeId": "read-only"}))
+    );
+    assert_eq!(
+        seen.set_configs,
+        [json!({"sessionId": "sess-1", "configId": "model", "value": "gpt-6-luna"})]
+    );
+}
+
+#[test]
+fn an_unusable_model_is_replaced_even_on_resume_but_a_saved_pick_wins() {
+    let tab = |fresh: bool, replace: Option<&str>| Tab {
+        config: AcpConfigOption::parse_all(&json!(codex_cfg().config)).unwrap(),
+        fresh_defaults: fresh,
+        replace_model: replace.map(String::from),
+        ..Tab::default()
+    };
+    let next = |saved: Option<&str>, mut t: Tab| {
+        AcpRuntime::next_own_model(saved.map(String::from), &mut t).map(|(_, m)| m)
+    };
+    let luna = Some("gpt-6-luna".to_string());
+    assert_eq!(next(None, tab(true, Some("gpt-6-luna"))), luna);
+    assert_eq!(next(None, tab(false, Some("gpt-6-luna"))), luna, "resumed");
+    assert_eq!(next(Some("gpt-5.5"), tab(true, Some("gpt-6-luna"))), luna);
+    assert_eq!(next(Some("gpt-6-luna"), tab(true, Some("other"))), luna);
+    assert_eq!(next(Some("gpt-6-luna"), tab(false, None)), None);
+    assert_eq!(next(None, tab(true, None)), None);
+}
+
+#[test]
+fn a_codex_tabs_effort_pick_is_not_saved_as_claudes() {
+    let f = fx_codex(codex_cfg());
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            use_default_settings: false,
+            ..f.core.settings()
+        })
+        .unwrap();
+    ready(&f);
+    wait_for("idle", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.set_config(&f.id, "reasoning_effort", "high", true)
+        .unwrap();
+    wait_for("picked", || {
+        lock(&f.core.store).agent(&AgentId(f.id.clone())).is_some()
+            && f.rt
+                .tabs()
+                .get(&f.id)
+                .is_some_and(|t| t.picks.is_empty() && t.start_picks.is_some())
+    });
+    assert_eq!(f.core.settings().claude_effort, None);
 }
 
 #[test]

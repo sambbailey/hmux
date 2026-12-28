@@ -8,12 +8,13 @@ import { ChatFooterComponent, RESOLVED_KEY, clearStartPicks } from './chat-foote
 
 @Component({
   imports: [ChatFooterComponent],
-  template: `<hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" [starting]="starting()" (failed)="errors.push($event)" (compact)="events.push('compact')" (handoff)="events.push('handoff')" />`,
+  template: `<hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" [canCompact]="canCompact()" [starting]="starting()" (failed)="errors.push($event)" (compact)="events.push('compact')" (handoff)="events.push('handoff')" />`,
 })
 class Host {
   agent = signal<AgentDto>({ id: 'a1', name: 'Claude', status: 'idle', kind: 'acp' });
   config = signal<AcpConfigOption[]>([]);
   busy = signal(false);
+  readonly canCompact = signal(true);
   starting = signal(false);
   errors: string[] = [];
   events: string[] = [];
@@ -81,6 +82,20 @@ describe('ChatFooterComponent', () => {
   it('hidden until a usage is reported', async () => {
     expect((await setup(null)).pill()).toBeNull();
     expect((await setup(undefined)).pill()).toBeNull();
+  });
+
+  it('a Codex tab shows its context too; Compact only when its agent has it', async () => {
+    const { f, el, pill, items } = await setup(75);
+    f.componentInstance.agent.set({ id: 'a1', name: 'Codex', status: 'idle', kind: 'acp', acpAgent: 'codex', contextPct: 75 });
+    f.componentInstance.canCompact.set(false);
+    f.detectChanges();
+    expect(pill()!.querySelector('.pct')!.textContent).toBe('75%');
+    pill()!.click();
+    f.detectChanges();
+    expect(items().map((b) => b.textContent!.trim())).toEqual(['New session with handoff']);
+    f.componentInstance.canCompact.set(true);
+    f.detectChanges();
+    expect(el.querySelectorAll('[role=menuitem]').length).toBe(2);
   });
 
   it('only for acp tabs', async () => {

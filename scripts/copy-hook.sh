@@ -31,6 +31,8 @@ fi
 
 # The Claude (ACP) tab's adapter sidecar.
 "$root/scripts/fetch-acp-adapter.sh"
+# The Codex tab's.
+"$root/scripts/fetch-codex-adapter.sh"
 
 # The dictation sidecar (macOS only; elsewhere build.rs leaves a placeholder
 # and the app reports dictation as unsupported).

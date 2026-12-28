@@ -230,11 +230,11 @@ impl AcpRuntime {
     }
 
     /// Start the session in the saved mode: Claude's for a Claude tab; for a
-    /// Cursor tab, the saved Cursor mode, on a brand-new session only (`fresh`).
+    /// Cursor or Codex tab, that agent's saved mode, on a brand-new session only (`fresh`).
     pub(super) fn set_mode(&self, agent_id: &str, tab: &mut Tab, fresh: bool) {
         if !self.is_claude(agent_id) {
-            tab.cursor_defaults = fresh;
-            return self.set_cursor_mode(agent_id, tab, fresh);
+            tab.fresh_defaults = fresh;
+            return self.set_own_mode(agent_id, tab, fresh);
         }
         let Some(sid) = self.session_id(agent_id) else {
             return;
@@ -262,11 +262,24 @@ impl AcpRuntime {
         }
     }
 
-    /// Put a new Cursor session in the saved Cursor mode when the adapter
+    /// The saved model and mode of a Cursor or Codex tab's agent.
+    fn own_defaults(&self, agent_id: &str) -> (Option<String>, String) {
+        let s = self.0.core.settings();
+        let agent = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref().map(|i| i.agent.clone()));
+        match agent.as_deref() {
+            Some("codex") => (s.codex_model, s.codex_mode),
+            Some("grok") => (s.grok_model, s.grok_mode),
+            _ => (s.cursor_model, s.cursor_mode),
+        }
+    }
+
+    /// Put a new Cursor or Codex session in its agent's saved mode when the adapter
     /// offers it and the session isn't in it already; otherwise nothing is sent.
     /// Never touches a resumed session, and never reads Claude's mode.
-    pub(super) fn set_cursor_mode(&self, agent_id: &str, tab: &mut Tab, fresh: bool) {
-        let want = self.0.core.settings().cursor_mode;
+    pub(super) fn set_own_mode(&self, agent_id: &str, tab: &mut Tab, fresh: bool) {
+        let (_, want) = self.own_defaults(agent_id);
         let differs = fresh
             && tab
                 .config
@@ -350,6 +363,29 @@ impl AcpRuntime {
         }
     }
 
+    /// Grok reports the tokens in its context, not the share: work that out from
+    /// the current model's window.
+    pub(super) fn own_context(&self, agent_id: &str, tab: &Tab) {
+        let model = tab
+            .config
+            .iter()
+            .find(|o| o.category.as_deref() == Some("model"));
+        let size = model.and_then(|o| tab.windows.get(&o.current));
+        if let (Some(used), Some(&size)) = (tab.tokens_used, size) {
+            self.context_used(agent_id, used, size);
+        }
+    }
+
+    /// Tell the app how full the tab's context is.
+    pub(super) fn context_used(&self, agent_id: &str, used: f64, size: f64) {
+        if size > 0.0 && used.is_finite() {
+            let pct = used / size * 100.0;
+            if let Some(ev) = crate::agent_model::apply_context(&self.0.core, agent_id, pct) {
+                self.0.sink.context_changed(ev);
+            }
+        }
+    }
+
     /// The tab's context is known and below the auto-compact threshold again.
     pub(super) fn below_compact_threshold(&self, agent_id: &str) -> bool {
         let t = self.0.core.settings().auto_compact_threshold;
@@ -362,7 +398,7 @@ impl AcpRuntime {
     /// The auto-compact setting is on and the tab's context has reached its threshold.
     pub(super) fn auto_compact_due(&self, agent_id: &str) -> bool {
         let s = self.0.core.settings();
-        // `/compact` is a Claude command: never sent to Cursor.
+        // `/compact` is a Claude command: never sent to Cursor or Codex.
         if !s.auto_compact || !self.is_claude(agent_id) {
             return false;
         }
@@ -377,7 +413,7 @@ impl AcpRuntime {
     pub(super) fn next_saved_set(&self, agent_id: &str, tab: &mut Tab) -> Option<(String, String)> {
         let s = self.0.core.settings();
         if !self.is_claude(agent_id) {
-            return Self::next_cursor_model(&s, tab);
+            return Self::next_own_model(self.own_defaults(agent_id).0, tab);
         }
         // With the owner's Claude Code setup in use, its own effort stands.
         let remembered_effort = if s.use_default_settings {
@@ -423,22 +459,22 @@ impl AcpRuntime {
         found
     }
 
-    /// A new Cursor session's saved model, once: offered by the adapter and not
-    /// already current. Cursor tabs never read Claude's `default_model`, and a
-    /// resumed session keeps its own model.
-    pub(super) fn next_cursor_model(
-        s: &hmux_core::settings::Settings,
-        tab: &mut Tab,
-    ) -> Option<(String, String)> {
-        if std::mem::replace(&mut tab.apply_model_tried, true) || !tab.cursor_defaults {
+    /// A new Cursor or Codex session's saved model, once: offered by the adapter and
+    /// not already current. These tabs never read Claude's `default_model`, and a
+    /// resumed session keeps its own model, unless its account can't use it.
+    pub(super) fn next_own_model(saved: Option<String>, tab: &mut Tab) -> Option<(String, String)> {
+        if std::mem::replace(&mut tab.apply_model_tried, true) {
             return None;
         }
-        let want = s.cursor_model.clone()?;
+        let replacement = tab.replace_model.take();
         let o = tab
             .config
             .iter()
             .find(|o| o.category.as_deref() == Some("model"))?;
-        (o.current != want && o.options.iter().any(|c| c.value == want))
-            .then(|| (o.id.clone(), want))
+        let want = saved
+            .filter(|w| tab.fresh_defaults && o.options.iter().any(|c| c.value == *w))
+            .filter(|w| replacement.is_none() || *w != o.current)
+            .or(replacement)?;
+        (o.current != want).then(|| (o.id.clone(), want))
     }
 }

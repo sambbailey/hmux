@@ -14,7 +14,7 @@ import {
 import { NewAgentKind } from './api.service';
 
 /**
- * Title-bar "+" button: opens a panel listing Claude, Claude Code, Cursor and Terminal,
+ * Title-bar "+" button: opens a panel listing Claude, Claude Code, Codex, Grok Build and Terminal,
  * each with a caption saying what it opens, and hmux's own icons (a native menu would get macOS's).
  * Arrows + Enter pick, Esc closes, a click outside closes.
  */

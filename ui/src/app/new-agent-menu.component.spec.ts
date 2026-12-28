@@ -39,19 +39,21 @@ describe('NewAgentMenuComponent', () => {
     expect(panel()).not.toBeNull();
   });
 
-  it('menu_offers_claude_claude_code_cursor_terminal_with_captions', async () => {
+  it('menu_offers_claude_claude_code_codex_grok_terminal_with_captions', async () => {
     const { panel, rows, open } = await setup();
     await open();
     expect(panel()!.querySelector('.head')).toBeNull();
-    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude', 'Claude Code', 'Cursor', 'Terminal']);
-    expect(rows().map((r) => r.querySelector('.sub')!.textContent)).toEqual(['Chat view', 'In a terminal', 'Agent CLI', 'Plain shell']);
-    expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌘T', '⌥⌘T', '', '⇧⌘T']);
-    expect(rows().map((r) => r.querySelectorAll('.hint kbd').length)).toEqual([2, 3, 0, 3]);
+    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude', 'Claude Code', 'Codex', 'Grok Build', 'Terminal']);
+    expect(rows().map((r) => r.querySelector('.sub')!.textContent)).toEqual(['Chat view', 'In a terminal', 'Agent CLI', 'Agent CLI', 'Plain shell']);
+    expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌘T', '⌥⌘T', '⌥⌘C', '⌥⌘G', '⇧⌘T']);
+    expect(rows().map((r) => r.querySelectorAll('.hint kbd').length)).toEqual([2, 3, 3, 3, 3]);
     expect(rows()[0].querySelector('svg.ic-claude')).not.toBeNull();
     expect(rows()[1].querySelector('svg.ic-claude')).not.toBeNull();
-    expect(rows()[2].querySelector('svg.ic-cursor')).not.toBeNull();
+    expect(rows()[2].querySelector('svg.ic-codex')).not.toBeNull();
     expect(rows()[2].querySelector('svg.ic-claude')).toBeNull();
-    expect(rows()[3].querySelector('svg.ic-shell')).not.toBeNull();
+    expect(rows()[3].querySelector('svg.ic-grok')).not.toBeNull();
+    expect(rows()[3].querySelector('svg.ic-claude')).toBeNull();
+    expect(rows()[4].querySelector('svg.ic-shell')).not.toBeNull();
   });
 
   it('opens with Claude (⌘T) highlighted, so Enter starts one', async () => {
@@ -71,18 +73,26 @@ describe('NewAgentMenuComponent', () => {
     expect(host.picked).toEqual(['acp']);
   });
 
-  it('picks the Cursor tab', async () => {
+  it('picks the Codex tab', async () => {
     const { rows, open, settle, host } = await setup();
     await open();
     rows()[2].click();
     await settle();
-    expect(host.picked).toEqual(['cursor']);
+    expect(host.picked).toEqual(['codex']);
+  });
+
+  it('picks the Grok Build tab', async () => {
+    const { rows, open, settle, host } = await setup();
+    await open();
+    rows()[3].click();
+    await settle();
+    expect(host.picked).toEqual(['grok']);
   });
 
   it('click picks the kind and closes', async () => {
     const { rows, open, settle, host, panel } = await setup();
     await open();
-    rows()[3].click();
+    rows()[4].click();
     await settle();
     expect(host.picked).toEqual(['shell']);
     expect(panel()).toBeNull();

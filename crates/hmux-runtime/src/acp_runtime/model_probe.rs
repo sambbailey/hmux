@@ -89,6 +89,12 @@ pub fn new_session(mut cmd: Command) -> Result<Value, ModelsError> {
         if init.get("error").is_some() {
             return Err(ModelsError::Failed);
         }
+        if let Some(method) = super::grok::auth_method(&init["result"]) {
+            let auth = ask(3, "authenticate", json!({"methodId": method}))?;
+            if auth.get("error").is_some() {
+                return Err(ModelsError::NotLoggedIn);
+            }
+        }
         let new = ask(2, "session/new", json!({"cwd": tmp, "mcpServers": []}))?;
         if new["error"]["code"] == AUTH_REQUIRED {
             return Err(ModelsError::NotLoggedIn);

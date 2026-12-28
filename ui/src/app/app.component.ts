@@ -1,3 +1,4 @@
+import { harnessOf, isClaudeTab } from './harness';
 import {
   Component,
   ElementRef,
@@ -581,7 +582,8 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     // Selecting a Claude tab: has the account changed meanwhile?
     effect(() => {
-      if (this.selectedAgent()?.kind === 'acp' && this.selectedAgent()?.acpAgent !== 'cursor') untracked(() => this.checkAccount());
+      const sel = this.selectedAgent();
+      if (sel && isClaudeTab(sel)) untracked(() => this.checkAccount());
     });
     // Focus and select an inline rename field when it appears.
     effect(() => {
@@ -1372,8 +1374,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private refreshAllSubs(): void {
-    for (const w of this.workspaces()) for (const a of topLevel(w.agents)) if (a.kind === 'acp' && a.acpAgent !== 'cursor') void this.refreshSubs(a.id);
-    for (const w of this.workspaces()) for (const a of w.agents) if (a.kind === 'acp' && a.acpAgent !== 'cursor') void this.bg.refresh(a.id);
+    for (const w of this.workspaces()) for (const a of topLevel(w.agents)) if (isClaudeTab(a)) void this.refreshSubs(a.id);
+    for (const w of this.workspaces()) for (const a of w.agents) if (isClaudeTab(a)) void this.bg.refresh(a.id);
   }
 
   /** The subagent whose transcript panel is open (agent id + subagent id). */
@@ -1835,11 +1837,11 @@ export class AppComponent implements OnInit, OnDestroy {
   async agentLogin(agent: AgentDto): Promise<void> {
     const ws = this.workspace();
     if (!ws) return;
-    const cursor = agent.acpAgent === 'cursor';
+    const harness = harnessOf(agent);
     try {
-      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id, cursor ? 'cursor' : undefined));
+      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id, harness?.id));
     } catch (e) {
-      this.error.set(`Could not open ${cursor ? 'cursor-agent' : 'Claude Code'} to log in: ${errText(e)}`);
+      this.error.set(`Could not open ${harness?.label ?? 'Claude Code'} to log in: ${errText(e)}`);
     }
   }
 
@@ -2155,7 +2157,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * ⌘1-9 -> tab N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T -> new Claude tab / terminal / Claude Code agent, ⌘W -> close the selected tab
+   * ⌘1-9 -> tab N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T / ⌥⌘C / ⌥⌘G -> new Claude tab / terminal / Claude Code agent / Codex tab / Grok Build tab, ⌘W -> close the selected tab
    * (not while typing in a field);
    * ⌘, toggles settings, ⌘K the palette and ⌘J opens the newest alert anywhere; Esc closes settings unless a tab
    * rename field has it.
