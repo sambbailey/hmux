@@ -3,7 +3,7 @@
 Status: approved by the owner 2026-12-28 (layout A, approach 1).
 Mock: `docs/design/simulator-pane-mock.html` (A, its side tab views, the agent chat view and the states; B and C were not picked).
 Settings mock: `docs/design/simulator-settings-mock.html` (option A and the picker), added 2026-12-28.
-Stage 1 is done: it works, with changes. Results: `docs/qa/2026-12-28-simulator-pane-proof.md` on `spike/simulator-pane`. Stage 2 plan: `docs/superpowers/plans/2026-12-28-simulator-pane-stage2.md`.
+Stage 1 is done: it works, with changes. Results: `docs/qa/2026-12-28-simulator-pane-proof.md`. Stage 2 plan: `docs/superpowers/plans/2026-12-28-simulator-pane-stage2.md`.
 
 ## Intent
 

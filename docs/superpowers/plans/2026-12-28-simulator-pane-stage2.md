@@ -8,7 +8,7 @@
 
 **Tech Stack:** Objective-C (CoreSimulator, SimulatorKit, VideoToolbox), Rust, Angular 22 with signals, WebCodecs.
 
-**Spec:** `docs/superpowers/specs/2026-12-28-simulator-pane-design.md`. Mocks: `docs/design/simulator-pane-mock.html` (A), `docs/design/simulator-settings-mock.html` (A and the picker). Measurements: `docs/qa/2026-12-28-simulator-pane-proof.md` on `spike/simulator-pane`.
+**Spec:** `docs/superpowers/specs/2026-12-28-simulator-pane-design.md`. Mocks: `docs/design/simulator-pane-mock.html` (A), `docs/design/simulator-settings-mock.html` (A and the picker). Measurements: `docs/qa/2026-12-28-simulator-pane-proof.md`.
 
 ## Global Constraints
 
