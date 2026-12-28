@@ -597,25 +597,30 @@ pub fn handle_msg_with(
             sink.agent_toast(event(false, false));
         } else {
             let surface = alert_surface(view);
+            let with_sound = sound;
             // A burst of alerts makes one sound (every banner and toast still shows).
             let sound = sound
                 && surface != AlertSurface::None
                 && state.sound_gate.allow(std::time::Instant::now());
+            let banner = |sound: bool| Banner {
+                agent_id: msg.agent_id.clone(),
+                title: title.clone(),
+                body: body.clone(),
+                sound,
+                ticket: None,
+                needs_owner: matches!(alert, Alert::NeedsYou { .. })
+                    .then(|| About::Agent(msg.agent_id.clone())),
+            };
+            if surface != AlertSurface::Banner && matches!(alert, Alert::NeedsYou { .. }) {
+                state.notifier.in_app(banner(with_sound));
+            }
             match surface {
                 AlertSurface::Banner => {
                     eventlog::log(format!(
                         "banner requested {} \"{title}\" \"{body}\" sound={sound}",
                         msg.agent_id
                     ));
-                    state.notifier.notify(Banner {
-                        agent_id: msg.agent_id.clone(),
-                        title: title.clone(),
-                        body: body.clone(),
-                        sound,
-                        ticket: None,
-                        needs_owner: matches!(alert, Alert::NeedsYou { .. })
-                            .then(|| About::Agent(msg.agent_id.clone())),
-                    });
+                    state.notifier.notify(banner(sound));
                     sink.agent_toast(event(false, false));
                 }
                 AlertSurface::Toast => {
@@ -975,11 +980,14 @@ mod tests {
     }
 
     #[derive(Default, Clone)]
-    struct FakeNotifier(Arc<Mutex<Vec<Banner>>>);
+    struct FakeNotifier(Arc<Mutex<Vec<Banner>>>, Arc<Mutex<Vec<Banner>>>);
     impl Notifier for FakeNotifier {
         fn request_permission(&self) {}
         fn notify(&self, b: Banner) {
             self.0.lock().unwrap().push(b);
+        }
+        fn in_app(&self, b: Banner) {
+            self.1.lock().unwrap().push(b);
         }
     }
 
@@ -1346,6 +1354,26 @@ mod tests {
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
         assert!(f.banners.lock().unwrap().is_empty());
         assert_eq!(sink.0, vec![(f.agent.clone(), Status::NeedsYou)]);
+    }
+
+    #[test]
+    fn an_ask_shown_in_the_app_is_told_to_the_notifier_and_other_news_is_not() {
+        for focused in [true, false] {
+            let mut f = fixture();
+            let fake = FakeNotifier::default();
+            let in_app = fake.1.clone();
+            f.state.notifier = Box::new(fake);
+            set_view(&f, focused, true);
+            let mut sink = RecSink::default();
+            handle_msg(&f.state, msg(&f.agent, stop()), &mut sink);
+            assert!(in_app.lock().unwrap().is_empty());
+            handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+            let seen = in_app.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].needs_owner, Some(About::Agent(f.agent.clone())));
+            // As it would be raised now, whatever the toast did.
+            assert!(seen[0].sound);
+        }
     }
 
     #[test]

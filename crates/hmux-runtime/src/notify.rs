@@ -152,6 +152,9 @@ pub fn banner_payload(b: &Banner, alert_id: Option<&str>) -> serde_json::Value {
 pub trait Notifier: Send + Sync {
     fn request_permission(&self);
     fn notify(&self, b: Banner);
+    /// `b` needs the owner and is no banner, as the app is in front: it is a
+    /// toast there, or the owner is looking at it.
+    fn in_app(&self, _b: Banner) {}
 }
 
 /// What a banner click opens: the agent's tab, or its ticket when set, or just

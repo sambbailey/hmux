@@ -157,7 +157,6 @@ impl DaemonHost {
 
     /// Take back what `conn` was the last to report.
     pub fn connection_ended(&self, conn: u64) {
-        self.app_link_down(conn);
         let mut r = self.reporters();
         if r.active == Some(conn) {
             r.active = None;
@@ -167,6 +166,9 @@ impl DaemonHost {
             r.view = None;
             self.clear_view();
         }
+        drop(r);
+        // Last: from here on an ask is a banner, up to here one the app showed.
+        self.app_link_down(conn);
     }
 }
 
@@ -254,5 +256,8 @@ impl Notifier for AttentionNotifier {
     fn request_permission(&self) {}
     fn notify(&self, b: Banner) {
         self.0.raised(b);
+    }
+    fn in_app(&self, b: Banner) {
+        self.0.in_app(b);
     }
 }

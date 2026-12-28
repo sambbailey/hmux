@@ -12,7 +12,7 @@ use hmux_core::status::Status;
 use hmux_core::store::{AgentKind, Store};
 use hmux_core::tmux::Tmux;
 use hmux_daemon::attention::{Attention, Clock, Opener, Server, GRACE};
-use hmux_daemon::host::{DaemonHost, HubNotifier};
+use hmux_daemon::host::{AttentionNotifier, DaemonHost, HubNotifier};
 use hmux_daemon::hub::Hub;
 use hmux_daemon::protocol::{split_pty_frame, Ask, ClientFrame, ServerFrame, PROTOCOL_VERSION};
 use hmux_daemon::server::{serve, ServerHandle};
@@ -45,11 +45,14 @@ const TOKEN: &str = "test-token";
 const BUILD: &str = "6-7";
 
 fn fx() -> Fx {
-    fx_with(|host| host)
+    fx_with(|hub| Box::new(HubNotifier::new(hub)), |host| host)
 }
 
 /// `f` finishes the host before it is served.
-fn fx_with(f: impl FnOnce(DaemonHost) -> DaemonHost) -> Fx {
+fn fx_with(
+    notifier: impl FnOnce(Arc<Hub>) -> Box<dyn Notifier>,
+    f: impl FnOnce(DaemonHost) -> DaemonHost,
+) -> Fx {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::at(dir.path());
@@ -65,8 +68,7 @@ fn fx_with(f: impl FnOnce(DaemonHost) -> DaemonHost) -> Fx {
     let mut store = Store::load(&paths.store).unwrap();
     store.add_workspace("Scran", dir.path()).unwrap();
     let hub = Arc::new(Hub::default());
-    let banners = Box::new(HubNotifier::new(hub.clone()));
-    let core = Arc::new(CoreState::new(store, paths, banners));
+    let core = Arc::new(CoreState::new(store, paths, notifier(hub.clone())));
     let poller = Arc::new(hmux_runtime::usage_poller::Poller::new(core.clone()));
     let state = Arc::new(AppState::new(core, tmux));
     let host = f(DaemonHost::with_hub(state, poller, hub));
@@ -1108,7 +1110,10 @@ impl Attended {
         let opens = Opens::default();
         let clock = Arc::new(HandClock(Instant::now(), Mutex::default()));
         let attention = Arc::new(Attention::new(Box::new(opens.clone()), clock.clone()));
-        let f = fx_with(|h| h.with_attention(attention.clone()));
+        let f = fx_with(
+            |_| Box::new(AttentionNotifier::new(attention.clone())),
+            |h| h.with_attention(attention.clone()),
+        );
         Attended {
             f,
             attention,
@@ -1201,6 +1206,24 @@ fn a_link_that_just_ends_is_noticed() {
     assert!(!t.opens());
     drop(link);
     eventually("the lost link was not noticed", || t.opens());
+}
+
+#[test]
+fn an_ask_toasted_by_an_app_that_then_ends_opens_it() {
+    let t = Attended::new();
+    let agent = running_agent(&t.f);
+    // Any number no connection of this server has.
+    let link = u64::MAX;
+    t.f.host.app_link_up(link);
+    t.f.host.report_active(link, true);
+    let mut page = t.client("hmux-app");
+    let tool_name = "Bash".into();
+    hook(&t.f, &agent, HookEvent::PermissionRequested { tool_name });
+    let sent = events(&mut page);
+    assert!(sent.iter().any(|(e, _)| e == "agent-toast"), "{sent:?}");
+    assert!(sent.iter().all(|(e, _)| e != "remote-banner"), "{sent:?}");
+    t.f.host.connection_ended(link);
+    assert!(t.opens());
 }
 
 #[test]

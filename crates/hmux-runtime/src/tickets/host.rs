@@ -461,16 +461,20 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 app_active: v.app_active,
             })
         };
+        let banner = Banner {
+            agent_id: agent_id.to_string(),
+            title: title.clone(),
+            body: body.clone(),
+            sound,
+            ticket: ticket.clone(),
+            needs_owner: needs_owner(kind, agent_id, ticket.as_ref()),
+        };
+        if surface != AlertSurface::Banner && banner.needs_owner.is_some() {
+            app_state.notifier.in_app(banner.clone());
+        }
         match surface {
             AlertSurface::Banner => {
-                app_state.notifier.notify(Banner {
-                    agent_id: agent_id.to_string(),
-                    title: title.clone(),
-                    body: body.clone(),
-                    sound,
-                    ticket: ticket.clone(),
-                    needs_owner: needs_owner(kind, agent_id, ticket.as_ref()),
-                });
+                app_state.notifier.notify(banner);
                 sink.agent_toast(event(false, false));
             }
             AlertSurface::Toast => sink.agent_toast(event(sound, true)),

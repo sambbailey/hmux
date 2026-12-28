@@ -16,6 +16,9 @@ pub const APP_LINK: &str = "hmux-app-link";
 pub const GRACE: Duration = Duration::from_secs(20);
 pub const RETRY: Duration = Duration::from_secs(2);
 pub const MAX_TRIES: u32 = 6;
+/// An ask this shortly before the last link went may not have been seen: the
+/// app was closing. The owner has seen an older one.
+pub const UNSEEN: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(500);
 
 pub trait Clock: Send + Sync {
@@ -56,6 +59,8 @@ struct Inner {
     /// Not confirmed by the app yet, oldest first.
     kept: Vec<Kept>,
     next: u64,
+    /// Asks of the last [`UNSEEN`] that only the app showed, one for each asker.
+    in_app: Vec<(Instant, About, Banner)>,
     /// Links that are up: a new one can come before the old one's end is seen.
     links: usize,
     /// A link came up: it has not been sent what is kept.
@@ -68,6 +73,19 @@ struct Inner {
 }
 
 impl Inner {
+    /// Its id.
+    fn keep(&mut self, run: u128, about: About, banner: Banner) -> String {
+        let id = format!("{run}-{}", self.next);
+        self.next += 1;
+        self.kept.push(Kept {
+            id: id.clone(),
+            banner,
+            about,
+        });
+        self.tries = 0;
+        id
+    }
+
     fn may_open(&self, now: Instant) -> bool {
         self.links == 0
             && !self.kept.is_empty()
@@ -98,6 +116,7 @@ impl Attention {
         let inner = Mutex::new(Inner {
             kept: vec![],
             next: 1,
+            in_app: vec![],
             links: 0,
             resend: false,
             alone_since: clock.now(),
@@ -132,20 +151,33 @@ impl Attention {
         if let Some(about) = b.needs_owner.clone() {
             if !server.is_some_and(|s| s.quiet()) {
                 let mut i = self.inner();
-                let new = format!("{}-{}", self.run, i.next);
-                i.next += 1;
-                i.kept.push(Kept {
-                    id: new.clone(),
-                    banner: b.clone(),
-                    about,
-                });
-                i.tries = 0;
-                id = Some(new);
+                i.in_app.retain(|(_, a, _)| *a != about);
+                id = Some(i.keep(self.run, about, b.clone()));
             }
         }
         // Before it is attached nobody can be connected.
         if let Some(s) = server {
             s.send(&b, id.as_deref());
+        }
+    }
+
+    /// `b` needs the owner and only the app shows it. Kept if the app is gone
+    /// by now, or goes within [`UNSEEN`].
+    pub fn in_app(&self, b: Banner) {
+        let Some(about) = b.needs_owner.clone() else {
+            return;
+        };
+        if self.server.get().is_some_and(|s| s.quiet()) {
+            return;
+        }
+        let now = self.clock.now();
+        let mut i = self.inner();
+        i.in_app
+            .retain(|(at, a, _)| *a != about && now.saturating_duration_since(*at) <= UNSEEN);
+        if i.links == 0 {
+            i.keep(self.run, about, b);
+        } else {
+            i.in_app.push((now, about, b));
         }
     }
 
@@ -161,11 +193,20 @@ impl Attention {
     }
 
     pub fn link_down(&self) {
+        let quiet = self.server.get().is_some_and(|s| s.quiet());
         let now = self.clock.now();
         let mut i = self.inner();
         i.links = i.links.saturating_sub(1);
-        if i.links == 0 {
-            i.alone_since = now;
+        if i.links > 0 {
+            return;
+        }
+        i.alone_since = now;
+        for (at, about, b) in std::mem::take(&mut i.in_app) {
+            let unseen = now.saturating_duration_since(at) <= UNSEEN;
+            // One that is kept already says so.
+            if unseen && !quiet && !i.kept.iter().any(|k| k.about == about) {
+                i.keep(self.run, about, b);
+            }
         }
     }
 

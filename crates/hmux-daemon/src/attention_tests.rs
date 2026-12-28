@@ -307,3 +307,98 @@ fn nothing_opens_after_stop() {
     f.a.tick();
     assert_eq!((f.opens(), f.sent()), (0, vec![]));
 }
+
+/// An app that was there for long, and an ask `ms` before its link went.
+fn asked_before_the_drop(ms: u64, about: About) -> Fx {
+    let f = Fx::alone();
+    f.a.link_up();
+    f.pass(60);
+    f.a.in_app(raised("asks", Some(about)));
+    *f.clock.past.lock().unwrap() += Duration::from_millis(ms);
+    f.a.link_down();
+    f
+}
+
+/// What the next link is sent.
+fn left(f: &Fx) -> Vec<String> {
+    f.sent();
+    f.a.link_up();
+    f.a.tick();
+    f.titles()
+}
+
+#[test]
+fn an_ask_that_came_as_the_app_was_closing_is_kept() {
+    for about in [agent("a1"), ticket(4)] {
+        let f = asked_before_the_drop(4_000, about);
+        f.pass(19);
+        assert_eq!(f.opens(), 0);
+        f.pass(1);
+        assert_eq!(f.opens(), 1);
+        assert_eq!(left(&f), ["asks"]);
+    }
+}
+
+#[test]
+fn an_older_ask_was_seen() {
+    let f = asked_before_the_drop(6_000, agent("a1"));
+    f.pass(60);
+    assert_eq!(f.opens(), 0);
+    assert_eq!(left(&f), [""; 0]);
+}
+
+#[test]
+fn an_ask_answered_before_hmux_opens_is_dropped() {
+    let f = asked_before_the_drop(4_000, agent("a1"));
+    f.pass(10);
+    f.server.over.lock().unwrap().push(agent("a1"));
+    f.pass(60);
+    assert_eq!(f.opens(), 0);
+    assert_eq!(left(&f), [""; 0]);
+}
+
+#[test]
+fn an_ask_before_a_stop_is_not_kept() {
+    let f = Fx::alone();
+    f.a.link_up();
+    f.a.in_app(raised("asks", Some(agent("a1"))));
+    f.server.quiet.store(true, SeqCst);
+    f.a.link_down();
+    // Not even when hmux is opened again before the next tick.
+    f.server.quiet.store(false, SeqCst);
+    f.pass(60);
+    assert_eq!(f.opens(), 0);
+    assert_eq!(left(&f), [""; 0]);
+}
+
+#[test]
+fn an_ask_that_was_a_banner_too_is_not_raised_again() {
+    let f = Fx::alone();
+    f.a.link_up();
+    f.a.in_app(raised("toast", Some(agent("a1"))));
+    f.a.raised(raised("banner", Some(agent("a1"))));
+    let id = f.sent()[0].1.clone().unwrap();
+    f.a.shown(&id);
+    f.a.link_down();
+    f.pass(60);
+    assert_eq!(f.opens(), 0);
+    assert_eq!(left(&f), [""; 0]);
+}
+
+#[test]
+fn each_asker_gets_one_alert_when_the_last_link_goes() {
+    let f = Fx::alone();
+    f.a.link_up();
+    f.a.link_up();
+    f.a.in_app(raised("one", Some(agent("a1"))));
+    f.a.in_app(raised("one again", Some(agent("a1"))));
+    f.a.in_app(raised("two", Some(agent("a2"))));
+    // Not confirmed: kept anyway.
+    f.a.raised(raised("three", Some(agent("a3"))));
+    f.a.in_app(raised("three again", Some(agent("a3"))));
+    f.a.link_down();
+    f.a.link_down();
+    // Its alert was on its way as the link went.
+    f.a.in_app(raised("four", Some(agent("a4"))));
+    assert_eq!(left(&f), ["three", "one again", "two", "four"]);
+}
