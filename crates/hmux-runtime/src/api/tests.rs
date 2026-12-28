@@ -2092,3 +2092,195 @@ mod phone_alerts {
         assert!(dispatch(&h, "phone_test", json!({"phoneId": "nope"})).is_err());
     }
 }
+
+// ---- sim_open, the agents' tool ----
+
+/// `sim_host`, where agents may use simulators, and a Claude Code tab with its token.
+fn sim_agent(extra: &str) -> (TestHost, std::path::PathBuf, String, String) {
+    let (h, log) = sim_host(extra);
+    assert!(h.state.core.sim_probe.set(Box::new(|| true)).is_ok());
+    let (agent, token) = sim_caller(&h, hmux_core::store::AgentKind::Claude);
+    (h, log, agent, token)
+}
+
+fn sim_caller(h: &TestHost, kind: hmux_core::store::AgentKind) -> (String, String) {
+    let ws = hmux_core::ids::WorkspaceId(first_ws_id(h));
+    let id = {
+        let mut s = h.state.store.lock().unwrap();
+        s.add_agent(&ws, None, kind).unwrap().0
+    };
+    let any = std::path::Path::new("/x");
+    let dir = crate::tab_mcp::config_dir(&h.state.paths.data_dir);
+    let file = crate::tab_mcp::write_config(&dir, any, any, &id, false).unwrap();
+    let v: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let token = v["mcpServers"]["hmux"]["env"]["HMUX_MCP_TOKEN"].clone();
+    (id, token.as_str().unwrap().into())
+}
+
+/// What the agent reads, or the error's code and message.
+fn sim_open(
+    h: &TestHost,
+    agent: &str,
+    token: &str,
+    name: &str,
+) -> Result<String, (String, String)> {
+    let req = hmux_core::ipc::Request {
+        v: hmux_core::ipc::PROTOCOL_VERSION,
+        id: 7,
+        agent_id: agent.into(),
+        op: "tab.sim_open".into(),
+        args: json!({"token": token, "name": name}),
+        pane: None,
+        session_id: None,
+    };
+    let r = crate::sim_tools::handle(h, &req).expect("its op");
+    assert_eq!(r.id, 7);
+    match r.error {
+        None => Ok(r.data.unwrap()["text"].as_str().unwrap().into()),
+        Some(e) => Err((e.code, e.message)),
+    }
+}
+
+fn sim_ws(h: &TestHost) -> Value {
+    dispatch(h, "get_state", json!({})).unwrap()["workspaces"][0].clone()
+}
+
+fn sim_allow(h: &TestHost, udid: &str, name: &str) {
+    let choice =
+        json!({"allowed": [{"udid": udid, "name": name}], "first": null, "lastUsed": null});
+    let args = json!({"workspaceId": first_ws_id(h), "choice": choice});
+    dispatch(h, "set_simulator_choice", args).unwrap();
+}
+
+#[test]
+fn an_agent_opens_the_first_simulator_beside_its_tab() {
+    let (h, _, agent, token) = sim_agent("");
+    sim_allow(&h, SIM, "iPhone 17");
+    let text = sim_open(&h, &agent, &token, "").unwrap();
+    assert!(
+        text.starts_with("iPhone 17 (iOS 26.5) is open beside your tab."),
+        "{text}"
+    );
+    assert!(
+        text.contains(SIM) && text.contains("still starting"),
+        "{text}"
+    );
+    let w = sim_ws(&h);
+    assert_eq!(w["groups"][0]["tree"]["a"]["agentId"], agent);
+    assert_eq!(w["groups"][0]["tree"]["b"]["agentId"], w["sims"][0]["id"]);
+    sim_event_when(&h, |l| sim_in(l, SIM)["state"] == "on");
+}
+
+#[test]
+fn an_agent_names_a_simulator_by_name_label_or_id() {
+    for name in ["iphone 17", " iPhone 17 (iOS 26.5) ", SIM] {
+        let (h, _, agent, token) = sim_agent("");
+        sim_open(&h, &agent, &token, name).unwrap();
+        assert_eq!(sim_ws(&h)["sims"][0]["udid"], SIM, "{name}");
+    }
+}
+
+#[test]
+fn a_running_one_is_not_said_to_be_starting() {
+    let (h, _, agent, token) = sim_agent("");
+    let text = sim_open(&h, &agent, &token, "Work phone").unwrap();
+    assert!(!text.contains("starting"), "{text}");
+}
+
+#[test]
+fn two_with_one_name_are_told_apart() {
+    let (h, _, agent, token) = sim_agent(
+        r#"[ "$1" = list ] && { sed 's/"iPhone 16"/"iPhone 17"/' "$D/off.json"; exit; }"#,
+    );
+    let (code, msg) = sim_open(&h, &agent, &token, "iPhone 17").unwrap_err();
+    assert_eq!(code, "simulator");
+    assert!(
+        msg.contains("iPhone 17 (iOS 18.6)") && msg.contains("iPhone 17 (iOS 26.5)"),
+        "{msg}"
+    );
+    assert_eq!(sim_ws(&h)["sims"], json!([]));
+    sim_open(&h, &agent, &token, "iPhone 17 (iOS 18.6)").unwrap();
+}
+
+#[test]
+fn an_agent_only_gets_its_workspaces_simulators() {
+    let (h, log, agent, token) = sim_agent("");
+    sim_allow(&h, SIM, "iPhone 17");
+    for name in ["Work phone", SIM_ON] {
+        let (code, msg) = sim_open(&h, &agent, &token, name).unwrap_err();
+        assert_eq!(code, "simulator");
+        assert!(msg.contains("You can use: iPhone 17 (iOS 26.5)."), "{msg}");
+        assert!(!msg.contains("Work phone ("), "{msg}");
+    }
+    assert_eq!(sim_ws(&h)["sims"], json!([]));
+    assert!(!std::fs::read_to_string(log).unwrap().contains("boot"));
+}
+
+#[test]
+fn switched_off_means_the_next_call_is_refused() {
+    let (h, _, agent, token) = sim_agent("");
+    sim_open(&h, &agent, &token, "").unwrap();
+    for (show, agents) in [(true, false), (false, true)] {
+        let s = hmux_core::settings::Settings {
+            show_simulators: show,
+            agent_simulators: agents,
+            ..h.state.core.settings()
+        };
+        h.state.core.update_settings(s).unwrap();
+        let (code, _) = sim_open(&h, &agent, &token, "").unwrap_err();
+        assert_eq!(code, "off", "{show} {agents}");
+    }
+}
+
+#[test]
+fn no_probe_or_no_xcode_no_simulators() {
+    let (h, _) = sim_host("");
+    let (agent, token) = sim_caller(&h, hmux_core::store::AgentKind::Claude);
+    let refused = |h: &TestHost| sim_open(h, &agent, &token, "").unwrap_err().0;
+    assert_eq!(refused(&h), "unsupported");
+    assert!(h.state.core.sim_probe.set(Box::new(|| false)).is_ok());
+    assert_eq!(refused(&h), "unsupported");
+    assert_eq!(sim_ws(&h)["sims"], json!([]));
+}
+
+#[test]
+fn one_that_is_open_already_is_found_not_doubled() {
+    let (h, _, agent, token) = sim_agent("");
+    let args = json!({"workspaceId": first_ws_id(&h), "udid": SIM});
+    dispatch(&h, "open_simulator", args).unwrap();
+    let text = sim_open(&h, &agent, &token, "iPhone 17").unwrap();
+    assert!(
+        text.contains("is already open in this workspace."),
+        "{text}"
+    );
+    assert!(!text.contains("beside"), "{text}");
+    assert_eq!(sim_ws(&h)["sims"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_full_split_gives_it_a_tab_of_its_own() {
+    let (h, _, agent, token) = sim_agent("");
+    for name in ["iPhone 16", "iPad Pro", "Air"] {
+        let text = sim_open(&h, &agent, &token, name).unwrap();
+        assert!(text.contains("beside your tab"), "{text}");
+    }
+    let before = sim_ws(&h)["groups"].clone();
+    let text = sim_open(&h, &agent, &token, "iPhone 17").unwrap();
+    assert!(text.contains("is open in a tab of its own."), "{text}");
+    assert_eq!(sim_ws(&h)["groups"], before);
+}
+
+#[test]
+fn only_leads_of_claude_tabs_may_call_it() {
+    let (h, _, agent, _) = sim_agent("");
+    assert_eq!(
+        sim_open(&h, &agent, "nope", "").unwrap_err().0,
+        "unauthorized"
+    );
+    let (shell, token) = sim_caller(&h, hmux_core::store::AgentKind::Shell);
+    assert_eq!(
+        sim_open(&h, &shell, &token, "").unwrap_err().0,
+        "unsupported"
+    );
+    assert_eq!(sim_ws(&h)["sims"], json!([]));
+}

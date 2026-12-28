@@ -454,7 +454,7 @@ impl AcpRuntime {
             .flatten()
     }
 
-    pub(super) fn token_ok(&self, lead: &str, token: &str) -> bool {
+    pub(crate) fn token_ok(&self, lead: &str, token: &str) -> bool {
         !token.is_empty()
             && lock(&self.0.subs.tokens)
                 .get(lead)
@@ -547,6 +547,15 @@ impl AcpRuntime {
             (Some(_), true) => Some(CallerRole::Teammate),
             (Some(_), false) => None,
         }
+    }
+
+    /// A Claude chat that leads its tab, and is no ticket's planner or reviewer.
+    pub(crate) fn may_use_simulators(&self, agent_id: &str) -> bool {
+        self.is_claude(agent_id)
+            && self.caller_role(agent_id) == Some(CallerRole::Lead)
+            && !self
+                .ticket_tools()
+                .is_some_and(|t| t.is_planner_agent(agent_id) || t.is_reviewer_agent(agent_id))
     }
 
     fn is_teammate(&self, agent_id: &str) -> bool {

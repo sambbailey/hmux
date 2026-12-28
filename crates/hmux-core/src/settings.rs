@@ -251,6 +251,9 @@ pub struct Settings {
     /// iOS simulators as tabs. Off: no way to open one, and theirs are hidden.
     #[serde(skip_serializing_if = "is_true")]
     pub show_simulators: bool,
+    /// Claude may open them too (its `sim_open` tool). Needs `show_simulators`.
+    #[serde(skip_serializing_if = "is_true")]
+    pub agent_simulators: bool,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -293,6 +296,7 @@ impl Default for Settings {
             theme_light: DEFAULT_THEME_LIGHT.into(),
             agent_tabs: "top".into(),
             show_simulators: true,
+            agent_simulators: true,
         }
     }
 }
@@ -1181,10 +1185,26 @@ mod tests {
             theme_light: "latte".into(),
             agent_tabs: "side".into(),
             show_simulators: false,
+            agent_simulators: false,
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);
         assert!(!dir.path().join("sub").join("settings.json.tmp").exists());
+    }
+
+    #[test]
+    fn agents_use_simulators_unless_switched_off() {
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.agent_simulators);
+        let on = serde_json::to_value(&s).unwrap();
+        assert!(on.get("agentSimulators").is_none(), "{on}");
+        let off = Settings {
+            agent_simulators: false,
+            ..s
+        };
+        let v = serde_json::to_value(&off).unwrap();
+        assert_eq!(v["agentSimulators"], false);
+        assert_eq!(serde_json::from_value::<Settings>(v).unwrap(), off);
     }
 
     #[test]

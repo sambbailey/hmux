@@ -10854,6 +10854,27 @@ fn a_teammate_and_a_reviewer_are_refused_suggest_rule() {
     assert!(about.dto().suggestions.is_empty());
 }
 
+#[test]
+fn claude_leads_and_ticket_agents_may_use_simulators() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    assert!(f.rt.may_use_simulators(&f.id), "no ticket engine yet");
+    let tools = ticket_tools_for(&f, &[&f.id]);
+    assert!(f.rt.may_use_simulators(&f.id), "a ticket's agent");
+    let tm = spawn_tm(&f, "alpha");
+    assert!(!f.rt.may_use_simulators(&tm.id), "a teammate");
+    let sub = f.rt.spawn_subagent(&f.id, None, "go", None).unwrap();
+    assert!(!f.rt.may_use_simulators(&sub.id), "a subagent");
+    lock(&tools.planners).push(f.id.clone());
+    assert!(!f.rt.may_use_simulators(&f.id), "a planner");
+    lock(&tools.planners).clear();
+    lock(&tools.reviewers).push(f.id.clone());
+    assert!(!f.rt.may_use_simulators(&f.id), "a reviewer");
+    assert!(!f.rt.may_use_simulators("anope"));
+    let c = fx_codex(Script::default());
+    assert!(!c.rt.may_use_simulators(&c.id), "a Codex chat");
+}
+
 // ---- open cards from afar, and the one list of questions ----
 
 use crate::api::questions::{answer as answer_open, list as list_open, Ask, Reply};

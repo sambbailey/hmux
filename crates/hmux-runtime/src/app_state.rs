@@ -136,6 +136,9 @@ pub struct CoreState {
     /// Rules about the user (see `about_you`). Unset: this machine does not
     /// have the feature (the remote daemon never sets it).
     pub about_you: std::sync::OnceLock<crate::about_you::AboutYou>,
+    /// Whether this machine can have simulators now. Unset: agents never get
+    /// them (a remote server never sets it).
+    pub sim_probe: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
     /// Context window per model ([`hmux_core::models::window_key`]), as
     /// terminal Claude tabs' statuslines report it: the account's real
     /// window, which the ACP adapter may not know (runtime only).
@@ -180,6 +183,7 @@ impl CoreState {
             is_ticket_tab: Mutex::new(None),
             system_dark: std::sync::atomic::AtomicBool::new(true),
             about_you: std::sync::OnceLock::new(),
+            sim_probe: std::sync::OnceLock::new(),
             context_windows: Mutex::new(Default::default()),
             recovery: Mutex::new(Default::default()),
             recovery_tick: Mutex::new(()),
@@ -217,6 +221,17 @@ impl CoreState {
                 args.to_string()
             }
         }
+    }
+
+    /// This is the owner's own Mac, with Xcode.
+    pub fn has_simulators(&self) -> bool {
+        self.sim_probe.get().is_some_and(|can| can())
+    }
+
+    /// Agents that lead a tab may open simulators here.
+    pub fn agents_get_simulators(&self) -> bool {
+        let s = self.settings();
+        s.show_simulators && s.agent_simulators && self.has_simulators()
     }
 
     /// This machine has About you and learning is on.

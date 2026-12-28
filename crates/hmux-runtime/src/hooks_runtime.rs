@@ -911,6 +911,9 @@ pub fn start<H: Host>(app: H, server: HookServer) -> anyhow::Result<()> {
             if let Some(resp) = request_app.qa_request(&req) {
                 return resp;
             }
+            if let Some(resp) = crate::sim_tools::handle(&request_app, &req) {
+                return resp;
+            }
             // A terminal Claude Code tab's board tools (`hmux-hook mcp`, role `tab`).
             let caller = |id: &str| {
                 lock(&state.store)
