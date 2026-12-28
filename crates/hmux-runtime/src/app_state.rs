@@ -175,7 +175,7 @@ impl CoreState {
             recovery: Mutex::new(Default::default()),
             recovery_tick: Mutex::new(()),
             local_server: false,
-            stopped: Mutex::new(crate::stop_all::load(&paths.data_dir)),
+            stopped: Mutex::new(None),
             stopping: Mutex::new(()),
             paths,
         }
@@ -342,9 +342,13 @@ impl CoreState {
         self
     }
 
-    /// Whether this is this Mac's own server.
+    /// Whether this is this Mac's own server. Only that one can be opened again
+    /// after a stop, so any other ignores the mark of one.
     pub fn with_local_server(mut self, local: bool) -> CoreState {
         self.local_server = local;
+        if local {
+            self.stopped = Mutex::new(crate::stop_all::load(&self.paths.data_dir));
+        }
         self
     }
 

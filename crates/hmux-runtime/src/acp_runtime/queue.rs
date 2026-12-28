@@ -211,6 +211,10 @@ impl AcpRuntime {
     pub fn send_now(&self, agent_id: &str, id: u64) -> Result<(), AcpError> {
         let busy = {
             let mut tabs = self.tabs();
+            // Before the message is taken out of the queue: it would be lost.
+            if self.0.core.quiet() {
+                return Err(AcpError::Stopped);
+            }
             let tab = tabs.get_mut(agent_id).ok_or(AcpError::NotQueued)?;
             if let Some(at) = tab.waiting.iter().position(|(_, q)| q.id == id) {
                 // Claude Code already holds it for its next step: take it back, first in
@@ -231,6 +235,8 @@ impl AcpRuntime {
                 .iter()
                 .position(|q| q.id == id)
                 .ok_or(AcpError::NotQueued)?;
+            // The owner's click starts an agent stopped with all others.
+            self.0.core.release_agent(agent_id);
             let q = tab.queue.remove(at).expect("found above");
             tab.hold_queue = false;
             if tab.editing == Some(id) {

@@ -138,6 +138,8 @@ impl TicketEngine {
                         self.remove_worktree(project, r, delete_branch);
                     }
                 }
+                // The stop of everything ended its review.
+                Effect::Notify(TicketState::Review) if self.host().quiet() => {}
                 Effect::Notify(state) => {
                     let agent = run.map(|r| r.agent_id.as_str());
                     self.host().notify(project, ticket, agent, state)

@@ -16,11 +16,12 @@ use super::config::BoardConfig;
 use super::confirm::ConfirmRequest;
 use super::{Ticket, TicketState};
 use crate::acp_runtime::subagents::StartPicks;
-use crate::acp_runtime::{AcpRuntime, AcpTabState};
+use crate::acp_runtime::{AcpError, AcpRuntime, AcpTabState};
 use crate::app_state::{lock, now_ms, AppState};
 use crate::eventlog;
 use crate::hooks_runtime::{refresh_app_active, AgentToastEvent, AppSink, EventSink};
 use crate::notify::{Banner, TicketRef};
+use crate::stop_all::Stopped;
 
 pub trait TicketHost: Send + Sync {
     /// The project's folder; `None` when it is gone or the owner has not
@@ -89,7 +90,8 @@ pub trait TicketHost: Send + Sync {
     fn quiet(&self) -> bool {
         false
     }
-    /// When everything was stopped, while the project's tickets wait for the owner.
+    /// When everything was stopped, while the project's tickets from before that
+    /// wait for the owner.
     fn holds_project(&self, _project: &str) -> Option<u64> {
         None
     }
@@ -321,12 +323,15 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 .agent(&AgentId(agent_id.to_string()))
                 .map(|a| a.workspace_id.0.clone());
             if project.is_some_and(|p| core.holds_project(&p).is_some()) {
-                return Err(anyhow!(crate::stop_all::STOPPED));
+                return Err(Stopped.into());
             }
         }
         self.rt()?
             .prompt_with_files(agent_id, text, files)
-            .map_err(|e| anyhow!("{e}"))
+            .map_err(|e| match e {
+                AcpError::Stopped => Stopped.into(),
+                e => anyhow!("{e}"),
+            })
     }
 
     fn agent_busy(&self, agent_id: &str) -> bool {

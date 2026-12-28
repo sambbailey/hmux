@@ -18,7 +18,7 @@ use crate::acp_runtime::{app::AppAcpSink, AcpRuntime, Launcher, Spawned};
 use crate::app_state::{now_ms, AppState};
 use crate::notify::{Banner, Notifier};
 use crate::tickets::engine::TicketEngine;
-use crate::tickets::machine::{block_kind, BLOCK_STOPPED};
+use crate::tickets::machine::{block_kind, Input, BLOCK_STOPPED};
 use crate::tickets::trigger::{Schedule, TriggerInput};
 use crate::tickets::{config, CreatedBy, NewTicket, Ticket, TicketKind, TicketState};
 use crate::{api, boot, tmux_recovery};
@@ -288,6 +288,25 @@ impl TestHost {
         let store = lock(&self.state.store);
         store.agent(&AgentId(id.into())).unwrap().status
     }
+    /// Alerts so far (toast, banner or notification center: each sends this).
+    fn alerts(&self) -> usize {
+        let all = lock(&self.events);
+        all.iter().filter(|e| *e == "agent-toast").count()
+    }
+    fn agent_of(&self, ticket: u32) -> String {
+        let run = self.eng().with_db(|db| db.active_run(self.ws(), ticket));
+        run.unwrap().unwrap().agent_id
+    }
+    /// Put a ticket in a state its agent's work would lead to.
+    fn edit(&self, ticket: u32, f: impl FnOnce(&mut Ticket)) {
+        let done = self.eng().with_db(|db| {
+            db.transition(self.ws(), ticket, |t| {
+                f(t);
+                Ok(vec![])
+            })
+        });
+        done.unwrap();
+    }
     fn owe(&self, lead: &str, wake: &str) {
         let mut store = lock(&self.state.store);
         let a = store.agent_mut(&AgentId(lead.into())).unwrap();
@@ -455,13 +474,7 @@ fn a_ticket_in_progress_is_blocked_as_stopped_by_the_owner() {
         h.at_work(working);
         h.at_work(checked);
         // Its checks run: the agent's stop alone would leave it in progress.
-        let checks = h.eng().with_db(|db| {
-            db.transition(h.ws(), checked, |t| {
-                t.sub_status = Some("running checks".into());
-                Ok(vec![])
-            })
-        });
-        checks.unwrap();
+        h.edit(checked, |t| t.sub_status = Some("running checks".into()));
         h.call("stop_all").unwrap();
         h.stopped_by_owner(working);
         h.stopped_by_owner(checked);
@@ -510,8 +523,7 @@ fn queued_tickets_wait_until_the_owner_starts_one() {
         TicketState::Backlog,
         "no slot is free"
     );
-    let run = h.eng().with_db(|db| db.active_run(h.ws(), second));
-    let agent = run.unwrap().unwrap().agent_id;
+    let agent = h.agent_of(second);
     api::dispatch(&h, "stop_agent", json!({"agentId": agent})).unwrap();
     h.at_work(third);
 }
@@ -637,8 +649,187 @@ fn the_mark_goes_once_nothing_is_held() {
 }
 
 #[test]
+fn a_blocked_ticket_stays_blocked_while_stopped() {
+    let h = start(&world(json!({"max_concurrent": 3})));
+    let (stopped, asking, review) = (h.add("one"), h.add("two"), h.add("three"));
+    for id in [stopped, asking, review] {
+        h.at_work(id);
+    }
+    h.edit(asking, |t| {
+        t.state = TicketState::Blocked;
+        t.blocked_reason = Some("ask: Which colour?".into());
+    });
+    h.edit(review, |t| t.state = TicketState::Review);
+    h.call("stop_all").unwrap();
+    let on = |id: u32, more: Value| {
+        let mut args = json!({"workspaceId": h.ws(), "id": id});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        args
+    };
+    let tab = |id: u32| json!({"agentId": h.agent_of(id), "text": "blue"});
+    for (method, args) in [
+        ("acp_prompt", tab(stopped)),
+        ("acp_prompt", tab(asking)),
+        ("ticket_answer", on(asking, json!({"text": "blue"}))),
+        ("ticket_resume", on(stopped, json!({}))),
+        ("ticket_send_back", on(review, json!({"notes": "more"}))),
+    ] {
+        let e = api::dispatch(&h, method, args).unwrap_err();
+        assert_eq!(e.message, "hmux is stopped", "{method}");
+    }
+    let unchanged = || {
+        h.stopped_by_owner(stopped);
+        let t = h.ticket(asking);
+        assert_eq!(t.state, TicketState::Blocked);
+        assert_eq!(t.blocked_reason.as_deref(), Some("ask: Which colour?"));
+        assert_eq!(h.ticket(review).state, TicketState::Review);
+    };
+    unchanged();
+    h.call("reopened").unwrap();
+    settle();
+    unchanged();
+
+    api::dispatch(&h, "acp_prompt", tab(asking)).unwrap();
+    assert_eq!(h.ticket(asking).state, TicketState::InProgress);
+    wait_for("the answer", || h.prompts_with("blue") == 1);
+}
+
+#[test]
+fn send_now_on_a_held_chat_sends_the_message() {
+    let h = start(&world(json!({})));
+    let chat = h.chat();
+    h.say(&chat, "wait");
+    wait_for("the chat's turn", || h.prompts_with("wait") == 1);
+    h.say(&chat, "written before");
+    h.call("stop_all").unwrap();
+    let queue = h.rt().queue(&chat);
+    assert_eq!(queue.len(), 1);
+    let send_now = || {
+        let args = json!({"agentId": chat, "id": queue[0].id});
+        api::dispatch(&h, "acp_send_now", args)
+    };
+    assert_eq!(send_now().unwrap_err().message, "hmux is stopped");
+
+    h.call("reopened").unwrap();
+    api::dispatch(&h, "acp_resume", json!({"agentId": chat})).unwrap();
+    settle();
+    assert_eq!(
+        h.prompts_with("written before"),
+        0,
+        "it waits for the owner"
+    );
+    assert_eq!(h.rt().queue(&chat).len(), 1);
+    send_now().unwrap();
+    wait_for("the message", || h.prompts_with("written before") == 1);
+    assert!(!h.state.holds_agent(&chat));
+}
+
+#[test]
+fn a_stop_alerts_about_nothing() {
+    let w = world(json!({"max_concurrent": 4}));
+    let h = start(&w);
+    let (working, checked, reviewed) = (h.add("one"), h.add("two"), h.add("three"));
+    for id in [working, checked, reviewed] {
+        h.at_work(id);
+    }
+    h.edit(checked, |t| t.sub_status = Some("running checks".into()));
+    let reviewer = h.chat();
+    h.say(&reviewer, "wait");
+    h.edit(reviewed, |t| {
+        t.state = TicketState::Review;
+        t.sub_status = Some("reviewing".into());
+    });
+    let set = h
+        .eng()
+        .with_db(|db| db.set_review_agent(h.ws(), reviewed, Some(&reviewer)));
+    set.unwrap();
+    // One whose agent is not there yet when everything stops.
+    let slow = json!({"max_concurrent": 4, "setup_command": "sleep 1"});
+    let saved = h
+        .eng()
+        .with_db(|db| config::save_override(db, Some(h.ws()), &slow));
+    saved.unwrap();
+    let starting = h.add("four");
+    let before = h.alerts();
+
+    h.call("stop_all").unwrap();
+    settle();
+    h.eng().idle();
+    for id in [working, checked, starting] {
+        h.stopped_by_owner(id);
+    }
+    assert_eq!(h.ticket(reviewed).state, TicketState::Review);
+    assert_eq!(h.alerts(), before);
+    // Nor when the next server finds them.
+    h.killed();
+    let h = start(&w);
+    h.call("reopened").unwrap();
+    settle();
+    assert_eq!(h.alerts(), 0);
+}
+
+#[test]
+fn a_ticket_made_after_the_stop_starts_while_the_old_ones_wait() {
+    let h = start(&world(json!({"max_concurrent": 2})));
+    let (first, second) = (h.add("one"), h.add("two"));
+    h.at_work(first);
+    h.at_work(second);
+    let old = h.add("three");
+    h.call("stop_all").unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    let while_stopped = h.add("four");
+    settle();
+    assert_eq!(h.ticket(while_stopped).state, TicketState::Backlog);
+
+    h.call("reopened").unwrap();
+    h.at_work(while_stopped);
+    let after = h.add("five");
+    h.at_work(after);
+    settle();
+    assert_eq!(h.ticket(old).state, TicketState::Backlog);
+    assert!(h.state.holds_project(h.ws()).is_some());
+}
+
+#[test]
+fn a_refused_move_does_not_release_the_project() {
+    let h = start(&world(json!({})));
+    let id = h.add("one");
+    h.at_work(id);
+    h.call("stop_all").unwrap();
+    h.call("reopened").unwrap();
+    let to = Input::ManualMove {
+        to: TicketState::InProgress,
+    };
+    assert!(h.eng().input(h.ws(), id, to).is_err());
+    assert!(h.state.holds_project(h.ws()).is_some());
+}
+
+/// A look of the session watch that began before the stop would note a stopped
+/// agent as running.
+#[test]
+fn a_stop_waits_for_a_look_in_progress() {
+    let h = start(&world(json!({})));
+    let shell = h.terminal(AgentKind::Shell);
+    let look = lock(&h.state.recovery_tick);
+    std::thread::scope(|s| {
+        let stop = s.spawn(|| h.call("stop_all"));
+        wait_for("the mark", || h.mark_file().exists());
+        std::thread::sleep(Duration::from_millis(500));
+        let up = h.world.tmux.list_sessions().unwrap().len();
+        drop(look);
+        stop.join().unwrap().unwrap();
+        assert_eq!(up, 1, "stopped during the look");
+    });
+    assert_eq!(h.status(&shell), Status::Stopped);
+}
+
+#[test]
 fn only_a_local_server_can_be_stopped() {
     let w = world(json!({}));
+    // From a server that was: this one could never be opened again.
+    write_half_way(&w);
     let paths = Paths::at(&w.dir.path().join("data"));
     let store = Store::load(&paths.store).unwrap();
     let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
@@ -654,5 +845,6 @@ fn only_a_local_server_can_be_stopped() {
     for method in ["stop_all", "reopened"] {
         assert_eq!(h.call(method).unwrap_err().code, "failed");
     }
-    assert!(!h.mark_file().exists());
+    assert!(!h.state.quiet() && h.state.holds_project(h.ws()).is_none());
+    h.terminal(AgentKind::Shell);
 }

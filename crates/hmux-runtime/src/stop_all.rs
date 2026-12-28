@@ -22,7 +22,17 @@ use crate::host::Host;
 use crate::{eventlog, tmux_recovery};
 
 /// What a refused start answers.
-pub const STOPPED: &str = "hmux is stopped";
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("hmux is stopped")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
 const NOT_LOCAL: &str = "only this Mac's own hmux server can do this";
 
 /// Everything was stopped at `at_ms`. Once `reopened`, `agents` and `projects`
@@ -99,7 +109,9 @@ impl CoreState {
 
     /// An error while [`CoreState::quiet`].
     pub(crate) fn may_start(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.quiet(), STOPPED);
+        if self.quiet() {
+            return Err(Stopped.into());
+        }
         Ok(())
     }
 
@@ -111,8 +123,8 @@ impl CoreState {
             .is_some_and(|m| !m.reopened || m.agents.contains(id))
     }
 
-    /// When everything was stopped, while the project's tickets still wait for
-    /// the owner to start or resume one.
+    /// When everything was stopped, while the project's tickets from before that
+    /// still wait for the owner to start or resume one.
     pub fn holds_project(&self, id: &str) -> Option<u64> {
         lock(&self.stopped)
             .as_ref()
@@ -163,6 +175,9 @@ pub fn stop_all<H: Host>(host: &H) -> Result<StopReport, String> {
         core.put_mark(&mut cur, mark)?;
     }
     eventlog::log("stopping every agent: asked by the owner");
+    // A look of the session watch from before the mark would note a stopped agent as
+    // running. Under this lock it only ever tries for `stopping`: no deadlock.
+    drop(lock(&core.recovery_tick));
     Ok(stop_everything(host))
 }
 
@@ -173,7 +188,7 @@ pub fn reopened<H: Host>(host: &H) -> Result<(), String> {
     if !core.local_server {
         return Err(NOT_LOCAL.into());
     }
-    {
+    let projects = {
         let _one = lock(&core.stopping);
         let (agents, projects) = everything(&lock(&core.store));
         let mut cur = lock(&core.stopped);
@@ -185,10 +200,13 @@ pub fn reopened<H: Host>(host: &H) -> Result<(), String> {
         m.agents.retain(|a| agents.contains(a));
         m.projects.retain(|p| projects.contains(p));
         core.put_mark(&mut cur, m)?;
-    }
+        projects
+    };
     eventlog::log("hmux opened again after a stop");
     if let Some(e) = host.ticket_engine() {
         e.trigger_tick();
+        // What was made while stopped is not held.
+        projects.iter().for_each(|p| e.schedule(p));
     }
     Ok(())
 }
@@ -215,9 +233,8 @@ pub(crate) fn keep_stopped<H: Host>(host: &H) {
     if !state.core.quiet() {
         return;
     }
-    let up = !running(&lock(&state.store)).is_empty()
-        || state.tmux.list_sessions().is_ok_and(|l| !l.is_empty());
-    if up {
+    let left = running(&lock(&state.store));
+    if !left.is_empty() || state.tmux.list_sessions().is_ok_and(|l| !l.is_empty()) {
         stop_everything(host);
     }
 }
@@ -258,6 +275,10 @@ fn stop_everything<H: Host>(host: &H) -> StopReport {
         }
     }
     report.stopped = running(&lock(&core.store)).len();
+    // Before the agents: the end of theirs is then no news, and nobody is alerted.
+    if let Some(e) = host.ticket_engine() {
+        e.block_all_stopped();
+    }
     // Subagents first: their ends are then no news to a stopped lead.
     let mut order = tmux_recovery::revival_order(&lock(&core.store));
     order.reverse();
@@ -273,6 +294,7 @@ fn stop_everything<H: Host>(host: &H) -> StopReport {
             }
         }
     }
+    // One that was going back to work as everything stopped.
     if let Some(e) = host.ticket_engine() {
         e.block_all_stopped();
     }

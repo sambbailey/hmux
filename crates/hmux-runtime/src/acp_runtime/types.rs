@@ -122,7 +122,7 @@ impl std::fmt::Display for AcpError {
             AcpError::ModelUnavailable(m) => {
                 write!(f, "the model {m} is not available for this tab")
             }
-            AcpError::Stopped => write!(f, "{}", crate::stop_all::STOPPED),
+            AcpError::Stopped => write!(f, "{}", crate::stop_all::Stopped),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }
