@@ -51,7 +51,22 @@ describe('BurnerPopup', () => {
     expect(open()).toBeNull();
   });
 
-  it('opens on focus and on click, without the click reaching the tab', () => {
+  it('a mouse click selects the tab and puts the list away', () => {
+    const { a, at, open, f } = setup();
+    const click = () => a.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    at('pointerenter');
+    click();
+    vi.advanceTimersByTime(1_000);
+    expect(open()).toBeNull();
+    at('pointerenter');
+    vi.advanceTimersByTime(120);
+    expect(open()).toBe('l');
+    click();
+    expect(open()).toBeNull();
+    expect(f.componentInstance.tabClicks).toBe(2);
+  });
+
+  it('opens on focus and on Enter, without the key reaching the tab', () => {
     const { a, open, f, p } = setup();
     a.dispatchEvent(new Event('focusin'));
     expect(open()).toBe('l');
