@@ -243,6 +243,14 @@ pub fn resolve_bin() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+/// What one look at a session's process finds (see [`Tmux::exit_status`]).
+enum Exit {
+    None,
+    /// Dead, its status not collected yet.
+    Uncollected,
+    Ended(i32, u64),
+}
+
 impl Tmux {
     pub fn new(socket_name: &str, conf: PathBuf) -> anyhow::Result<Tmux> {
         let bin = resolve_bin().ok_or_else(|| anyhow!(NOT_FOUND))?;
@@ -518,6 +526,67 @@ impl Tmux {
             }
         }
         Ok(live)
+    }
+
+    /// How the session's process ended: its exit code (128 + the number of the
+    /// signal that ended it) and when (Unix seconds). None while it runs, or
+    /// when the session is gone.
+    pub fn exit_status(&self, session: &str) -> anyhow::Result<Option<(i32, u64)>> {
+        // The output can close a moment before tmux collects the status.
+        for _ in 0..5 {
+            match self.look_exit_status(session)? {
+                Exit::Uncollected => std::thread::sleep(Duration::from_millis(20)),
+                Exit::Ended(code, at) => return Ok(Some((code, at))),
+                Exit::None => break,
+            }
+        }
+        Ok(None)
+    }
+
+    fn look_exit_status(&self, session: &str) -> anyhow::Result<Exit> {
+        let target = format!("={session}:");
+        let out = self.run(&[
+            "list-panes",
+            "-t",
+            &target,
+            "-F",
+            "#{pane_dead}|#{pane_dead_status}|#{pane_dead_signal}|#{pane_dead_time}",
+        ])?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            if is_no_session(&err) || err.contains("can't find") {
+                return Ok(Exit::None);
+            }
+            bail!("tmux list-panes failed: {}", err.trim());
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let f: Vec<&str> = text.lines().next().unwrap_or("").split('|').collect();
+        let [dead, status, signal, at] = f[..] else {
+            return Ok(Exit::None);
+        };
+        if dead != "1" {
+            return Ok(Exit::None);
+        }
+        let code = match (status.parse(), signal.parse::<i32>()) {
+            (Ok(c), _) => c,
+            (_, Ok(s)) => 128 + s,
+            _ => return Ok(Exit::Uncollected),
+        };
+        Ok(Exit::Ended(code, at.parse().unwrap_or(0)))
+    }
+
+    /// Leave out tmux's "Pane is dead" line when the session's process ends.
+    pub fn hide_dead_line(&self, session: &str) -> anyhow::Result<()> {
+        let target = format!("={session}:");
+        self.raw(&[
+            "set-option",
+            "-w",
+            "-t",
+            &target,
+            "remain-on-exit-format",
+            "",
+        ])?;
+        Ok(())
     }
 
     /// Exactly the last `tail` lines of the session's pane (scrollback

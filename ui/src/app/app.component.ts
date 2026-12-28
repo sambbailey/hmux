@@ -35,7 +35,7 @@ import { GroupViewComponent } from './group-view.component';
 import { GroupGlyphComponent } from './group-glyph.component';
 import { groupOf, leaves, neighbour, removeFromGroups, setRatio } from './group-layout';
 import { DragTarget, TabDrag } from './tab-drag';
-import { agentStatusLabel, claudeLike, limitWaitMs, statusLabel } from './status';
+import { claudeLike, commandState, limitWaitMs, statusLabel, tabStatusLabel } from './status';
 import { formatWhen } from './usage';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
@@ -630,7 +630,7 @@ export class AppComponent implements OnInit, OnDestroy {
     void this.remotes.init();
     void this.claudeModels.refresh();
     const subs = await Promise.all([
-      this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive)),
+      this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive, e.runEnd)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
       this.api.onPaneRestarted((e) => this.remountPane(e.agentId)),
       this.api.onAgentToast((e) => this.onAgentToast(e)),
@@ -802,14 +802,14 @@ export class AppComponent implements OnInit, OnDestroy {
     return claudeLike(agent);
   }
 
-  /** Shells have no needs-you/done states: they show a dot only when stopped. */
-  showDot(agent: AgentDto): boolean {
-    return this.isClaude(agent) || agent.status === 'stopped';
+  /** Status in words: Claude agents their status, command tabs how the command stands, shells "Terminal" (or Stopped). */
+  statusText(agent: AgentDto): string {
+    return tabStatusLabel(agent);
   }
 
-  /** Status in words: Claude agents their status, shells "Terminal" (or Stopped). */
-  statusText(agent: AgentDto): string {
-    return this.showDot(agent) ? agentStatusLabel(agent) : 'Terminal';
+  /** A command tab whose command has ended: its ⟳ stays in view. */
+  protected commandEnded(a: AgentDto): boolean {
+    return !!a.runName && a.status === 'stopped';
   }
 
   /** When the usage limit a waiting tab waits for lifts ("16:10"), or null. */
@@ -886,14 +886,17 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** ⌘K Commands row: run it in a Terminal tab named after it, or go to its open tab. */
+  /** ⌘K Commands row: run it in a Terminal tab named after it, or go to its open tab (a finished one runs again there). */
   async runCommand(name: string): Promise<void> {
     const ws = this.workspace();
     if (!ws) return;
     try {
       const r = await this.api.runCommand(ws.id, name);
       if (r.created) this.addAndSelect(ws.id, r.agent);
-      else this.focusAgent(r.agent.id);
+      else {
+        if (r.restarted) this.remountPane(r.agent.id);
+        this.focusAgent(r.agent.id);
+      }
     } catch (e) {
       this.error.set(`Could not run ${name}: ${errText(e)}`);
     }
@@ -973,7 +976,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const i = tabs.findIndex((a) => a.id === h.id);
     const a = tabs[i];
     if (!a) return null;
-    return { tab: h.tab, name: a.name, state: this.statusText(a), stopped: a.status === 'stopped', hint: this.tabHints(a, i).join(' · ') };
+    return { tab: h.tab, name: a.name, state: this.statusText(a), stopped: a.status === 'stopped' && commandState(a) !== 'done', hint: this.tabHints(a, i).join(' · ') };
   });
 
   /** Tab ×: same as the menu's Remove (confirm first). */

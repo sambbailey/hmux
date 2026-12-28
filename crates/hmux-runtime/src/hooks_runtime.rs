@@ -105,6 +105,9 @@ pub struct AgentStatusEvent {
     pub agent_id: String,
     pub status: Status,
     pub claude_active: bool,
+    /// How the tab's saved command ended, once it has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_end: Option<hmux_core::store::RunEnd>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -215,10 +218,14 @@ impl<H: Host> EventSink for AppSink<H> {
     }
 
     fn agent_status(&mut self, agent_id: &str, status: Status, claude_active: bool) {
+        let run_end = lock(&self.0.state().store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.run.as_ref()?.ended);
         let ev = AgentStatusEvent {
             agent_id: agent_id.to_string(),
             status,
             claude_active,
+            run_end,
         };
         self.emit("agent-status", ev);
     }

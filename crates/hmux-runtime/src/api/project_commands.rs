@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::WorkspaceIdArgs;
 use crate::app_state::lock;
-use crate::dto::AgentDto;
+use crate::dto::{restart_agent_for, AgentDto};
+use crate::hooks_runtime::AppSink;
 use crate::host::Host;
 use crate::project_commands::{self as pc, Loaded};
 
@@ -36,19 +37,30 @@ pub struct RunCommandArgs {
 #[serde(rename_all = "camelCase")]
 pub struct RunCommandDto {
     pub agent: AgentDto,
-    /// False when the command's tab was already open (nothing started).
+    /// False when the command's tab was already open.
     pub created: bool,
+    /// That open tab's command had finished and runs again.
+    pub restarted: bool,
 }
 
-/// Run the command in a Terminal tab named after it, or return its open tab.
+/// Run the command in a Terminal tab named after it. Its open tab is reused: a
+/// finished command runs again there, a running one is left alone.
 pub fn run_command<H: Host>(host: &H, a: RunCommandArgs) -> Result<RunCommandDto, String> {
     let state = host.state();
     let (id, created) = state
         .run_project_command(&WorkspaceId(a.workspace_id), &a.name)
         .map_err(msg)?;
+    let restarted = !created && state.refresh_ended_command(&id).map_err(msg)?;
+    if restarted {
+        restart_agent_for(state, &id.0, &mut AppSink(host.clone())).map_err(msg)?;
+    }
     let store = lock(&state.store);
     let agent = AgentDto::from(store.agent(&id).ok_or("the command's tab is gone")?);
-    Ok(RunCommandDto { agent, created })
+    Ok(RunCommandDto {
+        agent,
+        created,
+        restarted,
+    })
 }
 
 #[derive(Debug, Deserialize)]

@@ -2,7 +2,8 @@ import { Component, computed, effect, inject, input, output, untracked, viewChil
 import { AgentDto, SubagentDto } from './api.service';
 import { BgTasks } from './bg-tasks';
 import { isVoiceEligible } from './voice';
-import { agentStatusLabel, claudeLike, limitWaitMs } from './status';
+import { claudeLike, commandState, limitWaitMs, tabStatusLabel } from './status';
+import { CommandEndComponent } from './command-end.component';
 import { HeatService } from './heat.service';
 import { formatWhen } from './usage';
 import { showsModel } from './model';
@@ -38,6 +39,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
     EffortPickerComponent,
     CtxMeterComponent,
     PaneMenuComponent,
+    CommandEndComponent,
   ],
   host: {
     '[class.focused]': 'focused()',
@@ -46,7 +48,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
   },
   template: `
     <div class="status-line">
-      <span class="st" [attr.data-status]="dot() ? agent().status : 'shell'">{{ statusText() }}</span>
+      <span class="st" [attr.data-status]="statusTone()">{{ statusText() }}</span>
       @if (limitResets(); as t) {
         <span class="st-time mono">· resets {{ t }}</span>
       } @else if (quiet(); as t) {
@@ -82,9 +84,12 @@ import { PickerShortcuts } from './picker-shortcuts.service';
     } @else {
       <div class="pane-body" [class.footed]="hasModel()">
         @for (k of [paneKey()]; track k) {
-          <hmx-terminal-pane #pane [agentId]="agent().id" [fontSize]="fontSize()" [theme]="theme()" [active]="active()" [voice]="voiceOk()" />
+          <hmx-terminal-pane #pane [agentId]="agent().id" [fontSize]="fontSize()" [theme]="theme()" [active]="active()" [voice]="voiceOk()" [endNote]="!agent().runName" />
         }
       </div>
+      @if (agent().runName && agent().status === 'stopped') {
+        <hmx-command-end [agent]="agent()" (again)="runAgain.emit()" />
+      }
     }
     @if (hasModel() && !openSub()) {
       <div class="pane-footer">
@@ -161,6 +166,8 @@ export class AgentCellComponent {
   readonly openSub = input<SubagentDto | null>(null);
 
   readonly login = output<void>();
+  /** Run again on a finished command. */
+  readonly runAgain = output<void>();
   readonly focusCell = output<void>();
   readonly closeSub = output<void>();
   readonly messageLead = output<SubagentDto>();
@@ -168,7 +175,13 @@ export class AgentCellComponent {
   protected readonly claude = computed(() => claudeLike(this.agent()));
   /** Shells have no needs-you/done states: they show a dot only when stopped. */
   protected readonly dot = computed(() => this.claude() || this.agent().status === 'stopped');
-  protected readonly statusText = computed(() => (this.dot() ? agentStatusLabel(this.agent()) : 'Terminal'));
+  protected readonly statusText = computed(() => tabStatusLabel(this.agent()));
+  /** What colours the status word: red only for a stop or a failure. */
+  protected readonly statusTone = computed(() => {
+    const c = commandState(this.agent());
+    if (c) return c === 'failed' ? 'stopped' : c;
+    return this.dot() ? this.agent().status : 'shell';
+  });
   /** When the usage limit this tab waits for lifts ("16:10"), or null when it isn't waiting. */
   protected readonly limitResets = computed(() => {
     const at = limitWaitMs(this.agent());

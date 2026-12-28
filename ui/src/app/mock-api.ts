@@ -288,7 +288,9 @@ function terminalsState(): StateDto {
   const agents: AgentDto[] = [
     shell('t1', 'dev server'),
     { id: 'c1', name: 'scheduled tickets', status: 'running', statusChangedMs: Date.now() - 252_000 },
-    { ...shell('t2', 'cargo test', 'stopped'), runName: 'cargo test' },
+    { ...shell('t2', 'cargo test', 'stopped'), runName: 'cargo test', runEnd: { code: 0, tookMs: 42_000 } },
+    { ...shell('t6', 'migrate', 'stopped'), runName: 'migrate', runEnd: { code: 1, tookMs: 3_000 } },
+    { ...shell('t7', 'api'), runName: 'api' },
     shell('t3', 'zsh'),
     { id: 'c2', name: 'resize history', status: 'needs_you' },
     shell('t4', 'tauri dev'),
@@ -1602,9 +1604,13 @@ export class MockHmuxApi implements Api {
       errors: [],
     };
   }
-  async runCommand(workspaceId: string, name: string): Promise<{ agent: AgentDto; created: boolean }> {
+  async runCommand(workspaceId: string, name: string): Promise<{ agent: AgentDto; created: boolean; restarted?: boolean }> {
     const open = this.state.workspaces.find((w) => w.id === workspaceId)?.agents.find((a) => a.runName === name);
-    if (open) return { agent: { ...open }, created: false };
+    if (open) {
+      const restarted = open.status === 'stopped';
+      if (restarted) await this.restartAgent(open.id);
+      return { agent: { ...open }, created: false, restarted };
+    }
     const agent = await this.createAgent(workspaceId, name, 'shell');
     const stored = this.state.workspaces.find((w) => w.id === workspaceId)?.agents.find((a) => a.id === agent.id);
     if (stored) stored.runName = name;
@@ -1617,6 +1623,8 @@ export class MockHmuxApi implements Api {
   }
   async editCommandsFile(): Promise<void> {}
   async restartAgent(agentId: string): Promise<void> {
+    const a = this.agent(agentId);
+    if (a) delete a.runEnd;
     this.setStatus(agentId, 'idle', false);
   }
   async setSystemDark(_dark: boolean): Promise<void> {}
@@ -1769,7 +1777,7 @@ export class MockHmuxApi implements Api {
       a.statusChangedMs = Date.now();
     }
     if (a && claudeActive !== undefined) a.claudeActive = claudeActive;
-    this.emit('agent-status', { agentId, status, claudeActive: a?.claudeActive ?? false });
+    this.emit('agent-status', { agentId, status, claudeActive: a?.claudeActive ?? false, runEnd: a?.runEnd });
   }
   private startTicker(): void {
     if (this.still) return;
