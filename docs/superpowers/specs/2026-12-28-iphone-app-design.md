@@ -112,7 +112,7 @@ Built on a fresh branch from master. The proof branch is not merged; its SSH cod
 
 ## Left to the builder
 
-Names, the push and signing libraries, where the push key is kept (Keychain on the Mac, a private file on Linux), and how a phone's registration is stored.
+Names, the push and signing libraries, and how a phone's registration is stored. The push key is a file only the owner's account can read, in hmux's data folder, on the Mac as on Linux: the server runs in the background, where a Keychain prompt would go unseen.
 
 ## Tests
 
