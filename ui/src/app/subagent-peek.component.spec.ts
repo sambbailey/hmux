@@ -50,6 +50,13 @@ describe('SubagentPeekComponent', () => {
     expect(api.acpBlocks).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps room for its scrollbar and never scrolls sideways, so its column stays put', async () => {
+    await open();
+    const s = getComputedStyle(el.querySelector('.scroll')!);
+    expect(s.getPropertyValue('scrollbar-gutter')).toBe('stable');
+    expect(s.overflowX).toBe('hidden');
+  });
+
   it('says so when there is nothing yet', async () => {
     store['s1'] = [];
     await open();
