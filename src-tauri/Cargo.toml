@@ -26,6 +26,7 @@ tauri-build = { version = "2", features = [] }
 libc = "0.2"
 hmux-core.workspace = true
 hmux-runtime.workspace = true
+hmux-remotes.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
@@ -49,7 +50,6 @@ objc2-user-notifications = "0.3"
 block2 = "0.6"
 objc2-service-management = "0.3"
 tungstenite = "0.26"
-keyring = { version = "3", features = ["apple-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4"

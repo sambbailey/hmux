@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hmux-core", "crates/hmux-hook", "crates/hmux-runtime", "crates/hmux-daemon", "src-tauri"]
+members = ["crates/hmux-core", "crates/hmux-hook", "crates/hmux-runtime", "crates/hmux-daemon", "crates/hmux-remotes", "src-tauri"]
 
 [workspace.package]
 version = "0.5.0"
@@ -10,6 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 hmux-core = { path = "crates/hmux-core" }
 hmux-runtime = { path = "crates/hmux-runtime" }
+hmux-remotes = { path = "crates/hmux-remotes" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
