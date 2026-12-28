@@ -1,25 +1,42 @@
 //! Alerts on the owner's iPhone when an agent waits for them.
 
+mod rule;
+#[cfg(test)]
+mod rule_tests;
 pub mod store;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
+use rule::Retry;
 use serde::Serialize;
-use store::{Book, NewPhone};
+use store::{Book, NewPhone, Phone};
 
+use crate::app_state::now_ms;
 use crate::eventlog;
+use crate::host::Host;
 
-/// A token is 64 hex characters today; Apple may make it longer.
-const MAX_TOKEN: usize = 200;
+const TICK: Duration = Duration::from_secs(5);
+
+/// A token was 64 hex characters for years and is longer in the simulator.
+const MAX_TOKEN: usize = 400;
 
 /// Where a message goes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
     pub token: String,
     pub sandbox: bool,
+}
+
+impl Target {
+    fn of(p: &Phone) -> Target {
+        Target {
+            token: p.token.clone(),
+            sandbox: p.sandbox,
+        }
+    }
 }
 
 /// All that ever goes through Apple.
@@ -67,6 +84,7 @@ pub struct PhoneAlerts {
     /// When the owner was last at their Mac. The start counts: the Mac app
     /// needs a moment to say so again.
     here: Mutex<Instant>,
+    retries: Mutex<HashMap<String, Retry>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -75,11 +93,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl PhoneAlerts {
     pub fn load(file: PathBuf) -> PhoneAlerts {
+        PhoneAlerts::load_at(file, Instant::now())
+    }
+
+    fn load_at(file: PathBuf, now: Instant) -> PhoneAlerts {
         PhoneAlerts {
             book: Mutex::new(Book::load(&file)),
             file,
             tests: Mutex::default(),
-            here: Mutex::new(Instant::now()),
+            here: Mutex::new(now),
+            retries: Mutex::default(),
         }
     }
 
@@ -146,6 +169,101 @@ impl PhoneAlerts {
     }
 
     pub fn owner_here(&self) {
-        *lock(&self.here) = Instant::now();
+        self.owner_here_at(Instant::now());
     }
+
+    fn owner_here_at(&self, now: Instant) {
+        *lock(&self.here) = now;
+    }
+
+    /// One look at what is `open`. Whether [`PhoneAlerts::view`] changed. No
+    /// lock is held while `push` sends.
+    fn tick(&self, now: Instant, open: &BTreeSet<String>, quiet: bool, push: &dyn Push) -> bool {
+        let mut changed = false;
+        for id in std::mem::take(&mut *lock(&self.tests)) {
+            let to = lock(&self.book).phones.get(&id).map(Target::of);
+            if let Some(to) = to {
+                let went = push.send(&to, Message::Test);
+                changed |= self.went(&id, &to, went, None);
+            }
+        }
+        if quiet {
+            return changed;
+        }
+        self.change(|b| rule::settle(b, open));
+        let behind = rule::behind(&lock(&self.book), open);
+        lock(&self.retries).retain(|id, _| behind.iter().any(|(b, _)| b == id));
+        if !rule::is_away(*lock(&self.here), now) {
+            return changed;
+        }
+        for (id, to) in behind {
+            if !rule::may_try(&lock(&self.retries), &id, now) {
+                continue;
+            }
+            let went = push.send(&to, Message::Waiting(open.len() as u32));
+            {
+                let mut r = lock(&self.retries);
+                if matches!(went, Err(PushError::Retry(_))) {
+                    let next = Retry::after(r.get(&id), now);
+                    r.insert(id.clone(), next);
+                } else {
+                    r.remove(&id);
+                }
+            }
+            changed |= self.went(&id, &to, went, Some(open));
+        }
+        changed
+    }
+
+    /// Note how a send went. `open`: what it was about; `None` for a test. A
+    /// phone that was removed or registered anew meanwhile is left alone.
+    fn went(
+        &self,
+        id: &str,
+        to: &Target,
+        went: Result<(), PushError>,
+        open: Option<&BTreeSet<String>>,
+    ) -> bool {
+        self.change(|b| {
+            let Some(p) = b.phones.get_mut(id).filter(|p| Target::of(p) == *to) else {
+                return;
+            };
+            let told = !matches!(went, Err(PushError::Retry(_)));
+            if let Some(open) = open.filter(|_| told) {
+                p.told.extend(open.iter().cloned());
+            }
+            match went {
+                Ok(()) => {
+                    p.last_alert_ms = Some(now_ms());
+                    p.error = None;
+                }
+                Err(PushError::Gone) => {
+                    b.phones.remove(id);
+                }
+                Err(PushError::Refused(e) | PushError::Retry(e)) => p.error = Some(e),
+            }
+        })
+    }
+}
+
+/// Look every few seconds, for as long as the server runs.
+pub fn start<H: Host>(host: H, push: Arc<dyn Push>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(TICK);
+        let state = host.state();
+        if lock(&state.phone_alerts.book).phones.is_empty() {
+            continue;
+        }
+        // Not known is not the same as none open.
+        let Ok(open) = crate::api::open_questions(&host, crate::api::NoArgs {}) else {
+            continue;
+        };
+        let open = open.into_iter().map(|q| q.key).collect();
+        if state
+            .phone_alerts
+            .tick(Instant::now(), &open, state.quiet(), &*push)
+        {
+            host.emit(crate::api::phone_alerts::CHANGED, serde_json::Value::Null);
+        }
+    });
 }

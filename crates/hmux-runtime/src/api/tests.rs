@@ -1811,7 +1811,7 @@ mod phone_alerts {
     #[test]
     fn register_refuses_what_is_no_token() {
         let h = host();
-        let long = "a".repeat(202);
+        let long = "a".repeat(402);
         for bad in ["", "xyz", "../a", long.as_str()] {
             assert_eq!(register(&h, "a", bad).unwrap_err().code, "failed", "{bad}");
         }
