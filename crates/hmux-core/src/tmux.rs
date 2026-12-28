@@ -1,6 +1,6 @@
 //! tmux manager on the private `hmux` socket.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
@@ -76,16 +76,32 @@ const READ_AT_LEAST: Duration = Duration::from_secs(1);
 /// Run `c` capturing stdout/stderr, killing it after `timeout`. Also an error
 /// when it has ended but another process keeps its output open.
 pub(crate) fn output_with_timeout(
+    c: Command,
+    timeout: Duration,
+    what: &str,
+) -> anyhow::Result<Output> {
+    output_with_input(c, None, timeout, what)
+}
+
+/// As [`output_with_timeout`], with `input` on its stdin.
+pub fn output_with_input(
     mut c: Command,
+    input: Option<Vec<u8>>,
     timeout: Duration,
     what: &str,
 ) -> anyhow::Result<Output> {
     let mut child = c
-        .stdin(Stdio::null())
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("running {what}"))?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        std::thread::spawn(move || stdin.write_all(&input));
+    }
     // Drain both pipes on threads so a chatty child cannot block on a full pipe.
     let drain = |r: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = mpsc::channel();
