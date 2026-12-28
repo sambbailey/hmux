@@ -122,6 +122,8 @@ pub struct CoreState {
     pub sound_gate: crate::notify::SoundGate,
     /// Held while the saved red-usage alerts are read and updated.
     pub usage_alert_lock: Mutex<()>,
+    /// When the forecast was last checked for a run-out (Unix ms; 0: never).
+    pub run_out_checked_ms: std::sync::atomic::AtomicU64,
     /// The `hmux-hook` sidecar terminal Claude tabs run as their MCP server
     /// (board tools); unset: they launch without one.
     pub board_hook: Mutex<Option<PathBuf>>,
@@ -165,6 +167,7 @@ impl CoreState {
             lead_claude: Mutex::new(Default::default()),
             sound_gate: Default::default(),
             usage_alert_lock: Mutex::new(()),
+            run_out_checked_ms: Default::default(),
             board_hook: Mutex::new(None),
             is_ticket_tab: Mutex::new(None),
             system_dark: std::sync::atomic::AtomicBool::new(true),
