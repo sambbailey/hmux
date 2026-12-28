@@ -464,12 +464,22 @@ export function mockUsage(kind: MockUsage, now = Date.now()): UsageDto | null {
 export function mockMachine(kind: MockUsage, agents: { id: string; name: string }[]): MachineStatsDto {
   const GB = 1024 ** 3;
   const low = kind === 'hot';
-  const tabs = agents.slice(0, 8).map((a, i) => ({ agentId: a.id, name: a.name, cpuPct: 18 / (i + 1), memBytes: (1.9 * GB) / (i + 1) }));
+  const phone = { udid: 'mock-iphone', name: 'iPhone 17 Pro', cpuPct: 21, memBytes: 3.1 * GB };
+  const tabs = agents.slice(0, 8).map((a, i) => {
+    const sims = low && i === 0 ? [phone] : [];
+    const sum = (k: 'cpuPct' | 'memBytes') => sims.reduce((n, d) => n + d[k], 0);
+    return { agentId: a.id, name: a.name, cpuPct: 12 / (i + 1) + sum('cpuPct'), memBytes: (1.9 * GB) / (i + 1) + sum('memBytes'), sims };
+  });
+  const sims = low ? [{ udid: 'mock-ipad', name: 'iPad Air', cpuPct: 14, memBytes: 2.4 * GB }] : [];
+  const simRendering = low ? { cpuPct: 6, memBytes: 0.4 * GB } : null;
   const hmux = { cpuPct: 3, memBytes: 0.4 * GB };
   const used = (low ? 29.8 : 22.7) * GB;
+  const cpuPct = low ? 98 : 58;
+  const named = [hmux, ...tabs, ...sims, ...(simRendering ? [simRendering] : [])];
   return {
-    cpuPct: low ? 88 : 58, cores: 10, memUsedBytes: used, memTotalBytes: 32 * GB, pressure: low ? 'warn' : 'normal', tabs, hmux,
-    other: { cpuPct: low ? 36 : 6, memBytes: used - hmux.memBytes - tabs.reduce((n, t) => n + t.memBytes, 0) },
+    cpuPct, cores: 10, memUsedBytes: used, memTotalBytes: 32 * GB, pressure: low ? 'warn' : 'normal', byCpu: low, tabs, sims, simRendering, hmux,
+    other: { cpuPct: named.reduce((n, l) => n - l.cpuPct, cpuPct), memBytes: named.reduce((n, l) => n - l.memBytes, used) },
+    top: [{ name: 'Virtual machine', cpuPct: 11, memBytes: 1.1 * GB }, { name: 'Google Chrome', cpuPct: 4, memBytes: 0.9 * GB }, { name: 'usernoted', cpuPct: 2, memBytes: 0.06 * GB }],
   };
 }
 

@@ -1,11 +1,12 @@
 import type { MachineStatsDto } from './api.service';
-import { CPU_HIGH, level, loadRows, memLevel, memLine, memPct, memText } from './machine';
+import { CPU_HIGH, level, loadGroups, memLevel, memLine, memPct, memText } from './machine';
 
 const GB = 1024 ** 3;
 const stats = (over: Partial<MachineStatsDto> = {}): MachineStatsDto => ({
   cpuPct: 34, cores: 10, memUsedBytes: 22.7 * GB, memTotalBytes: 32 * GB, pressure: 'normal', tabs: [],
   hmux: { cpuPct: 3, memBytes: 0.4 * GB }, other: { cpuPct: 2, memBytes: 18.5 * GB }, ...over,
 });
+const loadRows = (s: MachineStatsDto) => loadGroups(s).flatMap((g) => g.rows);
 const tab = (n: number) => ({ agentId: `a${n}`, name: `tab ${n}`, cpuPct: 1.4, memBytes: GB });
 
 describe('machine', () => {
@@ -40,5 +41,18 @@ describe('machine', () => {
     const names = (n: number) => loadRows(stats({ tabs: Array.from({ length: n }, (_, i) => tab(i + 1)) })).map((r) => r.name);
     expect(names(6)).toHaveLength(8);
     expect(names(8).slice(4, 6)).toEqual(['tab 5', '3 more tabs']);
+  });
+
+  it('puts a simulator under the tab that runs it', () => {
+    const phone = { udid: 'u1', name: 'iPhone 17', cpuPct: 31, memBytes: 3 * GB };
+    const groups = loadGroups(stats({ tabs: [{ ...tab(1), sims: [phone] }, tab(2)], simRendering: { cpuPct: 9, memBytes: GB }, top: [{ name: 'usernoted', cpuPct: 2, memBytes: GB }] }));
+    expect(groups.map((g) => g.title)).toEqual(['By tab, with its simulators']);
+    expect(groups[0].rows.map((r) => (r.nested ? '- ' : '') + r.name)).toEqual(['tab 1', '- iPhone 17', 'tab 2', 'Simulator rendering', 'hmux', 'Everything else', '- usernoted']);
+  });
+
+  it('keeps simulators of no tab apart', () => {
+    const ipad = { udid: 'u2', name: 'iPad Air', cpuPct: 22, memBytes: 2 * GB };
+    const groups = loadGroups(stats({ tabs: [tab(1)], sims: [ipad] }));
+    expect(groups.map((g) => [g.title, g.rows[0].name, g.rows[0].kind])).toEqual([['By tab', 'tab 1', undefined], ['Not from a tab', 'iPad Air', 'simulator']]);
   });
 });
