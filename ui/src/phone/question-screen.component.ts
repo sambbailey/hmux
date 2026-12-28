@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
 import { QuestionField, QuestionOption } from '../app/api.service';
 import { QuestionForm } from '../app/question-form';
-import { Reply, titleOf } from './questions';
+import { Reply, titleOf } from '../app/open-question';
 import { QuestionsService, Waiting } from './questions.service';
 import { WhoComponent } from './who.component';
 

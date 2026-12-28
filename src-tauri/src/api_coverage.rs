@@ -72,10 +72,12 @@ mod tests {
         "owner_left",
         "last_actions",
         "terminal_text",
+        "open_questions",
+        "answer_open_question",
     ];
 
     /// The iPhone app's: it talks to the server without this app.
-    const PHONE_ONLY: &[&str] = &["open_questions", "answer_open_question", "phone_register"];
+    const PHONE_ONLY: &[&str] = &["phone_register"];
 
     fn command_names(src: &str) -> Vec<String> {
         let mut out = Vec::new();
@@ -159,6 +161,7 @@ mod tests {
         let ui = [
             include_str!("../../ui/src/app/phone-alerts.service.ts"),
             include_str!("../../ui/src/app/overview/server-calls.service.ts"),
+            include_str!("../../ui/src/app/overview/open-questions.service.ts"),
         ]
         .concat();
         for m in EACH_SERVER {

@@ -11182,6 +11182,28 @@ fn a_subagents_question_names_its_lead() {
 }
 
 #[test]
+fn a_card_names_its_agent() {
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "write").unwrap();
+    one_card(&f);
+    let q = list_open(&f.core, None, Some(&f.rt)).unwrap().remove(0);
+    assert_eq!(serde_json::to_value(&q).unwrap()["agentId"], f.id);
+
+    let f = fx(Script {
+        sub_permission: true,
+        ..Script::default()
+    });
+    spawn(&f, "tests", "go");
+    let card = one_card(&f);
+    let q = list_open(&f.core, None, Some(&f.rt)).unwrap().remove(0);
+    assert_ne!(card.agent_id, f.id);
+    assert_eq!(q.agent_id, Some(card.agent_id), "its own, not its lead's");
+}
+
+#[test]
 fn open_questions_puts_the_longest_waiting_first() {
     let f = fx(Script {
         permission: true,
@@ -11242,6 +11264,20 @@ fn open_questions_puts_the_longest_waiting_first() {
     );
 
     let wire = serde_json::to_value(t).unwrap();
+    assert_eq!(wire["ticketId"], 1);
+    assert_eq!(wire["ticketTitle"], "Add widget");
+    // The fake board's tab is not in the store: as one that was closed.
+    assert_eq!(wire.get("agentId"), None);
+    let run = eng.with_db(|db| db.last_run(&ws.0, 1)).unwrap().unwrap();
+    let run = crate::tickets::Run {
+        agent_id: f.id.clone(),
+        // Ended: the asking tab's own run stays the active one.
+        ended_ms: Some(run.started_ms),
+        ..run
+    };
+    eng.with_db(|db| db.insert_run(&run)).unwrap();
+    let of_run = all().into_iter().find(|q| q.key == t.key).unwrap();
+    assert_eq!(of_run.agent_id, Some(f.id.clone()), "its last run's tab");
     assert_eq!(wire["kind"], "ticket");
     assert_eq!(wire["workspaceId"], ws.0);
     let text = |s: &str| Reply::Text { text: s.into() };

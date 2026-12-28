@@ -29,6 +29,10 @@ pub struct OpenQuestion {
     pub workspace_name: String,
     /// `T-87`, a tab's name, or `<subagent> · <lead>`.
     pub from: String,
+    /// The tab that asks: a subagent's own, or the ticket's last one. None once
+    /// that tab is gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
     #[serde(flatten)]
     pub ask: Ask,
 }
@@ -47,6 +51,8 @@ pub enum Ask {
         approval: bool,
         /// `detail` is what approving changes in the plan.
         plan_change: bool,
+        ticket_id: u32,
+        ticket_title: String,
     },
     Question {
         message: String,
@@ -161,6 +167,14 @@ pub(crate) fn list(
     if let Some(eng) = eng {
         for (id, name) in &workspaces {
             for a in owner_asks(eng, id).map_err(|e| e.to_string())? {
+                let (ticket, run) = eng
+                    .with_db(|db| -> anyhow::Result<_> {
+                        Ok((db.ticket(id, a.ticket)?, db.last_run(id, a.ticket)?))
+                    })
+                    .map_err(|e| e.to_string())?;
+                let agent_id = run
+                    .map(|r| r.agent_id)
+                    .filter(|a| lock(&core.store).agent(&AgentId(a.clone())).is_some());
                 out.push(OpenQuestion {
                     key: ticket_key(&a),
                     lasting: ticket_key(&a),
@@ -168,12 +182,15 @@ pub(crate) fn list(
                     workspace_id: id.clone(),
                     workspace_name: name.clone(),
                     from: eng.label_of(id, a.ticket),
+                    agent_id,
                     ask: Ask::Ticket {
                         question: a.question,
                         detail: a.detail,
                         file: a.file,
                         approval: a.approval,
                         plan_change: a.plan_change,
+                        ticket_id: a.ticket,
+                        ticket_title: ticket.map(|t| t.title).unwrap_or_default(),
                     },
                 });
             }
@@ -208,6 +225,7 @@ pub(crate) fn list(
             workspace_id,
             workspace_name,
             from: ticket.unwrap_or(tab),
+            agent_id: Some(c.agent_id),
             ask,
         });
     }

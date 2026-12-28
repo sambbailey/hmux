@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject, output } from '@angular/core';
 import { RemotesService } from '../app/remotes.service';
-import { OpenQuestion, titleOf } from './questions';
+import { OpenQuestion, titleOf } from '../app/open-question';
 import { QuestionsService, Waiting } from './questions.service';
 import { WhoComponent } from './who.component';
 

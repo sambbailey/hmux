@@ -6,7 +6,7 @@ import { RemoteDto, RemoteStatus, RemotesService } from '../app/remotes.service'
 import { ConnState, PtyHandle, Transport } from '../app/transport';
 import { RoutingTransport } from '../app/transport-routing';
 import { NoLocal } from './no-local';
-import { OpenQuestion } from './questions';
+import { OpenQuestion } from '../app/open-question';
 import { QuestionsService, TUNNEL_WHY } from './questions.service';
 
 class Fake implements Transport {
