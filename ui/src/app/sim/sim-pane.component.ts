@@ -73,9 +73,6 @@ interface Empty {
       }
       <hmx-sim-more [tools]="narrow() || !!user()" [live]="live()" [running]="running()" (pick)="act($event)" />
     </div>
-    @if (tight() && said(); as m) {
-      <div class="said under" [class.bad]="m.bad" role="status">{{ m.text }}</div>
-    }
     @if (note(); as n) {
       <div class="note" role="status">
         <span>{{ n.text }}</span>
@@ -98,6 +95,10 @@ interface Empty {
           </div>
         </div>
       </div>
+      <!-- In here, so that it lies under the note and its button. -->
+      @if (tight() && said(); as m) {
+        <div class="said under" [class.bad]="m.bad" role="status">{{ m.text }}</div>
+      }
       @if (empty(); as e) {
         <div class="empty" role="status">
           <strong>{{ e.title }}</strong>
@@ -124,7 +125,7 @@ interface Empty {
     .said { min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; }
     .said.bad { color: var(--danger); }
     .said.under {
-      position: absolute; z-index: 1; top: 34px; left: 0; right: 0; margin: 0; padding: 0 4px 4px 10px;
+      position: absolute; z-index: 1; top: 0; left: 0; right: 0; margin: 0; padding: 0 4px 4px 10px; pointer-events: none;
       background: var(--pane-bg); color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); overflow-wrap: anywhere;
     }
     .said.under.bad { color: var(--danger); }
@@ -286,6 +287,14 @@ export class SimPaneComponent {
       this.taps.set([t]);
       clearTimeout(this.tapTimer);
       this.tapTimer = setTimeout(() => this.taps.set([]), TAP_MS);
+    });
+    // Nobody holds it any more: the button goes, and the keyboard would go with it.
+    effect(() => {
+      if (this.user()) return;
+      untracked(() => {
+        const at = document.activeElement;
+        if (at?.matches('.hold') && this.host.contains(at)) this.keys().nativeElement.focus({ preventScroll: true });
+      });
     });
     const measured = signal(false);
     effect(() => {

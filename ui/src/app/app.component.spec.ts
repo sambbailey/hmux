@@ -6863,18 +6863,19 @@ describe('simulator tabs', () => {
     const user = { by: 'agent', agentId: 'a1', name: 'Fix login' };
     const { h, f, el, tab } = await start({ devices: [device({ user })] });
     const mark = () => tab()!.querySelector('.by hmx-claude-mark');
-    const marked = async () => {
+    const marked = async (rail = false) => {
       await settle(f);
       expect(mark()).toBeTruthy();
-      expect(tab()!.getAttribute('title') ?? 'Fix login is using it').toContain('Fix login is using it');
+      // The rail has its own label in place of the system tooltip.
+      if (rail) expect(tab()!.getAttribute('title')).toBeNull();
+      else expect(tab()!.title).toContain('Fix login is using it');
       expect(tab()!.querySelector('.tab-btn')!.textContent).toContain('Fix login is using it');
     };
     await marked();
-    expect(tab()!.title).toContain('Fix login is using it');
     f.componentInstance.toggleSideTabs();
     await marked();
     f.componentInstance.toggleSideRail();
-    await marked();
+    await marked(true);
     tab()!.dispatchEvent(new Event('pointerover', { bubbles: true }));
     f.detectChanges();
     expect(el.querySelector('hmx-rail-label .state')!.textContent).toBe('Fix login is using it');

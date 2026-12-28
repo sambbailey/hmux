@@ -80,7 +80,7 @@ describe('SimPaneComponent', () => {
     await vi.advanceTimersByTimeAsync(0);
     f.detectChanges();
   };
-  async function start(o: { workspace?: Partial<WorkspaceDto>; focused?: boolean } = {}) {
+  async function start(o: { workspace?: Partial<WorkspaceDto>; focused?: boolean; touches?: Promise<unknown> } = {}) {
     api = {
       openSim: vi.fn((udid: string, max: number, on: Stream['on']) => {
         const s: Stream = { udid, max, on, sent: [], sizes: [], closed: false };
@@ -97,7 +97,7 @@ describe('SimPaneComponent', () => {
       listSimulators: vi.fn(async () => ({ available: true, reason: null, devices })),
       takeOverSimulator: vi.fn(async () => {}),
       handBackSimulator: vi.fn(async () => {}),
-      onSimulatorTouch: vi.fn(async (cb: typeof touch) => ((touch = cb), unlisten)),
+      onSimulatorTouch: vi.fn((cb: typeof touch) => ((touch = cb), o.touches ?? Promise.resolve(unlisten))),
     };
     unlisten = vi.fn();
     TestBed.configureTestingModule({
@@ -427,6 +427,8 @@ describe('SimPaneComponent', () => {
       await click('Screenshot');
       expect(el.querySelector('.status-line .said')).toBeNull();
       expect(el.querySelector('.said.under[role=status]')!.textContent).toBe('Saved to Desktop');
+      // In the stage, so that it never covers the note and its Repair button above.
+      expect(el.querySelector('.stage > .said.under')).toBeTruthy();
     });
 
     it('after_a_take_over_it_says_hand_back', async () => {
@@ -444,6 +446,33 @@ describe('SimPaneComponent', () => {
       expect(api['handBackSimulator']).toHaveBeenCalledWith('U1');
       await click('More actions');
       expect(rows()).toEqual(all);
+    });
+
+    it('after_hand_back_nobody_holds_it_and_the_focus_goes_to_the_picture', async () => {
+      devices = [device({ user: owner })];
+      await live();
+      const button = inStatus('Hand back')!;
+      button.focus();
+      await click('Hand back');
+      const sent = [...s().sent];
+      list([device({ user: null })]);
+      await cd();
+      expect(status()).not.toMatch(/Take over|Hand back|is using it/);
+      expect(status()).toContain('iOS 26.5');
+      expect(document.activeElement).toBe(keys());
+      // Focusing is not using it.
+      expect(s().sent).toEqual(sent);
+    });
+
+    it('a_hold_that_ends_takes_no_focus_from_elsewhere', async () => {
+      devices = [device({ user: owner })];
+      await live();
+      const elsewhere = document.body.appendChild(document.createElement('input'));
+      elsewhere.focus();
+      list([device({ user: null })]);
+      await cd();
+      expect(document.activeElement).toBe(elsewhere);
+      elsewhere.remove();
     });
 
     it.each([['null', { user: null }], ['absent', {}]])('nobody: as before, user %s', async (_, o) => {
@@ -485,6 +514,25 @@ describe('SimPaneComponent', () => {
       await vi.advanceTimersByTimeAsync(400);
       f.detectChanges();
       expect(dot()).toBeTruthy();
+    });
+
+    it('switching_device_clears_the_dot', async () => {
+      await live();
+      await tapped({ from: { x: 0.5, y: 0.5 } });
+      expect(dot()).toBeTruthy();
+      f.componentRef.setInput('tab', { id: 'sim-1', kind: 'simulator', udid: 'U2', name: 'iPhone SE' });
+      await cd();
+      expect(dot()).toBeNull();
+    });
+
+    it('a_pane_gone_before_the_listener_is_there_still_removes_it', async () => {
+      let listening: (off: unknown) => void = () => {};
+      await start({ touches: new Promise((r) => (listening = r)) });
+      f.destroy();
+      expect(unlisten).not.toHaveBeenCalled();
+      listening(unlisten);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(unlisten).toHaveBeenCalledTimes(1);
     });
 
     it('none_for_another_device_and_the_listener_goes_with_the_pane', async () => {

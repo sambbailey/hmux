@@ -43,3 +43,14 @@ describe('mock schedules', () => {
     expect([after.enabled, after.nextRunMs]).toEqual([false, null]);
   });
 });
+
+describe('mock simulators', () => {
+  it('hand_back_leaves_nobody_holding_it_as_the_server_does', async () => {
+    const api = new MockHmuxApi('simulators');
+    const user = async () => (await api.listSimulators()).devices.find((d) => d.udid === 'MOCK-17')!.user;
+    await api.takeOverSimulator('MOCK-17');
+    expect((await user())?.by).toBe('owner');
+    await api.handBackSimulator('MOCK-17');
+    expect(await user()).toBeNull();
+  });
+});

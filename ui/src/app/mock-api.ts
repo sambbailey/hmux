@@ -722,15 +722,12 @@ export class MockHmuxApi implements Api {
   async repairSimulator(udid: string): Promise<void> {
     this.setSim(udid, { touch: 'works' });
   }
-  private holdSim(udid: string, by: 'agent' | 'owner'): void {
-    const user = this.sims.find((d) => d.udid === udid)?.user;
-    if (user) this.setSim(udid, { user: { ...user, by } });
-  }
   async takeOverSimulator(udid: string): Promise<void> {
-    this.holdSim(udid, 'owner');
+    const user = this.sims.find((d) => d.udid === udid)?.user;
+    if (user) this.setSim(udid, { user: { ...user, by: 'owner' } });
   }
   async handBackSimulator(udid: string): Promise<void> {
-    this.holdSim(udid, 'agent');
+    this.setSim(udid, { user: null });
   }
   async onSimulatorTouch(cb: (t: SimTouchDto) => void): Promise<Unlisten> {
     return mockTouches(() => this.sims.find((d) => d.udid === 'MOCK-17')?.user?.by === 'agent', cb);
