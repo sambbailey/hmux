@@ -8787,39 +8787,172 @@ fn a_cancelled_queued_prompt_already_re_sent_is_not_sent_again_on_reconnect() {
     assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
 }
 
-/// The other half: hmux closed after the cancel but before it re-sent the message,
-/// so it is still owed, and goes out once.
-#[test]
-fn a_cancelled_queued_prompt_not_yet_re_sent_goes_out_once_on_reconnect() {
-    let f = fx(Script::default());
-    store_sid(&f);
+/// What a stopped turn leaves in the host's log: "later" typed mid-turn and cancelled with it.
+fn cancelled_with_the_turn() -> Vec<String> {
     let cancel =
         json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-1"}});
     let cancelled =
         |id: u64| json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "cancelled"}});
+    vec![
+        sent(prompt_req(3, "work")),
+        sent(prompt_req(4, "later")),
+        sent(cancel),
+        out(cancelled(4)),
+        out(cancelled(3)),
+    ]
+}
+
+/// The other half: hmux closed after the cancel and the log holds no re-send. The owner may
+/// have removed the message since (the log can't say), so it is shown, never sent by itself.
+#[test]
+fn a_cancelled_queued_prompt_not_re_sent_is_held_on_reconnect() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let mut lines = cancelled_with_the_turn();
+    lines.push(LIVE.into());
+    let mut h = attach(&f, vec![(f.id.clone(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("ready", || {
+        status(&f) == Status::Idle && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+    settle();
+    assert_eq!(h[&f.id].written(), "", "not sent by itself");
+    assert_eq!(queue_sent(&f), [("later".to_string(), false)]);
+    // A new message goes out, and its turn's end doesn't send the held one either.
+    f.rt.prompt(&f.id, "fresh").unwrap();
+    wait_for("fresh sent", || {
+        prompt_lines(&h[&f.id].written(), "fresh") == 1
+    });
+    h.get_mut(&f.id).unwrap().send(&end_turn(5).to_string());
+    wait_for("fresh done", || f.rt.state(&f.id) == AcpTabState::Ready);
+    settle();
+    assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 0);
+    // Only the owner's click sends it.
+    f.rt.send_now(&f.id, f.rt.queue(&f.id)[0].id).unwrap();
+    wait_for("later sent", || {
+        prompt_lines(&h[&f.id].written(), "later") == 1
+    });
+    assert!(f.rt.queue(&f.id).is_empty());
+}
+
+#[test]
+fn a_held_message_does_not_hold_back_one_typed_after_it() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let mut lines = cancelled_with_the_turn();
+    lines.push(sent(prompt_req(5, "busy")));
+    lines.push(LIVE.into());
+    let mut h = attach(&f, vec![(f.id.clone(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    f.rt.prompt(&f.id, "fresh").unwrap();
+    assert_eq!(queued_texts(&f), ["later", "fresh"]);
+    h.get_mut(&f.id).unwrap().send(&end_turn(5).to_string());
+    wait_for("fresh sent", || {
+        prompt_lines(&h[&f.id].written(), "fresh") == 1
+    });
+    settle();
+    assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 0);
+    assert_eq!(queued_texts(&f), ["later"]);
+}
+
+#[test]
+fn a_held_message_never_goes_to_claude_codes_queue_by_itself() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let init_reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1,
+        "agentCapabilities": {"loadSession": true, "_meta": {"claudeCode": {"promptQueueing": true}}}}});
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}});
+    let mut lines = vec![sent(init), out(init_reply)];
+    lines.extend(cancelled_with_the_turn());
+    lines.push(sent(prompt_req(5, "busy")));
+    lines.push(LIVE.into());
+    let h = attach(&f, vec![(f.id.clone(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    settle();
+    assert_eq!(h[&f.id].written(), "");
+    assert_eq!(queue_sent(&f), [("later".to_string(), false)]);
+}
+
+/// Regression: the disk filled up, so the host's log lost a turn's answer. Every prompt
+/// after it then looked sent mid-turn, and all of them were sent again at a restart.
+#[test]
+fn prompts_after_a_lost_answer_are_not_sent_again_on_reconnect() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(3, "work")), // its answer never reached the log
+                sent(prompt_req(5, "try again")),
+                out(end_turn(5)),
+                sent(prompt_req(6, "yes")),
+                out(end_turn(6)),
+                LIVE.into(),
+            ],
+        )],
+    );
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("live", || {
+        status(&f) == Status::Idle && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+    settle();
+    assert_eq!(h[&f.id].written(), "", "nothing sent again");
+    assert!(f.rt.queue(&f.id).is_empty());
+    assert_eq!(prompt_texts(&f), ["work", "try again", "yes"]);
+}
+
+#[test]
+fn a_tab_left_running_by_a_lost_answer_recovers_with_the_next_turn() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let mut h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(3, "work")), // its answer never reached the log
+                sent(prompt_req(5, "next")),
+                LIVE.into(),
+            ],
+        )],
+    );
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    h.get_mut(&f.id).unwrap().send(&end_turn(5).to_string());
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert!(f.rt.queue(&f.id).is_empty());
+    assert_eq!(prompt_texts(&f), ["work", "next"]);
+}
+
+/// The host couldn't keep some lines: whether the turn before them ended is unknown.
+#[test]
+fn a_gap_in_the_log_leaves_no_turn_running_and_holds_what_was_waiting() {
+    let f = fx(Script::default());
+    store_sid(&f);
     let h = attach(
         &f,
         vec![(
             f.id.clone(),
             vec![
                 sent(prompt_req(3, "work")),
-                sent(prompt_req(4, "later")),
-                sent(cancel),
-                out(cancelled(4)),
-                out(cancelled(3)),
+                sent(prompt_req(4, "also")),
+                out(perm_req(40)),
+                r#"{"gap":true}"#.into(),
                 LIVE.into(),
             ],
         )],
     );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("sent", || prompt_lines(&h[&f.id].written(), "later") == 1);
+    wait_for("ready", || {
+        status(&f) == Status::Idle && f.rt.state(&f.id) == AcpTabState::Ready
+    });
     settle();
-    assert_eq!(
-        prompt_lines(&h[&f.id].written(), "later"),
-        1,
-        "sent exactly once"
-    );
-    assert!(f.rt.queue(&f.id).is_empty());
+    assert_eq!(h[&f.id].written(), "");
+    assert_eq!(queue_sent(&f), [("also".to_string(), false)]);
 }
 
 fn prompt_lines(w: &str, text: &str) -> usize {
