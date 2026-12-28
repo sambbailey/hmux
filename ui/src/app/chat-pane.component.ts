@@ -112,7 +112,7 @@ export class ChatDrafts {
         <hmx-transcript-blocks [items]="items()" [running]="busy()" [bg]="bgList()" [now]="bgTasks.now()" (bgOpen)="openBg($event)" (bgStop)="stopBg($event)" />
       }
       @for (p of pending(); track $index) {
-        <div class="pending mono" aria-label="Sending">{{ p }}</div>
+        <div class="pending mono" aria-label="Sending">{{ p.shown }}</div>
       }
       @if (permission(); as p) {
         <div class="permission" role="group" aria-label="Permission request">
@@ -507,7 +507,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     return buildView(shown, bgEnds(this.bgList()));
   });
   /** Text just sent, until it shows up as a prompt block (or the send fails). */
-  protected readonly pending = signal<string[]>([]);
+  protected readonly pending = signal<Sending[]>([]);
   protected readonly busy = computed(() => ['starting', 'running', 'permission', 'question'].includes(this.state().type));
   /** Files attached to the next message (absolute paths). */
   protected readonly files = signal<string[]>([]);
@@ -806,11 +806,7 @@ export class ChatPaneComponent implements OnInit, Findable {
         const p = this.pending();
         if (p.length && ['not_logged_in', 'claude_not_installed', 'crashed'].includes(e.state.type)) {
           this.pending.set([]);
-          if (!this.draft()) {
-            const back = p.join('\n\n');
-            this.draft.set(back);
-            this.drafts.set(this.agent().id, back);
-          }
+          if (!this.draft()) p.forEach((m) => this.giveBack(m));
         }
       }),
     ];
@@ -1110,16 +1106,23 @@ export class ChatPaneComponent implements OnInit, Findable {
       });
       return;
     }
-    const shown = this.shownAs(text, files);
-    this.pending.update((p) => [...p, shown]);
+    const sending: Sending = { text, files, shown: this.shownAs(text, files), back: false };
+    this.pending.update((p) => [...p, sending]);
     void this.api.acpPrompt(this.agent().id, text, files).catch(() => {
       // Busy or failed: give the text and files back.
-      this.pending.update((p) => p.filter((_, i) => i !== p.indexOf(shown)));
-      this.setFiles([...this.files(), ...files]);
-      const back = this.givenBack(text);
-      this.draft.set(back);
-      this.drafts.set(this.agent().id, back);
+      this.pending.update((p) => p.filter((m) => m !== sending));
+      this.giveBack(sending);
     });
+  }
+
+  /** Once only: a crash's state event and its failed call both ask for it. */
+  private giveBack(m: Sending): void {
+    if (m.back) return;
+    m.back = true;
+    this.setFiles([...this.files(), ...m.files]);
+    const back = this.givenBack(m.text);
+    this.draft.set(back);
+    this.drafts.set(this.agent().id, back);
   }
 
   /** A prompt as the chat shows it: its files by name under the text. */
@@ -1129,13 +1132,11 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   /** Prompts that are in the conversation or its queue are no longer "sending". */
   private arrived(texts: string[]): void {
-    if (this.pending().some((p) => texts.includes(p))) this.pending.update((all) => all.filter((p) => !texts.includes(p)));
+    if (this.pending().some((p) => texts.includes(p.shown))) this.pending.update((all) => all.filter((p) => !texts.includes(p.shown)));
   }
 
   /** An unsent prompt goes under what the box holds, so none is lost when several fail. */
   private givenBack(text: string): string {
-    // The state event of a crash may have put it back already.
-    if (this.draft() === text || this.draft().endsWith(`\n\n${text}`)) return this.draft();
     return [this.draft(), text].filter(Boolean).join('\n\n');
   }
 
@@ -1494,4 +1495,14 @@ function readBase64(file: Blob): Promise<string> {
     r.onerror = () => reject(r.error);
     r.readAsDataURL(file);
   });
+}
+
+/** A prompt on its way to the agent. */
+interface Sending {
+  text: string;
+  files: string[];
+  /** As the chat shows it. */
+  shown: string;
+  /** It is in the message box again. */
+  back: boolean;
 }

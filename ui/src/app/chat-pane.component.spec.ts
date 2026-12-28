@@ -308,6 +308,26 @@ describe('ChatPaneComponent', () => {
     expect(input(t.el).value).toBe('hello');
   });
 
+  it('two_prompts_restored_by_a_crash_and_then_rejected_come_back_once_each_with_their_files', async () => {
+    const fails: ((e: string) => void)[] = [];
+    const t = setup({ type: 'ready' }, [], { acpPrompt: vi.fn(() => new Promise<void>((_, reject) => fails.push(reject))) });
+    await flush(t.f);
+    for (const [text, file] of [['first', '/a/one.txt'], ['second', '/a/two.txt']]) {
+      t.drop('drop', [file]);
+      type(t.el, text);
+      key(t.el, 'Enter');
+      await flush(t.f);
+    }
+    t.pushState({ type: 'crashed', stderr_tail: '' });
+    fails.forEach((fail) => fail('crashed'));
+    await flush(t.f);
+    expect(input(t.el).value).toBe('first\n\nsecond');
+    t.pushState({ type: 'ready' });
+    await flush(t.f);
+    key(t.el, 'Enter');
+    expect(t.api.acpPrompt).toHaveBeenLastCalledWith('a1', 'first\n\nsecond', ['/a/one.txt', '/a/two.txt']);
+  });
+
   it('two_prompts_that_fail_together_both_come_back', async () => {
     const fails: ((e: string) => void)[] = [];
     const t = setup({ type: 'ready' }, [], { acpPrompt: vi.fn(() => new Promise<void>((_, reject) => fails.push(reject))) });

@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, ElementRef, input, linkedSignal, output, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, ElementRef, input, linkedSignal, output, untracked, viewChild } from '@angular/core';
 import { Phase } from './server-state';
 import { StartError } from './transport-server';
 
@@ -86,8 +86,8 @@ function card(e: StartError | null, product: string): Card {
                 </span>
               }
             </div>
-            @if (open() && log()) {
-              <div class="log mono"><div #logView class="lines" tabindex="0">{{ log() }}</div></div>
+            @if (open() && shownLog()) {
+              <div class="log mono"><div #logView class="lines" tabindex="0">{{ shownLog() }}</div></div>
             }
           </div>
         </div>
@@ -144,8 +144,14 @@ export class StartScreenComponent {
     const e = this.error();
     return e ? e.log.join('\n') || e.message : '';
   });
-  /** Open when the reason does not say what to do. */
-  protected readonly open = linkedSignal(() => (this.error()?.code ?? 'none') === 'none');
+  /** The log on screen: new lines wait while text in it is selected, as they would end the selection. */
+  protected readonly shownLog = linkedSignal<string, string>({
+    source: this.log,
+    computation: (now, prev) => (prev && untracked(() => this.selecting()) ? prev.value : now),
+  });
+  private readonly code = computed(() => this.error()?.code ?? 'none');
+  /** Open when the reason does not say what to do. The same reason, asked again, leaves it as it is. */
+  protected readonly open = linkedSignal(() => this.code() === 'none');
 
   private readonly panel = viewChild<ElementRef<HTMLElement>>('panel');
   private readonly logView = viewChild<ElementRef<HTMLElement>>('logView');
@@ -153,11 +159,20 @@ export class StartScreenComponent {
   constructor() {
     // The keyboard leaves whatever is under the card; no button gets a ring at rest.
     effect(() => this.panel()?.nativeElement.focus());
+    // The newest lines are in view, unless the user scrolled up. Runs before the new lines are drawn.
+    let last: HTMLElement | undefined;
     effect(() => {
-      this.log();
+      this.shownLog();
       const el = this.logView()?.nativeElement;
-      if (el) queueMicrotask(() => (el.scrollTop = el.scrollHeight));
+      const follow = el !== last || (!!el && el.scrollHeight - el.scrollTop - el.clientHeight < 8);
+      last = el;
+      if (el && follow) queueMicrotask(() => (el.scrollTop = el.scrollHeight));
     });
+  }
+
+  private selecting(): boolean {
+    const sel = window.getSelection();
+    return !!sel && !sel.isCollapsed && !!this.logView()?.nativeElement.contains(sel.anchorNode);
   }
 
   protected run(does: 'retry' | 'loginItems' | 'quit'): void {

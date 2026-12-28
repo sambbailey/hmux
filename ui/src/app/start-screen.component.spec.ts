@@ -64,6 +64,71 @@ describe('StartScreenComponent', () => {
     expect(shown).toHaveBeenCalled();
   });
 
+  /** An `off` card on the page, its log opened, 100px of lines in a 40px box. */
+  function opened() {
+    const c = render('error', { code: 'off' });
+    document.body.append(c.el);
+    c.el.querySelector<HTMLButtonElement>('.logh .toggle')!.click();
+    c.f.detectChanges();
+    const lines = c.el.querySelector<HTMLElement>('.lines')!;
+    Object.defineProperty(lines, 'scrollHeight', { value: 100 });
+    Object.defineProperty(lines, 'clientHeight', { value: 40 });
+    const update = async (e: Partial<StartError>) => {
+      c.f.componentRef.setInput('error', { ...base, code: 'off', ...e });
+      c.f.detectChanges();
+      await Promise.resolve();
+    };
+    return { ...c, lines, update };
+  }
+
+  it('the same reason again keeps the log as the user left it', async () => {
+    const c = opened();
+    await Promise.resolve();
+    c.lines.focus();
+    c.lines.scrollTop = 10;
+    for (const log of [['one', 'two'], ['one', 'two', 'three']]) {
+      await c.update({ log });
+      expect(c.el.querySelector('.lines')).toBe(c.lines);
+      expect(document.activeElement).toBe(c.lines);
+      expect(c.lines.scrollTop).toBe(10);
+    }
+    expect(c.lines.textContent).toBe('one\ntwo\nthree');
+    // At the end, it follows new lines.
+    c.lines.scrollTop = 60;
+    await c.update({ log: ['four'] });
+    expect(c.lines.scrollTop).toBe(100);
+    c.el.remove();
+  });
+
+  it('new lines wait while text in the log is selected; Copy has them', async () => {
+    const c = opened();
+    const copied = vi.fn();
+    c.f.componentInstance.copy.subscribe(copied);
+    const sel = window.getSelection()!;
+    sel.selectAllChildren(c.lines);
+    await c.update({ log: ['one', 'two', 'three'] });
+    expect(sel.toString()).toBe('one\ntwo');
+    c.el.querySelector<HTMLButtonElement>('.logh .r button')!.click();
+    expect(copied).toHaveBeenCalledWith('one\ntwo\nthree');
+    sel.removeAllRanges();
+    await c.update({ log: ['one', 'two', 'three', 'four'] });
+    expect(c.lines.textContent).toBe('one\ntwo\nthree\nfour');
+    c.el.remove();
+  });
+
+  it('a log the user folded stays folded, until the reason changes', async () => {
+    const c = render('error', { code: 'none' });
+    c.el.querySelector<HTMLButtonElement>('.logh .toggle')!.click();
+    c.f.componentRef.setInput('error', { ...base });
+    c.f.detectChanges();
+    expect(c.el.querySelector('.log')).toBeNull();
+    c.f.componentRef.setInput('error', { ...base, code: 'off' });
+    c.f.detectChanges();
+    c.f.componentRef.setInput('error', { ...base });
+    c.f.detectChanges();
+    expect(c.el.querySelector('.log')).not.toBeNull();
+  });
+
   it('each button asks for its own thing', () => {
     const c = render('error', { code: 'newer' });
     const off = render('error', { code: 'off' });
