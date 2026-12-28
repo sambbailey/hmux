@@ -53,6 +53,10 @@ mod tests {
         "ticket_mock_path",
     ];
 
+    /// Only this Mac's own server answers these, and the app asks it itself: they are
+    /// neither the UI's nor commands of the app.
+    const SERVER_ONLY: &[&str] = &["stop_all", "reopened"];
+
     fn command_names(src: &str) -> Vec<String> {
         let mut out = Vec::new();
         let mut lines = src.lines().peekable();
@@ -105,7 +109,8 @@ mod tests {
         }
         let orphans: Vec<_> = METHODS
             .iter()
-            .filter(|m| !APP_USED.contains(m) && !names.iter().any(|n| n == *m))
+            .filter(|m| !APP_USED.contains(m) && !SERVER_ONLY.contains(m))
+            .filter(|m| !names.iter().any(|n| n == *m))
             .collect();
         assert!(
             orphans.is_empty(),
@@ -121,6 +126,17 @@ mod tests {
             assert!(METHODS.contains(m), "{m} is not a method");
             assert!(app.contains(&format!("\"{m}\"")), "the app never calls {m}");
             assert!(!ui.contains(&format!("'{m}'")), "the UI calls {m}");
+        }
+    }
+
+    #[test]
+    fn the_server_only_methods_are_not_the_uis() {
+        let ui = include_str!("../../ui/src/app/api.service.ts");
+        let lists = include_str!("../../ui/src/app/transport-server.ts");
+        for m in SERVER_ONLY {
+            assert!(METHODS.contains(m), "{m} is not a method");
+            assert!(!ui.contains(&format!("'{m}'")), "the UI calls {m}");
+            assert!(!ts_set(lists, "APP_METHODS").contains(m), "{m} is listed");
         }
     }
 

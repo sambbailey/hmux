@@ -143,7 +143,8 @@ impl AcpRuntime {
             text: text.to_string(),
         };
         // A lead or teammate the owner stopped stays stopped: the message waits for its next start.
-        let target_owner_stopped = self.tabs().get(&target).is_some_and(|t| t.owner_stopped);
+        let target_owner_stopped = self.tabs().get(&target).is_some_and(|t| t.owner_stopped)
+            || self.0.core.holds_agent(&target);
         let deferred = paused || target_owner_stopped;
         if deferred {
             // Delivered with the target's next turn; nobody is woken.

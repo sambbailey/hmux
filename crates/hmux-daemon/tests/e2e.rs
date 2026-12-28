@@ -151,6 +151,12 @@ impl Client {
     }
 
     fn call(&mut self, id: u64, method: &str, args: Value) -> Value {
+        self.try_call(id, method, args)
+            .unwrap_or_else(|e| panic!("{method}: {e}"))
+    }
+
+    /// The answer, or the message of the error.
+    fn try_call(&mut self, id: u64, method: &str, args: Value) -> Result<Value, String> {
         self.send(ClientFrame::Call {
             id,
             method: method.into(),
@@ -159,7 +165,8 @@ impl Client {
         loop {
             match self.recv() {
                 ServerFrame::Event { .. } => continue,
-                ServerFrame::Result { ok, .. } => return ok,
+                ServerFrame::Result { ok, .. } => return Ok(ok),
+                ServerFrame::Error { message, .. } => return Err(message),
                 f => panic!("{method}: {f:?}"),
             }
         }
@@ -323,6 +330,96 @@ fn a_daemon_asked_to_exit_leaves_its_agents() {
     let ids = agent_ids(&c.call(1, "get_state", json!({})));
     assert!(ids.contains(&agent_id), "{ids:?}");
     assert_eq!(pane_pids(&env), before);
+}
+
+/// As the app starts the server on the user's own Mac.
+fn start_local(env: &Env) -> Daemon {
+    let mut c = env.command();
+    c.arg("--local");
+    env.start_as(c)
+}
+
+/// A workspace with one running shell: their ids.
+fn one_shell(env: &Env, c: &mut Client) -> (String, String) {
+    let work = env.dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let ws = c.call(1, "create_workspace", json!({"name": "e2e", "path": work}));
+    let args = json!({"workspaceId": ws["id"], "kind": "shell"});
+    let agent = c.call(2, "create_agent", args);
+    assert_eq!(pane_pids(env).len(), 1);
+    let id = |v: &Value| v["id"].as_str().unwrap().to_string();
+    (id(&ws), id(&agent))
+}
+
+fn agent_status(c: &mut Client, agent: &str) -> String {
+    let state = c.call(9, "get_state", json!({}));
+    let all = state["workspaces"].as_array().unwrap().iter();
+    let a = all
+        .flat_map(|w| w["agents"].as_array().unwrap())
+        .find(|a| a["id"] == agent)
+        .unwrap();
+    a["status"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_remote_daemon_can_not_be_stopped_by_a_client() {
+    let env = Env::new();
+    let d = env.start();
+    let mut c = Client::connect(d.addr, &env.token());
+    let (_, agent) = one_shell(&env, &mut c);
+    for method in ["stop_all", "reopened"] {
+        let e = c.try_call(3, method, json!({})).unwrap_err();
+        assert!(e.contains("only this Mac's own"), "{e}");
+    }
+    assert_eq!(pane_pids(&env).len(), 1);
+    assert_ne!(agent_status(&mut c, &agent), "stopped");
+    assert!(!env.data().join("stopped.json").exists());
+}
+
+#[test]
+fn a_stopped_local_daemon_stays_stopped_over_a_restart() {
+    let env = Env::new();
+    let mut d = start_local(&env);
+    let mut c = Client::connect(d.addr, &env.token());
+    let (ws, agent) = one_shell(&env, &mut c);
+    let report = c.call(3, "stop_all", json!({}));
+    assert_eq!(report, json!({"stopped": 1, "failed": []}));
+    assert_eq!(pane_pids(&env), Vec::<String>::new());
+
+    d.kill();
+    let d = start_local(&env);
+    let mut c = Client::connect(d.addr, &env.token());
+    assert_eq!(agent_status(&mut c, &agent), "stopped");
+    let shell = json!({"workspaceId": ws, "kind": "shell"});
+    let e = c.try_call(4, "create_agent", shell.clone()).unwrap_err();
+    assert!(e.contains("hmux is stopped"), "{e}");
+    assert_eq!(pane_pids(&env), Vec::<String>::new());
+
+    c.call(5, "reopened", json!({}));
+    assert_eq!(agent_status(&mut c, &agent), "stopped");
+    c.call(6, "create_agent", shell);
+    assert_eq!(pane_pids(&env).len(), 1);
+}
+
+/// The server was killed after it wrote the mark and before it ended anything.
+#[test]
+fn a_local_daemon_finishes_a_stop_that_was_cut_short() {
+    let env = Env::new();
+    let mut d = start_local(&env);
+    let mut c = Client::connect(d.addr, &env.token());
+    let (ws, agent) = one_shell(&env, &mut c);
+    d.kill();
+    assert_eq!(pane_pids(&env).len(), 1);
+    let mark = json!({"at_ms": 1, "reopened": false, "agents": [agent], "projects": [ws]});
+    std::fs::write(env.data().join("stopped.json"), mark.to_string()).unwrap();
+
+    let d = start_local(&env);
+    let mut c = Client::connect(d.addr, &env.token());
+    let end = Instant::now() + Duration::from_secs(10);
+    while !pane_pids(&env).is_empty() || agent_status(&mut c, &agent) != "stopped" {
+        assert!(Instant::now() < end, "still running: {:?}", pane_pids(&env));
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// The files a second hmux must not touch (`None`: not there).

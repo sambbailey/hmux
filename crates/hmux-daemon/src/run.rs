@@ -168,7 +168,8 @@ pub fn start(o: &Options) -> Result<Running> {
 
     let core = Arc::new(
         CoreState::new(store, paths, Box::new(HubNotifier::new(hub.clone())))
-            .with_settings(settings),
+            .with_settings(settings)
+            .with_local_server(o.local),
     );
     core.arm_recovery(death);
     let hook = sidecar_path().filter(|p| p.is_file());

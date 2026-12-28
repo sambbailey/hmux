@@ -31,6 +31,8 @@ pub use terminals::*;
 pub use tickets::*;
 pub use workspaces::*;
 
+use crate::stop_all::StopReport;
+
 #[cfg(test)]
 mod tests;
 
@@ -107,6 +109,8 @@ macro_rules! rpc_commands {
 
 rpc_commands! {
     get_state(NoArgs) => get_state;
+    stop_all(NoArgs) => stop_all;
+    reopened(NoArgs) => reopened;
     select_workspace(SelectWorkspaceArgs) => select_workspace;
     create_workspace(CreateWorkspaceArgs) => create_workspace;
     rename_workspace(RenameWorkspaceArgs) => rename_workspace;
@@ -261,6 +265,17 @@ pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {
     fill_limit_waits(&mut dto, &lock(&state.limit_waits));
     dto.heats = crate::heat::current(state);
     Ok(dto)
+}
+
+/// Stop every agent, and start nothing until [`reopened`]. Only this Mac's own
+/// server answers.
+pub fn stop_all<H: Host>(host: &H, _: NoArgs) -> Result<StopReport, String> {
+    crate::stop_all::stop_all(host)
+}
+
+/// The owner opened hmux: after a stop, schedules run again.
+pub fn reopened<H: Host>(host: &H, _: NoArgs) -> Result<(), String> {
+    crate::stop_all::reopened(host)
 }
 
 #[derive(Debug, Deserialize)]

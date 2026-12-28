@@ -38,6 +38,11 @@ impl AcpRuntime {
     ) -> Result<(), AcpError> {
         let cwd = self.agent_cwd(agent_id).ok_or(AcpError::UnknownAgent)?;
         let mut tabs = self.tabs();
+        // Under the tabs lock: a stop of everything then finds what starts here.
+        if self.0.core.quiet() {
+            return Err(AcpError::Stopped);
+        }
+        self.0.core.release_agent(agent_id);
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
         // The owner typing to a lead that is blocked in one of hmux's wait tools frees it
@@ -439,6 +444,10 @@ impl AcpRuntime {
 
     /// Send the next queued message (the tab is ready).
     pub(super) fn send_next(&self, agent_id: &str, tab: &mut Tab) -> bool {
+        if self.0.core.holds_agent(agent_id) {
+            // Stopped with all others: it goes once the owner writes to the agent.
+            return false;
+        }
         if tab.editing.is_some() && tab.queue.front().map(|q| q.id) == tab.editing {
             // First in line is being edited: the queue waits for the edit (see `end_edit`).
             return false;
@@ -520,6 +529,7 @@ impl AcpRuntime {
     /// wake) goes out now, as `start_ready` would send it; true if a prompt went.
     pub(super) fn send_held_input(&self, agent_id: &str, tab: &mut Tab) -> bool {
         let sent = tab.state() == AcpTabState::Ready
+            && !self.0.core.quiet()
             && match tab.queued.take() {
                 Some((text, files)) => {
                     tab.next_origin = Some(std::mem::take(&mut tab.queued_origin));

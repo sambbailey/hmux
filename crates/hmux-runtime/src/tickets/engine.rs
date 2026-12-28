@@ -21,6 +21,7 @@ use super::host::TicketHost;
 use super::machine::{self, block_kind, Input, BLOCK_ASK, BLOCK_ERROR};
 use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
 use crate::eventlog;
+use crate::stop_all::STOPPED;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentEvent {
@@ -136,6 +137,14 @@ pub(super) fn asks_lead(c: &Ticket) -> bool {
         && c.blocked_reason
             .as_deref()
             .is_some_and(|r| machine::block_kind(r) == machine::BLOCK_ASK)
+}
+
+/// `blocked_reason` of a ticket whose agent the owner stopped.
+fn stopped_reason() -> String {
+    format!(
+        "{}: stopped by you; resume or reset",
+        machine::BLOCK_STOPPED
+    )
 }
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -263,6 +272,9 @@ impl TicketEngine {
     pub fn start_if_free(&self, project: &str, id: u32) -> Result<StartOutcome> {
         let outcome = {
             let _g = lock(&self.inner.sched);
+            if self.host().quiet() {
+                bail!(STOPPED);
+            }
             let (running, max) = self.slots(project)?;
             let ticket = self.with_db(|db| db.ticket(project, id))?;
             let is_backlog = ticket
@@ -284,6 +296,7 @@ impl TicketEngine {
                 StartOutcome::Started
             }
         };
+        self.host().release_project(project);
         self.after(project);
         Ok(outcome)
     }
@@ -301,6 +314,7 @@ impl TicketEngine {
             if takes_slot && running >= max {
                 bail!("Waiting for a free slot ({running} of {max} running); resume it when one frees");
             }
+            self.release_if_resumed(project, id, &input)?;
             let t = self.apply(project, id, input);
             drop(_g);
             self.after(project);
@@ -325,9 +339,90 @@ impl TicketEngine {
         ) {
             return self.approve(project, id);
         }
+        self.release_if_resumed(project, id, &input)?;
         let t = self.apply(project, id, input);
         self.after(project);
         t
+    }
+
+    /// The owner puts a ticket back to work: after a stop of everything, the
+    /// project's other tickets go on as well. Before the input is applied, which
+    /// prompts the agent.
+    fn release_if_resumed(&self, project: &str, id: u32, input: &Input) -> Result<()> {
+        let from: &[TicketState] = match input {
+            Input::Resume { .. } | Input::OwnerReply { .. } | Input::Answered { .. } => {
+                &[TicketState::Blocked]
+            }
+            Input::SendBack { .. } => &[TicketState::Review],
+            Input::ManualMove {
+                to: TicketState::InProgress,
+            } => &[
+                TicketState::Backlog,
+                TicketState::Blocked,
+                TicketState::Review,
+            ],
+            _ => return Ok(()),
+        };
+        if self.host().holds_project(project).is_none() {
+            return Ok(());
+        }
+        let t = self.with_db(|db| db.ticket(project, id))?;
+        if t.is_some_and(|t| from.contains(&t.state)) {
+            self.host().release_project(project);
+        }
+        Ok(())
+    }
+
+    /// Wait for a start in flight. The caller has made the host quiet: none follows.
+    pub(crate) fn settle_starts(&self) {
+        drop(lock(&self.inner.sched));
+    }
+
+    /// Everything was stopped: block what is still in progress (its checks ran, or
+    /// its agent had not started yet) as stopped by the owner.
+    pub(crate) fn block_all_stopped(&self) {
+        let _g = lock(&self.inner.sched);
+        let found = self.with_db(|db| {
+            let mut open = Vec::new();
+            for p in db.projects()? {
+                let tickets = db.tickets(&p)?;
+                let at_work = |t: &&Ticket| t.state == TicketState::InProgress;
+                open.extend(tickets.iter().filter(at_work).map(|t| (p.clone(), t.id)));
+            }
+            Ok::<_, anyhow::Error>(open)
+        });
+        match found {
+            Ok(open) => {
+                for (project, id) in open {
+                    self.block_stopped(&project, id);
+                    self.host().board_changed(&project);
+                }
+            }
+            Err(e) => eventlog::log(format!("tickets at work not blocked: {e:#}")),
+        }
+    }
+
+    /// Block a ticket in progress as the owner's Stop on its tab does. No alert:
+    /// the owner did it.
+    pub(super) fn block_stopped(&self, project: &str, id: u32) {
+        let now = self.host().now_ms();
+        let done = self.with_db(|db| {
+            db.transition(project, id, |t| {
+                if t.state != TicketState::InProgress {
+                    return Ok(vec![]);
+                }
+                t.state = TicketState::Blocked;
+                t.sub_status = None;
+                t.blocked_reason = Some(stopped_reason());
+                t.updated_ms = now;
+                let change = json!({"from": "in_progress", "to": "blocked", "reason": STOPPED});
+                Ok(vec![("state".to_string(), change)])
+            })
+        });
+        if let Err(e) = done {
+            eventlog::log(format!("ticket {project}/T-{id} not blocked: {e:#}"));
+        }
+        self.wake_waiters();
     }
 
     /// Reset an epic: every sub-task goes back to Backlog first (open ones with
@@ -638,6 +733,9 @@ impl TicketEngine {
     pub(super) fn fail(&self, project: &str, id: u32, err: &anyhow::Error) {
         let msg = format!("{err:#}");
         eventlog::log(format!("ticket {project}/T-{id} effect failed: {msg}"));
+        if msg.contains(STOPPED) {
+            return self.block_directly(project, id, &stopped_reason(), &msg);
+        }
         self.block_directly(project, id, &format!("{BLOCK_ERROR}: {msg}"), &msg);
     }
 
@@ -698,6 +796,11 @@ impl TicketEngine {
     /// `max_concurrent` are InProgress. Returns how many were started.
     fn schedule_inner(&self, project: &str) -> usize {
         let _g = lock(&self.inner.sched);
+        if self.host().quiet() {
+            return 0;
+        }
+        // After a stop of everything only what a schedule made since may start.
+        let held = self.host().holds_project(project);
         let (cfg, tickets) = match self.with_db(|db| {
             Ok::<_, anyhow::Error>((config::load(db, project)?, db.tickets(project)?))
         }) {
@@ -725,6 +828,7 @@ impl TicketEngine {
             // A plan the owner has not approved is not the scheduler's to start.
             let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
             t.state == TicketState::Backlog
+                && held.is_none_or(|at| machine::scheduled(t) && t.created_ms > at)
                 && !parked
                 && !unapproved
                 && !super::is_waiting(t, &tickets)
@@ -778,6 +882,9 @@ impl TicketEngine {
     /// Called every few seconds: starts what the usage limit held once it lifts.
     /// The board shows what is held, so it also hears when the limit is hit.
     pub fn limit_tick(&self) {
+        if self.host().quiet() {
+            return;
+        }
         let limited = self.host().limited_until().is_some();
         let was = self.inner.limit_seen.swap(limited, Ordering::SeqCst);
         let held = !limited && self.inner.limit_held.swap(false, Ordering::SeqCst);

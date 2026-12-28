@@ -18,6 +18,10 @@ impl AcpRuntime {
             return false;
         };
         let mut tabs = self.tabs();
+        // Under the tabs lock: a stop of everything then finds what starts here.
+        if self.0.core.quiet() {
+            return false;
+        }
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
         if tab.conn.is_some() || tab.state() != AcpTabState::NotStarted {
@@ -27,9 +31,11 @@ impl AcpRuntime {
         drop(tabs);
         self.launch(agent_id, gen, &cwd);
         // A tab the owner stopped runs again once opened: it no longer shows Stopped.
-        let stopped = lock(&self.0.core.store)
-            .agent(&AgentId(agent_id.to_string()))
-            .is_some_and(|a| a.status == Status::Stopped);
+        // One stopped with all others only shows its conversation until the owner writes.
+        let stopped = !self.0.core.holds_agent(agent_id)
+            && lock(&self.0.core.store)
+                .agent(&AgentId(agent_id.to_string()))
+                .is_some_and(|a| a.status == Status::Stopped);
         if stopped {
             self.set_status(agent_id, Status::Idle, "resumed", true);
         }

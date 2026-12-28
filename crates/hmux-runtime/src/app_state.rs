@@ -140,6 +140,12 @@ pub struct CoreState {
     pub recovery: Mutex<crate::tmux_recovery::Recovery>,
     /// Held by the one session check running.
     pub recovery_tick: Mutex<()>,
+    /// This Mac's own server, the only one that can be stopped with all its agents.
+    pub(crate) local_server: bool,
+    /// Everything was stopped (see `stop_all`). No other lock is taken under it.
+    pub(crate) stopped: Mutex<Option<crate::stop_all::Mark>>,
+    /// Held by the one stop of everything running.
+    pub(crate) stopping: Mutex<()>,
 }
 
 impl CoreState {
@@ -168,6 +174,9 @@ impl CoreState {
             context_windows: Mutex::new(Default::default()),
             recovery: Mutex::new(Default::default()),
             recovery_tick: Mutex::new(()),
+            local_server: false,
+            stopped: Mutex::new(crate::stop_all::load(&paths.data_dir)),
+            stopping: Mutex::new(()),
             paths,
         }
     }
@@ -330,6 +339,12 @@ impl CoreState {
     pub fn with_settings(self, settings: Settings) -> CoreState {
         crate::notify::set_alert_sound(&settings.alert_sound);
         *lock(&self.settings) = settings;
+        self
+    }
+
+    /// Whether this is this Mac's own server.
+    pub fn with_local_server(mut self, local: bool) -> CoreState {
+        self.local_server = local;
         self
     }
 
@@ -1182,6 +1197,7 @@ impl AppState {
                 v.focused_agent = None;
             }
         }
+        self.release_agent(agent_id);
         eventlog::log(format!("agent removed {agent_id} session {session}"));
         sink.agent_removed(agent_id);
         Ok(())
@@ -1253,8 +1269,10 @@ impl AppState {
             agents.len()
         ));
         for id in &agents {
+            self.release_agent(id);
             sink.agent_removed(id);
         }
+        self.release_project(workspace_id);
         sink.workspace_removed(workspace_id);
         sink.workspaces_changed();
         Ok(())
@@ -1275,7 +1293,9 @@ impl AppState {
         command: impl FnOnce(AgentKind, Option<&str>) -> Vec<String>,
         sink: &mut impl EventSink,
     ) -> anyhow::Result<()> {
+        self.may_start()?;
         self.forget_revival(agent_id);
+        self.release_agent(agent_id);
         if self.is_acp(agent_id) {
             // The adapter starts again on the tab's next prompt (lazy start).
             self.acp_stop(agent_id);
@@ -1284,6 +1304,7 @@ impl AppState {
         self.detach(agent_id);
         let id = AgentId(agent_id.to_string());
         let mut store = lock(&self.store);
+        self.may_start()?;
         let a = store
             .agent(&id)
             .ok_or_else(|| anyhow!("unknown agent {agent_id}"))?;
@@ -1523,6 +1544,7 @@ impl AppState {
             "unknown ACP agent {acp_agent}"
         );
         let mut store = lock(&self.store);
+        self.may_start()?;
         let id = store.add_acp_agent(ws, name, acp_agent)?;
         store.save()?;
         eventlog::log(format!("agent created {id} (acp {acp_agent})"));
@@ -1558,6 +1580,8 @@ impl AppState {
             _ => None,
         };
         let mut store = lock(&self.store);
+        // Under the store lock: a stop of everything then finds the new agent.
+        self.may_start()?;
         let ws_path = store
             .workspace(ws)
             .ok_or_else(|| anyhow!("unknown workspace {ws}"))?

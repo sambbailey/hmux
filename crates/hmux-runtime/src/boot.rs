@@ -233,7 +233,12 @@ pub fn finish_acp<H: Host>(
         rt.set_killer(Arc::new(move |id: &str| kill.kill(id)));
         let (core, tmux) = (state.core.clone(), state.tmux.clone());
         rt.set_server_died(Arc::new(move || tmux_recovery::server_died(&core, &tmux)));
-        let n = rt.reconnect_all();
+        // After a stop of everything they are left over too.
+        let n = if state.core.quiet() {
+            0
+        } else {
+            rt.reconnect_all()
+        };
         // Hosts nothing reconnected to (dead, unknown agent, not answering) and
         // their files are left over: end them.
         // Not when their server is only out of reach: they live, and need those files.
@@ -250,6 +255,8 @@ pub fn finish_acp<H: Host>(
     // A Claude tab saved busy whose host died while hmux was closed isn't running anything.
     rt.idle_unreconnected();
     rt.set_worktree_root(state.core.paths.data_dir.join("worktrees"));
+    // Before anything else can start an agent, and with the board there to block its tickets.
+    crate::stop_all::finish(host);
     // A subagent finished before the last quit and its lead was never told.
     rt.deliver_pending_all();
 }

@@ -83,6 +83,10 @@ impl TicketEngine {
 
     fn reconcile_ticket(&self, project: &str, t: &Ticket) {
         let id = t.id;
+        if self.host().quiet() && t.state == TicketState::InProgress {
+            // Not cut off by a restart: the owner stopped everything.
+            return self.block_stopped(project, id);
+        }
         // Under the scheduler lock: a start in flight finishes (run inserted)
         // before we look, so a live ticket is never mistaken for a dead one.
         let run = {

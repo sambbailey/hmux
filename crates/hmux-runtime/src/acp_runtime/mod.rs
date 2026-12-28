@@ -438,7 +438,7 @@ impl AcpRuntime {
         Self::with_home(core, sink, launcher, dirs::home_dir())
     }
 
-    fn with_home(
+    pub(crate) fn with_home(
         core: Arc<CoreState>,
         sink: Arc<dyn AcpSink>,
         launcher: Launcher,

@@ -85,6 +85,20 @@ pub trait TicketHost: Send + Sync {
     fn recovering(&self) -> bool {
         false
     }
+    /// Everything was stopped: nothing starts (see `stop_all`).
+    fn quiet(&self) -> bool {
+        false
+    }
+    /// When everything was stopped, while the project's tickets wait for the owner.
+    fn holds_project(&self, _project: &str) -> Option<u64> {
+        None
+    }
+    /// The agent was stopped with all others and waits for the owner.
+    fn holds_agent(&self, _agent_id: &str) -> bool {
+        false
+    }
+    /// The owner starts or resumes a ticket of the project.
+    fn release_project(&self, _project: &str) {}
     /// Alert the owner that `ticket` reached `state`; `agent_id` is its tab.
     fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState);
     /// Alert the owner about `agent_id`'s tab: a banner or a toast as
@@ -300,6 +314,16 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
     }
 
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()> {
+        // Checks or a merge that outlasted the stop do not start their agent again.
+        let core = &self.state().core;
+        if core.holds_agent(agent_id) {
+            let project = lock(&core.store)
+                .agent(&AgentId(agent_id.to_string()))
+                .map(|a| a.workspace_id.0.clone());
+            if project.is_some_and(|p| core.holds_project(&p).is_some()) {
+                return Err(anyhow!(crate::stop_all::STOPPED));
+            }
+        }
         self.rt()?
             .prompt_with_files(agent_id, text, files)
             .map_err(|e| anyhow!("{e}"))
@@ -353,6 +377,22 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
 
     fn recovering(&self) -> bool {
         self.state().core.recovering()
+    }
+
+    fn quiet(&self) -> bool {
+        self.state().core.quiet()
+    }
+
+    fn holds_project(&self, project: &str) -> Option<u64> {
+        self.state().core.holds_project(project)
+    }
+
+    fn holds_agent(&self, agent_id: &str) -> bool {
+        self.state().core.holds_agent(agent_id)
+    }
+
+    fn release_project(&self, project: &str) {
+        self.state().core.release_project(project)
     }
 
     fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState) {
