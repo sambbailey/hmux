@@ -2,6 +2,7 @@
 //! this side keeps the machines, their tokens and the SSH connection to each.
 
 mod keys;
+mod push;
 #[cfg(debug_assertions)]
 mod sim;
 mod ssh;
@@ -115,6 +116,8 @@ pub fn run() {
             sim::prepare(app, &remotes, &public_key);
             app.manage(remotes);
             app.manage(Phone { ssh, public_key });
+            #[cfg(target_os = "ios")]
+            push::prepare(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -125,7 +128,9 @@ pub fn run() {
             remote_disconnect,
             remote_connect,
             remote_why,
-            phone_key
+            phone_key,
+            push::alerts_info,
+            push::alerts_seen
         ])
         .run(tauri::generate_context!())
         .expect("the app runs");

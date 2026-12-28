@@ -54,6 +54,9 @@ targets:
         CFBundleVersion: "0.1.0"
     entitlements:
       path: hmux-phone_iOS/hmux-phone_iOS.entitlements
+      properties:
+        # Xcode turns it into production when it exports for TestFlight.
+        aps-environment: development
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full

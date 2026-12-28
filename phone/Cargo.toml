@@ -22,8 +22,16 @@ getrandom = "0.3"
 hmux-remotes = { path = "../crates/hmux-remotes" }
 keyring = { version = "3", features = ["apple-native"] }
 russh = { version = "0.67.1", default-features = false, features = ["ring", "rsa"] }
+serde = { version = "1", features = ["derive"] }
 tauri = { version = "~2.12.7", features = [] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-ui-kit = "0.3"
+objc2-user-notifications = "0.3"
 
 [dev-dependencies]
 tempfile = "3"
