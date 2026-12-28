@@ -495,6 +495,12 @@ impl AcpRuntime {
                     f.push("board");
                 }
             }
+            let read_only = self
+                .ticket_tools()
+                .is_some_and(|t| t.is_planner_agent(agent_id) || t.is_reviewer_agent(agent_id));
+            if self.0.core.learns_rules() && !read_only {
+                f.push("rules");
+            }
             ("lead", f.join(","))
         } else if self.is_teammate(agent_id) {
             ("teammate", "teams".to_string())
