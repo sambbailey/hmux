@@ -72,6 +72,8 @@ export interface AgentDto {
   subagents?: SubagentDto[];
   /** Which ACP agent a chat tab runs; absent for terminal tabs. */
   acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok';
+  /** A chat tab's conversation is stored, so opening it loads one; absent from an older runtime. */
+  stored?: boolean;
   /** The Claude tab this agent is an hmux-owned subagent of. */
   parentId?: string;
   /** The ticket agent's tab this ticket reviewer is attached to (not a subagent). */

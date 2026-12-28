@@ -71,6 +71,7 @@ mod tests {
         "owner_here",
         "owner_left",
         "last_actions",
+        "terminal_text",
     ];
 
     /// The iPhone app's: it talks to the server without this app.

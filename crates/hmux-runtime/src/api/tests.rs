@@ -2354,3 +2354,68 @@ fn a_chat_may_call_it_but_not_its_teammate_or_a_planner() {
     assert_eq!(call(&ids[0], &tokens[0]), "ok");
     assert_eq!(sim_ws(&h)["groups"][0]["tree"]["a"]["agentId"], ids[0]);
 }
+
+#[test]
+fn terminal_text_refuses_a_chat_tab() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let a = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "acp"}),
+    )
+    .unwrap();
+    let ask = |id: &Value| dispatch(&h, "terminal_text", json!({"agentId": id, "tail": 200}));
+    let e = ask(&a["id"]).unwrap_err();
+    assert!(e.message.contains("not a terminal tab"), "{}", e.message);
+    assert!(ask(&json!("nope")).is_err());
+}
+
+#[test]
+fn terminal_text_caps_the_tail() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let args = json!({"workspaceId": ws, "kind": "shell"});
+    let a = dispatch(&h, "create_agent", args).unwrap();
+    let session = h.state.tmux_session_of(a["id"].as_str().unwrap()).unwrap();
+    h.state.tmux.send_literal(&session, "seq 1 900").unwrap();
+    h.state.tmux.send_enter(&session).unwrap();
+    let text = |tail: usize| -> String {
+        let args = json!({"agentId": a["id"], "tail": tail});
+        let v = dispatch(&h, "terminal_text", args).unwrap();
+        v.as_str().unwrap().to_string()
+    };
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !text(20).lines().any(|l| l == "900") {
+        assert!(
+            std::time::Instant::now() < by,
+            "seq never ended: {}",
+            text(20)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(text(10_000).lines().count(), 500);
+    assert_eq!(text(3).lines().count(), 3);
+}
+
+/// A screen that does not start the tab needs to know there is something to load.
+#[test]
+fn a_chat_tab_says_whether_it_has_a_stored_conversation() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let make = |kind: &str| {
+        let args = json!({"workspaceId": ws, "kind": kind});
+        dispatch(&h, "create_agent", args).unwrap()["id"].clone()
+    };
+    let (chat, shell) = (make("acp"), make("shell"));
+    let of = |id: &Value| {
+        let st = dispatch(&h, "get_state", json!({})).unwrap();
+        let agents = st["workspaces"][0]["agents"].as_array().unwrap().clone();
+        agents.into_iter().find(|a| &a["id"] == id).unwrap()["stored"].clone()
+    };
+    assert_eq!(of(&chat), json!(false));
+    assert_eq!(of(&shell), Value::Null);
+    let id = hmux_core::ids::AgentId(chat.as_str().unwrap().into());
+    crate::app_state::lock(&h.state.store).set_acp_session_id(&id, Some("sid"));
+    assert_eq!(of(&chat), json!(true));
+}

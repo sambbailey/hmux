@@ -3,6 +3,7 @@ import { RemotesService } from '../remotes.service';
 import { LOCAL, RoutingTransport } from '../transport-routing';
 
 const POLL_MS = 3_000;
+const TERMINAL_LINES = 200;
 
 interface LastAction {
   agentId: string;
@@ -29,6 +30,11 @@ export class ServerCalls {
     this.look();
     const timer = setInterval(() => this.look(), POLL_MS);
     return () => clearInterval(timer);
+  }
+
+  /** The last lines a terminal tab printed. */
+  terminalText(agentId: string): Promise<string> {
+    return this.router.call<string>('terminal_text', { agentId, tail: TERMINAL_LINES });
   }
 
   private look(): void {

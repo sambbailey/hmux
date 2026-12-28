@@ -31,6 +31,12 @@ describe('ServerCalls', () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it('asks for the last 200 lines of a terminal, from its own machine', async () => {
+    call.mockResolvedValue('$ ls');
+    expect(await TestBed.inject(ServerCalls).terminalText('t1')).toBe('$ ls');
+    expect(call).toHaveBeenCalledWith('terminal_text', { agentId: 't1', tail: 200 });
+  });
+
   it('merges machines and ignores an old one', async () => {
     const error = vi.spyOn(console, 'error');
     const svc = TestBed.inject(ServerCalls);

@@ -63,6 +63,9 @@ pub struct AgentDto {
     /// terminal tabs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acp_agent: Option<String>,
+    /// Whether a chat tab has a stored conversation to load; absent for terminal tabs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stored: Option<bool>,
     /// Name of the saved project command this Terminal tab runs; the tab
     /// shows a Restart button.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,6 +140,7 @@ impl From<&Agent> for AgentDto {
             review_of: a.acp.as_ref().and_then(|i| i.review_of.clone()),
             plan_of: a.acp.as_ref().and_then(|i| i.plan_of.clone()),
             acp_agent: a.acp.as_ref().map(|i| i.agent.clone()),
+            stored: a.acp.as_ref().map(|i| i.session_id.is_some()),
             run_name: a.run.as_ref().map(|r| r.name.clone()),
             run_end: a.run.as_ref().and_then(|r| r.ended),
             limited_until: None,
