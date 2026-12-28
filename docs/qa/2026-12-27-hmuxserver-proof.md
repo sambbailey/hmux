@@ -213,6 +213,8 @@ These are planned for stage 2. They are not failures.
 | f | 2026-12-27 23:18Z | 27.0 | 0671db2 | server off, 3 agents still running | server 47072, same agents | PASS (smapp). "Could not load workspaces: hmux QA is switched off in System Settings > Login Items", on the first-run screen. Switched on again, the server came up by itself. Not noted: whether the open window recovered. Not run with plist |
 | g | 2026-12-27 23:12Z | 27.0 | 526ca5f | server 33335 | server 39245, same agents | PASS. Back in 0.5 s |
 | focus | 2026-12-28 10:40Z | 27.0 | 7f68ee5 | server 7780, build focus | server 8268, same tmux and agents | PASS (smapp). The owner reports the sound, notification and green dot fixed, also after a server restart. Permission ask on screen: not noted |
+| Quit, then an ask | 2026-12-28 13:48-13:49Z | 27.0 | 60b0c46 | app quit with ⌘Q | app hidden, badge 1 | PASS. The note about agents showed once. hmux QA opened 0.4 s after the ask, banner 1 s after it; the click opened the chat |
+| Stop everything | 2026-12-28 13:51Z | 27.0 | 60b0c46 | 7 tabs, 1 working | all stopped, no server | PASS. Took 0.9 s. After reopening nothing started by itself; a message to one chat carried on its conversation |
 
 Login Items name: "hmux QA" with its own icon (smapp). With plist the owner saw
 nothing new.
