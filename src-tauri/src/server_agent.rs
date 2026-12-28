@@ -46,6 +46,16 @@ pub fn smapp_registered(label: &str) -> bool {
     smapp::Agent::new(label).is_ok_and(|svc| registered(&svc))
 }
 
+/// Whether the agent waits for the owner to allow it in Login Items.
+pub fn smapp_needs_approval(label: &str) -> bool {
+    smapp::Agent::new(label).is_ok_and(|svc| svc.status() == Status::RequiresApproval)
+}
+
+/// System Settings › General › Login Items.
+pub fn open_login_items() {
+    smapp::open_login_items();
+}
+
 /// Whether nothing is left of the agent: no job in launchd and no SMAppService
 /// registration.
 pub fn gone(label: &str) -> bool {
@@ -431,6 +441,14 @@ mod smapp {
             Ok(Agent(unsafe {
                 SMAppService::agentServiceWithPlistName(&name)
             }))
+        }
+    }
+
+    pub fn open_login_items() {
+        // The app runs on older systems than the class does.
+        if AnyClass::get(c"SMAppService").is_some() {
+            // SAFETY: the class exists and the method takes nothing.
+            unsafe { SMAppService::openSystemSettingsLoginItems() };
         }
     }
 

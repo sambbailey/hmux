@@ -351,8 +351,8 @@ struct Shared {
     stop: AtomicBool,
     /// The token the server welcomed; None while there is no connection.
     token: Mutex<Option<String>>,
-    /// Why the server that answers is not used, for the owner to read.
-    refused: Mutex<Option<String>>,
+    /// Why the server that answers is not used.
+    refused: Mutex<Option<Failure>>,
     /// It has been asked to restart: once in a run of the app.
     asked: AtomicBool,
     /// Whether the window is visible and focused.
@@ -362,6 +362,24 @@ struct Shared {
     /// How many calls were ever made. Not per connection: a caller that times
     /// out late must not remove a newer connection's call.
     calls_made: AtomicU64,
+}
+
+/// Why there is no connection to give the page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Failure {
+    /// For the owner to read.
+    pub message: String,
+    /// The verdict on a server that is not used, and its version.
+    pub refused: Option<(Verdict, String)>,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Failure {
+        Failure {
+            message,
+            refused: None,
+        }
+    }
 }
 
 /// The connection to the server, kept up from a thread of its own until this
@@ -501,7 +519,7 @@ fn session(
     build: &str,
     shared: &Shared,
     on: &dyn Fn(LinkEvent),
-    refused: &mut Option<String>,
+    refused: &mut Option<Failure>,
 ) -> Result<(), String> {
     // Every time: the server replaces a token that may have leaked.
     let token = std::fs::read_to_string(token_file)
@@ -598,7 +616,8 @@ fn session(
                 let theirs = without_token(frame["build"].as_str().unwrap_or(""), &token);
                 let mine = env!("CARGO_PKG_VERSION");
                 let asked = shared.asked.load(SeqCst);
-                let why = match verdict((mine, build), (&version, &theirs), asked) {
+                let found = verdict((mine, build), (&version, &theirs), asked);
+                let why = match found {
                     Verdict::Use => {
                         // Not the old reason while it welcomes us.
                         *lock(&shared.refused) = None;
@@ -629,7 +648,10 @@ fn session(
                         format!("The hmux server is still version {version}; this app is {mine}.")
                     }
                 };
-                *refused = Some(why.clone());
+                *refused = Some(Failure {
+                    message: why.clone(),
+                    refused: Some((found, version)),
+                });
                 return Err(why);
             }
             (Some("welcome"), false) => {
@@ -885,9 +907,26 @@ impl Client {
         *lock(&self.install_error) = Some(why);
     }
 
+    /// Start over: what the install and the server said no longer counts, and
+    /// an older server is asked to restart once more.
+    pub fn forget_refusal(&self) {
+        *lock(&self.install_error) = None;
+        *lock(&self.link.0.refused) = None;
+        self.link.0.asked.store(false, SeqCst);
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Where to look when the server does not answer.
+    pub fn log(&self) -> &Path {
+        &self.log
+    }
+
     /// The port and token of the server once it has welcomed the link; blocks
-    /// for up to `wait`. An error is for the owner to read.
-    pub fn connection(&self, wait: Duration) -> Result<(u16, String), String> {
+    /// for up to `wait`.
+    pub fn connection(&self, wait: Duration) -> Result<(u16, String), Failure> {
         let end = Instant::now() + wait;
         loop {
             if let Some(token) = self.link.token() {
@@ -898,7 +937,7 @@ impl Client {
                 return Err(why);
             }
             if let Some(why) = lock(&self.install_error).clone() {
-                return Err(why);
+                return Err(why.into());
             }
             if Instant::now() >= end {
                 return Err(format!(
@@ -906,7 +945,8 @@ impl Client {
                     FLAVOR.product_name(),
                     self.port,
                     self.log.display()
-                ));
+                )
+                .into());
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -1299,7 +1339,7 @@ mod tests {
         let (link, _rx) = link(TIMES, s.port, &file);
         let client = Client::new(link, s.port, "/x/server.log".into());
         let why = client.connection(Duration::from_secs(5)).err().unwrap();
-        assert!(why.contains("newer"), "{why}");
+        assert!(why.message.contains("newer"), "{why:?}");
         s.hold_welcome.store(true, SeqCst);
         *s.version.lock().unwrap() = None;
         let end = Instant::now() + Duration::from_secs(5);
@@ -1308,7 +1348,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let why = client.connection(Duration::from_millis(100)).err().unwrap();
-        assert!(why.contains("does not answer"), "{why}");
+        assert!(why.message.contains("does not answer"), "{why:?}");
         s.hold_welcome.store(false, SeqCst);
         assert!(client.connection(Duration::from_secs(5)).is_ok());
     }
@@ -1330,12 +1370,12 @@ mod tests {
         let client = Client::new(link, s.port, "/x/server.log".into());
         let start = Instant::now();
         let why = client.connection(Duration::from_secs(15)).err().unwrap();
-        assert!(start.elapsed() < Duration::from_secs(5), "{why}");
+        assert!(start.elapsed() < Duration::from_secs(5), "{why:?}");
         // It keeps trying.
         let tried = s.asks().len();
         std::thread::sleep(Duration::from_millis(400));
         assert!(s.asks().len() > tried);
-        why
+        why.message
     }
 
     #[test]
@@ -1629,7 +1669,7 @@ mod tests {
         let (link, rx) = link(FAST, port, &file);
         let client = Client::new(link, port, "/x/server.log".into());
         let err = client.connection(Duration::from_millis(600)).err().unwrap();
-        assert!(err.contains("/x/server.log"), "{err}");
+        assert!(err.message.contains("/x/server.log"), "{err:?}");
         assert!(rx.try_recv().is_err());
     }
 
@@ -1643,11 +1683,33 @@ mod tests {
         let client = Client::new(link, port, "/x/server.log".into());
         client.install_failed("switched off".into());
         let wait = Duration::from_secs(3);
-        assert_eq!(client.connection(wait), Err("switched off".into()));
+        assert_eq!(
+            client.connection(wait),
+            Err("switched off".to_string().into())
+        );
         // It came up after all (switched on in System Settings).
         let _s = Server::start(port, "tok");
         assert_eq!(next(&rx), up());
         assert_eq!(client.connection(wait), Ok((port, "tok".into())));
+    }
+
+    #[test]
+    fn a_retry_asks_an_older_server_once_more() {
+        let (_dir, file) = token_file("tok");
+        let s = Server::versioned("tok", "0.0.1", None);
+        let (link, _rx) = link(FAST, s.port, &file);
+        let client = Client::new(link, s.port, "/x/server.log".into());
+        let asked = || {
+            let asks = s.asks.lock().unwrap();
+            asks.iter().filter(|a| matches!(a, Ask::Exit)).count()
+        };
+        let older = client.connection(Duration::from_secs(3)).err().unwrap();
+        assert_eq!(older.refused, Some((Verdict::StillOlder, "0.0.1".into())));
+        assert_eq!(asked(), 1);
+        client.forget_refusal();
+        let again = client.connection(Duration::from_secs(3)).err().unwrap();
+        assert_eq!(again.refused, older.refused);
+        assert_eq!(asked(), 2);
     }
 
     // ---- the mode ----

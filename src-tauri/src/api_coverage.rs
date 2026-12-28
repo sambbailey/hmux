@@ -24,6 +24,11 @@ mod tests {
         "qa_result",
         // Where this machine's server is, for the page to connect to.
         "server_connection",
+        // The screen shown when the server does not start.
+        "server_retry",
+        "open_login_items",
+        "show_server_log",
+        "quit_app",
         // A remote's banner, shown by this machine.
         "show_banner",
         // Settings › Sound preview: plays on the machine you are at.

@@ -23,6 +23,8 @@ pub mod server_agent;
 #[cfg(all(target_os = "macos", feature = "qa"))]
 pub mod server_link;
 pub mod ssh_tunnel;
+#[cfg(all(target_os = "macos", feature = "qa"))]
+pub mod start_error;
 pub mod tauri_host;
 pub mod ticket_cmds;
 pub mod updater;
@@ -595,6 +597,10 @@ pub fn run() {
             commands::commands_file,
             commands::app_version,
             commands::server_connection,
+            commands::server_retry,
+            commands::open_login_items,
+            commands::show_server_log,
+            commands::quit_app,
             commands::app_flavor,
             commands::set_system_dark,
             commands::get_settings,

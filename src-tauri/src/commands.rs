@@ -65,21 +65,106 @@ pub struct ServerConnection {
     pub token: String,
 }
 
+/// What [`server_connection`] rejects with: a code and the log in client mode.
+#[cfg(all(target_os = "macos", feature = "qa"))]
+type ConnectionError = Box<crate::start_error::StartError>;
+#[cfg(not(all(target_os = "macos", feature = "qa")))]
+type ConnectionError = String;
+
 /// The server hmux QA is a client of, once it answers (up to 15 s, off the
 /// UI thread); None when the runtime is in the app.
 #[tauri::command]
-pub async fn server_connection(app: AppHandle) -> CmdResult<Option<ServerConnection>> {
+pub async fn server_connection(
+    app: AppHandle,
+) -> Result<Option<ServerConnection>, ConnectionError> {
     #[cfg(all(target_os = "macos", feature = "qa"))]
     if let Some(client) = app.try_state::<std::sync::Arc<crate::server_link::Client>>() {
         let client = client.inner().clone();
         let wait = std::time::Duration::from_secs(15);
-        let (port, token) = tauri::async_runtime::spawn_blocking(move || client.connection(wait))
-            .await
-            .map_err(err)??;
+        let answer = tauri::async_runtime::spawn_blocking(move || {
+            client
+                .connection(wait)
+                .map_err(|why| Box::new(crate::start_error::describe(&client, why)))
+        })
+        .await;
+        let (port, token) = match answer {
+            Ok(answer) => answer?,
+            Err(e) => {
+                let facts = crate::start_error::Facts {
+                    message: err(e),
+                    ..Default::default()
+                };
+                return Err(Box::new(crate::start_error::start_error(facts)));
+            }
+        };
         return Ok(Some(ServerConnection { port, token }));
     }
     let _ = app;
     Ok(None)
+}
+
+/// "Try again": install the server anew, and ask an older one to restart once
+/// more.
+#[tauri::command]
+pub async fn server_retry(app: AppHandle) -> CmdResult<()> {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    if let (Some(client), Some(installed)) = (
+        app.try_state::<std::sync::Arc<crate::server_link::Client>>(),
+        app.try_state::<std::sync::Arc<crate::server_link::Installed>>(),
+    ) {
+        let (client, installed) = (client.inner().clone(), installed.inner().clone());
+        return off_main(move || {
+            client.forget_refusal();
+            if let Err(e) = crate::server_link::install(installed.method, &installed.spec) {
+                eventlog::log(format!("server install failed: {e:#}"));
+                client.install_failed(format!("{e:#}"));
+            }
+            Ok(())
+        })
+        .await;
+    }
+    let _ = app;
+    Ok(())
+}
+
+/// System Settings › Login Items, where the server is switched on.
+#[tauri::command]
+pub fn open_login_items() {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    crate::server_agent::open_login_items();
+}
+
+/// Show the server's log in Finder.
+#[tauri::command]
+pub async fn show_server_log(app: AppHandle) -> CmdResult<()> {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    if let Some(client) = app.try_state::<std::sync::Arc<crate::server_link::Client>>() {
+        use tauri_plugin_opener::OpenerExt;
+        let log = client.log();
+        // Not written yet: its folder says as much.
+        let path = if log.exists() {
+            log.to_path_buf()
+        } else {
+            log.parent().unwrap_or(log).to_path_buf()
+        };
+        // It calls NSWorkspace: that stays on the main thread.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let opener = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(opener.opener().reveal_item_in_dir(&path).map_err(err));
+        })
+        .map_err(err)?;
+        return off_main(move || rx.recv().map_err(err)?).await;
+    }
+    let _ = app;
+    Ok(())
+}
+
+/// The start screen's "Quit hmux".
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    eventlog::log("quit requested from the page");
+    app.exit(0);
 }
 
 /// Settings › Sound: play `sound` (`pop`, `knock`, `system`) now, on this machine.
