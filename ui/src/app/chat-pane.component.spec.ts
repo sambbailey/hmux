@@ -4,7 +4,7 @@ import { ChatFooterComponent } from './chat-footer.component';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { BoardService } from './board/board.service';
 import { Component, signal, viewChild } from '@angular/core';
-import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpSubagentDto, AcpTabState, AgentDto, BoardConfirmDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
+import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpSubagentDto, AcpTabState, AgentDto, AboutYouDto, BoardConfirmDto, RuleSuggestionDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
 import { ChatPaneComponent } from './chat-pane.component';
 import { BRIEF_PROMPT } from './handoff';
 import { VoiceService } from './voice.service';
@@ -40,7 +40,11 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
   let onQueue: (e: AcpQueueEvent) => void = () => {};
   let onNotice: (e: { agentId: string; message: string }) => void = () => {};
   let onConfirms: (e: BoardConfirmsEvent) => void = () => {};
+  let onAboutYou: (e: AboutYouDto) => void = () => {};
   const api = {
+    aboutYou: vi.fn().mockResolvedValue({ available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [] } as AboutYouDto),
+    onAboutYouChanged: vi.fn((cb: (e: AboutYouDto) => void) => ((onAboutYou = cb), Promise.resolve(() => {}))),
+    aboutYouAnswer: vi.fn().mockResolvedValue(undefined),
     boardConfirms: vi.fn().mockResolvedValue([] as BoardConfirmDto[]),
     onBoardConfirms: vi.fn((cb: (e: BoardConfirmsEvent) => void) => ((onConfirms = cb), Promise.resolve(() => {}))),
     boardConfirmRespond: vi.fn().mockResolvedValue(undefined),
@@ -99,6 +103,8 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     pushQueue: (queue: AcpQueued[]) => onQueue({ agentId: 'a1', queue }),
     pushNotice: (agentId: string, message: string) => onNotice({ agentId, message }),
     pushConfirms: (confirms: BoardConfirmDto[]) => onConfirms({ confirms }),
+    pushRules: (suggestions: RuleSuggestionDto[]) =>
+      onAboutYou({ available: true, writable: true, enabled: true, max: 30, rules: [], suggestions }),
   };
 }
 
@@ -1497,6 +1503,23 @@ describe('ChatPaneComponent board confirms', () => {
   });
 });
 
+describe('ChatPaneComponent suggested rules', () => {
+  const rule = (id: number, agentId = 'a1'): RuleSuggestionDto => ({ id, agentId, text: `Rule ${id}` });
+
+  it('chat_shows_only_this_tabs_rules_after_board_confirms', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushRules([rule(2), rule(3, 'other')]);
+    t.pushConfirms([{ id: 7, agentId: 'a1', workspaceId: 'w1', ticketId: 4, ticketTitle: 'T', action: 'delete', expiresMs: 0 }]);
+    await flush(t.f);
+    const cards = qa(t.el, 'hmx-board-confirm-card, hmx-rule-suggestions');
+    expect(cards.map((c) => c.tagName.toLowerCase())).toEqual(['hmx-board-confirm-card', 'hmx-rule-suggestions']);
+    expect(cards[1].textContent).toContain('1 suggested rule');
+    qa(cards[1], 'button').find((b) => b.textContent!.trim() === 'Dismiss')!.click();
+    expect(t.api.aboutYouAnswer).toHaveBeenCalledWith(2, false, 'Rule 2');
+  });
+});
+
 describe('picker shortcuts', () => {
   async function ready() {
     const t = setup({ type: 'ready' });
@@ -1876,16 +1899,65 @@ describe('ChatPaneComponent subagent names', () => {
       expect(status(el).textContent!.trim()).toBe('Back to chat');
     });
 
-    it('the message box keeps its draft, sends to the lead, and sending returns', async () => {
+    const shown = (el: HTMLElement, sel: string) => q(el, sel)!.style.display !== 'none';
+
+    it('resting on a name keeps the message box and says it goes to the lead', async () => {
+      const { f, el } = await open();
+      expect(input(el).placeholder).toBe('Message Claude…');
+      name(el).dispatchEvent(new FocusEvent('focus'));
+      await flush(f);
+      expect(input(el).placeholder).toBe('Message lead…');
+      expect(shown(el, '.box')).toBe(true);
+      expect(q(el, '.hmx-viewing')).toBeNull();
+    });
+
+    it('a click swaps the message box for a read-only line; the draft comes back', async () => {
       const { f, el, api } = await open({ type: 'ready' });
       type(el, 'use the fake clock');
       name(el).click();
       await flush(f);
-      expect(input(el).value).toBe('use the fake clock');
-      key(el, 'Enter');
+      expect(q(el, '.hmx-viewing .v-name')!.textContent).toBe('tests');
+      expect(shown(el, '.box')).toBe(false);
+      expect(shown(el, 'hmx-chat-footer')).toBe(false);
+      q(el, '.v-back')!.click();
       await flush(f);
-      expect(api.acpPrompt.mock.calls[0].slice(0, 2)).toEqual(['a1', 'use the fake clock']);
       expect(peek(el)).toBeNull();
+      expect(q(el, '.hmx-viewing')).toBeNull();
+      expect(shown(el, '.box')).toBe(true);
+      expect(input(el).value).toBe('use the fake clock');
+      expect(api.acpPrompt).not.toHaveBeenCalled();
+    });
+
+    it('Esc goes back and does not stop the lead', async () => {
+      const { f, el, api } = await open();
+      name(el).click();
+      await flush(f);
+      q(el, '.v-back')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      expect(api.acpCancel).not.toHaveBeenCalled();
+    });
+
+    it('Stop in the line stops that subagent only, and the chat returns once it stopped', async () => {
+      const { f, el, api, names } = await open();
+      name(el).click();
+      await flush(f);
+      q(el, '.v-stop')!.click();
+      expect(api.acpCancel.mock.calls).toEqual([['s1']]);
+      names.update('a1', [dto('s1', 'tests', done), dto('s2', 'docs')]);
+      await flush(f);
+      expect(peek(el)).toBeNull();
+      expect(shown(el, '.box')).toBe(true);
+    });
+
+    it("the lead's permission card brings the message box back", async () => {
+      const { f, el, pushState } = await open();
+      name(el).click();
+      await flush(f);
+      pushState({ type: 'permission', request_id: 'r', title: 'Run ls', options: [] });
+      await flush(f);
+      expect(q(el, '.hmx-viewing')).toBeNull();
+      expect(shown(el, '.box')).toBe(true);
     });
 
     it("the lead's own permission card is never covered", async () => {

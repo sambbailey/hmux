@@ -12,15 +12,17 @@ use crate::dto::{fill_limit_waits, fill_subagents, fill_teammates, state_dto, St
 use crate::hooks_runtime::AppSink;
 use crate::host::Host;
 
+mod about_you;
 mod acp;
 pub(crate) mod files;
 mod git;
-mod misc;
+pub(crate) mod misc;
 mod project_commands;
 mod settings;
 mod terminals;
 mod tickets;
 mod workspaces;
+pub use about_you::*;
 pub use acp::*;
 pub use files::*;
 pub use git::*;
@@ -255,6 +257,11 @@ rpc_commands! {
     file_read(FileArgs) => file_read;
     file_version(FileArgs) => file_version;
     file_write(FileWriteArgs) => file_write;
+    about_you_get(NoArgs) => about_you_get;
+    about_you_set_enabled(AboutYouEnabledArgs) => about_you_set_enabled;
+    about_you_answer(AboutYouAnswerArgs) => about_you_answer;
+    about_you_update_rule(AboutYouRuleArgs) => about_you_update_rule;
+    about_you_find(AgentIdArgs) => about_you_find;
 }
 
 pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {

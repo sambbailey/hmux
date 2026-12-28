@@ -77,19 +77,28 @@ impl TicketEngine {
     /// Worker: reviewer tab, run record, review prompt. Any failure fails the
     /// review (the ticket stays in Review for the owner) instead of blocking.
     pub(super) fn start_reviewer(&self, project: &str, id: u32) -> Result<()> {
-        let (ticket, run, summary) = self.with_db(|db| {
+        let (ticket, run, summary, events, subs) = self.with_db(|db| {
             let t = db
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             let r = db.active_run(project, id)?;
-            let summary = db
-                .events(project, id)?
-                .into_iter()
+            let events = db.events(project, id)?;
+            let summary = events
+                .iter()
                 .rev()
                 .find(|e| e.kind == "submit")
                 .and_then(|e| e.payload["summary"].as_str().map(String::from))
                 .unwrap_or_default();
-            Ok::<_, anyhow::Error>((t, r, summary))
+            // An epic is reviewed with what its sub-tasks did: their steps as
+            // they stand, and the events of each one's last run.
+            let mut subs = Vec::new();
+            if t.kind == TicketKind::Epic {
+                for k in db.children(project, id)? {
+                    let evs = db.events(project, k.id)?;
+                    subs.push((k, evs));
+                }
+            }
+            Ok::<_, anyhow::Error>((t, r, summary, events, subs))
         })?;
         let Some(run) = run.filter(|_| is_reviewing(&ticket)) else {
             // The ticket moved on while the slot was claimed.
@@ -127,9 +136,17 @@ impl TicketEngine {
         }
         let mut v = self.with_epic_vars(&ticket, vars(&ticket, Some(&run), &cfg, &summary, ""));
         let tpl = template(&cfg, "reviewer_prompt")?;
-        let plan = ticket
-            .plan_approved_ms
-            .map(|_| prompt::review_plan_block(&ticket.plan));
+        let plan = ticket.plan_approved_ms.map(|_| {
+            if ticket.kind != TicketKind::Epic {
+                return prompt::review_plan_block(&ticket.plan);
+            }
+            let steps: Vec<_> = subs
+                .iter()
+                .filter(|(k, _)| !k.plan.is_empty())
+                .map(|(k, _)| (k.label(), k.plan.clone()))
+                .collect();
+            prompt::epic_review_plan_block(&ticket.plan, &steps)
+        });
         if let Some(block) = &plan {
             v.extra.push(("plan_block".into(), block.clone()));
         }
@@ -137,6 +154,22 @@ impl TicketEngine {
         // A saved template from before plans has no `{{plan_block}}` slot.
         if let Some(block) = plan.filter(|_| !tpl.contains("{{plan_block}}")) {
             text = format!("{}\n{}", text.trim_end(), block);
+        }
+        let is_sub = ticket.parent_id.is_some();
+        if let Some(block) =
+            prompt::review_decisions_block(&events, run.id, ticket.plan_approved_ms, is_sub)
+        {
+            text.push_str(&block);
+        }
+        for (k, evs) in &subs {
+            let Some(last_run) = evs.iter().filter_map(|e| e.run_id).max() else {
+                continue;
+            };
+            if let Some(block) =
+                prompt::review_decisions_block(evs, last_run, k.plan_approved_ms, true)
+            {
+                text.push_str(&format!("\nFrom {}:\n{}", k.label(), block.trim_start()));
+            }
         }
         if ticket.kind == TicketKind::Epic {
             text.push_str("\nThis is the whole epic: all sub-tasks are merged here; check they work together. Call `epic_overview` for the plan.\n");

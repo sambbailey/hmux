@@ -542,6 +542,7 @@ impl TicketEngine {
                 | Input::Submit { .. }
                 | Input::NothingToDo { .. }
                 | Input::Ask { .. }
+                | Input::Decided { .. }
         );
         let facts = (is_submit || is_send_back || matches!(input, Input::ChecksPassed))
             .then(|| self.branch_facts(project, id))
@@ -642,6 +643,11 @@ impl TicketEngine {
                     t.blocked_reason = step.blocked_reason.clone();
                     t.behind_base = step.behind_base;
                     t.base_conflicts = step.base_conflicts.clone();
+                    if let Some(new) = &step.plan_step {
+                        if let Some(old) = t.plan.iter_mut().find(|s| s.n == new.n) {
+                            *old = new.clone();
+                        }
+                    }
                     // Nothing left to tell the agent once the conflict is gone or
                     // the ticket is out of the agent's hands (Blocked keeps it).
                     if step.base_conflicts.is_empty()

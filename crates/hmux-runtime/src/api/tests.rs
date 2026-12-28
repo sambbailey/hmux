@@ -1583,3 +1583,143 @@ fn ticket_paths_name_the_mock_and_a_file_of_the_work() {
         json!(wt.path().canonicalize().unwrap().join("m.html"))
     );
 }
+
+/// Turn About you on for `h`, saving under its temp dir.
+fn learning(h: &TestHost) {
+    let dir = h.state.paths.data_dir.clone();
+    let events = h.events.clone();
+    let about = crate::about_you::AboutYou::new(
+        &dir,
+        Some(dir.join("claude")),
+        Box::new(move |dto| {
+            let dto = serde_json::to_value(dto).unwrap();
+            events
+                .lock()
+                .unwrap()
+                .push((crate::about_you::EVENT.into(), dto));
+        }),
+    );
+    assert!(h.state.about_you.set(about).is_ok());
+}
+
+#[test]
+fn about_you_is_unavailable_until_set() {
+    let h = host();
+    let dto = dispatch(&h, "about_you_get", json!({})).unwrap();
+    assert_eq!(dto["available"], false);
+    assert_eq!(dto["rules"], json!([]));
+    for (method, args) in [
+        ("about_you_set_enabled", json!({"on": true})),
+        (
+            "about_you_answer",
+            json!({"id": 1, "everywhere": true, "text": "x"}),
+        ),
+        ("about_you_update_rule", json!({"old": "x", "new": null})),
+        ("about_you_find", json!({"agentId": "a1"})),
+    ] {
+        let err = dispatch(&h, method, args).unwrap_err();
+        assert_eq!(err.message, "About you is not available here.", "{method}");
+    }
+}
+
+#[test]
+fn about_you_answer_saves_and_reports() {
+    let h = host();
+    learning(&h);
+    let about = h.state.about_you.get().unwrap();
+    about.suggest("a1", "Be brief").unwrap();
+    let id = about.dto().suggestions[0].id;
+    dispatch(
+        &h,
+        "about_you_answer",
+        json!({"id": id, "everywhere": true, "text": "Be very brief"}),
+    )
+    .unwrap();
+    let dto = dispatch(&h, "about_you_get", json!({})).unwrap();
+    assert_eq!(dto["rules"], json!(["Be very brief"]));
+    assert_eq!(dto["suggestions"], json!([]));
+    assert_eq!(dto["max"], 30);
+    assert_eq!(emitted(&h, "about-you-changed"), 2);
+    dispatch(
+        &h,
+        "about_you_update_rule",
+        json!({"old": "Be very brief", "new": "Be short"}),
+    )
+    .unwrap();
+    dispatch(&h, "about_you_set_enabled", json!({"on": false})).unwrap();
+    let dto = dispatch(&h, "about_you_get", json!({})).unwrap();
+    assert_eq!(dto["rules"], json!(["Be short"]));
+    assert_eq!(dto["enabled"], false);
+    let err = dispatch(&h, "about_you_find", json!({"agentId": "a1"})).unwrap_err();
+    assert_eq!(err.message, "Learning is off.");
+}
+
+#[test]
+fn removing_a_tab_drops_its_suggestions() {
+    let h = host();
+    learning(&h);
+    let ws = first_ws_id(&h);
+    let id = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "name": "one", "kind": "shell"}),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let about = h.state.about_you.get().unwrap();
+    about.suggest(&id, "Be brief").unwrap();
+    dispatch(&h, "stop_agent", json!({"agentId": id})).unwrap();
+    assert_eq!(about.dto().suggestions.len(), 1);
+    dispatch(&h, "remove_agent", json!({"agentId": id})).unwrap();
+    assert!(about.dto().suggestions.is_empty());
+}
+
+#[test]
+fn removing_a_workspace_drops_its_suggestions() {
+    let h = host();
+    learning(&h);
+    let ws = first_ws_id(&h);
+    let id = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "name": "one", "kind": "shell"}),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let about = h.state.about_you.get().unwrap();
+    about.suggest(&id, "Be brief").unwrap();
+    dispatch(&h, "remove_workspace", json!({"workspaceId": ws})).unwrap();
+    assert!(about.dto().suggestions.is_empty());
+}
+
+/// The only test that touches the last-seen account, which is global.
+#[test]
+fn a_newly_seen_account_drops_the_old_usage_once() {
+    use hmux_core::usage::{Usage, UsageSource, UsageWindow};
+    let h = host();
+    let reading = |observed_ms, resets_at| Usage {
+        five_hour: Some(UsageWindow {
+            pct: 80.0,
+            resets_at: Some(resets_at),
+        }),
+        seven_day: None,
+        observed_ms,
+        source: UsageSource::ClaudeCode,
+    };
+    let now = crate::app_state::now_ms();
+    assert!(h.state.core.apply_usage(reading(now, 4_000_000_000)));
+    let b = (true, Some("b@x.com".to_string()), Some("o2".to_string()));
+
+    assert!(misc::account_seen(&h, &b));
+    assert_eq!(h.state.core.usage(), None);
+
+    // The new account's windows can reset before the old one's.
+    let theirs = reading(now + 60_000, 3_900_000_000);
+    assert!(h.state.core.apply_usage(theirs.clone()));
+    assert!(misc::account_seen(&h, &b), "already handled");
+    assert_eq!(h.state.core.usage(), Some(theirs));
+}

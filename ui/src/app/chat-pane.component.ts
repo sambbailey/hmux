@@ -23,6 +23,7 @@ import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStat
 import { QuestionCardComponent } from './question-card.component';
 import { BoardConfirmCardComponent } from './board/board-confirm-card.component';
 import { BoardConfirmService } from './board/board-confirm.service';
+import { RuleSuggestionsComponent } from './rule-suggestions.component';
 import { AgentAskService } from './board/agent-ask.service';
 import { NeedsYouComponent } from './board/needs-you.component';
 import { ClaudeActionId, lockAccountRows, slashMenu } from './claude-actions';
@@ -83,7 +84,7 @@ export class ChatDrafts {
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '(window:focus)': 'checkCursorLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, NeedsYouComponent],
+  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
   template: `
     @if (hasTeammates()) {
       <hmx-tasks-toggle [agentId]="agent().id" />
@@ -155,7 +156,7 @@ export class ChatDrafts {
     }
     @if (!readOnly()) {
     <div class="composer" [class.wide]="expanded()">
-      @if (menuShown()) {
+      @if (menuShown() && !viewing()) {
         <div class="slash">
           <hmx-command-menu #menu [sections]="slashSections()" ariaLabel="Commands" listId="hmx-slash-list" (picked)="onPick($event)" (closed)="slashDismissed.set(true)" />
         </div>
@@ -166,6 +167,7 @@ export class ChatDrafts {
       @for (c of confirms(); track c.id) {
         <hmx-board-confirm-card [confirm]="c" [error]="confirmErrors()[c.id] ?? null" (decide)="decideConfirm(c.id, $event)" />
       }
+      <hmx-rule-suggestions [agentId]="agent().id" />
       @if (ticketAsk(); as a) {
         <hmx-needs-you class="ticket-ask" [question]="a.question" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [busy]="askBusy()" [error]="askError()"
           (answer)="answerTicketAsk(a, $event)" (open)="openAskFile(a)" />
@@ -183,7 +185,19 @@ export class ChatDrafts {
           </div>
         </div>
       }
-      <div class="box" [class.joined]="queue().length > 0" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
+      <!-- The message box goes to the lead, so it is hidden (not removed: it keeps its draft and size) while a subagent's work is kept on screen. -->
+      @if (viewing(); as s) {
+        <div class="hmx-viewing" role="group" [attr.aria-label]="'Viewing ' + s.name + ', read-only'">
+          <span class="v-dot" [attr.data-state]="s.state" aria-hidden="true"></span>
+          <span class="v-name">{{ s.name }}</span>
+          <span class="v-note">Read-only</span>
+          @if (s.state === 'working' || s.state === 'needs_you') {
+            <button type="button" class="secondary v-stop" [attr.aria-label]="'Stop ' + s.name" (click)="stopSub(s.id)">Stop</button>
+          }
+          <button #back type="button" class="secondary v-back" title="Back to the chat (Esc)" (click)="unpin()">Back to chat</button>
+        </div>
+      }
+      <div class="box" [style.display]="viewing() ? 'none' : null" [class.joined]="queue().length > 0" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
         @if (queue().length) {
           <div class="queue" [class.open]="queueOpen()">
             @if (queue().length > 1) {
@@ -251,7 +265,7 @@ export class ChatDrafts {
           data-app-shortcuts
           rows="1"
           [attr.aria-label]="'Message ' + who()"
-          [attr.placeholder]="placeholder() ?? 'Message ' + who() + '…'"
+          [attr.placeholder]="peeked() ? 'Message lead…' : (placeholder() ?? 'Message ' + who() + '…')"
           spellcheck="false"
           autocorrect="off"
           autocapitalize="off"
@@ -295,7 +309,7 @@ export class ChatDrafts {
         </div>
       </div>
       @if (!embedded()) {
-      <hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" [starting]="state().type === 'starting'" (failed)="actionNote.set($event)" (compact)="compact()" (handoff)="startHandoff()" />
+      <hmx-chat-footer [style.display]="viewing() ? 'none' : null" [agent]="agent()" [config]="config()" [busy]="busy()" [starting]="state().type === 'starting'" (failed)="actionNote.set($event)" (compact)="compact()" (handoff)="startHandoff()" />
       <div class="foot mono">
         @if (pinned()) {
           <button type="button" class="f-status" title="Back to the chat" (click)="unpin()">{{ footStatus() || 'Back to chat' }}</button>
@@ -541,6 +555,9 @@ export class ChatPaneComponent implements OnInit, Findable {
     const names = this.subNames();
     return names.find((s) => s.id === this.hovered()) ?? names.find((s) => s.id === this.pinned()) ?? null;
   });
+  /** The one kept on screen by a click: a read-only line stands in for the message box. */
+  protected readonly viewing = computed(() => (this.pinned() ? this.peeked() : null));
+  private readonly back = viewChild<ElementRef<HTMLElement>>('back');
   protected readonly adapterCommands = signal<AcpCommand[]>([]);
   /** The adapter's session config options (model, effort). */
   protected readonly config = signal<AcpConfigOption[]>([]);
@@ -621,6 +638,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     }
   });
   protected readonly footHint = computed(() => {
+    if (this.viewing()) return 'esc to go back';
     const queued = !this.hasDraft() && this.queue().length > 0;
     if (this.stoppable()) return this.hasDraft() ? '⏎ queue · esc to stop' : queued ? '⌘⏎ send queued now · esc to stop' : 'esc to stop';
     if (this.busy()) return '';
@@ -628,6 +646,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     return this.expanded() ? '⌘⏎ send · ⏎ new line' : '⏎ send · ⇧⏎ new line';
   });
 
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly api = inject(HmuxApi);
   private readonly board = inject(BoardService);
   private readonly confirmSvc = inject(BoardConfirmService);
@@ -707,6 +726,21 @@ export class ChatPaneComponent implements OnInit, Findable {
       const el = this.scroller()?.nativeElement;
       // A match being looked at holds the view still.
       if (el && this.stick && untracked(this.findState).index < 0) el.scrollTop = el.scrollHeight;
+    });
+    // The keyboard follows the swap between the message box and the read-only line, unless it is elsewhere (find, another pane).
+    let wasViewing = false;
+    afterRenderEffect(() => {
+      const now = this.viewing() !== null;
+      if (now === wasViewing) return;
+      wasViewing = now;
+      untracked(() => {
+        const box = this.field()?.nativeElement;
+        // Its height can't be measured while hidden.
+        if (!now) this.resize();
+        const at = document.activeElement;
+        const free = !at || at === document.body || at === box || (this.host.contains(at) && !at.matches('input, textarea'));
+        if (this.active() && free) (now ? this.back()?.nativeElement : box)?.focus({ preventScroll: true });
+      });
     });
     // A finished name stays while its work is on screen.
     effect((onCleanup) => {
@@ -896,6 +930,7 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   private applyVoice(text: string): void {
     if (!this.voicing) {
+      this.unpin(); // the words go to the message box
       const el = this.field()?.nativeElement;
       this.voiceAt = Math.min(el?.selectionStart ?? this.draft().length, this.draft().length);
       this.voiceLen = 0;
@@ -1005,11 +1040,18 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   /** Open the footer's Model, Effort or Mode picker (⌥P, ⌥M, ⌘K). */
   openPicker(category: PickerCategory): void {
+    if (this.viewing()) return; // the lead's pickers are hidden
     this.footer()?.open(category);
   }
 
   /** ⌥E cycles effort, ⌥P / ⌥M open the Model / Mode picker, anywhere in the pane. Matched by `code`: on macOS ⌥P types π. */
   protected onPaneKey(e: KeyboardEvent): void {
+    if (this.viewing()) {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+      e.preventDefault();
+      this.unpin();
+      return;
+    }
     if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing || e.defaultPrevented) return;
     if (this.menuShown()) return;
     if ((e.target as Element | null)?.closest?.('[role=listbox]')) return;
@@ -1166,7 +1208,8 @@ export class ChatPaneComponent implements OnInit, Findable {
   }
 
   focus(): void {
-    this.field()?.nativeElement.focus();
+    if (this.viewing()) this.back()?.nativeElement.focus();
+    else this.field()?.nativeElement.focus();
   }
 
   private scrollToBottom(): void {
@@ -1274,6 +1317,7 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   /** Attach dropped files (no duplicates) and focus the box. */
   private attach(paths: string[]): void {
+    this.unpin(); // files go to the message box
     const next = [...this.files()];
     for (const p of paths) if (!next.includes(p)) next.push(p);
     this.setFiles(next);

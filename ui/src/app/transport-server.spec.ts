@@ -853,7 +853,7 @@ describe('typing while reconnecting', () => {
     m.sockets[0].drop();
     await m.pty.write('a');
     m.t.dropHeld();
-    await m.pty.write('b');
+    await expect(m.pty.write('b')).rejects.toThrow('not connected');
     await vi.advanceTimersByTimeAsync(100);
     const s = m.sockets[1];
     s.welcome();
@@ -901,7 +901,7 @@ describe('typing while reconnecting', () => {
   it('a remote holds nothing', async () => {
     const m = await open(false);
     m.sockets[0].drop();
-    await m.pty.write('a');
+    await expect(m.pty.write('a')).rejects.toThrow('not connected');
     await expect(m.t.call('acp_prompt', { agentId: 'a1', text: 'hi' })).rejects.toBe('not connected');
     await vi.advanceTimersByTimeAsync(100);
     const s = m.sockets[1];

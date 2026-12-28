@@ -15,6 +15,7 @@ import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.se
 import { vi } from 'vitest';
 import { BehaviorSubject } from 'rxjs';
 import { Phase, SERVER_STATUS } from './server-state';
+import { VoiceService } from './voice.service';
 import { TabDrag } from './tab-drag';
 import { MODELS, ModelChoice, modelByValue } from './model';
 import { BoardComponent } from './board/board.component';
@@ -2255,7 +2256,7 @@ describe('AppComponent', () => {
     expect(tabs[1].textContent).toContain('Needs you');
     expect(tabs[0].title).toBe('agent 1 — Running · ⌘1');
     expect(tabs[1].title).toBe('agent 2 — Needs you · ⌘2');
-    expect(tabs[0].querySelector('.dot')?.classList).toContain('pulse');
+    expect(tabs[0].querySelector('.dot')?.classList).toContain('ring');
     expect(tabs[1].querySelector('.dot')?.getAttribute('data-dot')).toBe('needs_you');
     expect(tabs[1].querySelector('.pill')?.textContent).toBe('!');
     // Tabs are not window-drag regions (clicks must reach them).
@@ -2795,6 +2796,18 @@ describe('AppComponent', () => {
     h['drop']({ type: 'drop', paths: ['/x/My File.png'] });
     await settle(f);
     expect(h.api.writePane).toHaveBeenCalledWith(f.componentInstance.selectedId(), '/x/My\\ File.png ');
+  });
+
+  it('dropping files on a tab being dictated into stops the live rewriting first', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    const voice = TestBed.inject(VoiceService);
+    const detach = vi.spyOn(voice, 'detach');
+    h['drop']({ type: 'drop', paths: ['/x/a'] });
+    expect(detach).not.toHaveBeenCalled();
+    voice.ownerId.set(f.componentInstance.selectedId());
+    h['drop']({ type: 'drop', paths: ['/x/a'] });
+    expect(detach).toHaveBeenCalled();
   });
 
   describe('account check', () => {
@@ -6354,6 +6367,101 @@ describe('sidebar groups', () => {
       over(f.nativeElement.querySelector('[data-tab="t1"]')!);
       f.detectChanges();
       expect(label(f)).toBeNull();
+      f.destroy();
+    });
+  });
+
+  it('escape_in_a_rule_edit_keeps_settings_open', async () => {
+    const about = { available: true, writable: true, enabled: true, max: 30, rules: ['Be brief'], suggestions: [] };
+    setup(
+      { workspaces: [{ id: 'w1', name: 'Scran', path: '/x', agents: [], groups: [] }], currentWorkspaceId: 'w1' } as unknown as StateDto,
+      { aboutYou: vi.fn(async () => about), onAboutYouChanged: vi.fn(async () => () => {}) },
+    );
+    const f = TestBed.createComponent(AppComponent);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await new Promise((r) => setTimeout(r));
+        f.detectChanges();
+      }
+    };
+    await settle();
+    f.componentInstance.toggleSettings();
+    await settle();
+    const root = f.nativeElement as HTMLElement;
+    Array.from(root.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === 'Claude')!.click();
+    await settle();
+    root.querySelector<HTMLButtonElement>('hmx-about-you-settings [aria-label=Edit]')!.click();
+    await settle();
+    const input = root.querySelector<HTMLInputElement>('hmx-about-you-settings input')!;
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    expect(f.componentInstance.settingsOpen()).toBe(true);
+    expect(root.querySelector('hmx-about-you-settings input')).toBeNull();
+    f.destroy();
+  });
+
+  describe('find rules', () => {
+    const agent = { id: 'f1', name: 'Find rules', status: 'running' as const, kind: 'acp' as const };
+    const local = { id: 'w1', name: 'Scran', path: '/x', agents: [], groups: [] };
+    const remote = { id: 'w2', name: 'Box', path: '/y', agents: [], groups: [], connectionId: 'r1' };
+
+    async function open(over: Record<string, unknown> = {}, current = 'w1', workspaces: unknown[] = [local, remote]) {
+      const api = {
+        createAgent: vi.fn(async () => agent),
+        aboutYouFind: vi.fn(async () => 'the prompt'),
+        acpPrompt: vi.fn(async () => {}),
+        removeAgent: vi.fn(async () => {}),
+        ...over,
+      };
+      setup({ workspaces, currentWorkspaceId: current } as unknown as StateDto, api);
+      TestBed.overrideComponent(AgentCellComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });
+      const f = TestBed.createComponent(AppComponent);
+      const settle = async () => {
+        for (let i = 0; i < 4; i++) {
+          await new Promise((r) => setTimeout(r));
+          f.detectChanges();
+        }
+      };
+      await settle();
+      const c = f.componentInstance;
+      c.toggleSettings();
+      await c.findRules();
+      await settle();
+      return { f, c, api };
+    }
+
+    it('find_rules_opens_a_claude_tab_and_sends_the_prompt', async () => {
+      const { f, c, api } = await open();
+      expect(api.createAgent).toHaveBeenCalledWith('w1', 'Find rules', 'acp');
+      expect(api.aboutYouFind).toHaveBeenCalledWith('f1');
+      expect(api.acpPrompt).toHaveBeenCalledWith('f1', 'the prompt');
+      expect(c.settingsOpen()).toBe(false);
+      expect(c.workspace()!.agents.map((a) => a.id)).toEqual(['f1']);
+      expect(c.selectedId()).toBe('f1');
+      f.destroy();
+    });
+
+    it('find_rules_uses_a_local_workspace_when_a_remote_one_is_open', async () => {
+      const { f, c, api } = await open({}, 'w2', [remote, local]);
+      expect(api.createAgent).toHaveBeenCalledWith('w1', 'Find rules', 'acp');
+      expect(c.workspace()!.id).toBe('w1');
+      f.destroy();
+    });
+
+    it('find_rules_without_a_local_workspace_says_so', async () => {
+      const { f, c, api } = await open({}, 'w2', [remote]);
+      expect(api.createAgent).not.toHaveBeenCalled();
+      expect(c.error()).toBe('Add a workspace on this Mac first.');
+      f.destroy();
+    });
+
+    it('find_rules_failure_removes_the_tab_and_shows_why', async () => {
+      const { f, c, api } = await open({ aboutYouFind: vi.fn(async () => Promise.reject('No project notes to read yet.')) });
+      expect(api.removeAgent).toHaveBeenCalledWith('f1');
+      expect(api.acpPrompt).not.toHaveBeenCalled();
+      expect(c.workspace()!.agents).toEqual([]);
+      expect(c.error()).toBe('No project notes to read yet.');
       f.destroy();
     });
   });

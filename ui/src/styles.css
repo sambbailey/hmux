@@ -885,6 +885,17 @@ body {
 .hmx-seg > button:disabled { opacity: 0.4; }
 @media (prefers-reduced-motion: reduce) { .hmx-seg > button { transition: none; } }
 
+/* Level slider (hmx-level-slider): .hmx-seg's box and picked pill, 0 to 9; the pill
+   slides to --n. The native range under it takes the keyboard, never the pointer. */
+.hmx-level { position: relative; display: grid; grid-template-columns: repeat(10, 28px); padding: 2px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--border); touch-action: none; user-select: none; -webkit-user-select: none; }
+.hmx-level > i { position: absolute; top: 2px; left: 2px; width: 28px; height: 24px; border-radius: 5px; background: var(--selected); box-shadow: inset 0 0 0 1px var(--border); transform: translateX(calc(var(--n) * 28px)); transition: transform 140ms var(--ease); }
+.hmx-level > span { position: relative; display: grid; place-items: center; height: 24px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; transition: color 120ms var(--ease); }
+.hmx-level > span.in { color: var(--text-2); }
+.hmx-level > span.at { color: var(--text); }
+.hmx-level > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; pointer-events: none; }
+.hmx-level:not(.pointer):has(> input:focus-visible) > i { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { .hmx-level > i, .hmx-level > span { transition: none; } }
+
 /* Checkbox: a hidden native input (keyboard, focus, label clicks) over a drawn box.
    Markup: <label class="hmx-check"><input type="checkbox"><span aria-hidden="true">
    <svg class="on" viewBox="0 0 12 12"><path d="M2.5 6.2l2.3 2.3 4.7-4.7"/></svg>
@@ -1312,6 +1323,19 @@ hmx-chat-pane button.secondary:active { background: var(--selected); }
 hmx-chat-pane button.secondary.reject { color: var(--text-2); }
 hmx-chat-pane button:is(.primary, .secondary):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
+/* A subagent's work kept on screen: this line stands in for the message box, which goes to the lead. */
+.hmx-viewing { display: flex; align-items: center; gap: 8px; min-height: 44px; box-sizing: border-box; padding: 0 8px 0 14px; border: 1px solid var(--border); border-radius: 8px; font-size: calc(12px * var(--text-scale, 1)); }
+.hmx-viewing .v-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
+.hmx-viewing .v-dot[data-state='working'] { animation: hmx-viewing-pulse 1.8s ease-in-out infinite; }
+.hmx-viewing .v-dot[data-state='needs_you'] { background: var(--st-needs-you); }
+.hmx-viewing .v-dot[data-state='done'] { background: var(--st-done); }
+.hmx-viewing .v-dot[data-state='failed'] { background: var(--st-stopped); }
+.hmx-viewing .v-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--text); }
+.hmx-viewing .v-note { flex: none; margin-right: auto; color: var(--text-3); }
+.hmx-viewing button { flex: none; }
+@keyframes hmx-viewing-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .hmx-viewing .v-dot { animation: none !important; } }
+
 /* In a narrow pane the subagents' names go before the key hint. */
 @container (max-width: 520px) { hmx-chat-pane hmx-subagent-names + .f-hint { display: none; } }
 
@@ -1319,6 +1343,10 @@ hmx-chat-pane button:is(.primary, .secondary):focus-visible { outline: 2px solid
 hmx-chat-pane button.f-status { padding: 2px 0; border: 0; background: none; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; cursor: default; }
 hmx-chat-pane button.f-status:hover { text-decoration: underline; text-underline-offset: 3px; }
 hmx-chat-pane button.f-status:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
+/* The conversation keeps room for its scrollbar from the start and never scrolls sideways, like a
+   subagent's work laid over it: otherwise the column moved by the scrollbar's width once it appeared. */
+hmx-chat-pane .body { scrollbar-gutter: stable; overflow-x: hidden; }
 
 /* Title-bar overflow menus (app chrome, narrow windows). */
 .tlist-btn {

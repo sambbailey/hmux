@@ -424,6 +424,7 @@ fn activity_disarms_pending_permission_timer() {
                         detail: None,
                         file: None,
                         approval: false,
+                        level: None,
                     },
                 )
                 .unwrap();
@@ -486,6 +487,7 @@ fn ask_from_stale_permission_block_proceeds_without_repeat_alert() {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             },
         )
         .unwrap();
@@ -680,6 +682,7 @@ fn delete_review_and_blocked_tickets() {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             },
         )
         .unwrap();
@@ -1761,6 +1764,7 @@ fn only_an_agent_whose_ticket_waits_for_nothing_is_at_work() {
         detail: None,
         file: None,
         approval: false,
+        level: None,
     };
     e.eng.input(P, 1, ask).unwrap();
     assert!(e.eng.agents_at_work().is_empty(), "it waits for the owner");
@@ -2061,6 +2065,7 @@ fn owner_message_answers_ask_block() {
                 detail: None,
                 file: None,
                 approval: false,
+                level: None,
             },
         )
         .unwrap();

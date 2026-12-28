@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use crate::usage_history::analysis::VerdictDto;
 use hmux_core::hook_event::{HookEvent, HookMessage, Origin};
 use hmux_core::ids::AgentId;
 use hmux_core::ipc::HookServer;
@@ -12,8 +13,9 @@ use hmux_core::spool;
 use hmux_core::status::{alert_surface, transition, Alert, AlertSurface, Status, ViewCtx};
 use hmux_core::store::AgentKind;
 use hmux_core::usage::Usage;
-use hmux_core::usage_alert;
+use hmux_core::usage_alert::{self, RunOut, WindowKind};
 use serde::Serialize;
+use std::sync::atomic::Ordering;
 
 use crate::app_state::{lock, now_ms, status_name, CoreState};
 use crate::dto::UsageDto;
@@ -645,6 +647,7 @@ pub fn handle_usage(state: &CoreState, usage: Usage, sink: &mut impl EventSink) 
         if let Some(current) = state.usage() {
             sink.usage_changed(&UsageDto::from(&current));
             alert_red_usage(state, &current, sink);
+            alert_run_out(state, sink);
         }
     }
 }
@@ -672,51 +675,108 @@ fn alert_red_usage(state: &CoreState, usage: &Usage, sink: &mut impl EventSink) 
         return;
     }
     let now = now_ms() / 1000;
-    let alerts = {
-        let _held = lock(&state.usage_alert_lock);
-        let path = usage_alerts_path(state);
-        let old: usage_alert::Alerted = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        let mut alerted = old.clone();
-        let alerts = usage_alert::due(&mut alerted, usage, now);
-        if alerted != old {
-            let saved = serde_json::to_vec(&alerted)
-                .map_err(anyhow::Error::from)
-                .and_then(|b| hmux_core::atomic::write(&path, b));
-            if let Err(e) = saved {
-                eventlog::log(format!("usage alerts save failed: {e:#}"));
-            }
-        }
-        alerts
-    };
+    let alerts = update_alerted(state, |alerted| usage_alert::due(alerted, usage, now));
     for alert in alerts {
         let (title, body) = usage_alert::text(&alert, now, local_time);
-        let banners = settings.banners;
-        let sound = banners && settings.sound && state.sound_gate.allow(std::time::Instant::now());
-        eventlog::log(format!(
-            "usage alert \"{title}\" \"{body}\" banner={banners} sound={sound}"
-        ));
-        if banners {
-            state.notifier.notify(Banner {
-                agent_id: String::new(),
-                title: title.clone(),
-                body: body.clone(),
-                sound,
-                ticket: None,
-                needs_owner: None,
-            });
+        deliver_usage_alert(state, title, body, sink);
+    }
+}
+
+/// Change the saved [`usage_alert::Alerted`] under its lock.
+fn update_alerted<T>(state: &CoreState, change: impl FnOnce(&mut usage_alert::Alerted) -> T) -> T {
+    let _held = lock(&state.usage_alert_lock);
+    let path = usage_alerts_path(state);
+    let old: usage_alert::Alerted = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let mut alerted = old.clone();
+    let out = change(&mut alerted);
+    if alerted != old {
+        let saved = serde_json::to_vec(&alerted)
+            .map_err(anyhow::Error::from)
+            .and_then(|b| hmux_core::atomic::write(&path, b));
+        if let Err(e) = saved {
+            eventlog::log(format!("usage alerts save failed: {e:#}"));
         }
-        sink.agent_toast(AgentToastEvent {
-            agent_id: None,
-            title,
-            body,
-            kind: "needs-you".into(),
-            sound: false,
-            toast: false,
+    }
+    out
+}
+
+/// A usage banner and its notification center entry.
+fn deliver_usage_alert(state: &CoreState, title: String, body: String, sink: &mut impl EventSink) {
+    let settings = state.settings();
+    let banners = settings.banners;
+    let sound = banners && settings.sound && state.sound_gate.allow(std::time::Instant::now());
+    eventlog::log(format!(
+        "usage alert \"{title}\" \"{body}\" banner={banners} sound={sound}"
+    ));
+    if banners {
+        state.notifier.notify(Banner {
+            agent_id: String::new(),
+            title: title.clone(),
+            body: body.clone(),
+            sound,
             ticket: None,
+            needs_owner: None,
         });
+    }
+    sink.agent_toast(AgentToastEvent {
+        agent_id: None,
+        title,
+        body,
+        kind: "needs-you".into(),
+        sound: false,
+        toast: false,
+        ticket: None,
+    });
+}
+
+/// How often the forecast is checked: it reads the whole usage history.
+const RUN_OUT_CHECK_MS: u64 = 60_000;
+
+/// Tell the owner, once per window, that the forecast has the session or week
+/// running out before it resets.
+fn alert_run_out(state: &CoreState, sink: &mut impl EventSink) {
+    if !state.settings().usage_meter {
+        return;
+    }
+    let now_ms = now_ms();
+    let checked = state.run_out_checked_ms.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(checked) < RUN_OUT_CHECK_MS {
+        return;
+    }
+    state.run_out_checked_ms.store(now_ms, Ordering::Relaxed);
+    let view = state.usage_history_view(&[], now_ms);
+    let outs: Vec<RunOut> = [
+        (WindowKind::Session, view.session_verdict),
+        (WindowKind::Week, view.verdict),
+    ]
+    .into_iter()
+    .filter_map(|(window, verdict)| match verdict {
+        VerdictDto::HitsLimit {
+            at_ms,
+            resets_at_ms,
+        } => Some(RunOut {
+            window,
+            at: at_ms / 1000,
+            resets_at: resets_at_ms / 1000,
+        }),
+        _ => None,
+    })
+    .collect();
+    if outs.is_empty() {
+        return;
+    }
+    let now = now_ms / 1000;
+    let due = update_alerted(state, |alerted| {
+        outs.into_iter()
+            .filter(|out| usage_alert::due_run_out(alerted, out, now))
+            .collect::<Vec<_>>()
+    });
+    for out in due {
+        let (title, body) = usage_alert::run_out_text(&out, now, local_time);
+        deliver_usage_alert(state, title, body, sink);
     }
 }
 
@@ -858,6 +918,7 @@ pub fn start<H: Host>(app: H, server: HookServer) -> anyhow::Result<()> {
                 &crate::tab_mcp::config_dir(&state.paths.data_dir),
                 &caller,
                 tools,
+                state.about_you.get(),
                 &req,
             ) {
                 return resp;
@@ -2415,6 +2476,53 @@ mod tests {
         let mut u = usage(ms, pct);
         u.five_hour.as_mut().unwrap().resets_at = Some(4_000_000_000);
         u
+    }
+
+    /// Weekly readings an hour apart, two days into the week, ending at `pct`.
+    fn burn_week(f: &Fixture, sink: &mut UsageSink, pct: f64) {
+        f.state.start_usage_history();
+        let now = now_ms();
+        for k in (0..6u64).rev() {
+            f.state.run_out_checked_ms.store(0, Ordering::Relaxed);
+            let usage = Usage {
+                five_hour: None,
+                seven_day: Some(hmux_core::usage::UsageWindow {
+                    pct: pct - k as f64,
+                    resets_at: Some(now / 1000 + 5 * 86_400),
+                }),
+                observed_ms: now - k * 3_600_000,
+                source: Default::default(),
+            };
+            handle_usage(&f.state, usage, sink);
+        }
+    }
+
+    #[test]
+    fn a_forecast_run_out_notifies_once() {
+        let f = fixture();
+        let mut sink = UsageSink::default();
+        burn_week(&f, &mut sink, 60.0);
+        let banners = f.banners.lock().unwrap();
+        assert_eq!(banners.len(), 1);
+        assert_eq!(banners[0].title, "Claude week running out");
+        assert!(banners[0].body.starts_with("Runs out ~"));
+        assert_eq!(sink.1.len(), 1);
+    }
+
+    #[test]
+    fn a_pace_that_lasts_raises_no_run_out() {
+        let f = fixture();
+        burn_week(&f, &mut UsageSink::default(), 10.0);
+        assert!(f.banners.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn run_out_is_checked_once_a_minute() {
+        let f = fixture();
+        let at = now_ms();
+        f.state.run_out_checked_ms.store(at, Ordering::Relaxed);
+        handle_usage(&f.state, usage(1, 10.0), &mut UsageSink::default());
+        assert_eq!(f.state.run_out_checked_ms.load(Ordering::Relaxed), at);
     }
 
     #[test]

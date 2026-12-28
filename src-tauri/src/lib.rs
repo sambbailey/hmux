@@ -304,6 +304,24 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
     core.arm_recovery(death);
     core.set_system_dark(window_theme::system_is_dark(app.handle()));
+    // Dev and QA get no Claude folder, so they never write the real rules file.
+    let claude_dir = FLAVOR
+        .manages_hooks()
+        .then(claude_skill_setup::real_claude_dir)
+        .flatten();
+    let about_events = TauriHost(app.handle().clone());
+    let about = hmux_runtime::about_you::AboutYou::new(
+        &core.paths.data_dir,
+        claude_dir,
+        Box::new(move |dto| {
+            hmux_runtime::host::Host::emit(
+                &about_events,
+                hmux_runtime::about_you::EVENT,
+                serde_json::json!(dto),
+            )
+        }),
+    );
+    let _ = core.about_you.set(about);
     // Claude tabs live in tmux on the same socket as terminal tabs, so they outlive hmux.
     let hook = std::env::current_exe()
         .ok()
@@ -605,6 +623,11 @@ pub fn run() {
             commands::quit_app,
             commands::app_flavor,
             commands::set_system_dark,
+            commands::about_you_get,
+            commands::about_you_set_enabled,
+            commands::about_you_answer,
+            commands::about_you_update_rule,
+            commands::about_you_find,
             commands::get_settings,
             commands::get_usage,
             commands::get_usage_history,

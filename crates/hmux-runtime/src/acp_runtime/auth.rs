@@ -19,6 +19,9 @@ pub struct AuthStatus {
     pub logged_in: bool,
     pub email: Option<String>,
     pub org_name: Option<String>,
+    /// Which organization: each has its own limits.
+    #[serde(skip)]
+    pub org_id: Option<String>,
     /// The subscription type (`pro`, `max`, `team`, ...).
     pub plan: Option<String>,
 }
@@ -30,6 +33,7 @@ struct RawStatus {
     logged_in: bool,
     email: Option<String>,
     org_name: Option<String>,
+    org_id: Option<String>,
     subscription_type: Option<String>,
 }
 
@@ -41,16 +45,18 @@ pub fn parse_status(json: &str) -> Result<AuthStatus, String> {
         logged_in: r.logged_in,
         email: r.email,
         org_name: r.org_name,
+        org_id: r.org_id,
         plan: r.subscription_type,
     })
 }
 
-/// The account identity hmux last saw: logged in, and as whom.
-pub type Who = (bool, Option<String>);
+/// The account identity hmux last saw: logged in, and as whom (email
+/// and organization id).
+pub type Who = (bool, Option<String>, Option<String>);
 
 /// The identity of a status, as compared between observations.
 pub fn who(s: &AuthStatus) -> Who {
-    (s.logged_in, s.email.clone())
+    (s.logged_in, s.email.clone(), s.org_id.clone())
 }
 
 /// Whether the account differs from the last one seen. The first observation
@@ -196,27 +202,36 @@ mod tests {
             logged_in,
             email: email.map(String::from),
             org_name: None,
+            org_id: None,
             plan: None,
         }
     }
 
     #[test]
     fn account_changed_cases() {
-        let a = Some((true, Some("a@x.com".to_string())));
+        let a = Some((true, Some("a@x.com".to_string()), None));
         assert!(!account_changed(&None, &st(true, Some("a@x.com"))));
         assert!(!account_changed(&a, &st(true, Some("a@x.com"))));
         assert!(!account_changed(
             &a,
             &AuthStatus {
                 org_name: Some("o".into()),
+                org_id: None,
                 plan: Some("max".into()),
                 ..st(true, Some("a@x.com"))
             }
         ));
         assert!(account_changed(&a, &st(true, Some("b@x.com"))));
+        assert!(account_changed(
+            &a,
+            &AuthStatus {
+                org_id: Some("o2".into()),
+                ..st(true, Some("a@x.com"))
+            }
+        ));
         assert!(account_changed(&a, &st(false, None)));
         assert!(account_changed(
-            &Some((false, None)),
+            &Some((false, None, None)),
             &st(true, Some("a@x.com"))
         ));
     }
@@ -246,6 +261,7 @@ mod tests {
                 logged_in: true,
                 email: Some("a@b.c".into()),
                 org_name: Some("Acme".into()),
+                org_id: None,
                 plan: Some("team".into())
             }
         );
@@ -258,6 +274,7 @@ mod tests {
                 logged_in: false,
                 email: None,
                 org_name: None,
+                org_id: None,
                 plan: None
             }
         );

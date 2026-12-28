@@ -10445,3 +10445,88 @@ fn a_background_command_that_ends_without_a_follow_up_finishes_after_the_grace()
     assert_eq!(status(&f), Status::Done);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- rule suggestions ----
+
+fn learning(f: &Fx) -> &crate::about_you::AboutYou {
+    let dir = f.core.paths.data_dir.clone();
+    let about = crate::about_you::AboutYou::new(&dir, Some(dir.join("claude")), Box::new(|_| {}));
+    assert!(f.core.about_you.set(about).is_ok());
+    f.core.about_you.get().unwrap()
+}
+
+fn features(f: &Fx, id: &str) -> Option<String> {
+    env_of(&f.rt.mcp_servers(id), "HMUX_MCP_FEATURES")
+}
+
+#[test]
+fn lead_and_ticket_tabs_list_the_rules_feature() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    learning(&f);
+    ticket_tools_for(&f, &[]);
+    assert_eq!(features(&f, &f.id).as_deref(), Some("board,rules"));
+    let g = fx(Script::default());
+    g.rt.enable_mcp("/sock".into(), "/hook".into());
+    learning(&g);
+    ticket_tools_for(&g, &[&g.id]);
+    assert_eq!(features(&g, &g.id).as_deref(), Some("tickets,rules"));
+}
+
+#[test]
+fn planner_reviewer_and_teammate_do_not_list_rules() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    learning(&f);
+    let tools = ticket_tools_for(&f, &[]);
+    let tm = spawn_tm(&f, "alpha");
+    sub_ready(&f, &tm);
+    assert_eq!(features(&f, &tm.id).as_deref(), Some("teams"));
+    lock(&tools.planners).push(f.id.clone());
+    assert_eq!(features(&f, &f.id).as_deref(), Some("plan"));
+    lock(&tools.planners).clear();
+    lock(&tools.reviewers).push(f.id.clone());
+    assert_eq!(features(&f, &f.id).as_deref(), Some("review"));
+}
+
+#[test]
+fn learning_off_lists_no_rules_feature() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    learning(&f).set_enabled(false).unwrap();
+    assert_eq!(features(&f, &f.id).as_deref(), Some(""));
+}
+
+#[test]
+fn a_lead_suggests_a_rule() {
+    let f = fx(Script::default());
+    let tok = f.rt.issue_token(&f.id);
+    let req = |text: &str| mcp_req(&f.id, "suggest_rule", &tok, json!({ "text": text }));
+    let r = super::mcp::handle(&f.rt, &req("Be brief")).unwrap();
+    assert_eq!(mcp_err_code(&r), "unsupported", "no store yet");
+    let about = learning(&f);
+    let r = super::mcp::handle(&f.rt, &req("Be brief")).unwrap();
+    assert!(mcp_text(&r).starts_with("Suggested."), "{r:?}");
+    assert_eq!(about.dto().suggestions[0].agent_id, f.id);
+    let r = super::mcp::handle(&f.rt, &req(" ")).unwrap();
+    assert_eq!(mcp_err_code(&r), "rules");
+}
+
+#[test]
+fn a_teammate_and_a_reviewer_are_refused_suggest_rule() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let about = learning(&f);
+    let tools = ticket_tools_for(&f, &[]);
+    let tm = spawn_tm(&f, "alpha");
+    let call = |id: &str| {
+        let tok = f.rt.issue_token(id);
+        let req = mcp_req(id, "suggest_rule", &tok, json!({"text": "Be brief"}));
+        mcp_err_code(&super::mcp::handle(&f.rt, &req).unwrap())
+    };
+    assert_eq!(call(&tm.id), "unsupported");
+    lock(&tools.reviewers).push(f.id.clone());
+    assert_eq!(call(&f.id), "unsupported");
+    assert!(about.dto().suggestions.is_empty());
+}

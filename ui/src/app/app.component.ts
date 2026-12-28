@@ -69,6 +69,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 import { formatElapsed, nextWorkAnchor } from './elapsed';
 import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
+import { VoiceService } from './voice.service';
 import { SettingsPanelComponent, type SettingsSection } from './settings-panel.component';
 import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
@@ -148,6 +149,7 @@ function readGitPaneOpen(): boolean {
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(HmuxApi);
+  private readonly voice = inject(VoiceService);
   private readonly pickerShortcuts = inject(PickerShortcuts);
   private readonly remotes = inject(RemotesService);
   /** Set where the runtime may be a server (see `server-state.ts`). */
@@ -1793,6 +1795,42 @@ export class AppComponent implements OnInit, OnDestroy {
     this.addAndSelect(ws.id, agent);
   }
 
+  /**
+   * Settings › About you › Find rules: a Claude tab on this Mac that reads the
+   * project notes and suggests rules. Settings closes, so errors can be seen.
+   */
+  async findRules(): Promise<void> {
+    this.settingsOpen.set(false);
+    const current = this.workspace();
+    const ws = current && !current.connectionId ? current : this.workspaces().find((w) => !w.connectionId);
+    if (!ws) {
+      this.error.set('Add a workspace on this Mac first.');
+      return;
+    }
+    this.switchWorkspace(ws.id);
+    let agent: AgentDto;
+    try {
+      agent = await this.api.createAgent(ws.id, 'Find rules', 'acp');
+    } catch (e) {
+      this.error.set(`Could not start agent: ${errText(e)}`);
+      return;
+    }
+    let prompt: string;
+    try {
+      prompt = await this.api.aboutYouFind(agent.id);
+    } catch (e) {
+      await this.api.removeAgent(agent.id).catch(() => {});
+      this.error.set(errText(e));
+      return;
+    }
+    this.addAndSelect(ws.id, agent);
+    try {
+      await this.api.acpPrompt(agent.id, prompt);
+    } catch (e) {
+      this.error.set(errText(e));
+    }
+  }
+
   /** A Claude tab isn't logged in: open a Terminal tab running Claude Code, where the user logs in. */
   async agentLogin(agent: AgentDto): Promise<void> {
     const ws = this.workspace();
@@ -1823,6 +1861,8 @@ export class AppComponent implements OnInit, OnDestroy {
   private onFileDrop(e: FileDropEvent): void {
     const a = this.selectedAgent();
     if (this.boardOpen() || this.settingsOpen() || e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
+    // Dictation must not go on to erase what is about to be typed.
+    if (this.voice.ownerId() === a.id) this.voice.detach();
     void this.api.writePane(a.id, shellPaths(e.paths)).catch((err: unknown) => this.error.set(`Could not drop files: ${errText(err)}`));
   }
 
@@ -2126,6 +2166,8 @@ export class AppComponent implements OnInit, OnDestroy {
     const active = document.activeElement;
     // The notifications panel takes the first Esc (closes itself).
     if (e.key === 'Escape' && active?.closest('hmx-notifications .panel')) return;
+    // A rule being edited in Settings takes the first Esc (cancels the edit).
+    if (e.key === 'Escape' && active?.matches('hmx-about-you-settings input')) return;
     // An open dropdown takes the first Esc (closes itself; a theme preview reverts).
     if (e.key === 'Escape' && active?.closest('hmx-select .panel')) return;
     // The theme picker takes the first Esc while a theme is previewed (reverts it).

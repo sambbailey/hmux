@@ -666,7 +666,7 @@ impl Db {
             "UPDATE tickets SET title = ?3, description = ?4, acceptance = ?5, state = ?6, \
              sub_status = ?7, position = ?8, blocked_reason = ?9, proposed = ?10, progress = ?11, \
              behind_base = ?12, updated_ms = ?13, base_conflicts = ?14, starts_after = ?15, \
-             rebase_status = ?16, rebase_at = ?17, plan_approved_ms = ?18 \
+             rebase_status = ?16, rebase_at = ?17, plan_approved_ms = ?18, plan = ?19 \
              WHERE project_id = ?1 AND id = ?2",
             params![
                 project,
@@ -686,7 +686,8 @@ impl Db {
                 t.starts_after,
                 t.rebase_status,
                 t.rebase_at,
-                t.plan_approved_ms
+                t.plan_approved_ms,
+                serde_json::to_string(&t.plan)?
             ],
         )?;
         let run_id: Option<i64> = tx

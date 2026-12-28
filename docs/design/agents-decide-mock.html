@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<title>hmux · Agents decide up to</title>
+<link rel="stylesheet" href="../../ui/src/styles.css" />
+<style>
+@font-face { font-family: 'Geist Sans'; font-weight: 400; src: url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2'); }
+@font-face { font-family: 'Geist Sans'; font-weight: 500; src: url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-500-normal.woff2'); }
+@font-face { font-family: 'Geist Sans'; font-weight: 600; src: url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-600-normal.woff2'); }
+html, body { height: auto; overflow: auto; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: calc(13px * var(--text-scale))/1.45 var(--font-sans); }
+.page { box-sizing: border-box; width: 720px; padding: 24px 32px 32px; display: grid; gap: 26px; }
+h3 { margin: 0 0 8px 2px; font-size: calc(13px * var(--text-scale)); font-weight: 600; }
+h3 span { font-weight: 400; color: var(--text-3); }
+/* Everything below is copied from board-settings and hmx-select as they are today. */
+.group { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; box-sizing: border-box; padding: 10px 12px; }
+.row + .row { border-top: 1px solid var(--hairline); }
+.note { margin-top: 2px; font-size: calc(12px * var(--text-scale)); color: var(--text-3); }
+.num { box-sizing: border-box; width: 88px; padding: 6px 8px; font: inherit; color: var(--text); background: var(--input-bg); border: 1px solid var(--field-border); border-radius: 6px; }
+.sel { position: relative; flex: none; }
+.trigger { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 10px; box-sizing: border-box; font: inherit; font-size: calc(12.5px * var(--text-scale)); color: var(--text); background: var(--input-bg); border: 1px solid var(--field-border); border-radius: 6px; }
+.trigger svg { color: var(--text-3); }
+.open .trigger { border-color: var(--focus-border); } .open .trigger svg { transform: rotate(180deg); }
+.panel { position: absolute; z-index: 2; top: calc(100% + 4px); right: 0; min-width: 100%; width: max-content; padding: 4px; }
+.opt { display: flex; align-items: center; gap: 12px; min-height: 30px; padding: 0 10px; border-radius: 6px; color: var(--text-2); font-size: calc(12.5px * var(--text-scale)); font-weight: 500; }
+.opt span { flex: 1; } .opt.on { background: var(--row-active); color: var(--text); }
+.digits > button { min-width: 26px; padding: 0; }
+/* B as a slider: .hmx-seg's box and picked pill, but the pill slides and can be dragged. */
+.lvl { position: relative; flex: none; display: grid; grid-template-columns: repeat(10, 28px); padding: 2px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--border); }
+.lvl i { position: absolute; top: 2px; left: 2px; width: 28px; height: 24px; border-radius: 5px; background: var(--selected); box-shadow: inset 0 0 0 1px var(--border); transform: translateX(calc(var(--n) * 28px)); transition: transform 140ms var(--ease); }
+.lvl span { position: relative; height: 24px; display: grid; place-items: center; font-size: calc(12px * var(--text-scale)); color: var(--text-3); font-variant-numeric: tabular-nums; transition: color 120ms var(--ease); }
+.lvl span.in { color: var(--text-2); } .lvl span.at { color: var(--text); }
+.lvl input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: default; }
+.lvl:has(input:focus-visible) i, .lvl.focus i { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { .lvl i, .lvl span { transition: none; } }
+.gap { height: 118px; }
+</style>
+</head>
+<body><div class="page" id="page"></div>
+<script>
+const chev = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m7 10 5 5 5-5"/></svg>';
+const tick = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"/></svg>';
+const row = (l, n, c) => `<div class="row"><div><div>${l}</div>${n ? `<div class="note">${n}</div>` : ''}</div>${c}</div>`;
+const sel = (v, opts) => `<div class="sel ${opts ? 'open' : ''}"><button class="trigger">${v}${chev}</button>${opts ? `<div class="hmx-pop panel">${opts.map((o) => `<div class="opt ${o === v ? 'on' : ''}"><span>${o}</span>${o === v ? tick : ''}</div>`).join('')}</div>` : ''}</div>`;
+const L = ['0 · Always ask me', '3 · Routine details', '6 · How to build it', '8 · Small visible changes', '9 · Almost everything'];
+const effort = row('Effort', '', sel('High')), nudges = row('Nudges', 'Reminders when an agent stops without submitting.', '<input class="num" value="1">'), wait = row('Question timeout', 'Seconds to wait for your answer.', '<input class="num" value="600">');
+const seg = (cls, items, on) => `<div class="hmx-seg ${cls}">${items.map((x) => `<button aria-checked="${x === on}">${x}</button>`).join('')}</div>`;
+const sect = (t, s, h) => `<section><h3>${t} <span>${s}</span></h3><div class="group">${h}</div></section>`;
+const SAY = ['Always ask me.', 'Routine details.', 'Routine details.', 'Routine details.', 'How to build it.', 'How to build it.', 'How to build it.', 'Small visible changes.', 'Small visible changes.', 'Almost everything.'];
+const lvl = (n, cls = '') => row('Agents decide up to', '<span class="say"></span>', `<div class="lvl ${cls}"><i></i>${SAY.map((_, k) => `<span>${k}</span>`).join('')}<input type="range" min="0" max="9" step="1" value="${n}" aria-label="Agents decide up to"></div>`);
+page.innerHTML =
+  sect('B, as a slider', 'drag it, click a number, or use the arrow keys', effort + nudges + lvl(6) + wait) +
+  sect('At 0', '', lvl(0)) + sect('At 3', '', lvl(3)) + sect('At 8', 'with keyboard focus', lvl(8, 'focus')) + sect('At 9', 'the most you can hand over', lvl(9));
+for (const el of document.querySelectorAll('.lvl')) {
+  const inp = el.querySelector('input'), say = el.closest('.row').querySelector('.say');
+  const at = (x) => { const r = el.getBoundingClientRect(); return Math.max(0, Math.min(9, Math.floor((x - r.left - 2) / 28))); };
+  const draw = () => { const n = +inp.value; el.style.setProperty('--n', n); [...el.querySelectorAll('span')].forEach((d, k) => { d.className = k === n ? 'at' : k < n ? 'in' : ''; }); say.textContent = SAY[n] + (n ? ' Harder ones come to you.' : ''); };
+  // The number under the pointer is the level, at every point of the track.
+  const move = (e) => { inp.value = at(e.clientX); draw(); };
+  inp.addEventListener('pointerdown', (e) => { e.preventDefault(); inp.focus({ focusVisible: false }); inp.setPointerCapture(e.pointerId); move(e); });
+  inp.addEventListener('pointermove', (e) => { if (inp.hasPointerCapture(e.pointerId)) move(e); });
+  inp.addEventListener('input', draw); draw();
+}
+if (location.hash === '#light') document.documentElement.dataset.theme = 'light';
+</script></body></html>

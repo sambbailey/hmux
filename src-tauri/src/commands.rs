@@ -1176,6 +1176,39 @@ pub fn set_system_dark(app: AppHandle, dark: bool) {
     let _ = api::set_system_dark(&TauriHost(app), api::DarkArgs { dark });
 }
 
+/// About you: the saved rules and the cards waiting for an answer.
+#[tauri::command(async)]
+pub fn about_you_get(app: AppHandle) -> CmdResult<hmux_runtime::about_you::AboutYouDto> {
+    api::about_you_get(&TauriHost(app), api::NoArgs {})
+}
+
+#[tauri::command(async)]
+pub fn about_you_set_enabled(app: AppHandle, on: bool) -> CmdResult<()> {
+    api::about_you_set_enabled(&TauriHost(app), api::AboutYouEnabledArgs { on })
+}
+
+#[tauri::command(async)]
+pub fn about_you_answer(app: AppHandle, id: u64, everywhere: bool, text: String) -> CmdResult<()> {
+    api::about_you_answer(
+        &TauriHost(app),
+        api::AboutYouAnswerArgs {
+            id,
+            everywhere,
+            text,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn about_you_update_rule(app: AppHandle, old: String, new: Option<String>) -> CmdResult<()> {
+    api::about_you_update_rule(&TauriHost(app), api::AboutYouRuleArgs { old, new })
+}
+
+#[tauri::command(async)]
+pub fn about_you_find(app: AppHandle, agent_id: String) -> CmdResult<String> {
+    api::about_you_find(&TauriHost(app), api::AgentIdArgs { agent_id })
+}
+
 /// `"prod"` or `"dev"` (the UI shows a DEV tag for dev builds).
 #[tauri::command]
 pub fn app_flavor() -> &'static str {

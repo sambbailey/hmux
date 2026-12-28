@@ -53,6 +53,8 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
   ta.spellcheck = false;
 }
 
+const MODIFIER_KEYS = new Set(['Alt', 'Shift', 'Meta', 'Control', 'CapsLock', 'Fn']);
+
 @Component({
   selector: 'hmx-terminal-pane',
   imports: [BoardConfirmStackComponent, VoiceBarComponent],
@@ -259,6 +261,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy, Findable {
     el.addEventListener(
       'paste',
       (ev) => {
+        this.takeOver();
         if (Date.now() - this.keyPasteAt < 1000) {
           ev.preventDefault();
           ev.stopImmediatePropagation();
@@ -267,6 +270,9 @@ export class TerminalPaneComponent implements OnInit, OnDestroy, Findable {
       { capture: true },
     );
 
+    el.addEventListener('mousedown', () => this.takeOver(), { capture: true });
+
+    // Not a detach signal: xterm also sends focus and cursor reports through here.
     term.onData((d) => {
       this.api.writePane(id, d).catch(() => {});
     });
@@ -278,7 +284,10 @@ export class TerminalPaneComponent implements OnInit, OnDestroy, Findable {
     term.textarea?.addEventListener('focus', () => {
       if (this.active()) this.reportFocus();
     });
-    term.textarea?.addEventListener('blur', () => this.clearFocus());
+    term.textarea?.addEventListener('blur', () => {
+      this.spaceHeld = false;
+      this.clearFocus();
+    });
 
     this.observer = new ResizeObserver(() => {
       clearTimeout(this.resizeTimer);
@@ -390,13 +399,30 @@ export class TerminalPaneComponent implements OnInit, OnDestroy, Findable {
    * copy, and swallows ⌘C when there is nothing to copy (no error beep); ⌘V pastes the clipboard via
    * term.paste() so bracketed paste reaches the app.
    */
+  /** The user is using the pane: live dictation stops rewriting it. */
+  private takeOver(): void {
+    if (this.dictating()) this.voiceSvc.detach();
+  }
+
+  /** The Space that started dictation is still down. */
+  private spaceHeld = false;
+
   /** Hold ⌥Space to dictate, release to type it, Esc to drop it. True = handled. */
   private onVoiceKey(e: KeyboardEvent): boolean {
     if (isVoiceHotkey(e)) {
       e.preventDefault();
+      this.spaceHeld = e.type !== 'keyup';
       if (e.type === 'keydown' && !e.repeat) void this.voiceSvc.start(this.agentId(), 'pane');
       else if (e.type === 'keyup') this.voiceSvc.stop();
       return true;
+    }
+    // ⌥ let go before Space: its auto-repeat must not type spaces, even once dictation has ended.
+    if (this.spaceHeld && e.code === 'Space') {
+      if (e.type === 'keydown' && e.repeat) {
+        e.preventDefault();
+        return true;
+      }
+      this.spaceHeld = false;
     }
     if (!this.dictating()) return false;
     if (e.type === 'keyup' && (e.code === 'Space' || e.key === 'Alt')) {
@@ -408,6 +434,8 @@ export class TerminalPaneComponent implements OnInit, OnDestroy, Findable {
       this.voiceSvc.cancel();
       return true;
     }
+    // App shortcuts and copy send the pane nothing.
+    if (e.type === 'keydown' && !MODIFIER_KEYS.has(e.key) && matchShortcut(e) === null && !isCopyKey(e)) this.takeOver();
     return false;
   }
 
