@@ -970,6 +970,7 @@ pub struct AppState {
     pub acp: std::sync::OnceLock<crate::acp_runtime::AcpRuntime>,
     /// CPU and memory readings for the title bar.
     pub machine: crate::machine::Sampler,
+    pub sims: crate::simulators::Simulators,
 }
 
 impl Deref for AppState {
@@ -989,6 +990,7 @@ impl AppState {
             colors: Mutex::default(),
             acp: std::sync::OnceLock::new(),
             machine: Default::default(),
+            sims: Default::default(),
         }
     }
 

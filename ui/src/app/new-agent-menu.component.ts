@@ -39,7 +39,7 @@ import { NewAgentKind } from './api.service';
     </button>
     @if (open()) {
       <div #panel class="panel" [style.position]="floating() ? 'fixed' : null" (keydown)="onKeydown($event)">
-        <hmx-agent-kind-list #list aria-label="Agents" (pick)="choose($event)" />
+        <hmx-agent-kind-list #list aria-label="Agents" [simulators]="simulators()" (pick)="choose($event)" (simulator)="close(); simulator.emit()" />
       </div>
     }
   `,
@@ -66,6 +66,9 @@ import { NewAgentKind } from './api.service';
 })
 export class NewAgentMenuComponent {
   readonly pick = output<NewAgentKind>();
+  /** Simulators can be opened here. */
+  readonly simulators = input(false);
+  readonly simulator = output<void>();
 
   /** In the scrolling sidebar: the panel is fixed beside the +, so the list cannot cut it off. */
   readonly floating = input(false, { transform: booleanAttribute });

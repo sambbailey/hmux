@@ -15,6 +15,7 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
   - **Claude Code**: runs the `claude` CLI in a tmux session and shows it as a terminal.
   - **Claude**: a chat view driven directly over the [Agent Client Protocol](https://agentclientprotocol.com) through the `claude-agent-acp` adapter, using your existing Claude login. It shows the conversation, tool calls and permission cards, has a `/` command menu and a `⋯` actions menu, and lets hmux own subagents and teammates.
   - **Terminal**: a plain shell in the workspace folder (dev server, tests, logs, ssh).
+- With Xcode installed, an **iOS simulator** opens as a tab too (`+` menu or `⌘K`), beside a terminal or chat: watch it, tap, scroll and type. Settings › Simulators picks the ones each workspace uses.
 - Tabs, history and Claude sessions are restored when you reopen the app.
 
 ![A Claude tab with its summary of the changes it made](docs/screenshots/claude-tab.png)
@@ -105,6 +106,7 @@ The same answer covers Claude settings. Claude tabs load a workspace's own `.cla
 - macOS (Linux is partly supported in the backend but macOS is the target)
 - [tmux](https://github.com/tmux/tmux) (`brew install tmux`)
 - [Claude Code](https://claude.com/claude-code), installed and logged in
+- Optional: Xcode, for simulator tabs (macOS 13.3 or later)
 - To build: Rust (stable), Node.js and npm
 
 ## Build and install

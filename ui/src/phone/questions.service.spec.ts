@@ -31,6 +31,7 @@ class Fake implements Transport {
     return () => {};
   }
   openPty = (): Promise<PtyHandle> => Promise.reject('no');
+  openSim = () => ({ input: () => {}, size: () => {}, close: () => {} });
 }
 
 const q = (key: string, askedMs: number): OpenQuestion => ({

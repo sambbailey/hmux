@@ -1,5 +1,6 @@
 import { BehaviorSubject, Observable, Subject } from 'rxjs';
-import { ConnState, PtyHandle, Transport } from './transport';
+import { SimMsg, parseSim } from './sim/sim-wire';
+import { ConnState, PtyHandle, SimHandle, Transport } from './transport';
 
 /** The slice of `WebSocket` the transport uses (so tests can fake it). */
 export interface WebSocketLike {
@@ -59,6 +60,14 @@ interface Pty {
   full?: boolean;
 }
 
+interface Sim {
+  udid: string;
+  maxHeight: number;
+  onMsg: (m: SimMsg) => void;
+}
+
+const RECONNECTING: SimMsg = { kind: 'error', code: 'reconnecting', message: 'Not connected to the hmux server' };
+
 /** A refused handshake: retrying cannot help, so the link stays offline. */
 const FATAL_CODES = new Set(['protocol_mismatch', 'unauthorized', 'hello_required']);
 
@@ -84,7 +93,8 @@ export class WsTransport implements Transport {
   private attempt = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private nextId = 1;
-  private nextPty = 1;
+  /** Terminals and simulators: their binary frames are told apart by it. */
+  private nextStream = 1;
   private readonly calls = new Map<number, Pending>();
   /** Calls made before the link is up; sent on the next welcome. */
   private readonly waiting: { frame: object; p: Pending; timer: ReturnType<typeof setTimeout> }[] = [];
@@ -92,6 +102,8 @@ export class WsTransport implements Transport {
   private triedOnce = false;
   private readonly listeners = new Map<string, Set<(d: unknown) => void>>();
   private readonly ptys = new Map<number, Pty>();
+  /** By stream ID, a new one for each connection. */
+  private sims = new Map<number, Sim>();
   private subscribed = false;
   /** Prompts made while the link was down; sent after the resync. */
   private readonly prompts: { method: string; args: object; p: Pending }[] = [];
@@ -242,7 +254,7 @@ export class WsTransport implements Transport {
     onBytes: (b: Uint8Array) => void,
     wanted?: () => boolean,
   ): Promise<PtyHandle> {
-    const id = this.nextPty++;
+    const id = this.nextStream++;
     const pty: Pty = { agentId, cols, rows, native: true, onBytes, wanted, held: [], heldBytes: 0 };
     this.ptys.set(id, pty);
     return new Promise<PtyHandle>((resolve, reject) => {
@@ -274,6 +286,37 @@ export class WsTransport implements Transport {
       };
       if (this.ready) this.sendPtyOpen(id, pty);
     });
+  }
+
+  openSim(udid: string, maxHeight: number, onMsg: (m: SimMsg) => void): SimHandle {
+    const sim: Sim = { udid, maxHeight, onMsg };
+    const id = () => [...this.sims].find(([, s]) => s === sim)?.[0];
+    const first = this.nextStream++;
+    this.sims.set(first, sim);
+    if (this.ready) this.sendSimOpen(first, sim);
+    else queueMicrotask(() => !this.ready && id() !== undefined && onMsg(RECONNECTING));
+    const send = (frame: object) => id() !== undefined && this.sendIfReady({ ...frame, id: id() });
+    return {
+      input: (event) => void send({ type: 'sim_input', event }),
+      size: (h) => {
+        sim.maxHeight = h;
+        send({ type: 'sim_size', max_height: h });
+      },
+      close: () => {
+        send({ type: 'sim_close' });
+        this.sims.delete(id() ?? -1);
+      },
+    };
+  }
+
+  private sendSimOpen(id: number, s: Sim): void {
+    this.sendRaw({ type: 'sim_open', id, udid: s.udid, max_height: s.maxHeight });
+  }
+
+  /** On a new connection, under new IDs: nothing left over from the last one is theirs. */
+  private reopenSims(): void {
+    this.sims = new Map([...this.sims.values()].map((s) => [this.nextStream++, s]));
+    for (const [id, s] of this.sims) this.sendSimOpen(id, s);
   }
 
   private sendPtyOpen(id: number, p: Pty): void {
@@ -309,6 +352,7 @@ export class WsTransport implements Transport {
 
   private notLive(): void {
     for (const p of this.ptys.values()) p.live = false;
+    for (const s of this.sims.values()) s.onMsg(RECONNECTING);
   }
 
   private failPrompts(why: string): void {
@@ -332,6 +376,7 @@ export class WsTransport implements Transport {
         this.state.next('connected');
         if (this.subscribed) this.sendRaw({ type: 'subscribe' });
         for (const [id, p] of this.ptys) this.sendPtyOpen(id, p);
+        this.reopenSims();
         for (const w of this.waiting.splice(0)) {
           clearTimeout(w.timer);
           const id = (w.frame as { id: number }).id;
@@ -417,7 +462,9 @@ export class WsTransport implements Transport {
   private onBinary(b: Uint8Array): void {
     if (b.length < 4) return;
     const id = new DataView(b.buffer, b.byteOffset, 4).getUint32(0);
-    this.ptys.get(id)?.onBytes(b.subarray(4));
+    const sim = this.sims.get(id);
+    if (sim) sim.onMsg(parseSim(b.subarray(4)));
+    else this.ptys.get(id)?.onBytes(b.subarray(4));
   }
 
   private failCalls(why: string): void {

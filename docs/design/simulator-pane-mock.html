@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><title>hmux: iOS simulator pane</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;600&family=JetBrains+Mono&display=swap">
+<style>
+/* Tokens from ui/src/styles.css (Dark, Light). */
+:root { --pane-bg:#0a0a0b; --sidebar-bg:#0f0f11; --divider:#26262b; --surface:#141417; --pop-bg:#111113; --hairline:#1c1c20; --border:#232328; --field-border:#3a3a40; --text:#ededef; --text-2:#a1a1a8; --text-3:#7c7c85; --hover-strong:#26262b; --selected:#1a1a1e; --row-active:#1f1f24; --shade:#000; --st-done:#45c46e; --st-idle:#4a4a52; --brand-claude:#c96f50; --icon-dim:#8a8a93; --primary-bg:#ededef; --primary-fg:#0a0a0b; --shadow-pop:0 16px 48px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.4); }
+[data-theme=light] { --pane-bg:#fff; --sidebar-bg:#f7f7f8; --divider:#dcdce0; --surface:#fff; --pop-bg:#fff; --hairline:#ececef; --border:#e2e2e6; --field-border:#8e8e96; --text:#1b1b1f; --text-2:#4d4d55; --text-3:#66666e; --hover-strong:#dcdce0; --selected:#ececef; --row-active:#e6e6ea; --shade:rgba(15,15,25,.55); --st-done:#177a40; --st-idle:#a3a3ab; --brand-claude:#b85c3e; --icon-dim:#6b6b73; --primary-bg:#1b1b1f; --primary-fg:#fff; --shadow-pop:0 16px 48px rgba(15,15,25,.14),0 2px 8px rgba(15,15,25,.08); }
+* { box-sizing:border-box; }
+body { margin:0 auto; padding:28px 32px 40px; width:1184px; background:var(--pane-bg); color:var(--text); font:13px/1.45 Geist,sans-serif; }
+header { display:flex; align-items:center; margin-bottom:24px; } h1 { font-size:15px; font-weight:600; margin:0; }
+header button { margin-left:auto; height:30px; padding:0 12px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--text-2); font:12px Geist,sans-serif; }
+section { margin-bottom:40px; } section > p { margin:0 0 10px; color:var(--text-2); font-size:12px; } p b { color:var(--text); font-weight:600; margin-right:6px; }
+.win { position:relative; height:620px; display:flex; flex-direction:column; border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+.bar { flex:none; display:flex; align-items:center; gap:4px; height:44px; padding:0 12px; border-bottom:1px solid var(--hairline); }
+.lights { display:flex; gap:8px; margin-right:14px; } .lights i { width:12px; height:12px; border-radius:50%; background:var(--st-idle); }
+.tab { display:flex; align-items:center; gap:7px; height:30px; padding:0 11px; border-radius:8px; color:var(--text-2); font-size:12.5px; white-space:nowrap; } .tab.on { background:var(--selected); color:var(--text); }
+.group { display:flex; align-items:center; background:var(--surface); box-shadow:inset 0 0 0 1px var(--border); border-radius:10px; } .group .tab { border-radius:0; } .group .tab + .tab { border-left:1px solid var(--border); border-radius:0 10px 10px 0; } .group .on { background:var(--hover-strong); }
+.glyph { display:flex; gap:1px; width:16px; height:12px; margin:0 8px 0 10px; border:1px solid var(--text-3); border-radius:3px; overflow:hidden; } .glyph i { flex:1; } .glyph i.f { background:var(--text); }
+.sp { flex:1; }
+.pill { display:inline-flex; align-items:center; gap:7px; height:30px; padding:0 10px; border:1px solid var(--border); border-radius:8px; color:var(--text-3); font-size:12px; white-space:nowrap; } .pill.on { background:var(--selected); color:var(--text); }
+.row { flex:1; min-height:0; display:flex; }
+.pane { position:relative; flex:1; min-width:0; display:flex; flex-direction:column; } .pane + .pane { border-left:1px solid var(--border); }
+.veil::after { content:''; position:absolute; inset:0; background:color-mix(in srgb,var(--shade) 45%,transparent); }
+.status { flex:none; display:flex; align-items:center; gap:4px; height:34px; padding:0 10px 0 24px; color:var(--text-3); font-size:12px; white-space:nowrap; }
+.dev { display:flex; align-items:center; gap:6px; color:var(--text-2); }
+.mono { font:11.5px "Geist Mono",monospace; color:var(--text-3); }
+.ib { flex:none; display:grid; place-items:center; width:26px; height:26px; border-radius:6px; color:var(--text-3); }
+.term { flex:1; min-height:0; overflow:hidden; padding:4px 24px; font:13px/1.4 "JetBrains Mono",monospace; white-space:pre; color:var(--text-2); } .term b { color:var(--text); font-weight:400; } .term em { color:var(--st-done); font-style:normal; }
+.dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--st-done); } .dot.idle { background:var(--st-idle); }
+.stage { flex:1; min-height:0; display:grid; place-items:center; padding:4px 16px 16px; }
+/* The mirrored screen. Its own colours: it is the app being built, not hmux. */
+.phone { height:500px; aspect-ratio:402/874; padding:6px; border-radius:38px; background:#000; box-shadow:0 0 0 1px var(--field-border); }
+.screen { position:relative; height:100%; border-radius:32px; overflow:hidden; background:#f2f2f7; color:#111; font:11px/1.35 Geist,sans-serif; padding:38px 12px 0; }
+.screen::before { content:'9:41'; position:absolute; top:10px; left:26px; font-weight:600; font-size:10.5px; } .screen::after { content:''; position:absolute; bottom:6px; left:33%; width:34%; height:3.5px; border-radius:2px; background:#111; }
+.isl { position:absolute; top:8px; left:50%; width:62px; height:18px; margin-left:-31px; border-radius:9px; background:#000; }
+.screen h3 { margin:8px 2px 10px; font-size:20px; } .card { background:#fff; border-radius:10px; padding:9px 11px; margin-bottom:7px; } .card b { display:block; font-weight:600; } .card span { color:#6c6c72; font-size:10px; }
+.float { position:absolute; right:18px; bottom:18px; padding:0 10px 10px; background:var(--pop-bg); border:1px solid var(--border); border-radius:14px; box-shadow:var(--shadow-pop); } .float .status { padding:0 0 0 4px; } .float .phone { height:350px; margin:auto; border-radius:28px; padding:5px; } .float .screen { border-radius:23px; padding:30px 8px 0; } .float h3 { font-size:15px; margin:6px 2px 7px; } .float .screen::before { left:14px; font-size:9px; top:9px; } .float .isl { width:44px; height:14px; margin-left:-22px; } .float .card { padding:6px 8px; font-size:9.5px; margin-bottom:5px; } .float .card span { font-size:8.5px; }
+.chat { flex:1; min-height:0; overflow:hidden; padding:4px 24px; } .ask { background:color-mix(in srgb,var(--text) 5%,transparent); border-radius:8px; padding:9px 12px; margin-bottom:12px; } .say { padding:4px 12px 10px; } .tool { display:flex; gap:8px; padding:3px 12px; color:var(--text-3); font-size:12px; } .tool .mono { color:var(--text-2); }
+.thumb { margin:6px 12px 10px; width:84px; height:104px; overflow:hidden; border-radius:8px; border:1px solid var(--border); background:#f2f2f7; } .thumb .phone { zoom:.36; padding:0; border-radius:0; box-shadow:none; } .thumb .screen { border-radius:0; }
+.msg { flex:none; margin:0 24px 16px; height:44px; display:flex; align-items:center; padding:0 14px; border:1px solid var(--border); border-radius:10px; color:var(--text-3); }
+.stage { position:relative; } .tap { position:absolute; z-index:1; width:26px; height:26px; border-radius:50%; background:rgba(0,0,0,.28); box-shadow:0 0 0 1px rgba(255,255,255,.7); left:50%; top:41.5%; }
+.who { color:var(--text-2); display:flex; gap:6px; margin-left:12px; } .txt { padding:0 8px; color:var(--text); }
+/* Side tabs: 240px open, 52px collapsed (nav.agent-side in styles.css). */
+.side { position:relative; flex:none; width:240px; display:flex; flex-direction:column; gap:2px; padding:8px; background:var(--sidebar-bg); border-right:1px solid var(--hairline); }
+.side .tab { height:32px; padding:0 9px; } .side .tab > .r { margin-left:auto; display:flex; align-items:center; gap:6px; }
+.sh { display:flex; align-items:center; justify-content:space-between; height:28px; padding:0 4px 0 9px; color:var(--text-3); font-size:12px; }
+.cl { display:flex; flex-direction:column; padding:3px; border-radius:10px; background:var(--surface); box-shadow:inset 0 0 0 1px var(--border); } .cl .tab { border-radius:7px; padding:0 9px; } .cl .on { background:var(--hover-strong); }
+.ln { height:1px; margin:6px 4px; background:var(--divider); } .foot { margin-top:auto; }
+.rail { width:52px; padding:8px 6px; align-items:center; } .rail .tab { position:relative; width:40px; height:36px; padding:0; justify-content:center; } .rail .cl { padding:2px; } .rail .cl .tab { width:36px; } .rail .ln { width:28px; margin:6px auto; }
+.by { position:absolute; right:4px; bottom:3px; font-size:9px; line-height:1; color:var(--brand-claude); }
+.lab { position:absolute; z-index:3; left:56px; display:flex; align-items:center; gap:10px; height:28px; padding:0 10px; background:var(--pop-bg); border:1px solid var(--border); border-radius:8px; box-shadow:var(--shadow-pop); white-space:nowrap; font-size:12.5px; } .lab .mono { font-size:11.5px; }
+.ttl { display:flex; align-items:center; gap:8px; color:var(--text-2); font-size:12.5px; }
+.pair { display:grid; grid-template-columns:680px 1fr; gap:20px; } .pair .win { height:460px; } .pair .phone { height:340px; border-radius:28px; padding:5px; } .pair .screen { border-radius:23px; padding:30px 8px 0; } .pair .screen h3 { font-size:15px; margin:6px 2px 7px; } .pair .isl { width:44px; height:14px; margin-left:-22px; } .pair .screen::before { left:14px; font-size:9px; top:9px; } .pair .card { padding:6px 8px; font-size:9.5px; margin-bottom:5px; } .pair .card span { font-size:8.5px; }
+.pair .status { padding-left:16px; } .pair .chat { padding:4px 16px; } .pair .msg { margin:0 16px 16px; }
+.states { display:grid; grid-template-columns:repeat(4,1fr); gap:16px; } .cap { display:block; margin-bottom:8px; color:var(--text-3); font-size:11.5px; }
+.box { height:300px; border:1px solid var(--border); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }
+.empty { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; padding:0 28px; text-align:center; color:var(--text-2); font-size:12.5px; } .empty strong { color:var(--text); font-size:13px; font-weight:600; }
+.btn { height:30px; display:inline-flex; align-items:center; padding:0 12px; border-radius:8px; background:var(--primary-bg); color:var(--primary-fg); font-size:12px; font-weight:500; }
+.pop { margin:0 14px; background:var(--pop-bg); border:1px solid var(--border); border-radius:10px; box-shadow:var(--shadow-pop); padding:5px; } .hd { padding:6px 8px 4px; color:var(--text-3); font-size:11px; }
+.it { display:flex; align-items:center; gap:8px; height:28px; padding:0 8px; border-radius:6px; font-size:12.5px; color:var(--text-2); } .it.on { background:var(--row-active); color:var(--text); } .it .mono { margin-left:auto; }
+</style></head><body>
+<header><h1>iOS simulator beside a terminal</h1><button type="button" onclick="const r=document.documentElement;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark'">Dark / Light</button></header>
+<main></main>
+<script>
+const svg = (d, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+const I = { phone: svg('M5.5 1.5h5a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5h-5A1.5 1.5 0 0 1 4 13V3a1.5 1.5 0 0 1 1.5-1.5zM7.2 12.2h1.6'), home: svg('M2.5 7.5L8 2.8l5.5 4.7M4 6.5v6.7h8V6.5'), shot: svg('M2 5.2h2.6l1.2-1.7h4.4l1.2 1.7H14v7.6H2zM8 11a2.2 2.2 0 1 0 0-4.4A2.2 2.2 0 0 0 8 11'), rot: svg('M2 8.5h7.5v5.5H2zM5 5.5V2h5.5v3.5M13.5 6v3.5M12 8.2l1.5 1.5L15 8.2'), more: svg('M3.5 8h.01M8 8h.01M12.5 8h.01'), x: svg('M4 4l8 8M12 4l-8 8'), down: svg('M4 6l4 4 4-4', 11), grow: svg('M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9') };
+const TERM = '<svg width="14" height="14" viewBox="0 0 16 16" fill="var(--icon-dim)" fill-rule="evenodd" aria-hidden="true"><path d="M4 1.8h8A2.7 2.7 0 0 1 14.7 4.5v7A2.7 2.7 0 0 1 12 14.2H4a2.7 2.7 0 0 1-2.7-2.7v-7A2.7 2.7 0 0 1 4 1.8zM4.966 5.034L7.366 7.434A.8.8 0 0 1 7.366 8.566L4.966 10.966A.8.8 0 0 1 3.834 9.834L5.669 8L3.834 6.166A.8.8 0 0 1 4.966 5.034zM8.7 9.8h3a.8.8 0 0 1 0 1.6h-3a.8.8 0 0 1 0-1.6z"/></svg>';
+const claude = '<span style="color:var(--brand-claude)">✻</span>';
+const ib = (i, t) => `<span class="ib" title="${t}">${I[i]}</span>`;
+const tab = (icon, name, on = '') => `<span class="tab ${on}">${icon}${name}</span>`;
+const bar = (tabs, right = '') => `<div class="bar"><span class="lights"><i></i><i></i><i></i></span>${tabs}<span class="sp"></span>${right}</div>`;
+const phone = `<div class="phone"><div class="screen"><span class="isl"></span><h3>Today</h3>${[['Morning walk', '7:30, 40 minutes'], ['Call the garage', 'Before noon'], ['Groceries', '6 items'], ['Book train', 'Friday, 2 seats'], ['Water plants', 'Every 3 days']].map(([a, b]) => `<div class="card"><b>${a}</b><span>${b}</span></div>`).join('')}</div></div>`;
+const term = `<div class="pane"><div class="status">Running<span class="sp"></span><span class="mono">~/Development/today-app</span>${ib('more', 'More')}</div><div class="term"><b>$ npx tauri ios dev "iPhone 17"</b>
+   Compiling today-app v0.1.0
+    Finished dev profile in 14.2s
+  Installing on iPhone 17
+<em>  App launched</em>
+
+  watching src/ for changes
+  src/today.ts changed, reloading
+<em>  Reloaded in 180ms</em>
+</div></div>`;
+const dev = (n = 'iPhone 17') => `<span class="dev"><span class="dot"></span>${n} ${I.down}</span>`;
+const tools = ib('home', 'Home') + ib('shot', 'Screenshot') + ib('rot', 'Rotate');
+const simPane = (style, end) => `<div class="pane" style="${style}"><div class="status">${dev()}<span class="mono" style="margin-left:6px">iOS 26.5</span><span class="sp"></span>${tools}${end}</div><div class="stage">${phone}</div></div>`;
+const pad = svg('M4 1.8h8A1.2 1.2 0 0 1 13.2 3v10a1.2 1.2 0 0 1-1.2 1.2H4A1.2 1.2 0 0 1 2.8 13V3A1.2 1.2 0 0 1 4 1.8zM7.2 12h1.6');
+const plus = svg('M8 3.5v9M3.5 8h9'), fold = svg('M2.5 3h11v10h-11zM6.3 3v10');
+const row = (icon, name, right = '', on = '') => `<span class="tab ${on}">${icon}${name}<span class="r">${right}</span></span>`;
+const t = (v) => `<span class="mono">${v}</span>`;
+const sideOpen = `<nav class="side"><div class="sh">Agents${plus}</div><div class="cl">${row(claude, 'Fix login', t('0:42') + '<span class="dot" style="background:var(--text)"></span>', 'on')}${row(I.phone, 'iPhone 17', claude)}</div>${row(claude, 'Write tests')}<div class="ln"></div><div class="sh">Terminals${plus}</div><div class="cl">${row(TERM, 'Terminal')}${row(pad, 'iPad')}</div>${row(I.phone, '<span style="color:var(--text-3)">iPhone SE</span>', t('off'))}<div class="foot"><span class="ib">${fold}</span></div></nav>`;
+const ic = (i, on = '', by = '') => `<span class="tab ${on}">${i}${by && `<span class="by">✻</span>`}</span>`;
+const sideRail = `<nav class="side rail"><div class="cl">${ic(claude, 'on')}${ic(I.phone, '', 1)}</div>${ic(claude)}<span class="ib">${plus}</span><div class="ln"></div><div class="cl">${ic(TERM)}${ic(pad)}</div><span style="opacity:.55">${ic(I.phone)}</span><span class="ib">${plus}</span><div class="foot"><span class="ib">${fold}</span></div><div class="lab" style="top:51px">iPhone 17<span class="mono">Fix login is using it</span><span style="color:var(--text-3)">⌘2</span></div></nav>`;
+const chat = `<div class="pane"><div class="status">Running<span class="mono" style="margin-left:4px">· 0:42</span><span class="sp"></span>${ib('more', 'More')}</div><div class="chat"><div class="ask">Tapping Groceries does nothing. Can you fix it?</div><div class="say">I'll check it in the simulator.</div><div class="tool">Opened simulator<span class="mono">iPhone 17</span></div><div class="tool">Tapped<span class="mono">Groceries</span></div></div><div class="msg">Message Claude…</div></div>`;
+const using = `<div class="pane"><div class="status">${dev()}<span class="who">${claude}Fix login is using it</span><span class="sp"></span><span class="txt">Take over</span>${ib('more', 'More')}</div><div class="stage">${phone}</div></div>`;
+const title = `<span class="ttl">${claude}Fix login</span>`;
+const opt = (t, d, h) => `<section><p><b>${t}</b>${d}</p>${h}</section>`;
+document.querySelector('main').innerHTML =
+  opt('A. Split pane', 'The simulator is a tab like any other, grouped with a terminal. Drag the divider, or drag it out to its own tab. Switching tabs hides it.',
+    `<div class="win">${bar(tab(claude, 'Fix login') + `<span class="group"><span class="glyph"><i class="f"></i><i></i></span>${tab(TERM, 'Terminal', 'on')}${tab(I.phone, 'iPhone 17')}</span>` + tab(claude, 'Write tests'))}<div class="row">${term}${simPane('', ib('more', 'More'))}</div></div>`) +
+  opt('A with side tabs, open', 'The simulator sits in the same box as the chat or terminal it is split with. ✻ on its row means an agent is using it. On its own, or with a terminal, it goes under Terminals.',
+    `<div class="win">${bar(title)}<div class="row">${sideOpen}${chat}${using}</div></div>`) +
+  opt('A with side tabs, collapsed', 'A phone or tablet icon, with a small ✻ while an agent uses it and faded when the device is off. Resting on it names the device.',
+    `<div class="win">${bar(title)}<div class="row">${sideRail}${chat}${using}</div></div>`) +
+  opt('A in a small window', 'The phone shrinks to fit. When its pane gets narrow, Home, Screenshot and Rotate move into the ⋯ menu; Take over stays.',
+    `<div class="pair"><div class="win">${bar(title)}<div class="row">${sideOpen}${chat}<div class="pane" style="flex:0 0 200px"><div class="status">${dev()}<span class="sp"></span><span class="txt" style="padding:0 2px">Take over</span>${ib('more', 'More')}</div><div class="stage">${phone}</div></div></div></div>
+    <div class="win">${bar(title)}<div class="row">${sideRail.replace(/<div class="lab".*?<\/div>/, '')}${chat}<div class="pane" style="flex:0 0 190px"><div class="status">${dev()}<span class="sp"></span><span class="txt" style="padding:0 2px">Take over</span>${ib('more', 'More')}</div><div class="stage">${phone}</div></div></div></div></div>`) +
+  opt('B. Side panel', 'One simulator per workspace, docked right and opened from the title bar. It stays while you move between tabs.',
+    `<div class="win">${bar(tab(claude, 'Fix login') + tab(TERM, 'Terminal', 'on') + tab(claude, 'Write tests'), `<span class="pill on">${I.phone}Simulator</span>`)}<div class="row">${term}${simPane('flex:0 0 340px', ib('x', 'Close'))}</div></div>`) +
+  opt('C. Floating phone', 'A small phone over the corner of any tab. Drag it to another corner, or expand it into a split. The terminal keeps its full width, but is partly covered.',
+    `<div class="win">${bar(tab(claude, 'Fix login') + tab(TERM, 'Terminal', 'on') + tab(claude, 'Write tests'), `<span class="pill on">${I.phone}Simulator</span>`)}<div class="row">${term}</div><div class="float"><div class="status">${dev()}<span class="sp"></span>${ib('grow', 'Expand')}${ib('x', 'Close')}</div>${phone}</div></div>`) +
+  opt('With an agent chat', 'Shown in A, the same in B and C. Claude knows the simulator is there: it can open it, look, tap and type. The pane says who is using it, and Take over stops its taps.',
+    `<div class="win">${bar(`<span class="group"><span class="glyph"><i class="f"></i><i></i></span>${tab(claude, 'Fix login', 'on')}${tab(I.phone, 'iPhone 17')}</span>` + tab(TERM, 'Terminal') + tab(claude, 'Write tests'))}<div class="row"><div class="pane"><div class="status">Running<span class="mono" style="margin-left:4px">· 0:42</span><span class="sp"></span><span class="mono">~/Development/today-app</span>${ib('more', 'More')}</div><div class="chat"><div class="ask">Tapping Groceries does nothing. Can you fix it?</div><div class="say">I'll check it in the simulator.</div><div class="tool">Opened simulator<span class="mono">iPhone 17</span></div><div class="tool">Looked at the screen</div><div class="thumb">${phone}</div><div class="tool">Tapped<span class="mono">Groceries</span></div><div class="say">Nothing opens. The row has no tap handler, so I'll add one and try again.</div></div><div class="msg">Message Claude…</div></div>
+    <div class="pane"><div class="status">${dev()}<span class="who">${claude}Fix login is using it</span><span class="sp"></span><span class="txt">Take over</span>${ib('more', 'More')}</div><div class="stage"><span class="tap"></span>${phone}</div></div></div></div>`) +
+  opt('Shared states', 'The same in every layout.',
+    `<div class="states"><div><span class="cap">Device picker</span><div class="box"><div class="status">${dev()}<span class="sp"></span>${tools}</div><div class="pop"><div class="hd">Running</div><div class="it on"><span class="dot"></span>iPhone 17<span class="mono">iOS 26.5</span></div><div class="hd">Available</div>${['iPhone 17 Pro Max', 'iPhone SE', 'iPad'].map((n) => `<div class="it"><span class="dot idle"></span>${n}<span class="mono">iOS 26.5</span></div>`).join('')}</div></div></div>
+    <div><span class="cap">Nothing running</span><div class="box"><div class="status">No device ${I.down}</div><div class="empty"><strong>No simulator running</strong>Start the one you used last, or pick another above.<span class="btn">Start iPhone 17</span></div></div></div>
+    <div><span class="cap">You took over from an agent</span><div class="box"><div class="status">${dev()}<span class="sp"></span><span class="txt">Hand back</span>${ib('more', 'More')}</div><div class="stage" style="overflow:hidden;place-items:start center">${phone}</div></div></div>
+    <div><span class="cap">Xcode update broke it</span><div class="box"><div class="status">${dev().replace('class="dot"', 'class="dot idle"')}</div><div class="empty"><strong>Can't show the simulator</strong>This version of Xcode may not be supported yet.<span class="btn">Try again</span></div></div></div></div>`);
+</script></body></html>

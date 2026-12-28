@@ -23,6 +23,12 @@ export function releasePaneFocus(api: FocusApi, agentId: string): void {
   api.setFocusedAgent(null).catch(() => {});
 }
 
+/** No agent's pane has focus: something else does. */
+export function clearPaneFocus(api: FocusApi): void {
+  owner = null;
+  api.setFocusedAgent(null).catch(() => {});
+}
+
 /** Say it again, for a backend that may be new. */
 export function repeatPaneFocus(api: FocusApi): void {
   if (owner !== null) api.setFocusedAgent(owner).catch(() => {});

@@ -1,5 +1,6 @@
 import { Observable, Subject } from 'rxjs';
-import { ConnState, PtyHandle, Transport } from './transport';
+import { SimMsg } from './sim/sim-wire';
+import { ConnState, PtyHandle, SimHandle, Transport } from './transport';
 
 export const LOCAL = 'local';
 
@@ -9,8 +10,8 @@ interface StateLike {
   heats?: unknown[];
 }
 
-/** Events about this machine (its agents' accounts, its settings, its mic): a remote's are not ours. */
-const LOCAL_ONLY_EVENTS = new Set(['usage-changed', 'usage-status', 'agent-limits-changed', 'settings-changed', 'voice:event', 'about-you-changed', 'owner_here', 'owner_left']);
+/** Events about this machine (its agents' accounts, its settings, its mic, its simulators): a remote's are not ours. */
+const LOCAL_ONLY_EVENTS = new Set(['usage-changed', 'usage-status', 'agent-limits-changed', 'settings-changed', 'voice:event', 'about-you-changed', 'simulators-changed', 'owner_here', 'owner_left']);
 /** Confirm ids are per runtime, so a remote's are shifted into their own range. */
 const CONFIRM_RANGE = 1_000_000_000;
 
@@ -217,6 +218,11 @@ export class RoutingTransport implements Transport {
     const connection = slot === 0 ? LOCAL : [...this.slot].find(([, s]) => s === slot)?.[0];
     if (!connection) return Promise.reject('That request is no longer open.');
     return this.transport(connection).call<T>('board_confirm_respond', { ...a, id: a.id - slot * CONFIRM_RANGE });
+  }
+
+  /** Simulators are this Mac's only. */
+  openSim(udid: string, maxHeight: number, onMsg: (m: SimMsg) => void): SimHandle {
+    return this.local.openSim(udid, maxHeight, onMsg);
   }
 
   openPty(

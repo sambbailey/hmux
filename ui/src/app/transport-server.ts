@@ -1,5 +1,6 @@
 import { BehaviorSubject, Observable, skip, Subject } from 'rxjs';
-import { ConnState, PtyHandle, Transport } from './transport';
+import { SimMsg } from './sim/sim-wire';
+import { ConnState, PtyHandle, SimHandle, Transport } from './transport';
 
 /** Commands the app answers itself in client mode (checked by api_coverage.rs). */
 export const APP_METHODS: ReadonlySet<string> = new Set([
@@ -63,6 +64,10 @@ export class ServerTransport implements Transport {
 
   openPty(agentId: string, cols: number, rows: number, onBytes: (b: Uint8Array) => void, wanted?: () => boolean): Promise<PtyHandle> {
     return this.server.openPty(agentId, cols, rows, onBytes, wanted);
+  }
+
+  openSim(udid: string, maxHeight: number, onMsg: (m: SimMsg) => void): SimHandle {
+    return this.server.openSim(udid, maxHeight, onMsg);
   }
 }
 
@@ -183,6 +188,24 @@ export class LocalTransport implements Transport {
         },
       });
     });
+  }
+
+  openSim(udid: string, maxHeight: number, onMsg: (m: SimMsg) => void): SimHandle {
+    if (this.target) return this.target.openSim(udid, maxHeight, onMsg);
+    let there: SimHandle | null = null;
+    let gone = false;
+    this.waiting.push({ run: (t) => void (gone || (there = t.openSim(udid, maxHeight, onMsg))) });
+    return {
+      input: (e) => there?.input(e),
+      size: (h) => {
+        maxHeight = h;
+        there?.size(h);
+      },
+      close: () => {
+        gone = true;
+        there?.close();
+      },
+    };
   }
 
   on<T>(event: string, cb: (data: T) => void): Promise<() => void> {

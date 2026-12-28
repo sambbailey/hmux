@@ -16,6 +16,7 @@ use hmux_daemon::host::{AttentionNotifier, DaemonHost, HubNotifier};
 use hmux_daemon::hub::Hub;
 use hmux_daemon::protocol::{split_pty_frame, Ask, ClientFrame, ServerFrame, PROTOCOL_VERSION};
 use hmux_daemon::server::{serve, ServerHandle};
+use hmux_daemon::sim::SimHub;
 use hmux_runtime::acp_runtime::TicketTools;
 use hmux_runtime::app_state::{AppState, CoreState};
 use hmux_runtime::hooks_runtime::{handle_msg_with, AppSink};
@@ -261,6 +262,27 @@ fn two_clients_both_receive_events() {
 }
 
 #[test]
+fn output_leaves_without_waiting() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::Subscribe);
+    c.call(1, "get_state", json!({}));
+    let mut took: Vec<Duration> = (0..21)
+        .map(|_| {
+            // At a different point of the server's wait each time.
+            std::thread::sleep(Duration::from_millis(7));
+            let t = Instant::now();
+            f.host.emit("probe", json!({}));
+            while !matches!(c.recv(), ServerFrame::Event { event, .. } if event == "probe") {}
+            t.elapsed()
+        })
+        .collect();
+    took.sort();
+    assert!(took[10] < Duration::from_millis(5), "{took:?}");
+}
+
+#[test]
 fn a_terminal_streams_output_and_takes_input() {
     let f = fx();
     let mut c = Client::connect(f.handle.addr());
@@ -316,6 +338,66 @@ fn a_terminal_streams_output_and_takes_input() {
     assert!(opened, "pty_opened");
     assert!(String::from_utf8_lossy(&seen).contains("hmux-42"));
     c.send(ClientFrame::PtyClose { id: 5 });
+}
+
+/// The next binary frame: stream, kind, payload.
+fn sim_message(c: &mut Client) -> (u32, u8, Vec<u8>) {
+    loop {
+        if let Message::Binary(b) = c.ws.read().unwrap() {
+            let (id, m) = split_pty_frame(&b).unwrap();
+            return (id, m[0], m[1..].to_vec());
+        }
+    }
+}
+
+#[test]
+fn a_simulator_streams_pictures_and_takes_input() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let helper = dir.path().join("helper");
+    // Info, then a full picture for each line it is given.
+    let script = "#!/bin/sh\nprintf '\\000\\000\\000\\003\\001{}'\n\
+                  while read -r l; do echo \"$l\" >> \"$0.log\"; \
+                  printf '\\000\\000\\000\\003\\002ok'; done\necho end >> \"$0.log\"\n";
+    std::fs::write(&helper, script).unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hub = SimHub::new(helper, Arc::new(|_, _| Ok(())), Arc::new(|_| {}));
+    let f = fx_with(|hub| Box::new(HubNotifier::new(hub)), |h| h.with_sims(hub));
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::SimOpen {
+        id: 5,
+        udid: "4CB7547A-2115-4210-B9E6-27E6E3EEE855".into(),
+        max_height: 900,
+    });
+    assert_eq!(sim_message(&mut c), (5, 1, b"{}".to_vec()));
+    c.send(ClientFrame::SimInput {
+        id: 5,
+        event: json!({"t": "home"}),
+    });
+    assert_eq!(sim_message(&mut c), (5, 2, b"ok".to_vec()));
+    // The connection ends: nobody watches any more.
+    drop(c);
+    eventually("the video is off", || {
+        std::fs::read_to_string(dir.path().join("helper.log"))
+            .unwrap()
+            .contains(r#""on":false"#)
+    });
+}
+
+#[test]
+fn a_server_without_simulators_says_so() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::SimOpen {
+        id: 5,
+        udid: "4CB7547A-2115-4210-B9E6-27E6E3EEE855".into(),
+        max_height: 900,
+    });
+    let (id, kind, m) = sim_message(&mut c);
+    assert_eq!((id, kind), (5, 4));
+    assert!(String::from_utf8(m).unwrap().contains("unsupported"));
 }
 
 #[test]

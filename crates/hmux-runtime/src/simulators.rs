@@ -1,0 +1,278 @@
+//! The simulators as the UI sees them: what `simctl` lists, plus what hmux
+//! itself is doing with them. Sent as `simulators-changed` when it differs.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::app_state::lock;
+use crate::eventlog;
+use crate::host::Host;
+use crate::simctl::{SimDevice, SimState, Simctl, Touch};
+
+pub const CHANGED_EVENT: &str = "simulators-changed";
+/// How often they are looked at while a tab shows one: they can be started
+/// and shut down elsewhere.
+const LOOK_EVERY: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimDeviceDto {
+    #[serde(flatten)]
+    pub device: SimDevice,
+    /// None: not known, or it is off.
+    pub touch: Option<Touch>,
+    /// Why the last start failed.
+    pub boot_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimListDto {
+    /// False: there can be no simulators, and `reason` says why. True with a
+    /// `reason`: they could not be listed now, and these are the last known.
+    pub available: bool,
+    pub reason: Option<String>,
+    pub devices: Vec<SimDeviceDto>,
+}
+
+type Find = Box<dyn Fn() -> Result<Simctl, String> + Send + Sync>;
+
+pub struct Simulators {
+    find: Mutex<Find>,
+    inner: Mutex<Inner>,
+    /// Held during a look, so that an older one never lands on a newer.
+    looking: Mutex<()>,
+}
+
+#[derive(Default)]
+struct Inner {
+    /// Being started by hmux: `simctl` calls it booted long before it is ready.
+    starting: HashSet<String>,
+    boot_errors: HashMap<String, String>,
+    /// Of the running ones. In here from the moment it is asked.
+    touch: HashMap<String, Option<Touch>>,
+    sent: Option<SimListDto>,
+}
+
+impl Default for Simulators {
+    fn default() -> Self {
+        Simulators {
+            find: Mutex::new(Box::new(Simctl::find)),
+            inner: Mutex::default(),
+            looking: Mutex::default(),
+        }
+    }
+}
+
+impl Simulators {
+    /// For tests: `f` instead of looking for Xcode.
+    pub fn set_find(&self, f: impl Fn() -> Result<Simctl, String> + Send + Sync + 'static) {
+        *lock(&self.find) = Box::new(f);
+    }
+
+    pub fn ctl(&self) -> Result<Simctl, String> {
+        // Each time: Xcode may have been installed or chosen since.
+        (lock(&self.find))()
+    }
+
+    fn look(&self) -> SimListDto {
+        let (reason, listed) = match self.ctl().map(|ctl| ctl.list()) {
+            Err(e) => (Some(e), vec![]),
+            Ok(Ok(l)) => (None, l),
+            Ok(Err(e)) => {
+                // A Mac that is too busy to answer still has them.
+                if let Some(l) = lock(&self.inner).sent.as_ref().filter(|l| l.available) {
+                    let mut l = l.clone();
+                    l.reason = Some(e);
+                    return l;
+                }
+                (Some(e), vec![])
+            }
+        };
+        let mut s = lock(&self.inner);
+        let running = |u: &String| {
+            listed
+                .iter()
+                .any(|d| &d.udid == u && d.state == SimState::On)
+        };
+        s.touch.retain(|u, _| running(u));
+        s.boot_errors.retain(|u, _| !running(u));
+        SimListDto {
+            available: reason.is_none(),
+            reason,
+            devices: listed
+                .into_iter()
+                .map(|mut d| {
+                    if s.starting.contains(&d.udid) {
+                        d.state = SimState::Starting;
+                    }
+                    SimDeviceDto {
+                        touch: s.touch.get(&d.udid).copied().flatten(),
+                        boot_error: s.boot_errors.get(&d.udid).cloned(),
+                        device: d,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Look now; tells the UI when something changed.
+pub fn refresh<H: Host>(host: &H) -> SimListDto {
+    let sims = &host.state().sims;
+    let _one = lock(&sims.looking);
+    let now = sims.look();
+    let changed = {
+        let mut s = lock(&sims.inner);
+        let changed = s.sent.as_ref() != Some(&now);
+        s.sent = Some(now.clone());
+        changed
+    };
+    if changed {
+        let payload = serde_json::to_value(&now).expect("serialises");
+        host.emit(CHANGED_EVENT, payload);
+    }
+    if now.reason.is_none() {
+        check_shown(host, &now);
+    }
+    now
+}
+
+/// A running device that a tab shows may have been started by something else:
+/// then nobody has seen to its touch.
+fn check_shown<H: Host>(host: &H, list: &SimListDto) {
+    let shown: HashSet<String> = lock(&host.state().store)
+        .workspaces
+        .iter()
+        .flat_map(|w| w.sims.iter().map(|s| s.udid.clone()))
+        .collect();
+    for d in &list.devices {
+        if d.device.state == SimState::On && shown.contains(&d.device.udid) {
+            if let Ok(ctl) = host.state().sims.ctl() {
+                check_touch(host, ctl, &d.device.udid);
+            }
+        }
+    }
+}
+
+/// The listed device: nothing else is ever given to `simctl` or `hmux-sim`.
+pub fn device<H: Host>(host: &H, udid: &str) -> Result<SimDevice, String> {
+    let list = refresh(host);
+    if let Some(why) = list.reason {
+        return Err(why);
+    }
+    list.devices
+        .into_iter()
+        .map(|d| d.device)
+        .find(|d| d.udid == udid)
+        .ok_or_else(|| "this simulator is not installed".into())
+}
+
+/// Start it, on a thread of its own. One that runs is only checked for touch.
+pub fn boot<H: Host>(host: &H, device: &SimDevice) -> Result<(), String> {
+    let sims = &host.state().sims;
+    let ctl = sims.ctl()?;
+    if device.state == SimState::On {
+        check_touch(host, ctl, &device.udid);
+        return Ok(());
+    }
+    {
+        let mut s = lock(&sims.inner);
+        if !s.starting.insert(device.udid.clone()) {
+            return Ok(());
+        }
+        s.boot_errors.remove(&device.udid);
+    }
+    refresh(host);
+    let (host, udid) = (host.clone(), device.udid.clone());
+    std::thread::spawn(move || {
+        eventlog::log(format!("simulator starting {udid}"));
+        let done = ctl.boot(&udid);
+        eventlog::log(match &done {
+            Ok(()) => format!("simulator started {udid}"),
+            Err(e) => format!("simulator did not start {udid}: {e}"),
+        });
+        {
+            let mut s = lock(&host.state().sims.inner);
+            s.starting.remove(&udid);
+            match done {
+                // `Simctl::boot` has seen to it.
+                Ok(()) => drop(s.touch.insert(udid, Some(Touch::Works))),
+                Err(e) => drop(s.boot_errors.insert(udid, e)),
+            }
+        }
+        refresh(&host);
+    });
+    Ok(())
+}
+
+/// Once per run of a device that something else started.
+fn check_touch<H: Host>(host: &H, ctl: Simctl, udid: &str) {
+    {
+        let mut s = lock(&host.state().sims.inner);
+        if s.touch.contains_key(udid) {
+            return;
+        }
+        s.touch.insert(udid.into(), None);
+    }
+    let (host, udid) = (host.clone(), udid.to_string());
+    std::thread::spawn(move || {
+        // Listed as running long before it is ready.
+        let found = ctl.booted(&udid).and_then(|()| ctl.touch(&udid));
+        if let Err(e) = &found {
+            eventlog::log(format!("simulator touch check {udid}: {e}"));
+        }
+        if let Some(t) = lock(&host.state().sims.inner).touch.get_mut(&udid) {
+            *t = found.ok();
+        }
+        refresh(&host);
+    });
+}
+
+pub fn shutdown<H: Host>(host: &H, udid: &str) -> Result<(), String> {
+    device(host, udid)?;
+    let done = host.state().sims.ctl()?.shutdown(udid);
+    refresh(host);
+    done
+}
+
+/// Bring dead touch back; closes the apps open on the device.
+pub fn repair<H: Host>(host: &H, udid: &str) -> Result<(), String> {
+    device(host, udid)?;
+    let sims = &host.state().sims;
+    sims.ctl()?.repair_touch(udid)?;
+    lock(&sims.inner)
+        .touch
+        .insert(udid.into(), Some(Touch::Works));
+    refresh(host);
+    Ok(())
+}
+
+pub fn screenshot<H: Host>(host: &H, udid: &str) -> Result<PathBuf, String> {
+    let d = device(host, udid)?;
+    let desktop = dirs::desktop_dir().ok_or("there is no Desktop folder")?;
+    host.state().sims.ctl()?.screenshot(udid, &d.name, &desktop)
+}
+
+/// Only while somebody could see a change.
+pub(crate) fn worth_a_look<H: Host>(host: &H) -> bool {
+    // Not `window_active`: the server has no window to ask, and is told.
+    lock(&host.state().view).app_active
+        && lock(&host.state().store)
+            .workspaces
+            .iter()
+            .any(|w| !w.sims.is_empty())
+}
+
+pub fn start<H: Host>(host: H) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(LOOK_EVERY);
+        if worth_a_look(&host) {
+            refresh(&host);
+        }
+    });
+}

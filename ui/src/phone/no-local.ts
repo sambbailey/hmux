@@ -1,5 +1,5 @@
 import { NEVER, Observable, of } from 'rxjs';
-import { ConnState, PtyHandle, Transport } from '../app/transport';
+import { ConnState, PtyHandle, SimHandle, Transport } from '../app/transport';
 
 /** "This machine" on a phone: nothing runs here. */
 export class NoLocal implements Transport {
@@ -14,5 +14,8 @@ export class NoLocal implements Transport {
   }
   openPty(): Promise<PtyHandle> {
     return Promise.reject('not on the phone');
+  }
+  openSim(): SimHandle {
+    return { input: () => {}, size: () => {}, close: () => {} };
   }
 }

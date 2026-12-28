@@ -25,11 +25,16 @@ use crate::hub::{ClientOut, Out};
 use crate::protocol::{
     pty_frame, Ask, ClientFrame, Outcome, ServerFrame, Session, PROTOCOL_VERSION,
 };
+use crate::sim::{self, SimView};
+use crate::wake::{self, WakeStream};
 
 /// Frames queued per client before it counts as too slow.
 static NEXT_CONN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 const QUEUE: usize = 4096;
+/// How long a connection waits for its client or for output before it looks
+/// around (a slow client, a shutdown). Either ends the wait at once.
+const READ_WAIT: Duration = Duration::from_millis(30);
 /// How long a connection may take to send an accepted `hello`.
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 /// The largest message accepted from an authenticated client (a pasted image is base64 in a call).
@@ -183,7 +188,7 @@ impl PtyOut for StreamOut {
     }
 }
 
-fn send_frame(ws: &mut WebSocket<TcpStream>, f: &ServerFrame) -> Result<(), tungstenite::Error> {
+fn send_frame(ws: &mut WebSocket<WakeStream>, f: &ServerFrame) -> Result<(), tungstenite::Error> {
     let text = serde_json::to_string(f).expect("frames serialise");
     ws.send(Message::Text(text.into()))
 }
@@ -217,12 +222,13 @@ fn connection(
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_PRE_HELLO))
         .max_frame_size(Some(MAX_PRE_HELLO));
+    let (waker, wakes) = wake::pair()?;
+    let stream = WakeStream::new(stream, wakes, HELLO_WITHIN);
     let mut ws = tungstenite::accept_with_config(stream, Some(config))
         .map_err(|e| tungstenite::Error::Io(io::Error::other(e.to_string())))?;
-    ws.get_mut()
-        .set_read_timeout(Some(Duration::from_millis(30)))
-        .ok();
+    ws.get_mut().set_wait(READ_WAIT);
     let (out, rx) = ClientOut::channel(QUEUE);
+    let out = out.with_waker(waker);
     let mut session = Session::new(token);
     let mut ptys: HashMap<u32, (String, u64)> = HashMap::new();
     let conn = NEXT_CONN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -254,7 +260,7 @@ fn connection(
 
 #[allow(clippy::too_many_arguments)]
 fn run(
-    ws: &mut WebSocket<TcpStream>,
+    ws: &mut WebSocket<WakeStream>,
     host: &DaemonHost,
     session: &mut Session,
     out: &ClientOut,
@@ -268,6 +274,7 @@ fn run(
 ) -> Result<(), tungstenite::Error> {
     let mut slot = Some(slot);
     let mut app_link = false;
+    let mut sims: HashMap<u32, SimView> = HashMap::new();
     loop {
         // Everything queued for this client goes out first.
         loop {
@@ -359,7 +366,7 @@ fn run(
                     }
                     Outcome::Proceed(f) => {
                         let subscribed = matches!(f, ClientFrame::Subscribe);
-                        act(f, host, out, ptys, conn, gone);
+                        act(f, host, out, ptys, &mut sims, conn, gone);
                         // Not before: it would miss what is sent to a new link.
                         if subscribed && app_link {
                             host.app_link_up(conn);
@@ -463,6 +470,7 @@ fn act(
     host: &DaemonHost,
     out: &ClientOut,
     ptys: &mut HashMap<u32, (String, u64)>,
+    sims: &mut HashMap<u32, SimView>,
     conn: u64,
     gone: &Arc<AtomicBool>,
 ) {
@@ -567,6 +575,40 @@ fn act(
                 let _ = api::detach_pane(host, api::DetachPaneArgs { agent_id, gen });
             }
             out.push(Out::Frame(ServerFrame::PtyClosed { id }));
+        }
+        ClientFrame::SimOpen {
+            id,
+            udid,
+            max_height,
+        } => {
+            sims.remove(&id);
+            let opened = match host.sims() {
+                Some(hub) => hub
+                    .open(&udid, max_height, id, out.clone())
+                    .map_err(|e| ("ended", e.to_string())),
+                None => Err(("unsupported", "there are no simulators here".into())),
+            };
+            match opened {
+                Ok(v) => {
+                    sims.insert(id, v);
+                }
+                Err((code, m)) => {
+                    out.push(Out::Binary(sim::error_frame(id, code, &m)));
+                }
+            }
+        }
+        ClientFrame::SimSize { id, max_height } => {
+            if let Some(v) = sims.get(&id) {
+                v.size(max_height);
+            }
+        }
+        ClientFrame::SimInput { id, event } => {
+            if let Some(v) = sims.get(&id) {
+                v.input(&event);
+            }
+        }
+        ClientFrame::SimClose { id } => {
+            sims.remove(&id);
         }
     }
 }

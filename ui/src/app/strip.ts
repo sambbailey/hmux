@@ -1,10 +1,10 @@
-import { AgentDto, GroupDto, LayoutNode } from './api.service';
+import { GroupDto, LayoutNode, TabDto, isSim } from './api.service';
 import { applyDrop, DropZone, groupOf, leaves, removeFromGroups } from './group-layout';
 import { DragTarget } from './tab-drag';
 
-/** Terminal and command tabs only. By `kind`: Claude started in a terminal must not move it. */
+/** Terminal, command and simulator tabs only. By `kind`: Claude started in a terminal must not move it. */
 export function isTerminalItem(item: StripItem): boolean {
-  return item.members.every((m) => m.a.kind === 'shell');
+  return item.members.every((m) => m.a.kind === 'shell' || isSim(m.a));
 }
 
 /** One entry of the tab strip: a solo tab, or a split group's tabs together. */
@@ -13,7 +13,7 @@ export interface StripItem {
   grouped: boolean;
   tree?: LayoutNode;
   /** `i` is the displayed position (what ⌘N and the tab list number), not the list index. */
-  members: { a: AgentDto; i: number }[];
+  members: { a: TabDto; i: number }[];
 }
 
 /**
@@ -22,7 +22,7 @@ export interface StripItem {
  * members shows as plain tabs. `terminalsLast` (the sidebar) moves terminal
  * items after all others.
  */
-export function stripItems(tops: AgentDto[], groups: GroupDto[], terminalsLast = false): StripItem[] {
+export function stripItems(tops: TabDto[], groups: GroupDto[], terminalsLast = false): StripItem[] {
   const out: StripItem[] = [];
   const seen = new Set<string>();
   tops.forEach((a) => {
@@ -70,9 +70,9 @@ export function dropRect(r: Rect, zone: DropZone): Rect {
  * The groups after top-level tab `dragId` is released over `target`, or null
  * when the drop changes nothing or is refused. `tops` are the top-level tabs.
  */
-export function groupsAfterDrop(tops: AgentDto[], groups: GroupDto[], dragId: string, target: DragTarget): GroupDto[] | null {
+export function groupsAfterDrop(tops: TabDto[], groups: GroupDto[], dragId: string, target: DragTarget): GroupDto[] | null {
   // Same rule as the backend: an agent with a parent or reviewee is never a group member.
-  const topLevel = (id: string) => tops.some((t) => t.id === id && !t.parentId && !t.reviewOf);
+  const topLevel = (id: string) => tops.some((t) => t.id === id && (isSim(t) || (!t.parentId && !t.reviewOf)));
   if (!topLevel(dragId)) return null;
   if (target.kind === 'cell') return applyDrop(groups, dragId, { agentId: target.agentId, zone: target.zone }, topLevel);
   // A solo tab pairs with the dragged one; a grouped tab takes it in beside it.

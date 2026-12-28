@@ -21,6 +21,10 @@ class Fake implements Transport {
     this.listeners.set(event, cb as (d: unknown) => void);
     return () => this.listeners.delete(event);
   }
+  openSim() {
+    this.log.push('sim');
+    return { input: () => {}, size: () => {}, close: () => {} };
+  }
   async openPty(agentId: string): Promise<PtyHandle> {
     this.log.push(`pty ${agentId}`);
     return { gen: 1, native: true, write: async () => {}, resize: async () => {}, close: async () => {} };
@@ -204,6 +208,23 @@ describe('LocalTransport', () => {
     m.sockets[0].text({ type: 'result', id: m.sockets[0].of('call')[0]['id'], ok: 2 });
     await expect(again).resolves.toBe(2);
     expect(m.app.log).toEqual(['on focus-agent']);
+  });
+
+  it('a_simulator_asked_for_before_the_server_is_known_opens_there', async () => {
+    const m = make();
+    const h = m.t.openSim('U1', 900, () => {});
+    const gone = m.t.openSim('U2', 900, () => {});
+    h.size(700);
+    h.input({ t: 'home' });
+    gone.close();
+    m.asks[0].resolve({ port: 47602, token: 'one' });
+    await tick();
+    m.sockets[0].welcome();
+    expect(m.sockets[0].of('sim_open')).toMatchObject([{ udid: 'U1', max_height: 700 }]);
+    h.input({ t: 'rotate' });
+    expect(m.sockets[0].of('sim_input')).toMatchObject([{ event: { t: 'rotate' } }]);
+    h.close();
+    expect(m.sockets[0].of('sim_close').length).toBe(1);
   });
 
   it('asks for open terminals again after a reconnect and resyncs once', async () => {

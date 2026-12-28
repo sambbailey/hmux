@@ -44,6 +44,15 @@ describe('AgentMenuService', () => {
     ask.mockClear();
   });
 
+  it('a_simulators_menu_closes_or_shuts_down', async () => {
+    const picked: string[] = [];
+    await new AgentMenuService().showSim(false, (a) => picked.push(a));
+    expect(menu.items.map((i) => [i.text, i.enabled])).toEqual([['Close Tab', true], ['Shut Down', false]]);
+    menu.items[0].action();
+    menu.items[1].action();
+    expect(picked).toEqual(['close', 'shutdown']);
+  });
+
   it('builds Rename, Restart, Stop, separator, Remove and pops it up', async () => {
     const picked: string[] = [];
     await new AgentMenuService().show(agent, (a) => picked.push(a));

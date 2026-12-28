@@ -1,8 +1,9 @@
 import { Component, OnDestroy, computed, input, output, signal, viewChildren } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
-import { AgentDto, GroupDto, LayoutNode, SubagentDto } from './api.service';
+import { AgentDto, GroupDto, LayoutNode, SimTabDto, SubagentDto } from './api.service';
 import { AgentCellComponent } from './agent-cell.component';
 import { leaves } from './group-layout';
+import { SimPaneComponent } from './sim/sim-pane.component';
 import type { ResolvedTheme } from './theme';
 
 /** Smallest a cell may be dragged to, in px. */
@@ -26,7 +27,7 @@ interface Drag {
  */
 @Component({
   selector: 'hmx-group-view',
-  imports: [AgentCellComponent, NgTemplateOutlet],
+  imports: [AgentCellComponent, SimPaneComponent, NgTemplateOutlet],
   template: `
     <ng-template #nodeTpl let-node let-key="key" let-grow="grow" let-dir="dir">
       <div class="slot" [class.in-row]="dir === 'row'" [class.in-col]="dir === 'col'" [style.flex]="grow + ' 1 0'">
@@ -54,6 +55,8 @@ interface Drag {
                 <span class="ws-path mono" [title]="pathTitle()">{{ pathText() }}</span>
               }
             </hmx-agent-cell>
+          } @else if (simById().get(node.agentId); as s) {
+            <hmx-sim-pane [attr.data-cell]="s.id" [tab]="s" [focused]="s.id === focusedId()" [covered]="covered()" (focusCell)="focusCell.emit(s.id)" />
           }
         } @else {
           <div class="split" [attr.data-dir]="node.dir">
@@ -88,7 +91,8 @@ interface Drag {
       .split { flex: 1; min-width: 0; min-height: 0; display: flex; }
       .split[data-dir='col'] { flex-direction: column; }
       hmx-agent-cell { position: relative; }
-      /* Focus by contrast, not a line: the other panes sit under a dark veil. */
+      /* Focus by contrast, not a line: the other panes sit under a dark veil.
+         Not a simulator: its colours are what you look at while you type elsewhere. */
       hmx-agent-cell::after {
         content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 2;
         background: color-mix(in srgb, var(--shade) 45%, transparent); transition: opacity 160ms var(--ease);
@@ -115,6 +119,9 @@ export class GroupViewComponent implements OnDestroy {
   /** A subagent or reviewer tab shown inside its lead's cell instead of the lead. */
   readonly shownChild = input<{ leadId: string; agent: AgentDto } | null>(null);
   readonly agents = input.required<AgentDto[]>();
+  readonly sims = input<SimTabDto[]>([]);
+  /** Another screen lies over the panes. */
+  readonly covered = input(false);
   readonly paneKey = input.required<(id: string) => string>();
 
   /** Per-cell lookups the host app owns (all keyed by the cell's agent). */
@@ -136,13 +143,15 @@ export class GroupViewComponent implements OnDestroy {
   readonly messageLead = output<{ agent: AgentDto; sub: SubagentDto }>();
 
   private readonly byId = computed(() => new Map(this.agents().map((a) => [a.id, a])));
+  protected readonly simById = computed(() => new Map(this.sims().map((s) => [s.id, s])));
   protected readonly drag = signal<Drag | null>(null);
   private stopDrag?: () => void;
   private readonly cells = viewChildren(AgentCellComponent);
+  private readonly simPanes = viewChildren(SimPaneComponent);
 
   /** Hand the keyboard to the focused cell's terminal (after a modal closes). */
   focus(): void {
-    this.focusedCell()?.focus?.();
+    (this.focusedCell() ?? this.simPanes().find((p) => p.focused()))?.focus?.();
   }
 
   /** ⌘F in the focused cell. */
@@ -166,7 +175,7 @@ export class GroupViewComponent implements OnDestroy {
   }
 
   protected alive(node: LayoutNode): boolean {
-    return leaves(node).some((id) => this.byId().has(id));
+    return leaves(node).some((id) => this.byId().has(id) || this.simById().has(id));
   }
 
   /** The split's ratio, or the live value while its divider is being dragged. */

@@ -1,7 +1,8 @@
 import { BRAND_ICONS } from './brand-icons';
 import { TERMINAL_ICON } from './terminal-icon';
-import { ChangeDetectionStrategy, Component, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
 import { NewAgentKind } from './api.service';
+import { SimIconComponent } from './sim/sim-icon.component';
 import { HARNESSES, Harness } from './harness';
 
 interface Entry {
@@ -35,6 +36,7 @@ let nextId = 0;
  */
 @Component({
   selector: 'hmx-agent-kind-list',
+  imports: [SimIconComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     role: 'menu',
@@ -66,6 +68,15 @@ let nextId = 0;
           <span class="sub">{{ e.sub }}</span>
         </span>
         <span class="hint" aria-hidden="true">@for (k of keys[i]; track $index) {<kbd>{{ k }}</kbd>}</span>
+      </div>
+    }
+    @if (simulators()) {
+      <div class="row" role="menuitem" [id]="idPrefix + entries.length" [class.active]="active() === entries.length" (pointerenter)="active.set(entries.length)" (click)="simulator.emit()">
+        <hmx-sim-icon class="ic-shell" aria-hidden="true" />
+        <span class="text">
+          <span class="label">Simulator</span>
+          <span class="sub">iPhone or iPad</span>
+        </span>
       </div>
     }
   `,
@@ -100,6 +111,9 @@ export class AgentKindListComponent {
   protected readonly keys = KEYS;
   protected readonly idPrefix = `akl-${nextId++}-opt-`;
 
+  /** Ends with a row that opens a simulator. */
+  readonly simulators = input(false);
+  readonly simulator = output<void>();
   readonly pick = output<NewAgentKind>();
   /** The ⌘T entry (Claude chat) is the default pick. */
   readonly active = signal(DEFAULT_INDEX);
@@ -110,7 +124,7 @@ export class AgentKindListComponent {
 
   /** Handles arrows and Enter/Space; returns whether the key was handled. */
   onKeydown(e: KeyboardEvent): boolean {
-    const n = ENTRIES.length;
+    const n = ENTRIES.length + (this.simulators() ? 1 : 0);
     switch (e.key) {
       case 'ArrowDown':
         this.active.update((i) => (i + 1) % n);
@@ -120,7 +134,8 @@ export class AgentKindListComponent {
         break;
       case 'Enter':
       case ' ':
-        this.pick.emit(ENTRIES[this.active()].kind);
+        if (this.active() < ENTRIES.length) this.pick.emit(ENTRIES[this.active()].kind);
+        else this.simulator.emit();
         break;
       default:
         return false;

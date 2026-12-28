@@ -7,4 +7,6 @@ pub mod hub;
 pub mod protocol;
 pub mod run;
 pub mod server;
+pub mod sim;
 pub mod token;
+pub mod wake;

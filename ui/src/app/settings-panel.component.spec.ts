@@ -126,6 +126,16 @@ describe('SettingsPanelComponent', () => {
     expect(host.closes).toBe(0);
   });
 
+  it('Simulators: the switch saves showSimulators', async () => {
+    const { f, el, api } = setup({ listSimulators: vi.fn(async () => ({ available: true, reason: null, devices: [] })) }, { initialSection: 'simulators' });
+    await settle(f);
+    expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Simulators');
+    el.querySelector<HTMLElement>('hmx-sim-settings [role=switch]')!.click();
+    await settle(f);
+    expect(api.updateSettings.mock.calls[0][0].showSimulators).toBe(false);
+    expect(el.querySelector('hmx-sim-settings [role=switch]')!.getAttribute('aria-checked')).toBe('false');
+  });
+
   it('has the iPhone group under Notifications only', async () => {
     const { el, q, f } = setup();
     const nav = (t: string) => Array.from(el.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === t)!;
@@ -160,7 +170,7 @@ describe('SettingsPanelComponent', () => {
     expect(el.querySelector('button.back')).toBeNull();
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
-    expect(items).toEqual(['General', 'Claude', 'Codex', 'Grok Build', 'Board', 'Remotes', 'Notifications', 'Appearance', 'About']);
+    expect(items).toEqual(['General', 'Claude', 'Codex', 'Grok Build', 'Board', 'Simulators', 'Remotes', 'Notifications', 'Appearance', 'About']);
     expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('General');
     expect(el.querySelector('h2')!.textContent).toBe('General');
     await nav(f, 'Claude');

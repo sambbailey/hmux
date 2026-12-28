@@ -1,6 +1,6 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { topLevel } from './acp-subagents';
-import { AgentDto, RunEnd, WorkspaceDto } from './api.service';
+import { AgentDto, RunEnd, SimTabDto, WorkspaceDto } from './api.service';
 
 /**
  * The projects and their tabs as the window knows them, and what is selected.
@@ -32,6 +32,12 @@ export class WorkspaceStore {
     const id = this.selectedId();
     return this.workspace()?.agents.find((a) => a.id === id) ?? null;
   });
+  /** The selected tab when it is a simulator's. */
+  readonly selectedSim = computed<SimTabDto | null>(() => {
+    const id = this.selectedId();
+    const s = this.workspace()?.sims?.find((x) => x.id === id);
+    return s ? { ...s, kind: 'simulator' } : null;
+  });
   /** Last-selected agent per workspace (seeded from the backend's lastAgentId). */
   private lastAgent: Record<string, string> = {};
   /** Orders state fetches: only the newest one is applied. */
@@ -48,17 +54,19 @@ export class WorkspaceStore {
   }
 
   /** The agent to show for a workspace: its last agent if still there (a reviewer
-   *  counts), else the first tab of its own, never a subagent or reviewer. */
-  agentFor(wsId: string | null): string | null {
+   *  counts), else the first tab of its own, never a subagent or reviewer.
+   *  `sims`: its simulator tabs that can be shown. */
+  agentFor(wsId: string | null, sims: SimTabDto[] = []): string | null {
     const ws = this.workspaces().find((w) => w.id === wsId);
     if (!ws) return null;
     const last = this.lastAgent[ws.id];
-    const kept = ws.agents.find((a) => a.id === last && !a.planOf);
-    return (kept ?? topLevel(ws.agents)[0])?.id ?? null;
+    const kept = ws.agents.find((a) => a.id === last && !a.planOf) ?? sims.find((s) => s.id === last);
+    return (kept ?? topLevel(ws.agents)[0] ?? sims[0])?.id ?? null;
   }
 
-  workspaceOf(agentId: string): WorkspaceDto | null {
-    return this.workspaces().find((w) => w.agents.some((a) => a.id === agentId)) ?? null;
+  /** The workspace of an agent or a simulator tab. */
+  workspaceOf(tabId: string): WorkspaceDto | null {
+    return this.workspaces().find((w) => w.agents.some((a) => a.id === tabId) || w.sims?.some((s) => s.id === tabId)) ?? null;
   }
 
   patchAgent(agentId: string, patch: Partial<AgentDto>): void {
@@ -79,7 +87,7 @@ export class WorkspaceStore {
   syncLastAgents(list: WorkspaceDto[]): void {
     for (const w of list) {
       const mine = this.lastAgent[w.id];
-      if (mine && w.agents.some((a) => a.id === mine)) continue;
+      if (mine && (w.agents.some((a) => a.id === mine) || w.sims?.some((s) => s.id === mine))) continue;
       if (w.lastAgentId) this.lastAgent[w.id] = w.lastAgentId;
       else delete this.lastAgent[w.id];
     }
