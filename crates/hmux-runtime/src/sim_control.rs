@@ -1,7 +1,7 @@
 //! Agents looking at and acting on a simulator, and who is in control of it:
 //! one agent or the owner.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -80,6 +80,8 @@ struct Table {
     holds: HashMap<String, Hold>,
     /// The owner's last input to each device.
     touched: HashMap<String, Instant>,
+    /// Devices whose last look said they take no input.
+    deaf: HashSet<String>,
     next: u64,
     /// Added to the clock; only tests move it.
     skew: Duration,
@@ -260,6 +262,13 @@ pub fn look<H: Host>(
         _ => {}
     }
     let got = driver.look(udid);
+    if let Ok(p) = &got {
+        let mut t = lock(&control.table);
+        match p.input {
+            true => t.deaf.remove(udid),
+            false => t.deaf.insert(udid.into()),
+        };
+    }
     if let Some(id) = mine {
         let mut t = lock(&control.table);
         let now = t.now();
@@ -403,6 +412,17 @@ pub fn agent_status<H: Host>(host: &H, agent_id: &str, status: Status) {
     }
 }
 
+/// Whether the owner holds it.
+pub(crate) fn owner_has<H: Host>(host: &H, udid: &str) -> bool {
+    let t = lock(&host.state().sim_control.table);
+    t.holds.get(udid).is_some_and(|h| h.owner)
+}
+
+/// False once a look has said that it takes none.
+pub(crate) fn takes_input<H: Host>(host: &H, udid: &str) -> bool {
+    !lock(&host.state().sim_control.table).deaf.contains(udid)
+}
+
 /// The device this agent holds; the last one it called, of several.
 pub fn held_by<H: Host>(host: &H, agent_id: &str) -> Option<String> {
     let t = lock(&host.state().sim_control.table);
@@ -488,6 +508,8 @@ pub(crate) mod testing {
         pub acted: Mutex<Vec<(String, Vec<SimStep>)>>,
         /// Set: a look says it has begun, then waits to be let go.
         pub gate: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+        /// What a look answers; None: a 4 by 8 picture.
+        pub shows: Mutex<Option<Result<SimPicture, String>>>,
     }
 
     impl SimDriver for FakeDriver {
@@ -496,12 +518,14 @@ pub(crate) mod testing {
                 let _ = begun.send(());
                 let _ = go.recv_timeout(Duration::from_secs(10));
             }
-            Ok(SimPicture {
-                jpeg: vec![1],
-                width: 4,
-                height: 8,
-                orientation: 1,
-                input: true,
+            lock(&self.shows).clone().unwrap_or_else(|| {
+                Ok(SimPicture {
+                    jpeg: vec![1],
+                    width: 4,
+                    height: 8,
+                    orientation: 1,
+                    input: true,
+                })
             })
         }
 

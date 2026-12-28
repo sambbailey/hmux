@@ -10,7 +10,7 @@ use super::*;
 use crate::app_state::{AppState, CoreState};
 use crate::host::Host;
 use crate::notify::{Banner, Notifier};
-use crate::sim_control::{self, testing::FakeDriver, Caller, Denied};
+use crate::sim_control::{self, testing::FakeDriver, Caller, Denied, SimStep};
 use crate::tickets::engine::TicketEngine;
 
 struct NoNotify;
@@ -2119,28 +2119,41 @@ fn sim_caller(h: &TestHost, kind: hmux_core::store::AgentKind) -> (String, Strin
     (id, token.as_str().unwrap().into())
 }
 
-/// What the agent reads, or the error's code and message.
-fn sim_open(
+/// What a tool answers, or the error's code and message.
+fn sim_tool(
     h: &TestHost,
     agent: &str,
     token: &str,
-    name: &str,
-) -> Result<String, (String, String)> {
+    tool: &str,
+    mut args: Value,
+) -> Result<Value, (String, String)> {
+    args["token"] = json!(token);
     let req = hmux_core::ipc::Request {
         v: hmux_core::ipc::PROTOCOL_VERSION,
         id: 7,
         agent_id: agent.into(),
-        op: "tab.sim_open".into(),
-        args: json!({"token": token, "name": name}),
+        op: format!("tab.{tool}"),
+        args,
         pane: None,
         session_id: None,
     };
     let r = crate::sim_tools::handle(h, &req).expect("its op");
     assert_eq!(r.id, 7);
     match r.error {
-        None => Ok(r.data.unwrap()["text"].as_str().unwrap().into()),
+        None => Ok(r.data.unwrap()),
         Some(e) => Err((e.code, e.message)),
     }
+}
+
+/// What the agent reads.
+fn sim_open(
+    h: &TestHost,
+    agent: &str,
+    token: &str,
+    name: &str,
+) -> Result<String, (String, String)> {
+    let data = sim_tool(h, agent, token, "sim_open", json!({ "name": name }))?;
+    Ok(data["text"].as_str().unwrap().into())
 }
 
 fn sim_ws(h: &TestHost) -> Value {
@@ -2494,6 +2507,21 @@ fn the_owners_hold_ends_when_the_device_is_off_or_the_agent_is_gone() {
 }
 
 #[test]
+fn a_refresh_that_finds_the_device_off_ends_the_owners_hold() {
+    let (h, agent) = held_host();
+    let booted = h._dir.path().join("sim/booted");
+    std::fs::write(&booted, "").unwrap();
+    let args = json!({"workspaceId": first_ws_id(&h), "udid": SIM});
+    dispatch(&h, "open_simulator", args).unwrap();
+    agent_acts(&h, SIM, &agent).unwrap();
+    dispatch(&h, "take_over_simulator", json!({"udid": SIM})).unwrap();
+    assert!(!user_of(&h, SIM).is_null());
+    std::fs::remove_file(booted).unwrap();
+    assert!(user_of(&h, SIM).is_null());
+    assert!(h.state.sim_control.holder(SIM).is_none());
+}
+
+#[test]
 fn an_agents_turn_ending_frees_it_and_the_ui_is_told() {
     let (h, agent) = held_host();
     dispatch(&h, "list_simulators", json!({})).unwrap();
@@ -2504,4 +2532,542 @@ fn an_agents_turn_ending_frees_it_and_the_ui_is_told() {
         .unwrap();
     assert!(h.state.sim_control.holder(SIM_ON).is_none());
     assert!(sim_in(sim_events(&h).last().unwrap(), SIM_ON)["user"].is_null());
+}
+
+// ---- sim_look, sim_tap, sim_swipe, sim_type, sim_press ----
+
+/// `sim_agent` with a driver.
+struct Sim {
+    h: TestHost,
+    driver: Arc<FakeDriver>,
+    agent: String,
+    token: String,
+}
+
+fn sim_driven(extra: &str) -> Sim {
+    let (h, _, agent, token) = sim_agent(extra);
+    let driver: Arc<FakeDriver> = Default::default();
+    h.state.sims.set_driver(driver.clone());
+    Sim {
+        h,
+        driver,
+        agent,
+        token,
+    }
+}
+
+/// `sim_driven` with `SIM_ON` open beside the agent.
+fn sim_beside() -> Sim {
+    let s = sim_driven("");
+    s.open(SIM_ON);
+    s
+}
+
+fn picture(width: u32, height: u32, orientation: u32) -> sim_control::SimPicture {
+    sim_control::SimPicture {
+        jpeg: b"\xff\xd8jpeg".to_vec(),
+        width,
+        height,
+        orientation,
+        input: true,
+    }
+}
+
+impl Sim {
+    fn open(&self, udid: &str) {
+        let args =
+            json!({"workspaceId": first_ws_id(&self.h), "udid": udid, "besideId": self.agent});
+        dispatch(&self.h, "open_simulator", args).unwrap();
+    }
+
+    fn call(&self, tool: &str, args: Value) -> Result<Value, (String, String)> {
+        sim_tool(&self.h, &self.agent, &self.token, tool, args)
+    }
+
+    fn text(&self, tool: &str, args: Value) -> String {
+        self.call(tool, args).unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+
+    fn refused(&self, tool: &str, args: Value) -> (String, String) {
+        self.call(tool, args).unwrap_err()
+    }
+
+    fn shows(&self, p: sim_control::SimPicture) {
+        *lock(&self.driver.shows) = Some(Ok(p));
+    }
+
+    fn label(&self, udid: &str) -> String {
+        let l = dispatch(&self.h, "list_simulators", json!({})).unwrap();
+        let d = sim_in(&l, udid);
+        format!(
+            "{} ({})",
+            d["name"].as_str().unwrap(),
+            d["os"].as_str().unwrap()
+        )
+    }
+
+    /// What the driver was given, one entry per gesture.
+    fn acted(&self) -> Vec<(String, Vec<SimStep>)> {
+        lock(&self.driver.acted).clone()
+    }
+
+    fn last_steps(&self) -> Vec<SimStep> {
+        self.acted().pop().expect("something was queued").1
+    }
+
+    fn touches(&self) -> Vec<Value> {
+        let all = self.h.events.lock().unwrap();
+        all.iter()
+            .filter(|(e, _)| e == "simulator-touch")
+            .map(|(_, p)| p.clone())
+            .collect()
+    }
+
+    /// Calls `tool` and takes over while its look is running.
+    fn taken_over_during(&self, tool: &str, args: Value) -> Result<Value, (String, String)> {
+        let (begun_tx, begun) = std::sync::mpsc::channel();
+        let (go, go_rx) = std::sync::mpsc::channel();
+        *lock(&self.driver.gate) = Some((begun_tx, go_rx));
+        std::thread::scope(|scope| {
+            let call = scope.spawn(|| self.call(tool, args));
+            begun
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            sim_control::take_over(&self.h, SIM_ON);
+            go.send(()).unwrap();
+            call.join().unwrap()
+        })
+    }
+}
+
+fn send(event: Value) -> SimStep {
+    SimStep::Send(event)
+}
+
+fn finger(phase: &str, x: f64, y: f64) -> SimStep {
+    send(json!({"t": "touch", "phase": phase, "x": x, "y": y}))
+}
+
+fn key(usage: u32, down: bool) -> SimStep {
+    send(json!({"t": "key", "usage": usage, "down": down}))
+}
+
+fn wait(ms: u64) -> SimStep {
+    SimStep::Wait(std::time::Duration::from_millis(ms))
+}
+
+const FIVE: [&str; 5] = ["sim_look", "sim_tap", "sim_swipe", "sim_type", "sim_press"];
+
+/// Arguments each tool accepts.
+fn good(tool: &str) -> Value {
+    match tool {
+        "sim_tap" => json!({"x": 1, "y": 2}),
+        "sim_swipe" => json!({"from_x": 1, "from_y": 6, "to_x": 1, "to_y": 2}),
+        "sim_type" => json!({"text": "hi"}),
+        "sim_press" => json!({"key": "home"}),
+        _ => json!({}),
+    }
+}
+
+#[test]
+fn a_look_answers_with_the_picture() {
+    use base64::Engine;
+    let s = sim_beside();
+    s.shows(picture(460, 1000, 0));
+    let data = s.call("sim_look", json!({})).unwrap();
+    assert_eq!(data["image"]["mimeType"], "image/jpeg");
+    let jpeg = base64::engine::general_purpose::STANDARD
+        .decode(data["image"]["data"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(jpeg, b"\xff\xd8jpeg");
+    assert_eq!(
+        data["text"],
+        format!(
+            "{}, 460 by 1000. Positions for sim_tap and sim_swipe are pixels of this picture.",
+            s.label(SIM_ON)
+        )
+    );
+    assert!(s.acted().is_empty() && s.touches().is_empty());
+}
+
+#[test]
+fn a_tap_lands_where_the_picture_showed_it() {
+    let s = sim_beside();
+    s.shows(picture(460, 1000, 0));
+    let (code, msg) = s.refused("sim_tap", json!({"x": 230, "y": 250}));
+    assert_eq!(code, "look_first");
+    assert_eq!(
+        msg,
+        "Call sim_look first: positions are pixels of the picture it returns."
+    );
+    assert!(s.acted().is_empty() && s.touches().is_empty());
+
+    s.call("sim_look", json!({})).unwrap();
+    s.call("sim_tap", json!({"x": 230, "y": 250.0})).unwrap();
+    let tap = |x, y| vec![finger("down", x, y), wait(60), finger("up", x, y)];
+    assert_eq!(s.last_steps(), tap(0.5, 0.25));
+
+    s.shows(picture(1000, 460, 270));
+    s.call("sim_look", json!({})).unwrap();
+    s.call("sim_tap", json!({"x": 250, "y": 115})).unwrap();
+    assert_eq!(s.last_steps(), tap(0.75, 0.25));
+    assert_eq!(
+        s.touches()[1],
+        json!({"udid": SIM_ON, "from": {"x": 0.25, "y": 0.25}, "to": null})
+    );
+}
+
+#[test]
+fn outside_the_picture_is_an_error() {
+    let s = sim_beside();
+    s.shows(picture(460, 1000, 0));
+    s.call("sim_look", json!({})).unwrap();
+    for (tool, args) in [
+        ("sim_tap", json!({"x": 460, "y": 10})),
+        ("sim_tap", json!({"x": -1, "y": 10})),
+        ("sim_tap", json!({"x": 10, "y": 1000})),
+        (
+            "sim_swipe",
+            json!({"from_x": 10, "from_y": 10, "to_x": 10, "to_y": -1}),
+        ),
+    ] {
+        let (_, msg) = s.refused(tool, args.clone());
+        assert!(msg.contains("460 by 1000"), "{args}: {msg}");
+    }
+    assert!(s.acted().is_empty() && s.touches().is_empty());
+}
+
+#[test]
+fn bad_arguments_send_nothing() {
+    let s = sim_beside();
+    s.call("sim_look", json!({})).unwrap();
+    for (tool, args, named) in [
+        ("sim_tap", json!({"y": 1}), "x"),
+        ("sim_tap", json!({"x": "1", "y": 1}), "x"),
+        (
+            "sim_swipe",
+            json!({"from_x": 1, "from_y": 1, "to_x": 1}),
+            "to_y",
+        ),
+        ("sim_type", json!({}), "text"),
+        ("sim_type", json!({"text": 7}), "text"),
+        ("sim_type", json!({"text": "é".repeat(2001)}), "2000"),
+        ("sim_press", json!({}), "key"),
+        ("sim_press", json!({"key": "power"}), "home"),
+    ] {
+        let (code, msg) = s.refused(tool, args.clone());
+        assert_eq!(code, "invalid", "{args}");
+        assert!(msg.contains(named), "{args}: {msg}");
+    }
+    assert!(s.acted().is_empty() && s.touches().is_empty());
+    s.call("sim_type", json!({"text": "é".repeat(2000)}))
+        .unwrap();
+}
+
+#[test]
+fn a_swipe_is_paced() {
+    let s = sim_beside();
+    s.shows(picture(100, 200, 0));
+    s.call("sim_look", json!({})).unwrap();
+    s.call(
+        "sim_swipe",
+        json!({"from_x": 50, "from_y": 150, "to_x": 50, "to_y": 50}),
+    )
+    .unwrap();
+    let mut want = vec![finger("down", 0.5, 0.75)];
+    for i in 1..=16 {
+        let y = 0.75 - 0.5 * f64::from(i) / 16.0;
+        want.extend([wait(20), finger("move", 0.5, y)]);
+    }
+    want.extend([wait(100), finger("up", 0.5, 0.25)]);
+    assert_eq!(s.acted().len(), 1, "queued in one piece");
+    assert_eq!(s.last_steps(), want);
+    assert_eq!(
+        s.touches(),
+        [json!({"udid": SIM_ON, "from": {"x": 0.5, "y": 0.75}, "to": {"x": 0.5, "y": 0.25}})]
+    );
+}
+
+#[test]
+fn every_action_returns_the_screen_after_it() {
+    let s = sim_beside();
+    s.call("sim_look", json!({})).unwrap();
+    let done = format!("Done. This is {} now, 4 by 8.", s.label(SIM_ON));
+    for tool in &FIVE[1..] {
+        let data = s.call(tool, good(tool)).unwrap();
+        assert_eq!(data["text"], done, "{tool}");
+        assert_eq!(data["image"]["mimeType"], "image/jpeg", "{tool}");
+    }
+    assert_eq!(s.touches().len(), 2, "only the gestures");
+
+    assert_eq!(s.acted()[2].1, [send(json!({"t": "text", "s": "hi"}))]);
+    assert_eq!(s.last_steps(), [send(json!({"t": "home"}))]);
+    for (name, usage) in [("return", 40), ("delete", 42)] {
+        s.call("sim_press", json!({"key": name})).unwrap();
+        assert_eq!(s.last_steps(), [key(usage, true), key(usage, false)]);
+    }
+}
+
+#[test]
+fn a_missing_picture_still_says_the_action_was_done() {
+    let s = sim_beside();
+    *lock(&s.driver.shows) = Some(Err("the simulator showed no picture".into()));
+    let data = s.call("sim_press", json!({"key": "home"})).unwrap();
+    assert!(data.get("image").is_none());
+    assert_eq!(
+        data["text"],
+        format!(
+            "Done, but there is no picture of {} now: the simulator showed no picture. Don't do it again; call sim_look to see the result.",
+            s.label(SIM_ON)
+        )
+    );
+    assert_eq!(s.acted().len(), 1);
+    // A look with nothing done before it is just an error.
+    assert_eq!(
+        s.refused("sim_look", json!({})),
+        ("simulator".into(), "the simulator showed no picture".into())
+    );
+}
+
+#[test]
+fn taken_over_during_the_action_is_said() {
+    let s = sim_beside();
+    let data = s
+        .taken_over_during("sim_press", json!({"key": "home"}))
+        .unwrap();
+    assert_eq!(
+        data["text"],
+        format!(
+            "Done. This is {} now, 4 by 8. The user has taken over since. Don't tap or type until they hand it back.",
+            s.label(SIM_ON)
+        )
+    );
+}
+
+#[test]
+fn whoever_else_is_using_it_is_said() {
+    let s = sim_beside();
+    let label = s.label(SIM_ON);
+    let (other, token) = sim_caller(&s.h, AgentKind::Claude);
+    lock(&s.h.state.store)
+        .agent_mut(&hmux_core::ids::AgentId(s.agent.clone()))
+        .unwrap()
+        .name = "Fix login".into();
+    s.call("sim_look", json!({})).unwrap();
+    for (tool, args) in [("sim_look", json!({})), ("sim_press", good("sim_press"))] {
+        assert_eq!(
+            sim_tool(&s.h, &other, &token, tool, args).unwrap_err(),
+            (
+                "in_use".into(),
+                format!(
+                    "Fix login is using {label}. You can open a different simulator with sim_open."
+                )
+            )
+        );
+    }
+
+    sim_control::take_over(&s.h, SIM_ON);
+    assert_eq!(
+        s.refused("sim_press", good("sim_press")),
+        (
+            "taken_over".into(),
+            format!("The user has taken over {label}. Don't retry: go on with something else, or ask them to press Hand back. You can still use sim_look.")
+        )
+    );
+    s.call("sim_look", json!({})).unwrap();
+
+    sim_control::hand_back(&s.h, SIM_ON);
+    sim_control::owner_input(&s.h, SIM_ON, &json!({"t": "home"}));
+    assert_eq!(
+        s.refused("sim_press", good("sim_press")),
+        (
+            "owner_busy".into(),
+            format!("The user is using {label} right now. Wait a few seconds, then look again.")
+        )
+    );
+    assert!(s
+        .acted()
+        .iter()
+        .all(|(_, steps)| *steps == [send(json!({"t": "letgo"}))]));
+}
+
+#[test]
+fn which_device_without_a_name() {
+    let looked = |s: &Sim| {
+        let text = s.text("sim_look", json!({}));
+        text.split(", 4 by 8").next().unwrap().to_string()
+    };
+    let open_alone = |s: &Sim, udid: &str| {
+        let args = json!({"workspaceId": first_ws_id(&s.h), "udid": udid});
+        dispatch(&s.h, "open_simulator", args).unwrap();
+    };
+
+    // The only one open.
+    let s = sim_driven("");
+    open_alone(&s, SIM_ON);
+    assert_eq!(looked(&s), s.label(SIM_ON));
+
+    // Of two, the one in the caller's split.
+    let s = sim_driven("");
+    std::fs::write(s.h._dir.path().join("sim/booted"), "").unwrap();
+    open_alone(&s, SIM);
+    s.open(SIM_ON);
+    assert_eq!(looked(&s), s.label(SIM_ON));
+
+    // Of two, the one it holds: that of its last call.
+    s.call("sim_look", json!({"name": s.label(SIM)})).unwrap();
+    assert_eq!(looked(&s), s.label(SIM));
+
+    // Neither.
+    let s = sim_driven("");
+    std::fs::write(s.h._dir.path().join("sim/booted"), "").unwrap();
+    open_alone(&s, SIM);
+    open_alone(&s, SIM_ON);
+    let (_, msg) = s.refused("sim_look", json!({}));
+    assert!(
+        msg.contains(&s.label(SIM)) && msg.contains(&s.label(SIM_ON)),
+        "{msg}"
+    );
+}
+
+#[test]
+fn it_must_be_open_and_allowed() {
+    let s = sim_driven("");
+    for tool in FIVE {
+        assert_eq!(
+            s.refused(tool, good(tool)),
+            (
+                "not_open".into(),
+                "No simulator is open in this workspace. Call sim_open first.".into()
+            )
+        );
+    }
+    s.open(SIM_ON);
+    assert_eq!(
+        s.refused("sim_look", json!({"name": SIM})).1,
+        format!(
+            "{} is not open in this workspace. Call sim_open first.",
+            s.label(SIM)
+        )
+    );
+    sim_allow(&s.h, SIM, "iPhone 17");
+    let want = sim_open(&s.h, &s.agent, &s.token, SIM_ON).unwrap_err();
+    assert_eq!(s.refused("sim_look", json!({"name": SIM_ON})), want);
+    let (code, msg) = s.refused("sim_look", json!({}));
+    assert_eq!(code, "simulator");
+    assert!(msg.contains("You can use: iPhone 17 (iOS 26.5)."), "{msg}");
+    assert!(s.acted().is_empty());
+}
+
+#[test]
+fn off_starting_and_dead_touch_say_what_to_do() {
+    let s = sim_driven("");
+    s.open(SIM);
+    // `open_simulator` starts it: wait for that, then shut it down.
+    sim_event_when(&s.h, |l| sim_in(l, SIM)["state"] == "on");
+    std::fs::remove_file(s.h._dir.path().join("sim/booted")).unwrap();
+    let off = format!("{} is off. Call sim_open to start it.", s.label(SIM));
+    for tool in FIVE {
+        assert_eq!(s.refused(tool, good(tool)).1, off, "{tool}");
+    }
+
+    let s =
+        sim_driven(r#"[ "$1" = list ] && { sed 's/"Booted"/"Booting"/' "$D/off.json"; exit; }"#);
+    s.open(SIM_ON);
+    let starting = format!(
+        "{} is still starting. Run \"xcrun simctl bootstatus {SIM_ON}\", then try again.",
+        s.label(SIM_ON)
+    );
+    for tool in FIVE {
+        assert_eq!(s.refused(tool, good(tool)).1, starting, "{tool}");
+    }
+    assert!(s.acted().is_empty());
+
+    let s = sim_driven(
+        r#"case "$*" in *"log show"*) echo 'x backboardd[1:2] Disconnecting service ScreenTouchService'; exit;; esac"#,
+    );
+    s.open(SIM_ON);
+    dispatch(&s.h, "list_simulators", json!({})).unwrap();
+    sim_event_when(&s.h, |l| sim_in(l, SIM_ON)["touch"] == "dead");
+    let dead = format!(
+        "Taps don't work on {}. Ask the user to press Repair in its pane; it closes the apps open there.",
+        s.label(SIM_ON)
+    );
+    s.call("sim_look", json!({})).unwrap();
+    for tool in ["sim_tap", "sim_swipe"] {
+        assert_eq!(s.refused(tool, good(tool)).1, dead, "{tool}");
+    }
+    assert!(s.acted().is_empty() && s.touches().is_empty());
+    for tool in ["sim_type", "sim_press"] {
+        s.call(tool, good(tool)).unwrap();
+    }
+}
+
+#[test]
+fn a_device_that_takes_no_input_is_said_to() {
+    let s = sim_beside();
+    let mut p = picture(4, 8, 0);
+    p.input = false;
+    s.shows(p);
+    let no = "Taps and keys don't work with this version of Xcode. You can still use sim_look.";
+    // Nothing has looked yet: it is the picture afterwards that tells.
+    assert_eq!(s.refused("sim_press", good("sim_press")).1, no);
+    let queued = s.acted().len();
+    for tool in &FIVE[1..] {
+        assert_eq!(s.refused(tool, good(tool)).1, no, "{tool}");
+    }
+    assert_eq!(s.acted().len(), queued);
+    assert!(s.touches().is_empty());
+    s.call("sim_look", json!({})).unwrap();
+}
+
+#[test]
+fn typed_text_is_nowhere_but_on_the_device() {
+    let log = std::env::temp_dir().join(format!("hmux-sim-type-{}.log", std::process::id()));
+    crate::eventlog::init(log.clone());
+    let s = sim_beside();
+    let typed = json!({"text": "hunter2"});
+    let ok = s.call("sim_type", typed.clone()).unwrap();
+    sim_control::take_over(&s.h, SIM_ON);
+    let refused = s.refused("sim_type", typed);
+    assert!(!ok.to_string().contains("hunter2"), "{ok}");
+    assert!(!refused.1.contains("hunter2"), "{refused:?}");
+    let events = format!("{:?}", s.h.events.lock().unwrap());
+    assert!(!events.contains("hunter2"), "{events}");
+    let log = std::fs::read_to_string(log).unwrap();
+    let line = format!("sim_type refused for {}: taken_over", s.agent);
+    assert!(log.contains(&line), "{log}");
+    assert!(!log.contains("hunter2"), "{log}");
+}
+
+#[test]
+fn the_switch_and_the_roles_hold_for_all_five() {
+    let s = sim_beside();
+    let (shell, token) = sim_caller(&s.h, AgentKind::Shell);
+    for tool in FIVE {
+        assert_eq!(
+            sim_tool(&s.h, &s.agent, "nope", tool, good(tool))
+                .unwrap_err()
+                .0,
+            "unauthorized"
+        );
+        assert_eq!(
+            sim_tool(&s.h, &shell, &token, tool, good(tool))
+                .unwrap_err()
+                .0,
+            "unsupported"
+        );
+    }
+    let settings = hmux_core::settings::Settings {
+        agent_simulators: false,
+        ..s.h.state.core.settings()
+    };
+    s.h.state.core.update_settings(settings).unwrap();
+    for tool in FIVE {
+        assert_eq!(s.refused(tool, good(tool)).0, "off", "{tool}");
+    }
+    assert!(s.acted().is_empty());
 }
