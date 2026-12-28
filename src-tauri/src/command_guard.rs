@@ -35,14 +35,23 @@ const WITHOUT_RUNTIME: &[&str] = &[
     "voice_stop",
 ];
 
+/// These only ask where a path is, which a client's server can say.
+const WITH_CLIENT: &[&str] = &[
+    "reveal_workspace",
+    "edit_commands_file",
+    "ticket_open_file",
+    "ticket_open_mock",
+];
+
 fn needs_runtime(command: &str) -> bool {
     !WITHOUT_RUNTIME.contains(&command)
 }
 
 /// Why `command` cannot run now. The runtime is its state and the usage
 /// poller, which startup manages later.
-fn refusal(command: &str, state: bool, poller: bool) -> Option<String> {
-    (needs_runtime(command) && !(state && poller))
+fn refusal(command: &str, state: bool, poller: bool, client: bool) -> Option<String> {
+    let answered = state && poller || client && WITH_CLIENT.contains(&command);
+    (needs_runtime(command) && !answered)
         .then(|| format!("{command}: the runtime is not in this app"))
 }
 
@@ -55,6 +64,8 @@ pub fn guard_commands(
             invoke.message.command(),
             webview.try_state::<AppState>().is_some(),
             webview.try_state::<Arc<Poller>>().is_some(),
+            // Managed only by a client start.
+            webview.try_state::<crate::ClientNotifier>().is_some(),
         );
         if let Some(why) = why {
             invoke.resolver.reject(why);
@@ -72,10 +83,42 @@ mod tests {
     fn a_command_needs_both_the_state_and_the_poller() {
         let why = Some("get_usage_status: the runtime is not in this app".to_string());
         for (state, poller) in [(false, false), (true, false), (false, true)] {
-            assert_eq!(refusal("get_usage_status", state, poller), why);
+            assert_eq!(refusal("get_usage_status", state, poller, false), why);
         }
-        assert_eq!(refusal("get_usage_status", true, true), None);
-        assert_eq!(refusal("app_version", false, false), None);
+        assert_eq!(refusal("get_usage_status", true, true, false), None);
+        assert_eq!(refusal("app_version", false, false, false), None);
+        // A client has no runtime to give them.
+        assert_eq!(refusal("get_usage_status", false, false, true), why);
+    }
+
+    #[test]
+    fn opening_a_path_takes_a_runtime_or_a_client() {
+        for name in [
+            "reveal_workspace",
+            "edit_commands_file",
+            "ticket_open_file",
+            "ticket_open_mock",
+        ] {
+            assert_eq!(refusal(name, true, true, false), None, "{name}");
+            assert_eq!(refusal(name, false, false, true), None, "{name}");
+            assert!(refusal(name, false, false, false).is_some(), "{name}");
+        }
+    }
+
+    /// With a client there is no `AppState` for them to take.
+    #[test]
+    fn commands_a_client_answers_do_not_require_the_runtime() {
+        let sources = [include_str!("commands.rs"), include_str!("ticket_cmds.rs")].concat();
+        for name in WITH_CLIENT {
+            let at = sources
+                .find(&format!("pub async fn {name}("))
+                .unwrap_or_else(|| panic!("{name} is not an async command"));
+            let body = &sources[at..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            for bad in ["State<'_", ".state::<"] {
+                assert!(!body.contains(bad), "{name} uses {bad}");
+            }
+        }
     }
 
     #[test]

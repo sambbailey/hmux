@@ -115,6 +115,8 @@ rpc_commands! {
     reorder_workspaces(ReorderWorkspacesArgs) => reorder_workspaces;
     set_groups(SetGroupsArgs) => set_groups;
     remove_workspace(WorkspaceIdArgs) => remove_workspace;
+    workspace_path(WorkspaceIdArgs) => workspace_path;
+    commands_file(WorkspaceIdArgs) => commands_file;
     create_agent(CreateAgentArgs) => create_agent;
     set_focused_agent(FocusedAgentArgs) => set_focused_agent;
     set_overlay_open(OverlayArgs) => set_overlay_open;
@@ -177,6 +179,8 @@ rpc_commands! {
     ticket_move(TicketMoveArgs) => ticket_move;
     ticket_answer(TicketAnswerArgs) => ticket_answer;
     ticket_open_ask(AgentArgs) => ticket_open_ask;
+    ticket_file_path(TicketFileArgs) => ticket_file_path;
+    ticket_mock_path(TicketMockArgs) => ticket_mock_path;
     ticket_plan_change_approve(TicketArgs) => ticket_plan_change_approve;
     ticket_resume(TicketResumeArgs) => ticket_resume;
     ticket_send_back(TicketSendBackArgs) => ticket_send_back;

@@ -2,10 +2,12 @@
 //! app holds one connection to it for banners and the needs-you count. The
 //! page has its own connection (see `server_connection` in commands.rs).
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -250,6 +252,8 @@ const REFETCH_ON: [&str; 4] = [
 const REFETCH_EVERY: Duration = Duration::from_millis(500);
 /// How long one read waits, and so how late a ping or a refetch can be.
 const TICK: Duration = Duration::from_millis(100);
+/// Ids from here up are [`Link::call`]s; the link's own count from 1.
+const CALL_IDS: u64 = 1 << 32;
 
 struct Times {
     ping: Duration,
@@ -307,6 +311,27 @@ fn banner(data: &Value) -> Option<Banner> {
     })
 }
 
+/// The calls of one connection.
+#[derive(Default)]
+struct Calls {
+    made: u64,
+    /// Frames for the link's thread to send.
+    queue: Vec<(u64, Value)>,
+    waiting: HashMap<u64, Sender<Result<Value, String>>>,
+}
+
+impl Shared {
+    /// Nobody waiting is a late answer, and is dropped.
+    fn answer(&self, id: u64, answer: Result<Value, String>) {
+        let waiting = lock(&self.calls)
+            .as_mut()
+            .and_then(|c| c.waiting.remove(&id));
+        if let Some(to) = waiting {
+            let _ = to.send(answer);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
@@ -318,6 +343,8 @@ struct Shared {
     asked: AtomicBool,
     /// Whether the window is visible and focused.
     active: AtomicBool,
+    /// None while there is no connection; dropping it ends the waiting calls.
+    calls: Mutex<Option<Calls>>,
 }
 
 /// The connection to the server, kept up from a thread of its own until this
@@ -359,6 +386,39 @@ impl Link {
         lock(&self.0.token).clone()
     }
 
+    /// Run `method` on the server, waiting up to `wait` for its answer. Errs
+    /// at once when the link is down. Not from the link's own thread (`on`),
+    /// which is the one that reads the answer.
+    pub fn call(&self, method: &str, args: Value, wait: Duration) -> Result<Value, String> {
+        let (tx, rx) = channel();
+        let id = {
+            let mut calls = lock(&self.0.calls);
+            let calls = calls.as_mut().ok_or("the hmux server is not connected")?;
+            calls.made += 1;
+            let id = CALL_IDS + calls.made;
+            let frame = json!({ "type": "call", "id": id, "method": method, "args": args });
+            calls.queue.push((id, frame));
+            calls.waiting.insert(id, tx);
+            id
+        };
+        match rx.recv_timeout(wait) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Disconnected) => {
+                Err("lost the connection to the hmux server".into())
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(calls) = lock(&self.0.calls).as_mut() {
+                    calls.waiting.remove(&id);
+                    calls.queue.retain(|(queued, _)| *queued != id);
+                }
+                Err(format!(
+                    "the hmux server did not answer in {} s",
+                    wait.as_secs_f32()
+                ))
+            }
+        }
+    }
+
     /// Passed to the server, now and on every new connection.
     pub fn set_active(&self, active: bool) {
         self.0.active.store(active, SeqCst);
@@ -384,6 +444,7 @@ fn run(
         let mut refused = None;
         let ended = session(times, port, token_file, build, shared, on, &mut refused);
         *lock(&shared.refused) = refused;
+        *lock(&shared.calls) = None;
         if lock(&shared.token).take().is_some() {
             logged.clear();
             on(LinkEvent::Down);
@@ -487,6 +548,12 @@ fn session(
             want_state = false;
             asked = Some(Instant::now());
         }
+        let queued = lock(&shared.calls)
+            .as_mut()
+            .map(|c| std::mem::take(&mut c.queue));
+        for (_, frame) in queued.unwrap_or_default() {
+            send(&mut ws, frame)?;
+        }
         let message = match ws.read() {
             Ok(m) => m,
             Err(tungstenite::Error::Io(e))
@@ -552,12 +619,18 @@ fn session(
             (Some("welcome"), false) => {
                 up = true;
                 heard = Instant::now();
+                *lock(&shared.calls) = Some(Calls::default());
                 *lock(&shared.token) = Some(token.clone());
                 on(LinkEvent::Up {
                     version: without_token(frame["daemon_version"].as_str().unwrap_or(""), &token),
                 });
                 send(&mut ws, json!({ "type": "subscribe" }))?;
                 want_state = true;
+            }
+            (Some("error"), true) if frame["id"].as_u64() >= Some(CALL_IDS) => {
+                let message = frame["message"].as_str().unwrap_or("?");
+                let id = frame["id"].as_u64().unwrap_or(0);
+                shared.answer(id, Err(without_token(message, &token)));
             }
             (Some("error"), _) => {
                 let why = peer_error(&frame, &token);
@@ -571,7 +644,7 @@ fn session(
                     }
                     return Err(why);
                 }
-                // An answer to our get_state, the only call made here.
+                // An answer to our get_state.
                 if frame["id"].is_u64() {
                     want_state = true;
                 }
@@ -600,7 +673,9 @@ fn session(
             }
             (Some("result"), true) => {
                 let id = frame["id"].as_u64().unwrap_or(0);
-                if id > shown_id {
+                if id >= CALL_IDS {
+                    shared.answer(id, Ok(frame["ok"].clone()));
+                } else if id > shown_id {
                     shown_id = id;
                     on(LinkEvent::NeedsYou(needs_you(&frame["ok"])));
                 }
@@ -663,6 +738,11 @@ impl Client {
             install_error: Mutex::new(None),
             focus_events: Mutex::new(0),
         }
+    }
+
+    /// See [`Link::call`].
+    pub fn call(&self, method: &str, args: Value, wait: Duration) -> Result<Value, String> {
+        self.link.call(method, args, wait)
     }
 
     /// A focus event.
@@ -768,6 +848,8 @@ mod tests {
         push: Mutex<Vec<Value>>,
         subscribed: AtomicBool,
         calls: Mutex<Vec<Instant>>,
+        /// Leave calls other than `get_state` for the test to answer.
+        asked_of_us: Mutex<Vec<(u64, String, Value)>>,
         /// Every frame after the handshake.
         received: Mutex<Vec<ClientFrame>>,
     }
@@ -912,8 +994,12 @@ mod tests {
                     break;
                 }
                 Outcome::Proceed(ClientFrame::Subscribe) => c.subscribed.store(true, SeqCst),
-                Outcome::Proceed(ClientFrame::Call { id, method, .. }) => {
-                    assert_eq!(method, "get_state");
+                Outcome::Proceed(ClientFrame::Call { id, method, args })
+                    if method != "get_state" =>
+                {
+                    c.asked_of_us.lock().unwrap().push((id, method, args));
+                }
+                Outcome::Proceed(ClientFrame::Call { id, .. }) => {
                     c.calls.lock().unwrap().push(Instant::now());
                     let left = c.fail.load(SeqCst);
                     let answer = if left > 0 {
@@ -1609,5 +1695,151 @@ mod tests {
         assert_eq!(calls, [("add", sm)]);
         let failed = switch(sm, false, |_| Ok(()), |_| anyhow::bail!("no"));
         assert_eq!(failed.unwrap_err().to_string(), "no");
+    }
+    impl Link {
+        /// Entries left behind by calls.
+        fn waiting(&self) -> usize {
+            let calls = lock(&self.0.calls);
+            calls
+                .as_ref()
+                .map_or(0, |c| c.waiting.len() + c.queue.len())
+        }
+    }
+
+    impl Server {
+        /// The calls left for the test, once there are `n`.
+        fn waiting_for(&self, n: usize) -> Vec<(u64, String, Value)> {
+            let end = Instant::now() + Duration::from_secs(3);
+            loop {
+                let calls = self.asked_of_us.lock().unwrap().clone();
+                if calls.len() >= n {
+                    return calls;
+                }
+                assert!(Instant::now() < end, "{} calls", calls.len());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// Answer `id` with the `name` it was called with.
+        fn answer(&self, id: u64, ok: Value) {
+            self.send(json!({ "type": "result", "id": id, "ok": ok }));
+        }
+    }
+
+    /// A link that has come up and counted once.
+    fn up_link(s: &Server) -> (Arc<Link>, Receiver<LinkEvent>, tempfile::TempDir) {
+        let (dir, file) = token_file("tok");
+        let (link, rx) = link(TIMES, s.port, &file);
+        assert_eq!(next(&rx), up());
+        let count = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(count, LinkEvent::NeedsYou(2));
+        (Arc::new(link), rx, dir)
+    }
+
+    fn call(link: &Arc<Link>, name: &str, wait: Duration) -> JoinHandle<Result<Value, String>> {
+        let (link, args) = (link.clone(), json!({ "name": name }));
+        std::thread::spawn(move || link.call("path", args, wait))
+    }
+
+    const LONG: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn overlapping_calls_each_get_their_own_answer() {
+        for reversed in [false, true] {
+            let s = Server::start(0, "tok");
+            let (link, _rx, _dir) = up_link(&s);
+            let (a, b) = (call(&link, "a", LONG), call(&link, "b", LONG));
+            let mut calls = s.waiting_for(2);
+            if reversed {
+                calls.reverse();
+            }
+            assert_ne!(calls[0].0, calls[1].0);
+            for (id, method, args) in calls {
+                assert_eq!(method, "path");
+                s.answer(id, args["name"].clone());
+            }
+            assert_eq!(a.join().unwrap(), Ok(json!("a")));
+            assert_eq!(b.join().unwrap(), Ok(json!("b")));
+            assert_eq!(link.waiting(), 0);
+        }
+    }
+
+    #[test]
+    fn an_error_answer_is_its_message() {
+        let s = Server::start(0, "tok");
+        let (link, _rx, _dir) = up_link(&s);
+        let a = call(&link, "a", LONG);
+        let id = s.waiting_for(1)[0].0;
+        s.send(json!({ "type": "error", "id": id, "code": "failed", "message": "unknown workspace x" }));
+        assert_eq!(a.join().unwrap(), Err("unknown workspace x".into()));
+        assert_eq!(link.waiting(), 0);
+        // Not an error of the count's: it is not asked for again.
+        let asked = s.calls.lock().unwrap().len();
+        std::thread::sleep(REFETCH_EVERY * 2);
+        assert_eq!(s.calls.lock().unwrap().len(), asked);
+    }
+
+    #[test]
+    fn a_call_that_is_not_answered_times_out_and_a_late_answer_is_dropped() {
+        let s = Server::start(0, "tok");
+        let (link, rx, _dir) = up_link(&s);
+        let why = link
+            .call("path", json!({}), Duration::from_millis(300))
+            .unwrap_err();
+        assert!(why.contains("did not answer"), "{why}");
+        assert_eq!(link.waiting(), 0);
+        s.answer(s.waiting_for(1)[0].0, json!("late"));
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+        // The link is still in use.
+        let a = call(&link, "a", LONG);
+        s.answer(s.waiting_for(2)[1].0, json!("a"));
+        assert_eq!(a.join().unwrap(), Ok(json!("a")));
+    }
+
+    #[test]
+    fn a_dropped_link_ends_a_waiting_call_and_refuses_the_next() {
+        let s = Server::start(0, "tok");
+        let (link, rx, _dir) = up_link(&s);
+        let a = call(&link, "a", Duration::from_secs(30));
+        s.waiting_for(1);
+        let start = Instant::now();
+        drop(s);
+        let why = a.join().unwrap().unwrap_err();
+        assert!(why.contains("lost"), "{why}");
+        assert_eq!(next(&rx), LinkEvent::Down);
+        let why = link.call("path", json!({}), LONG).unwrap_err();
+        assert!(why.contains("not connected"), "{why}");
+        assert!(start.elapsed() < LONG);
+    }
+
+    #[test]
+    fn a_call_before_the_link_is_up_errs_at_once() {
+        let s = Server::start(0, "tok");
+        s.hold_welcome.store(true, SeqCst);
+        let (_dir, file) = token_file("tok");
+        let (link, _rx) = link(TIMES, s.port, &file);
+        let start = Instant::now();
+        let why = link.call("path", json!({}), LONG).unwrap_err();
+        assert!(why.contains("not connected"), "{why}");
+        assert!(start.elapsed() < Duration::from_secs(1));
+        s.hold_welcome.store(false, SeqCst);
+    }
+
+    #[test]
+    fn the_count_is_only_read_from_get_state_answers() {
+        let s = Server::start(0, "tok");
+        let (link, rx, _dir) = up_link(&s);
+        let a = call(&link, "a", LONG);
+        s.answer(s.waiting_for(1)[0].0, json!("/x"));
+        assert_eq!(a.join().unwrap(), Ok(json!("/x")));
+        // One nobody waits for any more.
+        s.answer(s.waiting_for(1)[0].0, json!("/x"));
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+        // And a count still gets through afterwards.
+        s.event("agent-status", json!({}));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            LinkEvent::NeedsYou(2)
+        );
     }
 }

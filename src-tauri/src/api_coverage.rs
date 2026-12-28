@@ -45,6 +45,14 @@ mod tests {
         "attach_pane",
     ];
 
+    /// Methods the app calls itself, for a path to open; the UI never does.
+    const APP_USED: &[&str] = &[
+        "workspace_path",
+        "commands_file",
+        "ticket_file_path",
+        "ticket_mock_path",
+    ];
+
     fn command_names(src: &str) -> Vec<String> {
         let mut out = Vec::new();
         let mut lines = src.lines().peekable();
@@ -97,12 +105,23 @@ mod tests {
         }
         let orphans: Vec<_> = METHODS
             .iter()
-            .filter(|m| !names.iter().any(|n| n == *m))
+            .filter(|m| !APP_USED.contains(m) && !names.iter().any(|n| n == *m))
             .collect();
         assert!(
             orphans.is_empty(),
             "api methods the UI never invokes: {orphans:?}"
         );
+    }
+
+    #[test]
+    fn the_path_methods_are_the_apps_and_not_the_uis() {
+        let ui = include_str!("../../ui/src/app/api.service.ts");
+        let app = [include_str!("commands.rs"), include_str!("ticket_cmds.rs")].concat();
+        for m in APP_USED {
+            assert!(METHODS.contains(m), "{m} is not a method");
+            assert!(app.contains(&format!("\"{m}\"")), "the app never calls {m}");
+            assert!(!ui.contains(&format!("'{m}'")), "the UI calls {m}");
+        }
     }
 
     /// Events only the desktop app raises (window, updater, banner clicks).

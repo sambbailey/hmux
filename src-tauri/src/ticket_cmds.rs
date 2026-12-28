@@ -1,7 +1,7 @@
 //! The ticket board's `#[tauri::command]` wrappers, named as the UI invokes
 //! them. Each calls the same function the daemon dispatches by name.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use hmux_runtime::api;
@@ -11,6 +11,7 @@ use hmux_runtime::tickets::commands::{
 };
 use hmux_runtime::tickets::trigger::{Schedule, TriggerInput};
 
+use crate::commands::{off_main, path_from_runtime};
 use crate::tauri_host::TauriHost;
 
 #[tauri::command(async)]
@@ -179,38 +180,37 @@ pub fn ticket_open_ask(
 }
 
 /// Open the file a question points at (a mock, a doc) in its default app.
-#[tauri::command(async)]
-pub fn ticket_open_file(
+#[tauri::command]
+pub async fn ticket_open_file(
     app: AppHandle,
     workspace_id: String,
     id: u32,
     file: String,
 ) -> Result<(), String> {
-    use tauri_plugin_opener::OpenerExt;
-    let path = api::ticket_file_path(
-        &TauriHost(app.clone()),
-        api::TicketFileArgs {
-            workspace_id,
-            id,
-            file,
-        },
-    )?;
-    app.opener()
-        .open_path(path.to_string_lossy(), None::<&str>)
-        .map_err(|e| e.to_string())
+    let args = json!({ "workspaceId": workspace_id, "id": id, "file": file });
+    open_ticket_path(app, "ticket_file_path", args).await
 }
 
 /// Open the ticket's saved mock in its default app.
-#[tauri::command(async)]
-pub fn ticket_open_mock(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
-    use tauri_plugin_opener::OpenerExt;
-    let path = api::ticket_mock_path(
-        &TauriHost(app.clone()),
-        api::TicketMockArgs { workspace_id, id },
-    )?;
-    app.opener()
-        .open_path(path.to_string_lossy(), None::<&str>)
-        .map_err(|e| e.to_string())
+#[tauri::command]
+pub async fn ticket_open_mock(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+    let args = json!({ "workspaceId": workspace_id, "id": id });
+    open_ticket_path(app, "ticket_mock_path", args).await
+}
+
+async fn open_ticket_path(
+    app: AppHandle,
+    method: &'static str,
+    args: serde_json::Value,
+) -> Result<(), String> {
+    off_main(move || {
+        use tauri_plugin_opener::OpenerExt;
+        let path = path_from_runtime(&app, method, args)?;
+        app.opener()
+            .open_path(path.to_string_lossy(), None::<&str>)
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command(async)]

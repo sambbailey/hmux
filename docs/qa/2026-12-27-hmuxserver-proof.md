@@ -184,10 +184,6 @@ Note the answer for each.
 
 These are planned for stage 2. They are not failures.
 
-- Reveal in Finder, editing the commands file, opening a ticket file or mock do
-  not work.
-- A remote's banner does not work.
-- The server does not know about dark mode. A theme change needs an app restart.
 - The `hmux qa` driver does not work.
 - No `hmux` command link is set up, so agents in a fresh data folder have no
   `hmux` on their path.

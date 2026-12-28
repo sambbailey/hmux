@@ -1,6 +1,6 @@
 //! Workspace and agent commands.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::store::{AgentKind, Group};
@@ -115,6 +115,25 @@ pub fn set_groups<H: Host>(host: &H, a: SetGroupsArgs) -> Result<(), String> {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceIdArgs {
     pub workspace_id: String,
+}
+
+fn folder<H: Host>(host: &H, id: &str) -> Result<PathBuf, String> {
+    lock(&host.state().store)
+        .workspace(&WorkspaceId(id.to_string()))
+        .map(|w| w.path.clone())
+        .ok_or_else(|| format!("unknown workspace {id}"))
+}
+
+/// The workspace's folder, for the app to show.
+pub fn workspace_path<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<PathBuf, String> {
+    folder(host, &a.workspace_id)
+}
+
+/// The project's `.hmux/commands.json`, written with an example when it is
+/// missing, for the app to open.
+pub fn commands_file<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<PathBuf, String> {
+    let root = folder(host, &a.workspace_id)?;
+    crate::project_commands::ensure_file(&root).map_err(|e| e.to_string())
 }
 
 /// Stop and kill all the workspace's agents, then delete it (files on disk

@@ -54,5 +54,6 @@ keyring = { version = "3", features = ["apple-native"] }
 notify-rust = "4"
 
 [dev-dependencies]
+tauri = { version = "~2.12.7", features = ["test"] }
 tempfile.workspace = true
 hmux-daemon = { path = "../crates/hmux-daemon" }

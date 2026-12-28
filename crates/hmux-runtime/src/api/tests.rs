@@ -1387,3 +1387,69 @@ fn git_runs_in_a_new_project_only_once_it_is_trusted() {
     assert!(dispatch(&h, "git_status", a).unwrap()["files"].is_array());
     assert!(ran.exists(), "the test's config does run a program");
 }
+
+#[test]
+fn workspace_path_names_the_folder() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let root = lock(&h.state.store)
+        .workspace(&hmux_core::ids::WorkspaceId(ws.clone()))
+        .unwrap()
+        .path
+        .clone();
+    let out = dispatch(&h, "workspace_path", json!({"workspaceId": ws})).unwrap();
+    assert_eq!(out, json!(root));
+    let err = dispatch(&h, "workspace_path", json!({"workspaceId": "nope"})).unwrap_err();
+    assert_eq!(err.message, "unknown workspace nope");
+}
+
+#[test]
+fn commands_file_creates_the_file_when_it_is_missing() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let out = dispatch(&h, "commands_file", json!({"workspaceId": ws})).unwrap();
+    let path = std::path::PathBuf::from(out.as_str().unwrap());
+    assert!(path.ends_with(".hmux/commands.json"), "{}", path.display());
+    assert!(path.is_file());
+    let err = dispatch(&h, "commands_file", json!({"workspaceId": "nope"})).unwrap_err();
+    assert_eq!(err.message, "unknown workspace nope");
+}
+
+#[test]
+fn ticket_paths_name_the_mock_and_a_file_of_the_work() {
+    let h = host_with_board();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "T", "description": "", "acceptance": "", "draft": true}),
+    )
+    .unwrap();
+    let id = t["id"].as_u64().unwrap() as u32;
+    let eng = h.engine.clone().unwrap();
+
+    let mock = json!({"workspaceId": "p", "id": id});
+    let err = dispatch(&h, "ticket_mock_path", mock.clone()).unwrap_err();
+    assert_eq!(err.message, format!("T-{id} has no mock"));
+    let saved = crate::tickets::plan::plan_save_mock(&eng, "p", id, "<p>x</p>".into()).unwrap();
+    assert_eq!(
+        dispatch(&h, "ticket_mock_path", mock).unwrap(),
+        json!(saved)
+    );
+
+    let file = json!({"workspaceId": "p", "id": id, "file": "m.html"});
+    let err = dispatch(&h, "ticket_file_path", file.clone()).unwrap_err();
+    assert_eq!(err.message, format!("T-{id} has no running work"));
+    let wt = tempfile::tempdir().unwrap();
+    std::fs::write(wt.path().join("m.html"), "x").unwrap();
+    let run: crate::tickets::Run = serde_json::from_value(json!({
+        "id": 0, "ticket_id": id, "project_id": "p", "agent_id": "a", "branch": "b",
+        "worktree_path": wt.path(), "base_sha": "", "config_json": "{}", "started_ms": 1,
+        "nudges": 0, "check_failures": 0, "created_count": 0,
+    }))
+    .unwrap();
+    eng.with_db(|db| db.insert_run(&run)).unwrap();
+    assert_eq!(
+        dispatch(&h, "ticket_file_path", file).unwrap(),
+        json!(wt.path().canonicalize().unwrap().join("m.html"))
+    );
+}
