@@ -359,7 +359,7 @@ Part 1 is done when Steps 3 to 5 pass. If check 4 fails, stop and go back to the
 
 # Part 2: Stop, alerts while closed, new UI (outline)
 
-Gets its own plan after Part 1. QA only.
+Its own plan: `2026-12-28-hmuxserver-stage2-part2.md`. QA only.
 
 **Gate: design first.** Before any UI code in this part, draw a design canvas with options for all of these, following `docs/design/DESIGN.md`, and get the owner's pick. It can be drawn while Part 1 is being built.
 - "Starting hmux…", and what shows while the app reconnects.
