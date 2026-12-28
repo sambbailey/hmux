@@ -152,6 +152,11 @@ fn output_within(child: std::io::Result<Child>, limit: Duration) -> String {
     String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
 }
 
+/// Whether another program has the port.
+pub fn port_is_taken(port: u16) -> bool {
+    port_owner(&listener(port)).is_some()
+}
+
 fn listener(port: u16) -> String {
     let mut lsof = Command::new("/usr/sbin/lsof");
     lsof.args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-F", "pcn"]);

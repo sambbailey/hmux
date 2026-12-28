@@ -73,7 +73,8 @@ type ConnectionError = Box<crate::start_error::StartError>;
 type ConnectionError = String;
 
 /// The server hmux QA is a client of, once it answers (off the UI thread, and
-/// up to 15 s after the app started, lost it or tried again); None when the runtime is in the app.
+/// up to 15 s after the app started, lost it or tried again, less when another
+/// program has its port); None when the runtime is in the app.
 #[tauri::command]
 pub async fn server_connection(
     app: AppHandle,
@@ -87,7 +88,7 @@ pub async fn server_connection(
         let wait = std::time::Duration::from_secs(15);
         let answer = tauri::async_runtime::spawn_blocking(move || {
             client
-                .connection(wait)
+                .connection_unless(wait, crate::start_error::port_is_taken)
                 .map_err(|why| Box::new(crate::start_error::describe(&client, &installed, why)))
         })
         .await;

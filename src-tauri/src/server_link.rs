@@ -829,6 +829,10 @@ pub fn verdict(mine: (&str, &str), theirs: (&str, &str), asked: bool) -> Verdict
 
 // ---- stopping everything ----
 
+/// How long the server gets before it is asked who has its port, and how long
+/// between two looks: one left by a server that just ended is soon free.
+const TAKEN_AFTER: Duration = Duration::from_secs(2);
+
 /// How long the server may take to end every agent.
 pub const STOP_WAIT: Duration = Duration::from_secs(60);
 
@@ -1141,7 +1145,15 @@ impl Client {
     /// The port and token of the server once it has welcomed the link. Blocks
     /// until the server has been waited for as long as `wait`: from the start,
     /// the loss of the link or the last try, not from this call.
-    pub fn connection(&self, wait: Duration) -> Result<(u16, String), Failure> {
+    ///
+    /// `taken` says whether another program has the port: then it is no use
+    /// waiting longer. Asked from [`TAKEN_AFTER`] on, off the main thread.
+    pub fn connection_unless(
+        &self,
+        wait: Duration,
+        taken: impl Fn(u16) -> bool,
+    ) -> Result<(u16, String), Failure> {
+        let mut ask_at = TAKEN_AFTER;
         loop {
             if let Some(token) = self.link.token() {
                 *lock(&self.install_error) = None;
@@ -1154,7 +1166,16 @@ impl Client {
                 return Err(why.into());
             }
             let since = *lock(&self.link.0.since);
-            if since.is_none_or(|t| t.elapsed() >= wait) {
+            let waited = since.map_or(wait, |t| t.elapsed());
+            let given_up = waited >= wait || {
+                let ask = waited >= ask_at;
+                if ask {
+                    ask_at = waited + TAKEN_AFTER;
+                }
+                ask && taken(self.port)
+            };
+            // It may have come up during a slow look at the port.
+            if given_up && self.link.token().is_none() {
                 return Err(format!(
                     "The {} server does not answer on port {}. Its log: {}",
                     FLAVOR.product_name(),
@@ -1165,6 +1186,11 @@ impl Client {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[cfg(test)]
+    fn connection(&self, wait: Duration) -> Result<(u16, String), Failure> {
+        self.connection_unless(wait, |_| false)
     }
 }
 
@@ -2001,6 +2027,28 @@ mod tests {
         let err = client.connection(Duration::from_millis(600)).err().unwrap();
         assert!(err.message.contains("/x/server.log"), "{err:?}");
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_taken_port_ends_the_wait_early_but_a_free_one_does_not() {
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        let (_dir, file) = token_file("tok");
+        let (link, _rx) = link(FAST, port, &file);
+        let client = Client::new(link, port, "/x/server.log".into());
+        let start = Instant::now();
+        let asked = |p| {
+            assert_eq!(p, port);
+            true
+        };
+        let long = Duration::from_secs(30);
+        assert!(client.connection_unless(long, asked).is_err());
+        let took = start.elapsed();
+        assert!(took >= TAKEN_AFTER && took < long / 3, "{took:?}");
+        // Nobody has it: the whole wait, counted from the start.
+        let wait = TAKEN_AFTER * 2;
+        assert!(client.connection_unless(wait, |_| false).is_err());
+        assert!(start.elapsed() >= wait);
     }
 
     #[test]
