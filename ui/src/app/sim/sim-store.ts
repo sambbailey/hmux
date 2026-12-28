@@ -21,6 +21,8 @@ export class SimStore {
   private readonly here = computed(() => this.list().available && this.wanted());
   /** Simulators can be opened in this workspace: Xcode is there, they are switched on, and it is on this Mac. */
   readonly available = computed(() => this.here() && !this.workspaces.workspace()?.connectionId);
+  /** Xcode's simulators are on this Mac, shown or not. */
+  readonly installed = computed(() => this.list().available);
   /** Why there are none, in the runtime's words. */
   readonly reason = computed(() => this.list().reason);
   readonly devices = computed(() => this.list().devices);

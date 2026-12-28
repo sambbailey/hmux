@@ -1,3 +1,4 @@
+import { SimStore } from './sim/sim-store';
 import { BurnerPopup } from './burner-popup';
 import { SubagentNames } from './subagent-names.service';
 import { RemotesService } from './remotes.service';
@@ -6845,6 +6846,14 @@ describe('simulator tabs', () => {
     await settle(f);
     expect((await rows()).at(-1)!.textContent).toContain('Terminal');
     expect(inPalette()).toBe(false);
+    f.destroy();
+  });
+
+  it('simulator_settings_opens_that_section', async () => {
+    const { f, el } = await start();
+    TestBed.inject(SimStore).settings$.next();
+    await settle(f);
+    expect(el.querySelector('hmx-settings-panel .nav-item.active')!.textContent!.trim()).toBe('Simulators');
     f.destroy();
   });
 

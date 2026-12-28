@@ -25,6 +25,7 @@ import { formatTokens } from './transcript-status';
 import { EFFORTS } from './effort';
 import { SelectComponent, SelectOption } from './select.component';
 import { BoardSettingsComponent } from './board/board-settings.component';
+import { SimSettingsComponent } from './sim/sim-settings.component';
 import { RemotesPanelComponent } from './remotes-panel.component';
 import { AboutYouSettingsComponent } from './about-you-settings.component';
 
@@ -50,6 +51,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'codex', label: 'Codex' },
   { id: 'grok', label: 'Grok Build' },
   { id: 'board', label: 'Board' },
+  { id: 'simulators', label: 'Simulators' },
   { id: 'remotes', label: 'Remotes' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'appearance', label: 'Appearance' },
@@ -65,7 +67,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
  */
 @Component({
   selector: 'hmx-settings-panel',
-  imports: [NgTemplateOutlet, SelectComponent, BoardSettingsComponent, RemotesPanelComponent, ThemePickerComponent, AboutYouSettingsComponent],
+  imports: [NgTemplateOutlet, SelectComponent, BoardSettingsComponent, SimSettingsComponent, RemotesPanelComponent, ThemePickerComponent, AboutYouSettingsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
@@ -125,6 +127,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
               @switch (s.id) {
                 @case ('general') { <path d="M2 4.75h6M12 4.75h2M2 11.25h2M8 11.25h6"/><circle cx="10" cy="4.75" r="1.75"/><circle cx="6" cy="11.25" r="1.75"/> }
                 @case ('board') { <rect x="2" y="2.75" width="3.5" height="10.5" rx="1"/><rect x="6.25" y="2.75" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.75" width="3.5" height="9" rx="1"/> }
+                @case ('simulators') { <rect x="4" y="1.75" width="8" height="12.5" rx="1.75"/><path d="M7.2 12h1.6"/> }
                 @case ('remotes') { <rect x="2" y="2.75" width="12" height="4.25" rx="1.2"/><rect x="2" y="9" width="12" height="4.25" rx="1.2"/><path d="M4.5 4.9v.1M4.5 11.1v.1"/> }
                 @case ('notifications') { <path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 14h3"/> }
                 @case ('appearance') { <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M4.5 6.5L6.5 8l-2 1.5M8 10h3"/> }
@@ -425,6 +428,12 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             @for (k of [boardScope()]; track k) {
               <hmx-board-settings [workspaceId]="k || undefined" />
             }
+          </section>
+          }
+          @case ('simulators') {
+          <section>
+            <h2>Simulators</h2>
+            <hmx-sim-settings [show]="local().showSimulators !== false" (showChange)="patch({ showSimulators: $event })" />
           </section>
           }
           @case ('notifications') {

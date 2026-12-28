@@ -563,7 +563,7 @@ export class AppComponent implements OnInit, OnDestroy {
       const open = this.covered();
       untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
     });
-    const simAsks = [this.sims.settings$.subscribe(() => this.openSettingsAt(undefined)), this.sims.show$.subscribe((id) => this.pickAgent(id))];
+    const simAsks = [this.sims.settings$.subscribe(() => this.openSettingsAt('simulators')), this.sims.show$.subscribe((id) => this.pickAgent(id))];
     this.unlisteners.push(() => simAsks.forEach((s) => s.unsubscribe()));
     effect(() => this.sims.wanted.set(this.settings().showSimulators !== false));
     // Simulators went away (Xcode removed, switched off): their tabs hide, so show another.
