@@ -1591,9 +1591,26 @@ pub fn settings_path_from(over: Option<OsString>, home: Option<PathBuf>) -> Opti
     }
 }
 
+static OWN_EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Look for the sidecars beside `exe`: a local server started through a link
+/// has them beside the real file. Unset (the app, remote daemons), they are
+/// beside the path this process was started by. Later calls are ignored.
+pub fn set_own_exe(exe: PathBuf) {
+    let _ = OWN_EXE.set(exe);
+}
+
+/// The executable the sidecars are beside.
+pub fn own_exe() -> std::io::Result<PathBuf> {
+    OWN_EXE
+        .get()
+        .cloned()
+        .map_or_else(std::env::current_exe, Ok)
+}
+
 /// The bundled hook sidecar next to the running executable.
 pub fn sidecar_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = own_exe().ok()?;
     Some(exe.parent()?.join("hmux-hook"))
 }
 

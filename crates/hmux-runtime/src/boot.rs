@@ -14,7 +14,7 @@ use hmux_core::settings::Settings;
 use hmux_core::store::Store;
 use hmux_core::tmux::Tmux;
 
-use crate::app_state::{lock, settings_path};
+use crate::app_state::{lock, own_exe, settings_path};
 use crate::host::Host;
 use crate::tickets;
 use crate::tickets::engine::TicketEngine;
@@ -61,7 +61,7 @@ fn try_claim(paths: &Paths) -> anyhow::Result<Claim> {
 
 /// The folder this process runs from, where the sidecars are; empty when unknown.
 pub fn exe_dir() -> PathBuf {
-    std::env::current_exe()
+    own_exe()
         .ok()
         .and_then(|e| e.parent().map(Path::to_path_buf))
         .unwrap_or_default()

@@ -14,7 +14,7 @@ use hmux_core::settings::Settings;
 use hmux_core::store::Store;
 use hmux_core::tmux::Tmux;
 use hmux_runtime::acp_runtime::{self, app::AppAcpSink};
-use hmux_runtime::app_state::{AppState, CoreState};
+use hmux_runtime::app_state::{set_own_exe, sidecar_path, AppState, CoreState};
 use hmux_runtime::{boot, eventlog, hooks_runtime, hooks_setup, keep_awake, usage_poller, FLAVOR};
 use hmux_runtime::{subagents_runtime, teams_runtime};
 
@@ -39,7 +39,7 @@ pub fn parse_args(args: &[String], exe: &Path) -> Result<Options> {
     let mut o = Options {
         port: DEFAULT_PORT,
         data_dir: None,
-        local: in_app_bundle(exe),
+        local: in_app_bundle(&real_path(exe)),
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -56,6 +56,11 @@ pub fn parse_args(args: &[String], exe: &Path) -> Result<Options> {
         }
     }
     Ok(o)
+}
+
+/// `exe` with links followed, or as given when that fails.
+fn real_path(exe: &Path) -> PathBuf {
+    exe.canonicalize().unwrap_or_else(|_| exe.into())
 }
 
 /// Whether `exe` is in `<name>.app/Contents/MacOS`.
@@ -114,6 +119,9 @@ fn remote_tmux(paths: &Paths, socket_override: Option<OsString>) -> Result<Tmux>
 pub fn start(o: &Options) -> Result<Running> {
     // First: the file can be replaced while we run.
     let build = std::env::current_exe().and_then(|e| build_id::of(&e));
+    if let Some(exe) = std::env::current_exe().ok().filter(|_| o.local) {
+        set_own_exe(real_path(&exe));
+    }
     let env_dir = std::env::var_os("HMUX_DATA_DIR").filter(|d| !d.is_empty());
     // Before anything creates the data folder.
     let data_migration = if o.local {
@@ -163,10 +171,7 @@ pub fn start(o: &Options) -> Result<Running> {
             .with_settings(settings),
     );
     core.arm_recovery(death);
-    let hook = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join("hmux-hook")))
-        .filter(|p| p.is_file());
+    let hook = sidecar_path().filter(|p| p.is_file());
     *core.board_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook.clone();
     let acp_host = hook.as_ref().map(|h| {
         Arc::new(acp_runtime::host::Host::new(
@@ -312,6 +317,22 @@ mod tests {
         ] {
             assert!(!local(&[], exe), "{exe:?}");
         }
+    }
+
+    #[test]
+    fn a_link_into_the_app_bundle_is_local() {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = d.path().join("hmux.app/Contents/MacOS");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("hmux-daemon"), "").unwrap();
+        std::fs::write(d.path().join("other"), "").unwrap();
+        let local_via = |target: &Path, name: &str| {
+            let link = d.path().join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            parse_args(&[], &link).unwrap().local
+        };
+        assert!(local_via(&bundle.join("hmux-daemon"), "into"));
+        assert!(!local_via(&d.path().join("other"), "beside"));
     }
 
     #[test]

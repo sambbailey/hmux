@@ -253,7 +253,7 @@ pub fn build_spec(
     flavor: Flavor,
     cwd: &Path,
 ) -> Result<super::launch::LaunchSpec, super::LaunchError> {
-    let exe = std::env::current_exe()
+    let exe = crate::app_state::own_exe()
         .map_err(|_| super::LaunchError::AdapterMissing("hmux executable".into()))?;
     let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let dev = dev_override_for(flavor, std::env::var_os(ADAPTER_OVERRIDE_ENV));

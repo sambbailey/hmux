@@ -396,17 +396,49 @@ fn assert_in_order(log: &str, lines: &[String]) {
     }
 }
 
+/// Whether this build installs into Claude Code's settings.
+const PROD: bool = !cfg!(any(feature = "dev", feature = "qa"));
+
+/// The binary with its sidecars, in `dir` under the env's folder. The folder's
+/// real path: macOS temp folders are behind a link.
+fn copy_with_sidecars(env: &Env, dir: &str) -> std::path::PathBuf {
+    let dir = env.dir.path().join(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_hmux-daemon"), dir.join("hmux-daemon")).unwrap();
+    for sidecar in ["hmux-cli", "hmux-hook"] {
+        std::fs::write(dir.join(sidecar), "").unwrap();
+    }
+    dir.canonicalize().unwrap()
+}
+
+#[test]
+fn a_daemon_started_through_a_link_uses_the_bundles_sidecars() {
+    let env = Env::new();
+    let bundle = copy_with_sidecars(&env, "hmux.app/Contents/MacOS");
+    let link = env.dir.path().join("hmux-daemon");
+    std::os::unix::fs::symlink(bundle.join("hmux-daemon"), &link).unwrap();
+    let d = env.start_as(env.command_of(&link));
+    assert_eq!(
+        std::fs::read_link(env.data().join("bin/hmux")).unwrap(),
+        bundle.join("hmux-cli")
+    );
+    let log = std::fs::read_to_string(env.data().join("events.log")).unwrap();
+    assert!(!log.contains("hmux-hook missing"), "{log}");
+    if PROD {
+        let hook = bundle.join("hmux-hook");
+        assert!(log.contains(&format!("-> {}", hook.display())), "{log}");
+        // Settings, later on, finds the same sidecar.
+        let mut c = Client::connect(d.addr, &env.token());
+        let status = c.call(1, "hooks_status", json!({}));
+        assert_eq!(status["installed"], true, "{status}");
+    }
+}
+
 #[test]
 fn a_local_daemon_sets_up_the_command() {
     let env = Env::new();
-    // The binary with its sidecars, as in the app's bundle.
-    let bin_dir = env.dir.path().join("MacOS");
-    std::fs::create_dir_all(&bin_dir).unwrap();
+    let bin_dir = copy_with_sidecars(&env, "MacOS");
     let bin = bin_dir.join("hmux-daemon");
-    std::fs::copy(env!("CARGO_BIN_EXE_hmux-daemon"), &bin).unwrap();
-    for sidecar in ["hmux-cli", "hmux-hook"] {
-        std::fs::write(bin_dir.join(sidecar), "").unwrap();
-    }
     std::fs::create_dir_all(env.data()).unwrap();
     std::fs::write(
         env.data().join("settings.json"),
@@ -425,14 +457,20 @@ fn a_local_daemon_sets_up_the_command() {
     for line in ["tmux ok", "settings loaded", "statusline", "terminal skill"] {
         assert!(!log().contains(line), "{line}:\n{}", log());
     }
+    // But it still sees to its hooks.
+    let hooks = if PROD {
+        "hooks installed"
+    } else {
+        "hooks not installed: dev build"
+    };
+    assert!(log().contains(hooks), "{}", log());
 
     std::fs::remove_file(env.data().join("events.log")).unwrap();
     let mut local = env.command_of(&bin);
     local.arg("--local");
     let _d = env.start_as(local);
     assert_eq!(std::fs::read_link(&link).unwrap(), bin_dir.join("hmux-cli"));
-    let prod = !cfg!(any(feature = "dev", feature = "qa"));
-    assert_eq!(skill.exists(), prod, "{}", log());
+    assert_eq!(skill.exists(), PROD, "{}", log());
     // The app's order.
     let mut want = vec![
         "daemon startup data_dir".to_string(),
@@ -440,7 +478,7 @@ fn a_local_daemon_sets_up_the_command() {
         "reconcile".into(),
     ];
     want.extend(
-        if prod {
+        if PROD {
             [
                 "hooks installed",
                 "settings loaded",
