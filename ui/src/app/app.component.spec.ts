@@ -4834,6 +4834,14 @@ describe('Claude tab subagents', () => {
       expect(ask.mock.calls).toEqual([['c1', 's1']]);
     });
 
+    it('is not in the command palette; a teammate is', async () => {
+      const two: StateDto = structuredClone(withSub);
+      two.workspaces[0].agents.push({ id: 'm1', name: 'mate', status: 'running', kind: 'acp', parentId: 'c1' });
+      const { f } = await open(two, [sub('s1', 'tests'), member('m1', 'mate')]);
+      const ids = f.componentInstance.paletteItems().map((i) => i.id).filter((id) => id.startsWith('agent:'));
+      expect(ids.sort()).toEqual(['agent:a2', 'agent:c1', 'agent:m1']);
+    });
+
     it('has no tab and no chip, working or finished', async () => {
       for (const over of [{}, { running: false, ownerTouched: true, state: { type: 'ready' } }]) {
         TestBed.resetTestingModule();

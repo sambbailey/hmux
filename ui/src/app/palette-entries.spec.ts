@@ -47,6 +47,14 @@ describe('paletteEntries', () => {
     expect(ids).not.toContain('agent:plan1');
   });
 
+  it('lists_a_plain_subagent_only_while_it_needs_you_and_teammates_always', () => {
+    const sub = (id: string, status: string) => ({ ...agent(id), status, parentId: 'p1', statusChangedMs: 90 }) as AgentDto;
+    const reviewer = { ...agent('rev'), reviewOf: 'p1' } as AgentDto;
+    const w = ws('proj', [agent('p1'), sub('run', 'running'), sub('done', 'done'), sub('idle', 'idle'), sub('ask', 'needs_you'), sub('mate', 'idle'), reviewer]);
+    const ids = paletteEntries(state({ current: w, workspaces: [w], now: 100, plainSub: (a) => !!a.parentId && a.id !== 'mate' }), actions()).map((e) => e.id);
+    expect(ids.filter((id) => id.startsWith('agent:'))).toEqual(['agent:ask', 'agent:p1', 'agent:mate', 'agent:rev']);
+  });
+
   it('lists_the_current_projects_agents_first_then_projects_then_actions', () => {
     const ids = paletteEntries(state(), actions()).map((e) => e.id);
     expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'side-tabs', 'settings']);

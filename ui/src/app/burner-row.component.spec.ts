@@ -16,13 +16,17 @@ describe('BurnerRowComponent', () => {
     const el = render([...many(2), { id: 'q', name: 'q', state: 'quiet' }]);
     expect(Array.from(el.querySelectorAll('.hmx-heat')).map((d) => d.getAttribute('data-heat'))).toEqual(['active', 'active', 'quiet']);
     expect(el.querySelector('button')!.getAttribute('aria-label')).toBe('Show 3 agents');
-    expect(el.querySelector('.more')).toBeNull();
+    expect(el.querySelector('.n')).toBeNull();
   });
 
-  it('folds what does not fit, sooner on the rail', () => {
-    expect(render(many(25)).querySelector('.more')!.textContent).toBe('+9');
-    expect(render(many(16)).querySelector('.more')).toBeNull();
-    expect(render(many(16), { rail: true }).querySelector('.more')!.textContent).toBe('+3');
+  it('more than three become one dot and their number, on the rail too', () => {
+    for (const rail of [false, true]) {
+      expect(render(many(3), { rail }).querySelectorAll('.hmx-heat').length).toBe(3);
+      const el = render([...many(5), { id: 'q', name: 'q', state: 'quiet' }], { rail });
+      expect(Array.from(el.querySelectorAll('.hmx-heat')).map((d) => d.getAttribute('data-heat'))).toEqual(['quiet']);
+      expect(el.querySelector('.n')!.textContent).toBe('6');
+      expect(el.querySelector('button')!.getAttribute('aria-label')).toBe('Show 6 agents');
+    }
   });
 
   it('with none working, a quiet mark leads to the finished ones; not on the rail', () => {

@@ -406,7 +406,7 @@
             <div
               class="tab"
               role="presentation"
-              [class.with-burners]="bs.length || (finishedSubs(a) && !sideRail())"
+              [class.with-burners]="bs.length"
               [attr.data-tab]="a.id"
               [class.marked]="marks().has(a.id)"
               [class.dragging]="drag.state()?.agentId === a.id"

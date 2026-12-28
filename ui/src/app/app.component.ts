@@ -404,6 +404,7 @@ export class AppComponent implements OnInit, OnDestroy {
         now: this.now(),
         status: (a) => this.paletteStatus(a),
         reason: (a) => this.needsReason(a),
+        plainSub: (a) => this.landingOf(a.id) !== a.id,
         pickers: this.pickerEntries(),
         board: this.boardAvailable(),
         files: this.filesAvailable(),
@@ -1110,7 +1111,7 @@ export class AppComponent implements OnInit, OnDestroy {
     return [...this.matesOf(agents, lead).filter((s) => open.has(s.id)), ...reviewsOf(agents, lead.id)];
   }
 
-  /** The dots under this tab's name in the sidebar: its working subagents. */
+  /** This tab's dots in the sidebar: its working subagents. */
   protected burners(a: AgentDto): Burner[] {
     return this.sideTabs() ? this.workingSubs(a) : [];
   }
