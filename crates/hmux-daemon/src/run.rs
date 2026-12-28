@@ -1,7 +1,8 @@
 //! `hmux-daemon serve`: start the runtime headless and serve it.
 
+use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use hmux_core::store::Store;
 use hmux_core::tmux::Tmux;
 use hmux_runtime::acp_runtime::{self, app::AppAcpSink};
 use hmux_runtime::app_state::{AppState, CoreState};
-use hmux_runtime::{boot, eventlog, hooks_runtime, hooks_setup, usage_poller, FLAVOR};
+use hmux_runtime::{boot, eventlog, hooks_runtime, hooks_setup, keep_awake, usage_poller, FLAVOR};
 use hmux_runtime::{subagents_runtime, teams_runtime};
 
 use crate::host::{DaemonHost, HubNotifier};
@@ -28,12 +29,17 @@ pub const DEFAULT_PORT: u16 = 7777;
 pub struct Options {
     pub port: u16,
     pub data_dir: Option<PathBuf>,
+    /// This Mac's own server, which does the app's startup work. A daemon on a
+    /// remote server is not.
+    pub local: bool,
 }
 
-pub fn parse_args(args: &[String]) -> Result<Options> {
+/// `exe`: this binary.
+pub fn parse_args(args: &[String], exe: &Path) -> Result<Options> {
     let mut o = Options {
         port: DEFAULT_PORT,
         data_dir: None,
+        local: in_app_bundle(exe),
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -45,17 +51,28 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             "--data-dir" => {
                 o.data_dir = Some(it.next().context("--data-dir needs a value")?.into());
             }
+            "--local" => o.local = true,
             other => anyhow::bail!("unknown argument {other:?}"),
         }
     }
     Ok(o)
 }
 
-/// The data dir this daemon uses (not created).
-pub fn data_dir(o: &Options) -> Result<PathBuf> {
+/// Whether `exe` is in `<name>.app/Contents/MacOS`.
+fn in_app_bundle(exe: &Path) -> bool {
+    let mut up = exe.ancestors().skip(1);
+    up.next().is_some_and(|d| d.ends_with("MacOS"))
+        && up.next().is_some_and(|d| d.ends_with("Contents"))
+        && up
+            .next()
+            .is_some_and(|d| d.extension().is_some_and(|e| e == "app"))
+}
+
+/// The data dir this daemon uses (not created). `env`: `HMUX_DATA_DIR`.
+pub fn data_dir(o: &Options, env: Option<OsString>) -> Result<PathBuf> {
     Ok(match &o.data_dir {
         Some(d) => d.clone(),
-        None => Paths::from_env_for(FLAVOR)?.data_dir,
+        None => Paths::resolve(env, dirs::data_dir(), FLAVOR)?.data_dir,
     })
 }
 
@@ -81,16 +98,42 @@ fn startup_line(data_dir: &std::path::Path, build: Option<&str>) -> String {
     line
 }
 
+/// tmux for a daemon on a remote server: no socket from before a rename.
+fn remote_tmux(paths: &Paths, socket_override: Option<OsString>) -> Result<Tmux> {
+    let socket = hmux_core::paths::tmux_socket_name_for(socket_override, FLAVOR);
+    let tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
+    if let Ok(removed) = tmux.scrub_global_env() {
+        if !removed.is_empty() {
+            eventlog::log(format!("tmux global env scrubbed: {}", removed.join(" ")));
+        }
+    }
+    Ok(tmux)
+}
+
 /// Bring the runtime up, then serve it on 127.0.0.1.
 pub fn start(o: &Options) -> Result<Running> {
     // First: the file can be replaced while we run.
     let build = std::env::current_exe().and_then(|e| build_id::of(&e));
-    let paths = Paths::at(&data_dir(o)?);
+    let env_dir = std::env::var_os("HMUX_DATA_DIR").filter(|d| !d.is_empty());
+    // Before anything creates the data folder.
+    let data_migration = if o.local {
+        boot::migrate_data(FLAVOR, o.data_dir.is_some() || env_dir.is_some())
+    } else {
+        vec![]
+    };
+    let paths = Paths::at(&data_dir(o, env_dir)?);
     // Before anything is read or written: a second hmux must do no damage.
     let claim = boot::claim(&paths)?;
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
+    let exe_dir = boot::exe_dir();
+    if o.local {
+        boot::link_command(&paths, &exe_dir);
+    }
     eventlog::log(startup_line(&paths.data_dir, option_env!("HMUX_QA_BUILD")));
+    for line in data_migration {
+        eventlog::log(line);
+    }
     let build = build.unwrap_or_else(|e| {
         eventlog::log(format!("daemon build id unknown: {e}"));
         String::new()
@@ -99,20 +142,22 @@ pub fn start(o: &Options) -> Result<Running> {
     let token_file = token_path(&paths.data_dir);
     let hub = Arc::new(Hub::default());
 
-    let socket =
-        hmux_core::paths::tmux_socket_name_for(std::env::var_os("HMUX_TMUX_SOCKET"), FLAVOR);
-    let tmux = Tmux::new(&socket, paths.tmux_conf.clone())
-        .context("tmux is required: install it and retry")?;
-    if let Ok(removed) = tmux.scrub_global_env() {
-        if !removed.is_empty() {
-            eventlog::log(format!("tmux global env scrubbed: {}", removed.join(" ")));
-        }
+    let socket_override = std::env::var_os("HMUX_TMUX_SOCKET");
+    let tmux = if o.local {
+        boot::open_tmux(&paths, FLAVOR, socket_override)
+    } else {
+        remote_tmux(&paths, socket_override)
     }
+    .context("tmux is required: install it and retry")?;
     let mut store = Store::load(&paths.store)?;
     let death = boot::reconcile_store(&mut store, &tmux)?;
-    let _ = hooks_setup::install_for(FLAVOR, false);
-
     let settings = Settings::load(&paths.settings);
+    if o.local {
+        boot::claude_setup(FLAVOR, &paths, &settings, &exe_dir);
+    } else {
+        let _ = hooks_setup::install_for(FLAVOR, false);
+    }
+
     let core = Arc::new(
         CoreState::new(store, paths, Box::new(HubNotifier::new(hub.clone())))
             .with_settings(settings),
@@ -161,6 +206,9 @@ pub fn start(o: &Options) -> Result<Running> {
     subagents_runtime::start(host.clone());
     hmux_runtime::heat::start(host.clone());
     boot::start_session_watch(host.clone());
+    if o.local {
+        keep_awake::hold::start(host.clone());
+    }
 
     let addr: SocketAddr = ([127, 0, 0, 1], o.port).into();
     let handle = serve(host, addr, token, build).with_context(|| format!("bind {addr}"))?;
@@ -190,6 +238,8 @@ impl Running {
 mod tests {
     use super::*;
 
+    const EXE: &str = "/usr/local/bin/hmux-daemon";
+
     fn a(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
@@ -197,13 +247,14 @@ mod tests {
     #[test]
     fn args_default_and_flags() {
         assert_eq!(
-            parse_args(&[]).unwrap(),
+            parse_args(&[], Path::new(EXE)).unwrap(),
             Options {
                 port: DEFAULT_PORT,
-                data_dir: None
+                data_dir: None,
+                local: false,
             }
         );
-        let o = parse_args(&a(&["--port", "9", "--data-dir", "/x"])).unwrap();
+        let o = parse_args(&a(&["--port", "9", "--data-dir", "/x"]), Path::new(EXE)).unwrap();
         assert_eq!(o.port, 9);
         assert_eq!(o.data_dir, Some("/x".into()));
     }
@@ -215,14 +266,16 @@ mod tests {
         let o = Options {
             port: 1,
             data_dir: Some(want.clone()),
+            local: false,
         };
-        assert_eq!(data_dir(&o).unwrap(), want);
+        assert_eq!(data_dir(&o, None).unwrap(), want);
         assert!(!want.exists());
         let o = Options {
             port: 1,
             data_dir: None,
+            local: false,
         };
-        assert!(data_dir(&o).unwrap().is_absolute());
+        assert!(data_dir(&o, None).unwrap().is_absolute());
     }
 
     #[test]
@@ -237,8 +290,28 @@ mod tests {
         let o = Options {
             port: 1,
             data_dir: None,
+            local: false,
         };
-        assert_eq!(data_dir(&o).unwrap().file_name().unwrap(), want);
+        assert_eq!(data_dir(&o, None).unwrap().file_name().unwrap(), want);
+        // The shell's own HMUX_DATA_DIR is not read here.
+        assert_eq!(data_dir(&o, Some("/x".into())).unwrap(), Path::new("/x"));
+    }
+
+    #[test]
+    fn local_is_the_flag_or_the_app_bundle() {
+        let local = |args: &[&str], exe| parse_args(&a(args), Path::new(exe)).unwrap().local;
+        assert!(local(&[], "/A/hmux.app/Contents/MacOS/hmux-daemon"));
+        assert!(!local(&[], EXE));
+        assert!(local(&["--local"], EXE));
+        for exe in [
+            "",
+            "hmux-daemon",
+            "/A/hmux/Contents/MacOS/hmux-daemon",
+            "/A/hmux.app/Contents/Resources/hmux-daemon",
+            "/A/hmux.app/MacOS/hmux-daemon",
+        ] {
+            assert!(!local(&[], exe), "{exe:?}");
+        }
     }
 
     #[test]
@@ -252,9 +325,9 @@ mod tests {
 
     #[test]
     fn args_reject_unknown_and_missing() {
-        assert!(parse_args(&a(&["--nope"])).is_err());
-        assert!(parse_args(&a(&["--port"])).is_err());
-        assert!(parse_args(&a(&["--port", "x"])).is_err());
+        assert!(parse_args(&a(&["--nope"]), Path::new(EXE)).is_err());
+        assert!(parse_args(&a(&["--port"]), Path::new(EXE)).is_err());
+        assert!(parse_args(&a(&["--port", "x"]), Path::new(EXE)).is_err());
     }
 }
 

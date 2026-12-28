@@ -62,11 +62,6 @@ pub fn apply_at(
 /// Startup: when the setting is on but our statusLine is not exactly in
 /// place (the app moved or was updated, or it was removed), install it
 /// again. Off → nothing is touched. Dev → nothing, ever.
-pub fn repair_for(flavor: Flavor, backup: &Path, enabled: bool) -> anyhow::Result<bool> {
-    let (settings, bin) = real_paths();
-    repair_at(flavor, settings.as_deref(), bin.as_deref(), backup, enabled)
-}
-
 pub fn repair_at(
     flavor: Flavor,
     settings: Option<&Path>,

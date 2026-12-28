@@ -10,7 +10,6 @@ pub use hmux_runtime::{
 mod api_coverage;
 mod command_guard;
 pub mod commands;
-pub mod keep_awake;
 pub mod lifecycle;
 pub mod notify;
 #[cfg(feature = "qa")]
@@ -33,11 +32,9 @@ mod writing_tools;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hmux_core::migrate;
 use hmux_core::paths::Paths;
 use hmux_core::settings::Settings;
 use hmux_core::store::Store;
-use hmux_core::tmux::Tmux;
 use tauri::{App, AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -216,15 +213,8 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         }
         mode.note
     };
-    // Mavvy (or Agmen) -> hmux data dir, before anything creates the new one. Skipped
-    // when the data dir is overridden (tests, e2e), and always in dev.
-    let data_migration = match (
-        std::env::var_os("HMUX_DATA_DIR").filter(|d| !d.is_empty()),
-        dirs::data_dir(),
-    ) {
-        (None, Some(base)) if FLAVOR.runs_legacy_migration() => migrate::migrate_data_dir(&base),
-        _ => vec![],
-    };
+    let overridden = std::env::var_os("HMUX_DATA_DIR").is_some_and(|d| !d.is_empty());
+    let data_migration = boot::migrate_data(FLAVOR, overridden);
     let paths = Paths::from_env_for(FLAVOR)?;
     // Before anything is read or written: a second hmux must do no damage. A
     // refusal is not logged: events.log belongs to the other one.
@@ -236,18 +226,8 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     mode_note.into_iter().for_each(eventlog::log);
     window_state::restore(app.handle(), &paths.data_dir);
     updater::note_launch(app.handle(), &paths.data_dir);
-    // `hmux` for agents: link it next to the data, never fatal.
-    match std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
-    {
-        Some(dir) => {
-            if let Err(e) = cli_link::ensure(&paths.data_dir, &dir) {
-                eventlog::log(format!("hmux cli link skipped: {e}"));
-            }
-        }
-        None => eventlog::log("hmux cli link skipped: no executable dir"),
-    }
+    let exe_dir = boot::exe_dir();
+    boot::link_command(&paths, &exe_dir);
     eventlog::log(format!(
         "startup data_dir {} flavor {}",
         paths.data_dir.display(),
@@ -257,52 +237,16 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         eventlog::log(line);
     }
 
-    let socket_override = std::env::var_os("HMUX_TMUX_SOCKET");
-    let mut socket = hmux_core::paths::tmux_socket_name_for(socket_override.clone(), FLAVOR);
-    let mut tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
-    if FLAVOR.runs_legacy_migration()
-        && socket_override.is_none_or(|s| s.to_string_lossy().trim().is_empty())
-    {
-        // Carry a live Mavvy (or Agmen) tmux server over to the `hmux` socket name.
-        let dir = migrate::tmux_socket_dir(std::env::var_os("TMUX_TMPDIR"));
-        let m = migrate::migrate_tmux_socket(&dir, |p| migrate::tmux_answers(tmux.bin(), p));
-        for line in m.log {
-            eventlog::log(line);
-        }
-        if m.name != socket {
-            socket = m.name;
-            tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
-        }
-    }
-    eventlog::log(format!("tmux ok socket {socket}"));
-    // An already-running server may have inherited another terminal's
-    // identity (TERM_PROGRAM=ghostty, TERMINFO, ...) from whoever started it.
-    match tmux.scrub_global_env() {
-        Ok(removed) if !removed.is_empty() => {
-            eventlog::log(format!("tmux global env scrubbed: {}", removed.join(" ")))
-        }
-        Ok(_) => {}
-        Err(e) => eventlog::log(format!("tmux global env scrub skipped: {e:#}")),
-    }
+    let tmux = boot::open_tmux(&paths, FLAVOR, std::env::var_os("HMUX_TMUX_SOCKET"))?;
 
     let mut store = Store::load(&paths.store)?;
     let death = boot::reconcile_store(&mut store, &tmux)?;
-
-    install_hooks_step();
 
     let notifier = app_notifier(app.handle());
 
     // Missing/corrupt settings → defaults; never blocks startup.
     let settings = Settings::load(&paths.settings);
-    eventlog::log(format!("settings loaded {settings:?}"));
-    // Setting on but our statusLine missing or at an old path (app moved
-    // or updated): put it back. Dev never touches Claude Code's settings.
-    let _ =
-        statusline_setup::repair_for(FLAVOR, &paths.statusline_backup, settings.hmux_statusline);
-    // Skill opted in: keep it in place (prod only; failures are not fatal).
-    if settings.hmux_skill {
-        let _ = claude_skill_setup::apply_for(FLAVOR, true);
-    }
+    boot::claude_setup(FLAVOR, &paths, &settings, &exe_dir);
     // Native appearance + background follow the theme before the window is shown.
     window_theme::apply(app.handle(), &settings);
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
@@ -363,17 +307,13 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     subagents_runtime::start(TauriHost(app.handle().clone()));
     hmux_runtime::heat::start(TauriHost(app.handle().clone()));
     boot::start_session_watch(TauriHost(app.handle().clone()));
-    keep_awake::start(app.handle().clone());
+    hmux_runtime::keep_awake::hold::start(TauriHost(app.handle().clone()));
 
     autotest_step(app.handle());
 
     app.state::<AppState>().notifier.request_permission();
     eventlog::log("startup complete");
     Ok(())
-}
-
-fn install_hooks_step() {
-    let _ = hooks_setup::install_for(FLAVOR, false);
 }
 
 /// `HMUX_AUTOTEST_WORKSPACE=<dir>`: ensure workspace `autotest` at that dir
@@ -840,6 +780,43 @@ mod client_mode {
             "event_log",
         ] {
             assert!(!body.contains(bad), "startup_client uses {bad}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod shared_startup {
+    /// `src` from `start` to the end of that function.
+    fn body<'a>(src: &'a str, start: &str) -> &'a str {
+        let body = &src[src.find(start).unwrap_or_else(|| panic!("no {start}"))..];
+        &body[..body.find("\n}\n").unwrap()]
+    }
+
+    #[test]
+    fn app_and_server_share_the_startup_steps() {
+        let app = body(include_str!("lib.rs"), "\nfn startup(");
+        let server = body(
+            include_str!("../../crates/hmux-daemon/src/run.rs"),
+            "\npub fn start(",
+        );
+        for (name, src) in [("app", app), ("server", server)] {
+            let mut from = 0;
+            // The same steps, in the same order.
+            for step in [
+                "boot::migrate_data(",
+                "boot::claim(",
+                "boot::link_command(",
+                "boot::open_tmux(",
+                "boot::reconcile_store(",
+                "boot::claude_setup(",
+                "keep_awake::hold::start(",
+            ] {
+                let at = src[from..].find(step);
+                from += at.unwrap_or_else(|| panic!("{name}: no {step} in its place"));
+            }
+            for own in ["cli_link::", "statusline_setup::", "claude_skill_setup::"] {
+                assert!(!src.contains(own), "{name} calls {own} itself");
+            }
         }
     }
 }

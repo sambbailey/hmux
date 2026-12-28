@@ -1753,6 +1753,7 @@ name = "hmux-daemon"
 version = "0.4.20"
 dependencies = [
  "anyhow",
+ "dirs 6.0.0",
  "getrandom 0.3.4",
  "hmux-core",
  "hmux-runtime",
@@ -1785,6 +1786,8 @@ dependencies = [
  "jiff 1.0.3",
  "json5",
  "libc",
+ "objc2",
+ "objc2-foundation",
  "rusqlite",
  "serde",
  "serde_json",

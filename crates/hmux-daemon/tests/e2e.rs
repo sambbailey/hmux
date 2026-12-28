@@ -66,17 +66,27 @@ impl Env {
 
     /// `hmux-daemon serve` on this env's data dir.
     fn command(&self) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_hmux-daemon"));
+        self.command_of(env!("CARGO_BIN_EXE_hmux-daemon").as_ref())
+    }
+
+    fn command_of(&self, bin: &std::path::Path) -> Command {
+        let mut c = Command::new(bin);
         c.args(["serve", "--port", "0", "--data-dir"])
             .arg(self.data())
             .env("HOME", self.home())
-            .env("HMUX_TMUX_SOCKET", &self.socket);
+            .env("HMUX_TMUX_SOCKET", &self.socket)
+            // Either would lead out of this env's folders.
+            .env_remove("HMUX_CLAUDE_SETTINGS")
+            .env_remove("HMUX_DATA_DIR");
         c
     }
 
     fn start(&self) -> Daemon {
-        let mut child = self
-            .command()
+        self.start_as(self.command())
+    }
+
+    fn start_as(&self, mut command: Command) -> Daemon {
+        let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -373,4 +383,81 @@ fn a_second_daemon_refuses_before_touching_anything() {
     let log = std::fs::read_to_string(env.data().join("events.log")).unwrap();
     assert_eq!(log.matches("daemon startup").count(), 1, "{log}");
     c.call(2, "get_state", json!({}));
+}
+
+/// The log has every one of `lines`, in this order.
+fn assert_in_order(log: &str, lines: &[String]) {
+    let mut from = 0;
+    for line in lines {
+        let at = log[from..]
+            .find(line.as_str())
+            .unwrap_or_else(|| panic!("no {line:?} in its place:\n{log}"));
+        from += at + line.len();
+    }
+}
+
+#[test]
+fn a_local_daemon_sets_up_the_command() {
+    let env = Env::new();
+    // The binary with its sidecars, as in the app's bundle.
+    let bin_dir = env.dir.path().join("MacOS");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let bin = bin_dir.join("hmux-daemon");
+    std::fs::copy(env!("CARGO_BIN_EXE_hmux-daemon"), &bin).unwrap();
+    for sidecar in ["hmux-cli", "hmux-hook"] {
+        std::fs::write(bin_dir.join(sidecar), "").unwrap();
+    }
+    std::fs::create_dir_all(env.data()).unwrap();
+    std::fs::write(
+        env.data().join("settings.json"),
+        r#"{"hmuxStatusline":true,"hmuxSkill":true}"#,
+    )
+    .unwrap();
+    let link = env.data().join("bin/hmux");
+    let skill = env.home().join(".claude/skills/hmux-terminals/SKILL.md");
+    let log = || std::fs::read_to_string(env.data().join("events.log")).unwrap();
+
+    // As on a remote server: none of the app's work.
+    let mut d = env.start_as(env.command_of(&bin));
+    d.kill();
+    assert!(link.symlink_metadata().is_err());
+    assert!(!skill.exists());
+    for line in ["tmux ok", "settings loaded", "statusline", "terminal skill"] {
+        assert!(!log().contains(line), "{line}:\n{}", log());
+    }
+
+    std::fs::remove_file(env.data().join("events.log")).unwrap();
+    let mut local = env.command_of(&bin);
+    local.arg("--local");
+    let _d = env.start_as(local);
+    assert_eq!(std::fs::read_link(&link).unwrap(), bin_dir.join("hmux-cli"));
+    let prod = !cfg!(any(feature = "dev", feature = "qa"));
+    assert_eq!(skill.exists(), prod, "{}", log());
+    // The app's order.
+    let mut want = vec![
+        "daemon startup data_dir".to_string(),
+        format!("tmux ok socket {}", env.socket),
+        "reconcile".into(),
+    ];
+    want.extend(
+        if prod {
+            [
+                "hooks installed",
+                "settings loaded",
+                "statusline installed",
+                "terminal skill installed",
+            ]
+            .as_slice()
+        } else {
+            &[
+                "hooks not installed: dev build",
+                "settings loaded",
+                "terminal skill not changed: dev build",
+            ]
+        }
+        .iter()
+        .map(|l| l.to_string()),
+    );
+    want.push("daemon listening".into());
+    assert_in_order(&log(), &want);
 }
