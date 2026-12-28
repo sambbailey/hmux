@@ -1,7 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
 import { vi } from 'vitest';
-import { HmuxApi, type UsageDto, type UsageStatusDto } from './api.service';
+import { HmuxApi, type UsageDto, type UsageStatusDto, type UsageVerdictDto } from './api.service';
+import { forecast } from './usage';
 import { UsageMeterComponent } from './usage-meter.component';
 
 const NOW = new Date(2026, 10, 28, 20, 38).getTime();
@@ -49,6 +50,97 @@ async function setup(u: UsageDto | null = sample(), apiOver: Record<string, unkn
   };
   return { f, el, host, pill, card, settle, api };
 }
+
+/** Usage history as far as the meter reads it: the two verdicts. */
+const verdicts = (sessionVerdict: UsageVerdictDto | undefined, verdict: UsageVerdictDto = { kind: 'notEnoughData' }) => ({
+  getUsageHistory: vi.fn(async () => ({ nowMs: NOW, recording: true, recordingSinceMs: 1, thisWeek: null, lastWeek: null, verdict, sessionVerdict, fiveHourPct: null })),
+});
+const SESSION_END = NOW + 72 * MIN;
+const WEEK_END = new Date(2026, 10, 30, 9, 0).getTime();
+
+describe('UsageMeterComponent forecast', () => {
+  const row = (t: Awaited<ReturnType<typeof setup>>, key: string) => t.card()!.querySelector<HTMLElement>(`.row[data-key="${key}"]`)!;
+
+  it('on pace: a faded bar and a line in the card, the title bar as it was', async () => {
+    const t = await setup(sample(), verdicts({ kind: 'onPace', projectedPct: 77.6, resetsAtMs: SESSION_END }, { kind: 'onPace', projectedPct: 90, resetsAtMs: WEEK_END }));
+    await t.settle();
+    expect(t.pill()!.querySelector('.out')).toBeNull();
+    expect(t.pill()!.getAttribute('aria-label')).toContain('in 1h 12m, On pace for 80%');
+    t.pill()!.click();
+    await t.settle();
+    expect(row(t, 'session').querySelector('.forecast')!.textContent).toBe('On pace for 80%');
+    expect(row(t, 'session').querySelector<HTMLElement>('.bar-ahead')!.style.width).toBe('80%');
+    expect(row(t, 'session').querySelector<HTMLElement>('.bar-fill')!.style.width).toBe('26%');
+    expect(row(t, 'week').querySelector('.forecast')!.textContent).toBe('On pace for 90%');
+  });
+
+  it('running out early: the title bar says when, in place of the word Session', async () => {
+    const t = await setup(sample(), verdicts({ kind: 'hitsLimit', atMs: NOW + 30 * MIN, resetsAtMs: SESSION_END }));
+    await t.settle();
+    const session = t.pill()!.querySelector<HTMLElement>('.gauge[data-key="session"]')!;
+    expect(session.querySelector('.out')!.textContent).toBe('out ~21:15');
+    expect(session.querySelector('.label')).toBeNull();
+    // Kept on a narrow title bar, though the week is fuller.
+    expect(session.classList).toContain('top');
+    t.pill()!.click();
+    await t.settle();
+    expect(row(t, 'session').querySelector('.forecast.warn')!.textContent).toBe('Runs out ~21:15, 35m early');
+    expect(row(t, 'session').querySelector<HTMLElement>('.bar-ahead.warn')!.style.width).toBe('100%');
+    expect(row(t, 'week').querySelector('.forecast')).toBeNull();
+  });
+
+  it('a week running out stays in the card', async () => {
+    const t = await setup(sample(), verdicts(undefined, { kind: 'hitsLimit', atMs: NOW + 30 * HOUR, resetsAtMs: NOW + 57 * HOUR }));
+    await t.settle();
+    expect(t.pill()!.querySelector('.out')).toBeNull();
+    t.pill()!.click();
+    await t.settle();
+    expect(row(t, 'week').querySelector('.forecast')!.textContent).toBe('Runs out ~Mon 02:45, 1d 2h early');
+    expect(row(t, 'session').querySelector('.forecast, .bar-ahead')).toBeNull();
+  });
+
+  it('early in a window it shows the usual end, never red', async () => {
+    const t = await setup(sample(), verdicts({ kind: 'usual', projectedPct: 55.4, resetsAtMs: SESSION_END }));
+    await t.settle();
+    t.pill()!.click();
+    await t.settle();
+    expect(row(t, 'session').querySelector('.forecast')!.textContent).toBe('Usually ends around 55%');
+    expect(row(t, 'session').querySelector('.forecast.warn, .forecast.crit')).toBeNull();
+    expect(row(t, 'session').querySelector<HTMLElement>('.bar-ahead')!.style.width).toBe('55%');
+  });
+
+  it('never rounds below what is used, and says a close run-out exactly', () => {
+    const at = (min: number) => forecast({ kind: 'hitsLimit', atMs: NOW + min * MIN, resetsAtMs: SESSION_END }, NOW)!.out;
+    expect(forecast({ kind: 'onPace', projectedPct: 52.2, resetsAtMs: SESSION_END }, NOW, 52)!.pct).toBe(52);
+    expect(at(9)).toBe('20:47');
+    // 21:38 rounds to 21:45, still before the 21:50 reset; 21:49 would round past it.
+    expect(at(60)).toBe('~21:45');
+    expect(at(71)).toBe('~21:45');
+  });
+
+  it('colours a run-out by how much of the window it loses', () => {
+    const level = (earlyMin: number) =>
+      forecast({ kind: 'hitsLimit', atMs: SESSION_END - earlyMin * MIN, resetsAtMs: SESSION_END + 0 }, SESSION_END - 290 * MIN)!.level;
+    // SESSION_END is 21:50, so these run out on the quarter hour: 20, 35, 95 min early.
+    expect([level(20), level(35), level(95)]).toEqual(['ok', 'warn', 'crit']);
+    const week = (hours: number) =>
+      forecast({ kind: 'hitsLimit', atMs: WEEK_END - hours * HOUR, resetsAtMs: WEEK_END }, WEEK_END - 6 * 24 * HOUR, 0, 7 * 24 * HOUR)!.level;
+    expect([week(10), week(30), week(60)]).toEqual(['ok', 'warn', 'crit']);
+  });
+
+  it('old usage has no forecast, and a new reading asks again', async () => {
+    const api = verdicts({ kind: 'hitsLimit', atMs: NOW + 30 * MIN, resetsAtMs: SESSION_END });
+    const t = await setup(sample({ observedMs: NOW - 7 * HOUR }), api);
+    await t.settle();
+    expect(t.pill()!.querySelector('.out')).toBeNull();
+    api.getUsageHistory.mockClear();
+    t.f.componentInstance.usage.set(sample());
+    await t.settle();
+    await t.settle();
+    expect(api.getUsageHistory).toHaveBeenCalledTimes(1);
+    expect(t.pill()!.querySelector('.out')).not.toBeNull();
+  });
+});
 
 describe('UsageMeterComponent', () => {
   it('hidden when there is no usage', async () => {
@@ -198,7 +290,6 @@ describe('UsageMeterComponent', () => {
     week.dispatchEvent(new Event('pointerenter'));
     await t.settle();
     expect(t.card()!.querySelector('hmx-usage-history-peek')).not.toBeNull();
-    expect((t.api as unknown as { getUsageHistory: unknown }).getUsageHistory).toHaveBeenCalledTimes(1);
     t.f.componentInstance.history = 0;
     week.click();
     await t.settle();

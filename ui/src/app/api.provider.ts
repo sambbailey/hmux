@@ -60,7 +60,7 @@ export function createHmuxApi(win: Window, router?: RoutingTransport): HmuxApi {
   const scenario = params.get('scenario');
   const known: MockScenario[] = ['full', 'empty', 'new', 'limit', 'crowd', 'terminals'];
   const pick = known.find((k) => k === scenario) ?? 'full';
-  const usageKinds: MockUsage[] = ['normal', 'hot', 'stale', 'none'];
+  const usageKinds: MockUsage[] = ['normal', 'hot', 'fast', 'stale', 'none'];
   const usage = usageKinds.find((k) => k === params.get('usage')) ?? 'normal';
   const git = mock.MOCK_GIT_KINDS.find((k) => k === params.get('git')) ?? 'dirty-ahead';
   return new mock.MockHmuxApi(pick, params.get('still') === '1', usage, git) as unknown as HmuxApi;

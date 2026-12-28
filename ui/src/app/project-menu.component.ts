@@ -12,7 +12,7 @@ import {
 } from '@angular/core';
 import { WorkspaceDto } from './api.service';
 import { ConnState } from './transport';
-import { initials, isBusy, railState, tileColour } from './rail';
+import { initials, isBusy, isRunning, railState, tileColour } from './rail';
 import { tildePath } from './paths';
 import { ago } from './notifications.service';
 import { movable } from './workspace-order';
@@ -417,8 +417,8 @@ export class ProjectMenuComponent {
     const all = this.workspaces().map((ws, i) => {
       const { state, needsCount } = railState(ws.agents.filter((a) => isBusy(a, now)));
       const status = RANK_STATUS[state];
-      const changed = Math.max(0, ...ws.agents.filter((a) => a.status === status).map((a) => a.statusChangedMs ?? 0));
-      const alsoRunning = state === 'needs_you' || state === 'done' ? ws.agents.filter((a) => a.status === 'running').length : 0;
+      const changed = Math.max(0, ...ws.agents.filter((a) => (status === 'running' ? isRunning(a) : a.status === status)).map((a) => a.statusChangedMs ?? 0));
+      const alsoRunning = state === 'needs_you' || state === 'done' ? ws.agents.filter(isRunning).length : 0;
       return { ws, i, m: machine(ws), state, needsCount, changed, alsoRunning };
     });
     const favs = all.filter((x) => x.ws.favorite);

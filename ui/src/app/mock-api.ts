@@ -288,7 +288,9 @@ function terminalsState(): StateDto {
   const agents: AgentDto[] = [
     shell('t1', 'dev server'),
     { id: 'c1', name: 'scheduled tickets', status: 'running', statusChangedMs: Date.now() - 252_000 },
-    { ...shell('t2', 'cargo test', 'stopped'), runName: 'cargo test' },
+    { ...shell('t2', 'cargo test', 'stopped'), runName: 'cargo test', runEnd: { code: 0, tookMs: 42_000 } },
+    { ...shell('t6', 'migrate', 'stopped'), runName: 'migrate', runEnd: { code: 1, tookMs: 3_000 } },
+    { ...shell('t7', 'api'), runName: 'api' },
     shell('t3', 'zsh'),
     { id: 'c2', name: 'resize history', status: 'needs_you' },
     shell('t4', 'tauri dev'),
@@ -388,8 +390,8 @@ function initialState(scenario: MockScenario): StateDto {
   };
 }
 
-/** `?usage=` variants for the browser mock. */
-export type MockUsage = 'normal' | 'hot' | 'stale' | 'none';
+/** `?usage=` variants for the browser mock (`fast`: the session runs out early). */
+export type MockUsage = 'normal' | 'hot' | 'fast' | 'stale' | 'none';
 
 /** Sample plan usage: session resets in 1h 12m, week in 3 days at 09:00. */
 export function mockUsage(kind: MockUsage, now = Date.now()): UsageDto | null {
@@ -399,7 +401,7 @@ export function mockUsage(kind: MockUsage, now = Date.now()): UsageDto | null {
   weekReset.setHours(9, 0, 0, 0);
   const session = Math.floor((now + 72 * 60_000) / 1000);
   const week = Math.floor(weekReset.getTime() / 1000);
-  const [s, w] = kind === 'hot' ? [96, 82] : [26, 71];
+  const [s, w] = kind === 'hot' ? [96, 82] : kind === 'fast' ? [64, 22] : [26, 71];
   return {
     fiveHour: { pct: s, resetsAt: session },
     sevenDay: { pct: w, resetsAt: week },
@@ -463,6 +465,11 @@ function mockWeek(start: number, upTo: number, endPct: number, bounds: number[])
   return { startMs: start, endMs: end, points, days };
 }
 
+function mockSessionVerdict(kind: MockUsage, resetsAtMs: number, now: number): UsageHistoryDto['verdict'] {
+  if (kind === 'fast' || kind === 'hot') return { kind: 'hitsLimit', atMs: now + (kind === 'hot' ? 9 : 31) * 60_000, resetsAtMs };
+  return { kind: 'usual', projectedPct: 38, resetsAtMs };
+}
+
 /** Sample usage history per `?usage=` kind (matches `mockUsage`'s reset time). */
 export function mockUsageHistory(kind: MockUsage, bounds: number[], now = Date.now()): UsageHistoryDto {
   const u = mockUsage(kind, now);
@@ -473,7 +480,7 @@ export function mockUsageHistory(kind: MockUsage, bounds: number[], now = Date.n
   const start = resetsAtMs - 7 * DAY;
   const upTo = u.observedMs;
   const hot = kind === 'hot';
-  const endPct = hot ? 82 : 48;
+  const endPct = hot ? 82 : kind === 'fast' ? 22 : 48;
   const thisWeek = mockWeek(start, upTo, endPct, bounds);
   const lastWeek = mockWeek(start - 7 * DAY, start - 1, 88, bounds);
   const elapsed = upTo - start;
@@ -488,6 +495,7 @@ export function mockUsageHistory(kind: MockUsage, bounds: number[], now = Date.n
       projected >= 100
         ? { kind: 'hitsLimit', atMs: upTo + ((100 - endPct) / endPct) * elapsed, resetsAtMs }
         : { kind: 'onPace', projectedPct: Math.round(projected * 10) / 10, resetsAtMs },
+    sessionVerdict: mockSessionVerdict(kind, u.fiveHour!.resetsAt! * 1000, now),
     fiveHourPct: u.fiveHour?.pct ?? null,
   };
 }
@@ -1602,9 +1610,13 @@ export class MockHmuxApi implements Api {
       errors: [],
     };
   }
-  async runCommand(workspaceId: string, name: string): Promise<{ agent: AgentDto; created: boolean }> {
+  async runCommand(workspaceId: string, name: string): Promise<{ agent: AgentDto; created: boolean; restarted?: boolean }> {
     const open = this.state.workspaces.find((w) => w.id === workspaceId)?.agents.find((a) => a.runName === name);
-    if (open) return { agent: { ...open }, created: false };
+    if (open) {
+      const restarted = open.status === 'stopped';
+      if (restarted) await this.restartAgent(open.id);
+      return { agent: { ...open }, created: false, restarted };
+    }
     const agent = await this.createAgent(workspaceId, name, 'shell');
     const stored = this.state.workspaces.find((w) => w.id === workspaceId)?.agents.find((a) => a.id === agent.id);
     if (stored) stored.runName = name;
@@ -1621,6 +1633,8 @@ export class MockHmuxApi implements Api {
     return '/mock/.hmux/commands.json';
   }
   async restartAgent(agentId: string): Promise<void> {
+    const a = this.agent(agentId);
+    if (a) delete a.runEnd;
     this.setStatus(agentId, 'idle', false);
   }
   async setSystemDark(_dark: boolean): Promise<void> {}
@@ -1773,7 +1787,7 @@ export class MockHmuxApi implements Api {
       a.statusChangedMs = Date.now();
     }
     if (a && claudeActive !== undefined) a.claudeActive = claudeActive;
-    this.emit('agent-status', { agentId, status, claudeActive: a?.claudeActive ?? false });
+    this.emit('agent-status', { agentId, status, claudeActive: a?.claudeActive ?? false, runEnd: a?.runEnd });
   }
   private startTicker(): void {
     if (this.still) return;

@@ -1,12 +1,12 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { AgentDto, Heat } from './api.service';
-import { effectiveKind, limitWaitMs } from './status';
+import { commandState, effectiveKind, limitWaitMs } from './status';
 import { BRAND_ICONS } from './brand-icons';
-import { TERMINAL_ICON } from './terminal-icon';
+import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
 
 /**
  * Kind icon (the Claude logo, with a >_ badge for Claude Code; or the
- * Terminal tile) with a status dot on its corner,
+ * Terminal tile, or a bolt for a saved command) with a status dot on its corner,
  * cut out of whatever surface it sits on (`--icon-cut`, default the pane).
  *
  * Dots: running pulses white, needs-you is amber with a soft ring, done is
@@ -23,7 +23,11 @@ import { TERMINAL_ICON } from './terminal-icon';
     <span class="kind" [class.shell]="kind() === 'shell'" [class.cursor]="cursor()" [class.wide]="shownCount() > 9">
       @if (kind() === 'shell') {
         <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-          <path [attr.d]="terminalPath" fill="currentColor" fill-rule="evenodd"/>
+          @if (agent().runName) {
+            <path [attr.d]="commandPath" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>
+          } @else {
+            <path [attr.d]="terminalPath" fill="currentColor" fill-rule="evenodd"/>
+          }
         </svg>
       } @else if (cursor()) {
         <svg class="ic-cursor" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="cursorPath" fill="currentColor"/></svg>
@@ -38,7 +42,7 @@ import { TERMINAL_ICON } from './terminal-icon';
         <span class="ic-term" aria-hidden="true"><svg width="6" height="6" viewBox="0 0 6 6"><path d="M1 1.2 2.6 3 1 4.8M3.4 5h1.8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       }
       @if (dot(); as d) {
-        <span class="dot" [attr.data-dot]="d" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || connecting()"></span>
+        <span class="dot" [attr.data-dot]="d" [attr.data-cmd]="isCommand() ? '' : null" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || connecting()"></span>
       }
       @if (shownCount() > 0) {
         <span class="count" aria-hidden="true">
@@ -76,6 +80,8 @@ import { TERMINAL_ICON } from './terminal-icon';
     .ic-term svg, .ic-plan svg { display: block; }
     .dot[data-dot='running']:not(.hmx-heat) { background: var(--st-running); }
     .dot[data-dot='done'] { background: var(--st-done); }
+    /* A command still running is green; its pulse tells it from done. */
+    .dot[data-cmd][data-dot='running']:not(.hmx-heat) { background: var(--st-done); }
     .dot[data-dot='needs_you'] {
       background: var(--st-needs-you);
       box-shadow: 0 0 0 2px var(--icon-cut, var(--pane-bg)), 0 0 0 4px color-mix(in srgb, var(--st-needs-you) 22%, transparent);
@@ -99,6 +105,7 @@ import { TERMINAL_ICON } from './terminal-icon';
 export class AgentIconComponent {
   protected readonly claudePath = BRAND_ICONS.claude.path;
   protected readonly terminalPath = TERMINAL_ICON;
+  protected readonly commandPath = COMMAND_ICON;
   readonly agent = input.required<AgentDto>();
   /** The agent's pane is still connecting: the dot flashes whatever its status. */
   readonly connecting = input(false);
@@ -116,8 +123,12 @@ export class AgentIconComponent {
   /** Presented kind: a Terminal running Claude shows the Claude icon. */
   protected readonly kind = computed(() => effectiveKind(this.agent()));
 
+  protected readonly isCommand = computed(() => commandState(this.agent()) !== null);
+
   protected readonly dot = computed<string>(() => {
     const a = this.agent();
+    const c = commandState(a);
+    if (c) return c === 'failed' ? 'stopped' : c;
     if (a.status === 'stopped') return 'stopped';
     if (this.kind() === 'shell') return 'shell';
     if (limitWaitMs(a) !== null) return 'limited';

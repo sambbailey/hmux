@@ -1,5 +1,5 @@
 import type { AgentDto, Heat, SubagentDto } from './api.service';
-import { Burner, burnersOf, fold, RAIL_MAX, ROW_MAX } from './burners';
+import { Burner, burnersOf, DOTS_MAX, fold } from './burners';
 import type { SubName, SubState } from './subagent-names.service';
 
 const lead = (o: Partial<AgentDto> = {}): AgentDto => ({ id: 'l', name: 'Lead', status: 'running', kind: 'claude', ...o });
@@ -48,20 +48,19 @@ describe('burnersOf', () => {
 describe('fold', () => {
   const many = (n: number, state: (i: number) => Burner['state'] = () => 'active'): Burner[] => Array.from({ length: n }, (_, i) => ({ id: `${i}`, name: '', state: state(i) }));
 
-  it('shows all that fit', () => {
-    expect(fold(many(ROW_MAX), ROW_MAX)).toEqual({ shown: many(18), more: 0 });
-    expect(fold(many(RAIL_MAX), RAIL_MAX).more).toBe(0);
+  it('shows up to three as they are', () => {
+    expect(fold([])).toEqual({ shown: [], count: 0 });
+    expect(fold(many(DOTS_MAX))).toEqual({ shown: many(3), count: 0 });
   });
 
-  it('gives the "+N" two places', () => {
-    const f = fold(many(25), 18);
-    expect([f.shown.length, f.more]).toEqual([16, 9]);
-  });
-
-  it('never folds quiet or needs-you', () => {
-    const f = fold(many(25, (i) => (i === 24 ? 'quiet' : i === 20 ? 'needs_you' : 'slow')), 18);
-    expect(f.shown.map((b) => b.id)).toEqual([...Array.from({ length: 14 }, (_, i) => `${i}`), '20', '24']);
-    expect(f.more).toBe(9);
-    expect(fold(many(20, () => 'quiet'), 18)).toEqual({ shown: many(20, () => 'quiet'), more: 0 });
+  it('more become one, in the most urgent state, and how many', () => {
+    const state = (states: Burner['state'][]) => {
+      const f = fold(many(states.length, (i) => states[i]));
+      return [f.shown.map((b) => b.state), f.count];
+    };
+    expect(state(['active', 'quiet', 'slow', 'needs_you', 'active'])).toEqual([['needs_you'], 5]);
+    expect(state(['active', 'slow', 'quiet', 'active'])).toEqual([['quiet'], 4]);
+    expect(state(['limited', 'slow', 'slow', 'active'])).toEqual([['active'], 4]);
+    expect(state(['limited', 'limited', 'limited', 'limited'])).toEqual([['limited'], 4]);
   });
 });

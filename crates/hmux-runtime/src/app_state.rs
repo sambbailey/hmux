@@ -21,7 +21,7 @@ use hmux_core::pty::{self, PtySession};
 use hmux_core::settings::Settings;
 use hmux_core::status::{on_viewed, Status};
 use hmux_core::store::{
-    validate_workspace_name, AgentKind, CommandRun, Group, Store, MAX_AGENT_NAME,
+    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, Store, MAX_WORKSPACE_NAME,
 };
 use hmux_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
 use hmux_core::usage::{self, Usage};
@@ -302,9 +302,15 @@ impl CoreState {
         let Some(h) = self.history.get().filter(|_| self.settings().usage_meter) else {
             return UsageHistoryDto::empty(now_ms, false);
         };
-        let from = now_ms.saturating_sub(15 * 86_400_000);
+        let from = now_ms.saturating_sub(crate::usage_history::RETENTION_MS);
         match h.read(from, now_ms.saturating_add(86_400_000)) {
-            Ok((samples, first)) => build(&samples, first, day_bounds_ms, now_ms),
+            Ok((samples, first)) => {
+                let mut view = build(&samples, first, day_bounds_ms, now_ms);
+                if let Some(u) = self.usage() {
+                    view.drop_stale_session(u.observed_ms, now_ms);
+                }
+                view
+            }
             Err(e) => {
                 eventlog::log(format!("usage history read failed: {e:#}"));
                 UsageHistoryDto::empty(now_ms, false)
@@ -603,6 +609,33 @@ impl CoreState {
         Ok(name)
     }
 
+    /// Name a tab after its Claude session's title, unless its name is the
+    /// owner's. Returns the new name when it changed: the caller announces it.
+    pub fn auto_name_agent(&self, agent_id: &str, title: &str) -> Option<String> {
+        self.change_auto_name(agent_id, |s, id| s.auto_name_agent(id, title))
+    }
+
+    /// `/clear`: an auto-named tab gets its default name back. Returns it when
+    /// the name changed: the caller announces it.
+    pub fn reset_auto_name(&self, agent_id: &str) -> Option<String> {
+        self.change_auto_name(agent_id, Store::reset_auto_name)
+    }
+
+    fn change_auto_name(
+        &self,
+        agent_id: &str,
+        change: impl FnOnce(&mut Store, &AgentId) -> Option<String>,
+    ) -> Option<String> {
+        let mut store = lock(&self.store);
+        let name = change(&mut store, &AgentId(agent_id.to_string()))?;
+        if let Err(e) = store.save() {
+            eventlog::log(format!("store save failed: {e:#}"));
+        }
+        // Never the name itself: it can quote the owner's message.
+        eventlog::log(format!("agent auto-named {agent_id}"));
+        Some(name)
+    }
+
     /// Set `agent` as its workspace's last agent; saves only on change.
     fn record_last_agent(&self, agent: &AgentId) {
         let mut store = lock(&self.store);
@@ -663,7 +696,7 @@ impl CoreState {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| canon.to_string_lossy().into_owned());
-            base.chars().take(MAX_AGENT_NAME).collect()
+            base.chars().take(MAX_WORKSPACE_NAME).collect()
         } else {
             validate_workspace_name(name)?
         };
@@ -1310,6 +1343,11 @@ impl AppState {
         a.status = Status::Idle;
         a.status_changed_ms = now_ms();
         a.claude_active = false;
+        if let Some(r) = &mut a.run {
+            r.started_ms = now_ms();
+            r.ended = None;
+            self.hide_dead_line(&spec.name);
+        }
         store.save()?;
         drop(store);
         sink.agent_status(agent_id, Status::Idle, false);
@@ -1359,10 +1397,57 @@ impl AppState {
                 line: cmd.line,
                 cwd,
                 env: cmd.env,
+                started_ms: now_ms(),
+                ended: None,
             });
+            self.hide_dead_line(&a.session);
         }
         store.save()?;
         Ok((id, true))
+    }
+
+    /// The pane of a finished command says how it ended below the terminal, so
+    /// tmux's own line is left out. Cosmetic: a failure is only logged.
+    fn hide_dead_line(&self, session: &str) {
+        if let Err(e) = self.tmux.hide_dead_line(session) {
+            eventlog::log(format!("remain-on-exit-format for {session}: {e:#}"));
+        }
+    }
+
+    /// Whether the tab's command has finished (or was stopped), so that running
+    /// it again starts it rather than going to its tab. Then takes over the
+    /// command as it now stands in the project's file, for the restart.
+    pub fn refresh_ended_command(&self, id: &AgentId) -> anyhow::Result<bool> {
+        let (name, root) = {
+            let store = lock(&self.store);
+            let Some(a) = store.agent(id).filter(|a| a.status == Status::Stopped) else {
+                return Ok(false);
+            };
+            let (Some(r), Some(w)) = (&a.run, store.workspace(&a.workspace_id)) else {
+                return Ok(false);
+            };
+            (r.name.clone(), w.path.clone())
+        };
+        let cmd = crate::project_commands::find(&root, &name)
+            .ok_or_else(|| anyhow!("no command {name}"))?;
+        let cwd = match &cmd.cwd {
+            Some(c) => crate::term_ops::project_cwd(&root, c).map_err(|(_, m)| anyhow!(m))?,
+            None => root,
+        };
+        let mut store = lock(&self.store);
+        if let Some(r) = store.agent_mut(id).and_then(|a| a.run.as_mut()) {
+            r.line = cmd.line;
+            r.cwd = cwd;
+            r.env = cmd.env;
+        }
+        Ok(true)
+    }
+
+    /// Record how each saved command that is no longer running ended. Called
+    /// before its tab is marked Stopped; the store stays locked so a restart
+    /// cannot swap the session in between.
+    pub fn note_run_ends(&self, live: &[String]) {
+        note_run_ends(&mut lock(&self.store), &self.tmux, live);
     }
 
     /// Open a Terminal tab named "Claude login" running `claude`, for a
@@ -1524,6 +1609,30 @@ pub fn shell_display_name(shell: &str) -> String {
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "shell".into())
+}
+
+/// See [`AppState::note_run_ends`]. Not saved: the caller marks the tabs Stopped
+/// and saves then.
+pub fn note_run_ends(store: &mut Store, tmux: &Tmux, live: &[String]) {
+    for a in store.workspaces.iter_mut().flat_map(|w| &mut w.agents) {
+        if a.status == Status::Stopped || live.contains(&a.session) {
+            continue;
+        }
+        let Some(r) = a.run.as_mut().filter(|r| r.ended.is_none()) else {
+            continue;
+        };
+        match tmux.exit_status(&a.session) {
+            Ok(Some((code, at))) => {
+                r.ended = Some(RunEnd {
+                    code,
+                    took_ms: (at * 1000).saturating_sub(r.started_ms),
+                });
+                eventlog::log(format!("command {} in {} ended: {code}", r.name, a.id));
+            }
+            Ok(None) => {}
+            Err(e) => eventlog::log(format!("exit status of {}: {e:#}", a.id)),
+        }
+    }
 }
 
 /// `$SHELL`, else `/bin/zsh`. Tests always get `/bin/sh`: the developer's
@@ -2347,7 +2456,7 @@ mod tests {
             assert!(f.state.rename_agent(&a.0, " ", &mut sink).is_err());
             assert!(f
                 .state
-                .rename_agent(&a.0, &"x".repeat(41), &mut sink)
+                .rename_agent(&a.0, &"x".repeat(81), &mut sink)
                 .is_err());
             assert_eq!(sink.0.len(), 1, "invalid names emit nothing");
             assert_eq!(reload(&f).agent(&a).unwrap().name, "builder");
@@ -2473,6 +2582,41 @@ mod tests {
             assert_eq!(lines[3], "bar");
             let line = reload(&f).agent(&id).unwrap().run.clone().unwrap().line;
             assert!(crate::term_ops::run_argv(&line).ends_with(std::slice::from_ref(&line)));
+        }
+
+        #[test]
+        fn finished_command_ends_without_a_shell_and_keeps_its_exit_code() {
+            let f = fx();
+            write_commands(&f, r#"[{"name":"bad","command":"echo out; exit 3"}]"#);
+            let (id, _) = f.state.run_project_command(&f.ws, "bad").unwrap();
+            let session = lock(&f.state.store).agent(&id).unwrap().session.clone();
+            wait_for(|| f.state.tmux.exit_status(&session).unwrap().is_some());
+            let live = f.state.tmux.live_sessions().unwrap();
+            assert!(!live.contains(&session), "no shell follows the command");
+            assert!(f
+                .state
+                .tmux
+                .capture_pane(&session, 50)
+                .unwrap()
+                .contains("out"));
+
+            let mut sink = RecSink::default();
+            f.state.note_run_ends(&live);
+            f.state.reconcile_live(&live, now_ms(), &mut sink);
+            assert_eq!(sink.0, vec![Ev::Status(id.0.clone(), Status::Stopped)]);
+            let run = reload(&f).agent(&id).unwrap().run.clone().unwrap();
+            assert_eq!(run.ended.unwrap().code, 3);
+
+            // Running it again takes the edited command and forgets the old end.
+            write_commands(&f, r#"[{"name":"bad","command":"sleep 30"}]"#);
+            assert!(f.state.refresh_ended_command(&id).unwrap());
+            f.state
+                .restart_agent(&id.0, |_, _| vec![], &mut sink)
+                .unwrap();
+            let run = reload(&f).agent(&id).unwrap().run.clone().unwrap();
+            assert_eq!((run.line.as_str(), run.ended), ("sleep 30", None));
+            assert!(f.state.tmux.live_sessions().unwrap().contains(&session));
+            assert!(!f.state.refresh_ended_command(&id).unwrap(), "still runs");
         }
 
         #[test]

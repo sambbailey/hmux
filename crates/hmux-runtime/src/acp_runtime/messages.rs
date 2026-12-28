@@ -35,6 +35,10 @@ impl AcpRuntime {
                             self.0.sink.commands_changed(agent_id, &tab.commands);
                         } else if u["sessionUpdate"] == "config_option_update" {
                             self.apply_config(agent_id, tab, &u["configOptions"]);
+                        } else if u["sessionUpdate"] == "session_info_update" {
+                            if let Some(title) = u["title"].as_str() {
+                                self.title_changed(agent_id, tab, title);
+                            }
                         } else if u["sessionUpdate"] == "usage_update" {
                             // The adapter guesses 1M until Claude reports a window, and
                             // may report the model's maximum rather than the plan's: the
@@ -335,6 +339,8 @@ impl AcpRuntime {
                     c.steering = steering;
                     c.prompt_queueing = queueing;
                 }
+                // A new session, or the stored one with the title it has.
+                tab.cleared = None;
                 let force_new = std::mem::take(&mut tab.force_new);
                 match self.session_id(agent_id).filter(|_| load && !force_new) {
                     Some(sid) => {
@@ -399,6 +405,7 @@ impl AcpRuntime {
                     subagents::TurnEnd::Done
                 };
                 self.finish_turn(agent_id, tab, end);
+                self.name_after_clear(agent_id, tab);
                 self.set_state(agent_id, tab, AcpTabState::Ready);
                 self.flush_held_picks(agent_id, tab);
                 if tab.parent.is_none() {

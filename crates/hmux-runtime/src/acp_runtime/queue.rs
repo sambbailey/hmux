@@ -299,6 +299,9 @@ impl AcpRuntime {
             return self.announce_queue(agent_id, tab);
         };
         let id = conn.next_id + 1;
+        if titles::is_clear(&q.text) {
+            tab.clear_sent = Some(std::time::SystemTime::now());
+        }
         let params = json!({"sessionId": sid, "prompt": prompt_content(&q.text, &q.files)});
         if !Self::request(conn, "session/prompt", Pending::Queued(id), params) {
             conn.pending.remove(&id);
@@ -332,6 +335,9 @@ impl AcpRuntime {
         };
         if let Some(conn) = tab.conn.as_mut() {
             conn.pending.insert(id, Pending::Prompt);
+        }
+        if titles::is_clear(&q.text) {
+            self.conversation_cleared(agent_id, tab);
         }
         let at = tab.conv.len();
         tab.conv.push_prompt(&shown_prompt(&q.text, &q.files));
@@ -458,6 +464,10 @@ impl AcpRuntime {
         };
         if tab.conn.is_none() {
             return;
+        }
+        if titles::is_clear(&text) {
+            tab.clear_sent = Some(std::time::SystemTime::now());
+            self.conversation_cleared(agent_id, tab);
         }
         tab.turn_origin = Some(tab.next_origin.take().unwrap_or_default());
         self.new_turn_for_sub(agent_id, tab);

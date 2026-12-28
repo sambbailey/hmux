@@ -12,7 +12,8 @@ use anyhow::Result;
 use hmux_core::usage::Usage;
 
 use crate::eventlog;
-use db::{HistoryDb, RETENTION_MS};
+use db::HistoryDb;
+pub(crate) use db::RETENTION_MS;
 use recorder::{Recorder, Sample};
 
 const PRUNE_EVERY_MS: u64 = 86_400_000;

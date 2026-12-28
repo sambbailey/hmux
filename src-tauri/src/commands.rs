@@ -1604,6 +1604,7 @@ mod tests {
             id: hmux_core::ids::AgentId("a1".into()),
             workspace_id: hmux_core::ids::WorkspaceId("w1".into()),
             name: "x".into(),
+            default_name: None,
             kind: AgentKind::Claude,
             session: "hmx-w1-a1".into(),
             claude_session_id: None,
@@ -1769,6 +1770,7 @@ mod tests {
             id: hmux_core::ids::AgentId("a1".into()),
             workspace_id: hmux_core::ids::WorkspaceId("w1".into()),
             name: "x".into(),
+            default_name: None,
             kind: AgentKind::Claude,
             session: "hmx-w1-a1".into(),
             claude_session_id: None,
@@ -1806,6 +1808,7 @@ mod tests {
             id: hmux_core::ids::AgentId("a1".into()),
             workspace_id: hmux_core::ids::WorkspaceId("w1".into()),
             name: "dev".into(),
+            default_name: None,
             kind: AgentKind::Shell,
             session: "hmx-w1-a1".into(),
             claude_session_id: None,
@@ -1839,6 +1842,7 @@ mod tests {
             id: hmux_core::ids::AgentId("a1".into()),
             workspace_id: hmux_core::ids::WorkspaceId("w1".into()),
             name: "zsh".into(),
+            default_name: None,
             kind: AgentKind::Shell,
             session: "hmx-w1-a1".into(),
             claude_session_id: None,
@@ -1870,6 +1874,7 @@ mod tests {
             agent_id: "a1".into(),
             status: Status::Idle,
             claude_active: false,
+            run_end: None,
         })
         .unwrap();
         assert_eq!(

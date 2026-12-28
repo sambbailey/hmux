@@ -1,4 +1,4 @@
-import type { UsageDto, UsageStatusDto, UsageWindowDto } from './api.service';
+import type { UsageDto, UsageStatusDto, UsageVerdictDto, UsageWindowDto } from './api.service';
 
 /** Amber at/above this percentage. */
 export const WARN_PCT = 70;
@@ -8,6 +8,8 @@ export const CRIT_PCT = 90;
 export const STALE_MS = 6 * 60 * 60 * 1000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+export const SESSION_WINDOW_MS = 5 * 60 * 60 * 1000;
+export const WEEK_WINDOW_MS = 7 * DAY_MS;
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export type UsageLevel = 'ok' | 'warn' | 'crit';
@@ -74,6 +76,72 @@ export function resetLine(w: UsageWindowDto, nowMs: number): string {
   const at = w.resetsAt * 1000;
   const when = formatWhen(at, nowMs);
   return at - nowMs < DAY_MS ? `resets ${when} · in ${formatCountdown(at - nowMs)}` : `resets ${when}`;
+}
+
+/** Where a window ends up at the current pace. */
+export interface Forecast {
+  /** Percent at the reset (100 when it runs out), for the faded part of the bar. */
+  pct: number;
+  /** "On pace for 78%", "Usually ends around 55%", "Runs out at 21:36, 1h 14m early" or "Limit reached". */
+  text: string;
+  /** It runs out before the reset: when ("21:36"), for the title bar. */
+  out: string | null;
+  level: UsageLevel;
+}
+
+/** "3m", "1h 14m", "2d 3h". */
+function formatEarly(ms: number): string {
+  if (ms < DAY_MS) return formatCountdown(ms);
+  const hours = Math.floor(ms / 3_600_000);
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+// Forecasts are shown coarsely, so each new reading does not move them.
+const PCT_STEP = 5;
+const TIME_STEP_MS = 15 * 60_000;
+/** Losing this share of the window to a run-out is amber, more than the second red. */
+const WARN_EARLY = 0.1;
+const CRIT_EARLY = 0.3;
+/** A run-out this close is shown to the minute. */
+const EXACT_WITHIN_MS = 30 * 60_000;
+
+/** To the nearest step, never below what is already used. */
+function roundPct(pct: number, used: number): number {
+  return Math.max(used, Math.round(pct / PCT_STEP) * PCT_STEP);
+}
+
+/** To the nearest quarter hour, but still before the reset. */
+function roundTime(atMs: number, resetsAtMs: number): number {
+  const near = Math.round(atMs / TIME_STEP_MS) * TIME_STEP_MS;
+  return near < resetsAtMs ? near : near - TIME_STEP_MS;
+}
+
+/** The forecast to show for a window, or null: too early, too old, or already reset. */
+export function forecast(
+  v: UsageVerdictDto | null | undefined,
+  nowMs: number,
+  used = 0,
+  windowMs = SESSION_WINDOW_MS,
+): Forecast | null {
+  if (!v || v.kind === 'notEnoughData' || v.resetsAtMs <= nowMs) return null;
+  if (v.kind === 'reached') return { pct: 100, text: 'Limit reached', out: null, level: 'crit' };
+  if (v.kind === 'onPace') {
+    const pct = roundPct(v.projectedPct, used);
+    return { pct, text: `On pace for ${pct}%`, out: null, level: 'ok' };
+  }
+  if (v.kind === 'usual') {
+    const pct = roundPct(v.projectedPct, used);
+    return { pct, text: `Usually ends around ${pct}%`, out: null, level: 'ok' };
+  }
+  if (v.atMs <= nowMs) return null;
+  const exact = v.atMs - nowMs < EXACT_WITHIN_MS;
+  const shown = exact ? v.atMs : roundTime(v.atMs, v.resetsAtMs);
+  const when = (exact ? '' : '~') + formatWhen(shown, nowMs);
+  const at = exact ? `at ${when}` : when;
+  const early = v.resetsAtMs - shown;
+  const share = early / windowMs;
+  const level = share > CRIT_EARLY ? 'crit' : share >= WARN_EARLY ? 'warn' : 'ok';
+  return { pct: 100, text: `Runs out ${at}, ${formatEarly(early)} early`, out: when, level };
 }
 
 export function isStale(u: UsageDto, nowMs: number): boolean {

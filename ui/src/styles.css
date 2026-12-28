@@ -1080,17 +1080,16 @@ nav.agent-side .tabs { flex-direction: column; align-items: stretch; height: aut
 nav.agent-side .scroll-ind, nav.agent-side .tlist-wrap { display: none; }
 nav.agent-side .tab { max-width: none; min-height: 32px; --icon-cut: var(--sidebar-bg); }
 nav.agent-side .tab .tab-btn { flex: 1 1 auto; }
-/* A lead's burners: a second line under its name. */
-nav.agent-side .tab.with-burners { flex-wrap: wrap; row-gap: 5px; padding-top: 6px; padding-bottom: 8px; }
-nav.agent-side .tab.with-burners .tab-btn { flex: 1 1 60px; height: auto; }
-nav.agent-side .tab hmx-burner-row { flex: 0 0 calc(100% - 2px); margin: 0 -20px 0 22px; }
-nav.agent-side.rail .tab.with-burners { flex-direction: column; flex-wrap: nowrap; row-gap: 7px; padding: 10px 0 7px; }
-nav.agent-side.rail .tab hmx-burner-row { flex: none; margin: 0; }
+/* A lead's burners: before its timer; on the rail, centred under its icon. */
+nav.agent-side:not(.rail) .tab > :is(.meta, .restart, .close) { order: 1; }
+nav.agent-side.rail .tab.with-burners { flex-direction: column; row-gap: 7px; padding: 9px 0; box-sizing: border-box; }
 nav.agent-side .tab[data-status='needs_you']:not(.selected) { --icon-cut: var(--needs-you-bg); background: var(--needs-you-bg); }
 nav.agent-side .close, nav.agent-side .restart { top: 7px; }
 nav.agent-side .grp.tray, nav.agent-side .cluster { flex-direction: column; align-items: stretch; padding: 3px; }
-nav.agent-side .cluster { padding-top: 6px; }
-nav.agent-side .cluster-glyph { margin: 0 0 4px 9px; }
+/* The sidebar's split group is the box alone; the split's drawing is for the title bar. */
+nav.agent-side .cluster-glyph { display: none; }
+/* Rows as tall as the tabs outside the box, icons in line with theirs. */
+nav.agent-side:not(.rail) .cluster .tab:not(.mate) { min-height: 32px; padding-left: 9px; }
 nav.agent-side .cluster .grp + .grp > .tab::before { display: none; }
 nav.agent-side .tray-toggle { position: absolute; right: 30px; margin-top: 5px; }
 nav.agent-side .grp.tray { position: relative; }
@@ -1134,7 +1133,7 @@ nav.agent-side.rail .tab .tab-btn { position: absolute; inset: 0; height: auto; 
 nav.agent-side.rail .tab hmx-burner-row { position: relative; }
 nav.agent-side.rail .elapsed, nav.agent-side.rail .sub-badge,
 nav.agent-side.rail .restart, nav.agent-side.rail .tab.mate, nav.agent-side.rail .chip, nav.agent-side.rail .chip-more-wrap,
-nav.agent-side.rail .tray-toggle, nav.agent-side.rail .cluster-glyph { display: none; }
+nav.agent-side.rail .tray-toggle { display: none; }
 nav.agent-side.rail .pill { position: absolute; top: 2px; right: 1px; min-width: 14px; padding: 0 3px; font-size: 9px; line-height: 14px; }
 nav.agent-side.rail .check { position: absolute; right: 3px; bottom: 3px; }
 /* Remove on the rail: a small round × in the icon's corner on hover (it stands in for the ! badge). */
@@ -1389,3 +1388,10 @@ hmx-chat-pane button.f-status:focus-visible { outline: 2px solid var(--accent); 
   box-shadow: 0 0 0 2px var(--pane-bg);
   font-size: 10.5px; line-height: 16px; font-weight: 600; text-align: center; pointer-events: none;
 }
+
+/* Find (⌘F) in a chat: the terminal's matches look the same (terminal-find.ts). The
+   current match is inverted, the others get a wash. */
+::highlight(hmx-find) { background-color: color-mix(in srgb, var(--text) 22%, transparent); }
+::highlight(hmx-find-on) { background-color: var(--text); color: var(--pane-bg); }
+/* A web view without the Highlight API: the block with the current match. */
+.hmx-find-block { background: color-mix(in srgb, var(--text) 22%, transparent); }

@@ -35,7 +35,7 @@ import { GroupViewComponent } from './group-view.component';
 import { GroupGlyphComponent } from './group-glyph.component';
 import { groupOf, leaves, neighbour, removeFromGroups, setRatio } from './group-layout';
 import { DragTarget, TabDrag } from './tab-drag';
-import { agentStatusLabel, claudeLike, limitWaitMs, statusLabel } from './status';
+import { claudeLike, commandState, limitWaitMs, statusLabel, tabStatusLabel } from './status';
 import { formatWhen } from './usage';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
@@ -85,8 +85,9 @@ import { paletteEntries, type PaletteActions } from './palette-entries';
 import { AddCommandComponent } from './add-command.component';
 import { dropRect, groupsAfterDrop, isTerminalItem, stripItems, type StripItem } from './strip';
 
-/** Matches the backend limit (hmux-core `MAX_AGENT_NAME`). */
-const MAX_NAME = 40;
+/** Match the backend limits (hmux-core `MAX_AGENT_NAME`, `MAX_WORKSPACE_NAME`). */
+const MAX_NAME = 80;
+const MAX_WS_NAME = 40;
 
 /** macOS gets an overlay title bar (see tauri.conf.json): the tabs clear its traffic lights. */
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent);
@@ -100,11 +101,11 @@ export { tildePath } from './paths';
 /** Typing in a real text field (inline rename) owns the keyboard; xterm's helper textarea does not. */
 /**
  * A form field that owns ⌘-digit etc. Not xterm's hidden textarea or a Claude
- * tab's message box (`data-app-shortcuts`): those always have focus in their
+ * tab's message box or find field (`data-app-shortcuts`): those always have focus in their
  * tab, so tab and workspace shortcuts must still work there.
  */
 function typingInField(el: Element | null): boolean {
-  if (el instanceof HTMLInputElement) return true;
+  if (el instanceof HTMLInputElement) return !('appShortcuts' in el.dataset);
   return el instanceof HTMLTextAreaElement && !el.classList.contains('xterm-helper-textarea') && !('appShortcuts' in el.dataset);
 }
 
@@ -157,8 +158,14 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly menu = inject(AgentMenuService);
   private readonly wsMenu = inject(WorkspaceMenuService);
   readonly maxName = MAX_NAME;
+  readonly maxWsName = MAX_WS_NAME;
   /** Agent whose name is being edited inline. */
   readonly editingId = signal<string | null>(null);
+  /** Its name when editing began: a title arriving meanwhile must not replace what is typed. */
+  protected readonly editingName = computed(() => {
+    const id = this.editingId();
+    return untracked(() => this.store.agentById(id)?.name ?? '');
+  });
   /** Workspace whose name is being edited inline (pane header). */
   readonly editingWsId = signal<string | null>(null);
   /** Bumped per agent on restart so its pane remounts and re-attaches. */
@@ -256,6 +263,10 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The board, Settings or a full view covers the tabs. */
   private readonly covered = computed(
     () => this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null,
+  );
+  /** Another screen lies over the agents' panes. */
+  protected readonly paneCovered = computed(
+    () => this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null || !!this.paneDiffShown() || !!this.paneCommitShown(),
   );
   /** ⌘K command palette, also a modal over the pane. */
   readonly paletteOpen = signal(false);
@@ -404,6 +415,7 @@ export class AppComponent implements OnInit, OnDestroy {
         now: this.now(),
         status: (a) => this.paletteStatus(a),
         reason: (a) => this.needsReason(a),
+        plainSub: (a) => this.landingOf(a.id) !== a.id,
         pickers: this.pickerEntries(),
         board: this.boardAvailable(),
         files: this.filesAvailable(),
@@ -634,7 +646,7 @@ export class AppComponent implements OnInit, OnDestroy {
     window.addEventListener('keydown', this.onKeydown, true);
     void this.remotes.init();
     const subs = await Promise.all([
-      this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive)),
+      this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive, e.runEnd)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
       this.api.onPaneRestarted((e) => this.remountPane(e.agentId)),
       this.api.onAgentToast((e) => this.onAgentToast(e)),
@@ -845,14 +857,14 @@ export class AppComponent implements OnInit, OnDestroy {
     return claudeLike(agent);
   }
 
-  /** Shells have no needs-you/done states: they show a dot only when stopped. */
-  showDot(agent: AgentDto): boolean {
-    return this.isClaude(agent) || agent.status === 'stopped';
+  /** Status in words: Claude agents their status, command tabs how the command stands, shells "Terminal" (or Stopped). */
+  statusText(agent: AgentDto): string {
+    return tabStatusLabel(agent);
   }
 
-  /** Status in words: Claude agents their status, shells "Terminal" (or Stopped). */
-  statusText(agent: AgentDto): string {
-    return this.showDot(agent) ? agentStatusLabel(agent) : 'Terminal';
+  /** A command tab whose command has ended: its ⟳ stays in view. */
+  protected commandEnded(a: AgentDto): boolean {
+    return !!a.runName && a.status === 'stopped';
   }
 
   /** When the usage limit a waiting tab waits for lifts ("16:10"), or null. */
@@ -929,14 +941,17 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** ⌘K Commands row: run it in a Terminal tab named after it, or go to its open tab. */
+  /** ⌘K Commands row: run it in a Terminal tab named after it, or go to its open tab (a finished one runs again there). */
   async runCommand(name: string): Promise<void> {
     const ws = this.workspace();
     if (!ws) return;
     try {
       const r = await this.api.runCommand(ws.id, name);
       if (r.created) this.addAndSelect(ws.id, r.agent);
-      else this.focusAgent(r.agent.id);
+      else {
+        if (r.restarted) this.remountPane(r.agent.id);
+        this.focusAgent(r.agent.id);
+      }
     } catch (e) {
       this.error.set(`Could not run ${name}: ${errText(e)}`);
     }
@@ -1030,7 +1045,7 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     const a = this.shownTabs(this.workspace()?.agents ?? []).find((t) => t.id === h.id);
     if (!a) return null;
-    return { tab: h.tab, name: a.name, state: this.statusText(a), stopped: a.status === 'stopped', hint: this.tabHints(a).join(' · ') };
+    return { tab: h.tab, name: a.name, state: this.statusText(a), stopped: a.status === 'stopped' && commandState(a) !== 'done', hint: this.tabHints(a).join(' · ') };
   });
 
   /** Tab ×: same as the menu's Remove (confirm first). */
@@ -1167,7 +1182,7 @@ export class AppComponent implements OnInit, OnDestroy {
     return [...this.matesOf(agents, lead).filter((s) => open.has(s.id)), ...reviewsOf(agents, lead.id)];
   }
 
-  /** The dots under this tab's name in the sidebar: its working subagents. */
+  /** This tab's dots in the sidebar: its working subagents. */
   protected burners(a: AgentDto): Burner[] {
     return this.sideTabs() ? this.workingSubs(a) : [];
   }
@@ -2046,8 +2061,9 @@ export class AppComponent implements OnInit, OnDestroy {
   async commitRename(agent: AgentDto, value: string): Promise<void> {
     // Enter then blur (or Esc then blur) must act only once.
     if (this.editingId() !== agent.id) return;
+    const before = this.editingName();
     this.editingId.set(null);
-    if (!value.trim() || value.trim() === agent.name) return;
+    if (!value.trim() || value.trim() === before) return;
     await this.run('rename', async () => {
       const a = await this.api.renameAgent(agent.id, value);
       this.store.patchAgent(agent.id, { name: a.name });
@@ -2133,6 +2149,13 @@ export class AppComponent implements OnInit, OnDestroy {
     if (s.kind === 'sidebar') {
       e.preventDefault();
       if (this.sideTabs()) this.toggleSideRail();
+      return;
+    }
+    if (s.kind === 'find') {
+      // Under another screen there is no pane to search; Files' editor has its own ⌘F.
+      if (this.paneCovered() || this.paletteOpen()) return;
+      e.preventDefault();
+      (this.groupRef() ?? this.paneRef())?.openFind();
       return;
     }
     if (s.kind === 'files') {

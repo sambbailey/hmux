@@ -47,6 +47,8 @@ describe('matchShortcut', () => {
     [k('KeyB', { metaKey: true, shiftKey: true }), null],
     [k('KeyB', { metaKey: true, altKey: true }), null],
     [k('KeyK', { metaKey: true }), { kind: 'palette' }],
+    [k('KeyF', { metaKey: true }), { kind: 'find' }],
+    [k('KeyF', { metaKey: true, ctrlKey: true }), null],
     [k('KeyK'), null],
     [k('KeyK', { metaKey: true, shiftKey: true }), null],
     [k('KeyK', { metaKey: true, altKey: true }), null],

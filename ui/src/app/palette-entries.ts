@@ -1,7 +1,7 @@
 import { AgentDto, CommandsDto, NewAgentKind, WorkspaceDto } from './api.service';
 import { PaletteEntry } from './command-palette.component';
 import { tildePath } from './paths';
-import { initials, isBusy, tileColour } from './rail';
+import { initials, isBusy, isRunning, tileColour } from './rail';
 
 /** What the palette lists, as the window has it now. */
 export interface PaletteState {
@@ -14,6 +14,8 @@ export interface PaletteState {
   status: (a: AgentDto) => string;
   /** Why a needs-you agent is waiting ("Needs permission: Bash"), when known. */
   reason?: (a: AgentDto) => string | null;
+  /** A subagent with no tab of its own (not a teammate): reached through its lead. */
+  plainSub?: (a: AgentDto) => boolean;
   /** The selected Claude tab's picker rows (Model…, Effort…, Mode…); none for other tabs. */
   pickers: PaletteEntry[];
   board: boolean;
@@ -54,8 +56,9 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
   const cur = s.current;
   const list = s.workspaces;
   const ordered = [...list.filter((w) => w.id === cur?.id), ...list.filter((w) => w.id !== cur?.id)];
-  // A ticket's planning chat is reached through its ticket, not as an agent.
-  const all = ordered.flatMap((w) => w.agents.filter((a) => !a.planOf).map((a) => ({ w, a })));
+  // A ticket's planning chat is reached through its ticket, and a plain subagent through its lead, unless it waits on you.
+  const listed = (a: AgentDto) => !a.planOf && (!s.plainSub?.(a) || a.status === 'needs_you');
+  const all = ordered.flatMap((w) => w.agents.filter(listed).map((a) => ({ w, a })));
   const row = ({ w, a }: { w: WorkspaceDto; a: AgentDto }, group: 'Active' | 'Agents'): PaletteEntry => {
     const why = a.status === 'needs_you' ? s.reason?.(a) : null;
     return {
@@ -70,11 +73,12 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     };
   };
   const now = s.now ?? Date.now();
-  const isActive = (a: AgentDto) => a.status in ACTIVE_RANK && isBusy(a, now);
+  const activeAs = (a: AgentDto) => (isRunning(a) ? 'running' : a.status);
+  const isActive = (a: AgentDto) => activeAs(a) in ACTIVE_RANK && isBusy(a, now);
   // Every project's tabs that need you, just finished or are running; newest change first within each.
   const active: PaletteEntry[] = all
     .filter(({ a }) => isActive(a))
-    .sort((x, y) => ACTIVE_RANK[x.a.status] - ACTIVE_RANK[y.a.status] || (y.a.statusChangedMs ?? 0) - (x.a.statusChangedMs ?? 0))
+    .sort((x, y) => ACTIVE_RANK[activeAs(x.a)] - ACTIVE_RANK[activeAs(y.a)] || (y.a.statusChangedMs ?? 0) - (x.a.statusChangedMs ?? 0))
     .map((r) => row(r, 'Active'));
   const agents: PaletteEntry[] = all.filter(({ a }) => !isActive(a)).map((r) => row(r, 'Agents'));
   const projects: PaletteEntry[] = list.map((w, i) => ({
@@ -94,7 +98,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
           label: c.name,
           detail: c.line,
           hint: c.source,
-          icon: 'terminal' as const,
+          icon: 'command' as const,
           run: () => run.runCommand(c.name),
         })),
         // A file that fails to parse shows as a row; running it does nothing.

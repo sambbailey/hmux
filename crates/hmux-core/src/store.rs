@@ -147,6 +147,11 @@ pub struct Agent {
     pub id: AgentId,
     pub workspace_id: WorkspaceId,
     pub name: String,
+    /// The name the tab started with, while hmux may still name it after its
+    /// Claude session's title; `/clear` goes back to it. `None` = never
+    /// auto-named (the owner renamed it, or it was created with a name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_name: Option<String>,
     pub kind: AgentKind,
     pub session: String,
     pub claude_session_id: Option<String>,
@@ -212,6 +217,22 @@ pub struct CommandRun {
     pub line: String,
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
+    /// When the latest run started (Unix ms); 0 in stores from before it was kept.
+    #[serde(default)]
+    pub started_ms: u64,
+    /// How the latest run ended; None while it runs, or when it was stopped
+    /// from hmux.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<RunEnd>,
+}
+
+/// The end of a [`CommandRun`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunEnd {
+    /// Exit code; 128 + the signal's number when a signal ended it.
+    pub code: i32,
+    pub took_ms: u64,
 }
 
 impl Agent {
@@ -389,29 +410,48 @@ struct StoreFile {
 /// Name of the built-in workspace at the home dir (see [`Store::ensure_home`]).
 pub const HOME_WORKSPACE_NAME: &str = "Home";
 
-/// Longest agent name accepted by [`Store::rename_agent`], in characters.
-pub const MAX_AGENT_NAME: usize = 40;
+/// Longest agent name accepted by [`Store::rename_agent`], in characters. The
+/// UI shortens a name to the room it has, so this only stops runaway titles.
+pub const MAX_AGENT_NAME: usize = 80;
+
+/// Longest workspace name, in characters.
+pub const MAX_WORKSPACE_NAME: usize = 40;
+
+/// A Claude session title as a tab name: one line, at most [`MAX_AGENT_NAME`]
+/// characters, cut at a word. `None` when nothing is left.
+pub fn title_to_name(title: &str) -> Option<String> {
+    let clean: String = title
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let name = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.chars().count() <= MAX_AGENT_NAME {
+        return Some(name).filter(|n| !n.is_empty());
+    }
+    let head: String = name.chars().take(MAX_AGENT_NAME - 1).collect();
+    let cut = head.rfind(' ').map_or(head.as_str(), |i| &head[..i]);
+    Some(format!("{cut}…"))
+}
 
 /// Trimmed name, or an error when empty, longer than [`MAX_AGENT_NAME`] or
 /// containing control characters.
 pub fn validate_agent_name(name: &str) -> anyhow::Result<String> {
-    validate_name("agent", name)
+    validate_name("agent", name, MAX_AGENT_NAME)
 }
 
-/// Same rule as [`validate_agent_name`], for workspace names.
+/// Same rule as [`validate_agent_name`], for workspace names (at most
+/// [`MAX_WORKSPACE_NAME`]).
 pub fn validate_workspace_name(name: &str) -> anyhow::Result<String> {
-    validate_name("workspace", name)
+    validate_name("workspace", name, MAX_WORKSPACE_NAME)
 }
 
-fn validate_name(what: &str, name: &str) -> anyhow::Result<String> {
+fn validate_name(what: &str, name: &str, max: usize) -> anyhow::Result<String> {
     let name = name.trim();
     if name.is_empty() {
         return Err(anyhow!("{what} name cannot be empty"));
     }
-    if name.chars().count() > MAX_AGENT_NAME {
-        return Err(anyhow!(
-            "{what} name is longer than {MAX_AGENT_NAME} characters"
-        ));
+    if name.chars().count() > max {
+        return Err(anyhow!("{what} name is longer than {max} characters"));
     }
     // Names end up in tab-separated CLI output, log lines and terminal
     // titles: no newlines, tabs, escapes or other control characters.
@@ -456,6 +496,7 @@ impl Store {
                     home: None,
                 };
                 s.prune_groups();
+                s.fill_default_names();
                 Ok(s)
             }
             Err(e) => {
@@ -712,6 +753,7 @@ impl Store {
             .iter_mut()
             .find(|w| &w.id == ws)
             .ok_or_else(|| anyhow!("unknown workspace {ws}"))?;
+        let named = name.is_some();
         let name = match name {
             Some(n) => n.to_string(),
             None => {
@@ -727,6 +769,7 @@ impl Store {
         w.agents.push(Agent {
             id: id.clone(),
             workspace_id: ws.clone(),
+            default_name: (kind == AgentKind::Claude && !named).then(|| name.clone()),
             name,
             kind,
             session: session_name(ws, &id),
@@ -764,6 +807,9 @@ impl Store {
         let id = self.add_agent(ws, Some(name.unwrap_or(default_name)), AgentKind::Acp)?;
         let a = self.agent_mut(&id).expect("just added");
         a.session = String::new();
+        if name.is_none() && agent == "claude" {
+            a.default_name = Some(default_name.to_string());
+        }
         a.acp = Some(AcpAgentInfo {
             agent: agent.to_string(),
             ..Default::default()
@@ -862,7 +908,53 @@ impl Store {
             .agent_mut(id)
             .ok_or_else(|| anyhow!("unknown agent {id}"))?;
         a.name = name.clone();
+        a.default_name = None;
         Ok(name)
+    }
+
+    /// Name an agent after its Claude session's title, unless its name is the
+    /// owner's (see [`Agent::default_name`]). Returns the name if it changed.
+    pub fn auto_name_agent(&mut self, id: &AgentId, title: &str) -> Option<String> {
+        let name = title_to_name(title)?;
+        let a = self.agent_mut(id).filter(|a| a.default_name.is_some())?;
+        if a.name == name {
+            return None;
+        }
+        a.name = name.clone();
+        Some(name)
+    }
+
+    /// Give an auto-named agent its default name back. Returns it if the name
+    /// changed.
+    pub fn reset_auto_name(&mut self, id: &AgentId) -> Option<String> {
+        let a = self.agent_mut(id)?;
+        let name = a.default_name.clone().filter(|n| *n != a.name)?;
+        a.name = name.clone();
+        Some(name)
+    }
+
+    /// Stores saved before [`Agent::default_name`]: a tab still on a name hmux
+    /// gave it may be auto-named.
+    fn fill_default_names(&mut self) {
+        for a in self.workspaces.iter_mut().flat_map(|w| &mut w.agents) {
+            let default = match (a.kind, &a.acp) {
+                (AgentKind::Claude, _) => a
+                    .name
+                    .strip_prefix("agent ")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+                (AgentKind::Acp, Some(i)) => {
+                    i.agent == "claude"
+                        && a.name == "Claude"
+                        && i.parent_id.is_none()
+                        && i.review_of.is_none()
+                        && i.plan_of.is_none()
+                }
+                _ => false,
+            };
+            if default && a.default_name.is_none() {
+                a.default_name = Some(a.name.clone());
+            }
+        }
     }
 
     /// Record the agent's current model. Empty strings count as unknown and
@@ -1157,11 +1249,24 @@ mod tests {
             line: "npm run dev".into(),
             cwd: dir.path().join("web"),
             env: vec![("PORT".into(), "3000".into())],
+            started_ms: 5,
+            ended: Some(RunEnd {
+                code: 1,
+                took_ms: 3000,
+            }),
         };
         st.agent_mut(&id).unwrap().run = Some(run.clone());
         let json = serde_json::to_string(st.agent(&id).unwrap()).unwrap();
         let back: Agent = serde_json::from_str(&json).unwrap();
         assert_eq!(back.run, Some(run));
+
+        // A run saved before its start and end were kept.
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let r = v["run"].as_object_mut().unwrap();
+        r.remove("started_ms").unwrap();
+        r.remove("ended").unwrap();
+        let old: Agent = serde_json::from_value(v).unwrap();
+        assert_eq!(old.run.unwrap().ended, None);
 
         let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
         v.as_object_mut().unwrap().remove("run");
@@ -1515,6 +1620,124 @@ mod tests {
     }
 
     #[test]
+    fn title_to_name_fits_a_tab() {
+        assert_eq!(
+            title_to_name("  Agent session\nnaming "),
+            Some("Agent session naming".into())
+        );
+        assert_eq!(title_to_name(" \n\t"), None);
+        assert_eq!(
+            title_to_name("Search text in agent windows and terminals").as_deref(),
+            Some("Search text in agent windows and terminals"),
+            "an ordinary title is kept whole"
+        );
+        assert_eq!(
+            title_to_name(&"word ".repeat(20)).unwrap(),
+            format!("{}…", ["word"; 15].join(" ")),
+            "cut at a word"
+        );
+        let long = title_to_name(&"é".repeat(100)).unwrap();
+        assert_eq!(long.chars().count(), MAX_AGENT_NAME);
+        assert!(long.ends_with('…'));
+        assert!(validate_agent_name(&title_to_name("a\u{1b}[31mb").unwrap()).is_ok());
+    }
+
+    #[test]
+    fn auto_name_follows_titles_until_renamed() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let a = s.add_acp_agent(&ws, None, "claude").unwrap();
+        assert_eq!(
+            s.auto_name_agent(&a, "Fix login").as_deref(),
+            Some("Fix login")
+        );
+        assert_eq!(s.auto_name_agent(&a, "Fix login"), None);
+        assert_eq!(
+            s.auto_name_agent(&a, "Fix logout").as_deref(),
+            Some("Fix logout")
+        );
+        s.rename_agent(&a, "mine").unwrap();
+        assert_eq!(s.auto_name_agent(&a, "Other"), None);
+        assert_eq!(s.reset_auto_name(&a), None);
+        s.save().unwrap();
+        let mut s2 = Store::load(&d.path().join("store.json")).unwrap();
+        assert_eq!(s2.auto_name_agent(&a, "Other"), None);
+        assert_eq!(s2.agent(&a).unwrap().name, "mine");
+    }
+
+    #[test]
+    fn reset_auto_name_restores_the_default() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let chat = s.add_acp_agent(&ws, None, "claude").unwrap();
+        let term = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        for (id, default) in [(&chat, "Claude"), (&term, "agent 1")] {
+            assert_eq!(s.reset_auto_name(id), None, "already the default");
+            s.auto_name_agent(id, "Fix login").unwrap();
+            assert_eq!(s.reset_auto_name(id).as_deref(), Some(default));
+            assert_eq!(s.agent(id).unwrap().name, default);
+        }
+    }
+
+    #[test]
+    fn named_and_other_tabs_are_never_auto_named() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let lead = s.add_acp_agent(&ws, None, "claude").unwrap();
+        let ids = [
+            s.add_acp_agent(&ws, Some("mine"), "claude").unwrap(),
+            s.add_agent(&ws, Some("mine"), AgentKind::Claude).unwrap(),
+            s.add_acp_agent(&ws, None, "cursor").unwrap(),
+            s.add_agent(&ws, None, AgentKind::Shell).unwrap(),
+            s.add_acp_subagent(&ws, &lead, "tests").unwrap(),
+        ];
+        for id in &ids {
+            assert_eq!(s.agent(id).unwrap().default_name, None);
+            assert_eq!(s.auto_name_agent(id, "Fix login"), None);
+        }
+    }
+
+    #[test]
+    fn old_stores_get_default_names_on_load() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let chat = s.add_acp_agent(&ws, None, "claude").unwrap();
+        let term = s
+            .add_agent(&ws, Some("agent 2"), AgentKind::Claude)
+            .unwrap();
+        let named = s
+            .add_agent(&ws, Some("builder"), AgentKind::Claude)
+            .unwrap();
+        let cursor = s.add_acp_agent(&ws, None, "cursor").unwrap();
+        let review = s.add_acp_agent(&ws, None, "claude").unwrap();
+        s.agent_mut(&review)
+            .unwrap()
+            .acp
+            .as_mut()
+            .unwrap()
+            .review_of = Some("a1".into());
+        for id in [&chat, &term, &named, &cursor, &review] {
+            s.agent_mut(id).unwrap().default_name = None;
+        }
+        s.save().unwrap();
+        let path = d.path().join("store.json");
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("default_name"));
+        let s = Store::load(&path).unwrap();
+        let default = |id| s.agent(id).unwrap().default_name.as_deref();
+        assert_eq!(default(&chat), Some("Claude"));
+        assert_eq!(default(&term), Some("agent 2"));
+        for id in [&named, &cursor, &review] {
+            assert_eq!(default(id), None);
+        }
+    }
+
+    #[test]
     fn rename_agent_trims_and_validates() {
         let d = tempfile::tempdir().unwrap();
         let mut s = store_in(&d);
@@ -1523,8 +1746,8 @@ mod tests {
         assert_eq!(s.rename_agent(&a, "  builder  ").unwrap(), "builder");
         assert_eq!(s.agent(&a).unwrap().name, "builder");
         assert!(s.rename_agent(&a, "   ").is_err());
-        assert!(s.rename_agent(&a, &"x".repeat(41)).is_err());
-        // 40 characters, not bytes.
+        assert!(s.rename_agent(&a, &"x".repeat(MAX_AGENT_NAME + 1)).is_err());
+        // Characters, not bytes.
         let max = "é".repeat(MAX_AGENT_NAME);
         assert_eq!(s.rename_agent(&a, &max).unwrap(), max);
         assert!(s.rename_agent(&AgentId("anope00".into()), "x").is_err());
@@ -1825,7 +2048,9 @@ mod tests {
         let (mut s, w) = three(&d);
         assert!(s.rename_workspace(&w[0], "").is_err());
         assert!(s.rename_workspace(&w[0], "   ").is_err());
-        assert!(s.rename_workspace(&w[0], &"x".repeat(41)).is_err());
+        assert!(s
+            .rename_workspace(&w[0], &"x".repeat(MAX_WORKSPACE_NAME + 1))
+            .is_err());
         assert_eq!(
             s.workspace(&w[0]).unwrap().name,
             "a",
@@ -1833,7 +2058,7 @@ mod tests {
         );
         s.rename_workspace(&w[0], "  X ").unwrap();
         assert_eq!(s.workspace(&w[0]).unwrap().name, "X");
-        let max = "é".repeat(MAX_AGENT_NAME);
+        let max = "é".repeat(MAX_WORKSPACE_NAME);
         s.rename_workspace(&w[0], &max).unwrap();
         assert_eq!(s.workspace(&w[0]).unwrap().name, max);
         assert!(s

@@ -8,7 +8,7 @@
           class="ws-rename"
           aria-label="Workspace name"
           [value]="w.name"
-          [attr.maxlength]="maxName"
+          [attr.maxlength]="maxWsName"
           (keydown.enter)="commitWsRename(w, wsRename.value)"
           (keydown.escape)="cancelWsRename()"
           (blur)="commitWsRename(w, wsRename.value)"
@@ -207,7 +207,7 @@
     @if (error(); as e) {
       <div class="error">{{ e }}</div>
     }
-    <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() || fullViewOpen() || ticketTabOpen() !== null || paneDiffShown() || paneCommitShown() ? '' : null">
+    <div data-under style="display: contents" [attr.inert]="paneCovered() ? '' : null">
       @if (activeGroup(); as g) {
         @for (gk of [g.id]; track gk) {
           <hmx-group-view
@@ -247,6 +247,7 @@
           [waitingOnBg]="waitingOnBg(a)"
           [openSub]="openSubFor(a)"
           (login)="agentLogin(a)"
+          (runAgain)="onMenuAction('restart', a)"
           (closeSub)="closeSub()"
           (messageLead)="messageViaLead(a, $event)"
         >
@@ -405,7 +406,7 @@
             <div
               class="tab"
               role="presentation"
-              [class.with-burners]="bs.length || (finishedSubs(a) && !sideRail())"
+              [class.with-burners]="bs.length"
               [attr.data-tab]="a.id"
               [class.marked]="marks().has(a.id)"
               [class.dragging]="drag.state()?.agentId === a.id"
@@ -429,7 +430,7 @@
                   #rename
                   class="rename"
                   aria-label="Agent name"
-                  [value]="a.name"
+                  [value]="editingName()"
                   [attr.maxlength]="maxName"
                   (click)="$event.stopPropagation()"
                   (dblclick)="$event.stopPropagation()"
@@ -470,8 +471,8 @@
                   }
                 }
                 @if (a.runName) {
-                  <button type="button" class="restart" tabindex="-1" [attr.aria-label]="'Restart ' + a.name" title="Restart" (click)="$event.stopPropagation(); onMenuAction('restart', a)" (dblclick)="$event.stopPropagation()">
-                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"></path><path d="M20 4v5h-5"></path></svg>
+                  <button type="button" class="restart" [class.ended]="commandEnded(a)" tabindex="-1" [attr.aria-label]="(commandEnded(a) ? 'Run again: ' : 'Restart ') + a.name" [title]="commandEnded(a) ? 'Run again' : 'Restart'" (click)="$event.stopPropagation(); onMenuAction('restart', a)" (dblclick)="$event.stopPropagation()">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"></path><path d="M20 4v5h-5"></path></svg>
                   </button>
                 }
                 <button

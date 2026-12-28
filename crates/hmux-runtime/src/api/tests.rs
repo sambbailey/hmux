@@ -1195,6 +1195,7 @@ fn run_command_returns_named_shell_tab_with_run_name_then_focuses() {
     assert_eq!(a["agent"]["runName"], "api");
     let b = dispatch(&h, "run_command", json!({"workspaceId": ws, "name": "api"})).unwrap();
     assert_eq!(b["created"], false);
+    assert_eq!(b["restarted"], false);
     assert_eq!(b["agent"]["id"], a["agent"]["id"]);
     let err = dispatch(
         &h,

@@ -513,6 +513,7 @@ pub fn tick<H: Host>(host: &H) {
                 Ok(live) => {
                     let connected = state.acp.get().map(|rt| rt.connected_ids());
                     core.note_running(&live, &connected.unwrap_or_default());
+                    state.note_run_ends(&live);
                     core.reconcile_live(&live, as_of, &mut sink);
                 }
                 Err(e) => eventlog::log(format!("reconcile skipped: {e:#}")),

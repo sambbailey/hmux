@@ -147,6 +147,9 @@ impl<H: Host> AcpSink for AppAcpSink<H> {
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent) {
         self.emit("agent-model", ev);
     }
+    fn agent_renamed(&self, agent_id: &str, name: &str) {
+        AppSink(self.0.clone()).agent_renamed(agent_id, name);
+    }
     fn agent_status(&self, agent_id: &str, status: Status) {
         AppSink(self.0.clone()).agent_status(agent_id, status, false);
     }

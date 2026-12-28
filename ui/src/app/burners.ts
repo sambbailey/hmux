@@ -10,11 +10,8 @@ export interface Burner {
   name: string;
   state: BurnerState;
 }
-/** Dots that fit one line of the sidebar, and three lines of five on its rail. */
-export const ROW_MAX = 18;
-export const RAIL_MAX = 15;
-/** Places the "+N" takes. */
-const MORE_SLOTS = 2;
+/** Most leads have one or two: up to this many get a dot each. */
+export const DOTS_MAX = 3;
 
 /** Working and needs-you subagents of a lead, in the order they started. `names` are a Claude tab's. */
 export function burnersOf(lead: AgentDto, names: SubName[], heat: (agentId: string, sub?: string) => Heat | null, limited: (agentId: string) => boolean = () => false): Burner[] {
@@ -31,12 +28,12 @@ export function burnersOf(lead: AgentDto, names: SubName[], heat: (agentId: stri
     .map((s) => ({ id: s.id, name: s.label || s.agentType, state: asking && s.needsYou ? 'needs_you' : (heat(lead.id, s.id) ?? 'active') }));
 }
 
-const mustShow = (b: Burner) => b.state === 'quiet' || b.state === 'needs_you';
+/** What one dot for several says: the state that most needs a look. */
+const URGENCY: BurnerState[] = ['needs_you', 'quiet', 'active', 'slow', 'limited'];
 
-/** What fits; quiet and needs-you are always in `shown`, order kept. */
-export function fold(all: Burner[], max: number): { shown: Burner[]; more: number } {
-  if (all.length <= max) return { shown: all, more: 0 };
-  let room = max - MORE_SLOTS - all.filter(mustShow).length;
-  const shown = all.filter((b) => mustShow(b) || room-- > 0);
-  return { shown, more: all.length - shown.length };
+/** A dot each, or for more than fit one dot in their most urgent state and how many they are (0: every one is shown). */
+export function fold(all: Burner[]): { shown: Burner[]; count: number } {
+  if (all.length <= DOTS_MAX) return { shown: all, count: 0 };
+  const lead = URGENCY.map((state) => all.find((b) => b.state === state)).find((b) => !!b)!;
+  return { shown: [lead], count: all.length };
 }

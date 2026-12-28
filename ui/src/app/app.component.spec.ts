@@ -38,12 +38,17 @@ beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
 
 @Component({ selector: 'hmx-terminal-pane', template: '' })
 class StubPane {
+  readonly endNote = input(true);
   agentId = input.required<string>();
   active = input(true);
   fontSize = input(13);
   theme = input('dark');
   voice = input(false);
   focus = vi.fn();
+  findState = signal({ index: -1, total: 0 });
+  find = vi.fn();
+  findStep = vi.fn();
+  findClear = vi.fn();
 }
 
 @Component({ selector: 'hmx-board', template: '' })
@@ -1707,6 +1712,29 @@ describe('AppComponent', () => {
       expect(stub.agentSince()).toEqual({ a1: 1_000 });
     });
 
+    it('cmd_f_finds_in_the_pane_but_not_under_the_board', async () => {
+      setup(twoAgents);
+      const f = await render();
+      const bar = () => (f.nativeElement as HTMLElement).querySelector('hmx-find-bar');
+      press({ code: 'KeyB', metaKey: true });
+      await settle(f);
+      expect(press({ code: 'KeyF', metaKey: true }).defaultPrevented).toBe(false);
+      await settle(f);
+      expect(bar()).toBeNull();
+      press({ code: 'KeyB', metaKey: true });
+      await settle(f);
+      expect(press({ code: 'KeyF', metaKey: true }).defaultPrevented).toBe(true);
+      await settle(f);
+      expect(bar()).toBeTruthy();
+      // The field leaves tab shortcuts to the app.
+      document.body.appendChild(f.nativeElement);
+      bar()!.querySelector('input')!.focus();
+      press({ code: 'Digit2', metaKey: true });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      expect(bar()).toBeNull();
+    });
+
     it('cmd_b_toggles_and_escape_closes', async () => {
       setup(twoAgents);
       const f = await render();
@@ -2448,6 +2476,39 @@ describe('AppComponent', () => {
       press({ code: 'KeyR', metaKey: true }, renameInput(f));
       await settle(f);
       expect(h.api.restartAgent).not.toHaveBeenCalled();
+      f.destroy();
+    });
+
+    it('a_title_arriving_mid_rename_keeps_what_was_typed', async () => {
+      const renameAgent = vi.fn(async (_id: string, name: string) => ({ ...twoAgents.workspaces[0].agents[0], name }));
+      const h = setup(twoAgents, { renameAgent });
+      const f = await render();
+      const id = twoAgents.workspaces[0].agents[0].id;
+      rows(f)[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      await settle(f);
+      renameInput(f).value = 'billing';
+      h['updated']({ agentId: id, name: 'Fix login' });
+      await settle(f);
+      expect(renameInput(f).value).toBe('billing');
+      // The typed name wins even when it is the title that just arrived.
+      renameInput(f).value = 'Fix login';
+      renameInput(f).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await settle(f);
+      expect(renameAgent).toHaveBeenCalledWith(id, 'Fix login');
+      f.destroy();
+    });
+
+    it('closing_an_untouched_rename_after_a_title_arrives_renames_nothing', async () => {
+      const renameAgent = vi.fn();
+      const h = setup(twoAgents, { renameAgent });
+      const f = await render();
+      rows(f)[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      await settle(f);
+      h['updated']({ agentId: twoAgents.workspaces[0].agents[0].id, name: 'Fix login' });
+      await settle(f);
+      renameInput(f).dispatchEvent(new Event('blur'));
+      await settle(f);
+      expect(renameAgent).not.toHaveBeenCalled();
       f.destroy();
     });
 
@@ -3429,6 +3490,17 @@ describe('AppComponent', () => {
     btn.click();
     await settle(f);
     expect(h.api.restartAgent).toHaveBeenCalledWith('a1');
+  });
+
+  it('ended_command_tab_keeps_run_again_in_view', async () => {
+    setup({
+      workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [{ id: 'a1', name: 'api', status: 'stopped', kind: 'shell', runName: 'api', runEnd: { code: 0, tookMs: 1000 } }] }],
+    });
+    const f = await render();
+    const btn = rows(f)[0].querySelector('button.restart') as HTMLButtonElement;
+    expect(btn.classList.contains('ended')).toBe(true);
+    expect(btn.title).toBe('Run again');
+    expect(rows(f)[0].querySelector('.sr')!.textContent).toContain('Done');
   });
 
   it('plain_terminal_tab_has_no_restart', async () => {
@@ -5066,6 +5138,14 @@ describe('Claude tab subagents', () => {
       await settle(f);
       expect(f.componentInstance.selectedId()).toBe('c1');
       expect(ask.mock.calls).toEqual([['c1', 's1']]);
+    });
+
+    it('is not in the command palette; a teammate is', async () => {
+      const two: StateDto = structuredClone(withSub);
+      two.workspaces[0].agents.push({ id: 'm1', name: 'mate', status: 'running', kind: 'acp', parentId: 'c1' });
+      const { f } = await open(two, [sub('s1', 'tests'), member('m1', 'mate')]);
+      const ids = f.componentInstance.paletteItems().map((i) => i.id).filter((id) => id.startsWith('agent:'));
+      expect(ids.sort()).toEqual(['agent:a2', 'agent:c1', 'agent:m1']);
     });
 
     it('has no tab and no chip, working or finished', async () => {

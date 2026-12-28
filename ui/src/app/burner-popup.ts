@@ -123,11 +123,15 @@ export class BurnerAnchorDirective {
     return (this.mine = { leadId: this.id()!, tab: this.el.closest<HTMLElement>('.tab') ?? this.el, keyboard });
   }
 
-  /** Only the burners are a button: a click on the title bar's icon still selects the tab. */
+  /** A mouse click selects the tab, as anywhere else on it: resting already showed the list. Enter or Space opens it. */
   protected click(e: MouseEvent): void {
     if (!this.id() || !(e.target as Element).closest('button')) return;
-    e.stopPropagation();
     // A click with no pointer behind it is Enter or Space.
-    this.popup.open(this.spot(e.detail === 0));
+    if (e.detail !== 0) {
+      this.popup.hide();
+      return;
+    }
+    e.stopPropagation();
+    this.popup.open(this.spot(true));
   }
 }

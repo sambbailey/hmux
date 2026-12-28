@@ -283,6 +283,8 @@ pub fn reconcile_store(store: &mut Store, tmux: &Tmux) -> anyhow::Result<BootDea
         // Its agents live, only out of reach: none is stopped.
         _ if death == BootDeath::Unreachable => {}
         Ok(live) => {
+            // A command that finished while hmux was closed.
+            crate::app_state::note_run_ends(store, tmux, &live);
             let orphans = store.reconcile(&live);
             if let BootDeath::Revive { marks, .. } = &death {
                 for a in store.workspaces.iter_mut().flat_map(|w| &mut w.agents) {

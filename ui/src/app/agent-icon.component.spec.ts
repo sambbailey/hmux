@@ -38,6 +38,14 @@ describe('AgentIconComponent', () => {
     expect(d.classList.contains('pulse')).toBe(false);
   });
 
+  it('only a command tab marks its running dot, which is drawn green', () => {
+    const cmd = dot({ agent: { id: 'a', name: 'n', status: 'running', kind: 'shell', runName: 'dev' }, connecting: false, count: 0 })!;
+    expect(cmd.getAttribute('data-dot')).toBe('running');
+    expect(cmd.hasAttribute('data-cmd')).toBe(true);
+    const agent = dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false, count: 0 })!;
+    expect(agent.hasAttribute('data-cmd')).toBe(false);
+  });
+
   it('an agent waiting for the usage limit wears a still hollow dot', () => {
     const d = dot({ agent: { id: 'a', name: 'n', status: 'running', kind: 'acp', limitedUntil: 1_000 }, connecting: false, count: 0 })!;
     expect(d.getAttribute('data-dot')).toBe('limited');

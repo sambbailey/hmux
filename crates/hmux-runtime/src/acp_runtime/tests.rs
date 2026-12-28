@@ -34,6 +34,8 @@ struct Script {
     commands: Vec<Value>,
     /// `usage_update` payloads (`used`/`size`) sent after the session is set up.
     usage: Vec<Value>,
+    /// `session_info_update` payloads sent after the session is set up.
+    session_info: Vec<Value>,
     /// `configOptions` the adapter reports from `session/new` / `session/load`.
     config: Vec<Value>,
     /// `session/set_config_option` fails with this message.
@@ -249,6 +251,11 @@ fn fake_adapter(
                         u["sessionUpdate"] = json!("usage_update");
                         send(&mut out, update(sid, u));
                     }
+                    for u in &script.session_info {
+                        let mut u = u.clone();
+                        u["sessionUpdate"] = json!("session_info_update");
+                        send(&mut out, update(sid, u));
+                    }
                 }
                 (Some("session/set_config_option"), Some(id)) => {
                     lock(&seen).set_config = Some(m["params"].clone());
@@ -325,6 +332,14 @@ fn fake_adapter(
                         break;
                     }
                     prompt_id = Some(id.clone());
+                    if m["params"]["prompt"][0]["text"] == "/clear" {
+                        // As the real adapter: it reads the old session's title again.
+                        for u in &script.session_info {
+                            let mut u = u.clone();
+                            u["sessionUpdate"] = json!("session_info_update");
+                            send(&mut out, update(sid, u));
+                        }
+                    }
                     if script.two_permissions {
                         perm_sent = true;
                         for (rid, tool) in [(900, "Bash"), (901, "Write")] {
@@ -513,6 +528,7 @@ struct RecSink {
     blocks: AtomicUsize,
     commands: Mutex<Vec<(String, Vec<AcpCommand>)>>,
     contexts: Mutex<Vec<(String, Option<u8>)>>,
+    renames: Mutex<Vec<(String, String)>>,
     configs: Mutex<Vec<(String, Vec<AcpConfigOption>)>>,
     config_errors: Mutex<Vec<(String, String)>>,
     notices: Mutex<Vec<(String, String)>>,
@@ -559,6 +575,9 @@ impl AcpSink for RecSink {
     }
     fn notice(&self, agent_id: &str, message: &str) {
         lock(&self.notices).push((agent_id.into(), message.into()));
+    }
+    fn agent_renamed(&self, agent_id: &str, name: &str) {
+        lock(&self.renames).push((agent_id.into(), name.into()));
     }
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent) {
         lock(&self.contexts).push((ev.agent_id, ev.context_pct));
@@ -1739,6 +1758,126 @@ fn available_commands_are_stored_and_announced() {
             .all(|b| !format!("{b:?}").contains("review")),
         "not a chat block"
     );
+}
+
+fn titled(info: Value) -> Fx {
+    fx(Script {
+        session_info: vec![info],
+        ..Script::default()
+    })
+}
+
+fn tab_name(f: &Fx) -> String {
+    let store = lock(&f.core.store);
+    store.agent(&AgentId(f.id.clone())).unwrap().name.clone()
+}
+
+/// Prompt and wait for the turn's end: the title came before the reply.
+fn turn(f: &Fx, text: &str) {
+    let before = texts(f).len();
+    f.rt.prompt(&f.id, text).unwrap();
+    wait_for("reply", || {
+        texts(f).len() > before && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+}
+
+#[test]
+fn adapter_title_names_the_tab() {
+    let f = titled(json!({"title": "Fix login"}));
+    turn(&f, "hi");
+    assert_eq!(
+        *lock(&f.sink.renames),
+        [(f.id.clone(), "Fix login".to_string())]
+    );
+    assert_eq!(tab_name(&f), "Fix login");
+    assert!(!texts(&f).iter().any(|t| t.contains("Fix login")));
+}
+
+#[test]
+fn adapter_title_leaves_a_renamed_tab_alone() {
+    let f = titled(json!({"title": "Fix login"}));
+    lock(&f.core.store)
+        .rename_agent(&AgentId(f.id.clone()), "mine")
+        .unwrap();
+    turn(&f, "hi");
+    assert!(lock(&f.sink.renames).is_empty());
+    assert_eq!(tab_name(&f), "mine");
+}
+
+#[test]
+fn clear_puts_the_default_name_back() {
+    let f = titled(json!({"title": "Fix login"}));
+    turn(&f, "hi");
+    assert_eq!(tab_name(&f), "Fix login");
+    turn(&f, " /clear ");
+    assert_eq!(
+        lock(&f.sink.renames).last().unwrap(),
+        &(f.id.clone(), "Claude".to_string())
+    );
+    assert_eq!(tab_name(&f), "Claude");
+}
+
+#[test]
+fn clear_sent_mid_turn_puts_the_default_name_back() {
+    let f = fx(Script {
+        session_info: vec![json!({"title": "Fix login"})],
+        queueing: true,
+        hang: true,
+        fold_after_ms: Some(400),
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("title", || tab_name(&f) == "Fix login");
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.prompt(&f.id, "/clear").unwrap();
+    wait_for("sent", || queue_sent(&f) == [("/clear".to_string(), true)]);
+    assert_eq!(tab_name(&f), "Fix login", "Claude has not taken it in yet");
+    wait_for("default name", || tab_name(&f) == "Claude");
+}
+
+/// After `/clear` the adapter only knows the old session's title; the new
+/// conversation's is in the session file Claude Code started.
+#[test]
+fn a_conversation_after_clear_gets_its_own_title() {
+    let f = titled(json!({"title": "Fix login"}));
+    turn(&f, "hi");
+    let dir = f._dir.path().join("home/.claude/projects/-p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = f.rt.session_id(&f.id).unwrap();
+    std::fs::write(dir.join(format!("{old}.jsonl")), "{}\n").unwrap();
+    turn(&f, "/clear");
+    std::fs::write(
+        dir.join("new.jsonl"),
+        concat!(
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
+            "\n",
+            r#"{"type":"ai-title","aiTitle":"Billing export","sessionId":"new"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    turn(&f, "now billing");
+    wait_for("the new title", || tab_name(&f) == "Billing export");
+    let names: Vec<String> = lock(&f.sink.renames).iter().map(|r| r.1.clone()).collect();
+    assert_eq!(names, ["Fix login", "Claude", "Billing export"]);
+}
+
+#[test]
+fn a_teammate_reaches_its_lead_by_the_name_it_started_with() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let a = spawn_tm(&f, "alpha");
+    f.core.auto_name_agent(&f.id, "Fix login").unwrap();
+    f.rt.team_message(&a.id, "Claude", "status?").unwrap();
+    f.rt.team_message(&a.id, "Fix login", "status?").unwrap();
+}
+
+#[test]
+fn an_update_without_a_title_changes_nothing() {
+    let f = titled(json!({"_meta": {"x": 1}}));
+    turn(&f, "hi");
+    assert!(lock(&f.sink.renames).is_empty());
+    assert_eq!(tab_name(&f), "Claude");
 }
 
 #[test]

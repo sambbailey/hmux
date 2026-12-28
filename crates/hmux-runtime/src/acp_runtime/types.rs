@@ -281,6 +281,8 @@ pub trait AcpSink: Send + Sync {
     fn notice(&self, _agent_id: &str, _message: &str) {}
     /// The agent's context-window usage changed (as `agent-model`).
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent);
+    /// The tab was named after its session's title (as `agent-updated`).
+    fn agent_renamed(&self, _agent_id: &str, _name: &str) {}
     /// The agent's status changed (as `agent-status`).
     fn agent_status(&self, agent_id: &str, status: Status);
     /// A mode pick was saved as the default for Claude tabs (as `settings-changed`).
