@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en" data-theme="kanagawa-dragon"><head><meta charset="utf-8"><title>hmux: remote workspaces in the workspace menu</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400&display=swap">
+<link rel="stylesheet" href="../../ui/src/styles.css">
+<style>
+/* Tokens come from ui/src/styles.css; menu layout from project-menu.component.ts. */
+* { box-sizing:border-box; }
+html, body { height:auto; overflow:auto; }
+body { margin:0 auto; padding:28px 32px 40px; width:1500px; background:var(--pane-bg); color:var(--text); font:13px/1.45 Geist,sans-serif; user-select:auto; }
+header { display:flex; align-items:center; margin-bottom:24px; } h1 { margin:0; font-size:15px; font-weight:600; }
+header button { margin-left:auto; height:30px; padding:0 12px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--text-2); font:12px Geist; }
+.cols { display:grid; grid-template-columns:repeat(4,340px); gap:25px; align-items:start; }
+.cap { min-height:78px; margin:0 0 12px; font-size:12px; color:var(--text-2); } .cap b { display:block; font-size:13px; font-weight:600; color:var(--text); }
+.panel { width:340px; height:480px; display:flex; flex-direction:column; overflow:hidden; background:var(--sidebar-bg); border:1px solid var(--border); border-radius:12px; box-shadow:var(--shadow-pop); }
+.search { flex:none; height:42px; line-height:41px; padding:0 16px; border-bottom:1px solid var(--hairline); font-size:calc(13px * var(--text-scale)); color:var(--text-3); }
+.list { flex:1; min-height:0; overflow:hidden auto; padding:6px; } .foot { flex:none; padding:6px; border-top:1px solid var(--hairline); }
+.head { display:flex; align-items:center; gap:6px; padding:10px 10px 4px; font-size:calc(11px * var(--text-scale)); font-weight:500; color:var(--text-3); } .head:first-child { padding:6px 10px; }
+.re { margin-left:auto; color:var(--text-2); }
+.row { display:flex; align-items:center; gap:10px; min-height:44px; padding:0 6px 0 8px; border-radius:8px; } .row:hover { background:var(--selected); } .add { min-height:36px; }
+.tile { flex:none; display:grid; place-items:center; width:26px; height:26px; border-radius:7px; background:color-mix(in srgb,var(--tint) 13%,var(--sidebar-bg)); color:var(--tint); font-size:calc(11px * var(--text-scale)); font-weight:600; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tint) 18%,transparent); }
+.text { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.name { font-size:calc(13px * var(--text-scale)); font-weight:500; color:var(--text-2); white-space:nowrap; } .cur { margin-left:6px; font-size:calc(11px * var(--text-scale)); font-weight:400; color:var(--text-3); }
+.path { display:flex; gap:6px; font-size:calc(11px * var(--text-scale)); color:var(--text-3); white-space:nowrap; } .p { overflow:hidden; text-overflow:ellipsis; font-family:"Geist Mono",monospace; } .m { flex:none; color:var(--text-2); }
+.st { flex:none; display:flex; align-items:center; gap:6px; font-size:calc(11.5px * var(--text-scale)); color:var(--text-3); } .d { width:6px; height:6px; border-radius:50%; background:var(--st-done); } .d.r { background:var(--st-running); }
+.key { flex:none; width:28px; text-align:right; font:calc(11px * var(--text-scale)) "Geist Mono",monospace; color:var(--text-3); }
+</style></head><body>
+<header><h1>Workspace menu: where Pulsa's workspaces show</h1><button onclick="const h=document.documentElement;h.dataset.theme=h.dataset.theme==='light'?'kanagawa-dragon':'light'">Light / dark</button></header>
+<div class="cols" id="cols"></div>
+<script>
+const HOUSE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg>';
+const row = (name, key, o = {}) => `<div class="row"><span class="tile" style="--tint:var(--${o.tint ?? 'ident-home'})">${o.home ? HOUSE : name[0].toUpperCase() + name[1]}</span><span class="text"><span class="name">${name}${o.cur ? '<span class="cur">current</span>' : ''}</span><span class="path">${o.on ? `<span class="m">${o.on}</span>` : ''}<span class="p">${o.home ? '~' : '~/Development/' + name}</span></span></span>${o.st ? `<span class="st"><span class="d ${o.st === 'Running' ? 'r' : ''}"></span>${o.st}</span>` : ''}<span class="key">${key ? '⌥⌘' + key : ''}</span></div>`;
+const head = (t, o = {}) => `<div class="head">${o.dot ? '<span class="hmx-conn-dot" data-state="connected"></span>' : ''}${t}${o.re ? '<span class="re">Reorder</span>' : ''}</div>`;
+const favs = head('Favorites') + row('hmux', 2, { st: 'Running', tint: 'st-running' }) + row('census', 3, { st: 'Done · 19m ago', tint: 'tag-dev' });
+const active = (on) => head('Active') + row('Home', 0, { home: 1, cur: 1, on, st: 'Done · 11m ago' });
+const local = (re) => head('This computer', { re }) + row('Home', 1, { home: 1 }) + ['bulwark', 'tallycsv', 'new-dawn', 'citadel', 'owt', 'bailey-wedding', 'sporerack', 'popkin'].map((n, i) => row(n, i < 6 ? i + 4 : 0, { tint: ['tag-dev', 'st-done', 'tag-qa'][i % 3] })).join('');
+const pulsa = (re) => head('Pulsa', { dot: 1, re }) + row('Home', 0, { home: 1, cur: 1, st: 'Done · 11m ago' });
+const opts = [
+  ['Now', 'Pulsa\'s Home is under Active with no machine name. The Pulsa heading is gone.', favs + active('') + local(1)],
+  ['A: named, Pulsa kept above This computer (recommended)', 'Row says Pulsa. You are on Pulsa, so its section comes first, no scrolling. Home is listed twice while active.', favs + active('Pulsa') + pulsa(1) + local(0)],
+  ['B: named, Pulsa kept last', 'Same as A, but the order stays as today: scroll to the end for Pulsa.', favs + active('Pulsa') + local(1) + pulsa(0)],
+  ['C: named only', 'Smallest change. Nothing is listed twice, but the Pulsa heading still goes while Home is active.', favs + active('Pulsa') + local(1)],
+];
+document.getElementById('cols').innerHTML = opts.map(([t, c, l]) => `<section><p class="cap"><b>${t}</b>${c}</p><div class="panel"><div class="search">Search workspaces…</div><div class="list">${l}</div><div class="foot">${['Add workspace…', 'Add workspace on Pulsa…'].map((a) => `<div class="row add"><span class="tile" style="--tint:var(--text-3)">+</span><span class="name">${a}</span></div>`).join('')}</div></div></section>`).join('');
+</script></body></html>
