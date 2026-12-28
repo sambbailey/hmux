@@ -93,7 +93,7 @@ import { SimStore } from './sim/sim-store';
 import { SimIconComponent } from './sim/sim-icon.component';
 import { SimPaneComponent } from './sim/sim-pane.component';
 import { OverviewViewService } from './overview/overview-view.service';
-import { OverviewComponent } from './overview/overview.component';
+import { OverviewComponent, OverviewHost } from './overview/overview.component';
 import { paletteEntries, type PaletteActions } from './palette-entries';
 import { AddCommandComponent } from './add-command.component';
 import { dropRect, groupsAfterDrop, isTerminalItem, stripItems, type StripItem } from './strip';
@@ -671,7 +671,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Tick once a second, but only while a running Claude tab (or a running
     // subagent chip) shows its timer.
     effect((onCleanup) => {
-      const live = this.workspace()?.agents.some(
+      const live = this.overview.visible() || this.workspace()?.agents.some(
         (a) =>
           this.isClaude(a) &&
           ((a.status === 'running' && a.statusChangedMs != null) || this.waitingOnBg(a) || a.subagents?.some((s) => s.running)),
@@ -2018,6 +2018,14 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly paneKeyFn = (id: string) => this.paneKey(id);
   protected readonly leadNameFn = (a: AgentDto) => this.leadNameOf(a);
   protected readonly hasTeammatesFn = (a: AgentDto) => this.hasTeammates(a);
+  protected readonly overviewHost: OverviewHost = {
+    elapsed: (a) => (this.isClaude(a) && (a.status === 'running' || this.waitingOnBg(a)) ? this.elapsed(a) : null),
+    reason: (a) => this.needsReason(a),
+    tabOpen: (a) => this.openSubTabIds().has(a.id),
+    burners: (a) => this.workingSubs(a),
+    finished: (a) => this.finishedList(a).length,
+    machine: (ws) => (ws.connectionId ? (this.remotes.remotes().find((r) => r.id === ws.connectionId)?.name ?? null) : null),
+  };
   protected readonly elapsedFn = (a: AgentDto) => this.elapsed(a);
   protected readonly waitingOnBgFn = (a: AgentDto) => this.waitingOnBg(a);
   protected readonly openSubFn = (a: AgentDto) => this.openSubFor(a);
@@ -2321,7 +2329,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (e.key === 'Escape' && this.overview.visible() && !this.paletteOpen() && !this.settingsOpen() && !this.usageHistoryOpen()) {
       // The workspace menu and other fields of the title bar, and a typed filter, take the first Esc; so does the subagents' list.
       if (typingInField(active) && (!active?.closest('hmx-overview') || (active as HTMLInputElement).value)) return;
-      if (this.burnerPopup.shown()) return;
+      if (this.burnerPopup.shown() || active?.closest('hmx-new-agent-menu')) return;
       e.preventDefault();
       this.overview.close();
       return;

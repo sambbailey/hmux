@@ -28,6 +28,7 @@ import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
 import { WorkspaceStore } from './workspace-store';
 import { GitViewService } from './git/git-view.service';
 import { claimPaneFocus } from './pane-focus';
+import { ServerCalls } from './overview/server-calls.service';
 import { EditorView } from '@codemirror/view';
 import { FilesViewComponent } from './files/files-view.component';
 
@@ -213,6 +214,7 @@ function setup(
   TestBed.configureTestingModule({
     providers: [
       { provide: HmuxApi, useValue: api },
+      { provide: ServerCalls, useValue: { lastActions: signal(new Map()), watchActions: () => () => {} } },
       { provide: RemotesService, useValue: remotesStub },
       { provide: PhoneAlertsService, useValue: { on: signal(true), phones: signal([]), start: () => {} } },
       { provide: AgentMenuService, useValue: menu },
@@ -1619,6 +1621,39 @@ describe('AppComponent', () => {
         expect(ov(f)).toBeNull();
         expect(h.api.setOverlayOpen).toHaveBeenLastCalledWith(false);
         expect(rows(f).length).toBe(2);
+      });
+
+      it('its rows, names and + act on their own workspace', async () => {
+        const made = { id: 'n', name: 'new', status: 'idle', kind: 'shell' as const };
+        const createAgent = vi.fn(async (_w: string, _n?: string, _k: AgentKind = 'claude') => made);
+        setup(twoProjects, { createAgent });
+        const f = await render();
+        await settle(f);
+        const c = f.componentInstance as any;
+        const box = (name: string) => ov(f)!.querySelector(`section[aria-label="${name}"]`)!;
+        const click = (name: string, sel: string) => box(name).querySelector<HTMLElement>(sel)!.click();
+        toggle();
+        await settle(f);
+        expect(box('Other').textContent).toContain('agent b');
+        click('Other', '.pick');
+        await settle(f);
+        expect(ov(f)).toBeNull();
+        expect(c.selectedId()).toBe('b1');
+        c.pickWorkspace('w1');
+        toggle();
+        await settle(f);
+        click('Other', 'hmx-new-agent-menu .new');
+        await settle(f);
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+        await settle(f);
+        expect(ov(f)).toBeTruthy();
+        expect(box('Other').querySelector('hmx-agent-kind-list')).toBeNull();
+        click('Other', 'hmx-new-agent-menu .new');
+        await settle(f);
+        [...box('Other').querySelectorAll<HTMLElement>('hmx-agent-kind-list *')].find((b) => b.textContent!.trim() === 'Terminal')!.click();
+        await settle(f);
+        expect(createAgent).toHaveBeenCalledWith('w2', undefined, 'shell');
+        expect(ov(f)).toBeNull();
       });
 
       it('hides the sidebar', async () => {
