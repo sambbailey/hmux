@@ -3,6 +3,8 @@
 //! Quitting (tray `Quit hmux`, ⌘Q, `osascript quit`) only detaches the
 //! attached PTYs; agent tmux sessions keep running on the `hmux` socket.
 
+use std::path::Path;
+
 use hmux_core::status::Status;
 use hmux_core::store::Store;
 use tauri::image::Image;
@@ -18,6 +20,10 @@ pub const BACKGROUND_ARG: &str = "--background";
 const MENU_OPEN: &str = "open";
 const MENU_QUIT: &str = "quit";
 const MENU_STOP: &str = "stop";
+/// Our own ⌘Q item, in client mode.
+const MENU_QUIT_KEY: &str = "quit-key";
+/// In the data folder once the owner has read that agents keep running.
+const NOTE_FILE: &str = "quit-note-shown";
 
 /// Number of agents whose status is NeedsYou.
 pub fn needs_you_count(store: &Store) -> usize {
@@ -66,6 +72,130 @@ pub fn on_second_instance(app: &AppHandle, args: Vec<String>, _cwd: String) {
     show_main(app);
 }
 
+/// Why hmux is about to quit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// The menu bar item or ⌘Q.
+    Asked,
+    Update,
+    Stop,
+    /// A Dock quit, a logout or a shutdown. AppKit ends the app without
+    /// asking us, and they cannot be told apart here: nothing to hold up.
+    #[allow(dead_code)]
+    System,
+}
+
+/// Whether to say first that agents keep running.
+pub fn should_note(reason: Reason, shown: bool) -> bool {
+    reason == Reason::Asked && !shown
+}
+
+/// Where to remember the note, if it is due. `client_dir` is the data folder
+/// of a client, None in the modes whose agents end with the app.
+fn note_due(client_dir: Option<&Path>, reason: Reason) -> Option<&Path> {
+    client_dir.filter(|d| should_note(reason, d.join(NOTE_FILE).exists()))
+}
+
+/// What the owner chose. Whether to quit.
+#[cfg(any(test, all(target_os = "macos", feature = "qa")))]
+fn answered(dir: &Path, quit: bool) -> bool {
+    if quit {
+        if let Err(e) = std::fs::write(dir.join(NOTE_FILE), "") {
+            eventlog::log(format!("quit note not remembered: {e}"));
+        }
+    }
+    quit
+}
+
+/// The menu bar item and ⌘Q.
+pub fn quit_asked(app: &AppHandle) {
+    quit(app, Reason::Asked);
+}
+
+/// Quit, saying first what keeps running if `reason` calls for it.
+pub fn quit(app: &AppHandle, reason: Reason) {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    {
+        let installed = app.try_state::<std::sync::Arc<crate::server_link::Installed>>();
+        let dir = installed.as_ref().map(|i| i.spec.data_dir.as_path());
+        if let Some(dir) = note_due(dir, reason) {
+            return note::ask(app, dir.to_path_buf());
+        }
+    }
+    #[cfg(not(all(target_os = "macos", feature = "qa")))]
+    let _ = note_due(None, reason);
+    app.exit(0);
+}
+
+/// The app menu's Quit ends the app in AppKit, past us: ours takes its place.
+#[cfg(all(target_os = "macos", feature = "qa"))]
+fn own_quit_item(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::MenuItemKind;
+    let Some(menu) = app.menu() else {
+        return Ok(());
+    };
+    let Some(MenuItemKind::Submenu(sub)) = menu.items()?.into_iter().next() else {
+        return Ok(());
+    };
+    // Quit is the last item of the default app menu.
+    let items = sub.items()?;
+    if !matches!(items.last(), Some(MenuItemKind::Predefined(_))) {
+        eventlog::log("app menu: no Quit item to replace");
+        return Ok(());
+    }
+    sub.remove_at(items.len() - 1)?;
+    let text = format!("Quit {}", crate::FLAVOR.product_name());
+    let key = Some("CmdOrCtrl+Q");
+    sub.append(&MenuItem::with_id(app, MENU_QUIT_KEY, text, true, key)?)
+}
+
+/// The note before the first quit.
+#[cfg(all(target_os = "macos", feature = "qa"))]
+mod note {
+    use std::path::PathBuf;
+
+    use tauri::AppHandle;
+
+    use crate::mac_alert::{self, Alert, Button};
+    use crate::{eventlog, FLAVOR};
+
+    pub fn quit_note(working: Option<usize>) -> Alert {
+        let name = FLAVOR.product_name();
+        let still = match working {
+            Some(1) => "1 agent is still working, and schedules".into(),
+            Some(n) if n > 1 => format!("{n} agents are still working, and schedules"),
+            _ => "Schedules".into(),
+        };
+        Alert {
+            title: "Your agents will keep running".into(),
+            paragraphs: vec![
+                format!("Quitting {name} only closes the window. {still} still run."),
+                format!("To stop them, open {name}, click its icon in the menu bar and choose “Stop {name} and all agents…”."),
+            ],
+            cancel: "Cancel".into(),
+            action: format!("Quit {name}"),
+            default: Button::Action,
+            destructive: false,
+        }
+    }
+
+    /// Ask off the main thread, and quit if told to.
+    pub fn ask(app: &AppHandle, data_dir: PathBuf) {
+        let app = app.clone();
+        let spawned = std::thread::Builder::new()
+            .name("hmux-quit-note".into())
+            .spawn(move || {
+                let quit = mac_alert::ask(&app, quit_note(super::working_count()));
+                if super::answered(&data_dir, quit) {
+                    app.exit(0);
+                }
+            });
+        if let Err(e) = spawned {
+            eventlog::log(format!("quit note: {e}"));
+        }
+    }
+}
+
 /// Setup step: tray, badge listener, initial window visibility.
 pub fn setup(app: &mut App) -> anyhow::Result<()> {
     // tauri.conf.json's window title is prod's; the overlay can't patch one
@@ -74,6 +204,10 @@ pub fn setup(app: &mut App) -> anyhow::Result<()> {
         let _ = w.set_title(crate::FLAVOR.product_name());
     }
     build_tray(app)?;
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    if is_client(app.handle()) {
+        own_quit_item(app.handle())?;
+    }
 
     let handle = app.handle().clone();
     app.listen_any("agent-status", move |_| refresh_counts_detached(&handle));
@@ -211,7 +345,12 @@ fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
             MENU_OPEN => show_main(app),
             MENU_QUIT => {
                 eventlog::log("quit requested from tray");
-                app.exit(0);
+                quit_asked(app);
+            }
+            // The tray's handler hears the app menu too.
+            MENU_QUIT_KEY => {
+                eventlog::log("quit requested with the keyboard");
+                quit_asked(app);
             }
             #[cfg(all(target_os = "macos", feature = "qa"))]
             MENU_STOP => stop::asked(app),
@@ -302,7 +441,7 @@ mod stop {
 
         fn quit(&self) {
             eventlog::log("stop: everything stopped, quitting");
-            self.app.exit(0);
+            super::quit(&self.app, super::Reason::Stop);
         }
     }
 
@@ -629,6 +768,68 @@ mod tests {
         assert_eq!(a.title, format!("{name} couldn’t stop everything"));
         assert_eq!(a.paragraphs, ["tmux is gone"]);
         assert_eq!((a.cancel.as_str(), a.action.as_str()), ("", "OK"));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[test]
+    fn the_quit_note_for_0_1_2_and_unknown() {
+        use super::note::quit_note;
+        use crate::mac_alert::Button;
+        let name = crate::FLAVOR.product_name();
+        let closes = format!("Quitting {name} only closes the window.");
+        let none = format!("{closes} Schedules still run.");
+        let how = format!("To stop them, open {name}, click its icon in the menu bar and choose “Stop {name} and all agents…”.");
+        for (working, first) in [
+            (None, none.clone()),
+            (Some(0), none.clone()),
+            (
+                Some(1),
+                format!("{closes} 1 agent is still working, and schedules still run."),
+            ),
+            (
+                Some(2),
+                format!("{closes} 2 agents are still working, and schedules still run."),
+            ),
+        ] {
+            let a = quit_note(working);
+            assert_eq!(a.title, "Your agents will keep running");
+            assert_eq!(a.paragraphs, [first, how.clone()]);
+            assert_eq!(
+                (a.cancel, a.action),
+                ("Cancel".to_string(), format!("Quit {name}"))
+            );
+            assert_eq!(a.default, Button::Action);
+            assert!(!a.destructive);
+        }
+    }
+
+    #[test]
+    fn shown_once_and_not_after_cancel() {
+        let data = tempfile::tempdir().unwrap();
+        let due = || note_due(Some(data.path()), Reason::Asked).is_some();
+        assert!(due());
+        // Cancel: not quit, and nothing kept.
+        assert!(!answered(data.path(), false));
+        assert!(due());
+        assert!(answered(data.path(), true));
+        assert!(data.path().join("quit-note-shown").is_file());
+        assert!(!due());
+    }
+
+    #[test]
+    fn an_update_a_stop_and_a_logout_never_ask() {
+        for reason in [Reason::Update, Reason::Stop, Reason::System] {
+            assert!(!should_note(reason, false), "{reason:?}");
+            assert!(!should_note(reason, true), "{reason:?}");
+        }
+        assert!(should_note(Reason::Asked, false));
+        assert!(!should_note(Reason::Asked, true));
+    }
+
+    /// Only a client has a data folder to give.
+    #[test]
+    fn other_modes_never_ask() {
+        assert_eq!(note_due(None, Reason::Asked), None);
     }
 
     use super::*;

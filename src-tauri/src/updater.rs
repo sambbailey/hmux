@@ -287,7 +287,7 @@ fn restart(app: &AppHandle) {
         .and_then(|e| bundle_of(&e))
         .map(|b| relaunch_after_exit(std::process::id(), Path::new("/usr/bin/open"), &b));
     match helper {
-        Some(Ok(())) => app.exit(0),
+        Some(Ok(())) => crate::lifecycle::quit(app, crate::lifecycle::Reason::Update),
         Some(Err(e)) => {
             eventlog::log(format!("relaunch helper failed ({e}): restarting directly"));
             app.request_restart();
