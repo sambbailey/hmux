@@ -22,6 +22,13 @@ mod tests {
         "ticket_open_file",
         "ticket_open_mock",
         "qa_result",
+        // Where this machine's server is, for the page to connect to.
+        "server_connection",
+        // The screen shown when the server does not start.
+        "server_retry",
+        "open_login_items",
+        "show_server_log",
+        "quit_app",
         // A remote's banner, shown by this machine.
         "show_banner",
         // Settings › Sound preview: plays on the machine you are at.
@@ -42,6 +49,18 @@ mod tests {
         // Streams bytes: the daemon serves it over its pty frames.
         "attach_pane",
     ];
+
+    /// Methods the app calls itself, for a path to open; the UI never does.
+    const APP_USED: &[&str] = &[
+        "workspace_path",
+        "home_commands_file",
+        "ticket_file_path",
+        "ticket_mock_path",
+    ];
+
+    /// Only this Mac's own server answers these, and the app asks it itself: they are
+    /// neither the UI's nor commands of the app.
+    const SERVER_ONLY: &[&str] = &["stop_all", "reopened"];
 
     fn command_names(src: &str) -> Vec<String> {
         let mut out = Vec::new();
@@ -95,12 +114,35 @@ mod tests {
         }
         let orphans: Vec<_> = METHODS
             .iter()
+            .filter(|m| !APP_USED.contains(m) && !SERVER_ONLY.contains(m))
             .filter(|m| !names.iter().any(|n| n == *m))
             .collect();
         assert!(
             orphans.is_empty(),
             "api methods the UI never invokes: {orphans:?}"
         );
+    }
+
+    #[test]
+    fn the_path_methods_are_the_apps_and_not_the_uis() {
+        let ui = include_str!("../../ui/src/app/api.service.ts");
+        let app = [include_str!("commands.rs"), include_str!("ticket_cmds.rs")].concat();
+        for m in APP_USED {
+            assert!(METHODS.contains(m), "{m} is not a method");
+            assert!(app.contains(&format!("\"{m}\"")), "the app never calls {m}");
+            assert!(!ui.contains(&format!("'{m}'")), "the UI calls {m}");
+        }
+    }
+
+    #[test]
+    fn the_server_only_methods_are_not_the_uis() {
+        let ui = include_str!("../../ui/src/app/api.service.ts");
+        let lists = include_str!("../../ui/src/app/transport-server.ts");
+        for m in SERVER_ONLY {
+            assert!(METHODS.contains(m), "{m} is not a method");
+            assert!(!ui.contains(&format!("'{m}'")), "the UI calls {m}");
+            assert!(!ts_set(lists, "APP_METHODS").contains(m), "{m} is listed");
+        }
     }
 
     /// Events only the desktop app raises (window, updater, banner clicks).
@@ -149,5 +191,29 @@ mod tests {
             .filter(|n| !runtime.contains(&format!("\"{n}\"")))
             .collect();
         assert!(dead.is_empty(), "UI listens, runtime never emits: {dead:?}");
+    }
+
+    /// The quoted names in `export const <name> ... new Set([...])`.
+    fn ts_set<'a>(src: &'a str, name: &str) -> std::collections::BTreeSet<&'a str> {
+        let decl = src
+            .find(&format!("export const {name}"))
+            .unwrap_or_else(|| panic!("no {name}"));
+        let list = &src[decl..];
+        let list = &list[list.find('[').unwrap() + 1..list.find(']').unwrap()];
+        list.split('\'').skip(1).step_by(2).collect()
+    }
+
+    /// In client mode the UI keeps these for the app and sends the server the rest.
+    #[test]
+    fn the_ui_client_mode_lists_match() {
+        let ts = include_str!("../../ui/src/app/transport-server.ts");
+        let methods = APP_ONLY
+            .iter()
+            .copied()
+            .filter(|m| *m != "attach_pane")
+            .collect();
+        assert_eq!(ts_set(ts, "APP_METHODS"), methods);
+        let events = APP_ONLY_EVENTS.iter().copied().collect();
+        assert_eq!(ts_set(ts, "APP_EVENTS"), events);
     }
 }

@@ -91,6 +91,8 @@ pub enum AcpError {
     Task(String),
     /// The adapter doesn't offer this model (or has no model option yet).
     ModelUnavailable(String),
+    /// Everything was stopped and hmux not opened since (see `stop_all`).
+    Stopped,
     Io(String),
 }
 
@@ -120,6 +122,7 @@ impl std::fmt::Display for AcpError {
             AcpError::ModelUnavailable(m) => {
                 write!(f, "the model {m} is not available for this tab")
             }
+            AcpError::Stopped => write!(f, "{}", crate::stop_all::Stopped),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }

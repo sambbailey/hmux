@@ -283,6 +283,71 @@ describe('ChatPaneComponent', () => {
     expect(input(t.el).value).toBe('');
   });
 
+  it('two_prompts_waiting_to_go_out_both_show_until_each_arrives', async () => {
+    const t = setup({ type: 'ready' }, [], { acpPrompt: vi.fn(() => new Promise<void>(() => {})) });
+    await flush(t.f);
+    for (const text of ['first', 'second']) {
+      type(t.el, text);
+      key(t.el, 'Enter');
+      await flush(t.f);
+    }
+    expect(qa(t.el, '.pending').map((e) => e.textContent)).toEqual(['first', 'second']);
+    // The server took both: one runs, the other is in its queue.
+    t.api.acpBlocks.mockResolvedValueOnce({ blocks: [prompt('first')], next: 1 });
+    t.pushBlocks(0);
+    await flush(t.f);
+    expect(qa(t.el, '.pending').map((e) => e.textContent)).toEqual(['second']);
+    t.pushQueue([{ id: 1, text: 'second', files: [] }]);
+    await flush(t.f);
+    expect(q(t.el, '.pending')).toBeNull();
+  });
+
+  it('a_prompt_given_back_by_the_state_is_not_given_back_twice', async () => {
+    let fail!: (e: string) => void;
+    const t = setup({ type: 'not_started' }, [], { acpPrompt: vi.fn(() => new Promise<void>((_, reject) => (fail = reject))) });
+    await flush(t.f);
+    type(t.el, 'hello');
+    key(t.el, 'Enter');
+    t.pushState({ type: 'crashed', stderr_tail: '' });
+    fail('crashed');
+    await flush(t.f);
+    expect(input(t.el).value).toBe('hello');
+  });
+
+  it('two_prompts_restored_by_a_crash_and_then_rejected_come_back_once_each_with_their_files', async () => {
+    const fails: ((e: string) => void)[] = [];
+    const t = setup({ type: 'ready' }, [], { acpPrompt: vi.fn(() => new Promise<void>((_, reject) => fails.push(reject))) });
+    await flush(t.f);
+    for (const [text, file] of [['first', '/a/one.txt'], ['second', '/a/two.txt']]) {
+      t.drop('drop', [file]);
+      type(t.el, text);
+      key(t.el, 'Enter');
+      await flush(t.f);
+    }
+    t.pushState({ type: 'crashed', stderr_tail: '' });
+    fails.forEach((fail) => fail('crashed'));
+    await flush(t.f);
+    expect(input(t.el).value).toBe('first\n\nsecond');
+    t.pushState({ type: 'ready' });
+    await flush(t.f);
+    key(t.el, 'Enter');
+    expect(t.api.acpPrompt).toHaveBeenLastCalledWith('a1', 'first\n\nsecond', ['/a/one.txt', '/a/two.txt']);
+  });
+
+  it('two_prompts_that_fail_together_both_come_back', async () => {
+    const fails: ((e: string) => void)[] = [];
+    const t = setup({ type: 'ready' }, [], { acpPrompt: vi.fn(() => new Promise<void>((_, reject) => fails.push(reject))) });
+    await flush(t.f);
+    for (const text of ['first', 'second']) {
+      type(t.el, text);
+      key(t.el, 'Enter');
+      await flush(t.f);
+    }
+    fails.forEach((fail) => fail('not connected'));
+    await flush(t.f);
+    expect(input(t.el).value).toBe('first\n\nsecond');
+  });
+
   it('shift_enter_inserts_newline', async () => {
     const t = setup({ type: 'ready' });
     await flush(t.f);

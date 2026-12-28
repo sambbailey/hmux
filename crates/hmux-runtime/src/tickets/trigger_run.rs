@@ -64,6 +64,9 @@ fn rezone(db: &mut Db, now_ms: u64, tz: &TimeZone, live: &BTreeSet<String>) -> R
 impl TicketEngine {
     /// Called every few seconds: creates the tickets of due schedules.
     pub fn trigger_tick(&self) {
+        if self.host().quiet() {
+            return;
+        }
         let tz = self.host().time_zone();
         let now = self.host().now_ms();
         let mut changed = BTreeSet::new();

@@ -1701,7 +1701,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hmux"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
@@ -1709,12 +1709,15 @@ dependencies = [
  "dirs 6.0.0",
  "getrandom 0.3.4",
  "hmux-core",
+ "hmux-daemon",
  "hmux-runtime",
  "keyring",
  "libc",
  "notify-rust",
  "objc2",
+ "objc2-app-kit",
  "objc2-foundation",
+ "objc2-service-management",
  "objc2-user-notifications",
  "rusqlite",
  "serde",
@@ -1728,11 +1731,12 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "thiserror 2.0.21",
+ "tungstenite",
 ]
 
 [[package]]
 name = "hmux-core"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -1747,9 +1751,10 @@ dependencies = [
 
 [[package]]
 name = "hmux-daemon"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "anyhow",
+ "dirs 6.0.0",
  "getrandom 0.3.4",
  "hmux-core",
  "hmux-runtime",
@@ -1761,7 +1766,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-hook"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -1773,7 +1778,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
@@ -1782,6 +1787,8 @@ dependencies = [
  "jiff 1.0.3",
  "json5",
  "libc",
+ "objc2",
+ "objc2-foundation",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2921,6 +2928,30 @@ dependencies = [
  "objc2",
  "objc2-core-foundation",
  "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-security"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2",
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-service-management"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b213642d6959cc6023ceb1217aa595eaaf09b8094ce95127c103cab611fe65e8"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-security",
 ]
 
 [[package]]

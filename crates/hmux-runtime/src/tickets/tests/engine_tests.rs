@@ -305,6 +305,33 @@ fn setup_failure_blocks_with_tail() {
 }
 
 #[test]
+fn setup_output_is_not_taken_for_a_stop() {
+    let Some(e) = env(json!({"setup_command": "echo hmux is stopped; exit 3"})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    let r = state(&e, 1).blocked_reason.unwrap();
+    assert!(r.starts_with("error: setup failed"), "{r}");
+}
+
+#[test]
+fn work_refused_by_a_stop_blocks_without_an_alert() {
+    let Some(e) = env(json!({})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    let refused = anyhow::Error::from(crate::stop_all::Stopped).context("starting the agent");
+    e.eng.fail(P, 1, &refused);
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.blocked_reason.unwrap().starts_with("stopped: "));
+    let calls = e.host.calls();
+    assert!(!calls.iter().any(|c| matches!(c, HostCall::Notify { .. })));
+}
+
+#[test]
 fn non_repo_project_blocks() {
     let plain = tempfile::tempdir().unwrap();
     let pp = plain.path().to_path_buf();

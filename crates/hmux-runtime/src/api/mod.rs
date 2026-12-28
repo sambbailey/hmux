@@ -14,7 +14,7 @@ use crate::host::Host;
 
 mod about_you;
 mod acp;
-mod files;
+pub(crate) mod files;
 mod git;
 pub(crate) mod misc;
 mod project_commands;
@@ -32,6 +32,8 @@ pub use settings::*;
 pub use terminals::*;
 pub use tickets::*;
 pub use workspaces::*;
+
+use crate::stop_all::StopReport;
 
 #[cfg(test)]
 mod tests;
@@ -109,6 +111,8 @@ macro_rules! rpc_commands {
 
 rpc_commands! {
     get_state(NoArgs) => get_state;
+    stop_all(NoArgs) => stop_all;
+    reopened(NoArgs) => reopened;
     select_workspace(SelectWorkspaceArgs) => select_workspace;
     create_workspace(CreateWorkspaceArgs) => create_workspace;
     rename_workspace(RenameWorkspaceArgs) => rename_workspace;
@@ -117,6 +121,9 @@ rpc_commands! {
     reorder_workspaces(ReorderWorkspacesArgs) => reorder_workspaces;
     set_groups(SetGroupsArgs) => set_groups;
     remove_workspace(WorkspaceIdArgs) => remove_workspace;
+    workspace_path(WorkspaceIdArgs) => workspace_path;
+    commands_file(WorkspaceIdArgs) => commands_file;
+    home_commands_file(WorkspaceIdArgs) => home_commands_file;
     create_agent(CreateAgentArgs) => create_agent;
     set_focused_agent(FocusedAgentArgs) => set_focused_agent;
     set_overlay_open(OverlayArgs) => set_overlay_open;
@@ -179,6 +186,8 @@ rpc_commands! {
     ticket_move(TicketMoveArgs) => ticket_move;
     ticket_answer(TicketAnswerArgs) => ticket_answer;
     ticket_open_ask(AgentArgs) => ticket_open_ask;
+    ticket_file_path(TicketFileArgs) => ticket_file_path;
+    ticket_mock_path(TicketMockArgs) => ticket_mock_path;
     ticket_plan_change_approve(TicketArgs) => ticket_plan_change_approve;
     ticket_resume(TicketResumeArgs) => ticket_resume;
     ticket_send_back(TicketSendBackArgs) => ticket_send_back;
@@ -263,6 +272,17 @@ pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {
     fill_limit_waits(&mut dto, &lock(&state.limit_waits));
     dto.heats = crate::heat::current(state);
     Ok(dto)
+}
+
+/// Stop every agent, and start nothing until [`reopened`]. Only this Mac's own
+/// server answers.
+pub fn stop_all<H: Host>(host: &H, _: NoArgs) -> Result<StopReport, String> {
+    crate::stop_all::stop_all(host)
+}
+
+/// The owner opened hmux: after a stop, schedules run again.
+pub fn reopened<H: Host>(host: &H, _: NoArgs) -> Result<(), String> {
+    crate::stop_all::reopened(host)
 }
 
 #[derive(Debug, Deserialize)]

@@ -1,7 +1,7 @@
 import type { SettingsDto } from './api.service';
 import { effortByValue } from './effort';
 import { THEMES, isTheme, isThemeOfKind } from './theme';
-import { DEFAULT_MODEL, modelByValue, validModelValue } from './model';
+import { DEFAULT_MODEL, listedModel, modelByValue, validModelValue } from './model';
 
 /** Limits match the backend (hmux-core `settings.rs` `validate`). */
 export const FONT_MIN = 10;
@@ -96,7 +96,7 @@ export const CURSOR_TAB_MODES = [
 /** What a new Claude tab will start with, as footer labels (before the adapter reports the real values). */
 export function plannedStart(s: SettingsDto | null): { model: string; effort: string; mode: string } {
   const m = s?.defaultModel;
-  const model = !m || m === DEFAULT_MODEL ? 'Default' : (modelByValue(m)?.label ?? (/^[a-z]+$/.test(m) ? m[0].toUpperCase() + m.slice(1) : m));
+  const model = !m || m === DEFAULT_MODEL ? 'Default' : ((modelByValue(m) ?? listedModel(m))?.label ?? (/^[a-z]+$/.test(m) ? m[0].toUpperCase() + m.slice(1) : m));
   return {
     model,
     effort: effortByValue(s?.claudeEffort)?.label ?? 'Default',

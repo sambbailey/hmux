@@ -21,7 +21,7 @@ use crate::app_state::{lock, now_ms, status_name, CoreState};
 use crate::dto::UsageDto;
 use crate::eventlog;
 use crate::host::Host;
-use crate::notify::{banner_for, Banner};
+use crate::notify::{banner_for, About, Banner};
 
 /// Where status changes are published (Tauri events in the app, a recorder
 /// in tests).
@@ -599,23 +599,30 @@ pub fn handle_msg_with(
             sink.agent_toast(event(false, false));
         } else {
             let surface = alert_surface(view);
+            let with_sound = sound;
             // A burst of alerts makes one sound (every banner and toast still shows).
             let sound = sound
                 && surface != AlertSurface::None
                 && state.sound_gate.allow(std::time::Instant::now());
+            let banner = |sound: bool| Banner {
+                agent_id: msg.agent_id.clone(),
+                title: title.clone(),
+                body: body.clone(),
+                sound,
+                ticket: None,
+                needs_owner: matches!(alert, Alert::NeedsYou { .. })
+                    .then(|| About::Agent(msg.agent_id.clone())),
+            };
+            if surface != AlertSurface::Banner && matches!(alert, Alert::NeedsYou { .. }) {
+                state.notifier.in_app(banner(with_sound));
+            }
             match surface {
                 AlertSurface::Banner => {
                     eventlog::log(format!(
                         "banner requested {} \"{title}\" \"{body}\" sound={sound}",
                         msg.agent_id
                     ));
-                    state.notifier.notify(Banner {
-                        agent_id: msg.agent_id.clone(),
-                        title: title.clone(),
-                        body: body.clone(),
-                        sound,
-                        ticket: None,
-                    });
+                    state.notifier.notify(banner(sound));
                     sink.agent_toast(event(false, false));
                 }
                 AlertSurface::Toast => {
@@ -711,6 +718,7 @@ fn deliver_usage_alert(state: &CoreState, title: String, body: String, sink: &mu
             body: body.clone(),
             sound,
             ticket: None,
+            needs_owner: None,
         });
     }
     sink.agent_toast(AgentToastEvent {
@@ -808,8 +816,6 @@ pub fn drain_spool(
     }
 }
 
-/// Bind the hook socket, start the server thread, then drain the spool.
-/// Binding fails if another hmux holds the socket.
 /// Ask the main window whether it is really frontmost before deciding on a
 /// banner. Focus-change events alone are not reliable (none arrives when the
 /// window is already key at launch), which let banners through while the
@@ -861,13 +867,14 @@ pub fn ends_board_confirms(state: &CoreState, msg: &HookMessage) -> bool {
         && !matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p)
 }
 
-pub fn start<H: Host>(app: H) -> anyhow::Result<()> {
+/// Drain the spool, then serve the hook socket that [`crate::boot::claim`]
+/// bound. In that order: hooks sent since the bind queue on the socket, so what
+/// is spooled is older. The one exception is a message too big for the socket's
+/// buffer, which times out meanwhile and is spooled; the second drain takes it.
+pub fn start<H: Host>(app: H, server: HookServer) -> anyhow::Result<()> {
     let core: Arc<CoreState> = app.state().core.clone();
-    let server = HookServer::bind(&core.paths.socket)?;
-    eventlog::log(format!(
-        "hook server listening {}",
-        core.paths.socket.display()
-    ));
+    let live = |s: &str| tmux_session_live(&app, s);
+    drain_spool(&core, &mut AppSink(app.clone()), &live);
     let server_core = core.clone();
     let server_app = app.clone();
     let usage_core = core.clone();
@@ -927,7 +934,10 @@ pub fn start<H: Host>(app: H) -> anyhow::Result<()> {
             crate::term_ops::handle(state, req, &mut AppSink(request_app.clone()))
         },
     );
-    let live = |s: &str| tmux_session_live(&app, s);
+    eventlog::log(format!(
+        "hook server listening {}",
+        core.paths.socket.display()
+    ));
     drain_spool(&core, &mut AppSink(app.clone()), &live);
     Ok(())
 }
@@ -1031,11 +1041,14 @@ mod tests {
     }
 
     #[derive(Default, Clone)]
-    struct FakeNotifier(Arc<Mutex<Vec<Banner>>>);
+    struct FakeNotifier(Arc<Mutex<Vec<Banner>>>, Arc<Mutex<Vec<Banner>>>);
     impl Notifier for FakeNotifier {
         fn request_permission(&self) {}
         fn notify(&self, b: Banner) {
             self.0.lock().unwrap().push(b);
+        }
+        fn in_app(&self, b: Banner) {
+            self.1.lock().unwrap().push(b);
         }
     }
 
@@ -1357,6 +1370,7 @@ mod tests {
         assert_eq!(b[0].agent_id, f.agent);
         assert_eq!(b[0].title, "Scran · agent 2");
         assert_eq!(b[0].body, "Needs permission: Bash");
+        assert_eq!(b[0].needs_owner, Some(About::Agent(f.agent.clone())));
         assert_eq!(sink.0, vec![(f.agent.clone(), Status::NeedsYou)]);
         // persisted
         let reloaded = Store::load(&f.state.paths.store).unwrap();
@@ -1401,6 +1415,26 @@ mod tests {
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
         assert!(f.banners.lock().unwrap().is_empty());
         assert_eq!(sink.0, vec![(f.agent.clone(), Status::NeedsYou)]);
+    }
+
+    #[test]
+    fn an_ask_shown_in_the_app_is_told_to_the_notifier_and_other_news_is_not() {
+        for focused in [true, false] {
+            let mut f = fixture();
+            let fake = FakeNotifier::default();
+            let in_app = fake.1.clone();
+            f.state.notifier = Box::new(fake);
+            set_view(&f, focused, true);
+            let mut sink = RecSink::default();
+            handle_msg(&f.state, msg(&f.agent, stop()), &mut sink);
+            assert!(in_app.lock().unwrap().is_empty());
+            handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+            let seen = in_app.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].needs_owner, Some(About::Agent(f.agent.clone())));
+            // As it would be raised now, whatever the toast did.
+            assert!(seen[0].sound);
+        }
     }
 
     #[test]
@@ -2251,6 +2285,109 @@ mod tests {
         assert!(f.banners.lock().unwrap().is_empty());
     }
 
+    #[derive(Clone)]
+    struct StartHost {
+        state: Arc<crate::app_state::AppState>,
+        events: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+        poller: Arc<crate::usage_poller::Poller>,
+    }
+
+    impl Host for StartHost {
+        fn emit(&self, event: &str, payload: serde_json::Value) {
+            self.events.lock().unwrap().push((event.into(), payload));
+        }
+        fn state(&self) -> &crate::app_state::AppState {
+            &self.state
+        }
+        fn ticket_engine(&self) -> Option<&crate::tickets::engine::TicketEngine> {
+            None
+        }
+        fn poller(&self) -> &Arc<crate::usage_poller::Poller> {
+            &self.poller
+        }
+        fn window_active(&self) -> Option<bool> {
+            None
+        }
+    }
+
+    fn start_host(f: Fixture) -> (tempfile::TempDir, StartHost) {
+        let tmux_conf = f.state.paths.tmux_conf.clone();
+        let tmux = hmux_core::tmux::Tmux::new("hmux-test-unused", tmux_conf).unwrap();
+        let core = Arc::new(f.state);
+        let host = StartHost {
+            poller: Arc::new(crate::usage_poller::Poller::new(core.clone())),
+            state: Arc::new(crate::app_state::AppState::new(core, tmux)),
+            events: Default::default(),
+        };
+        (f._dir, host)
+    }
+
+    /// The statuses `host` has emitted, waiting up to 5 s for `n` of them.
+    fn emitted_statuses(host: &StartHost, n: usize) -> Vec<serde_json::Value> {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let got: Vec<_> = host
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(name, _)| name == "agent-status")
+                .map(|(_, p)| p["status"].clone())
+                .collect();
+            if got.len() >= n || std::time::Instant::now() >= end {
+                return got;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn needs_you_then_done() -> [serde_json::Value; 2] {
+        [Status::NeedsYou, Status::Done].map(|s| serde_json::to_value(s).unwrap())
+    }
+
+    #[test]
+    fn start_handles_spooled_messages_before_queued_ones() {
+        let f = fixture();
+        let (paths, agent) = (f.state.paths.clone(), f.agent.clone());
+        let (_dir, host) = start_host(f);
+        let server = HookServer::bind(&paths.socket).unwrap();
+        // Older: spooled while hmux was down. Newer: sent once the socket was claimed.
+        spool::append(&paths.spool, &msg(&agent, perm())).unwrap();
+        let newer = msg(&agent, HookEvent::Stopped { last_message: None });
+        hmux_core::ipc::send(&paths.socket, &newer, std::time::Duration::from_secs(1)).unwrap();
+        // Hold the drain back, so a server already serving would get in first.
+        let spooled = std::fs::File::open(&paths.spool).unwrap();
+        spooled.lock().unwrap();
+        let starter = host.clone();
+        let started = std::thread::spawn(move || start(starter, server));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        drop(spooled);
+        started.join().unwrap().unwrap();
+
+        assert_eq!(emitted_statuses(&host, 2), needs_you_then_done());
+    }
+
+    #[test]
+    fn start_picks_up_a_message_spooled_while_it_drained() {
+        let f = fixture();
+        let (paths, agent) = (f.state.paths.clone(), f.agent.clone());
+        let (_dir, host) = start_host(f);
+        let server = HookServer::bind(&paths.socket).unwrap();
+        spool::append(&paths.spool, &msg(&agent, perm())).unwrap();
+        // Holds the first drain after it has taken the spool.
+        let spooled = std::fs::File::open(&paths.spool).unwrap();
+        spooled.lock().unwrap();
+        let starter = host.clone();
+        let started = std::thread::spawn(move || start(starter, server));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        // A send that timed out: a new spool file, not the one being drained.
+        let late = msg(&agent, HookEvent::Stopped { last_message: None });
+        spool::append(&paths.spool, &late).unwrap();
+        drop(spooled);
+        started.join().unwrap().unwrap();
+        assert_eq!(emitted_statuses(&host, 2), needs_you_then_done());
+    }
+
     #[test]
     fn spool_drained_on_start_produces_banner() {
         let f = fixture();
@@ -2397,6 +2534,7 @@ mod tests {
         assert_eq!(f.banners.lock().unwrap().len(), 1);
         assert_eq!(f.banners.lock().unwrap()[0].title, "Claude usage 92%");
         assert_eq!(f.banners.lock().unwrap()[0].agent_id, "");
+        assert_eq!(f.banners.lock().unwrap()[0].needs_owner, None);
         assert_eq!(sink.1.len(), 1);
         assert!(!sink.1[0].toast && sink.1[0].agent_id.is_none());
 

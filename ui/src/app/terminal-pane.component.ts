@@ -321,7 +321,12 @@ export class TerminalPaneComponent implements OnInit, OnDestroy, Findable {
 
     void this.api
       .onPaneExited((e) => {
-        if (e.agentId === id) this.exited.set(true);
+        if (e.agentId !== id) return;
+        if (e.message === undefined) this.exited.set(true);
+        else {
+          this.stopLoading();
+          this.error.set(e.message);
+        }
       })
       .then((un) => {
         if (this.destroyed) un();
@@ -345,10 +350,16 @@ export class TerminalPaneComponent implements OnInit, OnDestroy, Findable {
     }
 
     this.api
-      .attachPane(id, term.cols, term.rows, (bytes) => {
-        this.stopLoading();
-        writeChunked(term, bytes);
-      })
+      .attachPane(
+        id,
+        term.cols,
+        term.rows,
+        (bytes) => {
+          this.stopLoading();
+          writeChunked(term, bytes);
+        },
+        () => !this.destroyed,
+      )
       .then(({ gen, native }) => {
         this.gen = gen;
         if (this.destroyed) {

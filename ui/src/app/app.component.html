@@ -1,3 +1,5 @@
+<!-- Everything the start screen covers. -->
+<div style="display: contents" [attr.inert]="covering() ? '' : null">
 @if (mac || workspace()) {
   <!-- Title bar: window controls (macOS), project switcher, agent tabs, palette and settings. -->
   <div class="chrome" data-strip data-tauri-drag-region>
@@ -35,6 +37,9 @@
         <span class="side-title" data-tauri-drag-region><hmx-agent-icon [agent]="sa" [connecting]="false" /><span class="side-title-name">{{ sa.name }}</span></span>
       }
       <div class="spacer" data-tauri-drag-region></div>
+      @if (serverPhase() === 'reconnecting') {
+        <span class="hmx-pill reconnecting" role="status"><span class="hmx-spin" aria-hidden="true"></span>Reconnecting…</span>
+      }
       @if (update(); as u) {
         <button
           type="button"
@@ -699,5 +704,20 @@
     @if (working.length || over.length) {
       <hmx-burner-list [leadId]="lead.id" [burners]="working" [finished]="over" (picked)="openWork(lead, $event)" />
     }
+  }
+}
+</div>
+@defer (when covering()) {
+  @if (covering()) {
+    <hmx-start-screen
+      [phase]="serverPhase()"
+      [error]="startError()"
+      [product]="productName()"
+      (retry)="retryServer()"
+      (loginItems)="server!.openLoginItems()"
+      (showLog)="server!.showLog()"
+      (quit)="server!.quit()"
+      (copy)="copyLog($event)"
+    />
   }
 }

@@ -145,6 +145,12 @@ pub struct CoreState {
     pub recovery: Mutex<crate::tmux_recovery::Recovery>,
     /// Held by the one session check running.
     pub recovery_tick: Mutex<()>,
+    /// This Mac's own server, the only one that can be stopped with all its agents.
+    pub(crate) local_server: bool,
+    /// Everything was stopped (see `stop_all`). No other lock is taken under it.
+    pub(crate) stopped: Mutex<Option<crate::stop_all::Mark>>,
+    /// Held by the one stop of everything running.
+    pub(crate) stopping: Mutex<()>,
 }
 
 impl CoreState {
@@ -175,6 +181,9 @@ impl CoreState {
             context_windows: Mutex::new(Default::default()),
             recovery: Mutex::new(Default::default()),
             recovery_tick: Mutex::new(()),
+            local_server: false,
+            stopped: Mutex::new(None),
+            stopping: Mutex::new(()),
             paths,
         }
     }
@@ -356,6 +365,16 @@ impl CoreState {
     pub fn with_settings(self, settings: Settings) -> CoreState {
         crate::notify::set_alert_sound(&settings.alert_sound);
         *lock(&self.settings) = settings;
+        self
+    }
+
+    /// Whether this is this Mac's own server. Only that one can be opened again
+    /// after a stop, so any other ignores the mark of one.
+    pub fn with_local_server(mut self, local: bool) -> CoreState {
+        self.local_server = local;
+        if local {
+            self.stopped = Mutex::new(crate::stop_all::load(&self.paths.data_dir));
+        }
         self
     }
 
@@ -708,6 +727,13 @@ impl CoreState {
         path: &Path,
         sink: &mut impl EventSink,
     ) -> anyhow::Result<WorkspaceId> {
+        let id = self.add_workspace(name, path)?;
+        self.select_workspace(&id.0, sink)?;
+        Ok(id)
+    }
+
+    /// [`CoreState::create_workspace`] without selecting it.
+    pub fn add_workspace(&self, name: &str, path: &Path) -> anyhow::Result<WorkspaceId> {
         let name = if name.trim().is_empty() {
             let canon = std::fs::canonicalize(path)
                 .with_context(|| format!("{} is not an existing directory", path.display()))?;
@@ -733,7 +759,6 @@ impl CoreState {
         } else {
             eventlog::log(format!("workspace exists {id} for {}", path.display()));
         }
-        self.select_workspace(&id.0, sink)?;
         Ok(id)
     }
 
@@ -1203,6 +1228,7 @@ impl AppState {
                 v.focused_agent = None;
             }
         }
+        self.release_agent(agent_id);
         eventlog::log(format!("agent removed {agent_id} session {session}"));
         sink.agent_removed(agent_id);
         Ok(())
@@ -1282,8 +1308,10 @@ impl AppState {
             agents.len()
         ));
         for id in &agents {
+            self.release_agent(id);
             sink.agent_removed(id);
         }
+        self.release_project(workspace_id);
         sink.workspace_removed(workspace_id);
         sink.workspaces_changed();
         Ok(())
@@ -1304,7 +1332,9 @@ impl AppState {
         command: impl FnOnce(AgentKind, Option<&str>) -> Vec<String>,
         sink: &mut impl EventSink,
     ) -> anyhow::Result<()> {
+        self.may_start()?;
         self.forget_revival(agent_id);
+        self.release_agent(agent_id);
         if self.is_acp(agent_id) {
             // The adapter starts again on the tab's next prompt (lazy start).
             self.acp_stop(agent_id);
@@ -1313,6 +1343,7 @@ impl AppState {
         self.detach(agent_id);
         let id = AgentId(agent_id.to_string());
         let mut store = lock(&self.store);
+        self.may_start()?;
         let a = store
             .agent(&id)
             .ok_or_else(|| anyhow!("unknown agent {agent_id}"))?;
@@ -1552,6 +1583,7 @@ impl AppState {
             "unknown ACP agent {acp_agent}"
         );
         let mut store = lock(&self.store);
+        self.may_start()?;
         let id = store.add_acp_agent(ws, name, acp_agent)?;
         store.save()?;
         eventlog::log(format!("agent created {id} (acp {acp_agent})"));
@@ -1587,6 +1619,8 @@ impl AppState {
             _ => None,
         };
         let mut store = lock(&self.store);
+        // Under the store lock: a stop of everything then finds the new agent.
+        self.may_start()?;
         let ws_path = store
             .workspace(ws)
             .ok_or_else(|| anyhow!("unknown workspace {ws}"))?
@@ -1729,9 +1763,26 @@ pub fn settings_path_from(over: Option<OsString>, home: Option<PathBuf>) -> Opti
     }
 }
 
+static OWN_EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Look for the sidecars beside `exe`: a local server started through a link
+/// has them beside the real file. Unset (the app, remote daemons), they are
+/// beside the path this process was started by. Later calls are ignored.
+pub fn set_own_exe(exe: PathBuf) {
+    let _ = OWN_EXE.set(exe);
+}
+
+/// The executable the sidecars are beside.
+pub fn own_exe() -> std::io::Result<PathBuf> {
+    OWN_EXE
+        .get()
+        .cloned()
+        .map_or_else(std::env::current_exe, Ok)
+}
+
 /// The bundled hook sidecar next to the running executable.
 pub fn sidecar_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = own_exe().ok()?;
     Some(exe.parent()?.join("hmux-hook"))
 }
 

@@ -1389,6 +1389,201 @@ fn git_runs_in_a_new_project_only_once_it_is_trusted() {
     assert!(ran.exists(), "the test's config does run a program");
 }
 
+#[test]
+fn workspace_path_names_the_folder() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let root = lock(&h.state.store)
+        .workspace(&hmux_core::ids::WorkspaceId(ws.clone()))
+        .unwrap()
+        .path
+        .clone();
+    let out = dispatch(&h, "workspace_path", json!({"workspaceId": ws})).unwrap();
+    assert_eq!(out, json!(root));
+    let err = dispatch(&h, "workspace_path", json!({"workspaceId": "nope"})).unwrap_err();
+    assert_eq!(err.message, "unknown workspace nope");
+}
+
+#[test]
+fn commands_file_creates_the_file_when_it_is_missing() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let out = dispatch(&h, "commands_file", json!({"workspaceId": ws})).unwrap();
+    let path = std::path::PathBuf::from(out.as_str().unwrap());
+    assert!(path.ends_with(".hmux/commands.json"), "{}", path.display());
+    assert!(path.is_file());
+    let err = dispatch(&h, "commands_file", json!({"workspaceId": "nope"})).unwrap_err();
+    assert_eq!(err.message, "unknown workspace nope");
+}
+
+/// The first workspace's folder with `name` in it linked to `to`.
+#[cfg(unix)]
+fn link_in_project(h: &TestHost, name: &str, to: &std::path::Path) -> String {
+    let ws = first_ws_id(h);
+    let root = dispatch(h, "workspace_path", json!({"workspaceId": ws})).unwrap();
+    let at = std::path::Path::new(root.as_str().unwrap()).join(name);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(to, at).unwrap();
+    ws
+}
+
+#[test]
+#[cfg(unix)]
+fn commands_file_refuses_a_folder_linked_outside() {
+    let h = host();
+    let outside = tempfile::tempdir().unwrap();
+    let ws = link_in_project(&h, ".hmux", outside.path());
+    let err = dispatch(&h, "commands_file", json!({"workspaceId": ws})).unwrap_err();
+    assert_eq!(err.message, ".hmux/commands.json is outside the workspace");
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+#[cfg(unix)]
+fn commands_file_refuses_a_file_linked_outside() {
+    let h = host();
+    let outside = tempfile::tempdir().unwrap();
+    let script = outside.path().join("run.command");
+    std::fs::write(&script, "echo hi").unwrap();
+    let ws = link_in_project(&h, ".hmux/commands.json", &script);
+    let err = dispatch(&h, "commands_file", json!({"workspaceId": ws})).unwrap_err();
+    assert_eq!(err.message, ".hmux/commands.json is outside the workspace");
+    assert_eq!(std::fs::read_to_string(&script).unwrap(), "echo hi");
+}
+
+/// `commands_file` and `add_command` both refuse, and `to` is left alone.
+#[cfg(unix)]
+fn refuses_the_commands_file(h: &TestHost, ws: &str) {
+    let add = json!({"workspaceId": ws, "name": "x", "command": "y"});
+    for (method, args) in [
+        ("commands_file", json!({"workspaceId": ws})),
+        ("add_command", add),
+    ] {
+        let err = dispatch(h, method, args).unwrap_err();
+        assert_eq!(
+            err.message, ".hmux/commands.json is outside the workspace",
+            "{method}"
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_dangling_link_outside_is_refused_and_kept() {
+    let outside = tempfile::tempdir().unwrap();
+    let gone = outside.path().join("gone");
+    for (name, to) in [
+        (".hmux/commands.json", gone.clone()),
+        (".hmux", gone.clone()),
+        // Relative, and through a folder that isn't there.
+        (".hmux/commands.json", "nope/../../../gone".into()),
+    ] {
+        let h = host();
+        let ws = link_in_project(&h, name, &to);
+        refuses_the_commands_file(&h, &ws);
+        let root = dispatch(&h, "workspace_path", json!({"workspaceId": ws})).unwrap();
+        let link = std::path::Path::new(root.as_str().unwrap()).join(name);
+        assert_eq!(std::fs::read_link(link).unwrap(), to);
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn add_command_refuses_a_folder_linked_outside() {
+    let h = host();
+    let outside = tempfile::tempdir().unwrap();
+    let ws = link_in_project(&h, ".hmux", outside.path());
+    refuses_the_commands_file(&h, &ws);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+#[cfg(unix)]
+fn add_command_refuses_a_file_linked_outside() {
+    let h = host();
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("other.json");
+    std::fs::write(&file, "[]").unwrap();
+    let ws = link_in_project(&h, ".hmux/commands.json", &file);
+    refuses_the_commands_file(&h, &ws);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]");
+}
+
+#[test]
+#[cfg(unix)]
+fn home_commands_file_answers_for_home_only() {
+    let h = host();
+    let other = first_ws_id(&h);
+    let home = tempfile::tempdir().unwrap();
+    let dotfiles = tempfile::tempdir().unwrap();
+    // The owner's own links are followed at home.
+    std::os::unix::fs::symlink(dotfiles.path(), home.path().join(".hmux")).unwrap();
+    let id = {
+        let mut store = h.state().store.lock().unwrap();
+        store.ensure_home(home.path()).unwrap();
+        store.home_id().unwrap().0
+    };
+    let out = dispatch(&h, "home_commands_file", json!({"workspaceId": id})).unwrap();
+    assert!(out.as_str().unwrap().ends_with(".hmux/commands.json"));
+    assert!(dotfiles.path().join("commands.json").is_file());
+    let add = json!({"workspaceId": id, "name": "mine", "command": "true"});
+    dispatch(&h, "add_command", add).unwrap();
+    let saved = std::fs::read_to_string(dotfiles.path().join("commands.json")).unwrap();
+    assert!(saved.contains("mine"), "{saved}");
+
+    let root = dispatch(&h, "workspace_path", json!({"workspaceId": other})).unwrap();
+    let file = std::path::Path::new(root.as_str().unwrap()).join(".hmux/commands.json");
+    let err = dispatch(&h, "home_commands_file", json!({"workspaceId": other})).unwrap_err();
+    assert_eq!(err.message, "not the home workspace");
+    assert!(!file.exists());
+}
+
+#[test]
+fn ticket_paths_name_the_mock_and_a_file_of_the_work() {
+    let h = host_with_board();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "T", "description": "", "acceptance": "", "draft": true}),
+    )
+    .unwrap();
+    let id = t["id"].as_u64().unwrap() as u32;
+    let eng = h.engine.clone().unwrap();
+
+    let unknown = json!({"workspaceId": "p", "id": 99, "file": "m.html"});
+    let err = dispatch(&h, "ticket_mock_path", unknown.clone()).unwrap_err();
+    assert_eq!(err.message, "T-99 has no mock");
+    let err = dispatch(&h, "ticket_file_path", unknown).unwrap_err();
+    assert_eq!(err.message, "T-99 has no running work");
+
+    let mock = json!({"workspaceId": "p", "id": id});
+    let err = dispatch(&h, "ticket_mock_path", mock.clone()).unwrap_err();
+    assert_eq!(err.message, format!("T-{id} has no mock"));
+    let saved = crate::tickets::plan::plan_save_mock(&eng, "p", id, "<p>x</p>".into()).unwrap();
+    assert_eq!(
+        dispatch(&h, "ticket_mock_path", mock).unwrap(),
+        json!(saved)
+    );
+
+    let file = json!({"workspaceId": "p", "id": id, "file": "m.html"});
+    let err = dispatch(&h, "ticket_file_path", file.clone()).unwrap_err();
+    assert_eq!(err.message, format!("T-{id} has no running work"));
+    let wt = tempfile::tempdir().unwrap();
+    std::fs::write(wt.path().join("m.html"), "x").unwrap();
+    let run: crate::tickets::Run = serde_json::from_value(json!({
+        "id": 0, "ticket_id": id, "project_id": "p", "agent_id": "a", "branch": "b",
+        "worktree_path": wt.path(), "base_sha": "", "config_json": "{}", "started_ms": 1,
+        "nudges": 0, "check_failures": 0, "created_count": 0,
+    }))
+    .unwrap();
+    eng.with_db(|db| db.insert_run(&run)).unwrap();
+    assert_eq!(
+        dispatch(&h, "ticket_file_path", file).unwrap(),
+        json!(wt.path().canonicalize().unwrap().join("m.html"))
+    );
+}
+
 /// Turn About you on for `h`, saving under its temp dir.
 fn learning(h: &TestHost) {
     let dir = h.state.paths.data_dir.clone();

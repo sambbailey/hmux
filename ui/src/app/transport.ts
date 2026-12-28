@@ -32,6 +32,8 @@ export interface Transport {
     cols: number,
     rows: number,
     onBytes: (bytes: Uint8Array) => void,
+    /** False once the caller has gone: an open still held back is then dropped. */
+    wanted?: () => boolean,
   ): Promise<PtyHandle>;
   readonly state$: Observable<ConnState>;
   /** Fires after every reconnect: events may have been missed, so refetch. */

@@ -10,7 +10,9 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-scripts/copy-hook.sh
+# HMUX_QA_BUILD, if set, is built into the daemon, which logs it at startup
+# (docs/qa/2026-12-27-hmuxserver-proof.md, check 3).
+HMUX_QA_BUILD="${HMUX_QA_BUILD:-}" HMUX_DAEMON_FEATURES=qa scripts/copy-hook.sh
 "$root/node_modules/.bin/tauri" build --debug --bundles app \
   --features qa --config src-tauri/tauri.qa.conf.json
 
@@ -21,6 +23,15 @@ id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$BUNDLE/Contents/I
 echo
 "$BUNDLE/Contents/MacOS/claude-agent-acp" --version >/dev/null 2>&1 || {
   echo "build-qa: bundled claude-agent-acp does not start (signing/entitlements?)" >&2; exit 1; }
+# The daemon must be the qa build, or it opens prod's data. token-path only
+# prints a path: it creates nothing and starts no server.
+token_path="$(env -u HMUX_DATA_DIR "$BUNDLE/Contents/MacOS/hmux-daemon" token-path)"
+case "$token_path" in
+  */hmux-qa/*) ;;
+  *) echo "build-qa: bundled hmux-daemon is not the qa build (token path: $token_path)" >&2; exit 1 ;;
+esac
+[ -f "$BUNDLE/Contents/Library/LaunchAgents/$id.server.plist" ] || {
+  echo "build-qa: launch agent plist missing from the bundle" >&2; exit 1; }
 echo "Built qa ($id): $BUNDLE"
 
 if [ "${1:-}" = "--open" ]; then

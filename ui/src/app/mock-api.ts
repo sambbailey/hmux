@@ -3,6 +3,9 @@
  * canned data (`ng serve`, then open `/?mock=1`). Selected by api.provider.ts;
  * never active inside Tauri.
  */
+import { of } from 'rxjs';
+import type { ServerStatus } from './server-state';
+import type { StartError } from './transport-server';
 import type { Attached } from './transport';
 import type { VoiceEvent } from './voice';
 import type {
@@ -1657,6 +1660,10 @@ export class MockHmuxApi implements Api {
     if (taken) throw `a command named ${name.trim()} already exists`;
   }
   async editCommandsFile(): Promise<void> {}
+  async commandsFile(): Promise<string> {
+    if (!this.mockFiles.has('.hmux/commands.json')) this.mockFiles.set('.hmux/commands.json', { text: '[]\n', v: 1 });
+    return '/mock/.hmux/commands.json';
+  }
   async restartAgent(agentId: string): Promise<void> {
     const a = this.agent(agentId);
     if (a) delete a.runEnd;
@@ -1892,3 +1899,41 @@ const MOCK_CHAT: ChatBlock[] = [
 
 const MOCK_REPLY =
   'Retries go through `backoff()` in src/net/retry.rs. It grows linearly with no jitter, so a burst of clients retries together. Ask me to fix it and I will make the delay exponential with jitter.';
+
+/** `?mock=1&server=starting|slow|reconnecting|none|off|port|newer|older`: that screen, held still. */
+export function mockServerStatus(which: string | null): ServerStatus | null {
+  const codes = ['none', 'off', 'port', 'newer', 'older'] as const;
+  const code = codes.find((c) => c === which);
+  const phase = code ? 'error' : (['starting', 'slow', 'reconnecting'] as const).find((p) => p === which);
+  if (!phase) return null;
+  const log = [
+    '14:02:11  hmux 0.4.20 starting',
+    '14:02:11  opening ~/Library/Application Support/hmux',
+    '14:02:11  can’t read store.json: permission denied',
+    '14:02:11  stopped',
+    '14:02:21  hmux 0.4.20 starting',
+    '14:02:21  can’t read store.json: permission denied',
+    '14:02:21  stopped',
+  ];
+  const error: StartError | null = code
+    ? {
+        code,
+        message: 'no answer',
+        app: code === 'newer' ? '0.4.20' : '0.4.21',
+        server: code === 'newer' ? '0.4.21' : '0.4.20',
+        port: 47600,
+        program: 'node',
+        log,
+      }
+    : null;
+  return {
+    phase$: of(phase),
+    error$: of(error),
+    away: phase !== 'reconnecting',
+    retry: () => {},
+    giveUp: () => {},
+    openLoginItems: () => {},
+    showLog: () => {},
+    quit: () => {},
+  };
+}

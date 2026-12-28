@@ -1,6 +1,6 @@
 //! Workspace and agent commands.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::store::{AgentKind, Group};
@@ -29,6 +29,15 @@ pub fn create_workspace<H: Host>(host: &H, a: CreateWorkspaceArgs) -> Result<Wor
     let state = host.state();
     let id = state
         .create_workspace(&a.name, Path::new(&a.path), &mut AppSink(host.clone()))
+        .map_err(msg)?;
+    workspace_dto(state, &id)
+}
+
+/// `create_workspace` without the selecting, for a host that does that itself.
+pub fn add_workspace<H: Host>(host: &H, a: CreateWorkspaceArgs) -> Result<WorkspaceDto, String> {
+    let state = host.state();
+    let id = state
+        .add_workspace(&a.name, Path::new(&a.path))
         .map_err(msg)?;
     workspace_dto(state, &id)
 }
@@ -106,6 +115,41 @@ pub fn set_groups<H: Host>(host: &H, a: SetGroupsArgs) -> Result<(), String> {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceIdArgs {
     pub workspace_id: String,
+}
+
+fn folder<H: Host>(host: &H, id: &str) -> Result<PathBuf, String> {
+    lock(&host.state().store)
+        .workspace(&WorkspaceId(id.to_string()))
+        .map(|w| w.path.clone())
+        .ok_or_else(|| format!("unknown workspace {id}"))
+}
+
+pub(super) fn is_home<H: Host>(host: &H, id: &str) -> bool {
+    lock(&host.state().store)
+        .home_id()
+        .is_some_and(|h| h.0 == id)
+}
+
+/// The workspace's folder, for the app to show.
+pub fn workspace_path<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<PathBuf, String> {
+    folder(host, &a.workspace_id)
+}
+
+/// The project's `.hmux/commands.json`, written with an example when it is
+/// missing, for the Files view. Refused when a link leads it out of the project.
+pub fn commands_file<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<PathBuf, String> {
+    let root = folder(host, &a.workspace_id)?;
+    crate::project_commands::ensure_file(&root).map_err(|e| e.to_string())
+}
+
+/// The same file for the app to open in the default editor: the home folder's
+/// only, which is the owner's own, so their links are followed.
+pub fn home_commands_file<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<PathBuf, String> {
+    let root = folder(host, &a.workspace_id)?;
+    if !is_home(host, &a.workspace_id) {
+        return Err("not the home workspace".into());
+    }
+    crate::project_commands::write_if_missing(&root).map_err(|e| e.to_string())
 }
 
 /// Stop and kill all the workspace's agents, then delete it (files on disk

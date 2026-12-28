@@ -1,11 +1,13 @@
 //! `#[tauri::command]` handlers. Names are exact — the UI relies on them.
 
-use hmux_core::ids::WorkspaceId;
-use hmux_core::store::{AgentKind, Group};
-use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, State};
+use std::path::PathBuf;
 
-use crate::app_state::{lock, AppState};
+use hmux_core::store::{AgentKind, Group};
+use serde_json::{json, Value};
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Manager};
+
+use crate::app_state::AppState;
 use crate::eventlog;
 use crate::hooks_setup::HooksStatus;
 use crate::tauri_host::TauriHost;
@@ -31,20 +33,140 @@ pub fn get_state(app: AppHandle) -> CmdResult<StateDto> {
 /// banner and sound settings.
 #[tauri::command]
 pub fn show_banner(
-    state: State<'_, AppState>,
+    app: AppHandle,
     agent_id: String,
     title: String,
     body: String,
     sound: bool,
     ticket: Option<hmux_runtime::notify::TicketRef>,
 ) {
-    state.notifier.notify(hmux_runtime::notify::Banner {
+    let banner = hmux_runtime::notify::Banner {
         agent_id,
         title,
         body,
         sound,
         ticket,
-    });
+        needs_owner: None,
+    };
+    deliver_banner(&app, banner);
+}
+
+fn deliver_banner<R: tauri::Runtime>(app: &AppHandle<R>, banner: hmux_runtime::notify::Banner) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.notifier.notify(banner);
+    } else if let Some(notifier) = app.try_state::<crate::ClientNotifier>() {
+        notifier.notify(banner);
+    }
+}
+
+/// Where the page finds its runtime when that is a server on this machine.
+#[derive(serde::Serialize)]
+pub struct ServerConnection {
+    pub port: u16,
+    pub token: String,
+}
+
+/// What [`server_connection`] rejects with: a code and the log in client mode.
+#[cfg(all(target_os = "macos", feature = "qa"))]
+type ConnectionError = Box<crate::start_error::StartError>;
+#[cfg(not(all(target_os = "macos", feature = "qa")))]
+type ConnectionError = String;
+
+/// The server hmux QA is a client of, once it answers (off the UI thread, and
+/// up to 15 s after the app started, lost it or tried again, less when another
+/// program has its port); None when the runtime is in the app.
+#[tauri::command]
+pub async fn server_connection(
+    app: AppHandle,
+) -> Result<Option<ServerConnection>, ConnectionError> {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    if let (Some(client), Some(installed)) = (
+        app.try_state::<std::sync::Arc<crate::server_link::Client>>(),
+        app.try_state::<std::sync::Arc<crate::server_link::Installed>>(),
+    ) {
+        let (client, installed) = (client.inner().clone(), installed.inner().clone());
+        let wait = std::time::Duration::from_secs(15);
+        let answer = tauri::async_runtime::spawn_blocking(move || {
+            client
+                .connection_unless(wait, crate::start_error::port_is_taken)
+                .map_err(|why| Box::new(crate::start_error::describe(&client, &installed, why)))
+        })
+        .await;
+        let (port, token) = match answer {
+            Ok(answer) => answer?,
+            Err(e) => {
+                let facts = crate::start_error::Facts {
+                    message: err(e),
+                    ..Default::default()
+                };
+                let nobody = |_| String::new();
+                return Err(Box::new(crate::start_error::start_error(facts, nobody)));
+            }
+        };
+        return Ok(Some(ServerConnection { port, token }));
+    }
+    let _ = app;
+    Ok(None)
+}
+
+/// "Try again": install the server anew, and ask an older one to restart once
+/// more. Does nothing during a stop or another install.
+#[tauri::command]
+pub async fn server_retry(app: AppHandle) -> CmdResult<()> {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    if let (Some(client), Some(installed)) = (
+        app.try_state::<std::sync::Arc<crate::server_link::Client>>(),
+        app.try_state::<std::sync::Arc<crate::server_link::Installed>>(),
+    ) {
+        let (client, installed) = (client.inner().clone(), installed.inner().clone());
+        return off_main(move || {
+            client.retry(|| crate::server_link::install(installed.method, &installed.spec));
+            Ok(())
+        })
+        .await;
+    }
+    let _ = app;
+    Ok(())
+}
+
+/// System Settings › Login Items, where the server is switched on.
+#[tauri::command]
+pub fn open_login_items() {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    crate::server_agent::open_login_items();
+}
+
+/// Show the server's log in Finder.
+#[tauri::command]
+pub async fn show_server_log(app: AppHandle) -> CmdResult<()> {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    if let Some(client) = app.try_state::<std::sync::Arc<crate::server_link::Client>>() {
+        use tauri_plugin_opener::OpenerExt;
+        let log = client.log();
+        // Not written yet: its folder says as much.
+        let path = if log.exists() {
+            log.to_path_buf()
+        } else {
+            log.parent().unwrap_or(log).to_path_buf()
+        };
+        // It calls NSWorkspace: that stays on the main thread.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let opener = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(opener.opener().reveal_item_in_dir(&path).map_err(err));
+        })
+        .map_err(err)?;
+        return off_main(move || rx.recv().map_err(err)?).await;
+    }
+    let _ = app;
+    Ok(())
+}
+
+/// The start screen's "Quit hmux".
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    eventlog::log("quit requested from the page");
+    crate::lifecycle::quit(&app, crate::lifecycle::Reason::Screen);
 }
 
 /// Settings › Sound: play `sound` (`pop`, `knock`, `system`) now, on this machine.
@@ -667,43 +789,69 @@ pub fn remove_workspace(app: AppHandle, workspace_id: String) -> CmdResult<()> {
     api::remove_workspace(&TauriHost(app), api::WorkspaceIdArgs { workspace_id })
 }
 
-/// Show the workspace folder in Finder.
-#[tauri::command]
-pub fn reveal_workspace(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    workspace_id: String,
-) -> CmdResult<()> {
-    use tauri_plugin_opener::OpenerExt;
-    let path = lock(&state.store)
-        .workspace(&WorkspaceId(workspace_id.clone()))
-        .map(|w| w.path.clone())
-        .ok_or_else(|| format!("unknown workspace {workspace_id}"))?;
-    eventlog::log(format!(
-        "reveal workspace {workspace_id} {}",
-        path.display()
-    ));
-    app.opener().reveal_item_in_dir(&path).map_err(err)
+/// The path to open, as this machine names it: the app's own runtime when there
+/// is one, else the server this app is a client of. Never a remote's. Blocks for
+/// up to 5 s in a client.
+pub fn path_from_runtime(app: &AppHandle, method: &str, args: Value) -> Result<PathBuf, String> {
+    let path = if app.try_state::<AppState>().is_some() {
+        api::dispatch(&TauriHost(app.clone()), method, args).map_err(|e| e.message)?
+    } else {
+        path_from_server(app, method, args)?
+    };
+    serde_json::from_value(path).map_err(err)
 }
 
-/// Open the project's `.hmux/commands.json` (created with an example when
-/// missing) in the default editor.
+fn path_from_server(app: &AppHandle, method: &str, args: Value) -> Result<Value, String> {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    if let Some(client) = app.try_state::<std::sync::Arc<crate::server_link::Client>>() {
+        return client.call(method, args, std::time::Duration::from_secs(5));
+    }
+    let _ = (app, args);
+    Err(format!("{method}: the runtime is not in this app"))
+}
+
+/// Run `f` off the main thread, which must never wait for the server.
+pub(crate) async fn off_main(f: impl FnOnce() -> CmdResult<()> + Send + 'static) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(err)?
+}
+
+/// Show the workspace folder in Finder.
 #[tauri::command]
-pub fn edit_commands_file(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    workspace_id: String,
-) -> CmdResult<()> {
-    use tauri_plugin_opener::OpenerExt;
-    let root = lock(&state.store)
-        .workspace(&WorkspaceId(workspace_id.clone()))
-        .map(|w| w.path.clone())
-        .ok_or_else(|| format!("unknown workspace {workspace_id}"))?;
-    let path = hmux_runtime::project_commands::ensure_file(&root).map_err(err)?;
-    eventlog::log(format!("edit commands {workspace_id} {}", path.display()));
-    app.opener()
-        .open_path(path.to_string_lossy(), None::<&str>)
-        .map_err(err)
+pub async fn reveal_workspace(app: AppHandle, workspace_id: String) -> CmdResult<()> {
+    off_main(move || {
+        use tauri_plugin_opener::OpenerExt;
+        let args = json!({ "workspaceId": workspace_id });
+        let path = path_from_runtime(&app, "workspace_path", args)?;
+        eventlog::log(format!(
+            "reveal workspace {workspace_id} {}",
+            path.display()
+        ));
+        // It calls NSWorkspace: that stays on the main thread.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let opener = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(opener.opener().reveal_item_in_dir(&path).map_err(err));
+        })
+        .map_err(err)?;
+        rx.recv().map_err(err)?
+    })
+    .await
+}
+
+/// Open the home folder's `.hmux/commands.json` (created with an example when
+/// missing) in the default editor. Other projects use the Files view.
+#[tauri::command]
+pub async fn edit_commands_file(app: AppHandle, workspace_id: String) -> CmdResult<()> {
+    off_main(move || {
+        use tauri_plugin_opener::OpenerExt;
+        let args = json!({ "workspaceId": workspace_id });
+        let path = path_from_runtime(&app, "home_commands_file", args)?;
+        eventlog::log(format!("edit commands {workspace_id} {}", path.display()));
+        app.opener()
+            .open_path(path.to_string_lossy(), None::<&str>)
+            .map_err(err)
+    })
+    .await
 }
 
 /// Open a link from a transcript in the default browser. Only web and mail links.
@@ -898,6 +1046,12 @@ pub fn run_command(
     api::run_command(&TauriHost(app), api::RunCommandArgs { workspace_id, name })
 }
 
+/// The project's `.hmux/commands.json`, created when missing, for the Files view.
+#[tauri::command(async)]
+pub fn commands_file(app: AppHandle, workspace_id: String) -> CmdResult<std::path::PathBuf> {
+    api::commands_file(&TauriHost(app), api::WorkspaceIdArgs { workspace_id })
+}
+
 /// Append a command to the project's `.hmux/commands.json`.
 #[tauri::command]
 pub fn add_command(
@@ -924,7 +1078,7 @@ pub fn add_command(
 #[cfg(feature = "qa")]
 #[tauri::command]
 pub fn qa_result(
-    results: State<'_, std::sync::Arc<crate::qa_driver::QaResults>>,
+    results: tauri::State<'_, std::sync::Arc<crate::qa_driver::QaResults>>,
     id: u64,
     ok: bool,
     value: serde_json::Value,
@@ -1410,6 +1564,37 @@ pub async fn acp_auth_logout(app: AppHandle) -> CmdResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use hmux_runtime::notify::{Banner, Notifier};
+
+    #[test]
+    fn a_banner_without_a_runtime_reaches_the_clients_notifier() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Seen(Arc<Mutex<Vec<Banner>>>);
+        impl Notifier for Seen {
+            fn request_permission(&self) {}
+            fn notify(&self, b: Banner) {
+                self.0.lock().unwrap().push(b);
+            }
+        }
+
+        let app = tauri::test::mock_app();
+        let seen = Seen::default();
+        let shown = seen.0.clone();
+        let notifier: crate::ClientNotifier = Arc::new(seen);
+        app.manage(notifier);
+        let banner = Banner {
+            agent_id: "a1".into(),
+            title: "t".into(),
+            body: "b".into(),
+            sound: false,
+            ticket: None,
+            needs_owner: None,
+        };
+        deliver_banner(app.handle(), banner.clone());
+        assert_eq!(*shown.lock().unwrap(), [banner]);
+    }
 
     /// A sync Tauri command runs on the main thread. The Claude runtime takes its
     /// tabs lock inside event emits that wait for the main thread (tray refresh),

@@ -6,15 +6,18 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Component, input, output, signal } from '@angular/core';
 import { AppComponent, tildePath } from './app.component';
 import { AgentKind, HmuxApi, StateDto } from './api.service';
+import { DEFAULT_SETTINGS } from './settings';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { ChatPaneComponent } from './chat-pane.component';
 import { AgentCellComponent } from './agent-cell.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
+import { BehaviorSubject } from 'rxjs';
+import { Phase, SERVER_STATUS } from './server-state';
 import { VoiceService } from './voice.service';
 import { TabDrag } from './tab-drag';
-import { MODELS, ModelChoice } from './model';
+import { MODELS, ModelChoice, modelByValue } from './model';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
 import { TicketPageComponent } from './board/ticket-page.component';
@@ -22,6 +25,9 @@ import { TicketTabsService } from './board/ticket-tabs.service';
 import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
 import { WorkspaceStore } from './workspace-store';
 import { GitViewService } from './git/git-view.service';
+import { claimPaneFocus } from './pane-focus';
+import { EditorView } from '@codemirror/view';
+import { FilesViewComponent } from './files/files-view.component';
 
 // The notification center persists to localStorage; start each test empty.
 // The app template lazy-loads some views with @defer, which leaves AppComponent
@@ -179,7 +185,12 @@ function setup(
     focusTeammate: vi.fn(async () => {}),
     onWorkspacesChanged: async (cb: any) => ((handlers['wsChanged'] = cb), () => {}),
     onWorkspaceRemoved: async (cb: any) => ((handlers['wsRemoved'] = cb), () => {}),
-    onResync: async (cb: any) => ((handlers['resync'] = cb), () => {}),
+    onResync: async (cb: any) => {
+      // The usage meter listens too.
+      const earlier = handlers['resync'];
+      handlers['resync'] = (e: unknown) => (earlier?.(e), cb(e));
+      return () => {};
+    },
     onRemoteBanner: async (cb: any) => ((handlers['remoteBanner'] = cb), () => {}),
     showBanner: vi.fn(async () => {}),
   };
@@ -428,6 +439,91 @@ describe('AppComponent', () => {
       resolve({ workspaces: [] });
       await settle(f);
       expect(create(f)?.textContent).toContain('Choose folder');
+      f.destroy();
+    });
+
+    function serverStatus() {
+      const phase = new BehaviorSubject<Phase>('quiet');
+      return {
+        phase$: phase,
+        error$: new BehaviorSubject(null),
+        away: true,
+        retry: vi.fn(),
+        giveUp: vi.fn(),
+        openLoginItems: vi.fn(),
+        showLog: vi.fn(),
+        quit: vi.fn(),
+        phase,
+      };
+    }
+
+    it('the_first_run_card_waits_for_the_first_answer_of_the_server', async () => {
+      const server = serverStatus();
+      let calls = 0;
+      setup({ workspaces: [] }, {
+        getState: async () => {
+          if (!calls++) throw new Error('not connected');
+          return { workspaces: [] };
+        },
+      });
+      TestBed.overrideProvider(SERVER_STATUS, { useValue: server });
+      const f = await render();
+      await settle(f);
+      const el = f.nativeElement as HTMLElement;
+      expect(create(f)).toBeNull();
+      expect(el.textContent).not.toContain('Could not load workspaces');
+      server.phase.next('starting');
+      await vi.waitFor(() => {
+        f.detectChanges();
+        expect(el.querySelector('hmx-start-screen')?.textContent).toContain('Starting hmux…');
+      });
+      server.away = false;
+      server.phase.next('ok');
+      await settle(f);
+      expect(el.querySelector('hmx-start-screen')).toBeNull();
+      expect(create(f)?.textContent).toContain('Choose folder');
+      f.destroy();
+    });
+
+    it('reconnecting_keeps_the_screen_and_adds_a_pill_and_the_card_gives_up_held_input', async () => {
+      const server = serverStatus();
+      server.away = false;
+      server.phase.next('ok');
+      let down = false;
+      const h = setup(twoAgents, {
+        getState: async () => {
+          if (down) throw new Error('not connected');
+          return twoAgents;
+        },
+      });
+      TestBed.overrideProvider(SERVER_STATUS, { useValue: server });
+      const f = await render();
+      await settle(f);
+      const el = f.nativeElement as HTMLElement;
+      down = server.away = true;
+      server.phase.next('reconnecting');
+      (h as unknown as Record<string, (e: unknown) => void>)['wsChanged'](null);
+      await settle(f);
+      expect(el.querySelector('.chrome .reconnecting')?.textContent?.trim()).toBe('Reconnecting…');
+      expect(el.querySelectorAll('.chrome .tab').length).toBe(2);
+      expect(el.textContent).not.toContain('Could not load workspaces');
+      expect(server.giveUp).not.toHaveBeenCalled();
+      server.phase.next('error');
+      f.detectChanges();
+      expect(server.giveUp).toHaveBeenCalled();
+      await vi.waitFor(() => {
+        f.detectChanges();
+        expect(el.querySelector('hmx-start-screen h4')?.textContent).toBe('hmux didn’t start');
+      });
+      // The work stays mounted under the card, out of reach.
+      expect(el.querySelector('.chrome')!.closest('[inert]')).not.toBeNull();
+      expect(el.querySelector('hmx-start-screen')!.closest('[inert]')).toBeNull();
+      expect(el.querySelectorAll('.chrome .tab').length).toBe(2);
+      el.querySelector<HTMLButtonElement>('hmx-start-screen .btns button')!.click();
+      expect(server.retry).toHaveBeenCalled();
+      server.phase.next('ok');
+      f.detectChanges();
+      expect(el.querySelector('.chrome')!.closest('[inert]')).toBeNull();
       f.destroy();
     });
 
@@ -972,6 +1068,85 @@ describe('AppComponent', () => {
           expect(center().items().map((n) => [n.agentId, n.read])).toEqual([['a2', false]]);
         });
 
+        /** An alert for each tab, raised while `a2` is selected and hmux is behind another app. */
+        const alertsWhileAway = async (f: any, h: any) => {
+          f.componentInstance.focusAgent('a2');
+          await settle(f);
+          h['toast']({ ...ev(1), toast: false });
+          h['toast']({ ...ev(2), agentId: 'a1', toast: false });
+          await settle(f);
+          expect(center().unread()).toBe(2);
+        };
+        const comeBack = async (f: any) => {
+          window.dispatchEvent(new Event('focus'));
+          await settle(f);
+        };
+        const readState = () => center().items().map((n) => [n.agentId, n.read]);
+
+        it('coming_back_reads_the_open_agent_only', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          await alertsWhileAway(f, h);
+          await comeBack(f);
+          expect(readState()).toEqual([['a1', false], ['a2', true]]);
+        });
+
+        it('coming_back_to_settings_reads_nothing_until_they_close', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          await alertsWhileAway(f, h);
+          f.componentInstance.settingsOpen.set(true);
+          await settle(f);
+          await comeBack(f);
+          expect(center().unread()).toBe(2);
+          f.componentInstance.settingsOpen.set(false);
+          await settle(f);
+          expect(readState()).toEqual([['a1', false], ['a2', true]]);
+        });
+
+        it('coming_back_to_a_ticket_tab_reads_that_ticket', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          f.componentInstance.openTicketTab(42);
+          await settle(f);
+          const ticket = { workspaceId: 'w1', ticketId: 42 };
+          h['toast']({ title: 'T-42', body: '', kind: 'done', sound: false, toast: false, ticket });
+          h['toast']({ title: 'T-43', body: '', kind: 'done', sound: false, toast: false, ticket: { ...ticket, ticketId: 43 } });
+          await settle(f);
+          expect(center().unread()).toBe(2);
+          await comeBack(f);
+          expect(center().items().map((n) => [n.title, n.read])).toEqual([['T-43', false], ['T-42', true]]);
+        });
+
+        it('a_banner_click_on_the_selected_tab_reads_it', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          await alertsWhileAway(f, h);
+          h['focus']({ agentId: 'a2' });
+          await settle(f);
+          expect(readState()).toEqual([['a1', false], ['a2', true]]);
+        });
+
+        it('clicking_the_selected_tab_reads_it', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          await alertsWhileAway(f, h);
+          rows(f)[1].querySelector<HTMLElement>('.tab-btn')!.click();
+          await settle(f);
+          expect(readState()).toEqual([['a1', false], ['a2', true]]);
+        });
+
+        it('a_banner_click_under_usage_history_reads_nothing', async () => {
+          const h = setup(twoAgents, { getUsageHistory: vi.fn(async () => ({ recording: false })) });
+          const f = await render();
+          await alertsWhileAway(f, h);
+          f.componentInstance.usageHistoryOpen.set(true);
+          await settle(f);
+          h['focus']({ agentId: 'a2' });
+          await settle(f);
+          expect(center().unread()).toBe(2);
+        });
+
         it('the_toast_close_button_marks_its_entry_read', async () => {
           const h = setup(twoAgents);
           const f = await render();
@@ -1119,6 +1294,71 @@ describe('AppComponent', () => {
       ],
     };
     beforeEach(() => localStorage.clear());
+
+    describe('⌘N counts ticket tabs in drawn order', () => {
+      const withTerm: StateDto = {
+        workspaces: [
+          { groups: [], id: 'w1', name: 'One', path: '/1', agents: [
+            { id: 'a1', name: 'agent 1', status: 'running' },
+            { id: 't1', name: 'zsh', status: 'idle', kind: 'shell' },
+            { id: 'a2', name: 'agent 2', status: 'running' },
+          ] },
+        ],
+      };
+      const key = async (f: any, n: number) => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { code: `Digit${n}`, metaKey: true, bubbles: true, cancelable: true }));
+        await settle(f);
+      };
+      const withTickets = async (side: boolean) => {
+        setup(withTerm, side ? { getSettings: vi.fn(async () => ({ ...DEFAULT_SETTINGS, agentTabs: 'side' })) } : {});
+        const f = await render();
+        await settle(f);
+        f.componentInstance.openTicketTab(7);
+        f.componentInstance.openTicketTab(9);
+        f.componentInstance.pickAgent('a1');
+        await settle(f);
+        return f;
+      };
+      const title = (f: any, id: string) => el(f).querySelector(`.tab[data-tab="${id}"]`)!.getAttribute('title')!;
+
+      it('tabs on top: ticket tabs follow the agent tabs', async () => {
+        const f = await withTickets(false);
+        await key(f, 4);
+        expect(f.componentInstance.ticketTabOpen()).toBe(7);
+        await key(f, 5);
+        expect(f.componentInstance.ticketTabOpen()).toBe(9);
+        await key(f, 5);
+        expect(f.componentInstance.ticketTabOpen()).toBe(9);
+      });
+
+      it('tabs at the side: agents, ticket tabs, then terminals, and the hint says the same', async () => {
+        const f = await withTickets(true);
+        await key(f, 3);
+        expect(f.componentInstance.ticketTabOpen()).toBe(7);
+        await key(f, 5);
+        expect(f.componentInstance.ticketTabOpen()).toBeNull();
+        expect(f.componentInstance.selectedId()).toBe('t1');
+        expect(title(f, 't1')).toContain('⌘5');
+        expect(title(f, 'a2')).toContain('⌘2');
+      });
+
+      it('goes from a ticket tab back to an agent', async () => {
+        const f = await withTickets(false);
+        await key(f, 4);
+        expect(f.componentInstance.ticketTabOpen()).toBe(7);
+        await key(f, 3);
+        expect(f.componentInstance.ticketTabOpen()).toBeNull();
+        expect(f.componentInstance.selectedId()).toBe('a2');
+      });
+
+      it('a number past the last tab does nothing', async () => {
+        const f = await withTickets(false);
+        await key(f, 4);
+        await key(f, 6);
+        expect(f.componentInstance.ticketTabOpen()).toBe(7);
+        expect(f.componentInstance.selectedId()).toBe('a1');
+      });
+    });
 
     it('focusAgent_on_planner_opens_its_ticket_tab', async () => {
       setup({ workspaces: [{ groups: [], id: 'w1', name: 'One', path: '/1', agents: [{ id: 'a1', name: 'agent 1', status: 'running' }, { id: 'pl', name: 'Plan T-9', status: 'needs_you', kind: 'acp', planOf: 'T-9' } as any] }] });
@@ -3980,6 +4220,132 @@ describe('AppComponent', () => {
       expect(getState.mock.calls.length).toBe(before + 1);
     });
 
+    const settings = (over: object = {}) => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1, theme: 'dark', ...over });
+    const down = async () => {
+      throw 'no server';
+    };
+
+    it('a_recovery_clears_the_load_error', async () => {
+      const getState = vi.fn(async () => three);
+      getState.mockRejectedValueOnce('no server');
+      const h = setup(three, { getState });
+      const f = await render();
+      expect(f.componentInstance.error()).toBe('Could not load workspaces: no server');
+      h['resync']({});
+      await settle(f);
+      expect(f.componentInstance.error()).toBeNull();
+    });
+
+    it('a_refetch_leaves_other_errors', async () => {
+      const h = setup(three, {});
+      const f = await render();
+      f.componentInstance.error.set('Could not save layout: x');
+      h['resync']({});
+      await settle(f);
+      expect(f.componentInstance.error()).toBe('Could not save layout: x');
+    });
+
+    it('a_resync_loads_what_never_loaded', async () => {
+      const appVersion = vi.fn(async () => '0.2.0').mockImplementationOnce(down);
+      const appFlavor = vi.fn(async () => 'qa').mockImplementationOnce(down);
+      const getSettings = vi.fn(async () => settings()).mockImplementationOnce(down);
+      const getUsage = vi.fn(async (): Promise<unknown> => ({ observedMs: 1 })).mockImplementationOnce(down);
+      const getUsageStatus = vi.fn(async () => ({ nextCheckMs: 5, backingOff: false })).mockImplementationOnce(down);
+      const updateAvailable = vi.fn(async (): Promise<unknown> => ({ version: '9.9.9' })).mockImplementationOnce(down);
+      const h = setup(three, { appVersion, appFlavor, getSettings, getUsage, updateAvailable });
+      h.api.getUsageStatus = getUsageStatus as never;
+      const f = await render();
+      const c = f.componentInstance as any;
+      h['resync']({});
+      await settle(f);
+      expect(c.version()).toBe('0.2.0');
+      expect(c.flavorTag()?.label).toBe('QA');
+      expect(c.settings().fontSize).toBe(15);
+      expect(c.usage()).toEqual({ observedMs: 1 });
+      expect(c.usageStatus()).toEqual({ nextCheckMs: 5, backingOff: false });
+      expect(c.update()).toEqual({ version: '9.9.9' });
+    });
+
+    it('a_resync_asks_for_the_model_list_once', async () => {
+      const claudeModels = vi.fn(async () => [{ value: 'haiku', name: 'Haiku 5.5' }]).mockImplementationOnce(down);
+      const h = setup(three, { claudeModels });
+      const f = await render();
+      expect(modelByValue('haiku')?.label).not.toBe('Haiku 5.5');
+      h['resync']({});
+      await settle(f);
+      expect(claudeModels).toHaveBeenCalledTimes(2);
+      expect(modelByValue('haiku')?.label).toBe('Haiku 5.5');
+    });
+
+    it('a_resync_reads_settings_again_and_nothing_else_already_loaded', async () => {
+      const appVersion = vi.fn(async () => '0.1.0');
+      const updateAvailable = vi.fn(async (): Promise<unknown> => null);
+      const getSettings = vi.fn(async () => settings());
+      const h = setup(three, { appVersion, updateAvailable, getSettings });
+      const f = await render();
+      const c = f.componentInstance;
+      const before = c.settings();
+      h['resync']({});
+      await settle(f);
+      expect(getSettings).toHaveBeenCalledTimes(2);
+      expect(appVersion).toHaveBeenCalledTimes(1);
+      expect(updateAvailable).toHaveBeenCalledTimes(1);
+      expect(c.settings()).toBe(before); // unchanged: an open Settings keeps its edit
+      getSettings.mockResolvedValueOnce(settings({ fontSize: 16 }));
+      h['resync']({});
+      await settle(f);
+      expect(c.settings().fontSize).toBe(16);
+    });
+
+    it('a_settings_read_never_undoes_a_change_made_meanwhile', async () => {
+      const getSettings = vi.fn(async () => settings());
+      const h = setup(three, { getSettings });
+      const f = await render();
+      const c = f.componentInstance;
+      let land!: (s: ReturnType<typeof settings>) => void;
+      getSettings.mockImplementationOnce(() => new Promise((r) => (land = r)));
+      h['resync']({});
+      c.toggleSideTabs();
+      land(settings());
+      await settle(f);
+      expect(c.settings().agentTabs).toBe('side');
+    });
+
+    it('a_toggle_reads_settings_first_when_they_never_loaded', async () => {
+      const getSettings = vi.fn(async () => settings()).mockImplementationOnce(down);
+      const h = setup(three, { getSettings });
+      const f = await render();
+      f.componentInstance.toggleSideTabs();
+      await settle(f);
+      expect(h.api.updateSettings).toHaveBeenCalledWith(settings({ agentTabs: 'side' }));
+    });
+
+    it('a_toggle_saves_nothing_while_settings_cannot_be_read', async () => {
+      const h = setup(three, { getSettings: down });
+      const f = await render();
+      f.componentInstance.toggleSideTabs();
+      await settle(f);
+      expect(h.api.updateSettings).not.toHaveBeenCalled();
+      expect(f.componentInstance.error()).toBe('Could not save settings: no server');
+    });
+
+    it('a_resync_repeats_what_is_on_screen', async () => {
+      const h = setup(three, {});
+      const f = await render();
+      f.componentInstance.boardOpen.set(true);
+      await settle(f);
+      claimPaneFocus(h.api, 'a1');
+      h.api.setOverlayOpen.mockClear();
+      h.api.setFocusedAgent.mockClear();
+      const dark = h.api.setSystemDark.mock.lastCall as unknown[];
+      h.api.setSystemDark.mockClear();
+      h['resync']({});
+      expect(h.api.setSystemDark.mock.calls).toEqual([dark]);
+      expect(h.api.setOverlayOpen).toHaveBeenCalledWith(true);
+      expect(h.api.setFocusedAgent).toHaveBeenCalledWith('a1');
+      expect(h.api.setOverlayOpen.mock.invocationCallOrder[0]).toBeLessThan(h.api.setFocusedAgent.mock.invocationCallOrder[0]);
+    });
+
     it('a_remote_banner_is_shown_by_this_machine', async () => {
       const h = setup(three, {});
       await render();
@@ -6098,5 +6464,124 @@ describe('sidebar groups', () => {
       expect(c.error()).toBe('No project notes to read yet.');
       f.destroy();
     });
+  });
+});
+
+describe('Edit commands…', () => {
+  const FILE = '.hmux/commands.json';
+  // The view keeps each project's tabs for the life of the module: fresh ids per test.
+  let n = 0;
+  let w1 = '';
+  let w2 = '';
+  let home = '';
+
+  function files(over: Record<string, ReturnType<typeof vi.fn>> = {}, onHome = false) {
+    [w1, w2, home] = ['w1', 'w2', 'h'].map((id) => `${id}-edit${n}`);
+    n++;
+    const m: Record<string, ReturnType<typeof vi.fn>> = {
+      commandsFile: vi.fn(async () => `/x/${FILE}`),
+      editCommandsFile: vi.fn(async () => {}),
+      filesList: vi.fn(async () => []),
+      fileRead: vi.fn(async (_ws: string, path: string) => ({ text: `text of ${path}`, version: '1', size: 1, tooLarge: false })),
+      fileVersion: vi.fn(async () => '1'),
+      gitStatus: vi.fn(async () => null),
+      ...over,
+    };
+    setup(
+      {
+        workspaces: [
+          { ...twoProjects.workspaces[0], id: w1 },
+          { ...twoProjects.workspaces[1], id: w2 },
+          { groups: [], id: home, name: 'Home', path: '/Users/me', isHome: true, agents: [] },
+        ],
+        selectedWorkspaceId: onHome ? home : w1,
+      },
+      m,
+    );
+    return m;
+  }
+
+  async function flush(f: ComponentFixture<AppComponent>) {
+    for (let i = 0; i < 4; i++) await settle(f);
+  }
+
+  async function run(f: ComponentFixture<AppComponent>) {
+    f.componentInstance.paletteItems().find((e) => e.id === 'edit-commands')!.run();
+    await flush(f);
+  }
+
+  const q = (f: ComponentFixture<AppComponent>, sel: string) => (f.nativeElement as HTMLElement).querySelector<HTMLElement>(sel);
+  const activeTab = (f: ComponentFixture<AppComponent>) => q(f, 'hmx-files-view .ftab.sel')?.getAttribute('title');
+  const editorText = (f: ComponentFixture<AppComponent>) => q(f, 'hmx-files-view .cm-content')?.textContent;
+  const view = (f: ComponentFixture<AppComponent>) =>
+    f.debugElement.query((d) => d.name === 'hmx-files-view').componentInstance as FilesViewComponent;
+
+  beforeEach(() => {
+    TestBed.resetTestingModule();
+    Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+  });
+
+  it('shows the file in the Files view, with the keyboard in the editor', async () => {
+    const m = files();
+    const f = await render();
+    document.body.appendChild(f.nativeElement);
+    await run(f);
+    expect(m['commandsFile']).toHaveBeenCalledWith(w1);
+    expect(activeTab(f)).toBe(FILE);
+    expect(editorText(f)).toBe(`text of ${FILE}`);
+    expect(document.activeElement?.closest('.cm-editor')).toBeTruthy();
+    expect(m['editCommandsFile']).not.toHaveBeenCalled();
+    f.nativeElement.remove();
+  });
+
+  it('brings it to the front when another file is open, keeping unsaved edits', async () => {
+    const m = files();
+    const f = await render();
+    await run(f);
+    EditorView.findFromDOM(q(f, 'hmx-files-view .cm-editor')!)!.dispatch({ changes: { from: 0, insert: 'edited ' } });
+    await view(f).openFile('other.txt');
+    await flush(f);
+    expect(activeTab(f)).toBe('other.txt');
+    await run(f);
+    expect(activeTab(f)).toBe(FILE);
+    expect(editorText(f)).toBe(`edited text of ${FILE}`);
+    // Already in front: nothing is read again.
+    await run(f);
+    expect(editorText(f)).toBe(`edited text of ${FILE}`);
+    expect(m['fileRead'].mock.calls.filter((c) => c[1] === FILE).length).toBe(1);
+  });
+
+  it('shows the error and opens nothing when the file cannot be made', async () => {
+    const m = files({ commandsFile: vi.fn(async () => Promise.reject('no access')) });
+    const f = await render();
+    await run(f);
+    expect(f.componentInstance.error()).toBe('Could not open commands file: no access');
+    expect(q(f, 'hmx-files-view')).toBeNull();
+    expect(m['editCommandsFile']).not.toHaveBeenCalled();
+  });
+
+  it('opens nothing when the workspace changed before the answer', async () => {
+    let answer!: (p: string) => void;
+    const m = files({ commandsFile: vi.fn(() => new Promise<string>((r) => (answer = r))) });
+    const f = await render();
+    await run(f);
+    await pickProject(f, 1);
+    expect(f.componentInstance.workspace()?.id).toBe(w2);
+    answer(`/x/${FILE}`);
+    await flush(f);
+    expect(q(f, 'hmx-files-view')).toBeNull();
+    f.componentInstance.openFiles();
+    await flush(f);
+    expect(activeTab(f)).toBeUndefined();
+    expect(m['fileRead']).not.toHaveBeenCalled();
+  });
+
+  it('on the home workspace keeps the default app', async () => {
+    const m = files({}, true);
+    const f = await render();
+    await run(f);
+    expect(m['editCommandsFile']).toHaveBeenCalledWith(home);
+    expect(m['commandsFile']).not.toHaveBeenCalled();
+    expect(q(f, 'hmx-files-view')).toBeNull();
   });
 });

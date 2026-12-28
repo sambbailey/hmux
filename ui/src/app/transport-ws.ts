@@ -23,6 +23,11 @@ export interface WsOptions {
   backoffMs?: (attempt: number) => number;
   /** How long a call may wait for the first connection before it fails. */
   firstConnectMs?: number;
+  /**
+   * Keep what is typed while the link is down (terminal input and chat prompts)
+   * and send it when it is back. Only for this Mac's server.
+   */
+  holdInput?: boolean;
 }
 
 interface Pending {
@@ -38,14 +43,27 @@ interface Pty {
   native: boolean;
   onBytes: (b: Uint8Array) => void;
   opened?: (gen: number, native: boolean) => void;
+  wanted?: () => boolean;
   /** Set while the first open is unanswered. */
   failed?: (message: string) => void;
+  /** A `pty_open` is unanswered. */
+  asked?: boolean;
+  /** The agent's session it was opened on last: another once it was started anew. */
+  session?: string;
+  /** Opened on this connection: input goes straight out. */
+  live?: boolean;
+  /** Input typed while it was not, oldest first. */
+  held: { data: string; binary?: boolean }[];
+  heldBytes: number;
+  /** Something did not fit: nothing after it is held either. */
+  full?: boolean;
 }
 
 /** A refused handshake: retrying cannot help, so the link stays offline. */
 const FATAL_CODES = new Set(['protocol_mismatch', 'unauthorized', 'hello_required']);
 
 const PROTOCOL = 1;
+const HELD_BYTES = 64 * 1024;
 const OPEN = 1;
 
 export function defaultBackoff(attempt: number): number {
@@ -75,8 +93,12 @@ export class WsTransport implements Transport {
   private readonly listeners = new Map<string, Set<(d: unknown) => void>>();
   private readonly ptys = new Map<number, Pty>();
   private subscribed = false;
+  /** Prompts made while the link was down; sent after the resync. */
+  private readonly prompts: { method: string; args: object; p: Pending }[] = [];
+  /** The link was given up on: nothing is held until it is back. */
+  private givenUp = false;
 
-  constructor(private readonly o: WsOptions) {}
+  constructor(private o: WsOptions) {}
 
   /** Why the link is permanently offline (refused handshake), if it is. */
   get failure(): string | null {
@@ -108,6 +130,7 @@ export class WsTransport implements Transport {
       this.ws = null;
       this.ready = false;
       this.triedOnce = true;
+      this.notLive();
       this.failCalls('connection lost');
       this.failWaiting('not connected');
       if (this.fatal) return;
@@ -129,10 +152,55 @@ export class WsTransport implements Transport {
     ws?.close();
     this.failCalls('closed');
     this.failWaiting('closed');
+    this.failPrompts('closed');
     this.state.next('offline');
   }
 
+  /**
+   * Start over at a new address after a refused handshake (a restarted local
+   * server). Subscriptions and terminals are kept. Not used for remotes.
+   */
+  relink(to: { url: string; token: string }): void {
+    if (this.fatal === 'closed') return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
+    // Its `onclose` is ignored now, so it would never fail them.
+    this.failCalls('connection lost');
+    this.o = { ...this.o, ...to };
+    this.fatal = null;
+    this.ready = false;
+    this.notLive();
+    this.triedOnce = false;
+    this.attempt = 0;
+    this.state.next('reconnecting');
+    this.connect();
+  }
+
+  dropHeld(): void {
+    this.givenUp = true;
+    this.failPrompts('not connected');
+    for (const p of this.ptys.values()) this.drop(p);
+  }
+
+  /** Reject the terminals still waiting for their first open, and forget them. */
+  failOpens(reason: string): void {
+    for (const [id, p] of this.ptys) {
+      if (!p.failed) continue;
+      p.failed(reason);
+      this.ptys.delete(id);
+    }
+  }
+
   call<T>(method: string, args: object = {}): Promise<T> {
+    // A call already sent is never sent again; only one not yet sent waits.
+    if (method === 'acp_prompt' && this.o.holdInput && !this.ready && !this.givenUp && this.fatal !== 'closed') {
+      return new Promise<T>((resolve, reject) => {
+        this.prompts.push({ method, args, p: { resolve: resolve as (v: unknown) => void, reject } });
+      });
+    }
     if (this.fatal) return Promise.reject(this.fatal);
     return new Promise<T>((resolve, reject) => {
       const id = this.nextId++;
@@ -172,9 +240,10 @@ export class WsTransport implements Transport {
     cols: number,
     rows: number,
     onBytes: (b: Uint8Array) => void,
+    wanted?: () => boolean,
   ): Promise<PtyHandle> {
     const id = this.nextPty++;
-    const pty: Pty = { agentId, cols, rows, native: true, onBytes };
+    const pty: Pty = { agentId, cols, rows, native: true, onBytes, wanted, held: [], heldBytes: 0 };
     this.ptys.set(id, pty);
     return new Promise<PtyHandle>((resolve, reject) => {
       pty.failed = (m) => reject(m);
@@ -187,9 +256,10 @@ export class WsTransport implements Transport {
           gen,
           native,
           write: async (data, binary) => {
+            if (this.o.holdInput && !pty.live && !this.givenUp) return this.hold(pty, data, binary);
             // Input that can't be sent must not look delivered.
             if (!this.ready || this.ws?.readyState !== OPEN) throw new Error('not connected');
-            this.sendRaw(binary ? { type: 'pty_input', id, data, binary } : { type: 'pty_input', id, data });
+            this.sendRaw(this.inputFrame(id, data, binary));
           },
           resize: async (c, r) => {
             pty.cols = c;
@@ -207,7 +277,42 @@ export class WsTransport implements Transport {
   }
 
   private sendPtyOpen(id: number, p: Pty): void {
+    if (p.wanted && !p.wanted()) {
+      p.failed?.('closed');
+      this.ptys.delete(id);
+      return;
+    }
+    p.asked = true;
     this.sendRaw({ type: 'pty_open', id, agent_id: p.agentId, cols: p.cols, rows: p.rows, native: p.native });
+  }
+
+  private inputFrame(id: number, data: string, binary?: boolean): object {
+    return binary ? { type: 'pty_input', id, data, binary } : { type: 'pty_input', id, data };
+  }
+
+  private hold(p: Pty, data: string, binary?: boolean): void {
+    // Raw input is one byte a character.
+    const bytes = binary ? data.length : new TextEncoder().encode(data).length;
+    if (p.full || p.heldBytes + bytes > HELD_BYTES) {
+      p.full = true;
+      return;
+    }
+    p.held.push({ data, binary });
+    p.heldBytes += bytes;
+  }
+
+  private drop(p: Pty): void {
+    p.held = [];
+    p.heldBytes = 0;
+    p.full = false;
+  }
+
+  private notLive(): void {
+    for (const p of this.ptys.values()) p.live = false;
+  }
+
+  private failPrompts(why: string): void {
+    for (const w of this.prompts.splice(0)) w.p.reject(why);
   }
 
   private sendRaw(frame: object): void {
@@ -222,6 +327,7 @@ export class WsTransport implements Transport {
     switch (f['type']) {
       case 'welcome':
         this.ready = true;
+        this.givenUp = false;
         this.attempt = 0;
         this.state.next('connected');
         if (this.subscribed) this.sendRaw({ type: 'subscribe' });
@@ -234,6 +340,7 @@ export class WsTransport implements Transport {
         }
         if (this.everReady) this.resync.next();
         this.everReady = true;
+        for (const w of this.prompts.splice(0)) void this.call(w.method, w.args).then(w.p.resolve, w.p.reject);
         break;
       case 'result': {
         const p = this.calls.get(f['id'] as number);
@@ -253,11 +360,21 @@ export class WsTransport implements Transport {
             this.state.next('offline');
           } else if (code === 'pty_failed') {
             // The attach could not start: that terminal fails, the link is fine.
-            for (const [id, p] of this.ptys) {
-              if (p.failed) {
-                p.failed(message);
-                this.ptys.delete(id);
+            const stream = f['stream'] as number | undefined;
+            if (stream == null) {
+              // An older daemon does not say which one.
+              this.failOpens(message);
+              break;
+            }
+            // Refused: not asked for again. An open one whose input failed stays.
+            const p = this.ptys.get(stream);
+            if (p?.asked) {
+              if (p.failed) p.failed(message);
+              else {
+                // Already open: its pane hears it as it hears an ended terminal.
+                for (const cb of this.listeners.get('pane-exited') ?? []) cb({ agentId: p.agentId, message });
               }
+              this.ptys.delete(stream);
             }
           }
           // too_slow, invalid_frame, ...: the server closes if it must, and the
@@ -270,11 +387,27 @@ export class WsTransport implements Transport {
         break;
       }
       case 'event':
+        // Its terminal ended or was started anew: what was typed was not meant for what runs now.
+        if (f['event'] === 'pane-restarted' || f['event'] === 'pane-exited') {
+          const agent = (f['data'] as { agentId?: string } | null)?.agentId;
+          for (const p of this.ptys.values()) if (p.agentId === agent) this.drop(p);
+        }
         for (const cb of this.listeners.get(f['event'] as string) ?? []) cb(f['data']);
         break;
-      case 'pty_opened':
-        this.ptys.get(f['id'] as number)?.opened?.(f['generation'] as number, f['native'] === true);
+      case 'pty_opened': {
+        const p = this.ptys.get(f['id'] as number);
+        if (!p) break;
+        p.asked = false;
+        p.live = true;
+        const session = typeof f['session'] === 'string' ? f['session'] : undefined;
+        // Only for the session it was typed at; an older server does not say which.
+        if (!session || session !== p.session) this.drop(p);
+        p.session = session;
+        for (const i of p.held) this.sendRaw(this.inputFrame(f['id'] as number, i.data, i.binary));
+        this.drop(p);
+        p.opened?.(f['generation'] as number, f['native'] === true);
         break;
+      }
       case 'pty_closed':
         this.ptys.delete(f['id'] as number);
         break;

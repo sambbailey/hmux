@@ -77,5 +77,9 @@ pub struct AddCommandArgs {
 /// Append a command to the project's `.hmux/commands.json`.
 pub fn add_command<H: Host>(host: &H, a: AddCommandArgs) -> Result<(), String> {
     let root = project_path(host, &a.workspace_id)?;
+    // The home folder's links are the owner's own, as in `home_commands_file`.
+    if !super::workspaces::is_home(host, &a.workspace_id) {
+        pc::check_inside(&root).map_err(msg)?;
+    }
     pc::add(&root, &a.name, &a.command, a.cwd.as_deref(), &a.env).map_err(msg)
 }

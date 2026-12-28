@@ -1,7 +1,12 @@
-import { inject, Provider } from '@angular/core';
+import { inject, InjectionToken, Provider } from '@angular/core';
+import { invoke } from '@tauri-apps/api/core';
 import { HmuxApi } from './api.service';
+import { SERVER_STATUS, ServerStatus, serverStatus } from './server-state';
+import { Transport } from './transport';
 import { RoutingTransport } from './transport-routing';
+import { LocalTransport, ServerAddress, serverUrl } from './transport-server';
 import { TauriTransport } from './transport-tauri';
+import { defaultBackoff, WsTransport } from './transport-ws';
 import { AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import type { MockScenario, MockUsage } from './mock-api';
@@ -14,6 +19,33 @@ import type { MockScenario, MockUsage } from './mock-api';
 export function useMockApi(win: Window): boolean {
   if ('__TAURI_INTERNALS__' in win) return false;
   return new URLSearchParams(win.location?.search ?? '').get('mock') === '1';
+}
+
+/** Null when the runtime is in the app; rejects when its server is not there. */
+async function serverConnection(): Promise<ServerAddress | null> {
+  try {
+    return (await invoke<ServerAddress | null>('server_connection')) ?? null;
+  } catch (e) {
+    if (/server_connection not found/.test(String(e))) return null;
+    throw e;
+  }
+}
+
+/** This machine's runtime: the app's own, or the server hmux QA is a client of. */
+export function createLocalTransport(win: Window): Transport {
+  const app = new TauriTransport();
+  if (!('__TAURI_INTERNALS__' in win)) return app;
+  return new LocalTransport(
+    app,
+    serverConnection,
+    ({ port, token }) =>
+      new WsTransport({
+        url: serverUrl(port),
+        token,
+        backoffMs: (n) => Math.min(defaultBackoff(n), 1000),
+        holdInput: true,
+      }),
+  );
 }
 
 let mock: typeof import('./mock-api');
@@ -48,9 +80,19 @@ export function createWorkspaceMenu(win: Window): WorkspaceMenuService {
     : new WorkspaceMenuService();
 }
 
+/** Null where there is no server to wait for. The mock's `&server=` shows each screen. */
+export function createServerStatus(win: Window, local: Transport): ServerStatus | null {
+  if (useMockApi(win)) return mock.mockServerStatus(new URLSearchParams(win.location.search).get('server'));
+  return local instanceof LocalTransport ? serverStatus(local) : null;
+}
+
+const LOCAL_TRANSPORT = new InjectionToken<Transport>('local transport');
+
 export function provideHmuxApi(): Provider[] {
   return [
-    { provide: RoutingTransport, useFactory: () => new RoutingTransport(new TauriTransport()) },
+    { provide: LOCAL_TRANSPORT, useFactory: () => createLocalTransport(window) },
+    { provide: RoutingTransport, useFactory: () => new RoutingTransport(inject(LOCAL_TRANSPORT)) },
+    { provide: SERVER_STATUS, useFactory: () => createServerStatus(window, inject(LOCAL_TRANSPORT)) },
     { provide: HmuxApi, useFactory: () => createHmuxApi(window, inject(RoutingTransport)) },
     { provide: AgentMenuService, useFactory: () => createAgentMenu(window) },
     { provide: WorkspaceMenuService, useFactory: () => createWorkspaceMenu(window) },

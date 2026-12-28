@@ -21,7 +21,7 @@ use crate::app_state::{default_shell, lock, now_ms, CoreState};
 use crate::eventlog;
 use crate::hooks_runtime::AppSink;
 use crate::host::Host;
-use crate::notify::Banner;
+use crate::notify::{About, Banner};
 
 /// What a revived agent that was mid-turn is told.
 pub const CUT_OFF: &str = "hmux restarted your terminal and your last turn was cut off. \
@@ -150,6 +150,24 @@ fn look(core: &CoreState, tmux: &Tmux) -> anyhow::Result<Server> {
         tmux.server_id()?,
         is_tmux_process,
     ))
+}
+
+/// False when the server lives but does not answer, also after a try to get its
+/// socket back.
+pub(crate) fn reachable(core: &CoreState, tmux: &Tmux) -> bool {
+    for i in 0..10 {
+        match look(core, tmux) {
+            Ok(Server::Unreachable(id)) if i == 0 => recreate_socket(tmux, &id),
+            Ok(Server::Unreachable(_)) => {}
+            Ok(_) => return true,
+            Err(e) => {
+                eventlog::log(format!("tmux server check failed: {e:#}"));
+                return false;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    false
 }
 
 /// Whether an adapter that just exited went down with the tmux server. A server on its
@@ -352,6 +370,11 @@ impl CoreState {
     /// Take what startup found, before the Claude tabs and the board come up.
     /// [`resume_boot`] then does the work.
     pub fn arm_recovery(&self, death: BootDeath) {
+        // Everything was stopped: nobody is brought back. A server out of reach
+        // still must keep its agents' files.
+        if self.quiet() && death != BootDeath::Unreachable {
+            return;
+        }
         let mut r = lock(&self.recovery);
         match death {
             BootDeath::None => {}
@@ -492,6 +515,9 @@ pub fn tick<H: Host>(host: &H) {
     let state = host.state();
     let core = &state.core;
     let _one = lock(&core.recovery_tick);
+    if core.quiet() {
+        return crate::stop_all::keep_stopped(host);
+    }
     if core.recovering() {
         return;
     }
@@ -638,7 +664,7 @@ fn start_reviving<H: Host>(host: &H, delay: Duration) {
 }
 
 /// Every agent as (is a subagent, id, name): leads before subagents, else in tab order.
-fn revival_order(store: &Store) -> Vec<(bool, String, String)> {
+pub(crate) fn revival_order(store: &Store) -> Vec<(bool, String, String)> {
     let mut order: Vec<_> = agents(store)
         .map(|a| {
             let child = a.acp.as_ref().is_some_and(|i| i.parent_id.is_some());
@@ -654,6 +680,12 @@ fn revival_order(store: &Store) -> Vec<(bool, String, String)> {
 fn next_to_revive(core: &CoreState) -> Option<(String, String, Mark)> {
     let mut store = lock(&core.store);
     let mut r = lock(&core.recovery);
+    if core.quiet() {
+        // Everything was stopped meanwhile: this recovery ends here.
+        r.reviving.clear();
+        r.current = None;
+        r.died_again = false;
+    }
     let next = revival_order(&store)
         .into_iter()
         .find_map(|(_, id, name)| r.reviving.get(&id).cloned().map(|m| (id, name, m)));
@@ -780,6 +812,8 @@ fn alert_paused<H: Host>(host: &H) {
     banner(host, None, "Agents stopped", body, true);
 }
 
+/// `loud`: the owner is needed. Such news is about all agents, whatever `agent`
+/// a click opens.
 fn banner<H: Host>(host: &H, agent: Option<&String>, title: &str, body: &str, loud: bool) {
     let core = &host.state().core;
     let s = core.settings();
@@ -794,6 +828,7 @@ fn banner<H: Host>(host: &H, agent: Option<&String>, title: &str, body: &str, lo
         body: body.into(),
         sound: loud && s.sound,
         ticket: None,
+        needs_owner: loud.then_some(About::Everyone),
     });
 }
 

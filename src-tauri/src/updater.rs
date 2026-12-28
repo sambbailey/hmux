@@ -54,7 +54,7 @@ fn pick_update<T>(cached: Option<T>, fresh: Result<Option<T>, String>) -> Result
     }
 }
 
-fn parse_version(v: &str) -> Option<Vec<u64>> {
+pub(crate) fn parse_version(v: &str) -> Option<Vec<u64>> {
     v.trim().split('.').map(|p| p.parse().ok()).collect()
 }
 
@@ -183,10 +183,34 @@ pub fn updated_to_version(state: State<'_, Pending>) -> Option<String> {
         .take()
 }
 
+fn stopping_words() -> String {
+    format!(
+        "{} is stopping. Try again in a moment.",
+        crate::FLAVOR.product_name()
+    )
+}
+
+/// An update quits hmux, which would cut a stop short.
+fn refuse_while_stopping(stopping: bool) -> Result<(), String> {
+    if stopping {
+        return Err(stopping_words());
+    }
+    Ok(())
+}
+
+/// What the owner reads when the install ended with `why`.
+fn install_error(why: String) -> String {
+    if why == stopping_words() {
+        return why;
+    }
+    format!("Could not install the update: {why}")
+}
+
 /// Download and install the newest update, then relaunch. Only returns on
 /// failure (or when nothing is pending); on success the app restarts.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    refuse_while_stopping(crate::lifecycle::is_stopping(&app))?;
     let state = app.state::<Pending>();
     if let Some(v) = &state.preview {
         if state.installing.swap(true, Ordering::SeqCst) {
@@ -236,6 +260,8 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
             .download(|_, _| {}, || {})
             .await
             .map_err(|e| e.to_string())?;
+        // A stop may have begun during the download.
+        refuse_while_stopping(crate::lifecycle::is_stopping(&app))?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let bundle =
             bundle_of(&exe).ok_or_else(|| format!("{} is not inside an .app", exe.display()))?;
@@ -248,7 +274,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     if let Err(e) = result {
         state.installing.store(false, Ordering::SeqCst);
         eventlog::log(format!("update install failed: {e}"));
-        return Err(format!("Could not install the update: {e}"));
+        return Err(install_error(e));
     }
     eventlog::log(format!("update {} installed: restarting", update.version));
     restart(&app);
@@ -287,7 +313,7 @@ fn restart(app: &AppHandle) {
         .and_then(|e| bundle_of(&e))
         .map(|b| relaunch_after_exit(std::process::id(), Path::new("/usr/bin/open"), &b));
     match helper {
-        Some(Ok(())) => app.exit(0),
+        Some(Ok(())) => crate::lifecycle::quit(app, crate::lifecycle::Reason::Update),
         Some(Err(e)) => {
             eventlog::log(format!("relaunch helper failed ({e}): restarting directly"));
             app.request_restart();
@@ -358,6 +384,36 @@ fn install_in_place(tarball: &[u8], bundle: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_is_refused_during_a_stop() {
+        assert_eq!(refuse_while_stopping(false), Ok(()));
+        let words = refuse_while_stopping(true).unwrap_err();
+        let name = crate::FLAVOR.product_name();
+        assert_eq!(words, format!("{name} is stopping. Try again in a moment."));
+        // The same words when the stop began during the download.
+        assert_eq!(install_error(words.clone()), words);
+        assert_eq!(
+            install_error("no space".into()),
+            "Could not install the update: no space"
+        );
+    }
+
+    /// Before anything else, and again before the app on disk is replaced.
+    #[test]
+    fn an_install_asks_twice_whether_hmux_is_stopping() {
+        let src = include_str!("updater.rs");
+        let body = &src[src.find("pub async fn install_update(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        let asked: Vec<usize> = body
+            .match_indices("refuse_while_stopping(")
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(asked.len(), 2);
+        assert!(asked[0] < body.find("state.preview").unwrap());
+        assert!(body.find(".download(").unwrap() < asked[1]);
+        assert!(asked[1] < body.find("install_in_place(").unwrap());
+    }
 
     /// A broken `plugins.updater` block makes the plugin fail at startup.
     #[test]

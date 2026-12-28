@@ -1,8 +1,9 @@
 //! Holds off the Mac's idle sleep while local agents work, or always (Settings › General). The decision is
-//! `hmux_runtime::keep_awake`'s; the screen may still turn off, and closing
-//! the lid still sleeps. macOS drops the hold when hmux exits, even a crash.
+//! [`super::wanted`]'s; the screen may still turn off, and closing the lid still
+//! sleeps. macOS drops the hold when this process exits, even a crash.
+//! Started by the process that runs the agents: the app, or its local server.
 
-use tauri::AppHandle;
+use crate::host::Host;
 
 /// Something that can hold off sleep.
 #[cfg(any(target_os = "macos", test))]
@@ -28,11 +29,9 @@ pub fn apply(hold: &mut impl Hold, held: &mut bool, want: bool) -> bool {
 
 /// Watch the agents from a thread of its own.
 #[cfg(target_os = "macos")]
-pub fn start(app: AppHandle) {
-    use hmux_runtime::keep_awake::{wanted, Gate, TICK};
-    use tauri::Manager;
-
-    use crate::app_state::{now_ms, AppState};
+pub fn start<H: Host>(host: H) {
+    use super::{wanted, Gate, TICK};
+    use crate::app_state::now_ms;
     use crate::eventlog;
 
     let spawned = std::thread::Builder::new()
@@ -42,7 +41,7 @@ pub fn start(app: AppHandle) {
                 (macos::Activity::default(), false, Gate::default());
             loop {
                 let now = now_ms();
-                let want = wanted(&app.state::<AppState>(), &mut gate, now);
+                let want = wanted(host.state(), &mut gate, now);
                 if objc2::rc::autoreleasepool(|_| apply(&mut hold, &mut held, want)) {
                     let to = if held { "on" } else { "off" };
                     eventlog::log(format!("keep awake: {to}"));
@@ -57,7 +56,7 @@ pub fn start(app: AppHandle) {
 
 /// Only macOS is kept awake.
 #[cfg(not(target_os = "macos"))]
-pub fn start(_app: AppHandle) {}
+pub fn start<H: Host>(_host: H) {}
 
 #[cfg(target_os = "macos")]
 mod macos {

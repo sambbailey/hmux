@@ -14,6 +14,16 @@ pub struct TicketRef {
     pub ticket_id: u32,
 }
 
+/// Who a banner says needs the owner.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum About {
+    Agent(String),
+    Ticket(TicketRef),
+    /// All agents at once ("Agents stopped"): never out of date.
+    Everyone,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Banner {
     /// Empty: about no agent (plan usage); a click only brings hmux forward.
@@ -24,6 +34,8 @@ pub struct Banner {
     pub sound: bool,
     /// A ticket alert: a click opens the ticket rather than the tab.
     pub ticket: Option<TicketRef>,
+    /// Set when the owner is needed: a server opens hmux for it. None for news.
+    pub needs_owner: Option<About>,
 }
 
 /// Alert sounds closer together than this play once: a burst of alerts (several
@@ -118,19 +130,31 @@ pub fn play_sound(_name: &str) {
 /// the app that is connected shows them natively.
 pub const REMOTE_BANNER_EVENT: &str = "remote-banner";
 
-pub fn banner_payload(b: &Banner) -> serde_json::Value {
-    serde_json::json!({
+/// `alert_id`: a server's name for an alert it sends until the app has shown
+/// it, and which the app shows once.
+pub fn banner_payload(b: &Banner, alert_id: Option<&str>) -> serde_json::Value {
+    let mut payload = serde_json::json!({
         "agentId": b.agent_id,
         "title": b.title,
         "body": b.body,
         "sound": b.sound,
         "ticket": b.ticket,
-    })
+    });
+    if let Some(about) = &b.needs_owner {
+        payload["needsOwner"] = serde_json::json!(about);
+    }
+    if let Some(id) = alert_id {
+        payload["alertId"] = id.into();
+    }
+    payload
 }
 
 pub trait Notifier: Send + Sync {
     fn request_permission(&self);
     fn notify(&self, b: Banner);
+    /// `b` needs the owner and is no banner, as the app is in front: it is a
+    /// toast there, or the owner is looking at it.
+    fn in_app(&self, _b: Banner) {}
 }
 
 /// What a banner click opens: the agent's tab, or its ticket when set, or just
@@ -212,6 +236,36 @@ mod tests {
             body: "Fix".into(),
             sound: false,
             ticket,
+            needs_owner: None,
+        }
+    }
+
+    #[test]
+    fn a_payload_says_who_needs_the_owner_and_which_alert_it_is() {
+        let news = banner_payload(&banner(None), None);
+        assert!(news.get("needsOwner").is_none() && news.get("alertId").is_none());
+        let t = TicketRef {
+            workspace_id: "w2".into(),
+            ticket_id: 4,
+        };
+        for (about, json) in [
+            (
+                About::Agent("a1".into()),
+                serde_json::json!({ "agent": "a1" }),
+            ),
+            (
+                About::Ticket(t),
+                serde_json::json!({ "ticket": { "workspaceId": "w2", "ticketId": 4 } }),
+            ),
+            (About::Everyone, serde_json::json!("everyone")),
+        ] {
+            let b = Banner {
+                needs_owner: Some(about),
+                ..banner(None)
+            };
+            let p = banner_payload(&b, Some("7-1"));
+            assert_eq!(p["needsOwner"], json);
+            assert_eq!(p["alertId"], "7-1");
         }
     }
 

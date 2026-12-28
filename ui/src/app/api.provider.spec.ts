@@ -3,8 +3,10 @@ import { vi } from 'vitest';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), Channel: class {} }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
-import { useMockApi, loadMockApi, createHmuxApi, createAgentMenu, createWorkspaceMenu } from './api.provider';
+import { invoke } from '@tauri-apps/api/core';
+import { useMockApi, loadMockApi, createLocalTransport, createHmuxApi, createAgentMenu, createWorkspaceMenu } from './api.provider';
 import { HmuxApi } from './api.service';
+import { TauriTransport } from './transport-tauri';
 import { MockHmuxApi, MockAgentMenuService, MockWorkspaceMenuService } from './mock-api';
 import { AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
@@ -43,6 +45,46 @@ describe('api provider selection', () => {
     expect(createAgentMenu(win('?mock=1', false))).toBeInstanceOf(MockAgentMenuService);
     expect(createWorkspaceMenu(win('', true))).toBeInstanceOf(WorkspaceMenuService);
     expect(createWorkspaceMenu(win('?mock=1', false))).toBeInstanceOf(MockWorkspaceMenuService);
+  });
+});
+
+describe('the local transport', () => {
+  const ask = vi.mocked(invoke);
+  // The app's own runtime, watched at the transport.
+  let own: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    ask.mockReset();
+    own = vi.spyOn(TauriTransport.prototype, 'call').mockResolvedValue('state');
+  });
+  afterEach(() => own.mockRestore());
+
+  it('never asks for a server outside Tauri', () => {
+    expect(createLocalTransport(win('', false))).toBeInstanceOf(TauriTransport);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('keeps the app runtime on null, with calls made before the answer', async () => {
+    ask.mockImplementation(async () => null);
+    const t = createLocalTransport(win('', true));
+    await expect(t.call('get_state')).resolves.toBe('state');
+    expect(ask.mock.calls.map((c) => c[0])).toEqual(['server_connection']);
+    expect(own).toHaveBeenCalledWith('get_state', undefined);
+  });
+
+  it('treats a missing command as null', async () => {
+    ask.mockImplementation(async () => {
+      throw 'Command server_connection not found';
+    });
+    await expect(createLocalTransport(win('', true)).call('get_state')).resolves.toBe('state');
+  });
+
+  it('does not use the app runtime when the server is not there', async () => {
+    ask.mockImplementation(async () => {
+      throw 'no server';
+    });
+    await expect(createLocalTransport(win('', true)).call('get_state')).rejects.toBe('no server');
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(own).not.toHaveBeenCalled();
   });
 });
 

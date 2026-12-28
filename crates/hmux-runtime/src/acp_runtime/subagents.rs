@@ -951,6 +951,9 @@ impl AcpRuntime {
     /// Send each lead its queued wake-ups (as one prompt) when it is idle.
     /// Called after every adapter message and at startup.
     pub fn deliver_pending_all(&self) {
+        if self.0.core.quiet() {
+            return;
+        }
         let leads: Vec<String> = {
             let store = lock(&self.0.core.store);
             store
@@ -1005,7 +1008,8 @@ impl AcpRuntime {
             let held = self
                 .tabs()
                 .get(&lead)
-                .is_some_and(|t| t.owner_stopped || t.quiet || t.reattaching);
+                .is_some_and(|t| t.owner_stopped || t.quiet || t.reattaching)
+                || self.0.core.holds_agent(&lead);
             if !idle || held {
                 continue;
             }

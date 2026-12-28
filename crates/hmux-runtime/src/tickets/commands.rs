@@ -880,6 +880,7 @@ pub fn ticket_open_ask(eng: &TicketEngine, agent_id: &str) -> Result<Option<Open
 /// Approve the open plan change: the step becomes the agent's proposal and
 /// the agent's `ticket_plan_change` call is answered.
 pub fn ticket_plan_change_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    eng.needs_agent()?;
     let now = eng.host().now_ms();
     let n = eng.with_db(|db| {
         let t = db

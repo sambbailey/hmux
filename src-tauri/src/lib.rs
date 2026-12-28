@@ -8,15 +8,23 @@ pub use hmux_runtime::{
     tab_mcp, teams_runtime, term_ops, tickets, usage_history, usage_poller,
 };
 mod api_coverage;
+mod command_guard;
 pub mod commands;
-pub mod keep_awake;
 pub mod lifecycle;
+#[cfg(all(target_os = "macos", feature = "qa"))]
+pub mod mac_alert;
 pub mod notify;
 #[cfg(feature = "qa")]
 pub mod qa_driver;
 pub mod remote_cmds;
 pub mod remotes;
+#[cfg(all(target_os = "macos", feature = "qa"))]
+pub mod server_agent;
+#[cfg(all(target_os = "macos", feature = "qa"))]
+pub mod server_link;
 pub mod ssh_tunnel;
+#[cfg(all(target_os = "macos", feature = "qa"))]
+pub mod start_error;
 pub mod tauri_host;
 pub mod ticket_cmds;
 pub mod updater;
@@ -28,15 +36,14 @@ mod writing_tools;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hmux_core::migrate;
 use hmux_core::paths::Paths;
 use hmux_core::settings::Settings;
 use hmux_core::store::Store;
-use hmux_core::tmux::Tmux;
 use tauri::{App, AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use app_state::{autotest_command, lock, AppState, CoreState};
+use command_guard::guard_commands;
 use hooks_runtime::{AgentIdEvent, AppSink};
 use notify::{platform_notifier, BannerClick, ClickFn, LogFn};
 use tauri_host::TauriHost;
@@ -82,33 +89,197 @@ fn on_banner_click(app: &AppHandle, click: BannerClick) {
     );
 }
 
-fn startup(app: &mut App) -> anyhow::Result<()> {
-    // Mavvy (or Agmen) -> hmux data dir, before anything creates the new one. Skipped
-    // when the data dir is overridden (tests, e2e), and always in dev.
-    let data_migration = match (
-        std::env::var_os("HMUX_DATA_DIR").filter(|d| !d.is_empty()),
-        dirs::data_dir(),
-    ) {
-        (None, Some(base)) if FLAVOR.runs_legacy_migration() => migrate::migrate_data_dir(&base),
-        _ => vec![],
-    };
+/// The notifier when there is no `AppState` to hold it (client mode).
+pub type ClientNotifier = Arc<dyn notify::Notifier>;
+
+/// This platform's notifier, its clicks handled on the main thread.
+fn app_notifier(app: &AppHandle) -> Box<dyn notify::Notifier> {
+    let handle = app.clone();
+    let on_click: ClickFn = Arc::new(move |click: BannerClick| {
+        let h = handle.clone();
+        let _ = handle.run_on_main_thread(move || on_banner_click(&h, click));
+    });
+    let log: LogFn = Arc::new(|line: String| eventlog::log(line));
+    platform_notifier(on_click, log)
+}
+
+fn load_remotes(data_dir: &std::path::Path) -> Arc<remotes::Remotes> {
+    Arc::new(remotes::Remotes::load(
+        data_dir.join("remotes.json"),
+        remotes::default_secrets(),
+        ssh_tunnel::ssh_spawn(),
+        ssh_tunnel::tcp_probe(),
+    ))
+}
+
+/// Tell the server the owner opened hmux. Not on the link's thread, which
+/// reads the answer.
+#[cfg(all(target_os = "macos", feature = "qa"))]
+fn reopen_detached(app: &AppHandle) {
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("hmux-server-reopened".into())
+        .spawn(move || loop {
+            // The link can be up before the client is managed.
+            if let Some(client) = app.try_state::<Arc<server_link::Client>>() {
+                return client.reopen();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        });
+    if let Err(e) = spawned {
+        eventlog::log(format!("server: reopened not sent: {e}"));
+    }
+}
+
+/// Start as a client of the server: no runtime in this process, and nothing
+/// of the server's data is opened.
+#[cfg(all(target_os = "macos", feature = "qa"))]
+fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result<()> {
+    use server_link::{Client, Launch, Link, LinkEvent};
+
+    let args: Vec<String> = std::env::args().collect();
+    let hidden = lifecycle::is_background(&args);
+    app.manage(Launch::new(hidden, std::time::Instant::now()));
+
     let paths = Paths::from_env_for(FLAVOR)?;
+    // launchd starts the server in another folder.
+    let data_dir = std::path::absolute(&paths.data_dir)?;
+    eventlog::log(format!(
+        "startup as a client ({method:?}) data_dir {} flavor {}",
+        data_dir.display(),
+        FLAVOR.as_str()
+    ));
+    window_state::restore(app.handle(), &data_dir);
+    updater::note_launch(app.handle(), &data_dir);
+    let at_start = Settings::load(&paths.settings);
+    window_theme::apply(app.handle(), &at_start);
+    let notifier: ClientNotifier = app_notifier(app.handle()).into();
+    app.manage(notifier.clone());
+    app.manage(load_remotes(&data_dir));
+    app.manage(voice::VoiceState::new());
+
+    let exe = std::env::current_exe()?;
+    let spec = server_link::spec(
+        exe.with_file_name("hmux-daemon"),
+        &data_dir,
+        server_link::test_run(),
+        std::env::var("HMUX_TMUX_SOCKET").ok(),
+    );
+    // Once: after an update in place this app is still the old one.
+    let build = hmux_core::build_id::of(&spec.bin).unwrap_or_else(|e| {
+        eventlog::log(format!("server build id unknown: {e}"));
+        String::new()
+    });
+    let (handle, banners) = (app.handle().clone(), notifier.clone());
+    // The sound picked in Settings, which the server may have changed.
+    let settings = paths.settings.clone();
+    let use_picked_sound = move || notify::set_alert_sound(&Settings::load(&settings).alert_sound);
+    // What the window shows now.
+    let applied = std::sync::Mutex::new(at_start);
+    let link = Link::start(
+        spec.port,
+        server_link::token_file_in(&data_dir),
+        build,
+        move |event| match event {
+            LinkEvent::Up { version } => {
+                eventlog::log(format!("server up, version {version}"));
+                handle.state::<Launch>().linked(std::time::Instant::now());
+                reopen_detached(&handle);
+            }
+            LinkEvent::Down => {
+                eventlog::log("server down");
+                lifecycle::set_server_count(&handle, 0);
+                lifecycle::set_server_working(&handle, None);
+            }
+            LinkEvent::Counts { needs_you, working } => {
+                lifecycle::set_server_count(&handle, needs_you);
+                lifecycle::set_server_working(&handle, Some(working));
+            }
+            LinkEvent::Banner(banner) => objc2::rc::autoreleasepool(|_| {
+                use_picked_sound();
+                banners.notify(banner);
+            }),
+            LinkEvent::Settings(settings) => {
+                notify::set_alert_sound(&settings.alert_sound);
+                let mut applied = applied.lock().unwrap_or_else(|e| e.into_inner());
+                if !window_theme::theme_changed(&applied, &settings) {
+                    return;
+                }
+                // Posted, not waited for: this is the link's thread.
+                let (app, new) = (handle.clone(), settings.clone());
+                match handle.run_on_main_thread(move || window_theme::apply(&app, &new)) {
+                    Ok(()) => *applied = settings,
+                    Err(e) => eventlog::log(format!("window-theme: {e}")),
+                }
+            }
+            LinkEvent::Sound => {
+                use_picked_sound();
+                notify::play_alert_sound();
+            }
+        },
+    );
+    // The bundled plist cannot name a log file; the server's own is all there is.
+    let log = match method {
+        server_agent::Method::Plist => spec.log.clone(),
+        server_agent::Method::SmApp => data_dir.join("events.log"),
+    };
+    let client = Arc::new(Client::new(link, spec.port, log));
+    let installed = Arc::new(server_link::Installed { method, spec });
+    // Before the client: whoever finds that one needs both.
+    app.manage(installed.clone());
+    app.manage(client.clone());
+    // No focus event comes when the window is already active at launch. Not the
+    // link's thread: asking waits for the main thread.
+    let (handle, watcher) = (app.handle().clone(), client.clone());
+    std::thread::Builder::new()
+        .name("hmux-window-active".into())
+        .spawn(move || loop {
+            let since = watcher.focus_events();
+            watcher.polled_active(since, lifecycle::window_active(&handle));
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        })?;
+    std::thread::Builder::new()
+        .name("hmux-server-install".into())
+        .spawn(move || client.install(|| server_link::install(method, &installed.spec)))?;
+    notifier.request_permission();
+    eventlog::log("startup complete");
+    Ok(())
+}
+
+fn startup(app: &mut App) -> anyhow::Result<()> {
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    let mode_note = {
+        let data_dir = Paths::from_env_for(FLAVOR)?.data_dir;
+        let env = std::env::var(server_link::MODE_ENV).ok();
+        let mode = server_link::choose_mode(env.as_deref(), &data_dir, server_link::test_run())?;
+        if let Some(method) = mode.method {
+            std::fs::create_dir_all(&data_dir)?;
+            // events.log is the server's.
+            eventlog::init(data_dir.join("app.log"));
+            mode.note.into_iter().for_each(eventlog::log);
+            return startup_client(app, method);
+        }
+        mode.note
+    };
+    let overridden = std::env::var_os("HMUX_DATA_DIR").is_some_and(|d| !d.is_empty());
+    let data_migration = boot::migrate_data(FLAVOR, overridden);
+    let paths = Paths::from_env_for(FLAVOR)?;
+    // Before anything is read or written: a second hmux must do no damage. A
+    // refusal is not logged: events.log belongs to the other one.
+    let claim = boot::claim(&paths)?;
+    app.manage(claim.lock);
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    {
+        mode_note.into_iter().for_each(eventlog::log);
+        // Left behind by a server that was turned off but not removed.
+        server_link::disown(&paths.data_dir);
+    }
     window_state::restore(app.handle(), &paths.data_dir);
     updater::note_launch(app.handle(), &paths.data_dir);
-    // `hmux` for agents: link it next to the data, never fatal.
-    match std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
-    {
-        Some(dir) => {
-            if let Err(e) = cli_link::ensure(&paths.data_dir, &dir) {
-                eventlog::log(format!("hmux cli link skipped: {e}"));
-            }
-        }
-        None => eventlog::log("hmux cli link skipped: no executable dir"),
-    }
+    let exe_dir = boot::exe_dir();
+    boot::link_command(&paths, &exe_dir);
     eventlog::log(format!(
         "startup data_dir {} flavor {}",
         paths.data_dir.display(),
@@ -118,81 +289,22 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         eventlog::log(line);
     }
 
-    let socket_override = std::env::var_os("HMUX_TMUX_SOCKET");
-    let mut socket = hmux_core::paths::tmux_socket_name_for(socket_override.clone(), FLAVOR);
-    let mut tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
-    if FLAVOR.runs_legacy_migration()
-        && socket_override.is_none_or(|s| s.to_string_lossy().trim().is_empty())
-    {
-        // Carry a live Mavvy (or Agmen) tmux server over to the `hmux` socket name.
-        let dir = migrate::tmux_socket_dir(std::env::var_os("TMUX_TMPDIR"));
-        let m = migrate::migrate_tmux_socket(&dir, |p| migrate::tmux_answers(tmux.bin(), p));
-        for line in m.log {
-            eventlog::log(line);
-        }
-        if m.name != socket {
-            socket = m.name;
-            tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
-        }
-    }
-    eventlog::log(format!("tmux ok socket {socket}"));
-    // An already-running server may have inherited another terminal's
-    // identity (TERM_PROGRAM=ghostty, TERMINFO, ...) from whoever started it.
-    match tmux.scrub_global_env() {
-        Ok(removed) if !removed.is_empty() => {
-            eventlog::log(format!("tmux global env scrubbed: {}", removed.join(" ")))
-        }
-        Ok(_) => {}
-        Err(e) => eventlog::log(format!("tmux global env scrub skipped: {e:#}")),
-    }
+    let tmux = boot::open_tmux(&paths, FLAVOR, std::env::var_os("HMUX_TMUX_SOCKET"))?;
 
     let mut store = Store::load(&paths.store)?;
     let death = boot::reconcile_store(&mut store, &tmux)?;
 
-    install_hooks_step();
-
-    let handle = app.handle().clone();
-    let on_click: ClickFn = Arc::new(move |click: BannerClick| {
-        let h = handle.clone();
-        let _ = handle.run_on_main_thread(move || on_banner_click(&h, click));
-    });
-    let log: LogFn = Arc::new(|line: String| eventlog::log(line));
-    let notifier = platform_notifier(on_click, log);
+    let notifier = app_notifier(app.handle());
 
     // Missing/corrupt settings → defaults; never blocks startup.
     let settings = Settings::load(&paths.settings);
-    eventlog::log(format!("settings loaded {settings:?}"));
-    // Setting on but our statusLine missing or at an old path (app moved
-    // or updated): put it back. Dev never touches Claude Code's settings.
-    let _ =
-        statusline_setup::repair_for(FLAVOR, &paths.statusline_backup, settings.hmux_statusline);
-    // Skill opted in: keep it in place (prod only; failures are not fatal).
-    if settings.hmux_skill {
-        let _ = claude_skill_setup::apply_for(FLAVOR, true);
-    }
+    boot::claude_setup(FLAVOR, &paths, &settings, &exe_dir);
     // Native appearance + background follow the theme before the window is shown.
     window_theme::apply(app.handle(), &settings);
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
     core.arm_recovery(death);
     core.set_system_dark(window_theme::system_is_dark(app.handle()));
-    // Dev and QA get no Claude folder, so they never write the real rules file.
-    let claude_dir = FLAVOR
-        .manages_hooks()
-        .then(claude_skill_setup::real_claude_dir)
-        .flatten();
-    let about_events = TauriHost(app.handle().clone());
-    let about = hmux_runtime::about_you::AboutYou::new(
-        &core.paths.data_dir,
-        claude_dir,
-        Box::new(move |dto| {
-            hmux_runtime::host::Host::emit(
-                &about_events,
-                hmux_runtime::about_you::EVENT,
-                serde_json::json!(dto),
-            )
-        }),
-    );
-    let _ = core.about_you.set(about);
+    boot::start_about_you(TauriHost(app.handle().clone()), &core, FLAVOR);
     // Claude tabs live in tmux on the same socket as terminal tabs, so they outlive hmux.
     let hook = std::env::current_exe()
         .ok()
@@ -216,12 +328,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         }
     };
     core.start_usage_history();
-    app.manage(Arc::new(remotes::Remotes::load(
-        core.paths.data_dir.join("remotes.json"),
-        remotes::default_secrets(),
-        ssh_tunnel::ssh_spawn(),
-        ssh_tunnel::tcp_probe(),
-    )));
+    app.manage(load_remotes(&core.paths.data_dir));
     app.manage(AppState::new(core.clone(), tmux));
     app.manage(voice::VoiceState::new());
     let _ = app
@@ -241,7 +348,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     #[cfg(feature = "qa")]
     app.manage(Arc::new(qa_driver::QaResults::new()));
 
-    hooks_runtime::start(TauriHost(app.handle().clone()))?;
+    hooks_runtime::start(TauriHost(app.handle().clone()), claim.hooks)?;
     let mut poller = usage_poller::Poller::new(app.state::<AppState>().core.clone());
     if let Some(p) = hmux_core::usage_desktop::default_path() {
         poller = poller.with_desktop_path(p);
@@ -253,17 +360,13 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     subagents_runtime::start(TauriHost(app.handle().clone()));
     hmux_runtime::heat::start(TauriHost(app.handle().clone()));
     boot::start_session_watch(TauriHost(app.handle().clone()));
-    keep_awake::start(app.handle().clone());
+    hmux_runtime::keep_awake::hold::start(TauriHost(app.handle().clone()));
 
     autotest_step(app.handle());
 
     app.state::<AppState>().notifier.request_permission();
     eventlog::log("startup complete");
     Ok(())
-}
-
-fn install_hooks_step() {
-    let _ = hooks_setup::install_for(FLAVOR, false);
 }
 
 /// `HMUX_AUTOTEST_WORKSPACE=<dir>`: ensure workspace `autotest` at that dir
@@ -351,11 +454,20 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         if let Some(state) = app.try_state::<AppState>() {
             state.set_app_active(*focused, &mut AppSink(TauriHost(app.clone())));
         }
+        #[cfg(all(target_os = "macos", feature = "qa"))]
+        if let Some(client) = app.try_state::<Arc<server_link::Client>>() {
+            client.set_active(*focused);
+        }
     }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before the app exists: nothing else may open the data folder.
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    if std::env::var(server_link::MODE_ENV).is_ok_and(|w| w.trim() == server_link::REMOVE) {
+        std::process::exit(server_link::run_remove());
+    }
     tauri::Builder::default()
         // Must be the first plugin registered.
         .plugin(tauri_plugin_single_instance::init(
@@ -365,7 +477,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(guard_commands(tauri::generate_handler![
             #[cfg(feature = "qa")]
             commands::qa_result,
             commands::get_state,
@@ -485,7 +597,13 @@ pub fn run() {
             commands::run_command,
             commands::add_command,
             commands::edit_commands_file,
+            commands::commands_file,
             commands::app_version,
+            commands::server_connection,
+            commands::server_retry,
+            commands::open_login_items,
+            commands::show_server_log,
+            commands::quit_app,
             commands::app_flavor,
             commands::set_system_dark,
             commands::about_you_get,
@@ -539,7 +657,7 @@ pub fn run() {
             updater::update_available,
             updater::install_update,
             updater::updated_to_version,
-        ])
+        ]))
         .setup(|app| {
             updater::start(app.handle());
             if let Err(e) = startup(app).and_then(|_| lifecycle::setup(app)) {
@@ -619,5 +737,158 @@ mod flavor_tests {
             "hmux's bin dir leads PATH: {:?}",
             get("PATH")
         );
+    }
+}
+
+#[cfg(test)]
+mod qa_bundle_config {
+    fn config(name: &str) -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// An overlay replaces arrays, so QA repeats the whole sidecar list.
+    #[test]
+    fn qa_adds_only_the_daemon_to_the_sidecars() {
+        let mut want = config("tauri.conf.json")["bundle"]["externalBin"].clone();
+        want.as_array_mut()
+            .unwrap()
+            .push("binaries/hmux-daemon".into());
+        assert_eq!(config("tauri.qa.conf.json")["bundle"]["externalBin"], want);
+    }
+
+    #[test]
+    fn only_qa_ships_the_launch_agent() {
+        const DEST: &str = "Library/LaunchAgents/com.hmux.app.qa.server.plist";
+        let files = &config("tauri.qa.conf.json")["bundle"]["macOS"]["files"];
+        assert_eq!(files[DEST], "launchd/com.hmux.app.qa.server.plist");
+        for other in [
+            "tauri.conf.json",
+            "tauri.dev.conf.json",
+            "tauri.macos.conf.json",
+        ] {
+            let text = config(other).to_string();
+            assert!(!text.contains("LaunchAgents"), "{other}");
+        }
+        assert!(!config("tauri.dev.conf.json")
+            .to_string()
+            .contains("hmux-daemon"));
+    }
+}
+
+/// Removing the server must not start anything: no plugin, window or runtime.
+#[cfg(test)]
+mod server_removal {
+    #[test]
+    fn happens_before_the_app_is_built() {
+        let src = include_str!("lib.rs");
+        let run = &src[src.find("pub fn run() {").unwrap()..];
+        let remove = run
+            .find("server_link::run_remove()")
+            .expect("no remove mode");
+        assert!(remove < run.find("tauri::Builder::default()").unwrap());
+    }
+}
+
+#[cfg(test)]
+mod server_ports {
+    use hmux_core::flavor::Flavor;
+
+    /// The page may only connect to ports its CSP names.
+    #[test]
+    fn every_csp_allows_the_server_ports() {
+        const TEST_RUNS: u16 = 47603;
+        let ports = [Flavor::Prod, Flavor::Dev, Flavor::Qa].map(Flavor::server_port);
+        for name in [
+            "tauri.conf.json",
+            "tauri.dev.conf.json",
+            "tauri.qa.conf.json",
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+            let config: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let csp = config["app"]["security"]["csp"].as_str().unwrap();
+            let connect = csp
+                .split(';')
+                .find(|d| d.trim().starts_with("connect-src"))
+                .unwrap();
+            for port in ports.into_iter().chain([TEST_RUNS]) {
+                let source = format!("ws://127.0.0.1:{port}");
+                assert!(
+                    connect.split_whitespace().any(|s| s == source),
+                    "{name} lacks {source}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos", feature = "qa"))]
+mod client_mode {
+    /// The server owns the data folder's store, board and tmux.
+    #[test]
+    fn client_mode_never_opens_the_data() {
+        let src = include_str!("lib.rs");
+        let start = src.find("\nfn startup_client(").expect("startup_client");
+        let body = &src[start..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("Link::start"), "found the wrong function");
+        for bad in [
+            "Store::load",
+            "Tmux::new",
+            "Db::open",
+            "boot::",
+            "AppState",
+            "keep_awake",
+            "event_log",
+        ] {
+            assert!(!body.contains(bad), "startup_client uses {bad}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod shared_startup {
+    /// `src` from `start` to the end of that function.
+    fn body<'a>(src: &'a str, start: &str) -> &'a str {
+        let body = &src[src.find(start).unwrap_or_else(|| panic!("no {start}"))..];
+        &body[..body.find("\n}\n").unwrap()]
+    }
+
+    /// Before the claim a server could still hold the folder.
+    #[test]
+    fn a_runtime_in_the_app_disowns_the_server_once_the_folder_is_its_own() {
+        let app = body(include_str!("lib.rs"), "\nfn startup(");
+        let claim = app.find("boot::claim(").expect("claim");
+        let disown = app.find("server_link::disown(").expect("no disown");
+        assert!(claim < disown);
+    }
+
+    #[test]
+    fn app_and_server_share_the_startup_steps() {
+        let app = body(include_str!("lib.rs"), "\nfn startup(");
+        let server = body(
+            include_str!("../../crates/hmux-daemon/src/run.rs"),
+            "\npub fn start(",
+        );
+        for (name, src) in [("app", app), ("server", server)] {
+            let mut from = 0;
+            // The same steps, in the same order.
+            for step in [
+                "boot::migrate_data(",
+                "boot::claim(",
+                "boot::link_command(",
+                "boot::open_tmux(",
+                "boot::reconcile_store(",
+                "boot::claude_setup(",
+                "keep_awake::hold::start(",
+            ] {
+                let at = src[from..].find(step);
+                from += at.unwrap_or_else(|| panic!("{name}: no {step} in its place"));
+            }
+            for own in ["cli_link::", "statusline_setup::", "claude_skill_setup::"] {
+                assert!(!src.contains(own), "{name} calls {own} itself");
+            }
+        }
     }
 }

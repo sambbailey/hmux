@@ -231,6 +231,7 @@ fn agents_come_back_after_their_server_is_killed_but_a_stopped_one_does_not() {
     back.sort();
     assert_eq!(h.restarted(), back);
     assert_eq!(h.banner_titles(), ["Agents resumed"]);
+    assert_eq!(lock(&h.banners)[0].needs_owner, None);
     let now = lock(&h.state.store).tmux_server.clone().unwrap();
     assert_ne!(now, first);
     // Settled: the next look finds nothing to do.
@@ -276,6 +277,7 @@ fn a_server_that_keeps_dying_is_left_dead() {
     assert!(!h.state.recovering());
     assert_eq!(h.status(&a), Status::Stopped);
     assert_eq!(h.banner_titles(), ["Agents stopped"]);
+    assert_eq!(lock(&h.banners)[0].needs_owner, Some(About::Everyone));
     tick(&h);
     assert_eq!(h.banner_titles().len(), 1, "said once");
 }

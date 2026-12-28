@@ -27,7 +27,7 @@ impl TicketEngine {
     /// than `reviewer_max_concurrent` reviewers hold a slot. A ticket without
     /// a slot stays `reviewing` (queued) until one frees up.
     pub(super) fn schedule_reviewers(&self, project: &str) {
-        if self.held_by_limit() {
+        if self.host().quiet() || self.held_by_limit() {
             return;
         }
         let claimed = self.claim_reviewer_slots(project);
@@ -53,6 +53,8 @@ impl TicketEngine {
     /// got one.
     fn claim_reviewer_slots(&self, project: &str) -> Result<Vec<u32>> {
         let _g = lock(&self.inner.rsched);
+        // After a stop of everything, a review of work from before it waits too.
+        let held = self.host().holds_project(project).is_some();
         self.with_db(|db| {
             let cap = config::load(db, project)?.reviewer_max_concurrent as usize;
             let runs = db.reviewing_runs(project)?;
@@ -62,6 +64,7 @@ impl TicketEngine {
             for r in runs
                 .iter()
                 .filter(|r| r.review_agent_id.is_none())
+                .filter(|r| !held || !self.host().holds_agent(&r.agent_id))
                 .take(free)
             {
                 db.set_review_agent(project, r.ticket_id, Some(STARTING))?;

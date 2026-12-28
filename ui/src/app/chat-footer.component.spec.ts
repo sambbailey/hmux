@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { Component, signal } from '@angular/core';
 import { AcpConfigOption, AgentDto, HmuxApi, SettingsDto } from './api.service';
+import { setClaudeModels } from './model';
 import { DEFAULT_SETTINGS } from './settings';
 import { ChatFooterComponent, RESOLVED_KEY, clearStartPicks } from './chat-footer.component';
 
@@ -169,6 +170,13 @@ describe('ChatFooterComponent', () => {
       f.detectChanges();
       await f.whenStable();
       expect(pills().map((p) => p.textContent!.trim())).toEqual(['Haiku 5.5', 'Low', 'Auto']);
+    });
+
+    it('before config, a saved full id reads as the name of the alias Claude Code lists', async () => {
+      setClaudeModels([{ value: 'haiku', name: 'Haiku 5.5' }]);
+      settings = { ...DEFAULT_SETTINGS, defaultModel: 'claude-haiku-5-5' };
+      const { pills } = await withCfg([]);
+      expect(pills()[0].textContent!.trim()).toBe('Haiku 5.5');
     });
 
     it('before config, "Default" model/effort show what a started tab last resolved to', async () => {

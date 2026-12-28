@@ -19,7 +19,7 @@ export type Shortcut =
 type KeyLike = Pick<KeyboardEvent, 'code' | 'metaKey' | 'altKey' | 'ctrlKey' | 'shiftKey'>;
 
 /**
- * ⌘1-9 -> agent (tab) N-1 in the current workspace; ⌥⌘1-9 -> workspace N-1; ⌘, -> settings;
+ * ⌘1-9 -> tab N-1 as drawn (agent or ticket) in the current workspace; ⌥⌘1-9 -> workspace N-1; ⌘, -> settings;
  * ⌘K -> command palette; ⌘J -> the agent or ticket of the newest alert; ⌘B -> ticket board; ⌘G -> Git view; ⌘E -> Files view; ⌘F -> find in the focused pane; ⌘\ -> collapse/expand the agent sidebar; ⇧⌘G -> Git side pane; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude (chat) tab; ⌥⌘T -> new Claude Code agent; ⌘W -> close (remove) the selected agent; ⇧⌘T -> new Terminal; anything else null.
  */
 export function matchShortcut(e: KeyLike): Shortcut | null {

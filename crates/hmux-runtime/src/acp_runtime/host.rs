@@ -26,6 +26,17 @@ pub fn session_name(agent_id: &str) -> String {
     format!("hmc-{agent_id}")
 }
 
+/// What tmux says of an agent's host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Life {
+    Live,
+    /// No server, no session, or only a dead pane (hmux's tmux.conf keeps
+    /// those around).
+    Dead,
+    /// tmux gave no clear answer: the host may well be running.
+    Unknown,
+}
+
 pub struct Host {
     tmux: Tmux,
     /// `<data dir>/acp`.
@@ -54,10 +65,34 @@ impl Host {
         PathBuf::from(format!("/tmp/hmux-acp-{h:016x}"))
     }
 
-    /// The agent's session exists and its relay is still running (hmux's
-    /// tmux.conf keeps a dead pane around, so the session alone is not enough).
+    fn life(&self, agent_id: &str) -> Life {
+        match self.tmux.list_panes(&session_name(agent_id)) {
+            Ok(panes) if panes.iter().any(|p| !p.dead) => Life::Live,
+            Ok(_) => Life::Dead,
+            Err(e) => {
+                crate::eventlog::log(format!("acp {agent_id} host not looked at: {e:#}"));
+                Life::Unknown
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub fn is_live(&self, agent_id: &str) -> bool {
-        pane_alive(&self.tmux, agent_id)
+        self.life(agent_id) == Life::Live
+    }
+
+    /// End the agent's session; whether it is gone for certain. A kill can fail
+    /// and still have done its work, so that is looked up.
+    fn end_session(&self, agent_id: &str) -> bool {
+        let name = session_name(agent_id);
+        let Err(e) = self.tmux.kill_session_if_exists(&name) else {
+            return true;
+        };
+        let gone = self.tmux.list_panes(&name).is_ok_and(|p| p.is_empty());
+        if !gone {
+            crate::eventlog::log(format!("acp {agent_id} host not ended: {e:#}"));
+        }
+        gone
     }
 
     /// End the agent's host for good: its session, then its tab dir (the log
@@ -69,13 +104,25 @@ impl Host {
     /// Startup clean-up: end every `hmc-` session whose relay is dead or whose
     /// agent `keep` rejects, and remove every tab dir under the root that
     /// `keep` rejects. `keep` is true for agents hmux is connected to.
+    /// Once tmux gives no clear answer, everything left stays for the next start:
+    /// it may be running, and asking on could take 10 s for each.
     pub fn sweep(&self, keep: &dyn Fn(&str) -> bool) -> usize {
         let mut n = 0;
-        let sessions = self.tmux.list_sessions().unwrap_or_default();
+        let sessions = match self.tmux.list_sessions() {
+            Ok(s) => s,
+            Err(e) => {
+                crate::eventlog::log(format!("acp hosts not swept: {e:#}"));
+                return n;
+            }
+        };
         for agent in sessions.iter().filter_map(|s| s.strip_prefix("hmc-")) {
-            if !keep(agent) || !self.is_live(agent) {
-                self.kill(agent);
-                n += 1;
+            match self.life(agent) {
+                Life::Live if keep(agent) => continue,
+                Life::Live | Life::Dead if self.end_session(agent) => {
+                    let _ = std::fs::remove_dir_all(self.dir(agent));
+                    n += 1;
+                }
+                _ => return n,
             }
         }
         if let Ok(entries) = std::fs::read_dir(&self.root) {
@@ -130,7 +177,10 @@ impl Host {
         let name = session_name(agent_id);
         let dir = self.dir(agent_id);
         let sock = dir.join("host.sock");
-        let _ = self.tmux.kill_session_if_exists(&name);
+        // It may still run, and needs its files.
+        if !self.end_session(agent_id) {
+            return Err(missing("tmux: the old one could not be ended".into()));
+        }
         // The old relay unlinks its socket as it exits; let it finish before
         // the directory is reused.
         let gone = Instant::now() + Duration::from_secs(3);
@@ -209,9 +259,10 @@ impl Host {
         })
     }
 
-    /// Reconnect to a running host: its log replays, then goes live.
+    /// Reconnect to a running host: its log replays, then goes live. When tmux
+    /// gives no clear answer, the host's own socket does.
     pub fn attach(&self, agent_id: &str) -> Option<Spawned> {
-        if !self.is_live(agent_id) {
+        if self.life(agent_id) == Life::Dead {
             return None;
         }
         let stream = UnixStream::connect(self.dir(agent_id).join("host.sock")).ok()?;
@@ -249,17 +300,6 @@ fn kill_host(tmux: &Tmux, dir: &Path, agent_id: &str) {
     // The relay may still be ending the adapter; it only appends to files it
     // already has open, so the dir can go now.
     let _ = std::fs::remove_dir_all(dir);
-}
-
-fn pane_alive(tmux: &Tmux, agent_id: &str) -> bool {
-    tmux.raw(&[
-        "list-panes",
-        "-t",
-        &format!("={}:", session_name(agent_id)),
-        "-F",
-        "#{pane_dead}",
-    ])
-    .is_ok_and(|out| out.lines().any(|l| l.trim() == "0"))
 }
 
 /// One line, byte by byte so nothing past the newline is consumed.
@@ -561,8 +601,26 @@ mod tests {
             .unwrap();
         wait_until("pane dead", || f.tmux.live_sessions().unwrap().is_empty());
         assert!(f.tmux.has_session("hmc-a1").unwrap());
-        assert!(!f.host.is_live("a1"));
+        assert_eq!(f.host.life("a1"), Life::Dead);
         assert!(f.host.attach("a1").is_none());
+    }
+
+    #[test]
+    fn no_session_and_no_server_are_dead_but_no_answer_is_unknown() {
+        let Some(f) = fx() else { return };
+        assert_eq!(f.host.life("a1"), Life::Dead, "no server yet");
+        f.tmux
+            .raw(&["new-session", "-d", "-s", "hmux-other", "sleep 30"])
+            .unwrap();
+        assert_eq!(f.host.life("a1"), Life::Dead, "no such session");
+        assert_eq!(hung_on(&f, "list-panes").life("a1"), Life::Unknown);
+        // tmux cannot be run at all.
+        let conf = f.dir.path().join("conf");
+        let tmux = Tmux::with_bin(f.tmux.socket_name(), conf, f.dir.path().join("no-tmux"));
+        let host = Host::new(tmux, f.host.root.clone(), f.host.hook.clone());
+        assert_eq!(host.life("a1"), Life::Unknown);
+        f.tmux.kill_server().unwrap();
+        assert_eq!(f.host.life("a1"), Life::Dead, "server gone");
     }
 
     #[test]
@@ -624,6 +682,70 @@ mod tests {
             );
         }
         drop((kept, unwanted));
+    }
+
+    /// `f`'s host over a tmux that never answers `verb`; everything else works.
+    fn hung_on(f: &Fx, verb: &str) -> Host {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = f.dir.path().join(format!("tmux-hung-{verb}"));
+        let real = f.tmux.bin().display();
+        let script = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = {verb} ] && exec sleep 30; done\nexec '{real}' \"$@\"\n"
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let conf = hmux_core::paths::Paths::at(f.dir.path()).tmux_conf;
+        let mut tmux = Tmux::with_bin(f.tmux.socket_name(), conf, bin);
+        tmux.set_timeout(Duration::from_secs(1));
+        Host::new(tmux, f.host.root.clone(), f.host.hook.clone())
+    }
+
+    #[test]
+    fn sweep_leaves_a_host_alone_when_tmux_does_not_answer() {
+        let Some(f) = fx() else { return };
+        let spec = echo_spec(f.dir.path());
+        let sp = f.host.launch("a1", &spec, f.dir.path()).unwrap();
+        for verb in ["list-panes", "list-sessions", "kill-session"] {
+            let hung = hung_on(&f, verb);
+            // Connected to it or not.
+            for keep in [true, false] {
+                assert_eq!(hung.sweep(&|_| keep), 0, "{verb} {keep}");
+                assert!(f.host.is_live("a1"), "{verb} {keep}: host ended");
+                let log = f.host.dir("a1").join("log.jsonl");
+                assert!(log.exists(), "{verb} {keep}: files gone");
+            }
+        }
+        // The next start, with a tmux that answers, clears it away.
+        assert_eq!(f.host.sweep(&|_| false), 1);
+        assert!(!f.host.dir("a1").exists());
+        drop(sp);
+    }
+
+    #[test]
+    fn attach_asks_the_host_itself_when_tmux_does_not_answer() {
+        let Some(f) = fx() else { return };
+        let hung = hung_on(&f, "list-panes");
+        assert!(hung.attach("a1").is_none());
+        let spec = echo_spec(f.dir.path());
+        drop(f.host.launch("a1", &spec, f.dir.path()).unwrap());
+        assert!(hung.attach("a1").is_some());
+        f.host.kill("a1");
+    }
+
+    #[test]
+    fn launch_starts_nothing_beside_a_host_it_could_not_end() {
+        let Some(f) = fx() else { return };
+        let spec = echo_spec(f.dir.path());
+        let (sp, pid) = f.host.launch_inner("a1", &spec, f.dir.path()).unwrap();
+        let start = Instant::now();
+        let hung = hung_on(&f, "kill-session");
+        assert!(hung.launch("a1", &spec, f.dir.path()).is_err());
+        assert!(start.elapsed() < Duration::from_secs(8));
+        // The old one is as it was.
+        drop(sp);
+        let again = f.host.attach("a1").expect("the old host is out of reach");
+        assert_eq!(again.host_pid, pid);
+        f.host.kill("a1");
     }
 
     #[test]

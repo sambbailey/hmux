@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context};
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+use crate::data_lock::InUse;
 use crate::hook_event::HookMessage;
 use crate::usage::Usage;
 
@@ -240,10 +241,11 @@ impl HookServer {
     pub fn bind(socket: &Path) -> anyhow::Result<HookServer> {
         if std::fs::symlink_metadata(socket).is_ok() {
             if UnixStream::connect(socket).is_ok() {
-                bail!(
+                let msg = format!(
                     "another hmux is running (socket {} is live)",
                     socket.display()
                 );
+                return Err(InUse(msg).into());
             }
             std::fs::remove_file(socket)
                 .with_context(|| format!("removing stale socket {}", socket.display()))?;

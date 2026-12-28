@@ -1,6 +1,8 @@
 //! Whether local agents need the computer to stay awake
 //! (see `docs/superpowers/specs/2026-12-27-mac-sleep-prevention-design.md`).
-//! The desktop app asks every [`TICK`] and holds off idle sleep meanwhile.
+//! [`hold`] asks every [`TICK`] and holds off idle sleep meanwhile.
+
+pub mod hold;
 
 use std::time::Duration;
 

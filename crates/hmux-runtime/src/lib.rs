@@ -38,6 +38,7 @@ pub mod project_commands;
 pub mod pty_stream;
 pub mod session_title;
 pub mod statusline_setup;
+pub mod stop_all;
 pub mod subagent_transcript;
 pub mod subagents_runtime;
 pub mod tab_mcp;

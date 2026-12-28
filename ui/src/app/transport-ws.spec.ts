@@ -256,6 +256,92 @@ describe('WsTransport', () => {
     expect(sock().frames().at(-1).method).toBe('x');
   });
 
+  const refuse = (id: number, stream?: number) =>
+    sock().text({ type: 'error', id: null, code: 'pty_failed', message: `no ${id}`, ...(stream ? { stream } : {}) });
+  const asked = () => sock().frames().filter((f) => f.type === 'pty_open').map((f) => f.id);
+  async function reconnect() {
+    sock().drop();
+    await vi.advanceTimersByTimeAsync(100);
+    sock().open();
+    sock().text(welcome);
+    await Promise.resolve();
+  }
+
+  it('tells the pane why when a terminal is refused after a reconnect', async () => {
+    const t = make();
+    await ready(t);
+    const exited: unknown[] = [];
+    await t.on('pane-exited', (e) => exited.push(e));
+    const p = t.openPty('a1', 80, 24, () => {});
+    sock().text({ type: 'pty_opened', id: 1, generation: 7, native: true });
+    await p;
+    await reconnect();
+    refuse(1, 1);
+    expect(exited).toEqual([{ agentId: 'a1', message: 'no 1' }]);
+  });
+
+  it('ignores a late refusal for a closed terminal', async () => {
+    const t = make();
+    await ready(t);
+    const exited: unknown[] = [];
+    await t.on('pane-exited', (e) => exited.push(e));
+    const p = t.openPty('a1', 80, 24, () => {});
+    sock().text({ type: 'pty_opened', id: 1, generation: 7, native: true });
+    const handle = await p;
+    const other = t.openPty('a2', 80, 24, () => {});
+    await handle.close();
+    refuse(1, 1);
+    sock().text({ type: 'pty_opened', id: 2, generation: 8, native: true });
+    await expect(other).resolves.toMatchObject({ gen: 8 });
+    expect(exited).toEqual([]);
+  });
+
+  it('fails only the refused open when two are waiting', async () => {
+    const t = make();
+    await ready(t);
+    const first = t.openPty('a1', 80, 24, () => {});
+    const second = t.openPty('a2', 80, 24, () => {});
+    const outcome = first.then((h) => h.gen, (e) => e);
+    refuse(2, 2);
+    await expect(second).rejects.toBe('no 2');
+    sock().text({ type: 'pty_opened', id: 1, generation: 7, native: true });
+    await expect(outcome).resolves.toBe(7);
+  });
+
+  it('rejects all waiting opens when an older daemon does not name the stream', async () => {
+    const t = make();
+    await ready(t);
+    const opens = [t.openPty('a1', 80, 24, () => {}), t.openPty('a2', 80, 24, () => {})];
+    const all = Promise.all(opens.map((p) => expect(p).rejects.toBe('no 2')));
+    refuse(2);
+    await all;
+  });
+
+  it('does not ask again for a terminal refused after a reconnect', async () => {
+    const t = make();
+    await ready(t);
+    const opens = [t.openPty('a1', 80, 24, () => {}), t.openPty('a2', 80, 24, () => {})];
+    for (const id of [1, 2]) sock().text({ type: 'pty_opened', id, generation: id, native: true });
+    await Promise.all(opens);
+    await reconnect();
+    refuse(1, 1);
+    await reconnect(); // the second one's answer never came: still asked for
+    expect(asked()).toEqual([2]);
+    void t.openPty('a1', 80, 24, () => {}); // opened again by the user
+    expect(asked()).toEqual([2, 3]);
+  });
+
+  it('keeps an open terminal when only its input fails', async () => {
+    const t = make();
+    await ready(t);
+    const p = t.openPty('a1', 80, 24, () => {});
+    sock().text({ type: 'pty_opened', id: 1, generation: 7, native: true });
+    await p;
+    refuse(1, 1);
+    await reconnect();
+    expect(asked()).toEqual([1]);
+  });
+
   it('calls wait for the first connection but give up after a while', async () => {
     const t = make();
     t.connect();
@@ -278,5 +364,62 @@ describe('WsTransport', () => {
     sock().text(welcome);
     await Promise.resolve();
     expect(sock().frames().map((f) => f.type)).toEqual(['hello']);
+  });
+
+  it('relinks to a new address after a refusal, keeping terminals and subscriptions', async () => {
+    const t = make();
+    await ready(t);
+    const seen = vi.fn();
+    const resync = vi.fn();
+    t.resync$.subscribe(resync);
+    await t.on('acp-blocks', seen);
+    const opening = t.openPty('a1', 80, 24, () => {});
+    sock().text({ type: 'pty_opened', id: 1, generation: 7, native: false });
+    await opening;
+    sock().text({ type: 'error', id: null, code: 'unauthorized', message: 'bad token' });
+    t.relink({ url: 'ws://127.0.0.1:2', token: 'new' });
+    expect(t.failure).toBeNull();
+    const call = t.call('x'); // waits for the new link
+    expect(sock().url).toBe('ws://127.0.0.1:2');
+    sock().open();
+    sock().text(welcome);
+    expect(sock().frames()).toEqual([
+      { type: 'hello', protocol: 1, token: 'new', client: 'hmux-app' },
+      { type: 'subscribe' },
+      { type: 'pty_open', id: 1, agent_id: 'a1', cols: 80, rows: 24, native: false },
+      { type: 'call', id: expect.any(Number), method: 'x', args: {} },
+    ]);
+    expect(resync).toHaveBeenCalledTimes(1);
+    sock().text({ type: 'event', event: 'acp-blocks', data: 1 });
+    expect(seen).toHaveBeenCalledWith(1);
+    sock().text({ type: 'result', id: sock().frames()[3].id, ok: 2 });
+    await expect(call).resolves.toBe(2);
+  });
+
+  it('a relink fails the calls in flight', async () => {
+    const t = make();
+    await ready(t);
+    const call = t.call('x');
+    t.relink({ url: 'ws://127.0.0.1:2', token: 'new' });
+    await expect(Promise.race([call, Promise.resolve('hung')])).rejects.toBe('connection lost');
+  });
+
+  it('fails only unanswered opens on request, and stays closed once closed', async () => {
+    const t = make();
+    await ready(t);
+    const first = t.openPty('a1', 80, 24, () => {});
+    sock().text({ type: 'pty_opened', id: 1, generation: 7, native: true });
+    await first;
+    const second = expect(t.openPty('a2', 80, 24, () => {})).rejects.toBe('gone');
+    t.failOpens('gone');
+    await second;
+    t.relink({ url: 'ws://127.0.0.1:2', token: 'new' });
+    sock().open();
+    sock().text(welcome);
+    expect(sock().frames().filter((f) => f.type === 'pty_open').map((f) => f.agent_id)).toEqual(['a1']);
+    t.close();
+    const n = FakeSocket.all.length;
+    t.relink({ url: 'ws://127.0.0.1:3', token: 'x' });
+    expect(FakeSocket.all.length).toBe(n);
   });
 });

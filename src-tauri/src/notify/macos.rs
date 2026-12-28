@@ -268,6 +268,7 @@ mod tests {
             body: "b".into(),
             sound: true,
             ticket: None,
+            needs_owner: None,
         });
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 3);

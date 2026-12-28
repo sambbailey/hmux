@@ -95,7 +95,7 @@ export class ChatDrafts {
     <!-- Styled inline: this component's CSS is at its size budget. -->
     <div class="view" style="position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column">
     <div #scroller class="body" [attr.inert]="peeked() ? '' : null" tabindex="-1" aria-label="Conversation" aria-live="off" (scroll)="onScroll()" (wheel)="onWheel($event)">
-      @if (items().length === 0 && !pending()) {
+      @if (items().length === 0 && !pending().length) {
         @if (resuming()) {
           <div class="loading" role="status">Loading conversation…</div>
         } @else if (loaded()) {
@@ -112,8 +112,8 @@ export class ChatDrafts {
       } @else {
         <hmx-transcript-blocks [items]="items()" [running]="busy()" [bg]="bgList()" [now]="bgTasks.now()" (bgOpen)="openBg($event)" (bgStop)="stopBg($event)" />
       }
-      @if (pending(); as p) {
-        <div class="pending mono" aria-label="Sending">{{ p }}</div>
+      @for (p of pending(); track $index) {
+        <div class="pending mono" aria-label="Sending">{{ p.shown }}</div>
       }
       @if (permission(); as p) {
         <div class="permission" role="group" aria-label="Permission request">
@@ -521,7 +521,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     return buildView(shown, bgEnds(this.bgList()));
   });
   /** Text just sent, until it shows up as a prompt block (or the send fails). */
-  protected readonly pending = signal<string | null>(null);
+  protected readonly pending = signal<Sending[]>([]);
   protected readonly busy = computed(() => ['starting', 'running', 'permission', 'question'].includes(this.state().type));
   /** Files attached to the next message (absolute paths). */
   protected readonly files = signal<string[]>([]);
@@ -815,7 +815,9 @@ export class ChatPaneComponent implements OnInit, Findable {
         if (e.agentId === this.agent().id) this.config.set(e.options);
       }),
       this.api.onAcpQueue((e) => {
-        if (e.agentId === this.agent().id) this.queue.set(e.queue);
+        if (e.agentId !== this.agent().id) return;
+        this.queue.set(e.queue);
+        this.arrived(e.queue.map((m) => this.shownAs(m.text, m.files)));
       }),
       this.api.onAcpNotice((e) => {
         if (e.agentId === this.agent().id) this.actionNote.set(e.message);
@@ -836,12 +838,9 @@ export class ChatPaneComponent implements OnInit, Findable {
         if (e.state.type !== 'starting') this.resuming.set(false);
         // The prompt never went out (not logged in, crashed while starting): back to the composer.
         const p = this.pending();
-        if (p !== null && ['not_logged_in', 'claude_not_installed', 'crashed'].includes(e.state.type)) {
-          this.pending.set(null);
-          if (!this.draft()) {
-            this.draft.set(p);
-            this.drafts.set(this.agent().id, p);
-          }
+        if (p.length && ['not_logged_in', 'claude_not_installed', 'crashed'].includes(e.state.type)) {
+          this.pending.set([]);
+          if (!this.draft()) p.forEach((m) => this.giveBack(m));
         }
       }),
     ];
@@ -881,8 +880,7 @@ export class ChatPaneComponent implements OnInit, Findable {
       const start = Math.min(from, this.blocks().length);
       const page = await this.api.acpBlocks(this.agent().id, start);
       this.blocks.update((b) => [...b.slice(0, start), ...page.blocks]);
-      const p = this.pending();
-      if (p !== null && page.blocks.some((b) => b.kind === 'prompt' && b.text === p)) this.pending.set(null);
+      this.arrived(page.blocks.flatMap((b) => (b.kind === 'prompt' ? [b.text] : [])));
     } catch {
       // The next event fetches again.
     } finally {
@@ -1131,7 +1129,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     }
     // Mid-turn the backend queues it (in Claude Code's own queue when it can, which Claude
     // reads at its next step); it shows in the queue, not as "sending".
-    const queued = ['running', 'permission', 'question'].includes(this.state().type) || (this.state().type === 'starting' && this.pending() !== null);
+    const queued = ['running', 'permission', 'question'].includes(this.state().type) || (this.state().type === 'starting' && this.pending().length > 0);
     this.subs.clearFinished(this.agent().id);
     this.unpin();
     this.draft.set('');
@@ -1145,20 +1143,43 @@ export class ChatPaneComponent implements OnInit, Findable {
     this.scrollToBottom();
     if (queued) {
       void this.api.acpPrompt(this.agent().id, text, files).catch(() => {
-        this.setFiles(files);
-        this.setDraft(text);
+        this.setFiles([...this.files(), ...files]);
+        this.setDraft(this.givenBack(text));
       });
       return;
     }
-    const shown = files.length ? [text, files.map((f) => `@${this.baseName(f)}`).join(' ')].filter(Boolean).join('\n\n') : text;
-    this.pending.set(shown);
+    const sending: Sending = { text, files, shown: this.shownAs(text, files), back: false };
+    this.pending.update((p) => [...p, sending]);
     void this.api.acpPrompt(this.agent().id, text, files).catch(() => {
       // Busy or failed: give the text and files back.
-      this.pending.set(null);
-      this.setFiles(files);
-      this.draft.set(text);
-      this.drafts.set(this.agent().id, text);
+      this.pending.update((p) => p.filter((m) => m !== sending));
+      this.giveBack(sending);
     });
+  }
+
+  /** Once only: a crash's state event and its failed call both ask for it. */
+  private giveBack(m: Sending): void {
+    if (m.back) return;
+    m.back = true;
+    this.setFiles([...this.files(), ...m.files]);
+    const back = this.givenBack(m.text);
+    this.draft.set(back);
+    this.drafts.set(this.agent().id, back);
+  }
+
+  /** A prompt as the chat shows it: its files by name under the text. */
+  private shownAs(text: string, files: string[]): string {
+    return files.length ? [text, files.map((f) => `@${this.baseName(f)}`).join(' ')].filter(Boolean).join('\n\n') : text;
+  }
+
+  /** Prompts that are in the conversation or its queue are no longer "sending". */
+  private arrived(texts: string[]): void {
+    if (this.pending().some((p) => texts.includes(p.shown))) this.pending.update((all) => all.filter((p) => !texts.includes(p.shown)));
+  }
+
+  /** An unsent prompt goes under what the box holds, so none is lost when several fail. */
+  private givenBack(text: string): string {
+    return [this.draft(), text].filter(Boolean).join('\n\n');
   }
 
   /** Follow the reply only while the user is at the bottom. */
@@ -1518,4 +1539,14 @@ function readBase64(file: Blob): Promise<string> {
     r.onerror = () => reject(r.error);
     r.readAsDataURL(file);
   });
+}
+
+/** A prompt on its way to the agent. */
+interface Sending {
+  text: string;
+  files: string[];
+  /** As the chat shows it. */
+  shown: string;
+  /** It is in the message box again. */
+  back: boolean;
 }

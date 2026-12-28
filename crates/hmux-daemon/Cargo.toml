@@ -9,12 +9,20 @@ description = "hmux daemon: runs the hmux runtime headless and serves it over a 
 name = "hmux-daemon"
 path = "src/main.rs"
 
+[features]
+# Build the "hmux Dev" flavour's daemon: its own data dir and tmux socket.
+# Forwards to hmux-runtime, which picks FLAVOR from the same feature names.
+dev = ["hmux-runtime/dev"]
+# Build the "hmux QA" flavour's daemon, for the QA bundle (see src-tauri).
+qa = ["hmux-runtime/qa"]
+
 [dependencies]
 hmux-core.workspace = true
 hmux-runtime.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+dirs.workspace = true
 getrandom.workspace = true
 tungstenite = "0.26"
 

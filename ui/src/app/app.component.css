@@ -125,6 +125,7 @@ button { font: inherit; color: inherit; cursor: default; }
 .toast-close:hover { background: var(--selected); color: var(--text); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+.reconnecting { gap: 8px; color: var(--text-2); }
 .update-btn { gap: 7px; cursor: pointer; }
 .update-btn:hover:not(:disabled) { color: var(--text-2); }
 .update-btn.busy { cursor: default; }

@@ -11,7 +11,7 @@ description = "hmux — desktop manager for Claude Code agents"
 dev = ["hmux-runtime/dev"]
 # Build the "hmux QA" flavour: a third app (own bundle id, data dir and tmux
 # socket) that runs beside prod and dev, for testers. Behaves like dev.
-qa = ["hmux-runtime/qa"]
+qa = ["hmux-runtime/qa", "dep:objc2-app-kit", "dep:objc2-service-management", "dep:tungstenite"]
 
 [lib]
 name = "hmux_lib"
@@ -43,13 +43,18 @@ base64 = "0.21"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSActionCell", "NSAlert", "NSApplication", "NSButton", "NSButtonCell", "NSCell", "NSControl", "NSResponder", "NSView", "NSWindow"] }
 objc2-foundation = "0.3"
 objc2-user-notifications = "0.3"
 block2 = "0.6"
+objc2-service-management = { version = "0.3", optional = true }
+tungstenite = { version = "0.26", optional = true }
 keyring = { version = "3", features = ["apple-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4"
 
 [dev-dependencies]
+tauri = { version = "~2.12.7", features = ["test"] }
 tempfile.workspace = true
+hmux-daemon = { path = "../crates/hmux-daemon" }

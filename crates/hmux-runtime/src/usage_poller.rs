@@ -85,6 +85,10 @@ impl Poller {
         lock(&self.st).card_open = open;
     }
 
+    pub fn card_open(&self) -> bool {
+        lock(&self.st).card_open
+    }
+
     /// Manual ↻ Refresh. `Err("next check in Ns")` inside the 30 s floor or
     /// during backoff; `Err` while a poll is running.
     pub fn request_refresh(&self, now_ms: u64) -> Result<(), String> {

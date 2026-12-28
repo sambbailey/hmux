@@ -36,11 +36,18 @@ export class FilesViewService {
   readonly visible = signal(false);
   /** Set by the mounted view: ⌘W closes its open file. */
   closeActive: (() => void) | null = null;
+  /** A file someone asked to see; the view of that project takes it once. */
+  readonly asked = signal<{ workspaceId: string; path: string } | null>(null);
+
+  ask(workspaceId: string, path: string): void {
+    this.asked.set({ workspaceId, path });
+  }
 
   show(): void {
     this.visible.set(true);
   }
   hide(): void {
     this.visible.set(false);
+    this.asked.set(null);
   }
 }

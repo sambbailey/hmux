@@ -1,3 +1,4 @@
+import { FALLBACK_MODELS, setClaudeModels } from './model';
 import { DEFAULT_SETTINGS, plannedStart, uiTextScale, validateSettings } from './settings';
 
 describe('validateSettings', () => {
@@ -79,6 +80,28 @@ describe('plannedStart', () => {
   it('shows an alias or unlisted id as typed, family names capitalised', () => {
     expect(plannedStart({ ...DEFAULT_SETTINGS, defaultModel: 'sonnet' }).model).toBe('Sonnet');
     expect(plannedStart({ ...DEFAULT_SETTINGS, defaultModel: 'claude-future-9' }).model).toBe('claude-future-9');
+  });
+
+  const started = (defaultModel: string) => plannedStart({ ...DEFAULT_SETTINGS, defaultModel }).model;
+
+  it('names a full id that Claude Code lists under its alias', () => {
+    setClaudeModels([{ value: 'haiku', name: 'Haiku 5.5' }]);
+    expect(started('claude-haiku-5-5')).toBe('Haiku 5.5');
+    expect(started('claude-future-9')).toBe('claude-future-9');
+  });
+
+  it('names the family when only the fallback list is known', () => {
+    setClaudeModels([]);
+    expect(FALLBACK_MODELS.map((m) => m.value)).not.toContain('claude-haiku-5-5');
+    expect(started('claude-haiku-5-5')).toBe('Haiku');
+  });
+
+  it('prefers a listed full id to the alias', () => {
+    setClaudeModels([
+      { value: 'opus', name: 'Opus 5.6' },
+      { value: 'claude-opus-5-5', name: 'Opus 5.5' },
+    ]);
+    expect(started('claude-opus-5-5')).toBe('Opus 5.5');
   });
 
   it('an unknown effort or mode falls back to the defaults', () => {

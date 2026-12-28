@@ -10,6 +10,10 @@ use anyhow::Context;
 
 use crate::flavor::Flavor;
 
+/// An empty file in the data folder of a background server: it opens the app
+/// when an agent needs the owner, so `hmux-hook` does not.
+pub const SERVER_OWNED: &str = "server-owned";
+
 const TMUX_CONF: &str = include_str!("../assets/hmux.tmux.conf");
 
 #[derive(Debug, Clone, PartialEq, Eq)]

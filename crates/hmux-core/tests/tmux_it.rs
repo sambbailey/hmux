@@ -156,6 +156,28 @@ fn a_redrawn_prompt_leaves_no_history() {
 }
 
 #[test]
+fn a_session_key_is_that_of_one_session_only() {
+    let g = setup();
+    let new = |name| {
+        let s = spec(name, &["sleep", "30"], vec![]);
+        g.tmux.new_session(&s).unwrap();
+        g.tmux.session_key(name).unwrap()
+    };
+    assert!(g.tmux.session_key("hmx-wtest-k").is_err(), "no server");
+    let other = new("hmx-wtest-other");
+    let first = new("hmx-wtest-k");
+    assert_ne!(first, other);
+    assert_eq!(g.tmux.session_key("hmx-wtest-k").unwrap(), first);
+    g.tmux.kill_session("hmx-wtest-k").unwrap();
+    assert!(g.tmux.session_key("hmx-wtest-k").is_err(), "no session");
+    // Within the same second, most likely.
+    assert_ne!(new("hmx-wtest-k"), first);
+    // And in a new server, where the ids start again.
+    g.tmux.kill_server().unwrap();
+    assert_ne!(new("hmx-wtest-other"), other);
+}
+
+#[test]
 fn create_list_kill() {
     let g = setup();
     g.tmux

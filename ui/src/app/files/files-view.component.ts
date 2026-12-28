@@ -691,6 +691,8 @@ export class FilesViewComponent implements OnDestroy {
   private session: FilesSession | null = null;
   private poll: ReturnType<typeof setInterval> | null = null;
   private polling = false;
+  /** Settles once the current project's session is restored and the editor code is in. */
+  private ready: Promise<void> = Promise.resolve();
 
   readonly current = computed(() => {
     this.tick();
@@ -764,7 +766,17 @@ export class FilesViewComponent implements OnDestroy {
     // A new project: restore its session and load its tree.
     effect(() => {
       const ws = this.workspaceId();
-      untracked(() => this.load(ws));
+      untracked(() => {
+        // A request left over from another project is not opened later.
+        const a = this.svc.asked();
+        if (a && a.workspaceId !== ws) this.svc.asked.set(null);
+        this.ready = this.load(ws);
+      });
+    });
+    // Declared after the load, so `ready` is this project's by the time it runs.
+    effect(() => {
+      const ws = this.workspaceId();
+      if (this.svc.asked()?.workspaceId === ws) untracked(() => void this.openAsked());
     });
     this.poll = setInterval(() => void this.check(), POLL_MS);
     this.svc.closeActive = () => this.closeActive();
@@ -908,6 +920,19 @@ export class FilesViewComponent implements OnDestroy {
     e.stopPropagation();
     this.searching.set(false);
     this.query.set('');
+  }
+
+  private async openAsked(): Promise<void> {
+    await this.ready;
+    const a = this.svc.asked();
+    if (!a || a.workspaceId !== this.workspaceId()) return;
+    this.svc.asked.set(null);
+    // A tab left holding an error is read again: the file may be fine now.
+    const stale = this.openFiles().find((f) => f.path === a.path && !f.state && f.note !== 'Loading…');
+    await this.openFile(a.path);
+    if (stale) await this.readInto(stale);
+    // Already in front, openFile does nothing: the keyboard still goes to the editor.
+    if (this.active() === a.path) this.showActive();
   }
 
   async openFile(path: string): Promise<void> {

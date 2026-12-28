@@ -16,11 +16,12 @@ use super::config::BoardConfig;
 use super::confirm::ConfirmRequest;
 use super::{Ticket, TicketState};
 use crate::acp_runtime::subagents::StartPicks;
-use crate::acp_runtime::{AcpRuntime, AcpTabState};
+use crate::acp_runtime::{AcpError, AcpRuntime, AcpTabState};
 use crate::app_state::{lock, now_ms, AppState};
 use crate::eventlog;
 use crate::hooks_runtime::{refresh_app_active, AgentToastEvent, AppSink, EventSink};
-use crate::notify::{Banner, TicketRef};
+use crate::notify::{About, Banner, TicketRef};
+use crate::stop_all::Stopped;
 
 pub trait TicketHost: Send + Sync {
     /// The project's folder; `None` when it is gone or the owner has not
@@ -85,6 +86,21 @@ pub trait TicketHost: Send + Sync {
     fn recovering(&self) -> bool {
         false
     }
+    /// Everything was stopped: nothing starts (see `stop_all`).
+    fn quiet(&self) -> bool {
+        false
+    }
+    /// When everything was stopped, while the project's tickets from before that
+    /// wait for the owner.
+    fn holds_project(&self, _project: &str) -> Option<u64> {
+        None
+    }
+    /// The agent was stopped with all others and waits for the owner.
+    fn holds_agent(&self, _agent_id: &str) -> bool {
+        false
+    }
+    /// The owner starts or resumes a ticket of the project.
+    fn release_project(&self, _project: &str) {}
     /// Alert the owner that `ticket` reached `state`; `agent_id` is its tab.
     fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState);
     /// Alert the owner about `agent_id`'s tab: a banner or a toast as
@@ -300,9 +316,22 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
     }
 
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()> {
+        // Checks or a merge that outlasted the stop do not start their agent again.
+        let core = &self.state().core;
+        if core.holds_agent(agent_id) {
+            let project = lock(&core.store)
+                .agent(&AgentId(agent_id.to_string()))
+                .map(|a| a.workspace_id.0.clone());
+            if project.is_some_and(|p| core.holds_project(&p).is_some()) {
+                return Err(Stopped.into());
+            }
+        }
         self.rt()?
             .prompt_with_files(agent_id, text, files)
-            .map_err(|e| anyhow!("{e}"))
+            .map_err(|e| match e {
+                AcpError::Stopped => Stopped.into(),
+                e => anyhow!("{e}"),
+            })
     }
 
     fn agent_busy(&self, agent_id: &str) -> bool {
@@ -353,6 +382,22 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
 
     fn recovering(&self) -> bool {
         self.state().core.recovering()
+    }
+
+    fn quiet(&self) -> bool {
+        self.state().core.quiet()
+    }
+
+    fn holds_project(&self, project: &str) -> Option<u64> {
+        self.state().core.holds_project(project)
+    }
+
+    fn holds_agent(&self, agent_id: &str) -> bool {
+        self.state().core.holds_agent(agent_id)
+    }
+
+    fn release_project(&self, project: &str) {
+        self.state().core.release_project(project)
     }
 
     fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState) {
@@ -416,15 +461,20 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 app_active: v.app_active,
             })
         };
+        let banner = Banner {
+            agent_id: agent_id.to_string(),
+            title: title.clone(),
+            body: body.clone(),
+            sound,
+            ticket: ticket.clone(),
+            needs_owner: needs_owner(kind, agent_id, ticket.as_ref()),
+        };
+        if surface != AlertSurface::Banner && banner.needs_owner.is_some() {
+            app_state.notifier.in_app(banner.clone());
+        }
         match surface {
             AlertSurface::Banner => {
-                app_state.notifier.notify(Banner {
-                    agent_id: agent_id.to_string(),
-                    title: title.clone(),
-                    body: body.clone(),
-                    sound,
-                    ticket: ticket.clone(),
-                });
+                app_state.notifier.notify(banner);
                 sink.agent_toast(event(false, false));
             }
             AlertSurface::Toast => sink.agent_toast(event(sound, true)),
@@ -467,6 +517,14 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
     fn now_ms(&self) -> u64 {
         now_ms()
     }
+}
+
+/// Who an alert of `kind` says needs the owner.
+fn needs_owner(kind: &str, agent_id: &str, ticket: Option<&TicketRef>) -> Option<About> {
+    (kind == "needs-you").then(|| match ticket {
+        Some(t) => About::Ticket(t.clone()),
+        None => About::Agent(agent_id.into()),
+    })
 }
 
 /// The title and kind of the owner's alert when `ticket` reaches `state`, and
@@ -530,6 +588,22 @@ mod tests {
             plan_approved_ms: None,
             plan_change: None,
         }
+    }
+
+    #[test]
+    fn a_blocked_ticket_and_a_board_question_need_the_owner_a_review_does_not() {
+        let about = |state| {
+            let (_, kind, t) = ticket_alert("w1", None, &ticket(4), state).unwrap();
+            needs_owner(kind, "a1", Some(&t))
+        };
+        let t = TicketRef {
+            workspace_id: "w1".into(),
+            ticket_id: 4,
+        };
+        assert_eq!(about(TicketState::Blocked), Some(About::Ticket(t)));
+        assert_eq!(about(TicketState::Review), None);
+        let asks = needs_owner("needs-you", "a1", None);
+        assert_eq!(asks, Some(About::Agent("a1".into())));
     }
 
     #[test]

@@ -15,6 +15,10 @@ import {
   viewChild,
 } from '@angular/core';
 import { RemotesService } from './remotes.service';
+import { Phase, SERVER_STATUS } from './server-state';
+import { StartError } from './transport-server';
+import { StartScreenComponent } from './start-screen.component';
+import { PaneClipboard } from './clipboard';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
@@ -40,6 +44,7 @@ import { formatWhen } from './usage';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { PaneAction, PaneActions } from './pane-actions.service';
+import { repeatPaneFocus } from './pane-focus';
 import { closeTargets, rangeIds, toggled } from './tab-select';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { applyOrder, movable, movedBy } from './workspace-order';
@@ -137,7 +142,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -147,6 +152,17 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly voice = inject(VoiceService);
   private readonly pickerShortcuts = inject(PickerShortcuts);
   private readonly remotes = inject(RemotesService);
+  /** Set where the runtime may be a server (see `server-state.ts`). */
+  protected readonly server = inject(SERVER_STATUS, { optional: true });
+  private readonly clipboard = inject(PaneClipboard);
+  protected readonly serverPhase = signal<Phase>('ok');
+  protected readonly startError = signal<StartError | null>(null);
+  /** The start screen covers the window. */
+  protected readonly covering = computed(() => ['starting', 'slow', 'error'].includes(this.serverPhase()));
+  /** The name on the start screens; the app answers it with the server down. */
+  protected readonly productName = signal('hmux');
+  /** A load failed because the server was away: read again once it is back. */
+  private missedLoad = false;
   /** Remotes as the project menu shows them. */
   protected readonly remoteChips = computed<RemoteChip[]>(() =>
     this.remotes.remotes().map((r) => ({ id: r.id, name: r.name, state: this.remotes.status()[r.id]?.state ?? 'reconnecting' })),
@@ -261,6 +277,10 @@ export class AppComponent implements OnInit, OnDestroy {
     return ws ? this.ticketTabs.tabs(ws) : [];
   });
   readonly boardOpen = this.boardSvc.visible;
+  /** The board, Settings or a full view covers the tabs. */
+  private readonly covered = computed(
+    () => this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null,
+  );
   /** Another screen lies over the agents' panes. */
   protected readonly paneCovered = computed(
     () => this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null || !!this.paneDiffShown() || !!this.paneCommitShown(),
@@ -457,6 +477,8 @@ export class AppComponent implements OnInit, OnDestroy {
   @HostListener('window:focus')
   protected onWindowFocus(): void {
     this.checkAccount();
+    // Nothing changed while you were away, so the effect won't run: read what you came back to.
+    this.readOnScreen();
   }
 
   @HostListener('document:visibilitychange')
@@ -464,8 +486,28 @@ export class AppComponent implements OnInit, OnDestroy {
     if (document.visibilityState === 'visible') this.checkAccount();
   }
 
+  /** Mark read what is on screen: the ticket tab, the board's ticket or the agent, unless covered. */
+  private readOnScreen(): void {
+    const overlay = this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen();
+    if (overlay) return;
+    const ws = this.workspaceKey();
+    const tab = this.ticketTabOpen();
+    if (ws && tab !== null) {
+      untracked(() => this.notifications.markTicketRead(ws, tab));
+      return;
+    }
+    if (this.boardOpen()) {
+      const t = ws ? this.boardSvc.selectedId(ws) : null;
+      if (ws && t !== null) untracked(() => this.notifications.markTicketRead(ws, t));
+      return;
+    }
+    const id = this.selectedAgentKey();
+    if (id) untracked(() => this.notifications.markAgentRead(id));
+  }
+
   constructor() {
     this.drag.onDrop = (id, target) => this.dropTab(id, target);
+    this.watchServer();
     inject(PaneActions).handle((action, agent, err) => void this.onPaneAction(action, agent, err));
     // Appearance > Font size scales all UI text (CSS calc against --text-scale; see uiTextScale).
     effect(() => {
@@ -495,27 +537,11 @@ export class AppComponent implements OnInit, OnDestroy {
     // Tell the backend when the board or Settings covers the tabs, so a
     // pane under it still gets its toasts and banners.
     effect(() => {
-      const open = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null;
+      const open = this.covered();
       untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
     });
     // Looking at a tab or an open ticket reads its notifications (they stay in the center).
-    effect(() => {
-      const overlay = this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen();
-      if (overlay) return;
-      const ws = this.workspaceKey();
-      const tab = this.ticketTabOpen();
-      if (ws && tab !== null) {
-        untracked(() => this.notifications.markTicketRead(ws, tab));
-        return;
-      }
-      if (this.boardOpen()) {
-        const t = ws ? this.boardSvc.selectedId(ws) : null;
-        if (ws && t !== null) untracked(() => this.notifications.markTicketRead(ws, t));
-        return;
-      }
-      const id = this.selectedAgentKey();
-      if (id) untracked(() => this.notifications.markAgentRead(id));
-    });
+    effect(() => this.readOnScreen());
     // A ticket that left the board takes its tab with it.
     effect(() => {
       const b = this.boardSvc.board();
@@ -568,7 +594,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Settings or the palette closing hands the keyboard back to the terminal.
     let wasOpen = false;
     afterRenderEffect(() => {
-      const open = this.settingsOpen() || this.paletteOpen() || this.boardOpen() || this.fullViewOpen();
+      const open = this.settingsOpen() || this.paletteOpen() || this.boardOpen() || this.fullViewOpen() || this.covering();
       if (wasOpen && !open) this.focusMain();
       wasOpen = open;
     });
@@ -633,11 +659,33 @@ export class AppComponent implements OnInit, OnDestroy {
     });
   }
 
+  private watchServer(): void {
+    const server = this.server;
+    if (!server) return;
+    const error = server.error$.subscribe((e) => this.startError.set(e));
+    const phase = server.phase$.subscribe((p) => {
+      this.serverPhase.set(p);
+      if (p === 'error') server.giveUp();
+      if (p === 'ok' && this.missedLoad) {
+        this.missedLoad = false;
+        void this.refetch();
+      }
+    });
+    this.unlisteners.push(() => error.unsubscribe(), () => phase.unsubscribe());
+  }
+
+  protected retryServer(): void {
+    this.server?.retry();
+  }
+
+  protected copyLog(text: string): void {
+    this.clipboard.writeText(text).catch(() => {});
+  }
+
   async ngOnInit(): Promise<void> {
     // Capture phase: runs before xterm's textarea handlers see the key.
     window.addEventListener('keydown', this.onKeydown, true);
     void this.remotes.init();
-    void this.claudeModels.refresh();
     const subs = await Promise.all([
       this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive, e.runEnd)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
@@ -664,41 +712,82 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onAcpSubagents((e) => void this.refreshSubs(e.agentId)),
       this.api.onWorkspacesChanged(() => void this.refetch()),
       // A remote came up, went away or reconnected: events may have been missed.
-      this.api.onResync(() => void this.refetch()),
+      this.api.onResync(() => {
+        // The backend may be new: say what is on screen, the cover first.
+        this.api.setSystemDark(this.systemDark()).catch(() => {});
+        this.api.setOverlayOpen(this.covered()).catch(() => {});
+        repeatPaneFocus(this.api);
+        void this.refetch();
+        this.loadRest();
+      }),
       // A remote's alert: its machine has no screen, so this one shows the banner.
       this.api.onRemoteBanner((b) => void this.api.showBanner(b).catch(() => {})),
       this.api.onFileDrop((e) => this.onFileDrop(e)),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
-      this.api.onSettingsChanged((s) => this.settings.set(s)),
+      this.api.onSettingsChanged((s) => {
+        this.settingsLoaded = true;
+        this.settings.set(s);
+      }),
       this.api.onUsageChanged((u) => this.usage.set(u)),
       this.api.onUsageStatus((s) => this.usageStatus.set(s)),
       this.api.onUpdateAvailable((u) => this.update.set(u)),
     ]);
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
-    this.api.appVersion().then((v) => this.version.set(v), () => {});
-    this.api.appFlavor().then(
-      (f) => {
-        this.flavorTag.set(
-          f === 'dev'
-            ? { label: 'Dev', tone: 'dev', title: 'hmux Dev build: separate data, tmux server and app from hmux' }
-            : f === 'qa'
-              ? { label: 'QA', tone: 'qa', title: 'hmux QA build: its own data, tmux server and app, for testing' }
-              : { label: 'Beta', tone: 'beta', title: 'hmux is in beta' },
-        );
+    this.api.updatedTo().then((v) => v && this.showToast(`Updated to hmux ${v}`), () => {});
+    this.loadRest();
+    await this.refetch();
+  }
+
+  /** What has been read once; a resync reads the rest again. */
+  private readonly have = new Set<string>();
+
+  private loadOnce<T>(key: string, read: () => Promise<T>, use: (v: T) => void): void {
+    if (this.have.has(key)) return;
+    read().then(
+      (v) => {
+        this.have.add(key);
+        use(v);
       },
       () => {},
     );
+  }
+
+  /** The first load, besides the state; again on a resync, for a server that came up late. */
+  private loadRest(): void {
+    void this.claudeModels.refresh();
+    this.loadOnce('version', () => this.api.appVersion(), (v) => this.version.set(v));
+    this.loadOnce('flavor', () => this.api.appFlavor(), (f) => {
+      this.productName.set(f === 'qa' ? 'hmux QA' : f === 'dev' ? 'hmux Dev' : 'hmux');
+      this.flavorTag.set(
+        f === 'dev'
+          ? { label: 'Dev', tone: 'dev', title: 'hmux Dev build: separate data, tmux server and app from hmux' }
+          : f === 'qa'
+            ? { label: 'QA', tone: 'qa', title: 'hmux QA build: its own data, tmux server and app, for testing' }
+            : { label: 'Beta', tone: 'beta', title: 'hmux is in beta' },
+      );
+    });
     // Defaults until (or if never) loaded: a missing settings file is not an error.
-    this.api.getSettings().then((s) => this.settings.set(s), () => {});
-    this.api.getUsageStatus().then((s) => this.usageStatus.set(s), () => {});
-    this.api.updateAvailable().then((u) => u && this.update.set(u), () => {});
-    this.api.updatedTo().then((v) => v && this.showToast(`Updated to hmux ${v}`), () => {});
+    this.readSettings().catch(() => {});
+    this.loadOnce('usageStatus', () => this.api.getUsageStatus(), (s) => this.usageStatus.set(s));
+    this.loadOnce('update', () => this.api.updateAvailable(), (u) => u && this.update.set(u));
     // An event that raced ahead of this fetch is newer; keep it.
-    this.api.getUsage().then((u) => {
+    this.loadOnce('usage', () => this.api.getUsage(), (u) => {
       if (u && (this.usage()?.observedMs ?? -1) < u.observedMs) this.usage.set(u);
-    }, () => {});
-    await this.refetch();
+    });
+  }
+
+  /** Whether settings were ever read; until then the signal holds defaults. */
+  private settingsLoaded = false;
+
+  private async readSettings(): Promise<void> {
+    const before = this.settings();
+    const s = await this.api.getSettings();
+    // A change made meanwhile is newer.
+    if (this.settings() !== before) return;
+    this.settingsLoaded = true;
+    // The same settings again would reset what is being edited in Settings.
+    if (JSON.stringify(s) !== JSON.stringify(before)) this.settings.set(s);
   }
 
   private showToast(text: string): void {
@@ -712,9 +801,8 @@ export class AppComponent implements OnInit, OnDestroy {
       this.toasts.add(e);
       return;
     }
-    const covered = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null;
     // Its card is already in view: keep a record, but don't point at it.
-    const seen = e.toast !== false && !covered && this.selectedId() === agentId;
+    const seen = e.toast !== false && !this.covered() && this.selectedId() === agentId;
     this.toasts.add({ ...e, agentId, ...(seen ? { toast: false } : {}) });
     if (seen) this.notifications.markAgentRead(agentId);
   }
@@ -911,12 +999,18 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** ⌘K Edit commands…: open the project's `.hmux/commands.json` in the default editor. */
+  /** ⌘K Edit commands…: the project's `.hmux/commands.json` in the Files view (home: the default editor). */
   async editCommands(): Promise<void> {
     const ws = this.workspace();
     if (!ws) return;
     try {
-      await this.api.editCommandsFile(ws.id);
+      // No Files view on home.
+      if (ws.isHome) return await this.api.editCommandsFile(ws.id);
+      await this.api.commandsFile(ws.id);
+      if (this.workspace()?.id !== ws.id) return;
+      if (!this.filesAvailable()) throw 'the Files view is not available here';
+      this.openFiles();
+      this.filesView.ask(ws.id, '.hmux/commands.json');
     } catch (e) {
       this.error.set(`Could not open commands file: ${errText(e)}`);
     }
@@ -936,13 +1030,23 @@ export class AppComponent implements OnInit, OnDestroy {
     this.addingCommand.set(false);
   }
 
+  /** Tabs as drawn, agent ids and ticket numbers: what ⌘N counts. At the side terminals follow the tickets. */
+  private readonly drawnTabs = computed<(string | number)[]>(() => {
+    const agents = this.workspace()?.agents ?? [];
+    const ids = (items: StripItem[]) => items.flatMap((it) => it.members.map((m) => m.a.id));
+    if (!this.sideTabs()) return [...ids(this.stripItems(agents)), ...this.ticketTabIds()];
+    const groups = this.sideGroups(agents);
+    return [...ids(groups.agents), ...this.ticketTabIds(), ...ids(groups.terminals)];
+  });
+
   /** Tab tooltip: name, status, its ⌘N shortcut (first nine only) and the agent that opened it. */
-  tabTitle(agent: AgentDto, index: number): string {
-    return [`${agent.name} — ${this.statusText(agent)}`, ...this.tabHints(agent, index)].join(' · ');
+  tabTitle(agent: AgentDto, _stripIndex: number): string {
+    return [`${agent.name} — ${this.statusText(agent)}`, ...this.tabHints(agent)].join(' · ');
   }
 
-  private tabHints(agent: AgentDto, index: number): string[] {
-    return [...(index < 9 ? [`⌘${index + 1}`] : []), ...(agent.createdBy ? [`created by ${agent.createdBy}`] : [])];
+  private tabHints(agent: AgentDto): string[] {
+    const index = this.drawnTabs().indexOf(agent.id);
+    return [...(index >= 0 && index < 9 ? [`⌘${index + 1}`] : []), ...(agent.createdBy ? [`created by ${agent.createdBy}`] : [])];
   }
 
   /** The sidebar is shown and collapsed. */
@@ -981,11 +1085,9 @@ export class AppComponent implements OnInit, OnDestroy {
       if (!this.ticketTabIds().includes(h.id)) return null;
       return { tab: h.tab, name: `T-${h.id} ${this.ticketTitle(h.id)}`, state: '', stopped: false, hint: '' };
     }
-    const tabs = this.shownTabs(this.workspace()?.agents ?? []);
-    const i = tabs.findIndex((a) => a.id === h.id);
-    const a = tabs[i];
+    const a = this.shownTabs(this.workspace()?.agents ?? []).find((t) => t.id === h.id);
     if (!a) return null;
-    return { tab: h.tab, name: a.name, state: this.statusText(a), stopped: a.status === 'stopped' && commandState(a) !== 'done', hint: this.tabHints(a, i).join(' · ') };
+    return { tab: h.tab, name: a.name, state: this.statusText(a), stopped: a.status === 'stopped' && commandState(a) !== 'done', hint: this.tabHints(a).join(' · ') };
   });
 
   /** Tab ×: same as the menu's Remove (confirm first). */
@@ -1026,11 +1128,14 @@ export class AppComponent implements OnInit, OnDestroy {
     this.pickAgent(a.id);
     // With a team, always ask: tmux's own zoom may have changed behind our back.
     if (a.teammates?.length) this.showPane(a.id, null, true);
+    // The tab may already be the selected one.
+    this.readOnScreen();
   }
 
   protected pickTeammate(a: AgentDto, paneId: string): void {
     this.pickAgent(a.id);
     this.showPane(a.id, paneId, true);
+    this.readOnScreen();
   }
 
   /**
@@ -1385,6 +1490,13 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** ⌘K: the agent tabs between the title bar and the sidebar (saved like Settings › Appearance). */
   toggleSideTabs(): void {
+    if (!this.settingsLoaded) {
+      this.readSettings().then(
+        () => this.settingsLoaded && this.toggleSideTabs(),
+        (e: unknown) => this.error.set(`Could not save settings: ${errText(e)}`),
+      );
+      return;
+    }
     const next = { ...this.settings(), agentTabs: this.sideTabs() ? ('top' as const) : ('side' as const) };
     this.settings.set(next);
     this.api.updateSettings(next).then(
@@ -2043,12 +2155,14 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * ⌘1-9 -> agent N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T -> new Claude tab / terminal / Claude Code agent, ⌘W -> close the selected tab
+   * ⌘1-9 -> tab N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T -> new Claude tab / terminal / Claude Code agent, ⌘W -> close the selected tab
    * (not while typing in a field);
    * ⌘, toggles settings, ⌘K the palette and ⌘J opens the newest alert anywhere; Esc closes settings unless a tab
    * rename field has it.
    */
   private readonly onKeydown = (e: KeyboardEvent): void => {
+    // No shortcut reaches what the start screen covers.
+    if (this.covering()) return;
     const active = document.activeElement;
     // The notifications panel takes the first Esc (closes itself).
     if (e.key === 'Escape' && active?.closest('hmx-notifications .panel')) return;
@@ -2180,8 +2294,9 @@ export class AppComponent implements OnInit, OnDestroy {
       const ws = this.workspaces()[s.index];
       if (ws) this.pickWorkspace(ws.id);
     } else {
-      const agent = this.shownTabs(this.workspace()?.agents ?? [])[s.index];
-      if (agent) this.pickAgent(agent.id);
+      const tab = this.drawnTabs()[s.index];
+      if (typeof tab === 'number') this.showTicketTab(tab);
+      else if (tab) this.pickAgent(tab);
     }
   };
 
@@ -2215,6 +2330,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.openTicket(ws.id, ticket);
       return;
     }
+    const selected = this.selectedAgentKey() === agentId;
     this.settingsOpen.set(false);
     this.gitView.hide();
     this.filesView.hide();
@@ -2222,6 +2338,8 @@ export class AppComponent implements OnInit, OnDestroy {
     this.hideTicketTab();
     this.boardOpen.set(false);
     this.select(agentId);
+    // Already selected: nothing changes, so the effect won't read it.
+    if (selected) this.readOnScreen();
   }
 
   /** Open a ticket in its own tab (or show the tab it already has). */
@@ -2288,6 +2406,9 @@ export class AppComponent implements OnInit, OnDestroy {
     if (ws) this.ticketTabs.activate(ws, null);
   }
 
+  /** The banner text of a failed fetch, so that the next good one can take it down. */
+  private loadError: string | null = null;
+
   /** Fetch the state; keep the selection if it still exists, else the backend's. */
   private async refetch(): Promise<void> {
     const seq = this.store.beginFetch();
@@ -2296,11 +2417,18 @@ export class AppComponent implements OnInit, OnDestroy {
     try {
       state = await this.api.getState();
     } catch (e) {
-      this.error.set(`Could not load workspaces: ${errText(e)}`);
+      // The title bar or the start screen already says so, and there is no answer yet.
+      if (this.server?.away) {
+        this.missedLoad = true;
+        return;
+      }
+      this.loadError = `Could not load workspaces: ${errText(e)}`;
+      this.error.set(this.loadError);
       this.loaded.set(true);
       return;
     }
     if (!this.store.isNewestFetch(seq) || this.destroyed) return;
+    if (this.error() === this.loadError) this.error.set(null);
     this.heats.seed(state.heats, asked);
     this.applyState(state, seq);
     this.loaded.set(true);

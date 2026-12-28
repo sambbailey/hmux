@@ -33,8 +33,8 @@ impl Host for TauriHost {
     }
 
     fn window_active(&self) -> Option<bool> {
-        let w = self.0.get_webview_window("main")?;
-        Some(w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
+        self.0.get_webview_window("main")?;
+        Some(crate::lifecycle::window_active(&self.0))
     }
 
     fn play_alert_sound(&self) {

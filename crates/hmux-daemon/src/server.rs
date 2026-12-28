@@ -6,18 +6,25 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hmux_runtime::api;
+use hmux_runtime::eventlog;
+use hmux_runtime::hooks_runtime::{AppSink, EventSink};
+use hmux_runtime::host::Host;
 use hmux_runtime::pty_stream::PtyOut;
+use serde::Deserialize;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
+use crate::attention::{Attention, APP_LINK};
 use crate::host::DaemonHost;
 use crate::hub::{ClientOut, Out};
-use crate::protocol::{pty_frame, ClientFrame, Outcome, ServerFrame, Session};
+use crate::protocol::{
+    pty_frame, Ask, ClientFrame, Outcome, ServerFrame, Session, PROTOCOL_VERSION,
+};
 
 /// Frames queued per client before it counts as too slow.
 static NEXT_CONN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -67,6 +74,7 @@ fn guarded(
             id: Some(id),
             code: e.code,
             message: e.message,
+            stream: None,
         },
         Err(p) => {
             let what = p
@@ -78,6 +86,7 @@ fn guarded(
                 id: Some(id),
                 code: "panicked".into(),
                 message: format!("the command panicked: {what}"),
+                stream: None,
             }
         }
     }
@@ -86,9 +95,23 @@ fn guarded(
 pub struct ServerHandle {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
+    exit: Receiver<()>,
+}
+
+/// What a connection needs to answer `control`.
+#[derive(Clone)]
+struct Control {
+    /// The build id of the running server.
+    build: Arc<str>,
+    exit: Sender<()>,
 }
 
 impl ServerHandle {
+    /// Whether a client has asked the server to exit, waiting up to `within`.
+    pub fn exit_asked(&self, within: Duration) -> bool {
+        self.exit.recv_timeout(within).is_ok()
+    }
+
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
@@ -102,7 +125,12 @@ impl ServerHandle {
 
 /// Serve `host` on `bind`, which must be a loopback address (reach it from
 /// another machine through an SSH tunnel).
-pub fn serve(host: DaemonHost, bind: SocketAddr, token: String) -> io::Result<ServerHandle> {
+pub fn serve(
+    host: DaemonHost,
+    bind: SocketAddr,
+    token: String,
+    build: String,
+) -> io::Result<ServerHandle> {
     if !bind.ip().is_loopback() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -114,6 +142,11 @@ pub fn serve(host: DaemonHost, bind: SocketAddr, token: String) -> io::Result<Se
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let preauth = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (exit_tx, exit) = channel();
+    let control = Control {
+        build: build.into(),
+        exit: exit_tx,
+    };
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             if flag.load(Ordering::SeqCst) {
@@ -125,12 +158,13 @@ pub fn serve(host: DaemonHost, bind: SocketAddr, token: String) -> io::Result<Se
                 continue;
             };
             let (host, token) = (host.clone(), token.clone());
+            let control = control.clone();
             std::thread::spawn(move || {
-                let _ = connection(stream, host, token, slot);
+                let _ = connection(stream, host, token, slot, control);
             });
         }
     });
-    Ok(ServerHandle { addr, stop })
+    Ok(ServerHandle { addr, stop, exit })
 }
 
 /// Terminal bytes of one attached stream, queued for the client.
@@ -154,11 +188,27 @@ fn send_frame(ws: &mut WebSocket<TcpStream>, f: &ServerFrame) -> Result<(), tung
     ws.send(Message::Text(text.into()))
 }
 
+/// Takes back what a connection reported when it ends, also by a panic.
+struct Ending {
+    host: DaemonHost,
+    conn: u64,
+    /// For its calls that are still running.
+    gone: Arc<AtomicBool>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.gone.store(true, Ordering::SeqCst);
+        self.host.connection_ended(self.conn);
+    }
+}
+
 fn connection(
     stream: TcpStream,
     host: DaemonHost,
     token: String,
     slot: PreauthSlot,
+    control: Control,
 ) -> Result<(), tungstenite::Error> {
     stream.set_nodelay(true).ok();
     // The upgrade must arrive in time, and a stalled reader must not pin us.
@@ -176,7 +226,13 @@ fn connection(
     let mut session = Session::new(token);
     let mut ptys: HashMap<u32, (String, u64)> = HashMap::new();
     let conn = NEXT_CONN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let gone = Arc::new(AtomicBool::new(false));
     let started = Instant::now();
+    let _ending = Ending {
+        host: host.clone(),
+        conn,
+        gone: gone.clone(),
+    };
     let result = run(
         &mut ws,
         &host,
@@ -186,7 +242,9 @@ fn connection(
         &mut ptys,
         started,
         conn,
+        &gone,
         slot,
+        &control,
     );
     for (_, (agent_id, gen)) in ptys.drain() {
         let _ = api::detach_pane(&host, api::DetachPaneArgs { agent_id, gen });
@@ -204,9 +262,12 @@ fn run(
     ptys: &mut HashMap<u32, (String, u64)>,
     started: Instant,
     conn: u64,
+    gone: &Arc<AtomicBool>,
     slot: PreauthSlot,
+    control: &Control,
 ) -> Result<(), tungstenite::Error> {
     let mut slot = Some(slot);
+    let mut app_link = false;
     loop {
         // Everything queued for this client goes out first.
         loop {
@@ -232,6 +293,7 @@ fn run(
                     id: None,
                     code: "too_slow".into(),
                     message: "client is not reading fast enough".into(),
+                    stream: None,
                 },
             );
             let _ = ws.close(None);
@@ -252,13 +314,17 @@ fn run(
                                 id: None,
                                 code: "invalid_frame".into(),
                                 message: e.to_string(),
+                                stream: None,
                             },
                         )?;
                         continue;
                     }
                 };
+                let link =
+                    matches!(&frame, ClientFrame::Hello { client, .. } if client == APP_LINK);
                 let outcome = session.on_frame(frame);
                 if session.ready() && slot.take().is_some() {
+                    app_link = link;
                     // Authenticated: give the slot back and allow large calls.
                     ws.set_config(|c| {
                         c.max_message_size = Some(MAX_MESSAGE);
@@ -275,7 +341,30 @@ fn run(
                         while Instant::now() < end && ws.read().is_ok() {}
                         return Ok(());
                     }
-                    Outcome::Proceed(f) => act(f, host, out, ptys, conn),
+                    // Answered here: it needs no `hello`.
+                    Outcome::Proceed(ClientFrame::Control { ask, .. }) => {
+                        let sent = send_frame(
+                            ws,
+                            &ServerFrame::Control {
+                                version: env!("CARGO_PKG_VERSION").into(),
+                                protocol: PROTOCOL_VERSION,
+                                build: control.build.to_string(),
+                            },
+                        );
+                        // Also when the asker has not waited for the answer.
+                        if ask == Ask::Exit {
+                            let _ = control.exit.send(());
+                        }
+                        sent?;
+                    }
+                    Outcome::Proceed(f) => {
+                        let subscribed = matches!(f, ClientFrame::Subscribe);
+                        act(f, host, out, ptys, conn, gone);
+                        // Not before: it would miss what is sent to a new link.
+                        if subscribed && app_link {
+                            host.app_link_up(conn);
+                        }
+                    }
                 }
             }
             Ok(Message::Close(_)) => return Ok(()),
@@ -290,12 +379,75 @@ fn run(
     }
 }
 
-fn fail(out: &ClientOut, id: Option<u64>, code: &str, message: String) {
+/// A terminal's error; the link and the other terminals are fine.
+fn pty_failed(out: &ClientOut, stream: u32, message: String) {
     out.push(Out::Frame(ServerFrame::Error {
-        id,
-        code: code.into(),
+        id: None,
+        code: "pty_failed".into(),
         message,
+        stream: Some(stream),
     }));
+}
+
+/// Whether a call says what is on screen. One with bad arguments says nothing:
+/// it is answered like any other call and takes over no report.
+fn is_view_report(method: &str, args: &serde_json::Value) -> bool {
+    match method {
+        "set_focused_agent" => api::FocusedAgentArgs::deserialize(args).is_ok(),
+        "set_overlay_open" => api::OverlayArgs::deserialize(args).is_ok(),
+        "select_workspace" => api::SelectWorkspaceArgs::deserialize(args).is_ok(),
+        "set_usage_card_open" => api::CardOpenArgs::deserialize(args).is_ok(),
+        _ => false,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AlertShownArgs {
+    alert_id: String,
+}
+
+/// The app has shown an alert: it is not sent again.
+fn alert_shown(attention: &Attention, args: serde_json::Value) -> api::ApiResult {
+    let a = AlertShownArgs::deserialize(args).map_err(|e| api::ApiError {
+        code: "invalid_args".into(),
+        message: e.to_string(),
+    })?;
+    attention.shown(&a.alert_id);
+    Ok(serde_json::Value::Null)
+}
+
+/// `api::create_workspace`, selecting the new workspace as a report of `conn`.
+fn create_workspace(
+    host: &DaemonHost,
+    args: serde_json::Value,
+    conn: u64,
+    gone: &AtomicBool,
+) -> api::ApiResult {
+    let Ok(a) = api::CreateWorkspaceArgs::deserialize(&args) else {
+        // Bad arguments: the usual answer for them.
+        return api::dispatch(host, "create_workspace", args);
+    };
+    let workspace = api::add_workspace(host, a)?;
+    let select = api::SelectWorkspaceArgs {
+        workspace_id: workspace.id.clone(),
+    };
+    match host.report_view_unless(conn, gone, || api::select_workspace(host, select)) {
+        Some(selected) => selected?,
+        // Nobody to show it to; the others still have to hear of it.
+        None => AppSink(host.clone()).workspaces_changed(),
+    }
+    serde_json::to_value(workspace).map_err(|e| api::ApiError::from(e.to_string()))
+}
+
+/// See [`ServerFrame::PtyOpened`].
+fn session_key(host: &DaemonHost, agent_id: &str) -> Option<String> {
+    let state = host.state();
+    let key = state
+        .tmux_session_of(agent_id)
+        .and_then(|s| state.tmux.session_key(&s));
+    key.map_err(|e| eventlog::log(format!("session of {agent_id} not known: {e:#}")))
+        .ok()
 }
 
 /// Carry out one authenticated frame.
@@ -312,10 +464,30 @@ fn act(
     out: &ClientOut,
     ptys: &mut HashMap<u32, (String, u64)>,
     conn: u64,
+    gone: &Arc<AtomicBool>,
 ) {
     match f {
-        ClientFrame::Hello { .. } => {}
+        ClientFrame::Hello { .. } | ClientFrame::Control { .. } => {}
+        // What is on screen is taken in the order it was said, on this thread.
+        ClientFrame::Call { id, method, args } if is_view_report(&method, &args) => {
+            let frame =
+                host.report_view(conn, || guarded(id, || api::dispatch(host, &method, args)));
+            out.push(Out::Frame(frame));
+        }
+        ClientFrame::AppActive { active } => host.report_active(conn, active),
+        // Slow (the disk), so on its own thread; only the selecting is a report.
+        ClientFrame::Call { id, method, args } if method == "create_workspace" => {
+            let (host, out, gone) = (host.clone(), out.clone(), gone.clone());
+            std::thread::spawn(move || {
+                let frame = guarded(id, || create_workspace(&host, args, conn, &gone));
+                out.push(Out::Frame(frame));
+            });
+        }
         ClientFrame::Call { id, method, args } => {
+            if let Some(a) = host.attention().filter(|_| method == "alert_shown") {
+                out.push(Out::Frame(guarded(id, || alert_shown(a, args))));
+                return;
+            }
             let (host, out) = (host.clone(), out.clone());
             // A call may take long (git, a login): never hold up the socket.
             std::thread::spawn(move || {
@@ -349,14 +521,18 @@ fn act(
             ) {
                 Ok(at) => {
                     let generation = at.gen;
+                    // Asked after attaching: if it was started anew in between,
+                    // this names the new one, not the one the client knew.
+                    let session = session_key(host, &agent_id);
                     ptys.insert(id, (key, generation));
                     out.push(Out::Frame(ServerFrame::PtyOpened {
                         id,
                         generation,
                         native: at.native,
+                        session,
                     }));
                 }
-                Err(m) => fail(out, None, "pty_failed", m),
+                Err(m) => pty_failed(out, id, m),
             }
         }
         ClientFrame::PtyInput { id, data, binary } => match ptys.get(&id) {
@@ -369,10 +545,10 @@ fn act(
                         binary,
                     },
                 ) {
-                    fail(out, None, "pty_failed", m);
+                    pty_failed(out, id, m);
                 }
             }
-            None => fail(out, None, "pty_failed", format!("stream {id} is not open")),
+            None => pty_failed(out, id, format!("stream {id} is not open")),
         },
         ClientFrame::PtyResize { id, cols, rows } => {
             if let Some((agent_id, _)) = ptys.get(&id) {
@@ -402,7 +578,10 @@ mod tests {
     #[test]
     fn a_panicking_command_answers_with_an_error_instead_of_hanging_the_caller() {
         let f = guarded(7, || panic!("boom"));
-        let ServerFrame::Error { id, code, message } = f else {
+        let ServerFrame::Error {
+            id, code, message, ..
+        } = f
+        else {
             panic!("expected an error frame")
         };
         assert_eq!((id, code.as_str()), (Some(7), "panicked"));

@@ -14,7 +14,7 @@ use crate::host::Host;
 pub const MAX_TEXT: u64 = 10 * 1024 * 1024;
 
 /// `rel` resolved under `root`, refused when it would land outside it.
-fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let p = Path::new(rel);
     let plain = p
         .components()
@@ -27,7 +27,8 @@ fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
         .map_err(|e| format!("{}: {e}", root.display()))?;
     let full = root.join(p);
     // A symlink can still point away: check the real path of the deepest part that exists.
-    let mut probe = full.as_path();
+    let mut probe = full.clone();
+    let mut links = 0;
     loop {
         if let Ok(real) = probe.canonicalize() {
             if !real.starts_with(&root) {
@@ -35,9 +36,34 @@ fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
             }
             break;
         }
-        probe = probe.parent().ok_or("bad path")?;
+        // A broken link is judged by where it points.
+        if let Some(to) = link_target(&probe) {
+            links += 1;
+            if links > 40 {
+                return Err(format!("{rel}: too many links"));
+            }
+            probe = to;
+        } else if !probe.pop() {
+            return Err("bad path".into());
+        }
     }
     Ok(full)
+}
+
+/// Where the link at `p` points, `..` taken out; None when `p` is not a link.
+fn link_target(p: &Path) -> Option<PathBuf> {
+    let to = std::fs::read_link(p).ok()?;
+    let mut out = p.parent()?.canonicalize().ok()?;
+    for c in to.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    Some(out)
 }
 
 /// Changes whenever the file's bytes might have: mtime (ns) and size.

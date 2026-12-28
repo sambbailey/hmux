@@ -13,7 +13,14 @@ fn ensure_sidecar_placeholder() {
         ""
     };
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("binaries");
-    for name in ["hmux-hook", "hmux-cli", "claude-agent-acp", "hmux-voice"] {
+    // hmux-daemon is bundled by the QA config only.
+    for name in [
+        "hmux-hook",
+        "hmux-cli",
+        "claude-agent-acp",
+        "hmux-voice",
+        "hmux-daemon",
+    ] {
         let file = dir.join(format!("{name}-{triple}{ext}"));
         if !file.exists() {
             std::fs::create_dir_all(&dir).expect("create binaries dir");

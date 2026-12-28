@@ -68,6 +68,22 @@ impl Flavor {
         }
     }
 
+    /// Localhost port reserved for the flavour's hmux daemon, so prod, dev and
+    /// QA servers can run side by side. The remote-daemon default stays 7777
+    /// (`hmux-daemon`'s `DEFAULT_PORT`).
+    pub fn server_port(self) -> u16 {
+        match self {
+            Flavor::Prod => 47600,
+            Flavor::Dev => 47601,
+            Flavor::Qa => 47602,
+        }
+    }
+
+    /// launchd label of the flavour's daemon agent: `<app id>.server`.
+    pub fn server_label(self) -> String {
+        format!("{}.server", self.app_id())
+    }
+
     /// Whether the app installs/repairs its hooks in Claude Code's settings.
     /// Dev and QA never do: they rely on prod's installed hook, which routes
     /// by the agent's `HMUX_SOCKET`/`HMUX_SPOOL`, so it reaches the right app.
@@ -133,5 +149,15 @@ mod tests {
         ] {
             assert_ne!(d, p);
         }
+    }
+
+    #[test]
+    fn each_flavour_has_its_own_server_port_and_label() {
+        assert_eq!(Flavor::Prod.server_port(), 47600);
+        assert_eq!(Flavor::Dev.server_port(), 47601);
+        assert_eq!(Flavor::Qa.server_port(), 47602);
+        assert_eq!(Flavor::Qa.server_label(), "com.hmux.app.qa.server");
+        assert_eq!(Flavor::Prod.server_label(), "com.hmux.app.server");
+        assert_eq!(Flavor::Dev.server_label(), "com.hmux.app.dev.server");
     }
 }

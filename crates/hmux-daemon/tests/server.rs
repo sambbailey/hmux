@@ -1,25 +1,31 @@
 //! The daemon over a real loopback socket.
 
 use std::net::{SocketAddr, TcpStream};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use hmux_core::hook_event::{HookEvent, HookMessage};
+use hmux_core::ids::AgentId;
 use hmux_core::paths::Paths;
-use hmux_core::store::Store;
+use hmux_core::status::Status;
+use hmux_core::store::{AgentKind, Store};
 use hmux_core::tmux::Tmux;
-use hmux_daemon::host::DaemonHost;
-use hmux_daemon::protocol::{split_pty_frame, ClientFrame, ServerFrame, PROTOCOL_VERSION};
+use hmux_daemon::attention::{Attention, Clock, Opener, Server, GRACE};
+use hmux_daemon::host::{AttentionNotifier, DaemonHost, HubNotifier};
+use hmux_daemon::hub::Hub;
+use hmux_daemon::protocol::{split_pty_frame, Ask, ClientFrame, ServerFrame, PROTOCOL_VERSION};
 use hmux_daemon::server::{serve, ServerHandle};
 use hmux_runtime::app_state::{AppState, CoreState};
-use hmux_runtime::notify::{Banner, Notifier};
+use hmux_runtime::hooks_runtime::{handle_msg_with, AppSink};
+use hmux_runtime::host::Host;
+use hmux_runtime::notify::{About, Banner, Notifier, TicketRef};
+use hmux_runtime::tickets::db::Db;
+use hmux_runtime::tickets::engine::TicketEngine;
+use hmux_runtime::tickets::host::AppTicketHost;
+use hmux_runtime::tickets::{CreatedBy, NewTicket, Ticket, TicketKind, TicketState};
 use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
-
-struct NoNotify;
-impl Notifier for NoNotify {
-    fn request_permission(&self) {}
-    fn notify(&self, _b: Banner) {}
-}
 
 struct Fx {
     handle: ServerHandle,
@@ -36,8 +42,17 @@ impl Drop for Fx {
 }
 
 const TOKEN: &str = "test-token";
+const BUILD: &str = "6-7";
 
 fn fx() -> Fx {
+    fx_with(|hub| Box::new(HubNotifier::new(hub)), |host| host)
+}
+
+/// `f` finishes the host before it is served.
+fn fx_with(
+    notifier: impl FnOnce(Arc<Hub>) -> Box<dyn Notifier>,
+    f: impl FnOnce(DaemonHost) -> DaemonHost,
+) -> Fx {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::at(dir.path());
@@ -52,11 +67,18 @@ fn fx() -> Fx {
     let kill = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
     let mut store = Store::load(&paths.store).unwrap();
     store.add_workspace("Scran", dir.path()).unwrap();
-    let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
+    let hub = Arc::new(Hub::default());
+    let core = Arc::new(CoreState::new(store, paths, notifier(hub.clone())));
     let poller = Arc::new(hmux_runtime::usage_poller::Poller::new(core.clone()));
     let state = Arc::new(AppState::new(core, tmux));
-    let host = DaemonHost::new(state, poller);
-    let handle = serve(host.clone(), "127.0.0.1:0".parse().unwrap(), TOKEN.into()).unwrap();
+    let host = f(DaemonHost::with_hub(state, poller, hub));
+    let handle = serve(
+        host.clone(),
+        "127.0.0.1:0".parse().unwrap(),
+        TOKEN.into(),
+        BUILD.into(),
+    )
+    .unwrap();
     Fx {
         handle,
         host,
@@ -132,9 +154,14 @@ impl Client {
 #[test]
 fn refuses_a_non_loopback_bind() {
     let f = fx();
-    let err = serve(f.host.clone(), "0.0.0.0:0".parse().unwrap(), TOKEN.into())
-        .err()
-        .expect("must refuse");
+    let err = serve(
+        f.host.clone(),
+        "0.0.0.0:0".parse().unwrap(),
+        TOKEN.into(),
+        BUILD.into(),
+    )
+    .err()
+    .expect("must refuse");
     assert!(err.to_string().contains("loopback"), "{err}");
 }
 
@@ -291,6 +318,30 @@ fn a_terminal_streams_output_and_takes_input() {
 }
 
 #[test]
+fn a_refused_terminal_is_named_by_its_stream() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::PtyOpen {
+        id: 9,
+        agent_id: "nope".into(),
+        cols: 80,
+        rows: 24,
+        native: false,
+    });
+    c.send(ClientFrame::PtyInput {
+        id: 4,
+        data: "x".into(),
+        binary: false,
+    });
+    for want in [9, 4] {
+        let v = serde_json::to_value(c.recv()).unwrap();
+        assert_eq!(v["code"], "pty_failed", "{v}");
+        assert_eq!(v["stream"], want, "{v}");
+    }
+}
+
+#[test]
 fn claude_tab_events_reach_a_subscribed_client() {
     use hmux_runtime::acp_runtime::{app::AppAcpSink, AcpSink};
     let f = fx();
@@ -317,8 +368,6 @@ fn claude_tab_events_reach_a_subscribed_client() {
 
 #[test]
 fn a_banner_on_the_daemon_reaches_subscribed_clients_as_an_event() {
-    use hmux_daemon::host::HubNotifier;
-    use hmux_runtime::notify::TicketRef;
     let f = fx();
     let mut c = Client::connect(f.handle.addr());
     c.hello();
@@ -334,6 +383,7 @@ fn a_banner_on_the_daemon_reaches_subscribed_clients_as_an_event() {
             workspace_id: "w1".into(),
             ticket_id: 7,
         }),
+        needs_owner: None,
     });
     let end = Instant::now() + Duration::from_secs(10);
     loop {
@@ -540,4 +590,690 @@ fn opened_reports_the_mode() {
         }
         assert_eq!((mode, first), (Some(ask), Some(ask)));
     }
+}
+
+/// Open `agent` on a new connection: the session it says it is.
+fn opened_session(f: &Fx, agent: &str) -> String {
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::PtyOpen {
+        id: 1,
+        agent_id: agent.into(),
+        cols: 80,
+        rows: 24,
+        native: false,
+    });
+    loop {
+        if let ServerFrame::PtyOpened { session, .. } = c.recv() {
+            return session.expect("no session");
+        }
+    }
+}
+
+#[test]
+fn opened_names_the_session_until_it_is_started_anew() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    let ServerFrame::Result { ok: state, .. } = c.call(1, "get_state", json!({})) else {
+        panic!()
+    };
+    let args = json!({"workspaceId": state["workspaces"][0]["id"], "kind": "shell"});
+    let ServerFrame::Result { ok: agent, .. } = c.call(2, "create_agent", args) else {
+        panic!()
+    };
+    let agent = agent["id"].as_str().unwrap();
+    let first = opened_session(&f, agent);
+    assert_eq!(opened_session(&f, agent), first);
+    // The only session: its tmux server may end with it, and count from 0 again.
+    let r = c.call(3, "restart_agent", json!({ "agentId": agent }));
+    assert!(matches!(r, ServerFrame::Result { .. }), "{r:?}");
+    assert_ne!(opened_session(&f, agent), first);
+}
+
+/// A Claude tab that is working.
+fn running_agent(f: &Fx) -> String {
+    let mut store = f.host.state().store.lock().unwrap();
+    let ws = store.workspaces[0].id.clone();
+    let id = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
+    store.agent_mut(&id).unwrap().status = Status::Running;
+    id.0
+}
+
+fn hook(f: &Fx, agent: &str, event: HookEvent) {
+    let msg = HookMessage {
+        agent_id: agent.into(),
+        event,
+        ts_ms: 1,
+        pane: None,
+        sub: None,
+        origin: None,
+    };
+    let mut sink = AppSink(f.host.clone());
+    handle_msg_with(&f.host.state().core, msg, &mut sink, &|_| true);
+}
+
+/// Every event sent before the answer to a `get_state` made now.
+fn events(c: &mut Client) -> Vec<(String, Value)> {
+    const ID: u64 = 1_000_000;
+    c.send(ClientFrame::Call {
+        id: ID,
+        method: "get_state".into(),
+        args: json!({}),
+    });
+    let mut seen = Vec::new();
+    loop {
+        match c.recv() {
+            ServerFrame::Event { event, data } => seen.push((event, data)),
+            ServerFrame::Result { id: ID, .. } => return seen,
+            _ => {}
+        }
+    }
+}
+
+fn status(f: &Fx, agent: &str) -> Status {
+    let store = f.host.state().store.lock().unwrap();
+    store.agent(&AgentId(agent.into())).unwrap().status
+}
+
+/// The app's own connection and the page's, the window active and `agent` on screen.
+fn watching(f: &Fx, agent: &str) -> (Client, Client) {
+    let mut link = Client::connect(f.handle.addr());
+    let mut page = Client::connect(f.handle.addr());
+    link.hello();
+    page.hello();
+    page.send(ClientFrame::Subscribe);
+    link.send(ClientFrame::AppActive { active: true });
+    link.call(1, "get_state", json!({}));
+    page.call(1, "set_focused_agent", json!({ "agentId": agent }));
+    (link, page)
+}
+
+/// What the server holds: active, the agent in front, overlay open.
+fn view(f: &Fx) -> (bool, Option<String>, bool) {
+    let v = f.host.state().view.lock().unwrap();
+    (v.app_active, v.focused_agent.clone(), v.overlay_open)
+}
+
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn opening_a_finished_agents_tab_clears_its_dot() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (mut link, mut page) = (
+        Client::connect(f.handle.addr()),
+        Client::connect(f.handle.addr()),
+    );
+    link.hello();
+    page.hello();
+    page.send(ClientFrame::Subscribe);
+    link.send(ClientFrame::AppActive { active: true });
+    link.call(1, "get_state", json!({}));
+    hook(&f, &a, HookEvent::Stopped { last_message: None });
+    assert_eq!(status(&f, &a), Status::Done, "nobody was looking at it");
+    events(&mut page);
+    page.call(2, "set_focused_agent", json!({ "agentId": a }));
+    assert_eq!(status(&f, &a), Status::Idle);
+}
+
+#[test]
+fn the_agent_on_screen_raises_no_banner_and_no_sound() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (mut link, mut page) = watching(&f, &a);
+    hook(
+        &f,
+        &a,
+        HookEvent::PermissionRequested {
+            tool_name: "Bash".into(),
+        },
+    );
+    hook(&f, &a, HookEvent::PromptSubmitted);
+    hook(&f, &a, HookEvent::Stopped { last_message: None });
+    let seen = events(&mut page);
+    assert!(
+        !seen
+            .iter()
+            .any(|(e, _)| e == "remote-banner" || e == "agent-toast"),
+        "{seen:?}"
+    );
+    assert_eq!(status(&f, &a), Status::Idle, "no green dot either");
+
+    // The same ask with the window in the background does raise one.
+    link.send(ClientFrame::AppActive { active: false });
+    link.call(2, "get_state", json!({}));
+    hook(
+        &f,
+        &a,
+        HookEvent::PermissionRequested {
+            tool_name: "Bash".into(),
+        },
+    );
+    assert!(events(&mut page).iter().any(|(e, _)| e == "remote-banner"));
+}
+
+#[test]
+fn a_dropped_connection_brings_the_banners_back() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (link, mut page) = watching(&f, &a);
+    drop(link);
+    eventually("still active", || !view(&f).0);
+    events(&mut page);
+    hook(
+        &f,
+        &a,
+        HookEvent::PermissionRequested {
+            tool_name: "Bash".into(),
+        },
+    );
+    assert!(events(&mut page).iter().any(|(e, _)| e == "remote-banner"));
+
+    // The page's connection takes what it reported with it.
+    let f = fx();
+    let a = running_agent(&f);
+    let (_link, mut page) = watching(&f, &a);
+    page.call(2, "set_overlay_open", json!({ "open": true }));
+    hook(&f, &a, HookEvent::PromptSubmitted);
+    f.host
+        .state()
+        .store
+        .lock()
+        .unwrap()
+        .agent_mut(&AgentId(a.clone()))
+        .unwrap()
+        .status = Status::Done;
+    drop(page);
+    eventually("still reported", || {
+        let (_, focused, overlay) = view(&f);
+        focused.is_none() && !overlay
+    });
+    assert_eq!(status(&f, &a), Status::Done, "nobody looked at it");
+}
+
+#[test]
+fn an_old_connection_does_not_clear_the_next_ones_report() {
+    let f = fx();
+    let a = running_agent(&f);
+    let report = || {
+        let mut c = Client::connect(f.handle.addr());
+        c.hello();
+        c.send(ClientFrame::AppActive { active: true });
+        c.call(1, "set_focused_agent", json!({ "agentId": a }));
+        c
+    };
+    let first = report();
+    let _second = report();
+    drop(first);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(view(&f), (true, Some(a.clone()), false));
+}
+
+#[test]
+fn tab_switches_are_taken_in_order() {
+    let f = fx();
+    let a = running_agent(&f);
+    let mut page = Client::connect(f.handle.addr());
+    page.hello();
+    // Held while the calls arrive: any that overtake each other would pile up here.
+    let held = f.host.state().view.lock().unwrap();
+    for i in 0..200u64 {
+        for (id, agent) in [(2 * i + 1, None), (2 * i + 2, Some(&a))] {
+            page.send(ClientFrame::Call {
+                id,
+                method: "set_focused_agent".into(),
+                args: json!({ "agentId": agent }),
+            });
+        }
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    drop(held);
+    for want in 1..=400u64 {
+        let ServerFrame::Result { id, .. } = page.recv() else {
+            panic!("not a result");
+        };
+        assert_eq!(id, want, "answered out of order");
+    }
+    assert_eq!(view(&f).1, Some(a));
+}
+
+#[test]
+fn a_view_call_with_bad_arguments_does_not_take_over_the_report() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (_link, page) = watching(&f, &a);
+    let mut other = Client::connect(f.handle.addr());
+    other.hello();
+    for (id, method) in [
+        (1, "set_focused_agent"),
+        (2, "set_overlay_open"),
+        (3, "set_usage_card_open"),
+    ] {
+        let answer = other.call(id, method, json!({ "open": "yes", "agentId": 3 }));
+        assert!(matches!(answer, ServerFrame::Error { .. }), "{answer:?}");
+    }
+    drop(page);
+    eventually("the page's report stayed", || view(&f).1.is_none());
+}
+
+fn set_status(f: &Fx, agent: &str, status: Status) {
+    let mut store = f.host.state().store.lock().unwrap();
+    store.agent_mut(&AgentId(agent.into())).unwrap().status = status;
+}
+
+/// A second workspace whose tab is `agent`, the first one's being `first`.
+fn second_workspace(f: &Fx, first: &str) -> (String, String, String) {
+    let dir = f._dir.path().join("other");
+    std::fs::create_dir(&dir).unwrap();
+    let mut store = f.host.state().store.lock().unwrap();
+    let one = store.workspaces[0].id.clone();
+    let (two, _) = store.add_workspace("Other", &dir).unwrap();
+    let agent = store.add_agent(&two, None, AgentKind::Claude).unwrap();
+    store.set_last_agent(&one, Some(&AgentId(first.into())));
+    store.set_last_agent(&two, Some(&agent));
+    (one.0, two.0, agent.0)
+}
+
+#[test]
+fn taking_over_the_report_does_not_keep_the_old_ones_agent() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (_link, old) = watching(&f, &a);
+    set_status(&f, &a, Status::Done);
+    // The page again, before its old connection has ended: the overlay first.
+    let mut new = Client::connect(f.handle.addr());
+    new.hello();
+    new.call(1, "set_overlay_open", json!({ "open": false }));
+    drop(old);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(view(&f), (true, None, false));
+    assert_eq!(status(&f, &a), Status::Done, "nobody looked at it");
+}
+
+#[test]
+fn taking_over_the_report_does_not_keep_the_old_ones_overlay() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (_link, mut old) = watching(&f, &a);
+    old.call(2, "set_overlay_open", json!({ "open": true }));
+    let mut new = Client::connect(f.handle.addr());
+    new.hello();
+    new.call(1, "set_focused_agent", json!({ "agentId": a }));
+    drop(old);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(view(&f), (true, Some(a), false));
+}
+
+#[test]
+fn workspace_switches_are_taken_in_order_and_go_with_their_connection() {
+    let f = fx();
+    let a = running_agent(&f);
+    let (one, two, b) = second_workspace(&f, &a);
+    let mut page = Client::connect(f.handle.addr());
+    page.hello();
+    // Held while the calls arrive: any that overtake each other would pile up here.
+    let held = f.host.state().view.lock().unwrap();
+    for i in 0..100u64 {
+        for (id, ws) in [(2 * i + 1, &one), (2 * i + 2, &two)] {
+            page.send(ClientFrame::Call {
+                id,
+                method: "select_workspace".into(),
+                args: json!({ "workspaceId": ws }),
+            });
+        }
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    drop(held);
+    for want in 1..=200u64 {
+        let ServerFrame::Result { id, .. } = page.recv() else {
+            panic!("not a result");
+        };
+        assert_eq!(id, want, "answered out of order");
+    }
+    assert_eq!(view(&f).1, Some(b));
+    drop(page);
+    eventually("the switch stayed", || view(&f).1.is_none());
+}
+
+#[test]
+fn a_created_workspaces_focus_goes_with_its_connection() {
+    let f = fx();
+    let a = running_agent(&f);
+    second_workspace(&f, &a);
+    let path = f._dir.path().to_str().unwrap().to_string();
+    let args = json!({ "name": "", "path": path });
+    let mut page = Client::connect(f.handle.addr());
+    page.hello();
+    let ServerFrame::Result { ok, .. } = page.call(1, "create_workspace", args) else {
+        panic!("not a result");
+    };
+    assert_eq!(ok["name"], "Scran");
+    assert_eq!(view(&f).1, Some(a));
+    drop(page);
+    eventually("the focus stayed", || view(&f).1.is_none());
+}
+
+#[test]
+fn a_workspace_created_after_its_connection_dropped_leaves_no_agent_in_front() {
+    let f = fx();
+    let a = running_agent(&f);
+    second_workspace(&f, &a);
+    let path = f._dir.path().to_str().unwrap().to_string();
+    let mut page = Client::connect(f.handle.addr());
+    page.hello();
+    // Held so that the call is still running when the connection ends.
+    let held = f.host.state().store.lock().unwrap();
+    page.send(ClientFrame::Call {
+        id: 1,
+        method: "create_workspace".into(),
+        args: json!({ "name": "", "path": path }),
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    drop(page);
+    std::thread::sleep(Duration::from_millis(500));
+    drop(held);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(view(&f).1, None);
+}
+
+#[test]
+fn a_dropped_connection_closes_the_usage_card() {
+    let f = fx();
+    let open = || f.host.poller().card_open();
+    let report = || {
+        let mut c = Client::connect(f.handle.addr());
+        c.hello();
+        c.call(1, "set_usage_card_open", json!({ "open": true }));
+        c
+    };
+    let first = report();
+    assert!(open());
+    let second = report();
+    drop(first);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(open(), "the newer connection's card was closed");
+    drop(second);
+    eventually("the card stayed open", || !open());
+}
+
+#[test]
+fn taking_over_the_report_does_not_keep_the_old_ones_card() {
+    let f = fx();
+    let mut old = Client::connect(f.handle.addr());
+    old.hello();
+    old.call(1, "set_usage_card_open", json!({ "open": true }));
+    let mut new = Client::connect(f.handle.addr());
+    new.hello();
+    new.call(1, "set_overlay_open", json!({ "open": false }));
+    assert!(!f.host.poller().card_open());
+}
+
+#[test]
+fn usage_card_calls_are_taken_in_order() {
+    let f = fx();
+    let mut page = Client::connect(f.handle.addr());
+    page.hello();
+    for id in 1..=400u64 {
+        page.send(ClientFrame::Call {
+            id,
+            method: "set_usage_card_open".into(),
+            args: json!({ "open": id % 2 == 0 }),
+        });
+    }
+    for want in 1..=400u64 {
+        let ServerFrame::Result { id, .. } = page.recv() else {
+            panic!("not a result");
+        };
+        assert_eq!(id, want, "answered out of order");
+    }
+    assert!(f.host.poller().card_open());
+}
+
+/// Send `ask` on a socket that has said no hello, and read the answer.
+fn control(addr: SocketAddr, token: &str, ask: Ask) -> (WebSocket<TcpStream>, ServerFrame) {
+    let stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://{addr}"), stream).unwrap();
+    let frame = ClientFrame::Control {
+        token: token.into(),
+        ask,
+    };
+    ws.send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+        .unwrap();
+    let answer = loop {
+        if let Message::Text(t) = ws.read().unwrap() {
+            break serde_json::from_str(&t).unwrap();
+        }
+    };
+    (ws, answer)
+}
+
+#[test]
+fn a_control_frame_names_the_build_and_only_the_token_can_ask_to_exit() {
+    let fx = fx();
+    let addr = fx.handle.addr();
+    let want = ServerFrame::Control {
+        version: env!("CARGO_PKG_VERSION").into(),
+        protocol: PROTOCOL_VERSION,
+        build: BUILD.into(),
+    };
+    assert_eq!(control(addr, TOKEN, Ask::Version).1, want);
+    assert!(!fx.handle.exit_asked(Duration::from_millis(100)));
+    let (mut ws, refused) = control(addr, "nope", Ask::Exit);
+    let ServerFrame::Error { code, .. } = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(code, "unauthorized");
+    assert!(matches!(ws.read(), Ok(Message::Close(_)) | Err(_)));
+    assert!(!fx.handle.exit_asked(Duration::from_millis(200)));
+    assert_eq!(control(addr, TOKEN, Ask::Exit).1, want);
+    assert!(fx.handle.exit_asked(Duration::from_secs(5)));
+}
+
+/// Counts instead of opening the app.
+#[derive(Clone, Default)]
+struct Opens(Arc<AtomicUsize>);
+
+impl Opener for Opens {
+    fn open(&self) {
+        self.0.fetch_add(1, SeqCst);
+    }
+}
+
+/// Moves only when told to.
+struct HandClock(Instant, Mutex<Duration>);
+
+impl Clock for HandClock {
+    fn now(&self) -> Instant {
+        self.0 + *self.1.lock().unwrap()
+    }
+}
+
+struct Attended {
+    f: Fx,
+    attention: Arc<Attention>,
+    clock: Arc<HandClock>,
+    opens: Opens,
+}
+
+impl Attended {
+    fn new() -> Attended {
+        let opens = Opens::default();
+        let clock = Arc::new(HandClock(Instant::now(), Mutex::default()));
+        let attention = Arc::new(Attention::new(Box::new(opens.clone()), clock.clone()));
+        let f = fx_with(
+            |_| Box::new(AttentionNotifier::new(attention.clone())),
+            |h| h.with_attention(attention.clone()),
+        );
+        Attended {
+            f,
+            attention,
+            clock,
+            opens,
+        }
+    }
+
+    /// Whether hmux is opened now, long after the last link was lost.
+    fn opens(&self) -> bool {
+        *self.clock.1.lock().unwrap() += GRACE;
+        let before = self.opens.0.load(SeqCst);
+        self.attention.tick();
+        self.opens.0.load(SeqCst) > before
+    }
+
+    fn raise(&self, title: &str, about: About) {
+        self.attention.raised(Banner {
+            agent_id: String::new(),
+            title: title.into(),
+            body: "b".into(),
+            sound: false,
+            ticket: None,
+            needs_owner: Some(about),
+        });
+    }
+
+    /// Connected and subscribed, calling itself `name`.
+    fn client(&self, name: &str) -> Client {
+        let mut c = Client::connect(self.f.handle.addr());
+        c.send(ClientFrame::Hello {
+            protocol: PROTOCOL_VERSION,
+            token: TOKEN.into(),
+            client: name.into(),
+        });
+        assert!(matches!(c.recv(), ServerFrame::Welcome { .. }));
+        c.send(ClientFrame::Subscribe);
+        events(&mut c);
+        c
+    }
+}
+
+/// (title, alert id) of the banners `c` was sent.
+fn alerts(c: &mut Client) -> Vec<(String, String)> {
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    events(c)
+        .into_iter()
+        .filter(|(e, _)| e == "remote-banner")
+        .map(|(_, d)| (text(&d["title"]), text(&d["alertId"])))
+        .collect()
+}
+
+#[test]
+fn only_the_apps_own_link_counts_as_the_app() {
+    let t = Attended::new();
+    let mut page = t.client("hmux-app");
+    t.raise("asks", About::Everyone);
+    assert_eq!(alerts(&mut page).len(), 1);
+    assert!(t.opens());
+    let _link = t.client("hmux-app-link");
+    t.raise("asks", About::Everyone);
+    assert!(!t.opens());
+}
+
+#[test]
+fn a_new_link_is_sent_what_is_kept_until_it_says_shown() {
+    let t = Attended::new();
+    t.raise("asks", About::Everyone);
+    let mut link = t.client("hmux-app-link");
+    t.attention.tick();
+    let got = alerts(&mut link);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, "asks");
+
+    let bad = link.call(1, "alert_shown", json!({}));
+    assert!(matches!(bad, ServerFrame::Error { code, .. } if code == "invalid_args"));
+    let ok = link.call(2, "alert_shown", json!({ "alertId": got[0].1 }));
+    assert!(matches!(ok, ServerFrame::Result { .. }), "{ok:?}");
+    let mut next = t.client("hmux-app-link");
+    t.attention.tick();
+    assert_eq!(alerts(&mut next), []);
+}
+
+/// The app was killed: its socket ends without a goodbye.
+#[test]
+fn a_link_that_just_ends_is_noticed() {
+    let t = Attended::new();
+    let link = t.client("hmux-app-link");
+    t.raise("asks", About::Everyone);
+    assert!(!t.opens());
+    drop(link);
+    eventually("the lost link was not noticed", || t.opens());
+}
+
+#[test]
+fn an_ask_toasted_by_an_app_that_then_ends_opens_it() {
+    let t = Attended::new();
+    let agent = running_agent(&t.f);
+    // Any number no connection of this server has.
+    let link = u64::MAX;
+    t.f.host.app_link_up(link);
+    t.f.host.report_active(link, true);
+    let mut page = t.client("hmux-app");
+    let tool_name = "Bash".into();
+    hook(&t.f, &agent, HookEvent::PermissionRequested { tool_name });
+    let sent = events(&mut page);
+    assert!(sent.iter().any(|(e, _)| e == "agent-toast"), "{sent:?}");
+    assert!(sent.iter().all(|(e, _)| e != "remote-banner"), "{sent:?}");
+    t.f.host.connection_ended(link);
+    assert!(t.opens());
+}
+
+#[test]
+fn a_daemon_without_attention_knows_no_alert_shown() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    let r = c.call(1, "alert_shown", json!({ "alertId": "1" }));
+    assert!(matches!(r, ServerFrame::Error { code, .. } if code == "not_found"));
+}
+
+#[test]
+fn an_agent_and_a_ticket_need_the_owner_only_while_they_say_so() {
+    let f = fx();
+    let agent = running_agent(&f);
+    let about = About::Agent(agent.clone());
+    assert!(!f.host.still_needed(&about));
+    let tool_name = "Bash".into();
+    hook(&f, &agent, HookEvent::PermissionRequested { tool_name });
+    assert_eq!(status(&f, &agent), Status::NeedsYou);
+    assert!(f.host.still_needed(&about));
+    assert!(!f.host.still_needed(&About::Agent("gone".into())));
+
+    let host = Arc::new(AppTicketHost::new(f.host.clone()));
+    let engine = TicketEngine::new(Db::open_in_memory().unwrap(), host);
+    f.host.set_engine(engine.clone());
+    let new = NewTicket {
+        title: "Fix".into(),
+        description: String::new(),
+        acceptance: String::new(),
+        created_by: CreatedBy::User,
+        proposed: false,
+        screenshots: vec![],
+        starts_after: None,
+        kind: TicketKind::default(),
+        parent_id: None,
+    };
+    let id = engine
+        .with_db(|db| db.create_ticket("w1", new, 1))
+        .unwrap()
+        .id;
+    let about = About::Ticket(TicketRef {
+        workspace_id: "w1".into(),
+        ticket_id: id,
+    });
+    assert!(!f.host.still_needed(&about));
+    let block = |t: &mut Ticket| {
+        t.state = TicketState::Blocked;
+        Ok(vec![])
+    };
+    engine.with_db(|db| db.transition("w1", id, block)).unwrap();
+    assert!(f.host.still_needed(&about));
 }

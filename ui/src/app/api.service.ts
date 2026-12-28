@@ -1091,8 +1091,9 @@ export class HmuxApi {
     cols: number,
     rows: number,
     onData: (bytes: Uint8Array) => void,
+    wanted?: () => boolean,
   ): Promise<Attached> {
-    const handle = await this.t.openPty(agentId, cols, rows, onData);
+    const handle = await this.t.openPty(agentId, cols, rows, onData, wanted);
     this.ptys.set(`${agentId}:${handle.gen}`, handle);
     this.latestPty.set(agentId, handle);
     // Pass `gen` back to detachPane.
@@ -1155,7 +1156,11 @@ export class HmuxApi {
   addCommand(workspaceId: string, name: string, command: string, cwd?: string, env: [string, string][] = []): Promise<void> {
     return this.t.call('add_command', { workspaceId, name, command, cwd, env });
   }
-  /** Opens the project's `.hmux/commands.json` (created with an example when missing) in the default editor. */
+  /** The project's `.hmux/commands.json`, created with an example when missing. */
+  commandsFile(workspaceId: string): Promise<string> {
+    return this.t.call('commands_file', { workspaceId });
+  }
+  /** Home only: opens its `.hmux/commands.json` in the default editor. */
   editCommandsFile(workspaceId: string): Promise<void> {
     return invoke('edit_commands_file', { workspaceId });
   }
@@ -1351,11 +1356,26 @@ export class HmuxApi {
   setSystemDark(dark: boolean): Promise<void> {
     return this.t.call<void>('set_system_dark', { dark });
   }
+  /** Why settings are still unread, once one has been asked for. */
+  private settingsUnread: unknown = null;
+  private settingsRead = false;
   getSettings(): Promise<SettingsDto> {
-    return this.t.call<SettingsDto>('get_settings');
+    if (!this.settingsRead) this.settingsUnread ??= 'not connected';
+    return this.t.call<SettingsDto>('get_settings').then(
+      (s) => {
+        this.settingsRead = true;
+        return s;
+      },
+      (e: unknown) => {
+        this.settingsUnread = e;
+        throw e;
+      },
+    );
   }
   /** Validates and saves; rejects with a string error when invalid. */
   updateSettings(settings: SettingsDto): Promise<SettingsDto> {
+    // What would be saved over them is only defaults.
+    if (!this.settingsRead && this.settingsUnread !== null) return Promise.reject(this.settingsUnread);
     return this.t.call<SettingsDto>('update_settings', { settings });
   }
   /** Git state of the workspace's main checkout; null when not a repo. */
@@ -1530,7 +1550,10 @@ export class HmuxApi {
     return this.t.call<HooksStatus>('reinstall_hooks');
   }
   onSettingsChanged(cb: (e: SettingsDto) => void): Promise<Unlisten> {
-    return this.on<SettingsDto>('settings-changed', cb);
+    return this.on<SettingsDto>('settings-changed', (s) => {
+      this.settingsRead = true;
+      cb(s);
+    });
   }
   /** Whether this machine can dictate (macOS with the hmux-voice sidecar). */
   voiceStatus(): Promise<{ supported: boolean }> {
@@ -1598,8 +1621,9 @@ export class HmuxApi {
   onOpenTicket(cb: (e: OpenTicketEvent) => void): Promise<Unlisten> {
     return this.on<OpenTicketEvent>('open-ticket', cb);
   }
-  onPaneExited(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
-    return this.on<AgentIdEvent>('pane-exited', cb);
+  /** `message`: a remote refused to attach the terminal again. */
+  onPaneExited(cb: (e: AgentIdEvent & { message?: string }) => void): Promise<Unlisten> {
+    return this.on<AgentIdEvent & { message?: string }>('pane-exited', cb);
   }
   /** hmux started a tab's session again itself (its tmux server had died): attach anew. */
   onPaneRestarted(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
