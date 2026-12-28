@@ -71,6 +71,23 @@ fn probe_returns_parsed_usage() {
     assert_eq!(u.source, UsageSource::ClaudeCode);
 }
 
+/// When its live fetch fails, Claude Code answers `get_usage` with an old
+/// reading from its cache, as a success.
+#[test]
+fn cached_reply_keeps_the_time_it_was_read() {
+    let f = fake(GOOD);
+    let mut reply: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    reply["rate_limits"]["seven_day_breakdown"]["as_of"] = "2026-11-30T14:00:00.5+00:00".into();
+    std::fs::write(f.dir.path().join("reply.json"), reply.to_string()).unwrap();
+    let as_of = 1_796_047_200_000;
+    let observed = |now: u64| match run_probe(&cfg(&f, f.dir.path()), || now).unwrap() {
+        ProbeOutcome::Usage(u) => u.observed_ms,
+        out => panic!("expected usage, got {out:?}"),
+    };
+    assert_eq!(observed(as_of + 30 * 60_000), as_of, "cached");
+    assert_eq!(observed(as_of + 5_000), as_of + 5_000, "live");
+}
+
 #[test]
 fn probe_sends_initialize_then_get_usage_and_never_a_user_message() {
     let f = fake(GOOD);

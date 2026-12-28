@@ -78,12 +78,13 @@ impl Drop for ChildGuard {
     }
 }
 
-/// Server data older than this is logged as stale (the poll stamps it fresh).
+/// Server data older than this is a cached reading, not a live one: Claude Code
+/// answers from its cache, as a success, when its own usage fetch fails.
 pub const STALE_DATA_SECS: u64 = 120;
 
 /// Spawn `claude`, send `initialize` then `get_usage`, return the parsed
-/// outcome. `now_ms` stamps `observed_ms` at probe start. Always kills the
-/// child; never sends a user message.
+/// outcome. `now_ms` stamps `observed_ms` at probe start; a cached reading keeps
+/// the time it was read. Always kills the child; never sends a user message.
 pub fn run_probe(cfg: &ProbeConfig, now_ms: impl Fn() -> u64) -> anyhow::Result<ProbeOutcome> {
     run_probe_logged(cfg, now_ms, &|_| {})
 }
@@ -166,11 +167,13 @@ pub fn run_probe_logged(
             return Ok(parse_error(error));
         }
         let reply = &resp["response"];
-        let outcome = parse_reply(reply, observed_ms);
-        match &outcome {
-            ProbeOutcome::Usage(_) => {
-                if let Some(age) = data_age_secs(reply, now_ms()).filter(|a| *a > STALE_DATA_SECS) {
+        let mut outcome = parse_reply(reply, observed_ms);
+        match &mut outcome {
+            ProbeOutcome::Usage(u) => {
+                let now = now_ms();
+                if let Some(age) = data_age_secs(reply, now).filter(|a| *a > STALE_DATA_SECS) {
                     log(format!("get_usage data is {age}s old"));
+                    u.observed_ms = (now / 1000).saturating_sub(age) * 1000;
                 }
             }
             _ => log(format!(
@@ -204,11 +207,12 @@ pub fn parse_reply(response: &Value, observed_ms: u64) -> ProbeOutcome {
     })
 }
 
-/// Seconds between the server's `seven_day_breakdown.as_of` and `now_ms`
+/// Seconds between the server's `rate_limits.seven_day_breakdown.as_of` and `now_ms`
 /// (0 when the server is ahead). `None` without that field.
 pub fn data_age_secs(response: &Value, now_ms: u64) -> Option<u64> {
     let as_of = iso8601_secs(
         response
+            .get("rate_limits")?
             .get("seven_day_breakdown")?
             .get("as_of")?
             .as_str()?,
@@ -458,16 +462,22 @@ mod tests {
 
     #[test]
     fn data_age_from_breakdown_as_of() {
-        let r = json(r#"{"seven_day_breakdown":{"as_of":"2026-11-30T14:00:00.490590+00:00"}}"#);
+        let r = json(
+            r#"{"rate_limits":{"seven_day_breakdown":{"as_of":"2026-11-30T14:00:00.490590+00:00"}}}"#,
+        );
         assert_eq!(data_age_secs(&r, 1_796_047_200_000 + 125_000), Some(125));
         assert_eq!(
             data_age_secs(&r, 1_796_047_200_000 - 5_000),
             Some(0),
             "clock skew"
         );
+        assert!(
+            data_age_secs(&fixture(), u64::MAX).is_some(),
+            "found in a real reply"
+        );
         assert_eq!(data_age_secs(&json(r#"{}"#), 1), None);
         assert_eq!(
-            data_age_secs(&json(r#"{"seven_day_breakdown":null}"#), 1),
+            data_age_secs(&json(r#"{"rate_limits":{"seven_day_breakdown":null}}"#), 1),
             None
         );
     }
