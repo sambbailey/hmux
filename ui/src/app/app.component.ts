@@ -47,7 +47,7 @@ import { formatWhen } from './usage';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { PaneAction, PaneActions } from './pane-actions.service';
-import { repeatPaneFocus } from './pane-focus';
+import { borrowPaneFocus, repeatPaneFocus } from './pane-focus';
 import { closeTargets, rangeIds, toggled } from './tab-select';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { applyOrder, movable, movedBy } from './workspace-order';
@@ -202,6 +202,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The mounted terminal pane: focus goes back to it when settings closes. */
   private readonly paneRef = viewChild<AgentCellComponent>('cell');
   private readonly simPaneRef = viewChild<SimPaneComponent>('simPane');
+  private readonly overviewRef = viewChild(OverviewComponent);
   private readonly groupRef = viewChild(GroupViewComponent);
   private readonly injector = inject(Injector);
   private stripObserver: ResizeObserver | null = null;
@@ -290,9 +291,14 @@ export class AppComponent implements OnInit, OnDestroy {
   });
   readonly boardOpen = this.boardSvc.visible;
   /** The board, Settings or a full view covers the tabs. */
-  private readonly covered = computed(
-    () => this.overview.visible() || this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null,
-  );
+  private readonly covered = computed(() => {
+    if (this.settingsOpen() || this.usageHistoryOpen()) return true;
+    // Over all else; its panel is as good as a pane (see `tellWhatIsShown`).
+    if (this.overview.visible()) return !this.panelAgent();
+    return this.boardOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null;
+  });
+  /** The agent in Overview's side panel. */
+  private readonly panelAgent = computed(() => (this.overview.visible() ? this.overview.panel() : null));
   /** Another screen lies over the agents' panes. */
   protected readonly paneCovered = computed(
     () => this.overview.visible() || this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null || !!this.paneDiffShown() || !!this.paneCommitShown(),
@@ -518,10 +524,44 @@ export class AppComponent implements OnInit, OnDestroy {
     if (document.visibilityState === 'visible') this.checkAccount();
   }
 
+  private telling = false;
+  private toldCovered: boolean | null = null;
+  /** The panel agent the backend knows of, and how to give its focus back. */
+  private borrowed: { id: string; giveBack: () => Promise<void> } | null = null;
+
+  /** Tell the backend what is on screen, one thing after the other: the order decides who counts as seen (`borrowPaneFocus`). */
+  private async tellWhatIsShown(): Promise<void> {
+    if (this.telling) return; // the loop looks again
+    this.telling = true;
+    const cover = (open: boolean) => {
+      this.toldCovered = open;
+      return this.api.setOverlayOpen(open).catch(() => {});
+    };
+    for (;;) {
+      const id = this.panelAgent();
+      if (id && id !== this.borrowed?.id) {
+        this.borrowed = { id, giveBack: await borrowPaneFocus(this.api, id) };
+      } else if (!id && this.borrowed) {
+        const { giveBack } = this.borrowed;
+        this.borrowed = null;
+        await cover(true);
+        await giveBack();
+      } else if (this.covered() !== this.toldCovered) {
+        await cover(this.covered());
+      } else break;
+    }
+    this.telling = false;
+  }
+
   /** Mark read what is on screen: the ticket tab, the board's ticket or the agent, unless covered. */
   private readOnScreen(): void {
-    const overlay = this.overview.visible() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen();
-    if (overlay) return;
+    if (this.settingsOpen() || this.usageHistoryOpen()) return;
+    if (this.overview.visible()) {
+      const shown = this.panelAgent();
+      if (shown) untracked(() => this.notifications.markAgentRead(shown));
+      return;
+    }
+    if (this.fullViewOpen()) return;
     const ws = this.workspaceKey();
     const tab = this.ticketTabOpen();
     if (ws && tab !== null) {
@@ -569,8 +609,9 @@ export class AppComponent implements OnInit, OnDestroy {
     // Tell the backend when the board or Settings covers the tabs, so a
     // pane under it still gets its toasts and banners.
     effect(() => {
-      const open = this.covered();
-      untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
+      this.covered();
+      this.panelAgent();
+      untracked(() => void this.tellWhatIsShown());
     });
     const simAsks = [this.sims.settings$.subscribe(() => this.openSettingsAt('simulators')), this.sims.show$.subscribe((id) => this.pickAgent(id))];
     this.unlisteners.push(() => simAsks.forEach((s) => s.unsubscribe()));
@@ -893,6 +934,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    void this.borrowed?.giveBack();
     this.drag.cancel();
     this.toasts.clear();
     this.destroyed = true;
@@ -1349,6 +1391,11 @@ export class AppComponent implements OnInit, OnDestroy {
   protected openWork(lead: AgentDto, id: string): void {
     this.burnerPopup.hide();
     const sub = (lead.subagents ?? []).find((s) => s.id === id);
+    if (this.overview.visible()) {
+      this.overview.show(lead.id, sub ? id : null);
+      if (lead.kind === 'acp') this.subNames.requestPin(lead.id, id);
+      return;
+    }
     if (lead.kind !== 'acp') {
       if (sub) this.openSubagent(lead, sub);
       return;
@@ -1999,7 +2046,7 @@ export class AppComponent implements OnInit, OnDestroy {
    */
   private onFileDrop(e: FileDropEvent): void {
     const a = this.selectedAgent();
-    if (this.boardOpen() || this.settingsOpen() || e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
+    if (this.paneCovered() || e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
     // Dictation must not go on to erase what is about to be typed.
     if (this.voice.ownerId() === a.id) this.voice.detach();
     void this.api.writePane(a.id, shellPaths(e.paths)).catch((err: unknown) => this.error.set(`Could not drop files: ${errText(err)}`));
@@ -2024,6 +2071,8 @@ export class AppComponent implements OnInit, OnDestroy {
     tabOpen: (a) => this.openSubTabIds().has(a.id),
     burners: (a) => this.workingSubs(a),
     finished: (a) => this.finishedList(a).length,
+    leadName: (a) => this.leadNameOf(a),
+    hasTeammates: (a) => this.hasTeammates(a),
     machine: (ws) => (ws.connectionId ? (this.remotes.remotes().find((r) => r.id === ws.connectionId)?.name ?? null) : null),
   };
   protected readonly elapsedFn = (a: AgentDto) => this.elapsed(a);
@@ -2327,11 +2376,13 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     if (e.key === 'Escape' && this.overview.visible() && !this.paletteOpen() && !this.settingsOpen() && !this.usageHistoryOpen()) {
+      // In the panel the chat has its own uses for it first; the panel goes back on what it leaves.
+      if (active?.closest('hmx-overview-panel')) return;
       // The workspace menu and other fields of the title bar, and a typed filter, take the first Esc; so does the subagents' list.
       if (typingInField(active) && (!active?.closest('hmx-overview') || (active as HTMLInputElement).value)) return;
       if (this.burnerPopup.shown() || active?.closest('hmx-new-agent-menu')) return;
       e.preventDefault();
-      this.overview.close();
+      if (!this.overviewRef()?.back()) this.overview.close();
       return;
     }
     if (e.key === 'Escape' && this.gitOpen() && !this.paletteOpen() && !this.overview.visible()) {

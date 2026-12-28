@@ -32,7 +32,7 @@ describe('OverviewComponent', () => {
     const f = TestBed.createComponent(OverviewComponent);
     const host: OverviewHost = {
       elapsed: () => '3:05', reason: () => 'Needs permission: Bash', tabOpen: () => false, burners: () => [], finished: () => 0,
-      machine: (w) => (w.connectionId ? 'build-box' : null), ...over,
+      machine: (w) => (w.connectionId ? 'build-box' : null), leadName: () => null, hasTeammates: () => false, ...over,
     };
     f.componentRef.setInput('workspaces', list);
     f.componentRef.setInput('now', NOW);
@@ -84,7 +84,7 @@ describe('OverviewComponent', () => {
     f.componentInstance.openAgent.subscribe((id) => opened.push(`agent ${id}`));
     f.componentInstance.create.subscribe((e) => opened.push(`${e.kind} in ${e.workspaceId}`));
     box('store').querySelector<HTMLElement>('.ws')!.click();
-    box('hmux').querySelector<HTMLElement>('.row .pick')!.click();
+    box('hmux').querySelector<HTMLElement>('.row .pick')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     box('store').querySelector<HTMLElement>('hmx-new-agent-menu .new')!.click();
     f.detectChanges();
     [...el.querySelectorAll<HTMLElement>('hmx-agent-kind-list button, hmx-agent-kind-list [role=menuitem]')].find((b) => b.textContent!.includes('Terminal'))!.click();

@@ -325,6 +325,8 @@
         [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null"
         (openWorkspace)="pickWorkspace($event)"
         (openAgent)="focusAgent($event)"
+        (login)="focusAgent($event.id); agentLogin($event)"
+        (messageLead)="focusAgent($event.lead.id); messageViaLead($event.lead, $event.sub)"
         (create)="pickWorkspace($event.workspaceId); newAgent($event.kind)"
         (createSim)="pickWorkspace($event); openSimulator()"
       />

@@ -5,7 +5,8 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 import { BoardService } from './board/board.service';
 import { Component, signal, viewChild } from '@angular/core';
 import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpSubagentDto, AcpTabState, AgentDto, AboutYouDto, BoardConfirmDto, RuleSuggestionDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
-import { ChatPaneComponent } from './chat-pane.component';
+import { OverviewViewService } from './overview/overview-view.service';
+import { ChatDrafts, ChatPaneComponent } from './chat-pane.component';
 import { BRIEF_PROMPT } from './handoff';
 import { VoiceService } from './voice.service';
 import { fakeVoice } from './voice.testing';
@@ -895,6 +896,43 @@ describe('ChatPaneComponent', () => {
       await flush(t.f);
       expect(load(t)).toBeUndefined();
       expect(q(t.el, '.welcome')).not.toBeNull();
+    });
+
+    it('leaves the pane focus and the keyboard alone', async () => {
+      const t = peeking({ type: 'ready' });
+      t.f.componentInstance.active.set(false);
+      await flush(t.f);
+      expect(t.api.setFocusedAgent).not.toHaveBeenCalled();
+      t.f.destroy();
+      expect(t.api.setFocusedAgent).not.toHaveBeenCalled();
+    });
+
+    it('while Overview is open, files and picked subagents go to its pane, not the one underneath', async () => {
+      const drop = async (peek: boolean) => {
+        const t = setup({ type: 'ready' });
+        TestBed.inject(OverviewViewService).open();
+        t.f.componentInstance.peek.set(peek);
+        await flush(t.f);
+        t.drop('drop', ['/x/a.txt']);
+        await flush(t.f);
+        return t;
+      };
+      expect((await drop(false)).el.textContent).not.toContain('a.txt');
+      TestBed.resetTestingModule();
+      expect((await drop(true)).el.textContent).toContain('a.txt');
+    });
+
+    it('what was typed in Overview is in the pane underneath once it closes', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      const view = TestBed.inject(OverviewViewService);
+      type(t.el, 'half a thought');
+      view.open();
+      await flush(t.f);
+      TestBed.inject(ChatDrafts).set('a1', '');
+      view.close();
+      await flush(t.f);
+      expect(input(t.el).value).toBe('');
     });
 
     it('sending starts it', async () => {

@@ -7,7 +7,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useMockApi, loadMockApi, createLocalTransport, createHmuxApi, createAgentMenu, createWorkspaceMenu } from './api.provider';
 import { HmuxApi } from './api.service';
 import { TauriTransport } from './transport-tauri';
-import { MockHmuxApi, MockAgentMenuService, MockWorkspaceMenuService } from './mock-api';
+import { MockTransport, MockHmuxApi, MockAgentMenuService, MockWorkspaceMenuService } from './mock-api';
 import { AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
 
@@ -45,6 +45,7 @@ describe('api provider selection', () => {
     expect(createAgentMenu(win('?mock=1', false))).toBeInstanceOf(MockAgentMenuService);
     expect(createWorkspaceMenu(win('', true))).toBeInstanceOf(WorkspaceMenuService);
     expect(createWorkspaceMenu(win('?mock=1', false))).toBeInstanceOf(MockWorkspaceMenuService);
+    expect(createLocalTransport(win('?mock=1', false))).toBeInstanceOf(MockTransport);
   });
 });
 

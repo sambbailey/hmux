@@ -7,12 +7,14 @@ interface FocusApi {
 let owner: string | null = null;
 /** The last agent whose pane had it, also once that pane is gone. */
 let last: string | null = null;
+/** The agent Overview's panel shows, which has the focus instead of `owner` for as long as it is open. */
+let borrower: string | null = null;
 
 /** Tell the backend this agent's pane is the one being looked at. */
 export function claimPaneFocus(api: FocusApi, agentId: string): void {
   owner = agentId;
   last = agentId;
-  api.setFocusedAgent(agentId).catch(() => {});
+  if (borrower === null) api.setFocusedAgent(agentId).catch(() => {});
 }
 
 /**
@@ -23,7 +25,7 @@ export function claimPaneFocus(api: FocusApi, agentId: string): void {
 export function releasePaneFocus(api: FocusApi, agentId: string): void {
   if (owner !== agentId) return;
   owner = null;
-  api.setFocusedAgent(null).catch(() => {});
+  if (borrower === null) api.setFocusedAgent(null).catch(() => {});
 }
 
 /**
@@ -45,10 +47,31 @@ export function typingOutsidePanes(): boolean {
 export function clearPaneFocus(api: FocusApi): void {
   owner = null;
   last = null;
-  api.setFocusedAgent(null).catch(() => {});
+  if (borrower === null) api.setFocusedAgent(null).catch(() => {});
 }
 
 /** Say it again, for a backend that may be new. */
 export function repeatPaneFocus(api: FocusApi): void {
-  if (owner !== null) api.setFocusedAgent(owner).catch(() => {});
+  const id = borrower ?? owner;
+  if (id !== null) api.setFocusedAgent(id).catch(() => {});
+}
+
+/**
+ * Give the panel's agent the focus. Resolves once the backend knows; call the
+ * result to give it back to the pane underneath, if one is still there.
+ *
+ * Uncovering the tabs marks whichever agent has the focus as seen, so claim
+ * it before saying they are uncovered, and cover them before giving it back.
+ */
+export async function borrowPaneFocus(api: FocusApi, agentId: string): Promise<() => Promise<void>> {
+  const had = borrower ?? owner;
+  borrower = agentId;
+  // Each machine keeps its own focus: this one's would stay on the old agent when the new one is on a remote.
+  if (had !== null) await api.setFocusedAgent(null).catch(() => {});
+  await api.setFocusedAgent(agentId).catch(() => {});
+  return async () => {
+    if (borrower !== agentId) return;
+    borrower = null;
+    await api.setFocusedAgent(owner).catch(() => {});
+  };
 }

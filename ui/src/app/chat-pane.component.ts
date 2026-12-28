@@ -19,6 +19,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { BoardService } from './board/board.service';
+import { OverviewViewService } from './overview/overview-view.service';
 import { claimPaneFocus, isRemount, releasePaneFocus, typingOutsidePanes } from './pane-focus';
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, OpenAskDto, PermissionOption, QuestionContent } from './api.service';
 import { QuestionCardComponent } from './question-card.component';
@@ -515,6 +516,9 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** Peeking at a stored conversation nobody has loaded yet. */
   protected readonly unloaded = computed(() => this.peek() && this.loaded() && !this.nothingStored() && this.agent().stored !== false && this.state().type === 'not_started');
   private readonly nothingStored = signal(false);
+  private readonly overview = inject(OverviewViewService);
+  /** Overview lies over this pane: files and picked subagents are for the panel's. */
+  private readonly beneath = computed(() => this.overview.visible() && !this.peek());
   protected readonly draft = signal('');
   protected readonly now = signal(Date.now());
   /** Files are being dragged over the window. */
@@ -733,7 +737,7 @@ export class ChatPaneComponent implements OnInit, Findable {
         const cell = document.activeElement?.closest('hmx-agent-cell');
         if (cell && !cell.contains(this.host)) untracked(() => this.focus());
       }
-      else if (!now) releasePaneFocus(this.api, id);
+      else if (!now && !this.peek()) releasePaneFocus(this.api, id);
     });
     // A Cursor, Codex or Grok tab that isn't logged in: notice when the login happens elsewhere.
     effect(() => {
@@ -785,11 +789,19 @@ export class ChatPaneComponent implements OnInit, Findable {
     // Picked in the sidebar's list of subagents.
     effect(() => {
       const id = this.subs.pinRequest(this.agent().id);
-      if (!id) return;
+      if (!id || this.beneath()) return;
       untracked(() => {
         this.pinned.set(id);
         this.subs.pinTaken();
       });
+    });
+    // Overview's panel shares this tab's draft: take what became of it there.
+    let wasBeneath = false;
+    effect(() => {
+      const now = this.beneath();
+      const uncovered = wasBeneath && !now;
+      wasBeneath = now;
+      if (uncovered) untracked(() => this.takeDraft());
     });
     // Dismissal lasts until the `/` word is gone.
     effect(() => {
@@ -825,11 +837,9 @@ export class ChatPaneComponent implements OnInit, Findable {
     const remount = isRemount(id);
     if (this.active()) claimPaneFocus(this.api, id);
     // Gone (another tab, workspace or view): it is no longer being looked at.
-    this.destroyRef.onDestroy(() => releasePaneFocus(this.api, id));
+    if (!this.peek()) this.destroyRef.onDestroy(() => releasePaneFocus(this.api, id));
     this.initialised = true;
-    this.draft.set(this.drafts.get(id));
-    this.files.set(this.drafts.files(id));
-    this.loadPreviews(this.files());
+    this.takeDraft();
     const subs = [
       this.api.onAcpBlocks((e) => {
         if (e.agentId === this.agent().id) void this.fetch(e.from);
@@ -849,7 +859,7 @@ export class ChatPaneComponent implements OnInit, Findable {
         if (e.agentId === this.agent().id) this.actionNote.set(e.message);
       }),
       this.api.onFileDrop((e) => {
-        if (this.board.visible()) {
+        if (this.beneath() || (this.board.visible() && !this.peek())) {
           this.dropping.set(false);
           return;
         }
@@ -894,6 +904,15 @@ export class ChatPaneComponent implements OnInit, Findable {
       if (this.active() && !(remount && typingOutsidePanes())) this.field()?.nativeElement.focus({ preventScroll: true });
       this.resize();
     });
+  }
+
+  private takeDraft(): void {
+    const id = this.agent().id;
+    this.draft.set(this.drafts.get(id));
+    this.files.set(this.drafts.files(id));
+    this.loadPreviews(this.files());
+    const el = this.field()?.nativeElement;
+    if (el) el.value = this.draft();
   }
 
   /** Start the agent with its stored conversation, if it has one. */
@@ -1483,6 +1502,13 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected pin(id: string): void {
     if (this.pinned() === id) this.unpin();
     else this.pinned.set(id);
+  }
+
+  /** Esc in Overview's panel: from a subagent's work back to the chat. False when there is none. */
+  leaveSubagent(): boolean {
+    if (!this.viewing()) return false;
+    this.unpin();
+    return true;
   }
 
   protected unpin(): void {

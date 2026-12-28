@@ -5,10 +5,10 @@
  */
 import { applyDrop, removeFromGroups } from './group-layout';
 import { HARNESSES } from './harness';
-import { of } from 'rxjs';
+import { NEVER, of } from 'rxjs';
 import type { ServerStatus } from './server-state';
 import type { StartError } from './transport-server';
-import type { Attached, SimHandle } from './transport';
+import type { Attached, ConnState, PtyHandle, SimHandle, Transport } from './transport';
 import type { SimMsg } from './sim/sim-wire';
 import { mockSim } from './sim/mock-sim';
 import type { VoiceEvent } from './voice';
@@ -2094,4 +2094,42 @@ export function mockServerStatus(which: string | null): ServerStatus | null {
     showLog: () => {},
     quit: () => {},
   };
+}
+
+const MOCK_TERMINAL = `$ npm test
+
+ RUN  v4 ui
+ ✓ src/app/sync/backoff.spec.ts (14 tests)
+ ✓ src/app/sync/queue.spec.ts (31 tests)
+
+ Test Files  2 passed (2)
+      Tests  45 passed (45)
+
+$ `;
+
+/** What Overview and the phone alerts ask each machine for themselves. */
+export class MockTransport implements Transport {
+  readonly state$ = of<ConnState>('connected');
+  readonly resync$ = NEVER;
+
+  async call<T>(method: string): Promise<T> {
+    const answers: Record<string, unknown> = {
+      last_actions: [
+        { agentId: 'c1', action: 'Edit session.rs' },
+        { agentId: 'a13', action: 'Bash cargo test -p sync backoff' },
+      ],
+      terminal_text: MOCK_TERMINAL,
+    };
+    if (!(method in answers)) throw { code: 'not_found', message: `no such method: ${method}` };
+    return answers[method] as T;
+  }
+  async on(): Promise<() => void> {
+    return () => {};
+  }
+  openPty(): Promise<PtyHandle> {
+    return Promise.reject('no terminal in the mock');
+  }
+  openSim(): SimHandle {
+    throw new Error('no simulator in the mock');
+  }
 }

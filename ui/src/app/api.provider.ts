@@ -33,6 +33,7 @@ async function serverConnection(): Promise<ServerAddress | null> {
 
 /** This machine's runtime: the app's own, or the server hmux QA is a client of. */
 export function createLocalTransport(win: Window): Transport {
+  if (useMockApi(win)) return new mock.MockTransport();
   const app = new TauriTransport();
   if (!('__TAURI_INTERNALS__' in win)) return app;
   return new LocalTransport(
