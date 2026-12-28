@@ -1261,7 +1261,7 @@ impl AcpRuntime {
                 });
                 // Ready with a prompt about to go out (start-up, queue) is not idle.
                 let about_to_run = matches!(state, AcpTabState::Ready)
-                    && (tab.queued.is_some() || (!tab.queue.is_empty() && !tab.hold_queue));
+                    && (tab.queued.is_some() || (tab.next_in_queue().is_some() && !tab.hold_queue));
                 match phase_of(state).or(about_to_run.then_some(Phase::Busy)) {
                     Some(p) => {
                         r.subs.insert(agent_id.to_string(), p);

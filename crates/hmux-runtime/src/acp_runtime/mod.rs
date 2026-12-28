@@ -175,6 +175,9 @@ struct Tab {
     /// Messages typed mid-turn, oldest first; the next goes out when a turn
     /// ends. Kept across stop, crash and restart.
     queue: VecDeque<AcpQueued>,
+    /// Queued messages (ids) recovered from a host's log: what became of them is not
+    /// certain, so they only go when the owner sends them (see [`Tab::next_in_queue`]).
+    held: HashSet<u64>,
     next_queued_id: u64,
     /// The user stopped the turn: leave the queue waiting when it ends.
     hold_queue: bool,
@@ -260,6 +263,18 @@ struct Tab {
 impl Tab {
     fn state(&self) -> AcpTabState {
         self.state.clone().unwrap_or(AcpTabState::NotStarted)
+    }
+
+    /// Where the message the queue sends next stands: the oldest not held.
+    fn next_in_queue(&self) -> Option<usize> {
+        self.queue.iter().position(|q| !self.held.contains(&q.id))
+    }
+
+    /// Put a message recovered from the host's log in the queue, for the owner to send.
+    fn hold(&mut self, mut q: AcpQueued) {
+        q.sent = false;
+        self.held.insert(q.id);
+        self.queue.push_back(q);
     }
 }
 
