@@ -186,6 +186,14 @@ pub fn set_server_count(app: &AppHandle, count: usize) {
     refresh_counts_detached(app);
 }
 
+/// The count shown last; none before the first.
+static SHOWN_COUNT: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
+
+/// The log line for `count`, when it is not what `shown` holds.
+fn badge_line(shown: &mut Option<usize>, count: usize) -> Option<String> {
+    (shown.replace(count) != Some(count)).then(|| format!("badge {count}"))
+}
+
 /// Recompute the needs-you count and push it to the tray title and dock badge.
 pub fn refresh_counts(app: &AppHandle) {
     let count = match app.try_state::<AppState>() {
@@ -198,6 +206,9 @@ pub fn refresh_counts(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.set_badge_count((count > 0).then_some(count as i64));
+    }
+    if let Some(line) = badge_line(&mut lock(&SHOWN_COUNT), count) {
+        eventlog::log(line);
     }
 }
 
@@ -248,6 +259,17 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_badge_is_logged_only_when_it_changes() {
+        let mut shown = None;
+        let mut line = |count| badge_line(&mut shown, count);
+        assert_eq!(line(0).as_deref(), Some("badge 0"));
+        assert_eq!(line(0), None);
+        assert_eq!(line(1).as_deref(), Some("badge 1"));
+        assert_eq!(line(1), None);
+        assert_eq!(line(0).as_deref(), Some("badge 0"));
+    }
+
     #[test]
     fn coalesced_refresh_always_ends_on_the_latest_state() {
         use std::sync::atomic::{AtomicUsize, Ordering};

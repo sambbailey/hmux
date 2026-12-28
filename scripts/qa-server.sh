@@ -156,7 +156,8 @@ our_copy() {
 }
 
 # When a pid started, as "Sun Dec 27 17:51:00 2026".
-started_at() { LC_ALL=C ps -o lstart= -p "$1" | awk '{ $1 = $1; print }'; }
+# Empty when the process has ended.
+started_at() { LC_ALL=C ps -o lstart= -p "$1" | awk '{ $1 = $1; print }' || true; }
 
 epoch() { LC_ALL=C date -j -f '%a %b %d %T %Y' "$1" +%s; }
 
@@ -166,11 +167,14 @@ tmux_age() {
   local server="$1" tmux="$2"
   if [ -z "$server" ]; then
     echo "  no running server to compare with"
+  elif [ -z "$tmux" ]; then
+    echo "  tmux ended while it was being read: run status again"
   elif [ "$(epoch "$tmux")" -ge "$(epoch "$server")" ]; then
     echo "  LATER than the server: the server started it"
   else
     echo "  EARLIER than the server: this server did not start it. Right after a"
-    echo "  server restart (check 3); in checks 1 and 2 the run does not count."
+    echo "  server restart (check 3, extra checks e and g) or an update; in checks 1"
+    echo "  and 2 the run does not count."
   fi
 }
 
@@ -300,10 +304,12 @@ cmd_close_tabs() {
     echo "closing $name"
     tmux -L "$TMUX_SOCK" kill-session -t "=$name" || die "could not close $name"
   done <<<"$sessions"
-  sessions="$(tmux -L "$TMUX_SOCK" list-sessions -F '#{session_name}')" ||
-    die "cannot list the sessions on socket $TMUX_SOCK"
+  # tmux may end with its last session.
+  sessions="$(tmux -L "$TMUX_SOCK" list-sessions -F '#{session_name}' 2>/dev/null)" ||
+    [ -z "$(tmux_pid)" ] || die "cannot list the sessions on socket $TMUX_SOCK"
   [ -z "$sessions" ] || die "sessions are still there: $(tr '\n' ' ' <<<"$sessions")"
-  tmux -L "$TMUX_SOCK" set-option -s exit-empty on
+  tmux -L "$TMUX_SOCK" set-option -s exit-empty on 2>/dev/null ||
+    [ -z "$(tmux_pid)" ] || die "cannot end the tmux server on socket $TMUX_SOCK"
   for i in $(seq 1 25); do
     [ -n "$(tmux_pid)" ] || break
     sleep 0.2

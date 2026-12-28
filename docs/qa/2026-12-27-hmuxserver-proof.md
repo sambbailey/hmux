@@ -50,7 +50,8 @@ normal hmux and hmux Dev are not touched.
    server.
 4. `scripts/qa-server.sh status`. Under `tmux` it must say `no server`.
 
-In later `status` outputs, tmux must be **LATER than the server**.
+In later `status` outputs, tmux must be **LATER than the server**, except after
+a server restart or an update (check 3, extra checks e and g).
 
 In hmux QA, **+** in the title bar makes a new tab: **Terminal** is a shell
 agent, **Claude** is a Claude agent.
@@ -159,7 +160,7 @@ Passes when: you say it feels the same.
    ```bash
    D=~/Library/Application\ Support/hmux-qa
    grep "→ needs_you" "$D/events.log" | tail -5
-   grep "banner posted" "$D/app.log" | tail -5
+   grep -E "banner posted|badge" "$D/app.log" | tail -10
    ```
 
 Passes when: the banner and the Dock badge show within 5 s of the ask.
