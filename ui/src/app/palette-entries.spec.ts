@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { AgentDto, WorkspaceDto } from './api.service';
+import { AgentDto, SimDeviceDto, WorkspaceDto } from './api.service';
 import { paletteEntries, PaletteActions, PaletteState } from './palette-entries';
 
 const agent = (id: string): AgentDto => ({ id, name: id, status: 'idle' }) as AgentDto;
@@ -22,6 +22,7 @@ function actions() {
     runCommand: vi.fn<PaletteActions['runCommand']>(),
     editCommands: vi.fn<PaletteActions['editCommands']>(),
     addCommand: vi.fn<PaletteActions['addCommand']>(),
+    openSimulator: vi.fn<PaletteActions['openSimulator']>(),
   };
 }
 
@@ -40,6 +41,25 @@ const state = (over: Partial<PaletteState> = {}): PaletteState => ({
 });
 
 describe('paletteEntries', () => {
+  it('open_simulator_then_the_devices_running_ones_first', () => {
+    const device = (udid: string, state: SimDeviceDto['state'], tablet = false) => ({ udid, name: `Phone ${udid}`, os: 'iOS 26.5', tablet, state, touch: null, bootError: null }) as SimDeviceDto;
+    const run = actions();
+    const rows = paletteEntries(state({ simulators: [device('A', 'off'), device('B', 'on', true), device('C', 'off')] }), run).filter((e) => e.id.startsWith('sim'));
+    expect(rows.map((e) => [e.label, e.detail, e.hint, e.icon])).toEqual([
+      ['Open simulator', undefined, undefined, 'phone'],
+      ['Open Phone B', 'Simulator · iOS 26.5', 'Running', 'tablet'],
+      ['Open Phone A', 'Simulator · iOS 26.5', undefined, 'phone'],
+      ['Open Phone C', 'Simulator · iOS 26.5', undefined, 'phone'],
+    ]);
+    rows[0].run();
+    rows[1].run();
+    expect(run.openSimulator.mock.calls).toEqual([[], ['B']]);
+  });
+
+  it('no_simulator_rows_where_there_are_none', () => {
+    for (const s of [state(), state({ simulators: null }), state({ current: null, simulators: [] })]) expect(paletteEntries(s, actions()).some((e) => e.id.startsWith('sim'))).toBe(false);
+  });
+
   it('leaves_out_ticket_planning_chats', () => {
     const planner = { ...agent('plan1'), planOf: 'T-9' } as AgentDto;
     const ids = paletteEntries(state({ current: ws('proj', [agent('p1'), planner]), workspaces: [ws('proj', [agent('p1'), planner])] }), actions()).map((e) => e.id);

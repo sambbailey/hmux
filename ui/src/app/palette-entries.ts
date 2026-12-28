@@ -1,4 +1,4 @@
-import { AgentDto, CommandsDto, NewAgentKind, WorkspaceDto } from './api.service';
+import { AgentDto, CommandsDto, NewAgentKind, SimDeviceDto, WorkspaceDto } from './api.service';
 import { PaletteEntry } from './command-palette.component';
 import { tildePath } from './paths';
 import { initials, isBusy, isRunning, tileColour } from './rail';
@@ -27,6 +27,8 @@ export interface PaletteState {
   sideTabs?: boolean;
   /** The current project's saved commands, once fetched. */
   commands: CommandsDto | null;
+  /** This Mac's simulators; none where they cannot be opened. */
+  simulators?: SimDeviceDto[] | null;
 }
 
 /** What a palette row does when run. */
@@ -46,6 +48,8 @@ export interface PaletteActions {
   runCommand(name: string): void;
   editCommands(): void;
   addCommand(): void;
+  /** No `udid`: the one this workspace opens first. */
+  openSimulator(udid?: string): void;
 }
 
 /** Active tabs, most urgent first: needs you, then just finished, then running. */
@@ -105,12 +109,30 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
         ...(s.commands?.errors ?? []).map((e, i) => ({ id: `cmderr:${i}`, group: 'Commands' as const, label: e, run: () => {} })),
       ]
     : [];
+  const simulators: PaletteEntry[] =
+    cur && s.simulators
+      ? [
+          { id: 'sim', group: 'Actions', label: 'Open simulator', icon: 'phone', run: () => run.openSimulator() },
+          ...[...s.simulators]
+            .sort((a, b) => Number(b.state === 'on') - Number(a.state === 'on'))
+            .map((d) => ({
+              id: `sim:${d.udid}`,
+              group: 'Actions' as const,
+              label: `Open ${d.name}`,
+              detail: `Simulator · ${d.os}`,
+              hint: d.state === 'on' ? 'Running' : undefined,
+              icon: d.tablet ? ('tablet' as const) : ('phone' as const),
+              run: () => run.openSimulator(d.udid),
+            })),
+        ]
+      : [];
   const actions: PaletteEntry[] = [
     { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '⌘T', run: () => run.newAgent('acp') },
     { id: 'new:codex', group: 'Actions', label: 'New Codex tab', icon: 'plus', hint: '⌥⌘C', run: () => run.newAgent('codex') },
     { id: 'new:grok', group: 'Actions', label: 'New Grok Build tab', icon: 'plus', hint: '⌥⌘G', run: () => run.newAgent('grok') },
     { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌥⌘T', run: () => run.newAgent('claude') },
     { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => run.newAgent('shell') },
+    ...simulators,
     { id: 'add', group: 'Actions', label: 'Add workspace…', icon: 'folder', run: () => run.addWorkspace() },
     ...s.pickers,
     // The file is opened on this machine: not for a remote project.

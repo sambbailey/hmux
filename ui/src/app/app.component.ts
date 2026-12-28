@@ -23,7 +23,7 @@ import { PaneClipboard } from './clipboard';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
-import { AcpSubagentDto, AgentDto, AgentLimitsDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SimTabDto, SubagentDto, SettingsDto, StateDto, TabDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto, isSim } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentLimitsDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SimTab, SimTabDto, SubagentDto, SettingsDto, StateDto, TabDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto, isSim } from './api.service';
 import { MachineMeterComponent } from './machine-meter.component';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
@@ -434,6 +434,7 @@ export class AppComponent implements OnInit, OnDestroy {
     runCommand: (name) => void this.runCommand(name),
     editCommands: () => void this.editCommands(),
     addCommand: () => this.addCommand(),
+    openSimulator: (udid) => void this.openSimulator(udid),
   };
   /** The current project's saved commands, fetched each time ⌘K opens. */
   private readonly paletteCommands = signal<CommandsDto | null>(null);
@@ -461,6 +462,7 @@ export class AppComponent implements OnInit, OnDestroy {
         git: this.gitAvailable(),
         sideTabs: this.sideTabs(),
         commands: this.paletteCommands(),
+        simulators: this.sims.available() ? this.sims.devices() : null,
       },
       this.paletteActions,
     ),
@@ -1876,6 +1878,24 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     this.addAndSelect(ws.id, agent);
+  }
+
+  /** Open a simulator beside the focused tab, or show the tab it has. No `udid`: the one this workspace opens first. */
+  async openSimulator(udid?: string): Promise<void> {
+    const ws = this.workspace();
+    if (!ws) return;
+    let tab: SimTab;
+    try {
+      tab = await this.api.openSimulator(ws.id, { udid, besideId: this.selectedId() ?? undefined });
+    } catch (e) {
+      this.error.set(`Could not open simulator: ${errText(e)}`);
+      return;
+    }
+    this.error.set(null);
+    if (this.workspace()?.id !== ws.id) return;
+    this.focusAgent(tab.id);
+    // Its tab comes with the state, which then selects it.
+    if (this.pendingFocus === tab.id) await this.refetch();
   }
 
   /**

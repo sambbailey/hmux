@@ -653,12 +653,12 @@
           @if (sideTabs()) {
             @let groups = sideGroups(w.agents);
             @if (!sideRail()) {
-              <div class="side-head"><span>Agents</span><hmx-new-agent-menu floating (pick)="newAgent($event)" /></div>
+              <div class="side-head"><span>Agents</span><hmx-new-agent-menu floating [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" /></div>
             }
             <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.agents }" />
             <ng-container *ngTemplateOutlet="ticketTabsTpl" />
             @if (sideRail()) {
-              <hmx-new-agent-menu floating (pick)="newAgent($event)" />
+              <hmx-new-agent-menu floating [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" />
             }
             @if (groups.terminals.length) {
               <div class="side-terms" role="group" aria-label="Terminals">
@@ -717,7 +717,7 @@
         </div>
       }
       @if (!sideTabs()) {
-        <hmx-new-agent-menu (pick)="newAgent($event)" />
+        <hmx-new-agent-menu [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" />
       }
   }
 </ng-template>

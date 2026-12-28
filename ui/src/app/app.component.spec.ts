@@ -6772,6 +6772,82 @@ describe('simulator tabs', () => {
     f.destroy();
   });
 
+  const opened = (id: string, udid: string) => {
+    const s = withSim();
+    s.workspaces[0].sims!.push({ id, udid, name: 'iPhone SE' });
+    return s;
+  };
+
+  it('opening_one_asks_for_it_beside_the_focused_tab_and_selects_it', async () => {
+    let state = withSim();
+    const openSimulator = vi.fn(async () => ((state = opened('sim-2', 'U2')), { id: 'sim-2', udid: 'U2', name: 'iPhone SE' }));
+    const { f, el } = await start({ over: { openSimulator, getState: async () => state } });
+    f.componentInstance.pickAgent('a2');
+    f.componentInstance.boardOpen.set(true);
+    await settle(f);
+    await f.componentInstance.openSimulator('U2');
+    await settle(f);
+    expect(openSimulator).toHaveBeenCalledWith('w1', { udid: 'U2', besideId: 'a2' });
+    expect(f.componentInstance.selectedId()).toBe('sim-2');
+    expect(f.componentInstance.boardOpen()).toBe(false);
+    // On its own here: the split was full.
+    expect(el.querySelector('hmx-group-view')).toBeNull();
+    expect(el.querySelector('hmx-sim-pane')).toBeTruthy();
+    f.destroy();
+  });
+
+  it('opening_one_that_has_a_tab_selects_that', async () => {
+    const { f } = await start({ over: { openSimulator: vi.fn(async () => ({ id: 'sim-1', udid: 'U1', name: 'iPhone 17' })) } });
+    await f.componentInstance.openSimulator('U1');
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('sim-1');
+    f.destroy();
+  });
+
+  it('one_that_cannot_open_says_why', async () => {
+    const { f } = await start({ over: { openSimulator: vi.fn(async () => Promise.reject('no such simulator')) } });
+    await f.componentInstance.openSimulator();
+    expect(f.componentInstance.error()).toBe('Could not open simulator: no such simulator');
+    expect(f.componentInstance.selectedId()).toBe('a1');
+    f.destroy();
+  });
+
+  it('one_opened_in_a_workspace_since_left_does_not_pull_you_back', async () => {
+    let answer!: (t: unknown) => void;
+    const s = withSim();
+    s.workspaces.push({ id: 'w2', name: 'Other', path: '/y', agents: [{ id: 'b1', name: 'b', status: 'idle' }], groups: [] });
+    const { f } = await start({ over: { getState: async () => s, openSimulator: vi.fn(() => new Promise((r) => (answer = r))) } });
+    const asked = f.componentInstance.openSimulator('U1');
+    f.componentInstance.pickWorkspace('w2');
+    answer({ id: 'sim-1', udid: 'U1', name: 'iPhone 17' });
+    await asked;
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('b1');
+    f.destroy();
+  });
+
+  it('the_plus_menus_and_command_k_offer_it_only_where_there_are_simulators', async () => {
+    const openSimulator = vi.fn(async () => ({ id: 'sim-1', udid: 'U1', name: 'iPhone 17' }));
+    const { h, f, el } = await start({ over: { openSimulator } });
+    const rows = async () => {
+      el.querySelector<HTMLElement>('hmx-new-agent-menu button.new')!.click();
+      await settle(f);
+      return Array.from(el.querySelectorAll<HTMLElement>('hmx-new-agent-menu .row'));
+    };
+    const inPalette = () => f.componentInstance.paletteItems().some((e) => e.id.startsWith('sim'));
+    const last = (await rows()).at(-1)!;
+    expect(last.textContent).toContain('Simulator');
+    expect(inPalette()).toBe(true);
+    last.click();
+    await settle(f);
+    expect(openSimulator).toHaveBeenCalledWith('w1', { udid: undefined, besideId: 'a1' });
+    h['sims']({ available: false, reason: 'Xcode is not installed', devices: [] });
+    await settle(f);
+    expect((await rows()).at(-1)!.textContent).toContain('Terminal');
+    expect(inPalette()).toBe(false);
+    f.destroy();
+  });
+
   it('dropping_it_on_an_agent_saves_a_split', async () => {
     const { h, f } = await start();
     TestBed.inject(TabDrag).onDrop('sim-1', { kind: 'cell', agentId: 'a1', zone: 'right' });

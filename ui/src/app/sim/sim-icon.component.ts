@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, booleanAttribute, input } from '@angular/core';
 
 /** A simulator's icon: a phone, or a tablet. Mock: `docs/design/simulator-pane-mock.html`. */
 @Component({
@@ -20,5 +20,5 @@ import { ChangeDetectionStrategy, Component, input } from '@angular/core';
   `,
 })
 export class SimIconComponent {
-  readonly tablet = input(false);
+  readonly tablet = input(false, { transform: booleanAttribute });
 }
