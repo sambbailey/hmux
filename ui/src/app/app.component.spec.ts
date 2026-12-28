@@ -41,6 +41,10 @@ class StubPane {
   theme = input('dark');
   voice = input(false);
   focus = vi.fn();
+  findState = signal({ index: -1, total: 0 });
+  find = vi.fn();
+  findStep = vi.fn();
+  findClear = vi.fn();
 }
 
 @Component({ selector: 'hmx-board', template: '' })
@@ -1553,6 +1557,29 @@ describe('AppComponent', () => {
       await settle(f);
       const stub = f.debugElement.query((d) => d.name === 'hmx-board').componentInstance as StubBoard;
       expect(stub.agentSince()).toEqual({ a1: 1_000 });
+    });
+
+    it('cmd_f_finds_in_the_pane_but_not_under_the_board', async () => {
+      setup(twoAgents);
+      const f = await render();
+      const bar = () => (f.nativeElement as HTMLElement).querySelector('hmx-find-bar');
+      press({ code: 'KeyB', metaKey: true });
+      await settle(f);
+      expect(press({ code: 'KeyF', metaKey: true }).defaultPrevented).toBe(false);
+      await settle(f);
+      expect(bar()).toBeNull();
+      press({ code: 'KeyB', metaKey: true });
+      await settle(f);
+      expect(press({ code: 'KeyF', metaKey: true }).defaultPrevented).toBe(true);
+      await settle(f);
+      expect(bar()).toBeTruthy();
+      // The field leaves tab shortcuts to the app.
+      document.body.appendChild(f.nativeElement);
+      bar()!.querySelector('input')!.focus();
+      press({ code: 'Digit2', metaKey: true });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      expect(bar()).toBeNull();
     });
 
     it('cmd_b_toggles_and_escape_closes', async () => {

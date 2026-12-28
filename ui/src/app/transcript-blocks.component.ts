@@ -1,9 +1,11 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterRenderEffect, computed, inject, input, output, signal } from '@angular/core';
 import { CallView, GroupItem, Item, groupSummary } from './transcript-view';
 import { DiffRow, lineDiff } from './diff';
 import { BgTaskDto, HmuxApi } from './api.service';
 import { BgTaskRowComponent } from './bg-task-row.component';
 import { SAFE_HREF, renderMarkdown } from './markdown';
+import { FindState, stepped } from './find';
+import { MatchPainter, TextMatch, findInSegments, relocate, segments } from './transcript-find';
 
 /** Characters of a result shown before "show more" (the backend keeps at most 2000). */
 const PREVIEW = 600;
@@ -23,25 +25,25 @@ const PROMPT_LINES = 6;
         <div class="hidden-note">{{ hiddenCount() }} earlier blocks hidden</div>
       }
       @if (it.type === 'prompt') {
-        <div class="prompt" [class.open]="promptOpen()">
-          <div class="prompt-text">{{ it.text }}</div>
+        <div class="prompt" [class.open]="isPromptOpen($index)">
+          <div class="prompt-text" [attr.data-f]="'i' + $index">{{ it.text }}</div>
           @if (longPrompt(it.text)) {
-            <button type="button" class="expand-prompt" (click)="promptOpen.set(!promptOpen())">{{ promptOpen() ? 'collapse' : 'expand' }}</button>
+            <button type="button" class="expand-prompt" (click)="toggle(promptOpen, $index)">{{ isPromptOpen($index) ? 'collapse' : 'expand' }}</button>
           }
         </div>
       } @else if (it.type === 'text') {
-        <div class="text-block md" [innerHTML]="md(it.text)"></div>
+        <div class="text-block md" [attr.data-f]="'i' + $index" [innerHTML]="md(it.text)"></div>
       } @else if (it.type === 'thinking') {
-        <details class="thinking">
+        <details class="thinking" [open]="isThinkingOpen($index)">
           <summary>Thinking</summary>
-          <div class="thinking-text md" [innerHTML]="md(it.text)"></div>
+          <div class="thinking-text md" [attr.data-f]="'i' + $index" [innerHTML]="md(it.text)"></div>
         </details>
       } @else if (it.type === 'bg_end') {
         @if (bgById().get(it.taskId); as t) {
           <hmx-bg-task-row [task]="t" mode="end" [now]="now()" (opened)="bgOpen.emit(t.id)" />
         }
       } @else if (it.type === 'orphan_result') {
-        <div class="call-result" [class.err]="it.isError">⎿ {{ it.summary }}</div>
+        <div class="call-result" [class.err]="it.isError">⎿ <span [attr.data-f]="'i' + $index">{{ it.summary }}</span></div>
       } @else if (it.type === 'group') {
         <div class="group">
           <button type="button" class="group-head" [attr.aria-expanded]="isOpen(it)" (click)="toggleGroup(it)">
@@ -49,14 +51,14 @@ const PROMPT_LINES = 6;
           </button>
           @if (isOpen(it)) {
             @for (c of it.calls; track c.id) {
-              <button type="button" class="call" [attr.aria-expanded]="callOpen().has(c.id)" (click)="toggleCall(c.id)"><span class="dot" [class.run]="!c.result && running()">●</span> <span class="name">{{ c.name }}</span><span class="arg">({{ c.arg }})</span></button>
+              <button type="button" class="call" [attr.aria-expanded]="isCallOpen(c.id)" (click)="toggleCall(c.id)"><span class="dot" [class.run]="!c.result && running()">●</span> <span [attr.data-f]="c.id + ':call'"><span class="name">{{ c.name }}</span><span class="arg">({{ c.arg }})</span></span></button>
               @if (c.diff) {
                 <div class="diff" role="table" [attr.aria-label]="'Changes to ' + c.diff.path">
                   @for (r of diffRows(c); track $index) {
                     @if (r.kind === 'gap') {
                       <div class="d-gap" aria-hidden="true">⋯</div>
                     } @else {
-                      <div class="d-row" role="row" [attr.data-kind]="r.kind"><span class="d-no">{{ r.no }}</span><span class="d-sign" aria-hidden="true">{{ r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ' ' }}</span><span class="d-text">{{ r.text }}</span></div>
+                      <div class="d-row" role="row" [attr.data-kind]="r.kind"><span class="d-no">{{ r.no }}</span><span class="d-sign" aria-hidden="true">{{ r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ' ' }}</span><span class="d-text" [attr.data-f]="c.id + ':d' + $index">{{ r.text }}</span></div>
                     }
                   }
                 </div>
@@ -64,11 +66,11 @@ const PROMPT_LINES = 6;
               @if (bgByCall().get(c.id); as t) {
                 <hmx-bg-task-row [task]="t" [now]="now()" (opened)="bgOpen.emit(t.id)" (stopped)="bgStop.emit(t.id)" />
               } @else {
-                <div class="call-result" [class.err]="c.result?.isError">⎿ {{ c.result ? resultLine(c) : running() ? 'running…' : 'no result' }}</div>
+                <div class="call-result" [class.err]="c.result?.isError">⎿ <span [attr.data-f]="c.id + ':line'">{{ c.result ? resultLine(c) : running() ? 'running…' : 'no result' }}</span></div>
               }
-              @if (callOpen().has(c.id) && c.result; as r) {
-                <pre class="call-text">{{ shown(c) }}</pre>
-                @if (r.text.length > PREVIEW && !moreOpen().has(c.id)) {
+              @if (isCallOpen(c.id) && c.result; as r) {
+                <pre class="call-text" [attr.data-f]="c.id + ':text'">{{ shown(c) }}</pre>
+                @if (r.text.length > PREVIEW && !isMoreOpen(c.id)) {
                   <button type="button" class="show-more" (click)="toggle(moreOpen, c.id); $event.stopPropagation()">show more</button>
                 }
               }
@@ -138,7 +140,9 @@ export class TranscriptBlocksComponent {
 
   private readonly api = inject(HmuxApi);
   protected readonly PREVIEW = PREVIEW;
-  protected readonly promptOpen = signal(false);
+  /** Items (by index) the user, or a find that ended there, opened. */
+  protected readonly promptOpen = signal<ReadonlySet<number>>(new Set());
+  protected readonly thinkingOpen = signal<ReadonlySet<number>>(new Set());
   protected readonly openGroups = signal<ReadonlySet<string>>(new Set());
   protected readonly callOpen = signal<ReadonlySet<string>>(new Set());
   protected readonly moreOpen = signal<ReadonlySet<string>>(new Set());
@@ -156,7 +160,10 @@ export class TranscriptBlocksComponent {
    * opens on click.
    */
   protected isOpen(g: GroupItem): boolean {
-    if (g.active && this.running()) return true;
+    if ((g.active && this.running()) || this.shownBy()?.at.group === g.calls[0].id) return true;
+    return this.openByUser(g);
+  }
+  private openByUser(g: GroupItem): boolean {
     const toggled = this.openGroups().has(g.calls[0].id);
     return g.calls.some((c) => c.diff) ? !toggled : toggled;
   }
@@ -212,11 +219,126 @@ export class TranscriptBlocksComponent {
   }
   protected shown(c: CallView): string {
     const t = c.result?.text ?? '';
-    return this.moreOpen().has(c.id) ? t : t.slice(0, PREVIEW);
+    return this.isMoreOpen(c.id) ? t : t.slice(0, PREVIEW);
   }
-  protected toggle(s: { (): ReadonlySet<string>; set(v: ReadonlySet<string>): void }, key: string): void {
+  protected toggle<K>(s: { (): ReadonlySet<K>; set(v: ReadonlySet<K>): void }, key: K): void {
     const next = new Set(s());
     if (!next.delete(key)) next.add(key);
     s.set(next);
+  }
+
+  // --- Find (⌘F) ---
+
+  private readonly query = signal('');
+  private readonly painter = new MatchPainter();
+  private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
+  /** The match find is on, as it was when it got there. */
+  private readonly currentMatch = signal<TextMatch | null>(null);
+  /** Its place before the conversation last changed. */
+  private lastState: FindState = { index: -1, total: 0 };
+  private readonly plainCache = new Map<string, string>();
+  private readonly matches = computed(() =>
+    this.query()
+      ? findInSegments(segments(this.items(), { plain: (t) => this.plain(t), diffRows: (c) => this.diffRows(c), resultLine: (c) => this.resultLine(c) }), this.query())
+      : [],
+  );
+  readonly findState = computed<FindState>(() => {
+    const all = this.matches();
+    return (this.lastState = { index: relocate(all, this.currentMatch(), this.lastState), total: all.length });
+  });
+  /** What the current match is in: held open while find is on it. */
+  private readonly foundMatch = computed(() => this.matches()[this.findState().index] ?? null);
+  private readonly shownBy = computed(() => this.foundMatch()?.seg ?? null);
+  /** Set by a find or a step: bring the match into view once it is drawn. */
+  private readonly jump = signal(0);
+  private jumped = 0;
+
+  constructor() {
+    afterRenderEffect(() => {
+      const index = this.findState().index;
+      const matches = this.matches();
+      // Anything opened or closed draws other text.
+      this.openGroups();
+      this.callOpen();
+      this.moreOpen();
+      this.promptOpen();
+      this.running();
+      const jump = this.jump();
+      const range = this.painter.paint(this.el.nativeElement, matches, index);
+      if (jump === this.jumped) return;
+      this.jumped = jump;
+      this.bringIntoView(range);
+    });
+    inject(DestroyRef).onDestroy(() => this.painter.clear());
+  }
+
+  find(query: string): void {
+    this.currentMatch.set(null);
+    this.query.set(query);
+    this.goTo(this.matches().length - 1);
+  }
+
+  findStep(dir: 1 | -1): void {
+    this.goTo(stepped(this.findState(), dir));
+  }
+
+  /** Find closed: the block it ended in stays open, everything else folds as it was. */
+  findClear(): void {
+    const m = this.foundMatch();
+    if (m) {
+      const it = this.items()[m.seg.at.item];
+      const { item, group, call } = m.seg.at;
+      const add = <K>(s: { (): ReadonlySet<K>; set(v: ReadonlySet<K>): void }, key: K) => s.set(new Set(s()).add(key));
+      if (it.type === 'prompt' && this.longPrompt(it.text)) add(this.promptOpen, item);
+      if (it.type === 'thinking') add(this.thinkingOpen, item);
+      if (it.type === 'group' && group && !this.openByUser(it)) this.toggle(this.openGroups, group);
+      if (call) add(this.callOpen, call);
+      if (call && m.end > PREVIEW) add(this.moreOpen, call);
+    }
+    this.query.set('');
+    this.currentMatch.set(null);
+  }
+
+  private goTo(index: number): void {
+    this.currentMatch.set(this.matches()[index] ?? null);
+    this.jump.update((n) => n + 1);
+  }
+
+  protected isPromptOpen(i: number): boolean {
+    return this.promptOpen().has(i) || this.shownBy()?.at.item === i;
+  }
+  protected isThinkingOpen(i: number): boolean {
+    return this.thinkingOpen().has(i) || this.shownBy()?.at.item === i;
+  }
+  protected isCallOpen(id: string): boolean {
+    return this.callOpen().has(id) || this.shownBy()?.at.call === id;
+  }
+  protected isMoreOpen(id: string): boolean {
+    return this.moreOpen().has(id) || (this.shownBy()?.at.call === id && this.foundMatch()!.end > PREVIEW);
+  }
+
+  private plain(markdown: string): string {
+    let text = this.plainCache.get(markdown);
+    if (text === undefined) {
+      const t = document.createElement('template');
+      t.innerHTML = this.md(markdown);
+      text = t.content.textContent ?? '';
+      if (this.plainCache.size > 2000) this.plainCache.clear();
+      this.plainCache.set(markdown, text);
+    }
+    return text;
+  }
+
+  /** Scroll the match to the middle, unless it can be seen already. */
+  private bringIntoView(range: Range | null): void {
+    const from = range?.startContainer.parentElement;
+    if (!range || !from) return;
+    // A diff scrolls inside the conversation: every scroller on the way up.
+    for (let box = from.parentElement; box; box = box.parentElement) {
+      if (box.scrollHeight <= box.clientHeight || !/auto|scroll/.test(getComputedStyle(box).overflowY)) continue;
+      const m = range.getBoundingClientRect();
+      const b = box.getBoundingClientRect();
+      if (m.top < b.top || m.bottom > b.bottom) box.scrollTop += m.top - b.top - b.height / 2;
+    }
   }
 }

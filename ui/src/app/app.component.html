@@ -207,7 +207,7 @@
     @if (error(); as e) {
       <div class="error">{{ e }}</div>
     }
-    <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() || fullViewOpen() || ticketTabOpen() !== null || paneDiffShown() || paneCommitShown() ? '' : null">
+    <div data-under style="display: contents" [attr.inert]="paneCovered() ? '' : null">
       @if (activeGroup(); as g) {
         @for (gk of [g.id]; track gk) {
           <hmx-group-view

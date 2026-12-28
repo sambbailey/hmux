@@ -41,6 +41,7 @@ import { buildView } from './transcript-view';
 import { BgTasks, bgEnds } from './bg-tasks';
 import { BRIEF_PROMPT } from './handoff';
 import { BRAND_ICONS } from './brand-icons';
+import { Findable, NO_MATCH } from './find';
 import { VoiceService } from './voice.service';
 import { isVoiceHotkey, joinVoiceText, spliceDraft } from './voice';
 
@@ -461,7 +462,7 @@ export class ChatDrafts {
     @media (prefers-reduced-motion: reduce) { .welcome, .permission, .notice { animation: none; } }
   `,
 })
-export class ChatPaneComponent implements OnInit {
+export class ChatPaneComponent implements OnInit, Findable {
   readonly agent = input.required<AgentDto>();
   /** For a subagent tab: the name of the Claude tab that started it. */
   readonly leadName = input<string | null>(null);
@@ -650,6 +651,8 @@ export class ChatPaneComponent implements OnInit {
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
   private readonly field = viewChild<ElementRef<HTMLTextAreaElement>>('field');
   private stick = true;
+  private readonly transcript = viewChild(TranscriptBlocksComponent);
+  readonly findState = computed(() => this.transcript()?.findState() ?? NO_MATCH);
   /** Lowest block index an event asked for while a fetch ran. */
   private pendingFrom: number | null = null;
   private fetching = false;
@@ -702,7 +705,8 @@ export class ChatPaneComponent implements OnInit {
       this.question();
       this.pending();
       const el = this.scroller()?.nativeElement;
-      if (el && this.stick) el.scrollTop = el.scrollHeight;
+      // A match being looked at holds the view still.
+      if (el && this.stick && untracked(this.findState).index < 0) el.scrollTop = el.scrollHeight;
     });
     // A finished name stays while its work is on screen.
     effect((onCleanup) => {
@@ -1124,6 +1128,24 @@ export class ChatPaneComponent implements OnInit {
   /** Scrolling up wins at once, even if a reply chunk renders before the scroll event. */
   protected onWheel(e: WheelEvent): void {
     if (e.deltaY < 0) this.stick = false;
+  }
+
+  find(query: string): void {
+    if (query) this.unpin(); // a subagent's work may cover the chat
+    this.transcript()?.find(query);
+  }
+
+  findStep(dir: 1 | -1): void {
+    this.transcript()?.findStep(dir);
+  }
+
+  findClear(): void {
+    this.transcript()?.findClear();
+    this.onScroll();
+  }
+
+  focus(): void {
+    this.field()?.nativeElement.focus();
   }
 
   private scrollToBottom(): void {

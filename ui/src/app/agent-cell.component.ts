@@ -1,5 +1,5 @@
-import { Component, computed, effect, inject, input, output, untracked, viewChild } from '@angular/core';
-import { AgentDto, SubagentDto } from './api.service';
+import { Component, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { AgentDto, HmuxApi, SubagentDto } from './api.service';
 import { BgTasks } from './bg-tasks';
 import { isVoiceEligible } from './voice';
 import { claudeLike, commandState, limitWaitMs, tabStatusLabel } from './status';
@@ -18,6 +18,9 @@ import { ModelPickerComponent } from './model-picker.component';
 import { EffortPickerComponent } from './effort-picker.component';
 import { CtxMeterComponent } from './ctx-meter.component';
 import type { ResolvedTheme } from './theme';
+import { FindBarComponent } from './find-bar.component';
+import { Findable, NO_MATCH } from './find';
+import { claimPaneFocus, releasePaneFocus } from './pane-focus';
 import { PaneMenuComponent } from './pane-menu.component';
 import { PickerShortcuts } from './picker-shortcuts.service';
 
@@ -40,6 +43,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
     CtxMeterComponent,
     PaneMenuComponent,
     CommandEndComponent,
+    FindBarComponent,
   ],
   host: {
     '[class.focused]': 'focused()',
@@ -47,6 +51,9 @@ import { PickerShortcuts } from './picker-shortcuts.service';
     '(focusin)': 'focusCell.emit()',
   },
   template: `
+    @if (finding()) {
+      <hmx-find-bar #findBar [state]="findState()" (query)="target()?.find($event)" (step)="target()?.findStep($event)" (closed)="closeFind()" (focusin)="watched(true)" (focusout)="watched(false)" />
+    } @else {
     <div class="status-line">
       <span class="st" [attr.data-status]="statusTone()">{{ statusText() }}</span>
       @if (limitResets(); as t) {
@@ -63,6 +70,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
       <ng-content />
       <hmx-pane-menu [agent]="agent()" />
     </div>
+    }
     @if (bgOpen(); as bt) {
       <div class="pane-body sub-body">
         @for (k of [bt.id]; track k) {
@@ -78,7 +86,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
     } @else if (agent().kind === 'acp') {
       <div class="pane-body sub-body">
         @for (k of [agent().id]; track k) {
-          <hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" (login)="login.emit()" />
+          <hmx-chat-pane #chat [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" (login)="login.emit()" />
         }
       </div>
     } @else {
@@ -129,11 +137,30 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 export class AgentCellComponent {
   protected readonly bg = inject(BgTasks);
   private readonly heats = inject(HeatService);
-  private readonly pane = viewChild<{ focus(): void }>('pane');
+  private readonly pane = viewChild<Findable>('pane');
+  private readonly chat = viewChild<Findable>('chat');
+  private readonly findBar = viewChild(FindBarComponent);
+  private readonly api = inject(HmuxApi);
+  private readonly injector = inject(Injector);
+  /** What ⌘F searches: the chat or terminal showing now (not a subagent's or task's panel). */
+  protected readonly target = computed(() => this.chat() ?? this.pane());
+  /** The find bar stands in the status line's place. */
+  readonly finding = signal(false);
+  protected readonly findState = computed(() => this.target()?.findState() ?? NO_MATCH);
+  /** What had the keyboard before find. */
+  private findFrom: Element | null = null;
   private readonly modelPicker = viewChild(ModelPickerComponent);
   private readonly effortPicker = viewChild(EffortPickerComponent);
 
   constructor() {
+    // Another tab, a restarted pane or a panel in this cell: find was about what is gone.
+    effect(() => {
+      this.agent().id;
+      this.paneKey();
+      this.openSub()?.id;
+      this.bgOpen()?.id;
+      untracked(() => this.finding.set(false));
+    });
     // The ⋯ menu's Model / Effort on a Claude Code tab: open this footer's picker (a chat pane opens its own).
     const shortcuts = inject(PickerShortcuts);
     let seen = untracked(shortcuts.request)?.seq ?? 0;
@@ -203,7 +230,35 @@ export class AgentCellComponent {
 
   /** Hand the keyboard back to the terminal (after a picker). A no-op for a chat cell: it has no pane handle, and the composer keeps its own DOM focus. */
   focus(): void {
-    this.pane()?.focus();
+    if (this.finding()) this.findBar()?.focus();
+    else this.pane()?.focus();
+  }
+
+  /** ⌘F: open the find bar, or go back to its field. */
+  openFind(): void {
+    if (!this.target()) return;
+    if (!this.finding()) {
+      this.findFrom = document.activeElement;
+      this.finding.set(true);
+    }
+    afterNextRender(() => this.findBar()?.focus(), { injector: this.injector });
+  }
+
+  protected closeFind(): void {
+    this.target()?.findClear();
+    const from = this.findFrom;
+    this.findFrom = null;
+    // Focus first: removing the focused field would drop it on the page.
+    if (from instanceof HTMLElement && from !== document.body && from.isConnected) from.focus();
+    else this.target()?.focus();
+    this.finding.set(false);
+  }
+
+  /** The keyboard in the find bar still means this pane is being looked at. A chat says so itself. */
+  protected watched(on: boolean): void {
+    if (this.agent().kind === 'acp') return;
+    if (on) claimPaneFocus(this.api, this.agent().id);
+    else releasePaneFocus(this.api, this.agent().id);
   }
 
   /** A model/effort picker closed: make this the focused cell, then give it the keyboard (the terminal only takes focus once active). */

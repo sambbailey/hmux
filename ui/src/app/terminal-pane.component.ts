@@ -29,6 +29,8 @@ import { BoardConfirmStackComponent } from './board/board-confirm-stack.componen
 import { VoiceBarComponent } from './voice-bar.component';
 import { VoiceService } from './voice.service';
 import { isVoiceHotkey } from './voice';
+import { Findable, NO_MATCH } from './find';
+import { TerminalFind } from './terminal-find';
 import { NATIVE_SCROLLBACK, swallowQueries, writeChunked } from './terminal-native';
 
 /** How long "Connecting…" stays after attach when the pane prints nothing. */
@@ -101,7 +103,7 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
     `,
   ],
 })
-export class TerminalPaneComponent implements OnInit, OnDestroy {
+export class TerminalPaneComponent implements OnInit, OnDestroy, Findable {
   readonly agentId = input.required<string>();
   /** From Settings → Terminal; changes apply live (refit + resize). */
   readonly fontSize = input(13);
@@ -138,6 +140,9 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   private keyPasteAt = 0;
   private readonly hostRef = viewChild.required<ElementRef<HTMLElement>>('host');
   private term?: Terminal;
+  /** ⌘F; made on first use. */
+  private readonly finder = signal<TerminalFind | null>(null);
+  readonly findState = computed(() => this.finder()?.state() ?? NO_MATCH);
   private fit?: FitAddon;
   private observer?: ResizeObserver;
   private resizeTimer?: ReturnType<typeof setTimeout>;
@@ -174,7 +179,10 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       const term = this.term;
       if (!term || this.destroyed) return;
       term.options.theme = palette;
-      untracked(() => this.sendColors());
+      untracked(() => {
+        this.sendColors();
+        this.finder()?.repaint();
+      });
     });
     effect(() => {
       const size = this.fontSize();
@@ -205,6 +213,8 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       fontSize: this.fontSize(),
       lineHeight: 1,
       scrollback: NATIVE_SCROLLBACK,
+      // Find marks its matches with decorations.
+      allowProposedApi: true,
       theme: TERMINAL_THEMES[this.theme()],
       // A program that takes the mouse (vim, or tmux on a classic stream) gets
       // the drag; ⌥-drag selects here anyway, copied with ⌘C.
@@ -474,6 +484,20 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     this.term?.focus();
   }
 
+  find(query: string): void {
+    if (!this.term) return;
+    if (!this.finder()) this.finder.set(new TerminalFind(this.term, () => TERMINAL_THEMES[this.theme()], () => !this.native));
+    this.finder()!.find(query);
+  }
+
+  findStep(dir: 1 | -1): void {
+    this.finder()?.step(dir);
+  }
+
+  findClear(): void {
+    this.finder()?.clear();
+  }
+
   /** Clear backend focus only if this pane still owns it. */
   private clearFocus(): void {
     releasePaneFocus(this.api, this.id);
@@ -496,6 +520,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     this.clearFocus();
     // Not attached yet: the attach continuation detaches when it lands.
     if (this.gen !== null) this.api.detachPane(this.id, this.gen).catch(() => {});
+    this.finder()?.dispose();
     this.term?.dispose();
   }
 }

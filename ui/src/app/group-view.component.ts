@@ -142,7 +142,16 @@ export class GroupViewComponent implements OnDestroy {
 
   /** Hand the keyboard to the focused cell's terminal (after a modal closes). */
   focus(): void {
-    this.cells().find((c) => c.agent().id === this.focusedId() || c.agent().id === this.shownChild()?.agent.id)?.focus?.();
+    this.focusedCell()?.focus?.();
+  }
+
+  /** ⌘F in the focused cell. */
+  openFind(): void {
+    this.focusedCell()?.openFind();
+  }
+
+  private focusedCell(): AgentCellComponent | undefined {
+    return this.cells().find((c) => c.agent().id === this.focusedId() || c.agent().id === this.shownChild()?.agent.id);
   }
 
   protected agentOf(id: string): AgentDto | null {

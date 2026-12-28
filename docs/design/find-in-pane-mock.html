@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><title>hmux: find in pane (⌘F)</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;600&family=JetBrains+Mono&display=swap">
+<style>
+/* Tokens from ui/src/styles.css (Dark, Light). */
+:root { --pane-bg:#0a0a0b; --surface:#141417; --pop-bg:#111113; --hairline:#1c1c20; --border:#232328; --field-border:#3a3a40; --text:#ededef; --text-2:#a1a1a8; --text-3:#7c7c85; --hover-strong:#26262b; --selected:#1a1a1e; --row-active:#1f1f24; --shade:#000; --wash:#fff; --st-done:#45c46e; --shadow-pop:0 16px 48px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.4); }
+[data-theme=light] { --pane-bg:#fff; --surface:#fff; --pop-bg:#fff; --hairline:#ececef; --border:#e2e2e6; --field-border:#8e8e96; --text:#1b1b1f; --text-2:#4d4d55; --text-3:#66666e; --hover-strong:#dcdce0; --selected:#ececef; --row-active:#e6e6ea; --shade:rgba(15,15,25,.55); --wash:rgba(0,0,0,.6); --st-done:#177a40; --shadow-pop:0 12px 32px rgba(15,15,25,.16),0 2px 6px rgba(15,15,25,.1); }
+* { box-sizing:border-box; }
+body { margin:0 auto; padding:28px 32px 40px; width:1184px; background:var(--pane-bg); color:var(--text); font:13px/1.45 Geist,sans-serif; }
+header { display:flex; align-items:center; margin-bottom:24px; } h1 { font-size:15px; font-weight:600; margin:0; }
+header button { margin-left:auto; height:30px; padding:0 12px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--text-2); font:12px Geist,sans-serif; }
+section { margin-bottom:36px; } section > p { margin:0 0 10px; color:var(--text-2); font-size:12px; } p b { color:var(--text); font-weight:600; margin-right:6px; }
+.split { display:flex; height:392px; border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+.pane { position:relative; flex:1; min-width:0; display:flex; flex-direction:column; } .pane + .pane { border-left:1px solid var(--border); }
+.veil::after { content:''; position:absolute; inset:0; background:color-mix(in srgb,var(--shade) 45%,transparent); }
+.status { flex:none; display:flex; align-items:center; gap:8px; height:34px; padding:0 24px; color:var(--text-3); font-size:12px; }
+.status .path { margin-left:auto; font:11.5px "Geist Mono",monospace; }
+.body { flex:1; min-height:0; overflow:hidden; padding:4px 24px; font:12.5px/1.55 "Geist Mono",monospace; color:var(--text); }
+.term { font:13px/1.32 "JetBrains Mono",monospace; white-space:pre; color:var(--text-2); }
+.prompt { background:color-mix(in srgb,var(--wash) 5%,transparent); border-radius:6px; padding:8px 12px; margin-bottom:10px; } .say { padding:4px 12px 8px; }
+.tool { color:var(--text-3); padding:3px 0; } .call { padding-left:14px; color:var(--text); } .res { padding-left:28px; color:var(--text-3); }
+/* Match: a quiet wash. Current match: inverted, the strongest neutral. */
+mark { border-radius:2px; color:inherit; background:color-mix(in srgb,var(--wash) 20%,transparent); } mark.on { background:var(--text); color:var(--pane-bg); }
+.mono { font:11.5px "Geist Mono",monospace; color:var(--text-3); white-space:nowrap; }
+.q { flex:1; min-width:0; font-size:12.5px; color:var(--text); white-space:nowrap; } .q::after { content:''; display:inline-block; width:1px; height:14px; margin-left:1px; vertical-align:-2px; background:var(--text); }
+.ib { flex:none; display:grid; place-items:center; width:24px; height:24px; border-radius:6px; color:var(--text-3); } .ib.h { background:var(--hover-strong); color:var(--text); } .off { opacity:.4; }
+.ic { flex:none; color:var(--text-3); display:grid; }
+.pop { background:var(--pop-bg); border:1px solid var(--border); border-radius:10px; box-shadow:var(--shadow-pop); }
+.find { display:flex; align-items:center; gap:6px; height:36px; padding:0 6px 0 12px; }
+.float { position:absolute; z-index:2; top:42px; right:12px; width:320px; }
+.inline { flex:none; height:34px; padding:0 18px 0 24px; border-bottom:1px solid var(--hairline); }
+.list { border-top:1px solid var(--hairline); padding:6px; } .hit { display:flex; gap:10px; align-items:center; height:28px; padding:0 8px; border-radius:6px; font-size:12px; color:var(--text-2); }
+.hit.on { background:var(--row-active); color:var(--text); } .hit .w { flex:none; width:52px; color:var(--text-3); font-size:11.5px; } .hit .t { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:11.5px "Geist Mono",monospace; }
+.states { display:grid; grid-template-columns:repeat(3,1fr); gap:20px; } .states .find { width:100%; } .states span.cap { display:block; margin-bottom:8px; color:var(--text-3); font-size:11.5px; }
+</style></head><body>
+<header><h1>Find in pane (⌘F)</h1><button type="button" onclick="const r=document.documentElement;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark'">Dark / Light</button></header>
+<main></main>
+<script>
+const svg = (d) => `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+const I = { find: svg('M11 11l3 3M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10'), up: svg('M4 10l4-4 4 4'), down: svg('M4 6l4 4 4-4'), x: svg('M4 4l8 8M12 4l-8 8') };
+const bar = (cls, q, count, off = '') => `<div class="find ${cls}"><span class="ic">${I.find}</span><span class="q">${q}</span><span class="mono">${count}</span><span class="ib ${off}">${I.up}</span><span class="ib ${off || 'h'}">${I.down}</span><span class="ib">${I.x}</span></div>`;
+const status = (n) => `<div class="status">${n}<span class="path">~/Development/hmux</span><span>⋯</span></div>`;
+const m = '<mark>timeout</mark>', on = '<mark class="on">timeout</mark>';
+const chat = `<div class="body"><div class="prompt">Why does the attach ${m} fire on slow machines?</div>
+<div class="say">The ${m} starts before tmux is ready. Checking where it is set.</div>
+<div class="tool">⌄ Searched for 1 pattern, ran 1 shell command</div>
+<div class="call">● <b>Bash</b>(cargo test attach)</div>
+<div class="res">⎿ attach_waits_for_tmux … FAILED<br>&nbsp;&nbsp;${on} after 1500 ms</div>
+<div class="tool">› Read 3 files</div>
+<div class="say">Fixed: the clock now starts once tmux answers.</div></div>`;
+const term = `<div class="body term">$ npm test
+ ✓ terminal-pane (18)
+ ✓ transport-ws (11)
+ ✗ remotes.service (9)
+   Error: ${m} waiting for connect
+
+ Tests  1 failed | 37 passed
+$ </div>`;
+const split = (left) => `<div class="split"><div class="pane">${left}</div><div class="pane veil">${status('Idle')}${term.replace('<mark>timeout</mark>', 'timeout')}</div></div>`;
+const hit = (w, t, cur = '') => `<div class="hit ${cur}"><span class="w">${w}</span><span class="t">${t}</span></div>`;
+const list = `<div class="float pop" style="width:400px">${bar('', 'timeout', '3 of 4')}<div class="list">${hit('You', `Why does the attach ${m} fire on…`)}${hit('Claude', `The ${m} starts before tmux is…`)}${hit('Bash', `${on} after 1500 ms`, 'on')}${hit('Read', `const LOADING_${'<mark>TIMEOUT</mark>'} = 1500;`)}</div></div>`;
+const sec = (t, d, h) => `<section><p><b>${t}</b>${d}</p>${h}</section>`;
+document.querySelector('main').innerHTML =
+  sec('A · Floating box', 'Small popover at the top right of the focused pane. Covers a little text; nothing moves.', split(status('Idle') + chat + `<div class="float pop">${bar('', 'timeout', '3 of 4')}</div>`)) +
+  sec('B · In the status line', 'Find takes the place of the pane’s status line until Esc. Covers nothing, and nothing moves or resizes; the status, path and ⋯ are hidden meanwhile.', split(bar('inline', 'timeout', '3 of 4') + chat)) +
+  sec('C · Box with a results list', 'As A, with each match on a row: who said it or which tool, and the line. Click or ↑ ↓ to jump. Covers the most.', split(status('Idle') + chat + list)) +
+  sec('States', 'The same in every option; shown on A.', `<div class="states"><div><span class="cap">Just opened</span><div class="pop">${bar('', '', '', 'off').replace('<span class="q"></span>', '<span class="q"></span><span style="position:absolute;margin-left:28px;font-size:12.5px;color:var(--text-3)">Find…</span>')}</div></div><div><span class="cap">No matches</span><div class="pop">${bar('', 'timeuot', 'No matches', 'off')}</div></div><div><span class="cap">Full-screen program: only the visible screen can be searched</span><div class="pop">${bar('', 'timeout', '1 of 2 on screen')}</div></div></div>`);
+</script></body></html>

@@ -100,11 +100,11 @@ export { tildePath } from './paths';
 /** Typing in a real text field (inline rename) owns the keyboard; xterm's helper textarea does not. */
 /**
  * A form field that owns ⌘-digit etc. Not xterm's hidden textarea or a Claude
- * tab's message box (`data-app-shortcuts`): those always have focus in their
+ * tab's message box or find field (`data-app-shortcuts`): those always have focus in their
  * tab, so tab and workspace shortcuts must still work there.
  */
 function typingInField(el: Element | null): boolean {
-  if (el instanceof HTMLInputElement) return true;
+  if (el instanceof HTMLInputElement) return !('appShortcuts' in el.dataset);
   return el instanceof HTMLTextAreaElement && !el.classList.contains('xterm-helper-textarea') && !('appShortcuts' in el.dataset);
 }
 
@@ -259,6 +259,10 @@ export class AppComponent implements OnInit, OnDestroy {
     return ws ? this.ticketTabs.tabs(ws) : [];
   });
   readonly boardOpen = this.boardSvc.visible;
+  /** Another screen lies over the agents' panes. */
+  protected readonly paneCovered = computed(
+    () => this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null || !!this.paneDiffShown() || !!this.paneCommitShown(),
+  );
   /** ⌘K command palette, also a modal over the pane. */
   readonly paletteOpen = signal(false);
   /** ⌘K → New ticket: the palette shows the New ticket capture instead of its list. */
@@ -2073,6 +2077,13 @@ export class AppComponent implements OnInit, OnDestroy {
     if (s.kind === 'sidebar') {
       e.preventDefault();
       if (this.sideTabs()) this.toggleSideRail();
+      return;
+    }
+    if (s.kind === 'find') {
+      // Under another screen there is no pane to search; Files' editor has its own ⌘F.
+      if (this.paneCovered() || this.paletteOpen()) return;
+      e.preventDefault();
+      (this.groupRef() ?? this.paneRef())?.openFind();
       return;
     }
     if (s.kind === 'files') {

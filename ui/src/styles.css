@@ -1388,3 +1388,10 @@ hmx-chat-pane button.f-status:focus-visible { outline: 2px solid var(--accent); 
   box-shadow: 0 0 0 2px var(--pane-bg);
   font-size: 10.5px; line-height: 16px; font-weight: 600; text-align: center; pointer-events: none;
 }
+
+/* Find (⌘F) in a chat: the terminal's matches look the same (terminal-find.ts). The
+   current match is inverted, the others get a wash. */
+::highlight(hmx-find) { background-color: color-mix(in srgb, var(--text) 22%, transparent); }
+::highlight(hmx-find-on) { background-color: var(--text); color: var(--pane-bg); }
+/* A web view without the Highlight API: the block with the current match. */
+.hmx-find-block { background: color-mix(in srgb, var(--text) 22%, transparent); }

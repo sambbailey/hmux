@@ -1,8 +1,9 @@
 import { TestBed } from '@angular/core/testing';
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, signal } from '@angular/core';
 import { vi } from 'vitest';
 import { AgentCellComponent } from './agent-cell.component';
 import { AgentDto, HmuxApi } from './api.service';
+import type { FindState } from './find';
 import { HeatService } from './heat.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { ChatPaneComponent } from './chat-pane.component';
@@ -16,6 +17,10 @@ class StubPane {
   active = input(true);
   voice = input(false);
   focus = vi.fn();
+  findState = signal<FindState>({ index: 2, total: 4 });
+  find = vi.fn();
+  findStep = vi.fn();
+  findClear = vi.fn();
 }
 
 @Component({ selector: 'hmx-chat-pane', template: '<i class="chat-stub"></i>' })
@@ -29,7 +34,7 @@ class StubChat {
 
 function render(agent: Record<string, unknown>) {
   TestBed.configureTestingModule({
-    providers: [{ provide: HmuxApi, useValue: { onBgTasks: async () => () => {} } }],
+    providers: [{ provide: HmuxApi, useValue: { onBgTasks: async () => () => {}, setFocusedAgent: async () => {} } }],
   });
   TestBed.overrideComponent(AgentCellComponent, {
     remove: { imports: [TerminalPaneComponent, ChatPaneComponent] },
@@ -121,5 +126,86 @@ describe('AgentCellComponent', () => {
   it('focus() on a chat cell is a harmless no-op', () => {
     const f = render({ kind: 'acp' });
     expect(() => f.componentInstance.focus()).not.toThrow();
+  });
+
+  describe('find (⌘F)', () => {
+    async function open() {
+      const f = render({ kind: 'shell' });
+      const el = f.nativeElement as HTMLElement;
+      const from = document.body.appendChild(document.createElement('input'));
+      document.body.appendChild(el);
+      from.focus();
+      f.componentInstance.openFind();
+      f.detectChanges();
+      await f.whenStable();
+      const pane = f.debugElement.query((d) => d.name === 'hmx-terminal-pane').componentInstance as StubPane;
+      const field = el.querySelector<HTMLInputElement>('hmx-find-bar input')!;
+      const type = (q: string) => {
+        field.value = q;
+        field.dispatchEvent(new Event('input'));
+        f.detectChanges();
+      };
+      const key = (k: string, o: KeyboardEventInit = {}) => {
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...o }));
+        f.detectChanges();
+      };
+      const count = () => el.querySelector('.count')!.textContent;
+      return { f, el, from, pane, field, type, key, count };
+    }
+    afterEach(() => document.body.replaceChildren());
+
+    it('takes the place of the status line, with the keyboard', async () => {
+      const { el, field, count } = await open();
+      expect(el.querySelector('.status-line')).toBeNull();
+      expect(document.activeElement).toBe(field);
+      expect(count()).toBe('');
+    });
+
+    it('searches as you type and says where it is', async () => {
+      const { f, pane, type, count } = await open();
+      type('timeout');
+      expect(pane.find).toHaveBeenCalledWith('timeout');
+      expect(count()).toBe('3 of 4');
+      pane.findState.set({ index: 0, total: 2, screenOnly: true });
+      f.detectChanges();
+      expect(count()).toBe('1 of 2 on screen');
+      pane.findState.set({ index: -1, total: 0 });
+      f.detectChanges();
+      expect(count()).toBe('No matches');
+    });
+
+    it('Enter and ↑ go older, ⇧Enter and ↓ newer', async () => {
+      const { el, pane, key } = await open();
+      key('Enter');
+      key('Enter', { shiftKey: true });
+      el.querySelector<HTMLElement>('.older')!.click();
+      el.querySelector<HTMLElement>('.newer')!.click();
+      expect(pane.findStep.mock.calls.flat()).toEqual([-1, 1, -1, 1]);
+    });
+
+    it('Esc clears, gives the keyboard back and shows the status line again', async () => {
+      const { el, from, pane, key } = await open();
+      key('Escape');
+      expect(pane.findClear).toHaveBeenCalled();
+      expect(document.activeElement).toBe(from);
+      expect(el.querySelector('hmx-find-bar')).toBeNull();
+      expect(el.querySelector('.status-line')).toBeTruthy();
+    });
+
+    it('⌘F again selects the text', async () => {
+      const { f, field, type } = await open();
+      type('timeout');
+      f.componentInstance.openFind();
+      f.detectChanges();
+      await f.whenStable();
+      expect([field.selectionStart, field.selectionEnd]).toEqual([0, 7]);
+    });
+
+    it('another tab in this cell closes it', async () => {
+      const { f, el } = await open();
+      f.componentRef.setInput('agent', { id: 'a2', name: 'B', status: 'idle', kind: 'shell' } as AgentDto);
+      f.detectChanges();
+      expect(el.querySelector('hmx-find-bar')).toBeNull();
+    });
   });
 });
