@@ -221,13 +221,17 @@ mod ios {
         let done = RcBlock::new(move |granted: Bool, _: *mut NSError| {
             let _ = tx.send(granted.as_bool());
         });
+        let what = UNAuthorizationOptions::Alert
+            | UNAuthorizationOptions::Sound
+            | UNAuthorizationOptions::Badge;
+        #[cfg(debug_assertions)]
+        let what = if crate::sim::quiet_alerts() {
+            what | UNAuthorizationOptions::Provisional
+        } else {
+            what
+        };
         UNUserNotificationCenter::currentNotificationCenter()
-            .requestAuthorizationWithOptions_completionHandler(
-                UNAuthorizationOptions::Alert
-                    | UNAuthorizationOptions::Sound
-                    | UNAuthorizationOptions::Badge,
-                &done,
-            );
+            .requestAuthorizationWithOptions_completionHandler(what, &done);
         rx.recv().map_err(|e| e.to_string())
     }
 

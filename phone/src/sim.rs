@@ -14,6 +14,12 @@ pub fn ssh_port() -> Option<u16> {
     var("HMUX_PHONE_SSH_PORT")?.parse().ok()
 }
 
+/// `HMUX_PHONE_QUIET_ALERTS`: alerts that iOS allows without asking.
+#[cfg(target_os = "ios")]
+pub fn quiet_alerts() -> bool {
+    var("HMUX_PHONE_QUIET_ALERTS").is_some()
+}
+
 pub fn prepare(app: &App, remotes: &Remotes, public_key: &str) {
     if let Some(f) = var("HMUX_PHONE_KEY_FILE") {
         let _ = std::fs::write(f, public_key);
