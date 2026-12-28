@@ -1777,6 +1777,7 @@ mod tests {
             agent_id: "a1".into(),
             status: Status::Idle,
             claude_active: false,
+            run_end: None,
         })
         .unwrap();
         assert_eq!(
