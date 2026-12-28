@@ -37,6 +37,9 @@ Where a tap's time goes:
 | Device shut down elsewhere | PASS: the pane says so within about 1 s, and Start works |
 | Device deleted elsewhere | PASS after a fix: "is not installed any more" when hmux gets focus; Choose another works |
 | Device added elsewhere | PASS after a fix: it was missing from ⌘K until a restart |
+| Device started elsewhere | PASS after a fix: the picture came by itself 3 s later |
+| Helper frozen | PASS after a fix: replaced after 9 s, and live again |
+| Turned, then out of view for 34 s | PASS after a fix: still turned, and Safari is upright |
 | Tab closed | PASS: no helper 35 s later, and the device keeps running |
 | hmux QA quit with the picture live | PASS: no helper 35 s later |
 | hmux QA restarted with a split | PASS: the split is back and live |
@@ -45,6 +48,7 @@ Where a tap's time goes:
 
 ## Not checked
 
+- Dead keys (⌥E, then E), an input method and the emoji picker on a real keyboard. They have a text field to type into since the final review; only tests cover it.
 - ⌘V reading the real clipboard: the owner's clipboard was left alone.
 - Screenshot when macOS asks about the Desktop and the answer is No: it did not ask here.
 - With Device Hub closed: it belongs to the owner and stayed open.
@@ -55,3 +59,5 @@ Where a tap's time goes:
 
 - Twice, the first tap on a device that had just started did nothing, while three simulators were starting at once. It did not happen again in 8 tries.
 - While hmux is in the background the list is not read, so a pane can show an old state until the window gets focus. That is as planned.
+- When the helper crashes with a finger or key down, the device may keep it down until the next tap.
+- A simulator set to a hardware keyboard layout other than US may type other letters. Pasting is right.
