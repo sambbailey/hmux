@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
 import { TicketDto } from '../api.service';
 import { renderMarkdown } from '../markdown';
+import { MarkdownDirective } from '../markdown.directive';
 import { PlanStepsComponent } from './plan-steps.component';
 
 export type TicketDocField = 'title' | 'description' | 'acceptance';
@@ -14,13 +15,13 @@ export interface TicketDocEdit { field: TicketDocField; value: string }
 @Component({
   selector: 'hmx-ticket-doc',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [PlanStepsComponent],
+  imports: [MarkdownDirective, PlanStepsComponent],
   host: { '[attr.data-mode]': 'mode()' },
   template: `
     @if (mode() === 'plan') {
       <section>
         <h4>Design</h4>
-        @if (ticket().design) { <div class="md" [innerHTML]="designHtml()"></div> } @else { <p class="pending">Claude writes the design as you talk.</p> }
+        @if (ticket().design) { <div class="md" [hmxMarkdown]="designHtml()"></div> } @else { <p class="pending">Claude writes the design as you talk.</p> }
         @if (ticket().mockPath) { <button type="button" class="link" (click)="openMock.emit()">Open mock</button> }
       </section>
       <section>

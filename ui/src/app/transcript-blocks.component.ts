@@ -4,6 +4,7 @@ import { DiffRow, lineDiff } from './diff';
 import { BgTaskDto, HmuxApi } from './api.service';
 import { BgTaskRowComponent } from './bg-task-row.component';
 import { SAFE_HREF, renderMarkdown } from './markdown';
+import { MarkdownDirective } from './markdown.directive';
 import { FindState, stepped } from './find';
 import { MatchPainter, TextMatch, findInSegments, relocate, segments } from './transcript-find';
 
@@ -17,7 +18,7 @@ const PROMPT_LINES = 6;
 @Component({
   selector: 'hmx-transcript-blocks',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [BgTaskRowComponent],
+  imports: [BgTaskRowComponent, MarkdownDirective],
   host: { '(click)': 'onLinkClick($event)' },
   template: `
     @for (it of items(); track $index) {
@@ -32,11 +33,11 @@ const PROMPT_LINES = 6;
           }
         </div>
       } @else if (it.type === 'text') {
-        <div class="text-block md" [attr.data-f]="'i' + $index" [innerHTML]="md(it.text)"></div>
+        <div class="text-block md" [attr.data-f]="'i' + $index" [hmxMarkdown]="md(it.text)"></div>
       } @else if (it.type === 'thinking') {
         <details class="thinking" [open]="isThinkingOpen($index)">
           <summary>Thinking</summary>
-          <div class="thinking-text md" [attr.data-f]="'i' + $index" [innerHTML]="md(it.text)"></div>
+          <div class="thinking-text md" [attr.data-f]="'i' + $index" [hmxMarkdown]="md(it.text)"></div>
         </details>
       } @else if (it.type === 'bg_end') {
         @if (bgById().get(it.taskId); as t) {
