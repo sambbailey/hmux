@@ -706,6 +706,14 @@ mod tests {
     }
 
     #[test]
+    fn plan_prompt_leaves_the_owners_words_alone() {
+        assert!(DEFAULT_PLAN_PROMPT
+            .contains("Otherwise keep the owner's title unless they ask you to change it."));
+        assert!(DEFAULT_PLAN_PROMPT
+            .contains("The owner can edit the ticket while you talk, and their words win."));
+    }
+
+    #[test]
     fn execute_plan_block_with_mock() {
         let m = std::path::Path::new("/m/T-1.html");
         let out = execute_plan_block("d", Some(m), &[step(1, "Add a")]);

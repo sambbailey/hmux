@@ -307,6 +307,21 @@ fn is_naming(t: &Ticket, naming_title: Option<&str>, planner_edited: bool) -> bo
         && t.plan_approved_ms.is_none()
 }
 
+/// The ticket's title is a stopgap its planner should replace, not the owner's.
+pub(super) fn title_is_stopgap(eng: &TicketEngine, project: &str, t: &Ticket) -> Result<bool> {
+    let events = eng.with_db(|db| db.events(project, t.id))?;
+    Ok(naming_from(t, &events))
+}
+
+fn naming_from(t: &Ticket, events: &[super::EventRow]) -> bool {
+    let title = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "naming")
+        .and_then(|e| e.payload["title"].as_str());
+    is_naming(t, title, events.iter().any(|e| e.kind == "plan_edit"))
+}
+
 /// Record that the ticket's current title is a stopgap to be replaced.
 pub fn mark_naming(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
     let now = eng.host().now_ms();
@@ -995,13 +1010,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
     ticket.mock_path = existing_mock(eng, project, id).map(|p| p.to_string_lossy().into_owned());
     let edited = d.events.iter().any(|e| e.kind == "plan_edit");
     ticket.plan_stage = plan_stage(&d.ticket, edited).to_string();
-    let naming_title = d
-        .events
-        .iter()
-        .rev()
-        .find(|e| e.kind == "naming")
-        .and_then(|e| e.payload["title"].as_str());
-    ticket.naming = is_naming(&d.ticket, naming_title, edited);
+    ticket.naming = naming_from(&d.ticket, &d.events);
     if d.ticket.starts_after.is_some() {
         let all = eng.with_db(|db| db.tickets(project))?;
         ticket.waiting = is_waiting(&d.ticket, &all);

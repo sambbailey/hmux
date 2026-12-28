@@ -1258,6 +1258,8 @@ mod plan_edits {
         let other = backlog(&eng, "Other");
         eng.with_db(|db| db.set_plan_agent(P, mine, "planner"))
             .unwrap();
+        eng.plan_call("planner", "plan_ticket_get", &json!({}))
+            .unwrap();
         let out = eng
             .plan_call(
                 "planner",
@@ -1273,6 +1275,89 @@ mod plan_edits {
             .unwrap();
         assert!(got.contains("Hijack"), "{got}");
         assert!(eng.is_planner_agent("planner"));
+    }
+
+    /// A Backlog ticket with a planner that calls plan tools as "planner".
+    fn planned(eng: &TicketEngine, title: &str) -> u32 {
+        let id = backlog(eng, title);
+        eng.with_db(|db| db.set_plan_agent(P, id, "planner"))
+            .unwrap();
+        id
+    }
+
+    fn call(eng: &TicketEngine, tool: &str, args: serde_json::Value) -> Result<String, String> {
+        use crate::acp_runtime::TicketTools;
+        eng.plan_call("planner", tool, &args)
+    }
+
+    #[test]
+    fn planner_edit_refused_after_owner_edit() {
+        let (eng, _wt) = engine(None);
+        let id = planned(&eng, "Snooze");
+        call(&eng, "plan_ticket_get", json!({})).unwrap();
+        ticket_update(&eng, P, id, None, Some("mine".into()), None).unwrap();
+        let args = json!({"description": "theirs"});
+        let err = call(&eng, "plan_ticket_update", args.clone()).unwrap_err();
+        assert!(err.contains("The owner changed the description"), "{err}");
+        assert!(err.contains("mine"), "{err}");
+        assert_eq!(get(&eng, id).description, "mine");
+        // It has seen the owner's words now.
+        call(&eng, "plan_ticket_update", args).unwrap();
+        assert_eq!(get(&eng, id).description, "theirs");
+    }
+
+    #[test]
+    fn planner_edit_of_other_field_allowed() {
+        let (eng, _wt) = engine(None);
+        let id = planned(&eng, "Snooze");
+        call(&eng, "plan_ticket_get", json!({})).unwrap();
+        ticket_update(&eng, P, id, None, Some("mine".into()), None).unwrap();
+        call(&eng, "plan_ticket_update", json!({"acceptance": "- a"})).unwrap();
+        let t = get(&eng, id);
+        assert_eq!(
+            (t.description.as_str(), t.acceptance.as_str()),
+            ("mine", "- a")
+        );
+        // That edit did not show it the owner's description.
+        let err = call(&eng, "plan_ticket_update", json!({"description": "x"})).unwrap_err();
+        assert!(err.contains("mine"), "{err}");
+    }
+
+    #[test]
+    fn planner_edit_without_a_read_is_refused_once() {
+        let (eng, _wt) = engine(None);
+        let id = planned(&eng, "Snooze a toast");
+        let args = json!({"title": "New"});
+        let err = call(&eng, "plan_ticket_update", args.clone()).unwrap_err();
+        assert!(err.contains("Snooze a toast"), "{err}");
+        call(&eng, "plan_ticket_update", args).unwrap();
+        assert_eq!(get(&eng, id).title, "New");
+    }
+
+    #[test]
+    fn planner_may_edit_its_own_text_twice() {
+        let (eng, _wt) = engine(None);
+        let id = planned(&eng, "Snooze");
+        call(&eng, "plan_ticket_get", json!({})).unwrap();
+        for text in ["one", "two"] {
+            call(&eng, "plan_ticket_update", json!({"description": text})).unwrap();
+        }
+        assert_eq!(get(&eng, id).description, "two");
+    }
+
+    #[test]
+    fn ticket_get_says_who_titled_it() {
+        let (eng, _wt) = engine(None);
+        let id = planned(&eng, "First line");
+        mark_naming(&eng, P, id).unwrap();
+        let got = call(&eng, "plan_ticket_get", json!({})).unwrap();
+        assert!(got.contains("Title: stopgap, replace it"), "{got}");
+        ticket_update(&eng, P, id, Some("Owner name".into()), None, None).unwrap();
+        let got = call(&eng, "plan_ticket_get", json!({})).unwrap();
+        assert!(
+            got.contains("Title: the owner's, keep it unless they ask"),
+            "{got}"
+        );
     }
 
     #[test]

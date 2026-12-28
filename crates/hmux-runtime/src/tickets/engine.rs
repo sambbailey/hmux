@@ -82,6 +82,10 @@ pub(super) struct Inner {
     pub(super) trigger_zone: Mutex<Option<TimeZone>>,
     /// Serialises `ticket_plan_open`, so two callers never create two planners.
     pub(super) plan_open: Mutex<()>,
+    /// What each ticket's planner last read of its text, so it never writes
+    /// over words of the owner's it has not seen. Lost on restart: the planner
+    /// is then shown the text again before its next edit.
+    pub(super) plan_seen: Mutex<HashMap<(String, u32), super::plan::TicketText>>,
     /// Epics whose reset cascade is running. Their sub-tasks do not start
     /// meanwhile, so the cascade needs no lock held across host calls.
     pub(super) resetting: Mutex<HashSet<(String, u32)>>,
@@ -170,6 +174,7 @@ impl TicketEngine {
                 limit_seen: AtomicBool::new(false),
                 trigger_zone: Mutex::new(None),
                 plan_open: Mutex::new(()),
+                plan_seen: Mutex::new(HashMap::new()),
                 resetting: Mutex::new(HashSet::new()),
                 rsched: Mutex::new(()),
                 confirms: Confirms::default(),
@@ -1118,6 +1123,7 @@ impl TicketEngine {
                 self.host().archive_tab(&p);
             }
             eventlog::log(format!("ticket {project}/T-{tid} deleted"));
+            lock(&self.inner.plan_seen).remove(&(project.to_string(), tid));
             super::screenshots::remove(&self.host().screenshots_root(), &ticket.screenshots);
             if let Some(r) = &run {
                 lock(&self.inner.perms).1.remove(&r.agent_id);
