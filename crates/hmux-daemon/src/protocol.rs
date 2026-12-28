@@ -104,6 +104,10 @@ pub enum ServerFrame {
         /// Which kind of stream it is; an older daemon does not say: classic.
         #[serde(default)]
         native: bool,
+        /// The same for as long as the agent's tmux session lives, another
+        /// once it is started anew. None: not known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
     },
     PtyClosed {
         id: u32,
@@ -250,10 +254,18 @@ mod tests {
         assert!(!binary);
         // An older daemon's answer.
         let opened = json!({"type": "pty_opened", "id": 1, "generation": 2});
-        let ServerFrame::PtyOpened { native, .. } = serde_json::from_value(opened).unwrap() else {
+        let read = serde_json::from_value(opened.clone()).unwrap();
+        let ServerFrame::PtyOpened {
+            native, session, ..
+        } = &read
+        else {
             panic!()
         };
-        assert!(!native);
+        assert_eq!((*native, session), (false, &None));
+        assert!(serde_json::to_value(&read)
+            .unwrap()
+            .get("session")
+            .is_none());
     }
 
     #[test]

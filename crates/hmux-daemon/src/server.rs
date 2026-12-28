@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hmux_runtime::api;
+use hmux_runtime::eventlog;
 use hmux_runtime::hooks_runtime::{AppSink, EventSink};
+use hmux_runtime::host::Host;
 use hmux_runtime::pty_stream::PtyOut;
 use serde::Deserialize;
 use tungstenite::protocol::WebSocketConfig;
@@ -438,6 +440,16 @@ fn create_workspace(
     serde_json::to_value(workspace).map_err(|e| api::ApiError::from(e.to_string()))
 }
 
+/// See [`ServerFrame::PtyOpened`].
+fn session_key(host: &DaemonHost, agent_id: &str) -> Option<String> {
+    let state = host.state();
+    let key = state
+        .tmux_session_of(agent_id)
+        .and_then(|s| state.tmux.session_key(&s));
+    key.map_err(|e| eventlog::log(format!("session of {agent_id} not known: {e:#}")))
+        .ok()
+}
+
 /// Carry out one authenticated frame.
 /// The stream id → (pane key, attach generation) of one connection. The key
 /// is unique per connection and stream, so another client opening the same
@@ -509,11 +521,15 @@ fn act(
             ) {
                 Ok(at) => {
                     let generation = at.gen;
+                    // Asked after attaching: if it was started anew in between,
+                    // this names the new one, not the one the client knew.
+                    let session = session_key(host, &agent_id);
                     ptys.insert(id, (key, generation));
                     out.push(Out::Frame(ServerFrame::PtyOpened {
                         id,
                         generation,
                         native: at.native,
+                        session,
                     }));
                 }
                 Err(m) => pty_failed(out, id, m),

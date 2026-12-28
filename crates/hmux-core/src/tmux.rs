@@ -726,6 +726,21 @@ impl Tmux {
         }))
     }
 
+    /// Tells the session `name` from any other that ever had that name. The
+    /// session's own id counts from 0 again in a new server, and its start is
+    /// in whole seconds: so both, and the server's pid.
+    pub fn session_key(&self, name: &str) -> anyhow::Result<String> {
+        let target = format!("={name}:");
+        let format = "#{session_id}-#{session_created}-#{pid}";
+        let key = self.raw(&["display-message", "-p", "-t", &target, format])?;
+        let key = key.trim();
+        // Without the session tmux leaves its parts out, and succeeds.
+        if !key.starts_with('$') {
+            bail!("no tmux session {name}");
+        }
+        Ok(key.to_string())
+    }
+
     /// The `-L` name this manager uses.
     pub fn socket_name(&self) -> &str {
         &self.socket_name

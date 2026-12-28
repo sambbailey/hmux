@@ -589,6 +589,45 @@ fn opened_reports_the_mode() {
     }
 }
 
+/// Open `agent` on a new connection: the session it says it is.
+fn opened_session(f: &Fx, agent: &str) -> String {
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::PtyOpen {
+        id: 1,
+        agent_id: agent.into(),
+        cols: 80,
+        rows: 24,
+        native: false,
+    });
+    loop {
+        if let ServerFrame::PtyOpened { session, .. } = c.recv() {
+            return session.expect("no session");
+        }
+    }
+}
+
+#[test]
+fn opened_names_the_session_until_it_is_started_anew() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    let ServerFrame::Result { ok: state, .. } = c.call(1, "get_state", json!({})) else {
+        panic!()
+    };
+    let args = json!({"workspaceId": state["workspaces"][0]["id"], "kind": "shell"});
+    let ServerFrame::Result { ok: agent, .. } = c.call(2, "create_agent", args) else {
+        panic!()
+    };
+    let agent = agent["id"].as_str().unwrap();
+    let first = opened_session(&f, agent);
+    assert_eq!(opened_session(&f, agent), first);
+    // The only session: its tmux server may end with it, and count from 0 again.
+    let r = c.call(3, "restart_agent", json!({ "agentId": agent }));
+    assert!(matches!(r, ServerFrame::Result { .. }), "{r:?}");
+    assert_ne!(opened_session(&f, agent), first);
+}
+
 /// A Claude tab that is working.
 fn running_agent(f: &Fx) -> String {
     let mut store = f.host.state().store.lock().unwrap();
