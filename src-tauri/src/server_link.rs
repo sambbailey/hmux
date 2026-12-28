@@ -511,11 +511,14 @@ fn session(
         match (frame["type"].as_str(), up) {
             (Some("control"), false) if !exiting => {
                 let text = |key: &str| without_token(frame[key].as_str().unwrap_or("?"), &token);
-                let (version, theirs) = (text("version"), text("build"));
+                let version = text("version");
+                let theirs = without_token(frame["build"].as_str().unwrap_or(""), &token);
                 let mine = env!("CARGO_PKG_VERSION");
                 let asked = shared.asked.load(SeqCst);
                 let why = match verdict((mine, build), (&version, &theirs), asked) {
                     Verdict::Use => {
+                        // Not the old reason while it welcomes us.
+                        *lock(&shared.refused) = None;
                         send(
                             &mut ws,
                             json!({ "type": "hello", "protocol": PROTOCOL, "token": token, "client": "hmux-app" }),
@@ -526,11 +529,12 @@ fn session(
                         eventlog::log(format!(
                             "server link: asking the server ({version}, build {theirs}) to restart"
                         ));
-                        shared.asked.store(true, SeqCst);
                         send(
                             &mut ws,
                             json!({ "type": "control", "token": token, "ask": "exit" }),
                         )?;
+                        // Not before: a send that failed is tried again.
+                        shared.asked.store(true, SeqCst);
                         // Trying again before it is gone would find it unchanged.
                         exiting = true;
                         continue;
@@ -626,7 +630,7 @@ pub fn verdict(mine: (&str, &str), theirs: (&str, &str), asked: bool) -> Verdict
         } else {
             Verdict::Restart
         }
-    } else if mine.1 != theirs.1 && !asked {
+    } else if !mine.1.is_empty() && !theirs.1.is_empty() && mine.1 != theirs.1 && !asked {
         Verdict::Restart
     } else {
         Verdict::Use
@@ -747,6 +751,10 @@ mod tests {
         /// `control` asks, in order.
         asks: Mutex<Vec<Ask>>,
         hellos: AtomicUsize,
+        /// The build answered to `control`; None for the link's. An exit clears it.
+        build: Mutex<Option<String>>,
+        /// Says nothing to `hello` while set.
+        hold_welcome: AtomicBool,
         stop: AtomicBool,
         /// Stops reading and answering, without closing.
         mute: AtomicBool,
@@ -875,10 +883,11 @@ mod tests {
                     let answer = ServerFrame::Control {
                         version: version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").into()),
                         protocol: PROTOCOL,
-                        build: BUILD.into(),
+                        build: c.build.lock().unwrap().clone().unwrap_or(BUILD.into()),
                     };
                     reply(&mut ws, &answer);
                     if ask == Ask::Exit {
+                        *c.build.lock().unwrap() = None;
                         if let Some(next) = c.after_exit.lock().unwrap().clone() {
                             *c.version.lock().unwrap() = Some(next);
                         }
@@ -888,6 +897,9 @@ mod tests {
                 Outcome::Reply(f) => {
                     if matches!(f, ServerFrame::Welcome { .. }) {
                         c.hellos.fetch_add(1, SeqCst);
+                        while c.hold_welcome.load(SeqCst) && !c.stop.load(SeqCst) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
                     }
                     reply(&mut ws, &f)
                 }
@@ -1048,6 +1060,43 @@ mod tests {
         // A rebuild with the same version (dev, QA).
         assert_eq!(v(("0.5.0", "b"), ("0.5.0", "a"), false), Verdict::Restart);
         assert_eq!(v(("0.5.0", "b"), ("0.5.0", "a"), true), Verdict::Use);
+        // An unknown build says nothing; the version still counts.
+        assert_eq!(v(("0.5.0", ""), ("0.5.0", "a"), false), Verdict::Use);
+        assert_eq!(v(("0.5.0", "b"), ("0.5.0", ""), false), Verdict::Use);
+        assert_eq!(v(("0.5.0", ""), ("0.4.9", "a"), false), Verdict::Restart);
+        assert_eq!(v(("0.5.0", "b"), ("0.5.1", ""), false), Verdict::Newer);
+    }
+
+    #[test]
+    fn a_rebuilt_server_is_asked_to_exit_once_then_used() {
+        let s = Server::start(0, "tok");
+        *s.build.lock().unwrap() = Some("5-6".into());
+        let (_dir, file) = token_file("tok");
+        let (_link, rx) = link(FAST, s.port, &file);
+        assert_eq!(next(&rx), up());
+        assert_eq!(s.asks(), [Ask::Version, Ask::Exit, Ask::Version]);
+        assert_eq!(s.hellos.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn a_server_that_is_used_again_is_not_refused_while_it_welcomes() {
+        let s = Server::versioned("tok", "999.0.0", None);
+        let (_dir, file) = token_file("tok");
+        let (link, _rx) = link(TIMES, s.port, &file);
+        let client = Client::new(link, s.port, "/x/server.log".into());
+        let why = client.connection(Duration::from_secs(5)).err().unwrap();
+        assert!(why.contains("newer"), "{why}");
+        s.hold_welcome.store(true, SeqCst);
+        *s.version.lock().unwrap() = None;
+        let end = Instant::now() + Duration::from_secs(5);
+        while s.hellos.load(SeqCst) == 0 {
+            assert!(Instant::now() < end, "no hello");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let why = client.connection(Duration::from_millis(100)).err().unwrap();
+        assert!(why.contains("does not answer"), "{why}");
+        s.hold_welcome.store(false, SeqCst);
+        assert!(client.connection(Duration::from_secs(5)).is_ok());
     }
 
     #[test]
