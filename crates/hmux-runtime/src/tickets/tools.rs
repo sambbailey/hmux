@@ -77,50 +77,114 @@ const REVIEWER_READ_TOOLS: [&str; 15] = [
     "Bash(rg:*)",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Claimed {
+    Ours,
+    /// Another answer is on its way to the agent.
+    ByAnother,
+    /// The agent's call has ended: the answer goes as a prompt.
+    NoCall,
+}
+
+/// A question being answered (see [`TicketEngine::claim_ask`]).
+struct AskClaim {
+    run: Option<Run>,
+    slot: Claimed,
+}
+
 impl TicketEngine {
     /// Deliver the user's answer to a blocked ticket. The agent's open
     /// `ticket_ask` receives it directly; when that call already timed out the
     /// answer is sent to the agent as a prompt instead.
     pub fn answer(&self, project: &str, id: u32, text: &str) -> Result<()> {
+        let claim = self.claim_ask(project, id)?;
+        self.deliver(&claim, project, id, text)
+    }
+
+    /// As [`TicketEngine::answer`], but only to the question `ask_id`. `text` runs once that
+    /// question is known to be the open one. `Ok(false)`: it is not, and
+    /// nothing was sent.
+    pub(super) fn answer_ask(
+        &self,
+        project: &str,
+        id: u32,
+        ask_id: i64,
+        text: impl FnOnce() -> Result<String>,
+    ) -> Result<bool> {
+        // Claimed first: while it is, the agent cannot open another question.
+        let claim = self.claim_ask(project, id)?;
+        if claim.slot == Claimed::ByAnother {
+            return Ok(false);
+        }
+        let is_open = || {
+            self.with_db(|db| super::commands::open_ask(db, project, id))
+                .map(|a| a.is_some_and(|a| a.ask_id == ask_id))
+        };
+        let text = match is_open().and_then(|open| open.then(text).transpose()) {
+            Ok(Some(text)) => text,
+            other => {
+                self.release(&claim);
+                return other.map(|_| false);
+            }
+        };
+        match self.deliver(&claim, project, id, &text) {
+            Ok(()) => Ok(true),
+            // Someone answered it in between (only when no call is waiting).
+            Err(_) if claim.slot == Claimed::NoCall && !is_open()? => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Mark the run's open question as being answered so its waiter keeps
+    /// waiting through the transition; the text is handed over only once the
+    /// transition has succeeded.
+    fn claim_ask(&self, project: &str, id: u32) -> Result<AskClaim> {
         let run = self.with_db(|db| db.active_run(project, id))?;
-        let (m, cv) = &self.inner.signal;
-        // Mark the run's open question as being answered so its waiter keeps
-        // waiting through the transition; the text is handed over only once the
-        // transition has succeeded.
-        let claimed = run.as_ref().is_some_and(|r| {
-            let mut g = lock(m);
-            match g.asks.get_mut(&r.id) {
+        let slot = match &run {
+            None => Claimed::NoCall,
+            Some(r) => match lock(&self.inner.signal.0).asks.get_mut(&r.id) {
+                None => Claimed::NoCall,
                 Some(slot @ AskSlot::Open) => {
                     *slot = AskSlot::Answering;
-                    true
+                    Claimed::Ours
                 }
-                _ => false,
-            }
-        });
-        let res = self.input(
-            project,
-            id,
-            Input::Answered {
-                answer: text.to_string(),
+                Some(_) => Claimed::ByAnother,
             },
-        );
-        if let (true, Some(r)) = (claimed, &run) {
-            let mut g = lock(m);
-            match (&res, g.asks.get_mut(&r.id)) {
-                (Ok(_), Some(slot @ AskSlot::Answering)) => {
-                    *slot = AskSlot::Answered(text.to_string());
-                    cv.notify_all();
-                    return Ok(());
-                }
-                (Err(_), Some(slot @ AskSlot::Answering)) => {
-                    *slot = AskSlot::Open;
-                    cv.notify_all();
-                }
-                _ => {}
+        };
+        Ok(AskClaim { run, slot })
+    }
+
+    /// The claimed question stays open.
+    fn release(&self, claim: &AskClaim) {
+        self.settle(claim, AskSlot::Open);
+    }
+
+    /// Our claimed slot becomes `to`; false when there is none (any more).
+    fn settle(&self, claim: &AskClaim, to: AskSlot) -> bool {
+        let (Claimed::Ours, Some(r)) = (claim.slot, &claim.run) else {
+            return false;
+        };
+        let (m, cv) = &self.inner.signal;
+        match lock(m).asks.get_mut(&r.id) {
+            Some(slot @ AskSlot::Answering) => {
+                *slot = to;
+                cv.notify_all();
+                true
             }
+            _ => false,
         }
-        res?;
-        let run = run.ok_or_else(|| anyhow!("no active run"))?;
+    }
+
+    fn deliver(&self, claim: &AskClaim, project: &str, id: u32, text: &str) -> Result<()> {
+        let answer = text.to_string();
+        if let Err(e) = self.input(project, id, Input::Answered { answer }) {
+            self.release(claim);
+            return Err(e);
+        }
+        if self.settle(claim, AskSlot::Answered(text.to_string())) {
+            return Ok(());
+        }
+        let run = claim.run.as_ref().ok_or_else(|| anyhow!("no active run"))?;
         self.host().prompt(
             &run.agent_id,
             &format!("Answer to your question: {text}"),

@@ -829,57 +829,144 @@ pub fn ask_extras<'a>(
     (text("detail"), text("file"))
 }
 
+/// A question a ticket is blocked on, for the owner wherever they are.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnerAsk {
+    pub project: String,
+    pub ticket: u32,
+    /// Its `ask` event: no two questions share one.
+    pub ask_id: i64,
+    pub asked_ms: u64,
+    pub question: String,
+    pub detail: Option<String>,
+    pub file: Option<String>,
+    /// Answered with yes or what to change.
+    pub approval: bool,
+    /// Approving it also changes the plan.
+    pub plan_change: bool,
+}
+
+/// What the owner answers an [`OwnerAsk`] with.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AskReply {
+    Text(String),
+    Approve,
+    Changes(String),
+}
+
+/// What the agent reads when the owner approves (the UI's `APPROVED_TEXT`).
+const APPROVED_TEXT: &str = "Approved. Go ahead.";
+
+/// The question ticket `id` is blocked on, whoever it is for.
+pub(super) fn open_ask(db: &Db, project: &str, id: u32) -> Result<Option<OwnerAsk>> {
+    Ok(match db.ticket(project, id)? {
+        Some(t) => ask_of(db, project, &t)?.map(|(a, _)| a),
+        None => None,
+    })
+}
+
+/// `t`'s open question, and whether it is for the epic's lead.
+fn ask_of(db: &Db, project: &str, t: &Ticket) -> Result<Option<(OwnerAsk, bool)>> {
+    let reason = t.blocked_reason.as_deref();
+    if t.state != TicketState::Blocked || reason.map(block_kind) != Some(BLOCK_ASK) {
+        return Ok(None);
+    }
+    let events = db.events(project, t.id)?;
+    let Some(e) = events.iter().rev().find(|e| e.kind == "ask") else {
+        return Ok(None);
+    };
+    let text = |k: &str| e.payload.get(k).and_then(Value::as_str).map(str::to_string);
+    let flag = |k: &str| e.payload.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let ask = OwnerAsk {
+        project: project.to_string(),
+        ticket: t.id,
+        ask_id: e.id,
+        asked_ms: e.ms,
+        question: text("question")
+            .or_else(|| {
+                reason
+                    .and_then(|r| r.split_once(':'))
+                    .map(|(_, d)| d.trim().to_string())
+            })
+            .unwrap_or_default(),
+        detail: text("detail"),
+        file: text("file"),
+        approval: flag("approval") || t.plan_change.is_some(),
+        plan_change: t.plan_change.is_some(),
+    };
+    Ok(Some((ask, flag("lead"))))
+}
+
+/// Every question in `project` that waits on the owner. One a sub-task put to
+/// its epic's lead does not.
+pub fn owner_asks(eng: &TicketEngine, project: &str) -> Result<Vec<OwnerAsk>> {
+    eng.with_db(|db| {
+        let mut out = vec![];
+        for t in db.tickets(project)? {
+            if let Some((ask, false)) = ask_of(db, project, &t)? {
+                out.push(ask);
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// Answer the question `ask_id`. `Ok(false)`: it is no longer open, and
+/// nothing was sent.
+pub fn answer_owner_ask(
+    eng: &TicketEngine,
+    project: &str,
+    ticket: u32,
+    ask_id: i64,
+    reply: AskReply,
+) -> Result<bool> {
+    eng.answer_ask(project, ticket, ask_id, || {
+        Ok(match reply {
+            AskReply::Text(t) => t,
+            AskReply::Changes(t) => format!("Changes requested: {t}"),
+            AskReply::Approve => {
+                let changes_plan = eng
+                    .with_db(|db| db.ticket(project, ticket))?
+                    .is_some_and(|t| t.plan_change.is_some());
+                if changes_plan {
+                    apply_plan_change(eng, project, ticket)?
+                } else {
+                    APPROVED_TEXT.to_string()
+                }
+            }
+        })
+    })
+}
+
 /// `agent_id`'s open question, if its ticket is blocked on one.
 pub fn ticket_open_ask(eng: &TicketEngine, agent_id: &str) -> Result<Option<OpenAskDto>> {
     eng.with_db(|db| {
         let Some(run) = db.run_by_agent(agent_id)? else {
             return Ok(None);
         };
-        let Some(t) = db.ticket(&run.project_id, run.ticket_id)? else {
-            return Ok(None);
-        };
-        let asking = t.state == TicketState::Blocked
-            && t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
-        if !asking {
-            return Ok(None);
-        }
-        let events = db.events(&run.project_id, run.ticket_id)?;
-        let payload = events
-            .iter()
-            .rev()
-            .find(|e| e.kind == "ask")
-            .map(|e| &e.payload);
-        let text = |k: &str| {
-            payload
-                .and_then(|p| p.get(k))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        };
-        let question = text("question")
-            .or_else(|| {
-                t.blocked_reason
-                    .as_deref()
-                    .and_then(|r| r.split_once(':'))
-                    .map(|(_, d)| d.trim().to_string())
-            })
-            .unwrap_or_default();
-        Ok(Some(OpenAskDto {
-            workspace_id: run.project_id.clone(),
-            id: t.id,
-            question,
-            detail: text("detail"),
-            file: text("file"),
-            approval: payload
-                .and_then(|p| p.get("approval"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        }))
+        Ok(
+            open_ask(db, &run.project_id, run.ticket_id)?.map(|a| OpenAskDto {
+                workspace_id: a.project,
+                id: a.ticket,
+                question: a.question,
+                detail: a.detail,
+                file: a.file,
+                // A plan change has its own card there.
+                approval: a.approval && !a.plan_change,
+            }),
+        )
     })
 }
 
 /// Approve the open plan change: the step becomes the agent's proposal and
 /// the agent's `ticket_plan_change` call is answered.
 pub fn ticket_plan_change_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    let told = apply_plan_change(eng, project, id)?;
+    eng.answer(project, id, &told)
+}
+
+/// The step becomes the agent's proposal. Returns what the agent is told.
+fn apply_plan_change(eng: &TicketEngine, project: &str, id: u32) -> Result<String> {
     eng.needs_agent()?;
     let now = eng.host().now_ms();
     let n = eng.with_db(|db| {
@@ -914,14 +1001,10 @@ pub fn ticket_plan_change_approve(eng: &TicketEngine, project: &str, id: u32) ->
         Ok::<_, anyhow::Error>((c.n, c.after.title))
     })?;
     eng.host().board_changed(project);
-    eng.answer(
-        project,
-        id,
-        &format!(
-            "Plan change approved: step {} is now \"{}\". Carry on from step {}.",
-            n.0, n.1, n.0
-        ),
-    )
+    Ok(format!(
+        "Plan change approved: step {} is now \"{}\". Carry on from step {}.",
+        n.0, n.1, n.0
+    ))
 }
 
 /// Carry on after a block (the agent's tab is told, with the optional note).
