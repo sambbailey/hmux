@@ -56,6 +56,24 @@ describe('BoardSettingsComponent', () => {
     expect(el.querySelector('.reset')).toBeNull();
   });
 
+  it('the level shows while dragged and saves once let go', async () => {
+    const { el, api, f } = await setup(undefined);
+    const r = row(el, 'agents_decide_up_to');
+    expect(r.textContent).toContain('How to build it. Harder ones come to you.');
+    const track = r.querySelector<HTMLElement>('.hmx-level')!;
+    track.getBoundingClientRect = () => ({ left: 0, width: 280 }) as DOMRect;
+    const at = (type: string, x: number) => track.dispatchEvent(new MouseEvent(type, { clientX: x, bubbles: true, cancelable: true }));
+    at('pointerdown', 180);
+    at('pointermove', 230);
+    f.detectChanges();
+    expect(r.textContent).toContain('Small visible changes.');
+    await new Promise((d) => setTimeout(d, 450));
+    expect(api.boardConfigSet).not.toHaveBeenCalled();
+    at('pointerup', 230);
+    await new Promise((d) => setTimeout(d, 450));
+    expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { agents_decide_up_to: 8 });
+  });
+
   it('inherited label for non-overridden keys', async () => {
     const { el } = await setup('w1', ['max_concurrent']);
     expect(row(el, 'auto_start').textContent).toContain('Inherited');

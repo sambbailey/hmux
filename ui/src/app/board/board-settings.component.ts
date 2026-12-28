@@ -2,12 +2,13 @@ import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject
 import { BoardConfigDto, HmuxApi, TicketState } from '../api.service';
 import { defaultModelChoices } from '../model';
 import { EFFORTS } from '../effort';
+import { LevelSliderComponent } from '../level-slider.component';
 import { SelectComponent, SelectOption } from '../select.component';
 
 const DEBOUNCE_MS = 400;
 const SAVED_MS = 1600;
 
-type Kind = 'bool' | 'int' | 'text' | 'opt_text' | 'select' | 'textarea' | 'notify' | 'columns';
+type Kind = 'bool' | 'int' | 'level' | 'text' | 'opt_text' | 'select' | 'textarea' | 'notify' | 'columns';
 
 interface Field {
   key: string;
@@ -38,6 +39,10 @@ const STATES: { value: TicketState; label: string }[] = [
   { value: 'review', label: 'Review' },
   { value: 'done', label: 'Done' },
 ];
+
+/** The hardest question agents settle themselves at each level (the scale is in crates/hmux-hook/src/mcp.rs). */
+const levelText = (n: number): string =>
+  n <= 0 ? 'Always ask me.' : n <= 3 ? 'Routine details.' : n <= 6 ? 'How to build it.' : n <= 8 ? 'Small visible changes.' : 'Almost everything.';
 
 /** Template variables a prompt may use. */
 export const PROMPT_VARS = [
@@ -72,7 +77,7 @@ const GROUPS: Group[] = [
       { key: 'agent_ticket_mode', label: 'Tickets agents create', note: 'Start them, or hold them in Backlog for you.', kind: 'select', options: opt([['auto', 'Start automatically'], ['hold', 'Hold for me']]) },
       { key: 'max_created_per_run', label: 'Tickets an agent may create', note: 'Per run.', kind: 'int' },
       { key: 'max_nudges', label: 'Nudges', note: 'Reminders when an agent stops without submitting.', kind: 'int' },
-      { key: 'agents_decide_up_to', label: 'Agents decide up to', note: 'Agents rate each question from 1 to 10. Up to this level they decide and carry on. 0 always asks you. Level 10 always asks you.', kind: 'int' },
+      { key: 'agents_decide_up_to', label: 'Agents decide up to', kind: 'level' },
       { key: 'ask_timeout_secs', label: 'Question timeout', note: 'Seconds to wait for your answer.', kind: 'int' },
       { key: 'confirm_timeout_secs', label: 'Chat confirm timeout', note: 'Seconds Claude chat waits for your Allow.', kind: 'int' },
       { key: 'blocked_after_secs', label: 'Blocked after', note: 'Seconds a stalled agent waits before the ticket shows as blocked.', kind: 'int' },
@@ -167,7 +172,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
  */
 @Component({
   selector: 'hmx-board-settings',
-  imports: [SelectComponent],
+  imports: [LevelSliderComponent, SelectComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (loadError(); as e) {
@@ -182,6 +187,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
               <div class="top">
                 <div class="text">
                   <div class="label">{{ f.label }}</div>
+                  @if (f.kind === 'level') { <div class="note">{{ levelNote(f.key) }}</div> }
                   @if (f.note) { <div class="note">{{ f.note }}</div> }
                 </div>
                 @switch (f.kind) {
@@ -198,6 +204,10 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                     <input class="num" type="number" min="0" step="1" [attr.aria-label]="f.label"
                       [attr.aria-invalid]="errors()[f.key] ? 'true' : null"
                       [value]="draftOf(f.key)" (input)="onText(f, $any($event.target).value)" (blur)="flush(f)" />
+                  }
+                  @case ('level') {
+                    <hmx-level-slider [ariaLabel]="f.label" [value]="levelOf(f.key)" [valueText]="levelNote(f.key)"
+                      (moved)="onDrag(f.key, $event)" (picked)="onText(f, '' + $event)" />
                   }
                   @case ('text') {
                     <input class="wide" type="text" spellcheck="false" autocomplete="off" [attr.aria-label]="f.label"
@@ -220,7 +230,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                     </div>
                   }
                 }
-                <span class="meta" [class.scoped]="!!workspaceId()" aria-live="polite">
+                <span class="meta" [class.scoped]="!!workspaceId()" [class.still]="f.kind === 'level' && !workspaceId()" aria-live="polite">
                   @if (errors()[f.key]) {
                     <!-- the error shows under the field instead -->
                   } @else if (state()[f.key]?.kind === 'saving') { Saving…
@@ -275,7 +285,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
     .note { margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .meta { flex: none; text-align: right; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .meta.scoped { min-width: 64px; }
-    .meta:empty { display: none; }
+    .meta:empty, .meta.still { display: none; } /* still: "Saved" would push the slider sideways */
     .inherited { color: var(--text-3); }
     .reset { padding: 0; border: none; background: transparent; color: var(--text-2); text-decoration: underline; }
     .reset:hover { color: var(--text); }
@@ -372,6 +382,23 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
     return v == null ? '' : String(v);
   }
 
+  protected levelOf(key: string): number {
+    return Number(this.draftOf(key)) || 0;
+  }
+
+  /** Beside "Inherited" there is no room for the second sentence. */
+  protected levelNote(key: string): string {
+    const n = this.levelOf(key);
+    return levelText(n) + (n > 0 && !this.workspaceId() ? ' Harder ones come to you.' : '');
+  }
+
+  /** Show a level being dragged over; it saves once let go. */
+  protected onDrag(key: string, n: number): void {
+    clearTimeout(this.timers.get(key));
+    this.timers.delete(key);
+    this.setDraft(key, String(n));
+  }
+
   protected notifyHas(s: TicketState): boolean {
     return ((this.cfg()?.['notify_on'] as string[] | undefined) ?? []).includes(s);
   }
@@ -414,6 +441,7 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
     let value: unknown;
     switch (f.kind) {
       case 'int':
+      case 'level':
         value = draft.trim() === '' ? NaN : Number(draft);
         if (!Number.isInteger(value)) {
           this.setError(f.key, 'Enter a whole number.');

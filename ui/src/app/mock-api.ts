@@ -1535,7 +1535,7 @@ export class MockHmuxApi implements Api {
   async triggerPreview(_workspaceId: string, schedule: ScheduleDto): Promise<number> {
     return mockNextRun(schedule, Date.now());
   }
-  private boardConfig: Record<string, unknown> = { auto_start: true, max_concurrent: 2, columns: ['Backlog', 'In Progress', 'Review', 'Done'] };
+  private boardConfig: Record<string, unknown> = { auto_start: true, max_concurrent: 2, agents_decide_up_to: 6, columns: ['Backlog', 'In Progress', 'Review', 'Done'] };
   async boardConfigGet(_workspaceId?: string): Promise<BoardConfigDto> {
     return { effective: { ...this.boardConfig }, overridden: [] };
   }
