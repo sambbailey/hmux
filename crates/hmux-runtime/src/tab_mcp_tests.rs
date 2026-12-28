@@ -6,6 +6,7 @@ use hmux_core::store::AgentKind;
 use serde_json::{json, Value};
 
 use super::*;
+use crate::about_you::AboutYou;
 
 /// Records board calls; `history` lists agents that worked a ticket.
 #[derive(Default)]
@@ -68,6 +69,7 @@ fn setup(agent: &str) -> (tempfile::TempDir, PathBuf, String) {
         Path::new("/x/hmux-hook"),
         Path::new("/x/hmux.sock"),
         agent,
+        false,
     )
     .unwrap();
     let t = token_in(&p);
@@ -105,7 +107,7 @@ fn config_runs_the_hook_as_a_board_only_tab_server() {
 fn each_launch_gets_a_fresh_token_and_the_old_one_stops_working() {
     let (_d, dir, old) = setup("a1");
     assert!(token_ok(&dir, "a1", &old));
-    let p = write_config(&dir, Path::new("/h"), Path::new("/s"), "a1").unwrap();
+    let p = write_config(&dir, Path::new("/h"), Path::new("/s"), "a1", false).unwrap();
     let new = token_in(&p);
     assert_ne!(old, new);
     assert!(!token_ok(&dir, "a1", &old));
@@ -121,7 +123,7 @@ fn each_launch_gets_a_fresh_token_and_the_old_one_stops_working() {
 #[test]
 fn unsafe_agent_ids_get_no_file() {
     let d = tempfile::tempdir().unwrap();
-    assert!(write_config(d.path(), Path::new("/h"), Path::new("/s"), "../evil").is_err());
+    assert!(write_config(d.path(), Path::new("/h"), Path::new("/s"), "../evil", false).is_err());
     assert!(!token_ok(d.path(), "../evil", "x"));
 }
 
@@ -148,6 +150,7 @@ fn terminal_tab_runs_board_tools_on_its_own_project() {
         &dir,
         &terminal("ws1"),
         Some(&tools),
+        None,
         &req("a1", "tab.board_create", &token),
     )
     .unwrap();
@@ -171,10 +174,18 @@ fn other_ops_are_not_handled_here() {
         &dir,
         &terminal("ws1"),
         None,
+        None,
         &req("a1", "acp.board_list", &token)
     )
     .is_none());
-    assert!(handle(&dir, &terminal("ws1"), None, &req("a1", "term.new", &token)).is_none());
+    assert!(handle(
+        &dir,
+        &terminal("ws1"),
+        None,
+        None,
+        &req("a1", "term.new", &token)
+    )
+    .is_none());
 }
 
 #[test]
@@ -192,6 +203,7 @@ fn refused_without_the_tabs_token() {
             &dir,
             &terminal("ws1"),
             Some(&tools),
+            None,
             &req(agent, "tab.board_list", token),
         )
         .unwrap();
@@ -207,7 +219,7 @@ fn ticket_agents_chat_tabs_and_non_board_tools_are_refused() {
     let refused = |caller: &dyn Fn(&str) -> Option<(AgentKind, String)>,
                    tools: Option<&dyn TicketTools>,
                    op: &str| {
-        let r = handle(&dir, caller, tools, &req("a1", op, &token)).unwrap();
+        let r = handle(&dir, caller, tools, None, &req("a1", op, &token)).unwrap();
         assert!(!r.ok, "{op}");
         assert_eq!(r.error.unwrap().code, "unsupported", "{op}");
     };
@@ -241,4 +253,65 @@ fn ticket_agents_chat_tabs_and_non_board_tools_are_refused() {
     refused(&terminal("ws1"), Some(&plain), "tab.spawn_agent");
     assert!(plain.calls.lock().unwrap().is_empty());
     assert!(worked_a_ticket.calls.lock().unwrap().is_empty());
+}
+
+fn about(data: &Path) -> AboutYou {
+    AboutYou::new(data, Some(data.join("claude")), Box::new(|_| {}))
+}
+
+fn suggest(token: &str) -> Request {
+    let mut r = req("a1", "tab.suggest_rule", token);
+    r.args["text"] = json!("Be brief");
+    r
+}
+
+#[test]
+fn terminal_tab_suggests_a_rule() {
+    let (d, dir, token) = setup("a1");
+    let about = about(d.path());
+    let tools = FakeTools::default();
+    let r = handle(&dir, &terminal("ws1"), None, Some(&about), &suggest(&token)).unwrap();
+    assert!(r.ok, "{r:?}");
+    assert!(r.data.unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Suggested."));
+    let waiting = about.dto().suggestions;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].agent_id, "a1");
+    assert!(tools.calls.lock().unwrap().is_empty());
+    let mut empty = suggest(&token);
+    empty.args["text"] = json!(" ");
+    let r = handle(&dir, &terminal("ws1"), None, Some(&about), &empty).unwrap();
+    assert_eq!(r.error.unwrap().code, "rules");
+}
+
+#[test]
+fn suggest_rule_needs_the_tabs_token() {
+    let (d, dir, _token) = setup("a1");
+    let about = about(d.path());
+    let r = handle(&dir, &terminal("ws1"), None, Some(&about), &suggest("nope")).unwrap();
+    assert_eq!(r.error.unwrap().code, "unauthorized");
+    assert!(about.dto().suggestions.is_empty());
+}
+
+#[test]
+fn shell_and_chat_tabs_cannot_use_tab_suggest_rule() {
+    let (d, dir, token) = setup("a1");
+    let about = about(d.path());
+    let refused = |kind: AgentKind, about: Option<&AboutYou>| {
+        let r = handle(
+            &dir,
+            &move |_| Some((kind, "ws1".to_string())),
+            None,
+            about,
+            &suggest(&token),
+        )
+        .unwrap();
+        assert_eq!(r.error.unwrap().code, "unsupported");
+    };
+    refused(AgentKind::Shell, Some(&about));
+    refused(AgentKind::Acp, Some(&about));
+    refused(AgentKind::Claude, None);
+    assert!(about.dto().suggestions.is_empty());
 }

@@ -965,6 +965,23 @@ export interface BoardConfirmsEvent {
 /** Compile-time build flavour (`hmux` vs `hmux Dev`). */
 export type AppFlavor = 'prod' | 'dev' | 'qa';
 
+/** A rule an agent suggested, waiting on a card. */
+export interface RuleSuggestionDto {
+  id: number;
+  agentId: string;
+  text: string;
+}
+
+/** The rules about the owner; `available: false` on a machine without the feature. */
+export interface AboutYouDto {
+  available: boolean;
+  writable: boolean;
+  enabled: boolean;
+  max: number;
+  rules: string[];
+  suggestions: RuleSuggestionDto[];
+}
+
 type Unlisten = () => void;
 
 @Injectable({ providedIn: 'root' })
@@ -1534,6 +1551,28 @@ export class HmuxApi {
   }
   onAgentRemoved(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on<AgentIdEvent>('agent-removed', cb);
+  }
+  // About you.
+  aboutYou(): Promise<AboutYouDto> {
+    return this.t.call<AboutYouDto>('about_you_get');
+  }
+  aboutYouSetEnabled(on: boolean): Promise<void> {
+    return this.t.call('about_you_set_enabled', { on });
+  }
+  /** Use a suggestion everywhere (saving `text`) or just here. */
+  aboutYouAnswer(id: number, everywhere: boolean, text: string): Promise<void> {
+    return this.t.call('about_you_answer', { id, everywhere, text });
+  }
+  /** Edit a saved rule, or remove it (`next: null`). */
+  aboutYouUpdateRule(old: string, next: string | null): Promise<void> {
+    return this.t.call('about_you_update_rule', { old, new: next });
+  }
+  /** The first message of a "Find rules" tab. */
+  aboutYouFind(agentId: string): Promise<string> {
+    return this.t.call<string>('about_you_find', { agentId });
+  }
+  onAboutYouChanged(cb: (e: AboutYouDto) => void): Promise<Unlisten> {
+    return this.on<AboutYouDto>('about-you-changed', cb);
   }
   onAgentUpdated(cb: (e: AgentUpdatedEvent) => void): Promise<Unlisten> {
     return this.on<AgentUpdatedEvent>('agent-updated', cb);

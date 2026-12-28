@@ -421,22 +421,38 @@ fn board_tools() -> Vec<Value> {
     ]
 }
 
+/// Suggest a rule about the user (feature `rules`).
+fn suggest_rule_tool() -> Value {
+    json!({
+        "name": "suggest_rule",
+        "description": "Suggest a rule about how the user likes to work. Call it when the user corrects you or states a preference about how they like to work that would hold in any project, not only this one. The user sees a card and decides. It returns at once: carry on, and do not mention or wait for it. Keep saving project-specific lessons to your own memory as usual. Never call it for one-off requests. If you are a subagent, do not call it.",
+        "inputSchema": {"type": "object", "properties": {
+            "text": {"type": "string", "description": "One plain instruction of at most 200 characters, with no project names, paths or secrets."}
+        }, "required": ["text"]}
+    })
+}
+
 /// The tools a Claude tab's bridge offers: a teammate gets only the team tools;
 /// a lead gets the subagent tools, plus the team tools and the `teammate`
 /// option with the `teams` feature, the `worktree` option with `worktree`, the
 /// `ticket_*` tools with `tickets`, the `epic_*` tools with `epic`, `ticket_nothing_to_do` with `tickets` and
 /// `scheduled`, and the `board_*` tools with `board`. A
-/// ticket's reviewer (`review`) gets only the `review_*` tools.
+/// ticket's reviewer (`review`) gets only the `review_*` tools. A lead with
+/// `rules` also gets `suggest_rule`; planners, reviewers and teammates never do.
 ///
-/// A terminal Claude Code tab (role [`TAB_ROLE`]) gets only the `board_*`
-/// tools, and only with `board`.
+/// A terminal Claude Code tab (role [`TAB_ROLE`]) gets the `board_*` tools
+/// with `board`, and `suggest_rule` with `rules`; nothing else.
 pub fn tools_for(role: &str, features: &str) -> Value {
     let has = |f: &str| features.split(',').any(|x| x.trim() == f);
     if role == "teammate" {
         return Value::Array(team_tools());
     }
     if role == TAB_ROLE {
-        return Value::Array(if has("board") { board_tools() } else { vec![] });
+        let mut tools = if has("board") { board_tools() } else { vec![] };
+        if has("rules") {
+            tools.push(suggest_rule_tool());
+        }
+        return Value::Array(tools);
     }
     if has("plan") {
         // A planner edits only its own ticket: nothing else.
@@ -522,6 +538,9 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     }
     if has("board") {
         tools.extend(board_tools());
+    }
+    if has("rules") {
+        tools.push(suggest_rule_tool());
     }
     Value::Array(tools)
 }
@@ -704,6 +723,37 @@ mod tests {
 
     fn names(tools: &[Value]) -> Vec<&str> {
         tools.iter().map(|t| t["name"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn rules_feature_adds_suggest_rule_to_leads_and_terminal_tabs() {
+        for features in ["rules", "tickets,board,epic,rules"] {
+            let lead = listed("lead", features);
+            assert_eq!(names(&lead).last(), Some(&"suggest_rule"), "{features}");
+        }
+        assert!(!names(&listed("lead", "tickets,board")).contains(&"suggest_rule"));
+        assert_eq!(names(&listed("tab", "rules")), ["suggest_rule"]);
+        let both = listed("tab", "board,rules");
+        assert!(names(&both).contains(&"board_list"));
+        assert_eq!(names(&both).last(), Some(&"suggest_rule"));
+        assert!(!names(&listed("tab", "board")).contains(&"suggest_rule"));
+        let tool = &listed("tab", "rules")[0];
+        assert_eq!(tool["inputSchema"]["required"], json!(["text"]));
+        assert_eq!(tool["inputSchema"]["properties"]["text"]["type"], "string");
+    }
+
+    #[test]
+    fn planners_reviewers_and_teammates_never_get_suggest_rule() {
+        for (role, features) in [
+            ("lead", "plan,rules"),
+            ("lead", "review,rules"),
+            ("teammate", "teams,rules"),
+        ] {
+            assert!(
+                !names(&listed(role, features)).contains(&"suggest_rule"),
+                "{role} {features}"
+            );
+        }
     }
 
     #[test]
