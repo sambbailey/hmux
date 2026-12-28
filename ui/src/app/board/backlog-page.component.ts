@@ -58,12 +58,16 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
     }
   `,
   styles: `
-    :host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    :host { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container: ticket / inline-size; }
     /* A size container: the reply and the chat take at most 40% of it. */
     .page { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: size; }
     .scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
     .doc { box-sizing: border-box; width: 100%; max-width: 720px; margin: 0 auto; padding: 40px 20px 32px; }
     .in { width: 100%; max-width: 720px; box-sizing: border-box; margin: 0 auto; padding: 0 6px; }
+    @container ticket (max-width: 640px) {
+      .doc { padding: 20px 16px 24px; }
+      .in { padding: 0; }
+    }
   `,
 })
 export class BacklogPageComponent {
@@ -122,6 +126,7 @@ export class BacklogPageComponent {
   protected readonly naming = computed(() => {
     const t = this.ticket();
     const title = this.session().text().title;
+    if (this.planFailed()) return false;
     return t ? !!t.naming && title === t.title : this.stopgap() === title;
   });
   protected readonly status = computed(() => {

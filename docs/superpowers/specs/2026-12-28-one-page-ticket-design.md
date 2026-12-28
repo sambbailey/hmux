@@ -85,7 +85,7 @@ Today the ticket is locked while Claude plans. Now both can write, and the owner
 
 ## Small windows
 
-At phone width, as frames A9 to A11 and A14: 44px targets, box buttons on a second row, no key hints, and the bar never pushes a button off screen; the status word truncates first.
+hmux is a Mac app (owner, 2026-12-28): no phone layout, and frames A9 to A11 and A14 are not built. In a narrow window nothing is cut off: the bar never pushes a button off screen, the status word truncates first, ⌘K stays inside the window, and a question's choices drop their notes.
 
 ## Approaches
 
@@ -101,7 +101,7 @@ At phone width, as frames A9 to A11 and A14: 44px targets, box buttons on a seco
 ## Constraints
 
 - `docs/design/DESIGN.md`; theme tokens only; shared CSS in `ui/src/styles.css`; component CSS ≤ 7 kB. Reuse the chat pane's message box, queue and question card rather than writing second ones.
-- Build as drawn; look at it in the running app at desktop and phone sizes before calling it done.
+- Build as drawn; look at it in the running app at a normal and a narrow window size before calling it done.
 - Ticket tabs stay in `TicketTabsService`. Tabs are keyed by ticket number today, so the blank tab needs a stand-in key; it survives a reload only if it holds words **(call)**.
 
 ## Runtime changes this needs

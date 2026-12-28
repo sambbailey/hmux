@@ -299,6 +299,17 @@ describe('BacklogPageComponent', () => {
     expect(chat()).toBeDefined();
   });
 
+  it('Claude that cannot start leaves the ticket with a title, not Naming…', async () => {
+    const { write, button, settle, field, el } = await setup({ t: null, api: { ticketPlanOpen: vi.fn().mockRejectedValue(new Error('x')) } });
+    write('Message Claude', 'snooze a toast');
+    await settle();
+    button('Plan with Claude').click();
+    await settle();
+    expect(el.textContent).not.toContain('Naming');
+    expect(field('Title').placeholder).not.toContain('Naming');
+    expect(field('Title').value).toBe('snooze a toast');
+  });
+
   it('a message that does not reach Claude waits in the chat box', async () => {
     const { write, button, settle } = await setup({ api: { acpPrompt: vi.fn().mockRejectedValue(new Error('x')) } });
     write('Message Claude', 'keep it small');

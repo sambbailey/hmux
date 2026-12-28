@@ -15,7 +15,7 @@
 - Read `docs/design/DESIGN.md` before any UI. Theme tokens only, never raw hex. `--accent` for focus rings and drop targets only.
 - Component styles ≤ ~7 kB; the chat pane's budget is full, so its dock rules go in `ui/src/styles.css`. Font sizes are `calc(<n>px * var(--text-scale, 1))`. Motion 120 to 160 ms.
 - Exact copy. Status: `New ticket`, `Saved draft`, `Queued`. Buttons: `Start`, `Approve and start`, `Plan with Claude`, `Stop`, `Show chat`, `Hide chat`, `Try again`. Menu: `Queue for later`, `Delete ticket`. Placeholders: `What needs to happen?`, `Add detail or paste a screenshot`, `How will you know it works?`, `Or describe it to Claude`, `Add anything Claude should know`, `Message Claude`, `Or type your own answer`, `Ask for a change`. Lines: `Claude has a question`, `Plan ready`, `Claude couldn’t start. Your ticket is saved.`
-- Page column 720px max. Autosave pause 600 ms. Reply and chat height limit 40% of the pane. Touch targets 44px at phone width.
+- Page column 720px max. Autosave pause 600 ms. Reply and chat height limit 40% of the pane.
 - Work in `.worktrees/one-page-ticket` on branch `feat/one-page-ticket`. Run only the named tests per task, then the full suites once in Task 9.
 - Never run `e2e-phase1.sh` or any script that launches or quits hmux without asking the owner.
 
@@ -210,7 +210,7 @@
 **Files:**
 - Modify: styles from Tasks 4 to 8 as needed, `docs/design/DESIGN.md`, `docs/superpowers/specs/2026-12-21-planning-tab-design.md` (status line: superseded parts)
 
-- [ ] **Step 1: Phone width.** At ≤ 640px of page width: 44px targets, box buttons on a second row, `kbd` hints hidden, the status word truncates before any button moves.
+- [ ] **Step 1: Narrow windows.** Nothing is cut off; the status word truncates before any button moves. No phone layout (owner, 2026-12-28: Mac only).
 - [ ] **Step 2: Look at it** in the `ui-mock` preview at `http://localhost:4200/?mock=1&still=1`, at 1280×800 and 390×844, dark and light: blank, written by hand, Claude reading, asking, long prose reply, Show chat, plan ready, queued, Claude couldn't start, and both ⌘K rows. Compare each with its canvas frame and fix differences.
 - [ ] **Step 3: Look at it in the real app.** Ask the owner before launching or restarting any hmux build. Check: focus lands in the title from ⌘K, dictation, paste and drop of an image, planning a real ticket through to Approve, and editing a field while Claude writes.
 - [ ] **Step 4: Show the owner the long-reply state**, which the canvas never drew.

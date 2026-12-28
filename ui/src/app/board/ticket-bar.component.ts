@@ -27,8 +27,8 @@ import { ChangeDetectionStrategy, Component, input, output } from '@angular/core
     .dot[data-status='done'] { background: var(--st-done); }
     .tid { flex: none; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .tt { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: calc(13px * var(--text-scale, 1)); color: var(--text); }
-    .st { flex: none; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
-    .sp { flex: 1; }
+    .st { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
+    .sp { flex: 1 0 0; }
     .acts { flex: none; display: flex; align-items: center; gap: 8px; }
     .acts:empty { display: none; }
     .x { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); cursor: default; }

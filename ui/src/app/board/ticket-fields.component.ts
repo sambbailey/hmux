@@ -48,7 +48,8 @@ import type { TicketField, TicketWords } from './ticket-editor.service';
     .ttl { margin-bottom: -8px; color: var(--text); font-size: calc(20px * var(--text-scale, 1)); font-weight: 600; line-height: 1.3; }
     .ttl::placeholder { font-weight: 500; }
     h2 { margin: 0 0 6px; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); font-weight: 500; }
-    .md { overflow-wrap: anywhere; }
+    .md { overflow-wrap: anywhere; font-size: inherit; line-height: inherit; }
+    hmx-plan-steps { margin: 0 -8px; }
     .md :first-child { margin-top: 0; }
     .md :last-child { margin-bottom: 0; }
     .link { margin-top: 6px; padding: 0; border: 0; background: none; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); text-decoration: underline; }
