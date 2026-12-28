@@ -816,7 +816,12 @@ pub fn start<H: Host>(app: H) -> anyhow::Result<()> {
                 }
             }
             let live = |s: &str| tmux_session_live(&server_app, s);
+            let titled = crate::session_title::wants(&msg.event).then(|| msg.clone());
             handle_msg_with(&server_core, msg, &mut sink, &live);
+            if let (Some(msg), Some(dir)) = (titled, crate::claude_skill_setup::real_claude_dir()) {
+                let projects = dir.join("projects");
+                crate::session_title::on_hook(&server_core, &projects, &msg, &mut sink);
+            }
         },
         move |msg| crate::agent_model::handle(&usage_core, msg, &usage_app),
         move |req| {

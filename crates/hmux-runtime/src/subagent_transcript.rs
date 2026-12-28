@@ -485,7 +485,7 @@ pub fn read_blocks(path: &Path, from: u64, max_blocks: usize) -> (Vec<Block>, St
     (blocks, stats, from + pos as u64)
 }
 
-fn safe_name(s: &str) -> bool {
+pub(crate) fn safe_name(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
