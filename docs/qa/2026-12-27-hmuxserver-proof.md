@@ -230,6 +230,13 @@ PASS. The owner quit with Cmd-Q, switched hmux QA off and opened it: the card
 again, the server was up in about a second. The one running agent was kept and
 reconnected, and its chat came back.
 
+## Another program on the port (2026-12-28, build stop1)
+
+PASS. After Stop, a small Python listener held port 47602. hmux QA showed
+"Another program is in the way" and named Python and the port, but only after
+the full 15 s wait (since shortened). With the listener gone, Try again brought
+the server and the chats back, all stopped.
+
 ## Deciding
 
 - Check 1: use `SMAppService` if it passed, otherwise the plist if that passed.
