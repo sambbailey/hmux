@@ -8,7 +8,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
@@ -353,6 +353,25 @@ struct Calls {
 }
 
 impl Shared {
+    fn round(&self) -> u64 {
+        self.rounds.load(SeqCst)
+    }
+
+    /// What a session that began in `round` found.
+    fn refuse(&self, round: u64, why: Option<Failure>) {
+        let mut refused = lock(&self.refused);
+        *refused = why.filter(|_| round == self.round());
+    }
+
+    /// Start over: an older server is asked to restart once more.
+    fn forget(&self) {
+        let mut refused = lock(&self.refused);
+        *refused = None;
+        self.rounds.fetch_add(1, SeqCst);
+        self.asked.store(false, SeqCst);
+        *lock(&self.since) = Some(Instant::now());
+    }
+
     /// Nobody waiting is a late answer, and is dropped.
     fn answer(&self, id: u64, answer: Result<Value, String>) {
         let waiting = lock(&self.calls)
@@ -371,7 +390,14 @@ struct Shared {
     token: Mutex<Option<String>>,
     /// Why the server that answers is not used.
     refused: Mutex<Option<Failure>>,
-    /// It has been asked to restart: once in a run of the app.
+    /// Goes up when the owner tries again: a refusal from before is dropped.
+    /// Changed with `refused` held.
+    rounds: AtomicU64,
+    /// Since when the server is waited for: the start of the link, its last
+    /// loss, or the owner trying again.
+    since: Mutex<Option<Instant>>,
+    /// It has been asked to restart: once in a run of the app, and once more
+    /// each time the owner tries again.
     asked: AtomicBool,
     /// Whether the window is visible and focused.
     active: AtomicBool,
@@ -425,7 +451,10 @@ impl Link {
         build: String,
         on: impl Fn(LinkEvent) + Send + 'static,
     ) -> Link {
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            since: Mutex::new(Some(Instant::now())),
+            ..Shared::default()
+        });
         let link = Link(shared.clone());
         let spawned = std::thread::Builder::new()
             .name("hmux-server-link".into())
@@ -495,11 +524,15 @@ fn run(
 ) {
     let mut logged = String::new();
     while !shared.stop.load(SeqCst) {
-        let mut refused = None;
+        let (mut refused, round) = (None, shared.round());
         let ended = session(times, port, token_file, build, shared, on, &mut refused);
-        *lock(&shared.refused) = refused;
+        shared.refuse(round, refused);
         *lock(&shared.calls) = None;
-        if lock(&shared.token).take().is_some() {
+        let was_up = lock(&shared.token).is_some();
+        if was_up {
+            // First the time: without a token it is what counts.
+            *lock(&shared.since) = Some(Instant::now());
+            *lock(&shared.token) = None;
             logged.clear();
             on(LinkEvent::Down);
         }
@@ -836,35 +869,29 @@ pub fn stop_report(report: &Value) -> Result<(), String> {
     Err(failed.join("\n"))
 }
 
-/// Whether the server is told that hmux was opened: once a run, and never
-/// during a stop.
+/// How a stop ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stop {
+    /// Everything is stopped, and hmux is quitting.
+    Quitting,
+    Cancelled,
+    Failed(String),
+    /// Another one is under way.
+    Busy,
+}
+
 #[derive(Default)]
-pub struct Opening {
-    sent: bool,
+struct Opening {
+    /// The server knows that hmux was opened, and was not stopped since.
+    told: bool,
+    /// From the click until it has failed or was cancelled.
     stopping: bool,
 }
 
-impl Opening {
-    /// Whether to send it now.
-    pub fn on_up(&mut self) -> bool {
-        let send = !self.sent && !self.stopping;
-        self.sent |= send;
-        send
-    }
-
-    pub fn not_sent(&mut self) {
-        self.sent = false;
-    }
-
-    /// False when a stop is already under way.
-    pub fn begin_stop(&mut self) -> bool {
-        !std::mem::replace(&mut self.stopping, true)
-    }
-
-    pub fn end_stop(&mut self) {
-        self.stopping = false;
-    }
-}
+/// How long the server may take to hear that hmux was opened: it may be ending
+/// agents still.
+const REOPENED_WAIT: Duration = Duration::from_secs(60);
+const REOPENED_RETRY: Duration = Duration::from_secs(1);
 
 // ---- started by the server ----
 
@@ -915,6 +942,10 @@ pub struct Client {
     /// How many focus events have come.
     focus_events: Mutex<u64>,
     opening: Mutex<Opening>,
+    /// Held while `reopened` is on its way.
+    telling: Mutex<()>,
+    /// Held while the server is installed or taken away.
+    installing: Mutex<()>,
 }
 
 impl Client {
@@ -926,6 +957,8 @@ impl Client {
             install_error: Mutex::new(None),
             focus_events: Mutex::new(0),
             opening: Mutex::default(),
+            telling: Mutex::default(),
+            installing: Mutex::default(),
         }
     }
 
@@ -934,25 +967,112 @@ impl Client {
         self.link.call(method, args, wait)
     }
 
-    /// The link is up: tell the server, the first time, that hmux was opened.
-    /// Not from the link's own thread.
+    /// Tell the server that hmux was opened, until it has heard: without that
+    /// it starts nothing after a stop. Never during a stop. Call this at every
+    /// Up; with the link down it leaves it to the next one. Not from the
+    /// link's own thread.
     pub fn reopen(&self) {
-        if !lock(&self.opening).on_up() {
+        let _one = lock(&self.telling);
+        let mut logged = String::new();
+        while self.link.token().is_some() {
+            {
+                let opening = lock(&self.opening);
+                if opening.told || opening.stopping {
+                    return;
+                }
+            }
+            match self.call("reopened", json!({}), REOPENED_WAIT) {
+                Ok(_) => {
+                    lock(&self.opening).told = true;
+                    return;
+                }
+                Err(e) if e != logged => {
+                    eventlog::log(format!("server: reopened: {e}"));
+                    logged = e;
+                }
+                Err(_) => {}
+            }
+            std::thread::sleep(REOPENED_RETRY);
+        }
+    }
+
+    fn reopen_detached(self: &Arc<Self>) {
+        let me = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("hmux-server-reopened".into())
+            .spawn(move || me.reopen());
+        if let Err(e) = spawned {
+            eventlog::log(format!("server: reopened not sent: {e}"));
+        }
+    }
+
+    /// A stop is under way, from the click on.
+    pub fn stopping(&self) -> bool {
+        lock(&self.opening).stopping
+    }
+
+    /// Stop everything if `confirm` says so. Unless hmux then quits, the server
+    /// is told again that hmux is open.
+    pub fn stop(self: &Arc<Self>, confirm: impl FnOnce() -> bool, steps: &dyn Steps) -> Stop {
+        if std::mem::replace(&mut lock(&self.opening).stopping, true) {
+            return Stop::Busy;
+        }
+        let end = if confirm() {
+            // One on its way would undo the stop.
+            drop(lock(&self.telling));
+            let installing = lock(&self.installing);
+            match run_stop(steps) {
+                Ok(()) => {
+                    // Nothing installs it again while hmux quits.
+                    std::mem::forget(installing);
+                    return Stop::Quitting;
+                }
+                Err(why) => Stop::Failed(why),
+            }
+        } else {
+            Stop::Cancelled
+        };
+        {
+            let mut opening = lock(&self.opening);
+            opening.told &= end == Stop::Cancelled;
+            opening.stopping = false;
+        }
+        self.reopen_detached();
+        end
+    }
+
+    /// The install at the start of the app. Can take seconds.
+    pub fn install(&self, install: impl FnOnce() -> anyhow::Result<()>) {
+        let _one = lock(&self.installing);
+        self.install_locked(install);
+    }
+
+    /// "Try again": forget what the install and the server said, and install
+    /// anew. Does nothing during a stop or another install.
+    pub fn retry(&self, install: impl FnOnce() -> anyhow::Result<()>) {
+        let one = match self.installing.try_lock() {
+            Ok(one) => Some(one),
+            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        // In this order: a stop that begins now waits for the lock.
+        if one.is_none() || self.stopping() {
+            eventlog::log("server: not tried again during a stop or an install");
             return;
         }
-        if let Err(e) = self.call("reopened", json!({}), Duration::from_secs(10)) {
-            eventlog::log(format!("server: reopened: {e}"));
-            lock(&self.opening).not_sent();
+        *lock(&self.install_error) = None;
+        self.link.0.forget();
+        self.install_locked(install);
+    }
+
+    fn install_locked(&self, install: impl FnOnce() -> anyhow::Result<()>) {
+        match install() {
+            Ok(()) => eventlog::log("server installed"),
+            Err(e) => {
+                eventlog::log(format!("server install failed: {e:#}"));
+                self.install_failed(format!("{e:#}"));
+            }
         }
-    }
-
-    /// False when a stop is already under way.
-    pub fn begin_stop(&self) -> bool {
-        lock(&self.opening).begin_stop()
-    }
-
-    pub fn end_stop(&self) {
-        lock(&self.opening).end_stop();
     }
 
     /// A focus event.
@@ -976,16 +1096,8 @@ impl Client {
         }
     }
 
-    pub fn install_failed(&self, why: String) {
+    fn install_failed(&self, why: String) {
         *lock(&self.install_error) = Some(why);
-    }
-
-    /// Start over: what the install and the server said no longer counts, and
-    /// an older server is asked to restart once more.
-    pub fn forget_refusal(&self) {
-        *lock(&self.install_error) = None;
-        *lock(&self.link.0.refused) = None;
-        self.link.0.asked.store(false, SeqCst);
     }
 
     pub fn port(&self) -> u16 {
@@ -997,10 +1109,10 @@ impl Client {
         &self.log
     }
 
-    /// The port and token of the server once it has welcomed the link; blocks
-    /// for up to `wait`.
+    /// The port and token of the server once it has welcomed the link. Blocks
+    /// until the server has been waited for as long as `wait`: from the start,
+    /// the loss of the link or the last try, not from this call.
     pub fn connection(&self, wait: Duration) -> Result<(u16, String), Failure> {
-        let end = Instant::now() + wait;
         loop {
             if let Some(token) = self.link.token() {
                 *lock(&self.install_error) = None;
@@ -1012,7 +1124,8 @@ impl Client {
             if let Some(why) = lock(&self.install_error).clone() {
                 return Err(why.into());
             }
-            if Instant::now() >= end {
+            let since = *lock(&self.link.0.since);
+            if since.is_none_or(|t| t.elapsed() >= wait) {
                 return Err(format!(
                     "The {} server does not answer on port {}. Its log: {}",
                     FLAVOR.product_name(),
@@ -1869,7 +1982,7 @@ mod tests {
         let older = client.connection(Duration::from_secs(3)).err().unwrap();
         assert_eq!(older.refused, Some((Verdict::StillOlder, "0.0.1".into())));
         assert_eq!(asked(), 1);
-        client.forget_refusal();
+        client.retry(|| Ok(()));
         let again = client.connection(Duration::from_secs(3)).err().unwrap();
         assert_eq!(again.refused, older.refused);
         assert_eq!(asked(), 2);
@@ -2288,18 +2401,195 @@ mod tests {
         assert!(stop_report(&json!(null)).is_err());
     }
 
+    /// A client whose link is up.
+    fn up_client(s: &Server) -> (Arc<Client>, Receiver<LinkEvent>, tempfile::TempDir) {
+        let (dir, file) = token_file("tok");
+        let (link, rx) = link(FAST, s.port, &file);
+        assert_eq!(next(&rx), up());
+        let client = Client::new(link, s.port, "/x/server.log".into());
+        (Arc::new(client), rx, dir)
+    }
+
+    fn steps(fail_at: &'static str) -> FakeSteps {
+        FakeSteps {
+            fail_at,
+            ran: Default::default(),
+        }
+    }
+
+    /// Answers the `n`th call, which must be `reopened`.
+    fn hear_reopened(s: &Server, n: usize) {
+        let (id, method, _) = s.waiting_for(n)[n - 1].clone();
+        assert_eq!(method, "reopened");
+        s.answer(id, json!(null));
+    }
+
+    /// No call beyond the first `n` comes.
+    fn no_more_than(s: &Server, n: usize) {
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(s.asked_of_us.lock().unwrap().len(), n);
+    }
+
     #[test]
-    fn reopened_is_sent_once_and_not_during_a_stop() {
-        let mut opening = Opening::default();
-        assert!(opening.begin_stop());
-        assert!(!opening.begin_stop());
-        assert!(!opening.on_up());
-        opening.end_stop();
-        assert!(opening.on_up());
-        assert!(!opening.on_up());
-        // Not heard by the server: the next Up sends it again.
-        opening.not_sent();
-        assert!(opening.on_up());
+    fn a_stop_cancelled_before_reopened_was_sent_sends_it() {
+        let s = Server::start(0, "tok");
+        let (client, _rx, _dir) = up_client(&s);
+        let steps = steps("");
+        let cancel = || {
+            // The first Up comes while the owner reads the alert.
+            client.reopen();
+            no_more_than(&s, 0);
+            false
+        };
+        assert_eq!(client.stop(cancel, &steps), Stop::Cancelled);
+        assert!(steps.ran.take().is_empty());
+        assert!(!client.stopping());
+        hear_reopened(&s, 1);
+        // The server knows: a stop called off changes nothing.
+        drop(lock(&client.telling));
+        assert_eq!(client.stop(|| false, &steps), Stop::Cancelled);
+        client.reopen();
+        no_more_than(&s, 1);
+    }
+
+    #[test]
+    fn a_stop_that_fails_at_any_step_sends_reopened_again() {
+        let s = Server::start(0, "tok");
+        let (client, _rx, _dir) = up_client(&s);
+        client.reopen_detached();
+        hear_reopened(&s, 1);
+        for (n, step) in [(2, "server"), (3, "uninstall"), (4, "gone")] {
+            let why = format!("{step} failed");
+            assert_eq!(client.stop(|| true, &steps(step)), Stop::Failed(why));
+            assert!(!client.stopping());
+            hear_reopened(&s, n);
+        }
+        no_more_than(&s, 4);
+    }
+
+    #[test]
+    fn nothing_is_sent_while_hmux_quits_after_a_stop() {
+        let s = Server::start(0, "tok");
+        let (client, _rx, _dir) = up_client(&s);
+        assert_eq!(client.stop(|| true, &steps("")), Stop::Quitting);
+        assert!(client.stopping());
+        client.reopen();
+        no_more_than(&s, 0);
+        let again = || panic!("asked during a stop");
+        assert_eq!(client.stop(again, &steps("")), Stop::Busy);
+    }
+
+    #[test]
+    fn a_reopened_that_fails_is_tried_until_it_works() {
+        let s = Server::start(0, "tok");
+        let (client, _rx, _dir) = up_client(&s);
+        client.reopen_detached();
+        let id = s.waiting_for(1)[0].0;
+        s.send(json!({ "type": "error", "id": id, "code": "failed", "message": "disk full" }));
+        hear_reopened(&s, 2);
+        no_more_than(&s, 2);
+    }
+
+    #[test]
+    fn a_reopened_without_a_link_waits_for_the_next_up() {
+        let (_dir, file) = token_file("tok");
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let (link, rx) = link(FAST, port, &file);
+        let client = Arc::new(Client::new(link, port, "/x/server.log".into()));
+        // Returns: there is nobody to tell.
+        client.reopen();
+        let s = Server::start(port, "tok");
+        assert_eq!(next(&rx), up());
+        client.reopen_detached();
+        hear_reopened(&s, 1);
+    }
+
+    #[test]
+    fn a_stop_waits_for_a_reopened_on_its_way_and_for_an_install() {
+        let s = Server::start(0, "tok");
+        let (client, _rx, _dir) = up_client(&s);
+        client.reopen_detached();
+        s.waiting_for(1);
+        let installing = client.installing.lock().unwrap();
+        let stop = {
+            let client = client.clone();
+            std::thread::spawn(move || {
+                let steps = steps("");
+                let end = client.stop(|| true, &steps);
+                (end, steps.ran.take().len())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!stop.is_finished());
+        hear_reopened(&s, 1);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!stop.is_finished());
+        drop(installing);
+        assert_eq!(stop.join().unwrap(), (Stop::Quitting, 4));
+    }
+
+    #[test]
+    fn a_retry_does_nothing_during_a_stop_or_an_install() {
+        let s = Server::start(0, "tok");
+        let (client, _rx, _dir) = up_client(&s);
+        client.install_failed("before".into());
+        let never = || panic!("installed");
+        client.stop(
+            || {
+                client.retry(never);
+                false
+            },
+            &steps(""),
+        );
+        let installing = client.installing.lock().unwrap();
+        client.retry(never);
+        drop(installing);
+        assert_eq!(lock(&client.install_error).as_deref(), Some("before"));
+        client.retry(|| Ok(()));
+        assert_eq!(*lock(&client.install_error), None);
+        client.retry(|| anyhow::bail!("no"));
+        assert_eq!(lock(&client.install_error).as_deref(), Some("no"));
+    }
+
+    #[test]
+    fn a_refusal_from_before_a_retry_does_not_count() {
+        let shared = Shared::default();
+        let why = Failure {
+            message: "older".into(),
+            refused: Some((Verdict::StillOlder, "0.0.1".into())),
+        };
+        let round = shared.round();
+        shared.refuse(round, Some(why.clone()));
+        assert_eq!(*lock(&shared.refused), Some(why.clone()));
+        shared.forget();
+        shared.refuse(round, Some(why.clone()));
+        assert_eq!(*lock(&shared.refused), None);
+        shared.refuse(shared.round(), Some(why.clone()));
+        assert_eq!(*lock(&shared.refused), Some(why));
+    }
+
+    #[test]
+    fn the_wait_counts_from_the_start_the_lost_link_or_a_retry() {
+        let took = |client: &Client, wait| {
+            let start = Instant::now();
+            assert!(client.connection(Duration::from_millis(wait)).is_err());
+            start.elapsed()
+        };
+        let short = Duration::from_millis(250);
+        let s = Server::start(0, "tok");
+        let (client, rx, _dir) = up_client(&s);
+        std::thread::sleep(Duration::from_millis(500));
+        drop(s);
+        while next(&rx) != LinkEvent::Down {}
+        // Long after the start, but just after the link went down.
+        assert!(took(&client, 500) >= short);
+        // A late question is answered at once.
+        assert!(took(&client, 500) < short);
+        client.retry(|| Ok(()));
+        assert!(took(&client, 500) >= short);
+        assert!(took(&client, 500) < short);
     }
 
     #[test]

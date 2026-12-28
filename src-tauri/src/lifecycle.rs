@@ -77,6 +77,8 @@ pub fn on_second_instance(app: &AppHandle, args: Vec<String>, _cwd: String) {
 pub enum Reason {
     /// The menu bar item or ⌘Q.
     Asked,
+    /// "Quit" on the page's screen for a server that does not start.
+    Screen,
     Update,
     Stop,
     /// A Dock quit, a logout or a shutdown. AppKit ends the app without
@@ -88,6 +90,12 @@ pub enum Reason {
 /// Whether to say first that agents keep running.
 pub fn should_note(reason: Reason, shown: bool) -> bool {
     reason == Reason::Asked && !shown
+}
+
+/// Whether a stop under way holds back a quit: half-way through it would leave
+/// the server installed. The stop quits by itself, or says why it could not.
+fn held_by_stop(reason: Reason, stopping: bool) -> bool {
+    stopping && matches!(reason, Reason::Asked | Reason::Screen)
 }
 
 /// Where to remember the note, if it is due. `client_dir` is the data folder
@@ -116,6 +124,9 @@ pub fn quit_asked(app: &AppHandle) {
 pub fn quit(app: &AppHandle, reason: Reason) {
     #[cfg(all(target_os = "macos", feature = "qa"))]
     {
+        if held_by_stop(reason, is_stopping(app)) {
+            return eventlog::log("quit ignored: hmux is stopping everything");
+        }
         let installed = app.try_state::<std::sync::Arc<crate::server_link::Installed>>();
         let dir = installed.as_ref().map(|i| i.spec.data_dir.as_path());
         if let Some(dir) = note_due(dir, reason) {
@@ -123,8 +134,23 @@ pub fn quit(app: &AppHandle, reason: Reason) {
         }
     }
     #[cfg(not(all(target_os = "macos", feature = "qa")))]
-    let _ = note_due(None, reason);
+    let _ = (note_due(None, reason), held_by_stop(reason, false));
     app.exit(0);
+}
+
+#[cfg(all(target_os = "macos", feature = "qa"))]
+fn is_stopping(app: &AppHandle) -> bool {
+    app.try_state::<std::sync::Arc<crate::server_link::Client>>()
+        .is_some_and(|c| c.stopping())
+}
+
+/// Where Quit is among the names of a menu's predefined items, empty for the
+/// others. Unbundled apps get "&Quit", without the app's name.
+#[cfg(all(target_os = "macos", feature = "qa"))]
+fn quit_at(names: impl Iterator<Item = String>) -> Option<usize> {
+    names
+        .map(|n| n.trim_start_matches('&').to_string())
+        .position(|n| n == "Quit" || n.starts_with("Quit "))
 }
 
 /// The app menu's Quit ends the app in AppKit, past us: ours takes its place.
@@ -137,22 +163,27 @@ fn own_quit_item(app: &AppHandle) -> tauri::Result<()> {
     let Some(MenuItemKind::Submenu(sub)) = menu.items()?.into_iter().next() else {
         return Ok(());
     };
-    // Quit is the last item of the default app menu.
     let items = sub.items()?;
-    if !matches!(items.last(), Some(MenuItemKind::Predefined(_))) {
+    let names = items.iter().map(|i| match i {
+        MenuItemKind::Predefined(p) => p.text().unwrap_or_default(),
+        _ => String::new(),
+    });
+    let Some(at) = quit_at(names) else {
         eventlog::log("app menu: no Quit item to replace");
         return Ok(());
-    }
-    sub.remove_at(items.len() - 1)?;
+    };
+    sub.remove_at(at)?;
     let text = format!("Quit {}", crate::FLAVOR.product_name());
     let key = Some("CmdOrCtrl+Q");
-    sub.append(&MenuItem::with_id(app, MENU_QUIT_KEY, text, true, key)?)
+    let quit = MenuItem::with_id(app, MENU_QUIT_KEY, text, true, key)?;
+    sub.insert(&quit, at)
 }
 
 /// The note before the first quit.
 #[cfg(all(target_os = "macos", feature = "qa"))]
 mod note {
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
     use tauri::AppHandle;
 
@@ -179,18 +210,29 @@ mod note {
         }
     }
 
+    /// The note is open, or waits for another alert.
+    static ASKING: AtomicBool = AtomicBool::new(false);
+
     /// Ask off the main thread, and quit if told to.
     pub fn ask(app: &AppHandle, data_dir: PathBuf) {
+        if ASKING.swap(true, SeqCst) {
+            return;
+        }
         let app = app.clone();
         let spawned = std::thread::Builder::new()
             .name("hmux-quit-note".into())
             .spawn(move || {
-                let quit = mac_alert::ask(&app, quit_note(super::working_count()));
+                // A stop may have begun while another alert was open.
+                let quit = mac_alert::ask_if(&app, || {
+                    (!super::is_stopping(&app)).then(|| quit_note(super::working_count()))
+                });
+                ASKING.store(false, SeqCst);
                 if super::answered(&data_dir, quit) {
                     app.exit(0);
                 }
             });
         if let Err(e) = spawned {
+            ASKING.store(false, SeqCst);
             eventlog::log(format!("quit note: {e}"));
         }
     }
@@ -269,6 +311,10 @@ pub fn menu_rows(client: bool, working: Option<usize>) -> Vec<Row> {
 /// The disabled row, kept to change its text.
 struct StatusRow(MenuItem<Wry>);
 
+/// The Stop row, kept to disable it during a stop.
+#[cfg_attr(not(all(target_os = "macos", feature = "qa")), allow(dead_code))]
+struct StopRow(MenuItem<Wry>);
+
 /// Agents at work, as the server last said; `usize::MAX` while unknown.
 static SERVER_WORKING: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(usize::MAX);
@@ -323,7 +369,12 @@ fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
             }
             Row::Open(text) => (MENU_OPEN, text),
             Row::Quit(text) => (MENU_QUIT, text),
-            Row::Stop(text) => (MENU_STOP, text),
+            Row::Stop(text) => {
+                let item = MenuItem::with_id(app, MENU_STOP, text, true, None::<&str>)?;
+                app.manage(StopRow(item.clone()));
+                items.push(Box::new(item));
+                continue;
+            }
         };
         items.push(Box::new(MenuItem::with_id(
             app,
@@ -369,7 +420,7 @@ mod stop {
     use tauri::{AppHandle, Manager};
 
     use crate::mac_alert::{self, Alert, Button};
-    use crate::server_link::{self, Client, Installed, Steps};
+    use crate::server_link::{self, Client, Installed, Steps, Stop};
     use crate::{eventlog, server_agent, FLAVOR};
 
     /// How long the server's job may take to go.
@@ -468,18 +519,36 @@ mod stop {
         }
     }
 
+    /// The menu item follows the stop. Posted, as in [`super::set_server_working`].
+    fn show_running(app: &AppHandle) {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(row) = handle.try_state::<super::StopRow>() {
+                let _ = row.0.set_enabled(!super::is_stopping(&handle));
+            }
+        });
+    }
+
     fn run(steps: AppSteps) {
-        if !steps.client.begin_stop() {
-            return;
-        }
-        if mac_alert::ask(&steps.app, stop_note(super::working_count())) {
-            eventlog::log("stop: asked from the menu bar");
-            if let Err(why) = server_link::run_stop(&steps) {
+        let app = &steps.app;
+        let confirm = || {
+            show_running(app);
+            let yes = mac_alert::ask_if(app, || Some(stop_note(super::working_count())));
+            if yes {
+                eventlog::log("stop: asked from the menu bar");
+            }
+            yes
+        };
+        let end = steps.client.stop(confirm, &steps);
+        show_running(app);
+        match end {
+            Stop::Quitting | Stop::Cancelled => {}
+            Stop::Busy => eventlog::log("stop ignored: one is under way"),
+            Stop::Failed(why) => {
                 eventlog::log(format!("stop failed: {why}"));
-                mac_alert::ask(&steps.app, stop_failed(why));
+                mac_alert::ask(app, stop_failed(why));
             }
         }
-        steps.client.end_stop();
     }
 }
 
@@ -828,12 +897,39 @@ mod tests {
 
     #[test]
     fn an_update_a_stop_and_a_logout_never_ask() {
-        for reason in [Reason::Update, Reason::Stop, Reason::System] {
+        for reason in [Reason::Update, Reason::Stop, Reason::Screen, Reason::System] {
             assert!(!should_note(reason, false), "{reason:?}");
             assert!(!should_note(reason, true), "{reason:?}");
         }
         assert!(should_note(Reason::Asked, false));
         assert!(!should_note(Reason::Asked, true));
+    }
+
+    #[test]
+    fn a_stop_holds_back_only_what_the_owner_asks() {
+        for (reason, held) in [
+            (Reason::Asked, true),
+            (Reason::Screen, true),
+            (Reason::Stop, false),
+            (Reason::Update, false),
+            (Reason::System, false),
+        ] {
+            assert_eq!(held_by_stop(reason, true), held, "{reason:?}");
+            assert!(!held_by_stop(reason, false), "{reason:?}");
+        }
+    }
+
+    /// The names tauri's default menu gives them, on their own and in a bundle.
+    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[test]
+    fn the_quit_item_is_found_by_its_name() {
+        let found = |names: &[&str]| quit_at(names.iter().map(|n| n.to_string()));
+        assert_eq!(
+            found(&["About hmux QA", "", "Hide", "Quit hmux QA"]),
+            Some(3)
+        );
+        assert_eq!(found(&["&About", "&Quit", "&Hide"]), Some(1));
+        assert_eq!(found(&["About Quitter", "Hide"]), None);
     }
 
     /// Only a client has a data folder to give.

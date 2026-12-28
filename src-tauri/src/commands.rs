@@ -72,20 +72,23 @@ type ConnectionError = Box<crate::start_error::StartError>;
 #[cfg(not(all(target_os = "macos", feature = "qa")))]
 type ConnectionError = String;
 
-/// The server hmux QA is a client of, once it answers (up to 15 s, off the
-/// UI thread); None when the runtime is in the app.
+/// The server hmux QA is a client of, once it answers (off the UI thread, and
+/// up to 15 s after the app started, lost it or tried again); None when the runtime is in the app.
 #[tauri::command]
 pub async fn server_connection(
     app: AppHandle,
 ) -> Result<Option<ServerConnection>, ConnectionError> {
     #[cfg(all(target_os = "macos", feature = "qa"))]
-    if let Some(client) = app.try_state::<std::sync::Arc<crate::server_link::Client>>() {
-        let client = client.inner().clone();
+    if let (Some(client), Some(installed)) = (
+        app.try_state::<std::sync::Arc<crate::server_link::Client>>(),
+        app.try_state::<std::sync::Arc<crate::server_link::Installed>>(),
+    ) {
+        let (client, installed) = (client.inner().clone(), installed.inner().clone());
         let wait = std::time::Duration::from_secs(15);
         let answer = tauri::async_runtime::spawn_blocking(move || {
             client
                 .connection(wait)
-                .map_err(|why| Box::new(crate::start_error::describe(&client, why)))
+                .map_err(|why| Box::new(crate::start_error::describe(&client, &installed, why)))
         })
         .await;
         let (port, token) = match answer {
@@ -95,7 +98,8 @@ pub async fn server_connection(
                     message: err(e),
                     ..Default::default()
                 };
-                return Err(Box::new(crate::start_error::start_error(facts)));
+                let nobody = |_| String::new();
+                return Err(Box::new(crate::start_error::start_error(facts, nobody)));
             }
         };
         return Ok(Some(ServerConnection { port, token }));
@@ -105,7 +109,7 @@ pub async fn server_connection(
 }
 
 /// "Try again": install the server anew, and ask an older one to restart once
-/// more.
+/// more. Does nothing during a stop or another install.
 #[tauri::command]
 pub async fn server_retry(app: AppHandle) -> CmdResult<()> {
     #[cfg(all(target_os = "macos", feature = "qa"))]
@@ -115,11 +119,7 @@ pub async fn server_retry(app: AppHandle) -> CmdResult<()> {
     ) {
         let (client, installed) = (client.inner().clone(), installed.inner().clone());
         return off_main(move || {
-            client.forget_refusal();
-            if let Err(e) = crate::server_link::install(installed.method, &installed.spec) {
-                eventlog::log(format!("server install failed: {e:#}"));
-                client.install_failed(format!("{e:#}"));
-            }
+            client.retry(|| crate::server_link::install(installed.method, &installed.spec));
             Ok(())
         })
         .await;
@@ -165,7 +165,7 @@ pub async fn show_server_log(app: AppHandle) -> CmdResult<()> {
 #[tauri::command]
 pub fn quit_app(app: AppHandle) {
     eventlog::log("quit requested from the page");
-    app.exit(0);
+    crate::lifecycle::quit(&app, crate::lifecycle::Reason::Screen);
 }
 
 /// Settings › Sound: play `sound` (`pop`, `knock`, `system`) now, on this machine.

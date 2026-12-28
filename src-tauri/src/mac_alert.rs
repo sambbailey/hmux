@@ -1,8 +1,8 @@
 //! A native alert with the app's own words and buttons.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Sender};
+use std::sync::Mutex;
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
@@ -29,24 +29,36 @@ pub struct Alert {
     pub destructive: bool,
 }
 
-/// One at a time.
-static SHOWING: AtomicBool = AtomicBool::new(false);
+/// One alert at a time; the others wait.
+static TURN: Mutex<()> = Mutex::new(());
 
-/// Show `a` and wait for the answer: true for the action button. Not from the
-/// main thread, which has to run the alert while the caller waits.
+fn in_turn(turn: &Mutex<()>, show: impl FnOnce() -> bool) -> bool {
+    let _one = turn.lock().unwrap_or_else(|e| e.into_inner());
+    show()
+}
+
+/// Show `a`, after any alert that is open, and wait for the answer: true for
+/// the action button. Not from the main thread, which has to run the alert
+/// while the caller waits.
 pub fn ask(app: &AppHandle, a: Alert) -> bool {
+    ask_if(app, || Some(a))
+}
+
+/// [`ask`] with an alert made when its turn comes, or none if it is no longer
+/// wanted: then false.
+pub fn ask_if(app: &AppHandle, make: impl FnOnce() -> Option<Alert>) -> bool {
     if MainThreadMarker::new().is_some() {
         eventlog::log("alert: asked from the main thread");
         return false;
     }
-    if SHOWING.swap(true, SeqCst) {
-        return false;
-    }
-    let (tx, rx) = channel();
-    let posted = app.run_on_main_thread(move || show_from_run_loop(a, tx));
-    let answer = posted.is_ok() && rx.recv().unwrap_or(false);
-    SHOWING.store(false, SeqCst);
-    answer
+    in_turn(&TURN, || {
+        let Some(a) = make() else {
+            return false;
+        };
+        let (tx, rx) = channel();
+        let posted = app.run_on_main_thread(move || show_from_run_loop(a, tx));
+        posted.is_ok() && rx.recv().unwrap_or(false)
+    })
 }
 
 /// The alert runs from a timer of its own: tao holds a lock while it calls us,
@@ -94,4 +106,35 @@ fn run_modal(mtm: MainThreadMarker, a: &Alert) -> bool {
     // A logout or a restart must not wait for an answer.
     window.setPreventsApplicationTerminationWhenModal(false);
     alert.runModal() == NSAlertFirstButtonReturn
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::time::Duration;
+
+    #[test]
+    fn an_alert_waits_its_turn_and_is_made_then() {
+        let turn = Mutex::new(());
+        let first_open = AtomicBool::new(false);
+        let made = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                in_turn(&turn, || {
+                    first_open.store(true, SeqCst);
+                    std::thread::sleep(Duration::from_millis(200));
+                    assert!(!made.load(SeqCst), "two alerts at once");
+                    false
+                })
+            });
+            while !first_open.load(SeqCst) {
+                std::thread::yield_now();
+            }
+            assert!(in_turn(&turn, || {
+                made.store(true, SeqCst);
+                true
+            }));
+        });
+    }
 }

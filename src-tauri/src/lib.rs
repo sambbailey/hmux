@@ -224,9 +224,10 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
         server_agent::Method::SmApp => data_dir.join("events.log"),
     };
     let client = Arc::new(Client::new(link, spec.port, log));
-    app.manage(client.clone());
     let installed = Arc::new(server_link::Installed { method, spec });
+    // Before the client: whoever finds that one needs both.
     app.manage(installed.clone());
+    app.manage(client.clone());
     // No focus event comes when the window is already active at launch. Not the
     // link's thread: asking waits for the main thread.
     let (handle, watcher) = (app.handle().clone(), client.clone());
@@ -239,15 +240,7 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
         })?;
     std::thread::Builder::new()
         .name("hmux-server-install".into())
-        .spawn(
-            move || match server_link::install(method, &installed.spec) {
-                Ok(()) => eventlog::log("server installed"),
-                Err(e) => {
-                    eventlog::log(format!("server install failed: {e:#}"));
-                    client.install_failed(format!("{e:#}"));
-                }
-            },
-        )?;
+        .spawn(move || client.install(|| server_link::install(method, &installed.spec)))?;
     notifier.request_permission();
     eventlog::log("startup complete");
     Ok(())
