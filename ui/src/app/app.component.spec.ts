@@ -5991,4 +5991,34 @@ describe('sidebar groups', () => {
       f.destroy();
     });
   });
+
+  it('escape_in_a_rule_edit_keeps_settings_open', async () => {
+    const about = { available: true, writable: true, enabled: true, max: 30, rules: ['Be brief'], suggestions: [] };
+    setup(
+      { workspaces: [{ id: 'w1', name: 'Scran', path: '/x', agents: [], groups: [] }], currentWorkspaceId: 'w1' } as unknown as StateDto,
+      { aboutYou: vi.fn(async () => about), onAboutYouChanged: vi.fn(async () => () => {}) },
+    );
+    const f = TestBed.createComponent(AppComponent);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await new Promise((r) => setTimeout(r));
+        f.detectChanges();
+      }
+    };
+    await settle();
+    f.componentInstance.toggleSettings();
+    await settle();
+    const root = f.nativeElement as HTMLElement;
+    Array.from(root.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === 'Claude')!.click();
+    await settle();
+    root.querySelector<HTMLButtonElement>('hmx-about-you-settings [aria-label=Edit]')!.click();
+    await settle();
+    const input = root.querySelector<HTMLInputElement>('hmx-about-you-settings input')!;
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    expect(f.componentInstance.settingsOpen()).toBe(true);
+    expect(root.querySelector('hmx-about-you-settings input')).toBeNull();
+    f.destroy();
+  });
 });

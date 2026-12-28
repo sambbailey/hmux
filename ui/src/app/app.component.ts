@@ -2012,6 +2012,8 @@ export class AppComponent implements OnInit, OnDestroy {
     const active = document.activeElement;
     // The notifications panel takes the first Esc (closes itself).
     if (e.key === 'Escape' && active?.closest('hmx-notifications .panel')) return;
+    // A rule being edited in Settings takes the first Esc (cancels the edit).
+    if (e.key === 'Escape' && active?.matches('hmx-about-you-settings input')) return;
     // An open dropdown takes the first Esc (closes itself; a theme preview reverts).
     if (e.key === 'Escape' && active?.closest('hmx-select .panel')) return;
     // The theme picker takes the first Esc while a theme is previewed (reverts it).

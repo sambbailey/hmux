@@ -24,6 +24,7 @@ import { EFFORTS } from './effort';
 import { SelectComponent, SelectOption } from './select.component';
 import { BoardSettingsComponent } from './board/board-settings.component';
 import { RemotesPanelComponent } from './remotes-panel.component';
+import { AboutYouSettingsComponent } from './about-you-settings.component';
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -59,7 +60,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
  */
 @Component({
   selector: 'hmx-settings-panel',
-  imports: [SelectComponent, BoardSettingsComponent, RemotesPanelComponent, ThemePickerComponent],
+  imports: [SelectComponent, BoardSettingsComponent, RemotesPanelComponent, ThemePickerComponent, AboutYouSettingsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
@@ -369,6 +370,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 />
               </div>
             </div>
+            <hmx-about-you-settings (findRules)="findRules.emit()" />
           </section>
           }
           @case ('cursor') {
@@ -644,6 +646,8 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   /** A save succeeded (newest only). */
   readonly saved = output<SettingsDto>();
   readonly close = output<void>();
+  /** Settings › Claude › About you › Find rules. */
+  readonly findRules = output<void>();
   /** A theme being previewed from the picker (arrow keys; not saved), or null to drop it. */
   readonly themePreview = output<ThemeId | null>();
   /** The section to open on (default Claude). */
