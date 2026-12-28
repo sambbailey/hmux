@@ -44,7 +44,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
             </div>
           }
           @if (agent(); as a) {
-            <hmx-chat-pane layout="dock" [agent]="a" [active]="true" [embedded]="true" [placeholder]="hasPlan() ? 'Ask for a change' : 'Message Claude'" [readyLine]="readyLine()" [foldReply]="editing()"
+            <hmx-chat-pane #chat layout="dock" [agent]="a" [active]="true" [embedded]="true" [placeholder]="hasPlan() ? 'Ask for a change' : 'Message Claude'" [readyLine]="readyLine()" [foldReply]="editing()"
               (sent)="messaged()" (draftChange)="unsent.set($event)" />
           } @else {
             <hmx-plan-box [ownerKey]="boxKey()" [hasTitle]="hasTitle()" [busy]="opening()" (plan)="plan($event.message, $event.files)" (hasTextChange)="unsent.set($event)" />
@@ -87,6 +87,7 @@ export class BacklogPageComponent {
 
   private readonly fields = viewChild.required(TicketFieldsComponent);
   private readonly box = viewChild(PlanBoxComponent);
+  private readonly chat = viewChild<ChatPaneComponent>('chat');
 
   protected readonly session = computed(() => {
     const ws = this.workspaceId();
@@ -134,7 +135,7 @@ export class BacklogPageComponent {
     const t = this.ticket();
     return t && !t.proposed ? 'Queued' : 'Saved draft';
   });
-  protected readonly canQueue = computed(() => !!this.ticket()?.proposed && !this.hasPlan());
+  protected readonly canQueue = computed(() => !!this.ticket()?.proposed && !this.hasPlan() && !['running', 'needs_you'].includes(this.agent()?.status ?? ''));
 
   private readonly agents = computed(() => this.store.workspaces().find((w) => w.id === this.workspaceId())?.agents ?? []);
   protected readonly agent = computed<AgentDto | null>(() => {
@@ -226,7 +227,6 @@ export class BacklogPageComponent {
   }
 
   private planFromBox(): void {
-    this.box()?.reload();
     const key = this.boxKey();
     void this.plan(this.drafts.get(key).trim(), this.drafts.files(key));
   }
@@ -243,10 +243,11 @@ export class BacklogPageComponent {
     this.planFailed.set(false);
     this.error.set('');
     this.queued.set('');
+    // Only what went: the owner may be typing the next thing already.
     const sent = (): void => {
-      this.drafts.set(key, '');
-      this.drafts.setFiles(key, []);
-      this.box()?.reload();
+      const now = this.drafts.get(key).trim();
+      this.drafts.set(key, now.startsWith(message) ? now.slice(message.length).trimStart() : now);
+      this.drafts.setFiles(key, this.drafts.files(key).filter((f) => !files.includes(f)));
     };
     try {
       const id = await s.createForPlan(message, files);
@@ -263,6 +264,12 @@ export class BacklogPageComponent {
         });
         sent();
       }
+      // What was typed while Claude started goes on in the chat box, which takes over now.
+      const rest = [this.drafts.get(planner), this.drafts.get(key)].filter(Boolean).join('\n\n');
+      this.drafts.set(planner, rest);
+      this.drafts.setFiles(planner, [...this.drafts.files(planner), ...this.drafts.files(key)]);
+      this.drafts.set(key, '');
+      this.drafts.setFiles(key, []);
       this.opened.set(planner);
     } catch {
       this.planFailed.set(true);
@@ -300,7 +307,19 @@ export class BacklogPageComponent {
 
   protected start(): void {
     if (!this.canStart()) return;
+    this.keepUnsent();
     void this.act((ws, id) => (this.hasPlan() ? this.api.ticketPlanApprove(ws, id) : this.api.ticketStart(ws, id)));
+  }
+
+  /** The agent gets what Claude was never sent, as part of the ticket. */
+  private keepUnsent(): void {
+    const id = this.id() ?? NEW_TICKET;
+    if (!this.unsent()) return;
+    const key = this.boxKey();
+    const { text, files } = this.agent() ? this.chat()!.takeDraft() : { text: this.drafts.get(key).trim(), files: this.drafts.files(key) };
+    this.drafts.set(key, '');
+    this.drafts.setFiles(key, []);
+    this.editor.keepMessage(this.workspaceId(), id, text, files);
   }
 
   protected queueForLater(): void {
@@ -326,7 +345,7 @@ export class BacklogPageComponent {
 
   /** ⌘↵ presses the primary button from anywhere on the page, but never over an unsent message. */
   protected onKey(e: KeyboardEvent): void {
-    if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.key !== 'Enter' || e.isComposing || this.confirmDelete()) return;
+    if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || this.confirmDelete()) return;
     e.preventDefault();
     if (!this.unsent()) this.start();
   }

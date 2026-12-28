@@ -64,12 +64,25 @@ const MAX_INPUT_PX = 200;
 export class ChatDrafts {
   private readonly drafts = new Map<string, string>();
   private readonly attached = new Map<string, string[]>();
+  private readonly watchers = new Map<string, (text: string, files: string[]) => void>();
+  private readonly revSig = signal(0);
+  /** Goes up with each change, for a box to show what someone else put in it. */
+  readonly rev = this.revSig.asReadonly();
+  /** Tell `fn` about each change to this one, to keep it across a relaunch. */
+  watch(id: string, fn: (text: string, files: string[]) => void): void {
+    this.watchers.set(id, fn);
+  }
+  private changed(id: string): void {
+    this.revSig.update((n) => n + 1);
+    this.watchers.get(id)?.(this.get(id), this.files(id));
+  }
   files(id: string): string[] {
     return this.attached.get(id) ?? [];
   }
   setFiles(id: string, files: string[]): void {
     if (files.length) this.attached.set(id, files);
     else this.attached.delete(id);
+    this.changed(id);
   }
   get(id: string): string {
     return this.drafts.get(id) ?? '';
@@ -77,19 +90,25 @@ export class ChatDrafts {
   set(id: string, text: string): void {
     if (text) this.drafts.set(id, text);
     else this.drafts.delete(id);
+    this.changed(id);
   }
 }
 
 /** The last message of the conversation (a subagent's brief is not one). */
 const lastPrompt = (blocks: ChatBlock[]): number => blocks.map((b) => b.kind === 'prompt' && !b.parent).lastIndexOf(true);
 
+const replyParts = (blocks: ChatBlock[]): string[] =>
+  blocks.slice(lastPrompt(blocks) + 1).flatMap((b) => (b.kind === 'text' && !b.parent && b.text.trim() ? [b.text.trim()] : []));
+
 /** What Claude itself has written since the last message. */
 export function latestReply(blocks: ChatBlock[]): string {
-  return blocks
-    .slice(lastPrompt(blocks) + 1)
-    .flatMap((b) => (b.kind === 'text' && !b.parent && b.text.trim() ? [b.text.trim()] : []))
-    .join('\n\n');
+  return replyParts(blocks).join('\n\n');
 }
+
+const foldOf = (blocks: ChatBlock[]) => {
+  const parts = replyParts(blocks);
+  return { at: lastPrompt(blocks), parts: parts.length, length: parts.join('').length };
+};
 
 /** What Claude is doing right now, from the tool call it is waiting on. */
 function activity(blocks: ChatBlock[]): string {
@@ -629,10 +648,17 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly chatShown = computed(() => !this.dock() || this.chatOpen() || this.peeked() !== null);
   /** There is more than hmux's own brief to show. */
   protected readonly hasChat = computed(() => this.items().some((i) => i.type !== 'orphan_result'));
-  /** The message whose reply the owner folded away by editing the ticket. */
-  private readonly foldedAt = signal<number | null>(null);
+  /** The reply the owner folded away by editing the ticket: its message, and how much of it there was. */
+  private readonly folded = signal<{ at: number; parts: number; length: number } | null>(null);
+  /** Claude has said more since: a new paragraph, or the rest of one once the turn is over. */
+  private readonly foldHolds = computed(() => {
+    const was = this.folded();
+    if (!was) return false;
+    const now = foldOf(this.blocks());
+    return now.at === was.at && now.parts === was.parts && (this.state().type === 'running' || now.length === was.length);
+  });
   protected readonly reply = computed(() => {
-    if (this.chatShown() || this.foldedAt() === lastPrompt(this.blocks())) return '';
+    if (this.chatShown() || this.foldHolds()) return '';
     const text = latestReply(this.blocks());
     return text && renderMarkdown(text);
   });
@@ -786,7 +812,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     effect(() => {
       if (!this.foldReply()) return;
       untracked(() => {
-        if (latestReply(this.blocks())) this.foldedAt.set(lastPrompt(this.blocks()));
+        if (latestReply(this.blocks())) this.folded.set(foldOf(this.blocks()));
       });
     });
     // ⌘K Model… / Effort… / Mode… for this tab: open the picker once the palette has closed.
@@ -1166,6 +1192,8 @@ export class ChatPaneComponent implements OnInit, Findable {
   }
 
   protected onKeydown(e: KeyboardEvent): void {
+    // Confirming an input method's word is not a send (WebKit says so only by the key code).
+    if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) return;
     if (isVoiceHotkey(e)) {
       // ⌥Space would type a non-breaking space; hold it to dictate instead.
       e.preventDefault();
@@ -1220,6 +1248,14 @@ export class ChatPaneComponent implements OnInit, Findable {
       e.preventDefault();
       this.cancel();
     }
+  }
+
+  /** Take the unsent message out of the box: the page is keeping it. */
+  takeDraft(): { text: string; files: string[] } {
+    const out = { text: this.draft().trim(), files: this.files() };
+    this.setFiles([]);
+    this.setDraft('');
+    return out;
   }
 
   /** `now`: ⌘/Ctrl was held, so an empty box stops a running turn to send the queue. */

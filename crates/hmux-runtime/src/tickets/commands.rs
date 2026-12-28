@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::config::{self, PermissionMode, SaveError};
 use super::confirm::{ConfirmAction, ConfirmRequest};
 use super::db::Db;
-use super::engine::{snapshot, StartOutcome, TicketEngine};
+use super::engine::{parent_ready, snapshot, StartOutcome, TicketEngine};
 use super::git::{self, FileChange};
 use super::machine::{block_kind, Input, BLOCK_ASK};
 use super::screenshots;
@@ -811,6 +811,12 @@ pub fn ticket_ready(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
 pub fn ticket_park(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
     let now = eng.host().now_ms();
     eng.with_db(|db| {
+        // A sub-task can't start before its epic does, and parked it would not
+        // start with it either.
+        let held_by_epic = match db.ticket(project, id)?.and_then(|t| t.parent_id) {
+            Some(epic) => !parent_ready(db, project, epic)?,
+            None => false,
+        };
         db.transition(project, id, |t| {
             if t.state != TicketState::Backlog || super::machine::busy(t) {
                 bail!("{} has already started", t.label());
@@ -818,7 +824,7 @@ pub fn ticket_park(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
             if t.plan_approved_ms.is_some() {
                 bail!("{}'s plan is approved; it starts when it can", t.label());
             }
-            if t.proposed {
+            if t.proposed || held_by_epic {
                 return Ok(vec![]);
             }
             t.proposed = true;

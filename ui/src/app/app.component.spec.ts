@@ -4667,6 +4667,29 @@ describe('AppComponent', () => {
         expect(drafts.get(tabs.keyOf('w1', 0))).toBe('Second');
       });
 
+      it('⌘K words wait in Claude\'s box when the old page cannot be saved', async () => {
+        const { f, app, editor, tabs, drafts } = await start();
+        editor.session('w1', 0).set('title', 'First');
+        ticketCreate.mockRejectedValueOnce(new Error('disk full'));
+        drafts.set(tabs.keyOf('w1', 0), 'half a thought');
+        app.newTicket({ title: 'Second' });
+        await settle(f);
+        expect(editor.session('w1', 0).text().title).toBe('First');
+        expect(drafts.get(tabs.keyOf('w1', 0))).toBe('half a thought\n\nSecond');
+        editor.session('w1', 0).drop();
+      });
+
+      it('a restored tab closed unopened saves its words', async () => {
+        const { f, app } = await start();
+        TestBed.inject(BoardService).patchDraft('w1', { title: 'Left over' });
+        TestBed.inject(TicketTabsService).restoreNew('w1');
+        await settle(f);
+        el(f).querySelector<HTMLButtonElement>('.ticket-tab .close')!.click();
+        await settle(f);
+        expect(ticketCreate).toHaveBeenCalledTimes(1);
+        expect(app.ticketTabOpen()).toBeNull();
+      });
+
       it('Esc in ⌘K gives the caret back to the ticket', async () => {
         const { f, app } = await start();
         app.newTicket();

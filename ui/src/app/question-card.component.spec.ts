@@ -278,4 +278,13 @@ describe('QuestionCardComponent joined to the message box', () => {
     expect(typedAnswerKey({ ...ONE, fields: ONE.fields.slice(0, 1) })).toBeNull();
     expect(typedAnswerKey(CARD)).toBeNull();
   });
+
+  it('the ↵ that confirms an input method\'s word does not answer', async () => {
+    const { el, host } = await setup();
+    const other = el.querySelector<HTMLInputElement>('input[type=text]')!;
+    const e = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true } as KeyboardEventInit);
+    other.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(false);
+    expect(host.answers ?? []).toEqual([]);
+  });
 });

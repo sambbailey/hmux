@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { HmuxApi, TicketDto } from '../api.service';
 import { BoardService } from './board.service';
+import { ChatDrafts } from '../chat-pane.component';
 import { AUTOSAVE_MS, TicketEditorService } from './ticket-editor.service';
 import { NEW_TICKET, TICKET_TABS_STORAGE, TicketTabsService } from './ticket-tabs.service';
 
@@ -289,6 +290,26 @@ describe('TicketEditorService', () => {
       expect(editor.session(WS, 7)).not.toBe(s);
     });
 
+    it('keeps an unsent image even with no message', async () => {
+      const s = blank();
+      s.set('title', 'Snooze');
+      await editor.closeBlank(WS, '', ['/a.png']);
+      expect(api.ticketCreate).toHaveBeenCalledExactlyOnceWith(WS, 'Snooze', '', '', ['/a.png'], true);
+    });
+
+    it('does not repeat a message that is already the detail', async () => {
+      const wait = deferred<TicketDto>();
+      api.ticketCreate.mockReturnValue(wait.promise);
+      const s = blank();
+      const made = s.createForPlan('an idea', []);
+      await tick(0);
+      const closed = editor.closeBlank(WS, 'an idea');
+      wait.resolve(dto({ title: 'an idea', description: 'an idea' }));
+      await made;
+      await closed;
+      expect(api.ticketUpdate).not.toHaveBeenCalled();
+    });
+
     it('the tab stays open when its words cannot be saved', async () => {
       api.ticketCreate.mockRejectedValue('disk full');
       const s = blank();
@@ -297,6 +318,60 @@ describe('TicketEditorService', () => {
       expect(tabs.tabs(WS)).toEqual([NEW_TICKET]);
       expect(s.state()).toBe('failed');
     });
+  });
+
+  describe('an unsent message to Claude', () => {
+    const relaunch = () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }, { provide: TICKET_TABS_STORAGE, useValue: localStorage }] });
+      editor = TestBed.inject(TicketEditorService);
+      tabs = TestBed.inject(TicketTabsService);
+      return TestBed.inject(ChatDrafts);
+    };
+
+    it('is there after a relaunch, with the blank tab', () => {
+      blank();
+      const drafts = TestBed.inject(ChatDrafts);
+      drafts.set(tabs.keyOf(WS, NEW_TICKET), 'an idea');
+      drafts.setFiles(tabs.keyOf(WS, NEW_TICKET), ['/a.png']);
+      const next = relaunch();
+      editor.restore(WS);
+      expect(tabs.tabs(WS)).toEqual([NEW_TICKET]);
+      editor.session(WS, NEW_TICKET);
+      expect(next.get(tabs.keyOf(WS, NEW_TICKET))).toBe('an idea');
+      expect(next.files(tabs.keyOf(WS, NEW_TICKET))).toEqual(['/a.png']);
+    });
+
+    it('goes with the ticket once the page has one', async () => {
+      const s = blank();
+      TestBed.inject(ChatDrafts).set(tabs.keyOf(WS, NEW_TICKET), 'an idea');
+      s.set('title', 'Snooze');
+      await tick();
+      const next = relaunch();
+      editor.session(WS, NEW_TICKET);
+      editor.session(WS, 7);
+      expect(next.get(tabs.keyOf(WS, NEW_TICKET))).toBe('');
+      expect(next.get(tabs.keyOf(WS, 7))).toBe('an idea');
+    });
+
+    it('is gone once sent', () => {
+      blank();
+      const drafts = TestBed.inject(ChatDrafts);
+      const key = tabs.keyOf(WS, NEW_TICKET);
+      drafts.set(key, 'an idea');
+      drafts.set(key, '');
+      relaunch();
+      editor.restore(WS);
+      expect(tabs.tabs(WS)).toEqual([]);
+    });
+  });
+
+  it('saves without the pause when the window is left', async () => {
+    const s = saved();
+    s.set('description', 'new');
+    window.dispatchEvent(new Event('blur'));
+    await tick(0);
+    expect(api.ticketUpdate).toHaveBeenCalledExactlyOnceWith(WS, 7, { description: 'new' });
   });
 
   describe('createForPlan', () => {

@@ -2414,6 +2414,30 @@ mod plan_steps {
     }
 
     #[test]
+    fn a_subtask_edited_before_its_epic_starts_still_starts_with_it() {
+        use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
+        let (eng, _wt, d, _id) = setup();
+        run_git(d.path(), &["init", "-q", "-b", "main"]);
+        run_git(d.path(), &["add", "."]);
+        run_git(d.path(), &["commit", "-q", "-m", "init"]);
+        auto_start(&eng);
+        let id = ticket_create(&eng, P, "Idea", "", "", &[], true, "task", None)
+            .unwrap()
+            .id;
+        let (a, _) = plan_add_subtask(&eng, P, id, "a".into(), "".into(), "".into()).unwrap();
+        plan_save_design(&eng, P, id, "d".into()).unwrap();
+        let mut own = step("own", &["src/a.rs"], &[]);
+        own.sub = Some(a);
+        plan_save_steps(&eng, P, id, vec![own]).unwrap();
+        // What the page does when the owner edits it.
+        ticket_park(&eng, P, a).unwrap();
+        ticket_update(&eng, P, a, Some("better".into()), None, None).unwrap();
+        ticket_plan_approve(&eng, P, id).unwrap();
+        eng.idle();
+        assert_eq!(get(&eng, a).state, TicketState::InProgress);
+    }
+
+    #[test]
     fn approve_refuses_an_epic_with_a_subtask_that_has_no_steps() {
         use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
         let (eng, _wt, _d, id) = setup();

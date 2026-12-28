@@ -116,7 +116,7 @@ pub struct TicketEngine {
 
 /// A sub-task can start once its epic is In Progress or Blocked and its lead
 /// has a run (the sub-task's worktree is cut from the lead's branch).
-fn parent_ready(db: &Db, project: &str, parent: u32) -> Result<bool> {
+pub(super) fn parent_ready(db: &Db, project: &str, parent: u32) -> Result<bool> {
     let open = db
         .ticket(project, parent)?
         .is_some_and(|p| matches!(p.state, TicketState::InProgress | TicketState::Blocked));

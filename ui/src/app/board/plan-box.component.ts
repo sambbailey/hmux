@@ -67,7 +67,12 @@ export class PlanBoxComponent implements OnInit {
   private voiceDetached = false;
 
   constructor() {
-    effect(() => this.hasTextChange.emit(!!this.text().trim()));
+    effect(() => this.hasTextChange.emit(!!this.text().trim() || this.files().length > 0));
+    // The page or ⌘K put something in it, or took it out.
+    effect(() => {
+      this.drafts.rev();
+      untracked(() => this.reload());
+    });
     afterRenderEffect(() => {
       this.text();
       growTextarea(this.field().nativeElement);

@@ -223,6 +223,44 @@ describe('ChatPaneComponent docked under a ticket', () => {
     expect(q(el, '.hmx-reply')!.textContent).toContain('Second');
   });
 
+  it('a folded reply comes back when Claude says more in the same turn', async () => {
+    const { f, el, host, api, pushBlocks, pushState } = await dock({ type: 'running' }, [brief, text('I will read')]);
+    host.foldReply.set(true);
+    await flush(f);
+    host.foldReply.set(false);
+    await flush(f);
+    expect(q(el, '.hmx-reply')).toBeNull();
+    // Still writing the folded part: it stays away until the turn ends.
+    api.acpBlocks.mockResolvedValue({ blocks: [text('I will read the code. Which list?')], next: 2 });
+    pushBlocks(1);
+    await flush(f);
+    expect(q(el, '.hmx-reply')).toBeNull();
+    pushState({ type: 'ready' });
+    await flush(f);
+    expect(q(el, '.hmx-reply')!.textContent).toContain('Which list?');
+  });
+
+  it('a new paragraph after a folded one shows at once', async () => {
+    const { f, el, host, api, pushBlocks } = await dock({ type: 'running' }, [brief, text('First')]);
+    host.foldReply.set(true);
+    await flush(f);
+    api.acpBlocks.mockResolvedValue({ blocks: [text('Second')], next: 3 });
+    pushBlocks(2);
+    await flush(f);
+    expect(q(el, '.hmx-reply')!.textContent).toContain('Second');
+  });
+
+  it('the ↵ that confirms an input method\'s word does not send', async () => {
+    const { f, el, api } = await dock({ type: 'ready' }, [brief]);
+    const box = q(el, 'textarea') as HTMLTextAreaElement;
+    box.value = 'はい';
+    box.dispatchEvent(new Event('input'));
+    await flush(f);
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true } as KeyboardEventInit));
+    await flush(f);
+    expect(api.acpPrompt).not.toHaveBeenCalled();
+  });
+
   it('opens a link in the browser', async () => {
     const openUrl = vi.fn().mockResolvedValue(undefined);
     const { el } = await dock({ type: 'ready' }, [brief, text('[site](https://example.com/)')], { openUrl });

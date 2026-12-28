@@ -1,5 +1,6 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { HmuxApi, TicketDto } from '../api.service';
+import { ChatDrafts } from '../chat-pane.component';
 import { BoardService, MAX_SCREENSHOTS } from './board.service';
 import { NEW_TICKET, TicketTabsService } from './ticket-tabs.service';
 import { ticketTitle } from './ticket-title';
@@ -12,6 +13,8 @@ export type TicketWords = Record<TicketField, string>;
 export type EditState = 'blank' | 'saving' | 'saved' | 'failed';
 
 const FIELDS: readonly TicketField[] = ['title', 'description', 'acceptance'];
+/** Where a page's unsent message to Claude is kept; the ticket's number follows (0: the blank page). */
+const MESSAGE_KEY = 'hmux.ticketMessage.';
 /** The backend's refusals once an agent has the ticket. */
 const STARTED = /only backlog tickets can be edited|has already started/;
 
@@ -25,6 +28,8 @@ interface Deps {
   board: BoardService;
   tabs: TicketTabsService;
   /** The ticket started before these words were saved: keep them on the blank page. */
+  /** A blank page has its ticket. */
+  created(ws: string, id: number): void;
   handOver(ws: string, words: Partial<TicketWords>, screenshots: string[]): void;
 }
 
@@ -225,6 +230,7 @@ export class TicketEditSession {
     tabs.promote(this.ws, t.id);
     this.idSig.set(t.id);
     board.clearDraft(this.ws);
+    this.deps.created(this.ws, t.id);
   }
 
   private async update(): Promise<void> {
@@ -269,11 +275,18 @@ export class TicketEditSession {
 export class TicketEditorService {
   private readonly tabs = inject(TicketTabsService);
   private readonly board = inject(BoardService);
+  private readonly drafts = inject(ChatDrafts);
   private readonly sessions = new Map<string, TicketEditSession>();
   private readonly deps: Deps = {
     api: inject(HmuxApi),
     board: this.board,
     tabs: this.tabs,
+    created: (ws, id) => {
+      // The unsent message goes with it.
+      this.storeMessage(ws, NEW_TICKET, '', []);
+      const key = this.tabs.keyOf(ws, id);
+      this.storeMessage(ws, id, this.drafts.get(key), this.drafts.files(key));
+    },
     handOver: (ws, words, shots) => this.keepOnBlank(ws, words, shots),
   };
 
@@ -283,8 +296,51 @@ export class TicketEditorService {
     if (!s) {
       s = new TicketEditSession(ws, id === NEW_TICKET ? null : id, this.deps);
       this.sessions.set(key, s);
+      this.keepAcrossRelaunch(ws, key, s);
     }
     return s;
+  }
+
+  constructor() {
+    // Leaving the window may be the last thing before a quit.
+    const flush = (): void => this.sessions.forEach((s) => void s.flush());
+    window.addEventListener('blur', flush);
+    window.addEventListener('pagehide', flush);
+    inject(DestroyRef).onDestroy(() => {
+      window.removeEventListener('blur', flush);
+      window.removeEventListener('pagehide', flush);
+    });
+  }
+
+  /** The page's unsent message to Claude, back from before a relaunch and stored as it changes. */
+  private keepAcrossRelaunch(ws: string, key: string, s: TicketEditSession): void {
+    const { text, files } = this.storedMessage(ws, s.id() ?? NEW_TICKET);
+    if (!this.drafts.get(key) && !this.drafts.files(key).length) {
+      if (text) this.drafts.set(key, text);
+      if (files.length) this.drafts.setFiles(key, files);
+    }
+    this.drafts.watch(key, (t, f) => this.storeMessage(ws, s.id() ?? NEW_TICKET, t, f));
+  }
+
+  private storedMessage(ws: string, id: number): { text: string; files: string[] } {
+    try {
+      const d = JSON.parse(localStorage.getItem(`${MESSAGE_KEY}${ws}.${id}`) ?? '{}') as { text?: unknown; files?: unknown };
+      return {
+        text: typeof d.text === 'string' ? d.text : '',
+        files: Array.isArray(d.files) ? d.files.filter((f): f is string => typeof f === 'string') : [],
+      };
+    } catch {
+      return { text: '', files: [] };
+    }
+  }
+
+  private storeMessage(ws: string, id: number, text: string, files: string[]): void {
+    try {
+      if (text || files.length) localStorage.setItem(`${MESSAGE_KEY}${ws}.${id}`, JSON.stringify({ text, files }));
+      else localStorage.removeItem(`${MESSAGE_KEY}${ws}.${id}`);
+    } catch {
+      /* storage unavailable: it just won't survive a relaunch */
+    }
   }
 
   /** Save what's unsaved, then close the tab. False when that fails: it stays open, saying so. */
@@ -302,13 +358,13 @@ export class TicketEditorService {
 
   /** Close the blank tab. A message Claude never got is kept in the detail, so nothing typed is lost. */
   async closeBlank(ws: string, message: string, files: string[] = []): Promise<boolean> {
-    this.keepMessage(ws, message, files);
+    this.keepMessage(ws, NEW_TICKET, message, files);
     return this.close(ws, NEW_TICKET);
   }
 
   /** Turn the blank page's words, and an unsent message, into a ticket, leaving a fresh blank page. False when that fails. */
   async saveBlank(ws: string, message = '', files: string[] = []): Promise<boolean> {
-    this.keepMessage(ws, message, files);
+    this.keepMessage(ws, NEW_TICKET, message, files);
     const s = this.session(ws, NEW_TICKET);
     await s.flush();
     return s.state() !== 'failed';
@@ -317,13 +373,15 @@ export class TicketEditorService {
   /** Words from before a relaunch get their blank tab back. */
   restore(ws: string): void {
     const d = this.board.draft(ws);
-    if (hasWords(d) || d.screenshots.length) this.tabs.restoreNew(ws);
+    const m = this.storedMessage(ws, NEW_TICKET);
+    if (hasWords(d) || d.screenshots.length || m.text.trim() || m.files.length) this.tabs.restoreNew(ws);
   }
 
-  private keepMessage(ws: string, message: string, files: string[]): void {
-    if (!message.trim()) return;
-    const s = this.session(ws, NEW_TICKET);
-    s.set('description', joined(s.text().description, message));
+  /** Put an unsent message in the ticket's detail, its images with the ticket's. */
+  keepMessage(ws: string, id: number, message: string, files: string[]): void {
+    const s = this.session(ws, id);
+    // Being planned from this very message: it is the detail already.
+    if (message.trim() && s.text().description.trim() !== message.trim()) s.set('description', joined(s.text().description, message));
     if (files.length) s.setScreenshots([...new Set([...s.screenshots(), ...files])]);
   }
 
@@ -331,6 +389,8 @@ export class TicketEditorService {
   discard(ws: string, id: number): void {
     const key = this.tabs.keyOf(ws, id);
     this.sessions.get(key)?.drop();
+    this.drafts.set(key, '');
+    this.drafts.setFiles(key, []);
     this.sessions.delete(key);
     this.tabs.close(ws, id);
   }

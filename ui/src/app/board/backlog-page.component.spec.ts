@@ -310,6 +310,60 @@ describe('BacklogPageComponent', () => {
     expect(field('Title').value).toBe('snooze a toast');
   });
 
+  it('Start takes the unsent message along in the detail', async () => {
+    const { write, button, settle, api, calls } = await setup({ t: ticket({ description: 'Why' }) });
+    write('Message Claude', 'also handle dark mode');
+    await settle();
+    button('Start').click();
+    await settle();
+    expect(api.ticketUpdate).toHaveBeenCalledWith('w', 7, { description: 'Why\n\nalso handle dark mode' });
+    expect(calls.indexOf('update')).toBeLessThan(calls.indexOf('start'));
+  });
+
+  it('⌘↵ does not start over an image Claude has not been sent', async () => {
+    const { settle, cmdEnter, api } = await setup({ before: () => TestBed.inject(ChatDrafts).setFiles('w:7', ['/a.png']) });
+    cmdEnter();
+    await settle();
+    expect(api.ticketStart).not.toHaveBeenCalled();
+  });
+
+  it('what is typed while Claude starts waits in the chat box', async () => {
+    let open!: (id: string) => void;
+    const { write, button, settle, api, chat } = await setup({ api: { ticketPlanOpen: vi.fn(() => new Promise<string>((r) => (open = r))) } });
+    write('Message Claude', 'keep it small');
+    await settle();
+    button('Plan with Claude').click();
+    await settle();
+    write('Message Claude', 'keep it small and quiet');
+    await settle();
+    open('pl1');
+    await settle();
+    expect(api.acpPrompt).toHaveBeenCalledExactlyOnceWith('pl1', 'keep it small', []);
+    expect(chat()).toBeDefined();
+    expect(TestBed.inject(ChatDrafts).get('pl1')).toBe('and quiet');
+  });
+
+  it('what is typed after a brief waits in the chat box too', async () => {
+    let open!: (id: string) => void;
+    const { write, button, settle } = await setup({ t: null, api: { ticketPlanOpen: vi.fn(() => new Promise<string>((r) => (open = r))) } });
+    write('Message Claude', 'snooze a toast');
+    await settle();
+    button('Plan with Claude').click();
+    await settle();
+    write('Message Claude', 'ten minutes');
+    await settle();
+    open('pl1');
+    await settle();
+    expect(TestBed.inject(ChatDrafts).get('pl1')).toBe('ten minutes');
+  });
+
+  it('cannot be queued while Claude is working on it', async () => {
+    const { button, settle, el } = await setup({ agents: [agent('running')] });
+    el.querySelector<HTMLButtonElement>('hmx-ticket-menu button')!.click();
+    await settle();
+    expect(button('Queue for later')).toBeUndefined();
+  });
+
   it('a message that does not reach Claude waits in the chat box', async () => {
     const { write, button, settle } = await setup({ api: { acpPrompt: vi.fn().mockRejectedValue(new Error('x')) } });
     write('Message Claude', 'keep it small');

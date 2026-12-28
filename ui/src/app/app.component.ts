@@ -1446,7 +1446,11 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.workspace()?.id !== ws) return;
     this.boardSvc.select(ws, null);
     this.setView(false);
-    if (saved && plan) this.chatDrafts.set(this.ticketTabs.keyOf(ws, NEW_TICKET), plan);
+    // Unsaved, the old page stays; the new words wait in Claude's box.
+    if (plan || !saved) {
+      const key = this.ticketTabs.keyOf(ws, NEW_TICKET);
+      this.chatDrafts.set(key, [this.chatDrafts.get(key), plan ?? title].filter(Boolean).join('\n\n'));
+    }
     this.ticketTabs.openNew(ws, { plan: saved && !!plan });
     if (saved && title) this.ticketEditor.session(ws, NEW_TICKET).set('title', title);
     if (!plan) setTimeout(() => this.ticketPage()?.focusTitle?.());
@@ -1454,6 +1458,8 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** The blank page's unsent message to Claude, taken out of its box. */
   private takeMessage(ws: string): [string, string[]] {
+    // A page not opened since a relaunch has its message in storage.
+    this.ticketEditor.session(ws, NEW_TICKET);
     const key = this.ticketTabs.keyOf(ws, NEW_TICKET);
     const message: [string, string[]] = [this.chatDrafts.get(key), this.chatDrafts.files(key)];
     this.chatDrafts.set(key, '');
@@ -1907,6 +1913,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.ticketTabOpen() !== null) {
       // The terminal is behind the ticket: back to where the caret was on it.
       if (this.beforePalette?.isConnected) this.beforePalette.focus({ preventScroll: true });
+      this.beforePalette = null;
       return;
     }
     (this.groupRef() ?? this.paneRef())?.focus();

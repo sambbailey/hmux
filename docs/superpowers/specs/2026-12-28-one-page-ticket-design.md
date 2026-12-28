@@ -85,7 +85,7 @@ Today the ticket is locked while Claude plans. Now both can write, and the owner
 
 ## Small windows
 
-hmux is a Mac app (owner, 2026-12-28): no phone layout, and frames A9 to A11 and A14 are not built. In a narrow window nothing is cut off: the bar never pushes a button off screen, the status word truncates first, ⌘K stays inside the window, and a question's choices drop their notes.
+This work is Mac only (owner, 2026-12-28): no phone layout, and frames A9 to A11 and A14 are not built; phones are the iPhone app project. In a narrow window nothing is cut off: the bar never pushes a button off screen, the status word truncates first, ⌘K stays inside the window, and a question's choices drop their notes.
 
 ## Approaches
 

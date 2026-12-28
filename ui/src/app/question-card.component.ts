@@ -323,6 +323,7 @@ export class QuestionCardComponent {
 
   protected onKey(e: KeyboardEvent): void {
     const t = e.target as HTMLInputElement;
+    if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) return;
     if (e.key === 'Enter' && !e.shiftKey && t.tagName === 'INPUT') {
       // Also stops the form's own implicit submit, so the answer goes once.
       e.preventDefault();
