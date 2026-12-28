@@ -9,6 +9,7 @@ import { ChatPaneComponent } from './chat-pane.component';
 
 @Component({ selector: 'hmx-terminal-pane', template: '<i class="term-stub"></i>' })
 class StubPane {
+  readonly endNote = input(true);
   agentId = input.required<string>();
   fontSize = input(13);
   theme = input('dark');

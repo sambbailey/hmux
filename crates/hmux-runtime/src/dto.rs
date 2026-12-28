@@ -67,6 +67,10 @@ pub struct AgentDto {
     /// shows a Restart button.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_name: Option<String>,
+    /// How that command's latest run ended; absent while it runs or when it
+    /// was stopped from hmux.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_end: Option<hmux_core::store::RunEnd>,
     /// Waiting for the plan's usage limit, which lifts then (Unix seconds).
     /// Filled from `CoreState.limit_waits`, not the store.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -131,6 +135,7 @@ impl From<&Agent> for AgentDto {
             plan_of: a.acp.as_ref().and_then(|i| i.plan_of.clone()),
             acp_agent: a.acp.as_ref().map(|i| i.agent.clone()),
             run_name: a.run.as_ref().map(|r| r.name.clone()),
+            run_end: a.run.as_ref().and_then(|r| r.ended),
             limited_until: None,
         }
     }

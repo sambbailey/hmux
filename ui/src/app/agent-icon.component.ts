@@ -1,12 +1,12 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { AgentDto, Heat } from './api.service';
-import { effectiveKind, limitWaitMs } from './status';
+import { commandState, effectiveKind, limitWaitMs } from './status';
 import { BRAND_ICONS } from './brand-icons';
-import { TERMINAL_ICON } from './terminal-icon';
+import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
 
 /**
  * Kind icon (the Claude logo, with a >_ badge for Claude Code; or the
- * Terminal tile) with a status dot on its corner,
+ * Terminal tile, with a bolt for a saved command) with a status dot on its corner,
  * cut out of whatever surface it sits on (`--icon-cut`, default the pane).
  *
  * Dots: running pulses white, needs-you is amber with a soft ring, done is
@@ -23,7 +23,7 @@ import { TERMINAL_ICON } from './terminal-icon';
     <span class="kind" [class.shell]="kind() === 'shell'" [class.cursor]="cursor()" [class.wide]="shownCount() > 9">
       @if (kind() === 'shell') {
         <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-          <path [attr.d]="terminalPath" fill="currentColor" fill-rule="evenodd"/>
+          <path [attr.d]="agent().runName ? commandPath : terminalPath" fill="currentColor" fill-rule="evenodd"/>
         </svg>
       } @else if (cursor()) {
         <svg class="ic-cursor" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="cursorPath" fill="currentColor"/></svg>
@@ -99,6 +99,7 @@ import { TERMINAL_ICON } from './terminal-icon';
 export class AgentIconComponent {
   protected readonly claudePath = BRAND_ICONS.claude.path;
   protected readonly terminalPath = TERMINAL_ICON;
+  protected readonly commandPath = COMMAND_ICON;
   readonly agent = input.required<AgentDto>();
   /** The agent's pane is still connecting: the dot flashes whatever its status. */
   readonly connecting = input(false);
@@ -118,6 +119,8 @@ export class AgentIconComponent {
 
   protected readonly dot = computed<string>(() => {
     const a = this.agent();
+    const c = commandState(a);
+    if (c) return c === 'failed' ? 'stopped' : c;
     if (a.status === 'stopped') return 'stopped';
     if (this.kind() === 'shell') return 'shell';
     if (limitWaitMs(a) !== null) return 'limited';

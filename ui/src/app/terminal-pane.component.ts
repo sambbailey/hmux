@@ -59,7 +59,7 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
     @if (loading()) {
       <div class="loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Connecting…</div>
     }
-    @if (exited()) {
+    @if (exited() && endNote()) {
       <div class="ended">[session ended]</div>
     }
     @for (n of copiedFlash(); track n) {
@@ -117,6 +117,8 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   readonly voice = input(false);
   private readonly voiceSvc = inject(VoiceService);
   protected readonly dictating = computed(() => this.voiceSvc.phase() !== 'idle' && this.voiceSvc.ownerId() === this.agentId() && this.voiceSvc.target() === 'pane');
+  /** Say "[session ended]" here; a command tab says how it ended below instead. */
+  readonly endNote = input(true);
   readonly exited = signal(false);
   readonly error = signal<string | null>(null);
   /** True from creation until the pane shows something (first output, a failed

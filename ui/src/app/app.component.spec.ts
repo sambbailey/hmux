@@ -34,6 +34,7 @@ beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
 
 @Component({ selector: 'hmx-terminal-pane', template: '' })
 class StubPane {
+  readonly endNote = input(true);
   agentId = input.required<string>();
   active = input(true);
   fontSize = input(13);
@@ -3276,6 +3277,17 @@ describe('AppComponent', () => {
     btn.click();
     await settle(f);
     expect(h.api.restartAgent).toHaveBeenCalledWith('a1');
+  });
+
+  it('ended_command_tab_keeps_run_again_in_view', async () => {
+    setup({
+      workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [{ id: 'a1', name: 'api', status: 'stopped', kind: 'shell', runName: 'api', runEnd: { code: 0, tookMs: 1000 } }] }],
+    });
+    const f = await render();
+    const btn = rows(f)[0].querySelector('button.restart') as HTMLButtonElement;
+    expect(btn.classList.contains('ended')).toBe(true);
+    expect(btn.title).toBe('Run again');
+    expect(rows(f)[0].querySelector('.sr')!.textContent).toContain('Done');
   });
 
   it('plain_terminal_tab_has_no_restart', async () => {

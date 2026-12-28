@@ -247,6 +247,7 @@
           [waitingOnBg]="waitingOnBg(a)"
           [openSub]="openSubFor(a)"
           (login)="agentLogin(a)"
+          (runAgain)="onMenuAction('restart', a)"
           (closeSub)="closeSub()"
           (messageLead)="messageViaLead(a, $event)"
         >
@@ -470,8 +471,8 @@
                   }
                 }
                 @if (a.runName) {
-                  <button type="button" class="restart" tabindex="-1" [attr.aria-label]="'Restart ' + a.name" title="Restart" (click)="$event.stopPropagation(); onMenuAction('restart', a)" (dblclick)="$event.stopPropagation()">
-                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"></path><path d="M20 4v5h-5"></path></svg>
+                  <button type="button" class="restart" [class.ended]="commandEnded(a)" tabindex="-1" [attr.aria-label]="(commandEnded(a) ? 'Run again: ' : 'Restart ') + a.name" [title]="commandEnded(a) ? 'Run again' : 'Restart'" (click)="$event.stopPropagation(); onMenuAction('restart', a)" (dblclick)="$event.stopPropagation()">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"></path><path d="M20 4v5h-5"></path></svg>
                   </button>
                 }
                 <button

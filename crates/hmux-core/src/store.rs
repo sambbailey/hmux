@@ -212,6 +212,22 @@ pub struct CommandRun {
     pub line: String,
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
+    /// When the latest run started (Unix ms); 0 in stores from before it was kept.
+    #[serde(default)]
+    pub started_ms: u64,
+    /// How the latest run ended; None while it runs, or when it was stopped
+    /// from hmux.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<RunEnd>,
+}
+
+/// The end of a [`CommandRun`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunEnd {
+    /// Exit code; 128 + the signal's number when a signal ended it.
+    pub code: i32,
+    pub took_ms: u64,
 }
 
 impl Agent {
@@ -1157,11 +1173,24 @@ mod tests {
             line: "npm run dev".into(),
             cwd: dir.path().join("web"),
             env: vec![("PORT".into(), "3000".into())],
+            started_ms: 5,
+            ended: Some(RunEnd {
+                code: 1,
+                took_ms: 3000,
+            }),
         };
         st.agent_mut(&id).unwrap().run = Some(run.clone());
         let json = serde_json::to_string(st.agent(&id).unwrap()).unwrap();
         let back: Agent = serde_json::from_str(&json).unwrap();
         assert_eq!(back.run, Some(run));
+
+        // A run saved before its start and end were kept.
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let r = v["run"].as_object_mut().unwrap();
+        r.remove("started_ms").unwrap();
+        r.remove("ended").unwrap();
+        let old: Agent = serde_json::from_value(v).unwrap();
+        assert_eq!(old.run.unwrap().ended, None);
 
         let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
         v.as_object_mut().unwrap().remove("run");

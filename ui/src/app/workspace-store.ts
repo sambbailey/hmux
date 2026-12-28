@@ -1,6 +1,6 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { topLevel } from './acp-subagents';
-import { AgentDto, WorkspaceDto } from './api.service';
+import { AgentDto, RunEnd, WorkspaceDto } from './api.service';
 
 /**
  * The projects and their tabs as the window knows them, and what is selected.
@@ -37,7 +37,7 @@ export class WorkspaceStore {
   /** Orders state fetches: only the newest one is applied. */
   private seq = 0;
   /** Latest agent-status per agent, tagged with the fetch seq current when it arrived. */
-  private readonly liveStatus = new Map<string, { status: string; statusChangedMs?: number; claudeActive?: boolean; seq: number }>();
+  private readonly liveStatus = new Map<string, { status: string; statusChangedMs?: number; claudeActive?: boolean; runEnd?: RunEnd; seq: number }>();
 
   /** Select an agent and remember it as its workspace's last agent. */
   select(id: string | null): void {
@@ -100,11 +100,11 @@ export class WorkspaceStore {
   }
 
   /** An agent-status event: patch the agent, and keep it for a fetch already in flight. */
-  setStatus(agentId: string, status: string, claudeActive?: boolean): void {
+  setStatus(agentId: string, status: string, claudeActive?: boolean, runEnd?: RunEnd): void {
     const prev = this.workspaceOf(agentId)?.agents.find((a) => a.id === agentId);
     const statusChangedMs = prev ? (prev.status === status ? prev.statusChangedMs : Date.now()) : undefined;
-    this.liveStatus.set(agentId, { status, statusChangedMs, claudeActive, seq: this.seq });
-    this.patchAgent(agentId, claudeActive === undefined ? { status, statusChangedMs } : { status, statusChangedMs, claudeActive });
+    this.liveStatus.set(agentId, { status, statusChangedMs, claudeActive, runEnd, seq: this.seq });
+    this.patchAgent(agentId, claudeActive === undefined ? { status, statusChangedMs, runEnd } : { status, statusChangedMs, claudeActive, runEnd });
   }
 
   /**
@@ -124,6 +124,7 @@ export class WorkspaceStore {
           // An event that beat the first load has no clock yet: keep the saved one while the status holds.
           statusChangedMs: s.statusChangedMs ?? (a.status === s.status ? a.statusChangedMs : Date.now()),
           claudeActive: s.claudeActive ?? a.claudeActive,
+          runEnd: s.runEnd,
         };
       }),
     }));

@@ -30,6 +30,12 @@ export interface CommandsDto {
   errors: string[];
 }
 
+/** The end of a saved command's run. `code` is 128 + the signal's number when a signal ended it. */
+export interface RunEnd {
+  code: number;
+  tookMs: number;
+}
+
 export interface AgentDto {
   id: string;
   name: string;
@@ -38,6 +44,8 @@ export interface AgentDto {
   kind?: AgentKind;
   /** The saved project command this Terminal tab runs; it gets a Restart button. */
   runName?: string;
+  /** How that command's latest run ended; absent while it runs or when it was stopped from hmux. */
+  runEnd?: RunEnd;
   /** Unix ms of the last status change; drives the running timer. */
   statusChangedMs?: number;
   /** A Terminal agent is running Claude Code right now (see `effectiveKind`). */
@@ -380,6 +388,8 @@ export interface AgentStatusEvent {
   status: string;
   /** Absent (older backend) leaves the agent's flag unchanged. */
   claudeActive?: boolean;
+  /** How the tab's saved command ended, once it has. */
+  runEnd?: RunEnd;
 }
 /** An in-app alert for an agent that finished or needs you (`agent-toast`). */
 export interface AgentToastEvent {
@@ -1117,7 +1127,7 @@ export class HmuxApi {
     return this.t.call<CommandsDto>('list_commands', { workspaceId });
   }
   /** Runs a saved command in a Terminal tab named after it; `created` is false when its tab was already open. */
-  runCommand(workspaceId: string, name: string): Promise<{ agent: AgentDto; created: boolean }> {
+  runCommand(workspaceId: string, name: string): Promise<{ agent: AgentDto; created: boolean; restarted?: boolean }> {
     return this.t.call('run_command', { workspaceId, name });
   }
   /** Appends a command to the project's `.hmux/commands.json`. Rejects with the reason (duplicate name, …). */
