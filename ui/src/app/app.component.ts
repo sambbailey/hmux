@@ -666,41 +666,74 @@ export class AppComponent implements OnInit, OnDestroy {
         this.api.setOverlayOpen(this.covered()).catch(() => {});
         repeatPaneFocus(this.api);
         void this.refetch();
+        this.loadRest();
       }),
       // A remote's alert: its machine has no screen, so this one shows the banner.
       this.api.onRemoteBanner((b) => void this.api.showBanner(b).catch(() => {})),
       this.api.onFileDrop((e) => this.onFileDrop(e)),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
-      this.api.onSettingsChanged((s) => this.settings.set(s)),
+      this.api.onSettingsChanged((s) => {
+        this.settingsLoaded = true;
+        this.settings.set(s);
+      }),
       this.api.onUsageChanged((u) => this.usage.set(u)),
       this.api.onUsageStatus((s) => this.usageStatus.set(s)),
       this.api.onUpdateAvailable((u) => this.update.set(u)),
     ]);
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
-    this.api.appVersion().then((v) => this.version.set(v), () => {});
-    this.api.appFlavor().then(
-      (f) => {
-        this.flavorTag.set(
-          f === 'dev'
-            ? { label: 'Dev', tone: 'dev', title: 'hmux Dev build: separate data, tmux server and app from hmux' }
-            : f === 'qa'
-              ? { label: 'QA', tone: 'qa', title: 'hmux QA build: its own data, tmux server and app, for testing' }
-              : { label: 'Beta', tone: 'beta', title: 'hmux is in beta' },
-        );
+    this.api.updatedTo().then((v) => v && this.showToast(`Updated to hmux ${v}`), () => {});
+    this.loadRest();
+    await this.refetch();
+  }
+
+  /** What has been read once; a resync reads the rest again. */
+  private readonly have = new Set<string>();
+
+  private loadOnce<T>(key: string, read: () => Promise<T>, use: (v: T) => void): void {
+    if (this.have.has(key)) return;
+    read().then(
+      (v) => {
+        this.have.add(key);
+        use(v);
       },
       () => {},
     );
+  }
+
+  /** The first load, besides the state; again on a resync, for a server that came up late. */
+  private loadRest(): void {
+    this.loadOnce('version', () => this.api.appVersion(), (v) => this.version.set(v));
+    this.loadOnce('flavor', () => this.api.appFlavor(), (f) => {
+      this.flavorTag.set(
+        f === 'dev'
+          ? { label: 'Dev', tone: 'dev', title: 'hmux Dev build: separate data, tmux server and app from hmux' }
+          : f === 'qa'
+            ? { label: 'QA', tone: 'qa', title: 'hmux QA build: its own data, tmux server and app, for testing' }
+            : { label: 'Beta', tone: 'beta', title: 'hmux is in beta' },
+      );
+    });
     // Defaults until (or if never) loaded: a missing settings file is not an error.
-    this.api.getSettings().then((s) => this.settings.set(s), () => {});
-    this.api.getUsageStatus().then((s) => this.usageStatus.set(s), () => {});
-    this.api.updateAvailable().then((u) => u && this.update.set(u), () => {});
-    this.api.updatedTo().then((v) => v && this.showToast(`Updated to hmux ${v}`), () => {});
+    this.readSettings().catch(() => {});
+    this.loadOnce('usageStatus', () => this.api.getUsageStatus(), (s) => this.usageStatus.set(s));
+    this.loadOnce('update', () => this.api.updateAvailable(), (u) => u && this.update.set(u));
     // An event that raced ahead of this fetch is newer; keep it.
-    this.api.getUsage().then((u) => {
+    this.loadOnce('usage', () => this.api.getUsage(), (u) => {
       if (u && (this.usage()?.observedMs ?? -1) < u.observedMs) this.usage.set(u);
-    }, () => {});
-    await this.refetch();
+    });
+  }
+
+  /** Whether settings were ever read; until then the signal holds defaults. */
+  private settingsLoaded = false;
+
+  private async readSettings(): Promise<void> {
+    const before = this.settings();
+    const s = await this.api.getSettings();
+    // A change made meanwhile is newer.
+    if (this.settings() !== before) return;
+    this.settingsLoaded = true;
+    // The same settings again would reset what is being edited in Settings.
+    if (JSON.stringify(s) !== JSON.stringify(before)) this.settings.set(s);
   }
 
   private showToast(text: string): void {
@@ -1386,6 +1419,13 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** ⌘K: the agent tabs between the title bar and the sidebar (saved like Settings › Appearance). */
   toggleSideTabs(): void {
+    if (!this.settingsLoaded) {
+      this.readSettings().then(
+        () => this.settingsLoaded && this.toggleSideTabs(),
+        (e: unknown) => this.error.set(`Could not save settings: ${errText(e)}`),
+      );
+      return;
+    }
     const next = { ...this.settings(), agentTabs: this.sideTabs() ? ('top' as const) : ('side' as const) };
     this.settings.set(next);
     this.api.updateSettings(next).then(
@@ -2244,6 +2284,9 @@ export class AppComponent implements OnInit, OnDestroy {
     if (ws) this.ticketTabs.activate(ws, null);
   }
 
+  /** The banner text of a failed fetch, so that the next good one can take it down. */
+  private loadError: string | null = null;
+
   /** Fetch the state; keep the selection if it still exists, else the backend's. */
   private async refetch(): Promise<void> {
     const seq = this.store.beginFetch();
@@ -2252,11 +2295,13 @@ export class AppComponent implements OnInit, OnDestroy {
     try {
       state = await this.api.getState();
     } catch (e) {
-      this.error.set(`Could not load workspaces: ${errText(e)}`);
+      this.loadError = `Could not load workspaces: ${errText(e)}`;
+      this.error.set(this.loadError);
       this.loaded.set(true);
       return;
     }
     if (!this.store.isNewestFetch(seq) || this.destroyed) return;
+    if (this.error() === this.loadError) this.error.set(null);
     this.heats.seed(state.heats, asked);
     this.applyState(state, seq);
     this.loaded.set(true);

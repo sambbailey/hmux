@@ -3980,6 +3980,104 @@ describe('AppComponent', () => {
       expect(getState.mock.calls.length).toBe(before + 1);
     });
 
+    const settings = (over: object = {}) => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1, theme: 'dark', ...over });
+    const down = async () => {
+      throw 'no server';
+    };
+
+    it('a_recovery_clears_the_load_error', async () => {
+      const getState = vi.fn(async () => three);
+      getState.mockRejectedValueOnce('no server');
+      const h = setup(three, { getState });
+      const f = await render();
+      expect(f.componentInstance.error()).toBe('Could not load workspaces: no server');
+      h['resync']({});
+      await settle(f);
+      expect(f.componentInstance.error()).toBeNull();
+    });
+
+    it('a_refetch_leaves_other_errors', async () => {
+      const h = setup(three, {});
+      const f = await render();
+      f.componentInstance.error.set('Could not save layout: x');
+      h['resync']({});
+      await settle(f);
+      expect(f.componentInstance.error()).toBe('Could not save layout: x');
+    });
+
+    it('a_resync_loads_what_never_loaded', async () => {
+      const appVersion = vi.fn(async () => '0.2.0').mockImplementationOnce(down);
+      const appFlavor = vi.fn(async () => 'qa').mockImplementationOnce(down);
+      const getSettings = vi.fn(async () => settings()).mockImplementationOnce(down);
+      const getUsage = vi.fn(async (): Promise<unknown> => ({ observedMs: 1 })).mockImplementationOnce(down);
+      const getUsageStatus = vi.fn(async () => ({ nextCheckMs: 5, backingOff: false })).mockImplementationOnce(down);
+      const updateAvailable = vi.fn(async (): Promise<unknown> => ({ version: '9.9.9' })).mockImplementationOnce(down);
+      const h = setup(three, { appVersion, appFlavor, getSettings, getUsage, updateAvailable });
+      h.api.getUsageStatus = getUsageStatus as never;
+      const f = await render();
+      const c = f.componentInstance as any;
+      h['resync']({});
+      await settle(f);
+      expect(c.version()).toBe('0.2.0');
+      expect(c.flavorTag()?.label).toBe('QA');
+      expect(c.settings().fontSize).toBe(15);
+      expect(c.usage()).toEqual({ observedMs: 1 });
+      expect(c.usageStatus()).toEqual({ nextCheckMs: 5, backingOff: false });
+      expect(c.update()).toEqual({ version: '9.9.9' });
+    });
+
+    it('a_resync_reads_settings_again_and_nothing_else_already_loaded', async () => {
+      const appVersion = vi.fn(async () => '0.1.0');
+      const updateAvailable = vi.fn(async (): Promise<unknown> => null);
+      const getSettings = vi.fn(async () => settings());
+      const h = setup(three, { appVersion, updateAvailable, getSettings });
+      const f = await render();
+      const c = f.componentInstance;
+      const before = c.settings();
+      h['resync']({});
+      await settle(f);
+      expect(getSettings).toHaveBeenCalledTimes(2);
+      expect(appVersion).toHaveBeenCalledTimes(1);
+      expect(updateAvailable).toHaveBeenCalledTimes(1);
+      expect(c.settings()).toBe(before); // unchanged: an open Settings keeps its edit
+      getSettings.mockResolvedValueOnce(settings({ fontSize: 16 }));
+      h['resync']({});
+      await settle(f);
+      expect(c.settings().fontSize).toBe(16);
+    });
+
+    it('a_settings_read_never_undoes_a_change_made_meanwhile', async () => {
+      const getSettings = vi.fn(async () => settings());
+      const h = setup(three, { getSettings });
+      const f = await render();
+      const c = f.componentInstance;
+      let land!: (s: ReturnType<typeof settings>) => void;
+      getSettings.mockImplementationOnce(() => new Promise((r) => (land = r)));
+      h['resync']({});
+      c.toggleSideTabs();
+      land(settings());
+      await settle(f);
+      expect(c.settings().agentTabs).toBe('side');
+    });
+
+    it('a_toggle_reads_settings_first_when_they_never_loaded', async () => {
+      const getSettings = vi.fn(async () => settings()).mockImplementationOnce(down);
+      const h = setup(three, { getSettings });
+      const f = await render();
+      f.componentInstance.toggleSideTabs();
+      await settle(f);
+      expect(h.api.updateSettings).toHaveBeenCalledWith(settings({ agentTabs: 'side' }));
+    });
+
+    it('a_toggle_saves_nothing_while_settings_cannot_be_read', async () => {
+      const h = setup(three, { getSettings: down });
+      const f = await render();
+      f.componentInstance.toggleSideTabs();
+      await settle(f);
+      expect(h.api.updateSettings).not.toHaveBeenCalled();
+      expect(f.componentInstance.error()).toBe('Could not save settings: no server');
+    });
+
     it('a_resync_repeats_what_is_on_screen', async () => {
       const h = setup(three, {});
       const f = await render();

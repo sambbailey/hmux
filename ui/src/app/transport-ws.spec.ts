@@ -256,6 +256,35 @@ describe('WsTransport', () => {
     await Promise.resolve();
   }
 
+  it('tells the pane why when a terminal is refused after a reconnect', async () => {
+    const t = make();
+    await ready(t);
+    const exited: unknown[] = [];
+    await t.on('pane-exited', (e) => exited.push(e));
+    const p = t.openPty('a1', 80, 24, () => {});
+    sock().text({ type: 'pty_opened', id: 1, generation: 7, native: true });
+    await p;
+    await reconnect();
+    refuse(1, 1);
+    expect(exited).toEqual([{ agentId: 'a1', message: 'no 1' }]);
+  });
+
+  it('ignores a late refusal for a closed terminal', async () => {
+    const t = make();
+    await ready(t);
+    const exited: unknown[] = [];
+    await t.on('pane-exited', (e) => exited.push(e));
+    const p = t.openPty('a1', 80, 24, () => {});
+    sock().text({ type: 'pty_opened', id: 1, generation: 7, native: true });
+    const handle = await p;
+    const other = t.openPty('a2', 80, 24, () => {});
+    await handle.close();
+    refuse(1, 1);
+    sock().text({ type: 'pty_opened', id: 2, generation: 8, native: true });
+    await expect(other).resolves.toMatchObject({ gen: 8 });
+    expect(exited).toEqual([]);
+  });
+
   it('fails only the refused open when two are waiting', async () => {
     const t = make();
     await ready(t);

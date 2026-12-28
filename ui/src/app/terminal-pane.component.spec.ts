@@ -331,7 +331,25 @@ describe('TerminalPaneComponent', () => {
 
   it('attaches_on_init', () => {
     make();
-    expect(api.attachPane).toHaveBeenCalledWith('a1', 100, 30, expect.any(Function));
+    expect(api.attachPane).toHaveBeenCalledWith('a1', 100, 30, expect.any(Function), expect.any(Function));
+  });
+
+  it('stops_wanting_its_attach_once_destroyed', () => {
+    const f = make();
+    const wanted = api.attachPane.mock.lastCall![4] as () => boolean;
+    expect(wanted()).toBe(true);
+    f.destroy();
+    expect(wanted()).toBe(false);
+  });
+
+  it('shows_why_its_terminal_was_refused', async () => {
+    const f = make();
+    await new Promise((r) => setTimeout(r));
+    const exit = api.onPaneExited.mock.lastCall![0] as (e: unknown) => void;
+    exit({ agentId: 'a1', message: 'unknown agent a1' });
+    f.detectChanges();
+    expect(f.nativeElement.textContent).toContain('[could not attach: unknown agent a1]');
+    expect(f.nativeElement.textContent).not.toContain('[session ended]');
   });
 
   it('detaches_its_own_attach_generation_on_destroy', async () => {

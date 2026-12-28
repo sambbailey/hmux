@@ -232,6 +232,19 @@ describe('HmuxApi', () => {
     ]);
   });
 
+  it('never saves settings in place of ones it could not read', async () => {
+    const api = new HmuxApi();
+    const settings = { claudeArgs: '', theme: 'dark' } as never;
+    invoke.mockClear();
+    invoke.mockRejectedValueOnce('no server');
+    await expect(api.getSettings()).rejects.toBe('no server');
+    await expect(api.updateSettings(settings)).rejects.toBe('no server');
+    expect(invoke.mock.calls).toEqual([['get_settings']]);
+    await api.getSettings();
+    await api.updateSettings(settings);
+    expect(invoke.mock.calls.at(-1)).toEqual(['update_settings', { settings }]);
+  });
+
   it('settings commands invoke the right commands', async () => {
     const api = new HmuxApi();
     const settings = { claudeArgs: '--x', banners: true, sound: false, fontSize: 14, hmuxStatusline: true, hmuxSkill: false, usageMeter: true, usageBackground: true, usagePollMins: 2, agentTeams: false, agentFolders: 'same' as const, theme: 'dark' as const };

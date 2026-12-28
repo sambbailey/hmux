@@ -38,6 +38,7 @@ interface Pty {
   native: boolean;
   onBytes: (b: Uint8Array) => void;
   opened?: (gen: number, native: boolean) => void;
+  wanted?: () => boolean;
   /** Set while the first open is unanswered. */
   failed?: (message: string) => void;
   /** A `pty_open` is unanswered. */
@@ -203,9 +204,10 @@ export class WsTransport implements Transport {
     cols: number,
     rows: number,
     onBytes: (b: Uint8Array) => void,
+    wanted?: () => boolean,
   ): Promise<PtyHandle> {
     const id = this.nextPty++;
-    const pty: Pty = { agentId, cols, rows, native: true, onBytes };
+    const pty: Pty = { agentId, cols, rows, native: true, onBytes, wanted };
     this.ptys.set(id, pty);
     return new Promise<PtyHandle>((resolve, reject) => {
       pty.failed = (m) => reject(m);
@@ -234,6 +236,11 @@ export class WsTransport implements Transport {
   }
 
   private sendPtyOpen(id: number, p: Pty): void {
+    if (p.wanted && !p.wanted()) {
+      p.failed?.('closed');
+      this.ptys.delete(id);
+      return;
+    }
     p.asked = true;
     this.sendRaw({ type: 'pty_open', id, agent_id: p.agentId, cols: p.cols, rows: p.rows, native: p.native });
   }
@@ -290,7 +297,11 @@ export class WsTransport implements Transport {
             // Refused: not asked for again. An open one whose input failed stays.
             const p = this.ptys.get(stream);
             if (p?.asked) {
-              p.failed?.(message);
+              if (p.failed) p.failed(message);
+              else {
+                // Already open: its pane hears it as it hears an ended terminal.
+                for (const cb of this.listeners.get('pane-exited') ?? []) cb({ agentId: p.agentId, message });
+              }
               this.ptys.delete(stream);
             }
           }

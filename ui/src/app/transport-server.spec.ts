@@ -175,13 +175,11 @@ describe('LocalTransport', () => {
   it('rejects with the reason, asks again at most every 2 s, and recovers', async () => {
     const m = make();
     const waiting = expect(m.t.call('get_state')).rejects.toBe('no server');
-    const pty = expect(m.t.openPty('a1', 80, 24, () => {})).rejects.toBe('no server');
     const got: unknown[] = [];
     const sub = m.t.on('agent-status', (e) => got.push(e));
     const appSub = m.t.on('focus-agent', () => {});
     m.asks[0].reject('no server');
     await waiting;
-    await pty;
     await sub;
     await appSub;
     expect(m.states.at(-1)).toBe('offline');
@@ -287,16 +285,131 @@ describe('LocalTransport', () => {
     expect(m.asks.length).toBe(2);
   });
 
-  it('rejects an unanswered open when the new address cannot be had', async () => {
+  it('keeps an unanswered open while the new address cannot be had', async () => {
     const m = make();
-    const pty = expect(m.t.openPty('a1', 80, 24, () => {})).rejects.toBe('no server');
+    const pty = m.t.openPty('a1', 80, 24, () => {});
     m.asks[0].resolve({ port: 47602, token: 'one' });
     await tick();
     await vi.advanceTimersByTimeAsync(3000);
     m.sockets[0].refuse();
     await tick();
     m.asks[1].reject('no server');
-    await pty;
+    await vi.advanceTimersByTimeAsync(2000);
+    m.asks[2].resolve({ port: 47602, token: 'two' });
+    await tick();
+    m.sockets[1].welcome();
+    m.sockets[1].text({ type: 'pty_opened', id: 1, generation: 7, native: true });
+    await expect(pty).resolves.toMatchObject({ gen: 7 });
+  });
+
+  it('holds opens made while the server is down until it is back', async () => {
+    const m = make();
+    const before = m.t.openPty('a1', 80, 24, () => {});
+    m.asks[0].reject('no server');
+    await tick();
+    const after = m.t.openPty('a2', 80, 24, () => {});
+    const settled = vi.fn();
+    void Promise.race([before, after]).then(settled, settled);
+    await tick();
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    m.asks[1].resolve({ port: 47602, token: 'one' });
+    await tick();
+    m.sockets[0].welcome();
+    expect(m.sockets[0].of('pty_open').map((f) => f['agent_id'])).toEqual(['a1', 'a2']);
+    m.sockets[0].text({ type: 'pty_opened', id: 1, generation: 1, native: true });
+    m.sockets[0].text({ type: 'pty_opened', id: 2, generation: 2, native: true });
+    await expect(before).resolves.toMatchObject({ gen: 1 });
+    await expect(after).resolves.toMatchObject({ gen: 2 });
+  });
+
+  it('never opens a terminal closed while it waited', async () => {
+    const m = make();
+    let open = true;
+    const held = m.t.openPty('a1', 80, 24, () => {}, () => open).catch(() => 'dropped');
+    m.asks[0].reject('no server');
+    await tick();
+    open = false;
+    await vi.advanceTimersByTimeAsync(2000);
+    m.asks[1].resolve({ port: 47602, token: 'one' });
+    await tick();
+    m.sockets[0].welcome();
+    await expect(held).resolves.toBe('dropped');
+    expect(m.sockets[0].of('pty_open')).toEqual([]);
+  });
+
+  it('never opens a terminal closed while the link had it unanswered', async () => {
+    const m = make();
+    let open = true;
+    const held = m.t.openPty('a1', 80, 24, () => {}, () => open).catch(() => 'dropped');
+    m.asks[0].resolve({ port: 47602, token: 'one' });
+    await tick();
+    await vi.advanceTimersByTimeAsync(3000);
+    m.sockets[0].refuse();
+    await tick();
+    open = false;
+    m.asks[1].resolve({ port: 47602, token: 'two' });
+    await tick();
+    m.sockets[1].welcome();
+    await expect(held).resolves.toBe('dropped');
+    expect(m.sockets[1].of('pty_open')).toEqual([]);
+  });
+
+  it('sends app methods to the app while the server is down', async () => {
+    const m = make();
+    m.asks[0].reject('no server');
+    await tick();
+    for (const method of ['app_version', 'app_flavor', 'update_available']) {
+      await expect(m.t.call(method)).resolves.toBe(method);
+    }
+    await expect(m.t.call('get_state')).rejects.toBe('no server');
+  });
+
+  it('uses the app after all when a later ask says this is not a client, and resyncs once', async () => {
+    const m = make();
+    const got: unknown[] = [];
+    m.asks[0].reject('not ready');
+    await tick();
+    const pty = m.t.openPty('a1', 80, 24, () => {});
+    await m.t.on('agent-status', (e) => got.push(e));
+    const off = await m.t.on('acp-state', (e) => got.push(e));
+    await vi.advanceTimersByTimeAsync(2000);
+    m.asks[1].resolve(null);
+    await tick();
+    await expect(pty).resolves.toMatchObject({ gen: 1 });
+    expect(m.states.at(-1)).toBe('connected');
+    expect(m.resyncs()).toBe(1);
+    await expect(m.t.call('get_state')).resolves.toBe('get_state');
+    m.app.listeners.get('agent-status')!('x');
+    expect(got).toEqual(['x']);
+    off();
+    expect(m.app.listeners.has('acp-state')).toBe(false);
+    await m.t.on('usage-changed', () => {});
+    expect(m.app.log.at(-1)).toBe('on usage-changed');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(m.asks.length).toBe(2);
+    expect(m.resyncs()).toBe(1);
+  });
+
+  it('recovers once when the server drops again during a recovery', async () => {
+    const m = make();
+    m.asks[0].reject('no server');
+    await vi.advanceTimersByTimeAsync(2000);
+    m.asks[1].resolve({ port: 47602, token: 'one' });
+    await tick();
+    m.sockets[0].drop(); // before its welcome
+    expect(m.resyncs()).toBe(0);
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[1].welcome();
+    await tick();
+    expect(m.resyncs()).toBe(1);
+    m.sockets[1].drop();
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[2].welcome();
+    await tick();
+    expect(m.resyncs()).toBe(2); // one per recovery
+    expect(m.asks.length).toBe(2);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('recovers_by_itself_after_a_failed_ask', async () => {

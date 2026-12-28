@@ -57,8 +57,8 @@ export class ServerTransport implements Transport {
     return (APP_EVENTS.has(event) ? this.app : this.server).on<T>(event, cb);
   }
 
-  openPty(agentId: string, cols: number, rows: number, onBytes: (b: Uint8Array) => void): Promise<PtyHandle> {
-    return this.server.openPty(agentId, cols, rows, onBytes);
+  openPty(agentId: string, cols: number, rows: number, onBytes: (b: Uint8Array) => void, wanted?: () => boolean): Promise<PtyHandle> {
+    return this.server.openPty(agentId, cols, rows, onBytes, wanted);
   }
 }
 
@@ -75,7 +75,6 @@ export function serverUrl(port: number): string {
 export interface ServerLink extends Transport {
   connect(): void;
   relink(to: { url: string; token: string }): void;
-  failOpens(reason: string): void;
   /** Why the handshake was refused, if it was. */
   readonly failure: string | null;
 }
@@ -84,7 +83,8 @@ const ASK_EVERY_MS = 2000;
 
 interface Waiting {
   run: (t: Transport) => void;
-  fail: (reason: string) => void;
+  /** Absent for a terminal: it waits for the recovery instead. */
+  fail?: (reason: string) => void;
 }
 
 /** A subscription made while there is no link to hold it. */
@@ -98,7 +98,8 @@ interface Sub {
 /**
  * This machine's runtime, wherever it is: asks once, holds everything until the
  * answer, then uses the app (null) or the server. A failed ask is repeated
- * until one is answered. In client mode a refused
+ * until one is answered; the app's own commands work meanwhile, and terminals
+ * wait. In client mode a refused
  * link (the server restarted with a new token) is asked for again, and the app's
  * own runtime is never used.
  */
@@ -135,11 +136,21 @@ export class LocalTransport implements Transport {
   }
 
   call<T>(method: string, args?: object): Promise<T> {
+    if (APP_METHODS.has(method)) return this.app.call<T>(method, args);
     return this.send((t) => t.call<T>(method, args));
   }
 
-  openPty(agentId: string, cols: number, rows: number, onBytes: (b: Uint8Array) => void): Promise<PtyHandle> {
-    return this.send((t) => t.openPty(agentId, cols, rows, onBytes));
+  openPty(agentId: string, cols: number, rows: number, onBytes: (b: Uint8Array) => void, wanted?: () => boolean): Promise<PtyHandle> {
+    const go = (t: Transport) => t.openPty(agentId, cols, rows, onBytes, wanted);
+    if (this.target) return go(this.target);
+    return new Promise<PtyHandle>((resolve, reject) => {
+      this.waiting.push({
+        run: (t) => {
+          if (wanted && !wanted()) reject('closed');
+          else void go(t).then(resolve, reject);
+        },
+      });
+    });
   }
 
   on<T>(event: string, cb: (data: T) => void): Promise<() => void> {
@@ -174,7 +185,7 @@ export class LocalTransport implements Transport {
     this.ask().then(
       (a) => {
         if (a) this.useServer(a);
-        else if (this.client) this.fail('the server is not available');
+        else if (this.server) this.fail('the server is not available');
         else this.useApp();
       },
       (e) => this.fail(String(e)),
@@ -182,9 +193,23 @@ export class LocalTransport implements Transport {
   }
 
   private useApp(): void {
+    // After a failed ask we took this for client mode, and events were missed.
+    const missed = this.client;
+    this.client = false;
     this.target = this.app;
     this.state.next('connected');
+    const moved = this.moveHeld(this.app);
     this.flush((w) => w.run(this.app));
+    if (missed) void moved.then(() => this.resync.next());
+  }
+
+  /** Subscribe on `t` what was held while there was nowhere to. */
+  private moveHeld(t: Transport): Promise<unknown> {
+    const moved = [...this.held].map((sub) =>
+      t.on(sub.event, sub.cb).then((off) => (sub.dead ? off() : (sub.off = off))),
+    );
+    this.held.clear();
+    return Promise.all(moved);
   }
 
   private useServer(a: ServerAddress): void {
@@ -198,10 +223,7 @@ export class LocalTransport implements Transport {
     const server = new ServerTransport(this.app, link);
     this.link = link;
     this.server = server;
-    for (const sub of this.held) {
-      void server.on(sub.event, sub.cb).then((off) => (sub.dead ? off() : (sub.off = off)));
-    }
-    this.held.clear();
+    void this.moveHeld(server);
     this.use(server);
     // skip: the first value is where the link starts, not a drop.
     link.state$.pipe(skip(1)).subscribe((s) => {
@@ -243,8 +265,9 @@ export class LocalTransport implements Transport {
     this.down = reason;
     this.stale = true;
     this.state.next('offline');
-    this.link?.failOpens(reason);
-    this.flush((w) => w.fail(reason));
+    const all = this.waiting.splice(0);
+    this.waiting.push(...all.filter((w) => !w.fail));
+    for (const w of all) w.fail?.(reason);
     this.askIn(ASK_EVERY_MS);
   }
 

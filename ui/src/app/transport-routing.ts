@@ -224,8 +224,9 @@ export class RoutingTransport implements Transport {
     cols: number,
     rows: number,
     onBytes: (b: Uint8Array) => void,
+    wanted?: () => boolean,
   ): Promise<PtyHandle> {
-    return this.transport(this.connectionOf(agentId)).openPty(agentId, cols, rows, onBytes);
+    return this.transport(this.connectionOf(agentId)).openPty(agentId, cols, rows, onBytes, wanted);
   }
 }
 
