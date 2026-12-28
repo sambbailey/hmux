@@ -401,6 +401,8 @@ fn stopping_leaves_no_session_and_every_agent_stopped() {
     let report = h.call("stop_all").unwrap();
     assert_eq!(report, json!({"stopped": 3, "failed": []}));
     assert!(h.world.tmux.list_sessions().unwrap().is_empty());
+    // The next agent gets a new tmux server.
+    assert!(!h.world.tmux.socket_file().exists());
     for id in [&claude, &shell, &chat] {
         assert_eq!(h.status(id), Status::Stopped);
     }
@@ -413,6 +415,33 @@ fn stopping_leaves_no_session_and_every_agent_stopped() {
     assert_eq!(session(&claude).as_deref(), Some("conv-1"));
     assert_eq!(session(&chat).as_deref(), Some("sess-1"));
     assert!(store.tmux_server.is_none());
+}
+
+#[test]
+fn only_a_tmux_that_says_it_is_empty_is_ended() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = start(&world(json!({})));
+    let tmux = &h.world.tmux;
+    h.terminal(AgentKind::Shell);
+    super::end_empty_tmux(tmux);
+    assert_eq!(tmux.live_sessions().unwrap().len(), 1, "one with sessions");
+
+    tmux.kill_session_if_exists(&tmux.list_sessions().unwrap()[0])
+        .unwrap();
+    let bin = h.world.dir.path().join("tmux-hung");
+    let real = tmux.bin().display();
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = list-sessions ] && exec sleep 30; done\nexec '{real}' \"$@\"\n"
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let conf = h.state.paths.tmux_conf.clone();
+    let mut hung = Tmux::with_bin(tmux.socket_name(), conf, bin);
+    hung.set_timeout(std::time::Duration::from_millis(500));
+    super::end_empty_tmux(&hung);
+    assert!(tmux.socket_file().exists(), "one that does not answer");
+    super::end_empty_tmux(tmux);
+    assert!(!tmux.socket_file().exists());
 }
 
 #[test]

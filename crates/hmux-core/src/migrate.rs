@@ -306,12 +306,13 @@ pub fn migrate_tmux_socket(dir: &Path, answers: impl Fn(&Path) -> bool) -> Socke
     }
 }
 
-/// True when `tmux -S <socket> ls` succeeds (bounded to a few seconds).
+/// False only when tmux says that nobody answers on `socket`: a server that is
+/// slow to answer (bounded to a few seconds) must not have its socket removed.
 pub fn tmux_answers(bin: &Path, socket: &Path) -> bool {
     let mut c = std::process::Command::new(bin);
     c.arg("-S").arg(socket).arg("ls").env_remove("TMUX");
     crate::tmux::output_with_timeout(c, std::time::Duration::from_secs(3), "tmux ls")
-        .is_ok_and(|o| o.status.success())
+        .map_or(true, |o| o.status.success())
 }
 
 #[cfg(test)]
@@ -323,6 +324,21 @@ mod tests {
     fn link_of(p: &Path) -> PathBuf {
         assert!(is_symlink(p), "{} is not a symlink", p.display());
         std::fs::read_link(p).unwrap()
+    }
+
+    #[test]
+    fn only_a_tmux_that_says_nobody_is_there_does_not_answer() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let answers = |script: &str| {
+            let bin = d.path().join("tmux");
+            std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            tmux_answers(&bin, &d.path().join("s"))
+        };
+        assert!(answers("exit 0"));
+        assert!(!answers("exit 1"));
+        assert!(answers("exec sleep 30"), "slow is not dead");
     }
 
     /// A dead socket file at `p` (bound, then the listener dropped).

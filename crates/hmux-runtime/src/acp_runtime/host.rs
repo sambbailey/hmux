@@ -296,7 +296,13 @@ impl Host {
 }
 
 fn kill_host(tmux: &Tmux, dir: &Path, agent_id: &str) {
-    let _ = tmux.kill_session_if_exists(&session_name(agent_id));
+    let name = session_name(agent_id);
+    if let Err(e) = tmux.kill_session_if_exists(&name) {
+        // Its files stay with one that still runs: the next start clears both.
+        if !tmux.list_panes(&name).is_ok_and(|p| p.is_empty()) {
+            return crate::eventlog::log(format!("acp {agent_id} host not ended: {e:#}"));
+        }
+    }
     // The relay may still be ending the adapter; it only appends to files it
     // already has open, so the dir can go now.
     let _ = std::fs::remove_dir_all(dir);
@@ -717,6 +723,19 @@ mod tests {
         }
         // The next start, with a tmux that answers, clears it away.
         assert_eq!(f.host.sweep(&|_| false), 1);
+        assert!(!f.host.dir("a1").exists());
+        drop(sp);
+    }
+
+    #[test]
+    fn a_host_that_could_not_be_ended_keeps_its_folder() {
+        let Some(f) = fx() else { return };
+        let spec = echo_spec(f.dir.path());
+        let sp = f.host.launch("a1", &spec, f.dir.path()).unwrap();
+        hung_on(&f, "kill-session").kill("a1");
+        assert!(f.host.is_live("a1"));
+        assert!(f.host.dir("a1").join("log.jsonl").exists());
+        f.host.kill("a1");
         assert!(!f.host.dir("a1").exists());
         drop(sp);
     }

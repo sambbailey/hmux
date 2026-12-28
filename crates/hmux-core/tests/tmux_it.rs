@@ -37,6 +37,27 @@ fn spec(name: &str, cmd: &[&str], env: Vec<(String, String)>) -> SessionSpec {
     }
 }
 
+/// tmux did it, but its answer came too late.
+#[test]
+fn a_session_that_started_late_counts_as_started() {
+    use std::os::unix::fs::PermissionsExt;
+    let g = setup();
+    let bin = g.dir.path().join("tmux-late");
+    let real = g.tmux.bin().display();
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = new-session ] && {{ '{real}' \"$@\"; exec sleep 30; }}; done\nexec '{real}' \"$@\"\n"
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let conf = g.dir.path().join("hmux.tmux.conf");
+    let mut late = Tmux::with_bin(g.tmux.socket_name(), conf, bin);
+    late.set_timeout(Duration::from_secs(1));
+    let pane = late
+        .new_session(&spec("hmx-wtest-late", &["sleep", "30"], vec![]))
+        .unwrap();
+    assert_eq!(g.tmux.list_panes("hmx-wtest-late").unwrap()[0].id, pane);
+}
+
 #[test]
 fn a_server_stays_up_empty_and_a_new_one_has_another_id() {
     let g = setup();
