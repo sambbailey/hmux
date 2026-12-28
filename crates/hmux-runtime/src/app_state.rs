@@ -963,6 +963,8 @@ pub struct AppState {
     colors: Mutex<HashMap<String, PaneColors>>,
     /// Claude (ACP) tabs' adapters; set once at app setup.
     pub acp: std::sync::OnceLock<crate::acp_runtime::AcpRuntime>,
+    /// CPU and memory readings for the title bar.
+    pub machine: crate::machine::Sampler,
 }
 
 impl Deref for AppState {
@@ -981,6 +983,7 @@ impl AppState {
             next_gen: AtomicU64::new(1),
             colors: Mutex::default(),
             acp: std::sync::OnceLock::new(),
+            machine: Default::default(),
         }
     }
 
