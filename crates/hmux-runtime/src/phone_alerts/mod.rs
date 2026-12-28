@@ -127,7 +127,11 @@ impl PhoneAlerts {
         if p.phone_id.is_empty() || p.phone_id.len() > MAX_TOKEN {
             return Err("not a phone id".into());
         }
-        if p.token.is_empty() || p.token.len() > MAX_TOKEN || p.token.len() % 2 != 0 || !hex {
+        if p.token.is_empty()
+            || p.token.len() > MAX_TOKEN
+            || !p.token.len().is_multiple_of(2)
+            || !hex
+        {
             return Err("not a push token".into());
         }
         let mut registered = false;
