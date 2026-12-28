@@ -8,6 +8,8 @@ import { Machine, QuestionsService, Waiting } from './questions.service';
 
 const invoke = vi.hoisted(() => vi.fn(async (..._a: unknown[]): Promise<unknown> => 'ssh-ed25519 AAAA hmux-iphone'));
 vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }));
+const heard = vi.hoisted(() => new Map<string, () => void>());
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async (e: string, cb: () => void) => (heard.set(e, cb), () => {})) }));
 
 const mac: Machine = { id: 'mac', name: 'MacBook', up: true, lastSeen: 1, error: null, trouble: null };
 const base = { askedMs: 0, workspaceId: 'w', workspaceName: 'hmux' };
@@ -69,6 +71,31 @@ describe('hmux on the iPhone', () => {
     el = fx.nativeElement;
     await fx.whenStable();
   }
+  /** Opens the first question and types into it. */
+  async function typeAnswer(value: string): Promise<void> {
+    await show();
+    el.querySelector<HTMLButtonElement>('hmx-ph-list .ph-row')?.click();
+    await fx.whenStable();
+    const box = el.querySelector<HTMLTextAreaElement>('hmx-ph-question textarea')!;
+    box.value = value;
+    box.dispatchEvent(new Event('input'));
+    await fx.whenStable();
+  }
+
+  it('a tapped alert goes back to the list', async () => {
+    await typeAnswer('');
+    heard.get('alert-tapped')!();
+    await fx.whenStable();
+    expect(el.querySelector('hmx-ph-list')).toBeTruthy();
+  });
+
+  it('a tapped alert does not throw away what was typed', async () => {
+    await typeAnswer('Tuesday');
+    heard.get('alert-tapped')!();
+    await fx.whenStable();
+    expect(el.querySelector<HTMLTextAreaElement>('hmx-ph-question textarea')!.value).toBe('Tuesday');
+  });
+
   const text = () => el.textContent!.replace(/\s+/g, ' ');
   const label = (b: Element) => b.getAttribute('aria-label') ?? b.textContent!.trim();
   const button = (name: string) => {

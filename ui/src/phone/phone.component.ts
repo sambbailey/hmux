@@ -1,4 +1,5 @@
-import { ChangeDetectionStrategy, Component, OnInit, effect, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, OnInit, effect, inject, signal } from '@angular/core';
+import { listen } from '@tauri-apps/api/event';
 import { RemotesService } from '../app/remotes.service';
 import { QuestionListComponent } from './question-list.component';
 import { QuestionScreenComponent } from './question-screen.component';
@@ -24,14 +25,22 @@ type Screen = { at: 'list' } | { at: 'question'; w: Waiting } | { at: 'remotes';
 })
 export class PhoneComponent implements OnInit {
   private readonly remotes = inject(RemotesService);
+  private readonly el: HTMLElement = inject(ElementRef).nativeElement;
   /** Null until the saved machines are read. */
   protected readonly screen = signal<Screen | null>(null);
 
   constructor() {
+    void listen('alert-tapped', () => this.toList());
     // The list is known well before its machines are connected.
     effect(() => {
       if (this.remotes.remotes().length && !this.screen()) this.screen.set({ at: 'list' });
     });
+  }
+
+  /** A tapped alert. Not away from something typed. */
+  private toList(): void {
+    const typed = [...this.el.querySelectorAll<HTMLTextAreaElement>('.ph-f')].some((f) => f.value);
+    if (!typed && this.remotes.remotes().length) this.screen.set({ at: 'list' });
   }
 
   async ngOnInit(): Promise<void> {

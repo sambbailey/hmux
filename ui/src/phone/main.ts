@@ -1,12 +1,14 @@
-import { provideBrowserGlobalErrorListeners, provideZonelessChangeDetection } from '@angular/core';
+import { computed, effect, untracked, provideBrowserGlobalErrorListeners, provideZonelessChangeDetection } from '@angular/core';
 import { bootstrapApplication } from '@angular/platform-browser';
 import { invoke } from '@tauri-apps/api/core';
 import { REMOTE_LINK, RemotesService } from '../app/remotes.service';
 import { applyTheme, resolveTheme, systemPrefersDark, watchSystemDark } from '../app/theme';
 import { RoutingTransport } from '../app/transport-routing';
 import { WsTransport } from '../app/transport-ws';
+import { Alerts, AlertsInfo } from './alerts';
 import { NoLocal } from './no-local';
 import { PhoneComponent } from './phone.component';
+import { QuestionsService } from './questions.service';
 import { resume } from './resume';
 
 /** The phone has no theme of its own: it follows iOS. */
@@ -51,9 +53,23 @@ bootstrapApplication(PhoneComponent, {
   .then((app) => {
     const remotes = app.injector.get(RemotesService);
     const router = app.injector.get(RoutingTransport);
+    const questions = app.injector.get(QuestionsService);
+    const alerts = new Alerts({
+      visible: () => document.visibilityState === 'visible',
+      info: () => invoke<AlertsInfo | null>('alerts_info'),
+      register: (id, info) => router.call('phone_register', { connectionId: id, ...info }),
+      seen: (count) => invoke('alerts_seen', { count }),
+    });
+    const up = () => questions.machines().filter((m) => m.up).map((m) => m.id);
+    const count = () => (questions.machines().some((m) => m.lastSeen) ? questions.waiting().length : null);
+    const upKey = computed(() => up().join(' '));
+    effect(() => void (upKey(), untracked(() => alerts.connected(up()))), { injector: app.injector });
+    effect(() => alerts.list(count()), { injector: app.injector });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return;
       textSize();
+      void alerts.connected(up());
+      alerts.list(count());
       void resume({
         ids: () => remotes.remotes().map((r) => r.id),
         ask: (id) => router.call('open_questions', { connectionId: id }),
