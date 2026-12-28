@@ -337,6 +337,21 @@ export type TabDto = AgentDto | SimTabDto;
 export function isSim(t: TabDto): t is SimTabDto {
   return t.kind === 'simulator';
 }
+
+/** Who holds a simulator. */
+export interface SimUser {
+  by: 'agent' | 'owner';
+  agentId: string;
+  name: string;
+}
+
+/** An agent's tap or swipe: 0 to 1 of the picture as shown. */
+export interface SimTouchDto {
+  udid: string;
+  from: { x: number; y: number };
+  to: { x: number; y: number } | null;
+}
+
 /** One installed simulator. */
 export interface SimDeviceDto {
   udid: string;
@@ -348,6 +363,8 @@ export interface SimDeviceDto {
   /** Whether it answers taps; null until known. */
   touch: 'works' | 'dead' | null;
   bootError: string | null;
+  /** Who holds it; for the owner, the agent it was taken from. Absent from an older runtime. */
+  user?: SimUser | null;
 }
 export interface SimListDto {
   available: boolean;
@@ -1154,6 +1171,15 @@ export class HmuxApi {
   }
   shutdownSimulator(udid: string): Promise<void> {
     return this.t.call('shutdown_simulator', { udid });
+  }
+  takeOverSimulator(udid: string): Promise<void> {
+    return this.t.call('take_over_simulator', { udid });
+  }
+  handBackSimulator(udid: string): Promise<void> {
+    return this.t.call('hand_back_simulator', { udid });
+  }
+  onSimulatorTouch(cb: (t: SimTouchDto) => void): Promise<Unlisten> {
+    return this.on<SimTouchDto>('simulator-touch', cb);
   }
   /** Makes a device that ignores taps listen again. */
   repairSimulator(udid: string): Promise<void> {

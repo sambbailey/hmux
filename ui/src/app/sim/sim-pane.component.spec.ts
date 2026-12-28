@@ -51,6 +51,8 @@ describe('SimPaneComponent', () => {
   let f: ComponentFixture<SimPaneComponent>;
   let el: HTMLElement;
   let size: { w: number; h: number };
+  let touch: (t: object) => void;
+  let unlisten: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -93,7 +95,11 @@ describe('SimPaneComponent', () => {
       setSimulatorChoice: vi.fn(async () => {}),
       simulatorScreenshot: vi.fn(async () => '/d/x.png'),
       listSimulators: vi.fn(async () => ({ available: true, reason: null, devices })),
+      takeOverSimulator: vi.fn(async () => {}),
+      handBackSimulator: vi.fn(async () => {}),
+      onSimulatorTouch: vi.fn(async (cb: typeof touch) => ((touch = cb), unlisten)),
     };
+    unlisten = vi.fn();
     TestBed.configureTestingModule({
       providers: [
         { provide: HmuxApi, useValue: { ...api, onSimulatorsChanged: async (cb: (l: unknown) => void) => ((list = (d) => cb({ available: true, reason: null, devices: d })), () => {}) } },
@@ -363,6 +369,132 @@ describe('SimPaneComponent', () => {
       api['simulatorScreenshot'].mockRejectedValueOnce('there is no Desktop folder');
       await click('Screenshot');
       expect(text()).toContain('there is no Desktop folder');
+    });
+  });
+
+  describe('who is using it', () => {
+    const agent = { by: 'agent' as const, agentId: 'c1', name: 'Fix login' };
+    const owner = { ...agent, by: 'owner' as const };
+    const inStatus = (label: string) => Array.from(el.querySelectorAll<HTMLButtonElement>('.status-line button')).find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === label);
+    const status = () => el.querySelector('.status-line')!.textContent!.replace(/\s+/g, ' ');
+    const rows = () => Array.from(el.querySelectorAll('hmx-sim-more [role=menuitem]')).map((b) => b.textContent!.trim());
+    const all = ['Home', 'Screenshot', 'Rotate', 'Shut Down', 'Simulator settings…'];
+
+    it('an_agent_using_it_is_named_with_take_over', async () => {
+      devices = [device({ user: agent })];
+      await live();
+      expect(status()).toContain('Fix login is using it');
+      expect(status()).not.toContain('iOS 26.5');
+      for (const label of ['Home', 'Screenshot', 'Rotate']) expect(inStatus(label)).toBeUndefined();
+      glass();
+      await click('Take over');
+      expect(api['takeOverSimulator']).toHaveBeenCalledWith('U1');
+      expect(s().sent).toEqual([]);
+      await click('More actions');
+      expect(rows()).toEqual(all);
+      await click('Screenshot');
+      expect(api['simulatorScreenshot']).toHaveBeenCalledWith('U1');
+      // The pane's messages take the holder's place for a while.
+      expect(status()).toContain('Saved to Desktop');
+      await vi.advanceTimersByTimeAsync(3000);
+      f.detectChanges();
+      expect(status()).toContain('Fix login is using it');
+    });
+
+    it('the_name_is_text_and_a_failed_take_over_says_why', async () => {
+      devices = [device({ user: { ...agent, name: '<b>x</b>' } })];
+      await live();
+      expect(status()).toContain('<b>x</b> is using it');
+      expect(el.querySelector('.status-line b')).toBeNull();
+      api['takeOverSimulator'].mockRejectedValueOnce('it was closed');
+      await click('Take over');
+      expect(status()).toContain('it was closed');
+    });
+
+    it('narrow, only take over stays', async () => {
+      size = { w: 340, h: 600 };
+      devices = [device({ user: agent })];
+      await live();
+      expect(status()).not.toContain('is using it');
+      expect(inStatus('Take over')!.title).toBe('Fix login is using it');
+    });
+
+    it('narrow_and_held_the_messages_go_under_the_line', async () => {
+      size = { w: 200, h: 600 };
+      devices = [device({ user: agent })];
+      await live();
+      await click('More actions');
+      await click('Screenshot');
+      expect(el.querySelector('.status-line .said')).toBeNull();
+      expect(el.querySelector('.said.under[role=status]')!.textContent).toBe('Saved to Desktop');
+    });
+
+    it('after_a_take_over_it_says_hand_back', async () => {
+      devices = [device({ user: agent })];
+      await live();
+      const button = inStatus('Take over')!;
+      list([device({ user: owner })]);
+      await cd();
+      // The same button, so the keyboard stays on it.
+      expect(inStatus('Hand back')).toBe(button);
+      expect(status()).not.toContain('is using it');
+      expect(status()).not.toContain('iOS 26.5');
+      expect(inStatus('Home')).toBeUndefined();
+      await click('Hand back');
+      expect(api['handBackSimulator']).toHaveBeenCalledWith('U1');
+      await click('More actions');
+      expect(rows()).toEqual(all);
+    });
+
+    it.each([['null', { user: null }], ['absent', {}]])('nobody: as before, user %s', async (_, o) => {
+      devices = [device(o)];
+      await live();
+      expect(status()).toContain('iOS 26.5');
+      for (const label of ['Home', 'Screenshot', 'Rotate']) expect(inStatus(label)).toBeTruthy();
+      expect(status()).not.toMatch(/Take over|Hand back|is using it/);
+    });
+
+    const dot = () => el.querySelector<HTMLElement>('.glass .tap');
+    const tapped = async (t: object) => {
+      touch({ udid: 'U1', to: null, ...t });
+      await cd();
+    };
+
+    it('a_tap_by_an_agent_shows_a_dot', async () => {
+      await live();
+      await tapped({ from: { x: 0.25, y: 0.4 } });
+      expect([dot()!.style.left, dot()!.style.top]).toEqual(['25%', '40%']);
+      expect([dot()!.style.getPropertyValue('--to-x'), dot()!.style.getPropertyValue('--to-y')]).toEqual(['25%', '40%']);
+      await vi.advanceTimersByTimeAsync(599);
+      f.detectChanges();
+      expect(dot()).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(1);
+      f.detectChanges();
+      expect(dot()).toBeNull();
+    });
+
+    it('a_swipe_moves_the_dot_and_each_touch_starts_a_new_one', async () => {
+      await live();
+      await tapped({ from: { x: 0.5, y: 0.75 }, to: { x: 0.5, y: 0.2 } });
+      const first = dot()!;
+      expect([first.style.top, first.style.getPropertyValue('--to-y')]).toEqual(['75%', '20%']);
+      await vi.advanceTimersByTimeAsync(400);
+      await tapped({ from: { x: 0.1, y: 0.1 } });
+      expect(el.querySelectorAll('.tap').length).toBe(1);
+      expect(dot()).not.toBe(first);
+      await vi.advanceTimersByTimeAsync(400);
+      f.detectChanges();
+      expect(dot()).toBeTruthy();
+    });
+
+    it('none_for_another_device_and_the_listener_goes_with_the_pane', async () => {
+      await live();
+      await tapped({ udid: 'U2', from: { x: 0.5, y: 0.5 } });
+      expect(dot()).toBeNull();
+      expect(unlisten).not.toHaveBeenCalled();
+      f.destroy();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(unlisten).toHaveBeenCalledTimes(1);
     });
   });
 

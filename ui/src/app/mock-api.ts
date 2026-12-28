@@ -10,7 +10,7 @@ import type { ServerStatus } from './server-state';
 import type { StartError } from './transport-server';
 import type { Attached, SimHandle } from './transport';
 import type { SimMsg } from './sim/sim-wire';
-import { mockSim } from './sim/mock-sim';
+import { MOCK_SIM_USERS, mockSim, mockTouches } from './sim/mock-sim';
 import type { VoiceEvent } from './voice';
 import type {
   AboutYouDto,
@@ -70,7 +70,7 @@ import type {
   SettingsDto,
   SimChoice,
   SimDeviceDto,
-  SimListDto,
+  SimListDto, SimTouchDto,
   SimTab,
   ClaudeModelDto,
   HarnessModelDto,
@@ -345,7 +345,7 @@ function simulatorsState(): StateDto {
 }
 
 const MOCK_SIMS = (): SimDeviceDto[] => {
-  const d = (udid: string, name: string, os: string, state: SimDeviceDto['state'], tablet = false): SimDeviceDto => ({ udid, name, os, tablet, state, touch: state === 'on' ? 'works' : null, bootError: null });
+  const d = (udid: string, name: string, os: string, state: SimDeviceDto['state'], tablet = false): SimDeviceDto => ({ udid, name, os, tablet, state, touch: state === 'on' ? 'works' : null, bootError: null, user: MOCK_SIM_USERS[udid] });
   return [
     d('MOCK-17', 'iPhone 17', 'iOS 26.5', 'on'), d('MOCK-17P', 'iPhone 17 Pro', 'iOS 26.5', 'off'), d('MOCK-SE', 'iPhone SE', 'iOS 26.5', 'off'),
     d('MOCK-PAD', 'iPad Pro', 'iOS 26.5', 'on', true), d('MOCK-16', 'iPhone 16', 'iOS 18.6', 'off'),
@@ -721,6 +721,19 @@ export class MockHmuxApi implements Api {
   }
   async repairSimulator(udid: string): Promise<void> {
     this.setSim(udid, { touch: 'works' });
+  }
+  private holdSim(udid: string, by: 'agent' | 'owner'): void {
+    const user = this.sims.find((d) => d.udid === udid)?.user;
+    if (user) this.setSim(udid, { user: { ...user, by } });
+  }
+  async takeOverSimulator(udid: string): Promise<void> {
+    this.holdSim(udid, 'owner');
+  }
+  async handBackSimulator(udid: string): Promise<void> {
+    this.holdSim(udid, 'agent');
+  }
+  async onSimulatorTouch(cb: (t: SimTouchDto) => void): Promise<Unlisten> {
+    return mockTouches(() => this.sims.find((d) => d.udid === 'MOCK-17')?.user?.by === 'agent', cb);
   }
   async simulatorScreenshot(): Promise<string> {
     return '/Users/you/Desktop/iPhone 17.png';

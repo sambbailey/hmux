@@ -38,6 +38,8 @@ export interface RailLabel {
     }
     .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .state, .hint { flex: none; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
+    /* "… is using it" carries an agent's name, which can be long. */
+    .state { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .state.stopped { color: var(--st-stopped); }
   `,
 })

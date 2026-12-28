@@ -27,7 +27,7 @@ const NONE: SimChoice = { allowed: [], first: null, lastUsed: null };
           <div class="row">
             <div class="t">
               Agents can use simulators
-              <div class="note">Claude can open one beside its tab. Tabs that are open now get this after a restart.</div>
+              <div class="note">Claude can open one, look, tap and type to check its own work. Tabs that are open now get this after a restart.</div>
             </div>
             <button type="button" role="switch" class="switch" aria-label="Agents can use simulators" [attr.aria-checked]="agents()" (click)="agentsChange.emit(!agents())"><span></span></button>
           </div>

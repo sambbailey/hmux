@@ -1127,6 +1127,10 @@ nav.agent-side:not(.rail) .tab > :is(.meta, .restart, .close) { order: 1; }
 nav.agent-side.rail .tab.with-burners { flex-direction: column; row-gap: 7px; padding: 9px 0; box-sizing: border-box; }
 nav.agent-side .tab[data-status='needs_you']:not(.selected) { --icon-cut: var(--needs-you-bg); background: var(--needs-you-bg); }
 nav.agent-side .close, nav.agent-side .restart { top: 7px; }
+/* An agent is using that simulator: its mark at the row's right, or on the icon's corner on the rail. */
+nav.agent-side:not(.rail) .tab > .by { margin-left: auto; }
+nav.agent-side.rail .tab > .by { position: absolute; right: 4px; bottom: 3px; }
+:is(.chrome, .agent-side) .tab > .by { display: inline-flex; }
 nav.agent-side .grp.tray, nav.agent-side .cluster { flex-direction: column; align-items: stretch; padding: 3px; }
 /* The sidebar's split group is the box alone; the split's drawing is for the title bar. */
 nav.agent-side .cluster-glyph { display: none; }

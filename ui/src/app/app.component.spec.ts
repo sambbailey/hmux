@@ -192,6 +192,7 @@ function setup(
     onTeammatesChanged: async (cb: any) => ((handlers['teammates'] = cb), () => {}),
     agentActivity: vi.fn(async () => []),
     onSimulatorsChanged: async (cb: any) => ((handlers['sims'] = cb), () => {}),
+    onSimulatorTouch: async () => () => {},
     onAgentHeat: async (cb: any) => ((handlers['heat'] = cb), () => {}),
     onSubagentsChanged: async (cb: any) => ((handlers['subagents'] = cb), () => {}),
     onAcpSubagents: async (cb: any) => ((handlers['acpSubs'] = cb), () => {}),
@@ -6853,6 +6854,35 @@ describe('simulator tabs', () => {
     expect(label).toContain('iPhone 17');
     expect(label).toContain('off');
     expect(label).toContain('⌘3');
+    localStorage.removeItem('hmux.sideRail');
+    f.destroy();
+  });
+
+  it('an agent using a simulator marks its tab', async () => {
+    localStorage.removeItem('hmux.sideRail');
+    const user = { by: 'agent', agentId: 'a1', name: 'Fix login' };
+    const { h, f, el, tab } = await start({ devices: [device({ user })] });
+    const mark = () => tab()!.querySelector('.by hmx-claude-mark');
+    const marked = async () => {
+      await settle(f);
+      expect(mark()).toBeTruthy();
+      expect(tab()!.getAttribute('title') ?? 'Fix login is using it').toContain('Fix login is using it');
+      expect(tab()!.querySelector('.tab-btn')!.textContent).toContain('Fix login is using it');
+    };
+    await marked();
+    expect(tab()!.title).toContain('Fix login is using it');
+    f.componentInstance.toggleSideTabs();
+    await marked();
+    f.componentInstance.toggleSideRail();
+    await marked();
+    tab()!.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    f.detectChanges();
+    expect(el.querySelector('hmx-rail-label .state')!.textContent).toBe('Fix login is using it');
+    h['sims'](listed(device({ user: { ...user, by: 'owner' } })));
+    await settle(f);
+    expect(mark()).toBeNull();
+    expect(tab()!.textContent).not.toContain('is using it');
+    expect(el.querySelector('hmx-rail-label')!.textContent).not.toContain('is using it');
     localStorage.removeItem('hmux.sideRail');
     f.destroy();
   });

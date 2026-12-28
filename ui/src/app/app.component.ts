@@ -56,6 +56,7 @@ import { AgentKindListComponent } from './agent-kind-list.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
 import { RailLabelComponent, type RailLabel } from './rail-label.component';
+import { ClaudeMarkComponent } from './claude-mark.component';
 import { BurnerListComponent } from './burner-list.component';
 import { BurnerAnchorDirective, BurnerPopup } from './burner-popup';
 import { BurnerRowComponent } from './burner-row.component';
@@ -148,7 +149,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, SimIconComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, SimIconComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, NewTicketComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -1141,7 +1142,7 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     const a = this.shownTabs(this.workspace()?.agents ?? []).find((t) => t.id === h.id);
     if (!a) return null;
-    if (isSim(a)) return { tab: h.tab, name: a.name, state: this.simState(a), stopped: false, hint: this.tabHints(a).join(' · ') };
+    if (isSim(a)) return { tab: h.tab, name: a.name, state: this.simUse(a) || this.simState(a), stopped: false, hint: this.tabHints(a).join(' · ') };
     return { tab: h.tab, name: a.name, state: this.statusText(a), stopped: a.status === 'stopped' && commandState(a) !== 'done', hint: this.tabHints(a).join(' · ') };
   });
 
@@ -1155,9 +1156,15 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.sims.device(s.udid)?.tablet ?? s.name.includes('iPad');
   }
 
+  /** Which agent is using a simulator, in words. */
+  private simUse(s: SimTabDto): string {
+    const agent = this.sims.agentOn(s.udid);
+    return agent ? `${agent} is using it` : '';
+  }
+
   protected simTitle(s: SimTabDto): string {
     const state = this.simState(s);
-    return [state ? `${s.name} — ${state}` : s.name, ...this.tabHints(s)].join(' · ');
+    return [state ? `${s.name} — ${state}` : s.name, this.simUse(s), ...this.tabHints(s)].filter(Boolean).join(' · ');
   }
 
   protected openSimMenu(ev: MouseEvent, s: SimTabDto): void {
