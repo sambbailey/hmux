@@ -13,8 +13,8 @@ import { TauriTransport } from './transport-tauri';
  * (Terminal); `acp` is hmux's own "Claude" tab (chat view, no terminal).
  */
 export type AgentKind = 'claude' | 'shell' | 'acp';
-/** What the + menu can create: `cursor` is an `acp` tab running cursor-agent. */
-export type NewAgentKind = AgentKind | 'cursor';
+/** What the + menu can create: `codex` and `grok` are `acp` tabs running that agent. */
+export type NewAgentKind = AgentKind | 'codex' | 'grok';
 
 /** A saved project command (`.hmux/commands.json`, Zed's `.zed/tasks.json` or VS Code's `.vscode/tasks.json`). */
 export interface ProjectCommandDto {
@@ -70,7 +70,7 @@ export interface AgentDto {
   /** Background subagents of this agent (running first); absent when none. */
   subagents?: SubagentDto[];
   /** Which ACP agent a chat tab runs; absent for terminal tabs. */
-  acpAgent?: 'claude' | 'cursor';
+  acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok';
   /** The Claude tab this agent is an hmux-owned subagent of. */
   parentId?: string;
   /** The ticket agent's tab this ticket reviewer is attached to (not a subagent). */
@@ -146,6 +146,8 @@ export type AcpTabState =
   | { type: 'not_logged_in' }
   | { type: 'claude_not_installed' }
   | { type: 'cursor_not_installed' }
+  | { type: 'codex_not_installed' }
+  | { type: 'grok_not_installed' }
   | { type: 'crashed'; stderr_tail: string };
 export interface AcpBlocksPage {
   blocks: ChatBlock[];
@@ -472,6 +474,14 @@ export interface SettingsDto {
   cursorModel?: string | null;
   /** Mode new Cursor tabs start in: `agent`, `plan` or `ask`. */
   cursorMode?: string;
+  /** Model new Codex tabs start on; absent or null = Auto (what Codex's own config says). */
+  codexModel?: string | null;
+  /** Mode new Codex tabs start in: `read-only`, `workspace-write`, `agent` or `agent-full-access`. */
+  codexMode?: string;
+  /** Model new Grok Build tabs start on; absent or null = Auto (what Grok's own config says). */
+  grokModel?: string | null;
+  /** What Grok Build tabs run without asking: `manual`, `auto` or `always-approve`. */
+  grokMode?: string;
   /** The effort last picked in a Claude tab. */
   claudeEffort?: string;
   /** Compact a Claude tab's conversation by itself when its context reaches the threshold. */
@@ -500,8 +510,8 @@ export interface ClaudeModelDto {
   name: string;
   description?: string;
 }
-/** A model `cursor-agent models` offers. */
-export interface CursorModelDto {
+/** A model a new Cursor, Codex or Grok Build tab offers. */
+export interface HarnessModelDto {
   id: string;
   name: string;
 }
@@ -682,6 +692,20 @@ export interface UsageDto {
   /** Unix ms when it was observed. */
   observedMs: number;
   source: UsageSource;
+}
+/** One limit of a Codex or Grok Build account. */
+export interface LimitWindowDto extends UsageWindowDto {
+  /** How long the window is; null when the agent doesn't say. */
+  minutes: number | null;
+}
+/** What a Codex or Grok Build account has left (`get_agent_limits`, `agent-limits-changed`). */
+export interface AgentLimitsDto {
+  agent: 'codex' | 'grok';
+  plan: string | null;
+  /** Shortest first; never empty. */
+  windows: LimitWindowDto[];
+  /** Unix ms when it was observed. */
+  observedMs: number;
 }
 /** One reading on a week's curve. */
 export interface UsagePointDto {
@@ -1082,8 +1106,8 @@ export class HmuxApi {
     return typeof picked === 'string' ? picked : null;
   }
   createAgent(workspaceId: string, name?: string, kind: NewAgentKind = 'claude'): Promise<AgentDto> {
-    return kind === 'cursor'
-      ? this.t.call<AgentDto>('create_agent', { workspaceId, name, kind: 'acp', acpAgent: 'cursor' })
+    return kind === 'codex' || kind === 'grok'
+      ? this.t.call<AgentDto>('create_agent', { workspaceId, name, kind: 'acp', acpAgent: kind })
       : this.t.call<AgentDto>('create_agent', { workspaceId, name, kind });
   }
   async attachPane(
@@ -1239,20 +1263,22 @@ export class HmuxApi {
     return this.t.call<AcpTabState>('acp_state', { agentId });
   }
   /** Open a Terminal tab running the user's Claude Code, to log in. */
-  acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor'): Promise<AgentDto> {
+  acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok'): Promise<AgentDto> {
     return this.t.call<AgentDto>('acp_login', { workspaceId, acpAgent });
   }
-  /** Whether `cursor-agent` is logged in (rejects when it isn't installed). */
-  cursorAuthStatus(): Promise<boolean> {
-    return this.t.call<boolean>('cursor_auth_status');
+  /** Whether that agent is logged in (rejects when it isn't installed). */
+  harnessAuthStatus(id: 'cursor' | 'codex' | 'grok'): Promise<boolean> {
+    const cmd = { cursor: 'cursor_auth_status', codex: 'codex_auth_status', grok: 'grok_auth_status' }[id];
+    return this.t.call<boolean>(cmd);
   }
   /** The models the user's Claude Code offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
   claudeModels(): Promise<ClaudeModelDto[]> {
     return this.t.call<ClaudeModelDto[]>('claude_models');
   }
-  /** The models `cursor-agent models` offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
-  cursorModels(): Promise<CursorModelDto[]> {
-    return this.t.call<CursorModelDto[]>('cursor_models');
+  /** The models a new tab of that agent offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
+  harnessModels(id: 'cursor' | 'codex' | 'grok'): Promise<HarnessModelDto[]> {
+    const cmd = { cursor: 'cursor_models', codex: 'codex_models', grok: 'grok_models' }[id];
+    return this.t.call<HarnessModelDto[]>(cmd);
   }
   /** Commands Claude Code advertises for this tab (empty until its adapter starts). */
   acpCommands(agentId: string): Promise<AcpCommand[]> {
@@ -1513,6 +1539,17 @@ export class HmuxApi {
   /** ↻ Refresh. Rejects with "next check in Ns" inside the 30 s floor or while backing off. */
   refreshUsage(): Promise<void> {
     return this.t.call<void>('refresh_usage');
+  }
+  /** What the Codex and Grok Build accounts have left; an agent without limits is not in it. */
+  getAgentLimits(): Promise<AgentLimitsDto[]> {
+    return this.t.call<AgentLimitsDto[]>('get_agent_limits');
+  }
+  onAgentLimits(cb: (e: AgentLimitsDto[]) => void): Promise<Unlisten> {
+    return this.on<AgentLimitsDto[]>('agent-limits-changed', cb);
+  }
+  /** ↻ Refresh in a Codex or Grok Build tab; rejects like `refreshUsage`. */
+  refreshAgentLimits(agent: AgentLimitsDto['agent']): Promise<void> {
+    return this.t.call<void>('refresh_agent_limits', { agent });
   }
   /** The usage card opened/closed; open counts as foreground for polling. */
   setUsageCardOpen(open: boolean): Promise<void> {

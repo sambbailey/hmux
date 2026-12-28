@@ -272,8 +272,8 @@ pub fn build_spec(
     })
 }
 
-/// How to start the tab's agent in `cwd`: the bundled Claude adapter, or the
-/// user's own `cursor-agent acp`.
+/// How to start the tab's agent in `cwd`: the bundled Claude adapter, the
+/// user's own `cursor-agent acp` or `grok agent stdio`, or the bundled Codex adapter.
 pub fn spec_for(
     flavor: Flavor,
     cwd: &Path,
@@ -283,6 +283,28 @@ pub fn spec_for(
         let path = hmux_core::paths::login_path();
         let home = dirs::home_dir();
         return super::launch::cursor_spec(
+            cwd,
+            std::env::vars_os().collect(),
+            Some(std::ffi::OsStr::new(&path)),
+            home.as_deref(),
+        );
+    }
+    if acp_agent == "grok" {
+        let path = hmux_core::paths::login_path();
+        return super::grok::spec(
+            cwd,
+            std::env::vars_os().collect(),
+            Some(std::ffi::OsStr::new(&path)),
+            dirs::home_dir().as_deref(),
+        );
+    }
+    if acp_agent == "codex" {
+        let exe = crate::app_state::own_exe()
+            .map_err(|_| super::LaunchError::AdapterMissing("hmux executable".into()))?;
+        let path = hmux_core::paths::login_path();
+        let home = dirs::home_dir();
+        return super::codex::spec(
+            exe.parent().unwrap_or(Path::new("")),
             cwd,
             std::env::vars_os().collect(),
             Some(std::ffi::OsStr::new(&path)),

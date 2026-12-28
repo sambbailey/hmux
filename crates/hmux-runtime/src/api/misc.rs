@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use hmux_core::ids::AgentId;
 use serde::Deserialize;
 
-use crate::acp_runtime::{auth, claude_models, cursor_auth, cursor_models};
+use crate::acp_runtime::{auth, claude_models, codex, cursor_auth, cursor_models, grok};
 use crate::app_state::lock;
 use crate::host::Host;
 
@@ -205,6 +205,50 @@ pub fn cursor_auth_status<H: Host>(_: &H, _: NoArgs) -> Result<bool, String> {
 pub fn cursor_models<H: Host>(_: &H, _: NoArgs) -> Result<Vec<cursor_models::CursorModel>, String> {
     let path = hmux_core::paths::login_path();
     cursor_models::list(
+        Some(std::ffi::OsStr::new(&path)),
+        dirs::home_dir().as_deref(),
+    )
+    .map_err(|e| e.kind().to_string())
+}
+
+/// Whether `grok` is logged in. `Err` when it isn't installed.
+pub fn grok_auth_status<H: Host>(_: &H, _: NoArgs) -> Result<bool, String> {
+    let path = hmux_core::paths::login_path();
+    grok::auth_status(
+        Some(std::ffi::OsStr::new(&path)),
+        dirs::home_dir().as_deref(),
+    )
+    .map(|s| s == cursor_auth::AuthStatus::LoggedIn)
+}
+
+/// The models a new Grok Build tab offers. `Err` is `not_installed`,
+/// `not_logged_in` or `failed`.
+pub fn grok_models<H: Host>(_: &H, _: NoArgs) -> Result<Vec<cursor_models::CursorModel>, String> {
+    let path = hmux_core::paths::login_path();
+    grok::models(
+        Some(std::ffi::OsStr::new(&path)),
+        dirs::home_dir().as_deref(),
+    )
+    .map_err(|e| e.kind().to_string())
+}
+
+/// Whether `codex` is logged in. `Err` when it isn't installed.
+pub fn codex_auth_status<H: Host>(_: &H, _: NoArgs) -> Result<bool, String> {
+    let path = hmux_core::paths::login_path();
+    codex::auth_status(
+        Some(std::ffi::OsStr::new(&path)),
+        dirs::home_dir().as_deref(),
+    )
+    .map(|s| s == cursor_auth::AuthStatus::LoggedIn)
+}
+
+/// The models a new Codex tab offers. `Err` is `not_installed`,
+/// `not_logged_in` or `failed`.
+pub fn codex_models<H: Host>(_: &H, _: NoArgs) -> Result<Vec<cursor_models::CursorModel>, String> {
+    let exe = crate::app_state::own_exe().map_err(|_| "failed".to_string())?;
+    let path = hmux_core::paths::login_path();
+    codex::models(
+        exe.parent().unwrap_or(std::path::Path::new("")),
         Some(std::ffi::OsStr::new(&path)),
         dirs::home_dir().as_deref(),
     )

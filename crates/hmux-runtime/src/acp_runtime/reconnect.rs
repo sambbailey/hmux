@@ -375,6 +375,8 @@ impl AcpRuntime {
                 AcpTabState::NotLoggedIn
                     | AcpTabState::ClaudeNotInstalled
                     | AcpTabState::CursorNotInstalled
+                    | AcpTabState::CodexNotInstalled
+                    | AcpTabState::GrokNotInstalled
             ) {
                 false
             } else {

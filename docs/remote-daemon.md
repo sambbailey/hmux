@@ -81,7 +81,9 @@ Claude (chat) tabs need the `claude-agent-acp` adapter next to the daemon. The
 installer fetches the pinned build for the server's platform (macOS or Linux,
 x64 or arm64) with `scripts/fetch-acp-adapter.sh`, which checks its SHA-256, so
 the server needs `curl`.
-The adapter drives the `claude` you installed on the server.
+The adapter drives the `claude` you installed on the server. Codex tabs work the
+same way: `codex-acp`, built by `scripts/fetch-codex-adapter.sh`, drives the
+`codex` on the server.
 
 ## Known limits
 

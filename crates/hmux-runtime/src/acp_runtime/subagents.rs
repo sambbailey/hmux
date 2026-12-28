@@ -278,7 +278,15 @@ impl AcpRuntime {
     /// the disabled subagent tools for a subagent.
     pub(super) fn session_meta(&self, agent_id: &str) -> Value {
         if !self.is_claude(agent_id) {
-            return json!({});
+            let grok = lock(&self.0.core.store)
+                .agent(&AgentId(agent_id.to_string()))
+                .and_then(|a| a.acp.as_ref().map(|i| i.agent == "grok"))
+                .unwrap_or(false);
+            return if grok {
+                super::grok::session_meta(&self.0.core.settings().grok_mode)
+            } else {
+                json!({})
+            };
         }
         let sources = self.setting_sources(agent_id);
         if let Some(t) = self
@@ -1635,6 +1643,8 @@ impl AcpRuntime {
                                 | AcpTabState::NotLoggedIn
                                 | AcpTabState::ClaudeNotInstalled
                                 | AcpTabState::CursorNotInstalled
+                                | AcpTabState::CodexNotInstalled
+                                | AcpTabState::GrokNotInstalled
                         ),
                     ),
                 }

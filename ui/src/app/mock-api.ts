@@ -3,6 +3,7 @@
  * canned data (`ng serve`, then open `/?mock=1`). Selected by api.provider.ts;
  * never active inside Tauri.
  */
+import { HARNESSES } from './harness';
 import { of } from 'rxjs';
 import type { ServerStatus } from './server-state';
 import type { StartError } from './transport-server';
@@ -65,7 +66,7 @@ import type {
   AppFlavor,
   SettingsDto,
   ClaudeModelDto,
-  CursorModelDto,
+  HarnessModelDto,
   StateDto,
   GitFileDiffDto,
   GitLogDto,
@@ -75,6 +76,7 @@ import type {
   LastCommitDto,
   UndoDto,
   GraphDto,
+  AgentLimitsDto,
   UsageDto,
   UsageHistoryDto,
   UsageWeekDto,
@@ -412,6 +414,17 @@ export function mockUsage(kind: MockUsage, now = Date.now()): UsageDto | null {
     observedMs: kind === 'stale' ? now - 7 * 60 * 60_000 : now - 40_000,
     source: 'claude_code',
   };
+}
+
+/** Sample Codex and Grok Build limits: a month, and a week that resets in two days. */
+export function mockAgentLimits(kind: MockUsage, now = Date.now()): AgentLimitsDto[] {
+  if (kind === 'none') return [];
+  const at = (days: number) => Math.floor(now / 1000) + days * 86_400;
+  const observedMs = kind === 'stale' ? now - 7 * 60 * 60_000 : now - 40_000;
+  return [
+    { agent: 'codex', plan: 'Go', windows: [{ minutes: 43_200, pct: 2, resetsAt: at(30) }], observedMs },
+    { agent: 'grok', plan: 'Premium', windows: [{ minutes: 10_080, pct: kind === 'hot' ? 93 : 16.8, resetsAt: at(2) }], observedMs },
+  ];
 }
 
 const DAY = 86_400_000;
@@ -851,10 +864,11 @@ export class MockHmuxApi implements Api {
   /** Like the backend: a shell is named after itself (zsh). */
   async createAgent(workspaceId: string, name?: string, newKind: NewAgentKind = 'claude'): Promise<AgentDto> {
     const n = this.nextId++;
-    const kind: AgentKind = newKind === 'cursor' ? 'acp' : newKind;
-    const fallback = newKind === 'shell' ? 'zsh' : newKind === 'cursor' ? 'Cursor' : kind === 'acp' ? 'Claude' : `agent ${n}`;
+    const harness = newKind === 'codex' || newKind === 'grok' ? newKind : null;
+    const kind: AgentKind = harness ? 'acp' : (newKind as AgentKind);
+    const fallback = newKind === 'shell' ? 'zsh' : harness ? HARNESSES[harness].label : kind === 'acp' ? 'Claude' : `agent ${n}`;
     const agent: AgentDto = { id: `a${n}`, name: name ?? fallback, status: 'idle', kind, statusChangedMs: Date.now() };
-    if (kind === 'acp') agent.acpAgent = newKind === 'cursor' ? 'cursor' : 'claude';
+    if (kind === 'acp') agent.acpAgent = harness ?? 'claude';
     if (kind === 'claude') Object.assign(agent, mockModelFor(this.settings.defaultModel));
     this.state.workspaces.find((w) => w.id === workspaceId)?.agents.push(agent);
     return { ...agent };
@@ -1174,16 +1188,23 @@ export class MockHmuxApi implements Api {
   async acpState(agentId: string): Promise<AcpTabState> {
     return this.acpTab(agentId).state;
   }
-  async acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor'): Promise<AgentDto> {
-    return this.createAgent(workspaceId, acpAgent === 'cursor' ? 'Cursor login' : 'Claude login', 'shell');
+  async acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok'): Promise<AgentDto> {
+    return this.createAgent(workspaceId, `${acpAgent && acpAgent !== 'claude' ? HARNESSES[acpAgent].label : 'Claude'} login`, 'shell');
   }
-  async cursorAuthStatus(): Promise<boolean> {
+  async harnessAuthStatus(): Promise<boolean> {
     return true;
   }
   async claudeModels(): Promise<ClaudeModelDto[]> {
     return MOCK_CLAUDE_MODELS;
   }
-  async cursorModels(): Promise<CursorModelDto[]> {
+  async harnessModels(id: 'cursor' | 'codex' | 'grok'): Promise<HarnessModelDto[]> {
+    if (id === 'grok') return [{ id: 'grok-4.7', name: 'Grok 4.7' }];
+    if (id === 'codex') {
+      return [
+        { id: 'gpt-6-luna', name: '6 Luna' },
+        { id: 'gpt-5.6-luna', name: '5.6 Luna' },
+      ];
+    }
     return [
       { id: 'auto', name: 'Auto' },
       { id: 'composer-2.5', name: 'Composer 2.5' },
@@ -1691,6 +1712,13 @@ export class MockHmuxApi implements Api {
     return this.on('usage-changed', cb);
   }
   async refreshUsage(): Promise<void> {}
+  async getAgentLimits(): Promise<AgentLimitsDto[]> {
+    return mockAgentLimits(this.usageKind);
+  }
+  onAgentLimits(cb: (e: AgentLimitsDto[]) => void): Promise<Unlisten> {
+    return this.on('agent-limits-changed', cb);
+  }
+  async refreshAgentLimits(_agent: AgentLimitsDto['agent']): Promise<void> {}
   async setUsageCardOpen(_open: boolean): Promise<void> {}
   async getContextWindows(): Promise<Record<string, number>> {
     return { 'claude-opus-5-5': 400_000 };

@@ -1,3 +1,5 @@
+import { NgTemplateOutlet } from '@angular/common';
+import { HARNESSES, Harness, HarnessId } from './harness';
 import { type ThemeId } from './theme';
 import { ThemePickerComponent } from './theme-picker.component';
 import {
@@ -15,9 +17,9 @@ import {
   viewChild,
   AfterViewInit,
 } from '@angular/core';
-import { AlertSound, CursorModelDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
+import { AlertSound, HarnessModelDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { BRAND_ICONS } from './brand-icons';
-import { CLAUDE_TAB_MODES, CURSOR_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, CONTEXT_WINDOWS, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
+import { CLAUDE_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, CONTEXT_WINDOWS, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
 import { defaultModelChoices, listedModel } from './model';
 import { formatTokens } from './transcript-status';
 import { EFFORTS } from './effort';
@@ -37,13 +39,16 @@ function errText(e: unknown): string {
 
 type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'error'; text: string };
 
+type ModelList = { state: 'idle' | 'loading' } | { state: 'ok'; models: HarnessModelDto[] } | { state: 'error'; kind: string };
+
 type Awake = 'off' | 'working' | 'always';
 
 /** Settings sections, in nav order. */
 export const SETTINGS_SECTIONS = [
   { id: 'general', label: 'General' },
   { id: 'claude', label: 'Claude' },
-  { id: 'cursor', label: 'Cursor' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'grok', label: 'Grok Build' },
   { id: 'board', label: 'Board' },
   { id: 'remotes', label: 'Remotes' },
   { id: 'notifications', label: 'Notifications' },
@@ -60,13 +65,39 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
  */
 @Component({
   selector: 'hmx-settings-panel',
-  imports: [SelectComponent, BoardSettingsComponent, RemotesPanelComponent, ThemePickerComponent, AboutYouSettingsComponent],
+  imports: [NgTemplateOutlet, SelectComponent, BoardSettingsComponent, RemotesPanelComponent, ThemePickerComponent, AboutYouSettingsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
     '(keydown)': 'trapTab($event)',
   },
   template: `
+    <ng-template #harnessPage let-h>
+      <section>
+        <h2>{{ h.label }}</h2>
+        <div class="group harness-defaults">
+          <div class="row">
+            <div class="text">
+              <div class="label">Default model</div>
+              <div class="note">{{ h.autoNote }}</div>
+              @if (harnessModelsMessage(h); as msg) {
+                <div class="note harness-models-note">{{ msg }}</div>
+              }
+            </div>
+            <hmx-select [ariaLabel]="h.label + ' default model'" [options]="harnessModelOptions(h)" [value]="savedModel(h)"
+              (changed)="saveHarness(h.modelKey, $event || null)" />
+          </div>
+          <div class="row">
+            <div class="text">
+              <div class="label">Default mode</div>
+              <div class="note">{{ h.modeNote }}</div>
+            </div>
+            <hmx-select [ariaLabel]="h.label + ' default mode'" [options]="h.modes" [value]="savedMode(h)"
+              (changed)="saveHarness(h.modeKey, $event)" />
+          </div>
+        </div>
+      </section>
+    </ng-template>
     <div
       #dialog
       class="dialog"
@@ -87,7 +118,8 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
           >
             @switch (s.id) {
               @case ('claude') { <svg class="brand" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path [attr.d]="claudePath"/></svg> }
-              @case ('cursor') { <svg class="brand" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path [attr.d]="cursorPath"/></svg> }
+              @case ('codex') { <svg class="brand" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path [attr.d]="harnesses.codex.icon"/></svg> }
+              @case ('grok') { <svg class="brand" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path [attr.d]="harnesses.grok.icon"/></svg> }
               @default {
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               @switch (s.id) {
@@ -373,32 +405,8 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             <hmx-about-you-settings (findRules)="findRules.emit()" />
           </section>
           }
-          @case ('cursor') {
-          <section>
-            <h2>Cursor</h2>
-            <div class="group cursor-defaults">
-              <div class="row">
-                <div class="text">
-                  <div class="label">Default model</div>
-                  <div class="note">For new Cursor tabs. Auto lets Cursor choose.</div>
-                  @if (cursorModelsMessage(); as msg) {
-                    <div class="note cursor-models-note">{{ msg }}</div>
-                  }
-                </div>
-                <hmx-select ariaLabel="Cursor default model" [options]="cursorModelOptions()" [value]="local().cursorModel ?? ''"
-                  (changed)="patch({ cursorModel: $event || null })" />
-              </div>
-              <div class="row">
-                <div class="text">
-                  <div class="label">Default mode</div>
-                  <div class="note">New Cursor tabs start in this mode.</div>
-                </div>
-                <hmx-select ariaLabel="Cursor default mode" [options]="cursorModeOptions" [value]="local().cursorMode ?? 'agent'"
-                  (changed)="patch({ cursorMode: $event })" />
-              </div>
-            </div>
-          </section>
-          }
+          @case ('codex') { <ng-container [ngTemplateOutlet]="harnessPage" [ngTemplateOutletContext]="{ $implicit: harnesses.codex }" /> }
+          @case ('grok') { <ng-container [ngTemplateOutlet]="harnessPage" [ngTemplateOutletContext]="{ $implicit: harnesses.grok }" /> }
           @case ('board') {
           <section>
             <h2>Board</h2>
@@ -687,30 +695,42 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     { value: 'always', label: 'Own worktree' },
   ];
   protected readonly tabModeOptions: SelectOption[] = CLAUDE_TAB_MODES.map((m) => ({ value: m.value, label: m.label }));
-  protected readonly cursorModeOptions: SelectOption[] = CURSOR_TAB_MODES.map((m) => ({ value: m.value, label: m.label }));
   protected readonly claudePath = BRAND_ICONS.claude.path;
-  protected readonly cursorPath = BRAND_ICONS.cursor.path;
-  /** The Cursor page's model list: loaded when the page first shows. */
-  protected readonly cursorList = signal<
-    { state: 'idle' | 'loading' } | { state: 'ok'; models: CursorModelDto[] } | { state: 'error'; kind: string }
-  >({ state: 'idle' });
-  /** Auto first, then Cursor's models; a saved model Cursor doesn't list (or can't be asked for) stays selectable. */
-  protected readonly cursorModelOptions = computed<SelectOption[]>(() => {
-    const l = this.cursorList();
-    const models = l.state === 'ok' ? l.models : [];
-    const saved = this.local().cursorModel;
-    const opts: SelectOption[] = [{ value: '', label: 'Auto' }, ...models.map((m) => ({ value: m.id, label: m.name }))];
-    if (saved && !models.some((m) => m.id === saved)) opts.push({ value: saved, label: saved });
-    return opts;
+  protected readonly harnesses = HARNESSES;
+  /** Each agent page's model list: loaded when the page first shows. */
+  protected readonly harnessLists = signal<Record<HarnessId, ModelList>>({ cursor: { state: 'idle' }, codex: { state: 'idle' }, grok: { state: 'idle' } });
+  protected savedModel(h: Harness): string {
+    return this.local()[h.modelKey] ?? '';
+  }
+  protected savedMode(h: Harness): string {
+    return this.local()[h.modeKey] ?? h.defaultMode;
+  }
+  protected saveHarness(key: Harness['modelKey'] | Harness['modeKey'], value: string | null): void {
+    this.patch({ [key]: value });
+  }
+  /** Per agent: Auto first, then its models; a saved model it doesn't list (or can't be asked for) stays selectable. */
+  private readonly modelOptions = computed(() => {
+    const of = (h: Harness): SelectOption[] => {
+      const l = this.harnessLists()[h.id];
+      const models = l.state === 'ok' ? l.models : [];
+      const saved = this.local()[h.modelKey];
+      const opts: SelectOption[] = [{ value: '', label: 'Auto' }, ...models.map((m) => ({ value: m.id, label: m.name }))];
+      if (saved && !models.some((m) => m.id === saved)) opts.push({ value: saved, label: saved });
+      return opts;
+    };
+    return { cursor: of(HARNESSES.cursor), codex: of(HARNESSES.codex), grok: of(HARNESSES.grok) };
   });
-  protected readonly cursorModelsMessage = computed(() => {
-    const l = this.cursorList();
-    if (l.state === 'loading') return 'Loading Cursor models…';
+  protected harnessModelOptions(h: Harness): SelectOption[] {
+    return this.modelOptions()[h.id];
+  }
+  protected harnessModelsMessage(h: Harness): string {
+    const l = this.harnessLists()[h.id];
+    if (l.state === 'loading') return `Loading ${h.label} models…`;
     if (l.state !== 'error') return '';
-    if (l.kind === 'not_installed') return "cursor-agent isn't installed, so the model list isn't available.";
-    if (l.kind === 'not_logged_in') return 'Log in with `cursor-agent login` to see Cursor models.';
-    return "Couldn't load Cursor models.";
-  });
+    if (l.kind === 'not_installed') return `${h.missing.title.slice(0, -1)}, so the model list isn't available.`;
+    if (l.kind === 'not_logged_in') return `Log in with \`${h.login}\` to see ${h.label} models.`;
+    return `Couldn't load ${h.label} models.`;
+  }
   protected readonly usagePollOptions: SelectOption[] = USAGE_POLL_MINS.map((m) => ({ value: '' + m, label: `${m} min` }));
   /** ` --model <alias>` the preview adds for the default model, unless the flags pick one. */
   protected readonly modelFlag = computed(() => {
@@ -761,7 +781,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     document.addEventListener('focusin', this.keepFocus, true);
     const section = this.initialSection();
     if (section) this.section.set(section);
-    if (section === 'cursor') this.loadCursorModels();
+    if (section) this.loadModels(section);
     if (section === 'board') this.boardScope.set(this.initialBoardWorkspace() ?? '');
     this.api.hooksStatus().then(
       (h) => this.hooks.set(h),
@@ -797,17 +817,19 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   go(id: SettingsSection): void {
     this.flushArgs();
     this.section.set(id);
-    if (id === 'cursor') this.loadCursorModels();
+    this.loadModels(id);
   }
 
-  /** Ask Cursor for its models (once per successful load; a failure is retried on the next visit). */
-  private loadCursorModels(): void {
-    const st = this.cursorList().state;
+  /** Ask an agent for its models (once per successful load; a failure is retried on the next visit). */
+  private loadModels(id: SettingsSection | null): void {
+    if (id !== 'codex' && id !== 'grok') return;
+    const st = this.harnessLists()[id].state;
     if (st === 'loading' || st === 'ok') return;
-    this.cursorList.set({ state: 'loading' });
-    this.api.cursorModels().then(
-      (models) => !this.destroyed && this.cursorList.set({ state: 'ok', models }),
-      (e: unknown) => !this.destroyed && this.cursorList.set({ state: 'error', kind: errText(e) }),
+    const set = (l: ModelList) => !this.destroyed && this.harnessLists.update((all) => ({ ...all, [id]: l }));
+    set({ state: 'loading' });
+    this.api.harnessModels(id).then(
+      (models) => set({ state: 'ok', models }),
+      (e: unknown) => set({ state: 'error', kind: errText(e) }),
     );
   }
 

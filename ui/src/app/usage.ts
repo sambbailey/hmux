@@ -1,4 +1,4 @@
-import type { UsageDto, UsageStatusDto, UsageVerdictDto, UsageWindowDto } from './api.service';
+import type { AgentLimitsDto, UsageDto, UsageStatusDto, UsageVerdictDto, UsageWindowDto } from './api.service';
 
 /** Amber at/above this percentage. */
 export const WARN_PCT = 70;
@@ -10,12 +10,14 @@ export const STALE_MS = 6 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const SESSION_WINDOW_MS = 5 * 60 * 60 * 1000;
 export const WEEK_WINDOW_MS = 7 * DAY_MS;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export type UsageLevel = 'ok' | 'warn' | 'crit';
 
 export interface Gauge {
-  key: 'session' | 'week';
+  /** 'session' and 'week', or another window's length. */
+  key: string;
   /** Short label in the bar. */
   label: string;
   /** Row title in the popover. */
@@ -74,6 +76,8 @@ export function resetLine(w: UsageWindowDto, nowMs: number): string {
   if (w.resetsAt == null) return '';
   if (hasReset(w, nowMs)) return 'reset';
   const at = w.resetsAt * 1000;
+  // Past a week a weekday no longer names one day.
+  if (at - nowMs > WEEK_WINDOW_MS) return `resets ${new Date(at).getDate()} ${MONTHS[new Date(at).getMonth()]}`;
   const when = formatWhen(at, nowMs);
   return at - nowMs < DAY_MS ? `resets ${when} · in ${formatCountdown(at - nowMs)}` : `resets ${when}`;
 }
@@ -144,7 +148,7 @@ export function forecast(
   return { pct: 100, text: `Runs out ${at}, ${formatEarly(early)} early`, out: when, level };
 }
 
-export function isStale(u: UsageDto, nowMs: number): boolean {
+export function isStale(u: Pick<UsageDto, 'observedMs'>, nowMs: number): boolean {
   return nowMs - u.observedMs > STALE_MS;
 }
 
@@ -153,31 +157,42 @@ export function hasUsage(u: UsageDto | null | undefined): u is UsageDto {
   return !!u && (!!u.fiveHour || !!u.sevenDay);
 }
 
+function gauge(key: string, label: string, title: string, long: string, w: UsageWindowDto, nowMs: number): Gauge {
+  const pct = effectivePct(w, nowMs);
+  const resets = resetLine(w, nowMs);
+  return { key, label, title, pct, level: usageLevel(pct), resets, aria: `${long}: ${pct}% used` + (resets ? `, ${resets}` : '') };
+}
+
 /** The bar's gauges, session first; windows without data are left out. */
 export function gauges(u: UsageDto | null | undefined, nowMs: number): Gauge[] {
-  if (!u) return [];
   const out: Gauge[] = [];
-  const add = (key: Gauge['key'], label: string, title: string, long: string, w: UsageWindowDto | null) => {
-    if (!w) return;
-    const pct = effectivePct(w, nowMs);
-    const resets = resetLine(w, nowMs);
-    out.push({
-      key,
-      label,
-      title,
-      pct,
-      level: usageLevel(pct),
-      resets,
-      aria: `${long}: ${pct}% used` + (resets ? `, ${resets}` : ''),
-    });
-  };
-  add('session', 'Session', 'Session · 5h window', '5-hour window', u.fiveHour);
-  add('week', 'Week', 'Week', 'Week', u.sevenDay);
+  if (u?.fiveHour) out.push(gauge('session', 'Session', 'Session · 5h window', '5-hour window', u.fiveHour, nowMs));
+  if (u?.sevenDay) out.push(gauge('week', 'Week', 'Week', 'Week', u.sevenDay, nowMs));
   return out;
 }
 
+/** What to call a window this long: in the bar, and in the card. */
+function windowName(minutes: number | null): [label: string, title: string] {
+  if (minutes == null) return ['Limit', 'Limit'];
+  const days = minutes / 1440;
+  if (days >= 28 && days <= 31) return ['Month', `Month · ${Math.round(days)}-day window`];
+  if (days === 7) return ['Week', 'Week'];
+  if (days === 1) return ['Day', 'Day'];
+  if (days > 1) return [`${Math.round(days)} days`, `${Math.round(days)}-day window`];
+  const hours = Math.max(1, Math.round(minutes / 60));
+  return ['Session', `Session · ${hours}h window`];
+}
+
+/** A Codex or Grok Build account's gauges, shortest window first. */
+export function limitGauges(l: AgentLimitsDto | null | undefined, nowMs: number): Gauge[] {
+  return (l?.windows ?? []).map((w) => {
+    const [label, title] = windowName(w.minutes);
+    return gauge(label.toLowerCase(), label, title, title, w, nowMs);
+  });
+}
+
 /** Popover footer for stale data ("Updated 14:02"), else null. */
-export function staleFooter(u: UsageDto, nowMs: number): string | null {
+export function staleFooter(u: Pick<UsageDto, 'observedMs'>, nowMs: number): string | null {
   return isStale(u, nowMs) ? `Updated ${formatWhen(u.observedMs, nowMs)}` : null;
 }
 
@@ -186,6 +201,11 @@ const SOURCE_LABEL: Record<UsageDto['source'], string> = {
   claude_code: 'Claude Code',
   desktop: 'desktop app',
 };
+
+/** Card footer in a Codex or Grok Build tab: "Updated 3m ago". */
+export function limitsFooter(l: AgentLimitsDto, nowMs: number): string {
+  return staleFooter(l, nowMs) ?? `Updated ${ago(Math.max(0, nowMs - l.observedMs))}`;
+}
 
 /** "just now", "3m ago", "2h ago". */
 function ago(ms: number): string {

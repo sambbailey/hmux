@@ -139,6 +139,8 @@ rpc_commands! {
     get_usage_history(UsageHistoryArgs) => get_usage_history;
     get_usage_status(NoArgs) => get_usage_status;
     refresh_usage(NoArgs) => refresh_usage;
+    get_agent_limits(NoArgs) => get_agent_limits;
+    refresh_agent_limits(AgentLimitsArgs) => refresh_agent_limits;
     set_usage_card_open(CardOpenArgs) => set_usage_card_open;
     get_settings(NoArgs) => get_settings;
     get_context_windows(NoArgs) => get_context_windows;
@@ -248,6 +250,10 @@ rpc_commands! {
     image_preview(ImagePreviewArgs) => image_preview;
     cursor_auth_status(NoArgs) => cursor_auth_status;
     cursor_models(NoArgs) => cursor_models;
+    codex_auth_status(NoArgs) => codex_auth_status;
+    codex_models(NoArgs) => codex_models;
+    grok_auth_status(NoArgs) => grok_auth_status;
+    grok_models(NoArgs) => grok_models;
     claude_models(NoArgs) => claude_models;
     acp_auth_status(NoArgs) => acp_auth_status;
     acp_auth_login(NoArgs) => acp_auth_login;

@@ -596,6 +596,52 @@ describe('ChatPaneComponent', () => {
     expect(t.f.componentInstance.logins).toBe(1);
   });
 
+  describe('Codex tab', () => {
+    const asCodex = (t: ReturnType<typeof setup>) => t.f.componentInstance.agent.set({ ...agent(), name: 'Codex', acpAgent: 'codex' });
+
+    it('welcomes_with_the_codex_mark', async () => {
+      const t = setup({ type: 'not_started' });
+      asCodex(t);
+      await flush(t.f);
+      expect(q(t.el, '.welcome .ic-codex')).not.toBeNull();
+      expect(q(t.el, '.welcome')!.textContent).toContain('Ask Codex');
+      expect(q(t.el, '.welcome')!.textContent).not.toContain('Claude');
+      expect(q(t.el, 'textarea')!.getAttribute('placeholder')).toBe('Message Codex…');
+    });
+
+    it('says_when_codex_is_missing_or_too_old', async () => {
+      const t = setup({ type: 'codex_not_installed' });
+      asCodex(t);
+      await flush(t.f);
+      expect(q(t.el, '.notice')!.textContent).toContain("Codex isn't installed, or is too old");
+    });
+
+    it('logged_out_names_codex_login', async () => {
+      const harnessAuthStatus = vi.fn().mockResolvedValue(false);
+      const u = setup({ type: 'not_logged_in' }, [], { harnessAuthStatus });
+      asCodex(u);
+      await flush(u.f);
+      expect(q(u.el, '.notice')!.textContent).toContain('codex login');
+      expect(harnessAuthStatus).toHaveBeenCalledWith('codex');
+    });
+  });
+
+  it('says_when_grok_build_is_missing', async () => {
+    const t = setup({ type: 'grok_not_installed' });
+    t.f.componentInstance.agent.set({ ...agent(), name: 'Grok Build', acpAgent: 'grok' });
+    await flush(t.f);
+    expect(q(t.el, '.notice')!.textContent).toContain("Grok Build isn't installed.");
+  });
+
+  it('a_logged_out_grok_tab_names_grok_login', async () => {
+    const harnessAuthStatus = vi.fn().mockResolvedValue(false);
+    const u = setup({ type: 'not_logged_in' }, [], { harnessAuthStatus });
+    u.f.componentInstance.agent.set({ ...agent(), name: 'Grok Build', acpAgent: 'grok' });
+    await flush(u.f);
+    expect(q(u.el, '.notice')!.textContent).toContain('grok login');
+    expect(harnessAuthStatus).toHaveBeenCalledWith('grok');
+  });
+
   describe('Cursor tab', () => {
     const asCursor = (t: ReturnType<typeof setup>) => t.f.componentInstance.agent.set({ ...agent(), name: 'Cursor', acpAgent: 'cursor' });
 
@@ -618,7 +664,7 @@ describe('ChatPaneComponent', () => {
     });
 
     it('cursor_logged_out_shows_login_hint', async () => {
-      const t = setup({ type: 'not_logged_in' }, [], { cursorAuthStatus: vi.fn().mockResolvedValue(false) });
+      const t = setup({ type: 'not_logged_in' }, [], { harnessAuthStatus: vi.fn().mockResolvedValue(false) });
       asCursor(t);
       await flush(t.f);
       const n = q(t.el, '.notice')!;
@@ -629,7 +675,7 @@ describe('ChatPaneComponent', () => {
     });
 
     it('cursor_login_noticed_without_restart', async () => {
-      const t = setup({ type: 'not_logged_in' }, [], { cursorAuthStatus: vi.fn().mockResolvedValue(true) });
+      const t = setup({ type: 'not_logged_in' }, [], { harnessAuthStatus: vi.fn().mockResolvedValue(true) });
       asCursor(t);
       await flush(t.f);
       expect(q(t.el, '.notice')!.textContent).toContain("You're logged in now");

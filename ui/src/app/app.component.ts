@@ -1,3 +1,4 @@
+import { harnessOf, isClaudeTab } from './harness';
 import {
   Component,
   ElementRef,
@@ -22,7 +23,7 @@ import { PaneClipboard } from './clipboard';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
-import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentLimitsDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitPaneComponent } from './git/git-pane.component';
@@ -310,6 +311,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }));
   /** Claude plan usage (title-bar meter); null until any was observed. */
   readonly usage = signal<UsageDto | null>(null);
+  /** What the Codex and Grok Build accounts have left. */
+  readonly accountLimits = signal<AgentLimitsDto[]>([]);
   /** Usage poll state for the card's footer. */
   readonly usageStatus = signal<UsageStatusDto | null>(null);
   /** A newer hmux ready to install: shows the title bar's Update pill. */
@@ -396,6 +399,11 @@ export class AppComponent implements OnInit, OnDestroy {
   /** String keys, so status events and refetches (new objects, same ids) don't re-run effects reading them. */
   private readonly workspaceKey = computed(() => this.workspace()?.id ?? null);
   private readonly selectedAgentKey = computed(() => this.selectedAgent()?.id ?? null);
+  /** Whose limits the title-bar meter shows: the open tab's harness, else Claude (null). */
+  protected readonly meterAgent = computed(() => {
+    const a = this.selectedAgent();
+    return a ? (harnessOf(a)?.id ?? null) : null;
+  });
   readonly mac = IS_MAC;
   private readonly paletteActions: PaletteActions = {
     focusAgent: (id) => this.focusAgent(id),
@@ -581,7 +589,8 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     // Selecting a Claude tab: has the account changed meanwhile?
     effect(() => {
-      if (this.selectedAgent()?.kind === 'acp' && this.selectedAgent()?.acpAgent !== 'cursor') untracked(() => this.checkAccount());
+      const sel = this.selectedAgent();
+      if (sel && isClaudeTab(sel)) untracked(() => this.checkAccount());
     });
     // Focus and select an inline rename field when it appears.
     effect(() => {
@@ -729,6 +738,10 @@ export class AppComponent implements OnInit, OnDestroy {
         this.settings.set(s);
       }),
       this.api.onUsageChanged((u) => this.usage.set(u)),
+      this.api.onAgentLimits((l) => {
+        this.have.add('agentLimits');
+        this.accountLimits.set(l);
+      }),
       this.api.onUsageStatus((s) => this.usageStatus.set(s)),
       this.api.onUpdateAvailable((u) => this.update.set(u)),
     ]);
@@ -770,6 +783,9 @@ export class AppComponent implements OnInit, OnDestroy {
     // Defaults until (or if never) loaded: a missing settings file is not an error.
     this.readSettings().catch(() => {});
     this.loadOnce('usageStatus', () => this.api.getUsageStatus(), (s) => this.usageStatus.set(s));
+    this.loadOnce('agentLimits', () => this.api.getAgentLimits(), (l) => {
+      if (!this.accountLimits().length) this.accountLimits.set(l);
+    });
     this.loadOnce('update', () => this.api.updateAvailable(), (u) => u && this.update.set(u));
     // An event that raced ahead of this fetch is newer; keep it.
     this.loadOnce('usage', () => this.api.getUsage(), (u) => {
@@ -1372,8 +1388,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private refreshAllSubs(): void {
-    for (const w of this.workspaces()) for (const a of topLevel(w.agents)) if (a.kind === 'acp' && a.acpAgent !== 'cursor') void this.refreshSubs(a.id);
-    for (const w of this.workspaces()) for (const a of w.agents) if (a.kind === 'acp' && a.acpAgent !== 'cursor') void this.bg.refresh(a.id);
+    for (const w of this.workspaces()) for (const a of topLevel(w.agents)) if (isClaudeTab(a)) void this.refreshSubs(a.id);
+    for (const w of this.workspaces()) for (const a of w.agents) if (isClaudeTab(a)) void this.bg.refresh(a.id);
   }
 
   /** The subagent whose transcript panel is open (agent id + subagent id). */
@@ -1835,11 +1851,11 @@ export class AppComponent implements OnInit, OnDestroy {
   async agentLogin(agent: AgentDto): Promise<void> {
     const ws = this.workspace();
     if (!ws) return;
-    const cursor = agent.acpAgent === 'cursor';
+    const harness = harnessOf(agent);
     try {
-      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id, cursor ? 'cursor' : undefined));
+      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id, harness?.id));
     } catch (e) {
-      this.error.set(`Could not open ${cursor ? 'cursor-agent' : 'Claude Code'} to log in: ${errText(e)}`);
+      this.error.set(`Could not open ${harness?.label ?? 'Claude Code'} to log in: ${errText(e)}`);
     }
   }
 
@@ -2155,7 +2171,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * ⌘1-9 -> tab N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T -> new Claude tab / terminal / Claude Code agent, ⌘W -> close the selected tab
+   * ⌘1-9 -> tab N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T / ⌥⌘C / ⌥⌘G -> new Claude tab / terminal / Claude Code agent / Codex tab / Grok Build tab, ⌘W -> close the selected tab
    * (not while typing in a field);
    * ⌘, toggles settings, ⌘K the palette and ⌘J opens the newest alert anywhere; Esc closes settings unless a tab
    * rename field has it.

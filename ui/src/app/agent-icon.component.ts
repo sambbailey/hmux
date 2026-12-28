@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, input } from '@angular/co
 import { AgentDto, Heat } from './api.service';
 import { commandState, effectiveKind, limitWaitMs } from './status';
 import { BRAND_ICONS } from './brand-icons';
+import { harnessOf } from './harness';
 import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
 
 /** The running ring's eight segments: a solid lit head, then a faint dotted tail. */
@@ -25,7 +26,7 @@ const RING = [1, 1, 1, 0.55, 0.35, 0.3, 0.3, 0.3].map((opacity, i) => ({
   selector: 'hmx-agent-icon',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <span class="kind" [class.shell]="kind() === 'shell'" [class.cursor]="cursor()" [class.wide]="shownCount() > 9">
+    <span class="kind" [class.shell]="kind() === 'shell'" [class.harness]="harness()" [class.wide]="shownCount() > 9">
       @if (kind() === 'shell') {
         <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           @if (agent().runName) {
@@ -34,8 +35,8 @@ const RING = [1, 1, 1, 0.55, 0.35, 0.3, 0.3, 0.3].map((opacity, i) => ({
             <path [attr.d]="terminalPath" fill="currentColor" fill-rule="evenodd"/>
           }
         </svg>
-      } @else if (cursor()) {
-        <svg class="ic-cursor" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="cursorPath" fill="currentColor"/></svg>
+      } @else if (harness(); as h) {
+        <svg [class]="'ic-' + h.id" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="h.icon" fill="currentColor" fill-rule="evenodd"/></svg>
       } @else {
         <svg class="ic-claude" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
           <path [attr.d]="claudePath" fill="currentColor"/>
@@ -73,7 +74,7 @@ const RING = [1, 1, 1, 0.55, 0.35, 0.3, 0.3, 0.3].map((opacity, i) => ({
     /* Two digits reach past the icon: keep them off the name. */
     .kind.wide { margin-right: 5px; }
     .kind.shell { color: var(--icon-dim); }
-    .kind.cursor { color: var(--text-2); }
+    .kind.harness { color: var(--text-2); }
     .kind svg { display: block; }
     /* No colour transition: the dot must change with its label, not after it. */
     .dot {
@@ -142,9 +143,8 @@ export class AgentIconComponent {
     this.dot() === 'running' && !this.isCommand() && !this.connecting() && this.shownHeat() !== 'quiet');
   protected readonly segments = RING;
 
-  protected readonly cursorPath = BRAND_ICONS.cursor.path;
-  /** hmux's own Cursor tab: the Cursor mark instead of the Claude logo. */
-  protected readonly cursor = computed(() => this.agent().kind === 'acp' && this.agent().acpAgent === 'cursor');
+  /** A Cursor, Codex or Grok tab wears that agent's mark instead of the Claude logo. */
+  protected readonly harness = computed(() => harnessOf(this.agent()));
 
   /** Presented kind: a Terminal running Claude shows the Claude icon. */
   protected readonly kind = computed(() => effectiveKind(this.agent()));

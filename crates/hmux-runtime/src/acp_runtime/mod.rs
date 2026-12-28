@@ -14,10 +14,12 @@ pub mod auth;
 pub mod bg_tasks;
 pub mod blocks;
 pub mod claude_models;
+pub mod codex;
 mod content;
 pub mod cursor_auth;
 pub mod cursor_models;
 mod elicit;
+pub mod grok;
 pub mod host;
 pub mod launch;
 mod lifecycle;
@@ -99,6 +101,8 @@ enum Resume {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pending {
     Initialize,
+    /// Naming the stored login before a session (Grok only).
+    Authenticate,
     New,
     Load,
     SetMode,
@@ -189,9 +193,18 @@ struct Tab {
     /// Which remembered picks the current session start already tried.
     apply_model_tried: bool,
     apply_effort_tried: bool,
-    /// This Cursor session is brand new (not `session/load`ed): the saved
-    /// Cursor model may be applied to it.
-    cursor_defaults: bool,
+    /// This Cursor or Codex session is brand new (not `session/load`ed): the
+    /// saved model for that agent may be applied to it.
+    fresh_defaults: bool,
+    /// The adapter reported a ChatGPT login (Codex), so only the models that
+    /// account offers can answer.
+    chatgpt: bool,
+    /// A model to use instead of the session's current one, which its account
+    /// doesn't offer (see [`codex::replacement_model`]).
+    replace_model: Option<String>,
+    /// Tokens in the context, and each model's window, as Grok reports them.
+    tokens_used: Option<f64>,
+    windows: HashMap<String, f64>,
     /// Skip the auto-compact after the next turn (the handoff brief turn).
     skip_auto_compact: bool,
     /// When the last `/clear` was sent.
@@ -814,7 +827,7 @@ impl AcpRuntime {
         self.effect(Effect::Hook(msg));
     }
 
-    /// A Claude tab (not Cursor); unknown agents count as Claude.
+    /// A Claude tab (not Cursor or Codex); unknown agents count as Claude.
     pub(super) fn is_claude(&self, agent_id: &str) -> bool {
         lock(&self.0.core.store)
             .agent(&AgentId(agent_id.to_string()))

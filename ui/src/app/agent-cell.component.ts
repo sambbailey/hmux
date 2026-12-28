@@ -1,3 +1,4 @@
+import { isClaudeTab } from './harness';
 import { Component, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { AgentDto, HmuxApi, SubagentDto } from './api.service';
 import { BgTasks } from './bg-tasks';
@@ -63,7 +64,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
       } @else if (claude() && (agent().status === 'running' || waitingOnBg()) && elapsed(); as t) {
         <span class="st-time mono">· {{ t }}</span>
       }
-      @if (agent().kind === 'acp' && agent().acpAgent !== 'cursor') {
+      @if (isClaudeTab(agent())) {
         <hmx-bg-tasks-menu [agentId]="agent().id" />
       }
       <span class="sp"></span>
@@ -135,6 +136,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
   ],
 })
 export class AgentCellComponent {
+  protected readonly isClaudeTab = isClaudeTab;
   protected readonly bg = inject(BgTasks);
   private readonly heats = inject(HeatService);
   private readonly pane = viewChild<Findable>('pane');

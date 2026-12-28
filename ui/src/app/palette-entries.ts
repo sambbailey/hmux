@@ -107,7 +107,8 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     : [];
   const actions: PaletteEntry[] = [
     { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '⌘T', run: () => run.newAgent('acp') },
-    { id: 'new:cursor', group: 'Actions', label: 'New Cursor tab', icon: 'plus', run: () => run.newAgent('cursor') },
+    { id: 'new:codex', group: 'Actions', label: 'New Codex tab', icon: 'plus', hint: '⌥⌘C', run: () => run.newAgent('codex') },
+    { id: 'new:grok', group: 'Actions', label: 'New Grok Build tab', icon: 'plus', hint: '⌥⌘G', run: () => run.newAgent('grok') },
     { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌥⌘T', run: () => run.newAgent('claude') },
     { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => run.newAgent('shell') },
     { id: 'add', group: 'Actions', label: 'Add workspace…', icon: 'folder', run: () => run.addWorkspace() },

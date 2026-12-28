@@ -55,6 +55,17 @@ describe('validateSettings', () => {
     expect(validateSettings({ ...ok, defaultModel: 'claude-x; rm' })).toMatch(/model/i);
   });
 
+  it('grok_mode_and_model_validate', () => {
+    for (const m of ['manual', 'auto', 'always-approve']) expect(validateSettings({ ...ok, grokMode: m })).toBeNull();
+    expect(validateSettings({ ...ok, grokMode: 'agent' })).toMatch(/grok build mode/i);
+  });
+  it('codex_mode_and_model_validate', () => {
+    expect(DEFAULT_SETTINGS.codexMode).toBe('agent');
+    for (const m of ['read-only', 'workspace-write', 'agent', 'agent-full-access']) expect(validateSettings({ ...ok, codexMode: m })).toBeNull();
+    expect(validateSettings({ ...ok, codexMode: 'plan' })).toMatch(/codex mode/i);
+    expect(validateSettings({ ...ok, codexModel: 'a b' })).toMatch(/codex model/i);
+  });
+
   it('cursor_mode_and_model_validate', () => {
     expect(DEFAULT_SETTINGS.cursorMode).toBe('agent');
     expect(DEFAULT_SETTINGS.cursorModel ?? null).toBeNull();

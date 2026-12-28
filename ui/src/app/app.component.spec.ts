@@ -160,6 +160,9 @@ function setup(
     ...over,
     onUpdateAvailable: async (cb: any) => ((handlers['update'] = cb), () => {}),
     onUsageChanged: async (cb: any) => ((handlers['usage'] = cb), () => {}),
+    onAgentLimits: async (cb: any) => ((handlers['limits'] = cb), () => {}),
+    getAgentLimits: async () => [],
+    refreshAgentLimits: async () => {},
     onUsageStatus: async () => () => {},
     getUsageStatus: async () => ({ nextCheckMs: null, backingOff: false }),
     setUsageCardOpen: async () => {},
@@ -1568,6 +1571,18 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
+    it('the usage meter follows the open tab', async () => {
+      const h = setup({ ...twoAgents, workspaces: twoAgents.workspaces.map((w) => ({ ...w, agents: w.agents.map((a) => (a.id === 'a2' ? { ...a, kind: 'acp' as const, acpAgent: 'codex' as const } : a)) })) }, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [], onAcpConfig: async () => () => {}, onAcpConfigError: async () => () => {}, acpConfig: async () => [], onAcpQueue: async () => () => {}, onAcpNotice: async () => () => {}, acpQueue: async () => [] });
+      const f = await render();
+      h['limits']([{ agent: 'codex', plan: 'Go', windows: [{ minutes: 43_200, pct: 2, resetsAt: null }], observedMs: Date.now() }]);
+      f.componentInstance.focusAgent('a2');
+      f.detectChanges();
+      expect(el(f).querySelector('hmx-usage-meter .label')!.textContent).toBe('Month');
+      f.componentInstance.focusAgent('a1');
+      f.detectChanges();
+      expect(el(f).querySelector('hmx-usage-meter .pill')).toBeNull();
+    });
+
     describe('usage history', () => {
       const openCard = async (f: any, h: any) => {
         h['usage']({ fiveHour: { pct: 26, resetsAt: null }, sevenDay: { pct: 71, resetsAt: null }, observedMs: Date.now() });
@@ -2495,8 +2510,8 @@ describe('AppComponent', () => {
       const f = await render();
       (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
       await settle(f);
-      // Rows: Claude, Claude Code, Cursor, Terminal.
-      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[3].click();
+      // Rows: Claude, Claude Code, Codex, Grok Build, Terminal.
+      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[4].click();
       await settle(f);
       expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
       expect(rows(f).length).toBe(4);
@@ -2764,15 +2779,15 @@ describe('AppComponent', () => {
     }
   });
 
-  it('plus_menu_cursor_row_starts_a_cursor_tab', async () => {
-    const createAgent = vi.fn(async () => ({ id: 'a9', name: 'Cursor', status: 'idle', kind: 'shell' as const }));
+  it('plus_menu_grok_row_starts_a_grok_build_tab', async () => {
+    const createAgent = vi.fn(async () => ({ id: 'a9', name: 'Grok Build', status: 'idle', kind: 'shell' as const }));
     setup(twoAgents, { createAgent });
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[2].click();
+    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[3].click();
     await settle(f);
-    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'cursor');
+    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'grok');
   });
 
   it('plus_button_starts_a_new_agent_tab', async () => {
@@ -2781,7 +2796,7 @@ describe('AppComponent', () => {
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    // Rows: Claude, Claude Code, Cursor, Terminal.
+    // Rows: Claude, Claude Code, Codex, Grok Build, Terminal.
     (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[1].click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'claude');
@@ -4572,7 +4587,7 @@ describe('AppComponent', () => {
       expect(ids).toEqual([
         // Active tabs from every project first: needs you, done, running.
         'agent:b1', 'agent:b2', 'agent:a2', 'agent:a1', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
+        'new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);

@@ -1,3 +1,4 @@
+import { harnessSettingsError } from './harness';
 import type { SettingsDto } from './api.service';
 import { effortByValue } from './effort';
 import { THEMES, isTheme, isThemeOfKind } from './theme';
@@ -38,6 +39,8 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   agentFolders: 'same',
   claudeMode: 'default',
   cursorMode: 'agent',
+  codexMode: 'agent',
+  grokMode: 'manual',
   autoCompact: true,
   autoCompactThreshold: 90,
   useDefaultSettings: true,
@@ -66,12 +69,8 @@ export function validateSettings(s: SettingsDto): string | null {
   if (s.contextWindow != null && !CONTEXT_WINDOWS.includes(s.contextWindow)) {
     return 'Context window must be Auto, 200k, 400k or 1M.';
   }
-  if (s.cursorMode !== undefined && !CURSOR_TAB_MODES.some((m) => m.value === s.cursorMode)) {
-    return 'Cursor mode must be Agent, Plan or Ask.';
-  }
-  if (s.cursorModel != null && (s.cursorModel === '' || /\s/.test(s.cursorModel) || s.cursorModel.length > MAX_PICK)) {
-    return 'Cursor model must be a single id of 100 characters or fewer.';
-  }
+  const harness = harnessSettingsError(s, MAX_PICK);
+  if (harness) return harness;
   if (/[\r\n]/.test(s.claudeArgs)) return 'Flags cannot contain a newline.';
   if (s.claudeArgs.length > MAX_ARGS) return `Flags must be ${MAX_ARGS} characters or fewer.`;
   return null;
@@ -84,13 +83,6 @@ export const CLAUDE_TAB_MODES = [
   { value: 'plan', label: 'Plan' },
   { value: 'auto', label: 'Auto' },
   { value: 'bypassPermissions', label: 'Bypass permissions' },
-];
-
-/** The modes a Cursor tab offers (cursor-agent's ACP values). */
-export const CURSOR_TAB_MODES = [
-  { value: 'agent', label: 'Agent' },
-  { value: 'plan', label: 'Plan' },
-  { value: 'ask', label: 'Ask' },
 ];
 
 /** What a new Claude tab will start with, as footer labels (before the adapter reports the real values). */

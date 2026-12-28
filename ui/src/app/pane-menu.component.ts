@@ -1,3 +1,4 @@
+import { isClaudeTab } from './harness';
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, input, signal, viewChild } from '@angular/core';
 import { AgentDto, AuthStatus, HmuxApi } from './api.service';
 import { PaneActions } from './pane-actions.service';
@@ -136,7 +137,7 @@ export class PaneMenuComponent {
   private readonly acting = signal(false);
 
   /** Claude chat (not Cursor). */
-  private readonly chat = computed(() => this.agent().kind === 'acp' && this.agent().acpAgent !== 'cursor');
+  private readonly chat = computed(() => isClaudeTab(this.agent()));
   /** Claude Code in a terminal tab. */
   private readonly code = computed(() => this.agent().kind !== 'acp' && showsModel(this.agent()));
   /** The Claude account rows: Claude chats and Claude Code tabs share one login. */
