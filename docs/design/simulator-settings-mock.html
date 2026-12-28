@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><title>hmux: simulator settings</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400&display=swap">
+<style>
+/* Tokens from ui/src/styles.css (Dark, Light); layout from settings-panel.component.ts. */
+:root { --pane-bg:#0a0a0b; --sidebar-bg:#0f0f11; --divider:#26262b; --surface:#141417; --pop-bg:#111113; --hairline:#1c1c20; --border:#232328; --field-border:#3a3a40; --text:#ededef; --text-2:#a1a1a8; --text-3:#7c7c85; --hover-strong:#26262b; --selected:#1a1a1e; --row-active:#1f1f24; --shade:#000; --st-done:#45c46e; --st-idle:#4a4a52; --brand-claude:#c96f50; --icon-dim:#8a8a93; --primary-bg:#ededef; --primary-fg:#0a0a0b; --shadow-pop:0 16px 48px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.4); }
+[data-theme=light] { --pane-bg:#fff; --sidebar-bg:#f7f7f8; --divider:#dcdce0; --surface:#fff; --pop-bg:#fff; --hairline:#ececef; --border:#e2e2e6; --field-border:#8e8e96; --text:#1b1b1f; --text-2:#4d4d55; --text-3:#66666e; --hover-strong:#dcdce0; --selected:#ececef; --row-active:#e6e6ea; --shade:rgba(15,15,25,.55); --st-done:#177a40; --st-idle:#a3a3ab; --brand-claude:#b85c3e; --icon-dim:#6b6b73; --primary-bg:#1b1b1f; --primary-fg:#fff; --shadow-pop:0 16px 48px rgba(15,15,25,.14),0 2px 8px rgba(15,15,25,.08); }
+:root { --nav-bg:#0d0d0f; --sw:#3a82f6; } [data-theme=light] { --nav-bg:#f2f2f4; --sw:#2563eb; }
+* { box-sizing:border-box; } body { margin:0 auto; padding:28px 32px 40px; width:1120px; background:var(--pane-bg); color:var(--text); font:13px/1.45 Geist,sans-serif; }
+header { display:flex; align-items:center; margin-bottom:24px; } h1 { font-size:15px; font-weight:600; margin:0; } header button { margin-left:auto; height:30px; padding:0 12px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--text-2); font:12px Geist; }
+.opt { margin-bottom:40px; } .opt > p { margin:0 0 10px; color:var(--text-2); font-size:12px; } p b { color:var(--text); font-weight:600; margin-right:6px; }
+.dlg { display:flex; min-height:430px; overflow:hidden; background:var(--sidebar-bg); border:1px solid var(--border); border-radius:14px; }
+nav { flex:none; width:200px; padding:16px 10px; background:var(--nav-bg); border-right:1px solid var(--hairline); display:flex; flex-direction:column; gap:2px; } nav b { padding:4px 10px 12px; font-size:15px; font-weight:600; }
+nav span { display:flex; align-items:center; height:32px; padding:0 10px; border-radius:6px; color:var(--text-2); } nav .on { background:var(--selected); color:var(--text); }
+.body { flex:1; min-width:0; padding:44px 28px 28px; } h2 { margin:0 0 10px 2px; font-size:11px; font-weight:600; color:var(--text-3); text-transform:uppercase; letter-spacing:.06em; } h3 { margin:20px 0 8px 2px; font-size:13px; font-weight:600; }
+.group { background:var(--surface); border:1px solid var(--hairline); border-radius:8px; } .group + .group { margin-top:12px; }
+.row { display:flex; align-items:center; gap:12px; min-height:40px; padding:9px 12px; } .row + .row { border-top:1px solid var(--hairline); } .t { flex:1; min-width:0; } .n { margin-top:2px; font-size:12px; color:var(--text-3); }
+.mono { font:11.5px "Geist Mono",monospace; color:var(--text-3); } .dim { color:var(--text-3); }
+.sel { display:flex; align-items:center; gap:8px; height:28px; padding:0 9px; border:1px solid var(--field-border); border-radius:6px; font-size:12.5px; white-space:nowrap; }
+.sw { width:32px; height:18px; border-radius:9px; background:var(--sw); position:relative; } .sw::after { content:''; position:absolute; top:2px; right:2px; width:14px; height:14px; border-radius:50%; background:#fff; }
+.ck { flex:none; width:14px; height:14px; border-radius:4px; box-shadow:inset 0 0 0 1px var(--field-border); display:grid; place-items:center; color:var(--pane-bg); } .ck.on { background:var(--text-2); box-shadow:none; }
+.chip { display:inline-flex; align-items:center; gap:6px; height:24px; padding:0 8px; border-radius:6px; background:var(--row-active); font-size:12px; color:var(--text-2); white-space:nowrap; } .chip.d { color:var(--text); } .chips { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; }
+.pair { display:grid; grid-template-columns:300px 1fr; gap:24px; align-items:start; } .pop { background:var(--pop-bg); border:1px solid var(--border); border-radius:10px; box-shadow:var(--shadow-pop); padding:5px; }
+.hd { padding:7px 8px 4px; color:var(--text-3); font-size:11px; } .it { display:flex; align-items:center; gap:8px; height:28px; padding:0 8px; border-radius:6px; font-size:12.5px; color:var(--text-2); } .it.on { background:var(--row-active); color:var(--text); } .it .mono { margin-left:auto; } .hr { height:1px; margin:5px 0; background:var(--hairline); }
+.dot { width:6px; height:6px; border-radius:50%; background:var(--st-idle); } .dot.g { background:var(--st-done); }
+</style></head><body>
+<header><h1>Simulators: settings and per workspace</h1><button type="button" onclick="const r=document.documentElement;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark'">Dark / Light</button></header><main></main>
+<script>
+const tick='<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 5"/></svg>';
+const sel=(t)=>`<span class="sel">${t}<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6l4 4 4-4"/></svg></span>`;
+const row=(l,n,r)=>`<div class="row"><div class="t">${l}${n?`<div class="n">${n}</div>`:''}</div>${r}</div>`;
+const nav='<nav><b>Settings</b>'+['General','Claude','Codex','Grok Build','Board','Simulators','Remotes','Notifications','Appearance','About'].map(s=>`<span class="${s==='Simulators'?'on':''}">${s}</span>`).join('')+'</nav>';
+const dlg=(b)=>`<div class="dlg">${nav}<div class="body"><h2>Simulators</h2>${b}</div></div>`;
+const dev=(on,n,v,d='')=>`<div class="row"><span class="ck ${on?'on':''}">${on?tick:''}</span><span class="t ${on?'':'dim'}">${n}</span>${d}<span class="mono">${v}</span></div>`;
+const general=`<div class="group">${row('Show simulators','Off: no simulator tabs, and agents don\'t get the simulator tools.','<span class="sw"></span>')}${row('Agents can use simulators','Claude can open one, look, tap and type to check its own work.','<span class="sw"></span>')}</div>`;
+const opt=(t,d,h)=>`<section class="opt"><p><b>${t}</b>${d}</p>${h}</section>`;
+document.querySelector('main').innerHTML=
+opt('A. Pick a workspace, tick its simulators','Works like Settings \u203a Board: choose the workspace at the top, then what it uses. Opens on the workspace you are in.',
+ dlg(general+`<h3>By workspace</h3><div class="group">${row('Settings for','',sel('today-app'))}${row('Opens first','The simulator a new pane or an agent starts with.',sel('iPhone 17'))}</div><div class="group">${dev(1,'iPhone 17','iOS 26.5')}${dev(1,'iPhone SE','iOS 26.5')}${dev(0,'iPhone 17 Pro Max','iOS 26.5')}${dev(0,'iPad','iOS 26.5')}</div>`))+
+opt('B. Every workspace on one page','One line per workspace, its first simulator leading. Click a line to change it. Good for an overview, longer with many workspaces.',
+ dlg(general+`<h3>By workspace</h3><div class="group">${[['today-app',['iPhone 17','iPhone SE']],['garage',['iPad']],['shop',['iPhone 17 Pro Max','iPad']]].map(([w,d])=>row(w,'',`<span class="chips">${d.map((x,i)=>`<span class="chip ${i?'':'d'}">${x}</span>`).join('')}</span>`)).join('')}${row('<span class="dim">website</span>','','<span class="dim">Any simulator</span>')}</div>`))+
+opt('With either: the picker in the pane','The workspace\u2019s own simulators come first. Resting on another one shows Add. Nothing chosen yet: the whole list, as before.',
+ `<div class="pair"><div class="pop"><div class="hd">today-app</div><div class="it on"><span class="dot g"></span>iPhone 17<span class="mono">iOS 26.5</span></div><div class="it"><span class="dot"></span>iPhone SE<span class="mono">iOS 26.5</span></div><div class="hr"></div><div class="hd">Other simulators</div><div class="it on"><span class="dot"></span>iPad<span class="mono" style="color:var(--text)">Add</span></div><div class="it"><span class="dot"></span>iPhone 17 Pro Max<span class="mono">iOS 26.5</span></div><div class="hr"></div><div class="it">Simulator settings\u2026</div></div>
+ <div class="dim" style="max-width:420px;font-size:12.5px"><p style="margin:4px 0 10px">Agents only get the workspace\u2019s simulators, so an agent in today-app can\u2019t take the one garage is using.</p><p style="margin:0">A simulator that was deleted stays in the list as \u201cnot installed\u201d, with Remove.</p></div></div>`);
+</script></body></html>
