@@ -197,7 +197,7 @@ export class ChatDrafts {
           <button #back type="button" class="secondary v-back" title="Back to the chat (Esc)" (click)="unpin()">Back to chat</button>
         </div>
       }
-      <div class="box" [style.display]="viewing() ? 'none' : null" [class.joined]="queue().length > 0" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
+      <div class="box hmx-msgbox" [style.display]="viewing() ? 'none' : null" [class.joined]="queue().length > 0" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
         @if (queue().length) {
           <div class="queue" [class.open]="queueOpen()">
             @if (queue().length > 1) {
@@ -372,12 +372,8 @@ export class ChatDrafts {
     .ticket-ask { margin-bottom: 12px; padding: 0 2px; }
     .composer { flex: none; position: relative; }
     .slash { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 6px; z-index: 5; }
-    .box {
-      display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 8px 14px; border-radius: 8px;
-      background: var(--pop-bg); border: 1px solid var(--field-border);
-      transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
-    }
-    .box:focus-within { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
+    /* Its surface is the shared .hmx-msgbox (styles.css). */
+    .box { display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 8px 14px; }
     /* Resting: a three-line area; expand at the top right, send at the bottom right. */
     .row { display: flex; align-items: stretch; gap: 8px; min-height: 66px; }
     .actions { flex: none; display: flex; flex-direction: column; justify-content: space-between; align-items: center; }

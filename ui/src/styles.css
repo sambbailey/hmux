@@ -1427,3 +1427,35 @@ hmx-chat-pane .body { scrollbar-gutter: stable; overflow-x: hidden; }
 ::highlight(hmx-find-on) { background-color: var(--text); color: var(--pane-bg); }
 /* A web view without the Highlight API: the block with the current match. */
 .hmx-find-block { background: color-mix(in srgb, var(--text) 22%, transparent); }
+
+/* The surface of a box you write to Claude in: the chat pane's, and the one under a ticket. */
+.hmx-msgbox { border: 1px solid var(--field-border); border-radius: 8px; background: var(--pop-bg); transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease); }
+.hmx-msgbox:focus-within { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
+/* Docked under a ticket (one-page ticket): one line that grows, its buttons beside it. */
+.hmx-dock .hmx-msgbox { border-radius: 10px; }
+.hmx-msgrow { display: flex; align-items: flex-end; gap: 6px; padding: 8px 8px 8px 14px; }
+.hmx-msgrow > hmx-claude-mark { flex: none; align-self: flex-start; margin: 6px 4px 0 0; }
+.hmx-msgrow textarea { flex: 1; min-width: 0; box-sizing: border-box; max-height: 180px; margin: 0; padding: 4px 0; border: 0; outline: 0; resize: none; background: transparent; color: var(--text); font: inherit; font-size: calc(13px * var(--text-scale, 1)); line-height: 1.5; field-sizing: content; }
+.hmx-msgrow textarea::placeholder { color: var(--text-3); opacity: 1; }
+.hmx-msgrow .hmx-pill:not(.rec) { justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; }
+.hmx-msgrow .hmx-pill:not(.rec):hover { background: var(--hover-strong); color: var(--text); }
+.hmx-msgrow .hmx-pill.rec { height: 28px; }
+.hmx-msgrow .hmx-pill.blocked { width: auto; padding: 0 8px; }
+.hmx-ib { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); cursor: default; transition: background-color 120ms var(--ease), color 120ms var(--ease); }
+.hmx-ib:hover { background: var(--hover-strong); color: var(--text); }
+.hmx-tb { flex: none; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default; }
+.hmx-tb:hover { background: var(--hover); color: var(--text); }
+.hmx-tb.strong { color: var(--text); }
+.hmx-ib:focus-visible, .hmx-tb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The line above the box: what Claude is doing, or what went wrong. */
+.hmx-dockline { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 4px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); animation: hmx-rise 160ms var(--ease); }
+.hmx-dockline .t { min-width: 0; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hmx-dockline .t:has(+ .mono) { margin-right: 0; }
+.hmx-dockline .mono { margin-right: auto; color: var(--text-3); }
+.hmx-dockline .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-idle); }
+.hmx-dockline .dot[data-kind='run'] { background: var(--st-running); animation: hmx-viewing-pulse 1.8s ease-in-out infinite; }
+.hmx-dockline .dot[data-kind='ask'] { background: var(--st-needs-you); }
+.hmx-dockline .dot[data-kind='ready'] { background: var(--st-done); }
+.hmx-dockline .dot[data-kind='bad'] { background: var(--danger); }
+@keyframes hmx-rise { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { .hmx-dockline, .hmx-dockline .dot { animation: none !important; } }
