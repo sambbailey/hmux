@@ -6,7 +6,8 @@
 #   scripts/clean-worktrees.sh --install   run it for the merged branch after each `git merge`
 #
 # Kept, with the reason: anything with uncommitted, untracked or unusual ignored
-# files, and anything a process works in. An agent's shell can work in a folder
+# files, and anything a process works in or was started from (hmux Dev runs from
+# the worktree it was built in). An agent's shell can work in a folder
 # without its process being there, so the full run also keeps what was touched
 # in the last hour. Notes in .superpowers move to the main checkout. HMUX_KEEP_WORKTREE=1 git merge … keeps the branch's worktree.
 set -uo pipefail
@@ -55,7 +56,14 @@ if [ $mode = hook ]; then
 fi
 
 mainline=$(git rev-list --first-parent master) || exit 1
-cwds=$(lsof -w -a -u "$(id -u)" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+# The test suite leaves tmux servers behind (hmux-test-<name>-<pid of the run>-<n>)
+# until its next run: those of a run that has ended do not count.
+leftovers=' '
+while read -r pid run; do
+  kill -0 "$run" 2>/dev/null || leftovers+="$pid "
+done < <(ps -axo pid=,command= | sed -nE 's/^ *([0-9]+) [^ ]*tmux -L hmux-test-[a-z0-9-]*-([0-9]+)-[0-9]+ .*/\1 \2/p')
+in_use=$(lsof -w -a -u "$(id -u)" -d cwd,txt -Fpn 2>/dev/null |
+  awk -v skip="$leftovers" '/^p/ { on = !index(skip, " " substr($0, 2) " ") } /^n/ && on { print substr($0, 2) }')
 
 # Copies what the main checkout does not have; fails when a file differs there.
 save_notes() {
@@ -90,10 +98,10 @@ consider() { # path branch
     why='uncommitted or untracked files'
   elif odd=$(sed -n 's/^!! //p' <<< "$state" | grep -vE "$built" | head -3 | tr '\n' ' ') && [ -n "$odd" ]; then
     why="ignored files: $odd"
-  elif [ -z "$cwds" ]; then
-    why='could not see which folders are in use'
-  elif awk -v p="$path" '$0 == p || index($0, p "/") == 1 { hit = 1 } END { exit !hit }' <<< "$cwds"; then
-    why='a process works in it'
+  elif [ -z "$in_use" ]; then
+    why='could not see what is in use'
+  elif awk -v p="$path" '$0 == p || index($0, p "/") == 1 { hit = 1 } END { exit !hit }' <<< "$in_use"; then
+    why='a process works in it or runs from it'
   elif [ $mode != hook ] && [ -n "$(find "$dir/HEAD" "$dir/logs/HEAD" -mmin -60 2>/dev/null)" ]; then
     why='used in the last hour'
   fi
