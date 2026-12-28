@@ -5,10 +5,11 @@ use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use hmux_runtime::sim_control::{SimDriver, SimPicture, SimStep};
 use serde_json::{json, Value};
 
 use crate::hub::{ClientOut, Out};
@@ -30,6 +31,9 @@ const HUNG: Duration = Duration::from_secs(8);
 const POLL: Duration = Duration::from_millis(2);
 /// iOS reads the clipboard after ⌘V, not at it: the next paste waits.
 const PASTE_GAP: Duration = Duration::from_millis(100);
+/// The helper answers within 2 s; it may have to start first.
+const LOOK_WAIT: Duration = Duration::from_secs(5);
+const ENDED: &str = "the simulator helper ended";
 
 /// What the helper sends: the first byte of each message.
 const INFO: u8 = 1;
@@ -38,6 +42,8 @@ const DELTA: u8 = 3;
 const ERROR: u8 = 4;
 /// A sign of life; not for the views.
 const ALIVE: u8 = 5;
+/// The answer to a look; not for the views.
+const STILL: u8 = 6;
 
 /// Puts a text (second) on the clipboard of a device (first).
 pub type Paste = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
@@ -87,8 +93,11 @@ struct State {
     runs: u64,
     /// What the helper was last told.
     height: u32,
-    /// Counts the times the last view left.
+    /// Counts the times the helper was left without views.
     left: u64,
+    /// Looks that wait for their picture, by the number sent with each.
+    looks: HashMap<u64, Sender<SimPicture>>,
+    next_look: u64,
     stopping: bool,
 }
 
@@ -104,6 +113,23 @@ struct View {
 enum Job {
     Line(Value),
     Paste(String),
+    Wait(Duration),
+}
+
+impl Job {
+    /// What an event from a pane or an agent asks of the helper.
+    fn of(event: &Value) -> Option<Job> {
+        let text = || event["s"].as_str().unwrap_or_default().to_string();
+        match event["t"].as_str()? {
+            "paste" => Some(Job::Paste(text())),
+            // What a US keyboard can't type goes by way of the clipboard.
+            "text" if !text().chars().all(typeable) => Some(Job::Paste(text())),
+            "touch" | "key" | "text" | "home" | "rotate" | "letgo" | "keyframe" => {
+                Some(Job::Line(event.clone()))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// One pane's look at a simulator. Dropping it closes it.
@@ -166,29 +192,7 @@ impl SimHub {
             return Err(io::Error::other("not a simulator ID"));
         }
         let mut devices = lock(&self.inner.devices);
-        let known = devices.get(udid).cloned();
-        let device = known.clone().unwrap_or_else(|| {
-            let (tx, rx) = channel();
-            let d = Arc::new(Device {
-                udid: udid.to_string(),
-                hub: self.inner.clone(),
-                linger: self.linger,
-                hung: self.hung,
-                silent_since: Mutex::default(),
-                state: Mutex::default(),
-                stdin: Mutex::default(),
-                jobs: Mutex::new(tx),
-            });
-            let weak = Arc::downgrade(&d);
-            std::thread::spawn(move || {
-                while let Ok(job) = rx.recv() {
-                    let Some(d) = weak.upgrade() else { return };
-                    d.work(job);
-                }
-            });
-            devices.insert(udid.to_string(), d.clone());
-            d
-        });
+        let (device, new) = self.entry(&mut devices, udid);
         let key = {
             let mut s = lock(&device.state);
             s.next_key += 1;
@@ -204,7 +208,7 @@ impl SimHub {
                 height: max_height,
                 needs_full: true,
             });
-            if known.is_some() {
+            if !new {
                 device.fit(&mut s);
                 // Turning it on starts with a full picture by itself.
                 device.job(Job::Line(match alone {
@@ -214,31 +218,119 @@ impl SimHub {
             }
             key
         };
-        if known.is_none() {
+        if new {
             // Started here: what the view asks for next must find it running.
-            let (d, started) = (device.clone(), device.start());
-            std::thread::spawn(move || d.supervise(started));
+            // A failure is told to the view.
+            let _ = device.run();
         }
         Ok(SimView { device, key })
+    }
+
+    /// The device's entry, made if there is none; then, as the second value
+    /// says, it has no helper yet.
+    fn entry(&self, devices: &mut HashMap<String, Arc<Device>>, udid: &str) -> (Arc<Device>, bool) {
+        if let Some(d) = devices.get(udid) {
+            return (d.clone(), false);
+        }
+        let (tx, rx) = channel();
+        let d = Arc::new(Device {
+            udid: udid.to_string(),
+            hub: self.inner.clone(),
+            linger: self.linger,
+            hung: self.hung,
+            silent_since: Mutex::default(),
+            state: Mutex::default(),
+            stdin: Mutex::default(),
+            jobs: Mutex::new(tx),
+        });
+        let weak = Arc::downgrade(&d);
+        std::thread::spawn(move || {
+            while let Ok(job) = rx.recv() {
+                let Some(d) = weak.upgrade() else { return };
+                d.work(job);
+            }
+        });
+        devices.insert(udid.to_string(), d.clone());
+        (d, true)
+    }
+
+    /// The device with a helper, for a call that has no view. While the guard
+    /// is held it is not let go, so what is queued now reaches it.
+    #[allow(clippy::type_complexity)]
+    fn reach(
+        &self,
+        udid: &str,
+    ) -> Result<(MutexGuard<'_, HashMap<String, Arc<Device>>>, Arc<Device>), String> {
+        if !is_udid(udid) {
+            return Err("not a simulator ID".into());
+        }
+        let mut devices = lock(&self.inner.devices);
+        let (device, new) = self.entry(&mut devices, udid);
+        if let Some(Err(why)) = new.then(|| device.run()) {
+            // At once, so that the next call tries again.
+            device.forget(&mut devices);
+            return Err(why);
+        }
+        device.renew(&mut lock(&device.state));
+        Ok((devices, device))
+    }
+}
+
+impl SimDriver for SimHub {
+    fn look(&self, udid: &str) -> Result<SimPicture, String> {
+        let (tx, rx) = channel();
+        let (device, n) = {
+            let (_devices, device) = self.reach(udid)?;
+            let mut s = lock(&device.state);
+            s.next_look += 1;
+            let n = s.next_look;
+            s.looks.insert(n, tx);
+            device.job(Job::Line(json!({"t": "look", "n": n})));
+            drop(s);
+            (device, n)
+        };
+        let got = rx.recv_timeout(LOOK_WAIT);
+        let mut s = lock(&device.state);
+        s.looks.remove(&n);
+        // Counted from the end of the call: it may have taken a while.
+        device.renew(&mut s);
+        got.map_err(|e| match e {
+            RecvTimeoutError::Timeout => "the simulator showed no picture".into(),
+            RecvTimeoutError::Disconnected => ENDED.into(),
+        })
+    }
+
+    fn act(&self, udid: &str, steps: Vec<SimStep>) -> Result<(), String> {
+        let (_devices, device) = self.reach(udid)?;
+        // Held throughout, so that nothing gets in between the steps.
+        let jobs = lock(&device.jobs);
+        for step in steps {
+            let job = match step {
+                SimStep::Send(event) => Job::of(&event),
+                SimStep::Wait(d) => Some(Job::Wait(d)),
+            };
+            if let Some(job) = job {
+                let _ = jobs.send(job);
+            }
+        }
+        Ok(())
     }
 }
 
 impl SimView {
+    pub fn udid(&self) -> &str {
+        &self.device.udid
+    }
+
     /// Something the owner did in the picture. Never logged.
     pub fn input(&self, event: &Value) {
-        let text = || event["s"].as_str().unwrap_or_default().to_string();
-        let job = match event["t"].as_str() {
-            Some("paste") => Job::Paste(text()),
-            // What a US keyboard can't type goes by way of the clipboard.
-            Some("text") if !text().chars().all(typeable) => Job::Paste(text()),
-            // Not a job: those wait for a helper that may not be reading.
-            Some("restart") => return self.device.kill(),
-            Some("touch" | "key" | "text" | "home" | "rotate" | "letgo" | "keyframe") => {
-                Job::Line(event.clone())
-            }
-            _ => return,
-        };
-        self.device.job(job);
+        // Not a job: those wait for a helper that may not be reading.
+        if event["t"] == "restart" {
+            return self.device.kill();
+        }
+        if let Some(job) = Job::of(event) {
+            self.device.job(job);
+        }
     }
 
     pub fn size(&self, max_height: u32) {
@@ -277,6 +369,7 @@ impl Device {
     fn work(&self, job: Job) {
         match job {
             Job::Line(v) => self.write(&v),
+            Job::Wait(d) => std::thread::sleep(d),
             Job::Paste(text) => {
                 if text.is_empty() {
                     return;
@@ -324,20 +417,28 @@ impl Device {
         }
         // This lets go too.
         self.job(Job::Line(json!({"t": "video", "on": false})));
+        self.renew(&mut s);
+    }
+
+    /// Without views the helper is let go `linger` from now.
+    fn renew(self: &Arc<Self>, s: &mut State) {
+        if !s.views.is_empty() {
+            return;
+        }
         s.left += 1;
         let (left, d) = (s.left, self.clone());
-        drop(s);
         std::thread::spawn(move || {
             std::thread::sleep(d.linger);
             d.stop_if_left(left);
         });
     }
 
-    /// Ends the helper unless somebody has looked since.
+    /// Ends the helper unless somebody has looked since. A look that still
+    /// waits sets the time anew when it is done.
     fn stop_if_left(self: &Arc<Self>, left: u64) {
         let mut devices = lock(&self.hub.devices);
         let mut s = lock(&self.state);
-        if s.stopping || !s.views.is_empty() || s.left != left {
+        if s.stopping || !s.views.is_empty() || !s.looks.is_empty() || s.left != left {
             return;
         }
         s.stopping = true;
@@ -383,7 +484,10 @@ impl Device {
     }
 
     fn end_child(&self) {
-        if let Some(mut c) = lock(&self.state).child.take() {
+        let mut s = lock(&self.state);
+        // No answer will come: whoever waits for one is told now.
+        s.looks.clear();
+        if let Some(mut c) = s.child.take() {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -419,7 +523,7 @@ impl Device {
                     break None;
                 }
                 End::Silent if crashed.is_some_and(|t| t.elapsed() < CRASH_WINDOW) => {
-                    break Some("the simulator helper ended".into());
+                    break Some(ENDED.into());
                 }
                 End::Silent => crashed = Some(Instant::now()),
             }
@@ -428,12 +532,25 @@ impl Device {
         let mut devices = lock(&self.hub.devices);
         let mut s = lock(&self.state);
         s.stopping = true;
+        s.looks.clear();
         self.forget(&mut devices);
         if let Some(why) = why {
             for v in &s.views {
                 v.out.push(Out::Binary(error_frame(v.id, "ended", &why)));
             }
         }
+    }
+
+    /// Starts the first helper and follows it.
+    fn run(self: &Arc<Self>) -> Result<(), String> {
+        let started = self.start();
+        let failed = started
+            .as_ref()
+            .err()
+            .map(|e| format!("the simulator helper didn't start: {e}"));
+        let d = self.clone();
+        std::thread::spawn(move || d.supervise(started));
+        failed.map_or(Ok(()), Err)
     }
 
     fn start(self: &Arc<Self>) -> io::Result<ChildStdout> {
@@ -452,6 +569,8 @@ impl Device {
             .spawn()?;
         let stdout = child.stdout.take().expect("piped");
         *lock(&self.stdin) = child.stdin.take();
+        // Asked of the one before, while there was none to hear it.
+        s.looks.clear();
         s.child = Some(child);
         s.runs += 1;
         *lock(&self.silent_since) = None;
@@ -488,6 +607,10 @@ impl Device {
             let mut s = lock(&self.state);
             match m[0] {
                 ALIVE => continue,
+                STILL => {
+                    self.answer(&mut s, &m[1..]);
+                    continue;
+                }
                 INFO => {
                     let i: Value = serde_json::from_slice(&m[1..]).unwrap_or_default();
                     let turned = i["orientation"].as_u64().unwrap_or(0);
@@ -508,6 +631,29 @@ impl Device {
             for v in &mut s.views {
                 self.send(v, &m);
             }
+        }
+    }
+
+    /// Hands a picture to the look that asked for it.
+    fn answer(&self, s: &mut State, payload: &[u8]) {
+        let Some((len, rest)) = payload.split_first_chunk::<4>() else {
+            return;
+        };
+        let Some((about, jpeg)) = rest.split_at_checked(u32::from_be_bytes(*len) as usize) else {
+            return;
+        };
+        let about: Value = serde_json::from_slice(about).unwrap_or_default();
+        let number = |k: &str| about[k].as_u64().unwrap_or(0) as u32;
+        // An agent may have turned it while no video, and so no info, was sent.
+        lock(&self.hub.turned).insert(self.udid.clone(), number("orientation").into());
+        if let Some(to) = about["n"].as_u64().and_then(|n| s.looks.remove(&n)) {
+            let _ = to.send(SimPicture {
+                jpeg: jpeg.to_vec(),
+                width: number("width"),
+                height: number("height"),
+                orientation: number("orientation"),
+                input: about["input"].as_bool().unwrap_or(false),
+            });
         }
     }
 
@@ -545,13 +691,17 @@ impl Device {
 
     /// While every view is behind nothing is read. The helper then encodes
     /// only the newest picture, so a lone slow view never misses one that the
-    /// next depends on.
+    /// next depends on. A waiting look reads on: its answer is behind those.
     fn wait_for_room(&self) {
         loop {
             {
                 let s = lock(&self.state);
                 let behind = |v: &View| v.out.backlog() > MAX_QUEUED && !v.out.lagged();
-                if s.stopping || s.views.is_empty() || !s.views.iter().all(behind) {
+                if s.stopping
+                    || !s.looks.is_empty()
+                    || s.views.is_empty()
+                    || !s.views.iter().all(behind)
+                {
                     return;
                 }
             }
@@ -584,6 +734,9 @@ def send(kind, body=b''):
     except BrokenPipeError: sys.exit()
 def info(**o): send(1, json.dumps(dict(o, orientation=o.get('orientation', 0))).encode())
 def runs(): return open(here + '/log').read().count('start ')
+def still(n, turned=0):
+    j = json.dumps(dict(n=n, width=2, height=3, orientation=turned, input=True)).encode()
+    send(6, struct.pack('>I', len(j)) + j + b'jpg%d' % n)
 def lines(on=lambda o: None):
     for l in sys.stdin:
         o = json.loads(l)
@@ -954,5 +1107,148 @@ log('start ' + ' '.join(sys.argv[1:]))
             let ps = Command::new("ps").args(["-p", pid]).output().unwrap();
             !ps.status.success()
         });
+    }
+
+    /// Answers every look.
+    const LOOKS: &str = "info()\ndef on(o):\n  if o['t'] == 'look': still(o['n'], 90)\nlines(on)";
+
+    fn send(v: Value) -> SimStep {
+        SimStep::Send(v)
+    }
+
+    #[test]
+    fn a_look_without_a_view_starts_a_helper_and_lets_it_go() {
+        let f = fx_with(LOOKS, Duration::from_millis(200));
+        let p = f.hub.look(UDID).unwrap();
+        assert_eq!(p.jpeg, b"jpg1");
+        assert_eq!(
+            (p.width, p.height, p.orientation, p.input),
+            (2, 3, 90, true)
+        );
+        // Kept for the next helper, as what a pane is told is.
+        assert_eq!(lock(&f.hub.inner.turned).get(UDID), Some(&90));
+        f.logged(r#""on":false"#);
+        f.logged("end");
+        assert_eq!(f.starts(), 1);
+    }
+
+    #[test]
+    fn each_call_puts_off_the_end() {
+        let f = fx_with(LOOKS, Duration::from_secs(1));
+        for i in 0..5 {
+            std::thread::sleep(Duration::from_millis(400));
+            match i % 2 {
+                0 => drop(f.hub.look(UDID).unwrap()),
+                _ => f.hub.act(UDID, vec![send(json!({"t": "home"}))]).unwrap(),
+            }
+        }
+        assert!(!f.log().contains("end"), "{}", f.log());
+        assert_eq!(f.starts(), 1);
+        f.logged("end");
+    }
+
+    #[test]
+    fn a_look_beside_a_view_shares_its_helper() {
+        let f = fx(
+            "info()\ndef on(o):\n  if o['t'] == 'look': still(o['n'])\n  if o['t'] == 'home': send(2, b'after')\nlines(on)",
+        );
+        let (v, o, r) = f.open(1, 800);
+        assert_eq!(v.udid(), UDID);
+        assert_eq!(next(&o, &r).1, INFO);
+        f.hub.look(UDID).unwrap();
+        v.input(&json!({"t": "home"}));
+        loop {
+            let (_, kind, body) = next(&o, &r);
+            assert_ne!(kind, STILL);
+            if body == b"after" {
+                break;
+            }
+        }
+        assert_eq!(f.starts(), 1);
+    }
+
+    #[test]
+    fn a_pane_that_does_not_read_does_not_hold_a_look_back() {
+        let f = fx(
+            "info()\ndef on(o):\n  if o['t'] == 'look':\n    for i in range(30): send(3, bytes([i]) * 20000)\n    still(o['n'])\nlines(on)",
+        );
+        let (_v, _o, _r) = f.open(1, 800);
+        assert_eq!(f.hub.look(UDID).unwrap().jpeg, b"jpg1");
+    }
+
+    #[test]
+    fn two_looks_get_their_own_answers() {
+        let f = fx(
+            "asked = []\ndef on(o):\n  if o['t'] == 'look':\n    asked.append(o['n'])\n    if len(asked) == 2:\n      for n in reversed(asked): still(n)\nlines(on)",
+        );
+        std::thread::scope(|s| {
+            let a = s.spawn(|| f.hub.look(UDID).unwrap().jpeg);
+            f.logged(r#""n":1"#);
+            let b = s.spawn(|| f.hub.look(UDID).unwrap().jpeg);
+            assert_eq!(a.join().unwrap(), b"jpg1");
+            assert_eq!(b.join().unwrap(), b"jpg2");
+        });
+    }
+
+    #[test]
+    fn steps_keep_their_order_and_their_pauses() {
+        let f = fx("info()\nsend(2, b'0')\ndef on(o):\n  log('at %s %f' % (o.get('phase', o['t']), time.time()))\nlines(on)");
+        let (v, o, r) = f.open(1, 800);
+        // It is up and reading.
+        while next(&o, &r).1 != FULL {}
+        let touch = |phase: &str| send(json!({"t": "touch", "phase": phase}));
+        f.hub
+            .act(
+                UDID,
+                vec![
+                    touch("down"),
+                    SimStep::Wait(Duration::from_millis(300)),
+                    touch("up"),
+                ],
+            )
+            .unwrap();
+        v.input(&json!({"t": "home"}));
+        f.logged("at home");
+        let log = f.log();
+        let at = |what: &str| -> (usize, f64) {
+            let i = log.find(&format!("at {what} ")).expect(what);
+            let t = log[i..].split_whitespace().nth(2).unwrap();
+            (i, t.parse().unwrap())
+        };
+        let (down, up, home) = (at("down"), at("up"), at("home"));
+        assert!(down.0 < up.0 && up.0 < home.0, "{log}");
+        assert!(up.1 - down.1 >= 0.2, "{log}");
+    }
+
+    #[test]
+    fn text_that_a_us_keyboard_lacks_is_pasted_for_agents_too() {
+        let f = fx("lines()");
+        let text = |s: &str| send(json!({"t": "text", "s": s}));
+        f.hub.act(UDID, vec![text("a"), text("é")]).unwrap();
+        eventually("pasted", || *f.pasted.lock().unwrap() == ["é"]);
+    }
+
+    #[test]
+    fn a_look_fails_when_the_helper_ends() {
+        let f = fx("def on(o):\n  if o['t'] == 'look': sys.exit()\nlines(on)");
+        // Not the error of a look that ran out of time.
+        assert_eq!(f.hub.look(UDID).unwrap_err(), ENDED);
+        for d in lock(&f.hub.inner.devices).values() {
+            assert!(lock(&d.state).looks.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_call_that_can_not_start_a_helper_says_so() {
+        let f = fx("");
+        assert!(f.hub.look("--help").is_err());
+        assert!(f.hub.act("--help", vec![]).is_err());
+        std::fs::remove_file(f.dir.path().join("helper")).unwrap();
+        assert!(f
+            .hub
+            .act(UDID, vec![])
+            .unwrap_err()
+            .contains("didn't start"));
+        assert!(f.hub.look(UDID).unwrap_err().contains("didn't start"));
     }
 }

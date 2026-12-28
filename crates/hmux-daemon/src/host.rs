@@ -67,6 +67,8 @@ impl DaemonHost {
     }
 
     pub fn with_sims(mut self, sims: SimHub) -> DaemonHost {
+        // In the state, not only here: copies made before this one see it too.
+        self.state().sims.set_driver(Arc::new(sims.clone()));
         self.sims = Some(sims);
         self
     }

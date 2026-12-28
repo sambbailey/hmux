@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::app_state::lock;
 use crate::eventlog;
 use crate::host::Host;
+use crate::sim_control::SimDriver;
 use crate::simctl::{SimDevice, SimState, Simctl, Touch};
 
 pub const CHANGED_EVENT: &str = "simulators-changed";
@@ -46,6 +47,7 @@ pub struct Simulators {
     inner: Mutex<Inner>,
     /// Held during a look, so that an older one never lands on a newer.
     looking: Mutex<()>,
+    driver: OnceLock<Arc<dyn SimDriver>>,
 }
 
 #[derive(Default)]
@@ -64,6 +66,7 @@ impl Default for Simulators {
             find: Mutex::new(Box::new(Simctl::find)),
             inner: Mutex::default(),
             looking: Mutex::default(),
+            driver: OnceLock::new(),
         }
     }
 }
@@ -77,6 +80,15 @@ impl Simulators {
     pub fn ctl(&self) -> Result<Simctl, String> {
         // Each time: Xcode may have been installed or chosen since.
         (lock(&self.find))()
+    }
+
+    /// Set once, by the host that has the helpers.
+    pub fn set_driver(&self, driver: Arc<dyn SimDriver>) {
+        let _ = self.driver.set(driver);
+    }
+
+    pub fn driver(&self) -> Option<Arc<dyn SimDriver>> {
+        self.driver.get().cloned()
     }
 
     fn look(&self) -> SimListDto {
