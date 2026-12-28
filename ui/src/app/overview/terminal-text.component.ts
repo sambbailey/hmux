@@ -66,7 +66,8 @@ export class TerminalTextComponent {
       this.problem.set(null);
     } catch (e) {
       if (this.asking !== ask) return;
-      if ((e as { code?: string } | null)?.code === 'not_found') this.problem.set(`Update hmux on ${this.machine() ?? 'this Mac'} to see this here.`);
+      const why = typeof e === 'string' ? e : String((e as { message?: string } | null)?.message);
+      if (why.includes('no such method')) this.problem.set(`Update hmux on ${this.machine() ?? 'this Mac'} to see this here.`);
       else if (this.text() === null) this.problem.set('No output: the terminal is not running.');
     } finally {
       if (this.asking === ask) this.asking = null;

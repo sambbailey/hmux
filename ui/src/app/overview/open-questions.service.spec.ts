@@ -28,7 +28,7 @@ describe('OpenQuestionsService', () => {
     sent = [];
     events = {};
     offs = 0;
-    lists = { [LOCAL]: async () => [q('l', 20)], box: async () => [q('b', 10)] };
+    lists = { [LOCAL]: async () => [{ ...q('l', 20), agentId: 'a' }], box: async () => [q('b', 10)] };
     reply = async () => ({ answered: true });
     remotes.set([{ id: 'box', name: 'build-box', sshHost: 'b', daemonPort: 7777 }]);
     status.set({ box: { state: 'connected' } });
@@ -93,6 +93,14 @@ describe('OpenQuestionsService', () => {
     expect(keys()).toContain('local l');
     expect(s.heard().has(LOCAL)).toBe(true);
     expect(error).not.toHaveBeenCalled();
+  });
+
+  it('one that lists its questions without their agents is an older hmux too', async () => {
+    expect(s.heard().has('box')).toBe(false);
+    lists['box'] = async () => [{ ...q('b', 10), agentId: 'x' }];
+    events['acp-state']();
+    await settle();
+    expect(s.heard().has('box')).toBe(true);
   });
 
   it('answers on the machine that asked, and says when it was already answered', async () => {

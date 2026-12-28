@@ -882,6 +882,30 @@ describe('ChatPaneComponent', () => {
       expect(q(t.el, '.loading')).not.toBeNull();
     });
 
+    it('a load that fails says so and can be tried again', async () => {
+      const t = peeking({ type: 'not_started' }, { stored: true });
+      t.api.acpResume.mockRejectedValue('not connected');
+      await flush(t.f);
+      load(t)!.click();
+      await flush(t.f);
+      expect(q(t.el, '.welcome')).toBeNull();
+      expect(t.el.textContent).toContain('Could not load it: not connected');
+      t.api.acpResume.mockResolvedValue(true);
+      load(t)!.click();
+      await flush(t.f);
+      expect(q(t.el, '.loading')!.textContent).toContain('Loading conversation');
+    });
+
+    it('loads once, however often it is pressed', async () => {
+      const t = peeking({ type: 'not_started' }, { stored: true });
+      t.api.acpResume.mockReturnValue(new Promise(() => {}));
+      await flush(t.f);
+      load(t)!.click();
+      await flush(t.f);
+      load(t)?.click();
+      expect(t.api.acpResume).toHaveBeenCalledOnce();
+    });
+
     it('a tab with nothing stored shows the usual empty chat', async () => {
       const t = peeking({ type: 'not_started' }, { stored: false });
       await flush(t.f);
@@ -1906,6 +1930,18 @@ describe('ChatPaneComponent dictation', () => {
     type(el, 'hello!');
     expect(api.calls).toContain('stop');
     expect(voice.phase()).toBe('stopping');
+  });
+
+  it('closing the panel stops the dictation begun in it', async () => {
+    const { el, f, api } = await rig();
+    f.componentInstance.peek.set(true);
+    f.componentInstance.active.set(false);
+    await flush(f);
+    input(el).dispatchEvent(key('keydown'));
+    await flush(f);
+    expect(api.calls).toEqual(['start']);
+    f.destroy();
+    expect(api.calls).toEqual(['start', 'stop']);
   });
 
   it('switching away from the tab stops dictation and keeps the text', async () => {

@@ -98,11 +98,36 @@ describe('OverviewComponent', () => {
     f.componentInstance.openAgent.subscribe((id) => opened.push(`agent ${id}`));
     f.componentInstance.create.subscribe((e) => opened.push(`${e.kind} in ${e.workspaceId}`));
     box('store').querySelector<HTMLElement>('.ws')!.click();
-    box('hmux').querySelector<HTMLElement>('.row .pick')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    vi.spyOn(TestBed.inject(OverviewViewService), 'show').mockImplementation(() => {});
+    const pick = box('hmux').querySelector<HTMLElement>('.row .pick')!;
+    for (const detail of [1, 2]) pick.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
     box('store').querySelector<HTMLElement>('hmx-new-agent-menu .new')!.click();
     f.detectChanges();
     [...el.querySelectorAll<HTMLElement>('hmx-agent-kind-list button, hmx-agent-kind-list [role=menuitem]')].find((b) => b.textContent!.includes('Terminal'))!.click();
     expect(opened).toEqual(['ws store', 'agent Tickets', 'shell in store']);
+  });
+
+  it('a double click opens the row it began on, though the wall has moved under it', () => {
+    const { f, el, box } = render(LIST.map((w) => ({ ...w, agents: w.agents.map((a) => ({ ...a, kind: 'shell' as const })) })));
+    const view = TestBed.inject(OverviewViewService);
+    vi.spyOn(view, 'show').mockImplementation(() => {});
+    const opened: string[] = [];
+    f.componentInstance.openAgent.subscribe((id) => opened.push(id));
+    const click = (on: Element, detail: number, x = 300) => on.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail, clientX: x, clientY: 90 }));
+    const pick = (id: string) => el.querySelector(`[data-agent="${id}"]`)!;
+    click(pick('Tickets'), 1);
+    click(pick('Cart'), 2);
+    expect(opened).toEqual(['Tickets']);
+    expect(view.show).toHaveBeenCalledTimes(1);
+    // Two rows, one after the other, are two clicks.
+    click(pick('Panes'), 1);
+    click(pick('Cart'), 1, 700);
+    expect(opened).toEqual(['Tickets']);
+    expect(view.show).toHaveBeenCalledTimes(3);
+    // A double click elsewhere is not a row's.
+    click(box('hmux').querySelector('.ws')!, 1);
+    click(box('hmux').querySelector('.ws')!, 2);
+    expect(opened).toEqual(['Tickets']);
   });
 
   it('a lead’s dots open the list of its subagents, finished ones too', () => {
@@ -177,10 +202,11 @@ describe('OverviewComponent', () => {
       expect(view.panel()).toBeNull();
     });
 
-    it('two agents asking each get their own answer', () => {
+    it('two agents asking each get their own answer', async () => {
       open.set([permission('k1', 'Panes'), permission('k2', 'Cart')]);
-      const { row, press } = setup();
+      const { row, press, settle } = setup();
       press(row('Cart'), 'Reject');
+      await settle(400);
       press(row('Panes'), 'Allow');
       expect(answer.mock.calls.map((c) => [c[1], c[2]])).toEqual([['k2', { type: 'option', optionId: 'no' }], ['k1', { type: 'option', optionId: 'yes' }]]);
     });
@@ -205,6 +231,40 @@ describe('OverviewComponent', () => {
       expect(answer).toHaveBeenLastCalledWith('local', 'k2', { type: 'option', optionId: 'yes' });
     });
 
+    it('a double click never answers the row that moves up into its place', async () => {
+      answer.mockImplementation(async (_c, key) => (open.update((l) => l.filter((a) => a.q.key !== key)), 'answered'));
+      open.set([ticket(), ticket({ key: 't2', from: 'T-88', ticketId: 88 })]);
+      const { el, buttons, press, settle } = setup();
+      const top = () => el.querySelector<HTMLElement>('.row.ticket')!;
+      press(top(), 'Approve');
+      await settle();
+      expect(top().textContent).toContain('T-88');
+      expect(buttons(top()).every((b) => b.disabled)).toBe(true);
+      press(top(), 'Approve');
+      await settle(400);
+      expect(answer.mock.calls.map((c) => c[1])).toEqual(['t1']);
+      // The second press of a slower double click.
+      buttons(top())[0].dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+      expect(answer).toHaveBeenCalledTimes(1);
+      press(top(), 'Approve');
+      expect(answer).toHaveBeenLastCalledWith('local', 't2', { type: 'approve' });
+    });
+
+    it('nor the next agent’s under Need you, though its list came before the reply', async () => {
+      answer.mockImplementation(() => new Promise(() => {}));
+      open.set([permission('k1', 'Panes'), permission('k2', 'Cart')]);
+      const { row, press, show, settle } = setup();
+      show('Need you');
+      press(row('Panes'), 'Allow');
+      open.set([permission('k2', 'Cart')]);
+      await settle();
+      press(row('Cart'), 'Allow');
+      expect(answer).toHaveBeenCalledTimes(1);
+      await settle(400);
+      press(row('Cart'), 'Allow');
+      expect(answer).toHaveBeenLastCalledWith('local', 'k2', { type: 'option', optionId: 'yes' });
+    });
+
     it('says when it was already answered, for 4 s', async () => {
       answer.mockImplementation(async () => (open.set([]), 'gone'));
       open.set([permission('k1', 'Panes'), ticket()]);
@@ -216,7 +276,7 @@ describe('OverviewComponent', () => {
       await settle(4_000);
       expect(el.textContent).not.toContain('Already answered');
       open.set([ticket()]);
-      await settle();
+      await settle(400);
       press(el.querySelector<HTMLElement>('.row.ticket')!, 'Approve');
       await settle();
       expect(el.querySelector('.row.ticket')!.textContent).toContain('Already answered');
@@ -241,7 +301,7 @@ describe('OverviewComponent', () => {
       open.set([permission('k1', 'Panes')]);
       const { row, buttons, press, settle } = setup();
       press(row('Panes'), 'Allow');
-      await settle();
+      await settle(400);
       expect(row('Panes').querySelector('[role=status]')!.textContent).toContain('the board is not ready');
       expect(buttons(row('Panes')).some((b) => b.disabled)).toBe(false);
     });

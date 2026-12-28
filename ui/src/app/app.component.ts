@@ -93,7 +93,7 @@ import { SimStore } from './sim/sim-store';
 import { SimIconComponent } from './sim/sim-icon.component';
 import { SimPaneComponent } from './sim/sim-pane.component';
 import { OverviewViewService } from './overview/overview-view.service';
-import { OverviewComponent, OverviewHost } from './overview/overview.component';
+import { OverviewComponent, type OverviewHost } from './overview/overview.component';
 import { paletteEntries, type PaletteActions } from './palette-entries';
 import { AddCommandComponent } from './add-command.component';
 import { dropRect, groupsAfterDrop, isTerminalItem, stripItems, type StripItem } from './strip';
@@ -202,7 +202,8 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The mounted terminal pane: focus goes back to it when settings closes. */
   private readonly paneRef = viewChild<AgentCellComponent>('cell');
   private readonly simPaneRef = viewChild<SimPaneComponent>('simPane');
-  private readonly overviewRef = viewChild(OverviewComponent);
+  /** By its name, not its class: that would put it in the main bundle. */
+  private readonly overviewRef = viewChild<OverviewComponent>('overviewRef');
   private readonly groupRef = viewChild(GroupViewComponent);
   private readonly injector = inject(Injector);
   private stripObserver: ResizeObserver | null = null;

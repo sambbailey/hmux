@@ -41,8 +41,10 @@ export class OpenQuestionsService {
       .sort((a, b) => a.q.askedMs - b.q.askedMs);
   });
 
-  /** The machines that say what they wait for; an older hmux does not. */
-  readonly heard = computed<ReadonlySet<string>>(() => new Set(Object.keys(this.lists())));
+  /** The machines that say which agent asks what. An older hmux does not know the call, or leaves the agent out. */
+  readonly heard = computed<ReadonlySet<string>>(
+    () => new Set(Object.entries(this.lists()).flatMap(([id, l]) => (l.every((q) => q.kind === 'ticket' || q.agentId) ? [id] : []))),
+  );
 
   constructor() {
     effect(() => {

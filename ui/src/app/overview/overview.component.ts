@@ -40,8 +40,11 @@ interface Note {
 
 /** How long "Already answered" shows. */
 const GONE_MS = 4_000;
-/** The next question comes up where the last one was: a double click must not answer it too. */
+/** An answered row makes way for the next one: no answer goes anywhere for this long, so a double click cannot reach that. */
 const SETTLE_MS = 400;
+/** A second click this soon, this near, belongs to the first. */
+const DOUBLE_MS = 500;
+const DOUBLE_PX = 5;
 
 const FILTERS: [WallFilter, string][] = [
   ['all', 'All'],
@@ -92,13 +95,13 @@ const FILTERS: [WallFilter, string][] = [
                       </button>
                       <span class="time mono warn">{{ since(t) }}</span>
                     </div>
-                    <hmx-wall-ask [asks]="[t]" [note]="noteOf(t.q.key, t)" [busy]="busy().has(t.q.key)" (reply)="answer(t.q.key, $event.asked, $event.reply)" (ticket)="toTicket(t)" />
+                    <hmx-wall-ask [asks]="[t]" [note]="noteOf(t.q.key, t)" [busy]="held() > 0 || busy().has(t.q.key)" (reply)="answer(t.q.key, $event.asked, $event.reply)" (ticket)="toTicket(t)" />
                   </div>
                 }
                 @for (r of b.shown; track r.agent.id) {
                   <div class="row" [class.under]="r.under" [class.ask]="r.state === 'needs_you'" [class.dim]="r.state === 'idle' || r.state === 'done'" [class.on]="view.panel() === r.agent.id">
                     <div class="top">
-                    <button type="button" class="pick" [attr.data-agent]="r.agent.id" [attr.aria-pressed]="view.panel() === r.agent.id" (click)="toggle(r.agent.id)" (dblclick)="openAgent.emit(r.agent.id)">
+                    <button type="button" class="pick" [attr.data-agent]="r.agent.id" [attr.aria-pressed]="view.panel() === r.agent.id" (click)="pick($event, r.agent.id)">
                       <hmx-agent-icon [agent]="r.agent" [connecting]="false" [heat]="heats.tabHeat(r.agent)" />
                       <span class="txt">
                         <span class="nm" [title]="r.agent.name">{{ r.agent.name }}</span>
@@ -115,7 +118,7 @@ const FILTERS: [WallFilter, string][] = [
                     @let note = noteOf(r.agent.id, r.asks?.[0]);
                     @let opens = toOpen(r, b.ws);
                     @if (r.asks || note || opens) {
-                      <hmx-wall-ask [asks]="r.asks ?? []" [who]="whoAsks(r, b.ws)" [note]="note" [busy]="busy().has(r.agent.id)" [inPanel]="view.panel() === r.agent.id" [opens]="opens"
+                      <hmx-wall-ask [asks]="r.asks ?? []" [who]="whoAsks(r, b.ws)" [note]="note" [busy]="held() > 0 || busy().has(r.agent.id)" [inPanel]="view.panel() === r.agent.id" [opens]="opens"
                         (reply)="answer(r.agent.id, $event.asked, $event.reply)" (panel)="view.show(r.agent.id)" (jump)="openAgent.emit(r.agent.id)" />
                     }
                   </div>
@@ -245,6 +248,18 @@ export class OverviewComponent {
     const destroy = inject(DestroyRef);
     destroy.onDestroy(this.calls.watchActions());
     destroy.onDestroy(this.questions.watch());
+    // The panel opens on the first click and the wall moves: the second lands on whatever is there now.
+    const second = (e: MouseEvent) => {
+      const first = this.picked;
+      this.picked = null;
+      if (!first || !e.detail || Math.abs(e.clientX - first.x) > DOUBLE_PX || Math.abs(e.clientY - first.y) > DOUBLE_PX) return;
+      if (e.detail < 2 && performance.now() - first.at > DOUBLE_MS) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.openAgent.emit(first.id);
+    };
+    this.el.addEventListener('click', second, true);
+    destroy.onDestroy(() => this.el.removeEventListener('click', second, true));
     destroy.onDestroy(() => this.timers.forEach(clearTimeout));
     // Its agent was removed.
     effect(() => {
@@ -261,14 +276,20 @@ export class OverviewComponent {
     });
   }
 
-  /** A row's click: open it in the panel; the open one closes it. */
-  protected toggle(id: string): void {
+  /** The last click on a row. */
+  private picked: { id: string; at: number; x: number; y: number } | null = null;
+
+  /** Open it in the panel; the open one closes it. */
+  protected pick(e: MouseEvent, id: string): void {
+    this.picked = e.detail ? { id, at: performance.now(), x: e.clientX, y: e.clientY } : null;
     if (this.view.panel() === id) this.view.panel.set(null);
     else this.view.show(id);
   }
 
   /** Rows whose answer is on its way. */
   protected readonly busy = signal<ReadonlySet<string>>(new Set());
+  /** Answers just given anywhere on the wall. */
+  protected readonly held = signal(0);
   private readonly notes = signal<Note[]>([]);
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -278,8 +299,9 @@ export class OverviewComponent {
 
   /** `row` is the agent's id, or a ticket question's key. The answer goes to the question that was on screen. */
   protected async answer(row: string, asked: Asked, reply: Reply): Promise<void> {
-    if (this.busy().has(row)) return;
+    if (this.held() || this.busy().has(row)) return;
     const key = asked.q.key;
+    this.hold();
     this.busy.update((b) => new Set(b).add(row));
     this.notes.update((l) => l.filter((n) => n.row !== row));
     const last = document.activeElement?.closest('.row');
@@ -291,6 +313,7 @@ export class OverviewComponent {
         this.notes.update((l) => [...l, note]);
         this.later(GONE_MS, () => this.notes.update((l) => l.filter((n) => n !== note)));
       }
+      this.hold();
       this.later(SETTLE_MS, () => {
         free();
         // Its button went with the question.
@@ -300,6 +323,11 @@ export class OverviewComponent {
       this.notes.update((l) => [...l, { row, key, text: String(e), gone: null }]);
       free();
     }
+  }
+
+  private hold(): void {
+    this.held.update((n) => n + 1);
+    this.later(SETTLE_MS, () => this.held.update((n) => n - 1));
   }
 
   private later(ms: number, run: () => void): void {

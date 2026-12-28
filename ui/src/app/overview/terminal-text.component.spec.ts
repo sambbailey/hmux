@@ -70,7 +70,8 @@ describe('TerminalTextComponent', () => {
   });
 
   it('says when that machine’s hmux is too old, and when the tab is not running', async () => {
-    terminalText.mockRejectedValue({ code: 'not_found', message: 'no such method: terminal_text' });
+    // A remote's error is its message alone.
+    terminalText.mockRejectedValue('no such method: terminal_text');
     expect((await render('build-box')).el.textContent).toContain('Update hmux on build-box to see this here.');
     terminalText.mockRejectedValue('tmux capture-pane failed: no such session');
     expect((await render()).el.textContent).toContain('No output: the terminal is not running.');

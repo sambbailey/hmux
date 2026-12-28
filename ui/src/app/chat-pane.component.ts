@@ -106,7 +106,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
         @if (resuming()) {
           <div class="loading" role="status">Loading conversation…</div>
         } @else if (unloaded()) {
-          <div class="loading">Not loaded <button type="button" class="secondary" style="margin-left: 8px" (click)="load()">Load conversation</button></div>
+          <div class="loading">Not loaded <button type="button" class="secondary" style="margin-left: 8px" [disabled]="loading()" (click)="load()">Load conversation</button>@if (loadError(); as why) { <div role="status">{{ why }}</div> }</div>
         } @else if (loaded()) {
           <div class="welcome">
             @if (harness(); as h) {
@@ -516,6 +516,8 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** Peeking at a stored conversation nobody has loaded yet. */
   protected readonly unloaded = computed(() => this.peek() && this.loaded() && !this.nothingStored() && this.agent().stored !== false && this.state().type === 'not_started');
   private readonly nothingStored = signal(false);
+  protected readonly loading = signal(false);
+  protected readonly loadError = signal<string | null>(null);
   private readonly overview = inject(OverviewViewService);
   /** Overview lies over this pane: files and picked subagents are for the panel's. */
   private readonly beneath = computed(() => this.overview.visible() && !this.peek());
@@ -917,9 +919,17 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   /** Start the agent with its stored conversation, if it has one. */
   protected async load(): Promise<void> {
-    const resumes = await this.api.acpResume(this.agent().id).catch(() => false);
-    if (resumes) this.resuming.set(true);
-    else this.nothingStored.set(true);
+    if (this.loading()) return;
+    this.loading.set(true);
+    this.loadError.set(null);
+    try {
+      if (await this.api.acpResume(this.agent().id)) this.resuming.set(true);
+      else this.nothingStored.set(true);
+    } catch (e) {
+      this.loadError.set(`Could not load it: ${e instanceof Error ? e.message : e}`);
+    } finally {
+      this.loading.set(false);
+    }
   }
 
   /** Fetch blocks from `from` and replace the tail from there. */
@@ -976,6 +986,8 @@ export class ChatPaneComponent implements OnInit, Findable {
       this.voicing = this.voiceDetached = false;
     });
     this.destroyRef.onDestroy(() => {
+      // The panel's is never the active one, so closing it is not a switch away.
+      if (this.peek() && this.mineVoice()) this.voice.stop();
       offFinal();
       offCancel();
     });

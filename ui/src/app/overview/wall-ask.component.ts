@@ -17,13 +17,13 @@ import { Asked, offerFor } from './wall-questions';
           @switch (o.kind) {
             @case ('buttons') {
               @for (b of o.buttons; track $index) {
-                <button type="button" class="hmx-gbtn" [class.primary]="b.go" [disabled]="busy()" (click)="reply.emit({ asked: first()!, reply: b.reply })">{{ b.label }}</button>
+                <button type="button" class="hmx-gbtn" [class.primary]="b.go" [disabled]="busy()" (click)="send($event, b.reply)">{{ b.label }}</button>
               }
               @if (o.other) { <button type="button" class="hmx-gbtn" [disabled]="busy()" (click)="panel.emit()">Other…</button> }
             }
             @case ('panel') { <button type="button" class="hmx-gbtn" [disabled]="busy()" (click)="panel.emit()">Answer…</button> }
             @case ('ticket') {
-              @if (o.approve) { <button type="button" class="hmx-gbtn primary" [disabled]="busy()" (click)="reply.emit({ asked: first()!, reply: { type: 'approve' } })">Approve</button> }
+              @if (o.approve) { <button type="button" class="hmx-gbtn primary" [disabled]="busy()" (click)="send($event, { type: 'approve' })">Approve</button> }
               <button type="button" class="hmx-gbtn" [disabled]="busy()" (click)="ticket.emit(first()!)">{{ o.label }}</button>
             }
           }
@@ -62,6 +62,12 @@ export class WallAskComponent {
   readonly panel = output<void>();
   readonly ticket = output<Asked>();
   readonly jump = output<void>();
+
+  /** Never the second press of a double click: the question under it may have changed since the first. */
+  protected send(e: MouseEvent, reply: Reply): void {
+    const asked = this.first();
+    if (asked && e.detail < 2) this.reply.emit({ asked, reply });
+  }
 
   protected readonly first = computed(() => this.asks()[0] ?? null);
   protected readonly more = computed(() => Math.max(0, this.asks().length - 1));

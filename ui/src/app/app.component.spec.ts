@@ -1655,7 +1655,7 @@ describe('AppComponent', () => {
         toggle();
         await settle(f);
         expect(box('Other').textContent).toContain('agent b');
-        box('Other').querySelector('.pick')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        for (const detail of [1, 2]) box('Other').querySelector('.pick')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
         await settle(f);
         expect(ov(f)).toBeNull();
         expect(c.selectedId()).toBe('b1');

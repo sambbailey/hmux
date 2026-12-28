@@ -317,20 +317,23 @@
       }
     }
     @if (overview.visible()) {
-      <hmx-overview
-        [workspaces]="workspaces()"
-        [now]="now()"
-        [host]="overviewHost"
-        [simulators]="sims.available()"
-        [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null"
-        (openWorkspace)="pickWorkspace($event)"
-        (openAgent)="focusAgent($event)"
-        (openTicket)="openTicket($event.workspaceId, $event.ticketId)"
-        (login)="focusAgent($event.id); agentLogin($event)"
-        (messageLead)="focusAgent($event.lead.id); messageViaLead($event.lead, $event.sub)"
-        (create)="pickWorkspace($event.workspaceId); newAgent($event.kind)"
-        (createSim)="pickWorkspace($event); openSimulator()"
-      />
+      @defer (on immediate) {
+        <hmx-overview
+          #overviewRef
+          [workspaces]="workspaces()"
+          [now]="now()"
+          [host]="overviewHost"
+          [simulators]="sims.available()"
+          [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null"
+          (openWorkspace)="pickWorkspace($event)"
+          (openAgent)="focusAgent($event)"
+          (openTicket)="openTicket($event.workspaceId, $event.ticketId)"
+          (login)="focusAgent($event.id); agentLogin($event)"
+          (messageLead)="focusAgent($event.lead.id); messageViaLead($event.lead, $event.sub)"
+          (create)="pickWorkspace($event.workspaceId); newAgent($event.kind)"
+          (createSim)="pickWorkspace($event); openSimulator()"
+        />
+      }
     }
     @if (trustDialog(); as tw) {
       <hmx-confirm-dialog
