@@ -1440,9 +1440,6 @@ pub async fn acp_auth_logout(app: AppHandle) -> CmdResult<()> {
 mod tests {
     use hmux_runtime::notify::{Banner, Notifier};
 
-    /// A sync Tauri command runs on the main thread. The Claude runtime takes its
-    /// tabs lock inside event emits that wait for the main thread (tray refresh),
-    /// so a main-thread command that takes the same lock deadlocks the whole app.
     #[test]
     fn a_banner_without_a_runtime_reaches_the_clients_notifier() {
         use std::sync::{Arc, Mutex};
@@ -1472,6 +1469,9 @@ mod tests {
         assert_eq!(*shown.lock().unwrap(), [banner]);
     }
 
+    /// A sync Tauri command runs on the main thread. The Claude runtime takes its
+    /// tabs lock inside event emits that wait for the main thread (tray refresh),
+    /// so a main-thread command that takes the same lock deadlocks the whole app.
     #[test]
     fn every_acp_command_runs_off_the_main_thread() {
         let src = include_str!("commands.rs");

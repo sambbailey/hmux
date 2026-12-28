@@ -1427,6 +1427,12 @@ fn ticket_paths_name_the_mock_and_a_file_of_the_work() {
     let id = t["id"].as_u64().unwrap() as u32;
     let eng = h.engine.clone().unwrap();
 
+    let unknown = json!({"workspaceId": "p", "id": 99, "file": "m.html"});
+    let err = dispatch(&h, "ticket_mock_path", unknown.clone()).unwrap_err();
+    assert_eq!(err.message, "T-99 has no mock");
+    let err = dispatch(&h, "ticket_file_path", unknown).unwrap_err();
+    assert_eq!(err.message, "T-99 has no running work");
+
     let mock = json!({"workspaceId": "p", "id": id});
     let err = dispatch(&h, "ticket_mock_path", mock.clone()).unwrap_err();
     assert_eq!(err.message, format!("T-{id} has no mock"));

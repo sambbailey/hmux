@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -314,7 +314,6 @@ fn banner(data: &Value) -> Option<Banner> {
 /// The calls of one connection.
 #[derive(Default)]
 struct Calls {
-    made: u64,
     /// Frames for the link's thread to send.
     queue: Vec<(u64, Value)>,
     waiting: HashMap<u64, Sender<Result<Value, String>>>,
@@ -345,6 +344,9 @@ struct Shared {
     active: AtomicBool,
     /// None while there is no connection; dropping it ends the waiting calls.
     calls: Mutex<Option<Calls>>,
+    /// How many calls were ever made. Not per connection: a caller that times
+    /// out late must not remove a newer connection's call.
+    calls_made: AtomicU64,
 }
 
 /// The connection to the server, kept up from a thread of its own until this
@@ -394,8 +396,7 @@ impl Link {
         let id = {
             let mut calls = lock(&self.0.calls);
             let calls = calls.as_mut().ok_or("the hmux server is not connected")?;
-            calls.made += 1;
-            let id = CALL_IDS + calls.made;
+            let id = CALL_IDS + self.0.calls_made.fetch_add(1, SeqCst);
             let frame = json!({ "type": "call", "id": id, "method": method, "args": args });
             calls.queue.push((id, frame));
             calls.waiting.insert(id, tx);
@@ -1008,6 +1009,7 @@ mod tests {
                             id: Some(id),
                             code: "panicked".into(),
                             message: "boom".into(),
+                            stream: None,
                         }
                     } else {
                         ServerFrame::Result { id, ok: state() }
@@ -1810,6 +1812,43 @@ mod tests {
         let why = link.call("path", json!({}), LONG).unwrap_err();
         assert!(why.contains("not connected"), "{why}");
         assert!(start.elapsed() < LONG);
+    }
+
+    /// A link that lost its server with a call `a` waiting, and is up again on
+    /// a new one; and that call's id.
+    fn reconnected() -> (Server, Arc<Link>, tempfile::TempDir, u64) {
+        let s = Server::start(0, "tok");
+        let port = s.port;
+        let (link, rx, dir) = up_link(&s);
+        let a = call(&link, "a", LONG);
+        let id = s.waiting_for(1)[0].0;
+        drop(s);
+        assert!(a.join().unwrap().is_err());
+        assert_eq!(next(&rx), LinkEvent::Down);
+        let s = Server::start(port, "tok");
+        assert_eq!(next(&rx), up());
+        (s, link, dir, id)
+    }
+
+    #[test]
+    fn a_call_after_a_reconnect_is_answered() {
+        let (s, link, _dir, _) = reconnected();
+        let b = call(&link, "b", LONG);
+        s.answer(s.waiting_for(1)[0].0, json!("b"));
+        assert_eq!(b.join().unwrap(), Ok(json!("b")));
+        assert_eq!(link.waiting(), 0);
+    }
+
+    /// A caller that times out as the link reconnects removes its own id, which
+    /// must not be a newer call's.
+    #[test]
+    fn a_calls_id_is_never_used_again_after_a_reconnect() {
+        let (s, link, _dir, old) = reconnected();
+        let b = call(&link, "b", LONG);
+        let new = s.waiting_for(1)[0].0;
+        assert_ne!(new, old);
+        s.answer(new, json!("b"));
+        assert_eq!(b.join().unwrap(), Ok(json!("b")));
     }
 
     #[test]
