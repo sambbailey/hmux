@@ -159,8 +159,8 @@ describe('paletteEntries', () => {
     };
     const rows = paletteEntries(state({ commands }), run);
     expect(rows.slice(0, 2).map((e) => [e.id, e.group, e.label, e.detail, e.hint, e.icon])).toEqual([
-      ['cmd:api', 'Commands', 'api', 'cargo run', 'hmux', 'terminal'],
-      ['cmd:web', 'Commands', 'web', "npm 'run' 'dev'", 'zed', 'terminal'],
+      ['cmd:api', 'Commands', 'api', 'cargo run', 'hmux', 'command'],
+      ['cmd:web', 'Commands', 'web', "npm 'run' 'dev'", 'zed', 'command'],
     ]);
     rows[1].run();
     expect(run.runCommand).toHaveBeenCalledWith('web');

@@ -42,7 +42,7 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
         <span class="ic-term" aria-hidden="true"><svg width="6" height="6" viewBox="0 0 6 6"><path d="M1 1.2 2.6 3 1 4.8M3.4 5h1.8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       }
       @if (dot(); as d) {
-        <span class="dot" [attr.data-dot]="d" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || connecting()"></span>
+        <span class="dot" [attr.data-dot]="d" [attr.data-cmd]="isCommand() ? '' : null" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || connecting()"></span>
       }
       @if (shownCount() > 0) {
         <span class="count" aria-hidden="true">
@@ -80,6 +80,8 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
     .ic-term svg, .ic-plan svg { display: block; }
     .dot[data-dot='running']:not(.hmx-heat) { background: var(--st-running); }
     .dot[data-dot='done'] { background: var(--st-done); }
+    /* A command still running is green; its pulse tells it from done. */
+    .dot[data-cmd][data-dot='running']:not(.hmx-heat) { background: var(--st-done); }
     .dot[data-dot='needs_you'] {
       background: var(--st-needs-you);
       box-shadow: 0 0 0 2px var(--icon-cut, var(--pane-bg)), 0 0 0 4px color-mix(in srgb, var(--st-needs-you) 22%, transparent);
@@ -120,6 +122,8 @@ export class AgentIconComponent {
 
   /** Presented kind: a Terminal running Claude shows the Claude icon. */
   protected readonly kind = computed(() => effectiveKind(this.agent()));
+
+  protected readonly isCommand = computed(() => commandState(this.agent()) !== null);
 
   protected readonly dot = computed<string>(() => {
     const a = this.agent();
