@@ -124,7 +124,7 @@ pub fn quit_asked(app: &AppHandle) {
 pub fn quit(app: &AppHandle, reason: Reason) {
     #[cfg(all(target_os = "macos", feature = "qa"))]
     {
-        if held_by_stop(reason, is_stopping(app)) {
+        if held_by_stop(reason, stop_holds_quits(app)) {
             return eventlog::log("quit ignored: hmux is stopping everything");
         }
         let installed = app.try_state::<std::sync::Arc<crate::server_link::Installed>>();
@@ -138,10 +138,24 @@ pub fn quit(app: &AppHandle, reason: Reason) {
     app.exit(0);
 }
 
+/// A stop of everything is under way.
 #[cfg(all(target_os = "macos", feature = "qa"))]
-fn is_stopping(app: &AppHandle) -> bool {
+pub fn is_stopping(app: &AppHandle) -> bool {
     app.try_state::<std::sync::Arc<crate::server_link::Client>>()
         .is_some_and(|c| c.stopping())
+}
+
+/// Only an app with a server can stop everything.
+#[cfg(not(all(target_os = "macos", feature = "qa")))]
+pub fn is_stopping(_app: &AppHandle) -> bool {
+    false
+}
+
+/// As [`is_stopping`], but not for one that is stuck.
+#[cfg(all(target_os = "macos", feature = "qa"))]
+fn stop_holds_quits(app: &AppHandle) -> bool {
+    app.try_state::<std::sync::Arc<crate::server_link::Client>>()
+        .is_some_and(|c| c.holds_quits(std::time::Instant::now()))
 }
 
 /// Where Quit is among the names of a menu's predefined items, empty for the
@@ -224,7 +238,7 @@ mod note {
             .spawn(move || {
                 // A stop may have begun while another alert was open.
                 let quit = mac_alert::ask_if(&app, || {
-                    (!super::is_stopping(&app)).then(|| quit_note(super::working_count()))
+                    (!super::stop_holds_quits(&app)).then(|| quit_note(super::working_count()))
                 });
                 ASKING.store(false, SeqCst);
                 if super::answered(&data_dir, quit) {
@@ -529,6 +543,15 @@ mod stop {
         });
     }
 
+    /// Shows in the menu that the stop is over, also after a panic.
+    struct ShowOver<'a>(&'a AppHandle);
+
+    impl Drop for ShowOver<'_> {
+        fn drop(&mut self) {
+            show_running(self.0);
+        }
+    }
+
     fn run(steps: AppSteps) {
         let app = &steps.app;
         let confirm = || {
@@ -539,8 +562,9 @@ mod stop {
             }
             yes
         };
+        let over = ShowOver(app);
         let end = steps.client.stop(confirm, &steps);
-        show_running(app);
+        drop(over);
         match end {
             Stop::Quitting | Stop::Cancelled => {}
             Stop::Busy => eventlog::log("stop ignored: one is under way"),

@@ -886,6 +886,29 @@ struct Opening {
     told: bool,
     /// From the click until it has failed or was cancelled.
     stopping: bool,
+    /// When the owner said yes to the stop under way.
+    confirmed: Option<Instant>,
+}
+
+/// How long a stop the owner said yes to may hold a quit. One that takes
+/// longer is stuck, and hmux must still quit.
+const STOP_HOLDS: Duration = Duration::from_secs(90);
+
+/// Ends the stop under way when dropped, also by a panic. Unless hmux then
+/// quits, the server is told again that hmux is open.
+struct Stopping<'a>(&'a Arc<Client>);
+
+impl Drop for Stopping<'_> {
+    fn drop(&mut self) {
+        {
+            let mut opening = lock(&self.0.opening);
+            // Cancelled: the server was asked nothing.
+            opening.told &= opening.confirmed.is_none();
+            opening.stopping = false;
+            opening.confirmed = None;
+        }
+        self.0.reopen_detached();
+    }
 }
 
 /// How long the server may take to hear that hmux was opened: it may be ending
@@ -1014,34 +1037,37 @@ impl Client {
         lock(&self.opening).stopping
     }
 
-    /// Stop everything if `confirm` says so. Unless hmux then quits, the server
-    /// is told again that hmux is open.
+    /// Whether a quit at `now` must wait for the stop under way.
+    pub fn holds_quits(&self, now: Instant) -> bool {
+        let opening = lock(&self.opening);
+        opening.stopping
+            && !opening
+                .confirmed
+                .is_some_and(|yes| now.saturating_duration_since(yes) >= STOP_HOLDS)
+    }
+
+    /// Stop everything if `confirm` says so. See [`Stopping`].
     pub fn stop(self: &Arc<Self>, confirm: impl FnOnce() -> bool, steps: &dyn Steps) -> Stop {
         if std::mem::replace(&mut lock(&self.opening).stopping, true) {
             return Stop::Busy;
         }
-        let end = if confirm() {
-            // One on its way would undo the stop.
-            drop(lock(&self.telling));
-            let installing = lock(&self.installing);
-            match run_stop(steps) {
-                Ok(()) => {
-                    // Nothing installs it again while hmux quits.
-                    std::mem::forget(installing);
-                    return Stop::Quitting;
-                }
-                Err(why) => Stop::Failed(why),
-            }
-        } else {
-            Stop::Cancelled
-        };
-        {
-            let mut opening = lock(&self.opening);
-            opening.told &= end == Stop::Cancelled;
-            opening.stopping = false;
+        let under_way = Stopping(self);
+        if !confirm() {
+            return Stop::Cancelled;
         }
-        self.reopen_detached();
-        end
+        lock(&self.opening).confirmed = Some(Instant::now());
+        // One on its way would undo the stop.
+        drop(lock(&self.telling));
+        let installing = lock(&self.installing);
+        match run_stop(steps) {
+            Ok(()) => {
+                // Nothing installs it again while hmux quits.
+                std::mem::forget(installing);
+                std::mem::forget(under_way);
+                Stop::Quitting
+            }
+            Err(why) => Stop::Failed(why),
+        }
     }
 
     /// The install at the start of the app. Can take seconds.
@@ -2384,6 +2410,7 @@ mod tests {
     impl FakeSteps {
         fn step(&self, name: &'static str) -> Result<(), String> {
             self.ran.borrow_mut().push(name);
+            assert_ne!(self.fail_at, "panic");
             if self.fail_at == name {
                 return Err(format!("{name} failed"));
             }
@@ -2493,6 +2520,48 @@ mod tests {
             hear_reopened(&s, n);
         }
         no_more_than(&s, 4);
+    }
+
+    #[test]
+    fn a_stop_that_panics_is_over_and_sends_reopened_again() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let s = Server::start(0, "tok");
+        let (client, _rx, _dir) = up_client(&s);
+        client.reopen_detached();
+        hear_reopened(&s, 1);
+        // In a step, after the owner said yes.
+        let steps = steps("panic");
+        let stop = catch_unwind(AssertUnwindSafe(|| client.stop(|| true, &steps)));
+        assert!(stop.is_err());
+        assert!(!client.stopping());
+        hear_reopened(&s, 2);
+        // In the alert: nothing was stopped, but the next stop works.
+        let stop = catch_unwind(AssertUnwindSafe(|| client.stop(|| panic!("alert"), &steps)));
+        assert!(stop.is_err());
+        assert!(!client.stopping());
+        assert_eq!(client.stop(|| false, &steps), Stop::Cancelled);
+    }
+
+    #[test]
+    fn a_stop_holds_quits_until_90_s_after_the_yes() {
+        let s = Server::start(0, "tok");
+        let (client, _rx, _dir) = up_client(&s);
+        client.reopen_detached();
+        hear_reopened(&s, 1);
+        let holds = |secs| client.holds_quits(Instant::now() + Duration::from_secs(secs));
+        assert!(!holds(0));
+        // However long the alert is open.
+        let alert = || {
+            assert!(holds(0) && holds(3600));
+            false
+        };
+        assert_eq!(client.stop(alert, &steps("")), Stop::Cancelled);
+        assert!(!holds(0));
+        // The stop has not ended until hmux has quit.
+        assert_eq!(client.stop(|| true, &steps("")), Stop::Quitting);
+        assert!(client.stopping());
+        assert!(holds(0) && holds(89));
+        assert!(!holds(90));
     }
 
     #[test]
