@@ -14,6 +14,23 @@ const MIN_ELAPSED_MS: u64 = 6 * 3_600_000;
 /// ... and this many samples.
 const MIN_SAMPLES: usize = 3;
 
+const MIN_MS: u64 = 60_000;
+const SESSION_MS: u64 = 5 * 3_600_000;
+/// The session is used in bursts: its pace is that of this long, not of the whole window.
+const SESSION_PACE_MS: u64 = 60 * MIN_MS;
+/// Its projection needs readings over at least this long ...
+const SESSION_MIN_SPAN_MS: u64 = 15 * MIN_MS;
+/// ... (this long before it says "runs out": a short burst stretches too far) ...
+const SESSION_RUN_OUT_SPAN_MS: u64 = 30 * MIN_MS;
+/// ... the latest no older than this (hmux stores one every 10 min while it runs) ...
+const SESSION_FRESH_MS: u64 = 15 * MIN_MS;
+/// ... and running out closer to the reset than this is as good as lasting.
+const SESSION_SLACK_MS: u64 = 5 * MIN_MS;
+/// For this long into the window, past windows say more than the current pace ...
+const SESSION_USUAL_MS: u64 = 2 * 3_600_000;
+/// ... once there are this many of them.
+const SESSION_MIN_WINDOWS: usize = 10;
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PointDto {
@@ -48,6 +65,12 @@ pub enum VerdictDto {
         projected_pct: f64,
         resets_at_ms: u64,
     },
+    /// Early in the 5-hour window: where past windows would take it.
+    #[serde(rename_all = "camelCase")]
+    Usual {
+        projected_pct: f64,
+        resets_at_ms: u64,
+    },
     #[serde(rename_all = "camelCase")]
     HitsLimit {
         at_ms: u64,
@@ -68,6 +91,8 @@ pub struct UsageHistoryDto {
     pub this_week: Option<WeekDto>,
     pub last_week: Option<WeekDto>,
     pub verdict: VerdictDto,
+    /// The same for the 5-hour window, at the pace of the last hour.
+    pub session_verdict: VerdictDto,
     pub five_hour_pct: Option<f64>,
 }
 
@@ -81,6 +106,7 @@ impl UsageHistoryDto {
             this_week: None,
             last_week: None,
             verdict: VerdictDto::NotEnoughData,
+            session_verdict: VerdictDto::NotEnoughData,
             five_hour_pct: None,
         }
     }
@@ -216,6 +242,135 @@ fn verdict(w: &Week) -> VerdictDto {
     }
 }
 
+/// The median of what earlier windows added from `elapsed_ms` in to their end.
+/// Only windows that were used and seen in their last hour count.
+fn usual_rest(samples: &[Sample], reset: u64, elapsed_ms: u64) -> Option<f64> {
+    let mut windows: Vec<(u64, Vec<(u64, f64)>)> = Vec::new(); // (reset secs, readings)
+    for s in samples {
+        let (Some(r), Some(p)) = (s.five_hour_resets_at, s.five_hour_pct) else {
+            continue;
+        };
+        if r + SAME_WINDOW_SECS >= reset {
+            continue;
+        }
+        match windows
+            .iter_mut()
+            .rev()
+            .find(|w| w.0.abs_diff(r) <= SAME_WINDOW_SECS)
+        {
+            Some(w) => w.1.push((s.t_ms, p)),
+            None => windows.push((r, vec![(s.t_ms, p)])),
+        }
+    }
+    let mut rests: Vec<f64> = windows
+        .into_iter()
+        .filter_map(|(r, readings)| {
+            let end = r * 1000;
+            let start = end.saturating_sub(SESSION_MS);
+            let max = readings.iter().map(|p| p.1).fold(0.0, f64::max);
+            let seen_out = readings.last()?.0 + 3_600_000 >= end;
+            if max <= 0.0 || !seen_out {
+                return None;
+            }
+            let mut pts = vec![(start, 0.0)];
+            pts.extend(readings.into_iter().filter(|p| p.0 > start));
+            Some((max - pct_at(&pts, start + elapsed_ms)).max(0.0))
+        })
+        .collect();
+    if rests.len() < SESSION_MIN_WINDOWS {
+        return None;
+    }
+    rests.sort_by(f64::total_cmp);
+    let mid = rests.len() / 2;
+    Some(match rests.len() % 2 {
+        0 => (rests[mid - 1] + rests[mid]) / 2.0,
+        _ => rests[mid],
+    })
+}
+
+/// Where the current 5-hour window ends up: early on as past windows did,
+/// later if the last hour's pace holds.
+fn session_verdict(samples: &[Sample], now_ms: u64) -> VerdictDto {
+    let Some((last, pct, reset)) = samples.iter().rev().find_map(|s| {
+        let pct = s.five_hour_pct?;
+        Some((s, pct, s.five_hour_resets_at))
+    }) else {
+        return VerdictDto::NotEnoughData;
+    };
+    // No reset time: no window is open.
+    let Some(reset) = reset.filter(|r| r * 1000 > now_ms) else {
+        return VerdictDto::NotEnoughData;
+    };
+    let end = reset * 1000;
+    if pct >= 100.0 {
+        return VerdictDto::Reached { resets_at_ms: end };
+    }
+    if now_ms.saturating_sub(last.t_ms) > SESSION_FRESH_MS {
+        return VerdictDto::NotEnoughData;
+    }
+    let start = end.saturating_sub(SESSION_MS);
+    let elapsed = now_ms.saturating_sub(start);
+    if elapsed < SESSION_USUAL_MS {
+        if let Some(rest) = usual_rest(samples, reset, elapsed) {
+            return VerdictDto::Usual {
+                projected_pct: ((pct + rest).min(100.0) * 10.0).round() / 10.0,
+                resets_at_ms: end,
+            };
+        }
+    }
+    // This window's curve: 0 where it opened, and the last reading holds until now.
+    let mut pts = vec![(start, 0.0)];
+    pts.extend(samples.iter().filter_map(|s| {
+        let same = s.five_hour_resets_at?.abs_diff(reset) <= SAME_WINDOW_SECS;
+        (same && s.t_ms > start && s.t_ms < now_ms).then_some((s.t_ms, s.five_hour_pct?))
+    }));
+    pts.push((now_ms, pct));
+    let from = now_ms.saturating_sub(SESSION_PACE_MS).max(start);
+    let span = now_ms.saturating_sub(from);
+    if span < SESSION_MIN_SPAN_MS {
+        return VerdictDto::NotEnoughData;
+    }
+    let rate = ((pct - pct_at(&pts, from)) / span as f64).max(0.0); // percent per ms
+    let projected = pct + rate * (end - now_ms) as f64;
+    if projected >= 100.0 {
+        let at = now_ms + ((100.0 - pct) / rate) as u64;
+        if at + SESSION_SLACK_MS < end {
+            if span < SESSION_RUN_OUT_SPAN_MS {
+                return VerdictDto::NotEnoughData;
+            }
+            return VerdictDto::HitsLimit {
+                at_ms: at,
+                resets_at_ms: end,
+            };
+        }
+    }
+    VerdictDto::OnPace {
+        projected_pct: (projected.min(100.0) * 10.0).round() / 10.0,
+        resets_at_ms: end,
+    }
+}
+
+/// The curve's height at `t`, straight between readings. `pts` oldest first, starting at or before `t`.
+fn pct_at(pts: &[(u64, f64)], t: u64) -> f64 {
+    let i = pts.partition_point(|p| p.0 <= t);
+    let (t0, p0) = pts[i.saturating_sub(1)];
+    match pts.get(i) {
+        Some(&(t1, p1)) if t1 > t0 => p0 + (p1 - p0) * (t - t0) as f64 / (t1 - t0) as f64,
+        _ => p0,
+    }
+}
+
+impl UsageHistoryDto {
+    /// Heartbeats store the last reading again as new, so the samples cannot
+    /// show its age: `observed_ms` is when usage was last really read.
+    pub fn drop_stale_session(&mut self, observed_ms: u64, now_ms: u64) {
+        let old = now_ms.saturating_sub(observed_ms) > SESSION_FRESH_MS;
+        if old && !matches!(self.session_verdict, VerdictDto::Reached { .. }) {
+            self.session_verdict = VerdictDto::NotEnoughData;
+        }
+    }
+}
+
 /// Build the view model. `samples` oldest first; `day_bounds_ms` ascending
 /// local midnights; `first_ever_ms` the first stored sample's time.
 pub fn build(
@@ -229,7 +384,10 @@ pub fn build(
         .iter()
         .position(|w| w.start_ms <= now_ms && now_ms < w.end_ms);
     let last_i = match this_i {
-        Some(i) => i.checked_sub(1),
+        // The one before, unless hmux recorded nothing for a whole week or more.
+        Some(i) => i
+            .checked_sub(1)
+            .filter(|&p| weeks[p].end_ms + WEEK_MS > weeks[i].start_ms),
         None => weeks
             .iter()
             .rposition(|w| w.end_ms <= now_ms)
@@ -251,6 +409,7 @@ pub fn build(
         this_week: this_i.map(dto),
         last_week: last_i.map(dto),
         verdict: this_i.map_or(VerdictDto::NotEnoughData, |i| verdict(&weeks[i])),
+        session_verdict: session_verdict(samples, now_ms),
         five_hour_pct,
     }
 }
@@ -536,5 +695,211 @@ mod tests {
         assert_eq!(d.five_hour_pct, Some(90.0));
         let d = build(&[a], None, &bounds(), MID + 4 * H);
         assert_eq!(d.five_hour_pct, None, "expired window");
+    }
+
+    /// Session readings `(minutes into the window, percent)`, seen `now` minutes into it.
+    fn session(readings: &[(u64, f64)], now: u64) -> VerdictDto {
+        let v: Vec<Sample> = readings
+            .iter()
+            .map(|&(m, p)| Sample {
+                five_hour_pct: Some(p),
+                five_hour_resets_at: Some((MID + 5 * H) / 1000),
+                ..s(MID + m * MIN_MS, 1.0, Some(RESET))
+            })
+            .collect();
+        build(&v, Some(MID), &bounds(), MID + now * MIN_MS).session_verdict
+    }
+
+    fn session_on_pace(projected_pct: f64) -> VerdictDto {
+        VerdictDto::OnPace {
+            projected_pct,
+            resets_at_ms: MID + 5 * H,
+        }
+    }
+
+    #[test]
+    fn session_projects_the_last_hour_not_the_whole_window() {
+        // 60% in the first hour, then 5% an hour: two hours left add 10%.
+        let v = session(&[(60, 60.0), (120, 65.0), (180, 70.0)], 180);
+        assert_eq!(v, session_on_pace(80.0));
+    }
+
+    #[test]
+    fn session_runs_out_before_the_reset() {
+        // 40% in the last hour: the 40% left lasts one more.
+        let v = session(&[(60, 10.0), (90, 20.0), (120, 40.0), (150, 60.0)], 150);
+        assert_eq!(
+            v,
+            VerdictDto::HitsLimit {
+                at_ms: MID + 210 * MIN_MS,
+                resets_at_ms: MID + 5 * H
+            }
+        );
+    }
+
+    #[test]
+    fn session_running_out_just_before_the_reset_is_lasting() {
+        // 20% an hour with 57 minutes to go and 18% left: out 3 minutes early.
+        let v = session(&[(183, 62.0), (243, 82.0)], 243);
+        assert_eq!(v, session_on_pace(100.0));
+    }
+
+    #[test]
+    fn session_idle_for_an_hour_stays_where_it_is() {
+        let v = session(&[(60, 50.0), (120, 50.0), (180, 50.0)], 185);
+        assert_eq!(v, session_on_pace(50.0));
+    }
+
+    #[test]
+    fn session_early_in_the_window_counts_from_zero() {
+        assert_eq!(session(&[(5, 4.0)], 10), VerdictDto::NotEnoughData);
+        // 5% in 20 minutes: 280 more add 70%.
+        assert_eq!(session(&[(10, 2.0), (20, 5.0)], 20), session_on_pace(75.0));
+    }
+
+    #[test]
+    fn session_does_not_say_runs_out_on_under_half_an_hour() {
+        // 7% in 16 minutes would be out well before the reset.
+        assert_eq!(session(&[(16, 7.0)], 16), VerdictDto::NotEnoughData);
+        assert!(matches!(
+            session(&[(30, 14.0)], 30),
+            VerdictDto::HitsLimit { .. }
+        ));
+    }
+
+    #[test]
+    fn session_without_a_fresh_reading_or_an_open_window_has_no_forecast() {
+        assert_eq!(session(&[], 60), VerdictDto::NotEnoughData);
+        let r = [(60, 10.0), (120, 40.0)];
+        assert_eq!(session(&r, 136), VerdictDto::NotEnoughData, "old reading");
+        assert_eq!(session(&r, 300), VerdictDto::NotEnoughData, "expired");
+    }
+
+    #[test]
+    fn session_ignores_the_window_before() {
+        let mut old = s(MID - 10 * MIN_MS, 1.0, Some(RESET));
+        old.five_hour_pct = Some(95.0);
+        old.five_hour_resets_at = Some(MID / 1000);
+        let mut new = s(MID + 30 * MIN_MS, 1.0, Some(RESET));
+        new.five_hour_pct = Some(5.0);
+        new.five_hour_resets_at = Some((MID + 5 * H) / 1000);
+        let d = build(&[old, new], None, &bounds(), MID + 30 * MIN_MS);
+        assert_eq!(d.session_verdict, session_on_pace(50.0));
+    }
+
+    #[test]
+    fn session_reached_at_100() {
+        assert_eq!(
+            session(&[(60, 50.0), (120, 100.0)], 200),
+            VerdictDto::Reached {
+                resets_at_ms: MID + 5 * H
+            }
+        );
+    }
+
+    /// `n` finished windows before MID: 10% at minute 60, `end` % at minute 290.
+    fn past(n: u64, end: f64) -> Vec<Sample> {
+        (1..=n)
+            .rev()
+            .flat_map(|i| {
+                let open = MID - i * 6 * H;
+                [(60, 10.0), (290, end)].map(|(m, p)| Sample {
+                    five_hour_pct: Some(p),
+                    five_hour_resets_at: Some((open + 5 * H) / 1000),
+                    ..s(open + m * MIN_MS, 1.0, Some(RESET))
+                })
+            })
+            .collect()
+    }
+
+    /// The current window at `pct`, seen `now` minutes in, after `history`.
+    fn after(mut history: Vec<Sample>, now: u64, pct: f64) -> VerdictDto {
+        history.push(Sample {
+            five_hour_pct: Some(pct),
+            five_hour_resets_at: Some((MID + 5 * H) / 1000),
+            ..s(MID + now * MIN_MS, 1.0, Some(RESET))
+        });
+        build(&history, Some(MID), &bounds(), MID + now * MIN_MS).session_verdict
+    }
+
+    fn usual(projected_pct: f64) -> VerdictDto {
+        VerdictDto::Usual {
+            projected_pct,
+            resets_at_ms: MID + 5 * H,
+        }
+    }
+
+    #[test]
+    fn session_first_two_hours_add_the_usual_rest() {
+        // Past windows added 30% after minute 60.
+        assert_eq!(after(past(10, 40.0), 60, 25.0), usual(55.0));
+        assert_eq!(after(past(10, 40.0), 60, 90.0), usual(100.0));
+    }
+
+    #[test]
+    fn session_from_two_hours_uses_the_current_pace() {
+        assert!(matches!(
+            after(past(10, 40.0), 120, 80.0),
+            VerdictDto::HitsLimit { .. }
+        ));
+    }
+
+    #[test]
+    fn session_needs_ten_past_windows() {
+        assert!(matches!(
+            after(past(9, 40.0), 60, 50.0),
+            VerdictDto::HitsLimit { .. }
+        ));
+    }
+
+    #[test]
+    fn session_history_skips_idle_and_unfinished_windows() {
+        // Nine good windows plus one idle one, then plus one last seen at minute 60.
+        let mut idle = past(10, 40.0);
+        idle[0].five_hour_pct = Some(0.0);
+        idle[1].five_hour_pct = Some(0.0);
+        assert!(!matches!(after(idle, 60, 25.0), VerdictDto::Usual { .. }));
+        let mut unfinished = past(10, 40.0);
+        unfinished.remove(1);
+        assert!(!matches!(
+            after(unfinished, 60, 25.0),
+            VerdictDto::Usual { .. }
+        ));
+        // Reset times a few seconds apart are one window.
+        let mut jitter = past(10, 40.0);
+        jitter[1].five_hour_resets_at = jitter[1].five_hour_resets_at.map(|r| r + 5);
+        assert_eq!(after(jitter, 60, 25.0), usual(55.0));
+    }
+
+    #[test]
+    fn last_week_is_not_one_from_weeks_ago() {
+        let old = s(MID - 4 * WEEK_MS, 40.0, Some(RESET - 4 * WEEK_MS / 1000));
+        let now = s(MID + H, 1.0, Some(RESET));
+        let d = build(&[old, now], None, &bounds(), MID + 2 * H);
+        assert!(d.this_week.is_some());
+        assert_eq!(d.last_week, None);
+    }
+
+    #[test]
+    fn session_forecast_goes_when_the_live_reading_is_old() {
+        // A heartbeat stored a moment ago repeats a reading made long before.
+        let mut d = build(
+            &past(10, 40.0)
+                .into_iter()
+                .chain([Sample {
+                    five_hour_pct: Some(20.0),
+                    five_hour_resets_at: Some((MID + 5 * H) / 1000),
+                    ..s(MID + 100 * MIN_MS, 1.0, Some(RESET))
+                }])
+                .collect::<Vec<_>>(),
+            Some(MID),
+            &bounds(),
+            MID + 100 * MIN_MS,
+        );
+        let fresh = d.session_verdict.clone();
+        d.drop_stale_session(MID + 90 * MIN_MS, MID + 100 * MIN_MS);
+        assert_eq!(d.session_verdict, fresh);
+        d.drop_stale_session(MID + 30 * MIN_MS, MID + 100 * MIN_MS);
+        assert_eq!(d.session_verdict, VerdictDto::NotEnoughData);
     }
 }

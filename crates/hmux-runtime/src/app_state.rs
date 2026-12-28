@@ -302,9 +302,15 @@ impl CoreState {
         let Some(h) = self.history.get().filter(|_| self.settings().usage_meter) else {
             return UsageHistoryDto::empty(now_ms, false);
         };
-        let from = now_ms.saturating_sub(15 * 86_400_000);
+        let from = now_ms.saturating_sub(crate::usage_history::RETENTION_MS);
         match h.read(from, now_ms.saturating_add(86_400_000)) {
-            Ok((samples, first)) => build(&samples, first, day_bounds_ms, now_ms),
+            Ok((samples, first)) => {
+                let mut view = build(&samples, first, day_bounds_ms, now_ms);
+                if let Some(u) = self.usage() {
+                    view.drop_stale_session(u.observed_ms, now_ms);
+                }
+                view
+            }
             Err(e) => {
                 eventlog::log(format!("usage history read failed: {e:#}"));
                 UsageHistoryDto::empty(now_ms, false)

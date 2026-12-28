@@ -11,10 +11,10 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { HmuxApi, type UsageDto, type UsageStatusDto } from './api.service';
+import { HmuxApi, type UsageDto, type UsageHistoryDto, type UsageStatusDto } from './api.service';
 import { GaugeRingComponent } from './gauge-ring.component';
 import { UsageHistoryPeekComponent } from './usage-history-peek.component';
-import { freshnessFooter, gauges, hasUsage, isStale } from './usage';
+import { type Forecast, forecast, freshnessFooter, type Gauge, gauges, hasUsage, isStale, WEEK_WINDOW_MS } from './usage';
 
 /** How often the reset countdowns refresh while nothing else changes. */
 const TICK_MS = 30_000;
@@ -24,7 +24,8 @@ const LEAVE_MS = 160;
 /**
  * Title-bar Claude plan usage: a ring + percent per window (session, week)
  * in a pill styled like the ⌘K button. Hover or click opens a card with
- * bars and reset times; Esc or a click outside closes it. Hidden until any
+ * bars, where each is heading and reset times; the pill itself says when the
+ * session will run out before its reset. Esc or a click outside closes it. Hidden until any
  * usage was ever observed; dimmed when the data is over 6 h old.
  */
 @Component({
@@ -51,10 +52,14 @@ const LEAVE_MS = 160;
         (click)="toggle()"
       >
         @for (g of gauges(); track g.key; let last = $last) {
-          <span class="gauge" [class.top]="g.key === topKey()" [attr.data-level]="g.level" [attr.data-key]="g.key">
+          <span class="gauge" [class.top]="g.key === topKey()" [class.runs-out]="g.key === 'session' && sessionOut()" [attr.data-level]="g.level" [attr.data-key]="g.key">
             <hmx-gauge-ring [pct]="g.pct" />
             <span class="pct">{{ g.pct }}%</span>
-            <span class="label">{{ g.label }}</span>
+            @if (g.key === 'session' && sessionOut(); as at) {
+              <span class="out" [attr.data-early]="forecasts().session?.level">out {{ at }}</span>
+            } @else {
+              <span class="label">{{ g.label }}</span>
+            }
           </span>
           @if (!last) {
             <span class="sep" aria-hidden="true"></span>
@@ -64,6 +69,7 @@ const LEAVE_MS = 160;
       @if (open()) {
         <div class="hmx-pop card" role="dialog" aria-label="Claude plan usage">
           @for (g of gauges(); track g.key) {
+            @let fc = forecasts()[g.key];
             <div
               class="row"
               [class.hoverable]="g.key === 'week'"
@@ -83,7 +89,15 @@ const LEAVE_MS = 160;
                 <span class="title">{{ g.title }}</span>
                 <span class="row-pct">{{ g.pct }}%</span>
               </div>
-              <div class="bar" aria-hidden="true"><div class="bar-fill" [style.width.%]="g.pct"></div></div>
+              <div class="bar" aria-hidden="true">
+                @if (fc && fc.pct > g.pct) {
+                  <div class="bar-ahead" [class.warn]="fc.level === 'warn'" [class.crit]="fc.level === 'crit'" [style.width.%]="fc.pct"></div>
+                }
+                <div class="bar-fill" [style.width.%]="g.pct"></div>
+              </div>
+              @if (fc) {
+                <div class="forecast hmx-pop-muted" [class.warn]="fc.level === 'warn'" [class.crit]="fc.level === 'crit'">{{ fc.text }}</div>
+              }
               @if (g.resets) {
                 <div class="resets hmx-pop-muted">{{ g.resets }}</div>
               }
@@ -126,6 +140,10 @@ const LEAVE_MS = 160;
     .pct { color: var(--text); font-variant-numeric: tabular-nums; }
     .gauge[data-level='warn'] .pct, .gauge[data-level='crit'] .pct { color: var(--lvl); }
     .label { color: var(--text-3); }
+    .out { color: var(--text-2); font-variant-numeric: tabular-nums; }
+    .out[data-early='warn'] { color: var(--st-needs-you); }
+    .out[data-early='crit'] { color: var(--danger); }
+    .runs-out hmx-gauge-ring { --lvl: var(--danger); }
     .sep { flex: none; width: 1px; height: 14px; background: var(--border); }
     /* Narrow title bar (container on .chrome): drop the words, then show only the higher gauge. */
     @container chrome (max-width: 1280px) {
@@ -147,9 +165,18 @@ const LEAVE_MS = 160;
     .title { color: var(--text); font-weight: 500; }
     .row-pct { color: var(--text-2); font-variant-numeric: tabular-nums; }
     .row[data-level='warn'] .row-pct, .row[data-level='crit'] .row-pct { color: var(--lvl); }
-    .bar { height: 4px; border-radius: 2px; background: var(--divider); overflow: hidden; }
-    .bar-fill { height: 100%; border-radius: 2px; background: var(--lvl); min-width: 0; }
+    .bar { position: relative; height: 4px; border-radius: 2px; background: var(--divider); overflow: hidden; }
+    .bar-fill { position: relative; height: 100%; border-radius: 2px; background: var(--lvl); min-width: 0; }
     .row[data-level='ok'] .bar-fill { background: var(--text-2); }
+    /* Where it is heading: the same bar, faded, on ahead of the fill. */
+    .bar-ahead { position: absolute; inset: 0 auto 0 0; border-radius: 2px; background: var(--lvl); opacity: 0.38; }
+    .row[data-level='ok'] .bar-ahead { background: var(--text-2); }
+    .row .bar-ahead.warn { background: var(--st-needs-you); }
+    .row .bar-ahead.crit { background: var(--danger); }
+    .forecast { color: var(--text-2); font-variant-numeric: tabular-nums; }
+    .forecast.warn { color: var(--st-needs-you); }
+    .forecast.crit { color: var(--danger); }
+    .forecast + .resets { margin-top: -5px; }
     .resets { font-variant-numeric: tabular-nums; }
     .footer { margin-top: -2px; padding-top: 10px; border-top: 1px solid var(--hairline); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .fresh { min-width: 0; overflow-wrap: anywhere; }
@@ -195,12 +222,27 @@ export class UsageMeterComponent implements OnDestroy {
       const open = this.open();
       untracked(() => void this.api?.setUsageCardOpen(open)?.catch(() => {}));
     });
+    // Each new reading moves the forecast; so may a while without one, so look again on opening.
+    effect(() => {
+      this.usage();
+      this.open();
+      untracked(() => this.loadForecast());
+    });
   }
   private readonly t = computed(() => this.now() ?? this.clock());
   readonly visible = computed(() => hasUsage(this.usage()));
   readonly gauges = computed(() => gauges(this.usage(), this.t()));
-  /** The fuller gauge: the one kept when the title bar is narrow. */
+  private readonly verdicts = signal<UsageHistoryDto | null>(null);
+  readonly forecasts = computed<Record<Gauge['key'], Forecast | null>>(() => {
+    const d = this.stale() ? null : this.verdicts();
+    const used = (key: Gauge['key']) => this.gauges().find((g) => g.key === key)?.pct;
+    return { session: forecast(d?.sessionVerdict, this.t(), used('session')), week: forecast(d?.verdict, this.t(), used('week'), WEEK_WINDOW_MS) };
+  });
+  /** When the session runs out, if that is before its reset. */
+  readonly sessionOut = computed(() => this.forecasts().session?.out ?? null);
+  /** The one kept when the title bar is narrow: a session about to run out, else the fuller gauge. */
   readonly topKey = computed(() => {
+    if (this.sessionOut()) return 'session';
     const gs = this.gauges();
     return gs.length ? gs.reduce((m, g) => (g.pct > m.pct ? g : m)).key : null;
   });
@@ -213,10 +255,20 @@ export class UsageMeterComponent implements OnDestroy {
     return u ? freshnessFooter(u, this.status(), this.t()) : null;
   });
   readonly ariaLabel = computed(() => {
-    const parts = this.gauges().map((g) => g.aria);
+    const parts = this.gauges().map((g) => [g.aria, this.forecasts()[g.key]?.text].filter(Boolean).join(', '));
     const f = this.footer();
     return `Claude plan usage. ${parts.join('. ')}${f ? `. ${f}` : ''}`;
   });
+
+  private loads = 0;
+  private loadForecast(): void {
+    const n = ++this.loads;
+    // Only the verdicts are read: no day bounds.
+    this.api?.getUsageHistory?.([])?.then(
+      (d) => n === this.loads && this.verdicts.set(d),
+      () => {},
+    );
+  }
 
   async refresh(): Promise<void> {
     if (!this.api) return;
@@ -288,6 +340,7 @@ export class UsageMeterComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     clearInterval(this.ticker);
+    this.loads++;
     this.clearLeave();
     this.clearPeek();
   }

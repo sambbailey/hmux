@@ -704,6 +704,8 @@ export interface UsageWeekDto {
 export type UsageVerdictDto =
   | { kind: 'notEnoughData' }
   | { kind: 'onPace'; projectedPct: number; resetsAtMs: number }
+  /** Early in the 5-hour window: where past windows would take it. */
+  | { kind: 'usual'; projectedPct: number; resetsAtMs: number }
   | { kind: 'hitsLimit'; atMs: number; resetsAtMs: number }
   | { kind: 'reached'; resetsAtMs: number };
 /** Usage history view model (`get_usage_history`). */
@@ -715,6 +717,8 @@ export interface UsageHistoryDto {
   thisWeek: UsageWeekDto | null;
   lastWeek: UsageWeekDto | null;
   verdict: UsageVerdictDto;
+  /** The same for the 5-hour window, at the pace of the last hour (absent from an older runtime). */
+  sessionVerdict?: UsageVerdictDto;
   fiveHourPct: number | null;
 }
 export interface HooksStatus {
