@@ -531,6 +531,24 @@ export interface UsageStatusDto {
   /** The last check failed; waiting before retrying. */
   backingOff: boolean;
 }
+/** CPU share of the whole machine (null until there are two readings) and memory. */
+export interface MachineLoadDto {
+  cpuPct: number | null;
+  memBytes: number;
+}
+/** How busy this machine is (`machine_stats`). */
+export interface MachineStatsDto {
+  cpuPct: number | null;
+  cores: number;
+  memUsedBytes: number;
+  memTotalBytes: number;
+  /** What macOS says about memory; high use alone is normal. */
+  pressure: 'normal' | 'warn' | 'critical';
+  /** Most memory first. */
+  tabs: (MachineLoadDto & { agentId: string; name: string })[];
+  hmux: MachineLoadDto;
+  other: MachineLoadDto;
+}
 /** A newer hmux ready to install (`update_available`, `update-available`). */
 export interface UpdateDto {
   version: string;
@@ -1558,6 +1576,10 @@ export class HmuxApi {
   /** Context windows (tokens) terminal Claude tabs reported, by model id: what Auto uses. */
   getContextWindows(): Promise<Record<string, number>> {
     return this.t.call<Record<string, number>>('get_context_windows');
+  }
+  /** This machine's CPU and memory; null where they cannot be read. */
+  machineStats(): Promise<MachineStatsDto | null> {
+    return this.t.call<MachineStatsDto | null>('machine_stats');
   }
   getUsageStatus(): Promise<UsageStatusDto> {
     return this.t.call<UsageStatusDto>('get_usage_status');

@@ -279,6 +279,12 @@ describe('HmuxApi', () => {
     expect(invoke.mock.calls).toEqual([['get_usage_history', { dayBoundsMs: [1, 2] }]]);
   });
 
+  it('machine stats: machine_stats', async () => {
+    invoke.mockClear();
+    await new HmuxApi().machineStats();
+    expect(invoke.mock.calls).toEqual([['machine_stats']]);
+  });
+
   it('usage poll: refresh_usage, set_usage_card_open, get_usage_status, usage-status', async () => {
     invoke.mockClear();
     listen.mockClear();

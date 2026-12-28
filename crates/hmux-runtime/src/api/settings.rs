@@ -48,6 +48,15 @@ pub fn get_agent_limits<H: Host>(host: &H, _: NoArgs) -> Result<Vec<AgentLimitsD
     Ok(host.poller().limits.current())
 }
 
+/// How busy this machine is and which tab makes it so; `null` where it
+/// cannot be read.
+pub fn machine_stats<H: Host>(
+    host: &H,
+    _: NoArgs,
+) -> Result<Option<crate::machine::MachineStatsDto>, String> {
+    Ok(crate::machine::machine_stats(host.state()))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct AgentLimitsArgs {
     pub agent: String,
