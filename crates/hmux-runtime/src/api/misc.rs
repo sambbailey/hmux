@@ -166,10 +166,7 @@ pub fn agent_activity<H: Host>(
 }
 
 /// What every chat tab did last, for a screen that shows them all.
-pub fn last_actions<H: Host>(
-    host: &H,
-    _: NoArgs,
-) -> Result<Vec<crate::heat::LastAction>, String> {
+pub fn last_actions<H: Host>(host: &H, _: NoArgs) -> Result<Vec<crate::heat::LastAction>, String> {
     let state = host.state();
     Ok(crate::heat::last_actions(state, state.acp.get()))
 }

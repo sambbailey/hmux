@@ -11,6 +11,7 @@ function actions() {
     pickWorkspace: vi.fn<PaletteActions['pickWorkspace']>(),
     newAgent: vi.fn<PaletteActions['newAgent']>(),
     addWorkspace: vi.fn<PaletteActions['addWorkspace']>(),
+    openOverview: vi.fn<PaletteActions['openOverview']>(),
     toggleBoard: vi.fn<PaletteActions['toggleBoard']>(),
     newTicket: vi.fn<PaletteActions['newTicket']>(),
     openUsageHistory: vi.fn<PaletteActions['openUsageHistory']>(),
@@ -77,7 +78,7 @@ describe('paletteEntries', () => {
 
   it('lists_the_current_projects_agents_first_then_projects_then_actions', () => {
     const ids = paletteEntries(state(), actions()).map((e) => e.id);
-    expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'side-tabs', 'settings']);
+    expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'overview', 'side-tabs', 'settings']);
   });
 
   it('active_tabs_from_every_project_come_first_most_urgent_then_newest', () => {
@@ -123,7 +124,7 @@ describe('paletteEntries', () => {
   it('picker_rows_sit_after_add_project', () => {
     const picker = { id: 'picker:model', group: 'Actions' as const, label: 'Model…', run: () => {} };
     const ids = paletteEntries(state({ pickers: [picker] }), actions()).map((e) => e.id);
-    expect(ids.slice(ids.indexOf('add'))).toEqual(['add', 'picker:model', 'edit-commands', 'add-command', 'side-tabs', 'settings']);
+    expect(ids.slice(ids.indexOf('add'))).toEqual(['add', 'picker:model', 'edit-commands', 'add-command', 'overview', 'side-tabs', 'settings']);
   });
 
   it('board_usage_history_and_git_rows_appear_only_when_available', () => {
@@ -207,5 +208,13 @@ describe('paletteEntries', () => {
     expect(rows.map((e) => e.id)).toContain('add-command');
     paletteEntries(state(), run).find((e) => e.id === 'edit-commands')!.run();
     expect(run.editCommands).toHaveBeenCalled();
+  });
+
+  it('opens Overview', () => {
+    const run = actions();
+    const e = paletteEntries({ current: proj, workspaces: [home, proj], status: () => '', pickers: [], board: false, git: false } as unknown as PaletteState, run).find((x) => x.id === 'overview')!;
+    expect(e).toMatchObject({ group: 'Actions', label: 'Open Overview', hint: '⌥⌘0' });
+    e.run();
+    expect(run.openOverview).toHaveBeenCalledOnce();
   });
 });

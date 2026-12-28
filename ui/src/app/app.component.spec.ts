@@ -1596,6 +1596,141 @@ describe('AppComponent', () => {
       expect(el(f).querySelector('hmx-usage-meter .pill')).toBeNull();
     });
 
+    describe('Overview', () => {
+      const ov = (f: any) => el(f).querySelector('main hmx-overview');
+      const toggle = () => press({ code: 'Digit0', key: '0', metaKey: true, altKey: true });
+      const esc = () => press({ key: 'Escape', code: 'Escape' });
+      beforeEach(() => localStorage.clear());
+
+      it('⌥⌘0 opens and closes it, over a title bar of its own', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        await settle(f);
+        expect(ov(f)).toBeNull();
+        toggle();
+        await settle(f);
+        expect(ov(f)).toBeTruthy();
+        expect(h.api.setOverlayOpen).toHaveBeenLastCalledWith(true);
+        expect(el(f).querySelector('.trigger .current')!.textContent).toBe('Overview');
+        for (const gone of ['.tab', '.files-btn', '.git-btn', '.board-btn', '.pane-btn', 'hmx-git-pill']) expect(el(f).querySelector(`.chrome ${gone}`)).toBeNull();
+        for (const kept of ['.palette-btn', '.settings', 'hmx-notifications', 'hmx-usage-meter']) expect(el(f).querySelector(`.chrome ${kept}`)).toBeTruthy();
+        toggle();
+        await settle(f);
+        expect(ov(f)).toBeNull();
+        expect(h.api.setOverlayOpen).toHaveBeenLastCalledWith(false);
+        expect(rows(f).length).toBe(2);
+      });
+
+      it('hides the sidebar', async () => {
+        setup(twoAgents, { getSettings: vi.fn(async () => ({ ...DEFAULT_SETTINGS, agentTabs: 'side' })) });
+        const f = await render();
+        await settle(f);
+        expect(el(f).querySelector('.agent-side')).toBeTruthy();
+        toggle();
+        await settle(f);
+        expect(el(f).querySelector('.agent-side')).toBeNull();
+      });
+
+      it('goes back to the board it was opened over', async () => {
+        setup(twoAgents);
+        const f = await render();
+        f.componentInstance.toggleBoard();
+        await settle(f);
+        toggle();
+        await settle(f);
+        esc();
+        await settle(f);
+        expect(ov(f)).toBeNull();
+        expect(board(f)).toBeTruthy();
+        esc();
+        await settle(f);
+        expect(board(f)).toBeNull();
+      });
+
+      it('opening anything else closes it', async () => {
+        setup(twoProjects);
+        const f = await render();
+        await settle(f);
+        const c = f.componentInstance as any;
+        const ways: [string, () => void][] = [
+          ['agent', () => c.focusAgent('b1')],
+          ['tab', () => c.pickAgent('a1')],
+          ['workspace', () => c.pickWorkspace('w1')],
+          ['board', () => c.toggleBoard()],
+          ['files', () => c.openFiles()],
+          ['ticket', () => c.openTicket('w1', 3)],
+          ['git', () => (c.gitRepo.set(true), c.openGit())],
+          ['git pane', () => (c.gitRepo.set(true), c.gitPaneOpen.set(false), c.toggleGitPane())],
+        ];
+        for (const [name, go] of ways) {
+          c.overview.open();
+          await settle(f);
+          expect(ov(f), name).toBeTruthy();
+          go();
+          await settle(f);
+          expect(ov(f), name).toBeNull();
+        }
+      });
+
+      it('⌘B over it shows the board, also one that lies underneath', async () => {
+        setup(twoAgents);
+        const f = await render();
+        f.componentInstance.toggleBoard();
+        await settle(f);
+        toggle();
+        await settle(f);
+        press({ code: 'KeyB', key: 'b', metaKey: true });
+        await settle(f);
+        expect(ov(f)).toBeNull();
+        expect(board(f)).toBeTruthy();
+      });
+
+      it('⌘W and ⌘R leave the tab underneath alone', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        toggle();
+        await settle(f);
+        press({ code: 'KeyW', key: 'w', metaKey: true });
+        press({ code: 'KeyR', key: 'r', metaKey: true });
+        await settle(f);
+        expect(h.api.removeAgent).not.toHaveBeenCalled();
+        expect(h.api.restartAgent).not.toHaveBeenCalled();
+      });
+
+      it('Esc belongs to ⌘K, Settings and a typed filter first', async () => {
+        setup(twoAgents);
+        const f = await render();
+        toggle();
+        await settle(f);
+        f.componentInstance.togglePalette();
+        await settle(f);
+        esc();
+        await settle(f);
+        expect(ov(f)).toBeTruthy();
+        f.componentInstance.closePalette();
+        f.componentInstance.toggleSettings();
+        await settle(f);
+        esc();
+        await settle(f);
+        expect(f.componentInstance.settingsOpen()).toBe(false);
+        expect(ov(f)).toBeTruthy();
+        const box = el(f).querySelector<HTMLInputElement>('hmx-overview input')!;
+        document.body.appendChild(f.nativeElement);
+        box.focus();
+        box.value = 'x';
+        box.dispatchEvent(new Event('input'));
+        await settle(f);
+        const key = () => box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        key();
+        await settle(f);
+        expect(box.value).toBe('');
+        expect(ov(f)).toBeTruthy();
+        key();
+        await settle(f);
+        expect(ov(f)).toBeNull();
+      });
+    });
+
     describe('usage history', () => {
       const openCard = async (f: any, h: any) => {
         h['usage']({ fiveHour: { pct: 26, resetsAt: null }, sevenDay: { pct: 71, resetsAt: null }, observedMs: Date.now() });
@@ -4600,7 +4735,7 @@ describe('AppComponent', () => {
       expect(ids).toEqual([
         // Active tabs from every project first: needs you, done, running.
         'agent:b1', 'agent:b2', 'agent:a2', 'agent:a1', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
+        'new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'overview', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);

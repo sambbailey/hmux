@@ -25,11 +25,14 @@
           (contextMenu)="openWorkspaceMenu($event)"
           (reorder)="reorderWorkspaces($event)"
           (favorite)="toggleFavorite($event)"
+          [overviewOpen]="overview.visible()"
+          (overview)="openOverview()"
         />
       }
       @if (flavorTag(); as tag) {
         <span class="hmx-tag" [attr.data-tone]="tag.tone" [title]="tag.title">{{ tag.label }}</span>
       }
+      @if (!overview.visible()) {
       <span class="divider" aria-hidden="true"></span>
       @if (!sideTabs()) {
         <ng-container *ngTemplateOutlet="stripTpl" />
@@ -37,6 +40,7 @@
         <span class="side-title" data-tauri-drag-region><hmx-agent-icon [agent]="sa" [connecting]="false" /><span class="side-title-name">{{ sa.name }}</span></span>
       } @else if (selectedSim(); as ss) {
         <span class="side-title" data-tauri-drag-region><hmx-sim-icon [tablet]="simTablet(ss)" /><span class="side-title-name">{{ ss.name }}</span></span>
+      }
       }
       <div class="spacer" data-tauri-drag-region></div>
       @if (serverPhase() === 'reconnecting') {
@@ -56,7 +60,7 @@
           {{ updating() ? 'Updating' : 'Update' }}
         </button>
       }
-      @if (workspace(); as gw) {
+      @if (!overview.visible() && workspace(); as gw) {
         @if (!trusted()) {
           <button type="button" class="hmx-pill" aria-haspopup="dialog" title="Git, the board and this workspace's Claude settings are off. Click to trust the folder" (click)="askTrust(gw.id)">Not trusted</button>
         } @else {
@@ -79,7 +83,7 @@
         <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
         <span class="mono">⌘K</span>
       </button>
-      @if (filesAvailable()) {
+      @if (filesAvailable() && !overview.visible()) {
       <button
         type="button"
         class="icon-btn files-btn"
@@ -92,7 +96,7 @@
         <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3a1 1 0 0 0-1 1Z"/></svg>
       </button>
       }
-      @if (gitAvailable()) {
+      @if (gitAvailable() && !overview.visible()) {
       <button
         type="button"
         class="icon-btn git-btn"
@@ -105,7 +109,7 @@
         <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.6-7 1.6-7 3.8"/></svg>
       </button>
       }
-      @if (boardAvailable()) {
+      @if (boardAvailable() && !overview.visible()) {
       <button
         type="button"
         class="icon-btn board-btn"
@@ -121,7 +125,7 @@
         }
       </button>
       }
-      @if (gitAvailable()) {
+      @if (gitAvailable() && !overview.visible()) {
       <button
         type="button"
         class="icon-btn pane-btn"
@@ -194,7 +198,7 @@
   }
 } @else {
   <div class="body">
-  @if (sideTabs()) {
+  @if (sideTabs() && !overview.visible()) {
     <nav class="agent-side" [class.rail]="sideRail()" aria-label="Agents and terminals" data-strip>
       <ng-container *ngTemplateOutlet="stripTpl" />
       <button type="button" class="side-collapse" [title]="sideRail() ? 'Expand sidebar (⌘\\)' : 'Collapse sidebar (⌘\\)'" [attr.aria-label]="sideRail() ? 'Expand sidebar' : 'Collapse sidebar'" [attr.aria-expanded]="!sideRail()" (click)="toggleSideRail()">
@@ -287,19 +291,19 @@
     </div>
     @if (boardOpen() && boardAvailable()) {
       @for (k of [workspace()!.id]; track k) {
-        <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [agentLimits]="agentLimits()" [attr.inert]="settingsOpen() || usageHistoryOpen() || fullViewOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (newTicket)="newTicket()" />
+        <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [agentLimits]="agentLimits()" [attr.inert]="overview.visible() || settingsOpen() || usageHistoryOpen() || fullViewOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (newTicket)="newTicket()" />
       }
     }
     @if (gitOpen() && gitAvailable() && workspace(); as gw) {
       @for (k of [gw.id]; track k) {
         @defer (on immediate) {
-          <hmx-git-view [workspaceId]="k" [refresh]="gitTick()" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeGit()" (changed)="gitTick.set(gitTick() + 1)" (openTicket)="openTicket(k, $event)" />
+          <hmx-git-view [workspaceId]="k" [refresh]="gitTick()" [attr.inert]="overview.visible() || settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeGit()" (changed)="gitTick.set(gitTick() + 1)" (openTicket)="openTicket(k, $event)" />
         }
       }
     }
     @if (filesOpen() && filesAvailable() && workspace(); as fw) {
       @defer (on immediate) {
-        <hmx-files-view [workspaceId]="fw.id" [workspaceName]="fw.name" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeFiles()" />
+        <hmx-files-view [workspaceId]="fw.id" [workspaceName]="fw.name" [attr.inert]="overview.visible() || settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeFiles()" />
       }
     }
     @if (paneDiffShown(); as dp) {
@@ -309,8 +313,11 @@
     }
     @if (ticketTabOpen() !== null && workspace(); as tw) {
       @for (k of [tw.id + ':' + ticketTabOpen()]; track k) {
-        <hmx-ticket-page [workspaceId]="tw.id" [ticketId]="ticketTabOpen()!" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (closed)="closeTicketTab(ticketTabOpen()!)" />
+        <hmx-ticket-page [workspaceId]="tw.id" [ticketId]="ticketTabOpen()!" [attr.inert]="overview.visible() || settingsOpen() || usageHistoryOpen() ? '' : null" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (closed)="closeTicketTab(ticketTabOpen()!)" />
       }
+    }
+    @if (overview.visible()) {
+      <hmx-overview [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" />
     }
     @if (trustDialog(); as tw) {
       <hmx-confirm-dialog

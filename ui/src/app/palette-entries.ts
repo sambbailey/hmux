@@ -37,6 +37,7 @@ export interface PaletteActions {
   pickWorkspace(id: string): void;
   newAgent(kind: NewAgentKind): void;
   addWorkspace(): void;
+  openOverview(): void;
   toggleBoard(): void;
   newTicket(): void;
   openUsageHistory(): void;
@@ -138,6 +139,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     // The file is opened on this machine: not for a remote project.
     ...(cur && !cur.connectionId ? [{ id: 'edit-commands', group: 'Actions' as const, label: 'Edit commands…', icon: 'terminal' as const, run: () => run.editCommands() }] : []),
     ...(cur ? [{ id: 'add-command', group: 'Actions' as const, label: 'Add command…', icon: 'plus' as const, run: () => run.addCommand() }] : []),
+    { id: 'overview', group: 'Actions', label: 'Open Overview', hint: '⌥⌘0', run: () => run.openOverview() },
     ...(s.board ? [{ id: 'board', group: 'Actions' as const, label: 'Board', hint: '⌘B', run: () => run.toggleBoard() }] : []),
     ...(s.board && cur ? [{ id: 'new:ticket', group: 'Actions' as const, label: 'New ticket', icon: 'plus' as const, run: () => run.newTicket() }] : []),
     ...(s.usageHistory ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => run.openUsageHistory() }] : []),
