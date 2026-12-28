@@ -1,5 +1,5 @@
 import { VoiceApi, VoiceService } from './voice.service';
-import { VoiceEvent } from './voice';
+import { typingDelta, VoiceEvent } from './voice';
 
 class FakeApi implements VoiceApi {
   calls: string[] = [];
@@ -20,6 +20,11 @@ class FakeApi implements VoiceApi {
   async onVoiceEvent(cb: (e: VoiceEvent) => void) {
     this.cb = cb;
     return () => (this.cb = null);
+  }
+  resync: (() => void) | null = null;
+  async onResync(cb: () => void) {
+    this.resync = cb;
+    return () => (this.resync = null);
   }
   writes: [string, string][] = [];
   async writePane(id: string, data: string) {
@@ -43,6 +48,7 @@ async function setup() {
   return { api, win, v, finals, cancels, cues };
 }
 
+const flush = () => vi.advanceTimersByTimeAsync(0);
 const text = (settled: string, volatile = ''): VoiceEvent => ({ t: 'text', settled, volatile });
 
 describe('VoiceService', () => {
@@ -119,16 +125,141 @@ describe('VoiceService', () => {
     expect(v.settled()).toBe('');
   });
 
-  it('a pane session types the final text into its own pane, once, with no newline', async () => {
+  it('a pane session types into its own pane as you speak, with no newline', async () => {
     const { api, v } = await setup();
     await v.start('t1', 'pane');
-    vi.advanceTimersByTime(1000);
     api.emit(text('ls the', 'dir'));
-    expect(api.writes).toEqual([]);
+    await flush();
+    expect(api.writes).toEqual([['t1', 'ls the dir']]);
     v.stop();
     api.emit(text('ls the dir'));
     api.emit({ t: 'ended' });
+    await flush();
     expect(api.writes).toEqual([['t1', 'ls the dir']]);
+  });
+
+  describe('live typing', () => {
+    async function pane() {
+      const r = await setup();
+      await r.v.start('t1', 'pane');
+      const say = async (settled: string, volatile = '') => {
+        r.api.emit(text(settled, volatile));
+        await flush();
+      };
+      const sent = () => r.api.writes.map((w) => w[1]);
+      return { ...r, say, sent };
+    }
+
+    it('types each update, rewriting only the revised tail', async () => {
+      const { say, sent } = await pane();
+      await say('ran', 'the');
+      await say('', 'run the');
+      expect(sent()).toEqual(['ran the', '\x7f'.repeat(6) + 'un the']);
+    });
+
+    it('an unchanged update writes nothing', async () => {
+      const { say, sent } = await pane();
+      await say('', 'hi');
+      await say('hi');
+      expect(sent()).toEqual(['hi']);
+    });
+
+    it('counts one DEL per code point', () => {
+      expect(typingDelta('a \u{1F389}', 'a ')).toBe('\x7f');
+    });
+
+    it('control characters are typed as spaces', async () => {
+      const { say, sent } = await pane();
+      await say('ls\r\nrm\x1b');
+      expect(sent()).toEqual(['ls rm ']);
+    });
+
+    it('ended applies the final text', async () => {
+      const { api, v, say, sent } = await pane();
+      await say('', 'ls');
+      v.stop();
+      await say('ls -a');
+      api.emit({ t: 'ended' });
+      await flush();
+      expect(sent()).toEqual(['ls', ' -a']);
+    });
+
+    it('an empty final keeps what was typed', async () => {
+      const { api, say, sent } = await pane();
+      await say('ls');
+      await say('');
+      api.emit(text(''));
+      api.emit({ t: 'ended' });
+      await flush();
+      expect(sent().join('')).toBe('ls');
+    });
+
+    it('cancel erases what was typed', async () => {
+      const { v, say, sent } = await pane();
+      await say('oops');
+      v.cancel();
+      await flush();
+      expect(sent()).toEqual(['oops', '\x7f'.repeat(4)]);
+    });
+
+    it('after detach nothing more is written, cancel included', async () => {
+      const { v, say, sent } = await pane();
+      await say('a');
+      v.detach();
+      await say('a b');
+      v.cancel();
+      await flush();
+      expect(sent()).toEqual(['a']);
+    });
+
+    it('a failed write detaches', async () => {
+      const { api, v, say, sent } = await pane();
+      const ok = api.writePane.bind(api);
+      api.writePane = async () => {
+        api.writePane = ok;
+        throw new Error('gone');
+      };
+      await say('a');
+      await say('a b');
+      v.cancel();
+      await flush();
+      expect(sent()).toEqual([]);
+    });
+
+    it('never sends DELs over a character made of several code points', async () => {
+      const { v, say, sent } = await pane();
+      await say('I \u2764\ufe0f it');
+      await say('I love it');
+      v.cancel();
+      await flush();
+      expect(sent()).toEqual(['I \u2764\ufe0f it']);
+    });
+
+    it('accented text is typed composed, one DEL per letter', async () => {
+      const { say, sent } = await pane();
+      await say('cafe\u0301');
+      await say('cafe');
+      expect(sent()).toEqual(['caf\u00e9', '\x7fe']);
+    });
+
+    it('a reconnect detaches: a write may have been lost', async () => {
+      const { api, say, sent } = await pane();
+      await say('a');
+      api.resync!();
+      await say('a b');
+      expect(sent()).toEqual(['a']);
+    });
+
+    it('a new session starts from nothing', async () => {
+      const { api, v, say, sent } = await pane();
+      await say('x');
+      v.detach();
+      v.stop();
+      api.emit({ t: 'ended' });
+      await v.start('t1', 'pane');
+      await say('x');
+      expect(sent()).toEqual(['x', 'x']);
+    });
   });
 
   it('empty final writes nothing', async () => {

@@ -755,7 +755,7 @@ describe('TerminalPaneComponent', () => {
       expect(api.calls).toEqual(['start', 'stop']);
     });
 
-    it('shows live text in the bar, settled and still-changing apart, and never types partials', async () => {
+    it('shows live text in the bar, settled and still-changing apart, and types partials live', async () => {
       const { f, api, el } = await rig();
       keyHandler()(alt('keydown'));
       await Promise.resolve();
@@ -763,7 +763,8 @@ describe('TerminalPaneComponent', () => {
       f.detectChanges();
       expect(el.querySelector('hmx-voice-bar .settled')!.textContent).toBe('refactor the parser');
       expect(el.querySelector('hmx-voice-bar .volatile')!.textContent!.trim()).toBe('to return');
-      expect(api.writes).toEqual([]);
+      await flush();
+      expect(api.writes).toEqual([['a1', 'refactor the parser to return']]);
     });
 
     it('final goes to owner pane after tab switch', async () => {
@@ -779,19 +780,82 @@ describe('TerminalPaneComponent', () => {
       f.destroy();
       api.emit({ t: 'ended' });
       vi.useRealTimers();
+      await flush();
       expect(api.writes).toEqual([['a1', 'ls the dir']]);
     });
 
-    it('Esc cancels: nothing is typed', async () => {
+    it('Esc cancels and erases what was typed', async () => {
       const { api } = await rig();
       keyHandler()(alt('keydown'));
       await Promise.resolve();
       api.emit({ t: 'text', settled: 'oops', volatile: '' });
       expect(keyHandler()(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))).toBe(false);
       api.emit({ t: 'ended' });
+      await flush();
       expect(api.calls).toContain('cancel');
-      expect(api.writes).toEqual([]);
+      expect(api.writes).toEqual([['a1', 'oops'], ['a1', '\x7f\x7f\x7f\x7f']]);
     });
+
+    async function recording() {
+      const r = await rig();
+      keyHandler()(alt('keydown'));
+      await Promise.resolve();
+      const say = async (volatile: string) => {
+        r.api.emit({ t: 'text', settled: '', volatile });
+        await flush();
+      };
+      const sent = () => r.api.writes.map((w) => w[1]);
+      await say('ls');
+      return { ...r, say, sent };
+    }
+
+    it('a typed key mid-dictation detaches and still reaches the terminal', async () => {
+      const { say, sent } = await recording();
+      expect(keyHandler()(new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', cancelable: true }))).toBe(true);
+      await say('ls -a');
+      expect(sent()).toEqual(['ls']);
+    });
+
+    for (const type of ['paste', 'mousedown']) {
+      it(`${type} in the pane detaches`, async () => {
+        const { el, say, sent } = await recording();
+        el.querySelector('.host')!.dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
+        await say('ls -a');
+        expect(sent()).toEqual(['ls']);
+      });
+    }
+
+    it('modifier keydowns do not detach', async () => {
+      const { say, sent } = await recording();
+      for (const key of ['Alt', 'Shift', 'Meta', 'Control']) keyHandler()(new KeyboardEvent('keydown', { key }));
+      await say('ls -a');
+      expect(sent()).toEqual(['ls', ' -a']);
+    });
+
+    it('a repeating Space after ⌥ is released is swallowed and does not detach', async () => {
+      const { say, sent } = await recording();
+      expect(keyHandler()(alt('keydown', { altKey: false, repeat: true }))).toBe(false);
+      await say('ls -a');
+      expect(sent()).toEqual(['ls', ' -a']);
+    });
+
+    it('a Space held past the end of the session types nothing until released', async () => {
+      const { api } = await recording();
+      keyHandler()(alt('keyup', { altKey: false, code: 'AltLeft', key: 'Alt' }));
+      api.emit({ t: 'ended' });
+      expect(keyHandler()(alt('keydown', { altKey: false, repeat: true }))).toBe(false);
+      keyHandler()(alt('keyup', { altKey: false }));
+      expect(keyHandler()(alt('keydown', { altKey: false }))).toBe(true);
+    });
+
+    for (const [name, key] of [['⌘1', '1'], ['⌘F', 'f'], ['⌘C', 'c']]) {
+      it(`${name} is not typing and does not detach`, async () => {
+        const { say, sent } = await recording();
+        keyHandler()(new KeyboardEvent('keydown', { key, code: key === '1' ? 'Digit1' : 'Key' + key.toUpperCase(), metaKey: true, cancelable: true }));
+        await say('ls -a');
+        expect(sent()).toEqual(['ls', ' -a']);
+      });
+    }
 
     it('no bar when nothing is recording', async () => {
       const { el } = await rig();

@@ -64,6 +64,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 import { formatElapsed, nextWorkAnchor } from './elapsed';
 import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
+import { VoiceService } from './voice.service';
 import { SettingsPanelComponent, type SettingsSection } from './settings-panel.component';
 import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
@@ -143,6 +144,7 @@ function readGitPaneOpen(): boolean {
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(HmuxApi);
+  private readonly voice = inject(VoiceService);
   private readonly pickerShortcuts = inject(PickerShortcuts);
   private readonly remotes = inject(RemotesService);
   /** Remotes as the project menu shows them. */
@@ -1747,6 +1749,8 @@ export class AppComponent implements OnInit, OnDestroy {
   private onFileDrop(e: FileDropEvent): void {
     const a = this.selectedAgent();
     if (this.boardOpen() || this.settingsOpen() || e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
+    // Dictation must not go on to erase what is about to be typed.
+    if (this.voice.ownerId() === a.id) this.voice.detach();
     void this.api.writePane(a.id, shellPaths(e.paths)).catch((err: unknown) => this.error.set(`Could not drop files: ${errText(err)}`));
   }
 

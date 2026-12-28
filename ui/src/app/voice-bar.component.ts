@@ -4,7 +4,7 @@ import { voiceBars, voiceClock } from './voice';
 
 /**
  * The live-text bar over the bottom of a terminal pane while you dictate into
- * it. Nothing reaches the terminal until you let go: a pty can't un-type.
+ * it.
  */
 @Component({
   selector: 'hmx-voice-bar',

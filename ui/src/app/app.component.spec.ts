@@ -12,6 +12,7 @@ import { AgentCellComponent } from './agent-cell.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
+import { VoiceService } from './voice.service';
 import { TabDrag } from './tab-drag';
 import { MODELS, ModelChoice } from './model';
 import { BoardComponent } from './board/board.component';
@@ -2555,6 +2556,18 @@ describe('AppComponent', () => {
     h['drop']({ type: 'drop', paths: ['/x/My File.png'] });
     await settle(f);
     expect(h.api.writePane).toHaveBeenCalledWith(f.componentInstance.selectedId(), '/x/My\\ File.png ');
+  });
+
+  it('dropping files on a tab being dictated into stops the live rewriting first', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    const voice = TestBed.inject(VoiceService);
+    const detach = vi.spyOn(voice, 'detach');
+    h['drop']({ type: 'drop', paths: ['/x/a'] });
+    expect(detach).not.toHaveBeenCalled();
+    voice.ownerId.set(f.componentInstance.selectedId());
+    h['drop']({ type: 'drop', paths: ['/x/a'] });
+    expect(detach).toHaveBeenCalled();
   });
 
   describe('account check', () => {

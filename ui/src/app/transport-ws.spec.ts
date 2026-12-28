@@ -183,6 +183,17 @@ describe('WsTransport', () => {
     ]);
   });
 
+  it('a terminal write while the link is down rejects instead of vanishing', async () => {
+    const t = make();
+    await ready(t);
+    const p = t.openPty('a1', 80, 24, () => {});
+    const open = sock().frames().find((f) => f.type === 'pty_open');
+    sock().text({ type: 'pty_opened', id: open.id, generation: 7 });
+    const h = await p;
+    sock().drop();
+    await expect(h.write('x')).rejects.toBeTruthy();
+  });
+
   it('a_daemon_that_does_not_say_is_classic', async () => {
     const t = make();
     await ready(t);
