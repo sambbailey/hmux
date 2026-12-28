@@ -16,6 +16,7 @@ pub const FLAVOR: Flavor = if cfg!(feature = "qa") {
     Flavor::Prod
 };
 
+pub mod about_you;
 pub mod acp_runtime;
 pub mod agent_model;
 pub mod api;
