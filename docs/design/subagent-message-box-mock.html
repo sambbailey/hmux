@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><title>hmux: message box while a subagent's work shows</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;600&display=swap">
+<style>
+/* Tokens from ui/src/styles.css (Dark, Light). */
+:root { --pane-bg:#0a0a0b; --pop-bg:#111113; --hairline:#1c1c20; --border:#232328; --field-border:#3a3a40; --text:#ededef; --text-2:#a1a1a8; --text-3:#7c7c85; --hover:#141417; --wash:#fff; --st-running:#ededef; --st-done:#45c46e; --primary-bg:#ededef; --primary-fg:#0a0a0b; }
+[data-theme=light] { --pane-bg:#fff; --pop-bg:#fff; --hairline:#ececef; --border:#e2e2e6; --field-border:#8e8e96; --text:#1b1b1f; --text-2:#4d4d55; --text-3:#66666e; --hover:#f2f2f4; --wash:rgba(0,0,0,.6); --st-running:#1b1b1f; --st-done:#177a40; --primary-bg:#1b1b1f; --primary-fg:#fff; }
+* { box-sizing:border-box; }
+body { margin:0 auto; padding:28px 32px 40px; width:1240px; background:var(--pane-bg); color:var(--text); font:13px/1.45 Geist,sans-serif; }
+header { display:flex; align-items:center; margin-bottom:20px; } h1 { font-size:15px; font-weight:600; margin:0; }
+button { font:12px Geist,sans-serif; color:var(--text-2); background:transparent; border:1px solid var(--border); border-radius:8px; height:28px; padding:0 10px; }
+button:hover { background:var(--hover); color:var(--text); }
+header button { margin-left:auto; }
+section { margin-bottom:32px; } section > p { margin:0 0 12px; color:var(--text-2); font-size:12px; } p b { color:var(--text); font-weight:600; margin-right:6px; }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+.cap { margin-bottom:8px; color:var(--text-3); font-size:11.5px; }
+.pane { display:flex; flex-direction:column; height:350px; padding:0 20px 4px 24px; border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+.who { padding:8px 0; text-align:center; color:var(--text-3); font-size:11.5px; }
+.work { flex:1; min-height:0; overflow:hidden; font:12.5px/1.55 "Geist Mono",monospace; }
+.prompt { background:color-mix(in srgb,var(--wash) 5%,transparent); border-radius:6px; padding:8px 12px; margin-bottom:10px; }
+.say { padding:3px 12px; } .res { padding:0 12px 0 28px; color:var(--text-3); }
+.box { display:flex; gap:8px; min-height:84px; padding:8px 8px 8px 14px; background:var(--pop-bg); border:1px solid var(--field-border); border-radius:8px; }
+.ph { flex:1; padding-top:3px; color:var(--text-3); }
+.send { align-self:flex-end; display:grid; place-items:center; width:26px; height:26px; border-radius:5px; background:var(--primary-bg); color:var(--primary-fg); opacity:.25; }
+.view { display:flex; align-items:center; gap:8px; min-height:44px; padding:0 8px 0 14px; border:1px solid var(--border); border-radius:8px; color:var(--text-2); font-size:12px; }
+.view .n { color:var(--text); font-weight:600; } .view .ro { color:var(--text-3); margin-right:auto; }
+.dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--st-running); animation:pulse 1.8s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity:.35; } } @media (prefers-reduced-motion:reduce) { .dot { animation:none; } }
+.foot { display:flex; align-items:center; gap:14px; min-height:30px; color:var(--text-3); font:11.5px "Geist Mono",monospace; }
+.foot span { display:flex; align-items:center; gap:6px; } .foot .on { color:var(--text); } .ok { color:var(--st-done); }
+</style></head><body>
+<header><h1>Message box while a subagent's work shows</h1><button type="button" onclick="const r=document.documentElement;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark'">Dark / Light</button></header>
+<main></main>
+<script>
+const work = `<div class="who">message-test</div><div class="work"><div class="prompt">Run sleep 20 six times, one short line between each.</div><div class="say">tick 1</div><div class="say">● <b>Bash</b>(sleep 20)</div><div class="res">⎿ (No output)</div><div class="say">tick 2</div></div>`;
+const foot = `<div class="foot"><span>Working 0:42</span><span class="on"><i class="dot"></i>message-test</span><span><b class="ok">✓</b>docs-check</span></div>`;
+const box = (t) => `<div class="box"><span class="ph">${t}</span><span class="send"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>`;
+const bar = `<div class="view"><i class="dot"></i><span class="n">message-test</span><span class="ro">Read-only</span><button type="button">Stop</button><button type="button">Back to chat</button></div>`;
+const pane = (cap, b) => `<div><div class="cap">${cap}</div><div class="pane">${work}${b}${foot}</div></div>`;
+const opt = (t, d, h, c) => `<section><p><b>${t}</b>${d}</p><div class="pair">${pane('Hover', h)}${pane('Clicked (stays open)', c)}</div></section>`;
+document.querySelector('main').innerHTML =
+  opt('Now', 'The box looks like the subagent\'s, but sends to the lead.', box('Message Claude…'), box('Message Claude…')) +
+  opt('A · Box goes on click', 'Hover names the lead, so nothing jumps. A click swaps the box for a read-only line; a draft comes back with the chat.', box('Message lead…'), bar) +
+  opt('B · Placeholder only', 'The box always stays and names the lead. Smallest change; a typed draft hides the hint.', box('Message lead…'), box('Message lead…'));
+</script></body></html>

@@ -1308,6 +1308,19 @@ hmx-chat-pane button.secondary:active { background: var(--selected); }
 hmx-chat-pane button.secondary.reject { color: var(--text-2); }
 hmx-chat-pane button:is(.primary, .secondary):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
+/* A subagent's work kept on screen: this line stands in for the message box, which goes to the lead. */
+.hmx-viewing { display: flex; align-items: center; gap: 8px; min-height: 44px; box-sizing: border-box; padding: 0 8px 0 14px; border: 1px solid var(--border); border-radius: 8px; font-size: calc(12px * var(--text-scale, 1)); }
+.hmx-viewing .v-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
+.hmx-viewing .v-dot[data-state='working'] { animation: hmx-viewing-pulse 1.8s ease-in-out infinite; }
+.hmx-viewing .v-dot[data-state='needs_you'] { background: var(--st-needs-you); }
+.hmx-viewing .v-dot[data-state='done'] { background: var(--st-done); }
+.hmx-viewing .v-dot[data-state='failed'] { background: var(--st-stopped); }
+.hmx-viewing .v-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--text); }
+.hmx-viewing .v-note { flex: none; margin-right: auto; color: var(--text-3); }
+.hmx-viewing button { flex: none; }
+@keyframes hmx-viewing-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .hmx-viewing .v-dot { animation: none !important; } }
+
 /* In a narrow pane the subagents' names go before the key hint. */
 @container (max-width: 520px) { hmx-chat-pane hmx-subagent-names + .f-hint { display: none; } }
 
