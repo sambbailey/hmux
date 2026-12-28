@@ -13,7 +13,7 @@ use crate::hooks_runtime::AppSink;
 use crate::host::Host;
 
 mod acp;
-mod files;
+pub(crate) mod files;
 mod git;
 mod misc;
 mod project_commands;
@@ -117,6 +117,7 @@ rpc_commands! {
     remove_workspace(WorkspaceIdArgs) => remove_workspace;
     workspace_path(WorkspaceIdArgs) => workspace_path;
     commands_file(WorkspaceIdArgs) => commands_file;
+    home_commands_file(WorkspaceIdArgs) => home_commands_file;
     create_agent(CreateAgentArgs) => create_agent;
     set_focused_agent(FocusedAgentArgs) => set_focused_agent;
     set_overlay_open(OverlayArgs) => set_overlay_open;

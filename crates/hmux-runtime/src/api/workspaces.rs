@@ -130,10 +130,21 @@ pub fn workspace_path<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<PathBuf, 
 }
 
 /// The project's `.hmux/commands.json`, written with an example when it is
-/// missing, for the app to open.
+/// missing, for the Files view. Refused when a link leads it out of the project.
 pub fn commands_file<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<PathBuf, String> {
     let root = folder(host, &a.workspace_id)?;
     crate::project_commands::ensure_file(&root).map_err(|e| e.to_string())
+}
+
+/// The same file for the app to open in the default editor: the home folder's
+/// only, which is the owner's own, so their links are followed.
+pub fn home_commands_file<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<PathBuf, String> {
+    let root = folder(host, &a.workspace_id)?;
+    let home = lock(&host.state().store).home_id();
+    if home.is_none_or(|h| h.0 != a.workspace_id) {
+        return Err("not the home workspace".into());
+    }
+    crate::project_commands::write_if_missing(&root).map_err(|e| e.to_string())
 }
 
 /// Stop and kill all the workspace's agents, then delete it (files on disk

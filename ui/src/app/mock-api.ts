@@ -1616,6 +1616,10 @@ export class MockHmuxApi implements Api {
     if (taken) throw `a command named ${name.trim()} already exists`;
   }
   async editCommandsFile(): Promise<void> {}
+  async commandsFile(): Promise<string> {
+    if (!this.mockFiles.has('.hmux/commands.json')) this.mockFiles.set('.hmux/commands.json', { text: '[]\n', v: 1 });
+    return '/mock/.hmux/commands.json';
+  }
   async restartAgent(agentId: string): Promise<void> {
     this.setStatus(agentId, 'idle', false);
   }

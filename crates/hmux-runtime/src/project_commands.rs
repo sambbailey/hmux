@@ -319,9 +319,15 @@ pub fn add(
     hmux_core::atomic::write(&path, text)
 }
 
+/// [`write_if_missing`], refused when a link leads the file out of the project.
+pub fn ensure_file(project: &Path) -> anyhow::Result<PathBuf> {
+    crate::api::files::resolve(project, HMUX_FILE).map_err(anyhow::Error::msg)?;
+    write_if_missing(project)
+}
+
 /// `<project>/.hmux/commands.json`, with a one-entry example written first
 /// only if the file is missing.
-pub fn ensure_file(project: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn write_if_missing(project: &Path) -> anyhow::Result<PathBuf> {
     let path = file_path(project);
     if !path.exists() {
         if let Some(dir) = path.parent() {

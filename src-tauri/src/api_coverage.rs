@@ -48,7 +48,7 @@ mod tests {
     /// Methods the app calls itself, for a path to open; the UI never does.
     const APP_USED: &[&str] = &[
         "workspace_path",
-        "commands_file",
+        "home_commands_file",
         "ticket_file_path",
         "ticket_mock_path",
     ];

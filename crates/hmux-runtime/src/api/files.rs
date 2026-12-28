@@ -14,7 +14,7 @@ use crate::host::Host;
 pub const MAX_TEXT: u64 = 10 * 1024 * 1024;
 
 /// `rel` resolved under `root`, refused when it would land outside it.
-fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let p = Path::new(rel);
     let plain = p
         .components()

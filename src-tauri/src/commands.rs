@@ -751,14 +751,14 @@ pub async fn reveal_workspace(app: AppHandle, workspace_id: String) -> CmdResult
     .await
 }
 
-/// Open the project's `.hmux/commands.json` (created with an example when
-/// missing) in the default editor.
+/// Open the home folder's `.hmux/commands.json` (created with an example when
+/// missing) in the default editor. Other projects use the Files view.
 #[tauri::command]
 pub async fn edit_commands_file(app: AppHandle, workspace_id: String) -> CmdResult<()> {
     off_main(move || {
         use tauri_plugin_opener::OpenerExt;
         let args = json!({ "workspaceId": workspace_id });
-        let path = path_from_runtime(&app, "commands_file", args)?;
+        let path = path_from_runtime(&app, "home_commands_file", args)?;
         eventlog::log(format!("edit commands {workspace_id} {}", path.display()));
         app.opener()
             .open_path(path.to_string_lossy(), None::<&str>)
@@ -957,6 +957,12 @@ pub fn run_command(
     name: String,
 ) -> CmdResult<api::RunCommandDto> {
     api::run_command(&TauriHost(app), api::RunCommandArgs { workspace_id, name })
+}
+
+/// The project's `.hmux/commands.json`, created when missing, for the Files view.
+#[tauri::command]
+pub fn commands_file(app: AppHandle, workspace_id: String) -> CmdResult<std::path::PathBuf> {
+    api::commands_file(&TauriHost(app), api::WorkspaceIdArgs { workspace_id })
 }
 
 /// Append a command to the project's `.hmux/commands.json`.

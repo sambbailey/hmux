@@ -560,6 +560,7 @@ pub fn run() {
             commands::run_command,
             commands::add_command,
             commands::edit_commands_file,
+            commands::commands_file,
             commands::app_version,
             commands::server_connection,
             commands::app_flavor,

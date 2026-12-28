@@ -1125,7 +1125,11 @@ export class HmuxApi {
   addCommand(workspaceId: string, name: string, command: string, cwd?: string, env: [string, string][] = []): Promise<void> {
     return this.t.call('add_command', { workspaceId, name, command, cwd, env });
   }
-  /** Opens the project's `.hmux/commands.json` (created with an example when missing) in the default editor. */
+  /** The project's `.hmux/commands.json`, created with an example when missing. */
+  commandsFile(workspaceId: string): Promise<string> {
+    return this.t.call('commands_file', { workspaceId });
+  }
+  /** Home only: opens its `.hmux/commands.json` in the default editor. */
   editCommandsFile(workspaceId: string): Promise<void> {
     return invoke('edit_commands_file', { workspaceId });
   }

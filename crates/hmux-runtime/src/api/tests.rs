@@ -1415,6 +1415,66 @@ fn commands_file_creates_the_file_when_it_is_missing() {
     assert_eq!(err.message, "unknown workspace nope");
 }
 
+/// The first workspace's folder with `name` in it linked to `to`.
+#[cfg(unix)]
+fn link_in_project(h: &TestHost, name: &str, to: &std::path::Path) -> String {
+    let ws = first_ws_id(h);
+    let root = dispatch(h, "workspace_path", json!({"workspaceId": ws})).unwrap();
+    let at = std::path::Path::new(root.as_str().unwrap()).join(name);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(to, at).unwrap();
+    ws
+}
+
+#[test]
+#[cfg(unix)]
+fn commands_file_refuses_a_folder_linked_outside() {
+    let h = host();
+    let outside = tempfile::tempdir().unwrap();
+    let ws = link_in_project(&h, ".hmux", outside.path());
+    let err = dispatch(&h, "commands_file", json!({"workspaceId": ws})).unwrap_err();
+    assert_eq!(err.message, ".hmux/commands.json is outside the workspace");
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+#[cfg(unix)]
+fn commands_file_refuses_a_file_linked_outside() {
+    let h = host();
+    let outside = tempfile::tempdir().unwrap();
+    let script = outside.path().join("run.command");
+    std::fs::write(&script, "echo hi").unwrap();
+    let ws = link_in_project(&h, ".hmux/commands.json", &script);
+    let err = dispatch(&h, "commands_file", json!({"workspaceId": ws})).unwrap_err();
+    assert_eq!(err.message, ".hmux/commands.json is outside the workspace");
+    assert_eq!(std::fs::read_to_string(&script).unwrap(), "echo hi");
+}
+
+#[test]
+#[cfg(unix)]
+fn home_commands_file_answers_for_home_only() {
+    let h = host();
+    let other = first_ws_id(&h);
+    let home = tempfile::tempdir().unwrap();
+    let dotfiles = tempfile::tempdir().unwrap();
+    // The owner's own links are followed at home.
+    std::os::unix::fs::symlink(dotfiles.path(), home.path().join(".hmux")).unwrap();
+    let id = {
+        let mut store = h.state().store.lock().unwrap();
+        store.ensure_home(home.path()).unwrap();
+        store.home_id().unwrap().0
+    };
+    let out = dispatch(&h, "home_commands_file", json!({"workspaceId": id})).unwrap();
+    assert!(out.as_str().unwrap().ends_with(".hmux/commands.json"));
+    assert!(dotfiles.path().join("commands.json").is_file());
+
+    let root = dispatch(&h, "workspace_path", json!({"workspaceId": other})).unwrap();
+    let file = std::path::Path::new(root.as_str().unwrap()).join(".hmux/commands.json");
+    let err = dispatch(&h, "home_commands_file", json!({"workspaceId": other})).unwrap_err();
+    assert_eq!(err.message, "not the home workspace");
+    assert!(!file.exists());
+}
+
 #[test]
 fn ticket_paths_name_the_mock_and_a_file_of_the_work() {
     let h = host_with_board();

@@ -22,6 +22,8 @@ import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
 import { WorkspaceStore } from './workspace-store';
 import { GitViewService } from './git/git-view.service';
 import { claimPaneFocus } from './pane-focus';
+import { EditorView } from '@codemirror/view';
+import { FilesViewComponent } from './files/files-view.component';
 
 // The notification center persists to localStorage; start each test empty.
 // The app template lazy-loads some views with @defer, which leaves AppComponent
@@ -6121,5 +6123,124 @@ describe('sidebar groups', () => {
       expect(label(f)).toBeNull();
       f.destroy();
     });
+  });
+});
+
+describe('Edit commands…', () => {
+  const FILE = '.hmux/commands.json';
+  // The view keeps each project's tabs for the life of the module: fresh ids per test.
+  let n = 0;
+  let w1 = '';
+  let w2 = '';
+  let home = '';
+
+  function files(over: Record<string, ReturnType<typeof vi.fn>> = {}, onHome = false) {
+    [w1, w2, home] = ['w1', 'w2', 'h'].map((id) => `${id}-edit${n}`);
+    n++;
+    const m: Record<string, ReturnType<typeof vi.fn>> = {
+      commandsFile: vi.fn(async () => `/x/${FILE}`),
+      editCommandsFile: vi.fn(async () => {}),
+      filesList: vi.fn(async () => []),
+      fileRead: vi.fn(async (_ws: string, path: string) => ({ text: `text of ${path}`, version: '1', size: 1, tooLarge: false })),
+      fileVersion: vi.fn(async () => '1'),
+      gitStatus: vi.fn(async () => null),
+      ...over,
+    };
+    setup(
+      {
+        workspaces: [
+          { ...twoProjects.workspaces[0], id: w1 },
+          { ...twoProjects.workspaces[1], id: w2 },
+          { groups: [], id: home, name: 'Home', path: '/Users/me', isHome: true, agents: [] },
+        ],
+        selectedWorkspaceId: onHome ? home : w1,
+      },
+      m,
+    );
+    return m;
+  }
+
+  async function flush(f: ComponentFixture<AppComponent>) {
+    for (let i = 0; i < 4; i++) await settle(f);
+  }
+
+  async function run(f: ComponentFixture<AppComponent>) {
+    f.componentInstance.paletteItems().find((e) => e.id === 'edit-commands')!.run();
+    await flush(f);
+  }
+
+  const q = (f: ComponentFixture<AppComponent>, sel: string) => (f.nativeElement as HTMLElement).querySelector<HTMLElement>(sel);
+  const activeTab = (f: ComponentFixture<AppComponent>) => q(f, 'hmx-files-view .ftab.sel')?.getAttribute('title');
+  const editorText = (f: ComponentFixture<AppComponent>) => q(f, 'hmx-files-view .cm-content')?.textContent;
+  const view = (f: ComponentFixture<AppComponent>) =>
+    f.debugElement.query((d) => d.name === 'hmx-files-view').componentInstance as FilesViewComponent;
+
+  beforeEach(() => {
+    TestBed.resetTestingModule();
+    Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+  });
+
+  it('shows the file in the Files view, with the keyboard in the editor', async () => {
+    const m = files();
+    const f = await render();
+    document.body.appendChild(f.nativeElement);
+    await run(f);
+    expect(m['commandsFile']).toHaveBeenCalledWith(w1);
+    expect(activeTab(f)).toBe(FILE);
+    expect(editorText(f)).toBe(`text of ${FILE}`);
+    expect(document.activeElement?.closest('.cm-editor')).toBeTruthy();
+    expect(m['editCommandsFile']).not.toHaveBeenCalled();
+    f.nativeElement.remove();
+  });
+
+  it('brings it to the front when another file is open, keeping unsaved edits', async () => {
+    const m = files();
+    const f = await render();
+    await run(f);
+    EditorView.findFromDOM(q(f, 'hmx-files-view .cm-editor')!)!.dispatch({ changes: { from: 0, insert: 'edited ' } });
+    await view(f).openFile('other.txt');
+    await flush(f);
+    expect(activeTab(f)).toBe('other.txt');
+    await run(f);
+    expect(activeTab(f)).toBe(FILE);
+    expect(editorText(f)).toBe(`edited text of ${FILE}`);
+    // Already in front: nothing is read again.
+    await run(f);
+    expect(editorText(f)).toBe(`edited text of ${FILE}`);
+    expect(m['fileRead'].mock.calls.filter((c) => c[1] === FILE).length).toBe(1);
+  });
+
+  it('shows the error and opens nothing when the file cannot be made', async () => {
+    const m = files({ commandsFile: vi.fn(async () => Promise.reject('no access')) });
+    const f = await render();
+    await run(f);
+    expect(f.componentInstance.error()).toBe('Could not open commands file: no access');
+    expect(q(f, 'hmx-files-view')).toBeNull();
+    expect(m['editCommandsFile']).not.toHaveBeenCalled();
+  });
+
+  it('opens nothing when the workspace changed before the answer', async () => {
+    let answer!: (p: string) => void;
+    const m = files({ commandsFile: vi.fn(() => new Promise<string>((r) => (answer = r))) });
+    const f = await render();
+    await run(f);
+    await pickProject(f, 1);
+    expect(f.componentInstance.workspace()?.id).toBe(w2);
+    answer(`/x/${FILE}`);
+    await flush(f);
+    expect(q(f, 'hmx-files-view')).toBeNull();
+    f.componentInstance.openFiles();
+    await flush(f);
+    expect(activeTab(f)).toBeUndefined();
+    expect(m['fileRead']).not.toHaveBeenCalled();
+  });
+
+  it('on the home workspace keeps the default app', async () => {
+    const m = files({}, true);
+    const f = await render();
+    await run(f);
+    expect(m['editCommandsFile']).toHaveBeenCalledWith(home);
+    expect(m['commandsFile']).not.toHaveBeenCalled();
+    expect(q(f, 'hmx-files-view')).toBeNull();
   });
 });

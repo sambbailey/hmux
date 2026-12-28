@@ -942,12 +942,18 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** ⌘K Edit commands…: open the project's `.hmux/commands.json` in the default editor. */
+  /** ⌘K Edit commands…: the project's `.hmux/commands.json` in the Files view (home: the default editor). */
   async editCommands(): Promise<void> {
     const ws = this.workspace();
     if (!ws) return;
     try {
-      await this.api.editCommandsFile(ws.id);
+      // No Files view on home.
+      if (ws.isHome) return await this.api.editCommandsFile(ws.id);
+      await this.api.commandsFile(ws.id);
+      if (this.workspace()?.id !== ws.id) return;
+      if (!this.filesAvailable()) throw 'the Files view is not available here';
+      this.openFiles();
+      this.filesView.ask(ws.id, '.hmux/commands.json');
     } catch (e) {
       this.error.set(`Could not open commands file: ${errText(e)}`);
     }
