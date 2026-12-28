@@ -163,6 +163,7 @@ function setup(
     updatedTo: vi.fn(async (): Promise<string | null> => null),
     acpSubagents: vi.fn(async (_id: string): Promise<unknown[]> => []),
     listSimulators: vi.fn(async () => ({ available: false, reason: null, devices: [] as unknown[] })),
+    openSim: vi.fn(() => ({ input: () => {}, size: () => {}, close: () => {} })),
     closeSimulator: vi.fn(async () => {}),
     shutdownSimulator: vi.fn(async () => {}),
     ...over,

@@ -56,7 +56,7 @@ interface Drag {
               }
             </hmx-agent-cell>
           } @else if (simById().get(node.agentId); as s) {
-            <hmx-sim-pane [attr.data-cell]="s.id" [tab]="s" [focused]="s.id === focusedId()" (focusCell)="focusCell.emit(s.id)" />
+            <hmx-sim-pane [attr.data-cell]="s.id" [tab]="s" [focused]="s.id === focusedId()" [covered]="covered()" (focusCell)="focusCell.emit(s.id)" />
           }
         } @else {
           <div class="split" [attr.data-dir]="node.dir">
@@ -120,6 +120,8 @@ export class GroupViewComponent implements OnDestroy {
   readonly shownChild = input<{ leadId: string; agent: AgentDto } | null>(null);
   readonly agents = input.required<AgentDto[]>();
   readonly sims = input<SimTabDto[]>([]);
+  /** Another screen lies over the panes. */
+  readonly covered = input(false);
   readonly paneKey = input.required<(id: string) => string>();
 
   /** Per-cell lookups the host app owns (all keyed by the cell's agent). */
@@ -145,10 +147,11 @@ export class GroupViewComponent implements OnDestroy {
   protected readonly drag = signal<Drag | null>(null);
   private stopDrag?: () => void;
   private readonly cells = viewChildren(AgentCellComponent);
+  private readonly simPanes = viewChildren(SimPaneComponent);
 
   /** Hand the keyboard to the focused cell's terminal (after a modal closes). */
   focus(): void {
-    this.focusedCell()?.focus?.();
+    (this.focusedCell() ?? this.simPanes().find((p) => p.focused()))?.focus?.();
   }
 
   /** ⌘F in the focused cell. */

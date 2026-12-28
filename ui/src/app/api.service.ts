@@ -5,7 +5,8 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { FileDropEvent } from './drop';
 import type { ResolvedTheme, ThemeId } from './theme';
 import { ask, open } from '@tauri-apps/plugin-dialog';
-import { Attached, PtyHandle, Transport } from './transport';
+import { Attached, PtyHandle, Transport, SimHandle } from './transport';
+import { SimMsg } from './sim/sim-wire';
 import { TauriTransport } from './transport-tauri';
 
 /**
@@ -1159,6 +1160,10 @@ export class HmuxApi {
   /** The picture's path on this Mac. */
   simulatorScreenshot(udid: string): Promise<string> {
     return this.t.call('simulator_screenshot', { udid });
+  }
+  /** Its pictures (see `Transport.openSim`). */
+  openSim(udid: string, maxHeight: number, onMsg: (m: SimMsg) => void): SimHandle {
+    return this.t.openSim(udid, maxHeight, onMsg);
   }
   setSimulatorChoice(workspaceId: string, choice: SimChoice): Promise<void> {
     return this.t.call('set_simulator_choice', { workspaceId, choice });

@@ -224,6 +224,7 @@
             [shownChild]="shownChild()"
             [agents]="workspace()!.agents"
             [sims]="simTabs()"
+            [covered]="simCovered()"
             [paneKey]="paneKeyFn"
             [leadName]="leadNameFn"
             [hasTeammates]="hasTeammatesFn"
@@ -263,7 +264,7 @@
           <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
         </hmx-agent-cell>
       } @else if (selectedSim(); as s) {
-        <hmx-sim-pane [attr.data-cell]="s.id" [tab]="s" [focused]="true" />
+        <hmx-sim-pane #simPane [attr.data-cell]="s.id" [tab]="s" [focused]="true" [covered]="simCovered()" />
       } @else {
         <div class="status-line">
           <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>

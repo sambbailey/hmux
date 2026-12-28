@@ -197,6 +197,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly stripRef = viewChild<ElementRef<HTMLElement>>('strip');
   /** The mounted terminal pane: focus goes back to it when settings closes. */
   private readonly paneRef = viewChild<AgentCellComponent>('cell');
+  private readonly simPaneRef = viewChild<SimPaneComponent>('simPane');
   private readonly groupRef = viewChild(GroupViewComponent);
   private readonly injector = inject(Injector);
   private stripObserver: ResizeObserver | null = null;
@@ -406,6 +407,8 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The selected tab when it is a simulator's that can be shown. */
   protected readonly selectedSim = computed(() => (this.sims.available() ? this.store.selectedSim() : null));
   protected readonly isSim = isSim;
+  /** Something hides the panes: a simulator there needs no pictures. Settings leaves them in view. */
+  protected readonly simCovered = computed(() => this.boardOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null || !!this.paneDiffShown() || !!this.paneCommitShown());
   /** String keys, so status events and refetches (new objects, same ids) don't re-run effects reading them. */
   private readonly workspaceKey = computed(() => this.workspace()?.id ?? null);
   private readonly selectedAgentKey = computed(() => this.selectedAgent()?.id ?? null);
@@ -558,6 +561,8 @@ export class AppComponent implements OnInit, OnDestroy {
       const open = this.covered();
       untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
     });
+    const simAsks = [this.sims.settings$.subscribe(() => this.openSettingsAt(undefined)), this.sims.show$.subscribe((id) => this.pickAgent(id))];
+    this.unlisteners.push(() => simAsks.forEach((s) => s.unsubscribe()));
     effect(() => this.sims.wanted.set(this.settings().showSimulators !== false));
     // Simulators went away (Xcode removed, switched off): their tabs hide, so show another.
     effect(() => {
@@ -1950,7 +1955,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Hand the keyboard back to the focused cell's terminal. */
   private focusMain(): void {
-    (this.groupRef() ?? this.paneRef())?.focus();
+    (this.groupRef() ?? this.paneRef() ?? this.simPaneRef())?.focus();
   }
 
   // Per-cell lookups handed to the group view (stable references).

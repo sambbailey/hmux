@@ -1,7 +1,8 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { EMPTY, Observable, of } from 'rxjs';
-import { Attached, ConnState, PtyHandle, Transport } from './transport';
+import { SimMsg } from './sim/sim-wire';
+import { Attached, ConnState, PtyHandle, SimHandle, Transport } from './transport';
 
 /** The desktop app's own runtime, through Tauri commands and events. */
 export class TauriTransport implements Transport {
@@ -14,6 +15,11 @@ export class TauriTransport implements Transport {
 
   on<T>(event: string, cb: (data: T) => void): Promise<() => void> {
     return listen<T>(event, (e) => cb(e.payload));
+  }
+
+  openSim(_udid: string, _maxHeight: number, onMsg: (m: SimMsg) => void): SimHandle {
+    queueMicrotask(() => onMsg({ kind: 'error', code: 'unsupported', message: 'hmux needs its background server for this.' }));
+    return { input: () => {}, size: () => {}, close: () => {} };
   }
 
   async openPty(

@@ -8,7 +8,9 @@ import { HARNESSES } from './harness';
 import { of } from 'rxjs';
 import type { ServerStatus } from './server-state';
 import type { StartError } from './transport-server';
-import type { Attached } from './transport';
+import type { Attached, SimHandle } from './transport';
+import type { SimMsg } from './sim/sim-wire';
+import { mockSim } from './sim/mock-sim';
 import type { VoiceEvent } from './voice';
 import type {
   AboutYouDto,
@@ -722,6 +724,9 @@ export class MockHmuxApi implements Api {
   }
   async simulatorScreenshot(): Promise<string> {
     return '/Users/you/Desktop/iPhone 17.png';
+  }
+  openSim(udid: string, maxHeight: number, onMsg: (m: SimMsg) => void): SimHandle {
+    return mockSim(!!this.sims.find((d) => d.udid === udid)?.tablet, maxHeight, onMsg);
   }
   async setSimulatorChoice(workspaceId: string, choice: SimChoice): Promise<void> {
     this.workspace(workspaceId).simChoice = structuredClone(choice);

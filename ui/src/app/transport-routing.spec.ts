@@ -24,6 +24,11 @@ class Fake implements Transport {
     this.listeners.set(e, l);
     return () => this.listeners.set(e, (this.listeners.get(e) ?? []).filter((x) => x !== cb));
   }
+  sims: string[] = [];
+  openSim(udid: string) {
+    this.sims.push(udid);
+    return { input: () => {}, size: () => {}, close: () => {} };
+  }
   async openPty(agentId: string): Promise<PtyHandle> {
     this.pty.push(agentId);
     return { gen: 1, native: true, write: async () => {}, resize: async () => {}, close: async () => {} };
@@ -148,6 +153,8 @@ describe('RoutingTransport', () => {
   it('opens a terminal on the owning connection', async () => {
     const { local, box, r } = setup();
     await r.call('get_state');
+    r.openSim('U1', 900, () => {});
+    expect([local.sims, box.sims]).toEqual([['U1'], []]);
     await r.openPty('ar', 80, 24, () => {});
     await r.openPty('al', 80, 24, () => {});
     expect(box.pty).toEqual(['ar']);

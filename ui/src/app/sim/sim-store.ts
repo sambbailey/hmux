@@ -1,4 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { Subject } from 'rxjs';
 import { HmuxApi, SimDeviceDto, SimListDto, SimTabDto, WorkspaceDto } from '../api.service';
 import { WorkspaceStore } from '../workspace-store';
 
@@ -10,6 +11,10 @@ export class SimStore {
   private readonly list = signal<SimListDto>({ available: false, reason: null, devices: [] });
   /** Settings › Simulators › Show simulators. */
   readonly wanted = signal(true);
+  /** A pane asks for Settings › Simulators. */
+  readonly settings$ = new Subject<void>();
+  /** A pane asks to show another simulator's tab. */
+  readonly show$ = new Subject<string>();
   /** Events received, so a list asked for before one does not replace it. */
   private events = 0;
 

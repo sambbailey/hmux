@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnState } from './transport';
+import { SimMsg } from './sim/sim-wire';
 import { WsTransport, WebSocketLike } from './transport-ws';
 
 class FakeSocket implements WebSocketLike {
@@ -421,5 +422,80 @@ describe('WsTransport', () => {
     const n = FakeSocket.all.length;
     t.relink({ url: 'ws://127.0.0.1:3', token: 'x' });
     expect(FakeSocket.all.length).toBe(n);
+  });
+
+  describe('simulators', () => {
+    const opens = () => sock().frames().filter((f) => f.type === 'sim_open');
+
+    it('pictures_reach_their_pane_and_terminals_are_unaffected', async () => {
+      const t = make();
+      await ready(t);
+      const bytes: number[] = [];
+      const pty = t.openPty('a1', 80, 24, (b) => bytes.push(...b));
+      const one: SimMsg[] = [];
+      const two: SimMsg[] = [];
+      const h = t.openSim('U1', 900, (m) => one.push(m));
+      t.openSim('U2', 700, (m) => two.push(m));
+      const [a, b] = opens();
+      expect(a).toEqual({ type: 'sim_open', id: a.id, udid: 'U1', max_height: 900 });
+      const p = sock().frames().find((f) => f.type === 'pty_open').id;
+      expect(new Set([a.id, b.id, p]).size).toBe(3);
+      sock().text({ type: 'pty_opened', id: p, generation: 1, native: true });
+      await pty;
+      sock().bytes(a.id, 2, 0, 0, 0, 0, 0, 0, 0, 5, 9);
+      sock().bytes(p, 1, 2);
+      sock().bytes(b.id, 77);
+      expect(one).toEqual([{ kind: 'frame', key: true, timeUs: 5, data: new Uint8Array([9]) }]);
+      expect(two).toMatchObject([{ kind: 'error', code: 'bad_frame' }]);
+      expect(bytes).toEqual([1, 2]);
+      h.input({ t: 'home' });
+      h.size(500);
+      h.close();
+      expect(sock().frames().slice(-3)).toEqual([
+        { type: 'sim_input', id: a.id, event: { t: 'home' } },
+        { type: 'sim_size', id: a.id, max_height: 500 },
+        { type: 'sim_close', id: a.id },
+      ]);
+      sock().bytes(a.id, 77);
+      expect(one.length).toBe(1);
+    });
+
+    it('opens_again_after_a_reconnect_under_a_new_id_and_says_so_until_then', async () => {
+      const t = make();
+      await ready(t);
+      const got: SimMsg[] = [];
+      const h = t.openSim('U1', 900, (m) => got.push(m));
+      const closed = t.openSim('U2', 900, () => {});
+      const first = opens()[0].id;
+      h.size(600);
+      closed.close();
+      sock().drop();
+      expect(got).toMatchObject([{ kind: 'error', code: 'reconnecting' }]);
+      h.input({ t: 'home' }); // lost: never replayed
+      vi.advanceTimersByTime(100);
+      sock().open();
+      sock().text(welcome);
+      expect(opens()).toEqual([{ type: 'sim_open', id: expect.any(Number), udid: 'U1', max_height: 600 }]);
+      expect(opens()[0].id).not.toBe(first);
+      expect(sock().frames().some((f) => f.type === 'sim_input')).toBe(false);
+      sock().bytes(first, 77);
+      expect(got.length).toBe(1);
+      sock().bytes(opens()[0].id, 77);
+      expect(got.length).toBe(2);
+    });
+
+    it('opened_while_the_link_is_down_it_waits', async () => {
+      const t = make();
+      await ready(t);
+      sock().drop();
+      const got: SimMsg[] = [];
+      t.openSim('U1', 900, (m) => got.push(m));
+      await Promise.resolve();
+      expect(got).toMatchObject([{ code: 'reconnecting' }]);
+      vi.advanceTimersByTime(100);
+      sock().open();
+      sock().text(welcome);
+      expect(opens().length).toBe(1);
+    });
   });
 });
