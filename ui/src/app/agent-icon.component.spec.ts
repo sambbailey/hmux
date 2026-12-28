@@ -52,16 +52,34 @@ describe('AgentIconComponent', () => {
     expect(d.classList.contains('pulse')).toBe(false);
   });
 
-  it('a running dot shows its heat', () => {
-    for (const heat of ['active', 'slow', 'quiet'] as const) {
+  it('a running agent spins a ring that carries its heat', () => {
+    for (const heat of ['active', 'slow'] as const) {
       const d = dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false, count: 0, heat })!;
-      expect(d.classList.contains('hmx-heat')).toBe(true);
+      expect(d.classList.contains('ring')).toBe(true);
+      expect(d.querySelectorAll('svg circle').length).toBe(8);
       expect(d.getAttribute('data-heat')).toBe(heat);
+      expect(d.classList.contains('hmx-heat')).toBe(false);
       expect(d.classList.contains('pulse')).toBe(false);
     }
   });
 
-  it('no heat looks as today, and only a running dot has heat', () => {
+  it('a quiet agent keeps its still hollow dot, not a ring', () => {
+    const d = dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false, count: 0, heat: 'quiet' })!;
+    expect(d.classList.contains('ring')).toBe(false);
+    expect(d.classList.contains('hmx-heat')).toBe(true);
+    expect(d.getAttribute('data-heat')).toBe('quiet');
+  });
+
+  it('a running command and a connecting pane keep a pulsing dot', () => {
+    const cmd = dot({ agent: { id: 'a', name: 'n', status: 'running', kind: 'shell', runName: 'dev' }, connecting: false, count: 0 })!;
+    const connecting = dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: true, count: 0, heat: 'active' })!;
+    for (const d of [cmd, connecting]) {
+      expect(d.classList.contains('ring')).toBe(false);
+      expect(d.classList.contains('pulse')).toBe(true);
+    }
+  });
+
+  it('only a running agent has heat, and it may be unknown', () => {
     const d = dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false, count: 0, heat: null })!;
     expect(d.getAttribute('data-dot')).toBe('running');
     expect(d.hasAttribute('data-heat')).toBe(false);
@@ -78,8 +96,8 @@ describe('AgentIconComponent', () => {
     expect(wide(13, 'needs_you')).toBe(false);
   });
 
-  it('a running dot still pulses on its own', () => {
-    expect(dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false, count: 0 })!.classList.contains('pulse')).toBe(true);
+  it('a running agent spins a ring before its heat is known', () => {
+    expect(dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false, count: 0 })!.classList.contains('ring')).toBe(true);
   });
 
   it('claude_code_tab_has_terminal_mark_acp_does_not', () => {

@@ -23,8 +23,7 @@ import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStat
 import { QuestionCardComponent } from './question-card.component';
 import { BoardConfirmCardComponent } from './board/board-confirm-card.component';
 import { BoardConfirmService } from './board/board-confirm.service';
-import { RuleCardComponent } from './rule-card.component';
-import { AboutYouService } from './about-you.service';
+import { RuleSuggestionsComponent } from './rule-suggestions.component';
 import { AgentAskService } from './board/agent-ask.service';
 import { NeedsYouComponent } from './board/needs-you.component';
 import { ClaudeActionId, lockAccountRows, slashMenu } from './claude-actions';
@@ -85,7 +84,7 @@ export class ChatDrafts {
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '(window:focus)': 'checkCursorLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleCardComponent, NeedsYouComponent],
+  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
   template: `
     @if (hasTeammates()) {
       <hmx-tasks-toggle [agentId]="agent().id" />
@@ -168,9 +167,7 @@ export class ChatDrafts {
       @for (c of confirms(); track c.id) {
         <hmx-board-confirm-card [confirm]="c" [error]="confirmErrors()[c.id] ?? null" (decide)="decideConfirm(c.id, $event)" />
       }
-      @for (r of rules(); track r.id) {
-        <hmx-rule-card [suggestion]="r" [error]="ruleErrors()[r.id] ?? null" (decide)="decideRule(r.id, $event)" />
-      }
+      <hmx-rule-suggestions [agentId]="agent().id" />
       @if (ticketAsk(); as a) {
         <hmx-needs-you class="ticket-ask" [question]="a.question" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [busy]="askBusy()" [error]="askError()"
           (answer)="answerTicketAsk(a, $event)" (open)="openAskFile(a)" />
@@ -655,10 +652,6 @@ export class ChatPaneComponent implements OnInit, Findable {
   private readonly confirmSvc = inject(BoardConfirmService);
   /** Claude's board actions in this tab waiting for Allow/Deny, oldest first. */
   protected readonly confirms = computed(() => this.confirmSvc.forAgent(this.agent().id)());
-  private readonly aboutSvc = inject(AboutYouService);
-  protected readonly rules = computed(() => this.aboutSvc.forAgent(this.agent().id)());
-  /** Why answering a rule card failed, by suggestion id. */
-  protected readonly ruleErrors = signal<Record<number, string>>({});
   private readonly askSvc = inject(AgentAskService);
   /** The ticket question this tab's agent is waiting on (a `ticket_ask`), if any. */
   protected readonly ticketAsk = computed(() => this.askSvc.forAgent(this.agent().id)());
@@ -1456,13 +1449,6 @@ export class ChatPaneComponent implements OnInit, Findable {
     this.confirmErrors.update(({ [id]: _, ...rest }) => rest);
     this.confirmSvc.respond(id, allow).catch((e: unknown) => {
       this.confirmErrors.update((all) => ({ ...all, [id]: typeof e === 'string' ? e : e instanceof Error ? e.message : 'Could not answer.' }));
-    });
-  }
-
-  protected decideRule(id: number, d: { everywhere: boolean; text: string }): void {
-    this.ruleErrors.update(({ [id]: _, ...rest }) => rest);
-    this.aboutSvc.answer(id, d.everywhere, d.text).catch((e: unknown) => {
-      this.ruleErrors.update((all) => ({ ...all, [id]: typeof e === 'string' ? e : e instanceof Error ? e.message : 'Could not answer.' }));
     });
   }
 

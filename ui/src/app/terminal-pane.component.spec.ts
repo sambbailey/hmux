@@ -178,11 +178,11 @@ describe('TerminalPaneComponent', () => {
     const rule = (id: number, agentId: string) => ({ id, agentId, text: `Rule ${id}` });
     onChange({ available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [rule(1, 'a1'), rule(2, 'other')] });
     f.detectChanges();
-    expect(el.querySelectorAll('hmx-board-confirm-stack hmx-rule-card').length).toBe(1);
+    expect(el.querySelector('hmx-board-confirm-stack hmx-rule-suggestions')!.textContent).toContain('1 suggested rule');
     TestBed.inject(BoardConfirmService).all.set([{ id: 4, agentId: 'a1', workspaceId: 'w1', ticketId: 4, ticketTitle: 'T', action: 'start', expiresMs: 0 }]);
     f.detectChanges();
-    const cards = Array.from(el.querySelectorAll('hmx-board-confirm-card, hmx-rule-card'));
-    expect(cards.map((c) => c.tagName.toLowerCase())).toEqual(['hmx-board-confirm-card', 'hmx-rule-card']);
+    const cards = Array.from(el.querySelectorAll('hmx-board-confirm-card, hmx-rule-suggestions'));
+    expect(cards.map((c) => c.tagName.toLowerCase())).toEqual(['hmx-board-confirm-card', 'hmx-rule-suggestions']);
     expect(el.querySelector('.stack')!.getAttribute('aria-label')).toBe("Claude's requests");
     f.destroy();
   });

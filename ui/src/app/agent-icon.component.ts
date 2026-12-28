@@ -4,17 +4,22 @@ import { commandState, effectiveKind, limitWaitMs } from './status';
 import { BRAND_ICONS } from './brand-icons';
 import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
 
+/** The running ring's eight segments: a solid lit head, then a faint dotted tail. */
+const RING = [1, 1, 1, 0.55, 0.35, 0.3, 0.3, 0.3].map((opacity, i) => ({
+  opacity, dash: `${i < 2 ? 10 : 5} 80`, offset: -((8 - i) % 8) * 10,
+}));
+
 /**
  * Kind icon (the Claude logo, with a >_ badge for Claude Code; or the
  * Terminal tile, or a bolt for a saved command) with a status dot on its corner,
  * cut out of whatever surface it sits on (`--icon-cut`, default the pane).
  *
- * Dots: running pulses white, needs-you is amber with a soft ring, done is
+ * Dots: a running agent has a spinning ring instead (slower and grey when it is
+ * slow), a running command pulses green, needs-you is amber with a soft ring, done is
  * green, idle a subtle grey, stopped red, a live shell a hollow ring (a shell
  * running Claude Code gets Claude's icon and dots, see `effectiveKind`), waiting
- * for the usage limit a still, thicker hollow dot. A running one shows its heat
- * (`.hmx-heat` in styles.css) when that is known. While
- * its pane connects the dot flashes.
+ * for the usage limit a still, thicker hollow dot. One gone quiet wears the
+ * `.hmx-heat` dot from styles.css. While its pane connects the dot flashes.
  */
 @Component({
   selector: 'hmx-agent-icon',
@@ -41,7 +46,15 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
       } @else if (kind() === 'claude') {
         <span class="ic-term" aria-hidden="true"><svg width="6" height="6" viewBox="0 0 6 6"><path d="M1 1.2 2.6 3 1 4.8M3.4 5h1.8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       }
-      @if (dot(); as d) {
+      @if (ring()) {
+        <span class="dot ring" data-dot="running" [attr.data-heat]="shownHeat()">
+          <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            @for (s of segments; track $index) {
+              <circle cx="8" cy="8" r="6" pathLength="80" [attr.stroke-dasharray]="s.dash" [attr.stroke-dashoffset]="s.offset" [attr.opacity]="s.opacity"/>
+            }
+          </svg>
+        </span>
+      } @else if (dot(); as d) {
         <span class="dot" [attr.data-dot]="d" [attr.data-cmd]="isCommand() ? '' : null" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || connecting()"></span>
       }
       @if (shownCount() > 0) {
@@ -79,6 +92,14 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
     }
     .ic-term svg, .ic-plan svg { display: block; }
     .dot[data-dot='running']:not(.hmx-heat) { background: var(--st-running); }
+    .dot.ring[data-dot='running'] {
+      right: -6px; bottom: -6px; display: grid; place-items: center; width: 12px; height: 12px;
+      background: var(--icon-cut, var(--pane-bg)); box-shadow: none; color: var(--st-running);
+    }
+    .dot.ring[data-dot='running'][data-heat='slow'] { color: var(--text-3); }
+    .ring svg { animation: ring-spin 0.9s linear infinite; }
+    .ring[data-heat='slow'] svg { animation-duration: 2.8s; }
+    @keyframes ring-spin { to { transform: rotate(360deg); } }
     .dot[data-dot='done'] { background: var(--st-done); }
     /* A command still running is green; its pulse tells it from done. */
     .dot[data-cmd][data-dot='running']:not(.hmx-heat) { background: var(--st-done); }
@@ -99,7 +120,7 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
     @keyframes count-in { from { transform: translateY(100%); } }
     .pulse { animation: pulse 1.8s ease-in-out infinite; }
     @keyframes pulse { 50% { opacity: 0.3; } }
-    @media (prefers-reduced-motion: reduce) { .pulse, .n { animation: none; } }
+    @media (prefers-reduced-motion: reduce) { .pulse, .n, .ring svg { animation: none; } }
   `,
 })
 export class AgentIconComponent {
@@ -115,6 +136,11 @@ export class AgentIconComponent {
   /** Whether it is active, slow or quiet; null: unknown, a plain running dot. */
   readonly heat = input<Heat | null>(null);
   protected readonly shownHeat = computed(() => (this.dot() === 'running' && !this.connecting() ? this.heat() : null));
+
+  /** A working agent spins a ring; a command, a quiet agent or a connecting pane keeps its dot. */
+  protected readonly ring = computed(() =>
+    this.dot() === 'running' && !this.isCommand() && !this.connecting() && this.shownHeat() !== 'quiet');
+  protected readonly segments = RING;
 
   protected readonly cursorPath = BRAND_ICONS.cursor.path;
   /** hmux's own Cursor tab: the Cursor mark instead of the Claude logo. */

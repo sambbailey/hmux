@@ -1438,30 +1438,20 @@ describe('ChatPaneComponent board confirms', () => {
   });
 });
 
-describe('ChatPaneComponent rule cards', () => {
+describe('ChatPaneComponent suggested rules', () => {
   const rule = (id: number, agentId = 'a1'): RuleSuggestionDto => ({ id, agentId, text: `Rule ${id}` });
 
-  it('chat_shows_only_this_tabs_rule_cards_after_board_confirms', async () => {
+  it('chat_shows_only_this_tabs_rules_after_board_confirms', async () => {
     const t = setup({ type: 'running' });
     await flush(t.f);
     t.pushRules([rule(2), rule(3, 'other')]);
     t.pushConfirms([{ id: 7, agentId: 'a1', workspaceId: 'w1', ticketId: 4, ticketTitle: 'T', action: 'delete', expiresMs: 0 }]);
     await flush(t.f);
-    const cards = qa(t.el, 'hmx-board-confirm-card, hmx-rule-card');
-    expect(cards.map((c) => c.tagName.toLowerCase())).toEqual(['hmx-board-confirm-card', 'hmx-rule-card']);
-    expect((q(t.el, 'hmx-rule-card input') as HTMLInputElement).value).toBe('Rule 2');
-    qa(q(t.el, 'hmx-rule-card')!, 'button').find((b) => b.textContent!.trim() === 'Use everywhere')!.click();
-    expect(t.api.aboutYouAnswer).toHaveBeenCalledWith(2, true, 'Rule 2');
-  });
-
-  it('an_answer_error_shows_on_the_card_and_keeps_it', async () => {
-    const t = setup({ type: 'running' }, [], { aboutYouAnswer: vi.fn().mockRejectedValue('You have 30 rules. Remove one in Settings first.') });
-    await flush(t.f);
-    t.pushRules([rule(2)]);
-    await flush(t.f);
-    qa(q(t.el, 'hmx-rule-card')!, 'button').find((b) => b.textContent!.trim() === 'Use everywhere')!.click();
-    await flush(t.f);
-    expect(q(t.el, 'hmx-rule-card [role=alert]')!.textContent).toContain('You have 30 rules.');
+    const cards = qa(t.el, 'hmx-board-confirm-card, hmx-rule-suggestions');
+    expect(cards.map((c) => c.tagName.toLowerCase())).toEqual(['hmx-board-confirm-card', 'hmx-rule-suggestions']);
+    expect(cards[1].textContent).toContain('1 suggested rule');
+    qa(cards[1], 'button').find((b) => b.textContent!.trim() === 'Dismiss')!.click();
+    expect(t.api.aboutYouAnswer).toHaveBeenCalledWith(2, false, 'Rule 2');
   });
 });
 

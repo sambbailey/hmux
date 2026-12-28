@@ -2015,7 +2015,7 @@ describe('AppComponent', () => {
     expect(tabs[1].textContent).toContain('Needs you');
     expect(tabs[0].title).toBe('agent 1 — Running · ⌘1');
     expect(tabs[1].title).toBe('agent 2 — Needs you · ⌘2');
-    expect(tabs[0].querySelector('.dot')?.classList).toContain('pulse');
+    expect(tabs[0].querySelector('.dot')?.classList).toContain('ring');
     expect(tabs[1].querySelector('.dot')?.getAttribute('data-dot')).toBe('needs_you');
     expect(tabs[1].querySelector('.pill')?.textContent).toBe('!');
     // Tabs are not window-drag regions (clicks must reach them).

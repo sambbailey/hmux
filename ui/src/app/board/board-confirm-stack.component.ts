@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, inject, input, signal } f
 import { BoardConfirmCardComponent } from './board-confirm-card.component';
 import { BoardConfirmService } from './board-confirm.service';
 import { AboutYouService } from '../about-you.service';
-import { RuleCardComponent } from '../rule-card.component';
+import { RuleSuggestionsComponent } from '../rule-suggestions.component';
 
 /**
  * What a terminal Claude Code tab's Claude is asking: board actions waiting for
@@ -13,16 +13,14 @@ import { RuleCardComponent } from '../rule-card.component';
 @Component({
   selector: 'hmx-board-confirm-stack',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [BoardConfirmCardComponent, RuleCardComponent],
+  imports: [BoardConfirmCardComponent, RuleSuggestionsComponent],
   template: `
     @if (confirms().length || rules().length) {
       <div class="stack" role="region" aria-label="Claude's requests">
         @for (c of confirms(); track c.id) {
           <hmx-board-confirm-card [confirm]="c" [error]="errors()[c.id] ?? null" (decide)="decide(c.id, $event)" />
         }
-        @for (r of rules(); track r.id) {
-          <hmx-rule-card [suggestion]="r" [error]="ruleErrors()[r.id] ?? null" (decide)="decideRule(r.id, $event)" />
-        }
+        <hmx-rule-suggestions [agentId]="agentId()" />
       </div>
     }
   `,
@@ -43,15 +41,6 @@ export class BoardConfirmStackComponent {
 
   private readonly about = inject(AboutYouService);
   protected readonly rules = computed(() => this.about.forAgent(this.agentId())());
-  /** Why answering a rule card failed, by suggestion id. */
-  protected readonly ruleErrors = signal<Record<number, string>>({});
-
-  protected decideRule(id: number, d: { everywhere: boolean; text: string }): void {
-    this.ruleErrors.update(({ [id]: _, ...rest }) => rest);
-    this.about.answer(id, d.everywhere, d.text).catch((e: unknown) => {
-      this.ruleErrors.update((all) => ({ ...all, [id]: typeof e === 'string' ? e : e instanceof Error ? e.message : 'Could not answer.' }));
-    });
-  }
 
   protected decide(id: number, allow: boolean): void {
     this.errors.update(({ [id]: _, ...rest }) => rest);

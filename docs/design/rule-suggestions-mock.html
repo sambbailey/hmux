@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><title>hmux: suggested rules</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="../../ui/src/styles.css">
+<style>
+* { box-sizing:border-box; }
+html, body { height:auto; overflow:auto; }
+body { margin:0 auto; padding:28px 32px 40px; width:1240px; background:var(--pane-bg); color:var(--text); font:13px/1.45 Geist,sans-serif; user-select:text; }
+header { display:flex; align-items:center; margin-bottom:20px; } h1 { font-size:15px; font-weight:600; margin:0; } header button { margin-left:auto; }
+section { margin-bottom:32px; } section > p { margin:0 0 12px; color:var(--text-2); font-size:12px; } p b { color:var(--text); font-weight:600; margin-right:8px; }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+.cap { margin-bottom:8px; color:var(--text-3); font-size:11.5px; }
+.pane { display:flex; flex-direction:column; height:480px; padding:14px 20px 12px 24px; border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+.chat { flex:1; min-height:0; overflow:hidden; font-size:12.5px; }
+.msg { display:flex; flex:none; min-height:64px; padding:10px 14px; background:var(--pop-bg); border:1px solid var(--field-border); border-radius:8px; color:var(--text-3); }
+.card { flex:none; margin-bottom:8px; background:var(--pop-bg); border:1px solid var(--field-border); border-radius:8px; overflow:hidden; }
+.head { display:flex; align-items:center; gap:8px; min-height:32px; padding:0 6px 0 12px; background:var(--surface); border-bottom:1px solid var(--hairline); font-size:12.5px; font-weight:500; }
+.head svg, .line svg { flex:none; width:13px; height:13px; fill:none; stroke:var(--text-3); stroke-width:1.6; stroke-linejoin:round; }
+.meta { margin-left:auto; color:var(--text-3); font:400 11.5px Geist,sans-serif; } .mono { font-family:"Geist Mono",monospace; }
+.list { max-height:226px; overflow-y:auto; padding:4px; }
+.row { display:flex; align-items:flex-start; gap:10px; padding:6px 8px; border-radius:6px; font-size:12.5px; line-height:18px; }
+.row:hover { background:var(--hover); } .row span { flex:1; } .row:has(input:not(:checked)) span { color:var(--text-3); }
+.row input { appearance:none; flex:none; width:14px; height:14px; margin:2px 0 0; border:1px solid var(--field-border); border-radius:4px; display:grid; place-content:center; }
+.row input:checked { background:var(--primary-bg); border-color:var(--primary-bg); }
+.row input:checked::after { content:""; width:7px; height:3px; margin-top:-2px; border:solid var(--primary-fg); border-width:0 0 1.5px 1.5px; transform:rotate(-45deg); }
+.foot { display:flex; align-items:center; gap:4px; min-height:40px; padding:0 8px 0 12px; border-top:1px solid var(--hairline); }
+.note { margin-right:auto; color:var(--text-3); font-size:11.5px; }
+button { min-height:26px; padding:0 10px; border:0; border-radius:6px; background:transparent; color:var(--text-2); font:12px Geist,sans-serif; }
+button:hover { background:var(--hover); color:var(--text); }
+button.go { background:var(--primary-bg); color:var(--primary-fg); font-weight:500; } button.go:hover { background:var(--primary-hover); color:var(--primary-fg); }
+.one { min-height:64px; padding:14px 12px; font-size:13px; }
+.line { display:flex; flex:none; align-items:center; gap:8px; min-height:36px; margin-bottom:8px; padding:0 6px 0 12px; border:1px solid var(--border); border-radius:8px; font-size:12px; color:var(--text-2); } .line .meta { margin-left:0; } .line button:first-of-type { margin-left:auto; }
+.acts { flex:none; display:flex; } .row.on { background:var(--hover); } .acts button { min-height:18px; padding:0 6px; }
+</style></head><body>
+<header><h1>Suggested rules</h1><button type="button" onclick="const r=document.documentElement;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark'">Dark / Light</button></header>
+<main></main>
+<script>
+const R = ['Look at the rendered result yourself at desktop and phone sizes before reporting a UI change as done.','Ask before pushing to a shared or public remote, unless I have already told you to push.',"Name a repository's default branch master, not main.","When I state a direction, implement it; don't come back with option menus or add scope I didn't ask for.",'Treat a proof of concept as an early product: choose production-grade frameworks and durable foundations.','Run only the relevant tests while iterating, then the full suite once near the end, before pushing.',"Don't re-read files or re-check things you already know; use what you have and start building.",'Use existing shared components and design tokens for UI, not native browser controls or raw colour values.','Prove a change works yourself in a simulator or local run before asking me to test it.','Keep answers short and lead with the result.'];
+const mark = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h8v11l-4-3-4 3z"/></svg>';
+const pane = (cap, b) => `<div><div class="cap">${cap}</div><div class="pane"><div class="chat">I suggested 10 rules from your project notes.</div>${b}<div class="msg">Message Claude…</div></div></div>`;
+const opt = (t, d, a, b) => `<section><p><b>${t}</b>${d}</p><div class="pair">${a}${b}</div></section>`;
+const ticks = (rs, off = []) => `<div class="list">${rs.map((r, i) => `<label class="row"><input type="checkbox" ${off.includes(i) ? '' : 'checked'}><span>${r}</span></label>`).join('')}</div>`;
+const A = (rs, off, title, go) => `<div class="card"><div class="head">${mark}${title}</div>${ticks(rs, off)}<div class="foot"><span class="note">Used in every project</span><button>Dismiss</button><button class="go">${go}</button></div></div>`;
+const B = (r, n, of) => `<div class="card"><div class="head">${mark}Use this rule in every project?${of > 1 ? `<span class="meta mono" style="padding-right:6px">${n} of ${of}</span>` : ''}</div><div class="one">${r}</div><div class="foot">${of > 1 ? '<button style="margin-left:-8px;margin-right:auto">Dismiss all</button>' : '<span class="note"></span>'}<button>No</button><button class="go">Use rule</button></div></div>`;
+const line = `<div class="line">${mark}10 suggested rules<button>Dismiss</button><button style="color:var(--text)">Review</button></div>`;
+const C = `<div class="card"><div class="head">${mark}10 suggested rules<button style="margin-left:auto">Hide</button></div><div class="list" style="max-height:226px">${R.map((r, i) => `<div class="row ${i === 1 ? 'on' : ''}"><span>${r}</span><div class="acts"><button>No</button><button style="color:var(--text)">Use this</button></div></div>`).join('')}</div><div class="foot"><span class="note">Used in every project</span><button>Dismiss all</button><button class="go">Use all 10</button></div></div>`;
+document.querySelector('main').innerHTML =
+  opt('A · One checklist', 'One card, one decision. Untick what you do not want, then add the rest together. Click a rule to edit it.', pane('Ten from Find rules, two unticked', A(R, [2, 4], '10 suggested rules', 'Use 8 rules')), pane('One, mid-chat', A(R.slice(1, 2), [], 'Suggested rule', 'Use rule'))) +
+  opt('B · One at a time', 'One question on screen; answering shows the next. Calm, but ten rules take ten answers.', pane('Ten from Find rules', B(R[0], 1, 10)), pane('One, mid-chat', B(R[1], 1, 1))) +
+  opt('C · One quiet line', 'Stays out of the way until you press Review; then Use this / No on each rule, or Use all at the bottom.', pane('Resting', line), pane('After Review, resting on a row', C));
+</script></body></html>
