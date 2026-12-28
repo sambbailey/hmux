@@ -33,7 +33,7 @@
 - The owner using a device that nobody holds keeps agents' input off it for 5 s after the last touch or key. Looking is allowed.
 - The owner's hold lasts until Hand back, until no tab shows the device, until it shuts down, or until the agent it was taken from is closed. A new turn does not end it.
 - Any touch, key, text, paste, Home or Rotate from the owner takes over, and still reaches the device. Scrolling counts as touch.
-- Settled: 300 ms without a new picture, at most 2 s. Pictures are JPEG, quality 0.8, long side at most 1000 px, turned as the device is held.
+- Settled: 300 ms without a new picture and 800 ms since the last input (a device starts to redraw 330 to 440 ms after a tap), at most 2 s after the look was asked for. Pictures are JPEG, quality 0.8, long side at most 1000 px, turned as the device is held.
 
 ## Review Focus
 
