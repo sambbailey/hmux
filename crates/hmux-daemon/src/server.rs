@@ -25,6 +25,7 @@ use crate::hub::{ClientOut, Out};
 use crate::protocol::{
     pty_frame, Ask, ClientFrame, Outcome, ServerFrame, Session, PROTOCOL_VERSION,
 };
+use crate::sim::{self, SimView};
 use crate::wake::{self, WakeStream};
 
 /// Frames queued per client before it counts as too slow.
@@ -273,6 +274,7 @@ fn run(
 ) -> Result<(), tungstenite::Error> {
     let mut slot = Some(slot);
     let mut app_link = false;
+    let mut sims: HashMap<u32, SimView> = HashMap::new();
     loop {
         // Everything queued for this client goes out first.
         loop {
@@ -364,7 +366,7 @@ fn run(
                     }
                     Outcome::Proceed(f) => {
                         let subscribed = matches!(f, ClientFrame::Subscribe);
-                        act(f, host, out, ptys, conn, gone);
+                        act(f, host, out, ptys, &mut sims, conn, gone);
                         // Not before: it would miss what is sent to a new link.
                         if subscribed && app_link {
                             host.app_link_up(conn);
@@ -468,6 +470,7 @@ fn act(
     host: &DaemonHost,
     out: &ClientOut,
     ptys: &mut HashMap<u32, (String, u64)>,
+    sims: &mut HashMap<u32, SimView>,
     conn: u64,
     gone: &Arc<AtomicBool>,
 ) {
@@ -572,6 +575,40 @@ fn act(
                 let _ = api::detach_pane(host, api::DetachPaneArgs { agent_id, gen });
             }
             out.push(Out::Frame(ServerFrame::PtyClosed { id }));
+        }
+        ClientFrame::SimOpen {
+            id,
+            udid,
+            max_height,
+        } => {
+            sims.remove(&id);
+            let opened = match host.sims() {
+                Some(hub) => hub
+                    .open(&udid, max_height, id, out.clone())
+                    .map_err(|e| ("ended", e.to_string())),
+                None => Err(("unsupported", "there are no simulators here".into())),
+            };
+            match opened {
+                Ok(v) => {
+                    sims.insert(id, v);
+                }
+                Err((code, m)) => {
+                    out.push(Out::Binary(sim::error_frame(id, code, &m)));
+                }
+            }
+        }
+        ClientFrame::SimSize { id, max_height } => {
+            if let Some(v) = sims.get(&id) {
+                v.size(max_height);
+            }
+        }
+        ClientFrame::SimInput { id, event } => {
+            if let Some(v) = sims.get(&id) {
+                v.input(&event);
+            }
+        }
+        ClientFrame::SimClose { id } => {
+            sims.remove(&id);
         }
     }
 }

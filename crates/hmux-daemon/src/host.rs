@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::attention::{Attention, Server};
 use crate::hub::Hub;
+use crate::sim::SimHub;
 
 /// Which connection last told us what the user sees: only its end takes that
 /// back. Held while a report is applied; nothing that holds a core lock may
@@ -42,6 +43,8 @@ pub struct DaemonHost {
     attention: Option<Arc<Attention>>,
     /// The connections that are an app's own link.
     links: Arc<Mutex<HashSet<u64>>>,
+    /// None where there can be no simulators.
+    sims: Option<SimHub>,
 }
 
 impl DaemonHost {
@@ -59,7 +62,17 @@ impl DaemonHost {
             reporters: Arc::default(),
             attention: None,
             links: Arc::default(),
+            sims: None,
         }
+    }
+
+    pub fn with_sims(mut self, sims: SimHub) -> DaemonHost {
+        self.sims = Some(sims);
+        self
+    }
+
+    pub fn sims(&self) -> Option<&SimHub> {
+        self.sims.as_ref()
     }
 
     /// From here on `attention` is told of the app's link, and asks this host.

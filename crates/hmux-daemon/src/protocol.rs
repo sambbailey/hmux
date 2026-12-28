@@ -53,6 +53,25 @@ pub enum ClientFrame {
     PtyClose {
         id: u32,
     },
+    /// Show a simulator: binary frames tagged with `id`, each a message of
+    /// `hmux-sim` (see tools/hmux-sim/wire.h). `id` is not one of a terminal.
+    SimOpen {
+        id: u32,
+        udid: String,
+        max_height: u32,
+    },
+    SimSize {
+        id: u32,
+        max_height: u32,
+    },
+    /// What the owner did in the picture, as `hmux-sim` takes it.
+    SimInput {
+        id: u32,
+        event: Value,
+    },
+    SimClose {
+        id: u32,
+    },
     /// The app's window is visible and focused, or not. No reply.
     AppActive {
         active: bool,
