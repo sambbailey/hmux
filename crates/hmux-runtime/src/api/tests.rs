@@ -1742,3 +1742,88 @@ fn the_question_calls_are_in_the_dispatch_table() {
         "read as a reply, refused by its key: {e:?}"
     );
 }
+
+mod phone_alerts {
+    use super::*;
+
+    fn register(h: &TestHost, id: &str, token: &str) -> ApiResult {
+        dispatch(
+            h,
+            "phone_register",
+            json!({"phoneId": id, "name": "iPhone", "token": token, "sandbox": true}),
+        )
+    }
+
+    fn changes(h: &TestHost) -> usize {
+        let e = h.events.lock().unwrap();
+        e.iter().filter(|e| e.0 == "phone_alerts_changed").count()
+    }
+
+    #[test]
+    fn a_phone_registers_and_is_listed_without_its_token() {
+        let h = host();
+        assert_eq!(
+            register(&h, "a", "0aff").unwrap(),
+            json!({"registered": true})
+        );
+        assert_eq!(changes(&h), 1);
+        let list = dispatch(&h, "phone_alerts", json!({})).unwrap();
+        assert_eq!(
+            list,
+            json!({
+                "on": true,
+                "phones": [{"id": "a", "name": "iPhone", "lastAlertMs": null, "error": null}],
+                "removed": [],
+            })
+        );
+        assert!(!list.to_string().contains("0aff"));
+    }
+
+    #[test]
+    fn a_removed_phone_is_told_so() {
+        let h = host();
+        register(&h, "a", "0a").unwrap();
+        dispatch(
+            &h,
+            "phone_alerts_sync",
+            json!({"on": true, "removed": ["a"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            register(&h, "a", "0a").unwrap(),
+            json!({"registered": false})
+        );
+        let list = dispatch(&h, "phone_alerts", json!({})).unwrap();
+        assert_eq!(list["phones"], json!([]));
+        assert_eq!(list["removed"], json!(["a"]));
+    }
+
+    /// The Mac app sends it to a machine at every connect.
+    #[test]
+    fn a_sync_that_changes_nothing_says_nothing() {
+        let h = host();
+        for _ in 0..2 {
+            dispatch(&h, "phone_alerts_sync", json!({"on": false, "removed": []})).unwrap();
+        }
+        assert_eq!(changes(&h), 1);
+    }
+
+    #[test]
+    fn register_refuses_what_is_no_token() {
+        let h = host();
+        let long = "a".repeat(202);
+        for bad in ["", "xyz", "../a", long.as_str()] {
+            assert_eq!(register(&h, "a", bad).unwrap_err().code, "failed", "{bad}");
+        }
+        assert!(register(&h, "", "0a").is_err());
+        let list = dispatch(&h, "phone_alerts", json!({})).unwrap();
+        assert_eq!(list["phones"], json!([]));
+    }
+
+    #[test]
+    fn owner_here_and_a_test_for_an_unknown_phone() {
+        let h = host();
+        assert_eq!(dispatch(&h, "owner_here", json!({})).unwrap(), Value::Null);
+        assert!(dispatch(&h, "phone_test", json!({"phoneId": "nope"})).is_err());
+    }
+}

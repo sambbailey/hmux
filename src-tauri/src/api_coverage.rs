@@ -63,7 +63,16 @@ mod tests {
     const SERVER_ONLY: &[&str] = &["stop_all", "reopened"];
 
     /// The iPhone app's: it talks to the server without this app.
-    const PHONE_ONLY: &[&str] = &["open_questions", "answer_open_question"];
+    const PHONE_ONLY: &[&str] = &[
+        "open_questions",
+        "answer_open_question",
+        "phone_register",
+        // The Mac app's, once Settings has them (stage 2 plan, Task 6).
+        "phone_alerts",
+        "phone_alerts_sync",
+        "phone_test",
+        "owner_here",
+    ];
 
     fn command_names(src: &str) -> Vec<String> {
         let mut out = Vec::new();
