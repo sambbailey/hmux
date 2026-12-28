@@ -385,6 +385,14 @@ describe('WsTransport', () => {
     await expect(call).resolves.toBe(2);
   });
 
+  it('a relink fails the calls in flight', async () => {
+    const t = make();
+    await ready(t);
+    const call = t.call('x');
+    t.relink({ url: 'ws://127.0.0.1:2', token: 'new' });
+    await expect(Promise.race([call, Promise.resolve('hung')])).rejects.toBe('connection lost');
+  });
+
   it('fails only unanswered opens on request, and stays closed once closed', async () => {
     const t = make();
     await ready(t);

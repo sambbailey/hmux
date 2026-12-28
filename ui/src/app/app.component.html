@@ -1,3 +1,5 @@
+<!-- Everything the start screen covers. -->
+<div style="display: contents" [attr.inert]="covering() ? '' : null">
 @if (mac || workspace()) {
   <!-- Title bar: window controls (macOS), project switcher, agent tabs, palette and settings. -->
   <div class="chrome" data-strip data-tauri-drag-region>
@@ -703,6 +705,7 @@
     }
   }
 }
+</div>
 @defer (when covering()) {
   @if (covering()) {
     <hmx-start-screen

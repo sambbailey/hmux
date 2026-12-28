@@ -64,6 +64,16 @@ describe('serverPhase', () => {
     expect(w.now()).toBe('error');
   });
 
+  it('a reason that comes while reconnecting shows the card at once, none does not', () => {
+    const w = watch('connected');
+    w.state$.next('reconnecting');
+    vi.advanceTimersByTime(2000);
+    w.error$.next(error('none'));
+    expect(w.now()).toBe('reconnecting');
+    w.error$.next(error('off'));
+    expect(w.now()).toBe('error');
+  });
+
   it('none waits its 15 s', () => {
     const w = watch('offline');
     w.error$.next(error('none'));

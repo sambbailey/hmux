@@ -514,10 +514,15 @@ describe('AppComponent', () => {
         f.detectChanges();
         expect(el.querySelector('hmx-start-screen h4')?.textContent).toBe('hmux didn’t start');
       });
-      // The work stays mounted under the card.
+      // The work stays mounted under the card, out of reach.
+      expect(el.querySelector('.chrome')!.closest('[inert]')).not.toBeNull();
+      expect(el.querySelector('hmx-start-screen')!.closest('[inert]')).toBeNull();
       expect(el.querySelectorAll('.chrome .tab').length).toBe(2);
       el.querySelector<HTMLButtonElement>('hmx-start-screen .btns button')!.click();
       expect(server.retry).toHaveBeenCalled();
+      server.phase.next('ok');
+      f.detectChanges();
+      expect(el.querySelector('.chrome')!.closest('[inert]')).toBeNull();
       f.destroy();
     });
 

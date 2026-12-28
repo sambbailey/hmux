@@ -48,6 +48,8 @@ interface Pty {
   failed?: (message: string) => void;
   /** A `pty_open` is unanswered. */
   asked?: boolean;
+  /** The agent's session it was opened on last: another once it was started anew. */
+  session?: string;
   /** Opened on this connection: input goes straight out. */
   live?: boolean;
   /** Input typed while it was not, oldest first. */
@@ -165,6 +167,8 @@ export class WsTransport implements Transport {
     const ws = this.ws;
     this.ws = null;
     ws?.close();
+    // Its `onclose` is ignored now, so it would never fail them.
+    this.failCalls('connection lost');
     this.o = { ...this.o, ...to };
     this.fatal = null;
     this.ready = false;
@@ -393,6 +397,10 @@ export class WsTransport implements Transport {
         if (!p) break;
         p.asked = false;
         p.live = true;
+        const session = typeof f['session'] === 'string' ? f['session'] : undefined;
+        // Only for the session it was typed at; an older server does not say which.
+        if (!session || session !== p.session) this.drop(p);
+        p.session = session;
         for (const i of p.held) this.sendRaw(this.inputFrame(f['id'] as number, i.data, i.binary));
         this.drop(p);
         p.opened?.(f['generation'] as number, f['native'] === true);

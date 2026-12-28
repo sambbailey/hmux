@@ -631,6 +631,82 @@ describe('LocalTransport start errors', () => {
     expect(m.asks.length).toBe(2);
   });
 
+  /** Connected, dropped, and "Try again" pressed: its ask is `asks[1]`. */
+  async function retried() {
+    const m = watched();
+    m.asks[0].resolve({ port: 1, token: 't' });
+    await tick();
+    m.sockets[0].welcome();
+    m.sockets[0].drop();
+    m.t.retry();
+    await tick();
+    expect(m.asks.length).toBe(2);
+    return m;
+  }
+
+  it('a late address leaves a link that came back by itself, and its calls, alone', async () => {
+    const m = await retried();
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[1].welcome();
+    const call = m.t.call('get_state');
+    m.asks[1].resolve({ port: 2, token: 'u' });
+    await tick();
+    expect(m.sockets.length).toBe(2);
+    m.sockets[1].text({ type: 'result', id: m.sockets[1].of('call')[0]['id'], ok: 'state' });
+    await expect(call).resolves.toBe('state');
+    expect(m.states.at(-1)).toBe('connected');
+  });
+
+  it('a late rejection does not fail a link that came back by itself', async () => {
+    const m = await retried();
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[1].welcome();
+    m.asks[1].reject(older);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(m.states.at(-1)).toBe('connected');
+    expect(m.errors.at(-1)).toBeNull();
+    expect(m.asks.length).toBe(2);
+  });
+
+  it('a link that comes back cancels the ask that was due', async () => {
+    const m = await retried();
+    m.asks[1].reject(older);
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[1].welcome();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(m.asks.length).toBe(2);
+    expect(m.sockets.length).toBe(2);
+    expect(m.errors.at(-1)).toBeNull();
+  });
+
+  it('retry asks nothing when the link is back before the install is done', async () => {
+    const m = watched();
+    m.asks[0].resolve({ port: 1, token: 't' });
+    await tick();
+    m.sockets[0].welcome();
+    m.t.retry();
+    await tick();
+    expect(m.asks.length).toBe(1);
+  });
+
+  it('given up on a lost link, it asks why, and only once', async () => {
+    const m = watched();
+    m.asks[0].resolve({ port: 1, token: 't' });
+    await tick();
+    m.sockets[0].welcome();
+    m.sockets[0].drop();
+    m.t.giveUp();
+    m.t.giveUp();
+    expect(m.asks.length).toBe(2);
+    expect(m.app.log).toEqual([]);
+    m.asks[1].reject({ ...older, code: 'off' });
+    await tick();
+    expect(m.errors.at(-1)).toEqual({ ...older, code: 'off' });
+    // The reason is known: showing its card asks nothing more.
+    m.t.giveUp();
+    expect(m.asks.length).toBe(2);
+  });
+
   it('an unknown rejection is code none', async () => {
     const m = watched();
     m.asks[0].reject('the server is not there');
@@ -668,7 +744,7 @@ describe('typing while reconnecting', () => {
   beforeEach(() => vi.useFakeTimers({ now: 10_000 }));
   afterEach(() => vi.useRealTimers());
 
-  async function open(holdInput = true) {
+  async function open(holdInput = true, session: string | undefined = 's1') {
     const sockets: Socket[] = [];
     const t = new WsTransport({
       url: 'ws://x',
@@ -686,7 +762,7 @@ describe('typing while reconnecting', () => {
     const resyncs: number[] = [];
     t.resync$.subscribe(() => resyncs.push(sockets.at(-1)!.sent.length));
     const h = t.openPty('a1', 80, 24, () => {});
-    sockets[0].text({ type: 'pty_opened', id: 1, generation: 1 });
+    sockets[0].text({ type: 'pty_opened', id: 1, generation: 1, session });
     const pty = await h;
     /** Drop the link and come back up to the welcome. */
     const reconnect = async () => {
@@ -694,7 +770,7 @@ describe('typing while reconnecting', () => {
       await vi.advanceTimersByTimeAsync(100);
       return sockets.at(-1)!;
     };
-    const opened = (s: Socket) => s.text({ type: 'pty_opened', id: 1, generation: 2 });
+    const opened = (s: Socket, now: string | undefined = session) => s.text({ type: 'pty_opened', id: 1, generation: 2, session: now });
     const input = (s: Socket) => s.of('pty_input').map((f) => f['data']);
     return { t, sockets, pty, reconnect, opened, input, resyncs };
   }
@@ -712,6 +788,28 @@ describe('typing while reconnecting', () => {
     await m.pty.write('d');
     expect(m.input(m.sockets[1])).toEqual(['a', 'b', 'c', 'd']);
     expect(m.sockets[1].sent.map((f) => f['type']).indexOf('pty_open')).toBeLessThan(m.sockets[1].sent.map((f) => f['type']).indexOf('pty_input'));
+  });
+
+  it.each([
+    ['another session', 's1', 's2'],
+    ['a server that stopped saying', 's1', null],
+    ['a server that never said', null, null],
+    ['a server that says it only now', null, 's1'],
+  ])('they are dropped for %s', async (_, before, after) => {
+    const m = await open(true, before as string);
+    m.sockets[0].drop();
+    await m.pty.write('rm -rf\r');
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[1].welcome();
+    m.opened(m.sockets[1], after as string);
+    await m.pty.write('x');
+    expect(m.input(m.sockets[1])).toEqual(['x']);
+    // What is typed at the next drop is compared with the session opened last.
+    const again = await m.reconnect();
+    await m.pty.write('y');
+    again.welcome();
+    m.opened(again, after as string);
+    expect(m.input(again)).toEqual(after ? ['y'] : []);
   });
 
   it('holds 64 KiB and no more, with no gaps', async () => {
@@ -781,7 +879,6 @@ describe('typing while reconnecting', () => {
     expect(m.resyncs[0]).toBeLessThanOrEqual(s.sent.indexOf(calls[0]));
     s.text({ type: 'result', id: calls[0]['id'], ok: null });
     await expect(sent).resolves.toBeNull();
-    await expect(m.t.call('get_state')).toBeDefined();
   });
 
   it('other calls made while down are not held', async () => {

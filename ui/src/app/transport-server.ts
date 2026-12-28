@@ -214,15 +214,27 @@ export class LocalTransport implements Transport {
       .call('server_retry')
       .catch(() => {})
       .then(() => {
-        if (this.asking) return;
-        if (this.next !== null) clearTimeout(this.next);
-        this.next = null;
+        // The link may have come back by itself meanwhile.
+        if (this.asking || this.linked) return;
+        this.cancelNext();
         this.connect();
       });
   }
 
+  /** The error card is up: hold nothing more, and ask why a lost link is down. */
   giveUp(): void {
     this.link?.dropHeld();
+    if (this.link && !this.linked && !this.asking && this.next === null && this.error.value === null) this.connect();
+  }
+
+  /** The link to the server is up. */
+  private get linked(): boolean {
+    return this.link !== null && this.state.value === 'connected';
+  }
+
+  private cancelNext(): void {
+    if (this.next !== null) clearTimeout(this.next);
+    this.next = null;
   }
 
   private send<T>(go: (t: Transport) => Promise<T>): Promise<T> {
@@ -240,13 +252,15 @@ export class LocalTransport implements Transport {
     this.ask().then(
       (a) => {
         this.asking = false;
+        // It came back by itself: the answer is late, and the link is fine.
+        if (this.linked) return;
         if (a) this.useServer(a);
         else if (this.server) this.fail(startError('the server is not available'));
         else this.useApp();
       },
       (e) => {
         this.asking = false;
-        this.fail(startError(e));
+        if (!this.linked) this.fail(startError(e));
       },
     );
   }
@@ -291,6 +305,8 @@ export class LocalTransport implements Transport {
       this.state.next(s);
       if (s === 'reconnecting') this.stale = true;
       if (s !== 'connected') return;
+      this.cancelNext();
+      this.down = null;
       this.error.next(null);
       // After the link has sent its subscribe, so the refetch misses nothing.
       if (this.stale && !this.up) queueMicrotask(() => this.resync.next());
