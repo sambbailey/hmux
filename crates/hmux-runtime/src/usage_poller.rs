@@ -16,6 +16,8 @@ use hmux_core::usage_policy::{self, PollInputs};
 use hmux_core::usage_probe::{run_probe_logged, ProbeConfig, ProbeOutcome};
 use serde::Serialize;
 
+use crate::account_watch::{self, AccountWatch};
+use crate::api::misc::account_seen;
 use crate::app_state::{lock, now_ms, CoreState};
 use crate::eventlog;
 use crate::hooks_runtime::{handle_usage, AppSink, EventSink};
@@ -215,6 +217,20 @@ impl Poller {
 pub fn start<H: Host>(app: H, poller: Arc<Poller>) {
     let data_dir = app.state().paths.data_dir.clone();
     let core = app.state().core.clone();
+    let mut accounts = account_watch::default_config().map(|c| AccountWatch::new(c, &data_dir));
+    let mut new_account = None;
+    let host = app.clone();
+    let mut look_for_account = move || {
+        if let Some(who) = accounts.as_mut().and_then(AccountWatch::check) {
+            new_account = Some(who);
+        }
+        if new_account.as_ref().is_some_and(|w| account_seen(&host, w)) {
+            new_account = None;
+        }
+    };
+    // Before the UI's first login check, which would take a switch made while hmux
+    // was closed for the account it already knew.
+    look_for_account();
     std::thread::spawn(move || {
         let mut cfg = ProbeConfig::new(&data_dir);
         if let Some(bin) = std::env::var_os("HMUX_USAGE_CLAUDE_BIN").filter(|b| !b.is_empty()) {
@@ -224,6 +240,8 @@ pub fn start<H: Host>(app: H, poller: Arc<Poller>) {
         let mut ticks = 0u32;
         loop {
             std::thread::sleep(Duration::from_secs(1));
+            // Before the poll: a new account's reading must not merge into the old one's.
+            look_for_account();
             poller.tick(now_ms(), &probe, &mut AppSink(app.clone()));
             ticks += 1;
             if ticks.is_multiple_of(60) {
@@ -359,6 +377,16 @@ mod tests {
         // Claude Code itself names those windows: it is the same account again.
         assert!(core.apply_usage(seen(T0 + 7_000, UsageSource::ClaudeCode)));
         assert!(core.apply_usage(seen(T0 + 8_000, UsageSource::Statusline)));
+    }
+
+    #[test]
+    fn logout_then_login_still_ignores_the_old_account() {
+        let (_d, core, _p) = setup(true);
+        let old = T0 / 1000 + 9_000;
+        core.apply_usage(usage(T0, 100.0, UsageSource::ClaudeCode, old));
+        core.forget_account(T0 + 1_000);
+        core.forget_account(T0 + 2_000);
+        assert!(!core.apply_usage(usage(T0 + 5_000, 100.0, UsageSource::Statusline, old)));
     }
 
     #[test]

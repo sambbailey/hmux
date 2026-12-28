@@ -231,10 +231,16 @@ impl CoreState {
         self.credits_ms.store(0, Relaxed);
         self.refused_until.store(0, Relaxed);
         let mut cur = lock(&self.usage);
-        *lock(&self.left_account) = Some(LeftAccount {
-            usage: cur.take(),
-            at_ms: now_ms,
-        });
+        {
+            let mut left = lock(&self.left_account);
+            // Logging out and then in is two changes: with no reading in between, the
+            // account to keep out is still the first one.
+            let usage = cur.take().or_else(|| left.take().and_then(|l| l.usage));
+            *left = Some(LeftAccount {
+                usage,
+                at_ms: now_ms,
+            });
+        }
         if let Err(e) = std::fs::remove_file(&self.paths.usage) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 eventlog::log(format!("old account's usage not removed: {e}"));

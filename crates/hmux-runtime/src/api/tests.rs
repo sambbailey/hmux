@@ -1500,3 +1500,31 @@ fn removing_a_workspace_drops_its_suggestions() {
     dispatch(&h, "remove_workspace", json!({"workspaceId": ws})).unwrap();
     assert!(about.dto().suggestions.is_empty());
 }
+
+/// The only test that touches the last-seen account, which is global.
+#[test]
+fn a_newly_seen_account_drops_the_old_usage_once() {
+    use hmux_core::usage::{Usage, UsageSource, UsageWindow};
+    let h = host();
+    let reading = |observed_ms, resets_at| Usage {
+        five_hour: Some(UsageWindow {
+            pct: 80.0,
+            resets_at: Some(resets_at),
+        }),
+        seven_day: None,
+        observed_ms,
+        source: UsageSource::ClaudeCode,
+    };
+    let now = crate::app_state::now_ms();
+    assert!(h.state.core.apply_usage(reading(now, 4_000_000_000)));
+    let b = (true, Some("b@x.com".to_string()), Some("o2".to_string()));
+
+    assert!(misc::account_seen(&h, &b));
+    assert_eq!(h.state.core.usage(), None);
+
+    // The new account's windows can reset before the old one's.
+    let theirs = reading(now + 60_000, 3_900_000_000);
+    assert!(h.state.core.apply_usage(theirs.clone()));
+    assert!(misc::account_seen(&h, &b), "already handled");
+    assert_eq!(h.state.core.usage(), Some(theirs));
+}

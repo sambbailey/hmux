@@ -16,7 +16,7 @@ mod about_you;
 mod acp;
 mod files;
 mod git;
-mod misc;
+pub(crate) mod misc;
 mod project_commands;
 mod settings;
 mod terminals;

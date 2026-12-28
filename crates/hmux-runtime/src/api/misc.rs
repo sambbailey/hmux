@@ -265,6 +265,22 @@ fn account_changed<H: Host>(host: &H) -> Result<(), String> {
     Ok(())
 }
 
+/// Claude Code's config names another account (a login in a terminal tab, or while
+/// hmux was closed): check its usage and reload the Claude tabs, unless a status
+/// check already did. False while hmux's own login runs, which does so itself.
+pub fn account_seen<H: Host>(host: &H, who: &auth::Who) -> bool {
+    if AUTH_BUSY.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    let known = lock(&LAST_ACCOUNT).replace(who.clone());
+    if known.as_ref() != Some(who) {
+        crate::eventlog::log("Claude account changed; checking its usage");
+        // Fails only when no Claude tab can be open yet.
+        let _ = account_changed(host);
+    }
+    true
+}
+
 /// Who Claude Code is logged in as. Reloads every Claude tab if that changed
 /// since the last look.
 pub fn acp_auth_status<H: Host>(host: &H, _: NoArgs) -> Result<auth::AuthStatus, String> {
