@@ -290,12 +290,12 @@ impl AcpRuntime {
                 // Our answer to one of the adapter's requests: a permission card was settled.
                 let Some(rpc) = id else { return true };
                 let before = tab.permissions.len();
-                tab.permissions.retain(|(r, _)| r != rpc);
+                tab.permissions.retain(|c| &c.rpc != rpc);
                 if tab.permissions.len() != before {
                     let next = tab
                         .permissions
                         .front()
-                        .map(|(_, card)| card.clone())
+                        .map(|c| c.card.clone())
                         .unwrap_or(AcpTabState::Running);
                     self.set_state(agent_id, tab, next);
                 }
@@ -332,8 +332,8 @@ impl AcpRuntime {
                 .map(|c| c.pending.values().copied().collect())
                 .unwrap_or_default();
             let prompt = pending.contains(&Pending::Prompt);
-            let (state, status) = if let Some((_, card)) = tab.permissions.front() {
-                (card.clone(), Status::NeedsYou)
+            let (state, status) = if let Some(c) = tab.permissions.front() {
+                (c.card.clone(), Status::NeedsYou)
             } else if prompt {
                 (AcpTabState::Running, Status::Running)
             } else if !pending.is_empty() && matches!(tab.state(), AcpTabState::Starting) {

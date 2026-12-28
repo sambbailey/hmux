@@ -1723,3 +1723,22 @@ fn a_newly_seen_account_drops_the_old_usage_once() {
     assert!(misc::account_seen(&h, &b), "already handled");
     assert_eq!(h.state.core.usage(), Some(theirs));
 }
+
+#[test]
+fn the_question_calls_are_in_the_dispatch_table() {
+    let h = host();
+    assert_eq!(
+        dispatch(&h, "open_questions", json!({})).unwrap(),
+        json!([])
+    );
+    let e = dispatch(
+        &h,
+        "answer_open_question",
+        json!({"key": "nonsense", "reply": {"type": "option", "optionId": "a"}}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.code, "failed",
+        "read as a reply, refused by its key: {e:?}"
+    );
+}

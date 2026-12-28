@@ -62,6 +62,9 @@ mod tests {
     /// neither the UI's nor commands of the app.
     const SERVER_ONLY: &[&str] = &["stop_all", "reopened"];
 
+    /// The iPhone app's: it talks to the server without this app.
+    const PHONE_ONLY: &[&str] = &["open_questions", "answer_open_question"];
+
     fn command_names(src: &str) -> Vec<String> {
         let mut out = Vec::new();
         let mut lines = src.lines().peekable();
@@ -114,7 +117,9 @@ mod tests {
         }
         let orphans: Vec<_> = METHODS
             .iter()
-            .filter(|m| !APP_USED.contains(m) && !SERVER_ONLY.contains(m))
+            .filter(|m| {
+                !APP_USED.contains(m) && !SERVER_ONLY.contains(m) && !PHONE_ONLY.contains(m)
+            })
             .filter(|m| !names.iter().any(|n| n == *m))
             .collect();
         assert!(
@@ -138,7 +143,7 @@ mod tests {
     fn the_server_only_methods_are_not_the_uis() {
         let ui = include_str!("../../ui/src/app/api.service.ts");
         let lists = include_str!("../../ui/src/app/transport-server.ts");
-        for m in SERVER_ONLY {
+        for m in SERVER_ONLY.iter().chain(PHONE_ONLY) {
             assert!(METHODS.contains(m), "{m} is not a method");
             assert!(!ui.contains(&format!("'{m}'")), "the UI calls {m}");
             assert!(!ts_set(lists, "APP_METHODS").contains(m), "{m} is listed");

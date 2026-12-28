@@ -1,6 +1,7 @@
 //! Acting on a turn in progress: cancel, answer a permission or question
 //! card, and roll a conversation over into a fresh session.
 
+use super::cards::{option_result, question_result};
 use super::*;
 
 impl AcpRuntime {
@@ -30,7 +31,7 @@ impl AcpRuntime {
             return;
         };
         let had_cards = !tab.permissions.is_empty();
-        for (rpc, card) in tab.permissions.drain(..) {
+        for Card { rpc, card, .. } in tab.permissions.drain(..) {
             Self::write(
                 conn,
                 &json!({"jsonrpc": "2.0", "id": rpc, "result": cancelled_result(&card)}),
@@ -65,29 +66,7 @@ impl AcpRuntime {
         if !open {
             return Err(AcpError::NoSuchPermission);
         }
-        if tab.conn.is_none() {
-            return Err(AcpError::NoSuchPermission);
-        }
-        if tab.reattaching {
-            // The answer would be lost on the dropped connection; the card stays.
-            return Err(AcpError::Busy);
-        }
-        let (rpc, _) = tab
-            .permissions
-            .pop_front()
-            .ok_or(AcpError::NoSuchPermission)?;
-        let next = tab.permissions.front().map(|(_, card)| card.clone());
-        if next.is_none() {
-            // Status first: the reply that follows the answer must land after it.
-            self.hook(agent_id, HookEvent::ToolFinished);
-        }
-        let conn = tab.conn.as_mut().expect("checked above");
-        Self::write(
-            conn,
-            &json!({"jsonrpc": "2.0", "id": rpc, "result": {"outcome": {"outcome": "selected", "optionId": option_id}}}),
-        );
-        self.set_state(agent_id, tab, next.unwrap_or(AcpTabState::Running));
-        Ok(())
+        self.settle_card(agent_id, tab, option_result(option_id))
     }
 
     /// Answer the open question card (the oldest open card, like a permission).
@@ -110,32 +89,8 @@ impl AcpRuntime {
         if r != request_id || tab.conn.is_none() {
             return Err(AcpError::NoSuchPermission);
         }
-        let result = match answer {
-            QuestionAnswer::Accept(content) => {
-                json!({"action": "accept", "content": elicit::answer_content(fields, &content).map_err(AcpError::BadAnswer)?})
-            }
-            QuestionAnswer::Decline => json!({"action": "decline"}),
-        };
-        if tab.reattaching {
-            // The answer would be lost on the dropped connection; the card stays.
-            return Err(AcpError::Busy);
-        }
-        let (rpc, _) = tab
-            .permissions
-            .pop_front()
-            .ok_or(AcpError::NoSuchPermission)?;
-        let next = tab.permissions.front().map(|(_, card)| card.clone());
-        if next.is_none() {
-            // Status first: the reply that follows the answer must land after it.
-            self.hook(agent_id, HookEvent::ToolFinished);
-        }
-        let conn = tab.conn.as_mut().expect("checked above");
-        Self::write(
-            conn,
-            &json!({"jsonrpc": "2.0", "id": rpc, "result": result}),
-        );
-        self.set_state(agent_id, tab, next.unwrap_or(AcpTabState::Running));
-        Ok(())
+        let result = question_result(fields, answer)?;
+        self.settle_card(agent_id, tab, result)
     }
 
     /// Don't auto-compact after the next turn ends (a handoff brief is being written).

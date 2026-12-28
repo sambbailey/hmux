@@ -13,6 +13,7 @@ pub mod app;
 pub mod auth;
 pub mod bg_tasks;
 pub mod blocks;
+pub mod cards;
 pub mod claude_models;
 pub mod codex;
 mod content;
@@ -57,6 +58,8 @@ use crate::app_state::{lock, now_ms, CoreState};
 use crate::eventlog;
 use crate::hooks_runtime::{handle_msg_with, EventSink};
 pub use blocks::{Block, ChatBlock, Conversation};
+use cards::Card;
+pub use cards::{CardReply, OpenCard};
 use content::*;
 pub use elicit::{FieldKind, QuestionField, QuestionOption};
 pub use launch::LaunchError;
@@ -152,9 +155,9 @@ struct Tab {
     conn: Option<Conn>,
     /// A prompt typed while the adapter starts, sent once it is ready.
     queued: Option<(String, Vec<String>)>,
-    /// Open permission requests, oldest first: JSON-RPC id and the card.
+    /// Open cards, oldest first.
     /// The view shows the first; parallel tool calls can ask at once.
-    permissions: VecDeque<(Value, AcpTabState)>,
+    permissions: VecDeque<Card>,
     stderr: VecDeque<u8>,
     /// Slash commands the adapter advertised; kept across stop/restart.
     commands: Vec<AcpCommand>,

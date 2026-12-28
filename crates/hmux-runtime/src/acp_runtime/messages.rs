@@ -165,7 +165,8 @@ impl AcpRuntime {
                         options,
                     };
                     let first = tab.permissions.is_empty();
-                    tab.permissions.push_back((rpc.clone(), card.clone()));
+                    tab.permissions
+                        .push_back(Card::new(rpc.clone(), card.clone()));
                     if first {
                         self.set_state(agent_id, tab, card);
                         hooks.push(HookEvent::PermissionRequested { tool_name: tool });
@@ -184,7 +185,8 @@ impl AcpRuntime {
                             fields,
                         };
                         let first = tab.permissions.is_empty();
-                        tab.permissions.push_back((rpc.clone(), card.clone()));
+                        tab.permissions
+                            .push_back(Card::new(rpc.clone(), card.clone()));
                         if first {
                             self.set_state(agent_id, tab, card);
                             // The terminal's signal for a question: Needs you, "Has a question for you".
