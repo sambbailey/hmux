@@ -2284,3 +2284,67 @@ fn only_leads_of_claude_tabs_may_call_it() {
     );
     assert_eq!(sim_ws(&h)["sims"], json!([]));
 }
+
+/// The ticket engine, as far as roles go: `0` plans a ticket.
+struct Planning(String);
+impl crate::acp_runtime::TicketTools for Planning {
+    fn is_ticket_agent(&self, _: &str) -> bool {
+        false
+    }
+    fn call(&self, _: &str, _: &str, _: &Value) -> Result<String, String> {
+        Err("no".into())
+    }
+    fn has_ticket_history(&self, _: &str) -> bool {
+        false
+    }
+    fn board_call(&self, _: &str, _: &str, _: &str, _: &Value) -> Result<String, String> {
+        Err("no".into())
+    }
+    fn is_planner_agent(&self, id: &str) -> bool {
+        id == self.0
+    }
+}
+
+#[test]
+fn a_chat_may_call_it_but_not_its_teammate_or_a_planner() {
+    use crate::acp_runtime::{app::AppAcpSink, AcpRuntime, LaunchError};
+    let (h, ..) = sim_agent("");
+    let ws = hmux_core::ids::WorkspaceId(first_ws_id(&h));
+    let ids: Vec<String> = {
+        let mut s = h.state.store.lock().unwrap();
+        let ids: Vec<_> = (0..3)
+            .map(|_| s.add_acp_agent(&ws, None, "claude").unwrap())
+            .collect();
+        let mate = s.agent_mut(&ids[1]).unwrap().acp.as_mut().unwrap();
+        mate.parent_id = Some(ids[0].0.clone());
+        mate.teammate = true;
+        ids.into_iter().map(|i| i.0).collect()
+    };
+    let never =
+        Arc::new(|_: &str, _: &std::path::Path, _: &str| Err(LaunchError::ClaudeNotInstalled));
+    let sink = Arc::new(AppAcpSink(h.clone()));
+    let rt = AcpRuntime::new(h.state.core.clone(), sink, never);
+    rt.set_ticket_tools(Arc::new(Planning(ids[2].clone())));
+    let call = |id: &str, token: &str| {
+        let req = hmux_core::ipc::Request {
+            v: hmux_core::ipc::PROTOCOL_VERSION,
+            id: 1,
+            agent_id: id.into(),
+            op: "acp.sim_open".into(),
+            args: json!({ "token": token }),
+            pane: None,
+            session_id: None,
+        };
+        let r = crate::sim_tools::handle(&h, &req).unwrap();
+        r.error.map_or("ok".to_string(), |e| e.code)
+    };
+    assert_eq!(call(&ids[0], "early"), "unauthorized", "no chats yet");
+    let tokens: Vec<String> = ids.iter().map(|id| rt.issue_token(id)).collect();
+    assert!(h.state.acp.set(rt).is_ok());
+    assert_eq!(call(&ids[1], &tokens[1]), "unsupported", "a teammate");
+    assert_eq!(call(&ids[2], &tokens[2]), "unsupported", "a planner");
+    assert_eq!(call(&ids[0], &tokens[1]), "unauthorized", "another's token");
+    assert_eq!(sim_ws(&h)["sims"], json!([]));
+    assert_eq!(call(&ids[0], &tokens[0]), "ok");
+    assert_eq!(sim_ws(&h)["groups"][0]["tree"]["a"]["agentId"], ids[0]);
+}

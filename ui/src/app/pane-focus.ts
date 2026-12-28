@@ -35,10 +35,10 @@ export function isRemount(agentId: string): boolean {
   return last === agentId;
 }
 
-/** The caret is in a field outside the panes: ⌘K, a dialog, the commit message. */
+/** The keyboard is in a field outside the panes (⌘K, the commit message), or anywhere in a dialog: Enter and Esc are for its buttons. */
 export function typingOutsidePanes(): boolean {
   const at = document.activeElement;
-  return !!at?.matches('input, textarea, [contenteditable]') && !at.closest('hmx-agent-cell, hmx-sim-pane');
+  return !!at?.matches('input, textarea, [contenteditable], [aria-modal="true"], [aria-modal="true"] *') && !at.closest('hmx-agent-cell, hmx-sim-pane');
 }
 
 /** No agent's pane has focus: something else does. */

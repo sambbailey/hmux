@@ -6722,6 +6722,17 @@ describe('simulator tabs', () => {
       f.destroy();
     });
 
+    it('leaves_the_keyboard_on_a_dialogs_button', async () => {
+      const { f, el, opens } = await chatting('a1');
+      const dialog = el.appendChild(document.createElement('div'));
+      dialog.setAttribute('aria-modal', 'true');
+      const cancel = dialog.appendChild(document.createElement('button'));
+      cancel.focus();
+      await opens();
+      expect(document.activeElement).toBe(cancel);
+      f.destroy();
+    });
+
     it('another_tab_picked_from_a_field_still_gets_the_keyboard', async () => {
       const { f, el, box } = await chatting('a1');
       const field = el.appendChild(document.createElement('textarea'));
