@@ -26,6 +26,10 @@ export interface RemoteChip {
 }
 
 interface Row {
+  /** Unique per row: a remote workspace can be listed twice (Favorites or Active, and its machine). */
+  key: string;
+  /** The machine-section copy of a workspace already listed above; search leaves it out. */
+  repeat: boolean;
   ws: WorkspaceDto;
   /** Git repo (board and git panel) vs plain folder; null when the backend did not say. */
   repo: boolean | null;
@@ -43,6 +47,8 @@ interface Row {
   path: string;
   /** The remote it lives on; null for this machine. */
   machine: string | null;
+  /** Say the machine on the row: no machine heading is over it. */
+  named: boolean;
   /** The name split around the searched text: before, match, after. */
   parts: [string, string, string];
   hint: string | null;
@@ -132,7 +138,7 @@ function split(name: string, term: string): [string, string, string] {
         @if (terms().length) {
           @if (!rows().length) { <div class="none" role="status">No workspaces match “{{ query().trim() }}”</div> }
         } @else if (!rows()[0]?.group) { <div class="head">Workspaces @if (canReorder()) { <button type="button" class="reorder" tabindex="-1" title="Change the order of your workspaces" (click)="ordering.set(true)">Reorder</button> }</div> }
-        @for (r of rows(); track r.ws.id; let i = $index) {
+        @for (r of rows(); track r.key; let i = $index) {
           @if (r.group; as g) {
             <div class="head" [class.ghead]="i > 0 || (g.name !== 'Active' && g.name !== 'Favorites')" role="presentation">
               @if (g.state) { <span class="hmx-conn-dot" [attr.data-state]="g.state" [title]="g.name + ' is ' + g.state"></span> }
@@ -164,7 +170,7 @@ function split(name: string, term: string): [string, string, string] {
                 @if (r.ws.id === selectedId()) { <span class="cur">current</span> }
               </span>
               <span class="path">
-                @if (r.machine && terms().length) { <span class="on">{{ r.machine }}</span> }
+                @if (r.named) { <span class="on">{{ r.machine }}</span> }
                 <span class="ptext mono">{{ r.path }}</span>
                 @if (r.repo !== null) {
                   <svg class="kind" role="img" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"
@@ -404,7 +410,9 @@ export class ProjectMenuComponent {
    * Favorites come first and never move: saved order, whatever their state. Then other projects
    * with tabs that need you, just finished or are running, under Active, as in ⌘K
    * (needs you, then done, then running; newest change first). The rest follow grouped by machine:
-   * this computer first, then each remote in order. ⌥⌘N hints keep the workspace order.
+   * the current workspace's remote, this computer, then the other remotes in order. A remote's
+   * section lists all its workspaces, also those in Favorites or Active, so its heading never
+   * goes away. ⌥⌘N hints keep the workspace order.
    */
   private readonly allRows = computed<Row[]>(() => {
     const remotes = this.remotes();
@@ -425,13 +433,20 @@ export class ProjectMenuComponent {
     const active = all
       .filter((x) => !x.ws.favorite && x.state !== 'quiet')
       .sort((a, b) => RANK[a.state] - RANK[b.state] || b.changed - a.changed);
-    const rest = all.filter((x) => !x.ws.favorite && x.state === 'quiet').sort((a, b) => a.m - b.m);
+    const here = this.current();
+    const first = here ? machine(here) : 0;
+    const place = (m: number): number => (m === first ? -1 : m);
+    const rest = all
+      .filter((x) => x.m > 0 || (!x.ws.favorite && x.state === 'quiet'))
+      .sort((a, b) => place(a.m) - place(b.m));
     const items = [...favs, ...active, ...rest];
     return items.map(({ ws, i, m, state, needsCount, changed, alsoRunning }, k) => {
       const desc =
         state === 'needs_you' ? `${needsCount} need you` : state === 'quiet' ? 'quiet' : state;
       const rc = m > 0 ? remotes[m - 1] : null;
       const r = k - favs.length - active.length;
+      const repeat = r >= 0 && (!!ws.favorite || state !== 'quiet');
+      const named = r < 0 && !!rc;
       let group: Row['group'] = null;
       if (k === 0 && favs.length) group = { name: 'Favorites', state: null };
       else if (k === favs.length && active.length) group = { name: 'Active', state: null };
@@ -446,6 +461,8 @@ export class ProjectMenuComponent {
         words = t ? `Done · ${t === 'now' ? 'just now' : `${t} ago`}` : 'Done';
       }
       return {
+        key: repeat ? `${ws.id}:machine` : ws.id,
+        repeat,
         ws,
         repo: ws.isRepo ?? null,
         home: !!ws.isHome,
@@ -458,9 +475,10 @@ export class ProjectMenuComponent {
         alsoRunning,
         path: tildePath(ws.path),
         machine: rc ? rc.name : null,
+        named,
         parts: [ws.name, '', ''],
         hint: i < 9 ? `⌥⌘${i + 1}` : null,
-        label: `${ws.name}, ${desc}${alsoRunning ? `, ${alsoRunning} running` : ''}`,
+        label: `${ws.name}${named ? ` on ${rc!.name}` : ''}, ${desc}${alsoRunning ? `, ${alsoRunning} running` : ''}`,
       };
     });
   });
@@ -473,11 +491,12 @@ export class ProjectMenuComponent {
     const byName: Row[] = [];
     const other: Row[] = [];
     for (const r of all) {
+      if (r.repeat) continue;
       const name = r.ws.name.toLowerCase();
       const text = `${name}\n${r.path.toLowerCase()}\n${(r.machine ?? '').toLowerCase()}`;
       if (!terms.every((t) => text.includes(t))) continue;
       const hit = terms.find((t) => name.includes(t));
-      (hit ? byName : other).push({ ...r, group: null, parts: hit ? split(r.ws.name, hit) : r.parts });
+      (hit ? byName : other).push({ ...r, group: null, named: !!r.machine, parts: hit ? split(r.ws.name, hit) : r.parts });
     }
     return [...byName, ...other];
   });
