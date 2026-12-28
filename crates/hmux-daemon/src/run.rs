@@ -245,7 +245,8 @@ pub fn start(o: &Options) -> Result<Running> {
     };
     core.start_usage_history();
 
-    let mut poller = usage_poller::Poller::new(core.clone());
+    let mut poller =
+        usage_poller::Poller::new(core.clone()).with_min_interval(FLAVOR.usage_min_interval_ms());
     if let Some(p) = hmux_core::usage_desktop::default_path() {
         poller = poller.with_desktop_path(p);
     }
