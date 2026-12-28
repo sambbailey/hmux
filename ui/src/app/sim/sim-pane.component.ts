@@ -112,14 +112,16 @@ interface Empty {
     .room { flex: 1; min-width: 0; min-height: 0; display: grid; place-items: center; container-type: size; overflow: hidden; }
     /* The device itself, black in every theme. Its corners are a share of its short side. */
     .phone {
-      --short: calc(min(100cqw, 100cqh * var(--r)) * min(1, 1 / var(--r))); --c: 0.155;
-      box-sizing: border-box; width: calc(min(100cqw, 100cqh * var(--r)) - 2px); aspect-ratio: var(--r); padding: 1.4cqmin;
+      --p: 1.4cqmin; --c: 0.155;
+      /* The picture's height, with room for the bezel and its hairline. Not aspect-ratio: WebKit adds the padding to it. */
+      --h: min(100cqh - 2 * var(--p) - 2px, (100cqw - 2 * var(--p) - 2px) / var(--r));
+      --short: calc(var(--h) * min(1, var(--r)) + 2 * var(--p)); padding: var(--p);
       border-radius: calc(var(--short) * var(--c)); background: black; box-shadow: 0 0 0 1px var(--field-border);
     }
     .tablet .phone { --c: 0.05; }
     .phone.off { visibility: hidden; }
     .stage:focus .phone { box-shadow: 0 0 0 1px var(--text-3); }
-    .glass { position: relative; width: 100%; height: 100%; container-type: size; overflow: hidden; border-radius: calc(var(--short) * var(--c) - 1cqmin); touch-action: none; }
+    .glass { position: relative; width: calc(var(--h) * var(--r)); height: var(--h); container-type: size; overflow: hidden; border-radius: calc(var(--short) * var(--c) - var(--p)); touch-action: none; }
     canvas { position: absolute; left: 50%; top: 50%; width: 100cqw; height: 100cqh; transform: translate(-50%, -50%) rotate(var(--turn)); }
     canvas.side { width: 100cqh; height: 100cqw; }
     .empty {
