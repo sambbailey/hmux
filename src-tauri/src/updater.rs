@@ -323,7 +323,7 @@ fn restart(app: &AppHandle) {
 }
 
 /// The `.app` the executable runs from (`…/hmux.app/Contents/MacOS/hmux`).
-fn bundle_of(exe: &Path) -> Option<PathBuf> {
+pub(crate) fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let app = exe.parent()?.parent()?.parent()?;
     (app.extension()? == "app").then(|| app.to_path_buf())
 }

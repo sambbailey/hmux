@@ -13,7 +13,7 @@ fn ensure_sidecar_placeholder() {
         ""
     };
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("binaries");
-    // hmux-daemon is bundled by the QA config only.
+    // hmux-daemon is bundled on macOS only.
     for name in [
         "hmux-hook",
         "hmux-cli",

@@ -108,8 +108,8 @@ cmd_open() {
   esac
   installed_app
   [ -z "$(app_pids)" ] || die "hmux QA is already running: quit it first"
-  clean_env open --env "HMUX_QA_SERVER=$mode" "$APP"
-  echo "opened $APP with HMUX_QA_SERVER=$mode"
+  clean_env open --env "HMUX_SERVER=$mode" "$APP"
+  echo "opened $APP with HMUX_SERVER=$mode"
 }
 
 # The programs under a pid: "pid name", one per line, indented by depth.
@@ -251,7 +251,7 @@ cmd_remove() {
   local result=0 i
   installed_app
   [ -z "$(app_pids)" ] || die "hmux QA is running: quit it first"
-  clean_env HMUX_QA_SERVER=remove "$APP/Contents/MacOS/hmux" || result=$?
+  clean_env HMUX_SERVER=remove "$APP/Contents/MacOS/hmux" || result=$?
   for i in $(seq 1 25); do
     service >/dev/null || break
     sleep 0.2

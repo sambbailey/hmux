@@ -11,19 +11,19 @@ mod api_coverage;
 mod command_guard;
 pub mod commands;
 pub mod lifecycle;
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 pub mod mac_alert;
 pub mod notify;
 #[cfg(feature = "qa")]
 pub mod qa_driver;
 pub mod remote_cmds;
 pub mod remotes;
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 pub mod server_agent;
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 pub mod server_link;
 pub mod ssh_tunnel;
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 pub mod start_error;
 pub mod tauri_host;
 pub mod ticket_cmds;
@@ -114,7 +114,7 @@ fn load_remotes(data_dir: &std::path::Path) -> Arc<remotes::Remotes> {
 
 /// Tell the server the owner opened hmux. Not on the link's thread, which
 /// reads the answer.
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 fn reopen_detached(app: &AppHandle) {
     let app = app.clone();
     let spawned = std::thread::Builder::new()
@@ -133,7 +133,7 @@ fn reopen_detached(app: &AppHandle) {
 
 /// Start as a client of the server: no runtime in this process, and nothing
 /// of the server's data is opened.
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result<()> {
     use server_link::{Client, Launch, Link, LinkEvent};
 
@@ -162,7 +162,7 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
     let spec = server_link::spec(
         exe.with_file_name("hmux-daemon"),
         &data_dir,
-        server_link::test_run(),
+        server_link::Run::this().test,
         std::env::var("HMUX_TMUX_SOCKET").ok(),
     );
     // Once: after an update in place this app is still the old one.
@@ -247,15 +247,19 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
 }
 
 fn startup(app: &mut App) -> anyhow::Result<()> {
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     let mode_note = {
         let data_dir = Paths::from_env_for(FLAVOR)?.data_dir;
         let env = std::env::var(server_link::MODE_ENV).ok();
-        let mode = server_link::choose_mode(env.as_deref(), &data_dir, server_link::test_run())?;
+        let mode = server_link::choose_mode(env.as_deref(), &data_dir, server_link::Run::this())?;
         if let Some(method) = mode.method {
+            // The new folder would hide an old one from the server's own look.
+            let overridden = std::env::var_os("HMUX_DATA_DIR").is_some_and(|d| !d.is_empty());
+            let data_migration = boot::migrate_data(FLAVOR, overridden);
             std::fs::create_dir_all(&data_dir)?;
             // events.log is the server's.
             eventlog::init(data_dir.join("app.log"));
+            data_migration.into_iter().for_each(eventlog::log);
             mode.note.into_iter().for_each(eventlog::log);
             return startup_client(app, method);
         }
@@ -270,7 +274,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     app.manage(claim.lock);
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     {
         mode_note.into_iter().for_each(eventlog::log);
         // Left behind by a server that was turned off but not removed.
@@ -454,7 +458,7 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         if let Some(state) = app.try_state::<AppState>() {
             state.set_app_active(*focused, &mut AppSink(TauriHost(app.clone())));
         }
-        #[cfg(all(target_os = "macos", feature = "qa"))]
+        #[cfg(target_os = "macos")]
         if let Some(client) = app.try_state::<Arc<server_link::Client>>() {
             client.set_active(*focused);
         }
@@ -464,7 +468,7 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Before the app exists: nothing else may open the data folder.
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     if std::env::var(server_link::MODE_ENV).is_ok_and(|w| w.trim() == server_link::REMOVE) {
         std::process::exit(server_link::run_remove());
     }
@@ -742,37 +746,75 @@ mod flavor_tests {
 
 #[cfg(test)]
 mod qa_bundle_config {
+    use hmux_core::flavor::Flavor;
+
     fn config(name: &str) -> serde_json::Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
-    /// An overlay replaces arrays, so QA repeats the whole sidecar list.
+    /// As Tauri does it (RFC 7396): null removes, an array replaces.
+    fn merge(into: &mut serde_json::Value, patch: serde_json::Value) {
+        let serde_json::Value::Object(patch) = patch else {
+            *into = patch;
+            return;
+        };
+        if !into.is_object() {
+            *into = serde_json::json!({});
+        }
+        let map = into.as_object_mut().unwrap();
+        for (k, v) in patch {
+            if v.is_null() {
+                map.remove(&k);
+            } else {
+                merge(map.entry(k).or_insert(serde_json::Value::Null), v);
+            }
+        }
+    }
+
+    /// The config each flavour's Mac build ends up with.
+    fn mac(flavor: Flavor) -> serde_json::Value {
+        let mut c = config("tauri.conf.json");
+        merge(&mut c, config("tauri.macos.conf.json"));
+        match flavor {
+            Flavor::Prod => {}
+            Flavor::Dev => merge(&mut c, config("tauri.dev.conf.json")),
+            Flavor::Qa => merge(&mut c, config("tauri.qa.conf.json")),
+        }
+        c
+    }
+
+    const ALL: [Flavor; 3] = [Flavor::Prod, Flavor::Dev, Flavor::Qa];
+
+    /// Only a Mac has the server in the bundle.
     #[test]
-    fn qa_adds_only_the_daemon_to_the_sidecars() {
+    fn every_mac_bundle_has_the_daemon() {
         let mut want = config("tauri.conf.json")["bundle"]["externalBin"].clone();
         want.as_array_mut()
             .unwrap()
             .push("binaries/hmux-daemon".into());
-        assert_eq!(config("tauri.qa.conf.json")["bundle"]["externalBin"], want);
+        for flavor in ALL {
+            let c = mac(flavor);
+            assert_eq!(c["bundle"]["externalBin"], want, "{flavor:?}");
+            assert_eq!(c["bundle"]["macOS"]["minimumSystemVersion"], "13.0");
+        }
     }
 
     #[test]
-    fn only_qa_ships_the_launch_agent() {
-        const DEST: &str = "Library/LaunchAgents/com.hmux.app.qa.server.plist";
-        let files = &config("tauri.qa.conf.json")["bundle"]["macOS"]["files"];
-        assert_eq!(files[DEST], "launchd/com.hmux.app.qa.server.plist");
-        for other in [
-            "tauri.conf.json",
-            "tauri.dev.conf.json",
-            "tauri.macos.conf.json",
-        ] {
-            let text = config(other).to_string();
-            assert!(!text.contains("LaunchAgents"), "{other}");
+    fn each_flavour_ships_only_its_own_launch_agent() {
+        for flavor in ALL {
+            let label = flavor.server_label();
+            let source = format!("launchd/{label}.plist");
+            let mut want = serde_json::json!({});
+            want[format!("Library/LaunchAgents/{label}.plist")] = source.clone().into();
+            assert_eq!(mac(flavor)["bundle"]["macOS"]["files"], want);
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(source);
+            let plist = std::fs::read_to_string(path).unwrap();
+            for text in [label, flavor.server_port().to_string()] {
+                let line = format!("<string>{text}</string>");
+                assert_eq!(plist.matches(&line).count(), 1, "{flavor:?}: {line}");
+            }
         }
-        assert!(!config("tauri.dev.conf.json")
-            .to_string()
-            .contains("hmux-daemon"));
     }
 }
 
@@ -823,7 +865,7 @@ mod server_ports {
     }
 }
 
-#[cfg(all(test, target_os = "macos", feature = "qa"))]
+#[cfg(all(test, target_os = "macos"))]
 mod client_mode {
     /// The server owns the data folder's store, board and tmux.
     #[test]

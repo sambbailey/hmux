@@ -167,6 +167,7 @@ jobs:
           fi
           cfg=$(node -e 'console.log(JSON.stringify({bundle:{createUpdaterArtifacts:process.env.UPDATER==="true",macOS:{signingIdentity:process.env.IDENTITY}}}))')
           npx tauri build --bundles app --config "$cfg"
+          scripts/check-bundle.sh target/release/bundle/macos/hmux.app com.hmux.app hmux
 
       - name: Build the drag-to-install .dmg
         env:

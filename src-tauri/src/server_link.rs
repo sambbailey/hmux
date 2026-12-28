@@ -1,4 +1,4 @@
-//! hmux QA as a client: the runtime runs in the bundled hmux-daemon, and this
+//! hmux as a client: the runtime runs in the bundled hmux-daemon, and this
 //! app holds one connection to it for banners and the needs-you count. The
 //! page has its own connection (see `server_connection` in commands.rs).
 
@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
+use hmux_core::flavor::Flavor;
 use hmux_core::paths::{Paths, SERVER_OWNED};
 use hmux_core::settings::Settings;
 use hmux_runtime::notify::{Banner, REMOTE_BANNER_EVENT};
@@ -29,12 +30,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 // ---- the mode ----
 
-/// `smapp` runs hmux QA as a client (`plist` too, in a test run), `off`
-/// forgets that.
-pub const MODE_ENV: &str = "HMUX_QA_SERVER";
+/// For hmux QA and test runs: `smapp` runs it as a client (`plist` in a test
+/// run), `off` runs the agents in the app. Both are remembered.
+pub const MODE_ENV: &str = "HMUX_SERVER";
 /// In the data folder. hmux-hook and a login open the app without our
 /// environment, and it must not run agents itself beside the server.
 const MODE_FILE: &str = "server-mode";
+const OFF: &str = "off";
 
 fn method(word: &str) -> Option<Method> {
     match word {
@@ -46,70 +48,113 @@ fn method(word: &str) -> Option<Method> {
 
 /// How to run.
 pub struct Mode {
-    /// As a client, and how to install the server; None is normal.
+    /// As a client, and how to install the server; None runs the agents in the
+    /// app.
     pub method: Option<Method>,
     /// A line to log, once there is a log.
     pub note: Option<String>,
 }
 
-/// The remembered method; None without a file. A file that makes no sense is
-/// an error: guessing normal mode would run agents beside the server.
-fn remembered(file: &Path) -> anyhow::Result<Option<Method>> {
+/// What [`choose_mode`] needs to know of this process.
+#[derive(Debug, Clone, Copy)]
+pub struct Run {
+    pub flavor: Flavor,
+    /// HMUX_DATA_DIR is set.
+    pub test: bool,
+    /// Started from an app bundle, which has the server in it.
+    pub bundled: bool,
+}
+
+impl Run {
+    pub fn this() -> Run {
+        let exe = std::env::current_exe().unwrap_or_default();
+        Run {
+            flavor: FLAVOR,
+            test: std::env::var_os("HMUX_DATA_DIR").is_some_and(|d| !d.is_empty()),
+            bundled: crate::updater::bundle_of(&exe).is_some(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Remembered {
+    Nothing,
+    Off,
+    Server(Method),
+}
+
+/// A file that makes no sense is an error: guessing could run agents beside
+/// the server.
+fn remembered(file: &Path) -> anyhow::Result<Remembered> {
     let way_out = || {
         format!(
-            "{} should hold smapp or plist; start once with {MODE_ENV}=smapp or off (or plist, in a test run) to replace it",
+            "{} should hold smapp, off or plist; start once with {MODE_ENV}=smapp or off (or plist, in a test run) to replace it",
             file.display()
         )
     };
     match std::fs::read_to_string(file) {
+        Ok(word) if word.trim() == OFF => Ok(Remembered::Off),
         Ok(word) => match method(word.trim()) {
-            Some(m) => Ok(Some(m)),
+            Some(m) => Ok(Remembered::Server(m)),
             None => bail!("{}, not {:?}", way_out(), word.trim()),
         },
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Remembered::Nothing),
         Err(e) => Err(e).with_context(way_out),
     }
 }
 
-/// HMUX_DATA_DIR is set.
-pub fn test_run() -> bool {
-    std::env::var_os("HMUX_DATA_DIR").is_some_and(|d| !d.is_empty())
-}
-
-/// The plist method is for test runs: elsewhere asking for it is an error, and
-/// a remembered one becomes smapp.
-pub fn choose_mode(env: Option<&str>, data_dir: &Path, test_run: bool) -> anyhow::Result<Mode> {
-    let file = data_dir.join(MODE_FILE);
+/// An app from a bundle is a client of its server. Only hmux QA and test runs
+/// have a choice, and a test run has to ask for a server. The plist method is
+/// for test runs: elsewhere asking for it is an error, and a remembered one
+/// becomes smapp.
+pub fn choose_mode(env: Option<&str>, data_dir: &Path, run: Run) -> anyhow::Result<Mode> {
     let word = env.map(str::trim).filter(|w| !w.is_empty());
-    if word == Some("off") {
-        let note = match std::fs::remove_file(&file) {
-            Err(e) if e.kind() != ErrorKind::NotFound => {
-                Some(format!("remove {}: {e}", file.display()))
-            }
-            _ => None,
-        };
-        return Ok(Mode { method: None, note });
+    if !run.bundled {
+        return Ok(Mode {
+            method: None,
+            note: None,
+        });
+    }
+    if !run.test && run.flavor != Flavor::Qa {
+        return Ok(Mode {
+            method: Some(Method::SmApp),
+            note: word
+                .filter(|w| *w != "smapp")
+                .map(|w| format!("{MODE_ENV}={w} ignored: the agents run in the server")),
+        });
+    }
+    let file = data_dir.join(MODE_FILE);
+    let save = |word: &str| {
+        let saved = hmux_core::atomic::write(&file, word);
+        saved.err().map(|e| format!("{e:#}"))
+    };
+    if word == Some(OFF) {
+        return Ok(Mode {
+            method: None,
+            note: save(OFF),
+        });
     }
     if let Some((word, m)) = word.and_then(|w| Some((w, method(w)?))) {
         ensure!(
-            test_run || m != Method::Plist,
+            run.test || m != Method::Plist,
             "{MODE_ENV}=plist is for test runs (HMUX_DATA_DIR) only: use {MODE_ENV}=smapp"
         );
-        let saved = hmux_core::atomic::write(&file, word);
         return Ok(Mode {
             method: Some(m),
-            note: saved.err().map(|e| format!("{e:#}")),
+            note: save(word),
         });
     }
-    let mut method = remembered(&file)?;
     let mut note = word.map(|w| format!("unknown {MODE_ENV} {w:?}: ignored"));
-    if method == Some(Method::Plist) && !test_run {
-        method = Some(Method::SmApp);
-        note = Some(match hmux_core::atomic::write(&file, "smapp") {
-            Ok(()) => "the plist method is for test runs: using smapp".into(),
-            Err(e) => format!("{e:#}"),
-        });
-    }
+    let method = match remembered(&file)? {
+        Remembered::Off => None,
+        Remembered::Nothing => (!run.test).then_some(Method::SmApp),
+        Remembered::Server(Method::Plist) if !run.test => {
+            note = save("smapp")
+                .or_else(|| Some("the plist method is for test runs: using smapp".into()));
+            Some(Method::SmApp)
+        }
+        Remembered::Server(m) => Some(m),
+    };
     Ok(Mode { method, note })
 }
 
@@ -125,7 +170,7 @@ pub fn disown(data_dir: &Path) {
     }
 }
 
-/// `HMUX_QA_SERVER=remove`: uninstall the server and exit. Only the app itself
+/// `HMUX_SERVER=remove`: uninstall the server and exit. Only the app itself
 /// can unregister its SMAppService agent.
 pub const REMOVE: &str = "remove";
 
@@ -140,7 +185,8 @@ fn remove_server(
     gone: impl Fn() -> bool,
 ) -> bool {
     let file = data_dir.join(MODE_FILE);
-    let smapp = smapp_registered || matches!(remembered(&file), Ok(Some(Method::SmApp)));
+    let smapp =
+        smapp_registered || matches!(remembered(&file), Ok(Remembered::Server(Method::SmApp)));
     let mut ok = true;
     for m in [Method::Plist, Method::SmApp] {
         if m == Method::SmApp && !smapp {
@@ -172,7 +218,7 @@ fn remove_server(
     ok
 }
 
-/// The whole run of `HMUX_QA_SERVER=remove`: no window, no runtime. The exit
+/// The whole run of `HMUX_SERVER=remove`: no window, no runtime. The exit
 /// status.
 pub fn run_remove() -> i32 {
     let data_dir = Paths::from_env_for(FLAVOR).and_then(|p| {
@@ -189,7 +235,7 @@ pub fn run_remove() -> i32 {
     };
     eventlog::init(data_dir.join("app.log"));
     // Uninstalling needs only the label.
-    let s = spec(PathBuf::new(), &data_dir, test_run(), None);
+    let s = spec(PathBuf::new(), &data_dir, Run::this().test, None);
     let registered = server_agent::smapp_registered(&s.label);
     let ok = remove_server(
         &data_dir,
@@ -2092,9 +2138,62 @@ mod tests {
 
     // ---- the mode ----
 
+    const TEST: Run = Run {
+        flavor: Flavor::Qa,
+        test: true,
+        bundled: true,
+    };
+    const QA: Run = Run {
+        test: false,
+        ..TEST
+    };
+
+    #[test]
+    fn each_case_has_its_mode() {
+        use Flavor::{Dev, Prod, Qa};
+        let own = |flavor| Run { flavor, ..QA };
+        let test = |flavor| Run { flavor, ..TEST };
+        let loose = |flavor| Run {
+            bundled: false,
+            ..own(flavor)
+        };
+        let server = Some(Method::SmApp);
+        for (run, env, file, want) in [
+            (own(Prod), None, None, server),
+            (own(Dev), None, None, server),
+            (own(Qa), None, None, server),
+            // Never beside the server.
+            (own(Prod), Some("off"), Some("off"), server),
+            (own(Dev), Some("off"), Some("off"), server),
+            (own(Prod), Some("plist"), Some("nonsense"), server),
+            (own(Qa), Some("off"), None, None),
+            (own(Qa), None, Some("off"), None),
+            (own(Qa), Some("smapp"), Some("off"), server),
+            (test(Prod), None, None, None),
+            (test(Qa), None, None, None),
+            (test(Prod), Some("plist"), None, Some(Method::Plist)),
+            (loose(Prod), None, None, None),
+            (loose(Dev), Some("smapp"), None, None),
+            (loose(Qa), None, Some("smapp"), None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(MODE_FILE);
+            if let Some(text) = file {
+                std::fs::write(&path, text).unwrap();
+            }
+            let mode = choose_mode(env, dir.path(), run).unwrap();
+            assert_eq!(mode.method, want, "{run:?} {env:?} {file:?}");
+            if run.flavor != Qa && !run.test {
+                let left = std::fs::read_to_string(&path).ok();
+                assert_eq!(left.as_deref(), file, "{run:?} {env:?}");
+                assert_eq!(mode.note.is_some(), run.bundled && env.is_some());
+            }
+        }
+    }
+
     /// The method of a test run, which may use either.
     fn mode(env: Option<&str>, dir: &Path) -> Option<Method> {
-        let c = choose_mode(env, dir, true).unwrap();
+        let c = choose_mode(env, dir, TEST).unwrap();
         assert_eq!(c.note, None);
         c.method
     }
@@ -2113,7 +2212,7 @@ mod tests {
             assert_eq!(mode(Some(""), &dir), Some(m));
         }
         assert_eq!(mode(Some("off"), &dir), None);
-        assert!(!file.exists());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "off");
         assert_eq!(mode(Some("off"), &dir), None);
         assert_eq!(mode(None, &dir), None);
     }
@@ -2122,12 +2221,12 @@ mod tests {
     fn an_unknown_variable_keeps_the_remembered_mode_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("server-mode");
-        let c = choose_mode(Some("launchd"), dir.path(), true).unwrap();
+        let c = choose_mode(Some("launchd"), dir.path(), TEST).unwrap();
         assert_eq!(c.method, None);
         assert!(c.note.unwrap().contains("launchd"));
         assert!(!file.exists());
         std::fs::write(&file, "plist\n").unwrap();
-        let c = choose_mode(Some("launchd"), dir.path(), true).unwrap();
+        let c = choose_mode(Some("launchd"), dir.path(), TEST).unwrap();
         assert_eq!(c.method, Some(Method::Plist));
         assert!(c.note.unwrap().contains("launchd"));
     }
@@ -2138,7 +2237,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("server-mode");
         let refused = |env| {
-            let err = format!("{:#}", choose_mode(env, dir.path(), true).err().unwrap());
+            let err = format!("{:#}", choose_mode(env, dir.path(), TEST).err().unwrap());
             assert!(err.contains(&file.display().to_string()), "{err}");
         };
         for text in ["bogus", ""] {
@@ -2150,15 +2249,15 @@ mod tests {
         refused(None);
         // Saying what to do is a way out.
         assert_eq!(
-            choose_mode(Some("plist"), dir.path(), true).unwrap().method,
+            choose_mode(Some("plist"), dir.path(), TEST).unwrap().method,
             Some(Method::Plist)
         );
         std::fs::write(&file, "bogus").unwrap();
         assert_eq!(
-            choose_mode(Some("off"), dir.path(), true).unwrap().method,
+            choose_mode(Some("off"), dir.path(), TEST).unwrap().method,
             None
         );
-        assert!(!file.exists());
+        std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
         refused(None);
     }
@@ -2167,20 +2266,20 @@ mod tests {
     fn the_plist_method_is_for_test_runs() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("server-mode");
-        let err = choose_mode(Some("plist"), dir.path(), false).err();
+        let err = choose_mode(Some("plist"), dir.path(), QA).err();
         let err = format!("{:#}", err.expect("plist accepted"));
         assert!(err.contains("smapp"), "{err}");
         assert!(!file.exists());
         // Remembered from before: smapp from now on, and the old plist goes.
         std::fs::write(&file, "plist").unwrap();
         for env in [None, Some("launchd")] {
-            let c = choose_mode(env, dir.path(), false).unwrap();
+            let c = choose_mode(env, dir.path(), QA).unwrap();
             assert_eq!(c.method, Some(Method::SmApp));
             assert!(c.note.is_some());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "smapp");
             std::fs::write(&file, "plist").unwrap();
         }
-        let m = choose_mode(None, dir.path(), false).unwrap().method;
+        let m = choose_mode(None, dir.path(), QA).unwrap().method;
         let (calls, done) = run_switch(m.unwrap(), true, Ok(()));
         assert_eq!(calls, [("remove", Method::Plist), ("add", Method::SmApp)]);
         assert_eq!(done, Ok(()));
@@ -2216,13 +2315,13 @@ mod tests {
     fn a_test_run_gets_its_own_agent() {
         let dir = Path::new("/data");
         let s = spec("/app/hmux-daemon".into(), dir, false, Some("sock".into()));
-        assert_eq!(s.label, "com.hmux.app.qa.server");
-        assert_eq!(s.port, 47602);
+        assert_eq!(s.label, FLAVOR.server_label());
+        assert_eq!(s.port, FLAVOR.server_port());
         assert_eq!(s.tmux_socket, None);
         assert_eq!(s.data_dir, dir);
         assert_eq!(s.log, dir.join("server.log"));
         let s = spec("/app/hmux-daemon".into(), dir, true, Some("sock".into()));
-        assert_eq!(s.label, "com.hmux.app.qa.server.test");
+        assert_eq!(s.label, format!("{}.test", FLAVOR.server_label()));
         assert_eq!(s.port, 47603);
         assert_eq!(s.tmux_socket.as_deref(), Some("sock"));
         assert_eq!(s.data_dir, dir);

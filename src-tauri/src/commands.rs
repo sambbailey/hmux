@@ -67,9 +67,9 @@ pub struct ServerConnection {
 }
 
 /// What [`server_connection`] rejects with: a code and the log in client mode.
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 type ConnectionError = Box<crate::start_error::StartError>;
-#[cfg(not(all(target_os = "macos", feature = "qa")))]
+#[cfg(not(target_os = "macos"))]
 type ConnectionError = String;
 
 /// The server hmux QA is a client of, once it answers (off the UI thread, and
@@ -79,7 +79,7 @@ type ConnectionError = String;
 pub async fn server_connection(
     app: AppHandle,
 ) -> Result<Option<ServerConnection>, ConnectionError> {
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     if let (Some(client), Some(installed)) = (
         app.try_state::<std::sync::Arc<crate::server_link::Client>>(),
         app.try_state::<std::sync::Arc<crate::server_link::Installed>>(),
@@ -113,7 +113,7 @@ pub async fn server_connection(
 /// more. Does nothing during a stop or another install.
 #[tauri::command]
 pub async fn server_retry(app: AppHandle) -> CmdResult<()> {
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     if let (Some(client), Some(installed)) = (
         app.try_state::<std::sync::Arc<crate::server_link::Client>>(),
         app.try_state::<std::sync::Arc<crate::server_link::Installed>>(),
@@ -132,14 +132,14 @@ pub async fn server_retry(app: AppHandle) -> CmdResult<()> {
 /// System Settings › Login Items, where the server is switched on.
 #[tauri::command]
 pub fn open_login_items() {
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     crate::server_agent::open_login_items();
 }
 
 /// Show the server's log in Finder.
 #[tauri::command]
 pub async fn show_server_log(app: AppHandle) -> CmdResult<()> {
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     if let Some(client) = app.try_state::<std::sync::Arc<crate::server_link::Client>>() {
         use tauri_plugin_opener::OpenerExt;
         let log = client.log();
@@ -802,7 +802,7 @@ pub fn path_from_runtime(app: &AppHandle, method: &str, args: Value) -> Result<P
 }
 
 fn path_from_server(app: &AppHandle, method: &str, args: Value) -> Result<Value, String> {
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     if let Some(client) = app.try_state::<std::sync::Arc<crate::server_link::Client>>() {
         return client.call(method, args, std::time::Duration::from_secs(5));
     }

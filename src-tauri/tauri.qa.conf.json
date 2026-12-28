@@ -14,9 +14,9 @@
       "icons-qa/128x128@2x.png",
       "icons-qa/icon.icns"
     ],
-    "externalBin": ["binaries/hmux-hook", "binaries/hmux-cli", "binaries/claude-agent-acp", "binaries/hmux-voice", "binaries/hmux-daemon"],
     "macOS": {
       "files": {
+        "Library/LaunchAgents/com.hmux.app.server.plist": null,
         "Library/LaunchAgents/com.hmux.app.qa.server.plist": "launchd/com.hmux.app.qa.server.plist"
       }
     }

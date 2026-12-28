@@ -2,10 +2,10 @@
 # Build release prod and install it to /Applications/hmux.app.
 #
 # Never quits or launches hmux: the running app keeps going (its agents live
-# in tmux and survive a restart anyway). The new bundle is staged next to the
-# old one and swapped in with two renames, so the hook path
-# /Applications/hmux.app/Contents/MacOS/hmux-hook is missing only for an
-# instant and a running hmux is never overwritten in place.
+# in tmux and survive a restart anyway). An installed bundle is updated in
+# place, as the in-app update does it: it stays the same folder to macOS, which
+# keeps the login item of hmux's server, and rsync replaces each file in one
+# rename, so the hook is never missing.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -19,16 +19,11 @@ fi
 SRC="$root/target/release/bundle/macos/hmux.app"
 [ -d "$SRC" ] || { echo "install-prod: no release bundle at $SRC" >&2; exit 1; }
 
-parent="$(dirname "$DEST")"
-stage="$parent/.hmux.app.installing.$$"
-old="$parent/.hmux.app.old.$$"
-rm -rf "$stage"
-ditto "$SRC" "$stage"
 if [ -e "$DEST" ]; then
-  mv "$DEST" "$old"
+  /usr/bin/rsync -a --delete --checksum "$SRC/" "$DEST/"
+else
+  ditto "$SRC" "$DEST"
 fi
-mv "$stage" "$DEST"
-rm -rf "$old"
 
 # Only the real install is registered: a test copy elsewhere must never
 # become what `open -b com.hmux.app` (the hook's relaunch) resolves to.

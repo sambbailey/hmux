@@ -342,7 +342,12 @@ trait Service {
     fn unregister(&self) -> anyhow::Result<()>;
 }
 
-const SWITCHED_OFF: &str = "hmux QA is switched off in System Settings > Login Items";
+fn switched_off() -> String {
+    format!(
+        "{} is switched off in System Settings > Login Items",
+        FLAVOR.product_name()
+    )
+}
 
 fn install_smapp(
     svc: &dyn Service,
@@ -378,12 +383,12 @@ fn register(
                 refused = Some(format!("unregistering {label} was refused: {e:#}"));
             }
         }
-        Status::RequiresApproval => bail!(SWITCHED_OFF),
+        Status::RequiresApproval => bail!(switched_off()),
         _ => {}
     }
     let result = svc.register();
     if svc.status() == Status::RequiresApproval {
-        bail!(SWITCHED_OFF);
+        bail!(switched_off());
     }
     match refused {
         Some(refused) => result.context(refused)?,
@@ -848,7 +853,7 @@ mod tests {
 
     #[test]
     fn a_switched_off_item_says_where_to_switch_it_on() {
-        const WANT: &str = "hmux QA is switched off in System Settings > Login Items";
+        let want = switched_off();
         let l = FakeLaunchctl::default();
         let off = Status::RequiresApproval;
         for svc in [
@@ -857,7 +862,7 @@ mod tests {
             service(Status::NotRegistered, (off, true)),
             service(Status::Enabled, (off, false)),
         ] {
-            assert_eq!(register_with(&svc, &l).unwrap_err().to_string(), WANT);
+            assert_eq!(register_with(&svc, &l).unwrap_err().to_string(), want);
         }
         let svc = service(Status::NotFound, (Status::NotFound, true));
         assert_eq!(
