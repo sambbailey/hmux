@@ -25,7 +25,8 @@ import { buildView } from './transcript-view';
   styles: `
     :host { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; background: var(--pane-bg); }
     .who { flex: none; padding: 6px 0; text-align: center; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .scroll { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 28px; outline: none; display: flex; flex-direction: column; align-items: center; }
+    /* Like the lead's chat (.body): room for the scrollbar from the start, so the column doesn't jump once the work is long enough to scroll. */
+    .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding-bottom: 28px; outline: none; display: flex; flex-direction: column; align-items: center; }
     hmx-transcript-blocks { width: 100%; max-width: min(100%, 1600px); box-sizing: border-box; font-size: calc(12.5px * var(--text-scale, 1)); line-height: 1.5; }
     .none { padding: 14px 0; color: var(--text-3); }
   `,
