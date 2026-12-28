@@ -34,6 +34,7 @@ struct TestHost {
     _cleanup: Arc<Cleanup>,
     poller: Arc<crate::usage_poller::Poller>,
     engine: Option<TicketEngine>,
+    active: Option<bool>,
 }
 
 impl Host for TestHost {
@@ -50,7 +51,7 @@ impl Host for TestHost {
         &self.poller
     }
     fn window_active(&self) -> Option<bool> {
-        None
+        self.active
     }
 }
 
@@ -74,6 +75,7 @@ fn host() -> TestHost {
     let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
     TestHost {
         engine: None,
+        active: None,
         poller: Arc::new(crate::usage_poller::Poller::new(core.clone())),
         state: Arc::new(AppState::new(core, tmux)),
         events: Arc::default(),
@@ -1755,4 +1757,627 @@ fn a_newly_seen_account_drops_the_old_usage_once() {
     assert!(h.state.core.apply_usage(theirs.clone()));
     assert!(misc::account_seen(&h, &b), "already handled");
     assert_eq!(h.state.core.usage(), Some(theirs));
+}
+
+const SIM: &str = "00000000-0000-0000-0000-000000000002";
+const SIM_ON: &str = "00000000-0000-0000-0000-000000000004";
+
+/// A host whose `simctl` is a script: `SIM` is off until `boot`, `SIM_ON` runs.
+fn sim_host(extra: &str) -> (TestHost, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let h = host();
+    let dir = h._dir.path().join("sim");
+    std::fs::create_dir(&dir).unwrap();
+    let list = include_str!("../../tests/fixtures/simctl-devices.json");
+    std::fs::write(dir.join("off.json"), list).unwrap();
+    let on = list.replacen(
+        r#""deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17", "state": "Shutdown""#,
+        r#""deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17", "state": "Booted""#,
+        1,
+    );
+    assert_ne!(on, list);
+    std::fs::write(dir.join("on.json"), on).unwrap();
+    let ctl = dir.join("simctl");
+    let d = dir.display();
+    let script = format!(
+        r#"#!/bin/sh
+D='{d}'
+echo "$*" >> "$D/log"
+{extra}
+case "$1" in
+  list) if [ -e "$D/booted" ]; then cat "$D/on.json"; else cat "$D/off.json"; fi;;
+  boot) touch "$D/booted";;
+  shutdown) rm -f "$D/booted";;
+  spawn) case "$*" in *"launchctl print"*) echo 'pid = 1';; esac;;
+esac
+"#
+    );
+    std::fs::write(&ctl, script).unwrap();
+    std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = ctl.clone();
+    h.state
+        .sims
+        .set_find(move || Ok(crate::simctl::Simctl::at(path.clone())));
+    (h, dir.join("log"))
+}
+
+fn sim_events(h: &TestHost) -> Vec<Value> {
+    let all = h.events.lock().unwrap();
+    all.iter()
+        .filter(|(e, _)| e == "simulators-changed")
+        .map(|(_, p)| p.clone())
+        .collect()
+}
+
+fn sim_in<'a>(list: &'a Value, udid: &str) -> &'a Value {
+    let devices = list["devices"].as_array().unwrap();
+    devices.iter().find(|d| d["udid"] == udid).unwrap()
+}
+
+/// The last list sent, once `done` says it is the one.
+fn sim_event_when(h: &TestHost, done: impl Fn(&Value) -> bool) -> Value {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(l) = sim_events(h).last().filter(|l| done(l)) {
+            return l.clone();
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "never; last: {:?}",
+            sim_events(h).last()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn opening_a_simulator_starts_it_and_splits_it_with_the_tab() {
+    let (h, _) = sim_host("");
+    let ws = first_ws_id(&h);
+    let agent = {
+        let mut s = h.state.store.lock().unwrap();
+        s.add_agent(
+            &hmux_core::ids::WorkspaceId(ws.clone()),
+            None,
+            hmux_core::store::AgentKind::Claude,
+        )
+        .unwrap()
+    };
+    let tab = dispatch(
+        &h,
+        "open_simulator",
+        json!({"workspaceId": ws, "udid": SIM, "besideId": agent.0}),
+    )
+    .unwrap();
+    assert_eq!(
+        (&tab["udid"], &tab["name"]),
+        (&json!(SIM), &json!("iPhone 17"))
+    );
+    let state = dispatch(&h, "get_state", json!({})).unwrap();
+    let w = &state["workspaces"][0];
+    assert_eq!(w["sims"], json!([tab]));
+    assert_eq!(w["simChoice"]["lastUsed"], SIM);
+    assert_eq!(w["groups"][0]["tree"]["b"]["agentId"], tab["id"]);
+    sim_event_when(&h, |l| sim_in(l, SIM)["state"] == "on");
+    let states: Vec<Value> = sim_events(&h)
+        .iter()
+        .map(|l| sim_in(l, SIM)["state"].clone())
+        .collect();
+    assert_eq!(states, ["off", "starting", "on"]);
+    assert_eq!(
+        sim_in(sim_events(&h).last().unwrap(), SIM)["touch"],
+        "works"
+    );
+}
+
+#[test]
+fn a_simulator_that_does_not_start_says_why() {
+    let (h, log) = sim_host("[ \"$1\" = boot ] && { sleep .2; echo 'No space left' >&2; exit 1; }");
+    for _ in 0..2 {
+        dispatch(&h, "boot_simulator", json!({"udid": SIM})).unwrap();
+    }
+    let l = sim_event_when(&h, |l| !sim_in(l, SIM)["bootError"].is_null());
+    assert_eq!(sim_in(&l, SIM)["bootError"], "No space left");
+    assert_eq!(sim_in(&l, SIM)["state"], "off");
+    let log = std::fs::read_to_string(log).unwrap();
+    assert_eq!(log.matches("boot ").count(), 1, "{log}");
+}
+
+#[test]
+fn without_a_name_the_workspaces_first_simulator_opens() {
+    let (h, _) = sim_host("");
+    let ws = first_ws_id(&h);
+    let choice =
+        json!({"allowed": [{"udid": SIM, "name": "iPhone 17"}], "first": SIM, "lastUsed": null});
+    dispatch(
+        &h,
+        "set_simulator_choice",
+        json!({"workspaceId": ws, "choice": choice}),
+    )
+    .unwrap();
+    let tab = dispatch(&h, "open_simulator", json!({"workspaceId": ws})).unwrap();
+    assert_eq!(tab["udid"], SIM);
+    // The picker may still choose any other.
+    dispatch(
+        &h,
+        "switch_simulator",
+        json!({"tabId": tab["id"], "udid": SIM_ON}),
+    )
+    .unwrap();
+    dispatch(&h, "close_simulator", json!({"tabId": tab["id"]})).unwrap();
+    let state = dispatch(&h, "get_state", json!({})).unwrap();
+    assert_eq!(state["workspaces"][0]["sims"], json!([]));
+}
+
+#[test]
+fn touch_is_checked_once_on_a_simulator_hmux_did_not_start() {
+    let (h, log) = sim_host("");
+    for _ in 0..2 {
+        dispatch(&h, "boot_simulator", json!({"udid": SIM_ON})).unwrap();
+        sim_event_when(&h, |l| sim_in(l, SIM_ON)["touch"] == "works");
+    }
+    let log = std::fs::read_to_string(log).unwrap();
+    assert_eq!(log.matches("log show").count(), 1, "{log}");
+    assert!(
+        !log.contains("kickstart") && !log.contains("boot "),
+        "{log}"
+    );
+}
+
+#[test]
+fn only_listed_simulators_are_ever_touched() {
+    let (h, log) = sim_host("");
+    for m in [
+        "boot_simulator",
+        "shutdown_simulator",
+        "repair_simulator",
+        "simulator_screenshot",
+    ] {
+        let e = dispatch(&h, m, json!({"udid": "all"})).unwrap_err();
+        assert!(e.message.contains("not installed"), "{m}: {}", e.message);
+    }
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(log.lines().all(|l| l == "list devices -j"), "{log}");
+    dispatch(&h, "shutdown_simulator", json!({"udid": SIM_ON})).unwrap();
+}
+
+#[test]
+fn without_xcode_there_are_none_and_it_says_why() {
+    let h = host();
+    h.state.sims.set_find(|| Err("Install Xcode".into()));
+    let l = dispatch(&h, "list_simulators", json!({})).unwrap();
+    assert_eq!(
+        l,
+        json!({"available": false, "reason": "Install Xcode", "devices": []})
+    );
+    let ws = first_ws_id(&h);
+    let e = dispatch(&h, "open_simulator", json!({"workspaceId": ws})).unwrap_err();
+    assert_eq!(e.message, "Install Xcode");
+    // Nothing new: nothing sent.
+    dispatch(&h, "list_simulators", json!({})).unwrap();
+    assert_eq!(sim_events(&h).len(), 1);
+}
+
+#[test]
+fn simulators_are_watched_only_while_a_tab_shows_one_and_somebody_looks() {
+    use crate::simulators::worth_a_look;
+    // As in the server: it is told by its connections, not asked.
+    let (h, _) = sim_host("");
+    assert_eq!(crate::host::Host::window_active(&h), None);
+    let active = |on| h.state.view.lock().unwrap().app_active = on;
+    active(true);
+    assert!(!worth_a_look(&h));
+    let ws = first_ws_id(&h);
+    dispatch(
+        &h,
+        "open_simulator",
+        json!({"workspaceId": ws, "udid": SIM_ON}),
+    )
+    .unwrap();
+    assert!(worth_a_look(&h));
+    active(false);
+    assert!(!worth_a_look(&h));
+}
+
+#[test]
+fn a_list_that_fails_once_keeps_the_simulators() {
+    let (h, log) = sim_host("[ -e \"$D/busy\" ] && { echo 'timed out' >&2; exit 1; }");
+    let before = dispatch(&h, "list_simulators", json!({})).unwrap();
+    let busy = log.with_file_name("busy");
+    std::fs::write(&busy, "").unwrap();
+    let l = dispatch(&h, "list_simulators", json!({})).unwrap();
+    assert_eq!(l["available"], true);
+    assert_eq!(l["reason"], "timed out");
+    assert_eq!(l["devices"], before["devices"]);
+    // Nothing is done to a device on the word of an old list.
+    let e = dispatch(&h, "shutdown_simulator", json!({"udid": SIM_ON})).unwrap_err();
+    assert_eq!(e.message, "timed out");
+    std::fs::remove_file(busy).unwrap();
+    assert_eq!(dispatch(&h, "list_simulators", json!({})).unwrap(), before);
+}
+
+#[test]
+fn touch_is_checked_when_a_simulator_with_a_tab_is_found_running() {
+    let (h, log) = sim_host("");
+    let ws = first_ws_id(&h);
+    dispatch(&h, "list_simulators", json!({})).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let checks = || {
+        let log = std::fs::read_to_string(&log).unwrap();
+        log.matches("log show").count()
+    };
+    assert_eq!(checks(), 0, "no tab shows it");
+    // As after a restart: the tab is in the store, and nobody opens it.
+    h.state
+        .store
+        .lock()
+        .unwrap()
+        .open_sim(&hmux_core::ids::WorkspaceId(ws), SIM_ON, "On", None)
+        .unwrap();
+    for _ in 0..3 {
+        dispatch(&h, "list_simulators", json!({})).unwrap();
+        sim_event_when(&h, |l| sim_in(l, SIM_ON)["touch"] == "works");
+    }
+    assert_eq!(checks(), 1);
+}
+
+#[test]
+fn the_question_calls_are_in_the_dispatch_table() {
+    let h = host();
+    assert_eq!(
+        dispatch(&h, "open_questions", json!({})).unwrap(),
+        json!([])
+    );
+    let e = dispatch(
+        &h,
+        "answer_open_question",
+        json!({"key": "nonsense", "reply": {"type": "option", "optionId": "a"}}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.code, "failed",
+        "read as a reply, refused by its key: {e:?}"
+    );
+}
+
+mod phone_alerts {
+    use super::*;
+
+    fn register(h: &TestHost, id: &str, token: &str) -> ApiResult {
+        dispatch(
+            h,
+            "phone_register",
+            json!({"phoneId": id, "name": "iPhone", "token": token, "sandbox": true}),
+        )
+    }
+
+    fn changes(h: &TestHost) -> usize {
+        let e = h.events.lock().unwrap();
+        e.iter().filter(|e| e.0 == "phone_alerts_changed").count()
+    }
+
+    #[test]
+    fn a_phone_registers_and_is_listed_without_its_token() {
+        let h = host();
+        assert_eq!(
+            register(&h, "a", "0aff").unwrap(),
+            json!({"registered": true})
+        );
+        assert_eq!(changes(&h), 1);
+        let list = dispatch(&h, "phone_alerts", json!({})).unwrap();
+        assert_eq!(
+            list,
+            json!({
+                "on": true,
+                "phones": [{"id": "a", "name": "iPhone", "lastAlertMs": null, "error": null}],
+                "removed": [],
+            })
+        );
+        assert!(!list.to_string().contains("0aff"));
+    }
+
+    #[test]
+    fn a_removed_phone_is_told_so() {
+        let h = host();
+        register(&h, "a", "0a").unwrap();
+        dispatch(
+            &h,
+            "phone_alerts_sync",
+            json!({"on": true, "removed": ["a"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            register(&h, "a", "0a").unwrap(),
+            json!({"registered": false})
+        );
+        let list = dispatch(&h, "phone_alerts", json!({})).unwrap();
+        assert_eq!(list["phones"], json!([]));
+        assert_eq!(list["removed"], json!(["a"]));
+    }
+
+    /// The Mac app sends it to a machine at every connect.
+    #[test]
+    fn a_sync_that_changes_nothing_says_nothing() {
+        let h = host();
+        for _ in 0..2 {
+            dispatch(&h, "phone_alerts_sync", json!({"on": false, "removed": []})).unwrap();
+        }
+        assert_eq!(changes(&h), 1);
+    }
+
+    #[test]
+    fn register_refuses_what_is_no_token() {
+        let h = host();
+        let long = "a".repeat(402);
+        for bad in ["", "xyz", "../a", long.as_str()] {
+            assert_eq!(register(&h, "a", bad).unwrap_err().code, "failed", "{bad}");
+        }
+        assert!(register(&h, "", "0a").is_err());
+        let list = dispatch(&h, "phone_alerts", json!({})).unwrap();
+        assert_eq!(list["phones"], json!([]));
+    }
+
+    #[test]
+    fn owner_here_and_a_test_for_an_unknown_phone() {
+        let h = host();
+        assert_eq!(dispatch(&h, "owner_here", json!({})).unwrap(), Value::Null);
+        assert_eq!(dispatch(&h, "owner_left", json!({})).unwrap(), Value::Null);
+        assert!(dispatch(&h, "phone_test", json!({"phoneId": "nope"})).is_err());
+    }
+}
+
+// ---- sim_open, the agents' tool ----
+
+/// `sim_host`, where agents may use simulators, and a Claude Code tab with its token.
+fn sim_agent(extra: &str) -> (TestHost, std::path::PathBuf, String, String) {
+    let (h, log) = sim_host(extra);
+    assert!(h.state.core.sim_probe.set(Box::new(|| true)).is_ok());
+    let (agent, token) = sim_caller(&h, hmux_core::store::AgentKind::Claude);
+    (h, log, agent, token)
+}
+
+fn sim_caller(h: &TestHost, kind: hmux_core::store::AgentKind) -> (String, String) {
+    let ws = hmux_core::ids::WorkspaceId(first_ws_id(h));
+    let id = {
+        let mut s = h.state.store.lock().unwrap();
+        s.add_agent(&ws, None, kind).unwrap().0
+    };
+    let any = std::path::Path::new("/x");
+    let dir = crate::tab_mcp::config_dir(&h.state.paths.data_dir);
+    let file = crate::tab_mcp::write_config(&dir, any, any, &id, "sims").unwrap();
+    let v: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let token = v["mcpServers"]["hmux"]["env"]["HMUX_MCP_TOKEN"].clone();
+    (id, token.as_str().unwrap().into())
+}
+
+/// What the agent reads, or the error's code and message.
+fn sim_open(
+    h: &TestHost,
+    agent: &str,
+    token: &str,
+    name: &str,
+) -> Result<String, (String, String)> {
+    let req = hmux_core::ipc::Request {
+        v: hmux_core::ipc::PROTOCOL_VERSION,
+        id: 7,
+        agent_id: agent.into(),
+        op: "tab.sim_open".into(),
+        args: json!({"token": token, "name": name}),
+        pane: None,
+        session_id: None,
+    };
+    let r = crate::sim_tools::handle(h, &req).expect("its op");
+    assert_eq!(r.id, 7);
+    match r.error {
+        None => Ok(r.data.unwrap()["text"].as_str().unwrap().into()),
+        Some(e) => Err((e.code, e.message)),
+    }
+}
+
+fn sim_ws(h: &TestHost) -> Value {
+    dispatch(h, "get_state", json!({})).unwrap()["workspaces"][0].clone()
+}
+
+fn sim_allow(h: &TestHost, udid: &str, name: &str) {
+    let choice =
+        json!({"allowed": [{"udid": udid, "name": name}], "first": null, "lastUsed": null});
+    let args = json!({"workspaceId": first_ws_id(h), "choice": choice});
+    dispatch(h, "set_simulator_choice", args).unwrap();
+}
+
+#[test]
+fn an_agent_opens_the_first_simulator_beside_its_tab() {
+    let (h, _, agent, token) = sim_agent("");
+    sim_allow(&h, SIM, "iPhone 17");
+    let text = sim_open(&h, &agent, &token, "").unwrap();
+    assert!(
+        text.starts_with("iPhone 17 (iOS 26.5) is open beside your tab."),
+        "{text}"
+    );
+    assert!(
+        text.contains(SIM) && text.contains("still starting"),
+        "{text}"
+    );
+    let w = sim_ws(&h);
+    assert_eq!(w["groups"][0]["tree"]["a"]["agentId"], agent);
+    assert_eq!(w["groups"][0]["tree"]["b"]["agentId"], w["sims"][0]["id"]);
+    sim_event_when(&h, |l| sim_in(l, SIM)["state"] == "on");
+}
+
+#[test]
+fn an_agent_names_a_simulator_by_name_label_or_id() {
+    for name in ["iphone 17", " iPhone 17 (iOS 26.5) ", SIM] {
+        let (h, _, agent, token) = sim_agent("");
+        sim_open(&h, &agent, &token, name).unwrap();
+        assert_eq!(sim_ws(&h)["sims"][0]["udid"], SIM, "{name}");
+    }
+}
+
+#[test]
+fn a_running_one_is_not_said_to_be_starting() {
+    let (h, _, agent, token) = sim_agent("");
+    let text = sim_open(&h, &agent, &token, "Work phone").unwrap();
+    assert!(!text.contains("starting"), "{text}");
+}
+
+#[test]
+fn two_with_one_name_are_told_apart() {
+    let (h, _, agent, token) = sim_agent(
+        r#"[ "$1" = list ] && { sed 's/"iPhone 16"/"iPhone 17"/' "$D/off.json"; exit; }"#,
+    );
+    let (code, msg) = sim_open(&h, &agent, &token, "iPhone 17").unwrap_err();
+    assert_eq!(code, "simulator");
+    assert!(
+        msg.contains("iPhone 17 (iOS 18.6)") && msg.contains("iPhone 17 (iOS 26.5)"),
+        "{msg}"
+    );
+    assert_eq!(sim_ws(&h)["sims"], json!([]));
+    sim_open(&h, &agent, &token, "iPhone 17 (iOS 18.6)").unwrap();
+}
+
+#[test]
+fn an_agent_only_gets_its_workspaces_simulators() {
+    let (h, log, agent, token) = sim_agent("");
+    sim_allow(&h, SIM, "iPhone 17");
+    for name in ["Work phone", SIM_ON] {
+        let (code, msg) = sim_open(&h, &agent, &token, name).unwrap_err();
+        assert_eq!(code, "simulator");
+        assert!(msg.contains("You can use: iPhone 17 (iOS 26.5)."), "{msg}");
+        assert!(!msg.contains("Work phone ("), "{msg}");
+    }
+    assert_eq!(sim_ws(&h)["sims"], json!([]));
+    assert!(!std::fs::read_to_string(log).unwrap().contains("boot"));
+}
+
+#[test]
+fn switched_off_means_the_next_call_is_refused() {
+    let (h, _, agent, token) = sim_agent("");
+    sim_open(&h, &agent, &token, "").unwrap();
+    for (show, agents) in [(true, false), (false, true)] {
+        let s = hmux_core::settings::Settings {
+            show_simulators: show,
+            agent_simulators: agents,
+            ..h.state.core.settings()
+        };
+        h.state.core.update_settings(s).unwrap();
+        let (code, _) = sim_open(&h, &agent, &token, "").unwrap_err();
+        assert_eq!(code, "off", "{show} {agents}");
+    }
+}
+
+#[test]
+fn no_probe_or_no_xcode_no_simulators() {
+    let (h, _) = sim_host("");
+    let (agent, token) = sim_caller(&h, hmux_core::store::AgentKind::Claude);
+    let refused = |h: &TestHost| sim_open(h, &agent, &token, "").unwrap_err().0;
+    assert_eq!(refused(&h), "unsupported");
+    assert!(h.state.core.sim_probe.set(Box::new(|| false)).is_ok());
+    assert_eq!(refused(&h), "unsupported");
+    assert_eq!(sim_ws(&h)["sims"], json!([]));
+}
+
+#[test]
+fn one_that_is_open_already_is_found_not_doubled() {
+    let (h, _, agent, token) = sim_agent("");
+    let args = json!({"workspaceId": first_ws_id(&h), "udid": SIM});
+    dispatch(&h, "open_simulator", args).unwrap();
+    let text = sim_open(&h, &agent, &token, "iPhone 17").unwrap();
+    assert!(
+        text.contains("is already open in this workspace."),
+        "{text}"
+    );
+    assert!(!text.contains("beside"), "{text}");
+    assert_eq!(sim_ws(&h)["sims"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_full_split_gives_it_a_tab_of_its_own() {
+    let (h, _, agent, token) = sim_agent("");
+    for name in ["iPhone 16", "iPad Pro", "Air"] {
+        let text = sim_open(&h, &agent, &token, name).unwrap();
+        assert!(text.contains("beside your tab"), "{text}");
+    }
+    let before = sim_ws(&h)["groups"].clone();
+    let text = sim_open(&h, &agent, &token, "iPhone 17").unwrap();
+    assert!(text.contains("is open in a tab of its own."), "{text}");
+    assert_eq!(sim_ws(&h)["groups"], before);
+}
+
+#[test]
+fn only_leads_of_claude_tabs_may_call_it() {
+    let (h, _, agent, _) = sim_agent("");
+    assert_eq!(
+        sim_open(&h, &agent, "nope", "").unwrap_err().0,
+        "unauthorized"
+    );
+    let (shell, token) = sim_caller(&h, hmux_core::store::AgentKind::Shell);
+    assert_eq!(
+        sim_open(&h, &shell, &token, "").unwrap_err().0,
+        "unsupported"
+    );
+    assert_eq!(sim_ws(&h)["sims"], json!([]));
+}
+
+/// The ticket engine, as far as roles go: `0` plans a ticket.
+struct Planning(String);
+impl crate::acp_runtime::TicketTools for Planning {
+    fn is_ticket_agent(&self, _: &str) -> bool {
+        false
+    }
+    fn call(&self, _: &str, _: &str, _: &Value) -> Result<String, String> {
+        Err("no".into())
+    }
+    fn has_ticket_history(&self, _: &str) -> bool {
+        false
+    }
+    fn board_call(&self, _: &str, _: &str, _: &str, _: &Value) -> Result<String, String> {
+        Err("no".into())
+    }
+    fn is_planner_agent(&self, id: &str) -> bool {
+        id == self.0
+    }
+}
+
+#[test]
+fn a_chat_may_call_it_but_not_its_teammate_or_a_planner() {
+    use crate::acp_runtime::{app::AppAcpSink, AcpRuntime, LaunchError};
+    let (h, ..) = sim_agent("");
+    let ws = hmux_core::ids::WorkspaceId(first_ws_id(&h));
+    let ids: Vec<String> = {
+        let mut s = h.state.store.lock().unwrap();
+        let ids: Vec<_> = (0..3)
+            .map(|_| s.add_acp_agent(&ws, None, "claude").unwrap())
+            .collect();
+        let mate = s.agent_mut(&ids[1]).unwrap().acp.as_mut().unwrap();
+        mate.parent_id = Some(ids[0].0.clone());
+        mate.teammate = true;
+        ids.into_iter().map(|i| i.0).collect()
+    };
+    let never =
+        Arc::new(|_: &str, _: &std::path::Path, _: &str| Err(LaunchError::ClaudeNotInstalled));
+    let sink = Arc::new(AppAcpSink(h.clone()));
+    let rt = AcpRuntime::new(h.state.core.clone(), sink, never);
+    rt.set_ticket_tools(Arc::new(Planning(ids[2].clone())));
+    let call = |id: &str, token: &str| {
+        let req = hmux_core::ipc::Request {
+            v: hmux_core::ipc::PROTOCOL_VERSION,
+            id: 1,
+            agent_id: id.into(),
+            op: "acp.sim_open".into(),
+            args: json!({ "token": token }),
+            pane: None,
+            session_id: None,
+        };
+        let r = crate::sim_tools::handle(&h, &req).unwrap();
+        r.error.map_or("ok".to_string(), |e| e.code)
+    };
+    assert_eq!(call(&ids[0], "early"), "unauthorized", "no chats yet");
+    let tokens: Vec<String> = ids.iter().map(|id| rt.issue_token(id)).collect();
+    assert!(h.state.acp.set(rt).is_ok());
+    assert_eq!(call(&ids[1], &tokens[1]), "unsupported", "a teammate");
+    assert_eq!(call(&ids[2], &tokens[2]), "unsupported", "a planner");
+    assert_eq!(call(&ids[0], &tokens[1]), "unauthorized", "another's token");
+    assert_eq!(sim_ws(&h)["sims"], json!([]));
+    assert_eq!(call(&ids[0], &tokens[0]), "ok");
+    assert_eq!(sim_ws(&h)["groups"][0]["tree"]["a"]["agentId"], ids[0]);
 }

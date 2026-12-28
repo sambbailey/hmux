@@ -14,7 +14,7 @@ import {
 import { NewAgentKind } from './api.service';
 
 /**
- * Title-bar "+" button: opens a panel listing Claude, Claude Code, Cursor and Terminal,
+ * Title-bar "+" button: opens a panel listing Claude, Claude Code, Codex, Grok Build and Terminal,
  * each with a caption saying what it opens, and hmux's own icons (a native menu would get macOS's).
  * Arrows + Enter pick, Esc closes, a click outside closes.
  */
@@ -39,7 +39,7 @@ import { NewAgentKind } from './api.service';
     </button>
     @if (open()) {
       <div #panel class="panel" [style.position]="floating() ? 'fixed' : null" (keydown)="onKeydown($event)">
-        <hmx-agent-kind-list #list aria-label="Agents" (pick)="choose($event)" />
+        <hmx-agent-kind-list #list aria-label="Agents" [simulators]="simulators()" (pick)="choose($event)" (simulator)="close(); simulator.emit()" />
       </div>
     }
   `,
@@ -66,6 +66,9 @@ import { NewAgentKind } from './api.service';
 })
 export class NewAgentMenuComponent {
   readonly pick = output<NewAgentKind>();
+  /** Simulators can be opened here. */
+  readonly simulators = input(false);
+  readonly simulator = output<void>();
 
   /** In the scrolling sidebar: the panel is fixed beside the +, so the list cannot cut it off. */
   readonly floating = input(false, { transform: booleanAttribute });

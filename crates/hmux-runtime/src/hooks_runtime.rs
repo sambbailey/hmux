@@ -42,6 +42,8 @@ pub trait EventSink {
     fn usage_changed(&mut self, _usage: &UsageDto) {}
     /// Usage poll state (next check, backoff) changed.
     fn usage_status(&mut self, _status: &crate::usage_poller::UsageStatusDto) {}
+    /// What the Codex and Grok Build accounts have left changed (the whole list).
+    fn agent_limits(&mut self, _limits: &[crate::agent_limits::AgentLimitsDto]) {}
     /// The lead agent's teammates changed (the whole current list).
     fn teammates_changed(
         &mut self,
@@ -193,6 +195,10 @@ impl<H: Host> EventSink for AppSink<H> {
 
     fn usage_status(&mut self, status: &crate::usage_poller::UsageStatusDto) {
         self.emit("usage-status", status.clone());
+    }
+
+    fn agent_limits(&mut self, limits: &[crate::agent_limits::AgentLimitsDto]) {
+        self.emit("agent-limits-changed", limits.to_vec());
     }
 
     fn subagents_changed(
@@ -903,6 +909,9 @@ pub fn start<H: Host>(app: H, server: HookServer) -> anyhow::Result<()> {
             // The QA build answers `qa.*` first; every other build has no such code.
             #[cfg(feature = "qa")]
             if let Some(resp) = request_app.qa_request(&req) {
+                return resp;
+            }
+            if let Some(resp) = crate::sim_tools::handle(&request_app, &req) {
                 return resp;
             }
             // A terminal Claude Code tab's board tools (`hmux-hook mcp`, role `tab`).

@@ -10,7 +10,8 @@
 //!
 //! Authorisation never trusts the caller's env: only a Claude-kind (terminal)
 //! tab that never worked a ticket gets the board tools, on its own project
-//! only. `suggest_rule` is for any Claude-kind tab.
+//! only. `suggest_rule` is for any Claude-kind tab; `sim_open` is answered by
+//! `sim_tools`.
 //! Ticket text is never logged.
 
 use std::io::Write;
@@ -24,9 +25,19 @@ use crate::about_you::AboutYou;
 use crate::acp_runtime::TicketTools;
 use crate::eventlog;
 
-/// Lets `suggest_rule` run without a permission prompt. Keep the `=` form:
-/// the space form would swallow the words after it.
-pub const ALLOW_RULES_FLAG: &str = "--allowedTools=mcp__hmux__suggest_rule";
+/// Lets these tools run without a permission prompt; None when there are none.
+/// One flag for all, in the `=` form: the space form would swallow the words
+/// after it.
+pub fn allow_flag(rules: bool, sims: bool) -> Option<String> {
+    let mut tools = vec![];
+    if rules {
+        tools.push("mcp__hmux__suggest_rule");
+    }
+    if sims {
+        tools.push("mcp__hmux__sim_open");
+    }
+    (!tools.is_empty()).then(|| format!("--allowedTools={}", tools.join(",")))
+}
 
 /// Where the tabs' MCP config files live.
 pub fn config_dir(data_dir: &Path) -> PathBuf {
@@ -46,9 +57,14 @@ fn config_path(dir: &Path, agent_id: &str) -> Option<PathBuf> {
 }
 
 /// The `--mcp-config` file for `agent_id`: hmux's MCP server in role `tab`
-/// with the board tools (and `suggest_rule` when `rules`), and `token`.
-pub fn config_json(hook: &Path, socket: &Path, agent_id: &str, token: &str, rules: bool) -> Value {
-    let features = if rules { "board,rules" } else { "board" };
+/// offering `features`, and `token`.
+pub fn config_json(
+    hook: &Path,
+    socket: &Path,
+    agent_id: &str,
+    token: &str,
+    features: &str,
+) -> Value {
     json!({"mcpServers": {"hmux": {
         "type": "stdio",
         "command": hook.to_string_lossy(),
@@ -70,7 +86,7 @@ pub fn write_config(
     hook: &Path,
     socket: &Path,
     agent_id: &str,
-    rules: bool,
+    features: &str,
 ) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let path = config_path(dir, agent_id).ok_or_else(|| std::io::Error::other("bad agent id"))?;
@@ -79,7 +95,7 @@ pub fn write_config(
         .mode(0o700)
         .create(dir)?;
     let token = crate::acp_runtime::random_token();
-    let body = serde_json::to_vec_pretty(&config_json(hook, socket, agent_id, &token, rules))
+    let body = serde_json::to_vec_pretty(&config_json(hook, socket, agent_id, &token, features))
         .map_err(std::io::Error::other)?;
     // Written beside and renamed over, so a reader never sees half a file.
     let tmp = dir.join(format!(".{agent_id}.json.tmp"));

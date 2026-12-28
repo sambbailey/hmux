@@ -138,6 +138,21 @@ describe('AgentIconComponent', () => {
     expect(el.querySelector('.ic-term')).toBeNull();
   });
 
+  it('grok_tab_wears_the_grok_icon', () => {
+    const f = TestBed.createComponent(Host);
+    f.componentInstance.agent = { id: 'g', name: 'Grok Build', status: 'idle', kind: 'acp', acpAgent: 'grok' };
+    f.detectChanges();
+    expect((f.nativeElement as HTMLElement).querySelector('svg.ic-grok')).not.toBeNull();
+  });
+  it('codex_tab_wears_the_codex_icon_not_the_claude_logo', () => {
+    const f = TestBed.createComponent(Host);
+    f.componentInstance.agent = { id: 'c', name: 'Codex', status: 'idle', kind: 'acp', acpAgent: 'codex' };
+    f.detectChanges();
+    const el: HTMLElement = f.nativeElement;
+    expect(el.querySelector('svg.ic-codex')).not.toBeNull();
+    expect(el.querySelector('svg.ic-claude')).toBeNull();
+  });
+
   it('cursor_tab_wears_the_cursor_icon_not_the_claude_logo', () => {
     const f = TestBed.createComponent(Host);
     f.componentInstance.agent = { id: 'c', name: 'Cursor', status: 'idle', kind: 'acp', acpAgent: 'cursor' };

@@ -14,6 +14,7 @@ import { AgentDto } from './api.service';
 import { AgentIconComponent } from './agent-icon.component';
 import { BRAND_ICONS } from './brand-icons';
 import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
+import { SimIconComponent } from './sim/sim-icon.component';
 import { filterPalette, PaletteItem, withTicketRows } from './palette';
 
 /** A palette row; agents carry their DTO for the kind icon, projects their tile. */
@@ -21,7 +22,7 @@ export interface PaletteEntry extends PaletteItem {
   agent?: AgentDto;
   tile?: { initials: string; colour: string };
   /** Leading glyph for actions. */
-  icon?: 'plus' | 'ticket' | 'terminal' | 'command' | 'claude' | 'gear' | 'folder' | 'home';
+  icon?: 'plus' | 'ticket' | 'terminal' | 'command' | 'claude' | 'gear' | 'folder' | 'home' | 'phone' | 'tablet';
   /** `needs`: a needs-you tab; its hint (the reason) is in the needs-you colour. */
   tone?: 'needs';
 }
@@ -30,7 +31,7 @@ export interface PaletteEntry extends PaletteItem {
 @Component({
   selector: 'hmx-command-palette',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentIconComponent],
+  imports: [AgentIconComponent, SimIconComponent],
   template: `
     <div class="backdrop hmx-cmd-backdrop" (pointerdown)="onBackdrop($event)">
       <div class="dialog hmx-cmd" [class.capture]="capture()" role="dialog" aria-modal="true" [attr.aria-label]="capture() ? 'Add command' : 'Command palette'">
@@ -82,6 +83,12 @@ export interface PaletteEntry extends PaletteItem {
                     }
                     @case ('terminal') {
                       <svg width="14" height="14" viewBox="0 0 16 16"><path [attr.d]="terminalPath" fill="currentColor" fill-rule="evenodd"/></svg>
+                    }
+                    @case ('phone') {
+                      <hmx-sim-icon />
+                    }
+                    @case ('tablet') {
+                      <hmx-sim-icon tablet />
                     }
                     @case ('command') {
                       <svg class="ic-command" width="14" height="14" viewBox="0 0 16 16"><path [attr.d]="commandPath" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/></svg>

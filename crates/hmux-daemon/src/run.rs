@@ -16,14 +16,17 @@ use hmux_core::store::Store;
 use hmux_core::tmux::Tmux;
 use hmux_runtime::acp_runtime::{self, app::AppAcpSink};
 use hmux_runtime::app_state::{set_own_exe, sidecar_path, AppState, CoreState};
+use hmux_runtime::host::Host;
 use hmux_runtime::notify::Notifier;
 use hmux_runtime::{boot, eventlog, hooks_runtime, hooks_setup, keep_awake, usage_poller, FLAVOR};
-use hmux_runtime::{subagents_runtime, teams_runtime};
+use hmux_runtime::{phone_alerts, subagents_runtime, teams_runtime};
 
+use crate::apns::Apns;
 use crate::attention::{Attention, Opener, SystemClock};
 use crate::host::{AttentionNotifier, DaemonHost, HubNotifier};
 use crate::hub::Hub;
 use crate::server::{serve, ServerHandle};
+use crate::sim::SimHub;
 use crate::token::{load_or_create_token, token_path};
 
 pub const DEFAULT_PORT: u16 = 7777;
@@ -245,7 +248,8 @@ pub fn start(o: &Options) -> Result<Running> {
     };
     core.start_usage_history();
 
-    let mut poller = usage_poller::Poller::new(core.clone());
+    let mut poller =
+        usage_poller::Poller::new(core.clone()).with_min_interval(FLAVOR.usage_min_interval_ms());
     if let Some(p) = hmux_core::usage_desktop::default_path() {
         poller = poller.with_desktop_path(p);
     }
@@ -255,6 +259,8 @@ pub fn start(o: &Options) -> Result<Running> {
     // A remote server has none: the rules are kept on the user's own machine.
     if o.local {
         boot::start_about_you(host.clone(), &core, FLAVOR);
+        let xcode = || hmux_runtime::simctl::Simctl::find().is_ok();
+        let _ = core.sim_probe.set(Box::new(xcode));
     }
     let _ = state.acp.set(acp_runtime::AcpRuntime::new(
         core,
@@ -270,8 +276,12 @@ pub fn start(o: &Options) -> Result<Running> {
     subagents_runtime::start(host.clone());
     hmux_runtime::heat::start(host.clone());
     boot::start_session_watch(host.clone());
+    let apns = Apns::new(state.core.paths.data_dir.clone());
+    phone_alerts::start(host.clone(), Arc::new(apns));
     if o.local {
         keep_awake::hold::start(host.clone());
+        hmux_runtime::simulators::start(host.clone());
+        phone_alerts::presence::start(host.clone());
     }
 
     let host = match attention {
@@ -281,6 +291,7 @@ pub fn start(o: &Options) -> Result<Running> {
         }
         None => host,
     };
+    let host = with_sims(host);
 
     let addr: SocketAddr = ([127, 0, 0, 1], o.port).into();
     let handle = serve(host, addr, token, build).with_context(|| format!("bind {addr}"))?;
@@ -291,6 +302,22 @@ pub fn start(o: &Options) -> Result<Running> {
         lock: claim.lock,
         state,
     })
+}
+
+/// Simulators are shown by the helper next to this program, if it is there.
+fn with_sims(host: DaemonHost) -> DaemonHost {
+    let helper = std::env::current_exe()
+        .map(|exe| exe.with_file_name("hmux-sim"))
+        .unwrap_or_default();
+    if !helper.exists() {
+        return host;
+    }
+    let (paste, gone) = (host.clone(), host.clone());
+    host.with_sims(SimHub::new(
+        helper,
+        Arc::new(move |udid, text| paste.state().sims.ctl()?.paste(udid, text)),
+        Arc::new(move |_| drop(hmux_runtime::simulators::refresh(&gone))),
+    ))
 }
 
 impl Running {

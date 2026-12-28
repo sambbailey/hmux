@@ -480,6 +480,52 @@ describe('ChatPaneComponent', () => {
     expect(claims()).toBe(2);
   });
 
+  describe('keyboard in a split', () => {
+    /** The caret in another pane of the split. */
+    const other = () => {
+      const cell = document.body.appendChild(document.createElement('hmx-agent-cell'));
+      const field = cell.appendChild(document.createElement('textarea'));
+      field.focus();
+      return { cell, field };
+    };
+    const loaded = async (f: ComponentFixture<unknown>) => {
+      await flush(f);
+      await new Promise((r) => setTimeout(r, 5));
+      await flush(f);
+    };
+
+    it('an inactive chat leaves the keyboard alone when it opens', async () => {
+      const { cell, field } = other();
+      const t = setup({ type: 'ready' });
+      t.f.componentInstance.active.set(false);
+      await loaded(t.f);
+      expect(input(t.el)).toBeTruthy();
+      expect(document.activeElement).toBe(field);
+      cell.remove();
+    });
+
+    it('a chat that becomes the active pane takes the keyboard from the other one', async () => {
+      const t = setup({ type: 'ready' });
+      t.f.componentInstance.active.set(false);
+      await loaded(t.f);
+      const { cell } = other();
+      t.f.componentInstance.active.set(true);
+      await loaded(t.f);
+      expect(document.activeElement).toBe(input(t.el));
+      cell.remove();
+    });
+
+    it('but not from the page: text in it may be being selected', async () => {
+      const t = setup({ type: 'ready' });
+      t.f.componentInstance.active.set(false);
+      await loaded(t.f);
+      (document.activeElement as HTMLElement | null)?.blur();
+      t.f.componentInstance.active.set(true);
+      await loaded(t.f);
+      expect(document.activeElement).toBe(document.body);
+    });
+  });
+
   // A focus left behind makes a finished tab you are not looking at go
   // straight to Idle, with no Done check and no banner.
   it('gives up focus when it goes inactive or is destroyed', async () => {
@@ -828,6 +874,52 @@ describe('ChatPaneComponent', () => {
     expect(t.f.componentInstance.logins).toBe(1);
   });
 
+  describe('Codex tab', () => {
+    const asCodex = (t: ReturnType<typeof setup>) => t.f.componentInstance.agent.set({ ...agent(), name: 'Codex', acpAgent: 'codex' });
+
+    it('welcomes_with_the_codex_mark', async () => {
+      const t = setup({ type: 'not_started' });
+      asCodex(t);
+      await flush(t.f);
+      expect(q(t.el, '.welcome .ic-codex')).not.toBeNull();
+      expect(q(t.el, '.welcome')!.textContent).toContain('Ask Codex');
+      expect(q(t.el, '.welcome')!.textContent).not.toContain('Claude');
+      expect(q(t.el, 'textarea')!.getAttribute('placeholder')).toBe('Message Codex…');
+    });
+
+    it('says_when_codex_is_missing_or_too_old', async () => {
+      const t = setup({ type: 'codex_not_installed' });
+      asCodex(t);
+      await flush(t.f);
+      expect(q(t.el, '.notice')!.textContent).toContain("Codex isn't installed, or is too old");
+    });
+
+    it('logged_out_names_codex_login', async () => {
+      const harnessAuthStatus = vi.fn().mockResolvedValue(false);
+      const u = setup({ type: 'not_logged_in' }, [], { harnessAuthStatus });
+      asCodex(u);
+      await flush(u.f);
+      expect(q(u.el, '.notice')!.textContent).toContain('codex login');
+      expect(harnessAuthStatus).toHaveBeenCalledWith('codex');
+    });
+  });
+
+  it('says_when_grok_build_is_missing', async () => {
+    const t = setup({ type: 'grok_not_installed' });
+    t.f.componentInstance.agent.set({ ...agent(), name: 'Grok Build', acpAgent: 'grok' });
+    await flush(t.f);
+    expect(q(t.el, '.notice')!.textContent).toContain("Grok Build isn't installed.");
+  });
+
+  it('a_logged_out_grok_tab_names_grok_login', async () => {
+    const harnessAuthStatus = vi.fn().mockResolvedValue(false);
+    const u = setup({ type: 'not_logged_in' }, [], { harnessAuthStatus });
+    u.f.componentInstance.agent.set({ ...agent(), name: 'Grok Build', acpAgent: 'grok' });
+    await flush(u.f);
+    expect(q(u.el, '.notice')!.textContent).toContain('grok login');
+    expect(harnessAuthStatus).toHaveBeenCalledWith('grok');
+  });
+
   describe('Cursor tab', () => {
     const asCursor = (t: ReturnType<typeof setup>) => t.f.componentInstance.agent.set({ ...agent(), name: 'Cursor', acpAgent: 'cursor' });
 
@@ -850,7 +942,7 @@ describe('ChatPaneComponent', () => {
     });
 
     it('cursor_logged_out_shows_login_hint', async () => {
-      const t = setup({ type: 'not_logged_in' }, [], { cursorAuthStatus: vi.fn().mockResolvedValue(false) });
+      const t = setup({ type: 'not_logged_in' }, [], { harnessAuthStatus: vi.fn().mockResolvedValue(false) });
       asCursor(t);
       await flush(t.f);
       const n = q(t.el, '.notice')!;
@@ -861,7 +953,7 @@ describe('ChatPaneComponent', () => {
     });
 
     it('cursor_login_noticed_without_restart', async () => {
-      const t = setup({ type: 'not_logged_in' }, [], { cursorAuthStatus: vi.fn().mockResolvedValue(true) });
+      const t = setup({ type: 'not_logged_in' }, [], { harnessAuthStatus: vi.fn().mockResolvedValue(true) });
       asCursor(t);
       await flush(t.f);
       expect(q(t.el, '.notice')!.textContent).toContain("You're logged in now");

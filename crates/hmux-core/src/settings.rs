@@ -35,6 +35,15 @@ pub const AGENT_TABS: &[&str] = &["top", "side"];
 /// Cursor tab modes (the cursor-agent ACP `session/set_mode` ids).
 pub const CURSOR_MODES: [&str; 3] = ["agent", "plan", "ask"];
 pub const DEFAULT_CURSOR_MODE: &str = "agent";
+/// Codex tab modes (the codex-acp `session/set_mode` ids).
+pub const CODEX_MODES: [&str; 4] = ["read-only", "workspace-write", "agent", "agent-full-access"];
+/// Codex's own default: it asks only for actions it judges unsafe.
+pub const DEFAULT_CODEX_MODE: &str = "agent";
+/// What a Grok tab runs without asking: nothing it would ask about, what Grok's
+/// own review passes, or everything. Not its session modes (one is `ask`).
+pub const GROK_MODES: [&str; 3] = ["manual", "auto", "always-approve"];
+/// Grok's own default for a session started by another app.
+pub const DEFAULT_GROK_MODE: &str = "manual";
 /// Where a Claude tab's subagents work: `same` folder as the lead, its own
 /// worktree for `lead` only, or `always` a worktree per agent.
 pub const AGENT_FOLDERS: [&str; 3] = ["same", "lead", "always"];
@@ -203,6 +212,16 @@ pub struct Settings {
     pub cursor_model: Option<String>,
     /// Mode new Cursor tabs start in, one of [`CURSOR_MODES`].
     pub cursor_mode: String,
+    /// Model new Codex tabs start on; `None` = whatever Codex's own config says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_model: Option<String>,
+    /// Mode new Codex tabs start in, one of [`CODEX_MODES`].
+    pub codex_mode: String,
+    /// Model new Grok tabs start on; `None` = whatever Grok's own config says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grok_model: Option<String>,
+    /// What Grok tabs run without asking, one of [`GROK_MODES`].
+    pub grok_mode: String,
     /// Which folder Claude tab subagents work in, one of [`AGENT_FOLDERS`].
     pub agent_folders: String,
     /// The effort last picked, remembered like `claude_mode`.
@@ -229,6 +248,12 @@ pub struct Settings {
     pub theme_light: String,
     /// Agent tabs in the title bar (`top`) or a left sidebar (`side`): one of [`AGENT_TABS`].
     pub agent_tabs: String,
+    /// iOS simulators as tabs. Off: no way to open one, and theirs are hidden.
+    #[serde(skip_serializing_if = "is_true")]
+    pub show_simulators: bool,
+    /// Claude may open them too (its `sim_open` tool). Needs `show_simulators`.
+    #[serde(skip_serializing_if = "is_true")]
+    pub agent_simulators: bool,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -256,6 +281,10 @@ impl Default for Settings {
             claude_mode: DEFAULT_CLAUDE_MODE.into(),
             cursor_model: None,
             cursor_mode: DEFAULT_CURSOR_MODE.into(),
+            codex_model: None,
+            codex_mode: DEFAULT_CODEX_MODE.into(),
+            grok_model: None,
+            grok_mode: DEFAULT_GROK_MODE.into(),
             agent_folders: DEFAULT_AGENT_FOLDERS.into(),
             claude_effort: None,
             auto_compact: true,
@@ -266,6 +295,8 @@ impl Default for Settings {
             theme_dark: DEFAULT_THEME_DARK.into(),
             theme_light: DEFAULT_THEME_LIGHT.into(),
             agent_tabs: "top".into(),
+            show_simulators: true,
+            agent_simulators: true,
         }
     }
 }
@@ -326,13 +357,28 @@ fn check_cursor_mode(m: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn check_cursor_model(m: Option<&str>) -> anyhow::Result<()> {
+fn check_codex_mode(m: &str) -> anyhow::Result<()> {
+    if !CODEX_MODES.contains(&m) {
+        return Err(anyhow!("unknown Codex mode {m}"));
+    }
+    Ok(())
+}
+
+fn check_grok_mode(m: &str) -> anyhow::Result<()> {
+    if !GROK_MODES.contains(&m) {
+        return Err(anyhow!("unknown Grok mode {m}"));
+    }
+    Ok(())
+}
+
+/// A saved Cursor, Codex or Grok model (`who`): an opaque id, only its shape is checked.
+fn check_agent_model(who: &str, m: Option<&str>) -> anyhow::Result<()> {
     match m {
         Some(v) if v.is_empty() || v.chars().any(char::is_whitespace) => {
-            Err(anyhow!("Cursor model must not contain whitespace"))
+            Err(anyhow!("{who} model must not contain whitespace"))
         }
         Some(v) if v.chars().count() > MAX_PICK_LEN => Err(anyhow!(
-            "Cursor model must be at most {MAX_PICK_LEN} characters"
+            "{who} model must be at most {MAX_PICK_LEN} characters"
         )),
         _ => Ok(()),
     }
@@ -418,7 +464,11 @@ impl Settings {
         check_alert_sound(&self.alert_sound)?;
         check_agent_tabs(&self.agent_tabs)?;
         check_cursor_mode(&self.cursor_mode)?;
-        check_cursor_model(self.cursor_model.as_deref())?;
+        check_agent_model("Cursor", self.cursor_model.as_deref())?;
+        check_codex_mode(&self.codex_mode)?;
+        check_agent_model("Codex", self.codex_model.as_deref())?;
+        check_grok_mode(&self.grok_mode)?;
+        check_agent_model("Grok", self.grok_model.as_deref())?;
         check_agent_folders(&self.agent_folders)?;
         check_theme(&self.theme)?;
         check_theme_kind(&self.theme_dark, true)?;
@@ -439,6 +489,14 @@ impl Settings {
             .filter(|m| !m.is_empty());
         self.cursor_model = self
             .cursor_model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        self.codex_model = self
+            .codex_model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        self.grok_model = self
+            .grok_model
             .map(|m| m.trim().to_string())
             .filter(|m| !m.is_empty());
         self.validate()?;
@@ -479,11 +537,31 @@ impl Settings {
             .cursor_model
             .map(|m| m.trim().to_string())
             .filter(|m| !m.is_empty());
-        if check_cursor_model(s.cursor_model.as_deref()).is_err() {
+        if check_agent_model("Cursor", s.cursor_model.as_deref()).is_err() {
             s.cursor_model = None;
         }
         if check_cursor_mode(&s.cursor_mode).is_err() {
             s.cursor_mode = d.cursor_mode;
+        }
+        s.codex_model = s
+            .codex_model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        s.grok_model = s
+            .grok_model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        if check_agent_model("Codex", s.codex_model.as_deref()).is_err() {
+            s.codex_model = None;
+        }
+        if check_codex_mode(&s.codex_mode).is_err() {
+            s.codex_mode = d.codex_mode;
+        }
+        if check_agent_model("Grok", s.grok_model.as_deref()).is_err() {
+            s.grok_model = None;
+        }
+        if check_grok_mode(&s.grok_mode).is_err() {
+            s.grok_mode = d.grok_mode;
         }
         if check_agent_folders(&s.agent_folders).is_err() {
             s.agent_folders = d.agent_folders;
@@ -651,6 +729,74 @@ mod tests {
         assert!(!s.sound);
         std::fs::write(&p, r#"{"cursorMode":"plan"}"#).unwrap();
         assert_eq!(Settings::load(&p).cursor_mode, "plan");
+    }
+
+    #[test]
+    fn codex_settings_check_and_fall_back_alone() {
+        let d = Settings::default();
+        assert_eq!((d.codex_model.as_deref(), &*d.codex_mode), (None, "agent"));
+        for m in CODEX_MODES {
+            let s = Settings {
+                codex_mode: m.into(),
+                ..Settings::default()
+            };
+            assert!(s.validate().is_ok(), "{m}");
+        }
+        let bad_mode = Settings {
+            codex_mode: "plan".into(),
+            ..Settings::default()
+        };
+        assert!(bad_mode.validate().is_err());
+        let bad_model = Settings {
+            codex_model: Some("a b".into()),
+            ..Settings::default()
+        };
+        assert!(bad_model.validate().is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(
+            &p,
+            r#"{"codexMode":"yolo","codexModel":"gpt-6-luna","sound":false}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.codex_mode, "agent");
+        assert_eq!(s.codex_model.as_deref(), Some("gpt-6-luna"));
+        assert!(!s.sound);
+    }
+
+    #[test]
+    fn grok_settings_check_and_fall_back_alone() {
+        let d = Settings::default();
+        assert_eq!((d.grok_model.as_deref(), &*d.grok_mode), (None, "manual"));
+        for m in GROK_MODES {
+            let s = Settings {
+                grok_mode: m.into(),
+                ..Settings::default()
+            };
+            assert!(s.validate().is_ok(), "{m}");
+        }
+        let bad_mode = Settings {
+            grok_mode: "plan".into(),
+            ..Settings::default()
+        };
+        assert!(bad_mode.validate().is_err());
+        let bad_model = Settings {
+            grok_model: Some("a b".into()),
+            ..Settings::default()
+        };
+        assert!(bad_model.validate().is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(
+            &p,
+            r#"{"grokMode":"yolo","grokModel":"grok-4.7","sound":false}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.grok_mode, "manual");
+        assert_eq!(s.grok_model.as_deref(), Some("grok-4.7"));
+        assert!(!s.sound);
     }
 
     #[test]
@@ -854,7 +1000,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light", "agentTabs": "top"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "codexMode": "agent", "grokMode": "manual", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light", "agentTabs": "top"})
         );
     }
 
@@ -1024,6 +1170,10 @@ mod tests {
             claude_mode: "acceptEdits".into(),
             cursor_model: Some("gpt-5".into()),
             cursor_mode: "plan".into(),
+            codex_model: Some("gpt-6-luna".into()),
+            codex_mode: "read-only".into(),
+            grok_model: Some("grok-4.7".into()),
+            grok_mode: "auto".into(),
             agent_folders: "always".into(),
             claude_effort: Some("high".into()),
             auto_compact: false,
@@ -1034,10 +1184,27 @@ mod tests {
             theme_dark: "gruvbox".into(),
             theme_light: "latte".into(),
             agent_tabs: "side".into(),
+            show_simulators: false,
+            agent_simulators: false,
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);
         assert!(!dir.path().join("sub").join("settings.json.tmp").exists());
+    }
+
+    #[test]
+    fn agents_use_simulators_unless_switched_off() {
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.agent_simulators);
+        let on = serde_json::to_value(&s).unwrap();
+        assert!(on.get("agentSimulators").is_none(), "{on}");
+        let off = Settings {
+            agent_simulators: false,
+            ..s
+        };
+        let v = serde_json::to_value(&off).unwrap();
+        assert_eq!(v["agentSimulators"], false);
+        assert_eq!(serde_json::from_value::<Settings>(v).unwrap(), off);
     }
 
     #[test]

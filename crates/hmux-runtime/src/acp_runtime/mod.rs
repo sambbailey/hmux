@@ -13,11 +13,14 @@ pub mod app;
 pub mod auth;
 pub mod bg_tasks;
 pub mod blocks;
+pub mod cards;
 pub mod claude_models;
+pub mod codex;
 mod content;
 pub mod cursor_auth;
 pub mod cursor_models;
 mod elicit;
+pub mod grok;
 pub mod host;
 pub mod launch;
 mod lifecycle;
@@ -55,6 +58,8 @@ use crate::app_state::{lock, now_ms, CoreState};
 use crate::eventlog;
 use crate::hooks_runtime::{handle_msg_with, EventSink};
 pub use blocks::{Block, ChatBlock, Conversation};
+use cards::Card;
+pub use cards::{CardReply, OpenCard};
 use content::*;
 pub use elicit::{FieldKind, QuestionField, QuestionOption};
 pub use launch::LaunchError;
@@ -99,6 +104,8 @@ enum Resume {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pending {
     Initialize,
+    /// Naming the stored login before a session (Grok only).
+    Authenticate,
     New,
     Load,
     SetMode,
@@ -148,9 +155,9 @@ struct Tab {
     conn: Option<Conn>,
     /// A prompt typed while the adapter starts, sent once it is ready.
     queued: Option<(String, Vec<String>)>,
-    /// Open permission requests, oldest first: JSON-RPC id and the card.
+    /// Open cards, oldest first.
     /// The view shows the first; parallel tool calls can ask at once.
-    permissions: VecDeque<(Value, AcpTabState)>,
+    permissions: VecDeque<Card>,
     stderr: VecDeque<u8>,
     /// Slash commands the adapter advertised; kept across stop/restart.
     commands: Vec<AcpCommand>,
@@ -168,6 +175,9 @@ struct Tab {
     /// Messages typed mid-turn, oldest first; the next goes out when a turn
     /// ends. Kept across stop, crash and restart.
     queue: VecDeque<AcpQueued>,
+    /// Queued messages (ids) recovered from a host's log: what became of them is not
+    /// certain, so they only go when the owner sends them (see [`Tab::next_in_queue`]).
+    held: HashSet<u64>,
     next_queued_id: u64,
     /// The user stopped the turn: leave the queue waiting when it ends.
     hold_queue: bool,
@@ -189,9 +199,18 @@ struct Tab {
     /// Which remembered picks the current session start already tried.
     apply_model_tried: bool,
     apply_effort_tried: bool,
-    /// This Cursor session is brand new (not `session/load`ed): the saved
-    /// Cursor model may be applied to it.
-    cursor_defaults: bool,
+    /// This Cursor or Codex session is brand new (not `session/load`ed): the
+    /// saved model for that agent may be applied to it.
+    fresh_defaults: bool,
+    /// The adapter reported a ChatGPT login (Codex), so only the models that
+    /// account offers can answer.
+    chatgpt: bool,
+    /// A model to use instead of the session's current one, which its account
+    /// doesn't offer (see [`codex::replacement_model`]).
+    replace_model: Option<String>,
+    /// Tokens in the context, and each model's window, as Grok reports them.
+    tokens_used: Option<f64>,
+    windows: HashMap<String, f64>,
     /// Skip the auto-compact after the next turn (the handoff brief turn).
     skip_auto_compact: bool,
     /// When the last `/clear` was sent.
@@ -244,6 +263,18 @@ struct Tab {
 impl Tab {
     fn state(&self) -> AcpTabState {
         self.state.clone().unwrap_or(AcpTabState::NotStarted)
+    }
+
+    /// Where the message the queue sends next stands: the oldest not held.
+    fn next_in_queue(&self) -> Option<usize> {
+        self.queue.iter().position(|q| !self.held.contains(&q.id))
+    }
+
+    /// Put a message recovered from the host's log in the queue, for the owner to send.
+    fn hold(&mut self, mut q: AcpQueued) {
+        q.sent = false;
+        self.held.insert(q.id);
+        self.queue.push_back(q);
     }
 }
 
@@ -814,7 +845,7 @@ impl AcpRuntime {
         self.effect(Effect::Hook(msg));
     }
 
-    /// A Claude tab (not Cursor); unknown agents count as Claude.
+    /// A Claude tab (not Cursor or Codex); unknown agents count as Claude.
     pub(super) fn is_claude(&self, agent_id: &str) -> bool {
         lock(&self.0.core.store)
             .agent(&AgentId(agent_id.to_string()))

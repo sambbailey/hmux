@@ -66,6 +66,13 @@ if [ -z "$adapter" ] && [ "$os" = Linux ] && command -v curl >/dev/null && [ -x 
   # Claude (chat) tabs need the adapter; upstream ships a pinned Linux build.
   if "$root/scripts/fetch-acp-adapter.sh" >&2; then adapter="$root/src-tauri/binaries/claude-agent-acp-$triple"; fi
 fi
+codex=""
+for a in "$src/codex-acp" "$root/src-tauri/binaries/codex-acp-$triple"; do
+  if [ -x "$a" ]; then codex="$a"; break; fi
+done
+if [ -z "$codex" ] && [ "$os" = Linux ] && command -v curl >/dev/null && [ -x "$root/scripts/fetch-codex-adapter.sh" ]; then
+  if "$root/scripts/fetch-codex-adapter.sh" >&2; then codex="$root/src-tauri/binaries/codex-acp-$triple"; fi
+fi
 for b in hmux-daemon hmux-hook; do
   install -m 0755 "$src/$b" "$bin_dir/$b.new"
   mv -f "$bin_dir/$b.new" "$bin_dir/$b"   # swap in place: a running daemon keeps its old inode
@@ -78,6 +85,13 @@ else
   echo "installed $bin_dir/hmux-daemon and hmux-hook"
   echo "note: no claude-agent-acp next to them, so Claude (chat) tabs cannot start on this server;" >&2
   echo "      terminal agents and Claude Code in a terminal tab work. See docs/remote-daemon.md." >&2
+fi
+if [ -n "$codex" ]; then
+  install -m 0755 "$codex" "$bin_dir/codex-acp.new"
+  mv -f "$bin_dir/codex-acp.new" "$bin_dir/codex-acp"
+  echo "installed $bin_dir/codex-acp"
+else
+  echo "note: no codex-acp next to them, so Codex tabs cannot start on this server." >&2
 fi
 
 case "$os" in

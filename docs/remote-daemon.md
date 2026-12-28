@@ -81,7 +81,9 @@ Claude (chat) tabs need the `claude-agent-acp` adapter next to the daemon. The
 installer fetches the pinned build for the server's platform (macOS or Linux,
 x64 or arm64) with `scripts/fetch-acp-adapter.sh`, which checks its SHA-256, so
 the server needs `curl`.
-The adapter drives the `claude` you installed on the server.
+The adapter drives the `claude` you installed on the server. Codex tabs work the
+same way: `codex-acp`, built by `scripts/fetch-codex-adapter.sh`, drives the
+`codex` on the server.
 
 ## Known limits
 
@@ -113,6 +115,27 @@ systemctl --user restart hmux-daemon   # Linux (macOS: launchctl kickstart -k gu
 
 Agents live in tmux, not in the daemon, so a restart does not end them: the new
 daemon re-adopts them. The app reconnects by itself.
+
+## Alerts on your iPhone
+
+Each machine sends its own alerts to Apple, so each needs your Apple push key,
+once. It only works with the iPhone app signed by your own Apple account.
+
+1. On developer.apple.com, as Account Holder or Admin: **Certificates,
+   Identifiers & Profiles → Keys → +**. Name it, tick **Apple Push Notification
+   service**, **Continue**, **Configure**. Environment **Sandbox** for an app
+   installed from your Mac, **Production** for one from TestFlight (a key is for
+   one of them); type **Team Scoped**. **Confirm**, then **Download**: Apple gives
+   the file only once.
+2. On the Mac and on each server, as the user hmux runs as:
+   `hmux-daemon push-key AuthKey_XXXXXXXXXX.p8 --team <your team id>`
+   (add `--testflight` for a Production key). On the Mac the command is in the
+   app: `/Applications/hmux.app/Contents/MacOS/hmux-daemon`.
+3. **Settings → Notifications → iPhone → Send test**.
+
+The key is kept in hmux's data folder in a file only your account can read.
+Whoever has it can send alerts to your apps: keep the download safe, and revoke
+the key on the same page if it gets out.
 
 ## Troubleshooting
 

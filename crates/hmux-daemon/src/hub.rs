@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 use crate::protocol::ServerFrame;
+use crate::wake::Waker;
 
 /// Something to write to one client's socket.
 #[derive(Debug)]
@@ -25,6 +26,8 @@ pub struct ClientOut {
     lagged: Arc<AtomicBool>,
     /// Terminal bytes in the queue.
     queued: Arc<AtomicUsize>,
+    /// Tells the connection that something was queued.
+    waker: Option<Waker>,
 }
 
 impl ClientOut {
@@ -35,9 +38,16 @@ impl ClientOut {
                 tx,
                 lagged: Arc::new(AtomicBool::new(false)),
                 queued: Arc::default(),
+                waker: None,
             },
             rx,
         )
+    }
+
+    /// Every push from now on wakes `waker`.
+    pub fn with_waker(mut self, waker: Waker) -> ClientOut {
+        self.waker = Some(waker);
+        self
     }
 
     /// Queue `o` without waiting. A full queue marks the client lagged (the
@@ -53,14 +63,18 @@ impl ClientOut {
         if sent.is_err() {
             self.sent(bytes);
         }
-        match sent {
+        let queued = match sent {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => {
                 self.lagged.store(true, Ordering::SeqCst);
                 false
             }
             Err(TrySendError::Disconnected(_)) => false,
+        };
+        if let Some(w) = &self.waker {
+            w.wake();
         }
+        queued
     }
 
     /// Terminal bytes queued and not yet sent.

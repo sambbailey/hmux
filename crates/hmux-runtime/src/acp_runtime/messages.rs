@@ -4,6 +4,30 @@
 use super::*;
 
 impl AcpRuntime {
+    /// A new session, or the stored one with the title it has.
+    fn open_session(&self, agent_id: &str, tab: &mut Tab) {
+        let load = tab.conn.as_ref().is_some_and(|c| c.load_supported);
+        tab.cleared = None;
+        let force_new = std::mem::take(&mut tab.force_new);
+        match self.session_id(agent_id).filter(|_| load && !force_new) {
+            Some(sid) => {
+                tab.conv = Conversation::default();
+                let cwd = self.cwd(agent_id);
+                if let Some(conn) = tab.conn.as_mut() {
+                    Self::request(
+                        conn,
+                        "session/load",
+                        Pending::Load,
+                        json!({
+                            "sessionId": sid, "cwd": cwd, "mcpServers": self.mcp_servers(agent_id), "_meta": self.session_meta(agent_id),
+                        }),
+                    );
+                }
+            }
+            None => self.new_session(agent_id, tab),
+        }
+    }
+
     /// Handle one message from the adapter; false once this connection is
     /// no longer the tab's (stopped or replaced).
     pub(super) fn on_message(&self, agent_id: &str, gen: u64, msg: &Value) -> bool {
@@ -24,6 +48,14 @@ impl AcpRuntime {
             let id = msg.get("id");
             match (method, id) {
                 (Some("session/update"), None) => {
+                    if let Some(used) = msg
+                        .pointer("/params/_meta/totalTokens")
+                        .and_then(Value::as_f64)
+                        .filter(|_| !self.is_claude(agent_id))
+                    {
+                        tab.tokens_used = Some(used);
+                        self.own_context(agent_id, tab);
+                    }
                     if let Some(u) = msg.pointer("/params/update") {
                         self.note_own_turn(agent_id, tab, u);
                         self.note_plan_limit(tab, u);
@@ -40,10 +72,11 @@ impl AcpRuntime {
                                 self.title_changed(agent_id, tab, title);
                             }
                         } else if u["sessionUpdate"] == "usage_update" {
-                            // The adapter guesses 1M until Claude reports a window, and
+                            // The Claude adapter guesses 1M until Claude reports a window, and
                             // may report the model's maximum rather than the plan's: the
                             // window picked in Settings wins, then one a terminal tab saw
-                            // for this model.
+                            // for this model. Other agents report their own window.
+                            let claude = self.is_claude(agent_id);
                             let picked = self.0.core.settings().context_window;
                             let learned = || {
                                 u.pointer("/_meta/_claude~1model")
@@ -52,18 +85,11 @@ impl AcpRuntime {
                             };
                             let size = picked
                                 .or_else(learned)
+                                .filter(|_| claude)
                                 .map(|w| w as f64)
                                 .or_else(|| u["size"].as_f64());
-                            let pct = match (u["used"].as_f64(), size) {
-                                (Some(used), Some(size)) if size > 0.0 && used.is_finite() => {
-                                    Some(used / size * 100.0)
-                                }
-                                _ => None,
-                            };
-                            if let Some(ev) = pct.and_then(|p| {
-                                crate::agent_model::apply_context(&self.0.core, agent_id, p)
-                            }) {
-                                self.0.sink.context_changed(ev);
+                            if let (Some(used), Some(size)) = (u["used"].as_f64(), size) {
+                                self.context_used(agent_id, used, size);
                             }
                         } else {
                             if let Some(&first) = tab.conv.apply(u).iter().min() {
@@ -82,6 +108,12 @@ impl AcpRuntime {
                     }
                 }
                 (Some(m), None) if m.ends_with("auth/status_update") => {
+                    if let Some(label) = msg
+                        .pointer("/params/authStatus/label")
+                        .and_then(Value::as_str)
+                    {
+                        tab.chatgpt = label.starts_with("ChatGPT");
+                    }
                     if msg.pointer("/params/state").and_then(Value::as_str)
                         == Some("unauthenticated")
                     {
@@ -133,7 +165,8 @@ impl AcpRuntime {
                         options,
                     };
                     let first = tab.permissions.is_empty();
-                    tab.permissions.push_back((rpc.clone(), card.clone()));
+                    tab.permissions
+                        .push_back(Card::new(rpc.clone(), card.clone()));
                     if first {
                         self.set_state(agent_id, tab, card);
                         hooks.push(HookEvent::PermissionRequested { tool_name: tool });
@@ -152,7 +185,8 @@ impl AcpRuntime {
                             fields,
                         };
                         let first = tab.permissions.is_empty();
-                        tab.permissions.push_back((rpc.clone(), card.clone()));
+                        tab.permissions
+                            .push_back(Card::new(rpc.clone(), card.clone()));
                         if first {
                             self.set_state(agent_id, tab, card);
                             // The terminal's signal for a question: Needs you, "Has a question for you".
@@ -232,9 +266,14 @@ impl AcpRuntime {
         if let Pending::Steer(id) = kind {
             return self.steer_answered(agent_id, tab, id, msg);
         }
-        if let Pending::Queued(id) = kind {
-            return self.queued_answered(agent_id, tab, id, msg);
-        }
+        let kind = match kind {
+            Pending::Queued(id) if Self::ran_to_end(msg) => {
+                self.earlier_answers_lost(agent_id, tab, id);
+                Pending::Prompt
+            }
+            Pending::Queued(id) => return self.queued_answered(agent_id, tab, id, msg),
+            kind => kind,
+        };
         if kind == Pending::Prompt && Self::handed_off(tab, msg) {
             // Not the end: Claude took the next message in, and the turn goes on.
             return self.take_in_next(agent_id, tab);
@@ -283,7 +322,7 @@ impl AcpRuntime {
                 self.new_session(agent_id, tab);
                 return;
             }
-            if code == Some(AUTH_REQUIRED) {
+            if code == Some(AUTH_REQUIRED) || kind == Pending::Authenticate {
                 tab.queued = None;
                 self.set_state(agent_id, tab, AcpTabState::NotLoggedIn);
                 if kind == Pending::Prompt {
@@ -339,27 +378,21 @@ impl AcpRuntime {
                     c.steering = steering;
                     c.prompt_queueing = queueing;
                 }
-                // A new session, or the stored one with the title it has.
-                tab.cleared = None;
-                let force_new = std::mem::take(&mut tab.force_new);
-                match self.session_id(agent_id).filter(|_| load && !force_new) {
-                    Some(sid) => {
-                        tab.conv = Conversation::default();
-                        let cwd = self.cwd(agent_id);
+                match grok::auth_method(result) {
+                    Some(method) => {
                         if let Some(conn) = tab.conn.as_mut() {
                             Self::request(
                                 conn,
-                                "session/load",
-                                Pending::Load,
-                                json!({
-                                    "sessionId": sid, "cwd": cwd, "mcpServers": self.mcp_servers(agent_id), "_meta": self.session_meta(agent_id),
-                                }),
+                                "authenticate",
+                                Pending::Authenticate,
+                                json!({"methodId": method}),
                             );
                         }
                     }
-                    None => self.new_session(agent_id, tab),
+                    None => self.open_session(agent_id, tab),
                 }
             }
+            Pending::Authenticate => self.open_session(agent_id, tab),
             Pending::ApplyConfig => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
                 self.apply_next(agent_id, tab);
@@ -373,8 +406,9 @@ impl AcpRuntime {
                         "mode" => start.mode = Some(value.clone()),
                         _ => start.effort = Some(value.clone()),
                     }
-                    // A subagent's picks are its own: never the saved defaults.
-                    if remember && tab.parent.is_none() {
+                    // A subagent's picks are its own, and Cursor's or Codex's are not
+                    // Claude's: neither becomes the saved Claude default.
+                    if remember && tab.parent.is_none() && self.is_claude(agent_id) {
                         self.save_pick(&category, &value);
                     }
                 }
@@ -384,6 +418,9 @@ impl AcpRuntime {
             Pending::New => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
                 self.store_session_id(agent_id, result);
+                tab.replace_model = codex::replacement_model(tab.chatgpt, result);
+                tab.windows = grok::windows(result);
+                self.own_context(agent_id, tab);
                 self.set_mode(agent_id, tab, true);
             }
             Pending::Load => {
@@ -391,6 +428,9 @@ impl AcpRuntime {
                 if !tab.conv.is_empty() {
                     self.0.sink.blocks_changed(agent_id, 0);
                 }
+                tab.replace_model = codex::replacement_model(tab.chatgpt, result);
+                tab.windows = grok::windows(result);
+                self.own_context(agent_id, tab);
                 self.set_mode(agent_id, tab, false);
             }
             Pending::Steer(_) | Pending::Queued(_) => unreachable!("answered above"),
@@ -479,9 +519,14 @@ impl AcpRuntime {
         kind: Pending,
         msg: &Value,
     ) {
-        if let Pending::Queued(id) = kind {
-            return self.queued_answered(agent_id, tab, id, msg);
-        }
+        let kind = match kind {
+            Pending::Queued(id) if Self::ran_to_end(msg) => {
+                self.earlier_answers_lost(agent_id, tab, id);
+                Pending::Prompt
+            }
+            Pending::Queued(id) => return self.queued_answered(agent_id, tab, id, msg),
+            kind => kind,
+        };
         if kind == Pending::Prompt && Self::handed_off(tab, msg) {
             return self.take_in_next(agent_id, tab);
         }
@@ -548,7 +593,7 @@ impl AcpRuntime {
             Pending::ApplyConfig | Pending::SetConfig => {
                 self.apply_config(agent_id, tab, &result["configOptions"])
             }
-            Pending::SetMode | Pending::Steer(_) | Pending::Queued(_) => {}
+            Pending::Authenticate | Pending::SetMode | Pending::Steer(_) | Pending::Queued(_) => {}
             Pending::Prompt => {
                 tab.permissions.clear();
                 let end = if result["stopReason"] == "cancelled" {

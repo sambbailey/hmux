@@ -3,10 +3,14 @@
  * canned data (`ng serve`, then open `/?mock=1`). Selected by api.provider.ts;
  * never active inside Tauri.
  */
+import { applyDrop, removeFromGroups } from './group-layout';
+import { HARNESSES } from './harness';
 import { of } from 'rxjs';
 import type { ServerStatus } from './server-state';
 import type { StartError } from './transport-server';
-import type { Attached } from './transport';
+import type { Attached, SimHandle } from './transport';
+import type { SimMsg } from './sim/sim-wire';
+import { mockSim } from './sim/mock-sim';
 import type { VoiceEvent } from './voice';
 import type {
   AboutYouDto,
@@ -64,8 +68,12 @@ import type {
   HooksStatus,
   AppFlavor,
   SettingsDto,
+  SimChoice,
+  SimDeviceDto,
+  SimListDto,
+  SimTab,
   ClaudeModelDto,
-  CursorModelDto,
+  HarnessModelDto,
   StateDto,
   GitFileDiffDto,
   GitLogDto,
@@ -75,11 +83,13 @@ import type {
   LastCommitDto,
   UndoDto,
   GraphDto,
+  AgentLimitsDto,
   UsageDto,
   UsageHistoryDto,
   UsageWeekDto,
   UpdateDto,
   UsageStatusDto,
+  MachineStatsDto,
   WorkspaceDto,
   WorkspaceIdEvent,
   AgentToastEvent,
@@ -227,8 +237,8 @@ export function mockShell(cwd: string): string[] {
   ];
 }
 
-/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) or `terminals` (agents and terminals mixed). */
-export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals';
+/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) `terminals` (agents and terminals mixed) or `simulators`. */
+export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators';
 
 /** The `limit` scenario: the Claude tab waits, and the limit lifts in 40 minutes. */
 const MOCK_LIMIT_S = Math.floor(Date.now() / 1000) + 2_400;
@@ -307,6 +317,41 @@ function terminalsState(): StateDto {
   };
 }
 
+/** The scene of docs/design/simulator-pane-mock.html. */
+function simulatorsState(): StateDto {
+  const beside = (id: string, a: string, b: string): GroupDto => ({
+    id, tree: { type: 'split', dir: 'row', ratio: 0.66, a: { type: 'leaf', agentId: a }, b: { type: 'leaf', agentId: b } },
+  });
+  return {
+    selectedWorkspaceId: 'w1',
+    workspaces: [
+      MOCK_HOME(),
+      {
+        id: 'w1', name: 'today-app', path: '/Users/you/Development/today-app', lastAgentId: 'c1',
+        agents: [
+          { id: 'c1', name: 'Fix login', status: 'running', statusChangedMs: Date.now() - 42_000 },
+          { id: 'c2', name: 'Write tests', status: 'idle' },
+          { id: 't1', name: 'Terminal', status: 'idle', kind: 'shell' },
+        ],
+        sims: [
+          { id: 'sim-1', udid: 'MOCK-17', name: 'iPhone 17' },
+          { id: 'sim-2', udid: 'MOCK-PAD', name: 'iPad Pro' },
+          { id: 'sim-3', udid: 'MOCK-SE', name: 'iPhone SE' },
+        ],
+        groups: [beside('g1', 'c1', 'sim-1'), beside('g2', 't1', 'sim-2')],
+      },
+    ],
+  };
+}
+
+const MOCK_SIMS = (): SimDeviceDto[] => {
+  const d = (udid: string, name: string, os: string, state: SimDeviceDto['state'], tablet = false): SimDeviceDto => ({ udid, name, os, tablet, state, touch: state === 'on' ? 'works' : null, bootError: null });
+  return [
+    d('MOCK-17', 'iPhone 17', 'iOS 26.5', 'on'), d('MOCK-17P', 'iPhone 17 Pro', 'iOS 26.5', 'off'), d('MOCK-SE', 'iPhone SE', 'iOS 26.5', 'off'),
+    d('MOCK-PAD', 'iPad Pro', 'iOS 26.5', 'on', true), d('MOCK-16', 'iPhone 16', 'iOS 18.6', 'off'),
+  ];
+};
+
 function crowdState(): StateDto {
   const subs = (n: number, heat: (i: number) => Heat) =>
     Array.from({ length: n }, (_, i): SubagentDto => {
@@ -339,6 +384,7 @@ function crowdState(): StateDto {
 function initialState(scenario: MockScenario): StateDto {
   if (scenario === 'crowd') return crowdState();
   if (scenario === 'terminals') return terminalsState();
+  if (scenario === 'simulators') return simulatorsState();
   if (scenario === 'new') return { workspaces: [], selectedWorkspaceId: null };
   if (scenario === 'empty') {
     return {
@@ -412,6 +458,40 @@ export function mockUsage(kind: MockUsage, now = Date.now()): UsageDto | null {
     observedMs: kind === 'stale' ? now - 7 * 60 * 60_000 : now - 40_000,
     source: 'claude_code',
   };
+}
+
+/** `?usage=hot` also has a busy CPU and little memory left. */
+export function mockMachine(kind: MockUsage, agents: { id: string; name: string }[]): MachineStatsDto {
+  const GB = 1024 ** 3;
+  const low = kind === 'hot';
+  const phone = { udid: 'mock-iphone', name: 'iPhone 17 Pro', cpuPct: 21, memBytes: 3.1 * GB };
+  const tabs = agents.slice(0, 8).map((a, i) => {
+    const sims = low && i === 0 ? [phone] : [];
+    const sum = (k: 'cpuPct' | 'memBytes') => sims.reduce((n, d) => n + d[k], 0);
+    return { agentId: a.id, name: a.name, cpuPct: 12 / (i + 1) + sum('cpuPct'), memBytes: (1.9 * GB) / (i + 1) + sum('memBytes'), sims };
+  });
+  const sims = low ? [{ udid: 'mock-ipad', name: 'iPad Air', cpuPct: 14, memBytes: 2.4 * GB }] : [];
+  const simRendering = low ? { cpuPct: 6, memBytes: 0.4 * GB } : null;
+  const hmux = { cpuPct: 3, memBytes: 0.4 * GB };
+  const used = (low ? 29.8 : 22.7) * GB;
+  const cpuPct = low ? 98 : 58;
+  const named = [hmux, ...tabs, ...sims, ...(simRendering ? [simRendering] : [])];
+  return {
+    cpuPct, cores: 10, memUsedBytes: used, memTotalBytes: 32 * GB, pressure: low ? 'warn' : 'normal', byCpu: low, tabs, sims, simRendering, hmux,
+    other: { cpuPct: named.reduce((n, l) => n - l.cpuPct, cpuPct), memBytes: named.reduce((n, l) => n - l.memBytes, used) },
+    top: [{ name: 'Virtual machine', cpuPct: 11, memBytes: 1.1 * GB }, { name: 'Google Chrome', cpuPct: 4, memBytes: 0.9 * GB }, { name: 'usernoted', cpuPct: 2, memBytes: 0.06 * GB }],
+  };
+}
+
+/** Sample Codex and Grok Build limits: a month, and a week that resets in two days. */
+export function mockAgentLimits(kind: MockUsage, now = Date.now()): AgentLimitsDto[] {
+  if (kind === 'none') return [];
+  const at = (days: number) => Math.floor(now / 1000) + days * 86_400;
+  const observedMs = kind === 'stale' ? now - 7 * 60 * 60_000 : now - 40_000;
+  return [
+    { agent: 'codex', plan: 'Go', windows: [{ minutes: 43_200, pct: 2, resetsAt: at(30) }], observedMs },
+    { agent: 'grok', plan: 'Premium', windows: [{ minutes: 10_080, pct: kind === 'hot' ? 93 : 16.8, resetsAt: at(2) }], observedMs },
+  ];
 }
 
 const DAY = 86_400_000;
@@ -585,6 +665,7 @@ export class MockHmuxApi implements Api {
   ) {
     this.state = stamp(initialState(scenario));
     this.limited = scenario === 'limit';
+    this.simsOn = scenario === 'simulators';
     if (this.limited) {
       const a = this.state.workspaces.flatMap((w) => w.agents).find((x) => x.id === 'a13');
       if (a) Object.assign(a, { status: 'running', limitedUntil: MOCK_LIMIT_S });
@@ -593,6 +674,74 @@ export class MockHmuxApi implements Api {
   }
 
   private git: GitStatusDto | null;
+
+  private readonly simsOn: boolean;
+  private sims = MOCK_SIMS();
+  private simList(): SimListDto {
+    return this.simsOn ? { available: true, reason: null, devices: structuredClone(this.sims) } : { available: false, reason: 'Xcode is not installed', devices: [] };
+  }
+  private setSim(udid: string, patch: Partial<SimDeviceDto>): void {
+    this.sims = this.sims.map((d) => (d.udid === udid ? { ...d, ...patch } : d));
+    this.emit('simulators-changed', this.simList());
+  }
+  async listSimulators(): Promise<SimListDto> {
+    return this.simList();
+  }
+  onSimulatorsChanged(cb: (l: SimListDto) => void): Promise<Unlisten> {
+    return this.on('simulators-changed', cb);
+  }
+  async openSimulator(workspaceId: string, o: { udid?: string; besideId?: string } = {}): Promise<SimTab> {
+    const ws = this.workspace(workspaceId);
+    const c = ws.simChoice;
+    const device = this.sims.find((d) => d.udid === (o.udid ?? c?.first ?? c?.lastUsed ?? c?.allowed[0]?.udid ?? this.sims[0].udid));
+    if (!device) throw new Error('no such simulator');
+    let tab = ws.sims?.find((s) => s.udid === device.udid);
+    if (!tab) {
+      tab = { id: `sim-${this.nextId++}`, udid: device.udid, name: device.name };
+      ws.sims = [...(ws.sims ?? []), tab];
+      if (o.besideId) ws.groups = applyDrop(ws.groups, tab.id, { agentId: o.besideId, zone: 'right' }, () => true) ?? ws.groups;
+    }
+    this.emit('workspaces-changed', {});
+    void this.bootSimulator(device.udid);
+    return { ...tab };
+  }
+  async switchSimulator(tabId: string, udid: string): Promise<void> {
+    const device = this.sims.find((d) => d.udid === udid);
+    const tab = this.state.workspaces.flatMap((w) => w.sims ?? []).find((s) => s.id === tabId);
+    if (!device || !tab) throw new Error('no such simulator');
+    Object.assign(tab, { udid, name: device.name });
+    this.emit('workspaces-changed', {});
+    void this.bootSimulator(udid);
+  }
+  async closeSimulator(tabId: string): Promise<void> {
+    for (const w of this.state.workspaces) {
+      if (!w.sims?.some((s) => s.id === tabId)) continue;
+      w.sims = w.sims.filter((s) => s.id !== tabId);
+      w.groups = removeFromGroups(w.groups, tabId);
+    }
+    this.emit('workspaces-changed', {});
+  }
+  async bootSimulator(udid: string): Promise<void> {
+    if (this.sims.find((d) => d.udid === udid)?.state !== 'off') return;
+    this.setSim(udid, { state: 'starting', touch: null });
+    setTimeout(() => this.setSim(udid, { state: 'on', touch: 'works' }), 2000);
+  }
+  async shutdownSimulator(udid: string): Promise<void> {
+    this.setSim(udid, { state: 'off', touch: null });
+  }
+  async repairSimulator(udid: string): Promise<void> {
+    this.setSim(udid, { touch: 'works' });
+  }
+  async simulatorScreenshot(): Promise<string> {
+    return '/Users/you/Desktop/iPhone 17.png';
+  }
+  openSim(udid: string, maxHeight: number, onMsg: (m: SimMsg) => void): SimHandle {
+    return mockSim(!!this.sims.find((d) => d.udid === udid)?.tablet, maxHeight, onMsg);
+  }
+  async setSimulatorChoice(workspaceId: string, choice: SimChoice): Promise<void> {
+    this.workspace(workspaceId).simChoice = structuredClone(choice);
+    this.emit('workspaces-changed', {});
+  }
 
   async gitGraph(_workspaceId: string, _limit: number): Promise<GraphDto | null> {
     if (!this.git) return null;
@@ -851,10 +1000,11 @@ export class MockHmuxApi implements Api {
   /** Like the backend: a shell is named after itself (zsh). */
   async createAgent(workspaceId: string, name?: string, newKind: NewAgentKind = 'claude'): Promise<AgentDto> {
     const n = this.nextId++;
-    const kind: AgentKind = newKind === 'cursor' ? 'acp' : newKind;
-    const fallback = newKind === 'shell' ? 'zsh' : newKind === 'cursor' ? 'Cursor' : kind === 'acp' ? 'Claude' : `agent ${n}`;
+    const harness = newKind === 'codex' || newKind === 'grok' ? newKind : null;
+    const kind: AgentKind = harness ? 'acp' : (newKind as AgentKind);
+    const fallback = newKind === 'shell' ? 'zsh' : harness ? HARNESSES[harness].label : kind === 'acp' ? 'Claude' : `agent ${n}`;
     const agent: AgentDto = { id: `a${n}`, name: name ?? fallback, status: 'idle', kind, statusChangedMs: Date.now() };
-    if (kind === 'acp') agent.acpAgent = newKind === 'cursor' ? 'cursor' : 'claude';
+    if (kind === 'acp') agent.acpAgent = harness ?? 'claude';
     if (kind === 'claude') Object.assign(agent, mockModelFor(this.settings.defaultModel));
     this.state.workspaces.find((w) => w.id === workspaceId)?.agents.push(agent);
     return { ...agent };
@@ -1191,16 +1341,23 @@ export class MockHmuxApi implements Api {
   async acpState(agentId: string): Promise<AcpTabState> {
     return this.acpTab(agentId).state;
   }
-  async acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor'): Promise<AgentDto> {
-    return this.createAgent(workspaceId, acpAgent === 'cursor' ? 'Cursor login' : 'Claude login', 'shell');
+  async acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok'): Promise<AgentDto> {
+    return this.createAgent(workspaceId, `${acpAgent && acpAgent !== 'claude' ? HARNESSES[acpAgent].label : 'Claude'} login`, 'shell');
   }
-  async cursorAuthStatus(): Promise<boolean> {
+  async harnessAuthStatus(): Promise<boolean> {
     return true;
   }
   async claudeModels(): Promise<ClaudeModelDto[]> {
     return MOCK_CLAUDE_MODELS;
   }
-  async cursorModels(): Promise<CursorModelDto[]> {
+  async harnessModels(id: 'cursor' | 'codex' | 'grok'): Promise<HarnessModelDto[]> {
+    if (id === 'grok') return [{ id: 'grok-4.7', name: 'Grok 4.7' }];
+    if (id === 'codex') {
+      return [
+        { id: 'gpt-6-luna', name: '6 Luna' },
+        { id: 'gpt-5.6-luna', name: '5.6 Luna' },
+      ];
+    }
     return [
       { id: 'auto', name: 'Auto' },
       { id: 'composer-2.5', name: 'Composer 2.5' },
@@ -1717,9 +1874,19 @@ export class MockHmuxApi implements Api {
     return this.on('usage-changed', cb);
   }
   async refreshUsage(): Promise<void> {}
+  async getAgentLimits(): Promise<AgentLimitsDto[]> {
+    return mockAgentLimits(this.usageKind);
+  }
+  onAgentLimits(cb: (e: AgentLimitsDto[]) => void): Promise<Unlisten> {
+    return this.on('agent-limits-changed', cb);
+  }
+  async refreshAgentLimits(_agent: AgentLimitsDto['agent']): Promise<void> {}
   async setUsageCardOpen(_open: boolean): Promise<void> {}
   async getContextWindows(): Promise<Record<string, number>> {
     return { 'claude-opus-5-5': 400_000 };
+  }
+  async machineStats(): Promise<MachineStatsDto | null> {
+    return mockMachine(this.usageKind, this.state.workspaces.flatMap((w) => w.agents));
   }
   async getUsageStatus(): Promise<UsageStatusDto> {
     return { nextCheckMs: Date.now() + 60_000, backingOff: false };
@@ -1885,6 +2052,7 @@ export class MockAgentMenuService implements Pick<AgentMenuService, keyof AgentM
     _close?: unknown,
   ): Promise<void> {}
   async showMarked(_count: number, _othersAvail: boolean, _onAction: (a: AgentMenuAction) => void): Promise<void> {}
+  async showSim(_canShutDown: boolean, _onAction: (a: 'close' | 'shutdown') => void): Promise<void> {}
   async confirmRemoveMany(agents: AgentDto[]): Promise<boolean> {
     return window.confirm(`Remove ${agents.length} tabs?`);
   }

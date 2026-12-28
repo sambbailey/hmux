@@ -328,13 +328,22 @@ pub fn host_launcher(host: Arc<Host>, flavor: Flavor) -> Launcher {
     })
 }
 
+/// Simulators the agent starts are its own (see [`crate::machine`]). hmux's own
+/// mark, when it was itself started in a tab, must not win.
+fn mark_simulators(env: &mut Vec<(std::ffi::OsString, std::ffi::OsString)>, agent_id: &str) {
+    env.retain(|(k, _)| k != crate::machine::SIM_ENV);
+    env.push((crate::machine::SIM_ENV.into(), agent_id.into()));
+}
+
 /// A launcher running whatever `spec` builds for the folder in a tmux host.
 pub fn host_launcher_with(
     host: Arc<Host>,
     spec: impl Fn(&Path, &str) -> Result<LaunchSpec, LaunchError> + Send + Sync + 'static,
 ) -> Launcher {
     Arc::new(move |agent_id: &str, cwd: &Path, acp_agent: &str| {
-        host.launch(agent_id, &spec(cwd, acp_agent)?, cwd)
+        let mut spec = spec(cwd, acp_agent)?;
+        mark_simulators(&mut spec.env, agent_id);
+        host.launch(agent_id, &spec, cwd)
     })
 }
 
@@ -557,6 +566,20 @@ mod tests {
             ]
         );
         f.host.kill("a1");
+    }
+
+    #[test]
+    fn a_launched_agent_marks_the_simulators_it_starts() {
+        let mark = std::ffi::OsString::from(crate::machine::SIM_ENV);
+        let mut env = vec![
+            ("PATH".into(), "/bin".into()),
+            (mark.clone(), "outer".into()),
+        ];
+        mark_simulators(&mut env, "a1");
+        assert_eq!(
+            env,
+            vec![("PATH".into(), "/bin".into()), (mark, "a1".into())]
+        );
     }
 
     fn wait_until(what: &str, f: impl Fn() -> bool) {

@@ -1,3 +1,4 @@
+import { harnessOf, isClaudeTab } from './harness';
 import {
   Component,
   ElementRef,
@@ -14,6 +15,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
 import { Phase, SERVER_STATUS } from './server-state';
 import { StartError } from './transport-server';
@@ -22,7 +24,8 @@ import { PaneClipboard } from './clipboard';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
-import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentLimitsDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SimTab, SimTabDto, SubagentDto, SettingsDto, StateDto, TabDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto, isSim } from './api.service';
+import { MachineMeterComponent } from './machine-meter.component';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitPaneComponent } from './git/git-pane.component';
@@ -87,6 +90,9 @@ import { NotificationsComponent } from './notifications.component';
 import { NotificationCenter, ago } from './notifications.service';
 import { Toasts, type AgentToast } from './toasts.service';
 import { WorkspaceStore } from './workspace-store';
+import { SimStore } from './sim/sim-store';
+import { SimIconComponent } from './sim/sim-icon.component';
+import { SimPaneComponent } from './sim/sim-pane.component';
 import { paletteEntries, type PaletteActions, ticketRows } from './palette-entries';
 import { AddCommandComponent } from './add-command.component';
 import { dropRect, groupsAfterDrop, isTerminalItem, stripItems, type StripItem } from './strip';
@@ -143,7 +149,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, SimIconComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -153,6 +159,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly voice = inject(VoiceService);
   private readonly pickerShortcuts = inject(PickerShortcuts);
   private readonly remotes = inject(RemotesService);
+  private readonly phoneAlerts = inject(PhoneAlertsService);
   /** Set where the runtime may be a server (see `server-state.ts`). */
   protected readonly server = inject(SERVER_STATUS, { optional: true });
   private readonly clipboard = inject(PaneClipboard);
@@ -193,6 +200,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly stripRef = viewChild<ElementRef<HTMLElement>>('strip');
   /** The mounted terminal pane: focus goes back to it when settings closes. */
   private readonly paneRef = viewChild<AgentCellComponent>('cell');
+  private readonly simPaneRef = viewChild<SimPaneComponent>('simPane');
   private readonly groupRef = viewChild(GroupViewComponent);
   private readonly injector = inject(Injector);
   private stripObserver: ResizeObserver | null = null;
@@ -317,6 +325,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }));
   /** Claude plan usage (title-bar meter); null until any was observed. */
   readonly usage = signal<UsageDto | null>(null);
+  /** What the Codex and Grok Build accounts have left. */
+  readonly accountLimits = signal<AgentLimitsDto[]>([]);
   /** Usage poll state for the card's footer. */
   readonly usageStatus = signal<UsageStatusDto | null>(null);
   /** A newer hmux ready to install: shows the title bar's Update pill. */
@@ -379,7 +389,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const id = this.cellIdOf(this.selectedId());
     const g = ws && id ? groupOf(ws.groups ?? [], id) : null;
     if (!g || !ws) return null;
-    const live = new Set(ws.agents.map((a) => a.id));
+    const live = new Set([...ws.agents, ...this.simTabs()].map((a) => a.id));
     return leaves(g.tree).filter((l) => live.has(l)).length >= 2 ? g : null;
   });
   /**
@@ -400,9 +410,22 @@ export class AppComponent implements OnInit, OnDestroy {
     return a && lead && lead !== a.id ? { leadId: lead, agent: a } : null;
   });
   readonly selectedAgent = this.store.selectedAgent;
+  protected readonly sims = inject(SimStore);
+  /** The workspace's simulator tabs, after its agents'; none while simulators are not shown. */
+  protected readonly simTabs = computed(() => this.sims.tabs(this.workspace()));
+  /** The selected tab when it is a simulator's that can be shown. */
+  protected readonly selectedSim = computed(() => (this.sims.available() ? this.store.selectedSim() : null));
+  protected readonly isSim = isSim;
+  /** Something hides the panes: a simulator there needs no pictures. Settings leaves them in view. */
+  protected readonly simCovered = computed(() => this.boardOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null || !!this.paneDiffShown() || !!this.paneCommitShown());
   /** String keys, so status events and refetches (new objects, same ids) don't re-run effects reading them. */
   private readonly workspaceKey = computed(() => this.workspace()?.id ?? null);
   private readonly selectedAgentKey = computed(() => this.selectedAgent()?.id ?? null);
+  /** Whose limits the title-bar meter shows: the open tab's harness, else Claude (null). */
+  protected readonly meterAgent = computed(() => {
+    const a = this.selectedAgent();
+    return a ? (harnessOf(a)?.id ?? null) : null;
+  });
   readonly mac = IS_MAC;
   private readonly paletteActions: PaletteActions = {
     focusAgent: (id) => this.focusAgent(id),
@@ -420,6 +443,7 @@ export class AppComponent implements OnInit, OnDestroy {
     runCommand: (name) => void this.runCommand(name),
     editCommands: () => void this.editCommands(),
     addCommand: () => this.addCommand(),
+    openSimulator: (udid) => void this.openSimulator(udid),
   };
   /** The current project's saved commands, fetched each time ⌘K opens. */
   private readonly paletteCommands = signal<CommandsDto | null>(null);
@@ -447,6 +471,7 @@ export class AppComponent implements OnInit, OnDestroy {
         git: this.gitAvailable(),
         sideTabs: this.sideTabs(),
         commands: this.paletteCommands(),
+        simulators: this.sims.available() ? this.sims.devices() : null,
       },
       this.paletteActions,
     ),
@@ -486,6 +511,8 @@ export class AppComponent implements OnInit, OnDestroy {
   @HostListener('window:focus')
   protected onWindowFocus(): void {
     this.checkAccount();
+    // One may have been added or deleted in Xcode.
+    void this.sims.refresh();
     // Nothing changed while you were away, so the effect won't run: read what you came back to.
     this.readOnScreen();
   }
@@ -549,6 +576,20 @@ export class AppComponent implements OnInit, OnDestroy {
       const open = this.covered();
       untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
     });
+    const simAsks = [this.sims.settings$.subscribe(() => this.openSettingsAt('simulators')), this.sims.show$.subscribe((id) => this.pickAgent(id))];
+    this.unlisteners.push(() => simAsks.forEach((s) => s.unsubscribe()));
+    effect(() => this.sims.wanted.set(this.settings().showSimulators !== false));
+    // Simulators went away (Xcode removed, switched off): their tabs hide, so show another.
+    effect(() => {
+      const hidden = this.store.selectedSim();
+      if (!hidden || this.sims.available()) return;
+      untracked(() => {
+        const ws = this.workspace();
+        const tree = groupOf(ws?.groups ?? [], hidden.id)?.tree;
+        const mate = tree ? leaves(tree).find((id) => ws?.agents.some((a) => a.id === id)) : null;
+        this.selectedId.set(mate ?? this.shownAgent(ws?.id ?? null));
+      });
+    });
     // Looking at a tab or an open ticket reads its notifications (they stay in the center).
     effect(() => this.readOnScreen());
     // A ticket that left the board takes its tab with it.
@@ -590,7 +631,8 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     // Selecting a Claude tab: has the account changed meanwhile?
     effect(() => {
-      if (this.selectedAgent()?.kind === 'acp' && this.selectedAgent()?.acpAgent !== 'cursor') untracked(() => this.checkAccount());
+      const sel = this.selectedAgent();
+      if (sel && isClaudeTab(sel)) untracked(() => this.checkAccount());
     });
     // Focus and select an inline rename field when it appears.
     effect(() => {
@@ -696,6 +738,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Capture phase: runs before xterm's textarea handlers see the key.
     window.addEventListener('keydown', this.onKeydown, true);
     void this.remotes.init();
+    this.phoneAlerts.start();
     const subs = await Promise.all([
       this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive, e.runEnd)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
@@ -739,8 +782,13 @@ export class AppComponent implements OnInit, OnDestroy {
         this.settings.set(s);
       }),
       this.api.onUsageChanged((u) => this.usage.set(u)),
+      this.api.onAgentLimits((l) => {
+        this.have.add('agentLimits');
+        this.accountLimits.set(l);
+      }),
       this.api.onUsageStatus((s) => this.usageStatus.set(s)),
       this.api.onUpdateAvailable((u) => this.update.set(u)),
+      this.sims.start(),
     ]);
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
@@ -766,6 +814,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The first load, besides the state; again on a resync, for a server that came up late. */
   private loadRest(): void {
     void this.claudeModels.refresh();
+    void this.sims.refresh();
     this.loadOnce('version', () => this.api.appVersion(), (v) => this.version.set(v));
     this.loadOnce('flavor', () => this.api.appFlavor(), (f) => {
       this.productName.set(f === 'qa' ? 'hmux QA' : f === 'dev' ? 'hmux Dev' : 'hmux');
@@ -780,6 +829,9 @@ export class AppComponent implements OnInit, OnDestroy {
     // Defaults until (or if never) loaded: a missing settings file is not an error.
     this.readSettings().catch(() => {});
     this.loadOnce('usageStatus', () => this.api.getUsageStatus(), (s) => this.usageStatus.set(s));
+    this.loadOnce('agentLimits', () => this.api.getAgentLimits(), (l) => {
+      if (!this.accountLimits().length) this.accountLimits.set(l);
+    });
     this.loadOnce('update', () => this.api.updateAvailable(), (u) => u && this.update.set(u));
     // An event that raced ahead of this fetch is newer; keep it.
     this.loadOnce('usage', () => this.api.getUsage(), (u) => {
@@ -979,7 +1031,9 @@ export class AppComponent implements OnInit, OnDestroy {
     this.paletteCapture.set(false);
     this.addingCommand.set(false);
     this.paletteOpen.update((o) => !o);
-    if (this.paletteOpen()) void this.loadPaletteCommands();
+    if (!this.paletteOpen()) return;
+    void this.loadPaletteCommands();
+    void this.sims.refresh();
   }
 
   private async loadPaletteCommands(): Promise<void> {
@@ -1055,9 +1109,9 @@ export class AppComponent implements OnInit, OnDestroy {
     return [`${agent.name} — ${this.statusText(agent)}`, ...this.tabHints(agent)].join(' · ');
   }
 
-  private tabHints(agent: AgentDto): string[] {
-    const index = this.drawnTabs().indexOf(agent.id);
-    return [...(index >= 0 && index < 9 ? [`⌘${index + 1}`] : []), ...(agent.createdBy ? [`created by ${agent.createdBy}`] : [])];
+  private tabHints(tab: TabDto): string[] {
+    const index = this.drawnTabs().indexOf(tab.id);
+    return [...(index >= 0 && index < 9 ? [`⌘${index + 1}`] : []), ...(!isSim(tab) && tab.createdBy ? [`created by ${tab.createdBy}`] : [])];
   }
 
   /** The sidebar is shown and collapsed. */
@@ -1098,8 +1152,46 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     const a = this.shownTabs(this.workspace()?.agents ?? []).find((t) => t.id === h.id);
     if (!a) return null;
+    if (isSim(a)) return { tab: h.tab, name: a.name, state: this.simState(a), stopped: false, hint: this.tabHints(a).join(' · ') };
     return { tab: h.tab, name: a.name, state: this.statusText(a), stopped: a.status === 'stopped' && commandState(a) !== 'done', hint: this.tabHints(a).join(' · ') };
   });
+
+  /** How a simulator tab's device stands, in words; nothing while it runs. */
+  protected simState(s: SimTabDto): string {
+    const words = { on: '', starting: 'starting', stopping: 'shutting down', off: 'off' };
+    return words[this.sims.device(s.udid)?.state ?? 'off'];
+  }
+
+  protected simTablet(s: SimTabDto): boolean {
+    return this.sims.device(s.udid)?.tablet ?? s.name.includes('iPad');
+  }
+
+  protected simTitle(s: SimTabDto): string {
+    const state = this.simState(s);
+    return [state ? `${s.name} — ${state}` : s.name, ...this.tabHints(s)].join(' · ');
+  }
+
+  protected openSimMenu(ev: MouseEvent, s: SimTabDto): void {
+    ev.preventDefault();
+    const running = ['on', 'starting'].includes(this.sims.device(s.udid)?.state ?? 'off');
+    this.menu
+      .showSim(running, (action) => {
+        if (action === 'close') void this.closeSim(s);
+        else this.api.shutdownSimulator(s.udid).catch((e: unknown) => this.error.set(`Could not shut down ${s.name}: ${errText(e)}`));
+      })
+      .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
+  }
+
+  /** Close a simulator's tab. Nothing is lost, so nothing is asked: the device keeps running. */
+  protected async closeSim(s: SimTabDto): Promise<void> {
+    this.dropAgent(s.id);
+    try {
+      await this.api.closeSimulator(s.id);
+    } catch (e) {
+      this.error.set(`Could not close ${s.name}: ${errText(e)}`);
+      void this.refetch();
+    }
+  }
 
   /** Tab ×: same as the menu's Remove (confirm first). */
   closeTab(agent: AgentDto): Promise<void> {
@@ -1213,7 +1305,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** The agent to show for a workspace. */
   private shownAgent(wsId: string | null): string | null {
-    const id = this.store.agentFor(wsId);
+    const id = this.store.agentFor(wsId, this.sims.tabs(this.workspaces().find((w) => w.id === wsId) ?? null));
     return id && this.landOn(id);
   }
 
@@ -1383,8 +1475,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private refreshAllSubs(): void {
-    for (const w of this.workspaces()) for (const a of topLevel(w.agents)) if (a.kind === 'acp' && a.acpAgent !== 'cursor') void this.refreshSubs(a.id);
-    for (const w of this.workspaces()) for (const a of w.agents) if (a.kind === 'acp' && a.acpAgent !== 'cursor') void this.bg.refresh(a.id);
+    for (const w of this.workspaces()) for (const a of topLevel(w.agents)) if (isClaudeTab(a)) void this.refreshSubs(a.id);
+    for (const w of this.workspaces()) for (const a of w.agents) if (isClaudeTab(a)) void this.bg.refresh(a.id);
   }
 
   /** The subagent whose transcript panel is open (agent id + subagent id). */
@@ -1830,6 +1922,24 @@ export class AppComponent implements OnInit, OnDestroy {
     this.addAndSelect(ws.id, agent);
   }
 
+  /** Open a simulator beside the focused tab, or show the tab it has. No `udid`: the one this workspace opens first. */
+  async openSimulator(udid?: string): Promise<void> {
+    const ws = this.workspace();
+    if (!ws) return;
+    let tab: SimTab;
+    try {
+      tab = await this.api.openSimulator(ws.id, { udid, besideId: this.selectedId() ?? undefined });
+    } catch (e) {
+      this.error.set(`Could not open simulator: ${errText(e)}`);
+      return;
+    }
+    this.error.set(null);
+    if (this.workspace()?.id !== ws.id) return;
+    this.focusAgent(tab.id);
+    // Its tab comes with the state, which then selects it.
+    if (this.pendingFocus === tab.id) await this.refetch();
+  }
+
   /**
    * Settings › About you › Find rules: a Claude tab on this Mac that reads the
    * project notes and suggests rules. Settings closes, so errors can be seen.
@@ -1870,11 +1980,11 @@ export class AppComponent implements OnInit, OnDestroy {
   async agentLogin(agent: AgentDto): Promise<void> {
     const ws = this.workspace();
     if (!ws) return;
-    const cursor = agent.acpAgent === 'cursor';
+    const harness = harnessOf(agent);
     try {
-      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id, cursor ? 'cursor' : undefined));
+      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id, harness?.id));
     } catch (e) {
-      this.error.set(`Could not open ${cursor ? 'cursor-agent' : 'Claude Code'} to log in: ${errText(e)}`);
+      this.error.set(`Could not open ${harness?.label ?? 'Claude Code'} to log in: ${errText(e)}`);
     }
   }
 
@@ -1916,7 +2026,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.beforePalette = null;
       return;
     }
-    (this.groupRef() ?? this.paneRef())?.focus();
+    (this.groupRef() ?? this.paneRef() ?? this.simPaneRef())?.focus();
   }
 
   // Per-cell lookups handed to the group view (stable references).
@@ -1940,7 +2050,7 @@ export class AppComponent implements OnInit, OnDestroy {
    * members shows as plain tabs. In the sidebar terminals come after agents.
    */
   protected stripItems(agents: AgentDto[]): StripItem[] {
-    return stripItems(this.top(agents), this.workspace()?.groups ?? [], this.sideTabs());
+    return stripItems([...this.top(agents), ...this.simTabs()], this.workspace()?.groups ?? [], this.sideTabs());
   }
 
   /** The sidebar's two groups, in `stripItems` order. */
@@ -1950,12 +2060,12 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** Top-level tabs in the order the strip shows them (group members together). */
-  protected shownTabs(agents: AgentDto[]): AgentDto[] {
+  protected shownTabs(agents: AgentDto[]): TabDto[] {
     return this.stripItems(agents).flatMap((it) => it.members.map((m) => m.a));
   }
 
   protected dragName(id: string): string {
-    return this.workspace()?.agents.find((a) => a.id === id)?.name ?? '';
+    return [...(this.workspace()?.agents ?? []), ...this.simTabs()].find((a) => a.id === id)?.name ?? '';
   }
 
   /** The tab under the pointer while dragging, for its drop highlight. */
@@ -1986,7 +2096,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** Press on a top-level tab: a click selects as ever; moving 6px starts a drag. */
-  protected onTabDown(ev: PointerEvent, a: AgentDto): void {
+  protected onTabDown(ev: PointerEvent, a: TabDto): void {
     if (ev.button !== 0 || this.editingId() === a.id) return;
     const t = ev.target as HTMLElement | null;
     if (t?.closest('.close, input') || ev.shiftKey || ev.metaKey || ev.ctrlKey) return;
@@ -1997,7 +2107,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private dropTab(dragId: string, target: DragTarget): void {
     const ws = this.workspace();
     if (!ws) return;
-    const next = groupsAfterDrop(this.top(ws.agents), ws.groups ?? [], dragId, target);
+    const next = groupsAfterDrop([...this.top(ws.agents), ...this.simTabs()], ws.groups ?? [], dragId, target);
     if (!next) return;
     this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, groups: next } : w)));
     this.saveGroups(ws.id, next);
@@ -2046,8 +2156,9 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.stripOrder().filter((id) => kind.get(id) !== 'shell');
   }
 
+  /** Agents' tabs in strip order: what can be marked and removed together. */
   private stripOrder(): string[] {
-    return this.shownTabs(this.workspace()?.agents ?? []).map((a) => a.id);
+    return this.shownTabs(this.workspace()?.agents ?? []).filter((a) => !isSim(a)).map((a) => a.id);
   }
 
   /** Plain click shows the tab; ⌘/Ctrl toggles it in the selection, Shift selects the range from the shown tab. */
@@ -2199,7 +2310,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * ⌘1-9 -> tab N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T -> new Claude tab / terminal / Claude Code agent, ⌘W -> close the selected tab
+   * ⌘1-9 -> tab N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T / ⌥⌘C / ⌥⌘G -> new Claude tab / terminal / Claude Code agent / Codex tab / Grok Build tab, ⌘W -> close the selected tab
    * (not while typing in a field);
    * ⌘, toggles settings, ⌘K the palette and ⌘J opens the newest alert anywhere; Esc closes settings unless a tab
    * rename field has it.
@@ -2332,7 +2443,9 @@ export class AppComponent implements OnInit, OnDestroy {
       if (agent) void this.onMenuAction('restart', agent);
     } else if (s.kind === 'close') {
       const agent = this.selectedAgent();
+      const sim = this.selectedSim();
       if (agent) void this.closeTab(agent);
+      else if (sim) void this.closeSim(sim);
     } else if (s.kind === 'workspace') {
       const ws = this.workspaces()[s.index];
       if (ws) this.pickWorkspace(ws.id);
@@ -2521,7 +2634,7 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     const sel = this.selectedId();
     if (!ws) this.selectedId.set(null);
-    else if (!keep || !ws.agents.some((a) => a.id === sel)) this.selectedId.set(this.shownAgent(ws.id));
+    else if (!keep || ![...ws.agents, ...this.sims.tabs(ws)].some((a) => a.id === sel)) this.selectedId.set(this.shownAgent(ws.id));
     const pending = this.pendingFocus;
     this.pendingFocus = null;
     if (pending && this.store.workspaceOf(pending)) this.focusAgent(pending);
@@ -2558,7 +2671,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.selectedId.set(this.shownAgent(next?.id ?? null));
   }
 
-  /** Remove an agent row; if it was selected, select the next tab (else previous, else none) in its workspace. */
+  /** Remove an agent's or a simulator's tab; if it was selected, select the next tab (else previous, else none) in its workspace. */
   private dropAgent(agentId: string): void {
     this.bg.forget(agentId);
     this.notifications.forgetAgent(agentId);
@@ -2566,7 +2679,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!ws) return;
     // Only tabs are candidates: landing on a planner, subagent or reviewer
     // would show a chat with no tab in the strip.
-    const tops = topLevel(ws.agents);
+    const tops: TabDto[] = [...topLevel(ws.agents), ...this.sims.tabs(ws)];
     // The sidebar shows terminals after agents: the next tab is the next one on screen.
     const tabs = this.sideTabs() ? stripItems(tops, ws.groups ?? [], true).flatMap((it) => it.members.map((m) => m.a)) : tops;
     const i = tabs.findIndex((a) => a.id === agentId);
@@ -2579,11 +2692,11 @@ export class AppComponent implements OnInit, OnDestroy {
     // the tree before the group is pruned below.
     const tree = groupOf(ws.groups ?? [], agentId)?.tree;
     const mate = tree ? neighbour(tree, agentId) : null;
-    const focusNext = mate && ws.agents.some((a) => a.id === mate) ? mate : (next?.id ?? null);
+    const focusNext = mate && [...ws.agents, ...this.sims.tabs(ws)].some((a) => a.id === mate) ? mate : (next?.id ?? null);
     this.workspaces.update((l) =>
       l.map((w) =>
         w.id === ws.id
-          ? { ...w, agents: w.agents.filter((a) => a.id !== agentId && a.parentId !== agentId), groups: removeFromGroups(w.groups ?? [], agentId) }
+          ? { ...w, agents: w.agents.filter((a) => a.id !== agentId && a.parentId !== agentId), sims: w.sims?.filter((s) => s.id !== agentId), groups: removeFromGroups(w.groups ?? [], agentId) }
           : w,
       ),
     );

@@ -27,16 +27,22 @@ pub enum LaunchError {
     ClaudeNotInstalled,
     /// No `cursor-agent` install was found.
     CursorNotInstalled,
+    /// No `codex` install new enough for the adapter was found.
+    CodexNotInstalled,
+    /// No `grok` install was found.
+    GrokNotInstalled,
 }
 
 impl std::fmt::Display for LaunchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LaunchError::AdapterMissing(p) => {
-                write!(f, "the Claude adapter is missing: {}", p.display())
+                write!(f, "the agent adapter is missing: {}", p.display())
             }
             LaunchError::ClaudeNotInstalled => write!(f, "Claude Code isn't installed"),
             LaunchError::CursorNotInstalled => write!(f, "cursor-agent isn't installed"),
+            LaunchError::CodexNotInstalled => write!(f, "no recent enough Codex is installed"),
+            LaunchError::GrokNotInstalled => write!(f, "Grok Build isn't installed"),
         }
     }
 }
@@ -96,7 +102,7 @@ pub fn scrub_env(
         .collect()
 }
 
-fn is_executable(p: &Path) -> bool {
+pub(super) fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
@@ -169,6 +175,30 @@ pub fn find_cursor_agent(path_env: Option<&OsStr>, home: Option<&Path>) -> Optio
     on_path.chain(in_home).find(|p| is_executable(p))
 }
 
+/// An agent's own command line `program` in `cwd`, with a scrubbed environment
+/// plus the login `PATH`.
+pub(crate) fn cli_spec(
+    program: PathBuf,
+    args: &[&str],
+    cwd: &Path,
+    base_env: Vec<(OsString, OsString)>,
+    path_env: Option<&OsStr>,
+) -> LaunchSpec {
+    let mut env: Vec<_> = scrub_env(base_env)
+        .into_iter()
+        .filter(|(k, _)| k != "PATH")
+        .collect();
+    if let Some(p) = path_env {
+        env.push(("PATH".into(), p.to_os_string()));
+    }
+    LaunchSpec {
+        program,
+        args: args.iter().map(OsString::from).collect(),
+        cwd: cwd.to_path_buf(),
+        env,
+    }
+}
+
 /// `cursor-agent acp` in `cwd`, with a scrubbed environment plus the login
 /// `PATH`. The user's own Cursor login is used; hmux never handles it.
 pub fn cursor_spec(
@@ -178,19 +208,7 @@ pub fn cursor_spec(
     home: Option<&Path>,
 ) -> Result<LaunchSpec, LaunchError> {
     let program = find_cursor_agent(path_env, home).ok_or(LaunchError::CursorNotInstalled)?;
-    let mut env: Vec<_> = scrub_env(base_env)
-        .into_iter()
-        .filter(|(k, _)| k != "PATH")
-        .collect();
-    if let Some(p) = path_env {
-        env.push(("PATH".into(), p.to_os_string()));
-    }
-    Ok(LaunchSpec {
-        program,
-        args: vec!["acp".into()],
-        cwd: cwd.to_path_buf(),
-        env,
-    })
+    Ok(cli_spec(program, &["acp"], cwd, base_env, path_env))
 }
 
 #[cfg(test)]

@@ -119,6 +119,12 @@ impl AcpRuntime {
                                 Resume::Fresh | Resume::Replay { .. } => rt.on_live(&id, gen),
                             }
                         }
+                        Some(m)
+                            if m.get("jsonrpc").is_none()
+                                && m.get("gap") == Some(&Value::Bool(true)) =>
+                        {
+                            rt.on_gap(&id, gen)
+                        }
                         Some(m) if m.get("jsonrpc").is_none() && m.get("exited").is_some() => {
                             eventlog::log(format!("acp {id} host reports exit {}", m["exited"]));
                             exited = true;
@@ -197,6 +203,7 @@ impl AcpRuntime {
             Some(method) => {
                 let kind = match method {
                     "initialize" => Pending::Initialize,
+                    "authenticate" => Pending::Authenticate,
                     "session/new" => Pending::New,
                     "session/load" => Pending::Load,
                     "session/set_mode" => Pending::SetMode,
@@ -262,14 +269,16 @@ impl AcpRuntime {
                     let text = text.join("\n");
                     if tab.quiet {
                         // A cancelled message was put back in the queue when its cancel was
-                        // replayed; this prompt is hmux sending it from there (the queue goes
-                        // in order), so it is not owed again.
+                        // replayed; this prompt is hmux sending it from there, so it is not
+                        // owed again. Older ones may still stand before it.
                         let shown = shown_content(&msg["params"]["prompt"]);
                         let it_is = |q: &AcpQueued| {
                             q.text == text || shown_prompt(&q.text, &q.files) == shown
                         };
-                        if tab.queue.front().is_some_and(it_is) {
-                            tab.queue.pop_front();
+                        if let Some(at) = tab.queue.iter().position(it_is) {
+                            if let Some(q) = tab.queue.remove(at) {
+                                tab.held.remove(&q.id);
+                            }
                             self.announce_queue(agent_id, tab);
                         }
                     }
@@ -289,12 +298,12 @@ impl AcpRuntime {
                 // Our answer to one of the adapter's requests: a permission card was settled.
                 let Some(rpc) = id else { return true };
                 let before = tab.permissions.len();
-                tab.permissions.retain(|(r, _)| r != rpc);
+                tab.permissions.retain(|c| &c.rpc != rpc);
                 if tab.permissions.len() != before {
                     let next = tab
                         .permissions
                         .front()
-                        .map(|(_, card)| card.clone())
+                        .map(|c| c.card.clone())
                         .unwrap_or(AcpTabState::Running);
                     self.set_state(agent_id, tab, next);
                 }
@@ -331,8 +340,8 @@ impl AcpRuntime {
                 .map(|c| c.pending.values().copied().collect())
                 .unwrap_or_default();
             let prompt = pending.contains(&Pending::Prompt);
-            let (state, status) = if let Some((_, card)) = tab.permissions.front() {
-                (card.clone(), Status::NeedsYou)
+            let (state, status) = if let Some(c) = tab.permissions.front() {
+                (c.card.clone(), Status::NeedsYou)
             } else if prompt {
                 (AcpTabState::Running, Status::Running)
             } else if !pending.is_empty() && matches!(tab.state(), AcpTabState::Starting) {

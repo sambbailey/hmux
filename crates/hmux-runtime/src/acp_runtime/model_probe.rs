@@ -50,10 +50,16 @@ fn reply(rx: &mpsc::Receiver<String>, id: u64, deadline: Instant) -> Result<Valu
     }
 }
 
-/// Run `cmd` (an ACP adapter, its program, args, cwd and environment
-/// already set) for one `session/new` and return that call's `result`.
-/// The adapter runs in its own process group, killed afterwards.
-pub fn new_session(mut cmd: Command) -> Result<Value, ModelsError> {
+/// Sends one request and returns the whole reply (`result` or `error`).
+pub(crate) type Ask<'a> = &'a mut dyn FnMut(u64, &str, Value) -> Result<Value, ModelsError>;
+
+/// Start `cmd` (its program, args, cwd and environment already set), let `talk`
+/// ask it things over JSON-RPC lines, then kill it. It runs in its own process
+/// group, so what it started goes with it.
+pub(crate) fn converse<T>(
+    mut cmd: Command,
+    talk: impl FnOnce(Ask<'_>) -> Result<T, ModelsError>,
+) -> Result<T, ModelsError> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -73,14 +79,23 @@ pub fn new_session(mut cmd: Command) -> Result<Value, ModelsError> {
         }
     });
     let deadline = Instant::now() + TIMEOUT;
+    let result = talk(&mut |id, method, params| {
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(stdin, "{msg}").map_err(|_| ModelsError::Failed)?;
+        stdin.flush().map_err(|_| ModelsError::Failed)?;
+        reply(&rx, id, deadline)
+    });
+    // SAFETY: plain signal to the process group created above.
+    unsafe { libc::killpg(pgid, libc::SIGKILL) };
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+/// Run `cmd` (an ACP adapter) for one `session/new` and return that call's `result`.
+pub fn new_session(cmd: Command) -> Result<Value, ModelsError> {
     let tmp = std::env::temp_dir();
-    let result = (|| {
-        let mut ask = |id: u64, method: &str, params: Value| -> Result<Value, ModelsError> {
-            let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-            writeln!(stdin, "{msg}").map_err(|_| ModelsError::Failed)?;
-            stdin.flush().map_err(|_| ModelsError::Failed)?;
-            reply(&rx, id, deadline)
-        };
+    converse(cmd, |ask| {
         let init = ask(
             1,
             "initialize",
@@ -88,6 +103,12 @@ pub fn new_session(mut cmd: Command) -> Result<Value, ModelsError> {
         )?;
         if init.get("error").is_some() {
             return Err(ModelsError::Failed);
+        }
+        if let Some(method) = super::grok::auth_method(&init["result"]) {
+            let auth = ask(3, "authenticate", json!({"methodId": method}))?;
+            if auth.get("error").is_some() {
+                return Err(ModelsError::NotLoggedIn);
+            }
         }
         let new = ask(2, "session/new", json!({"cwd": tmp, "mcpServers": []}))?;
         if new["error"]["code"] == AUTH_REQUIRED {
@@ -97,10 +118,5 @@ pub fn new_session(mut cmd: Command) -> Result<Value, ModelsError> {
             return Err(ModelsError::Failed);
         }
         Ok(new["result"].clone())
-    })();
-    // SAFETY: plain signal to the process group created above.
-    unsafe { libc::killpg(pgid, libc::SIGKILL) };
-    let _ = child.kill();
-    let _ = child.wait();
-    result
+    })
 }

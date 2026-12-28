@@ -6,6 +6,7 @@ import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { SettingsPanelComponent, SettingsSection } from './settings-panel.component';
 import { DEFAULT_SETTINGS } from './settings';
 import { MODELS } from './model';
+import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
 
 @Component({
@@ -51,6 +52,7 @@ function setup(over: Partial<Record<string, unknown>> = {}, hostInit: Partial<Ho
     providers: [
       { provide: HmuxApi, useValue: api },
       { provide: RemotesService, useValue: remotes },
+      { provide: PhoneAlertsService, useValue: { on: signal(true), phones: signal([]) } },
     ],
   });
   const f = TestBed.createComponent(Host);
@@ -124,6 +126,37 @@ describe('SettingsPanelComponent', () => {
     expect(host.closes).toBe(0);
   });
 
+  it('Simulators: the switch saves showSimulators', async () => {
+    const { f, el, api } = setup({ listSimulators: vi.fn(async () => ({ available: true, reason: null, devices: [] })) }, { initialSection: 'simulators' });
+    await settle(f);
+    expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Simulators');
+    el.querySelector<HTMLElement>('hmx-sim-settings [role=switch]')!.click();
+    await settle(f);
+    expect(api.updateSettings.mock.calls[0][0].showSimulators).toBe(false);
+    expect(el.querySelector('hmx-sim-settings [role=switch]')!.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('Simulators: the second switch saves agentSimulators', async () => {
+    const { f, el, api } = setup({ listSimulators: vi.fn(async () => ({ available: true, reason: null, devices: [] })) }, { initialSection: 'simulators' });
+    await settle(f);
+    const sw = () => el.querySelector<HTMLElement>('[aria-label="Agents can use simulators"]')!;
+    sw().click();
+    await settle(f);
+    expect(api.updateSettings.mock.calls[0][0].agentSimulators).toBe(false);
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('has the iPhone group under Notifications only', async () => {
+    const { el, q, f } = setup();
+    const nav = (t: string) => Array.from(el.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === t)!;
+    nav('General').click();
+    f.detectChanges();
+    expect(q('hmx-phone-alerts-group')).toBeNull();
+    nav('Notifications').click();
+    f.detectChanges();
+    expect(q('hmx-phone-alerts-group')).toBeTruthy();
+  });
+
   it('has a Remotes section that lists and adds remotes', async () => {
     const { f, el } = setup({}, { initialSection: 'remotes' });
     await settle(f);
@@ -147,7 +180,7 @@ describe('SettingsPanelComponent', () => {
     expect(el.querySelector('button.back')).toBeNull();
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
-    expect(items).toEqual(['General', 'Claude', 'Cursor', 'Board', 'Remotes', 'Notifications', 'Appearance', 'About']);
+    expect(items).toEqual(['General', 'Claude', 'Codex', 'Grok Build', 'Board', 'Simulators', 'Remotes', 'Notifications', 'Appearance', 'About']);
     expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('General');
     expect(el.querySelector('h2')!.textContent).toBe('General');
     await nav(f, 'Claude');
@@ -763,7 +796,7 @@ describe('SettingsPanelComponent', () => {
     expect(host.closes).toBe(1);
   });
 
-  describe('Cursor page', () => {
+  describe('Codex and Grok Build pages', () => {
     const MODELS = [{ id: 'composer-2.5[fast=true]', name: 'composer-2.5' }, { id: 'gpt-5.2[x=1]', name: 'gpt-5.2' }];
     const pickIn = async (f: any, el: HTMLElement, aria: string, label: string) => {
       el.querySelector<HTMLButtonElement>(`hmx-select button[aria-label="${aria}"]`)!.click();
@@ -782,81 +815,105 @@ describe('SettingsPanelComponent', () => {
       return labels;
     };
 
-    it('nav_lists_claude_and_cursor_not_agents', async () => {
-      const { el } = setup({ cursorModels: vi.fn(async () => MODELS) });
+    it('nav_lists_claude_and_grok_not_agents', async () => {
+      const { el } = setup({ harnessModels: vi.fn(async () => MODELS) });
       const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
       expect(items).toContain('Claude');
-      expect(items).toContain('Cursor');
+      expect(items).toContain('Grok Build');
       expect(items).not.toContain('Agents');
-      expect(el.querySelectorAll('.nav-item svg.brand').length).toBe(2);
+      expect(el.querySelectorAll('.nav-item svg.brand').length).toBe(3);
     });
 
-    it('claude_page_has_claude_settings_and_cursor_page_has_none_of_them', async () => {
-      const { f, el } = setup({ cursorModels: vi.fn(async () => MODELS) });
+    it('claude_page_has_claude_settings_and_grok_page_has_none_of_them', async () => {
+      const { f, el } = setup({ harnessModels: vi.fn(async () => MODELS) });
       expect(el.querySelector('#flags')).not.toBeNull();
-      await nav(f, 'Cursor');
-      expect(el.querySelector('h2')!.textContent).toBe('Cursor');
+      await nav(f, 'Grok Build');
+      expect(el.querySelector('h2')!.textContent).toBe('Grok Build');
       for (const sel of ['#flags', '.hooks-state', '.statusline', '.use-default-settings']) expect(el.querySelector(sel)).toBeNull();
       const text = el.textContent!;
       for (const word of ['hooks', 'skill', 'teammate', 'compact', 'flags']) expect(text.toLowerCase()).not.toContain(word);
-      expect(el.querySelector('hmx-select button[aria-label="Cursor default model"]')).not.toBeNull();
-      expect(el.querySelector('hmx-select button[aria-label="Cursor default mode"]')).not.toBeNull();
+      expect(el.querySelector('hmx-select button[aria-label="Grok Build default model"]')).not.toBeNull();
+      expect(el.querySelector('hmx-select button[aria-label="Grok Build default mode"]')).not.toBeNull();
     });
 
-    it('cursor_page_model_options_come_from_cursor_models_with_auto_first', async () => {
-      const cursorModels = vi.fn(async () => MODELS);
-      const { f, el } = setup({ cursorModels });
-      await nav(f, 'Cursor');
-      expect(cursorModels).toHaveBeenCalledTimes(1);
-      expect(await options(f, el, 'Cursor default model')).toEqual(['Auto', 'composer-2.5', 'gpt-5.2']);
-      expect(await options(f, el, 'Cursor default mode')).toEqual(['Agent', 'Plan', 'Ask']);
+    it('grok_page_model_options_come_from_grok_models_with_auto_first', async () => {
+      const grokModels = vi.fn(async () => MODELS);
+      const { f, el } = setup({ harnessModels: grokModels });
+      await nav(f, 'Grok Build');
+      expect(grokModels).toHaveBeenCalledTimes(1);
+      expect(await options(f, el, 'Grok Build default model')).toEqual(['Auto', 'composer-2.5', 'gpt-5.2']);
+      expect(await options(f, el, 'Grok Build default mode')).toEqual(['Ask first', 'Auto review', 'Always approve']);
       await nav(f, 'Appearance');
-      await nav(f, 'Cursor');
-      expect(cursorModels).toHaveBeenCalledTimes(1);
+      await nav(f, 'Grok Build');
+      expect(grokModels).toHaveBeenCalledTimes(1);
     });
 
-    it('cursor_page_picking_saves_cursor_model_and_mode', async () => {
-      const { f, el, api } = setup({ cursorModels: vi.fn(async () => MODELS) });
-      await nav(f, 'Cursor');
-      await pickIn(f, el, 'Cursor default model', 'gpt-5.2');
-      expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, cursorModel: 'gpt-5.2[x=1]' });
-      await pickIn(f, el, 'Cursor default mode', 'Plan');
-      expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, cursorModel: 'gpt-5.2[x=1]', cursorMode: 'plan' });
-      await pickIn(f, el, 'Cursor default model', 'Auto');
-      expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, cursorModel: null, cursorMode: 'plan' });
+    it('grok_page_picking_saves_grok_model_and_mode', async () => {
+      const { f, el, api } = setup({ harnessModels: vi.fn(async () => MODELS) });
+      await nav(f, 'Grok Build');
+      await pickIn(f, el, 'Grok Build default model', 'gpt-5.2');
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, grokModel: 'gpt-5.2[x=1]' });
+      await pickIn(f, el, 'Grok Build default mode', 'Auto review');
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, grokModel: 'gpt-5.2[x=1]', grokMode: 'auto' });
+      await pickIn(f, el, 'Grok Build default model', 'Auto');
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, grokModel: null, grokMode: 'auto' });
       // Claude's own defaults are never touched.
       expect(api.updateSettings).not.toHaveBeenCalledWith(expect.objectContaining({ defaultModel: expect.anything() }));
     });
 
-    it('cursor_not_installed_shows_message_and_keeps_saved_value', async () => {
-      const { f, el, host } = setup({ cursorModels: vi.fn(async () => { throw 'not_installed'; }) });
-      host.settings.set({ ...DEFAULT_SETTINGS, cursorModel: 'gpt-5.2[x=1]' });
-      await nav(f, 'Cursor');
-      expect(el.querySelector('.cursor-models-note')!.textContent).toContain("cursor-agent isn't installed");
-      expect(el.querySelector('hmx-select button[aria-label="Cursor default model"]')!.textContent).toContain('gpt-5.2[x=1]');
-      expect(await options(f, el, 'Cursor default model')).toEqual(['Auto', 'gpt-5.2[x=1]']);
-      expect(el.querySelector('hmx-select button[aria-label="Cursor default mode"]')).not.toBeNull();
+    it('grok_not_installed_shows_message_and_keeps_saved_value', async () => {
+      const { f, el, host } = setup({ harnessModels: vi.fn(async () => { throw 'not_installed'; }) });
+      host.settings.set({ ...DEFAULT_SETTINGS, grokModel: 'gpt-5.2[x=1]' });
+      await nav(f, 'Grok Build');
+      expect(el.querySelector('.harness-models-note')!.textContent).toContain("Grok Build isn't installed");
+      expect(el.querySelector('hmx-select button[aria-label="Grok Build default model"]')!.textContent).toContain('gpt-5.2[x=1]');
+      expect(await options(f, el, 'Grok Build default model')).toEqual(['Auto', 'gpt-5.2[x=1]']);
+      expect(el.querySelector('hmx-select button[aria-label="Grok Build default mode"]')).not.toBeNull();
     });
 
-    it('cursor_not_logged_in_shows_login_hint', async () => {
-      const { f, el } = setup({ cursorModels: vi.fn(async () => { throw 'not_logged_in'; }) });
-      await nav(f, 'Cursor');
-      expect(el.querySelector('.cursor-models-note')!.textContent).toContain('cursor-agent login');
+    it('codex_page_has_codex_models_and_modes_and_saves_them_apart_from_groks', async () => {
+      const harnessModels = vi.fn(async () => [{ id: 'gpt-6-luna', name: '6 Luna' }]);
+      const { f, el, api } = setup({ harnessModels });
+      await nav(f, 'Codex');
+      expect(harnessModels).toHaveBeenCalledExactlyOnceWith('codex');
+      expect(el.querySelector('h2')!.textContent).toBe('Codex');
+      expect(await options(f, el, 'Codex default model')).toEqual(['Auto', '6 Luna']);
+      expect(await options(f, el, 'Codex default mode')).toEqual(['Read-only', 'Workspace access', 'Auto review', 'Full access']);
+      await pickIn(f, el, 'Codex default model', '6 Luna');
+      await pickIn(f, el, 'Codex default mode', 'Read-only');
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, codexModel: 'gpt-6-luna', codexMode: 'read-only' });
+    });
+
+    it('grok_page_saves_its_own_model_and_mode', async () => {
+      const harnessModels = vi.fn(async () => [{ id: 'grok-4.7', name: 'Grok 4.7' }]);
+      const { f, el, api } = setup({ harnessModels });
+      await nav(f, 'Grok Build');
+      expect(harnessModels).toHaveBeenCalledExactlyOnceWith('grok');
+      expect(await options(f, el, 'Grok Build default mode')).toEqual(['Ask first', 'Auto review', 'Always approve']);
+      await pickIn(f, el, 'Grok Build default model', 'Grok 4.7');
+      await pickIn(f, el, 'Grok Build default mode', 'Auto review');
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, grokModel: 'grok-4.7', grokMode: 'auto' });
+    });
+
+    it('grok_not_logged_in_shows_login_hint', async () => {
+      const { f, el } = setup({ harnessModels: vi.fn(async () => { throw 'not_logged_in'; }) });
+      await nav(f, 'Grok Build');
+      expect(el.querySelector('.harness-models-note')!.textContent).toContain('grok login');
     });
 
     it('saved_model_missing_from_list_is_still_shown', async () => {
-      const { f, el, host } = setup({ cursorModels: vi.fn(async () => MODELS) });
-      host.settings.set({ ...DEFAULT_SETTINGS, cursorModel: 'retired[]' });
-      await nav(f, 'Cursor');
-      expect(el.querySelector('hmx-select button[aria-label="Cursor default model"]')!.textContent).toContain('retired[]');
-      expect(await options(f, el, 'Cursor default model')).toEqual(['Auto', 'composer-2.5', 'gpt-5.2', 'retired[]']);
+      const { f, el, host } = setup({ harnessModels: vi.fn(async () => MODELS) });
+      host.settings.set({ ...DEFAULT_SETTINGS, grokModel: 'retired[]' });
+      await nav(f, 'Grok Build');
+      expect(el.querySelector('hmx-select button[aria-label="Grok Build default model"]')!.textContent).toContain('retired[]');
+      expect(await options(f, el, 'Grok Build default model')).toEqual(['Auto', 'composer-2.5', 'gpt-5.2', 'retired[]']);
     });
 
-    it('opens_straight_on_the_cursor_page_and_loads_models', async () => {
-      const cursorModels = vi.fn(async () => MODELS);
-      const { el } = setup({ cursorModels }, { initialSection: 'cursor' });
-      expect(el.querySelector('h2')!.textContent).toBe('Cursor');
-      expect(cursorModels).toHaveBeenCalledTimes(1);
+    it('opens_straight_on_the_grok_page_and_loads_models', async () => {
+      const grokModels = vi.fn(async () => MODELS);
+      const { el } = setup({ harnessModels: grokModels }, { initialSection: 'grok' });
+      expect(el.querySelector('h2')!.textContent).toBe('Grok Build');
+      expect(grokModels).toHaveBeenCalledTimes(1);
     });
   });
 });

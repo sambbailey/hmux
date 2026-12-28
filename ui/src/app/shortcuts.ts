@@ -1,4 +1,4 @@
-import type { AgentKind } from './api.service';
+import type { NewAgentKind } from './api.service';
 
 export type Shortcut =
   | { kind: 'workspace' | 'agent'; index: number }
@@ -14,18 +14,20 @@ export type Shortcut =
   | { kind: 'close' }
   | { kind: 'jump' }
   | { kind: 'teammate'; dir: 1 | -1 }
-  | { kind: 'new'; agent: AgentKind };
+  | { kind: 'new'; agent: NewAgentKind };
 
 type KeyLike = Pick<KeyboardEvent, 'code' | 'metaKey' | 'altKey' | 'ctrlKey' | 'shiftKey'>;
 
 /**
  * ⌘1-9 -> tab N-1 as drawn (agent or ticket) in the current workspace; ⌥⌘1-9 -> workspace N-1; ⌘, -> settings;
- * ⌘K -> command palette; ⌘J -> the agent or ticket of the newest alert; ⌘B -> ticket board; ⌘G -> Git view; ⌘E -> Files view; ⌘F -> find in the focused pane; ⌘\ -> collapse/expand the agent sidebar; ⇧⌘G -> Git side pane; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude (chat) tab; ⌥⌘T -> new Claude Code agent; ⌘W -> close (remove) the selected agent; ⇧⌘T -> new Terminal; anything else null.
+ * ⌘K -> command palette; ⌘J -> the agent or ticket of the newest alert; ⌘B -> ticket board; ⌘G -> Git view; ⌘E -> Files view; ⌘F -> find in the focused pane; ⌘\ -> collapse/expand the agent sidebar; ⇧⌘G -> Git side pane; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude (chat) tab; ⌥⌘T -> new Claude Code agent; ⌥⌘C -> new Codex tab; ⌥⌘G -> new Grok Build tab; ⌘W -> close (remove) the selected agent; ⇧⌘T -> new Terminal; anything else null.
  */
 export function matchShortcut(e: KeyLike): Shortcut | null {
   if (!e.metaKey || e.ctrlKey) return null;
   if (e.code === 'KeyT' && !e.altKey) return { kind: 'new', agent: e.shiftKey ? 'shell' : 'acp' };
   if (e.code === 'KeyT' && e.altKey && !e.shiftKey) return { kind: 'new', agent: 'claude' };
+  if (e.code === 'KeyC' && e.altKey && !e.shiftKey) return { kind: 'new', agent: 'codex' };
+  if (e.code === 'KeyG' && e.altKey && !e.shiftKey) return { kind: 'new', agent: 'grok' };
   if (e.code === 'KeyG' && e.shiftKey && !e.altKey) return { kind: 'gitPane' };
   if (e.shiftKey) return null;
   if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && e.altKey) {
@@ -37,7 +39,7 @@ export function matchShortcut(e: KeyLike): Shortcut | null {
   if (e.code === 'KeyK') return e.altKey ? null : { kind: 'palette' };
   if (e.code === 'KeyJ') return e.altKey ? null : { kind: 'jump' };
   if (e.code === 'KeyB') return e.altKey ? null : { kind: 'board' };
-  if (e.code === 'KeyG') return e.altKey ? null : { kind: 'git' };
+  if (e.code === 'KeyG') return { kind: 'git' };
   if (e.code === 'KeyE') return e.altKey ? null : { kind: 'files' };
   if (e.code === 'KeyF') return e.altKey ? null : { kind: 'find' };
   if (e.code === 'Backslash') return e.altKey ? null : { kind: 'sidebar' };

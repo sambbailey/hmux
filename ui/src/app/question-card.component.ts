@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal } from '@angular/core';
 import { AcpTabState, QuestionContent, QuestionField, QuestionOption } from './api.service';
+import { QuestionForm } from './question-form';
 
 export type QuestionCard = Extract<AcpTabState, { type: 'question' }>;
 
@@ -54,7 +55,7 @@ export function typedAnswerKey(card: QuestionCard): string | null {
         @if (groups().length > 1) {
           <div class="q-tabs" role="tablist">
             @for (g of groups(); track $index; let i = $index) {
-              <button type="button" role="tab" class="q-tab" [class.done]="answered(g)" [attr.aria-selected]="i === step()" (click)="step.set(i)">{{ g[0].title || 'Question ' + (i + 1) }}</button>
+              <button type="button" role="tab" class="q-tab" [class.done]="form.answered(g)" [attr.aria-selected]="i === step()" (click)="step.set(i)">{{ g[0].title || 'Question ' + (i + 1) }}</button>
             }
           </div>
         } @else {
@@ -68,7 +69,7 @@ export function typedAnswerKey(card: QuestionCard): string | null {
       <div class="q-body">
         <div class="q-msg">{{ groups().length > 1 ? 'Question ' + (step() + 1) + ' of ' + groups().length : card().message }}</div>
         @for (f of groups()[step()] ?? []; track f.key) {
-          <fieldset class="q-field" [class.other]="isOther(f)" [attr.data-key]="f.key">
+          <fieldset class="q-field" [class.other]="form.isOther(f)" [attr.data-key]="f.key">
             @if (f.title) {
               <legend class="q-title">{{ f.title }}</legend>
             }
@@ -79,7 +80,7 @@ export function typedAnswerKey(card: QuestionCard): string | null {
               <input
                 type="text"
                 class="q-text"
-                [value]="text(f.key)"
+                [value]="form.text(f.key)"
                 (input)="setText(f.key, $event)"
                 [attr.aria-label]="f.title || f.key"
                 autocomplete="off"
@@ -87,17 +88,17 @@ export function typedAnswerKey(card: QuestionCard): string | null {
                 autocapitalize="off"
                 spellcheck="false"
                 writingsuggestions="false"
-                [placeholder]="isOther(f) ? '' : 'Optional'"
+                [placeholder]="form.isOther(f) ? '' : 'Optional'"
               />
             } @else {
               @for (o of options(f); track o.value) {
-                <label class="q-opt" [class.on]="isPicked(f, o.value)">
+                <label class="q-opt" [class.on]="form.isPicked(f, o.value)">
                   <input
                     [type]="f.kind === 'multi' ? 'checkbox' : 'radio'"
                     [name]="uid + f.key"
                     [value]="o.value"
-                    [checked]="isPicked(f, o.value)"
-                    (change)="toggle(f, o.value)"
+                    [checked]="form.isPicked(f, o.value)"
+                    (change)="form.toggle(f, o.value)"
                     (focus)="focused.set({ key: f.key, value: o.value })"
                   />
                   <span class="o-title">{{ o.title }}</span>
@@ -222,18 +223,10 @@ export class QuestionCardComponent {
 
   /** Radio groups need a name unique to this card instance. */
   protected readonly uid = `hmx-q${++nextId}-`;
-  private readonly values = signal<QuestionContent>({});
+  protected readonly form = new QuestionForm(computed(() => this.card().fields));
   protected readonly focused = signal<{ key: string; value: string } | null>(null);
   private readonly requestId = computed(() => this.card().request_id);
-  /** The questions: each field, with an "Other" box joined to the question above it. */
-  protected readonly groups = computed(() => {
-    const out: QuestionField[][] = [];
-    for (const f of this.card().fields) {
-      if (isOther(f) && out.length) out[out.length - 1].push(f);
-      else out.push([f]);
-    }
-    return out;
-  });
+  protected readonly groups = this.form.groups;
   protected readonly step = signal(0);
   /** Folded to just the header so the chat above can be read; answers are kept. */
   protected readonly collapsed = signal(false);
@@ -243,57 +236,30 @@ export class QuestionCardComponent {
     // A new question starts empty.
     effect(() => {
       this.requestId();
-      this.values.set({});
+      this.form.reset();
       this.focused.set(null);
       this.step.set(0);
       this.collapsed.set(false);
     });
   }
 
-  protected readonly isOther = isOther;
   protected readonly oneChoice = computed(() => (isOneChoice(this.card()) ? this.card().fields[0] : null));
 
   protected options(f: QuestionField): QuestionOption[] {
     return f.kind === 'text' ? [] : f.options;
   }
 
-  protected text(key: string): string {
-    const v = this.values()[key];
-    return typeof v === 'string' ? v : '';
-  }
-
-  protected isPicked(f: QuestionField, value: string): boolean {
-    const v = this.values()[f.key];
-    return Array.isArray(v) ? v.includes(value) : v === value;
-  }
-
-  protected toggle(f: QuestionField, value: string): void {
-    this.values.update((all) => {
-      if (f.kind !== 'multi') return { ...all, [f.key]: value };
-      const cur = Array.isArray(all[f.key]) ? (all[f.key] as string[]) : [];
-      return { ...all, [f.key]: cur.includes(value) ? cur.filter((x) => x !== value) : [...cur, value] };
-    });
-  }
-
   protected setText(key: string, e: Event): void {
-    const value = (e.target as HTMLInputElement).value;
-    this.values.update((all) => ({ ...all, [key]: value }));
+    this.form.setText(key, (e.target as HTMLInputElement).value);
   }
 
   /** The preview of the focused option of this field, else of its (last) pick. */
   protected preview(f: QuestionField): string | null {
     const focus = this.focused();
-    const v = this.values()[f.key];
+    const v = this.form.value(f.key);
     const pick = Array.isArray(v) ? v.at(-1) : v;
     const value = focus?.key === f.key ? focus.value : pick;
     return this.options(f).find((o) => o.value === value)?.preview ?? null;
-  }
-
-  protected answered(g: QuestionField[]): boolean {
-    return g.some((f) => {
-      const v = this.values()[f.key];
-      return Array.isArray(v) ? v.length > 0 : !!v?.trim();
-    });
   }
 
   protected next(): void {
@@ -301,11 +267,7 @@ export class QuestionCardComponent {
   }
 
   protected send(): void {
-    const out: QuestionContent = {};
-    for (const [k, v] of Object.entries(this.values())) {
-      if (Array.isArray(v) ? v.length > 0 : v.trim() !== '') out[k] = v;
-    }
-    this.answer.emit(out);
+    this.answer.emit(this.form.content());
   }
 
   protected pick(f: QuestionField, value: string): void {

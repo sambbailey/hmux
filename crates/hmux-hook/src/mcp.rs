@@ -441,16 +441,29 @@ fn suggest_rule_tool() -> Value {
     })
 }
 
+/// Show a simulator beside the tab (feature `sims`).
+fn sim_open_tool() -> Value {
+    json!({
+        "name": "sim_open",
+        "description": "Open an iOS simulator in a pane beside your tab, so the user can see it, and start it if it is off. Use it when the user asks to see an iPhone or iPad app or a simulator beside this chat, or after you change an iOS app and want them to see the result. It shows the device; it does not build, install or launch an app: do that in your shell with xcodebuild and simctl. It returns before the device has finished starting.",
+        "inputSchema": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "The simulator's name, such as \"iPhone 17\" (optional; default is the one that opens first in this workspace)."}
+        }}
+    })
+}
+
 /// The tools a Claude tab's bridge offers: a teammate gets only the team tools;
 /// a lead gets the subagent tools, plus the team tools and the `teammate`
 /// option with the `teams` feature, the `worktree` option with `worktree`, the
 /// `ticket_*` tools with `tickets`, the `epic_*` tools with `epic`, `ticket_nothing_to_do` with `tickets` and
 /// `scheduled`, and the `board_*` tools with `board`. A
 /// ticket's reviewer (`review`) gets only the `review_*` tools. A lead with
-/// `rules` also gets `suggest_rule`; planners, reviewers and teammates never do.
+/// `rules` also gets `suggest_rule`, and with `sims` `sim_open`; planners,
+/// reviewers and teammates never do.
 ///
 /// A terminal Claude Code tab (role [`TAB_ROLE`]) gets the `board_*` tools
-/// with `board`, and `suggest_rule` with `rules`; nothing else.
+/// with `board`, `suggest_rule` with `rules` and `sim_open` with `sims`;
+/// nothing else.
 pub fn tools_for(role: &str, features: &str) -> Value {
     let has = |f: &str| features.split(',').any(|x| x.trim() == f);
     if role == "teammate" {
@@ -460,6 +473,9 @@ pub fn tools_for(role: &str, features: &str) -> Value {
         let mut tools = if has("board") { board_tools() } else { vec![] };
         if has("rules") {
             tools.push(suggest_rule_tool());
+        }
+        if has("sims") {
+            tools.push(sim_open_tool());
         }
         return Value::Array(tools);
     }
@@ -550,6 +566,9 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     }
     if has("rules") {
         tools.push(suggest_rule_tool());
+    }
+    if has("sims") {
+        tools.push(sim_open_tool());
     }
     Value::Array(tools)
 }
@@ -749,6 +768,29 @@ mod tests {
         let tool = &listed("tab", "rules")[0];
         assert_eq!(tool["inputSchema"]["required"], json!(["text"]));
         assert_eq!(tool["inputSchema"]["properties"]["text"]["type"], "string");
+    }
+
+    #[test]
+    fn sims_feature_adds_sim_open_to_leads_and_terminal_tabs() {
+        for (role, features, has) in [
+            ("lead", "sims", true),
+            ("lead", "tickets,sims", true),
+            ("tab", "board,sims", true),
+            ("lead", "plan,sims", false),
+            ("lead", "review,sims", false),
+            ("teammate", "teams,sims", false),
+            ("lead", "board", false),
+        ] {
+            let got = names(&listed(role, features)).contains(&"sim_open");
+            assert_eq!(got, has, "{role} {features}");
+        }
+        let tools = listed("tab", "board,rules,sims");
+        let tool = tools.last().unwrap();
+        assert_eq!(tool["name"], "sim_open");
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
+        assert_eq!(schema["properties"]["name"]["type"], "string");
+        assert!(schema.get("required").is_none());
     }
 
     #[test]

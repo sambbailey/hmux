@@ -2,6 +2,7 @@
 //! runtime and native notifications.
 
 pub mod clipboard;
+pub use hmux_remotes::{remotes, ssh_tunnel};
 pub use hmux_runtime::{
     acp_runtime, agent_model, app_state, boot, claude_skill_setup, cli_link, eventlog, git_panel,
     hooks_runtime, hooks_setup, host, statusline_setup, subagent_transcript, subagents_runtime,
@@ -17,12 +18,10 @@ pub mod notify;
 #[cfg(feature = "qa")]
 pub mod qa_driver;
 pub mod remote_cmds;
-pub mod remotes;
 #[cfg(target_os = "macos")]
 pub mod server_agent;
 #[cfg(target_os = "macos")]
 pub mod server_link;
-pub mod ssh_tunnel;
 #[cfg(target_os = "macos")]
 pub mod start_error;
 pub mod tauri_host;
@@ -353,7 +352,8 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     app.manage(Arc::new(qa_driver::QaResults::new()));
 
     hooks_runtime::start(TauriHost(app.handle().clone()), claim.hooks)?;
-    let mut poller = usage_poller::Poller::new(app.state::<AppState>().core.clone());
+    let mut poller = usage_poller::Poller::new(app.state::<AppState>().core.clone())
+        .with_min_interval(hmux_runtime::FLAVOR.usage_min_interval_ms());
     if let Some(p) = hmux_core::usage_desktop::default_path() {
         poller = poller.with_desktop_path(p);
     }
@@ -569,6 +569,10 @@ pub fn run() {
             commands::acp_login,
             commands::cursor_auth_status,
             commands::cursor_models,
+            commands::codex_auth_status,
+            commands::codex_models,
+            commands::grok_auth_status,
+            commands::grok_models,
             commands::claude_models,
             commands::acp_auth_status,
             commands::acp_auth_login,
@@ -578,6 +582,15 @@ pub fn run() {
             commands::rename_workspace,
             commands::trust_workspace,
             commands::set_groups,
+            commands::list_simulators,
+            commands::open_simulator,
+            commands::switch_simulator,
+            commands::close_simulator,
+            commands::boot_simulator,
+            commands::shutdown_simulator,
+            commands::repair_simulator,
+            commands::simulator_screenshot,
+            commands::set_simulator_choice,
             commands::set_favorite,
             commands::reorder_workspaces,
             commands::remove_workspace,
@@ -653,6 +666,9 @@ pub fn run() {
             commands::get_usage_status,
             commands::get_context_windows,
             commands::refresh_usage,
+            commands::get_agent_limits,
+            commands::machine_stats,
+            commands::refresh_agent_limits,
             commands::set_usage_card_open,
             commands::update_settings,
             commands::hooks_status,
@@ -793,7 +809,7 @@ mod qa_bundle_config {
         let mut want = config("tauri.conf.json")["bundle"]["externalBin"].clone();
         want.as_array_mut()
             .unwrap()
-            .push("binaries/hmux-daemon".into());
+            .extend(["binaries/hmux-sim".into(), "binaries/hmux-daemon".into()]);
         for flavor in ALL {
             let c = mac(flavor);
             assert_eq!(c["bundle"]["externalBin"], want, "{flavor:?}");

@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use hmux_core::store::{AgentKind, Group};
+use hmux_core::store::{AgentKind, Group, SimChoice, SimTab};
+use hmux_runtime::simulators::SimListDto;
 use serde_json::{json, Value};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager};
@@ -781,6 +782,80 @@ pub fn set_groups(app: AppHandle, workspace_id: String, groups: Vec<Group>) -> C
     )
 }
 
+/// The simulators on this Mac, or why there are none.
+#[tauri::command(async)]
+pub fn list_simulators(app: AppHandle) -> CmdResult<SimListDto> {
+    api::list_simulators(&TauriHost(app), api::NoArgs {})
+}
+
+/// Open a simulator's tab and start the device if it is off.
+#[tauri::command(async)]
+pub fn open_simulator(
+    app: AppHandle,
+    workspace_id: String,
+    udid: Option<String>,
+    beside_id: Option<String>,
+) -> CmdResult<SimTab> {
+    api::open_simulator(
+        &TauriHost(app),
+        api::OpenSimulatorArgs {
+            workspace_id,
+            udid,
+            beside_id,
+        },
+    )
+}
+
+/// Show another device in a simulator tab.
+#[tauri::command(async)]
+pub fn switch_simulator(app: AppHandle, tab_id: String, udid: String) -> CmdResult<()> {
+    api::switch_simulator(&TauriHost(app), api::SwitchSimulatorArgs { tab_id, udid })
+}
+
+/// Close a simulator tab; the device keeps running.
+#[tauri::command]
+pub fn close_simulator(app: AppHandle, tab_id: String) -> CmdResult<()> {
+    api::close_simulator(&TauriHost(app), api::SimTabArgs { tab_id })
+}
+
+#[tauri::command(async)]
+pub fn boot_simulator(app: AppHandle, udid: String) -> CmdResult<()> {
+    api::boot_simulator(&TauriHost(app), api::SimulatorArgs { udid })
+}
+
+#[tauri::command(async)]
+pub fn shutdown_simulator(app: AppHandle, udid: String) -> CmdResult<()> {
+    api::shutdown_simulator(&TauriHost(app), api::SimulatorArgs { udid })
+}
+
+/// Make a simulator take taps again; closes the apps open on it.
+#[tauri::command(async)]
+pub fn repair_simulator(app: AppHandle, udid: String) -> CmdResult<()> {
+    api::repair_simulator(&TauriHost(app), api::SimulatorArgs { udid })
+}
+
+/// Save a simulator's screen to the Desktop; answers the file's path.
+#[tauri::command(async)]
+pub fn simulator_screenshot(app: AppHandle, udid: String) -> CmdResult<String> {
+    api::simulator_screenshot(&TauriHost(app), api::SimulatorArgs { udid })
+}
+
+/// Which simulators a workspace uses, and which opens first.
+#[tauri::command]
+pub fn set_simulator_choice(
+    app: AppHandle,
+    workspace_id: String,
+    choice: SimChoice,
+) -> CmdResult<()> {
+    api::set_simulator_choice(
+        &TauriHost(app),
+        api::SimulatorChoiceArgs {
+            workspace_id,
+            choice,
+        },
+    )
+}
+
 /// Stop and kill all the workspace's agents, then delete it (files on disk
 /// are untouched). Emits `agent-removed` per agent, `workspace-removed` and
 /// `workspaces-changed`.
@@ -1136,6 +1211,27 @@ pub fn get_usage_status(app: AppHandle) -> UsageStatusDto {
 #[tauri::command]
 pub fn refresh_usage(app: AppHandle) -> CmdResult<()> {
     api::refresh_usage(&TauriHost(app), api::NoArgs {})
+}
+
+/// What the Codex and Grok Build accounts have left, as far as known.
+#[tauri::command]
+pub fn get_agent_limits(app: AppHandle) -> Vec<hmux_runtime::agent_limits::AgentLimitsDto> {
+    api::get_agent_limits(&TauriHost(app), api::NoArgs {}).unwrap_or_default()
+}
+
+/// How busy this machine is and which tab makes it so. Async: it lists every
+/// process, which the main thread should not wait for.
+#[tauri::command]
+pub async fn machine_stats(
+    app: AppHandle,
+) -> CmdResult<Option<hmux_runtime::machine::MachineStatsDto>> {
+    api::machine_stats(&TauriHost(app), api::NoArgs {})
+}
+
+/// ↻ Refresh in a Codex or Grok Build tab.
+#[tauri::command]
+pub fn refresh_agent_limits(app: AppHandle, agent: String) -> CmdResult<()> {
+    api::refresh_agent_limits(&TauriHost(app), api::AgentLimitsArgs { agent })
 }
 
 /// The usage card opened/closed; open counts as foreground for polling.
@@ -1520,6 +1616,48 @@ pub async fn cursor_models(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Whether `codex` is logged in. `Err` when it isn't installed.
+#[tauri::command]
+pub async fn codex_auth_status(app: AppHandle) -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::codex_auth_status(&TauriHost(app), api::NoArgs {})
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The models a new Codex tab offers. `Err` is `not_installed`,
+/// `not_logged_in` or `failed`.
+#[tauri::command]
+pub async fn codex_models(
+    app: AppHandle,
+) -> CmdResult<Vec<crate::acp_runtime::cursor_models::CursorModel>> {
+    tauri::async_runtime::spawn_blocking(move || api::codex_models(&TauriHost(app), api::NoArgs {}))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Whether `grok` is logged in. `Err` when it isn't installed.
+#[tauri::command]
+pub async fn grok_auth_status(app: AppHandle) -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::grok_auth_status(&TauriHost(app), api::NoArgs {})
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The models a new Grok Build tab offers. `Err` is `not_installed`,
+/// `not_logged_in` or `failed`.
+#[tauri::command]
+pub async fn grok_models(
+    app: AppHandle,
+) -> CmdResult<Vec<crate::acp_runtime::cursor_models::CursorModel>> {
+    tauri::async_runtime::spawn_blocking(move || api::grok_models(&TauriHost(app), api::NoArgs {}))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// The models the user's Claude Code offers (cached). `Err` is
@@ -2025,7 +2163,7 @@ mod tests {
         let v = serde_json::to_value(SettingsDto::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light", "agentTabs": "top"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "codexMode": "agent", "grokMode": "manual", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light", "agentTabs": "top"})
         );
         let d: SettingsDto =
             serde_json::from_value(serde_json::json!({"claudeArgs": "--x", "fontSize": 15}))

@@ -1,0 +1,4 @@
+# The SSH tests each take one of hmux's 16 tunnel ports, and the developer's
+# own hmux has some of them.
+[env]
+RUST_TEST_THREADS = "4"

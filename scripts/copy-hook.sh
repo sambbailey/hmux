@@ -31,6 +31,8 @@ fi
 
 # The Claude (ACP) tab's adapter sidecar.
 "$root/scripts/fetch-acp-adapter.sh"
+# The Codex tab's.
+"$root/scripts/fetch-codex-adapter.sh"
 
 # The dictation sidecar (macOS only; elsewhere build.rs leaves a placeholder
 # and the app reports dictation as unsupported).
@@ -38,4 +40,9 @@ if [ "$(uname -s)" = "Darwin" ]; then
   swift build -c release --package-path tools/hmux-voice
   cp "tools/hmux-voice/.build/release/hmux-voice" "src-tauri/binaries/hmux-voice-$triple"
   echo "copied hmux-voice -> src-tauri/binaries/hmux-voice-$triple"
+
+  # The simulator pane's helper.
+  tools/hmux-sim/build.sh
+  cp "tools/hmux-sim/.build/hmux-sim" "src-tauri/binaries/hmux-sim-$triple"
+  echo "copied hmux-sim -> src-tauri/binaries/hmux-sim-$triple"
 fi

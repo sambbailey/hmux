@@ -975,6 +975,37 @@ body {
   .hmx-pop { animation: none; }
 }
 
+/* A simulator pane's menus: the device picker and ⋯. */
+.hmx-sim-menu { position: relative; flex: none; display: flex; align-items: center; min-width: 0; }
+.hmx-sim-menu:has(.dev) { flex: 0 1 auto; }
+.hmx-sim-menu .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-idle); }
+.hmx-sim-menu .dot.on { background: var(--st-done); }
+.hmx-sim-menu .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hmx-sim-menu .dev { display: flex; align-items: center; gap: 6px; min-width: 0; height: 26px; margin: 0 -6px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; }
+.hmx-sim-menu .dev:hover, .hmx-sim-menu .dev[aria-expanded='true'], .hmx-sim-menu .ib:hover, .hmx-sim-menu .ib[aria-expanded='true'] { background: var(--hover); color: var(--text); }
+.hmx-sim-menu .dev svg { flex: none; }
+.hmx-sim-menu .ib { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
+.hmx-sim-menu > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.hmx-sim-menu .hmx-pop { position: absolute; top: calc(100% + 4px); left: -6px; z-index: 40; width: 250px; max-height: min(420px, 60vh); overflow-y: auto; padding: 4px; }
+.hmx-sim-menu .hmx-pop.end { left: auto; right: 0; width: 200px; }
+.hmx-sim-menu .hd { padding: 6px 8px 4px; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
+.hmx-sim-menu .sep { height: 1px; margin: 4px 6px; background: var(--hairline); }
+.hmx-sim-menu .mi {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; box-sizing: border-box; padding: 0 8px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--text-2); font: inherit; font-size: calc(12.5px * var(--text-scale, 1)); text-align: left;
+}
+.hmx-sim-menu .mi.on { color: var(--text); }
+.hmx-sim-menu :is(.mi:hover:not(:disabled), .mi:focus-visible, .with-add:is(:hover, :focus-within) .mi) { background: var(--row-active); color: var(--text); outline: none; }
+.hmx-sim-menu .mi:disabled { color: var(--text-3); opacity: 0.55; }
+.hmx-sim-menu .v { margin-left: auto; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
+/* Add stands in the version's place while its row is pointed at. */
+.hmx-sim-menu .with-add { position: relative; }
+.hmx-sim-menu .add { position: absolute; top: 0; right: 0; height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); opacity: 0; }
+.hmx-sim-menu .with-add:is(:hover, :focus-within) .add { opacity: 1; }
+.hmx-sim-menu .with-add:is(:hover, :focus-within):has(.add) .v { visibility: hidden; }
+.hmx-sim-menu .add:hover { text-decoration: underline; }
+.hmx-sim-menu .add:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
 /* Below the terminal of a Claude tab: left free for future controls, the
    model picker on the right (here, not in AppComponent, whose style budget
    is nearly full). */
@@ -1153,6 +1184,9 @@ nav.agent-side.rail .close {
   background: var(--surface); box-shadow: 0 0 0 1px var(--border);
 }
 nav.agent-side.rail .close svg { width: 7px; height: 7px; }
+/* A simulator that is shut down. */
+:is(.chrome, .agent-side) .sim-tab.off .name { color: var(--text-3); }
+nav.agent-side.rail .sim-tab.off hmx-sim-icon { opacity: 0.55; }
 /* No name beside it: the number stands clear of the icon. */
 nav.agent-side.rail hmx-agent-icon .count { left: 11px; top: -9px; }
 nav.agent-side.rail .tab:hover :is(.pill, hmx-agent-icon .count) { opacity: 0; }
@@ -1264,7 +1298,7 @@ textarea.hmx-addcmd-in { resize: none; min-height: 64px; line-height: 1.5; }
 .md { font-family: var(--font-sans); font-size: 1.08em; line-height: 1.6; overflow-wrap: anywhere; cursor: text; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
-.md p, .md ul, .md ol, .md pre, .md blockquote, .md table { margin: 0 0 0.75em; }
+.md p, .md ul, .md ol, .md blockquote, .md table { margin: 0 0 0.75em; }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 1.1em 0 0.5em; color: var(--text); font-weight: 600; line-height: 1.3; }
 .md h1 { font-size: 1.3em; }
 .md h2 { font-size: 1.18em; }
@@ -1276,10 +1310,19 @@ textarea.hmx-addcmd-in { resize: none; min-height: 64px; line-height: 1.5; }
 .md li > ul, .md li > ol { margin: 0.2em 0 0; }
 .md li > p { margin: 0 0 0.4em; }
 .md code { font-family: var(--font-mono); font-size: 0.88em; padding: 0.1em 0.35em; border-radius: 4px; background: color-mix(in srgb, var(--wash) 7%, transparent); }
-.md pre {
-  padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--wash) 3%, transparent);
-  overflow-x: auto; line-height: 1.5;
+/* A code block (hmxMarkdown): the text scrolls, the copy button stays in the corner. */
+.md .md-code {
+  display: flex; align-items: flex-start; margin: 0 0 0.75em; border: 1px solid var(--border); border-radius: 6px;
+  background: color-mix(in srgb, var(--wash) 3%, transparent);
 }
+.md .md-code:last-child { margin-bottom: 0; }
+.md .md-code pre { flex: 1; min-width: 0; margin: 0; padding: 8px 10px; overflow-x: auto; line-height: 1.5; }
+.md-copy {
+  flex: none; display: grid; place-items: center; width: 26px; height: 26px; margin: 4px 4px 4px 0; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-3); cursor: default;
+}
+.md-copy:hover, .md-copy.copied { background: var(--hover-strong); color: var(--text); }
+.md-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .md pre code { padding: 0; background: transparent; font-size: 0.88em; white-space: pre; overflow-wrap: normal; }
 .md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .md blockquote { padding-left: 10px; border-left: 3px solid var(--border); color: var(--text-2); }

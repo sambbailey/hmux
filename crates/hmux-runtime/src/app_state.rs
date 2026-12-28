@@ -136,6 +136,9 @@ pub struct CoreState {
     /// Rules about the user (see `about_you`). Unset: this machine does not
     /// have the feature (the remote daemon never sets it).
     pub about_you: std::sync::OnceLock<crate::about_you::AboutYou>,
+    /// Whether this machine can have simulators now. Unset: agents never get
+    /// them (a remote server never sets it).
+    pub sim_probe: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
     /// Context window per model ([`hmux_core::models::window_key`]), as
     /// terminal Claude tabs' statuslines report it: the account's real
     /// window, which the ACP adapter may not know (runtime only).
@@ -151,6 +154,8 @@ pub struct CoreState {
     pub(crate) stopped: Mutex<Option<crate::stop_all::Mark>>,
     /// Held by the one stop of everything running.
     pub(crate) stopping: Mutex<()>,
+    /// The iPhones to alert. Takes no other lock under its own.
+    pub phone_alerts: crate::phone_alerts::PhoneAlerts,
 }
 
 impl CoreState {
@@ -178,20 +183,24 @@ impl CoreState {
             is_ticket_tab: Mutex::new(None),
             system_dark: std::sync::atomic::AtomicBool::new(true),
             about_you: std::sync::OnceLock::new(),
+            sim_probe: std::sync::OnceLock::new(),
             context_windows: Mutex::new(Default::default()),
             recovery: Mutex::new(Default::default()),
             recovery_tick: Mutex::new(()),
             local_server: false,
             stopped: Mutex::new(None),
             stopping: Mutex::new(()),
+            phone_alerts: crate::phone_alerts::PhoneAlerts::load(
+                paths.data_dir.join("phones.json"),
+            ),
             paths,
         }
     }
 
     /// The `claude` flags of terminal Claude tab `id`'s next launch, before
     /// `args` (the user's flags): `--mcp-config` naming hmux's board tools
-    /// server, with a fresh token, and, while rules are being learnt, the flag
-    /// that lets `suggest_rule` run without a permission prompt. Just `args`
+    /// server, with a fresh token, and the flag that lets `suggest_rule` and
+    /// `sim_open`, where offered, run without a permission prompt. Just `args`
     /// when the sidecar is unknown or the config cannot be written.
     pub fn with_board_mcp(&self, id: &AgentId, args: &str) -> String {
         let Some(hook) = lock(&self.board_hook).clone() else {
@@ -199,11 +208,20 @@ impl CoreState {
         };
         let dir = crate::tab_mcp::config_dir(&self.paths.data_dir);
         let rules = self.learns_rules();
-        match crate::tab_mcp::write_config(&dir, &hook, &self.paths.socket, &id.0, rules) {
+        let sims = self.agents_get_simulators();
+        let mut features = vec!["board"];
+        if rules {
+            features.push("rules");
+        }
+        if sims {
+            features.push("sims");
+        }
+        let features = features.join(",");
+        match crate::tab_mcp::write_config(&dir, &hook, &self.paths.socket, &id.0, &features) {
             Ok(path) => {
                 let mut flags = crate::tab_mcp::launch_flag(&path);
-                if rules {
-                    flags = crate::tab_mcp::with_flag(&flags, crate::tab_mcp::ALLOW_RULES_FLAG);
+                if let Some(allow) = crate::tab_mcp::allow_flag(rules, sims) {
+                    flags = crate::tab_mcp::with_flag(&flags, &allow);
                 }
                 crate::tab_mcp::with_flag(&flags, args)
             }
@@ -212,6 +230,17 @@ impl CoreState {
                 args.to_string()
             }
         }
+    }
+
+    /// This is the owner's own Mac, with Xcode.
+    pub fn has_simulators(&self) -> bool {
+        self.sim_probe.get().is_some_and(|can| can())
+    }
+
+    /// Agents that lead a tab may open simulators here.
+    pub fn agents_get_simulators(&self) -> bool {
+        let s = self.settings();
+        s.show_simulators && s.agent_simulators && self.has_simulators()
     }
 
     /// This machine has About you and learning is on.
@@ -255,9 +284,20 @@ impl CoreState {
                 eventlog::log(format!("old account's usage not removed: {e}"));
             }
         }
+        // Under the lock: a reading applied after this is not the old account's.
+        if let Some(h) = self.history.get() {
+            h.forget_account();
+        }
         drop(cur);
         // The new account's windows have raised no alert yet.
         crate::hooks_runtime::forget_red_usage(self);
+    }
+
+    /// Who is logged in now (`None`: not known), for the usage history.
+    pub fn set_usage_account(&self, account: Option<&str>) {
+        if let Some(h) = self.history.get() {
+            h.set_account(account);
+        }
     }
 
     /// Whether `u` tells of the account hmux switched away from: read before the
@@ -314,7 +354,10 @@ impl CoreState {
     /// `usage.json` reading when it is newer than the last stored row (readings
     /// taken while hmux was closed). A failure is logged and history stays off.
     pub fn start_usage_history(&self) {
-        match crate::usage_history::UsageHistory::start(&self.paths.data_dir.join("hmux.db")) {
+        // `usage.json` was read for the account last seen.
+        let account = crate::account_watch::saved_account(&self.paths.data_dir);
+        let path = self.paths.data_dir.join("hmux.db");
+        match crate::usage_history::UsageHistory::start(&path, account) {
             Ok(h) => {
                 let _ = self.history.set(h);
                 if let Some(u) = self.usage() {
@@ -395,6 +438,15 @@ impl CoreState {
 
     pub fn settings(&self) -> Settings {
         lock(&self.settings).clone()
+    }
+
+    /// Whether any workspace has a chat tab that runs `agent` (`"codex"`, …).
+    pub fn has_acp_agent(&self, agent: &str) -> bool {
+        lock(&self.store)
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.agents)
+            .any(|a| a.acp.as_ref().is_some_and(|i| i.agent == agent))
     }
 
     /// Trim + validate `new`, save it atomically to `paths.settings`, then
@@ -940,6 +992,9 @@ pub struct AppState {
     colors: Mutex<HashMap<String, PaneColors>>,
     /// Claude (ACP) tabs' adapters; set once at app setup.
     pub acp: std::sync::OnceLock<crate::acp_runtime::AcpRuntime>,
+    /// CPU and memory readings for the title bar.
+    pub machine: crate::machine::Sampler,
+    pub sims: crate::simulators::Simulators,
 }
 
 impl Deref for AppState {
@@ -958,6 +1013,8 @@ impl AppState {
             next_gen: AtomicU64::new(1),
             colors: Mutex::default(),
             acp: std::sync::OnceLock::new(),
+            machine: Default::default(),
+            sims: Default::default(),
         }
     }
 
@@ -1526,17 +1583,18 @@ impl AppState {
         )
     }
 
-    /// Open a Terminal tab named "Cursor login" running `cursor-agent login`,
-    /// for a Cursor tab that isn't logged in. hmux never sees the login.
-    pub fn open_cursor_login(
+    /// Open a Terminal tab named `name` running `<bin> login`, for a Cursor,
+    /// Codex or Grok tab that isn't logged in. hmux never sees the login.
+    pub fn open_agent_login(
         &self,
         ws: &WorkspaceId,
-        cursor_agent: &Path,
+        name: &str,
+        bin: &Path,
     ) -> anyhow::Result<AgentId> {
-        let command = cursor_login_command(&default_shell(), cursor_agent);
+        let command = agent_login_command(&default_shell(), bin);
         self.spawn_agent_full(
             ws,
-            Some("Cursor login"),
+            Some(name),
             AgentKind::Shell,
             Some(command),
             None,
@@ -1570,7 +1628,7 @@ impl AppState {
         self.spawn_agent_full(ws, name, kind, command, None, None, vec![])
     }
 
-    /// Add an ACP chat tab running `acp_agent` (`"claude"` or `"cursor"`).
+    /// Add an ACP chat tab running `acp_agent` (`"claude"`, `"cursor"`, `"codex"` or `"grok"`).
     /// No tmux session: the adapter starts lazily (AcpRuntime).
     pub fn spawn_acp_agent(
         &self,
@@ -1579,7 +1637,7 @@ impl AppState {
         acp_agent: &str,
     ) -> anyhow::Result<AgentId> {
         anyhow::ensure!(
-            matches!(acp_agent, "claude" | "cursor"),
+            matches!(acp_agent, "claude" | "cursor" | "codex" | "grok"),
             "unknown ACP agent {acp_agent}"
         );
         let mut store = lock(&self.store);
@@ -1730,6 +1788,7 @@ pub fn session_path(login: &str, bin_dir: Option<&Path>) -> String {
 pub fn agent_env(paths: &Paths, id: &AgentId) -> Vec<(String, String)> {
     vec![
         ("HMUX_AGENT_ID".into(), id.0.clone()),
+        (crate::machine::SIM_ENV.into(), id.0.clone()),
         (
             "HMUX_SOCKET".into(),
             paths.socket.to_string_lossy().into_owned(),
@@ -1804,10 +1863,10 @@ pub fn claude_login_command(shell: &str, claude: &Path) -> Vec<String> {
 
 /// A Terminal tab that runs `cursor-agent login`, then stays open as a login
 /// shell.
-pub fn cursor_login_command(shell: &str, cursor_agent: &Path) -> Vec<String> {
+pub fn agent_login_command(shell: &str, bin: &Path) -> Vec<String> {
     let line = format!(
         "{} login; exec {} -l",
-        sh_quote(&cursor_agent.to_string_lossy()),
+        sh_quote(&bin.to_string_lossy()),
         sh_quote(shell)
     );
     vec![shell.into(), "-l".into(), "-c".into(), line]
@@ -1850,8 +1909,8 @@ mod tests {
     }
 
     #[test]
-    fn cursor_login_command_runs_cursor_agent_login_then_a_shell() {
-        let c = cursor_login_command(
+    fn agent_login_command_runs_login_then_a_shell() {
+        let c = agent_login_command(
             "/bin/zsh",
             std::path::Path::new("/Users/x/.local/bin/cursor-agent"),
         );
@@ -2136,6 +2195,38 @@ mod tests {
             core.about_you.get().unwrap().set_enabled(false).unwrap();
             assert_eq!(core.with_board_mcp(&a, "--model opus"), plain);
             assert_eq!(features(), "board");
+        }
+
+        #[test]
+        fn terminal_claude_launch_allows_sim_open() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, a, _) = core(&dir);
+            *lock(&core.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
+            assert!(core.sim_probe.set(Box::new(|| true)).is_ok());
+            let file =
+                crate::tab_mcp::config_dir(&core.paths.data_dir).join(format!("{}.json", a.0));
+            let launch = |allowed: &str, features: &str| {
+                assert_eq!(
+                    core.with_board_mcp(&a, "--model opus"),
+                    format!(
+                        "--mcp-config '{}' --allowedTools={allowed} --model opus",
+                        file.display()
+                    )
+                );
+                let v: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                assert_eq!(
+                    v["mcpServers"]["hmux"]["env"]["HMUX_MCP_FEATURES"],
+                    features
+                );
+            };
+            launch("mcp__hmux__sim_open", "board,sims");
+            let about = crate::about_you::AboutYou::new(dir.path(), None, Box::new(|_| {}));
+            assert!(core.about_you.set(about).is_ok());
+            launch(
+                "mcp__hmux__suggest_rule,mcp__hmux__sim_open",
+                "board,rules,sims",
+            );
         }
 
         #[test]
@@ -3040,7 +3131,7 @@ mod tests {
                 back.agent(&id).unwrap().acp.as_ref().unwrap().agent,
                 "cursor"
             );
-            assert!(f.state.spawn_acp_agent(&f.ws, None, "grok").is_err());
+            assert!(f.state.spawn_acp_agent(&f.ws, None, "gemini").is_err());
             let c = spawn_acp(&f);
             assert_eq!(
                 lock(&f.state.store)
@@ -3757,6 +3848,55 @@ mod tests {
             assert!(v.recording);
             assert_eq!(v.recording_since_ms, Some(T));
             assert_eq!(v.this_week.unwrap().points.len(), 1);
+        }
+
+        /// The new account's week resets before the old one's, whose session is full.
+        #[test]
+        fn another_account_has_its_own_history_and_forecast() {
+            use crate::usage_history::analysis::VerdictDto;
+            const H: u64 = 3600;
+            let at = |t: u64, five: (f64, u64), seven: (f64, u64)| {
+                let win = |(pct, hours): (f64, u64)| {
+                    Some(UsageWindow {
+                        pct,
+                        resets_at: Some(T / 1000 + hours * H),
+                    })
+                };
+                Usage {
+                    five_hour: win(five),
+                    seven_day: win(seven),
+                    observed_ms: t,
+                    source: UsageSource::ClaudeCode,
+                }
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let core = core_at(dir.path());
+            core.start_usage_history();
+            core.set_usage_account(Some("old"));
+            core.apply_usage(at(T, (100.0, 2), (11.0, 100)));
+            let full = |v: &VerdictDto| matches!(v, VerdictDto::Reached { .. });
+            assert!(full(&core.usage_history_view(&[], T).session_verdict));
+
+            core.forget_account(T + 1_000);
+            let v = core.usage_history_view(&[], T + 1_000);
+            assert!(!full(&v.session_verdict) && v.this_week.is_none());
+            // Whose reading this is is not known yet.
+            core.apply_usage(at(T + 2_000, (6.0, 3), (32.0, 26)));
+            assert!(rows(&core).is_empty());
+
+            core.set_usage_account(Some("new"));
+            core.apply_usage(at(T + 3_000, (7.0, 3), (32.0, 26)));
+            let r = rows(&core);
+            assert_eq!(r.len(), 1);
+            assert_eq!(r[0].five_hour_pct, Some(7.0));
+            let v = core.usage_history_view(&[], T + 4_000);
+            assert!(!full(&v.session_verdict));
+            assert_eq!(v.this_week.unwrap().points[0].pct, 32.0);
+
+            // Back to the first one: its history is still there.
+            core.forget_account(T + 5_000);
+            core.set_usage_account(Some("old"));
+            assert_eq!(rows(&core)[0].five_hour_pct, Some(100.0));
         }
 
         #[test]

@@ -18,6 +18,13 @@ use crate::notify::{Banner, Notifier};
 /// How the fake adapter behaves.
 #[derive(Clone, Default)]
 struct Script {
+    /// The stored login the agent asks to be named in `authenticate` (Grok).
+    auth_method: Option<&'static str>,
+    /// `authenticate` fails.
+    auth_error: bool,
+    /// `models` in the session result, and the tokens sent beside an update.
+    models: Value,
+    tokens: Option<u64>,
     /// Every session call fails with ACP's auth-required error.
     logged_out: bool,
     /// Advertise `loadSession`.
@@ -89,6 +96,7 @@ struct Script {
 
 #[derive(Default)]
 struct Seen {
+    auth: Option<Value>,
     /// Every request/notification method the client sent, in order.
     methods: Vec<String>,
     /// Params of the last `session/new` / `session/load`.
@@ -176,8 +184,17 @@ fn fake_adapter(
                     lock(&seen).initialize = Some(m["params"].clone());
                     json!({"jsonrpc": "2.0", "id": id, "result": {
                     "protocolVersion": 1, "agentCapabilities": {"loadSession": script.load, "_meta": {"claudeCode": {"promptQueueing": script.queueing}}}, "authMethods": [],
-                    "_meta": {"steering": {"supported": script.steering}}}})
+                    "_meta": {"steering": {"supported": script.steering}, "defaultAuthMethodId": script.auth_method}}})
                 }),
+                (Some("authenticate"), Some(id)) => {
+                    lock(&seen).auth = Some(m["params"].clone());
+                    let answer = if script.auth_error {
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "token expired"}})
+                    } else {
+                        json!({"jsonrpc": "2.0", "id": id, "result": {}})
+                    };
+                    send(&mut out, answer);
+                }
                 (Some("_session/steering"), Some(id)) => {
                     lock(&seen).steers.push(m["params"].clone());
                     if let Some(msg) = &script.steer_error {
@@ -234,7 +251,7 @@ fn fake_adapter(
                     } else {
                         send(
                             &mut out,
-                            json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": sid, "configOptions": cfg}}),
+                            json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": sid, "configOptions": cfg, "models": script.models}}),
                         );
                     }
                     if !script.commands.is_empty() {
@@ -245,6 +262,14 @@ fn fake_adapter(
                                 json!({"sessionUpdate": "available_commands_update", "availableCommands": script.commands}),
                             ),
                         );
+                    }
+                    if let Some(n) = script.tokens {
+                        let mut u = update(
+                            sid,
+                            json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}),
+                        );
+                        u["params"]["_meta"] = json!({"totalTokens": n});
+                        send(&mut out, u);
                     }
                     for u in &script.usage {
                         let mut u = u.clone();
@@ -1101,13 +1126,7 @@ fn auth_required_sets_not_logged_in_without_alert() {
 
 /// A fixture whose only tab is a Cursor tab.
 fn fx_cursor(script: Script) -> Fx {
-    let f = fx(script);
-    {
-        let mut store = lock(&f.core.store);
-        let a = store.agent_mut(&AgentId(f.id.clone())).unwrap();
-        a.acp.as_mut().unwrap().agent = "cursor".into();
-    }
-    f
+    fx_agent("cursor", script)
 }
 
 #[test]
@@ -1122,6 +1141,102 @@ fn cursor_tab_launches_cursor_spec_not_claude_adapter() {
     assert_eq!(p["_meta"], json!({}));
     assert_eq!(p["mcpServers"], json!([]));
     assert!(!seen.methods.iter().any(|m| m == "session/set_mode"));
+}
+
+fn fx_agent(agent: &str, script: Script) -> Fx {
+    let f = fx(script);
+    {
+        let mut store = lock(&f.core.store);
+        let a = store.agent_mut(&AgentId(f.id.clone())).unwrap();
+        a.acp.as_mut().unwrap().agent = agent.into();
+    }
+    f
+}
+
+#[test]
+fn grok_names_its_stored_login_before_the_session_and_sends_its_mode() {
+    let f = fx_agent(
+        "grok",
+        Script {
+            auth_method: Some("cached_token"),
+            ..Script::default()
+        },
+    );
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            grok_mode: "auto".into(),
+            ..f.core.settings()
+        })
+        .unwrap();
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.launch_agents, ["grok"]);
+    assert_eq!(
+        seen.methods[..3],
+        ["initialize", "authenticate", "session/new"]
+    );
+    assert_eq!(seen.auth, Some(json!({"methodId": "cached_token"})));
+    assert_eq!(
+        seen.session_params.as_ref().unwrap()["_meta"],
+        json!({"autoMode": true, "yoloMode": false})
+    );
+}
+
+#[test]
+fn a_grok_login_that_no_longer_works_is_not_logged_in() {
+    let f = fx_agent(
+        "grok",
+        Script {
+            auth_method: Some("cached_token"),
+            auth_error: true,
+            ..Script::default()
+        },
+    );
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("not logged in", || {
+        f.rt.state(&f.id) == AcpTabState::NotLoggedIn
+    });
+}
+
+#[test]
+fn grok_context_is_its_tokens_over_the_current_models_window() {
+    let f = fx_agent(
+        "grok",
+        Script {
+            tokens: Some(64_000),
+            models: json!({"availableModels": [
+                {"modelId": "default", "_meta": {"totalContextTokens": 256_000}},
+                {"modelId": "opus", "_meta": {"totalContextTokens": 64_000}}]}),
+            ..cfg_script()
+        },
+    );
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("context", || !lock(&f.sink.contexts).is_empty());
+    assert_eq!(
+        lock(&f.sink.contexts).last().unwrap(),
+        &(f.id.clone(), Some(25))
+    );
+}
+
+#[test]
+fn codex_context_uses_its_own_window_not_the_one_picked_for_claude() {
+    let f = fx_agent(
+        "codex",
+        Script {
+            usage: vec![json!({"used": 129_200, "size": 258_400})],
+            ..Script::default()
+        },
+    );
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            context_window: Some(1_000_000),
+            ..f.core.settings()
+        })
+        .unwrap();
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("context", || !lock(&f.sink.contexts).is_empty());
+    assert_eq!(*lock(&f.sink.contexts), vec![(f.id.clone(), Some(50))]);
 }
 
 #[test]
@@ -1456,6 +1571,88 @@ fn real_adapter_answers_a_prompt() {
     assert!(matches!(st, Status::Done | Status::Idle), "{st:?}");
     println!("REAL OK: reply={reply:?} status={st:?}");
     rt.forget(&id);
+}
+
+/// The real adapter and the user's real Codex: runs one command, then a second
+/// runtime loads the stored session. Spends a little quota, so only on request:
+/// `HMUX_CODEX_DIR=<folder with codex-acp> cargo test -p hmux-runtime --lib real_codex -- --ignored`
+#[test]
+#[ignore]
+fn real_codex_runs_a_command_and_resumes() {
+    real_agent_runs_a_command_and_resumes("codex");
+}
+
+/// The same with the user's real Grok Build:
+/// `cargo test -p hmux-runtime --lib real_grok -- --ignored`
+#[test]
+#[ignore]
+fn real_grok_runs_a_command_and_resumes() {
+    real_agent_runs_a_command_and_resumes("grok");
+}
+
+fn real_agent_runs_a_command_and_resumes(agent: &'static str) {
+    let exe_dir = std::path::PathBuf::from(std::env::var_os("HMUX_CODEX_DIR").unwrap_or_default());
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path());
+    paths.ensure().unwrap();
+    let mut store = Store::load(&paths.store).unwrap();
+    let ws = store.add_workspace("p", dir.path()).unwrap().0;
+    let id = store.add_acp_agent(&ws, None, agent).unwrap().0;
+    let core = Arc::new(CoreState::new(
+        store,
+        paths,
+        Box::new(RecNotify(Arc::new(Banners::default()))),
+    ));
+    let launcher: Launcher = Arc::new(move |_: &str, cwd: &Path, name: &str| {
+        assert_eq!(name, agent);
+        let env = std::env::vars_os().collect();
+        let path = hmux_core::paths::login_path();
+        let (path, home) = (Some(std::ffi::OsStr::new(&path)), dirs::home_dir());
+        let spec = match agent {
+            "grok" => grok::spec(cwd, env, path, home.as_deref())?,
+            _ => codex::spec(&exe_dir, cwd, env, path, home.as_deref())?,
+        };
+        Ok(app::spawn_adapter(spec.command()).unwrap())
+    });
+    let wait = |rt: &AcpRuntime, what: &str, min: usize| {
+        let start = Instant::now();
+        while !(rt.state(&id) == AcpTabState::Ready && rt.blocks(&id, 0).len() >= min) {
+            assert!(
+                start.elapsed() < Duration::from_secs(90),
+                "{what}: {:?} {:?}",
+                rt.state(&id),
+                rt.blocks(&id, 0)
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        rt.blocks(&id, 0)
+    };
+    let ran = |blocks: &[ChatBlock]| {
+        blocks
+            .iter()
+            .any(|b| matches!(&b.block, Block::ToolResult { text, .. } if text.contains("hmux-ok")))
+    };
+    let rt = AcpRuntime::new(core.clone(), Arc::new(RecSink::default()), launcher.clone());
+    assert!(rt.resume(&id), "starts on open");
+    wait(&rt, "start", 0);
+    // Whatever model Codex's own config names, the tab must be able to answer.
+    println!("MODEL {:?}", rt.config(&id).first());
+    rt.prompt(&id, "Run exactly this command, then stop: echo hmux-ok")
+        .unwrap();
+    let blocks = wait(&rt, "turn", 3);
+    assert!(ran(&blocks), "{blocks:?}");
+    let context = lock(&core.store)
+        .agent(&AgentId(id.clone()))
+        .and_then(|a| a.context_pct);
+    println!("CONTEXT {context:?}");
+    assert!(context.is_some(), "context use reported");
+    rt.stop(&id);
+    let again = AcpRuntime::new(core, Arc::new(RecSink::default()), launcher);
+    assert!(again.resume(&id));
+    let blocks = wait(&again, "resume", 3);
+    println!("RESUMED {blocks:#?}");
+    assert!(ran(&blocks), "replayed output: {blocks:?}");
+    again.forget(&id);
 }
 
 #[test]
@@ -8590,39 +8787,172 @@ fn a_cancelled_queued_prompt_already_re_sent_is_not_sent_again_on_reconnect() {
     assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
 }
 
-/// The other half: hmux closed after the cancel but before it re-sent the message,
-/// so it is still owed, and goes out once.
-#[test]
-fn a_cancelled_queued_prompt_not_yet_re_sent_goes_out_once_on_reconnect() {
-    let f = fx(Script::default());
-    store_sid(&f);
+/// What a stopped turn leaves in the host's log: "later" typed mid-turn and cancelled with it.
+fn cancelled_with_the_turn() -> Vec<String> {
     let cancel =
         json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-1"}});
     let cancelled =
         |id: u64| json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "cancelled"}});
+    vec![
+        sent(prompt_req(3, "work")),
+        sent(prompt_req(4, "later")),
+        sent(cancel),
+        out(cancelled(4)),
+        out(cancelled(3)),
+    ]
+}
+
+/// The other half: hmux closed after the cancel and the log holds no re-send. The owner may
+/// have removed the message since (the log can't say), so it is shown, never sent by itself.
+#[test]
+fn a_cancelled_queued_prompt_not_re_sent_is_held_on_reconnect() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let mut lines = cancelled_with_the_turn();
+    lines.push(LIVE.into());
+    let mut h = attach(&f, vec![(f.id.clone(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("ready", || {
+        status(&f) == Status::Idle && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+    settle();
+    assert_eq!(h[&f.id].written(), "", "not sent by itself");
+    assert_eq!(queue_sent(&f), [("later".to_string(), false)]);
+    // A new message goes out, and its turn's end doesn't send the held one either.
+    f.rt.prompt(&f.id, "fresh").unwrap();
+    wait_for("fresh sent", || {
+        prompt_lines(&h[&f.id].written(), "fresh") == 1
+    });
+    h.get_mut(&f.id).unwrap().send(&end_turn(5).to_string());
+    wait_for("fresh done", || f.rt.state(&f.id) == AcpTabState::Ready);
+    settle();
+    assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 0);
+    // Only the owner's click sends it.
+    f.rt.send_now(&f.id, f.rt.queue(&f.id)[0].id).unwrap();
+    wait_for("later sent", || {
+        prompt_lines(&h[&f.id].written(), "later") == 1
+    });
+    assert!(f.rt.queue(&f.id).is_empty());
+}
+
+#[test]
+fn a_held_message_does_not_hold_back_one_typed_after_it() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let mut lines = cancelled_with_the_turn();
+    lines.push(sent(prompt_req(5, "busy")));
+    lines.push(LIVE.into());
+    let mut h = attach(&f, vec![(f.id.clone(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    f.rt.prompt(&f.id, "fresh").unwrap();
+    assert_eq!(queued_texts(&f), ["later", "fresh"]);
+    h.get_mut(&f.id).unwrap().send(&end_turn(5).to_string());
+    wait_for("fresh sent", || {
+        prompt_lines(&h[&f.id].written(), "fresh") == 1
+    });
+    settle();
+    assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 0);
+    assert_eq!(queued_texts(&f), ["later"]);
+}
+
+#[test]
+fn a_held_message_never_goes_to_claude_codes_queue_by_itself() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let init_reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1,
+        "agentCapabilities": {"loadSession": true, "_meta": {"claudeCode": {"promptQueueing": true}}}}});
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}});
+    let mut lines = vec![sent(init), out(init_reply)];
+    lines.extend(cancelled_with_the_turn());
+    lines.push(sent(prompt_req(5, "busy")));
+    lines.push(LIVE.into());
+    let h = attach(&f, vec![(f.id.clone(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    settle();
+    assert_eq!(h[&f.id].written(), "");
+    assert_eq!(queue_sent(&f), [("later".to_string(), false)]);
+}
+
+/// Regression: the disk filled up, so the host's log lost a turn's answer. Every prompt
+/// after it then looked sent mid-turn, and all of them were sent again at a restart.
+#[test]
+fn prompts_after_a_lost_answer_are_not_sent_again_on_reconnect() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(3, "work")), // its answer never reached the log
+                sent(prompt_req(5, "try again")),
+                out(end_turn(5)),
+                sent(prompt_req(6, "yes")),
+                out(end_turn(6)),
+                LIVE.into(),
+            ],
+        )],
+    );
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("live", || {
+        status(&f) == Status::Idle && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+    settle();
+    assert_eq!(h[&f.id].written(), "", "nothing sent again");
+    assert!(f.rt.queue(&f.id).is_empty());
+    assert_eq!(prompt_texts(&f), ["work", "try again", "yes"]);
+}
+
+#[test]
+fn a_tab_left_running_by_a_lost_answer_recovers_with_the_next_turn() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let mut h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(3, "work")), // its answer never reached the log
+                sent(prompt_req(5, "next")),
+                LIVE.into(),
+            ],
+        )],
+    );
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    h.get_mut(&f.id).unwrap().send(&end_turn(5).to_string());
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert!(f.rt.queue(&f.id).is_empty());
+    assert_eq!(prompt_texts(&f), ["work", "next"]);
+}
+
+/// The host couldn't keep some lines: whether the turn before them ended is unknown.
+#[test]
+fn a_gap_in_the_log_leaves_no_turn_running_and_holds_what_was_waiting() {
+    let f = fx(Script::default());
+    store_sid(&f);
     let h = attach(
         &f,
         vec![(
             f.id.clone(),
             vec![
                 sent(prompt_req(3, "work")),
-                sent(prompt_req(4, "later")),
-                sent(cancel),
-                out(cancelled(4)),
-                out(cancelled(3)),
+                sent(prompt_req(4, "also")),
+                out(perm_req(40)),
+                r#"{"gap":true}"#.into(),
                 LIVE.into(),
             ],
         )],
     );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("sent", || prompt_lines(&h[&f.id].written(), "later") == 1);
+    wait_for("ready", || {
+        status(&f) == Status::Idle && f.rt.state(&f.id) == AcpTabState::Ready
+    });
     settle();
-    assert_eq!(
-        prompt_lines(&h[&f.id].written(), "later"),
-        1,
-        "sent exactly once"
-    );
-    assert!(f.rt.queue(&f.id).is_empty());
+    assert_eq!(h[&f.id].written(), "");
+    assert_eq!(queue_sent(&f), [("also".to_string(), false)]);
 }
 
 fn prompt_lines(w: &str, text: &str) -> usize {
@@ -9492,6 +9822,24 @@ fn replayed_question_rebuilds_card_and_answered_one_does_not() {
         "no banner for a question asked while closed"
     );
 
+    // Another start of the server: a new id to answer it by, the same question.
+    let again = fx(Script::default());
+    let replay = |id| {
+        let ask = out(elicit_req(id));
+        vec![sent(prompt_req(2, "go")), ask, LIVE.into()]
+    };
+    let _h = attach(&again, vec![(again.id.clone(), replay(41))]);
+    assert_eq!(again.rt.reconnect_all(), 1);
+    wait_for("needs you", || status(&again) == Status::NeedsYou);
+    let (a, b) = (one_card(&f), one_card(&again));
+    assert_ne!(a.card_id, b.card_id);
+    assert_eq!(a.lasting_id, b.lasting_id);
+    let other = fx(Script::default());
+    let _h = attach(&other, vec![(other.id.clone(), replay(42))]);
+    assert_eq!(other.rt.reconnect_all(), 1);
+    wait_for("needs you", || status(&other) == Status::NeedsYou);
+    assert_ne!(one_card(&other).lasting_id, a.lasting_id);
+
     let g = fx(Script::default());
     let answer = json!({"jsonrpc": "2.0", "id": 41, "result": {"action": "decline"}});
     let _h = attach(
@@ -10195,6 +10543,114 @@ fn resumed_cursor_session_keeps_its_own_model_and_mode() {
     assert!(seen.set_configs.is_empty());
 }
 
+/// A fixture whose only tab is a Codex tab.
+fn fx_codex(script: Script) -> Fx {
+    let f = fx(script);
+    let mut store = lock(&f.core.store);
+    let a = store.agent_mut(&AgentId(f.id.clone())).unwrap();
+    a.acp.as_mut().unwrap().agent = "codex".into();
+    drop(store);
+    f
+}
+
+fn codex_cfg() -> Script {
+    let opt = |id: &str, category: &str, current: &str, values: &[&str]| {
+        let options: Vec<_> = values
+            .iter()
+            .map(|v| json!({"value": v, "name": v}))
+            .collect();
+        json!({"id": id, "name": id, "category": category, "type": "select", "currentValue": current, "options": options})
+    };
+    Script {
+        config: vec![
+            opt("model", "model", "gpt-5.5", &["gpt-5.5", "gpt-6-luna"]),
+            opt(
+                "reasoning_effort",
+                "thought_level",
+                "medium",
+                &["low", "medium", "high"],
+            ),
+            opt(
+                "mode",
+                "mode",
+                "agent",
+                &["read-only", "workspace-write", "agent"],
+            ),
+        ],
+        ..Script::default()
+    }
+}
+
+#[test]
+fn new_codex_session_gets_codex_defaults_and_nothing_of_claudes() {
+    let f = fx_codex(codex_cfg());
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            codex_model: Some("gpt-6-luna".into()),
+            codex_mode: "read-only".into(),
+            cursor_mode: "plan".into(),
+            ..f.core.settings()
+        })
+        .unwrap();
+    ready(&f);
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.launch_agents, ["codex"]);
+    let p = seen.session_params.as_ref().unwrap();
+    assert_eq!(p["_meta"], json!({}));
+    assert_eq!(p["mcpServers"], json!([]));
+    assert_eq!(
+        seen.set_mode,
+        Some(json!({"sessionId": "sess-1", "modeId": "read-only"}))
+    );
+    assert_eq!(
+        seen.set_configs,
+        [json!({"sessionId": "sess-1", "configId": "model", "value": "gpt-6-luna"})]
+    );
+}
+
+#[test]
+fn an_unusable_model_is_replaced_even_on_resume_but_a_saved_pick_wins() {
+    let tab = |fresh: bool, replace: Option<&str>| Tab {
+        config: AcpConfigOption::parse_all(&json!(codex_cfg().config)).unwrap(),
+        fresh_defaults: fresh,
+        replace_model: replace.map(String::from),
+        ..Tab::default()
+    };
+    let next = |saved: Option<&str>, mut t: Tab| {
+        AcpRuntime::next_own_model(saved.map(String::from), &mut t).map(|(_, m)| m)
+    };
+    let luna = Some("gpt-6-luna".to_string());
+    assert_eq!(next(None, tab(true, Some("gpt-6-luna"))), luna);
+    assert_eq!(next(None, tab(false, Some("gpt-6-luna"))), luna, "resumed");
+    assert_eq!(next(Some("gpt-5.5"), tab(true, Some("gpt-6-luna"))), luna);
+    assert_eq!(next(Some("gpt-6-luna"), tab(true, Some("other"))), luna);
+    assert_eq!(next(Some("gpt-6-luna"), tab(false, None)), None);
+    assert_eq!(next(None, tab(true, None)), None);
+}
+
+#[test]
+fn a_codex_tabs_effort_pick_is_not_saved_as_claudes() {
+    let f = fx_codex(codex_cfg());
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            use_default_settings: false,
+            ..f.core.settings()
+        })
+        .unwrap();
+    ready(&f);
+    wait_for("idle", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.set_config(&f.id, "reasoning_effort", "high", true)
+        .unwrap();
+    wait_for("picked", || {
+        lock(&f.core.store).agent(&AgentId(f.id.clone())).is_some()
+            && f.rt
+                .tabs()
+                .get(&f.id)
+                .is_some_and(|t| t.picks.is_empty() && t.start_picks.is_some())
+    });
+    assert_eq!(f.core.settings().claude_effort, None);
+}
+
 #[test]
 fn claude_tab_ignores_cursor_defaults() {
     let f = fx(Script {
@@ -10529,4 +10985,284 @@ fn a_teammate_and_a_reviewer_are_refused_suggest_rule() {
     lock(&tools.reviewers).push(f.id.clone());
     assert_eq!(call(&f.id), "unsupported");
     assert!(about.dto().suggestions.is_empty());
+}
+
+#[test]
+fn a_lead_lists_sims_only_while_agents_may_use_them() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    assert_eq!(features(&f, &f.id).as_deref(), Some(""), "no probe");
+    let xcode = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let has = xcode.clone();
+    let probe = move || has.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(f.core.sim_probe.set(Box::new(probe)).is_ok());
+    assert_eq!(features(&f, &f.id).as_deref(), Some(""), "no Xcode");
+    xcode.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(features(&f, &f.id).as_deref(), Some("sims"));
+    let tools = ticket_tools_for(&f, &[]);
+    lock(&tools.planners).push(f.id.clone());
+    assert_eq!(features(&f, &f.id).as_deref(), Some("plan"));
+    lock(&tools.planners).clear();
+    assert_eq!(features(&f, &f.id).as_deref(), Some("board,sims"));
+    let off = hmux_core::settings::Settings {
+        agent_simulators: false,
+        ..f.core.settings()
+    };
+    f.core.update_settings(off).unwrap();
+    assert_eq!(features(&f, &f.id).as_deref(), Some("board"));
+}
+
+#[test]
+fn claude_leads_and_ticket_agents_may_use_simulators() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    assert!(f.rt.may_use_simulators(&f.id), "no ticket engine yet");
+    let tools = ticket_tools_for(&f, &[&f.id]);
+    assert!(f.rt.may_use_simulators(&f.id), "a ticket's agent");
+    let tm = spawn_tm(&f, "alpha");
+    assert!(!f.rt.may_use_simulators(&tm.id), "a teammate");
+    let sub = f.rt.spawn_subagent(&f.id, None, "go", None).unwrap();
+    assert!(!f.rt.may_use_simulators(&sub.id), "a subagent");
+    lock(&tools.planners).push(f.id.clone());
+    assert!(!f.rt.may_use_simulators(&f.id), "a planner");
+    lock(&tools.planners).clear();
+    lock(&tools.reviewers).push(f.id.clone());
+    assert!(!f.rt.may_use_simulators(&f.id), "a reviewer");
+    assert!(!f.rt.may_use_simulators("anope"));
+    let c = fx_codex(Script::default());
+    assert!(!c.rt.may_use_simulators(&c.id), "a Codex chat");
+}
+
+// ---- open cards from afar, and the one list of questions ----
+
+use crate::api::questions::{answer as answer_open, list as list_open, Ask, Reply};
+use crate::tickets::{db::Db, engine::TicketEngine, fake_host::FakeHost, CreatedBy, NewTicket};
+
+fn one_card(f: &Fx) -> OpenCard {
+    wait_for("a card", || f.rt.open_cards().len() == 1);
+    f.rt.open_cards().remove(0)
+}
+
+#[test]
+fn open_cards_lists_a_question_and_a_permission() {
+    let f = fx(Script {
+        question: Some(colour_q()),
+        sub_permission: true,
+        ..Script::default()
+    });
+    assert_eq!(f.rt.open_cards(), vec![]);
+    f.rt.prompt(&f.id, "ask me").unwrap();
+    let c = one_card(&f);
+    assert_eq!((c.agent_id, c.card), (f.id.clone(), f.rt.state(&f.id)));
+    assert!(f
+        .rt
+        .answer_card(
+            &f.id,
+            &c.card_id,
+            CardReply::Fields(json!({"question_0": "Blue"}))
+        )
+        .unwrap());
+    wait_for("answered", || {
+        texts(&f).last().map(String::as_str) == Some("answered")
+    });
+
+    let g = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
+    g.rt.prompt(&g.id, "write").unwrap();
+    let c = one_card(&g);
+    assert!(matches!(c.card, AcpTabState::Permission { .. }));
+    assert!(g
+        .rt
+        .answer_card(&g.id, &c.card_id, CardReply::Option("reject".into()))
+        .unwrap());
+    wait_for("sent", || {
+        lock(&g.fake.seen).permission_answers
+            == [json!({"outcome": {"outcome": "selected", "optionId": "reject"}})]
+    });
+}
+
+#[test]
+fn a_card_id_is_not_reused() {
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
+    let allow = || CardReply::Option("allow-once".into());
+    f.rt.prompt(&f.id, "one").unwrap();
+    let first = one_card(&f);
+    assert!(f.rt.answer_card(&f.id, &first.card_id, allow()).unwrap());
+    wait_for("done", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert!(!f.rt.answer_card(&f.id, &first.card_id, allow()).unwrap());
+
+    // The fake adapter asks with the same request id again.
+    f.rt.prompt(&f.id, "two").unwrap();
+    let second = one_card(&f);
+    assert_eq!(first.card, second.card);
+    assert_ne!(first.card_id, second.card_id);
+    assert!(!f.rt.answer_card(&f.id, &first.card_id, allow()).unwrap());
+    assert_eq!(f.rt.open_cards(), vec![second.clone()]);
+    assert_eq!(lock(&f.fake.seen).permission_answers.len(), 1);
+    assert!(f.rt.answer_card(&f.id, &second.card_id, allow()).unwrap());
+}
+
+#[test]
+fn the_second_card_shows_once_the_first_is_answered() {
+    let f = fx(Script {
+        two_permissions: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "go").unwrap();
+    let first = one_card(&f);
+    f.rt.answer_card(
+        &f.id,
+        &first.card_id,
+        CardReply::Option("allow-once".into()),
+    )
+    .unwrap();
+    wait_for("the next card", || {
+        f.rt.open_cards()
+            .first()
+            .is_some_and(|c| c.card_id != first.card_id)
+    });
+    let AcpTabState::Permission { request_id, .. } = one_card(&f).card else {
+        panic!()
+    };
+    assert_eq!(request_id, "901");
+}
+
+#[test]
+fn a_reply_of_the_wrong_kind_is_an_error() {
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "write").unwrap();
+    one_card(&f);
+    let key = list_open(&f.core, None, Some(&f.rt)).unwrap()[0]
+        .key
+        .clone();
+    let send = |key: &str, r: Reply| answer_open(None, Some(&f.rt), key, r);
+    for r in [
+        Reply::Approve,
+        Reply::Skip,
+        Reply::Text { text: "x".into() },
+        Reply::Option {
+            option_id: "nope".into(),
+        },
+    ] {
+        assert!(send(&key, r.clone()).is_err(), "{r:?}");
+    }
+    assert!(send("nonsense", Reply::Skip).is_err());
+    assert_eq!(f.rt.open_cards().len(), 1, "still open");
+    let allow = || Reply::Option {
+        option_id: "allow-once".into(),
+    };
+    assert_eq!(send(&key, allow()), Ok(true));
+    assert_eq!(send(&key, allow()), Ok(false), "answering twice");
+}
+
+#[test]
+fn a_subagents_question_names_its_lead() {
+    let f = fx(Script {
+        sub_permission: true,
+        ..Script::default()
+    });
+    spawn(&f, "tests", "go");
+    one_card(&f);
+    let q = list_open(&f.core, None, Some(&f.rt)).unwrap().remove(0);
+    let lead = lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .name
+        .clone();
+    assert_eq!(q.from, format!("tests · {lead}"));
+    assert_eq!(q.workspace_name, "p");
+}
+
+#[test]
+fn open_questions_puts_the_longest_waiting_first() {
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
+    // A board on a second workspace, with one ticket at work.
+    let repo = tempfile::tempdir().unwrap();
+    let wt = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "t"],
+        &["config", "user.email", "t@t"],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        let st = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    }
+    let dir = repo.path().canonicalize().unwrap();
+    let ws = lock(&f.core.store).add_workspace("board", &dir).unwrap().0;
+    let host = Arc::new(FakeHost::new(Some(dir), wt.path().to_path_buf()));
+    let eng = TicketEngine::new(Db::open_in_memory().unwrap(), host);
+    eng.create(&ws.0, ticket_named("Add widget")).unwrap();
+    eng.idle();
+
+    f.rt.prompt(&f.id, "write").unwrap();
+    let card = one_card(&f);
+    // The fake board's clock is its own: only the order by time is checked.
+    let ask = {
+        let eng = eng.clone();
+        std::thread::spawn(move || {
+            crate::acp_runtime::TicketTools::call(
+                &eng,
+                "agent-1",
+                "ticket_ask",
+                &json!({"question": "which?"}),
+            )
+        })
+    };
+    let all = || list_open(&f.core, Some(&eng), Some(&f.rt)).unwrap();
+    wait_for("both", || all().len() == 2);
+    let l = all();
+    assert!(l[0].asked_ms <= l[1].asked_ms);
+    let t = l.iter().find(|q| q.from == "T-1").unwrap();
+    assert_eq!(t.workspace_name, "board");
+    assert!(
+        matches!(&t.ask, Ask::Ticket { question, approval: false, .. } if question == "which?")
+    );
+    let c = l.iter().find(|q| q.from != "T-1").unwrap();
+    assert_eq!(
+        (c.asked_ms, c.workspace_name.as_str()),
+        (card.opened_ms, "p")
+    );
+
+    let wire = serde_json::to_value(t).unwrap();
+    assert_eq!(wire["kind"], "ticket");
+    assert_eq!(wire["workspaceId"], ws.0);
+    let text = |s: &str| Reply::Text { text: s.into() };
+    let send = |r: Reply| answer_open(Some(&eng), Some(&f.rt), &t.key, r);
+    assert!(send(Reply::Skip).is_err());
+    assert_eq!(send(text("this")), Ok(true));
+    assert_eq!(send(text("again")), Ok(false));
+    assert_eq!(ask.join().unwrap().unwrap(), "this");
+    assert_eq!(all().len(), 1);
+}
+
+fn ticket_named(title: &str) -> NewTicket {
+    NewTicket {
+        title: title.into(),
+        description: "d".into(),
+        acceptance: "a".into(),
+        created_by: CreatedBy::User,
+        proposed: false,
+        screenshots: vec![],
+        starts_after: None,
+        kind: Default::default(),
+        parent_id: None,
+    }
 }

@@ -30,20 +30,20 @@ async function setup() {
 }
 
 describe('AgentKindListComponent', () => {
-  it('renders the four kinds with captions', async () => {
+  it('renders the five kinds with captions', async () => {
     const { rows } = await setup();
-    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude', 'Claude Code', 'Cursor', 'Terminal']);
-    expect(rows().map((r) => r.querySelector('.sub')!.textContent)).toEqual(['Chat view', 'In a terminal', 'Agent CLI', 'Plain shell']);
+    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude', 'Claude Code', 'Codex', 'Grok Build', 'Terminal']);
+    expect(rows().map((r) => r.querySelector('.sub')!.textContent)).toEqual(['Chat view', 'In a terminal', 'Agent CLI', 'Agent CLI', 'Plain shell']);
   });
 
   it('has Claude active by default', async () => {
     const { rows } = await setup();
-    expect(rows().map((r) => r.classList.contains('active'))).toEqual([true, false, false, false]);
+    expect(rows().map((r) => r.classList.contains('active'))).toEqual([true, false, false, false, false]);
   });
 
   it('click on Terminal emits shell', async () => {
     const { rows, settle, host } = await setup();
-    rows()[3].click();
+    rows()[4].click();
     await settle();
     expect(host.picked).toEqual(['shell']);
   });
@@ -58,7 +58,7 @@ describe('AgentKindListComponent', () => {
   it('ArrowUp from the first row wraps to Terminal', async () => {
     const { key, rows, host } = await setup();
     await key('ArrowUp');
-    expect(rows()[3].classList).toContain('active');
+    expect(rows()[4].classList).toContain('active');
     await key('Enter');
     expect(host.picked).toEqual(['shell']);
   });

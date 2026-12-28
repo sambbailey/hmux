@@ -35,6 +35,8 @@
         <ng-container *ngTemplateOutlet="stripTpl" />
       } @else if (selectedAgent(); as sa) {
         <span class="side-title" data-tauri-drag-region><hmx-agent-icon [agent]="sa" [connecting]="false" /><span class="side-title-name">{{ sa.name }}</span></span>
+      } @else if (selectedSim(); as ss) {
+        <span class="side-title" data-tauri-drag-region><hmx-sim-icon [tablet]="simTablet(ss)" /><span class="side-title-name">{{ ss.name }}</span></span>
       }
       <div class="spacer" data-tauri-drag-region></div>
       @if (serverPhase() === 'reconnecting') {
@@ -61,8 +63,9 @@
           <hmx-git-pill [workspaceId]="gw.id" [refresh]="gitTick()" [active]="gitOpen() && !settingsOpen()" (open)="openGit($event)" (repo)="gitRepo.set($event)" />
         }
       }
+      <hmx-machine-meter />
       @if (settings().usageMeter) {
-        <hmx-usage-meter [usage]="usage()" [status]="usageStatus()" (history)="openUsageHistory()" />
+        <hmx-usage-meter [usage]="usage()" [limits]="accountLimits()" [agent]="meterAgent()" [status]="usageStatus()" (history)="openUsageHistory()" />
       }
       <button
         type="button"
@@ -220,6 +223,8 @@
             [focusedId]="cellIdOf(selectedId())!"
             [shownChild]="shownChild()"
             [agents]="workspace()!.agents"
+            [sims]="simTabs()"
+            [covered]="simCovered()"
             [paneKey]="paneKeyFn"
             [leadName]="leadNameFn"
             [hasTeammates]="hasTeammatesFn"
@@ -258,6 +263,8 @@
         >
           <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
         </hmx-agent-cell>
+      } @else if (selectedSim(); as s) {
+        <hmx-sim-pane #simPane [attr.data-cell]="s.id" [tab]="s" [focused]="true" [covered]="simCovered()" />
       } @else {
         <div class="status-line">
           <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
@@ -594,17 +601,37 @@
               }
             </div>
           </ng-template>
+          <ng-template #simTpl let-s>
+            @let state = simState(s);
+            <div class="grp">
+              <div class="tab sim-tab" role="presentation" [attr.data-tab]="s.id" [class.off]="state === 'off'"
+                [class.dragging]="drag.state()?.agentId === s.id"
+                [class.drop-over]="drag.state() && dropTabId() === s.id"
+                [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && s.id === selectedId()"
+                [attr.title]="onRail() ? null : simTitle(s)"
+                (pointerdown)="hovered.set(null); onTabDown($event, s)" (pointerover)="hoverTab($event, s.id)" (pointerleave)="hovered.set(null)"
+                (focusin)="focusTab($event, s.id)" (focusout)="hovered.set(null)"
+                (click)="pickAgent(s.id)" (contextmenu)="openSimMenu($event, s)">
+                <hmx-sim-icon [tablet]="simTablet(s)" />
+                <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="s.id === selectedId()"><span class="name">{{ s.name }}</span></button>
+                @if (state === 'off') { <span class="meta elapsed mono">off</span> }
+                <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close ' + s.name" title="Close tab (the simulator keeps running)" (click)="$event.stopPropagation(); closeSim(s)">
+                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+            </div>
+          </ng-template>
           <ng-template #itemsTpl let-items>
             @for (item of items; track item.key) {
               @if (item.grouped) {
                 <div class="cluster" role="group" [attr.data-group]="item.key" [attr.aria-label]="'Split group of ' + item.members.length" [attr.title]="onRail() ? null : 'Split: ' + item.members.length + ' tabs side by side'">
                   <hmx-group-glyph class="cluster-glyph" [tree]="item.tree!" [focused]="activeGroup()?.id === item.key ? cellIdOf(selectedId()) : null" />
                   @for (m of item.members; track m.a.id) {
-                    <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: m.a, i: m.i }" />
+                    <ng-container *ngTemplateOutlet="isSim(m.a) ? simTpl : tabTpl; context: { $implicit: m.a, i: m.i }" />
                   }
                 </div>
               } @else {
-                <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: item.members[0].a, i: item.members[0].i }" />
+                <ng-container *ngTemplateOutlet="isSim(item.members[0].a) ? simTpl : tabTpl; context: { $implicit: item.members[0].a, i: item.members[0].i }" />
               }
             }
           </ng-template>
@@ -625,12 +652,12 @@
           @if (sideTabs()) {
             @let groups = sideGroups(w.agents);
             @if (!sideRail()) {
-              <div class="side-head"><span>Agents</span><hmx-new-agent-menu floating (pick)="newAgent($event)" /></div>
+              <div class="side-head"><span>Agents</span><hmx-new-agent-menu floating [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" /></div>
             }
             <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.agents }" />
             <ng-container *ngTemplateOutlet="ticketTabsTpl" />
             @if (sideRail()) {
-              <hmx-new-agent-menu floating (pick)="newAgent($event)" />
+              <hmx-new-agent-menu floating [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" />
             }
             @if (groups.terminals.length) {
               <div class="side-terms" role="group" aria-label="Terminals">
@@ -671,16 +698,16 @@
             [attr.aria-expanded]="tabListOpen()"
             (click)="tabListOpen.set(!tabListOpen()); moreOpen.set(false)"
           >
-            {{ top(w.agents).length }}
+            {{ shownTabs(w.agents).length }}
             <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 3l2.5 2.5L6.5 3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
           </button>
           @if (tabListOpen()) {
             <div class="hmx-pop tb-menu tlist" role="menu" aria-label="All tabs">
               @for (a of shownTabs(w.agents); track a.id; let i = $index) {
-                <button type="button" role="menuitem" class="tb-mi" [class.on]="a.id === selectedId()" (click)="tabListOpen.set(false); pickLead(a)">
-                  <hmx-agent-icon [agent]="a" [connecting]="false" />
+                <button type="button" role="menuitem" class="tb-mi" [class.on]="a.id === selectedId()" (click)="tabListOpen.set(false); isSim(a) ? pickAgent(a.id) : pickLead(a)">
+                  @if (isSim(a)) { <hmx-sim-icon [tablet]="simTablet(a)" /> } @else { <hmx-agent-icon [agent]="a" [connecting]="false" /> }
                   <span class="tb-mn">{{ a.name }}</span>
-                  @if (a.status === 'needs_you') { <span class="tb-dot" aria-label="needs you"></span> }
+                  @if (!isSim(a) && a.status === 'needs_you') { <span class="tb-dot" aria-label="needs you"></span> }
                   @if (i < 9) { <span class="tb-kh mono">⌘{{ i + 1 }}</span> }
                 </button>
               }
@@ -689,7 +716,7 @@
         </div>
       }
       @if (!sideTabs()) {
-        <hmx-new-agent-menu (pick)="newAgent($event)" />
+        <hmx-new-agent-menu [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" />
       }
   }
 </ng-template>

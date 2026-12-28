@@ -62,6 +62,19 @@ mod tests {
     /// neither the UI's nor commands of the app.
     const SERVER_ONLY: &[&str] = &["stop_all", "reopened"];
 
+    /// The UI asks each connected server itself (phone-alerts.service.ts); not commands
+    /// of the app.
+    const EACH_SERVER: &[&str] = &[
+        "phone_alerts",
+        "phone_alerts_sync",
+        "phone_test",
+        "owner_here",
+        "owner_left",
+    ];
+
+    /// The iPhone app's: it talks to the server without this app.
+    const PHONE_ONLY: &[&str] = &["open_questions", "answer_open_question", "phone_register"];
+
     fn command_names(src: &str) -> Vec<String> {
         let mut out = Vec::new();
         let mut lines = src.lines().peekable();
@@ -114,7 +127,12 @@ mod tests {
         }
         let orphans: Vec<_> = METHODS
             .iter()
-            .filter(|m| !APP_USED.contains(m) && !SERVER_ONLY.contains(m))
+            .filter(|m| {
+                !APP_USED.contains(m)
+                    && !SERVER_ONLY.contains(m)
+                    && !PHONE_ONLY.contains(m)
+                    && !EACH_SERVER.contains(m)
+            })
             .filter(|m| !names.iter().any(|n| n == *m))
             .collect();
         assert!(
@@ -135,10 +153,19 @@ mod tests {
     }
 
     #[test]
+    fn each_server_method_is_called_by_the_phone_alerts() {
+        let ui = include_str!("../../ui/src/app/phone-alerts.service.ts");
+        for m in EACH_SERVER {
+            assert!(METHODS.contains(m), "{m} is not a method");
+            assert!(ui.contains(&format!("'{m}'")), "nothing calls {m}");
+        }
+    }
+
+    #[test]
     fn the_server_only_methods_are_not_the_uis() {
         let ui = include_str!("../../ui/src/app/api.service.ts");
         let lists = include_str!("../../ui/src/app/transport-server.ts");
-        for m in SERVER_ONLY {
+        for m in SERVER_ONLY.iter().chain(PHONE_ONLY) {
             assert!(METHODS.contains(m), "{m} is not a method");
             assert!(!ui.contains(&format!("'{m}'")), "the UI calls {m}");
             assert!(!ts_set(lists, "APP_METHODS").contains(m), "{m} is listed");

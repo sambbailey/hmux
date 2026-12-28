@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, ElementRef, afterRenderEffect, computed, inject, input, output, viewChild } from '@angular/core';
 import { HmuxApi, TicketDto } from '../api.service';
 import { clickedLink, renderMarkdown } from '../markdown';
+import { MarkdownDirective } from '../markdown.directive';
 import { growTextarea } from './grow';
 import { PlanStepsComponent } from './plan-steps.component';
 import { ScreenshotStripComponent } from './screenshot-strip.component';
@@ -14,7 +15,7 @@ import type { TicketField, TicketWords } from './ticket-editor.service';
 @Component({
   selector: 'hmx-ticket-fields',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [PlanStepsComponent, ScreenshotStripComponent],
+  imports: [MarkdownDirective, PlanStepsComponent, ScreenshotStripComponent],
   template: `
     <textarea data-app-shortcuts #title class="ttl" rows="1" aria-label="Title" spellcheck="false" [placeholder]="naming() ? 'Naming…' : 'What needs to happen?'" [value]="naming() ? '' : text().title"
       (input)="onTitle($any($event.target))" (keydown.enter)="titleEnter($any($event))" (keydown.shift.enter)="titleEnter($any($event))" (focus)="focused.emit('title')" (blur)="focused.emit(null)" (paste)="strip()?.paste($event)"></textarea>
@@ -32,7 +33,7 @@ import type { TicketField, TicketWords } from './ticket-editor.service';
       @if (t.design || t.mockPath) {
         <section class="in">
           <h2>Design</h2>
-          @if (t.design) { <div class="md" [innerHTML]="designHtml()" (click)="onLink($event)"></div> }
+          @if (t.design) { <div class="md" [hmxMarkdown]="designHtml()" (click)="onLink($event)"></div> }
           @if (t.mockPath) { <button type="button" class="link" (click)="openMock.emit()">Open mock</button> }
         </section>
       }

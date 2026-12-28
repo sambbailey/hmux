@@ -5,7 +5,8 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { FileDropEvent } from './drop';
 import type { ResolvedTheme, ThemeId } from './theme';
 import { ask, open } from '@tauri-apps/plugin-dialog';
-import { Attached, PtyHandle, Transport } from './transport';
+import { Attached, PtyHandle, Transport, SimHandle } from './transport';
+import { SimMsg } from './sim/sim-wire';
 import { TauriTransport } from './transport-tauri';
 
 /**
@@ -13,8 +14,8 @@ import { TauriTransport } from './transport-tauri';
  * (Terminal); `acp` is hmux's own "Claude" tab (chat view, no terminal).
  */
 export type AgentKind = 'claude' | 'shell' | 'acp';
-/** What the + menu can create: `cursor` is an `acp` tab running cursor-agent. */
-export type NewAgentKind = AgentKind | 'cursor';
+/** What the + menu can create: `codex` and `grok` are `acp` tabs running that agent. */
+export type NewAgentKind = AgentKind | 'codex' | 'grok';
 
 /** A saved project command (`.hmux/commands.json`, Zed's `.zed/tasks.json` or VS Code's `.vscode/tasks.json`). */
 export interface ProjectCommandDto {
@@ -70,7 +71,7 @@ export interface AgentDto {
   /** Background subagents of this agent (running first); absent when none. */
   subagents?: SubagentDto[];
   /** Which ACP agent a chat tab runs; absent for terminal tabs. */
-  acpAgent?: 'claude' | 'cursor';
+  acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok';
   /** The Claude tab this agent is an hmux-owned subagent of. */
   parentId?: string;
   /** The ticket agent's tab this ticket reviewer is attached to (not a subagent). */
@@ -146,6 +147,8 @@ export type AcpTabState =
   | { type: 'not_logged_in' }
   | { type: 'claude_not_installed' }
   | { type: 'cursor_not_installed' }
+  | { type: 'codex_not_installed' }
+  | { type: 'grok_not_installed' }
   | { type: 'crashed'; stderr_tail: string };
 export interface AcpBlocksPage {
   blocks: ChatBlock[];
@@ -319,6 +322,51 @@ export interface GroupDto {
   id: string;
   tree: LayoutNode;
 }
+/** A simulator tab as the store keeps it. */
+export interface SimTab {
+  id: string;
+  udid: string;
+  name: string;
+}
+/** A simulator tab in the strip. */
+export interface SimTabDto extends SimTab {
+  kind: 'simulator';
+}
+/** Anything with a tab of its own in the strip that can be split with another. */
+export type TabDto = AgentDto | SimTabDto;
+export function isSim(t: TabDto): t is SimTabDto {
+  return t.kind === 'simulator';
+}
+/** One installed simulator. */
+export interface SimDeviceDto {
+  udid: string;
+  name: string;
+  /** "iOS 26.5" */
+  os: string;
+  tablet: boolean;
+  state: 'off' | 'starting' | 'on' | 'stopping';
+  /** Whether it answers taps; null until known. */
+  touch: 'works' | 'dead' | null;
+  bootError: string | null;
+}
+export interface SimListDto {
+  available: boolean;
+  /** Why there are none. */
+  reason: string | null;
+  devices: SimDeviceDto[];
+}
+export interface SimRef {
+  udid: string;
+  name: string;
+}
+/** Which simulators a workspace offers, and which opens first. */
+export interface SimChoice {
+  /** Empty: all of them. */
+  allowed: SimRef[];
+  /** Null: the one used last. */
+  first: string | null;
+  lastUsed: string | null;
+}
 export interface WorkspaceDto {
   id: string;
   name: string;
@@ -339,6 +387,9 @@ export interface WorkspaceDto {
   trusted?: boolean;
   /** Kept at the top of the workspace menu. */
   favorite?: boolean;
+  /** Simulator tabs; absent from an older runtime. */
+  sims?: SimTab[];
+  simChoice?: SimChoice;
 }
 export interface FsEntryDto {
   name: string;
@@ -472,6 +523,14 @@ export interface SettingsDto {
   cursorModel?: string | null;
   /** Mode new Cursor tabs start in: `agent`, `plan` or `ask`. */
   cursorMode?: string;
+  /** Model new Codex tabs start on; absent or null = Auto (what Codex's own config says). */
+  codexModel?: string | null;
+  /** Mode new Codex tabs start in: `read-only`, `workspace-write`, `agent` or `agent-full-access`. */
+  codexMode?: string;
+  /** Model new Grok Build tabs start on; absent or null = Auto (what Grok's own config says). */
+  grokModel?: string | null;
+  /** What Grok Build tabs run without asking: `manual`, `auto` or `always-approve`. */
+  grokMode?: string;
   /** The effort last picked in a Claude tab. */
   claudeEffort?: string;
   /** Compact a Claude tab's conversation by itself when its context reaches the threshold. */
@@ -486,6 +545,10 @@ export interface SettingsDto {
   keepAwake?: boolean;
   /** With `keepAwake`: as long as hmux is open, agents working or not. */
   keepAwakeAlways?: boolean;
+  /** Offer iOS simulators and show their tabs; absent = on. */
+  showSimulators?: boolean;
+  /** With `showSimulators`: Claude may open them too; absent = on. */
+  agentSimulators?: boolean;
   /** UI theme; `system` follows macOS between `themeDark` and `themeLight`. */
   theme: ThemeId;
   /** The dark theme System uses (default `dark`). */
@@ -500,8 +563,8 @@ export interface ClaudeModelDto {
   name: string;
   description?: string;
 }
-/** A model `cursor-agent models` offers. */
-export interface CursorModelDto {
+/** A model a new Cursor, Codex or Grok Build tab offers. */
+export interface HarnessModelDto {
   id: string;
   name: string;
 }
@@ -520,6 +583,37 @@ export interface UsageStatusDto {
   nextCheckMs: number | null;
   /** The last check failed; waiting before retrying. */
   backingOff: boolean;
+}
+/** CPU share of the whole machine (null until there are two readings) and memory. */
+export interface MachineLoadDto {
+  cpuPct: number | null;
+  memBytes: number;
+}
+/** A running simulator with all that runs in it. */
+export interface MachineSimDto extends MachineLoadDto {
+  udid: string;
+  name: string;
+}
+/** How busy this machine is (`machine_stats`). Optional: an older server does not send it. */
+export interface MachineStatsDto {
+  cpuPct: number | null;
+  cores: number;
+  memUsedBytes: number;
+  memTotalBytes: number;
+  /** What macOS says about memory; high use alone is normal. */
+  pressure: 'normal' | 'warn' | 'critical';
+  /** The lists are by CPU, busiest first, instead of by memory. */
+  byCpu?: boolean;
+  /** Each with its simulators counted in. */
+  tabs: (MachineLoadDto & { agentId: string; name: string; sims?: MachineSimDto[] })[];
+  /** Simulators no tab is known to run. */
+  sims?: MachineSimDto[];
+  /** What draws the simulators' screens, for all of them. */
+  simRendering?: MachineLoadDto | null;
+  hmux: MachineLoadDto;
+  other: MachineLoadDto;
+  /** The biggest programs in `other`. */
+  top?: (MachineLoadDto & { name: string })[];
 }
 /** A newer hmux ready to install (`update_available`, `update-available`). */
 export interface UpdateDto {
@@ -682,6 +776,20 @@ export interface UsageDto {
   /** Unix ms when it was observed. */
   observedMs: number;
   source: UsageSource;
+}
+/** One limit of a Codex or Grok Build account. */
+export interface LimitWindowDto extends UsageWindowDto {
+  /** How long the window is; null when the agent doesn't say. */
+  minutes: number | null;
+}
+/** What a Codex or Grok Build account has left (`get_agent_limits`, `agent-limits-changed`). */
+export interface AgentLimitsDto {
+  agent: 'codex' | 'grok';
+  plan: string | null;
+  /** Shortest first; never empty. */
+  windows: LimitWindowDto[];
+  /** Unix ms when it was observed. */
+  observedMs: number;
 }
 /** One reading on a week's curve. */
 export interface UsagePointDto {
@@ -1037,6 +1145,44 @@ export class HmuxApi {
   setGroups(workspaceId: string, groups: GroupDto[]): Promise<void> {
     return this.t.call('set_groups', { workspaceId, groups });
   }
+  listSimulators(): Promise<SimListDto> {
+    return this.t.call('list_simulators');
+  }
+  onSimulatorsChanged(cb: (l: SimListDto) => void): Promise<Unlisten> {
+    return this.on<SimListDto>('simulators-changed', cb);
+  }
+  /** Opens the device's tab, or finds it, and starts the device; without `udid`, the workspace's first. `besideId`: the tab it opens at the right of. */
+  openSimulator(workspaceId: string, o: { udid?: string; besideId?: string } = {}): Promise<SimTab> {
+    return this.t.call('open_simulator', { workspaceId, ...o });
+  }
+  switchSimulator(tabId: string, udid: string): Promise<void> {
+    return this.t.call('switch_simulator', { tabId, udid });
+  }
+  /** Closes the tab; the device keeps running. */
+  closeSimulator(tabId: string): Promise<void> {
+    return this.t.call('close_simulator', { tabId });
+  }
+  bootSimulator(udid: string): Promise<void> {
+    return this.t.call('boot_simulator', { udid });
+  }
+  shutdownSimulator(udid: string): Promise<void> {
+    return this.t.call('shutdown_simulator', { udid });
+  }
+  /** Makes a device that ignores taps listen again. */
+  repairSimulator(udid: string): Promise<void> {
+    return this.t.call('repair_simulator', { udid });
+  }
+  /** The picture's path on this Mac. */
+  simulatorScreenshot(udid: string): Promise<string> {
+    return this.t.call('simulator_screenshot', { udid });
+  }
+  /** Its pictures (see `Transport.openSim`). */
+  openSim(udid: string, maxHeight: number, onMsg: (m: SimMsg) => void): SimHandle {
+    return this.t.openSim(udid, maxHeight, onMsg);
+  }
+  setSimulatorChoice(workspaceId: string, choice: SimChoice): Promise<void> {
+    return this.t.call('set_simulator_choice', { workspaceId, choice });
+  }
   /** Stops and kills its agents; files on disk are untouched. */
   removeWorkspace(workspaceId: string): Promise<void> {
     return this.t.call('remove_workspace', { workspaceId });
@@ -1082,8 +1228,8 @@ export class HmuxApi {
     return typeof picked === 'string' ? picked : null;
   }
   createAgent(workspaceId: string, name?: string, kind: NewAgentKind = 'claude'): Promise<AgentDto> {
-    return kind === 'cursor'
-      ? this.t.call<AgentDto>('create_agent', { workspaceId, name, kind: 'acp', acpAgent: 'cursor' })
+    return kind === 'codex' || kind === 'grok'
+      ? this.t.call<AgentDto>('create_agent', { workspaceId, name, kind: 'acp', acpAgent: kind })
       : this.t.call<AgentDto>('create_agent', { workspaceId, name, kind });
   }
   async attachPane(
@@ -1239,20 +1385,22 @@ export class HmuxApi {
     return this.t.call<AcpTabState>('acp_state', { agentId });
   }
   /** Open a Terminal tab running the user's Claude Code, to log in. */
-  acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor'): Promise<AgentDto> {
+  acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok'): Promise<AgentDto> {
     return this.t.call<AgentDto>('acp_login', { workspaceId, acpAgent });
   }
-  /** Whether `cursor-agent` is logged in (rejects when it isn't installed). */
-  cursorAuthStatus(): Promise<boolean> {
-    return this.t.call<boolean>('cursor_auth_status');
+  /** Whether that agent is logged in (rejects when it isn't installed). */
+  harnessAuthStatus(id: 'cursor' | 'codex' | 'grok'): Promise<boolean> {
+    const cmd = { cursor: 'cursor_auth_status', codex: 'codex_auth_status', grok: 'grok_auth_status' }[id];
+    return this.t.call<boolean>(cmd);
   }
   /** The models the user's Claude Code offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
   claudeModels(): Promise<ClaudeModelDto[]> {
     return this.t.call<ClaudeModelDto[]>('claude_models');
   }
-  /** The models `cursor-agent models` offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
-  cursorModels(): Promise<CursorModelDto[]> {
-    return this.t.call<CursorModelDto[]>('cursor_models');
+  /** The models a new tab of that agent offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
+  harnessModels(id: 'cursor' | 'codex' | 'grok'): Promise<HarnessModelDto[]> {
+    const cmd = { cursor: 'cursor_models', codex: 'codex_models', grok: 'grok_models' }[id];
+    return this.t.call<HarnessModelDto[]>(cmd);
   }
   /** Commands Claude Code advertises for this tab (empty until its adapter starts). */
   acpCommands(agentId: string): Promise<AcpCommand[]> {
@@ -1514,6 +1662,17 @@ export class HmuxApi {
   refreshUsage(): Promise<void> {
     return this.t.call<void>('refresh_usage');
   }
+  /** What the Codex and Grok Build accounts have left; an agent without limits is not in it. */
+  getAgentLimits(): Promise<AgentLimitsDto[]> {
+    return this.t.call<AgentLimitsDto[]>('get_agent_limits');
+  }
+  onAgentLimits(cb: (e: AgentLimitsDto[]) => void): Promise<Unlisten> {
+    return this.on<AgentLimitsDto[]>('agent-limits-changed', cb);
+  }
+  /** ↻ Refresh in a Codex or Grok Build tab; rejects like `refreshUsage`. */
+  refreshAgentLimits(agent: AgentLimitsDto['agent']): Promise<void> {
+    return this.t.call<void>('refresh_agent_limits', { agent });
+  }
   /** The usage card opened/closed; open counts as foreground for polling. */
   setUsageCardOpen(open: boolean): Promise<void> {
     return this.t.call<void>('set_usage_card_open', { open });
@@ -1521,6 +1680,10 @@ export class HmuxApi {
   /** Context windows (tokens) terminal Claude tabs reported, by model id: what Auto uses. */
   getContextWindows(): Promise<Record<string, number>> {
     return this.t.call<Record<string, number>>('get_context_windows');
+  }
+  /** This machine's CPU and memory; null where they cannot be read. */
+  machineStats(): Promise<MachineStatsDto | null> {
+    return this.t.call<MachineStatsDto | null>('machine_stats');
   }
   getUsageStatus(): Promise<UsageStatusDto> {
     return this.t.call<UsageStatusDto>('get_usage_status');

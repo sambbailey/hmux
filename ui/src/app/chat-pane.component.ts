@@ -1,3 +1,4 @@
+import { HARNESSES, harnessOf } from './harness';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -19,7 +20,7 @@ import {
 } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { BoardService } from './board/board.service';
-import { claimPaneFocus, releasePaneFocus } from './pane-focus';
+import { claimPaneFocus, isRemount, releasePaneFocus, typingOutsidePanes } from './pane-focus';
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, OpenAskDto, PermissionOption, QuestionContent } from './api.service';
 import { QuestionCardComponent, typedAnswerKey } from './question-card.component';
 import { BoardConfirmCardComponent } from './board/board-confirm-card.component';
@@ -41,6 +42,7 @@ import { SubagentNames } from './subagent-names.service';
 import { VERBS, formatElapsed } from './transcript-status';
 import { buildView, categoryOf } from './transcript-view';
 import { clickedLink, renderMarkdown } from './markdown';
+import { MarkdownDirective } from './markdown.directive';
 import { formatElapsed as clock } from './elapsed';
 import { ClaudeMarkComponent } from './claude-mark.component';
 import { VoicePillComponent } from './voice-pill.component';
@@ -131,11 +133,16 @@ function activity(blocks: ChatBlock[]): string {
  * as the subagent view, a permission card when Claude asks, and a composer.
  * Enter sends, Shift+Enter adds a line, Esc stops a running turn.
  */
+/** The tab's agent can't take a prompt until the user does something. */
+function cannotRun(type: AcpTabState['type']): boolean {
+  return type === 'crashed' || type === 'not_logged_in' || type.endsWith('_not_installed');
+}
+
 @Component({
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '[attr.data-layout]': "dock() ? 'dock' : null", '(window:focus)': 'checkCursorLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [ClaudeMarkComponent, NgTemplateOutlet, VoicePillComponent, TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
+  host: { '[attr.data-layout]': "dock() ? 'dock' : null", '(window:focus)': 'checkHarnessLogin()', '(keydown)': 'onPaneKey($event)' },
+  imports: [ClaudeMarkComponent, MarkdownDirective, NgTemplateOutlet, VoicePillComponent, TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
   template: `
     <ng-template #ask>
       @if (permission(); as p) {
@@ -166,13 +173,13 @@ function activity(blocks: ChatBlock[]): string {
           <div class="loading" role="status">Loading conversation…</div>
         } @else if (loaded()) {
           <div class="welcome">
-            @if (cursor()) {
-              <svg class="logo ic-cursor" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="cursorPath" fill="currentColor"/></svg>
+            @if (harness(); as h) {
+              <svg class="logo harness" [class]="'ic-' + h.id" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="h.icon" fill="currentColor" fill-rule="evenodd"/></svg>
             } @else {
               <svg class="logo claude" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="logo" fill="currentColor"/></svg>
             }
             <h2>{{ who() }}</h2>
-            <p>Ask {{ who() }} to work in this workspace. It asks before it runs a tool or changes a file.</p>
+            <p>{{ harness()?.welcome ?? 'Ask Claude to work in this workspace. It asks before it runs a tool or changes a file.' }}</p>
           </div>
         }
       } @else {
@@ -211,7 +218,7 @@ function activity(blocks: ChatBlock[]): string {
     @if (!readOnly()) {
     <div class="composer" [class.wide]="expanded()">
       @if (dock()) {
-        @if (reply(); as html) { <div class="hmx-reply md" role="region" aria-label="Claude’s latest reply" tabindex="0" [innerHTML]="html" (click)="onLink($event)"></div> }
+        @if (reply(); as html) { <div class="hmx-reply md" role="region" aria-label="Claude’s latest reply" tabindex="0" [hmxMarkdown]="html" (click)="onLink($event)"></div> }
         @if (line(); as l) {
           <div class="hmx-dockline">
             @if (l.text) {
@@ -389,7 +396,7 @@ function activity(blocks: ChatBlock[]): string {
         </div>
       </div>
       @if (!embedded()) {
-      <hmx-chat-footer [style.display]="viewing() ? 'none' : null" [agent]="agent()" [config]="config()" [busy]="busy()" [starting]="state().type === 'starting'" (failed)="actionNote.set($event)" (compact)="compact()" (handoff)="startHandoff()" />
+      <hmx-chat-footer [style.display]="viewing() ? 'none' : null" [agent]="agent()" [config]="config()" [busy]="busy()" [starting]="state().type === 'starting'" (failed)="actionNote.set($event)" [canCompact]="canCompact()" (compact)="compact()" (handoff)="startHandoff()" />
       <div class="foot mono">
         @if (pinned()) {
           <button type="button" class="f-status" title="Back to the chat" (click)="unpin()">{{ footStatus() || 'Back to chat' }}</button>
@@ -422,7 +429,7 @@ function activity(blocks: ChatBlock[]): string {
       padding: 24px; text-align: center; user-select: none; -webkit-user-select: none; animation: fade-in 160ms var(--ease);
     }
     .logo { color: var(--brand-claude); margin-bottom: 4px; }
-    .logo.ic-cursor { color: var(--text-2); }
+    .logo.harness { color: var(--text-2); }
     .welcome h2 { margin: 0; display: inline-flex; align-items: center; gap: 8px; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
     .welcome p { margin: 0; max-width: 340px; color: var(--text-2); text-wrap: pretty; }
     .loading { padding: 14px 0; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
@@ -583,7 +590,6 @@ export class ChatPaneComponent implements OnInit, Findable {
   readonly login = output<void>();
 
   protected readonly logo = BRAND_ICONS.claude.path;
-  protected readonly cursorPath = BRAND_ICONS.cursor.path;
   protected readonly state = signal<AcpTabState>({ type: 'not_started' });
   protected readonly blocks = signal<ChatBlock[]>([]);
   protected readonly loaded = signal(false);
@@ -703,26 +709,29 @@ export class ChatPaneComponent implements OnInit, Findable {
     return d.slice(1, caret);
   });
   protected readonly menuShown = computed(() => this.slashQuery() !== null && !this.slashDismissed() && this.slashSections().length > 0);
-  /** A Cursor tab: no Claude account actions, slash commands or subagent controls. */
-  protected readonly cursor = computed(() => this.agent().acpAgent === 'cursor');
-  protected readonly who = computed(() => (this.cursor() ? 'Cursor' : 'Claude'));
-  protected readonly slashSections = computed(() => (this.cursor() ? [] : lockAccountRows(slashMenu(this.slashQuery() ?? '', this.auth(), this.adapterCommands()), this.acting() !== null)));
+  /** A Cursor, Codex or Grok tab: no Claude account actions, slash commands or subagent controls. */
+  protected readonly harness = computed(() => harnessOf(this.agent()));
+  protected readonly who = computed(() => this.harness()?.label ?? 'Claude');
+  /** Whether `/compact` means something to the tab's agent. */
+  protected readonly canCompact = computed(() => !this.harness() || this.adapterCommands().some((c) => c.name === 'compact'));
+  protected readonly slashSections = computed(() => (this.harness() ? [] : lockAccountRows(slashMenu(this.slashQuery() ?? '', this.auth(), this.adapterCommands()), this.acting() !== null)));
   protected readonly menu = viewChild<CommandMenuComponent>('menu');
   private readonly footer = viewChild(ChatFooterComponent);
   protected readonly notice = computed<{ kind: 'login' | 'install' | 'crashed' | 'action'; title: string; text: string; detail?: string } | null>(() => {
     const s = this.state();
+    const h = this.harness();
     const note = this.actionNote();
     // State notices (log in, install, restart) carry buttons; the action note never replaces them.
     const fallback = note ? { kind: 'action' as const, title: '', text: note } : null;
     switch (s.type) {
       case 'not_logged_in':
-        if (this.cursor()) {
+        if (h) {
           return {
             kind: 'login',
-            title: "Cursor isn't logged in.",
-            text: this.cursorLoggedIn()
+            title: `${h.label} isn't logged in.`,
+            text: this.harnessLoggedIn()
               ? "You're logged in now. Send your message again."
-              : 'Run `cursor-agent login` (the button opens it in a Terminal tab), then send your message again.',
+              : `Run \`${h.login}\` (the button opens it in a Terminal tab), then send your message again.`,
           };
         }
         return {
@@ -731,7 +740,11 @@ export class ChatPaneComponent implements OnInit, Findable {
           text: this.acting() === 'login' ? 'Finish logging in in your browser…' : 'Log in with Claude Code, then send your message again.',
         };
       case 'cursor_not_installed':
-        return { kind: 'install', title: "cursor-agent isn't installed.", text: 'The Cursor tab runs on your own cursor-agent install and login. Install cursor-agent (cursor.com/cli), then send your message again.' };
+        return { kind: 'install', ...HARNESSES.cursor.missing };
+      case 'codex_not_installed':
+        return { kind: 'install', ...HARNESSES.codex.missing };
+      case 'grok_not_installed':
+        return { kind: 'install', ...HARNESSES.grok.missing };
       case 'claude_not_installed':
         return { kind: 'install', title: "Claude Code isn't installed.", text: 'The Claude tab runs on your Claude Code install and login. Install Claude Code, then try again.' };
       case 'crashed':
@@ -834,15 +847,20 @@ export class ChatPaneComponent implements OnInit, Findable {
       const gained = now && !wasActive;
       wasActive = now;
       const id = untracked(() => this.agent().id);
-      if (gained && this.initialised) claimPaneFocus(this.api, id);
+      if (gained && this.initialised) {
+        claimPaneFocus(this.api, id);
+        // Picked by keyboard: another pane of the split still has the caret, and would get what is typed.
+        const cell = document.activeElement?.closest('hmx-agent-cell');
+        if (cell && !cell.contains(this.host)) untracked(() => this.focus());
+      }
       else if (!now) releasePaneFocus(this.api, id);
     });
-    // A Cursor tab that isn't logged in: notice when the login happens elsewhere.
+    // A Cursor, Codex or Grok tab that isn't logged in: notice when the login happens elsewhere.
     effect(() => {
       this.state();
       untracked(() => {
-        this.cursorLoggedIn.set(false);
-        this.checkCursorLogin();
+        this.harnessLoggedIn.set(false);
+        this.checkHarnessLogin();
       });
     });
     afterRenderEffect(() => {
@@ -925,6 +943,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     // Like a terminal pane taking focus: the backend remembers this tab as its
     // workspace's last one (reopened on relaunch) and marks a Done tab viewed.
     // Only when active: an unfocused cell of a split group isn't being viewed.
+    const remount = isRemount(id);
     if (this.active()) claimPaneFocus(this.api, id);
     // Gone (another tab, workspace or view): it is no longer being looked at.
     this.destroyRef.onDestroy(() => releasePaneFocus(this.api, id));
@@ -966,7 +985,7 @@ export class ChatPaneComponent implements OnInit, Findable {
         if (e.state.type !== 'starting') this.resuming.set(false);
         // The prompt never went out (not logged in, crashed while starting): back to the composer.
         const p = this.pending();
-        if (p.length && ['not_logged_in', 'claude_not_installed', 'crashed'].includes(e.state.type)) {
+        if (p.length && cannotRun(e.state.type)) {
           this.pending.set([]);
           if (!this.draft()) p.forEach((m) => this.giveBack(m));
         }
@@ -992,9 +1011,11 @@ export class ChatPaneComponent implements OnInit, Findable {
       });
     this.destroyRef.onDestroy(() => subs.forEach((p) => void p.then((un) => un())));
     setTimeout(() => {
+      // An unfocused cell of a split must not take the keyboard: that would make it the focused one.
       // Docked under a ticket, the caret may be in one of its fields: leave it there.
       const at = document.activeElement;
-      if (!this.dock() || !at || at === document.body) this.field()?.nativeElement.focus({ preventScroll: true });
+      const free = !this.dock() || !at || at === document.body;
+      if (this.active() && free && !(remount && typingOutsidePanes())) this.field()?.nativeElement.focus({ preventScroll: true });
       this.resize();
     });
   }
@@ -1563,7 +1584,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     if (this.handoff() !== 'writing') return;
     if (['running', 'permission', 'question'].includes(type)) {
       this.briefTurnSeen = true;
-    } else if (['crashed', 'not_logged_in', 'claude_not_installed'].includes(type)) {
+    } else if (cannotRun(type)) {
       this.abortHandoff(BRIEF_FAILED);
     } else if (this.briefTurnSeen && type === 'ready') {
       // A queued message goes out the moment the brief turn ends: its text would race the brief.
@@ -1675,14 +1696,15 @@ export class ChatPaneComponent implements OnInit, Findable {
     return o.kind.startsWith('reject');
   }
 
-  /** A Cursor tab's login check says `cursor-agent` is logged in now (after a login elsewhere). */
-  protected readonly cursorLoggedIn = signal(false);
+  /** The login check says this tab's agent is logged in now (after a login elsewhere). */
+  protected readonly harnessLoggedIn = signal(false);
 
-  protected checkCursorLogin(): void {
-    if (!this.cursor() || this.state().type !== 'not_logged_in') return;
+  protected checkHarnessLogin(): void {
+    const h = this.harness();
+    if (!h || this.state().type !== 'not_logged_in') return;
     void this.api
-      .cursorAuthStatus()
-      .then((ok) => this.cursorLoggedIn.set(ok))
+      .harnessAuthStatus(h.id)
+      .then((ok) => this.harnessLoggedIn.set(ok))
       .catch(() => {});
   }
 

@@ -1,4 +1,5 @@
 import { Observable } from 'rxjs';
+import { SimEvent, SimMsg } from './sim/sim-wire';
 
 /** Link state to wherever the commands run. A local app is always `connected`. */
 export type ConnState = 'connected' | 'reconnecting' | 'offline';
@@ -19,6 +20,14 @@ export interface PtyHandle extends Attached {
   close(): Promise<void>;
 }
 
+/** A simulator on screen. Nothing here answers: what goes wrong comes as an error message. */
+export interface SimHandle {
+  /** Lost while there is no link: a tap must not arrive later. */
+  input(e: SimEvent): void;
+  size(maxHeight: number): void;
+  close(): void;
+}
+
 /**
  * How `HmuxApi` reaches a runtime: the desktop app's own (Tauri) or a daemon
  * on a remote (WebSocket). Method names and camelCase args are the same.
@@ -35,6 +44,9 @@ export interface Transport {
     /** False once the caller has gone: an open still held back is then dropped. */
     wanted?: () => boolean,
   ): Promise<PtyHandle>;
+  /** The pictures of this Mac's simulator `udid`, at most `maxHeight` high. After a
+   *  `reconnecting` error they come again by themselves; any other error ends them. */
+  openSim(udid: string, maxHeight: number, onMsg: (m: SimMsg) => void): SimHandle;
   readonly state$: Observable<ConnState>;
   /** Fires after every reconnect: events may have been missed, so refetch. */
   readonly resync$: Observable<void>;

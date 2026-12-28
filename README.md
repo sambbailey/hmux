@@ -15,6 +15,7 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
   - **Claude Code**: runs the `claude` CLI in a tmux session and shows it as a terminal.
   - **Claude**: a chat view driven directly over the [Agent Client Protocol](https://agentclientprotocol.com) through the `claude-agent-acp` adapter, using your existing Claude login. It shows the conversation, tool calls and permission cards, has a `/` command menu and a `⋯` actions menu, and lets hmux own subagents and teammates.
   - **Terminal**: a plain shell in the workspace folder (dev server, tests, logs, ssh).
+- With Xcode installed, an **iOS simulator** opens as a tab too (`+` menu or `⌘K`), beside a terminal or chat: watch it, tap, scroll and type. Settings › Simulators picks the ones each workspace uses.
 - Tabs, history and Claude sessions are restored when you reopen the app.
 
 ![A Claude tab with its summary of the changes it made](docs/screenshots/claude-tab.png)
@@ -68,7 +69,8 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 | --- | --- |
 | `⌘K` | Command palette |
 | `⌘,` | Settings |
-| `⌘T` / `⇧⌘T` / `⌥⌘T` | New Claude Code agent / Terminal / Claude tab |
+| `⌘T` / `⇧⌘T` / `⌥⌘T` | New Claude tab / Terminal / Claude Code agent |
+| `⌥⌘C` / `⌥⌘G` | New Codex / Grok Build tab |
 | `⌘1`–`⌘9` | Switch to tab N in the current workspace |
 | `⌥⌘1`–`⌥⌘9` | Switch to workspace N |
 | `⌘W` | Close the selected tab |
@@ -84,6 +86,8 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 | Hook and CLI binary | `crates/hmux-hook/` | The `hmux-hook` command Claude Code runs on every event, and the `hmux` CLI. It sends events to the app over a Unix socket and spools them if the app is down |
 | UI | `ui/` | Angular front end |
 | ACP adapter | `claude-agent-acp` (bundled) | Runs Claude behind the Agent SDK for Claude tabs |
+| Codex adapter | `codex-acp` (bundled) | Runs your own Codex (0.166 or newer, from the CLI, the ChatGPT app or the Codex app) for Codex tabs |
+| Grok Build | `grok` | Your own Grok Build install, for Grok Build tabs |
 
 Every Claude Code and Terminal tab is a tmux session on hmux's own socket (`tmux -L hmux`), so agents survive the app. hmux installs hooks into `~/.claude/settings.json` so each agent reports its status; the hook finds the app through `HMUX_SOCKET` and relaunches it if it has quit.
 
@@ -102,6 +106,7 @@ The same answer covers Claude settings. Claude tabs load a workspace's own `.cla
 - macOS (Linux is partly supported in the backend but macOS is the target)
 - [tmux](https://github.com/tmux/tmux) (`brew install tmux`)
 - [Claude Code](https://claude.com/claude-code), installed and logged in
+- Optional: Xcode, for simulator tabs (macOS 13.3 or later)
 - To build: Rust (stable), Node.js and npm
 
 ## Build and install

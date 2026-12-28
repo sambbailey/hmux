@@ -4,11 +4,11 @@ use super::*;
 
 impl AcpRuntime {
     /// Start a tab's adapter just to load its stored conversation (after an
-    /// app relaunch), without sending anything to the model. A fresh Cursor tab
+    /// app relaunch), without sending anything to the model. A fresh Cursor or Codex tab
     /// starts too, to report its models. False when there is nothing to start
     /// or the adapter already runs.
     pub fn resume(&self, agent_id: &str) -> bool {
-        // A Cursor tab with no session yet still starts on open, like Zed's thread: its
+        // A Cursor or Codex tab with no session yet still starts on open, like Zed's thread: its
         // model list comes from the adapter, so the picker needs it before a first message.
         // Claude tabs stay lazy: their adapter (and a session on disk) wait for a prompt.
         if self.session_id(agent_id).is_none() && self.is_claude(agent_id) {
@@ -128,6 +128,8 @@ impl AcpRuntime {
                 let state = match e {
                     LaunchError::ClaudeNotInstalled => AcpTabState::ClaudeNotInstalled,
                     LaunchError::CursorNotInstalled => AcpTabState::CursorNotInstalled,
+                    LaunchError::CodexNotInstalled => AcpTabState::CodexNotInstalled,
+                    LaunchError::GrokNotInstalled => AcpTabState::GrokNotInstalled,
                     LaunchError::AdapterMissing(_) => AcpTabState::Crashed {
                         stderr_tail: e.to_string(),
                     },
@@ -135,6 +137,13 @@ impl AcpRuntime {
                 self.set_state(agent_id, tab, state);
             }
         }
+    }
+
+    /// The process of a tab's adapter; `None` while none runs.
+    pub fn host_pid(&self, agent_id: &str) -> Option<u32> {
+        let tabs = self.tabs();
+        let pid = tabs.get(agent_id)?.conn.as_ref()?.host_pid;
+        (pid > 0).then_some(pid)
     }
 
     /// End the adapter (Stop, Restart); the conversation stays until the
@@ -241,7 +250,7 @@ impl AcpRuntime {
                 }
             }
         }
-        // Cursor tabs have their own login: a Claude account change leaves them be.
+        // Cursor and Codex tabs have their own login: a Claude account change leaves them be.
         now.retain(|id| self.is_claude(id));
         for id in now {
             self.reload(&id);

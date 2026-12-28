@@ -12,6 +12,10 @@
 //! (adapter stderr chunk as a JSON string, live only), and finally
 //! `{"exited":<code or -1>}` before closing.
 //!
+//! Lines the disk refuses (it is full) are kept in memory, sent to a new client
+//! with the rest, and written once there is room. Past [`UNWRITTEN_KEEP`] they are
+//! lost, and `{"gap":true}` stands in the log for them.
+//!
 //! Optional `--env-file <path>` (before `--`): NUL-separated `K=V` entries,
 //! read and deleted at start; the adapter then gets exactly that environment.
 //!
@@ -32,6 +36,9 @@ pub const ARG: &str = "acp-host";
 
 const WIRE_VERSION: u64 = 1;
 const STDERR_KEEP: usize = 64 * 1024;
+/// How much of the log is kept in memory while the disk takes no more.
+const UNWRITTEN_KEEP: usize = 16 * 1024 * 1024;
+const GAP: &[u8] = b"{\"gap\":true}\n";
 /// How long a client write may block before the client is dropped.
 const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -50,8 +57,72 @@ struct Client {
     stream: UnixStream,
 }
 
+/// The log file, and what it could not take yet.
+struct Log<W> {
+    file: W,
+    /// What comes next in the file; it may start mid-line, after a write cut short.
+    backlog: Vec<u8>,
+    keep: usize,
+    /// Lines were lost after the backlog: later ones are too, until it is written.
+    gap: bool,
+}
+
+impl<W: Write> Log<W> {
+    fn new(file: W, keep: usize) -> Self {
+        Log {
+            file,
+            backlog: Vec::new(),
+            keep,
+            gap: false,
+        }
+    }
+
+    /// Add one line (with its newline), after everything not written yet.
+    fn append(&mut self, line: &[u8]) {
+        self.write_backlog();
+        if self.gap || (!self.backlog.is_empty() && self.backlog.len() + line.len() > self.keep) {
+            self.gap = true;
+            return;
+        }
+        self.backlog.extend_from_slice(line);
+        self.write_backlog();
+    }
+
+    /// What the log holds beyond the file.
+    fn unwritten(&self) -> Vec<u8> {
+        let mut v = self.backlog.clone();
+        if self.gap {
+            v.extend_from_slice(GAP);
+        }
+        v
+    }
+
+    fn write_backlog(&mut self) {
+        if self.write_out() && self.gap {
+            self.gap = false;
+            self.backlog.extend_from_slice(GAP);
+            self.write_out();
+        }
+    }
+
+    /// Write as much of the backlog as the disk takes; true once none is left.
+    fn write_out(&mut self) -> bool {
+        let mut done = 0;
+        while done < self.backlog.len() {
+            match self.file.write(&self.backlog[done..]) {
+                Ok(0) => break,
+                Ok(n) => done += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        self.backlog.drain(..done);
+        self.backlog.is_empty()
+    }
+}
+
 struct Shared {
-    log: File,
+    log: Log<File>,
     client: Option<Client>,
 }
 
@@ -62,7 +133,7 @@ impl Shared {
         buf.push(prefix);
         buf.extend_from_slice(line);
         buf.push(b'\n');
-        let _ = self.log.write_all(&buf);
+        self.log.append(&buf);
         if forward {
             self.send_client(&buf);
         }
@@ -226,7 +297,10 @@ fn serve_with(dir: &Path, mut cmd: Command, write_timeout: Duration) -> std::io:
     let mine = ident(&sock_path).unwrap_or((0, 0));
     SOCK_DEV.store(mine.0, Ordering::SeqCst);
     SOCK_INO.store(mine.1, Ordering::SeqCst);
-    let shared: SharedRef = Arc::new(Mutex::new(Shared { log, client: None }));
+    let shared: SharedRef = Arc::new(Mutex::new(Shared {
+        log: Log::new(log, UNWRITTEN_KEEP),
+        client: None,
+    }));
 
     let (done_tx, done_rx) = mpsc::channel::<()>();
 
@@ -378,6 +452,7 @@ fn handle_client(
         let sent = w
             .write_all(format!("{{\"hello\":{WIRE_VERSION},\"pid\":{pid}}}\n").as_bytes())
             .and_then(|_| w.write_all(&log))
+            .and_then(|_| w.write_all(&s.log.unwritten()))
             .and_then(|_| w.write_all(b"{\"live\":true}\n"));
         if sent.is_err() {
             return;
@@ -533,6 +608,56 @@ mod tests {
             "<{\"a\":1}\n>{\"a\":1}\n"
         );
         kill_and_join(c.pid, h);
+    }
+
+    /// A disk with `room` bytes left; a write takes what fits, then fails.
+    #[derive(Default)]
+    struct Disk {
+        data: Vec<u8>,
+        room: usize,
+    }
+
+    impl Write for Disk {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            let n = b.len().min(self.room);
+            if n == 0 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            self.data.extend_from_slice(&b[..n]);
+            self.room -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn lines_a_full_disk_refused_are_written_in_order_once_there_is_room() {
+        let mut log = Log::new(Disk::default(), 1000);
+        log.file.room = 6;
+        log.append(b">one\n");
+        log.append(b">two\n"); // cut off after one byte
+        log.append(b"<three\n");
+        assert_eq!(log.file.data, b">one\n>");
+        assert_eq!(log.unwritten(), b"two\n<three\n");
+        log.file.room = 1000;
+        log.append(b">four\n");
+        assert_eq!(log.file.data, b">one\n>two\n<three\n>four\n");
+        assert_eq!(log.unwritten(), b"");
+    }
+
+    #[test]
+    fn lines_beyond_the_kept_ones_leave_one_gap_marker() {
+        let mut log = Log::new(Disk::default(), 10);
+        log.append(b">one\n");
+        log.append(b">too long\n");
+        log.append(b">x\n"); // would fit, but not after a lost line
+        assert_eq!(log.unwritten(), b">one\n{\"gap\":true}\n");
+        log.file.room = 1000;
+        log.append(b">four\n");
+        assert_eq!(log.file.data, b">one\n{\"gap\":true}\n>four\n");
+        assert_eq!(log.unwritten(), b"");
     }
 
     #[test]

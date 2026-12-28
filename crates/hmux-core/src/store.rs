@@ -22,7 +22,7 @@ pub enum AgentKind {
 /// What an [`AgentKind::Acp`] agent runs, and the ACP session to resume.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpAgentInfo {
-    /// Which ACP agent (`"claude"`).
+    /// Which ACP agent (`"claude"`, `"cursor"`, `"codex"` or `"grok"`).
     pub agent: String,
     /// The ACP session id, once one was created; `session/load` resumes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,10 +91,10 @@ pub struct InFlight {
 }
 
 impl AcpAgentInfo {
-    /// A Claude chat tab (the default); Cursor tabs lack subagents, teams,
-    /// background-task tracking and Claude's `_meta` options.
+    /// A Claude chat tab (the default); Cursor, Codex and Grok tabs lack subagents,
+    /// teams, background-task tracking and Claude's `_meta` options.
     pub fn is_claude(&self) -> bool {
-        self.agent != "cursor"
+        !matches!(self.agent.as_str(), "cursor" | "codex" | "grok")
     }
 
     /// Put the in-flight wakes and notes back in front of the owed ones (their prompt
@@ -270,6 +270,55 @@ pub struct Workspace {
     /// Kept at the top of the workspace menu.
     #[serde(default)]
     pub favorite: bool,
+    /// Simulator tabs. Not agents, so that an older hmux still reads the file.
+    #[serde(default)]
+    pub sims: Vec<SimTab>,
+    #[serde(default)]
+    pub sim_choice: SimChoice,
+}
+
+/// A tab that shows an iOS simulator. In splits its id is a leaf like an agent's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimTab {
+    /// `sim-` and an agent-like id.
+    pub id: AgentId,
+    pub udid: String,
+    /// The device's name when last seen, for when it is deleted.
+    pub name: String,
+}
+
+/// Which simulators a workspace uses.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SimChoice {
+    /// The ticked ones. None: any.
+    pub allowed: Vec<SimRef>,
+    /// What a new pane or an agent starts with; one of `allowed`, if any.
+    pub first: Option<String>,
+    pub last_used: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimRef {
+    pub udid: String,
+    pub name: String,
+}
+
+/// The share of the tab a simulator opens beside: a phone is narrow.
+pub const SIM_RATIO: f32 = 0.66;
+
+impl Workspace {
+    /// The tab whose cell in a split shows `id`: a subagent's or reviewer's is
+    /// its lead's. None when `id` is no tab here.
+    fn cell_of(&self, id: &AgentId) -> Option<AgentId> {
+        if self.sims.iter().any(|t| &t.id == id) {
+            return Some(id.clone());
+        }
+        let a = self.agents.iter().find(|a| &a.id == id)?;
+        let of = |i: &AcpAgentInfo| i.parent_id.clone().or_else(|| i.review_of.clone());
+        let lead = a.acp.as_ref().and_then(of).map(AgentId);
+        Some(lead.unwrap_or_else(|| id.clone()))
+    }
 }
 
 fn trusted_before_asking() -> bool {
@@ -351,6 +400,35 @@ impl LayoutNode {
             },
         }
     }
+}
+
+impl LayoutNode {
+    /// The tree with the leaf for `id` replaced by `node`.
+    fn with_leaf(self, id: &AgentId, node: LayoutNode) -> LayoutNode {
+        match self {
+            LayoutNode::Leaf { agent_id } if &agent_id == id => node,
+            LayoutNode::Leaf { .. } => self,
+            LayoutNode::Split { dir, ratio, a, b } => LayoutNode::Split {
+                dir,
+                ratio,
+                a: Box::new(a.with_leaf(id, node.clone())),
+                b: Box::new(b.with_leaf(id, node)),
+            },
+        }
+    }
+}
+
+/// `groups` without the tab `id`: its siblings close up, and a group left with
+/// fewer than [`MIN_GROUP_LEAVES`] dissolves.
+fn groups_without(groups: Vec<Group>, id: &AgentId) -> Vec<Group> {
+    let keep = |g: Group| {
+        if !g.tree.leaves().contains(&id) {
+            return Some(g);
+        }
+        let tree = g.tree.without(id)?;
+        (tree.leaves().len() >= MIN_GROUP_LEAVES).then_some(Group { id: g.id, tree })
+    };
+    groups.into_iter().filter_map(keep).collect()
 }
 
 fn ratio_ok(ratio: f32) -> bool {
@@ -561,6 +639,8 @@ impl Store {
             groups: vec![],
             trusted: false,
             favorite: false,
+            sims: vec![],
+            sim_choice: SimChoice::default(),
         });
         Ok((id, true))
     }
@@ -791,18 +871,19 @@ impl Store {
         Ok(id)
     }
 
-    /// Add an ACP agent (`agent`: `"claude"` or `"cursor"`) named `name`, or
-    /// "Claude" / "Cursor" by default. It has no tmux session.
+    /// Add an ACP agent (`agent`: `"claude"`, `"cursor"` or `"codex"`) named
+    /// `name`, or "Claude" / "Cursor" / "Codex" / "Grok Build" by default. It has no tmux session.
     pub fn add_acp_agent(
         &mut self,
         ws: &WorkspaceId,
         name: Option<&str>,
         agent: &str,
     ) -> anyhow::Result<AgentId> {
-        let default_name = if agent == "cursor" {
-            "Cursor"
-        } else {
-            "Claude"
+        let default_name = match agent {
+            "cursor" => "Cursor",
+            "codex" => "Codex",
+            "grok" => "Grok Build",
+            _ => "Claude",
         };
         let id = self.add_agent(ws, Some(name.unwrap_or(default_name)), AgentKind::Acp)?;
         let a = self.agent_mut(&id).expect("just added");
@@ -1055,27 +1136,116 @@ impl Store {
                     w.last_agent_id = None;
                 }
                 let removed = w.agents.remove(i);
-                // The agent's group loses its leaf (siblings collapse); a group
-                // left with fewer than MIN_GROUP_LEAVES dissolves.
-                w.groups = std::mem::take(&mut w.groups)
-                    .into_iter()
-                    .filter_map(|g| {
-                        if !g.tree.leaves().contains(&id) {
-                            return Some(g);
-                        }
-                        let tree = g.tree.without(id)?;
-                        (tree.leaves().len() >= MIN_GROUP_LEAVES)
-                            .then_some(Group { id: g.id, tree })
-                    })
-                    .collect();
+                w.groups = groups_without(std::mem::take(&mut w.groups), id);
                 return Some(removed);
             }
         }
         None
     }
 
+    /// The tab of simulator `udid` in `ws`. A new one opens in a split at the
+    /// right of `beside`, or alone when that isn't there or its split is full.
+    pub fn open_sim(
+        &mut self,
+        ws: &WorkspaceId,
+        udid: &str,
+        name: &str,
+        beside: Option<&AgentId>,
+    ) -> anyhow::Result<SimTab> {
+        let w = self
+            .workspace_mut(ws)
+            .ok_or_else(|| anyhow!("unknown workspace {ws}"))?;
+        w.sim_choice.last_used = Some(udid.into());
+        if let Some(t) = w.sims.iter_mut().find(|t| t.udid == udid) {
+            t.name = name.into();
+            return Ok(t.clone());
+        }
+        let tab = SimTab {
+            id: AgentId(format!("sim-{}", AgentId::new())),
+            udid: udid.into(),
+            name: name.into(),
+        };
+        w.sims.push(tab.clone());
+        let Some(beside) = beside.and_then(|id| w.cell_of(id)) else {
+            return Ok(tab);
+        };
+        let of = |id: &AgentId| LayoutNode::Leaf {
+            agent_id: id.clone(),
+        };
+        let pair = LayoutNode::Split {
+            dir: SplitDir::Row,
+            ratio: SIM_RATIO,
+            a: Box::new(of(&beside)),
+            b: Box::new(of(&tab.id)),
+        };
+        let holds = |g: &&mut Group| g.tree.leaves().contains(&&beside);
+        match w.groups.iter_mut().find(holds) {
+            Some(g) if g.tree.leaves().len() < MAX_GROUP_LEAVES => {
+                g.tree = g.tree.clone().with_leaf(&beside, pair);
+            }
+            Some(_) => {}
+            None => w.groups.push(Group {
+                id: format!("grp-{}", tab.id),
+                tree: pair,
+            }),
+        }
+        Ok(tab)
+    }
+
+    /// Show another device in simulator tab `tab`.
+    pub fn set_sim_tab(&mut self, tab: &AgentId, udid: &str, name: &str) -> anyhow::Result<()> {
+        let w = self
+            .workspaces
+            .iter_mut()
+            .find(|w| w.sims.iter().any(|t| &t.id == tab))
+            .ok_or_else(|| anyhow!("unknown simulator tab {tab}"))?;
+        if w.sims.iter().any(|t| t.udid == udid && &t.id != tab) {
+            return Err(anyhow!("{name} has a tab of its own here"));
+        }
+        if let Some(t) = w.sims.iter_mut().find(|t| &t.id == tab) {
+            t.udid = udid.into();
+            t.name = name.into();
+        }
+        w.sim_choice.last_used = Some(udid.into());
+        Ok(())
+    }
+
+    /// True when there was such a tab. The device is left as it is.
+    pub fn close_sim(&mut self, tab: &AgentId) -> bool {
+        for w in &mut self.workspaces {
+            if let Some(i) = w.sims.iter().position(|t| &t.id == tab) {
+                w.sims.remove(i);
+                w.groups = groups_without(std::mem::take(&mut w.groups), tab);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn set_sim_choice(&mut self, ws: &WorkspaceId, c: SimChoice) -> anyhow::Result<()> {
+        let w = self
+            .workspace_mut(ws)
+            .ok_or_else(|| anyhow!("unknown workspace {ws}"))?;
+        let ticked = |u: &String| c.allowed.iter().any(|r| &r.udid == u);
+        if !c.allowed.is_empty() && c.first.as_ref().is_some_and(|u| !ticked(u)) {
+            return Err(anyhow!("the simulator that opens first is not ticked"));
+        }
+        w.sim_choice = c;
+        Ok(())
+    }
+
+    /// The simulator that opens first in `ws`, of the `installed` ones.
+    pub fn first_sim(&self, ws: &WorkspaceId, installed: &[String]) -> Option<String> {
+        let c = &self.workspace(ws)?.sim_choice;
+        let ticked = |u: &String| c.allowed.iter().any(|r| &r.udid == u);
+        let may = |u: &&String| installed.contains(u) && (c.allowed.is_empty() || ticked(u));
+        let wanted = [&c.first, &c.last_used].into_iter().flatten();
+        let in_order = c.allowed.iter().map(|r| &r.udid);
+        wanted.chain(in_order).chain(installed).find(may).cloned()
+    }
+
     /// Replace workspace `ws`'s split groups after validating them: 2-4 leaves
-    /// each, every leaf a top-level agent of `ws` (not a subagent), no agent in
+    /// each, every leaf a simulator or top-level agent of `ws` (not a subagent), no tab in
     /// two places, split ratios within [`MIN_SPLIT_RATIO`]..=[`MAX_SPLIT_RATIO`],
     /// unique group ids. On error nothing changes.
     pub fn set_groups(&mut self, ws: &WorkspaceId, groups: Vec<Group>) -> anyhow::Result<()> {
@@ -1109,7 +1279,7 @@ impl Store {
                     w.agents.iter().find(|a| &a.id == id).is_some_and(|a| {
                         a.acp.as_ref().and_then(|i| i.parent_id.as_ref()).is_none()
                     });
-                if !top_level {
+                if !top_level && !w.sims.iter().any(|t| &t.id == id) {
                     return Err(anyhow!(
                         "group {}: agent {id} is not a top-level tab of {ws}",
                         g.id
@@ -1140,6 +1310,7 @@ impl Store {
                 .iter()
                 .filter(|a| a.acp.as_ref().and_then(|i| i.parent_id.as_ref()).is_none())
                 .map(|a| &a.id)
+                .chain(w.sims.iter().map(|t| &t.id))
                 .collect();
             let mut group_ids: HashSet<String> = HashSet::new();
             let mut placed: HashSet<AgentId> = HashSet::new();
@@ -1428,6 +1599,28 @@ mod tests {
         assert!(raw.contains(r#""owner_touched":true"#), "{raw}");
         let back: AcpAgentInfo = serde_json::from_str(&raw).unwrap();
         assert_eq!(back, with);
+    }
+
+    #[test]
+    fn add_acp_agent_codex_is_named_codex_and_is_not_claude() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Store::load(&d.path().join("s.json")).unwrap();
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let a = s.add_acp_agent(&ws, None, "codex").unwrap();
+        let ag = s.agent(&a).unwrap();
+        assert_eq!(ag.name, "Codex");
+        assert!(!ag.acp.as_ref().unwrap().is_claude());
+    }
+
+    #[test]
+    fn add_acp_agent_grok_is_named_grok_build_and_is_not_claude() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Store::load(&d.path().join("s.json")).unwrap();
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let a = s.add_acp_agent(&ws, None, "grok").unwrap();
+        let ag = s.agent(&a).unwrap();
+        assert_eq!(ag.name, "Grok Build");
+        assert!(!ag.acp.as_ref().unwrap().is_claude());
     }
 
     #[test]
@@ -2534,6 +2727,8 @@ mod tests {
             groups: vec![],
             trusted: true,
             favorite: false,
+            sims: vec![],
+            sim_choice: SimChoice::default(),
         });
         s.ensure_home(&real).unwrap();
         assert_eq!(s.workspaces.len(), 1);
@@ -2594,6 +2789,8 @@ mod tests {
                 groups: vec![],
                 trusted: true,
                 favorite: false,
+                sims: vec![],
+                sim_choice: SimChoice::default(),
             });
         }
         s.ensure_home(&home).unwrap();
@@ -2620,6 +2817,8 @@ mod tests {
             groups: vec![],
             trusted: true,
             favorite: false,
+            sims: vec![],
+            sim_choice: SimChoice::default(),
         });
         assert!(
             s.ensure_home(&real).unwrap(),
@@ -2682,6 +2881,176 @@ mod tests {
             [first, rest @ ..] => split(SplitDir::Row, 0.5, leaf(first), chain(rest)),
             [] => panic!("empty chain"),
         }
+    }
+
+    /// The workspace as hmux had it before there were simulators.
+    #[derive(Deserialize)]
+    struct OldWorkspace {
+        id: WorkspaceId,
+        agents: Vec<Agent>,
+        #[serde(default)]
+        groups: Vec<Group>,
+    }
+
+    const SIM_A: &str = "00000000-0000-0000-0000-00000000000A";
+    const SIM_B: &str = "00000000-0000-0000-0000-00000000000B";
+
+    fn sim_ref(udid: &str) -> SimRef {
+        SimRef {
+            udid: udid.into(),
+            name: "iPhone".into(),
+        }
+    }
+
+    #[test]
+    fn a_store_without_simulators_loads_and_one_with_them_opens_in_an_older_hmux() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 2);
+        let mut v = serde_json::to_value(s.workspace(&ws).unwrap()).unwrap();
+        for field in ["sims", "sim_choice"] {
+            v.as_object_mut().unwrap().remove(field);
+        }
+        let w: Workspace = serde_json::from_value(v).unwrap();
+        assert!(w.sims.is_empty() && w.sim_choice == SimChoice::default());
+
+        s.open_sim(&ws, SIM_A, "iPhone", Some(&ids[0])).unwrap();
+        let v = serde_json::to_value(s.workspace(&ws).unwrap()).unwrap();
+        let old: OldWorkspace = serde_json::from_value(v).unwrap();
+        assert_eq!((old.id, old.agents.len(), old.groups.len()), (ws, 2, 1));
+    }
+
+    #[test]
+    fn a_simulator_opens_at_the_right_of_the_tab_beside_it() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 2);
+        let t = s.open_sim(&ws, SIM_A, "iPhone 17", Some(&ids[0])).unwrap();
+        assert!(t.id.0.starts_with("sim-"));
+        assert_eq!((t.udid.as_str(), t.name.as_str()), (SIM_A, "iPhone 17"));
+        let w = s.workspace(&ws).unwrap();
+        assert_eq!(
+            w.groups[0].tree,
+            split(SplitDir::Row, SIM_RATIO, leaf(&ids[0]), leaf(&t.id))
+        );
+        assert_eq!(w.sim_choice.last_used.as_deref(), Some(SIM_A));
+        // Again, from another tab: the same one, left where it is.
+        let again = s.open_sim(&ws, SIM_A, "iPhone 17", Some(&ids[1])).unwrap();
+        assert_eq!(again, t);
+        assert_eq!(s.workspace(&ws).unwrap().sims.len(), 1);
+        // Into the split there is.
+        let b = s.open_sim(&ws, SIM_B, "iPad", Some(&ids[0])).unwrap();
+        let w = s.workspace(&ws).unwrap();
+        assert_eq!(w.groups.len(), 1);
+        assert_eq!(w.groups[0].tree.leaves(), [&ids[0], &b.id, &t.id]);
+    }
+
+    #[test]
+    fn a_simulator_opens_alone_when_there_is_no_room_or_no_tab() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 4);
+        s.set_groups(&ws, vec![group("g", chain(&ids))]).unwrap();
+        s.open_sim(&ws, SIM_A, "x", Some(&ids[0])).unwrap();
+        s.open_sim(&ws, SIM_B, "x", Some(&AgentId("anope".into())))
+            .unwrap();
+        let w = s.workspace(&ws).unwrap();
+        assert_eq!((w.sims.len(), w.groups[0].tree.leaves().len()), (2, 4));
+        assert!(s
+            .open_sim(&WorkspaceId("wnope".into()), SIM_A, "x", None)
+            .is_err());
+    }
+
+    #[test]
+    fn beside_a_subagent_means_beside_its_lead() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 2);
+        s.agent_mut(&ids[1]).unwrap().acp = Some(AcpAgentInfo {
+            parent_id: Some(ids[0].0.clone()),
+            ..Default::default()
+        });
+        let t = s.open_sim(&ws, SIM_A, "x", Some(&ids[1])).unwrap();
+        let w = s.workspace(&ws).unwrap();
+        assert_eq!(w.groups[0].tree.leaves(), [&ids[0], &t.id]);
+    }
+
+    #[test]
+    fn a_split_with_a_simulator_survives_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 1);
+        s.open_sim(&ws, SIM_A, "x", Some(&ids[0])).unwrap();
+        let groups = s.workspace(&ws).unwrap().groups.clone();
+        s.prune_groups();
+        assert_eq!(s.workspace(&ws).unwrap().groups, groups);
+        // And the owner can move it about.
+        s.set_groups(&ws, groups).unwrap();
+        s.set_groups(&ws, vec![]).unwrap();
+    }
+
+    #[test]
+    fn closing_a_simulator_or_its_agent_collapses_the_split() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 2);
+        let t = s.open_sim(&ws, SIM_A, "x", Some(&ids[0])).unwrap();
+        assert!(s.close_sim(&t.id));
+        assert!(!s.close_sim(&t.id));
+        assert!(s.workspace(&ws).unwrap().groups.is_empty());
+        let t = s.open_sim(&ws, SIM_A, "x", Some(&ids[0])).unwrap();
+        s.remove_agent(&ids[0]);
+        let w = s.workspace(&ws).unwrap();
+        assert!(w.groups.is_empty());
+        assert_eq!(w.sims, [t]);
+    }
+
+    #[test]
+    fn the_picker_changes_a_tabs_device() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 1);
+        let t = s.open_sim(&ws, SIM_A, "x", Some(&ids[0])).unwrap();
+        s.set_sim_tab(&t.id, SIM_B, "iPad").unwrap();
+        let w = s.workspace(&ws).unwrap();
+        assert_eq!((w.sims[0].udid.as_str(), &w.sims[0].id), (SIM_B, &t.id));
+        assert_eq!(w.sim_choice.last_used.as_deref(), Some(SIM_B));
+        s.open_sim(&ws, SIM_A, "x", None).unwrap();
+        assert!(s.set_sim_tab(&t.id, SIM_A, "x").is_err(), "it has a tab");
+        assert!(s.set_sim_tab(&ids[0], SIM_A, "x").is_err());
+    }
+
+    #[test]
+    fn which_simulator_opens_first() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, _) = ws_with_agents(&mut s, &d, 0);
+        let installed = ["C".to_string(), SIM_A.into(), SIM_B.into()];
+        let first = |s: &Store| s.first_sim(&ws, &installed);
+        assert_eq!(first(&s).as_deref(), Some("C"), "the first there is");
+        assert_eq!(s.first_sim(&ws, &[]), None);
+        let mut c = SimChoice {
+            last_used: Some(SIM_B.into()),
+            ..Default::default()
+        };
+        s.set_sim_choice(&ws, c.clone()).unwrap();
+        assert_eq!(first(&s).as_deref(), Some(SIM_B), "last used");
+        c.allowed = vec![sim_ref("gone"), sim_ref(SIM_A)];
+        s.set_sim_choice(&ws, c.clone()).unwrap();
+        assert_eq!(first(&s).as_deref(), Some(SIM_A), "ticked and installed");
+        c.allowed.push(sim_ref(SIM_B));
+        c.first = Some(SIM_A.into());
+        s.set_sim_choice(&ws, c.clone()).unwrap();
+        assert_eq!(first(&s).as_deref(), Some(SIM_A), "opens first");
+        c.first = Some("gone".into());
+        s.set_sim_choice(&ws, c.clone()).unwrap();
+        assert_eq!(first(&s).as_deref(), Some(SIM_B), "that one is deleted");
+        c.allowed = vec![sim_ref("gone")];
+        c.first = None;
+        s.set_sim_choice(&ws, c.clone()).unwrap();
+        assert_eq!(first(&s), None, "none of the ticked ones is installed");
+        c.first = Some(SIM_A.into());
+        assert!(s.set_sim_choice(&ws, c).is_err(), "not ticked");
     }
 
     #[test]

@@ -16,6 +16,8 @@ use hmux_daemon::host::{AttentionNotifier, DaemonHost, HubNotifier};
 use hmux_daemon::hub::Hub;
 use hmux_daemon::protocol::{split_pty_frame, Ask, ClientFrame, ServerFrame, PROTOCOL_VERSION};
 use hmux_daemon::server::{serve, ServerHandle};
+use hmux_daemon::sim::SimHub;
+use hmux_runtime::acp_runtime::TicketTools;
 use hmux_runtime::app_state::{AppState, CoreState};
 use hmux_runtime::hooks_runtime::{handle_msg_with, AppSink};
 use hmux_runtime::host::Host;
@@ -260,6 +262,27 @@ fn two_clients_both_receive_events() {
 }
 
 #[test]
+fn output_leaves_without_waiting() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::Subscribe);
+    c.call(1, "get_state", json!({}));
+    let mut took: Vec<Duration> = (0..21)
+        .map(|_| {
+            // At a different point of the server's wait each time.
+            std::thread::sleep(Duration::from_millis(7));
+            let t = Instant::now();
+            f.host.emit("probe", json!({}));
+            while !matches!(c.recv(), ServerFrame::Event { event, .. } if event == "probe") {}
+            t.elapsed()
+        })
+        .collect();
+    took.sort();
+    assert!(took[10] < Duration::from_millis(5), "{took:?}");
+}
+
+#[test]
 fn a_terminal_streams_output_and_takes_input() {
     let f = fx();
     let mut c = Client::connect(f.handle.addr());
@@ -315,6 +338,66 @@ fn a_terminal_streams_output_and_takes_input() {
     assert!(opened, "pty_opened");
     assert!(String::from_utf8_lossy(&seen).contains("hmux-42"));
     c.send(ClientFrame::PtyClose { id: 5 });
+}
+
+/// The next binary frame: stream, kind, payload.
+fn sim_message(c: &mut Client) -> (u32, u8, Vec<u8>) {
+    loop {
+        if let Message::Binary(b) = c.ws.read().unwrap() {
+            let (id, m) = split_pty_frame(&b).unwrap();
+            return (id, m[0], m[1..].to_vec());
+        }
+    }
+}
+
+#[test]
+fn a_simulator_streams_pictures_and_takes_input() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let helper = dir.path().join("helper");
+    // Info, then a full picture for each line it is given.
+    let script = "#!/bin/sh\nprintf '\\000\\000\\000\\003\\001{}'\n\
+                  while read -r l; do echo \"$l\" >> \"$0.log\"; \
+                  printf '\\000\\000\\000\\003\\002ok'; done\necho end >> \"$0.log\"\n";
+    std::fs::write(&helper, script).unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hub = SimHub::new(helper, Arc::new(|_, _| Ok(())), Arc::new(|_| {}));
+    let f = fx_with(|hub| Box::new(HubNotifier::new(hub)), |h| h.with_sims(hub));
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::SimOpen {
+        id: 5,
+        udid: "4CB7547A-2115-4210-B9E6-27E6E3EEE855".into(),
+        max_height: 900,
+    });
+    assert_eq!(sim_message(&mut c), (5, 1, b"{}".to_vec()));
+    c.send(ClientFrame::SimInput {
+        id: 5,
+        event: json!({"t": "home"}),
+    });
+    assert_eq!(sim_message(&mut c), (5, 2, b"ok".to_vec()));
+    // The connection ends: nobody watches any more.
+    drop(c);
+    eventually("the video is off", || {
+        std::fs::read_to_string(dir.path().join("helper.log"))
+            .unwrap()
+            .contains(r#""on":false"#)
+    });
+}
+
+#[test]
+fn a_server_without_simulators_says_so() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::SimOpen {
+        id: 5,
+        udid: "4CB7547A-2115-4210-B9E6-27E6E3EEE855".into(),
+        max_height: 900,
+    });
+    let (id, kind, m) = sim_message(&mut c);
+    assert_eq!((id, kind), (5, 4));
+    assert!(String::from_utf8(m).unwrap().contains("unsupported"));
 }
 
 #[test]
@@ -1235,6 +1318,20 @@ fn a_daemon_without_attention_knows_no_alert_shown() {
     assert!(matches!(r, ServerFrame::Error { code, .. } if code == "not_found"));
 }
 
+fn new_ticket(title: &str) -> NewTicket {
+    NewTicket {
+        title: title.into(),
+        description: String::new(),
+        acceptance: String::new(),
+        created_by: CreatedBy::User,
+        proposed: false,
+        screenshots: vec![],
+        starts_after: None,
+        kind: TicketKind::default(),
+        parent_id: None,
+    }
+}
+
 #[test]
 fn an_agent_and_a_ticket_need_the_owner_only_while_they_say_so() {
     let f = fx();
@@ -1250,19 +1347,8 @@ fn an_agent_and_a_ticket_need_the_owner_only_while_they_say_so() {
     let host = Arc::new(AppTicketHost::new(f.host.clone()));
     let engine = TicketEngine::new(Db::open_in_memory().unwrap(), host);
     f.host.set_engine(engine.clone());
-    let new = NewTicket {
-        title: "Fix".into(),
-        description: String::new(),
-        acceptance: String::new(),
-        created_by: CreatedBy::User,
-        proposed: false,
-        screenshots: vec![],
-        starts_after: None,
-        kind: TicketKind::default(),
-        parent_id: None,
-    };
     let id = engine
-        .with_db(|db| db.create_ticket("w1", new, 1))
+        .with_db(|db| db.create_ticket("w1", new_ticket("Fix"), 1))
         .unwrap()
         .id;
     let about = About::Ticket(TicketRef {
@@ -1276,4 +1362,67 @@ fn an_agent_and_a_ticket_need_the_owner_only_while_they_say_so() {
     };
     engine.with_db(|db| db.transition("w1", id, block)).unwrap();
     assert!(f.host.still_needed(&about));
+}
+
+#[test]
+fn a_ticket_question_is_listed_and_answered_once_over_the_socket() {
+    let f = fx();
+    let agent = running_agent(&f);
+    let ws = f.host.state().store.lock().unwrap().workspaces[0]
+        .id
+        .0
+        .clone();
+    let host = Arc::new(AppTicketHost::new(f.host.clone()));
+    let engine = TicketEngine::new(Db::open_in_memory().unwrap(), host);
+    f.host.set_engine(engine.clone());
+    let id = engine
+        .with_db(|db| db.create_ticket(&ws, new_ticket("Fix"), 1))
+        .unwrap()
+        .id;
+    let run = json!({
+        "id": 0, "ticket_id": id, "project_id": ws, "agent_id": agent,
+        "branch": "b", "worktree_path": "/nowhere", "base_sha": "", "config_json": "{}",
+        "started_ms": 1, "ended_ms": null, "outcome": null, "nudges": 0,
+        "check_failures": 0, "created_count": 0, "reviewed_sha": null,
+    });
+    let run = serde_json::from_value(run).unwrap();
+    engine.with_db(|db| db.insert_run(&run)).unwrap();
+    let start = |t: &mut Ticket| {
+        t.state = TicketState::InProgress;
+        Ok(vec![])
+    };
+    engine.with_db(|db| db.transition(&ws, id, start)).unwrap();
+
+    // The agent's own call, waiting for the owner.
+    let asking = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            engine.call(&agent, "ticket_ask", &json!({"question": "Which port?"}))
+        })
+    };
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    let list = |c: &mut Client| match c.call(1, "open_questions", json!({})) {
+        ServerFrame::Result { ok, .. } => ok,
+        other => panic!("{other:?}"),
+    };
+    let since = Instant::now();
+    let mut open = list(&mut c);
+    while open == json!([]) && since.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+        open = list(&mut c);
+    }
+    assert_eq!(open[0]["kind"], "ticket");
+    assert_eq!(open[0]["question"], "Which port?");
+    assert_eq!(open[0]["workspaceName"], "Scran");
+
+    let args = json!({"key": open[0]["key"], "reply": {"type": "text", "text": "8080"}});
+    let mut answer = |args: &Value| match c.call(2, "answer_open_question", args.clone()) {
+        ServerFrame::Result { ok, .. } => ok,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(answer(&args), json!({"answered": true}));
+    assert_eq!(asking.join().unwrap().unwrap(), "8080");
+    assert_eq!(answer(&args), json!({"answered": false}));
+    assert_eq!(list(&mut c), json!([]));
 }

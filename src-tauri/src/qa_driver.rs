@@ -338,10 +338,12 @@ fn new_agent(state: &AppState, args: &Value, sink: &mut impl EventSink) -> Resul
         "shell" => (AgentKind::Shell, None),
         "acp" => (AgentKind::Acp, Some("claude")),
         "cursor" => (AgentKind::Acp, Some("cursor")),
+        "codex" => (AgentKind::Acp, Some("codex")),
+        "grok" => (AgentKind::Acp, Some("grok")),
         other => {
             return fail(
                 "bad_args",
-                format!("kind must be claude, shell, acp or cursor, not {other}"),
+                format!("kind must be claude, shell, acp, cursor, codex or grok, not {other}"),
             )
         }
     };

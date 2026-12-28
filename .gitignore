@@ -5,6 +5,7 @@ ui/dist/
 .angular/
 src-tauri/binaries/
 src-tauri/gen/
+phone/gen/schemas/
 .DS_Store
 .claude/
 
@@ -14,3 +15,4 @@ src-tauri/gen/
 # impeccable per-session hook cache
 ui/.impeccable/hook.cache.json
 tools/hmux-voice/.build/
+tools/hmux-sim/.build/

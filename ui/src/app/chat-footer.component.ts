@@ -1,3 +1,4 @@
+import { harnessOf } from './harness';
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, ElementRef, inject, input, output, signal, untracked, viewChildren } from '@angular/core';
 import { AcpConfigOption, AgentDto, HmuxApi, SettingsDto } from './api.service';
 import { BUSY_HINT, MODELS } from './model';
@@ -74,7 +75,9 @@ function loadResolved(): Partial<Record<'model' | 'effort', string>> {
           </button>
           @if (menuOpen()) {
             <div class="menu" role="menu">
-              <button type="button" role="menuitem" [disabled]="busy()" (click)="pickCompact()">Compact</button>
+              @if (canCompact()) {
+                <button type="button" role="menuitem" [disabled]="busy()" (click)="pickCompact()">Compact</button>
+              }
               <button type="button" role="menuitem" [disabled]="busy()" (click)="pickHandoff()">New session with handoff</button>
             </div>
           }
@@ -131,7 +134,8 @@ export class ChatFooterComponent {
   readonly handoff = output<void>();
 
   protected readonly menuOpen = signal(false);
-  private readonly isCursor = computed(() => this.agent().acpAgent === 'cursor');
+  /** A Cursor, Codex or Grok tab: nothing of Claude's shows or is remembered. */
+  private readonly harness = computed(() => harnessOf(this.agent()));
   /** The saved defaults, to name what a not-yet-started tab will use. */
   private readonly settings = signal<SettingsDto | null>(null);
   /** The last real model/effort names a started tab reported, to name "Default" before a tab starts. */
@@ -177,8 +181,8 @@ export class ChatFooterComponent {
       // Started: the adapter's own config now names what the tab runs with.
       if (cfg.length) startPicks.delete(untracked(this.agent).id);
       const next = { ...untracked(this.resolved) };
-      // Claude's "last model" memory: a Cursor tab's models must not overwrite it.
-      if (this.isCursor()) return;
+      // Claude's "last model" memory: a Cursor, Codex or Grok tab's models must not overwrite it.
+      if (this.harness()) return;
       for (const [category, key] of [['model', 'model'], ['thought_level', 'effort']] as const) {
         const o = cfg.find((x) => x.category === category);
         const name = o?.options.find((c) => c.value === o.current)?.name;
@@ -199,8 +203,8 @@ export class ChatFooterComponent {
     const atStart = this.atStart();
     const mk = (category: PickerCategory, label: string, key: 'model' | 'effort' | 'mode', beforeStart = true) => {
       const opt = cfg.find((o) => o.category === category);
-      // A Cursor tab has no Claude defaults to show before its adapter reports its own options.
-      if (this.isCursor() && !cfg.length) return null;
+      // A Cursor, Codex or Grok tab has no Claude defaults to show before its adapter reports its own options.
+      if (this.harness() && !cfg.length) return null;
       if (cfg.length ? !opt : !beforeStart) return null;
       const pick = opt ? picks[opt.id] : undefined;
       const notStarted = cfg.length === 0;
@@ -270,11 +274,13 @@ export class ChatFooterComponent {
       this.failed.emit(`Couldn't change that: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
+  /** Whether the tab's agent knows `/compact`. */
+  readonly canCompact = input(true);
   /** Whole percent, or null until the first usage is reported. */
   protected readonly pct = computed(() => {
     const a = this.agent();
     const p = a.contextPct;
-    return a.kind === 'acp' && a.acpAgent !== 'cursor' && typeof p === 'number' && Number.isFinite(p) ? Math.round(p) : null;
+    return a.kind === 'acp' && typeof p === 'number' && Number.isFinite(p) ? Math.round(p) : null;
   });
   protected readonly level = computed(() => {
     const l = ctxLevel(this.pct() ?? 0);

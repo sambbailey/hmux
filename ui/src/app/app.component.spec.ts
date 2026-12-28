@@ -1,5 +1,7 @@
+import { SimStore } from './sim/sim-store';
 import { BurnerPopup } from './burner-popup';
 import { SubagentNames } from './subagent-names.service';
+import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -85,6 +87,8 @@ let menu: {
   pickNew?: (k: AgentKind) => void;
   confirmRemove: ReturnType<typeof vi.fn>;
   pick?: (a: AgentMenuAction) => void;
+  showSim: ReturnType<typeof vi.fn>;
+  pickSim?: (a: 'close' | 'shutdown') => void;
   pickModel?: (c: ModelChoice) => void;
 };
 
@@ -114,6 +118,9 @@ function setup(
     }),
     confirmRemoveMany: vi.fn(async () => confirm),
     confirmRemove: vi.fn(async () => confirm),
+    showSim: vi.fn(async (_canShutDown: boolean, onAction: (a: 'close' | 'shutdown') => void) => {
+      menu.pickSim = onAction;
+    }),
   };
   wsMenu = {
     open: vi.fn(async (_ws: unknown, h: WorkspaceMenuHandlers) => {
@@ -159,9 +166,16 @@ function setup(
     installUpdate: vi.fn(async () => {}),
     updatedTo: vi.fn(async (): Promise<string | null> => null),
     acpSubagents: vi.fn(async (_id: string): Promise<unknown[]> => []),
+    listSimulators: vi.fn(async () => ({ available: false, reason: null, devices: [] as unknown[] })),
+    openSim: vi.fn(() => ({ input: () => {}, size: () => {}, close: () => {} })),
+    closeSimulator: vi.fn(async () => {}),
+    shutdownSimulator: vi.fn(async () => {}),
     ...over,
     onUpdateAvailable: async (cb: any) => ((handlers['update'] = cb), () => {}),
     onUsageChanged: async (cb: any) => ((handlers['usage'] = cb), () => {}),
+    onAgentLimits: async (cb: any) => ((handlers['limits'] = cb), () => {}),
+    getAgentLimits: async () => [],
+    refreshAgentLimits: async () => {},
     onUsageStatus: async () => () => {},
     getUsageStatus: async () => ({ nextCheckMs: null, backingOff: false }),
     setUsageCardOpen: async () => {},
@@ -179,6 +193,7 @@ function setup(
     onAgentModel: async (cb: any) => ((handlers['model'] = cb), () => {}),
     onTeammatesChanged: async (cb: any) => ((handlers['teammates'] = cb), () => {}),
     agentActivity: vi.fn(async () => []),
+    onSimulatorsChanged: async (cb: any) => ((handlers['sims'] = cb), () => {}),
     onAgentHeat: async (cb: any) => ((handlers['heat'] = cb), () => {}),
     onSubagentsChanged: async (cb: any) => ((handlers['subagents'] = cb), () => {}),
     onAcpSubagents: async (cb: any) => ((handlers['acpSubs'] = cb), () => {}),
@@ -201,6 +216,7 @@ function setup(
     providers: [
       { provide: HmuxApi, useValue: api },
       { provide: RemotesService, useValue: remotesStub },
+      { provide: PhoneAlertsService, useValue: { on: signal(true), phones: signal([]), start: () => {} } },
       { provide: AgentMenuService, useValue: menu },
       { provide: WorkspaceMenuService, useValue: wsMenu },
     ],
@@ -1570,6 +1586,18 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
+    it('the usage meter follows the open tab', async () => {
+      const h = setup({ ...twoAgents, workspaces: twoAgents.workspaces.map((w) => ({ ...w, agents: w.agents.map((a) => (a.id === 'a2' ? { ...a, kind: 'acp' as const, acpAgent: 'codex' as const } : a)) })) }, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [], onAcpConfig: async () => () => {}, onAcpConfigError: async () => () => {}, acpConfig: async () => [], onAcpQueue: async () => () => {}, onAcpNotice: async () => () => {}, acpQueue: async () => [] });
+      const f = await render();
+      h['limits']([{ agent: 'codex', plan: 'Go', windows: [{ minutes: 43_200, pct: 2, resetsAt: null }], observedMs: Date.now() }]);
+      f.componentInstance.focusAgent('a2');
+      f.detectChanges();
+      expect(el(f).querySelector('hmx-usage-meter .label')!.textContent).toBe('Month');
+      f.componentInstance.focusAgent('a1');
+      f.detectChanges();
+      expect(el(f).querySelector('hmx-usage-meter .pill')).toBeNull();
+    });
+
     describe('usage history', () => {
       const openCard = async (f: any, h: any) => {
         h['usage']({ fiveHour: { pct: 26, resetsAt: null }, sevenDay: { pct: 71, resetsAt: null }, observedMs: Date.now() });
@@ -2498,8 +2526,8 @@ describe('AppComponent', () => {
       const f = await render();
       (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
       await settle(f);
-      // Rows: Claude, Claude Code, Cursor, Terminal.
-      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[3].click();
+      // Rows: Claude, Claude Code, Codex, Grok Build, Terminal.
+      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[4].click();
       await settle(f);
       expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
       expect(rows(f).length).toBe(4);
@@ -2767,15 +2795,15 @@ describe('AppComponent', () => {
     }
   });
 
-  it('plus_menu_cursor_row_starts_a_cursor_tab', async () => {
-    const createAgent = vi.fn(async () => ({ id: 'a9', name: 'Cursor', status: 'idle', kind: 'shell' as const }));
+  it('plus_menu_grok_row_starts_a_grok_build_tab', async () => {
+    const createAgent = vi.fn(async () => ({ id: 'a9', name: 'Grok Build', status: 'idle', kind: 'shell' as const }));
     setup(twoAgents, { createAgent });
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[2].click();
+    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[3].click();
     await settle(f);
-    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'cursor');
+    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'grok');
   });
 
   it('plus_button_starts_a_new_agent_tab', async () => {
@@ -2784,7 +2812,7 @@ describe('AppComponent', () => {
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    // Rows: Claude, Claude Code, Cursor, Terminal.
+    // Rows: Claude, Claude Code, Codex, Grok Build, Terminal.
     (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[1].click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'claude');
@@ -4575,7 +4603,7 @@ describe('AppComponent', () => {
       expect(ids).toEqual([
         // Active tabs from every project first: needs you, done, running.
         'agent:b1', 'agent:b2', 'agent:a2', 'agent:a1', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
+        'new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);
@@ -6738,5 +6766,363 @@ describe('Edit commands…', () => {
     expect(m['editCommandsFile']).toHaveBeenCalledWith(home);
     expect(m['commandsFile']).not.toHaveBeenCalled();
     expect(q(f, 'hmx-files-view')).toBeNull();
+  });
+});
+
+describe('simulator tabs', () => {
+  const leaf = (agentId: string) => ({ type: 'leaf' as const, agentId });
+  const device = (over: Record<string, unknown> = {}) => ({ udid: 'U1', name: 'iPhone 17', os: 'iOS 26.5', tablet: false, state: 'on', touch: 'works', bootError: null, ...over });
+  const listed = (...devices: unknown[]) => ({ available: true, reason: null, devices });
+  const withSim = (split = false): StateDto => ({
+    workspaces: [
+      {
+        id: 'w1',
+        name: 'Scran',
+        path: '/x',
+        agents: [
+          { id: 'a1', name: 'agent 1', status: 'idle', kind: 'claude' },
+          { id: 'a2', name: 'agent 2', status: 'idle', kind: 'claude' },
+        ],
+        sims: [{ id: 'sim-1', udid: 'U1', name: 'iPhone 17' }],
+        groups: split ? [{ id: 'g1', tree: { type: 'split', dir: 'row', ratio: 0.66, a: leaf('a1'), b: leaf('sim-1') } }] : [],
+      },
+    ],
+    selectedWorkspaceId: 'w1',
+  });
+  async function start(o: { split?: boolean; devices?: unknown[]; over?: Record<string, unknown> } = {}) {
+    const h = setup(withSim(o.split), { listSimulators: vi.fn(async () => listed(...(o.devices ?? [device()]))), ...o.over });
+    const f = TestBed.createComponent(AppComponent);
+    f.detectChanges();
+    await settle(f);
+    await settle(f);
+    const el = f.nativeElement as HTMLElement;
+    const tab = () => el.querySelector<HTMLElement>('[data-tab="sim-1"]');
+    return { h, f, el, tab };
+  }
+  const press = (init: KeyboardEventInit) => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+
+  it('a_click_shows_its_pane_and_a_state_fetch_keeps_it', async () => {
+    const { h, f, el, tab } = await start();
+    h.api.setFocusedAgent.mockClear();
+    tab()!.click();
+    await settle(f);
+    expect(tab()!.classList).toContain('selected');
+    expect(el.querySelector('hmx-sim-pane')).toBeTruthy();
+    expect(el.querySelector('hmx-agent-cell')).toBeNull();
+    expect(h.api.setFocusedAgent).toHaveBeenLastCalledWith(null);
+    h['wsChanged']({});
+    await settle(f);
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('sim-1');
+    f.destroy();
+  });
+
+  it('beside_an_agent_both_cells_show_and_focus_moves_between_them', async () => {
+    const { h, f, el } = await start({ split: true });
+    expect(el.querySelectorAll('hmx-group-view [data-cell]').length).toBe(2);
+    h.api.setFocusedAgent.mockClear();
+    el.querySelector('hmx-sim-pane')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('sim-1');
+    expect(h.api.setFocusedAgent).toHaveBeenLastCalledWith(null);
+    expect(el.querySelectorAll('hmx-group-view [data-cell]').length).toBe(2);
+    f.destroy();
+  });
+
+  describe('one an agent opens', () => {
+    const acp = { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [], onAcpConfig: async () => () => {}, onAcpConfigError: async () => () => {}, acpConfig: async () => [], onAcpQueue: async () => () => {}, onAcpNotice: async () => () => {}, acpQueue: async () => [] };
+    const chats = (split: boolean): StateDto => {
+      const s = withSim(split);
+      const w = s.workspaces[0];
+      return { ...s, workspaces: [{ ...w, sims: split ? w.sims : [], agents: w.agents.map((a) => ({ ...a, kind: 'acp' as const })) }] };
+    };
+    /** `id`'s chat, before a1 opens a simulator; `opens` lets the news in. */
+    async function chatting(id: string) {
+      let state = chats(false);
+      const r = await start({ over: { ...acp, getState: async () => state } });
+      document.body.appendChild(r.el);
+      r.f.componentInstance.pickAgent(id);
+      await settle(r.f);
+      const opens = async () => {
+        state = chats(true);
+        r.h['wsChanged']({});
+        for (let i = 0; i < 3; i++) await settle(r.f);
+        expect(r.tab()).toBeTruthy();
+      };
+      const box = () => r.el.querySelector<HTMLTextAreaElement>('hmx-chat-pane textarea')!;
+      return { ...r, opens, box };
+    }
+
+    it('does_not_take_the_selection_or_the_keyboard_from_another_tab', async () => {
+      const { f, el, opens, box } = await chatting('a2');
+      const typing = box();
+      typing.focus();
+      await opens();
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      expect(document.activeElement).toBe(typing);
+      expect(el.querySelector('hmx-group-view')).toBeNull();
+      f.destroy();
+    });
+
+    it('beside_the_tab_in_view_leaves_what_is_being_typed_there', async () => {
+      const { f, el, opens, box } = await chatting('a1');
+      box().focus();
+      box().value = 'and then';
+      box().dispatchEvent(new Event('input'));
+      await opens();
+      expect(f.componentInstance.selectedId()).toBe('a1');
+      expect(el.querySelector('hmx-group-view hmx-sim-pane')).toBeTruthy();
+      expect(box().value).toBe('and then');
+      expect(document.activeElement).toBe(box());
+      f.destroy();
+    });
+
+    it('leaves_the_keyboard_on_a_dialogs_button', async () => {
+      const { f, el, opens } = await chatting('a1');
+      const dialog = el.appendChild(document.createElement('div'));
+      dialog.setAttribute('aria-modal', 'true');
+      const cancel = dialog.appendChild(document.createElement('button'));
+      cancel.focus();
+      await opens();
+      expect(document.activeElement).toBe(cancel);
+      f.destroy();
+    });
+
+    it('another_tab_picked_from_a_field_still_gets_the_keyboard', async () => {
+      const { f, el, box } = await chatting('a1');
+      const field = el.appendChild(document.createElement('textarea'));
+      field.focus();
+      f.componentInstance.pickAgent('a2');
+      await settle(f);
+      await settle(f);
+      expect(document.activeElement).toBe(box());
+      f.destroy();
+    });
+
+    it('leaves_the_keyboard_in_the_command_palette', async () => {
+      const { f, opens } = await chatting('a1');
+      press({ code: 'KeyK', key: 'k', metaKey: true });
+      await settle(f);
+      const field = document.querySelector<HTMLInputElement>('hmx-command-palette input')!;
+      field.focus();
+      await opens();
+      expect(document.activeElement).toBe(field);
+      f.destroy();
+    });
+  });
+
+  it('command_w_closes_the_tab_and_leaves_the_device_running', async () => {
+    const { h, f, tab } = await start({ split: true });
+    f.componentInstance.pickAgent('sim-1');
+    await settle(f);
+    press({ code: 'KeyW', key: 'w', metaKey: true });
+    await settle(f);
+    expect(h.api.closeSimulator).toHaveBeenCalledWith('sim-1');
+    expect(h.api.shutdownSimulator).not.toHaveBeenCalled();
+    expect(h.api.removeAgent).not.toHaveBeenCalled();
+    expect(tab()).toBeNull();
+    // Its neighbour in the split takes over.
+    expect(f.componentInstance.selectedId()).toBe('a1');
+    f.destroy();
+  });
+
+  it('a_tab_that_could_not_be_closed_comes_back', async () => {
+    const { f, tab } = await start({ over: { closeSimulator: vi.fn(async () => Promise.reject(new Error('disk full'))) } });
+    tab()!.querySelector<HTMLElement>('.close')!.click();
+    await settle(f);
+    await settle(f);
+    expect(tab()).toBeTruthy();
+    expect(f.componentInstance.error()).toContain('disk full');
+    f.destroy();
+  });
+
+  it('without_simulators_the_tab_is_hidden_and_its_split_is_kept', async () => {
+    const { h, f, el, tab } = await start({ split: true });
+    f.componentInstance.pickAgent('sim-1');
+    await settle(f);
+    h['sims']({ available: false, reason: 'Xcode is not installed', devices: [] });
+    await settle(f);
+    await settle(f);
+    expect(tab()).toBeNull();
+    expect(f.componentInstance.selectedId()).toBe('a1');
+    expect(el.querySelector('hmx-group-view')).toBeNull();
+    expect(el.querySelectorAll('hmx-agent-cell').length).toBe(1);
+    expect(h.api.setGroups).not.toHaveBeenCalled();
+    h['sims'](listed(device()));
+    await settle(f);
+    expect(tab()).toBeTruthy();
+    expect(el.querySelector('hmx-group-view')).toBeTruthy();
+    f.destroy();
+  });
+
+  it('the_setting_hides_it_too', async () => {
+    const { h, f, tab } = await start();
+    h['settings']({ ...DEFAULT_SETTINGS, showSimulators: false });
+    await settle(f);
+    expect(tab()).toBeNull();
+    f.destroy();
+  });
+
+  it('off_says_so_and_an_ipad_has_a_tablet', async () => {
+    const { h, f, tab } = await start({ devices: [device({ state: 'off', tablet: true })] });
+    expect(tab()!.classList).toContain('off');
+    expect(tab()!.textContent).toContain('off');
+    expect(tab()!.querySelector('hmx-sim-icon')!.getAttribute('data-kind')).toBe('tablet');
+    h['sims'](listed(device()));
+    await settle(f);
+    expect(tab()!.classList).not.toContain('off');
+    expect(tab()!.textContent).not.toContain('off');
+    expect(tab()!.querySelector('hmx-sim-icon')!.getAttribute('data-kind')).toBe('phone');
+    f.destroy();
+  });
+
+  it('its_menu_closes_the_tab_or_shuts_the_device_down', async () => {
+    const { h, f, tab } = await start();
+    tab()!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await settle(f);
+    expect(menu.showSim.mock.calls[0][0]).toBe(true);
+    expect(menu.show).not.toHaveBeenCalled();
+    menu.pickSim!('shutdown');
+    await settle(f);
+    expect(h.api.shutdownSimulator).toHaveBeenCalledWith('U1');
+    expect(tab()).toBeTruthy();
+    menu.pickSim!('close');
+    await settle(f);
+    expect(h.api.closeSimulator).toHaveBeenCalledWith('sim-1');
+    f.destroy();
+  });
+
+  it('command_n_counts_it_and_the_rail_names_it', async () => {
+    localStorage.removeItem('hmux.sideRail');
+    const { f, el, tab } = await start({ devices: [device({ state: 'off' })] });
+    f.componentInstance.toggleSideTabs();
+    f.componentInstance.toggleSideRail();
+    await settle(f);
+    press({ code: 'Digit3', key: '3', metaKey: true });
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('sim-1');
+    expect(tab()!.closest('.side-terms')).toBeTruthy();
+    tab()!.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    f.detectChanges();
+    const label = el.querySelector('hmx-rail-label')!.textContent!;
+    expect(label).toContain('iPhone 17');
+    expect(label).toContain('off');
+    expect(label).toContain('⌘3');
+    localStorage.removeItem('hmux.sideRail');
+    f.destroy();
+  });
+
+  const opened = (id: string, udid: string) => {
+    const s = withSim();
+    s.workspaces[0].sims!.push({ id, udid, name: 'iPhone SE' });
+    return s;
+  };
+
+  it('opening_one_asks_for_it_beside_the_focused_tab_and_selects_it', async () => {
+    let state = withSim();
+    const openSimulator = vi.fn(async () => ((state = opened('sim-2', 'U2')), { id: 'sim-2', udid: 'U2', name: 'iPhone SE' }));
+    const { f, el } = await start({ over: { openSimulator, getState: async () => state } });
+    f.componentInstance.pickAgent('a2');
+    f.componentInstance.boardOpen.set(true);
+    await settle(f);
+    await f.componentInstance.openSimulator('U2');
+    await settle(f);
+    expect(openSimulator).toHaveBeenCalledWith('w1', { udid: 'U2', besideId: 'a2' });
+    expect(f.componentInstance.selectedId()).toBe('sim-2');
+    expect(f.componentInstance.boardOpen()).toBe(false);
+    // On its own here: the split was full.
+    expect(el.querySelector('hmx-group-view')).toBeNull();
+    expect(el.querySelector('hmx-sim-pane')).toBeTruthy();
+    f.destroy();
+  });
+
+  it('opening_one_that_has_a_tab_selects_that', async () => {
+    const { f } = await start({ over: { openSimulator: vi.fn(async () => ({ id: 'sim-1', udid: 'U1', name: 'iPhone 17' })) } });
+    await f.componentInstance.openSimulator('U1');
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('sim-1');
+    f.destroy();
+  });
+
+  it('one_that_cannot_open_says_why', async () => {
+    const { f } = await start({ over: { openSimulator: vi.fn(async () => Promise.reject('no such simulator')) } });
+    await f.componentInstance.openSimulator();
+    expect(f.componentInstance.error()).toBe('Could not open simulator: no such simulator');
+    expect(f.componentInstance.selectedId()).toBe('a1');
+    f.destroy();
+  });
+
+  it('one_opened_in_a_workspace_since_left_does_not_pull_you_back', async () => {
+    let answer!: (t: unknown) => void;
+    const s = withSim();
+    s.workspaces.push({ id: 'w2', name: 'Other', path: '/y', agents: [{ id: 'b1', name: 'b', status: 'idle' }], groups: [] });
+    const { f } = await start({ over: { getState: async () => s, openSimulator: vi.fn(() => new Promise((r) => (answer = r))) } });
+    const asked = f.componentInstance.openSimulator('U1');
+    f.componentInstance.pickWorkspace('w2');
+    answer({ id: 'sim-1', udid: 'U1', name: 'iPhone 17' });
+    await asked;
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('b1');
+    f.destroy();
+  });
+
+  it('the_plus_menus_and_command_k_offer_it_only_where_there_are_simulators', async () => {
+    const openSimulator = vi.fn(async () => ({ id: 'sim-1', udid: 'U1', name: 'iPhone 17' }));
+    const { h, f, el } = await start({ over: { openSimulator } });
+    const rows = async () => {
+      el.querySelector<HTMLElement>('hmx-new-agent-menu button.new')!.click();
+      await settle(f);
+      return Array.from(el.querySelectorAll<HTMLElement>('hmx-new-agent-menu .row'));
+    };
+    const inPalette = () => f.componentInstance.paletteItems().some((e) => e.id.startsWith('sim'));
+    const last = (await rows()).at(-1)!;
+    expect(last.textContent).toContain('Simulator');
+    expect(inPalette()).toBe(true);
+    last.click();
+    await settle(f);
+    expect(openSimulator).toHaveBeenCalledWith('w1', { udid: undefined, besideId: 'a1' });
+    h['sims']({ available: false, reason: 'Xcode is not installed', devices: [] });
+    await settle(f);
+    expect((await rows()).at(-1)!.textContent).toContain('Terminal');
+    expect(inPalette()).toBe(false);
+    f.destroy();
+  });
+
+  it('one_added_or_deleted_elsewhere_is_seen_on_coming_back_in_command_k_and_in_the_picker', async () => {
+    const lists = [listed(device())];
+    const { f, el, tab } = await start({ over: { listSimulators: vi.fn(async () => lists.at(-1)) } });
+    const names = () => TestBed.inject(SimStore).devices().map((d) => d.name);
+    lists.push(listed(device(), device({ udid: 'U2', name: 'From Xcode' })));
+    window.dispatchEvent(new Event('focus'));
+    await settle(f);
+    expect(names()).toEqual(['iPhone 17', 'From Xcode']);
+    lists.push(listed(device(), device({ udid: 'U3', name: 'From an agent' })));
+    f.componentInstance.togglePalette();
+    await settle(f);
+    expect(f.componentInstance.paletteItems().map((e) => e.id)).toContain('sim:U3');
+    f.componentInstance.closePalette();
+    tab()!.click();
+    await settle(f);
+    lists.push(listed(device(), device({ udid: 'U4', name: 'One more' })));
+    el.querySelector<HTMLElement>('hmx-sim-picker .dev')!.click();
+    await settle(f);
+    expect(el.querySelector('hmx-sim-picker .hmx-pop')!.textContent).toContain('One more');
+    f.destroy();
+  });
+
+  it('simulator_settings_opens_that_section', async () => {
+    const { f, el } = await start();
+    TestBed.inject(SimStore).settings$.next();
+    await settle(f);
+    expect(el.querySelector('hmx-settings-panel .nav-item.active')!.textContent!.trim()).toBe('Simulators');
+    f.destroy();
+  });
+
+  it('dropping_it_on_an_agent_saves_a_split', async () => {
+    const { h, f } = await start();
+    TestBed.inject(TabDrag).onDrop('sim-1', { kind: 'cell', agentId: 'a1', zone: 'right' });
+    await settle(f);
+    expect(JSON.stringify(h.api.setGroups.mock.calls[0])).toContain('sim-1');
+    f.destroy();
   });
 });
