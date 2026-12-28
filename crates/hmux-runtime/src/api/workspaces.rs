@@ -189,6 +189,10 @@ pub fn remove_agent<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
     host.state()
         .remove_agent(&a.agent_id, &mut AppSink(host.clone()))
         .map_err(msg)?;
+    // Its waiting rule cards go with it.
+    if let Some(about) = host.state().about_you.get() {
+        about.drop_agent(&a.agent_id);
+    }
     // Closing a ticket's tab leaves it with no agent: block it (a no-op for other tabs).
     if let Some(e) = host.ticket_engine() {
         // A closed terminal tab's board confirms end with it.
