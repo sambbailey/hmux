@@ -12,14 +12,14 @@ static void run(Sim *sim, Video *video, Still *still, NSDictionary *o) {
   else if ([t isEqual:@"key"]) [sim key:[o[@"usage"] unsignedIntValue] down:[o[@"down"] boolValue]];
   else if ([t isEqual:@"text"] && [s isKindOfClass:NSString.class]) [sim text:s];
   else if ([t isEqual:@"home"]) [sim home];
-  else if ([t isEqual:@"rotate"]) { if ([sim rotate]) video.about = sim.about; }
+  else if ([t isEqual:@"rotate"]) { if ([sim rotate]) video.about = still.about = sim.about; }
   else if ([t isEqual:@"letgo"]) given = [sim letGo];
   else {
     given = NO;
     if ([t isEqual:@"size"]) video.maxHeight = MAX(100, [o[@"maxHeight"] intValue]);
     else if ([t isEqual:@"video"]) { video.on = [o[@"on"] boolValue]; if (![o[@"on"] boolValue]) given = [sim letGo]; }
     else if ([t isEqual:@"keyframe"]) [video fullPicture];
-    else if ([t isEqual:@"look"]) [still look:[o[@"n"] intValue] about:sim.about];
+    else if ([t isEqual:@"look"]) [still look:[o[@"n"] intValue]];
   }
   if (given) [still input];
 }
@@ -47,6 +47,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   Video *video = [[Video alloc] initWithMaxHeight:atoi(argv[4])];
   video.about = sim.about;
   Still *still = [Still new];
+  still.about = sim.about;
   [sim watch:^(IOSurface *s) { [video show:s]; [still changed:s]; }];
   [sim whenHere:^{ [video alive]; } gone:^{ wire_json(1, WireError, @{@"code" : @"shutdown", @"message" : @"the simulator was shut down"}); _exit(0); }];
   char *line = NULL;

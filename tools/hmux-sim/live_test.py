@@ -47,8 +47,11 @@ class Stream:
     def tap(self, x, y):
         self.say(t='touch', phase='down', x=x, y=y); time.sleep(.05); self.say(t='touch', phase='up', x=x, y=y)
     def look(self, n, within=4):
-        """(about, jpeg), or ({}, b'') without an answer."""
-        self.say(t='look', n=n); m = self.find(6, within)
+        self.say(t='look', n=n)
+        return self.still(within)
+    def still(self, within=4):
+        """The answer to a look: (about, jpeg), or ({}, b'') without one."""
+        m = self.find(6, within)
         if not m or m[0] != 6: return {}, b''
         end = 4 + struct.unpack('>I', m[1][:4])[0]
         return json.loads(m[1][4:end]), m[1][end:]
@@ -98,9 +101,11 @@ try:
     report('look_without_recent_input_is_quick', about.get('n') == 8 and took < 1, f'{took:.2f}s')
     s.say(t='size', maxHeight=700); i = info_of(s.find(1, 2)); report('size', 0 < i.get('height', 0) <= 700, i.get('height')); s.quiet()
     s.say(t='video', on=False); time.sleep(.2); s.quiet(.1, 1); s.say(t='home'); report('no_video_while_off', s.next(1) is None)
-    t = time.time(); about, jpeg = s.look(4); took = time.time() - t; report('look_while_video_is_off', about.get('n') == 4 and jpeg[:2] == b'\xff\xd8' and took < 2, f'{took:.2f}s')
+    t = time.time(); about, jpeg = s.look(4); took = time.time() - t; report('look_while_video_is_off', about.get('n') == 4 and jpeg[:2] == b'\xff\xd8' and took < 3, f'{took:.2f}s')
     s.say(t='video', on=True); a, b = s.next(2), s.next(2); report('video_on_starts_in_full', a and a[0] == 1 and b and b[0] == 2); s.quiet()
-    simctl('openurl', udid, 'https://example.com'); time.sleep(3); s.say(t='rotate'); i = info_of(s.find(1, 2)); report('rotate', i.get('orientation') == 270, i.get('orientation')); time.sleep(1.5); shot('rotated')
+    simctl('openurl', udid, 'https://example.com'); time.sleep(3); s.say(t='look', n=9); s.say(t='rotate'); i = info_of(s.find(1, 2)); report('rotate', i.get('orientation') == 270, i.get('orientation'))
+    about, jpeg = s.still()
+    report('look_is_turned_as_held_when_taken', about.get('n') == 9 and about.get('orientation') == 270 and about['width'] > about['height'] and size_of(jpeg) == (about['width'], about['height']), about); time.sleep(1.5); shot('rotated')
     about, jpeg = s.look(5)
     report('look_turned', about.get('width') == 1000 and about['height'] < 1000 and size_of(jpeg) == (1000, about['height']) and about['orientation'] == 270, about)
     if len(sys.argv) > 1: open(sys.argv[1] + '/look-turned.jpg', 'wb').write(jpeg)

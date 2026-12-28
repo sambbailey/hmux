@@ -17,6 +17,9 @@ static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
   _ci = [CIContext context];
   return self;
 }
+- (void)setAbout:(NSDictionary *)about {
+  dispatch_async(_q, ^{ self->_about = about; });
+}
 - (void)changed:(IOSurface *)s {
   uint64_t at = now_ns();
   dispatch_async(_q, ^{ self->_last = s; self->_changed = at; });
@@ -25,20 +28,20 @@ static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
   uint64_t at = now_ns();
   dispatch_async(_q, ^{ self->_input = at; });
 }
-- (void)look:(int)n about:(NSDictionary *)about {
+- (void)look:(int)n {
   uint64_t asked = now_ns();
-  dispatch_async(_q, ^{ [self answer:n about:about asked:asked]; });
+  dispatch_async(_q, ^{ [self answer:n asked:asked]; });
 }
-- (void)answer:(int)n about:(NSDictionary *)about asked:(uint64_t)asked {
+- (void)answer:(int)n asked:(uint64_t)asked {
   uint64_t now = now_ns(), end = asked + Longest, settled = MAX(MAX(asked, _changed) + Quiet, _input + React);
-  if (_last && now >= MIN(settled, end)) return [self send:n about:about];
+  if (_last && now >= MIN(settled, end)) return [self send:n];
   if (now >= end) return;
   // Settled and still here: there is no picture yet.
   uint64_t next = MIN(settled > now ? settled : now + Quiet, end);
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(next - now)), _q, ^{ [self answer:n about:about asked:asked]; });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(next - now)), _q, ^{ [self answer:n asked:asked]; });
 }
-- (void)send:(int)n about:(NSDictionary *)about {
-  int turned = [about[@"orientation"] intValue];
+- (void)send:(int)n {
+  int turned = [_about[@"orientation"] intValue];
   CIImage *img = [[CIImage imageWithIOSurface:(__bridge IOSurfaceRef)_last] imageByApplyingCGOrientation:
       turned == 90 ? kCGImagePropertyOrientationRight : turned == 180 ? kCGImagePropertyOrientationDown : turned == 270 ? kCGImagePropertyOrientationLeft : kCGImagePropertyOrientationUp];
   CGSize from = img.extent.size;
@@ -50,7 +53,7 @@ static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
   NSData *jpeg = [_ci JPEGRepresentationOfImage:img colorSpace:rgb options:@{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality : @0.8}];
   CGColorSpaceRelease(rgb);
   if (!jpeg) return;
-  NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"n" : @(n), @"width" : @((int)w), @"height" : @((int)h), @"orientation" : @(turned), @"input" : about[@"input"]} options:0 error:nil];
+  NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"n" : @(n), @"width" : @((int)w), @"height" : @((int)h), @"orientation" : @(turned), @"input" : _about[@"input"]} options:0 error:nil];
   uint32_t len = OSSwapHostToBigInt32((uint32_t)json.length);
   NSMutableData *d = [NSMutableData dataWithBytes:&len length:4];
   [d appendData:json];
