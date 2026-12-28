@@ -25,7 +25,7 @@ import { ScreenshotStripComponent } from './screenshot-strip.component';
       <hmx-screenshot-strip [hidden]="!files().length" [screenshots]="files()" (screenshotsChange)="setFiles($event)" />
       <div class="hmx-msgrow">
         <hmx-claude-mark />
-        <textarea #field rows="1" aria-label="Message Claude" spellcheck="false" [placeholder]="hasTitle() ? 'Add anything Claude should know' : 'Or describe it to Claude'" [value]="text()"
+        <textarea data-app-shortcuts #field rows="1" aria-label="Message Claude" spellcheck="false" [placeholder]="hasTitle() ? 'Add anything Claude should know' : 'Or describe it to Claude'" [value]="text()"
           (input)="onInput($any($event.target).value)" (paste)="strip()?.paste($event)"></textarea>
         <button type="button" class="hmx-ib" aria-label="Add screenshot" title="Add screenshot" (click)="strip()?.pick()">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="5.6" cy="6" r="1"/><path d="M2.5 12 6.4 8.6l2.6 2.2 2.1-1.7 2.6 2.4"/></svg>

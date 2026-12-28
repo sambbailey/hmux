@@ -4,11 +4,16 @@ import { CommandPaletteComponent, PaletteEntry } from './command-palette.compone
 
 @Component({
   imports: [CommandPaletteComponent],
-  template: `<hmx-command-palette [items]="items()" (close)="closes = closes + 1" />`,
+  template: `<hmx-command-palette [items]="items()" [ticketRows]="rows()" (close)="closes = closes + 1" />`,
 })
 class Host {
   ran: string[] = [];
   closes = 0;
+  rows = signal<((text: string) => PaletteEntry[]) | null>(null);
+  readonly ticketRows = (text: string): PaletteEntry[] => [
+    this.mk('write', 'New ticket', `Write “${text}”`),
+    this.mk('plan', 'New ticket', `Plan “${text}” with Claude`, { cmdEnter: true, hint: '⌘↵' }),
+  ];
   private mk = (id: string, group: PaletteEntry['group'], label: string, extra: Partial<PaletteEntry> = {}): PaletteEntry => ({
     id,
     group,
@@ -39,8 +44,8 @@ async function setup() {
     f.detectChanges();
     await f.whenStable();
   };
-  const key = async (k: string) => {
-    const ev = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true });
+  const key = async (k: string, extra: KeyboardEventInit = {}) => {
+    const ev = new KeyboardEvent('keydown', { ...extra, key: k, bubbles: true, cancelable: true });
     input().dispatchEvent(ev);
     f.detectChanges();
     await f.whenStable();
@@ -118,5 +123,41 @@ describe('CommandPaletteComponent', () => {
     items()[2].click();
     expect(host.ran).toEqual(['ws:w1']);
     expect(host.closes).toBe(1);
+  });
+});
+
+describe('CommandPaletteComponent ticket rows', () => {
+  it('offers to write or plan what was typed, last', async () => {
+    const { labels, type, host, f, key } = await setup();
+    host.rows.set(host.ticketRows);
+    f.detectChanges();
+    await type('sync');
+    expect(labels()).toEqual(['sync-retry']);
+    await type('sync the notes');
+    expect(labels()).toEqual(['Write “sync the notes”', 'Plan “sync the notes” with Claude']);
+    await key('Enter');
+    expect(host.ran).toEqual(['write']);
+  });
+
+  it('⌘↵ plans wherever the highlight is, and does nothing without a Plan row', async () => {
+    const { type, host, f, key } = await setup();
+    await type('zzz');
+    await key('Enter', { metaKey: true });
+    await type('sync');
+    await key('Enter', { metaKey: true });
+    expect(host.ran).toEqual([]);
+    expect(host.closes).toBe(0);
+    host.rows.set(host.ticketRows);
+    f.detectChanges();
+    await type('zzz');
+    await key('Enter', { metaKey: true });
+    expect(host.ran).toEqual(['plan']);
+    expect(host.closes).toBe(1);
+  });
+
+  it('no rows without a board', async () => {
+    const { labels, type } = await setup();
+    await type('zzz');
+    expect(labels()).toEqual([]);
   });
 });

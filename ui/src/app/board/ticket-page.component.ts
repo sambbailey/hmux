@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { TicketDto } from '../api.service';
 import { BoardService } from './board.service';
 import { BacklogPageComponent } from './backlog-page.component';
@@ -59,6 +59,13 @@ export class TicketPageComponent {
     if (t) return t.state === 'backlog' && !t.planApprovedMs;
     return id === NEW_TICKET || (this.seen() !== id && this.tabs.beganBlank(ws, id));
   });
+
+  private readonly page = viewChild(BacklogPageComponent);
+
+  /** Put the caret in the title, on a ticket still being written. */
+  focusTitle(): void {
+    this.page()?.focusTitle();
+  }
 
   constructor() {
     effect(() => {

@@ -221,6 +221,7 @@ export class BacklogPageComponent {
   }
 
   private planFromBox(): void {
+    this.box()?.reload();
     const key = this.boxKey();
     void this.plan(this.drafts.get(key).trim(), this.drafts.files(key));
   }

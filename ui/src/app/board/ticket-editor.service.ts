@@ -287,23 +287,44 @@ export class TicketEditorService {
     return s;
   }
 
-  /** Save what's unsaved, then close the tab. It stays open when that fails, saying so. */
-  async close(ws: string, id: number): Promise<void> {
+  /** Save what's unsaved, then close the tab. False when that fails: it stays open, saying so. */
+  async close(ws: string, id: number): Promise<boolean> {
     const key = this.tabs.keyOf(ws, id);
     const s = this.sessions.get(key);
     if (s) {
       await s.flush();
-      if (s.state() === 'failed') return;
+      if (s.state() === 'failed') return false;
       this.sessions.delete(key);
     }
     this.tabs.close(ws, s?.id() ?? id);
+    return true;
   }
 
   /** Close the blank tab. A message Claude never got is kept in the detail, so nothing typed is lost. */
-  closeBlank(ws: string, message: string): Promise<void> {
-    const s = this.session(ws, NEW_TICKET);
-    if (message.trim()) s.set('description', joined(s.text().description, message));
+  async closeBlank(ws: string, message: string, files: string[] = []): Promise<boolean> {
+    this.keepMessage(ws, message, files);
     return this.close(ws, NEW_TICKET);
+  }
+
+  /** Turn the blank page's words, and an unsent message, into a ticket, leaving a fresh blank page. False when that fails. */
+  async saveBlank(ws: string, message = '', files: string[] = []): Promise<boolean> {
+    this.keepMessage(ws, message, files);
+    const s = this.session(ws, NEW_TICKET);
+    await s.flush();
+    return s.state() !== 'failed';
+  }
+
+  /** Words from before a relaunch get their blank tab back. */
+  restore(ws: string): void {
+    const d = this.board.draft(ws);
+    if (hasWords(d) || d.screenshots.length) this.tabs.restoreNew(ws);
+  }
+
+  private keepMessage(ws: string, message: string, files: string[]): void {
+    if (!message.trim()) return;
+    const s = this.session(ws, NEW_TICKET);
+    s.set('description', joined(s.text().description, message));
+    if (files.length) s.setScreenshots([...new Set([...s.screenshots(), ...files])]);
   }
 
   /** The ticket was deleted: close its tab and save nothing. */

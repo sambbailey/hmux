@@ -116,7 +116,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     ...(cur && !cur.connectionId ? [{ id: 'edit-commands', group: 'Actions' as const, label: 'Edit commands…', icon: 'terminal' as const, run: () => run.editCommands() }] : []),
     ...(cur ? [{ id: 'add-command', group: 'Actions' as const, label: 'Add command…', icon: 'plus' as const, run: () => run.addCommand() }] : []),
     ...(s.board ? [{ id: 'board', group: 'Actions' as const, label: 'Board', hint: '⌘B', run: () => run.toggleBoard() }] : []),
-    ...(s.board && cur ? [{ id: 'new:ticket', group: 'Actions' as const, label: 'New ticket', icon: 'plus' as const, run: () => run.newTicket() }] : []),
+    ...(s.board && cur ? [{ id: 'new:ticket', group: 'Actions' as const, label: 'New ticket', icon: 'ticket' as const, run: () => run.newTicket() }] : []),
     ...(s.usageHistory ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => run.openUsageHistory() }] : []),
     { id: 'side-tabs', group: 'Actions', label: s.sideTabs ? 'Agents in title bar' : 'Agents in sidebar', run: () => run.toggleSideTabs() },
     { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => run.openSettings() },
@@ -129,4 +129,12 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
       : []),
   ];
   return [...active, ...commands, ...agents, ...projects, ...actions];
+}
+
+/** ⌘K's rows for a ticket out of the typed text. */
+export function ticketRows(text: string, open: (t: { title?: string; plan?: string }) => void): PaletteEntry[] {
+  return [
+    { id: 'ticket:write', group: 'New ticket', label: `Write “${text}”`, icon: 'ticket', run: () => open({ title: text }) },
+    { id: 'ticket:plan', group: 'New ticket', label: `Plan “${text}” with Claude`, icon: 'claude', hint: '⌘↵', cmdEnter: true, run: () => open({ plan: text }) },
+  ];
 }

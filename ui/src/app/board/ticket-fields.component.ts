@@ -16,16 +16,16 @@ import type { TicketField, TicketWords } from './ticket-editor.service';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PlanStepsComponent, ScreenshotStripComponent],
   template: `
-    <textarea #title class="ttl" rows="1" aria-label="Title" spellcheck="false" [placeholder]="naming() ? 'Naming…' : 'What needs to happen?'" [value]="naming() ? '' : text().title"
+    <textarea data-app-shortcuts #title class="ttl" rows="1" aria-label="Title" spellcheck="false" [placeholder]="naming() ? 'Naming…' : 'What needs to happen?'" [value]="naming() ? '' : text().title"
       (input)="onTitle($any($event.target))" (keydown.enter)="titleEnter($any($event))" (keydown.shift.enter)="titleEnter($any($event))" (focus)="focused.emit('title')" (blur)="focused.emit(null)" (paste)="strip()?.paste($event)"></textarea>
     <div>
-      <textarea #detail class="body" rows="1" aria-label="Detail" spellcheck="false" placeholder="Add detail or paste a screenshot" [value]="text().description"
+      <textarea data-app-shortcuts #detail class="body" rows="1" aria-label="Detail" spellcheck="false" placeholder="Add detail or paste a screenshot" [value]="text().description"
         (input)="on('description', $any($event.target))" (focus)="focused.emit('description')" (blur)="focused.emit(null)" (paste)="strip()?.paste($event)"></textarea>
       <hmx-screenshot-strip [hidden]="!screenshots().length" [screenshots]="screenshots()" (screenshotsChange)="screenshotsChange.emit($event)" />
     </div>
     <section>
       <h2>Done when</h2>
-      <textarea #done class="body" rows="1" aria-label="Done when" spellcheck="false" placeholder="How will you know it works?" [value]="text().acceptance"
+      <textarea data-app-shortcuts #done class="body" rows="1" aria-label="Done when" spellcheck="false" placeholder="How will you know it works?" [value]="text().acceptance"
         (input)="on('acceptance', $any($event.target))" (focus)="focused.emit('acceptance')" (blur)="focused.emit(null)" (paste)="strip()?.paste($event)"></textarea>
     </section>
     @if (ticket(); as t) {
