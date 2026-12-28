@@ -775,7 +775,11 @@ fn a_view_call_with_bad_arguments_does_not_take_over_the_report() {
     let (_link, page) = watching(&f, &a);
     let mut other = Client::connect(f.handle.addr());
     other.hello();
-    for (id, method) in [(1, "set_focused_agent"), (2, "set_overlay_open")] {
+    for (id, method) in [
+        (1, "set_focused_agent"),
+        (2, "set_overlay_open"),
+        (3, "set_usage_card_open"),
+    ] {
         let answer = other.call(id, method, json!({ "open": "yes", "agentId": 3 }));
         assert!(matches!(answer, ServerFrame::Error { .. }), "{answer:?}");
     }
@@ -901,6 +905,59 @@ fn a_workspace_created_after_its_connection_dropped_leaves_no_agent_in_front() {
     drop(held);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(view(&f).1, None);
+}
+
+#[test]
+fn a_dropped_connection_closes_the_usage_card() {
+    let f = fx();
+    let open = || f.host.poller().card_open();
+    let report = || {
+        let mut c = Client::connect(f.handle.addr());
+        c.hello();
+        c.call(1, "set_usage_card_open", json!({ "open": true }));
+        c
+    };
+    let first = report();
+    assert!(open());
+    let second = report();
+    drop(first);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(open(), "the newer connection's card was closed");
+    drop(second);
+    eventually("the card stayed open", || !open());
+}
+
+#[test]
+fn taking_over_the_report_does_not_keep_the_old_ones_card() {
+    let f = fx();
+    let mut old = Client::connect(f.handle.addr());
+    old.hello();
+    old.call(1, "set_usage_card_open", json!({ "open": true }));
+    let mut new = Client::connect(f.handle.addr());
+    new.hello();
+    new.call(1, "set_overlay_open", json!({ "open": false }));
+    assert!(!f.host.poller().card_open());
+}
+
+#[test]
+fn usage_card_calls_are_taken_in_order() {
+    let f = fx();
+    let mut page = Client::connect(f.handle.addr());
+    page.hello();
+    for id in 1..=400u64 {
+        page.send(ClientFrame::Call {
+            id,
+            method: "set_usage_card_open".into(),
+            args: json!({ "open": id % 2 == 0 }),
+        });
+    }
+    for want in 1..=400u64 {
+        let ServerFrame::Result { id, .. } = page.recv() else {
+            panic!("not a result");
+        };
+        assert_eq!(id, want, "answered out of order");
+    }
+    assert!(f.host.poller().card_open());
 }
 
 /// Send `ask` on a socket that has said no hello, and read the answer.

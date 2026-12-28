@@ -376,6 +376,7 @@ fn is_view_report(method: &str, args: &serde_json::Value) -> bool {
         "set_focused_agent" => api::FocusedAgentArgs::deserialize(args).is_ok(),
         "set_overlay_open" => api::OverlayArgs::deserialize(args).is_ok(),
         "select_workspace" => api::SelectWorkspaceArgs::deserialize(args).is_ok(),
+        "set_usage_card_open" => api::CardOpenArgs::deserialize(args).is_ok(),
         _ => false,
     }
 }

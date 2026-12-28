@@ -170,6 +170,21 @@ describe('UsageMeterComponent', () => {
     expect(t.api.setUsageCardOpen).toHaveBeenLastCalledWith(false);
   });
 
+  it('a resync says again whether the card is open', async () => {
+    let resync = () => {};
+    const t = await setup(sample(), { onResync: async (cb: () => void) => ((resync = cb), () => {}) });
+    t.pill()!.click();
+    await t.settle();
+    t.api.setUsageCardOpen.mockClear();
+    resync();
+    expect(t.api.setUsageCardOpen.mock.calls).toEqual([[true]]);
+    t.pill()!.click();
+    await t.settle();
+    t.api.setUsageCardOpen.mockClear();
+    resync();
+    expect(t.api.setUsageCardOpen.mock.calls).toEqual([[false]]);
+  });
+
   it('hovering the Week row shows the history flyout; clicking it opens the history view', async () => {
     const t = await setup(sample(), { getUsageHistory: vi.fn(async () => ({ nowMs: 1, recording: true, recordingSinceMs: 1, thisWeek: null, lastWeek: null, verdict: { kind: 'notEnoughData' }, fiveHourPct: null })) });
     t.pill()!.click();

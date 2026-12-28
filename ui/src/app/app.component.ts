@@ -662,6 +662,7 @@ export class AppComponent implements OnInit, OnDestroy {
       // A remote came up, went away or reconnected: events may have been missed.
       this.api.onResync(() => {
         // The backend may be new: say what is on screen, the cover first.
+        this.api.setSystemDark(this.systemDark()).catch(() => {});
         this.api.setOverlayOpen(this.covered()).catch(() => {});
         repeatPaneFocus(this.api);
         void this.refetch();

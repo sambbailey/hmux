@@ -20,7 +20,7 @@ use crate::hub::Hub;
 struct Reporters {
     /// Sent `app_active`.
     active: Option<u64>,
-    /// Sent the agent in front or the overlay.
+    /// Sent the agent in front, the overlay or the usage card.
     view: Option<u64>,
 }
 
@@ -109,6 +109,7 @@ impl DaemonHost {
         // The agent first: uncovering it would mark it as looked at.
         self.state.set_focused_agent(None, &mut sink);
         self.state.set_overlay_open(false, &mut sink);
+        self.poller.set_card_open(false);
     }
 
     /// Take back what `conn` was the last to report.

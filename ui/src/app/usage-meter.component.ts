@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   OnDestroy,
   computed,
@@ -195,6 +196,9 @@ export class UsageMeterComponent implements OnDestroy {
       const open = this.open();
       untracked(() => void this.api?.setUsageCardOpen(open)?.catch(() => {}));
     });
+    // The backend may be new: say it again.
+    const resync = this.api?.onResync?.(() => void this.api?.setUsageCardOpen(this.open()).catch(() => {}));
+    inject(DestroyRef).onDestroy(() => void resync?.then((un) => un()));
   }
   private readonly t = computed(() => this.now() ?? this.clock());
   readonly visible = computed(() => hasUsage(this.usage()));

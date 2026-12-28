@@ -161,6 +161,16 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
                 use_picked_sound();
                 banners.notify(banner);
             }),
+            LinkEvent::Settings(settings) => {
+                notify::set_alert_sound(&settings.alert_sound);
+                // Posted, not waited for: this is the link's thread.
+                let app = handle.clone();
+                if let Err(e) =
+                    handle.run_on_main_thread(move || window_theme::apply(&app, &settings))
+                {
+                    eventlog::log(format!("window-theme: {e}"));
+                }
+            }
             LinkEvent::Sound => {
                 use_picked_sound();
                 notify::play_alert_sound();

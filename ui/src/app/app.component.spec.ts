@@ -174,7 +174,12 @@ function setup(
     focusTeammate: vi.fn(async () => {}),
     onWorkspacesChanged: async (cb: any) => ((handlers['wsChanged'] = cb), () => {}),
     onWorkspaceRemoved: async (cb: any) => ((handlers['wsRemoved'] = cb), () => {}),
-    onResync: async (cb: any) => ((handlers['resync'] = cb), () => {}),
+    onResync: async (cb: any) => {
+      // The usage meter listens too.
+      const earlier = handlers['resync'];
+      handlers['resync'] = (e: unknown) => (earlier?.(e), cb(e));
+      return () => {};
+    },
     onRemoteBanner: async (cb: any) => ((handlers['remoteBanner'] = cb), () => {}),
     showBanner: vi.fn(async () => {}),
   };
@@ -3983,7 +3988,10 @@ describe('AppComponent', () => {
       claimPaneFocus(h.api, 'a1');
       h.api.setOverlayOpen.mockClear();
       h.api.setFocusedAgent.mockClear();
+      const dark = h.api.setSystemDark.mock.lastCall as unknown[];
+      h.api.setSystemDark.mockClear();
       h['resync']({});
+      expect(h.api.setSystemDark.mock.calls).toEqual([dark]);
       expect(h.api.setOverlayOpen).toHaveBeenCalledWith(true);
       expect(h.api.setFocusedAgent).toHaveBeenCalledWith('a1');
       expect(h.api.setOverlayOpen.mock.invocationCallOrder[0]).toBeLessThan(h.api.setFocusedAgent.mock.invocationCallOrder[0]);

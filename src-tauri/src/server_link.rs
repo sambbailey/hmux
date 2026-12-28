@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
 use hmux_core::paths::Paths;
+use hmux_core::settings::Settings;
 use hmux_runtime::notify::{Banner, REMOTE_BANNER_EVENT};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
 
@@ -263,6 +265,8 @@ const TIMES: Times = Times {
 };
 
 #[derive(Debug, Clone, PartialEq)]
+// One at a time, passed straight to the callback.
+#[allow(clippy::large_enum_variant)]
 pub enum LinkEvent {
     Up {
         version: String,
@@ -272,6 +276,8 @@ pub enum LinkEvent {
     NeedsYou(usize),
     /// A toast that wants the alert sound: the server has no speakers.
     Sound,
+    /// The settings were saved: the window's theme and the sound follow.
+    Settings(Settings),
 }
 
 /// Where the daemon keeps its token.
@@ -583,6 +589,10 @@ fn session(
                 } else if event == "agent-toast" {
                     if frame["data"]["sound"] == true {
                         on(LinkEvent::Sound);
+                    }
+                } else if event == "settings-changed" {
+                    if let Ok(settings) = Settings::deserialize(&frame["data"]) {
+                        on(LinkEvent::Settings(settings));
                     }
                 } else if REFETCH_ON.contains(&event) {
                     want_state = true;
@@ -1281,6 +1291,24 @@ mod tests {
         assert_eq!(next(&rx), LinkEvent::Sound);
         std::thread::sleep(Duration::from_millis(300));
         assert!(rx.try_iter().all(|e| e != LinkEvent::Sound));
+    }
+
+    #[test]
+    fn saved_settings_come_with_their_theme() {
+        let s = Server::start(0, "tok");
+        let (_dir, file) = token_file("tok");
+        let (_link, rx) = link(TIMES, s.port, &file);
+        assert_eq!(next(&rx), up());
+        // What does not parse says nothing.
+        s.event("settings-changed", json!(null));
+        s.event("settings-changed", json!("dark"));
+        s.event("settings-changed", json!({ "theme": 3 }));
+        let saved = Settings {
+            theme: "nord".into(),
+            ..Settings::default()
+        };
+        s.event("settings-changed", serde_json::to_value(&saved).unwrap());
+        assert_eq!(next(&rx), LinkEvent::Settings(saved));
     }
 
     #[test]
