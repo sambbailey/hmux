@@ -12,4 +12,6 @@
 - (void)show:(IOSurface *)s;
 /// The next picture is a full one, sent also if the screen stands still.
 - (void)fullPicture;
+/// Sends a sign of life, unless pictures are stuck.
+- (void)alive;
 @end

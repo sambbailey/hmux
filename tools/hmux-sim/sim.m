@@ -114,11 +114,11 @@ NSDictionary *sim_check(void) {
   return s;
 }
 - (NSDictionary *)about { return @{@"name" : _name, @"os" : _os, @"input" : _hid ? @YES : @NO, @"orientation" : @(_orientation)}; }
-- (void)whenGone:(void (^)(void))gone {
+- (void)whenHere:(void (^)(void))here gone:(void (^)(void))gone {
   _watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_queue_create("state", DISPATCH_QUEUE_SERIAL));
   dispatch_source_set_timer(_watch, DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
   dispatch_source_set_event_handler(_watch, ^{
-    if (self->_dev.state == Booted) return;
+    if (self->_dev.state == Booted) return here();
     dispatch_source_cancel(self->_watch);
     gone();
   });
@@ -165,13 +165,13 @@ NSDictionary *sim_check(void) {
     if (k.shift) [self key:Shift down:NO];
   }
 }
-- (BOOL)rotate {
+- (BOOL)rotate { return [self turnTo:(_orientation + 270) % 360]; }
+- (BOOL)turnTo:(int)to {
   if (![(id)_dev respondsToSelector:@selector(lookup:error:)]) return NO;
   mach_port_t port = [_dev lookup:@"PurpleWorkspacePort" error:nil];
   if (!port) return NO;
   // A GSEvent, laid out as in idb's PrivateHeaders/SimulatorApp/GSEvent.h:
   // type at 0x18, size of what follows at 0x48, UIDeviceOrientation at 0x4C.
-  int to = (_orientation + 270) % 360;
   uint32_t m[28] = {0};
   mach_msg_header_t *h = (mach_msg_header_t *)m;
   h->msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);

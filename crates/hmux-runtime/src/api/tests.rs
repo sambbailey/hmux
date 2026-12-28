@@ -1928,8 +1928,11 @@ fn without_xcode_there_are_none_and_it_says_why() {
 #[test]
 fn simulators_are_watched_only_while_a_tab_shows_one_and_somebody_looks() {
     use crate::simulators::worth_a_look;
-    let (mut h, _) = sim_host("");
-    h.active = Some(true);
+    // As in the server: it is told by its connections, not asked.
+    let (h, _) = sim_host("");
+    assert_eq!(crate::host::Host::window_active(&h), None);
+    let active = |on| h.state.view.lock().unwrap().app_active = on;
+    active(true);
     assert!(!worth_a_look(&h));
     let ws = first_ws_id(&h);
     dispatch(
@@ -1939,6 +1942,48 @@ fn simulators_are_watched_only_while_a_tab_shows_one_and_somebody_looks() {
     )
     .unwrap();
     assert!(worth_a_look(&h));
-    h.active = Some(false);
+    active(false);
     assert!(!worth_a_look(&h));
+}
+
+#[test]
+fn a_list_that_fails_once_keeps_the_simulators() {
+    let (h, log) = sim_host("[ -e \"$D/busy\" ] && { echo 'timed out' >&2; exit 1; }");
+    let before = dispatch(&h, "list_simulators", json!({})).unwrap();
+    let busy = log.with_file_name("busy");
+    std::fs::write(&busy, "").unwrap();
+    let l = dispatch(&h, "list_simulators", json!({})).unwrap();
+    assert_eq!(l["available"], true);
+    assert_eq!(l["reason"], "timed out");
+    assert_eq!(l["devices"], before["devices"]);
+    // Nothing is done to a device on the word of an old list.
+    let e = dispatch(&h, "shutdown_simulator", json!({"udid": SIM_ON})).unwrap_err();
+    assert_eq!(e.message, "timed out");
+    std::fs::remove_file(busy).unwrap();
+    assert_eq!(dispatch(&h, "list_simulators", json!({})).unwrap(), before);
+}
+
+#[test]
+fn touch_is_checked_when_a_simulator_with_a_tab_is_found_running() {
+    let (h, log) = sim_host("");
+    let ws = first_ws_id(&h);
+    dispatch(&h, "list_simulators", json!({})).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let checks = || {
+        let log = std::fs::read_to_string(&log).unwrap();
+        log.matches("log show").count()
+    };
+    assert_eq!(checks(), 0, "no tab shows it");
+    // As after a restart: the tab is in the store, and nobody opens it.
+    h.state
+        .store
+        .lock()
+        .unwrap()
+        .open_sim(&hmux_core::ids::WorkspaceId(ws), SIM_ON, "On", None)
+        .unwrap();
+    for _ in 0..3 {
+        dispatch(&h, "list_simulators", json!({})).unwrap();
+        sim_event_when(&h, |l| sim_in(l, SIM_ON)["touch"] == "works");
+    }
+    assert_eq!(checks(), 1);
 }

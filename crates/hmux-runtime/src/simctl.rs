@@ -122,7 +122,8 @@ impl Simctl {
         Ok(())
     }
 
-    fn booted(&self, udid: &str) -> Result<(), String> {
+    /// Returns once a device that is starting can be used.
+    pub fn booted(&self, udid: &str) -> Result<(), String> {
         self.run(&["bootstatus", udid], None, BOOT).map(drop)
     }
 

@@ -121,6 +121,7 @@ describe('SimPaneComponent', () => {
   }
   const s = () => streams.at(-1)!;
   const stage = () => el.querySelector<HTMLElement>('.stage')!;
+  const keys = () => el.querySelector<HTMLTextAreaElement>('.stage textarea')!;
   const text = () => el.textContent!.replace(/\s+/g, ' ');
   const button = (label: string) => Array.from(el.querySelectorAll('button')).find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === label);
   const click = async (label: string) => {
@@ -197,10 +198,10 @@ describe('SimPaneComponent', () => {
       const g = glass();
       point(g, 'pointerdown', 200, 250);
       point(g, 'pointerup', 200, 250);
-      expect(document.activeElement).toBe(stage());
+      expect(document.activeElement).toBe(keys());
       s().sent.length = 0;
-      for (const key of ['Escape', 'a']) stage().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
-      stage().dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', bubbles: true }));
+      for (const key of ['Escape', 'a']) keys().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      keys().dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', bubbles: true }));
       expect(s().sent).toEqual([{ t: 'key', usage: 41, down: true }, { t: 'text', s: 'a' }, { t: 'key', usage: 41, down: false }]);
     });
 
@@ -208,13 +209,44 @@ describe('SimPaneComponent', () => {
       await live();
       const press = (key: string) => {
         const e = new KeyboardEvent('keydown', { key, metaKey: true, bubbles: true, cancelable: true });
-        stage().dispatchEvent(e);
+        keys().dispatchEvent(e);
         return e.defaultPrevented;
       };
       expect(press('v')).toBe(true);
       expect(press('k')).toBe(false);
       await cd();
       expect(s().sent).toEqual([{ t: 'paste', s: 'from the clipboard' }]);
+    });
+
+    it('composed_characters_and_picked_emoji_arrive_once_and_as_composed', async () => {
+      await live();
+      const press = (key: string, o: KeyboardEventInit = {}) => {
+        const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...o });
+        keys().dispatchEvent(e);
+        return e.defaultPrevented;
+      };
+      const typed = (value: string, isComposing: boolean) => {
+        keys().value = value;
+        keys().dispatchEvent(new InputEvent('input', { bubbles: true, isComposing }));
+      };
+      // ^ then e.
+      expect(press('Dead', { keyCode: 229 })).toBe(false);
+      typed('^', true);
+      expect(press('e', { isComposing: true, keyCode: 229 })).toBe(false);
+      typed('ê', true);
+      keys().dispatchEvent(new CompositionEvent('compositionend', { data: 'ê', bubbles: true }));
+      // WebKit tells of the key that ended it after the end.
+      expect(press('Enter', { keyCode: 229 })).toBe(false);
+      expect(s().sent).toEqual([{ t: 'text', s: 'ê' }]);
+      expect(keys().value).toBe('');
+      typed('😀', false);
+      expect(s().sent.at(-1)).toEqual({ t: 'text', s: '😀' });
+      expect(s().sent.length).toBe(2);
+    });
+
+    it('tab_and_workspace_shortcuts_still_work_while_it_has_the_keyboard', async () => {
+      await live();
+      expect('appShortcuts' in keys().dataset).toBe(true);
     });
 
     it.each([
@@ -262,8 +294,8 @@ describe('SimPaneComponent', () => {
       const n = s().sent.length;
       point(g, 'pointermove', 210, 260);
       expect(s().sent.length).toBe(n);
-      stage().focus();
-      stage().blur();
+      keys().focus();
+      keys().blur();
       expect(s().sent.at(-1)).toEqual({ t: 'letgo' });
     });
 
@@ -398,6 +430,8 @@ describe('SimPaneComponent', () => {
       await vi.advanceTimersByTimeAsync(1);
       f.detectChanges();
       expect(text()).toContain("Can't show the simulator");
+      // The server would give the next stream the same helper.
+      expect(s().sent[0]).toEqual({ t: 'restart' });
       await click('Try again');
       s().on(info());
       s().on(picture);

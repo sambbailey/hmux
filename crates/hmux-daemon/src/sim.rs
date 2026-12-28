@@ -24,6 +24,9 @@ const MIN_HEIGHT: u32 = 100;
 const LINGER: Duration = Duration::from_secs(30);
 /// A second crash within this of the last one is not tried again.
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
+/// The helper gives a sign of life twice a second. One that is silent for this
+/// long while it is listened to hangs.
+const HUNG: Duration = Duration::from_secs(8);
 const POLL: Duration = Duration::from_millis(2);
 /// iOS reads the clipboard after ⌘V, not at it: the next paste waits.
 const PASTE_GAP: Duration = Duration::from_millis(100);
@@ -33,6 +36,8 @@ const INFO: u8 = 1;
 const FULL: u8 = 2;
 const DELTA: u8 = 3;
 const ERROR: u8 = 4;
+/// A sign of life; not for the views.
+const ALIVE: u8 = 5;
 
 /// Puts a text (second) on the clipboard of a device (first).
 pub type Paste = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
@@ -44,6 +49,7 @@ pub type OnState = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct SimHub {
     inner: Arc<Inner>,
     linger: Duration,
+    hung: Duration,
 }
 
 struct Inner {
@@ -52,12 +58,18 @@ struct Inner {
     on_state: OnState,
     /// Locked before a device's own state, never after.
     devices: Mutex<HashMap<String, Arc<Device>>>,
+    /// How far each device was last turned. Kept without a helper, until the
+    /// device is shut down.
+    turned: Mutex<HashMap<String, u64>>,
 }
 
 struct Device {
     udid: String,
     hub: Arc<Inner>,
     linger: Duration,
+    hung: Duration,
+    /// Since when the helper is listened to without a word; None while it is not.
+    silent_since: Mutex<Option<Instant>>,
     state: Mutex<State>,
     /// The running helper's stdin.
     stdin: Mutex<Option<ChildStdin>>,
@@ -71,6 +83,8 @@ struct State {
     /// The last info message, for views that come later.
     info: Option<Vec<u8>>,
     child: Option<Child>,
+    /// Counts the helpers started.
+    runs: u64,
     /// What the helper was last told.
     height: u32,
     /// Counts the times the last view left.
@@ -121,14 +135,21 @@ impl SimHub {
                 paste,
                 on_state,
                 devices: Mutex::default(),
+                turned: Mutex::default(),
             }),
             linger: LINGER,
+            hung: HUNG,
         }
     }
 
     #[cfg(test)]
     fn set_linger(&mut self, d: Duration) {
         self.linger = d;
+    }
+
+    #[cfg(test)]
+    fn set_hung(&mut self, d: Duration) {
+        self.hung = d;
     }
 
     /// Sends `out` the pictures of a device as binary frames tagged `id`:
@@ -152,6 +173,8 @@ impl SimHub {
                 udid: udid.to_string(),
                 hub: self.inner.clone(),
                 linger: self.linger,
+                hung: self.hung,
+                silent_since: Mutex::default(),
                 state: Mutex::default(),
                 stdin: Mutex::default(),
                 jobs: Mutex::new(tx),
@@ -208,6 +231,8 @@ impl SimView {
             Some("paste") => Job::Paste(text()),
             // What a US keyboard can't type goes by way of the clipboard.
             Some("text") if !text().chars().all(typeable) => Job::Paste(text()),
+            // Not a job: those wait for a helper that may not be reading.
+            Some("restart") => return self.device.kill(),
             Some("touch" | "key" | "text" | "home" | "rotate" | "letgo" | "keyframe") => {
                 Job::Line(event.clone())
             }
@@ -333,6 +358,30 @@ impl Device {
         self.end_child();
     }
 
+    /// Seen by `supervise`, as a crash.
+    fn kill(&self) {
+        if let Some(c) = lock(&self.state).child.as_mut() {
+            let _ = c.kill();
+        }
+    }
+
+    /// Kills helper number `run` when it hangs.
+    fn watch(&self, run: u64) {
+        loop {
+            std::thread::sleep(self.hung / 8);
+            let mut s = lock(&self.state);
+            if s.runs != run {
+                return;
+            }
+            let Some(c) = s.child.as_mut() else { return };
+            if lock(&self.silent_since).is_some_and(|t| t.elapsed() > self.hung) {
+                eprintln!("simulator: the helper hangs");
+                let _ = c.kill();
+                return;
+            }
+        }
+    }
+
     fn end_child(&self) {
         if let Some(mut c) = lock(&self.state).child.take() {
             let _ = c.kill();
@@ -387,15 +436,10 @@ impl Device {
         }
     }
 
-    fn start(&self) -> io::Result<ChildStdout> {
+    fn start(self: &Arc<Self>) -> io::Result<ChildStdout> {
         let mut s = lock(&self.state);
         s.height = Device::wanted(&s);
-        let turned = s
-            .info
-            .as_deref()
-            .and_then(|i| serde_json::from_slice::<Value>(&i[1..]).ok())
-            .and_then(|i| i["orientation"].as_u64())
-            .unwrap_or(0);
+        let turned = lock(&self.hub.turned).get(&self.udid).copied().unwrap_or(0);
         let mut c = Command::new(&self.hub.helper);
         c.args(["stream", &self.udid, "--max-height", &s.height.to_string()]);
         if turned != 0 {
@@ -409,6 +453,10 @@ impl Device {
         let stdout = child.stdout.take().expect("piped");
         *lock(&self.stdin) = child.stdin.take();
         s.child = Some(child);
+        s.runs += 1;
+        *lock(&self.silent_since) = None;
+        let (d, run) = (self.clone(), s.runs);
+        std::thread::spawn(move || d.watch(run));
         for v in &mut s.views {
             v.needs_full = true;
         }
@@ -422,7 +470,9 @@ impl Device {
     fn pass_on(self: &Arc<Self>, mut from: impl Read) -> End {
         let mut end = End::Silent;
         loop {
+            *lock(&self.silent_since) = None;
             self.wait_for_room();
+            *lock(&self.silent_since) = Some(Instant::now());
             let mut len = [0; 4];
             if from.read_exact(&mut len).is_err() {
                 return end;
@@ -437,10 +487,21 @@ impl Device {
             }
             let mut s = lock(&self.state);
             match m[0] {
-                INFO => s.info = Some(m.clone()),
+                ALIVE => continue,
+                INFO => {
+                    let i: Value = serde_json::from_slice(&m[1..]).unwrap_or_default();
+                    let turned = i["orientation"].as_u64().unwrap_or(0);
+                    lock(&self.hub.turned).insert(self.udid.clone(), turned);
+                    s.info = Some(m.clone());
+                }
                 ERROR => {
                     let e: Value = serde_json::from_slice(&m[1..]).unwrap_or_default();
-                    end = End::Said(e["code"].as_str().unwrap_or_default().to_string());
+                    let code = e["code"].as_str().unwrap_or_default();
+                    if code == "shutdown" {
+                        // It starts upright.
+                        lock(&self.hub.turned).remove(&self.udid);
+                    }
+                    end = End::Said(code.to_string());
                 }
                 _ => {}
             }
@@ -738,6 +799,69 @@ log('start ' + ' '.join(sys.argv[1:]))
         // Try again.
         let (_v, o, r) = f.open(2, 800);
         assert_eq!(next(&o, &r).1, INFO);
+    }
+
+    #[test]
+    fn a_turned_device_is_still_turned_after_the_helper_was_let_go() {
+        let f = fx_with(
+            "info(orientation=90)\ndef on(o):\n  if o['t'] == 'home':\n    send(4, json.dumps(dict(code='shutdown', message='m')).encode())\n    sys.exit()\nlines(on)",
+            Duration::from_millis(50),
+        );
+        let (v, o, r) = f.open(1, 800);
+        assert_eq!(next(&o, &r).1, INFO);
+        drop(v);
+        f.logged("end");
+        let (v, o, r) = f.open(2, 800);
+        assert_eq!(next(&o, &r).1, INFO);
+        assert_eq!(f.log().matches("--orientation 90").count(), 1);
+        // It starts upright.
+        v.input(&json!({"t": "home"}));
+        while next(&o, &r).1 != ERROR {}
+        drop(v);
+        eventually("the shutdown is told", || {
+            !f.states.lock().unwrap().is_empty()
+        });
+        let (_v, o, r) = f.open(3, 800);
+        assert_eq!(next(&o, &r).1, INFO);
+        assert_eq!(f.starts(), 3);
+        assert_eq!(f.log().matches("--orientation 90").count(), 1);
+    }
+
+    #[test]
+    fn a_helper_that_hangs_counts_as_crashed() {
+        let mut f = fx("info()\nsend(2, b'p')\ntime.sleep(60)");
+        f.hub.set_hung(Duration::from_millis(400));
+        let (_v, o, r) = f.open(1, 800);
+        let kinds: Vec<u8> = (0..4).map(|_| next(&o, &r).1).collect();
+        assert_eq!(kinds, [INFO, FULL, INFO, FULL]);
+        assert_eq!(error_code(next(&o, &r)), "ended");
+        assert_eq!(f.starts(), 2);
+    }
+
+    #[test]
+    fn a_still_screen_is_not_a_hang_and_its_signs_of_life_stay_here() {
+        let mut f =
+            fx("info()\nfor i in range(20):\n  time.sleep(.05)\n  send(5)\nsend(2, b'p')\nlines()");
+        f.hub.set_hung(Duration::from_millis(500));
+        let (_v, o, r) = f.open(1, 800);
+        assert_eq!((next(&o, &r).1, next(&o, &r).1), (INFO, FULL));
+        assert_eq!(f.starts(), 1);
+    }
+
+    #[test]
+    fn a_pane_can_have_a_helper_that_shows_nothing_replaced() {
+        let f = fx("info()\nif runs() == 1: time.sleep(60)\nlines()");
+        let (v, o, r) = f.open(1, 800);
+        assert_eq!(next(&o, &r).1, INFO);
+        // More than a pipe holds: a line to it is stuck.
+        v.input(&json!({"t": "text", "s": "x".repeat(200_000)}));
+        v.input(&json!({"t": "restart"}));
+        drop(v);
+        eventually("a new one", || f.starts() == 2);
+        let (_v, o, r) = f.open(2, 800);
+        while next(&o, &r).1 != FULL {}
+        assert_eq!(f.starts(), 2);
+        assert!(!f.log().contains("restart"));
     }
 
     #[test]

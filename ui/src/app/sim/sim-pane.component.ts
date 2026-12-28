@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRe
 import { HmuxApi, SimTabDto } from '../api.service';
 import { PaneClipboard, isPasteKey } from '../clipboard';
 import { clearPaneFocus } from '../pane-focus';
+import { quietTextInput } from '../quiet-input';
 import { SimHandle } from '../transport';
 import { SimAction, SimMoreComponent } from './sim-more.component';
 import { SimPickerComponent } from './sim-picker.component';
@@ -67,7 +68,9 @@ interface Empty {
         }
       </div>
     }
-    <div #stage class="stage" tabindex="0" role="application" [attr.aria-label]="tab().name + ' screen'" (pointerdown)="takeKeyboard($event)" (keydown)="key($event)" (keyup)="key($event)" (blur)="letGo()">
+    <div class="stage" (pointerdown)="takeKeyboard($event)" (mousedown)="keepKeyboard($event)">
+      <!-- A text field, so that dead keys, input methods and the emoji picker have somewhere to type. -->
+      <textarea #keys class="keys" data-app-shortcuts [attr.aria-label]="tab().name + ' screen'" (keydown)="key($event)" (keyup)="key($event)" (input)="typed($event)" (compositionend)="typed()" (blur)="letGo()"></textarea>
       <div #room class="room" [style.--r]="ratio()" [class.tablet]="tablet()">
         <div class="phone" [class.off]="!live()">
           <div class="glass" (pointerdown)="down($event)" (pointermove)="move($event)" (pointerup)="up($event)" (pointercancel)="letGo()" (wheel)="wheel($event)">
@@ -108,7 +111,8 @@ interface Empty {
     .ib svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
     .note { flex: none; display: flex; align-items: center; gap: 12px; margin: 2px 24px 6px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
     .note span { flex: 1; text-wrap: pretty; }
-    .stage { position: relative; flex: 1; min-height: 0; padding: 4px 16px 16px; display: flex; outline: none; }
+    .stage { position: relative; flex: 1; min-height: 0; padding: 4px 16px 16px; display: flex; }
+    .keys { position: absolute; left: 50%; top: 50%; width: 1px; height: 1em; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none; }
     .room { flex: 1; min-width: 0; min-height: 0; display: grid; place-items: center; container-type: size; overflow: hidden; }
     /* The device itself, black in every theme. Its corners are a share of its short side. */
     .phone {
@@ -120,7 +124,7 @@ interface Empty {
     }
     .tablet .phone { --c: 0.05; }
     .phone.off { visibility: hidden; }
-    .stage:focus .phone { box-shadow: 0 0 0 1px var(--text-3); }
+    .keys:focus ~ .room .phone { box-shadow: 0 0 0 1px var(--text-3); }
     .glass { position: relative; width: calc(var(--h) * var(--r)); height: var(--h); container-type: size; overflow: hidden; border-radius: calc(var(--short) * var(--c) - var(--p)); touch-action: none; }
     canvas { position: absolute; left: 50%; top: 50%; width: 100cqw; height: 100cqh; transform: translate(-50%, -50%) rotate(var(--turn)); }
     canvas.side { width: 100cqh; height: 100cqw; }
@@ -144,7 +148,7 @@ export class SimPaneComponent {
   readonly covered = input(false);
   readonly focusCell = output<void>();
 
-  private readonly stage = viewChild.required<ElementRef<HTMLElement>>('stage');
+  private readonly keys = viewChild.required<ElementRef<HTMLTextAreaElement>>('keys');
   private readonly room = viewChild.required<ElementRef<HTMLElement>>('room');
   private readonly screen = viewChild.required<ElementRef<HTMLCanvasElement>>('screen');
   private readonly picker = viewChild.required(SimPickerComponent);
@@ -252,6 +256,7 @@ export class SimPaneComponent {
     });
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => this.measure());
     afterNextRender(() => {
+      quietTextInput(this.keys().nativeElement);
       this.measure();
       measured.set(true);
       observer?.observe(this.host);
@@ -267,7 +272,7 @@ export class SimPaneComponent {
 
   /** Give the picture the keyboard, unless something in this pane has it. */
   focus(): void {
-    if (!this.host.contains(document.activeElement)) this.stage().nativeElement.focus({ preventScroll: true });
+    if (!this.host.contains(document.activeElement)) this.keys().nativeElement.focus({ preventScroll: true });
   }
 
   protected hidden(): boolean {
@@ -324,7 +329,10 @@ export class SimPaneComponent {
 
   private expectPicture(): void {
     clearTimeout(this.waiting);
-    this.waiting = setTimeout(() => this.fail('no_picture', 'No picture came for 10 seconds.'), NO_PICTURE_MS);
+    this.waiting = setTimeout(() => {
+      this.handle?.input({ t: 'restart' });
+      this.fail('no_picture', 'No picture came for 10 seconds.');
+    }, NO_PICTURE_MS);
   }
 
   private fail(code: string, message: string): void {
@@ -384,11 +392,25 @@ export class SimPaneComponent {
 
   protected takeKeyboard(e: Event): void {
     if ((e.target as Element).closest('button')) return;
-    this.stage().nativeElement.focus({ preventScroll: true });
+    this.keys().nativeElement.focus({ preventScroll: true });
+  }
+
+  /** A press on the picture would take the focus from the text field again. */
+  protected keepKeyboard(e: Event): void {
+    if (this.live()) e.preventDefault();
+  }
+
+  /** Text that no single key press stands for: composed, or picked. */
+  protected typed(e?: Event): void {
+    if ((e as InputEvent | undefined)?.isComposing) return;
+    const field = this.keys().nativeElement;
+    const s = field.value;
+    field.value = '';
+    if (s && this.live()) this.handle?.input({ t: 'text', s });
   }
 
   protected key(e: KeyboardEvent): void {
-    if (!this.live() || e.target !== e.currentTarget) return;
+    if (!this.live()) return;
     if (e.type === 'keydown' && isPasteKey(e)) {
       e.preventDefault();
       const to = this.handle;

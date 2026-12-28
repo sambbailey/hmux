@@ -32,7 +32,8 @@ pub struct SimDeviceDto {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SimListDto {
-    /// False: there can be no simulators, and `reason` says why.
+    /// False: there can be no simulators, and `reason` says why. True with a
+    /// `reason`: they could not be listed now, and these are the last known.
     pub available: bool,
     pub reason: Option<String>,
     pub devices: Vec<SimDeviceDto>,
@@ -79,12 +80,18 @@ impl Simulators {
     }
 
     fn look(&self) -> SimListDto {
-        let (reason, listed) = match self.ctl() {
+        let (reason, listed) = match self.ctl().map(|ctl| ctl.list()) {
             Err(e) => (Some(e), vec![]),
-            Ok(ctl) => match ctl.list() {
-                Ok(l) => (None, l),
-                Err(e) => (Some(e), vec![]),
-            },
+            Ok(Ok(l)) => (None, l),
+            Ok(Err(e)) => {
+                // A Mac that is too busy to answer still has them.
+                if let Some(l) = lock(&self.inner).sent.as_ref().filter(|l| l.available) {
+                    let mut l = l.clone();
+                    l.reason = Some(e);
+                    return l;
+                }
+                (Some(e), vec![])
+            }
         };
         let mut s = lock(&self.inner);
         let running = |u: &String| {
@@ -129,7 +136,27 @@ pub fn refresh<H: Host>(host: &H) -> SimListDto {
         let payload = serde_json::to_value(&now).expect("serialises");
         host.emit(CHANGED_EVENT, payload);
     }
+    if now.reason.is_none() {
+        check_shown(host, &now);
+    }
     now
+}
+
+/// A running device that a tab shows may have been started by something else:
+/// then nobody has seen to its touch.
+fn check_shown<H: Host>(host: &H, list: &SimListDto) {
+    let shown: HashSet<String> = lock(&host.state().store)
+        .workspaces
+        .iter()
+        .flat_map(|w| w.sims.iter().map(|s| s.udid.clone()))
+        .collect();
+    for d in &list.devices {
+        if d.device.state == SimState::On && shown.contains(&d.device.udid) {
+            if let Ok(ctl) = host.state().sims.ctl() {
+                check_touch(host, ctl, &d.device.udid);
+            }
+        }
+    }
 }
 
 /// The listed device: nothing else is ever given to `simctl` or `hmux-sim`.
@@ -194,7 +221,8 @@ fn check_touch<H: Host>(host: &H, ctl: Simctl, udid: &str) {
     }
     let (host, udid) = (host.clone(), udid.to_string());
     std::thread::spawn(move || {
-        let found = ctl.touch(&udid);
+        // Listed as running long before it is ready.
+        let found = ctl.booted(&udid).and_then(|()| ctl.touch(&udid));
         if let Err(e) = &found {
             eventlog::log(format!("simulator touch check {udid}: {e}"));
         }
@@ -232,7 +260,8 @@ pub fn screenshot<H: Host>(host: &H, udid: &str) -> Result<PathBuf, String> {
 
 /// Only while somebody could see a change.
 pub(crate) fn worth_a_look<H: Host>(host: &H) -> bool {
-    host.window_active() == Some(true)
+    // Not `window_active`: the server has no window to ask, and is told.
+    lock(&host.state().view).app_active
         && lock(&host.state().store)
             .workspaces
             .iter()

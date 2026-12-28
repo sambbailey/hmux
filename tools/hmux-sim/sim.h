@@ -12,8 +12,9 @@ NSDictionary *sim_check(void);
 + (instancetype)open:(NSString *)udid error:(NSDictionary *__strong *)error;
 /// `on` gets the screen's surface: at once, and at every new picture.
 - (void)watch:(void (^)(IOSurface *))on;
-/// `gone` runs once, when the simulator is not running any more.
-- (void)whenGone:(void (^)(void))gone;
+/// Looks twice a second. `gone` runs once, when the simulator is not running
+/// any more; until then `here` runs each time.
+- (void)whenHere:(void (^)(void))here gone:(void (^)(void))gone;
 /// `phase`: down, move or up; x and y from 0 to 1.
 - (void)touch:(NSString *)phase x:(double)x y:(double)y;
 - (void)key:(uint32_t)usage down:(BOOL)down;
@@ -22,6 +23,8 @@ NSDictionary *sim_check(void);
 - (void)home;
 /// A quarter turn left. NO if the simulator doesn't take it.
 - (BOOL)rotate;
+/// To `orientation`.
+- (BOOL)turnTo:(int)orientation;
 /// Lifts the finger and every key that is down.
 - (void)letGo;
 @end

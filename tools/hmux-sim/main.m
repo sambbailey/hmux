@@ -31,11 +31,15 @@ int main(int argc, char **argv) { @autoreleasepool {
   NSDictionary *error = nil;
   Sim *sim = [Sim open:@(argv[2]) error:&error];
   if (!sim) { wire_json(1, WireError, error); return 1; }
-  if (turned) sim.orientation = atoi(argv[6]);
+  if (turned) {
+    // Told again: it may have been started anew since.
+    sim.orientation = atoi(argv[6]);
+    [sim turnTo:sim.orientation];
+  }
   Video *video = [[Video alloc] initWithMaxHeight:atoi(argv[4])];
   video.about = sim.about;
   [sim watch:^(IOSurface *s) { [video show:s]; }];
-  [sim whenGone:^{ wire_json(1, WireError, @{@"code" : @"shutdown", @"message" : @"the simulator was shut down"}); _exit(0); }];
+  [sim whenHere:^{ [video alive]; } gone:^{ wire_json(1, WireError, @{@"code" : @"shutdown", @"message" : @"the simulator was shut down"}); _exit(0); }];
   char *line = NULL;
   size_t cap = 0;
   ssize_t n;

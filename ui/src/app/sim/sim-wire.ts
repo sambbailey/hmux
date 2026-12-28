@@ -30,7 +30,9 @@ export type SimEvent =
   | { t: 'key'; usage: number; down: boolean }
   | { t: 'text' | 'paste'; s: string }
   /** `letgo` lifts the finger and every held key. */
-  | { t: 'home' | 'rotate' | 'letgo' | 'keyframe' };
+  | { t: 'home' | 'rotate' | 'letgo' | 'keyframe' }
+  /** To the server: end this helper, which shows nothing, and start another. */
+  | { t: 'restart' };
 
 const BAD: SimError = { kind: 'error', code: 'bad_frame', message: 'The simulator helper sent something unreadable' };
 
@@ -70,7 +72,8 @@ const USAGES = new Map([
  */
 export function keyEvent(e: KeyboardEvent): SimEvent | null {
   const down = e.type !== 'keyup';
-  if (e.isComposing || (down && (e.metaKey || e.ctrlKey))) return null;
+  // 229: an input method has it. WebKit says so also of the key that ended a composition.
+  if (e.isComposing || e.keyCode === 229 || (down && (e.metaKey || e.ctrlKey))) return null;
   const usage = USAGES.get(e.key);
   // iOS repeats a held key itself.
   if (usage !== undefined) return down && e.repeat ? null : { t: 'key', usage, down };

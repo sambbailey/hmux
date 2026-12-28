@@ -1,3 +1,4 @@
+import { quietTextInput } from './quiet-input';
 import { TERMINAL_FALLBACK_FONT, TERMINAL_FONT, loadTerminalFont, terminalFontReady } from './terminal-font';
 import { keepAltScreenTrimmed } from './terminal-alt-screen';
 import { TERMINAL_THEMES } from './terminal-themes';
@@ -38,19 +39,6 @@ const LOADING_MAX_MS = 1500;
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
-}
-
-/**
- * xterm captures keys through a hidden textarea; macOS treats it as a text
- * field and pops up "Write with Siri" / Writing Tools, autocorrect and
- * spellcheck over the terminal. Opt it out of all of them.
- */
-export function quietTextInput(ta: HTMLTextAreaElement): void {
-  ta.setAttribute('writingsuggestions', 'false');
-  ta.setAttribute('autocorrect', 'off');
-  ta.setAttribute('autocapitalize', 'off');
-  ta.setAttribute('autocomplete', 'off');
-  ta.spellcheck = false;
 }
 
 const MODIFIER_KEYS = new Set(['Alt', 'Shift', 'Meta', 'Control', 'CapsLock', 'Fn']);

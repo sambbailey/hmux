@@ -200,6 +200,15 @@ describe('RoutingTransport', () => {
     expect(cb.mock.calls.flat()).toEqual(['mine']);
   });
 
+  it('a_remotes_simulators_never_replace_this_macs', async () => {
+    const { local, box, r } = setup();
+    const cb = vi.fn();
+    await r.on('simulators-changed', cb);
+    box.emit('simulators-changed', 'theirs');
+    local.emit('simulators-changed', 'mine');
+    expect(cb.mock.calls.flat()).toEqual(['mine']);
+  });
+
   it('dictation is this machine only: voice events from a remote are dropped, voice calls go local', async () => {
     const { local, box, r } = setup();
     const voice = vi.fn();
