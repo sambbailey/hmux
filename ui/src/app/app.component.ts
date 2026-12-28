@@ -448,11 +448,32 @@ export class AppComponent implements OnInit, OnDestroy {
   @HostListener('window:focus')
   protected onWindowFocus(): void {
     this.checkAccount();
+    // Nothing changed while you were away, so the effect won't run: read what you came back to.
+    this.readOnScreen();
   }
 
   @HostListener('document:visibilitychange')
   protected onVisibility(): void {
     if (document.visibilityState === 'visible') this.checkAccount();
+  }
+
+  /** Mark read what is on screen: the ticket tab, the board's ticket or the agent, unless covered. */
+  private readOnScreen(): void {
+    const overlay = this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen();
+    if (overlay) return;
+    const ws = this.workspaceKey();
+    const tab = this.ticketTabOpen();
+    if (ws && tab !== null) {
+      untracked(() => this.notifications.markTicketRead(ws, tab));
+      return;
+    }
+    if (this.boardOpen()) {
+      const t = ws ? this.boardSvc.selectedId(ws) : null;
+      if (ws && t !== null) untracked(() => this.notifications.markTicketRead(ws, t));
+      return;
+    }
+    const id = this.selectedAgentKey();
+    if (id) untracked(() => this.notifications.markAgentRead(id));
   }
 
   constructor() {
@@ -490,23 +511,7 @@ export class AppComponent implements OnInit, OnDestroy {
       untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
     });
     // Looking at a tab or an open ticket reads its notifications (they stay in the center).
-    effect(() => {
-      const overlay = this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen();
-      if (overlay) return;
-      const ws = this.workspaceKey();
-      const tab = this.ticketTabOpen();
-      if (ws && tab !== null) {
-        untracked(() => this.notifications.markTicketRead(ws, tab));
-        return;
-      }
-      if (this.boardOpen()) {
-        const t = ws ? this.boardSvc.selectedId(ws) : null;
-        if (ws && t !== null) untracked(() => this.notifications.markTicketRead(ws, t));
-        return;
-      }
-      const id = this.selectedAgentKey();
-      if (id) untracked(() => this.notifications.markAgentRead(id));
-    });
+    effect(() => this.readOnScreen());
     // A ticket that left the board takes its tab with it.
     effect(() => {
       const b = this.boardSvc.board();
@@ -1018,11 +1023,14 @@ export class AppComponent implements OnInit, OnDestroy {
     this.pickAgent(a.id);
     // With a team, always ask: tmux's own zoom may have changed behind our back.
     if (a.teammates?.length) this.showPane(a.id, null, true);
+    // The tab may already be the selected one.
+    this.readOnScreen();
   }
 
   protected pickTeammate(a: AgentDto, paneId: string): void {
     this.pickAgent(a.id);
     this.showPane(a.id, paneId, true);
+    this.readOnScreen();
   }
 
   /**
@@ -2159,6 +2167,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.openTicket(ws.id, ticket);
       return;
     }
+    const selected = this.selectedAgentKey() === agentId;
     this.settingsOpen.set(false);
     this.gitView.hide();
     this.filesView.hide();
@@ -2166,6 +2175,8 @@ export class AppComponent implements OnInit, OnDestroy {
     this.hideTicketTab();
     this.boardOpen.set(false);
     this.select(agentId);
+    // Already selected: nothing changes, so the effect won't read it.
+    if (selected) this.readOnScreen();
   }
 
   /** Open a ticket in its own tab (or show the tab it already has). */

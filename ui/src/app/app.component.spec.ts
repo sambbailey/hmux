@@ -967,6 +967,85 @@ describe('AppComponent', () => {
           expect(center().items().map((n) => [n.agentId, n.read])).toEqual([['a2', false]]);
         });
 
+        /** An alert for each tab, raised while `a2` is selected and hmux is behind another app. */
+        const alertsWhileAway = async (f: any, h: any) => {
+          f.componentInstance.focusAgent('a2');
+          await settle(f);
+          h['toast']({ ...ev(1), toast: false });
+          h['toast']({ ...ev(2), agentId: 'a1', toast: false });
+          await settle(f);
+          expect(center().unread()).toBe(2);
+        };
+        const comeBack = async (f: any) => {
+          window.dispatchEvent(new Event('focus'));
+          await settle(f);
+        };
+        const readState = () => center().items().map((n) => [n.agentId, n.read]);
+
+        it('coming_back_reads_the_open_agent_only', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          await alertsWhileAway(f, h);
+          await comeBack(f);
+          expect(readState()).toEqual([['a1', false], ['a2', true]]);
+        });
+
+        it('coming_back_to_settings_reads_nothing_until_they_close', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          await alertsWhileAway(f, h);
+          f.componentInstance.settingsOpen.set(true);
+          await settle(f);
+          await comeBack(f);
+          expect(center().unread()).toBe(2);
+          f.componentInstance.settingsOpen.set(false);
+          await settle(f);
+          expect(readState()).toEqual([['a1', false], ['a2', true]]);
+        });
+
+        it('coming_back_to_a_ticket_tab_reads_that_ticket', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          f.componentInstance.openTicketTab(42);
+          await settle(f);
+          const ticket = { workspaceId: 'w1', ticketId: 42 };
+          h['toast']({ title: 'T-42', body: '', kind: 'done', sound: false, toast: false, ticket });
+          h['toast']({ title: 'T-43', body: '', kind: 'done', sound: false, toast: false, ticket: { ...ticket, ticketId: 43 } });
+          await settle(f);
+          expect(center().unread()).toBe(2);
+          await comeBack(f);
+          expect(center().items().map((n) => [n.title, n.read])).toEqual([['T-43', false], ['T-42', true]]);
+        });
+
+        it('a_banner_click_on_the_selected_tab_reads_it', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          await alertsWhileAway(f, h);
+          h['focus']({ agentId: 'a2' });
+          await settle(f);
+          expect(readState()).toEqual([['a1', false], ['a2', true]]);
+        });
+
+        it('clicking_the_selected_tab_reads_it', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          await alertsWhileAway(f, h);
+          rows(f)[1].querySelector<HTMLElement>('.tab-btn')!.click();
+          await settle(f);
+          expect(readState()).toEqual([['a1', false], ['a2', true]]);
+        });
+
+        it('a_banner_click_under_usage_history_reads_nothing', async () => {
+          const h = setup(twoAgents, { getUsageHistory: vi.fn(async () => ({ recording: false })) });
+          const f = await render();
+          await alertsWhileAway(f, h);
+          f.componentInstance.usageHistoryOpen.set(true);
+          await settle(f);
+          h['focus']({ agentId: 'a2' });
+          await settle(f);
+          expect(center().unread()).toBe(2);
+        });
+
         it('the_toast_close_button_marks_its_entry_read', async () => {
           const h = setup(twoAgents);
           const f = await render();
