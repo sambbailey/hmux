@@ -131,6 +131,9 @@ pub struct CoreState {
     /// The OS appearance is dark (reported by the UI; seeded from the window).
     /// Only matters while the theme setting is `system`.
     pub system_dark: std::sync::atomic::AtomicBool,
+    /// Rules about the user (see `about_you`). Unset: this machine does not
+    /// have the feature (the remote daemon never sets it).
+    pub about_you: std::sync::OnceLock<crate::about_you::AboutYou>,
     /// Context window per model ([`hmux_core::models::window_key`]), as
     /// terminal Claude tabs' statuslines report it: the account's real
     /// window, which the ACP adapter may not know (runtime only).
@@ -165,6 +168,7 @@ impl CoreState {
             board_hook: Mutex::new(None),
             is_ticket_tab: Mutex::new(None),
             system_dark: std::sync::atomic::AtomicBool::new(true),
+            about_you: std::sync::OnceLock::new(),
             context_windows: Mutex::new(Default::default()),
             recovery: Mutex::new(Default::default()),
             recovery_tick: Mutex::new(()),
@@ -174,20 +178,33 @@ impl CoreState {
 
     /// The `claude` flags of terminal Claude tab `id`'s next launch, before
     /// `args` (the user's flags): `--mcp-config` naming hmux's board tools
-    /// server, with a fresh token. Just `args` when the sidecar is unknown
-    /// or the config cannot be written.
+    /// server, with a fresh token, and, while rules are being learnt, the flag
+    /// that lets `suggest_rule` run without a permission prompt. Just `args`
+    /// when the sidecar is unknown or the config cannot be written.
     pub fn with_board_mcp(&self, id: &AgentId, args: &str) -> String {
         let Some(hook) = lock(&self.board_hook).clone() else {
             return args.to_string();
         };
         let dir = crate::tab_mcp::config_dir(&self.paths.data_dir);
-        match crate::tab_mcp::write_config(&dir, &hook, &self.paths.socket, &id.0) {
-            Ok(path) => crate::tab_mcp::with_flag(&crate::tab_mcp::launch_flag(&path), args),
+        let rules = self.learns_rules();
+        match crate::tab_mcp::write_config(&dir, &hook, &self.paths.socket, &id.0, rules) {
+            Ok(path) => {
+                let mut flags = crate::tab_mcp::launch_flag(&path);
+                if rules {
+                    flags = crate::tab_mcp::with_flag(&flags, crate::tab_mcp::ALLOW_RULES_FLAG);
+                }
+                crate::tab_mcp::with_flag(&flags, args)
+            }
             Err(e) => {
                 eventlog::log(format!("mcp config for {id} not written: {e}"));
                 args.to_string()
             }
         }
+    }
+
+    /// This machine has About you and learning is on.
+    pub fn learns_rules(&self) -> bool {
+        self.about_you.get().is_some_and(|a| a.enabled())
     }
 
     /// The latest usage, if any.
@@ -2019,6 +2036,37 @@ mod tests {
                 agent_command_with("/bin/zsh", &args).last().unwrap(),
                 &format!("exec claude --mcp-config '{}' --model opus", file.display())
             );
+        }
+
+        #[test]
+        fn terminal_claude_launch_allows_suggest_rule_when_learning() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, a, _) = core(&dir);
+            *lock(&core.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
+            let file =
+                crate::tab_mcp::config_dir(&core.paths.data_dir).join(format!("{}.json", a.0));
+            let plain = format!("--mcp-config '{}' --model opus", file.display());
+            let features = || {
+                let v: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                v["mcpServers"]["hmux"]["env"]["HMUX_MCP_FEATURES"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            };
+            let about = crate::about_you::AboutYou::new(dir.path(), None, Box::new(|_| {}));
+            assert!(core.about_you.set(about).is_ok());
+            assert_eq!(
+                core.with_board_mcp(&a, "--model opus"),
+                format!(
+                    "--mcp-config '{}' --allowedTools=mcp__hmux__suggest_rule --model opus",
+                    file.display()
+                )
+            );
+            assert_eq!(features(), "board,rules");
+            core.about_you.get().unwrap().set_enabled(false).unwrap();
+            assert_eq!(core.with_board_mcp(&a, "--model opus"), plain);
+            assert_eq!(features(), "board");
         }
 
         #[test]

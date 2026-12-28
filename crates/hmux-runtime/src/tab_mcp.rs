@@ -9,7 +9,8 @@
 //! their token has to survive an hmux restart.
 //!
 //! Authorisation never trusts the caller's env: only a Claude-kind (terminal)
-//! tab that never worked a ticket gets the tools, on its own project only.
+//! tab that never worked a ticket gets the board tools, on its own project
+//! only. `suggest_rule` is for any Claude-kind tab.
 //! Ticket text is never logged.
 
 use std::io::Write;
@@ -19,8 +20,13 @@ use hmux_core::ipc::{Request, Response};
 use hmux_core::store::AgentKind;
 use serde_json::{json, Value};
 
+use crate::about_you::AboutYou;
 use crate::acp_runtime::TicketTools;
 use crate::eventlog;
+
+/// Lets `suggest_rule` run without a permission prompt. Keep the `=` form:
+/// the space form would swallow the words after it.
+pub const ALLOW_RULES_FLAG: &str = "--allowedTools=mcp__hmux__suggest_rule";
 
 /// Where the tabs' MCP config files live.
 pub fn config_dir(data_dir: &Path) -> PathBuf {
@@ -40,8 +46,9 @@ fn config_path(dir: &Path, agent_id: &str) -> Option<PathBuf> {
 }
 
 /// The `--mcp-config` file for `agent_id`: hmux's MCP server in role `tab`
-/// with the board tools, and `token`.
-pub fn config_json(hook: &Path, socket: &Path, agent_id: &str, token: &str) -> Value {
+/// with the board tools (and `suggest_rule` when `rules`), and `token`.
+pub fn config_json(hook: &Path, socket: &Path, agent_id: &str, token: &str, rules: bool) -> Value {
+    let features = if rules { "board,rules" } else { "board" };
     json!({"mcpServers": {"hmux": {
         "type": "stdio",
         "command": hook.to_string_lossy(),
@@ -51,7 +58,7 @@ pub fn config_json(hook: &Path, socket: &Path, agent_id: &str, token: &str) -> V
             "HMUX_AGENT_ID": agent_id,
             "HMUX_MCP_TOKEN": token,
             "HMUX_MCP_ROLE": "tab",
-            "HMUX_MCP_FEATURES": "board",
+            "HMUX_MCP_FEATURES": features,
         },
     }}})
 }
@@ -63,6 +70,7 @@ pub fn write_config(
     hook: &Path,
     socket: &Path,
     agent_id: &str,
+    rules: bool,
 ) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let path = config_path(dir, agent_id).ok_or_else(|| std::io::Error::other("bad agent id"))?;
@@ -71,7 +79,7 @@ pub fn write_config(
         .mode(0o700)
         .create(dir)?;
     let token = crate::acp_runtime::random_token();
-    let body = serde_json::to_vec_pretty(&config_json(hook, socket, agent_id, &token))
+    let body = serde_json::to_vec_pretty(&config_json(hook, socket, agent_id, &token, rules))
         .map_err(std::io::Error::other)?;
     // Written beside and renamed over, so a reader never sees half a file.
     let tmp = dir.join(format!(".{agent_id}.json.tmp"));
@@ -138,11 +146,12 @@ fn with_id(mut r: Response, id: u64) -> Response {
 
 /// Answer a `tab.*` request; `None` for any other op. `caller` gives the
 /// store's kind and workspace of an agent; `tools` is the ticket engine once
-/// it has started.
+/// it has started, and `about` is set where rules can be learnt.
 pub fn handle(
     dir: &Path,
     caller: &dyn Fn(&str) -> Option<(AgentKind, String)>,
     tools: Option<&dyn TicketTools>,
+    about: Option<&AboutYou>,
     req: &Request,
 ) -> Option<Response> {
     let tool = req.op.strip_prefix("tab.")?;
@@ -161,6 +170,22 @@ pub fn handle(
             ),
             req.id,
         ));
+    }
+    if tool == "suggest_rule" {
+        let r = match (caller(agent), about) {
+            (Some((AgentKind::Claude, _)), Some(about)) => {
+                let text = req.args.get("text").and_then(Value::as_str);
+                match about.suggest(agent, text.unwrap_or_default()) {
+                    Ok(body) => Response::ok(0, json!({"text": body})),
+                    Err(e) => Response::err(0, "rules", e),
+                }
+            }
+            _ => {
+                eventlog::log(format!("tab tool {tool} refused for {agent}"));
+                Response::err(0, "unsupported", "rule suggestions are not available here")
+            }
+        };
+        return Some(with_id(r, req.id));
     }
     let r = match (tool.starts_with("board_"), caller(agent), tools) {
         // A terminal Claude tab that never worked a ticket, on its own project only.
