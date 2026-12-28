@@ -1,0 +1,75 @@
+/* hmux on the iPhone (docs/design/iphone-questions-mock.html). Sizes follow
+   the phone's own text size through --text-scale, set in main.ts. */
+html, body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+hmx-phone, .ph-screen { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+hmx-phone { box-sizing: border-box; padding-top: env(safe-area-inset-top); font-size: calc(15px * var(--text-scale, 1)); }
+.ph-screen > .ph-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-wrap: anywhere; }
+.ph-screen button { font: inherit; color: inherit; border: 0; background: none; padding: 0; text-align: start; }
+.ph-screen :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.ph-top { display: flex; flex: none; align-items: center; justify-content: space-between; min-height: 52px; padding: 0 6px 0 16px; }
+.ph-top.back { padding-left: 6px; }
+.ph-top h1 { margin: 0; font-size: calc(17px * var(--text-scale, 1)); font-weight: 600; }
+.ph-top h1 .mono { margin-left: 6px; color: var(--text-3); font-size: calc(15px * var(--text-scale, 1)); font-weight: 400; }
+.ph-screen .ph-ib { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; color: var(--text-2); }
+.ph-ic { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+.ph-who { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
+.ph-who .mono { margin-left: auto; font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
+.ph-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--st-needs-you); }
+.ph-dot.ok { background: var(--st-done); }
+.ph-dot.off { background: var(--st-idle); }
+
+.ph-screen .ph-row { display: flex; box-sizing: border-box; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 14px 8px 14px 16px; border-bottom: 1px solid var(--hairline); }
+.ph-row:not(:disabled):active { background: var(--hover); }
+.ph-row > .main { flex: 1; min-width: 0; }
+.ph-row .q { display: -webkit-box; margin-top: 4px; overflow: hidden; font-size: calc(16px * var(--text-scale, 1)); font-weight: 500; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.ph-row .k { margin-top: 4px; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
+.ph-row > .ph-ic { width: 18px; height: 18px; color: var(--text-3); }
+.ph-row:disabled { opacity: 0.4; }
+
+.ph-pad { padding: 4px 16px 16px; }
+.ph-big { margin: 12px 0 10px; font-size: calc(21px * var(--text-scale, 1)); font-weight: 600; line-height: 1.35; letter-spacing: -0.01em; user-select: text; -webkit-user-select: text; }
+.ph-sub { margin: 0 0 14px; color: var(--text-2); user-select: text; -webkit-user-select: text; }
+.ph-lbl { padding: 18px 0 4px; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
+.ph-more summary { display: flex; align-items: center; gap: 6px; min-height: 44px; color: var(--text-2); font-size: calc(14px * var(--text-scale, 1)); list-style: none; }
+.ph-more summary::-webkit-details-marker { display: none; }
+.ph-more summary .ph-ic { width: 16px; height: 16px; }
+.ph-more[open] summary .ph-ic { transform: rotate(180deg); }
+.ph-more div { margin-bottom: 12px; color: var(--text-2); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+
+.ph-screen .ph-opt { display: flex; box-sizing: border-box; align-items: center; gap: 12px; width: 100%; min-height: 52px; margin-top: 8px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; }
+.ph-opt small { display: block; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
+.ph-opt i { flex: none; box-sizing: border-box; width: 18px; height: 18px; border: 1.5px solid var(--field-border); border-radius: 50%; }
+.ph-opt.multi i { border-radius: 5px; }
+.ph-opt[aria-checked='true'] { border-color: var(--field-border); background: var(--selected); }
+.ph-opt[aria-checked='true'] i { border: 5.5px solid var(--text); }
+.ph-pre { margin: 8px 0 0; padding: 12px 14px; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text-2); font: 400 calc(13px * var(--text-scale, 1))/1.5 var(--font-mono); user-select: text; -webkit-user-select: text; }
+.ph-pre.wrap { overflow-wrap: anywhere; white-space: pre-wrap; }
+
+.ph-f { box-sizing: border-box; width: 100%; min-height: 48px; padding: 12px 14px; border: 1px solid var(--field-border); border-radius: 10px; background: var(--input-bg); color: var(--text); font: 400 max(16px, calc(16px * var(--text-scale, 1)))/1.4 var(--font-sans); resize: none; }
+.ph-f::placeholder { color: var(--text-3); }
+.ph-screen .ph-f:focus { border-color: var(--focus-border); outline: none; box-shadow: 0 0 0 3px var(--focus-ring); }
+textarea.ph-f { min-height: 92px; }
+.ph-opt + .ph-f { margin-top: 8px; }
+
+.ph-foot { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--hairline); }
+.ph-foot .two { display: flex; gap: 8px; }
+.ph-foot .two > * { flex: 1; }
+.ph-screen .ph-b { display: flex; box-sizing: border-box; align-items: center; justify-content: center; width: 100%; min-height: 48px; padding: 8px 14px; border-radius: 10px; background: var(--selected); font-weight: 500; text-align: center; }
+.ph-screen .ph-b.p { background: var(--primary-bg); color: var(--primary-fg); }
+.ph-screen .ph-b.g { background: none; color: var(--text-2); }
+.ph-screen .ph-b.d { background: none; color: var(--danger); }
+.ph-b:disabled { opacity: 0.4; }
+.ph-b:not(:disabled):active { opacity: 0.7; }
+.ph-err { margin: 0; color: var(--danger); font-size: calc(14px * var(--text-scale, 1)); }
+
+.ph-center { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 0 40px 70px; color: var(--text-3); text-align: center; }
+.ph-center b { color: var(--text); font-size: calc(18px * var(--text-scale, 1)); font-weight: 600; }
+.ph-center .ph-b { margin-top: 14px; color: var(--text); }
+.ph-off { margin: 4px 16px 12px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.ph-off b { font-weight: 600; }
+.ph-off p { margin: 4px 0 12px; color: var(--text-2); font-size: calc(14px * var(--text-scale, 1)); }
+
+/* The shared confirm dialog, with buttons a thumb can hit. */
+hmx-phone hmx-confirm-dialog .btn { min-height: 44px; }

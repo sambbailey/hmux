@@ -1,4 +1,4 @@
-import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { RemotesService } from '../app/remotes.service';
 import { RoutingTransport } from '../app/transport-routing';
 import { OpenQuestion, Reply } from './questions';
@@ -10,6 +10,8 @@ export interface Machine {
   /** When its questions were last read. */
   lastSeen: number | null;
   error: string | null;
+  /** What to tell the owner: the error, or that it has not answered for a while. */
+  trouble: string | null;
 }
 export interface Waiting {
   machine: Machine;
@@ -22,6 +24,10 @@ const BURST_MS = 100;
 const REPLY_MS = 15_000;
 const CHECK_MS = 10_000;
 const RETRY_MS = 500;
+/** Connecting for longer than this is said to be trouble. */
+const PATIENCE_MS = 10_000;
+const TICK_MS = 1000;
+const SILENT = 'It did not answer. Check that WireGuard is on and the machine is awake.';
 /** The answer was sent and its reply was not seen. */
 const UNKNOWN = new Set(['connection lost', 'closed', 'timed out']);
 
@@ -40,16 +46,25 @@ export class QuestionsService {
   private readonly seq = new Map<string, number>();
   private burst: ReturnType<typeof setTimeout> | null = null;
 
+  /** A slow clock, for ages and patience. */
+  readonly now = signal(Date.now());
+  /** Since when each machine that is not up has been so. */
+  private readonly downSince = signal<Record<string, number>>({});
+
   readonly machines = computed<Machine[]>(() =>
     this.remotes.remotes().map((r) => {
       const st = this.remotes.status()[r.id];
       const up = st?.state === 'connected';
+      const error = up && this.outdated()[r.id] ? `Update hmux on ${r.name}.` : (st?.error ?? null);
+      const since = this.downSince()[r.id];
+      const silent = !up && since !== undefined && this.now() - since >= PATIENCE_MS;
       return {
         id: r.id,
         name: r.name,
         up,
         lastSeen: this.seen()[r.id] ?? null,
-        error: up && this.outdated()[r.id] ? `Update hmux on ${r.name}.` : (st?.error ?? null),
+        error,
+        trouble: error ?? (silent ? SILENT : null),
       };
     }),
   );
@@ -69,6 +84,13 @@ export class QuestionsService {
   );
 
   constructor() {
+    const tick = setInterval(() => this.now.set(Date.now()), TICK_MS);
+    inject(DestroyRef).onDestroy(() => clearInterval(tick));
+    effect(() => {
+      const status = this.remotes.status();
+      const down = this.remotes.remotes().filter((r) => status[r.id]?.state !== 'connected');
+      untracked(() => this.downSince.update((was) => Object.fromEntries(down.map((r) => [r.id, was[r.id] ?? Date.now()]))));
+    });
     for (const event of ['board-changed', 'acp-state']) void this.router.on(event, () => this.soon());
     this.router.resync$.subscribe(() => this.soon());
     effect(() => {

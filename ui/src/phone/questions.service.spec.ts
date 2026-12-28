@@ -172,6 +172,17 @@ describe('QuestionsService', () => {
     expect(s.machines().find((m) => m.id === 'box')!.error).toBe('Update hmux on server.');
   });
 
+  it('says a machine is silent after ten seconds, never connecting forever', async () => {
+    setStatus('mac', { state: 'reconnecting' });
+    const trouble = () => s.machines().find((m) => m.id === 'mac')!.trouble;
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(trouble()).toBeNull();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(trouble()).toContain('did not answer');
+    setStatus('mac', up);
+    expect(trouble()).toBeNull();
+  });
+
   it('forgets a removed machine', () => {
     remotes.update((l) => l.filter((r) => r.id !== 'mac'));
     TestBed.tick();
