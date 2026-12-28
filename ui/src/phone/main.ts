@@ -1,11 +1,11 @@
-import { computed, effect, untracked, provideBrowserGlobalErrorListeners, provideZonelessChangeDetection } from '@angular/core';
+import { computed, effect, signal, untracked, provideBrowserGlobalErrorListeners, provideZonelessChangeDetection } from '@angular/core';
 import { bootstrapApplication } from '@angular/platform-browser';
 import { invoke } from '@tauri-apps/api/core';
 import { REMOTE_LINK, RemotesService } from '../app/remotes.service';
 import { applyTheme, resolveTheme, systemPrefersDark, watchSystemDark } from '../app/theme';
 import { RoutingTransport } from '../app/transport-routing';
 import { WsTransport } from '../app/transport-ws';
-import { Alerts, AlertsInfo } from './alerts';
+import { Alerts, AlertsInfo, shown } from './alerts';
 import { NoLocal } from './no-local';
 import { PhoneComponent } from './phone.component';
 import { QuestionsService } from './questions.service';
@@ -61,7 +61,8 @@ bootstrapApplication(PhoneComponent, {
       seen: (count) => invoke('alerts_seen', { count }),
     });
     const up = () => questions.machines().filter((m) => m.up).map((m) => m.id);
-    const count = () => (questions.machines().some((m) => m.lastSeen) ? questions.waiting().length : null);
+    const since = signal(Date.now());
+    const count = computed(() => shown(questions.machines(), questions.waiting().length, since()));
     const upKey = computed(() => up().join(' '));
     effect(() => void (upKey(), untracked(() => alerts.connected(up()))), { injector: app.injector });
     effect(() => alerts.list(count()), { injector: app.injector });
@@ -69,7 +70,8 @@ bootstrapApplication(PhoneComponent, {
       if (document.visibilityState !== 'visible') return;
       textSize();
       void alerts.connected(up());
-      alerts.list(count());
+      since.set(Date.now());
+      void questions.refresh();
       void resume({
         ids: () => remotes.remotes().map((r) => r.id),
         ask: (id) => router.call('open_questions', { connectionId: id }),

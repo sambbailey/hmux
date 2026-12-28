@@ -26,13 +26,19 @@ export class PhoneAlertsService {
   private readonly remotes = inject(RemotesService);
   private readonly views = signal<Record<string, View>>({});
   private started = false;
+  /** Numbers the looks; `shown`: the one each machine's view is from. */
+  private seq = 0;
+  private readonly shown = new Map<string, number>();
 
   readonly on = computed(() => this.views()[LOCAL]?.on ?? true);
   readonly phones = computed<PhoneRow[]>(() => {
-    const views = Object.entries(this.views());
+    // This Mac first, whichever answered first.
+    const views = Object.entries(this.views()).sort(([a], [b]) => Number(b === LOCAL) - Number(a === LOCAL));
+    const removed = this.views()[LOCAL]?.removed ?? [];
     const rows = new Map<string, PhoneRow>();
     for (const [machine, v] of views) {
       for (const p of v.phones) {
+        if (removed.includes(p.id)) continue;
         const seen = rows.get(p.id);
         const error = p.error && views.length > 1 ? `${this.name(machine)}: ${p.error}` : p.error;
         rows.set(p.id, {
@@ -82,24 +88,29 @@ export class PhoneAlertsService {
     return this.remotes.remotes().map((r) => r.id).filter((id) => status[id]?.state === 'connected');
   }
 
-  /** This Mac first: when it cannot, nothing has changed. One that is away gets it when it connects. */
+  /** This Mac first: when it cannot, nothing has changed. The others are not waited for. */
   private async sync(on: boolean, removed: string[]): Promise<void> {
     await this.router.call('phone_alerts_sync', { connectionId: LOCAL, on, removed });
-    await this.tell(on, removed);
-    await this.refresh();
+    const n = ++this.seq;
+    this.put(LOCAL, await this.view(LOCAL), n);
+    this.tell(on, removed);
   }
 
-  private async tell(on: boolean, removed: string[]): Promise<void> {
-    await Promise.allSettled(
-      this.connected().map((id) => this.router.call('phone_alerts_sync', { connectionId: id, on, removed })),
-    );
+  /** One that is away gets it when it connects. */
+  private tell(on: boolean, removed: string[]): void {
+    for (const id of this.connected()) {
+      this.router
+        .call('phone_alerts_sync', { connectionId: id, on, removed })
+        .catch(() => {})
+        .then(() => this.refresh());
+    }
   }
 
   /** A machine came up: it may have missed a change. */
   private async share(): Promise<void> {
-    const mine = await this.view(LOCAL);
-    if (mine) await this.tell(mine.on, mine.removed);
     await this.refresh();
+    const mine = this.views()[LOCAL];
+    if (mine) this.tell(mine.on, mine.removed);
   }
 
   /** `null`: it is down, or an older hmux. */
@@ -107,14 +118,19 @@ export class PhoneAlertsService {
     return this.router.call<View>('phone_alerts', { connectionId: machine }).catch(() => null);
   }
 
+  /** Done when this Mac has answered; each of the others shows as it does. */
   private async refresh(): Promise<void> {
-    const ids = [LOCAL, ...this.connected()];
-    const got = await Promise.all(ids.map((id) => this.view(id)));
-    const views: Record<string, View> = {};
-    ids.forEach((id, i) => {
-      const v = got[i];
-      if (v) views[id] = v;
-    });
-    this.views.set(views);
+    const n = ++this.seq;
+    const ids = this.connected();
+    this.views.update((v) => Object.fromEntries(Object.entries(v).filter(([id]) => id === LOCAL || ids.includes(id))));
+    for (const id of ids) void this.view(id).then((v) => this.put(id, v, n));
+    this.put(LOCAL, await this.view(LOCAL), n);
+  }
+
+  /** `n`: the look it is the answer to. An older one's comes too late. */
+  private put(machine: string, v: View | null, n: number): void {
+    if (n < (this.shown.get(machine) ?? 0)) return;
+    this.shown.set(machine, n);
+    this.views.update(({ [machine]: _old, ...rest }) => (v ? { ...rest, [machine]: v } : rest));
   }
 }

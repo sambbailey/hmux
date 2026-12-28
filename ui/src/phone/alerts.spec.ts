@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Alerts, AlertsInfo } from './alerts';
+import { Alerts, AlertsInfo, shown } from './alerts';
 
 const info: AlertsInfo = { phoneId: 'p', name: 'iPhone', token: '0a', sandbox: true };
 
@@ -13,6 +13,22 @@ function setup(over: Partial<{ info: AlertsInfo | null; visible: boolean }> = {}
   const a = new Alerts({ visible: () => d.visible, info: d.info, register: d.register, seen: d.seen });
   return { a, d };
 }
+
+describe('shown', () => {
+  const up = (lastSeen: number | null) => ({ up: true, lastSeen });
+
+  it('is the count once every machine has answered since the app came to the front', () => {
+    expect(shown([up(105), up(101)], 2, 100)).toBe(2);
+    expect(shown([up(100)], 0, 100)).toBe(0);
+  });
+
+  it('is unknown while one is down, silent, or only answered before', () => {
+    expect(shown([up(105), { up: false, lastSeen: 104 }], 2, 100)).toBeNull();
+    expect(shown([up(null)], 0, 100)).toBeNull();
+    expect(shown([up(99)], 0, 100)).toBeNull();
+    expect(shown([], 0, 100)).toBeNull();
+  });
+});
 
 describe('Alerts', () => {
   it('asks for alerts only once a machine is connected', async () => {

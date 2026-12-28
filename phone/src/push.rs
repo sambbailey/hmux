@@ -115,8 +115,8 @@ mod ios {
     use objc2_foundation::{NSBundle, NSData, NSError, NSObjectProtocol};
     use objc2_ui_kit::{UIApplication, UIDevice};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNNotificationResponse, UNUserNotificationCenter,
-        UNUserNotificationCenterDelegate,
+        UNAuthorizationOptions, UNNotification, UNNotificationPresentationOptions,
+        UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
     use tauri::{AppHandle, Emitter};
 
@@ -140,19 +140,32 @@ mod ios {
         arrived(Err(e.localizedDescription().to_string()));
     }
 
-    struct Tapped {
+    struct Taps {
         app: AppHandle,
     }
 
     define_class!(
         #[unsafe(super(NSObject))]
         #[name = "HmuxAlertTaps"]
-        #[ivars = Tapped]
+        #[ivars = Taps]
         struct AlertTaps;
 
         unsafe impl NSObjectProtocol for AlertTaps {}
 
         unsafe impl UNUserNotificationCenterDelegate for AlertTaps {
+            /// With hmux on screen too: the list may not be connected.
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn arrives(
+                &self,
+                _: &UNUserNotificationCenter,
+                _: &UNNotification,
+                show: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+            ) {
+                show.call((UNNotificationPresentationOptions::Banner
+                    | UNNotificationPresentationOptions::List
+                    | UNNotificationPresentationOptions::Sound,));
+            }
+
             #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
             fn tapped(
                 &self,
@@ -207,7 +220,7 @@ mod ios {
                 std::mem::forget(delegate);
             }
         }
-        let taps = AlertTaps::alloc().set_ivars(Tapped { app: app.clone() });
+        let taps = AlertTaps::alloc().set_ivars(Taps { app: app.clone() });
         let taps: Retained<AlertTaps> = unsafe { msg_send![super(taps), init] };
         UNUserNotificationCenter::currentNotificationCenter()
             .setDelegate(Some(ProtocolObject::from_ref(&*taps)));

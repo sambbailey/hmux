@@ -81,11 +81,15 @@ impl Book {
             .retain(|id, o| *id == p.phone_id || o.token != p.token);
         let old = self.phones.remove(&p.phone_id);
         let p_token = p.token.clone();
+        let mut told = open.clone();
+        if let Some(o) = &old {
+            told.extend(o.told.iter().cloned());
+        }
         let kept = Phone {
             name: p.name,
             token: p.token,
             sandbox: p.sandbox,
-            told: open.clone(),
+            told,
             last_alert_ms: old.as_ref().and_then(|o| o.last_alert_ms),
             // Whatever was wrong may have been the old token.
             error: old.filter(|o| o.token == p_token).and_then(|o| o.error),
@@ -153,7 +157,8 @@ mod tests {
         assert_eq!(b.phones.len(), 1);
         let p = &b.phones["a"];
         assert_eq!((p.token.as_str(), p.last_alert_ms), ("0b", Some(7)));
-        assert_eq!(p.told, keys(&["k2"]));
+        // After a restart not every question is back yet.
+        assert_eq!(p.told, keys(&["k1", "k2"]));
     }
 
     /// iOS gives an app installed anew the same token at times.

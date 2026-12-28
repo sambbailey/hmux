@@ -146,6 +146,29 @@ describe('PhoneAlertsService', () => {
     expect(svc.phones()).toHaveLength(1);
   });
 
+  it('does not wait for a machine that hangs', async () => {
+    const box = new Server();
+    const { svc, mac } = await setup(box);
+    mac.phones = [phone()];
+    vi.spyOn(box, 'call').mockImplementation(() => new Promise(() => {}));
+    await svc.setOn(false);
+    expect(svc.on()).toBe(false);
+    expect(svc.phones()).toHaveLength(1);
+  });
+
+  it('an old answer does not undo a newer one', async () => {
+    const { svc, mac } = await setup();
+    const real = mac.call.bind(mac);
+    let late: (v: unknown) => void = () => {};
+    const spy = vi.spyOn(mac, 'call').mockImplementationOnce(() => new Promise((r) => (late = r)) as never);
+    mac.emit('phone_alerts_changed');
+    spy.mockImplementation(real);
+    await svc.setOn(false);
+    late({ on: true, phones: [], removed: [] });
+    await settle();
+    expect(svc.on()).toBe(false);
+  });
+
   it('keeps the switch when this Mac refuses', async () => {
     const { svc, mac } = await setup();
     vi.spyOn(mac, 'call').mockRejectedValueOnce('disk full');

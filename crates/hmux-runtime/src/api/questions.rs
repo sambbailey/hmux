@@ -20,6 +20,10 @@ use hmux_core::store::Store;
 #[serde(rename_all = "camelCase")]
 pub struct OpenQuestion {
     pub key: String,
+    /// The same question after the server restarted, unlike `key`. To know it
+    /// again, not to answer it.
+    #[serde(skip)]
+    pub lasting: String,
     pub asked_ms: u64,
     pub workspace_id: String,
     pub workspace_name: String,
@@ -159,6 +163,7 @@ pub(crate) fn list(
             for a in owner_asks(eng, id).map_err(|e| e.to_string())? {
                 out.push(OpenQuestion {
                     key: ticket_key(&a),
+                    lasting: ticket_key(&a),
                     asked_ms: a.asked_ms,
                     workspace_id: id.clone(),
                     workspace_name: name.clone(),
@@ -176,6 +181,7 @@ pub(crate) fn list(
     }
     for c in acp.map(AcpRuntime::open_cards).unwrap_or_default() {
         let key = card_key(&c);
+        let lasting = format!("card:{}:{}", c.agent_id, c.lasting_id);
         let ask = match c.card {
             AcpTabState::Permission { title, options, .. } => Ask::Permission { title, options },
             AcpTabState::Question {
@@ -197,6 +203,7 @@ pub(crate) fn list(
             .unwrap_or_default();
         out.push(OpenQuestion {
             key,
+            lasting,
             asked_ms: c.opened_ms,
             workspace_id,
             workspace_name,

@@ -41,7 +41,7 @@ fn say<H: Host>(host: &H, changed: bool) {
 pub fn phone_register<H: Host>(host: &H, p: NewPhone) -> Result<Registered, String> {
     let open: BTreeSet<String> = open_questions(host, NoArgs {})?
         .into_iter()
-        .map(|q| q.key)
+        .map(|q| q.lasting)
         .collect();
     let (registered, changed) = host.state().phone_alerts.register(p, &open)?;
     say(host, changed);

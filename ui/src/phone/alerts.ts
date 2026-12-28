@@ -6,6 +6,15 @@ export interface AlertsInfo {
   sandbox: boolean;
 }
 
+/**
+ * How many questions the owner has in front of them. Null while that is not
+ * known: every machine must have answered `since` the app came to the front.
+ */
+export function shown(machines: { up: boolean; lastSeen: number | null }[], count: number, since: number): number | null {
+  const all = machines.length > 0 && machines.every((m) => m.up && m.lastSeen !== null && m.lastSeen >= since);
+  return all ? count : null;
+}
+
 export interface AlertsDeps {
   /** hmux is on screen. */
   visible(): boolean;
@@ -32,7 +41,7 @@ export class Alerts {
     await Promise.allSettled(machines.map((m) => this.d.register(m, info)));
   }
 
-  /** Null: no machine has answered yet. */
+  /** See `shown`. */
   list(count: number | null): void {
     if (count !== null && this.d.visible()) this.d.seen(count).catch(() => {});
   }

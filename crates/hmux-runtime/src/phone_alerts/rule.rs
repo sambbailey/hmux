@@ -28,15 +28,34 @@ impl Retry {
     }
 }
 
-/// Answered questions are forgotten. With alerts off the open ones count as
-/// told: switching them on is not to bring them all at once.
-pub fn settle(book: &mut Book, open: &BTreeSet<String>) {
+/// A question that is not open for this long was answered. One can be away for
+/// a moment: after a start, or while its tab connects again.
+const FORGET: Duration = Duration::from_secs(120);
+
+/// Answered questions are forgotten; `absent`: since when each is not open.
+/// With alerts off the open ones count as told: switching them on is not to
+/// bring them all at once.
+pub fn settle(
+    book: &mut Book,
+    open: &BTreeSet<String>,
+    absent: &mut HashMap<String, Instant>,
+    now: Instant,
+) {
+    let told: BTreeSet<&String> = book.phones.values().flat_map(|p| &p.told).collect();
+    absent.retain(|k, _| told.contains(k) && !open.contains(k));
+    for k in told {
+        if !open.contains(k) {
+            absent.entry(k.clone()).or_insert(now);
+        }
+    }
     let on = book.on;
     for p in book.phones.values_mut() {
-        if on {
-            p.told.retain(|k| open.contains(k));
-        } else {
-            p.told.clone_from(open);
+        p.told.retain(|k| {
+            let gone = absent.get(k).map(|t| now.saturating_duration_since(*t));
+            gone.is_none_or(|g| g < FORGET)
+        });
+        if !on {
+            p.told.extend(open.iter().cloned());
         }
     }
 }

@@ -86,6 +86,8 @@ pub struct PhoneAlerts {
     /// needs a moment to say so again.
     here: Mutex<Instant>,
     retries: Mutex<HashMap<String, Retry>>,
+    /// Told questions that are not open, and since when.
+    absent: Mutex<HashMap<String, Instant>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -104,6 +106,7 @@ impl PhoneAlerts {
             tests: Mutex::default(),
             here: Mutex::new(now),
             retries: Mutex::default(),
+            absent: Mutex::default(),
         }
     }
 
@@ -195,7 +198,7 @@ impl PhoneAlerts {
         if quiet {
             return changed;
         }
-        self.change(|b| rule::settle(b, open));
+        self.change(|b| rule::settle(b, open, &mut lock(&self.absent), now));
         let behind = rule::behind(&lock(&self.book), open);
         lock(&self.retries).retain(|id, _| behind.iter().any(|(b, _)| b == id));
         if !rule::is_away(*lock(&self.here), now) {
@@ -263,7 +266,7 @@ pub fn start<H: Host>(host: H, push: Arc<dyn Push>) {
         let Ok(open) = crate::api::open_questions(&host, crate::api::NoArgs {}) else {
             continue;
         };
-        let open = open.into_iter().map(|q| q.key).collect();
+        let open = open.into_iter().map(|q| q.lasting).collect();
         if state
             .phone_alerts
             .tick(Instant::now(), &open, state.quiet(), &*push)

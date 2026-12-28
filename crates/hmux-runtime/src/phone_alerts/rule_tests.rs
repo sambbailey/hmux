@@ -154,6 +154,42 @@ fn a_restart_does_not_repeat() {
     assert_eq!(w.run(200, 600, &["k"]), []);
 }
 
+/// Its tabs are not back yet at the first looks.
+#[test]
+fn a_restart_that_finds_its_questions_late_does_not_repeat() {
+    let mut w = World::new();
+    assert_eq!(w.run(0, 200, &["k"]).len(), 1);
+    w.restart(200);
+    assert_eq!(w.run(200, 290, &[]), []);
+    assert_eq!(w.run(291, 900, &["k"]), []);
+}
+
+/// Only a question that stayed away is a new one when it comes.
+#[test]
+fn a_question_gone_for_two_minutes_is_forgotten() {
+    let w = World::new();
+    assert_eq!(w.run(0, 200, &["k"]).len(), 1);
+    assert_eq!(w.run(201, 321, &[]), []);
+    assert_eq!(w.run(322, 400, &["k"]), [(322, Waiting(1))]);
+}
+
+/// The phone registers, and has seen "new", while a test is on its way.
+#[test]
+fn what_is_seen_during_a_slow_test_stays_seen() {
+    struct Slow<'a>(&'a PhoneAlerts);
+    impl Push for Slow<'_> {
+        fn send(&self, _: &Target, _: Message) -> Result<(), PushError> {
+            let open = BTreeSet::from(["new".to_string()]);
+            self.0.register(new_phone("p"), &open).unwrap();
+            Ok(())
+        }
+    }
+    let w = World::new();
+    w.a.ask_test("p").unwrap();
+    w.a.tick(w.at(120), &BTreeSet::new(), false, &Slow(&w.a));
+    assert_eq!(w.run(121, 200, &["new"]), []);
+}
+
 /// The Mac app needs a moment to connect again and say "here".
 #[test]
 fn a_restart_counts_as_here_for_two_minutes() {

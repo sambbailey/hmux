@@ -9689,6 +9689,24 @@ fn replayed_question_rebuilds_card_and_answered_one_does_not() {
         "no banner for a question asked while closed"
     );
 
+    // Another start of the server: a new id to answer it by, the same question.
+    let again = fx(Script::default());
+    let replay = |id| {
+        let ask = out(elicit_req(id));
+        vec![sent(prompt_req(2, "go")), ask, LIVE.into()]
+    };
+    let _h = attach(&again, vec![(again.id.clone(), replay(41))]);
+    assert_eq!(again.rt.reconnect_all(), 1);
+    wait_for("needs you", || status(&again) == Status::NeedsYou);
+    let (a, b) = (one_card(&f), one_card(&again));
+    assert_ne!(a.card_id, b.card_id);
+    assert_eq!(a.lasting_id, b.lasting_id);
+    let other = fx(Script::default());
+    let _h = attach(&other, vec![(other.id.clone(), replay(42))]);
+    assert_eq!(other.rt.reconnect_all(), 1);
+    wait_for("needs you", || status(&other) == Status::NeedsYou);
+    assert_ne!(one_card(&other).lasting_id, a.lasting_id);
+
     let g = fx(Script::default());
     let answer = json!({"jsonrpc": "2.0", "id": 41, "result": {"action": "decline"}});
     let _h = attach(

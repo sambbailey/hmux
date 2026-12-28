@@ -22,6 +22,16 @@ impl Card {
             opened_ms: now_ms(),
         }
     }
+
+    fn lasting_id(&self) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.rpc.to_string().hash(&mut h);
+        serde_json::to_string(&self.card)
+            .unwrap_or_default()
+            .hash(&mut h);
+        format!("{:016x}", h.finish())
+    }
 }
 
 /// The card a tab shows, for a list of all of them.
@@ -29,6 +39,9 @@ impl Card {
 pub struct OpenCard {
     pub agent_id: String,
     pub card_id: String,
+    /// The same after a restart, when the card comes back with a new `card_id`.
+    /// Not to answer by: the adapter's ids start over with it.
+    pub lasting_id: String,
     pub opened_ms: u64,
     pub card: AcpTabState,
 }
@@ -55,6 +68,7 @@ impl AcpRuntime {
                 Some(OpenCard {
                     agent_id: agent.clone(),
                     card_id: c.id.clone(),
+                    lasting_id: c.lasting_id(),
                     opened_ms: c.opened_ms,
                     card: c.card.clone(),
                 })
