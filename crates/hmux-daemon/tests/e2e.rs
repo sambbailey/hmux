@@ -581,6 +581,23 @@ fn a_daemon_started_through_a_link_uses_the_bundles_sidecars() {
     }
 }
 
+/// The rules are about the user, so they are kept on their own machine.
+#[test]
+fn only_a_local_daemon_has_about_you() {
+    let env = Env::new();
+    let mut d = env.start();
+    let mut c = Client::connect(d.addr, &env.token());
+    let about = c.call(1, "about_you_get", json!({}));
+    assert_eq!(about["available"], false, "{about}");
+    drop(c);
+    d.kill();
+
+    let d = start_local(&env);
+    let mut c = Client::connect(d.addr, &env.token());
+    let about = c.call(1, "about_you_get", json!({}));
+    assert_eq!(about["available"], true, "{about}");
+}
+
 #[test]
 fn a_local_daemon_sets_up_the_command() {
     let env = Env::new();

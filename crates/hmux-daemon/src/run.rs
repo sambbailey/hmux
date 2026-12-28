@@ -252,6 +252,10 @@ pub fn start(o: &Options) -> Result<Running> {
     let poller = Arc::new(poller);
     let state = Arc::new(AppState::new(core.clone(), tmux));
     let host = DaemonHost::with_hub(state.clone(), poller.clone(), hub);
+    // A remote server has none: the rules are kept on the user's own machine.
+    if o.local {
+        boot::start_about_you(host.clone(), &core, FLAVOR);
+    }
     let _ = state.acp.set(acp_runtime::AcpRuntime::new(
         core,
         Arc::new(AppAcpSink(host.clone())),

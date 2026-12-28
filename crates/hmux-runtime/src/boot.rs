@@ -14,7 +14,8 @@ use hmux_core::settings::Settings;
 use hmux_core::store::Store;
 use hmux_core::tmux::Tmux;
 
-use crate::app_state::{lock, own_exe, settings_path};
+use crate::about_you::{self, AboutYou};
+use crate::app_state::{lock, own_exe, settings_path, CoreState};
 use crate::host::Host;
 use crate::tickets;
 use crate::tickets::engine::TicketEngine;
@@ -159,6 +160,21 @@ fn claude_setup_at(
     if settings.hmux_skill {
         let _ = claude_skill_setup::apply_at(flavor, claude_settings.and_then(Path::parent), true);
     }
+}
+
+/// Turn on "About you" for the user's own machine. Dev and QA get no Claude
+/// folder, so they never write the real rules file.
+pub fn start_about_you<H: Host>(host: H, core: &CoreState, flavor: Flavor) {
+    let claude_dir = flavor
+        .manages_hooks()
+        .then(claude_skill_setup::real_claude_dir)
+        .flatten();
+    let about = AboutYou::new(
+        &core.paths.data_dir,
+        claude_dir,
+        Box::new(move |dto| host.emit(about_you::EVENT, serde_json::json!(dto))),
+    );
+    let _ = core.about_you.set(about);
 }
 
 /// Background reconcile: an agent whose session was killed externally or
