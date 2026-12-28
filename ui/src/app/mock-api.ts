@@ -6,6 +6,7 @@
 import type { Attached } from './transport';
 import type { VoiceEvent } from './voice';
 import type {
+  AboutYouDto,
   AcpBlocksEvent,
   CommandsDto,
   GroupDto,
@@ -1544,6 +1545,34 @@ export class MockHmuxApi implements Api {
   }
   onBoardChanged(cb: (e: BoardChangedEvent) => void): Promise<Unlisten> {
     return this.on('board-changed', cb);
+  }
+  /** About you; tests set it with `setAboutYou`. */
+  private about: AboutYouDto = { available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [] };
+  setAboutYou(d: AboutYouDto): void {
+    this.about = d;
+    this.emit('about-you-changed', d);
+  }
+  async aboutYou(): Promise<AboutYouDto> {
+    return this.about;
+  }
+  async aboutYouSetEnabled(on: boolean): Promise<void> {
+    this.setAboutYou({ ...this.about, enabled: on });
+  }
+  async aboutYouAnswer(id: number, everywhere: boolean, text: string): Promise<void> {
+    if (!this.about.suggestions.some((s) => s.id === id)) throw 'That suggestion is no longer open.';
+    const suggestions = this.about.suggestions.filter((s) => s.id !== id);
+    this.setAboutYou({ ...this.about, suggestions, rules: everywhere ? [...this.about.rules, text] : this.about.rules });
+  }
+  async aboutYouUpdateRule(old: string, next: string | null): Promise<void> {
+    if (!this.about.rules.includes(old)) throw 'That rule is no longer there.';
+    const rules = this.about.rules.flatMap((r) => (r !== old ? [r] : next === null ? [] : [next]));
+    this.setAboutYou({ ...this.about, rules });
+  }
+  async aboutYouFind(_agentId: string): Promise<string> {
+    return 'Suggest rules from these notes.';
+  }
+  onAboutYouChanged(cb: (e: AboutYouDto) => void): Promise<Unlisten> {
+    return this.on('about-you-changed', cb);
   }
   /** Pending chat confirms; tests set them with `setBoardConfirms`. */
   private confirms: BoardConfirmDto[] = [];
