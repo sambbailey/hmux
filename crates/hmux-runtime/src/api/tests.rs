@@ -119,6 +119,12 @@ fn get_state_carries_heats() {
 }
 
 #[test]
+fn last_actions_is_dispatchable() {
+    let h = host();
+    assert_eq!(dispatch(&h, "last_actions", json!({})).unwrap(), json!([]));
+}
+
+#[test]
 fn dispatch_get_state_matches_the_direct_call() {
     let h = host();
     let via_rpc = dispatch(&h, "get_state", json!({})).unwrap();
