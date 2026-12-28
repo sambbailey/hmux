@@ -19,7 +19,7 @@ usage: scripts/qa-server.sh <command>
   install [--in-place]  copy the built hmux QA.app to ~/Applications
                         (--in-place: over the copy, as the updater does, also
                         while the app is open; for the update check)
-  open smapp|plist      open that copy as a client of its server
+  open smapp            open that copy as a client of its server
   open off              open it as a normal app, for the refused-start check
   status                server, launchd, tmux, agents, app (read only)
   restart               restart the server (launchctl kickstart -k)
@@ -101,7 +101,11 @@ cmd_install() {
 
 cmd_open() {
   local mode="${1:-}"
-  case "$mode" in smapp | plist | off) ;; *) die "open needs smapp, plist or off" ;; esac
+  case "$mode" in
+    smapp | off) ;;
+    plist) die "the plist method is for test runs only (HMUX_DATA_DIR): use open smapp" ;;
+    *) die "open needs smapp or off" ;;
+  esac
   installed_app
   [ -z "$(app_pids)" ] || die "hmux QA is already running: quit it first"
   clean_env open --env "HMUX_QA_SERVER=$mode" "$APP"

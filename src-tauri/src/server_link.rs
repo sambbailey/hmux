@@ -25,7 +25,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 // ---- the mode ----
 
-/// `smapp` or `plist` runs hmux QA as a client, `off` forgets that.
+/// `smapp` runs hmux QA as a client (`plist` too, in a test run), `off`
+/// forgets that.
 pub const MODE_ENV: &str = "HMUX_QA_SERVER";
 /// In the data folder. hmux-hook and a login open the app without our
 /// environment, and it must not run agents itself beside the server.
@@ -43,8 +44,6 @@ fn method(word: &str) -> Option<Method> {
 pub struct Mode {
     /// As a client, and how to install the server; None is normal.
     pub method: Option<Method>,
-    /// The method remembered before this start.
-    pub previous: Option<Method>,
     /// A line to log, once there is a log.
     pub note: Option<String>,
 }
@@ -54,7 +53,7 @@ pub struct Mode {
 fn remembered(file: &Path) -> anyhow::Result<Option<Method>> {
     let way_out = || {
         format!(
-            "{} should hold smapp or plist; start once with {MODE_ENV}=smapp, plist or off to replace it",
+            "{} should hold smapp or plist; start once with {MODE_ENV}=smapp or off (or plist, in a test run) to replace it",
             file.display()
         )
     };
@@ -68,9 +67,15 @@ fn remembered(file: &Path) -> anyhow::Result<Option<Method>> {
     }
 }
 
-pub fn choose_mode(env: Option<&str>, data_dir: &Path) -> anyhow::Result<Mode> {
+/// HMUX_DATA_DIR is set.
+pub fn test_run() -> bool {
+    std::env::var_os("HMUX_DATA_DIR").is_some_and(|d| !d.is_empty())
+}
+
+/// The plist method is for test runs: elsewhere asking for it is an error, and
+/// a remembered one becomes smapp.
+pub fn choose_mode(env: Option<&str>, data_dir: &Path, test_run: bool) -> anyhow::Result<Mode> {
     let file = data_dir.join(MODE_FILE);
-    let before = remembered(&file);
     let word = env.map(str::trim).filter(|w| !w.is_empty());
     if word == Some("off") {
         let note = match std::fs::remove_file(&file) {
@@ -79,26 +84,29 @@ pub fn choose_mode(env: Option<&str>, data_dir: &Path) -> anyhow::Result<Mode> {
             }
             _ => None,
         };
-        return Ok(Mode {
-            method: None,
-            previous: before.ok().flatten(),
-            note,
-        });
+        return Ok(Mode { method: None, note });
     }
     if let Some((word, m)) = word.and_then(|w| Some((w, method(w)?))) {
+        ensure!(
+            test_run || m != Method::Plist,
+            "{MODE_ENV}=plist is for test runs (HMUX_DATA_DIR) only: use {MODE_ENV}=smapp"
+        );
         let saved = hmux_core::atomic::write(&file, word);
         return Ok(Mode {
             method: Some(m),
-            previous: before.ok().flatten(),
             note: saved.err().map(|e| format!("{e:#}")),
         });
     }
-    let before = before?;
-    Ok(Mode {
-        method: before,
-        previous: before,
-        note: word.map(|w| format!("unknown {MODE_ENV} {w:?}: ignored")),
-    })
+    let mut method = remembered(&file)?;
+    let mut note = word.map(|w| format!("unknown {MODE_ENV} {w:?}: ignored"));
+    if method == Some(Method::Plist) && !test_run {
+        method = Some(Method::SmApp);
+        note = Some(match hmux_core::atomic::write(&file, "smapp") {
+            Ok(()) => "the plist method is for test runs: using smapp".into(),
+            Err(e) => format!("{e:#}"),
+        });
+    }
+    Ok(Mode { method, note })
 }
 
 // ---- removing ----
@@ -162,9 +170,8 @@ pub fn run_remove() -> i32 {
         }
     };
     eventlog::init(data_dir.join("app.log"));
-    let test_run = std::env::var_os("HMUX_DATA_DIR").is_some_and(|d| !d.is_empty());
     // Uninstalling needs only the label.
-    let s = spec(PathBuf::new(), &data_dir, test_run, None);
+    let s = spec(PathBuf::new(), &data_dir, test_run(), None);
     let registered = server_agent::smapp_registered(&s.label);
     let ok = remove_server(
         &data_dir,
@@ -200,42 +207,29 @@ pub fn spec(bin: PathBuf, data_dir: &Path, test_run: bool, tmux_socket: Option<S
     }
 }
 
-/// Install the server with `m`, removing the other method's first; `previous`
-/// is the method of the start before. Calls launchctl, which can take seconds.
-pub fn install(m: Method, previous: Option<Method>, s: &Spec) -> anyhow::Result<()> {
+/// Install the server with `m`. Calls launchctl, which can take seconds.
+pub fn install(m: Method, s: &Spec) -> anyhow::Result<()> {
     ensure!(s.bin.is_file(), "{} is missing", s.bin.display());
     if m == Method::SmApp && s.label != FLAVOR.server_label() {
         bail!("a run with HMUX_DATA_DIR needs {MODE_ENV}=plist: the bundled plist has no data folder of its own");
     }
     switch(
         m,
-        previous,
         server_agent::plist_exists(s),
         |other| server_agent::uninstall(other, s),
         |m| server_agent::install(m, s),
     )
 }
 
-/// Both methods use one label, so each could take the other's job for its own
-/// and stop the server: remove only what an earlier start left.
+/// A plist of ours left in place would keep the label from SMAppService.
 fn switch(
     m: Method,
-    previous: Option<Method>,
     plist_there: bool,
     remove: impl FnOnce(Method) -> anyhow::Result<()>,
     add: impl FnOnce(Method) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    match m {
-        Method::Plist if previous == Some(Method::SmApp) => {
-            if let Err(e) = remove(Method::SmApp) {
-                eventlog::log(format!("server: removing the SmApp agent: {e:#}"));
-            }
-        }
-        // Left in place it would keep the label.
-        Method::SmApp if plist_there => {
-            remove(Method::Plist).context("could not remove the plist agent")?;
-        }
-        _ => {}
+    if m == Method::SmApp && plist_there {
+        remove(Method::Plist).context("could not remove the plist agent")?;
     }
     add(m)
 }
@@ -1420,11 +1414,11 @@ mod tests {
 
     // ---- the mode ----
 
-    /// The method now, and the one remembered before.
-    fn mode(env: Option<&str>, dir: &Path) -> (Option<Method>, Option<Method>) {
-        let c = choose_mode(env, dir).unwrap();
+    /// The method of a test run, which may use either.
+    fn mode(env: Option<&str>, dir: &Path) -> Option<Method> {
+        let c = choose_mode(env, dir, true).unwrap();
         assert_eq!(c.note, None);
-        (c.method, c.previous)
+        c.method
     }
 
     #[test]
@@ -1433,31 +1427,29 @@ mod tests {
         // Not created yet, as on a first start.
         let dir = dir.path().join("data");
         let file = dir.join("server-mode");
-        assert_eq!(mode(None, &dir), (None, None));
-        let mut before = None;
+        assert_eq!(mode(None, &dir), None);
         for (word, m) in [("smapp", Method::SmApp), ("plist", Method::Plist)] {
-            assert_eq!(mode(Some(word), &dir), (Some(m), before));
+            assert_eq!(mode(Some(word), &dir), Some(m));
             assert_eq!(std::fs::read_to_string(&file).unwrap(), word);
-            assert_eq!(mode(None, &dir), (Some(m), Some(m)));
-            assert_eq!(mode(Some(""), &dir), (Some(m), Some(m)));
-            before = Some(m);
+            assert_eq!(mode(None, &dir), Some(m));
+            assert_eq!(mode(Some(""), &dir), Some(m));
         }
-        assert_eq!(mode(Some("off"), &dir).0, None);
+        assert_eq!(mode(Some("off"), &dir), None);
         assert!(!file.exists());
-        assert_eq!(mode(Some("off"), &dir).0, None);
-        assert_eq!(mode(None, &dir), (None, None));
+        assert_eq!(mode(Some("off"), &dir), None);
+        assert_eq!(mode(None, &dir), None);
     }
 
     #[test]
     fn an_unknown_variable_keeps_the_remembered_mode_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("server-mode");
-        let c = choose_mode(Some("launchd"), dir.path()).unwrap();
+        let c = choose_mode(Some("launchd"), dir.path(), true).unwrap();
         assert_eq!(c.method, None);
         assert!(c.note.unwrap().contains("launchd"));
         assert!(!file.exists());
         std::fs::write(&file, "plist\n").unwrap();
-        let c = choose_mode(Some("launchd"), dir.path()).unwrap();
+        let c = choose_mode(Some("launchd"), dir.path(), true).unwrap();
         assert_eq!(c.method, Some(Method::Plist));
         assert!(c.note.unwrap().contains("launchd"));
     }
@@ -1468,7 +1460,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("server-mode");
         let refused = |env| {
-            let err = format!("{:#}", choose_mode(env, dir.path()).err().unwrap());
+            let err = format!("{:#}", choose_mode(env, dir.path(), true).err().unwrap());
             assert!(err.contains(&file.display().to_string()), "{err}");
         };
         for text in ["bogus", ""] {
@@ -1480,14 +1472,64 @@ mod tests {
         refused(None);
         // Saying what to do is a way out.
         assert_eq!(
-            choose_mode(Some("plist"), dir.path()).unwrap().method,
+            choose_mode(Some("plist"), dir.path(), true).unwrap().method,
             Some(Method::Plist)
         );
         std::fs::write(&file, "bogus").unwrap();
-        assert_eq!(choose_mode(Some("off"), dir.path()).unwrap().method, None);
+        assert_eq!(
+            choose_mode(Some("off"), dir.path(), true).unwrap().method,
+            None
+        );
         assert!(!file.exists());
         std::fs::create_dir(&file).unwrap();
         refused(None);
+    }
+
+    #[test]
+    fn the_plist_method_is_for_test_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("server-mode");
+        let err = choose_mode(Some("plist"), dir.path(), false).err();
+        let err = format!("{:#}", err.expect("plist accepted"));
+        assert!(err.contains("smapp"), "{err}");
+        assert!(!file.exists());
+        // Remembered from before: smapp from now on, and the old plist goes.
+        std::fs::write(&file, "plist").unwrap();
+        for env in [None, Some("launchd")] {
+            let c = choose_mode(env, dir.path(), false).unwrap();
+            assert_eq!(c.method, Some(Method::SmApp));
+            assert!(c.note.is_some());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "smapp");
+            std::fs::write(&file, "plist").unwrap();
+        }
+        let m = choose_mode(None, dir.path(), false).unwrap().method;
+        let (calls, done) = run_switch(m.unwrap(), true, Ok(()));
+        assert_eq!(calls, [("remove", Method::Plist), ("add", Method::SmApp)]);
+        assert_eq!(done, Ok(()));
+    }
+
+    type Calls = Vec<(&'static str, Method)>;
+
+    /// What a switch did, with `removing` as the removal's answer.
+    fn run_switch(
+        m: Method,
+        plist_there: bool,
+        removing: Result<(), &'static str>,
+    ) -> (Calls, Result<(), String>) {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let done = switch(
+            m,
+            plist_there,
+            |m| {
+                calls.borrow_mut().push(("remove", m));
+                removing.map_err(anyhow::Error::msg)
+            },
+            |m| {
+                calls.borrow_mut().push(("add", m));
+                Ok(())
+            },
+        );
+        (calls.into_inner(), done.map_err(|e| format!("{e:#}")))
     }
 
     // ---- installing ----
@@ -1516,54 +1558,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("hmux-daemon");
         let s = spec(bin.clone(), dir.path(), true, None);
-        let err = install(Method::Plist, None, &s).unwrap_err().to_string();
+        let err = install(Method::Plist, &s).unwrap_err().to_string();
         assert!(err.contains("hmux-daemon"), "{err}");
         std::fs::write(&bin, "").unwrap();
-        let err = install(Method::SmApp, None, &s).unwrap_err().to_string();
+        let err = install(Method::SmApp, &s).unwrap_err().to_string();
         assert!(err.contains("plist"), "{err}");
     }
 
     #[test]
-    fn the_other_method_goes_first() {
-        use std::cell::RefCell;
-        let run = |m, previous, plist_there, removing: Result<(), &'static str>| {
-            let calls = RefCell::new(Vec::new());
-            let done = switch(
-                m,
-                previous,
-                plist_there,
-                |m| {
-                    calls.borrow_mut().push(("remove", m));
-                    removing.map_err(anyhow::Error::msg)
-                },
-                |m| {
-                    calls.borrow_mut().push(("add", m));
-                    Ok(())
-                },
-            );
-            (calls.into_inner(), done.map_err(|e| format!("{e:#}")))
-        };
+    fn only_smapp_removes_a_plist_first() {
         let (sm, plist) = (Method::SmApp, Method::Plist);
-        // SMAppService going wrong does not stop a plist install.
-        let (calls, done) = run(plist, Some(sm), false, Err("needs macOS 13"));
-        assert_eq!(calls, [("remove", sm), ("add", plist)]);
-        assert_eq!(done, Ok(()));
-        // One label for both: SMAppService may report our own plist job.
-        for previous in [None, Some(plist)] {
-            let (calls, _) = run(plist, previous, true, Ok(()));
+        for plist_there in [false, true] {
+            let (calls, _) = run_switch(plist, plist_there, Ok(()));
             assert_eq!(calls, [("add", plist)]);
         }
-        let (calls, done) = run(sm, Some(plist), true, Ok(()));
-        assert_eq!(calls, [("remove", plist), ("add", sm)]);
-        assert_eq!(done, Ok(()));
         // The plist job would keep the label.
-        let (calls, done) = run(sm, Some(plist), true, Err("busy"));
+        let (calls, done) = run_switch(sm, true, Err("busy"));
         assert_eq!(calls, [("remove", plist)]);
         assert!(done.unwrap_err().contains("busy"));
         // Without a plist of ours, the loaded job is SMAppService's.
-        let (calls, _) = run(sm, Some(sm), false, Ok(()));
+        let (calls, _) = run_switch(sm, false, Ok(()));
         assert_eq!(calls, [("add", sm)]);
-        let failed = switch(sm, None, false, |_| Ok(()), |_| anyhow::bail!("no"));
+        let failed = switch(sm, false, |_| Ok(()), |_| anyhow::bail!("no"));
         assert_eq!(failed.unwrap_err().to_string(), "no");
     }
 }

@@ -1,6 +1,6 @@
-//! Installs the bundled hmux-daemon as a launchd agent. Two methods, until
-//! a hands-on test picks one: our own plist in ~/Library/LaunchAgents, or the
-//! bundled plist registered with SMAppService.
+//! Installs the bundled hmux-daemon as a launchd agent: the bundled plist
+//! registered with SMAppService. Test runs write their own plist in
+//! ~/Library/LaunchAgents instead.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context};
 
-use crate::FLAVOR;
+use crate::{eventlog, FLAVOR};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -30,17 +30,7 @@ pub struct Spec {
 pub fn install(m: Method, s: &Spec) -> anyhow::Result<()> {
     match m {
         Method::Plist => install_plist(&System, &agents_dir()?, s, BOOTSTRAP_PAUSE),
-        Method::SmApp => {
-            if s.tmux_socket.is_some() {
-                bail!("SMAppService runs the bundled plist, which cannot set a tmux socket");
-            }
-            register(
-                &smapp::Agent::new(&s.label)?,
-                &System,
-                &s.label,
-                BOOTSTRAP_PAUSE,
-            )
-        }
+        Method::SmApp => install_smapp(&smapp::Agent::new(&s.label)?, &System, s, BOOTSTRAP_PAUSE),
     }
 }
 
@@ -62,7 +52,7 @@ pub fn gone(label: &str) -> bool {
     match smapp::Agent::new(label) {
         Ok(svc) => gone_with(&System, &svc, label),
         // Without the class there is nothing to be registered with.
-        Err(_) => !System.loaded(label),
+        Err(_) => no_job(&System, label),
     }
 }
 
@@ -167,7 +157,8 @@ struct Failed {
 }
 
 trait Launchctl {
-    fn loaded(&self, label: &str) -> bool;
+    /// Errs when launchd cannot say.
+    fn loaded(&self, label: &str) -> anyhow::Result<bool>;
     fn bootstrap(&self, file: &Path) -> Result<(), Failed>;
     fn bootout(&self, label: &str) -> Result<(), Failed>;
 }
@@ -194,9 +185,11 @@ fn launchctl(command: &mut Command) -> Result<(), Failed> {
 }
 
 impl Launchctl for System {
-    fn loaded(&self, label: &str) -> bool {
+    fn loaded(&self, label: &str) -> anyhow::Result<bool> {
         let target = format!("{}/{label}", domain());
-        launchctl(Command::new("/bin/launchctl").args(["print", &target])).is_ok()
+        printed(launchctl(
+            Command::new("/bin/launchctl").args(["print", &target]),
+        ))
     }
 
     fn bootstrap(&self, file: &Path) -> Result<(), Failed> {
@@ -213,6 +206,21 @@ impl Launchctl for System {
     }
 }
 
+/// launchctl's "Could not find service".
+const NO_SUCH_SERVICE: i32 = 113;
+
+/// What `launchctl print` said about a job.
+fn printed(result: Result<(), Failed>) -> anyhow::Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(e) if e.code == Some(NO_SUCH_SERVICE) => Ok(false),
+        Err(e) => match e.code {
+            Some(code) => bail!("launchctl print failed ({code}): {}", e.message),
+            None => bail!(e.message),
+        },
+    }
+}
+
 /// While the job bootout stopped is still going away, bootstrap fails with
 /// EIO or EALREADY.
 const STILL_GOING: [i32; 2] = [5, 37];
@@ -225,7 +233,12 @@ const GONE_TRIES: u32 = 25;
 
 fn bootout(l: &dyn Launchctl, label: &str) -> anyhow::Result<()> {
     match l.bootout(label) {
-        Err(e) if e.code != Some(IN_PROGRESS) && l.loaded(label) => bail!(e.message),
+        Err(e) if e.code != Some(IN_PROGRESS) => {
+            if l.loaded(label).with_context(|| e.message.clone())? {
+                bail!(e.message);
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -248,7 +261,7 @@ fn bootstrap(l: &dyn Launchctl, file: &Path, pause: Duration) -> anyhow::Result<
 
 fn install_plist(l: &dyn Launchctl, dir: &Path, s: &Spec, pause: Duration) -> anyhow::Result<()> {
     let changed = differs(dir, s);
-    let loaded = l.loaded(&s.label);
+    let loaded = l.loaded(&s.label)?;
     if loaded && !changed {
         return Ok(());
     }
@@ -268,10 +281,10 @@ fn uninstall_plist(
     label: &str,
     pause: Duration,
 ) -> anyhow::Result<()> {
-    if l.loaded(label) {
+    if l.loaded(label)? {
         bootout(l, label)?;
         let mut tries = 0;
-        while l.loaded(label) {
+        while l.loaded(label)? {
             tries += 1;
             if tries > GONE_TRIES {
                 bail!("{label} is still loaded 5 s after its bootout");
@@ -288,8 +301,19 @@ fn uninstall_plist(
     }
 }
 
+/// Whether launchd is sure it has no such job.
+fn no_job(l: &dyn Launchctl, label: &str) -> bool {
+    match l.loaded(label) {
+        Ok(loaded) => !loaded,
+        Err(e) => {
+            eventlog::log(format!("server: {e:#}"));
+            false
+        }
+    }
+}
+
 fn gone_with(l: &dyn Launchctl, svc: &dyn Service, label: &str) -> bool {
-    !l.loaded(label) && !registered(svc)
+    no_job(l, label) && !registered(svc)
 }
 
 // ---- SMAppService ----
@@ -310,38 +334,53 @@ trait Service {
 
 const SWITCHED_OFF: &str = "hmux QA is switched off in System Settings > Login Items";
 
+fn install_smapp(
+    svc: &dyn Service,
+    l: &dyn Launchctl,
+    s: &Spec,
+    pause: Duration,
+) -> anyhow::Result<()> {
+    if s.tmux_socket.is_some() {
+        bail!("SMAppService runs the bundled plist, which cannot set a tmux socket");
+    }
+    register(svc, l, &s.label, pause)
+}
+
 /// SMAppService can say Enabled when launchd has no job (seen after our own
 /// plist job under the same label was removed). Only a new registration
-/// brings it back. A running job is left alone.
+/// brings it back. A running job is left alone, and so is one launchd cannot
+/// be asked about.
 fn register(
     svc: &dyn Service,
     l: &dyn Launchctl,
     label: &str,
     pause: Duration,
 ) -> anyhow::Result<()> {
-    let stale = match svc.status() {
-        Status::Enabled if l.loaded(label) => return Ok(()),
-        Status::Enabled => true,
+    match svc.status() {
+        Status::Enabled => {
+            if l.loaded(label)? {
+                return Ok(());
+            }
+            // Refused or not, registering is what can bring the job back.
+            if let Err(e) = svc.unregister() {
+                eventlog::log(format!("server: unregistering {label}: {e:#}"));
+            }
+        }
         Status::RequiresApproval => bail!(SWITCHED_OFF),
-        _ => false,
-    };
-    if stale {
-        svc.unregister()?;
+        _ => {}
     }
     let result = svc.register();
     if svc.status() == Status::RequiresApproval {
         bail!(SWITCHED_OFF);
     }
     result?;
-    if stale {
-        let mut tries = 0;
-        while !l.loaded(label) {
-            tries += 1;
-            if tries > GONE_TRIES {
-                bail!("{label} is still not loaded 5 s after registering it again");
-            }
-            std::thread::sleep(pause);
+    let mut tries = 0;
+    while !l.loaded(label)? {
+        tries += 1;
+        if tries > GONE_TRIES {
+            bail!("{label} is still not loaded 5 s after registering it");
         }
+        std::thread::sleep(pause);
     }
     Ok(())
 }
@@ -559,22 +598,25 @@ mod tests {
         lingers: Cell<usize>,
         /// How many looks before a registered job is reported.
         arrives: Cell<usize>,
+        /// `loaded` cannot say.
+        unreadable: Cell<bool>,
         calls: RefCell<Vec<&'static str>>,
     }
 
     impl Launchctl for FakeLaunchctl {
-        fn loaded(&self, _label: &str) -> bool {
+        fn loaded(&self, _label: &str) -> anyhow::Result<bool> {
+            anyhow::ensure!(!self.unreadable.get(), "Could not read the domain");
             let wait = self.arrives.get();
             if wait > 0 {
                 self.arrives.set(wait - 1);
-                return false;
+                return Ok(false);
             }
             let left = self.lingers.get();
             if !self.loaded.get() && left > 0 {
                 self.lingers.set(left - 1);
-                return true;
+                return Ok(true);
             }
-            self.loaded.get()
+            Ok(self.loaded.get())
         }
         fn bootstrap(&self, file: &Path) -> Result<(), Failed> {
             assert!(file.is_file(), "bootstrap before the plist was written");
@@ -689,6 +731,7 @@ mod tests {
         register: (Status, bool),
         /// Where a register that leaves it enabled puts the job.
         launchd: Option<&'a FakeLaunchctl>,
+        refuses_unregister: bool,
         calls: RefCell<Vec<&'static str>>,
     }
 
@@ -707,6 +750,7 @@ mod tests {
         }
         fn unregister(&self) -> anyhow::Result<()> {
             self.calls.borrow_mut().push("unregister");
+            anyhow::ensure!(!self.refuses_unregister, "not permitted");
             self.status.set(Status::NotRegistered);
             Ok(())
         }
@@ -717,6 +761,7 @@ mod tests {
             status: Cell::new(now),
             register,
             launchd: None,
+            refuses_unregister: false,
             calls: RefCell::default(),
         }
     }
@@ -827,12 +872,76 @@ mod tests {
         }
     }
 
-    /// Refused before ServiceManagement is asked, so nothing is registered.
     #[test]
     fn smapp_refuses_a_test_run() {
         let mut s = spec();
         s.tmux_socket = Some("hmux-test-1".into());
-        let err = install(Method::SmApp, &s).unwrap_err();
+        let l = FakeLaunchctl::default();
+        let svc = service(Status::NotRegistered, (Status::Enabled, false));
+        let err = install_smapp(&svc, &l, &s, Duration::ZERO).unwrap_err();
         assert!(err.to_string().contains("tmux socket"), "{err}");
+        assert!(svc.calls.take().is_empty());
+    }
+
+    #[test]
+    fn only_no_such_service_means_not_loaded() {
+        let failed = |code, message: &str| {
+            Err(Failed {
+                code,
+                message: message.into(),
+            })
+        };
+        assert!(printed(Ok(())).unwrap());
+        assert!(!printed(failed(Some(113), "Could not find service")).unwrap());
+        for code in [Some(1), Some(125), None] {
+            let err = printed(failed(code, "Domain does not support it")).unwrap_err();
+            let err = format!("{err:#}");
+            assert!(err.contains("Domain does not support it"), "{err}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_launchd_leaves_the_registration_alone() {
+        let l = FakeLaunchctl::default();
+        l.unreadable.set(true);
+        let svc = service(Status::Enabled, (Status::Enabled, false));
+        let err = register_with(&svc, &l).unwrap_err();
+        assert!(format!("{err:#}").contains("Could not read the domain"));
+        assert!(svc.calls.take().is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_launchd_changes_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = spec();
+        let l = FakeLaunchctl::default();
+        install_with(&l, dir.path(), &s).unwrap();
+        l.calls.take();
+        l.unreadable.set(true);
+        assert!(install_with(&l, dir.path(), &s).is_err());
+        assert!(uninstall_plist(&l, dir.path(), &s.label, Duration::ZERO).is_err());
+        assert!(plist_file(dir.path(), &s.label).exists());
+        assert!(l.calls.take().is_empty());
+        let svc = service(Status::NotRegistered, (Status::NotRegistered, false));
+        assert!(!gone_with(&l, &svc, &s.label));
+    }
+
+    #[test]
+    fn a_refused_unregister_still_registers() {
+        let l = FakeLaunchctl::default();
+        let mut svc = service(Status::Enabled, (Status::Enabled, false));
+        svc.launchd = Some(&l);
+        svc.refuses_unregister = true;
+        register_with(&svc, &l).unwrap();
+        assert_eq!(svc.calls.take(), ["unregister", "register"]);
+    }
+
+    #[test]
+    fn a_first_registration_waits_for_its_job() {
+        let l = FakeLaunchctl::default();
+        let svc = service(Status::NotRegistered, (Status::Enabled, false));
+        let err = register_with(&svc, &l).unwrap_err().to_string();
+        assert_eq!(svc.calls.take(), ["register"]);
+        assert!(err.contains("still not loaded"), "{err}");
     }
 }

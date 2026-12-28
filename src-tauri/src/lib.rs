@@ -114,11 +114,7 @@ fn load_remotes(data_dir: &std::path::Path) -> Arc<remotes::Remotes> {
 /// Start as a client of the server: no runtime in this process, and nothing
 /// of the server's data is opened.
 #[cfg(all(target_os = "macos", feature = "qa"))]
-fn startup_client(
-    app: &mut App,
-    method: server_agent::Method,
-    previous: Option<server_agent::Method>,
-) -> anyhow::Result<()> {
+fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result<()> {
     use server_link::{Client, Link, LinkEvent};
 
     let paths = Paths::from_env_for(FLAVOR)?;
@@ -138,11 +134,10 @@ fn startup_client(
     app.manage(voice::VoiceState::new());
 
     let exe = std::env::current_exe()?;
-    let test_run = std::env::var_os("HMUX_DATA_DIR").is_some_and(|d| !d.is_empty());
     let spec = server_link::spec(
         exe.with_file_name("hmux-daemon"),
         &data_dir,
-        test_run,
+        server_link::test_run(),
         std::env::var("HMUX_TMUX_SOCKET").ok(),
     );
     // Once: after an update in place this app is still the old one.
@@ -194,15 +189,13 @@ fn startup_client(
         })?;
     std::thread::Builder::new()
         .name("hmux-server-install".into())
-        .spawn(
-            move || match server_link::install(method, previous, &spec) {
-                Ok(()) => eventlog::log("server installed"),
-                Err(e) => {
-                    eventlog::log(format!("server install failed: {e:#}"));
-                    client.install_failed(format!("{e:#}"));
-                }
-            },
-        )?;
+        .spawn(move || match server_link::install(method, &spec) {
+            Ok(()) => eventlog::log("server installed"),
+            Err(e) => {
+                eventlog::log(format!("server install failed: {e:#}"));
+                client.install_failed(format!("{e:#}"));
+            }
+        })?;
     notifier.request_permission();
     eventlog::log("startup complete");
     Ok(())
@@ -213,13 +206,13 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     let mode_note = {
         let data_dir = Paths::from_env_for(FLAVOR)?.data_dir;
         let env = std::env::var(server_link::MODE_ENV).ok();
-        let mode = server_link::choose_mode(env.as_deref(), &data_dir)?;
+        let mode = server_link::choose_mode(env.as_deref(), &data_dir, server_link::test_run())?;
         if let Some(method) = mode.method {
             std::fs::create_dir_all(&data_dir)?;
             // events.log is the server's.
             eventlog::init(data_dir.join("app.log"));
             mode.note.into_iter().for_each(eventlog::log);
-            return startup_client(app, method, mode.previous);
+            return startup_client(app, method);
         }
         mode.note
     };
