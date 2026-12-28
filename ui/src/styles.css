@@ -1153,6 +1153,9 @@ nav.agent-side.rail .close {
   background: var(--surface); box-shadow: 0 0 0 1px var(--border);
 }
 nav.agent-side.rail .close svg { width: 7px; height: 7px; }
+/* A simulator that is shut down. */
+:is(.chrome, .agent-side) .sim-tab.off .name { color: var(--text-3); }
+nav.agent-side.rail .sim-tab.off hmx-sim-icon { opacity: 0.55; }
 /* No name beside it: the number stands clear of the icon. */
 nav.agent-side.rail hmx-agent-icon .count { left: 11px; top: -9px; }
 nav.agent-side.rail .tab:hover :is(.pill, hmx-agent-icon .count) { opacity: 0; }

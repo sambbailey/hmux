@@ -321,6 +321,51 @@ export interface GroupDto {
   id: string;
   tree: LayoutNode;
 }
+/** A simulator tab as the store keeps it. */
+export interface SimTab {
+  id: string;
+  udid: string;
+  name: string;
+}
+/** A simulator tab in the strip. */
+export interface SimTabDto extends SimTab {
+  kind: 'simulator';
+}
+/** Anything with a tab of its own in the strip that can be split with another. */
+export type TabDto = AgentDto | SimTabDto;
+export function isSim(t: TabDto): t is SimTabDto {
+  return t.kind === 'simulator';
+}
+/** One installed simulator. */
+export interface SimDeviceDto {
+  udid: string;
+  name: string;
+  /** "iOS 26.5" */
+  os: string;
+  tablet: boolean;
+  state: 'off' | 'starting' | 'on' | 'stopping';
+  /** Whether it answers taps; null until known. */
+  touch: 'works' | 'dead' | null;
+  bootError: string | null;
+}
+export interface SimListDto {
+  available: boolean;
+  /** Why there are none. */
+  reason: string | null;
+  devices: SimDeviceDto[];
+}
+export interface SimRef {
+  udid: string;
+  name: string;
+}
+/** Which simulators a workspace offers, and which opens first. */
+export interface SimChoice {
+  /** Empty: all of them. */
+  allowed: SimRef[];
+  /** Null: the one used last. */
+  first: string | null;
+  lastUsed: string | null;
+}
 export interface WorkspaceDto {
   id: string;
   name: string;
@@ -341,6 +386,9 @@ export interface WorkspaceDto {
   trusted?: boolean;
   /** Kept at the top of the workspace menu. */
   favorite?: boolean;
+  /** Simulator tabs; absent from an older runtime. */
+  sims?: SimTab[];
+  simChoice?: SimChoice;
 }
 export interface FsEntryDto {
   name: string;
@@ -496,6 +544,8 @@ export interface SettingsDto {
   keepAwake?: boolean;
   /** With `keepAwake`: as long as hmux is open, agents working or not. */
   keepAwakeAlways?: boolean;
+  /** Offer iOS simulators and show their tabs; absent = on. */
+  showSimulators?: boolean;
   /** UI theme; `system` follows macOS between `themeDark` and `themeLight`. */
   theme: ThemeId;
   /** The dark theme System uses (default `dark`). */
@@ -1078,6 +1128,40 @@ export class HmuxApi {
   /** Replaces the workspace's split groups; the backend validates them. */
   setGroups(workspaceId: string, groups: GroupDto[]): Promise<void> {
     return this.t.call('set_groups', { workspaceId, groups });
+  }
+  listSimulators(): Promise<SimListDto> {
+    return this.t.call('list_simulators');
+  }
+  onSimulatorsChanged(cb: (l: SimListDto) => void): Promise<Unlisten> {
+    return this.on<SimListDto>('simulators-changed', cb);
+  }
+  /** Opens the device's tab, or finds it, and starts the device; without `udid`, the workspace's first. `besideId`: the tab it opens at the right of. */
+  openSimulator(workspaceId: string, o: { udid?: string; besideId?: string } = {}): Promise<SimTab> {
+    return this.t.call('open_simulator', { workspaceId, ...o });
+  }
+  switchSimulator(tabId: string, udid: string): Promise<void> {
+    return this.t.call('switch_simulator', { tabId, udid });
+  }
+  /** Closes the tab; the device keeps running. */
+  closeSimulator(tabId: string): Promise<void> {
+    return this.t.call('close_simulator', { tabId });
+  }
+  bootSimulator(udid: string): Promise<void> {
+    return this.t.call('boot_simulator', { udid });
+  }
+  shutdownSimulator(udid: string): Promise<void> {
+    return this.t.call('shutdown_simulator', { udid });
+  }
+  /** Makes a device that ignores taps listen again. */
+  repairSimulator(udid: string): Promise<void> {
+    return this.t.call('repair_simulator', { udid });
+  }
+  /** The picture's path on this Mac. */
+  simulatorScreenshot(udid: string): Promise<string> {
+    return this.t.call('simulator_screenshot', { udid });
+  }
+  setSimulatorChoice(workspaceId: string, choice: SimChoice): Promise<void> {
+    return this.t.call('set_simulator_choice', { workspaceId, choice });
   }
   /** Stops and kills its agents; files on disk are untouched. */
   removeWorkspace(workspaceId: string): Promise<void> {

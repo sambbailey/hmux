@@ -93,7 +93,7 @@ export function removeAgentMessage(agent: AgentDto): string {
     : `Remove ${agent.name}? Its Claude session will be stopped.`;
 }
 
-/** Native context menu and confirm dialog for agent tabs. */
+/** Native context menus and confirm dialogs for tabs. */
 @Injectable({ providedIn: 'root' })
 export class AgentMenuService {
   /**
@@ -152,6 +152,15 @@ export class AgentMenuService {
         MenuItem.new({ id: e.action, text: e.text, enabled: e.enabled, action: () => onAction(e.action) }),
       ),
     );
+    await popup(items);
+  }
+
+  /** A simulator tab's menu. Closing the tab leaves the device running. */
+  async showSim(canShutDown: boolean, onAction: (a: 'close' | 'shutdown') => void): Promise<void> {
+    const items = await Promise.all([
+      MenuItem.new({ id: 'close', text: 'Close Tab', enabled: true, action: () => onAction('close') }),
+      MenuItem.new({ id: 'shutdown', text: 'Shut Down', enabled: canShutDown, action: () => onAction('shutdown') }),
+    ]);
     await popup(items);
   }
 

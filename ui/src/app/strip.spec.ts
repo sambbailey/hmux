@@ -1,9 +1,11 @@
-import { AgentDto, GroupDto, LayoutNode } from './api.service';
+import { AgentDto, GroupDto, LayoutNode, SimTabDto } from './api.service';
 import { dropRect, groupsAfterDrop, isTerminalItem, stripItems } from './strip';
 
 const agent = (id: string, extra: Partial<AgentDto> = {}): AgentDto => ({ id, name: id, status: 'idle', ...extra }) as AgentDto;
 const leaf = (agentId: string): LayoutNode => ({ type: 'leaf', agentId });
 const pair = (id: string, a: string, b: string): GroupDto => ({ id, tree: { type: 'split', dir: 'row', ratio: 0.5, a: leaf(a), b: leaf(b) } });
+
+const sim = (id: string): SimTabDto => ({ id, kind: 'simulator', udid: `U-${id}`, name: 'iPhone 17' });
 
 describe('stripItems', () => {
   it('solo_tabs_keep_their_order_and_are_numbered_as_shown', () => {
@@ -89,5 +91,27 @@ describe('groupsAfterDrop', () => {
     const withKid = [...tops, agent('kid', { parentId: 'a' }), agent('rev', { reviewOf: 'b' })];
     expect(groupsAfterDrop(withKid, [], 'kid', { kind: 'tab', agentId: 'b' })).toBeNull();
     expect(groupsAfterDrop(withKid, [], 'rev', { kind: 'cell', agentId: 'a', zone: 'left' })).toBeNull();
+  });
+});
+
+describe('simulator tabs', () => {
+  const t = (id: string) => agent(id, { kind: 'shell' });
+
+  it('alone_or_with_a_terminal_it_goes_with_the_terminals_and_with_an_agent_with_the_agents', () => {
+    const tabs = [t('t1'), agent('a'), agent('b'), sim('s1'), sim('s2'), sim('s3')];
+    const items = stripItems(tabs, [pair('ts', 't1', 's1'), pair('as', 'a', 's2')], true);
+    expect(items.map((i) => [i.key, isTerminalItem(i)])).toEqual([['as', false], ['b', false], ['ts', true], ['s3', true]]);
+    expect(items.flatMap((i) => i.members.map((m) => [m.a.id, m.i]))).toEqual([['a', 0], ['s2', 1], ['b', 2], ['t1', 3], ['s1', 4], ['s3', 5]]);
+  });
+
+  it('dropped_on_an_agents_cell_it_splits_that_cell', () => {
+    const next = groupsAfterDrop([agent('a'), sim('s1')], [], 's1', { kind: 'cell', agentId: 'a', zone: 'right' });
+    expect(next![0].tree).toEqual({ type: 'split', dir: 'row', ratio: 0.5, a: leaf('a'), b: leaf('s1') });
+  });
+
+  it('two_simulators_can_share_a_split', () => {
+    const next = groupsAfterDrop([agent('a'), sim('s1'), sim('s2')], [pair('g', 'a', 's1')], 's2', { kind: 'cell', agentId: 's1', zone: 'bottom' });
+    expect(next).toHaveLength(1);
+    expect(JSON.stringify(next)).toContain('s2');
   });
 });
