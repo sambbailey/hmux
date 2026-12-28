@@ -65,7 +65,7 @@ final class AnalyzerRecognizer: Recognizer {
         guard let loc = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
             throw VoiceError.unsupported("no speech model for \(locale.identifier)")
         }
-        let t = SpeechTranscriber(locale: loc, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
+        let t = SpeechTranscriber(locale: loc, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
         // The model is a system asset shared by all apps; install it if missing.
         if let req = try await AssetInventory.assetInstallationRequest(supporting: [t]) {
             try await req.downloadAndInstall()
