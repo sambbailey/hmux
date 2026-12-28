@@ -500,6 +500,8 @@ export class AppComponent implements OnInit, OnDestroy {
   @HostListener('window:focus')
   protected onWindowFocus(): void {
     this.checkAccount();
+    // One may have been added or deleted in Xcode.
+    void this.sims.refresh();
     // Nothing changed while you were away, so the effect won't run: read what you came back to.
     this.readOnScreen();
   }
@@ -1015,7 +1017,9 @@ export class AppComponent implements OnInit, OnDestroy {
     this.paletteCapture.set(false);
     this.addingCommand.set(false);
     this.paletteOpen.update((o) => !o);
-    if (this.paletteOpen()) void this.loadPaletteCommands();
+    if (!this.paletteOpen()) return;
+    void this.loadPaletteCommands();
+    void this.sims.refresh();
   }
 
   private async loadPaletteCommands(): Promise<void> {

@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, untracked } from '@angular/core';
 import { HmuxApi, SimDeviceDto, SimTabDto } from '../api.service';
 import { WorkspaceStore } from '../workspace-store';
 import { SimMenu } from './sim-menu';
@@ -60,6 +60,14 @@ export class SimPickerComponent extends SimMenu {
   protected readonly ticked = computed(() => this.allowed().size > 0);
   protected readonly own = computed(() => this.sims.devices().filter((d) => this.allowed().has(d.udid)).sort(byRunning));
   protected readonly others = computed(() => this.sims.devices().filter((d) => !this.allowed().has(d.udid)).sort(byRunning));
+
+  constructor() {
+    super();
+    // One may have been added or deleted since the last look.
+    effect(() => {
+      if (this.open()) untracked(() => void this.sims.refresh());
+    });
+  }
 
   protected choose(d: SimDeviceDto): void {
     this.close(true);

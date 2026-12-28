@@ -6849,6 +6849,28 @@ describe('simulator tabs', () => {
     f.destroy();
   });
 
+  it('one_added_or_deleted_elsewhere_is_seen_on_coming_back_in_command_k_and_in_the_picker', async () => {
+    const lists = [listed(device())];
+    const { f, el, tab } = await start({ over: { listSimulators: vi.fn(async () => lists.at(-1)) } });
+    const names = () => TestBed.inject(SimStore).devices().map((d) => d.name);
+    lists.push(listed(device(), device({ udid: 'U2', name: 'From Xcode' })));
+    window.dispatchEvent(new Event('focus'));
+    await settle(f);
+    expect(names()).toEqual(['iPhone 17', 'From Xcode']);
+    lists.push(listed(device(), device({ udid: 'U3', name: 'From an agent' })));
+    f.componentInstance.togglePalette();
+    await settle(f);
+    expect(f.componentInstance.paletteItems().map((e) => e.id)).toContain('sim:U3');
+    f.componentInstance.closePalette();
+    tab()!.click();
+    await settle(f);
+    lists.push(listed(device(), device({ udid: 'U4', name: 'One more' })));
+    el.querySelector<HTMLElement>('hmx-sim-picker .dev')!.click();
+    await settle(f);
+    expect(el.querySelector('hmx-sim-picker .hmx-pop')!.textContent).toContain('One more');
+    f.destroy();
+  });
+
   it('simulator_settings_opens_that_section', async () => {
     const { f, el } = await start();
     TestBed.inject(SimStore).settings$.next();
