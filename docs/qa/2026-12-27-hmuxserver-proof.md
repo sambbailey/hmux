@@ -237,6 +237,15 @@ PASS. After Stop, a small Python listener held port 47602. hmux QA showed
 the full 15 s wait (since shortened). With the listener gone, Try again brought
 the server and the chats back, all stopped.
 
+## Check 4 result (2026-12-28, 0.5.0, build v050)
+
+PASS. The owner quit hmux QA at 14:12:55 and logged out and in (14:13:10). The
+server started by itself at 14:13:22; the app was opened later, at 14:14:16. The
+agent was never ended: tmux and its processes outlived the logout, and the
+server reconnected to it. The chat remembered its conversation.
+
+Not tested: a full restart of the Mac, which does end tmux and the agents.
+
 ## Deciding
 
 - Check 1: use `SMAppService` if it passed, otherwise the plist if that passed.
