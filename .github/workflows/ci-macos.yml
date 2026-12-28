@@ -30,3 +30,22 @@ jobs:
       - run: brew install tmux
       - run: cargo clippy -p hmux --features qa --all-targets -- -D warnings
       - run: cargo test -p hmux --features qa
+
+  # The iPhone app is its own workspace, so no other job builds it. Its tests
+  # run on the Mac; the iOS build needs Xcode's simulator and stays local.
+  phone:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: phone
+      # The app embeds the built UI; its tests need only the folder.
+      - run: mkdir -p ui/dist/phone/browser && touch ui/dist/phone/browser/index.html
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: phone
+      - run: cargo test
+        working-directory: phone

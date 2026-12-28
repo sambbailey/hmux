@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The page only uses the app's own commands.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}
