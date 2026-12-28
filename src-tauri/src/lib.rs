@@ -657,6 +657,7 @@ pub fn run() {
             commands::get_context_windows,
             commands::refresh_usage,
             commands::get_agent_limits,
+            commands::machine_stats,
             commands::refresh_agent_limits,
             commands::set_usage_card_open,
             commands::update_settings,

@@ -82,6 +82,7 @@ import type {
   UsageWeekDto,
   UpdateDto,
   UsageStatusDto,
+  MachineStatsDto,
   WorkspaceDto,
   WorkspaceIdEvent,
   AgentToastEvent,
@@ -413,6 +414,19 @@ export function mockUsage(kind: MockUsage, now = Date.now()): UsageDto | null {
     sevenDay: { pct: w, resetsAt: week },
     observedMs: kind === 'stale' ? now - 7 * 60 * 60_000 : now - 40_000,
     source: 'claude_code',
+  };
+}
+
+/** `?usage=hot` also runs low on memory. */
+export function mockMachine(kind: MockUsage, agents: { id: string; name: string }[]): MachineStatsDto {
+  const GB = 1024 ** 3;
+  const low = kind === 'hot';
+  const tabs = agents.slice(0, 8).map((a, i) => ({ agentId: a.id, name: a.name, cpuPct: 18 / (i + 1), memBytes: (1.9 * GB) / (i + 1) }));
+  const hmux = { cpuPct: 3, memBytes: 0.4 * GB };
+  const used = (low ? 29.8 : 22.7) * GB;
+  return {
+    cpuPct: 58, cores: 10, memUsedBytes: used, memTotalBytes: 32 * GB, pressure: low ? 'warn' : 'normal', tabs, hmux,
+    other: { cpuPct: 6, memBytes: used - hmux.memBytes - tabs.reduce((n, t) => n + t.memBytes, 0) },
   };
 }
 
@@ -1722,6 +1736,9 @@ export class MockHmuxApi implements Api {
   async setUsageCardOpen(_open: boolean): Promise<void> {}
   async getContextWindows(): Promise<Record<string, number>> {
     return { 'claude-opus-5-5': 400_000 };
+  }
+  async machineStats(): Promise<MachineStatsDto | null> {
+    return mockMachine(this.usageKind, this.state.workspaces.flatMap((w) => w.agents));
   }
   async getUsageStatus(): Promise<UsageStatusDto> {
     return { nextCheckMs: Date.now() + 60_000, backingOff: false };

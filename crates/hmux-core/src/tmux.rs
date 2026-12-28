@@ -431,6 +431,20 @@ impl Tmux {
             .collect())
     }
 
+    /// The session and process id of every pane on this server; empty when
+    /// none runs.
+    pub fn pane_pids(&self) -> Vec<(String, u32)> {
+        // The pid first: a session name may hold spaces.
+        self.raw(&["list-panes", "-a", "-F", "#{pane_pid} #{session_name}"])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let (pid, session) = l.split_once(' ')?;
+                Some((session.to_string(), pid.parse().ok()?))
+            })
+            .collect()
+    }
+
     /// Make `pane` (a `%N` id in `session`) the active pane, zoomed to fill
     /// the window when `zoom` (and the window has other panes), else unzoomed.
     /// Used to show an agent-team teammate in the lead's terminal view.

@@ -272,6 +272,11 @@ pub fn start<H: Host>(app: H, poller: Arc<Poller>) {
         if new_account.as_ref().is_some_and(|w| account_seen(&host, w)) {
             new_account = None;
         }
+        // Not before the old account's usage is dropped, or it would count as the new one's.
+        if new_account.is_none() {
+            let account = accounts.as_ref().and_then(AccountWatch::account);
+            host.state().core.set_usage_account(account);
+        }
     };
     // Before the UI's first login check, which would take a switch made while hmux
     // was closed for the account it already knew.

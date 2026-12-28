@@ -1144,6 +1144,15 @@ pub fn get_agent_limits(app: AppHandle) -> Vec<hmux_runtime::agent_limits::Agent
     api::get_agent_limits(&TauriHost(app), api::NoArgs {}).unwrap_or_default()
 }
 
+/// How busy this machine is and which tab makes it so. Async: it lists every
+/// process, which the main thread should not wait for.
+#[tauri::command]
+pub async fn machine_stats(
+    app: AppHandle,
+) -> CmdResult<Option<hmux_runtime::machine::MachineStatsDto>> {
+    api::machine_stats(&TauriHost(app), api::NoArgs {})
+}
+
 /// ↻ Refresh in a Codex or Grok Build tab.
 #[tauri::command]
 pub fn refresh_agent_limits(app: AppHandle, agent: String) -> CmdResult<()> {

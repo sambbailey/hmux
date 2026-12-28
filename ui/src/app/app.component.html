@@ -61,6 +61,7 @@
           <hmx-git-pill [workspaceId]="gw.id" [refresh]="gitTick()" [active]="gitOpen() && !settingsOpen()" (open)="openGit($event)" (repo)="gitRepo.set($event)" />
         }
       }
+      <hmx-machine-meter />
       @if (settings().usageMeter) {
         <hmx-usage-meter [usage]="usage()" [limits]="accountLimits()" [agent]="meterAgent()" [status]="usageStatus()" (history)="openUsageHistory()" />
       }

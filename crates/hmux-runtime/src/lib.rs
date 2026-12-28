@@ -34,6 +34,7 @@ pub mod hooks_runtime;
 pub mod hooks_setup;
 pub mod host;
 pub mod keep_awake;
+pub mod machine;
 pub mod notify;
 pub mod project_commands;
 pub mod pty_stream;

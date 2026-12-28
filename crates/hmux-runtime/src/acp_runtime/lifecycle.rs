@@ -139,6 +139,13 @@ impl AcpRuntime {
         }
     }
 
+    /// The process of a tab's adapter; `None` while none runs.
+    pub fn host_pid(&self, agent_id: &str) -> Option<u32> {
+        let tabs = self.tabs();
+        let pid = tabs.get(agent_id)?.conn.as_ref()?.host_pid;
+        (pid > 0).then_some(pid)
+    }
+
     /// End the adapter (Stop, Restart); the conversation stays until the
     /// next start replays or replaces it.
     pub fn stop(&self, agent_id: &str) {
