@@ -356,6 +356,7 @@ fn register(
     label: &str,
     pause: Duration,
 ) -> anyhow::Result<()> {
+    let mut refused = None;
     match svc.status() {
         Status::Enabled => {
             if l.loaded(label)? {
@@ -364,6 +365,7 @@ fn register(
             // Refused or not, registering is what can bring the job back.
             if let Err(e) = svc.unregister() {
                 eventlog::log(format!("server: unregistering {label}: {e:#}"));
+                refused = Some(format!("unregistering {label} was refused: {e:#}"));
             }
         }
         Status::RequiresApproval => bail!(SWITCHED_OFF),
@@ -373,16 +375,26 @@ fn register(
     if svc.status() == Status::RequiresApproval {
         bail!(SWITCHED_OFF);
     }
-    result?;
-    let mut tries = 0;
-    while !l.loaded(label)? {
-        tries += 1;
-        if tries > GONE_TRIES {
-            bail!("{label} is still not loaded 5 s after registering it");
-        }
-        std::thread::sleep(pause);
+    match refused {
+        Some(refused) => result.context(refused)?,
+        None => result?,
     }
-    Ok(())
+    // launchd can take a moment to have the job, or to answer.
+    let mut failed = None;
+    for tries in 0..=GONE_TRIES {
+        if tries > 0 {
+            std::thread::sleep(pause);
+        }
+        match l.loaded(label) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(e) => failed = Some(e),
+        }
+    }
+    match failed {
+        Some(e) => Err(e),
+        None => bail!("{label} is still not loaded 5 s after registering it"),
+    }
 }
 
 fn registered(svc: &dyn Service) -> bool {
@@ -600,12 +612,19 @@ mod tests {
         arrives: Cell<usize>,
         /// `loaded` cannot say.
         unreadable: Cell<bool>,
+        /// How many more looks fail.
+        flaky: Cell<usize>,
         calls: RefCell<Vec<&'static str>>,
     }
 
     impl Launchctl for FakeLaunchctl {
         fn loaded(&self, _label: &str) -> anyhow::Result<bool> {
             anyhow::ensure!(!self.unreadable.get(), "Could not read the domain");
+            let flaky = self.flaky.get();
+            if flaky > 0 {
+                self.flaky.set(flaky - 1);
+                anyhow::bail!("Could not read the domain");
+            }
             let wait = self.arrives.get();
             if wait > 0 {
                 self.arrives.set(wait - 1);
@@ -943,5 +962,43 @@ mod tests {
         let err = register_with(&svc, &l).unwrap_err().to_string();
         assert_eq!(svc.calls.take(), ["register"]);
         assert!(err.contains("still not loaded"), "{err}");
+    }
+
+    #[test]
+    fn a_register_that_fails_also_names_the_refused_unregister() {
+        let l = FakeLaunchctl::default();
+        let mut svc = service(Status::Enabled, (Status::Enabled, true));
+        svc.refuses_unregister = true;
+        let err = format!("{:#}", register_with(&svc, &l).unwrap_err());
+        assert_eq!(svc.calls.take(), ["unregister", "register"]);
+        assert!(err.contains("unregistering"), "{err}");
+        // Both the refusal and the registration's own error.
+        assert_eq!(err.matches("not permitted").count(), 2, "{err}");
+    }
+
+    #[test]
+    fn a_look_that_fails_does_not_end_the_wait() {
+        let l = FakeLaunchctl::default();
+        l.flaky.set(3);
+        let mut svc = service(Status::NotRegistered, (Status::Enabled, false));
+        svc.launchd = Some(&l);
+        register_with(&svc, &l).unwrap();
+        assert_eq!(l.flaky.get(), 0);
+    }
+
+    #[test]
+    fn a_wait_that_ends_unreadable_says_why() {
+        let l = FakeLaunchctl::default();
+        l.unreadable.set(true);
+        let svc = service(Status::NotRegistered, (Status::Enabled, false));
+        let err = format!("{:#}", register_with(&svc, &l).unwrap_err());
+        assert!(err.contains("Could not read the domain"), "{err}");
+
+        // Also when a later look worked and found no job.
+        l.unreadable.set(false);
+        l.flaky.set(1);
+        let svc = service(Status::NotRegistered, (Status::Enabled, false));
+        let err = format!("{:#}", register_with(&svc, &l).unwrap_err());
+        assert!(err.contains("Could not read the domain"), "{err}");
     }
 }

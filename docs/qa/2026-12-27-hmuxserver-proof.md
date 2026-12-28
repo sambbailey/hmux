@@ -55,9 +55,16 @@ In later `status` outputs, tmux must be **LATER than the server**.
 In hmux QA, **+** in the title bar makes a new tab: **Terminal** is a shell
 agent, **Claude** is a Claude agent.
 
+## The plist method
+
+`plist` is now for test runs only (`HMUX_DATA_DIR`), and
+`scripts/qa-server.sh open plist` refuses. The checks below that used it were
+run before that and can't be repeated. Their results stay as recorded.
+
 ## Check 1: Force Quit
 
-Do it twice: first with `smapp`, then with `plist`. **Start clean** before each.
+It was done twice: with `smapp`, then with `plist` (now for test runs only, so
+that run can't be repeated). **Start clean** first.
 
 1. `scripts/qa-server.sh open smapp`
 2. Wait for the window to show your workspaces. Add a Terminal tab.
@@ -67,12 +74,10 @@ Do it twice: first with `smapp`, then with `plist`. **Start clean** before each.
 5. In the Dock, Option-right-click **hmux QA** (not hmux) and pick **Force Quit**.
 6. `scripts/qa-server.sh status`.
 7. `scripts/qa-server.sh open smapp` again. The Terminal tab should still work.
-8. **Start clean**, then repeat steps 1 to 7 with `plist` in place of `smapp`.
+8. The repeat of steps 1 to 7 with `plist` can't be done again (test runs only).
 
 Passes when: tmux is later than the server, and the server, tmux and the agent
 keep the same pids across the Force Quit.
-
-Go from `smapp` to `plist` only through `remove` (part of **Start clean**).
 
 ## Check 2: a Claude agent under the server
 
@@ -165,16 +170,15 @@ Note the answer for each.
 
 | # | Check | How | Expected |
 |---|---|---|---|
-| a | Starting twice keeps the server | `remove`. With `plist`: open, `status`, quit hmux QA, open again, `status` | Same server pid |
-| b | Switching plist to smapp | `remove`. Open with `plist`, quit, `scripts/qa-server.sh open smapp`, `status` | The window shows your workspaces; no plist in `status` |
+| a | Starting twice keeps the server | Can't be repeated (`plist` is for test runs only). Was: `remove`; with `plist`: open, `status`, quit hmux QA, open again, `status` | Same server pid |
+| b | Switching plist to smapp | Can't be repeated (`plist` is for test runs only). Was: `remove`; open with `plist`, quit, `scripts/qa-server.sh open smapp`, `status` | The window shows your workspaces; no plist in `status` |
 | c | Banners once | During check 6 | One banner per ask, not two |
 | d | A normal start is refused beside the server | With the server installed, quit hmux QA, then `scripts/qa-server.sh open off` | A dialog says "another hmux is using …" or "another hmux is running". OK closes the app. Then open with your method again |
 | e | "Could not load workspaces" goes away | Quit hmux QA, `scripts/qa-server.sh restart` and open it at once. If the message never shows, note that | Once the server is up, the workspaces show and the message is gone |
 | f | Switched off in Login Items | With `smapp`: switch hmux QA off in Login Items, quit hmux QA, open it | Write down the exact error. It should say where to switch it on. Then switch it on |
 | g | Server killed | `scripts/qa-server.sh kill-server`, wait 10 s, `status` | New server pid, same agent pids, the window reconnects |
 
-Also worth doing for (f) with `plist` (`remove` first), and write down what it
-says (it may be a raw `launchctl` message).
+(f) with `plist` can't be run: it is for test runs only.
 
 ## Known gaps while hmux QA is a client
 
