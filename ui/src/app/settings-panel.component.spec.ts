@@ -126,6 +126,17 @@ describe('SettingsPanelComponent', () => {
     expect(host.closes).toBe(0);
   });
 
+  it('has the iPhone group under Notifications only', async () => {
+    const { el, q, f } = setup();
+    const nav = (t: string) => Array.from(el.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === t)!;
+    nav('General').click();
+    f.detectChanges();
+    expect(q('hmx-phone-alerts-group')).toBeNull();
+    nav('Notifications').click();
+    f.detectChanges();
+    expect(q('hmx-phone-alerts-group')).toBeTruthy();
+  });
+
   it('has a Remotes section that lists and adds remotes', async () => {
     const { f, el } = setup({}, { initialSection: 'remotes' });
     await settle(f);

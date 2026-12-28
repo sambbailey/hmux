@@ -169,7 +169,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 </div>
               </div>
             </div>
-            <hmx-phone-alerts-group />
           </section>
           }
           @case ('claude') {
@@ -452,6 +451,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 </div>
               </div>
             </div>
+            <hmx-phone-alerts-group />
           </section>
           }
           @case ('appearance') {
