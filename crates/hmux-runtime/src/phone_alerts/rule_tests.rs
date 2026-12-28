@@ -56,6 +56,10 @@ impl World {
         self.a.owner_here_at(self.at(s));
     }
 
+    fn left(&self) {
+        self.a.owner_left();
+    }
+
     fn tick(&self, s: u64, open: &[&str]) -> bool {
         let open = open.iter().map(|k| k.to_string()).collect();
         self.a.tick(self.at(s), &open, false, &self.push)
@@ -108,6 +112,28 @@ fn a_held_question_is_sent_once_the_owner_is_away() {
     let w = World::new();
     w.here(60);
     assert_eq!(w.run(0, 600, &["k"]), [(180, Waiting(1))]);
+}
+
+/// Locking the Mac says so; only a Mac that went silent takes two minutes.
+#[test]
+fn a_locked_mac_is_away_at_once() {
+    let w = World::new();
+    w.here(60);
+    assert_eq!(w.run(60, 70, &["k"]), []);
+    w.left();
+    assert_eq!(w.run(71, 300, &["k"]), [(71, Waiting(1))]);
+    w.here(300);
+    assert_eq!(w.run(301, 400, &["k", "k2"]), []);
+}
+
+#[test]
+fn a_phone_can_answer_only_when_there_is_one_and_alerts_are_on() {
+    let w = World::new();
+    assert!(w.a.alerting());
+    w.a.sync(false, vec![]);
+    assert!(!w.a.alerting());
+    w.a.sync(true, vec!["p".into()]);
+    assert!(!w.a.alerting());
 }
 
 #[test]

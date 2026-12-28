@@ -82,9 +82,9 @@ pub struct PhoneAlerts {
     book: Mutex<Book>,
     /// Phones the owner asked a test for.
     tests: Mutex<Vec<String>>,
-    /// When the owner was last at their Mac. The start counts: the Mac app
-    /// needs a moment to say so again.
-    here: Mutex<Instant>,
+    /// When the owner was last at their Mac, `None` once they locked it. The
+    /// start counts: the Mac app needs a moment to say so again.
+    here: Mutex<Option<Instant>>,
     retries: Mutex<HashMap<String, Retry>>,
     /// Told questions that are not open, and since when.
     absent: Mutex<HashMap<String, Instant>>,
@@ -104,7 +104,7 @@ impl PhoneAlerts {
             book: Mutex::new(Book::load(&file)),
             file,
             tests: Mutex::default(),
-            here: Mutex::new(now),
+            here: Mutex::new(Some(now)),
             retries: Mutex::default(),
             absent: Mutex::default(),
         }
@@ -181,7 +181,17 @@ impl PhoneAlerts {
     }
 
     fn owner_here_at(&self, now: Instant) {
-        *lock(&self.here) = now;
+        *lock(&self.here) = Some(now);
+    }
+
+    pub fn owner_left(&self) {
+        *lock(&self.here) = None;
+    }
+
+    /// Whether a question reaches some phone, to be answered there.
+    pub fn alerting(&self) -> bool {
+        let b = lock(&self.book);
+        b.on && !b.phones.is_empty()
     }
 
     /// One look at what is `open`. Whether [`PhoneAlerts::view`] changed. No

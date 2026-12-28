@@ -1824,6 +1824,7 @@ mod phone_alerts {
     fn owner_here_and_a_test_for_an_unknown_phone() {
         let h = host();
         assert_eq!(dispatch(&h, "owner_here", json!({})).unwrap(), Value::Null);
+        assert_eq!(dispatch(&h, "owner_left", json!({})).unwrap(), Value::Null);
         assert!(dispatch(&h, "phone_test", json!({"phoneId": "nope"})).is_err());
     }
 }

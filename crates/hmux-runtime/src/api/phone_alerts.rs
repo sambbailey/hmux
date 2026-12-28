@@ -63,8 +63,14 @@ pub fn phone_test<H: Host>(host: &H, a: PhoneTestArgs) -> Result<(), String> {
     host.state().phone_alerts.ask_test(&a.phone_id)
 }
 
-/// The owner used their Mac within the last seconds.
+/// The owner's Mac is unlocked. Said again every few seconds.
 pub fn owner_here<H: Host>(host: &H, _: NoArgs) -> Result<(), String> {
     host.state().phone_alerts.owner_here();
+    Ok(())
+}
+
+/// They locked it.
+pub fn owner_left<H: Host>(host: &H, _: NoArgs) -> Result<(), String> {
+    host.state().phone_alerts.owner_left();
     Ok(())
 }

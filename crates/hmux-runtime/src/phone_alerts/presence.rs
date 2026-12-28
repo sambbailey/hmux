@@ -1,34 +1,46 @@
-//! Whether the owner uses this Mac: any input, in any app, on an unlocked screen.
+//! Whether the owner is at this Mac: its screen is unlocked. How long ago they
+//! touched it does not matter, they may be watching TV beside it.
 
 use std::time::Duration;
 
 use crate::host::Host;
 
-/// The Mac app passes it on to the other machines.
+/// The Mac app passes both on to the other machines.
 pub const HERE: &str = "owner_here";
+pub const LEFT: &str = "owner_left";
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const LOOK: Duration = Duration::from_secs(15);
 
-/// `idle`: since the last input. `since_last`: since the last look.
+/// What to say after a look; `last`: whether it was locked at the one before.
+/// "Here" is repeated, since silence means a Mac that sleeps or is off. "Left"
+/// is not: the owner may be at another Mac of theirs.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn used(idle: Duration, locked: bool, since_last: Duration) -> bool {
-    !locked && idle < since_last
+fn says(last: Option<bool>, locked: bool) -> Option<&'static str> {
+    match (last, locked) {
+        (_, false) => Some(HERE),
+        (Some(true), true) => None,
+        (_, true) => Some(LEFT),
+    }
 }
 
-/// Say so while the owner uses this Mac. Silence means they do not.
 #[cfg(target_os = "macos")]
 pub fn start<H: Host>(host: H) {
     std::thread::spawn(move || {
-        let mut last = std::time::Instant::now();
+        let mut last = None;
         loop {
             std::thread::sleep(LOOK);
-            let since = last.elapsed();
-            last = std::time::Instant::now();
-            if used(macos::idle(), macos::locked(), since) {
-                host.state().phone_alerts.owner_here();
-                host.emit(HERE, serde_json::Value::Null);
+            let locked = macos::locked();
+            let said = says(last, locked);
+            last = Some(locked);
+            let Some(event) = said else { continue };
+            let alerts = &host.state().phone_alerts;
+            if event == HERE {
+                alerts.owner_here();
+            } else {
+                alerts.owner_left();
             }
+            host.emit(event, serde_json::Value::Null);
         }
     });
 }
@@ -39,26 +51,12 @@ pub fn start<H: Host>(_host: H) {}
 
 #[cfg(target_os = "macos")]
 pub mod macos {
-    use std::time::Duration;
-
     use objc2::rc::Retained;
     use objc2_foundation::{NSDictionary, NSNumber, NSString};
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
-        fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
         fn CGSessionCopyCurrentDictionary() -> *mut NSDictionary;
-    }
-    /// `kCGEventSourceStateHIDSystemState`: the devices, not what apps post.
-    const HARDWARE: i32 = 1;
-    /// `kCGAnyInputEventType`.
-    const ANY: u32 = !0;
-
-    /// Since the last key, click, scroll or move.
-    pub fn idle() -> Duration {
-        // SAFETY: a plain query; both constants are the system's own.
-        let s = unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, ANY) };
-        Duration::try_from_secs_f64(s).unwrap_or(Duration::MAX)
     }
 
     /// Locked, signed out, or another user's turn at the screen.
@@ -83,19 +81,19 @@ pub mod macos {
 mod tests {
     use super::*;
 
-    fn s(n: u64) -> Duration {
-        Duration::from_secs(n)
+    /// However long ago they last touched it.
+    #[test]
+    fn an_unlocked_mac_is_the_owner_every_time() {
+        assert_eq!(says(None, false), Some(HERE));
+        assert_eq!(says(Some(false), false), Some(HERE));
+        assert_eq!(says(Some(true), false), Some(HERE));
     }
 
+    /// Once: another Mac of theirs may be in use.
     #[test]
-    fn input_since_the_last_look_is_the_owner() {
-        assert!(used(s(3), false, s(15)));
-        assert!(!used(s(16), false, s(15)));
-    }
-
-    /// Someone brushing past the desk, or the screen saver being woken.
-    #[test]
-    fn input_on_a_locked_screen_is_not() {
-        assert!(!used(s(0), true, s(15)));
+    fn locking_it_is_said_once() {
+        assert_eq!(says(None, true), Some(LEFT));
+        assert_eq!(says(Some(false), true), Some(LEFT));
+        assert_eq!(says(Some(true), true), None);
     }
 }

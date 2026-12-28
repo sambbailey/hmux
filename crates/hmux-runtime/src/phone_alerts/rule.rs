@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use super::store::Book;
 use super::Target;
 
-/// The owner is away once they have not used their Mac for this long.
+/// The owner is away once their Mac has not said "here" for this long: it sleeps,
+/// is off, or cannot reach this server. A locked one says so itself.
 pub const AWAY: Duration = Duration::from_secs(120);
 const FIRST_RETRY: Duration = Duration::from_secs(30);
 const MAX_RETRY: Duration = Duration::from_secs(300);
@@ -72,8 +73,9 @@ pub fn behind(book: &Book, open: &BTreeSet<String>) -> Vec<(String, Target)> {
         .collect()
 }
 
-pub fn is_away(last_here: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(last_here) >= AWAY
+/// `last_here`: `None` once they locked it.
+pub fn is_away(last_here: Option<Instant>, now: Instant) -> bool {
+    last_here.is_none_or(|t| now.saturating_duration_since(t) >= AWAY)
 }
 
 pub fn may_try(retries: &HashMap<String, Retry>, id: &str, now: Instant) -> bool {

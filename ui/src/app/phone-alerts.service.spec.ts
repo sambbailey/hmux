@@ -80,18 +80,18 @@ describe('PhoneAlertsService', () => {
     expect(svc.phones()[0].error).toBe('Could not reach Apple.');
   });
 
-  it('passes owner_here from this Mac to every connected machine, and never back', async () => {
+  it.each(['owner_here', 'owner_left'])('passes %s from this Mac to every connected machine, and never back', async (event) => {
     const box = new Server();
     const { mac, status } = await setup(box);
-    mac.emit('owner_here');
+    mac.emit(event);
     await settle();
-    expect(box.made('owner_here')).toHaveLength(1);
-    expect(mac.made('owner_here')).toHaveLength(0);
-    box.emit('owner_here');
+    expect(box.made(event)).toHaveLength(1);
+    expect(mac.made(event)).toHaveLength(0);
+    box.emit(event);
     status.set({ r1: { state: 'offline' } });
-    mac.emit('owner_here');
+    mac.emit(event);
     await settle();
-    expect(box.made('owner_here')).toHaveLength(1);
+    expect(box.made(event)).toHaveLength(1);
   });
 
   it('gives a machine this Mac’s switch and removed phones when it connects', async () => {

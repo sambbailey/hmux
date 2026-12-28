@@ -25,17 +25,15 @@ at.setHours(14, 20, 0, 0);
 const row: PhoneRow = { id: 'p', name: 'iPhone', lastAlertMs: at.getTime(), error: null };
 
 describe('PhoneAlertsGroupComponent', () => {
-  it('says how to add a phone when there is none', () => {
-    const { el, sw } = setup([]);
-    expect(el.textContent).toContain('Alert my iPhone');
-    expect(el.textContent).toContain('Open hmux on your iPhone and allow alerts.');
-    expect(sw.disabled).toBe(true);
-    expect(sw.getAttribute('aria-checked')).toBe('false');
+  it('is not there until a phone has signed up', () => {
+    const { el } = setup([]);
+    expect(el.textContent!.trim()).toBe('');
+    expect(el.children).toHaveLength(0);
   });
 
   it('shows the phone and its last alert', () => {
     const { el, sw } = setup([row]);
-    expect(el.textContent).toContain("Only when you've been away from this Mac for 2 minutes.");
+    expect(el.textContent).toContain('Only while this Mac is locked. A waiting question keeps it awake for up to 8 hours, unless Keep this Mac awake is off.');
     expect(el.textContent).toContain('Last alert 14:20');
     expect(sw.getAttribute('aria-checked')).toBe('true');
   });

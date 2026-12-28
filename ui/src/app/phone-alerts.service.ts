@@ -52,13 +52,15 @@ export class PhoneAlertsService {
     return [...rows.values()];
   });
 
-  /** Runs as long as the app does: the other machines hear from here that the owner is at this Mac. */
+  /** Runs as long as the app does: the other machines hear from here whether the owner is at this Mac. */
   start(): void {
     if (this.started) return;
     this.started = true;
-    void this.router.on('owner_here', () => {
-      for (const id of this.connected()) this.router.call('owner_here', { connectionId: id }).catch(() => {});
-    });
+    for (const said of ['owner_here', 'owner_left']) {
+      void this.router.on(said, () => {
+        for (const id of this.connected()) this.router.call(said, { connectionId: id }).catch(() => {});
+      });
+    }
     void this.router.on('phone_alerts_changed', () => void this.refresh());
     this.router.resync$.subscribe(() => void this.share());
     void this.share();

@@ -200,6 +200,7 @@ rpc_commands! {
     phone_alerts_sync(PhoneAlertsSyncArgs) => phone_alerts_sync;
     phone_test(PhoneTestArgs) => phone_test;
     owner_here(NoArgs) => owner_here;
+    owner_left(NoArgs) => owner_left;
     ticket_file_path(TicketFileArgs) => ticket_file_path;
     ticket_mock_path(TicketMockArgs) => ticket_mock_path;
     ticket_plan_change_approve(TicketArgs) => ticket_plan_change_approve;

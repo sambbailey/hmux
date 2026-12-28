@@ -69,6 +69,7 @@ mod tests {
         "phone_alerts_sync",
         "phone_test",
         "owner_here",
+        "owner_left",
     ];
 
     /// The iPhone app's: it talks to the server without this app.
