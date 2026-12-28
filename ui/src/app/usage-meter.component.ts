@@ -64,64 +64,84 @@ const LEAVE_MS = 160;
         [attr.aria-label]="ariaLabel()"
         (click)="toggle()"
       >
-        <svg class="ic" [attr.data-agent]="shown()!.id" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="shown()!.icon" fill="currentColor" fill-rule="evenodd" /></svg>
-        @for (g of gauges(); track g.key; let last = $last) {
-          <span class="gauge" [class.top]="g.key === topKey()" [class.runs-out]="g.key === 'session' && sessionOut()" [attr.data-level]="g.level" [attr.data-key]="g.key">
-            <hmx-gauge-ring [pct]="g.pct" />
-            <span class="pct">{{ g.pct }}%</span>
-            @if (g.key === 'session' && sessionOut(); as at) {
-              <span class="out" [attr.data-early]="forecasts()['session']?.level">out {{ at }}</span>
-            } @else {
-              <span class="label">{{ g.label }}</span>
+        @if (every()) {
+          @for (p of accounts(); track p.id; let last = $last) {
+            @let g = p.gauges[0];
+            @let out = p.id === 'claude' ? sessionOut() : null;
+            <span class="gauge top" [class.runs-out]="out" [attr.data-level]="g.level" [attr.data-account]="p.id" [title]="p.name">
+              <svg class="ic" [attr.data-agent]="p.id" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="p.icon" fill="currentColor" fill-rule="evenodd" /></svg>
+              <hmx-gauge-ring [pct]="g.pct" />
+              <span class="pct">{{ g.pct }}%</span>
+              @if (out) { <span class="out" [attr.data-early]="forecasts()['session']?.level">out {{ out }}</span> }
+            </span>
+            @if (!last) { <span class="sep" aria-hidden="true"></span> }
+          }
+        } @else {
+          <svg class="ic" [attr.data-agent]="shown()!.id" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="shown()!.icon" fill="currentColor" fill-rule="evenodd" /></svg>
+          @for (g of gauges(); track g.key; let last = $last) {
+            <span class="gauge" [class.top]="g.key === topKey()" [class.runs-out]="g.key === 'session' && sessionOut()" [attr.data-level]="g.level" [attr.data-key]="g.key">
+              <hmx-gauge-ring [pct]="g.pct" />
+              <span class="pct">{{ g.pct }}%</span>
+              @if (g.key === 'session' && sessionOut(); as at) {
+                <span class="out" [attr.data-early]="forecasts()['session']?.level">out {{ at }}</span>
+              } @else {
+                <span class="label">{{ g.label }}</span>
+              }
+            </span>
+            @if (!last) {
+              <span class="sep" aria-hidden="true"></span>
             }
-          </span>
-          @if (!last) {
-            <span class="sep" aria-hidden="true"></span>
           }
         }
       </button>
       @if (open()) {
-        <div class="hmx-pop card" role="dialog" [attr.aria-label]="shown()!.name + ' plan usage'">
-          <div class="head">
-            <svg class="ic" [attr.data-agent]="shown()!.id" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="shown()!.icon" fill="currentColor" fill-rule="evenodd" /></svg>
-            <span class="title">{{ shown()!.name }}</span>
-            @if (shown()!.plan; as p) {
-              <span class="plan hmx-pop-muted">{{ p }}</span>
-            }
-          </div>
-          @for (g of gauges(); track g.key) {
-            @let fc = forecasts()[g.key];
-            @let past = g.key === 'week' && shown()!.id === 'claude';
-            <div
-              class="row"
-              [class.hoverable]="past"
-              [attr.data-level]="g.level"
-              [attr.data-key]="g.key"
-              [attr.tabindex]="past ? 0 : null"
-              [attr.role]="past ? 'button' : null"
-              [attr.aria-label]="past ? 'Weekly usage history' : null"
-              (pointerenter)="past && peekOn($event)"
-              (pointerleave)="past && peekLater()"
-              (focus)="past && peekOn($event)"
-              (blur)="past && peek.set(false)"
-              (click)="past && openHistory()"
-              (keydown.enter)="past && openHistory()"
-            >
-              <div class="row-head">
-                <span class="title">{{ g.title }}</span>
-                <span class="row-pct">{{ g.pct }}%</span>
-              </div>
-              <div class="bar" aria-hidden="true">
-                @if (fc && fc.pct > g.pct) {
-                  <div class="bar-ahead" [class.warn]="fc.level === 'warn'" [class.crit]="fc.level === 'crit'" [style.width.%]="fc.pct"></div>
+        <div class="hmx-pop card" role="dialog" [attr.aria-label]="cardLabel()">
+          @if (every() && remote()) { <div class="hmx-pop-muted">This Mac</div> }
+          @for (p of accounts(); track p.id) {
+            <div class="account" [attr.data-account]="p.id">
+              <div class="head">
+                <svg class="ic" [attr.data-agent]="p.id" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="p.icon" fill="currentColor" fill-rule="evenodd" /></svg>
+                <span class="title">{{ p.name }}</span>
+                @if (agentsOf(p); as n) { <span class="hmx-pop-muted">{{ n }}</span> }
+                @if (p.plan; as name) {
+                  <span class="plan hmx-pop-muted">{{ name }}</span>
                 }
-                <div class="bar-fill" [style.width.%]="g.pct"></div>
               </div>
-              @if (fc) {
-                <div class="forecast hmx-pop-muted" [class.warn]="fc.level === 'warn'" [class.crit]="fc.level === 'crit'">{{ fc.text }}</div>
-              }
-              @if (g.resets) {
-                <div class="resets hmx-pop-muted">{{ g.resets }}</div>
+              @for (g of p.gauges; track g.key) {
+                @let fc = forecastOf(p, g);
+                @let past = g.key === 'week' && p.id === 'claude';
+                <div
+                  class="row"
+                  [class.hoverable]="past"
+                  [attr.data-level]="g.level"
+                  [attr.data-key]="g.key"
+                  [attr.tabindex]="past ? 0 : null"
+                  [attr.role]="past ? 'button' : null"
+                  [attr.aria-label]="past ? 'Weekly usage history' : null"
+                  (pointerenter)="past && peekOn($event)"
+                  (pointerleave)="past && peekLater()"
+                  (focus)="past && peekOn($event)"
+                  (blur)="past && peek.set(false)"
+                  (click)="past && openHistory()"
+                  (keydown.enter)="past && openHistory()"
+                >
+                  <div class="row-head">
+                    <span class="title">{{ g.title }}</span>
+                    <span class="row-pct">{{ g.pct }}%</span>
+                  </div>
+                  <div class="bar" aria-hidden="true">
+                    @if (fc && fc.pct > g.pct) {
+                      <div class="bar-ahead" [class.warn]="fc.level === 'warn'" [class.crit]="fc.level === 'crit'" [style.width.%]="fc.pct"></div>
+                    }
+                    <div class="bar-fill" [style.width.%]="g.pct"></div>
+                  </div>
+                  @if (fc) {
+                    <div class="forecast hmx-pop-muted" [class.warn]="fc.level === 'warn'" [class.crit]="fc.level === 'crit'">{{ fc.text }}</div>
+                  }
+                  @if (g.resets) {
+                    <div class="resets hmx-pop-muted">{{ g.resets }}</div>
+                  }
+                </div>
               }
             </div>
           }
@@ -200,6 +220,8 @@ const LEAVE_MS = 160;
       padding: 12px 14px; display: flex; flex-direction: column; gap: 14px;
       white-space: normal; /* the title bar is nowrap; the card's text must wrap */
     }
+    .account { display: flex; flex-direction: column; gap: 14px; }
+    .account + .account { padding-top: 14px; border-top: 1px solid var(--hairline); }
     .head, .other { display: flex; align-items: center; gap: 8px; }
     .plan, .other-use { margin-left: auto; }
     .others { display: flex; flex-direction: column; gap: 9px; padding-top: 10px; border-top: 1px solid var(--hairline); }
@@ -242,6 +264,10 @@ export class UsageMeterComponent implements OnDestroy {
   readonly limits = input<AgentLimitsDto[]>([]);
   /** Whose tab is open; null is Claude, and any tab without limits of its own to show. */
   readonly agent = input<HarnessId | null>(null);
+  /** On Overview: how many of this Mac's agents use each account. One figure per account then, not the open tab's. */
+  readonly every = input<Partial<Record<HarnessId | 'claude', number>> | null>(null);
+  /** A remote is connected: say whose accounts these are. */
+  readonly remote = input(false);
   /** Fixed clock (tests); null follows the wall clock. */
   readonly now = input<number | null>(null);
   /** Poll state ("next check in 4m" while backing off). */
@@ -300,8 +326,16 @@ export class UsageMeterComponent implements OnDestroy {
   });
   /** The open tab's. */
   readonly shown = computed(() => this.plans().find((p) => p.id === (this.agent() ?? 'claude')) ?? null);
-  readonly others = computed(() => this.plans().filter((p) => p !== this.shown()));
-  readonly visible = computed(() => !!this.shown());
+  readonly others = computed(() => (this.every() ? [] : this.plans().filter((p) => p !== this.shown())));
+  /** What the card describes: the open tab's, or on Overview Claude's and each other one in use here. */
+  protected readonly accounts = computed<Plan[]>(() => {
+    const every = this.every();
+    const shown = this.shown();
+    if (every) return this.plans().filter((p) => p.id === 'claude' || every[p.id]);
+    return shown ? [shown] : [];
+  });
+  readonly visible = computed(() => this.accounts().length > 0);
+  protected readonly cardLabel = computed(() => (this.every() ? 'Plan usage per account' : `${this.shown()?.name} plan usage`));
   readonly gauges = computed(() => this.shown()?.gauges ?? []);
   /** The open tab's Codex or Grok Build reading; null in Claude's. */
   private readonly limit = computed(() => this.limits().find((l) => l.agent === this.agent()) ?? null);
@@ -325,16 +359,26 @@ export class UsageMeterComponent implements OnDestroy {
     return !!u && isStale(u, this.t());
   });
   readonly footer = computed(() => {
-    const l = this.limit();
+    const l = this.limit() ?? (this.every() && !this.usage() ? this.limits().find((x) => x.agent === this.accounts()[0]?.id) : null);
     if (l) return limitsFooter(l, this.t());
     const u = this.usage();
     return u ? freshnessFooter(u, this.status(), this.t()) : null;
   });
   readonly ariaLabel = computed(() => {
-    const parts = this.gauges().map((g) => [g.aria, this.forecasts()[g.key]?.text].filter(Boolean).join(', '));
+    const parts = this.accounts().map((p) => `${p.name} plan usage. ${p.gauges.map((g) => [g.aria, this.forecastOf(p, g)?.text].filter(Boolean).join(', ')).join('. ')}`);
     const f = this.footer();
-    return `${this.shown()?.name} plan usage. ${parts.join('. ')}${f ? `. ${f}` : ''}`;
+    return `${parts.join('. ')}${f ? `. ${f}` : ''}`;
   });
+
+  /** Claude's only. */
+  protected forecastOf(p: Plan, g: Gauge): Forecast | null {
+    return p.id === 'claude' ? (this.forecasts()[g.key] ?? null) : null;
+  }
+
+  protected agentsOf(p: Plan): string | null {
+    const n = this.every()?.[p.id];
+    return n ? `${n} agent${n === 1 ? '' : 's'}` : null;
+  }
 
   private loads = 0;
   private loadForecast(): void {
@@ -351,8 +395,11 @@ export class UsageMeterComponent implements OnDestroy {
     this.refreshing.set(true);
     this.refreshNote.set(null);
     try {
-      const l = this.limit();
-      await (l ? this.api.refreshAgentLimits(l.agent) : this.api.refreshUsage());
+      const api = this.api;
+      const ids = this.accounts().map((p) => p.id);
+      const asked = await Promise.allSettled(ids.map((id) => (id === 'claude' ? api.refreshUsage() : api.refreshAgentLimits(id))));
+      const refused = asked.find((r) => r.status === 'rejected');
+      if (refused) throw refused.reason;
     } catch (e) {
       this.refreshNote.set(String(e));
     } finally {

@@ -69,7 +69,7 @@
       }
       <hmx-machine-meter />
       @if (settings().usageMeter) {
-        <hmx-usage-meter [usage]="usage()" [limits]="accountLimits()" [agent]="meterAgent()" [status]="usageStatus()" (history)="openUsageHistory()" />
+        <hmx-usage-meter [usage]="usage()" [limits]="accountLimits()" [agent]="overview.visible() ? null : meterAgent()" [every]="accountAgents()" [remote]="remoteUp()" [status]="usageStatus()" (history)="openUsageHistory()" />
       }
       <button
         type="button"

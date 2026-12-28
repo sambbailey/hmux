@@ -1625,6 +1625,24 @@ describe('AppComponent', () => {
         expect(rows(f).length).toBe(2);
       });
 
+      it('counts this Mac’s agents per account, only while it is open', async () => {
+        const a = (id: string, over: object = {}) => ({ id, name: id, status: 'idle', kind: 'acp', ...over });
+        setup({
+          ...twoAgents,
+          workspaces: [
+            { ...twoAgents.workspaces[0], agents: [a('c1', { kind: 'claude' }), a('c2'), a('x', { acpAgent: 'codex' }), a('sh', { kind: 'shell' }), a('sub', { parentId: 'c2' })] },
+            { ...twoAgents.workspaces[0], id: 'far', connectionId: 'r1', agents: [a('g', { acpAgent: 'grok' })] },
+          ],
+        } as any);
+        const f = await render();
+        await settle(f);
+        const counts = () => (f.componentInstance as any).accountAgents();
+        expect(counts()).toBeNull();
+        toggle();
+        await settle(f);
+        expect(counts()).toEqual({ claude: 2, codex: 1 });
+      });
+
       it('its rows, names and + act on their own workspace', async () => {
         const made = { id: 'n', name: 'new', status: 'idle', kind: 'shell' as const };
         const createAgent = vi.fn(async (_w: string, _n?: string, _k: AgentKind = 'claude') => made);

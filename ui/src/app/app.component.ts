@@ -1,4 +1,4 @@
-import { harnessOf, isClaudeTab } from './harness';
+import { type HarnessId, harnessOf, isClaudeTab } from './harness';
 import {
   Component,
   ElementRef,
@@ -429,6 +429,21 @@ export class AppComponent implements OnInit, OnDestroy {
     const a = this.selectedAgent();
     return a ? (harnessOf(a)?.id ?? null) : null;
   });
+  /** On Overview: how many of this Mac's agents use each account (their subagents are part of them). */
+  protected readonly accountAgents = computed(() => {
+    if (!this.overview.visible()) return null;
+    const n: Partial<Record<HarnessId | 'claude', number>> = {};
+    for (const w of this.workspaces()) {
+      if (w.connectionId) continue;
+      for (const a of w.agents) {
+        if (a.kind === 'shell' || a.parentId) continue;
+        const id = harnessOf(a)?.id ?? 'claude';
+        n[id] = (n[id] ?? 0) + 1;
+      }
+    }
+    return n;
+  });
+  protected readonly remoteUp = computed(() => Object.values(this.remotes.status()).some((s) => s?.state === 'connected'));
   readonly mac = IS_MAC;
   private readonly paletteActions: PaletteActions = {
     focusAgent: (id) => this.focusAgent(id),

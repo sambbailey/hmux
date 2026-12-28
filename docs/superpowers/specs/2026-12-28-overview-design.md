@@ -85,7 +85,8 @@ The row turns amber with its question. What it offers depends on the question:
 - **Chat tabs:** the app's own chat, question card and message box.
 - **Terminals and commands:** recent output as text, refreshed while open, read-only. It must not attach: a 440px attach would resize the agent's real terminal.
 - **Subagents:** picked from the dots' list, their work read-only, with a back arrow to the lead.
-- An agent that is not connected shows its saved conversation. It connects only when you send a message.
+- An agent that is not connected stays unconnected when its row is opened. When it has a saved conversation the panel offers **Load conversation**, which connects it; sending a message does too. (Changed when the plan was approved: only a connected agent can hand over its conversation.)
+- Esc goes one step back: a subagent to its lead, then the panel closes. It never stops the agent, as it does in the agent's own tab; Stop is its button. (Added when the plan was approved.)
 - Showing an agent in the panel counts as viewing it, as opening its tab does: its Done clears and its alerts are read. The wall alone does not count, and alerts then behave as they do over the Board.
 
 ### Usage in the title bar

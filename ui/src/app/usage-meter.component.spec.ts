@@ -21,12 +21,14 @@ const sample = (over: Partial<UsageDto> = {}): UsageDto => ({
 
 @Component({
   imports: [UsageMeterComponent],
-  template: `<hmx-usage-meter [usage]="usage()" [limits]="limits()" [agent]="agent()" [status]="status()" [now]="now" (history)="history = history + 1" /><button class="outside">x</button>`,
+  template: `<hmx-usage-meter [usage]="usage()" [limits]="limits()" [agent]="agent()" [status]="status()" [every]="every()" [remote]="remote()" [now]="now" (history)="history = history + 1" /><button class="outside">x</button>`,
 })
 class Host {
   usage = signal<UsageDto | null>(sample());
   limits = signal<AgentLimitsDto[]>([]);
   agent = signal<HarnessId | null>(null);
+  every = signal<Partial<Record<HarnessId | 'claude', number>> | null>(null);
+  remote = signal(false);
   status = signal<UsageStatusDto | null>(null);
   now = NOW;
   history = 0;
@@ -407,5 +409,81 @@ describe('UsageMeterComponent follows the open tab', () => {
   it('names windows by their length', () => {
     const label = (minutes: number | null) => limitGauges({ ...codex, windows: [{ minutes, pct: 1, resetsAt: null }] }, NOW)[0].label;
     expect([300, 1440, 4320, 10_080, 43_200, null].map(label)).toEqual(['Session', 'Day', '3 days', 'Week', 'Month', 'Limit']);
+  });
+});
+
+describe('UsageMeterComponent on Overview', () => {
+  const limit = (agent: 'codex' | 'grok', pct: number): AgentLimitsDto => ({ agent, plan: 'Plus', windows: [{ pct, resetsAt: sec(NOW + 90 * MIN), minutes: 300 }, { pct: 12, resetsAt: sec(NOW + 90 * HOUR), minutes: 10_080 }], observedMs: NOW - 10_000 }) as AgentLimitsDto;
+  const at = (pct: number) => sample({ fiveHour: { pct, resetsAt: sec(NOW + 72 * MIN) } });
+  async function every(u: UsageDto | null, limits: AgentLimitsDto[], counts: Partial<Record<HarnessId | 'claude', number>>, api: Record<string, unknown> = {}) {
+    const t = await setup(u, api);
+    t.f.componentInstance.limits.set(limits);
+    t.f.componentInstance.every.set(counts);
+    await t.settle();
+    const figures = () => [...t.pill()!.querySelectorAll<HTMLElement>('.gauge')].map((g) => [g.dataset['account'], g.querySelector('.pct')!.textContent, g.dataset['level']]);
+    return { ...t, figures };
+  }
+
+  it('one figure per account, never added together', async () => {
+    const t = await every(at(48), [limit('codex', 22)], { claude: 3, codex: 1 });
+    expect(t.figures()).toEqual([['claude', '48%', 'ok'], ['codex', '22%', 'ok']]);
+    expect(t.pill()!.querySelectorAll('.ic').length).toBe(2);
+    expect(t.pill()!.querySelectorAll('hmx-gauge-ring').length).toBe(2);
+    expect(t.pill()!.textContent).not.toContain('70%');
+    expect(t.pill()!.getAttribute('aria-label')).toContain('Claude');
+    expect(t.pill()!.getAttribute('aria-label')).toContain('Codex');
+  });
+
+  it('leaves out an account no agent here uses, but never Claude', async () => {
+    const t = await every(at(48), [limit('codex', 22), limit('grok', 5)], { grok: 1 });
+    expect(t.figures().map((x) => x[0])).toEqual(['claude', 'grok']);
+  });
+
+  it('colours each account by itself', async () => {
+    for (const [pct, level] of [[69, 'ok'], [70, 'warn'], [90, 'crit']] as const) {
+      const t = await every(at(20), [limit('codex', pct)], { codex: 1 });
+      expect(t.figures()).toEqual([['claude', '20%', 'ok'], ['codex', `${pct}%`, level]]);
+      TestBed.resetTestingModule();
+    }
+  });
+
+  it('says when Claude’s session runs out; the others have no forecast', async () => {
+    const t = await every(at(48), [limit('codex', 95)], { codex: 1 }, verdicts({ kind: 'hitsLimit', atMs: NOW + 30 * MIN, resetsAtMs: SESSION_END }));
+    expect([...t.pill()!.querySelectorAll('.out')].map((o) => o.textContent)).toEqual(['out ~21:15']);
+    t.pill()!.click();
+    await t.settle();
+    expect(t.card()!.querySelectorAll('.account[data-account="claude"] .forecast').length).toBe(1);
+    expect(t.card()!.querySelectorAll('.account[data-account="codex"] .forecast').length).toBe(0);
+  });
+
+  it('the card has each account’s windows and agents, and says which machine', async () => {
+    const t = await every(at(48), [limit('codex', 22)], { claude: 3, codex: 1 });
+    t.pill()!.click();
+    await t.settle();
+    const accounts = [...t.card()!.querySelectorAll<HTMLElement>('.account')];
+    expect(accounts.map((a) => a.querySelectorAll('.row').length)).toEqual([2, 2]);
+    expect(accounts[0].textContent).toContain('3 agents');
+    expect(accounts[1].textContent).toContain('1 agent');
+    expect(accounts[1].querySelector('.resets')!.textContent).toContain('1h 30m');
+    expect(t.card()!.querySelector('.others')).toBeNull();
+    expect(t.card()!.textContent).not.toContain('This Mac');
+    t.f.componentInstance.remote.set(true);
+    await t.settle();
+    expect(t.card()!.textContent).toContain('This Mac');
+  });
+
+  it('refresh asks every account shown', async () => {
+    const t = await every(at(48), [limit('codex', 22), limit('grok', 1)], { codex: 1 });
+    t.pill()!.click();
+    await t.settle();
+    t.card()!.querySelector<HTMLElement>('.refresh')!.click();
+    await t.settle();
+    expect(t.api.refreshUsage).toHaveBeenCalledTimes(1);
+    expect(t.api.refreshAgentLimits.mock.calls).toEqual([['codex']]);
+  });
+
+  it('shows Codex alone when Claude’s usage is not known', async () => {
+    const t = await every(null, [limit('codex', 22)], { codex: 1 });
+    expect(t.figures()).toEqual([['codex', '22%', 'ok']]);
   });
 });
