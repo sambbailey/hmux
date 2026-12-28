@@ -287,7 +287,9 @@
     </div>
     @if (boardOpen() && boardAvailable()) {
       @for (k of [workspace()!.id]; track k) {
-        <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [agentLimits]="agentLimits()" [attr.inert]="settingsOpen() || usageHistoryOpen() || fullViewOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (newTicket)="newTicket()" />
+        @defer (on immediate) {
+          <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [agentLimits]="agentLimits()" [attr.inert]="settingsOpen() || usageHistoryOpen() || fullViewOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (newTicket)="newTicket()" />
+        }
       }
     }
     @if (gitOpen() && gitAvailable() && workspace(); as gw) {

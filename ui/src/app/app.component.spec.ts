@@ -1889,7 +1889,11 @@ describe('AppComponent', () => {
       const f = await render();
       document.body.appendChild(f.nativeElement);
       btn(f).click();
-      await settle(f);
+      // The board is loaded when it is first opened.
+      await vi.waitFor(async () => {
+        await settle(f);
+        expect(el(f).querySelector('.new-btn')).toBeTruthy();
+      });
       el(f).querySelector<HTMLButtonElement>('.new-btn')!.click();
       await settle(f);
       expect(f.componentInstance.ticketTabOpen()).toBe(0);
