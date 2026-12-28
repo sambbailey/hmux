@@ -19,10 +19,19 @@ const NONE: SimChoice = { allowed: [], first: null, lastUsed: null };
         <div class="row">
           <div class="t">
             Show simulators
-            <div class="note">Off: no simulator tabs. Simulators that are running keep running.</div>
+            <div class="note">Off: no simulator tabs, and agents don't get the simulator tools. Simulators that are running keep running.</div>
           </div>
           <button type="button" role="switch" class="switch" aria-label="Show simulators" [attr.aria-checked]="show()" (click)="showChange.emit(!show())"><span></span></button>
         </div>
+        @if (show()) {
+          <div class="row">
+            <div class="t">
+              Agents can use simulators
+              <div class="note">Claude can open one beside its tab. Tabs that are open now get this after a restart.</div>
+            </div>
+            <button type="button" role="switch" class="switch" aria-label="Agents can use simulators" [attr.aria-checked]="agents()" (click)="agentsChange.emit(!agents())"><span></span></button>
+          </div>
+        }
       </div>
       @if (show()) {
         <h3>By workspace</h3>
@@ -38,7 +47,7 @@ const NONE: SimChoice = { allowed: [], first: null, lastUsed: null };
             <div class="row">
               <div class="t">
                 Opens first
-                <div class="note">The simulator a new pane starts with.</div>
+                <div class="note">The simulator a new pane or an agent starts with.</div>
               </div>
               <hmx-select ariaLabel="Opens first" [options]="firstOptions()" [value]="first()" (changed)="save({ first: $event || null })" />
             </div>
@@ -62,7 +71,7 @@ const NONE: SimChoice = { allowed: [], first: null, lastUsed: null };
               </div>
             }
           </div>
-          <p class="note">{{ draft().allowed.length ? 'Panes in this workspace offer these first.' : 'None ticked: this workspace uses any of them.' }}</p>
+          <p class="note">{{ draft().allowed.length ? 'Panes in this workspace offer these first, and agents can only use these.' : 'None ticked: this workspace and its agents use any of them.' }}</p>
         }
       }
     }
@@ -100,6 +109,9 @@ export class SimSettingsComponent {
   /** Settings › Simulators › Show simulators, as saved. */
   readonly show = input.required<boolean>();
   readonly showChange = output<boolean>();
+  /** Agents can use simulators, as saved. */
+  readonly agents = input.required<boolean>();
+  readonly agentsChange = output<boolean>();
 
   /** Simulators are this Mac's: a workspace on a remote has none. */
   private readonly local = computed(() => this.store.workspaces().filter((w) => !w.connectionId));

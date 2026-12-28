@@ -136,6 +136,16 @@ describe('SettingsPanelComponent', () => {
     expect(el.querySelector('hmx-sim-settings [role=switch]')!.getAttribute('aria-checked')).toBe('false');
   });
 
+  it('Simulators: the second switch saves agentSimulators', async () => {
+    const { f, el, api } = setup({ listSimulators: vi.fn(async () => ({ available: true, reason: null, devices: [] })) }, { initialSection: 'simulators' });
+    await settle(f);
+    const sw = () => el.querySelector<HTMLElement>('[aria-label="Agents can use simulators"]')!;
+    sw().click();
+    await settle(f);
+    expect(api.updateSettings.mock.calls[0][0].agentSimulators).toBe(false);
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+  });
+
   it('has the iPhone group under Notifications only', async () => {
     const { el, q, f } = setup();
     const nav = (t: string) => Array.from(el.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === t)!;

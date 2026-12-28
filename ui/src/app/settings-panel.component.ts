@@ -434,7 +434,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
           @case ('simulators') {
           <section>
             <h2>Simulators</h2>
-            <hmx-sim-settings [show]="local().showSimulators !== false" (showChange)="patch({ showSimulators: $event })" />
+            <hmx-sim-settings [show]="local().showSimulators !== false" (showChange)="patch({ showSimulators: $event })" [agents]="local().agentSimulators !== false" (agentsChange)="patch({ agentSimulators: $event })" />
           </section>
           }
           @case ('notifications') {

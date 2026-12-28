@@ -25,7 +25,7 @@ import { HmuxApi } from './api.service';
 import { matchShortcut } from './shortcuts';
 import { PaneClipboard, decodeOsc52, isCopyKey, isPasteKey } from './clipboard';
 import { PaneLoading } from './pane-loading.service';
-import { claimPaneFocus, releasePaneFocus } from './pane-focus';
+import { claimPaneFocus, isRemount, releasePaneFocus, typingOutsidePanes } from './pane-focus';
 import { BoardConfirmStackComponent } from './board/board-confirm-stack.component';
 import { VoiceBarComponent } from './voice-bar.component';
 import { VoiceService } from './voice.service';
@@ -333,7 +333,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy, Findable {
     // The selected pane is the one the user is looking at: give it keyboard
     // focus and tell the backend, even before the textarea focus event.
     if (this.active()) {
-      term.focus();
+      if (!(isRemount(id) && typingOutsidePanes())) term.focus();
       this.reportFocus();
     }
 

@@ -19,7 +19,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { BoardService } from './board/board.service';
-import { claimPaneFocus, releasePaneFocus } from './pane-focus';
+import { claimPaneFocus, isRemount, releasePaneFocus, typingOutsidePanes } from './pane-focus';
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, OpenAskDto, PermissionOption, QuestionContent } from './api.service';
 import { QuestionCardComponent } from './question-card.component';
 import { BoardConfirmCardComponent } from './board/board-confirm-card.component';
@@ -814,6 +814,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     // Like a terminal pane taking focus: the backend remembers this tab as its
     // workspace's last one (reopened on relaunch) and marks a Done tab viewed.
     // Only when active: an unfocused cell of a split group isn't being viewed.
+    const remount = isRemount(id);
     if (this.active()) claimPaneFocus(this.api, id);
     // Gone (another tab, workspace or view): it is no longer being looked at.
     this.destroyRef.onDestroy(() => releasePaneFocus(this.api, id));
@@ -882,7 +883,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     this.destroyRef.onDestroy(() => subs.forEach((p) => void p.then((un) => un())));
     setTimeout(() => {
       // An unfocused cell of a split must not take the keyboard: that would make it the focused one.
-      if (this.active()) this.field()?.nativeElement.focus({ preventScroll: true });
+      if (this.active() && !(remount && typingOutsidePanes())) this.field()?.nativeElement.focus({ preventScroll: true });
       this.resize();
     });
   }
