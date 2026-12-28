@@ -69,6 +69,12 @@ fn team_tools() -> Vec<Value> {
     ]
 }
 
+/// How far a question or plan change is the owner's to settle. The owner sets
+/// the level up to which agents decide for themselves.
+fn level_prop() -> Value {
+    json!({"type": "integer", "minimum": 1, "maximum": 10, "description": "How much this is the owner's call. 1-3: routine detail. 4-6: choosing between approaches with the same result, or how to check the work. 7-8: a small visible behaviour change, or unclear acceptance criteria. 9: changes the approved mock, scope or acceptance criteria. 10: could lose data, spends money, publishes something, or needs a password or secret. Rate it honestly; the reviewer sees it. If unsure between two, pick the higher."})
+}
+
 /// The tools an agent building from an approved plan gets (feature `planned`).
 fn planned_tools() -> Vec<Value> {
     let paths = |d: &str| json!({"type": "array", "items": {"type": "string"}, "description": d});
@@ -83,16 +89,17 @@ fn planned_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ticket_plan_change",
-            "description": "The plan cannot be followed as written for step n. Propose the changed step with the reason and wait for the owner. Only the fields you pass change. Paths must exist in your worktree, or be listed in new_files. If no answer comes in time, end your turn; the answer arrives later as a message.",
+            "description": "Change step n when it cannot work as written. Not for bugs, review findings or extra files: fix those and note them. Rate it with level: up to the owner's limit it applies at once and you carry on; above it, the owner is asked. Only the fields you pass change. Paths must exist in your worktree, or be listed in new_files. If no answer comes in time, end your turn; the answer arrives later as a message.",
             "inputSchema": {"type": "object", "properties": {
                 "n": {"type": "integer", "description": "The step's number."},
                 "reason": {"type": "string", "description": "Why the step must change."},
+                "level": level_prop(),
                 "title": {"type": "string", "description": "The new title (optional)."},
                 "files": paths("The step's files, project-relative (optional)."),
                 "new_files": paths("The files the step creates (optional)."),
                 "change": {"type": "string", "description": "The new description of the change (optional)."},
                 "check": {"type": "string", "description": "The new check (optional)."}
-            }, "required": ["n", "reason"]}
+            }, "required": ["n", "reason", "level"]}
         }),
     ]
 }
@@ -125,13 +132,15 @@ fn ticket_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ticket_ask",
-            "description": "Ask the user a question you cannot settle yourself and wait for the answer. The question is ONE short line the user reads at a glance on the board card; put everything else in detail. Use approval for a yes/no sign-off (the user gets Approve and Request changes buttons). If no answer comes in time, end your turn; the answer arrives later as a message.",
+            "description": "Raise a question the ticket does not settle. Rate it with level and say in decision what you would do: up to the owner's limit you are told to go with your decision; above it, the owner is asked and you wait. The question is ONE short line the user reads at a glance on the board card; put everything else in detail. Use approval for a yes/no sign-off (the user gets Approve and Request changes buttons). If no answer comes in time, end your turn; the answer arrives later as a message.",
             "inputSchema": {"type": "object", "properties": {
                 "question": {"type": "string", "description": "One short line, e.g. \"Approve the tab-strip mock?\". No background here."},
                 "detail": {"type": "string", "description": "Optional background, shown folded away under Details."},
+                "level": level_prop(),
+                "decision": {"type": "string", "description": "What you would do if it were yours to decide, and why, in one or two sentences. Needed unless the level is 10."},
                 "file": {"type": "string", "description": "Optional path to a file the question is about (a mock, a doc); the user gets an Open button."},
                 "approval": {"type": "boolean", "description": "True when the user is approving something: shows Approve / Request changes instead of a text box."}
-            }, "required": ["question"]}
+            }, "required": ["question", "level"]}
         }),
         json!({
             "name": "ticket_submit_for_review",
@@ -791,6 +800,22 @@ mod tests {
             for n in PLANNED {
                 assert!(!names(&t).contains(&n), "{n} listed for {f:?}");
             }
+        }
+    }
+
+    #[test]
+    fn questions_and_plan_changes_need_a_level() {
+        let t = listed("lead", "tickets,planned");
+        for name in ["ticket_ask", "ticket_plan_change"] {
+            let schema = &t.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+            let level = &schema["properties"]["level"];
+            assert_eq!(level["type"], "integer", "{name}");
+            assert_eq!(
+                (&level["minimum"], &level["maximum"]),
+                (&json!(1), &json!(10))
+            );
+            let required = schema["required"].as_array().unwrap();
+            assert!(required.contains(&json!("level")), "{name}");
         }
     }
 

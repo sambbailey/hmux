@@ -1,33 +1,41 @@
 # Agents fix problems without asking
 
-Approved by the owner on 2026-12-28.
+Approved by the owner on 2026-12-28, then changed the same day from a yes/no `needs_owner` flag to a level out of 10.
 
-**Why:** Ticket agents should run around the clock. T-2 stopped twice for the owner over ordinary fixes inside approved work: a file its step did not list, and a bug its own review found. `execute_plan.md` tells agents to follow the plan exactly and to call `ticket_plan_change` for any gap, and that tool always waits.
+**Why:** Ticket agents should run around the clock. T-2 stopped twice for the owner over ordinary fixes inside approved work: a file its step did not list, and a bug its own review found. T-1 stopped to ask whether it could run a headless browser.
 
-**Goal:** Once a plan is approved, the agent stops only when the owner's decision is really needed.
+**Goal:** The agent stops only for decisions above a level the owner sets.
 
 ## Behaviour
 
-1. **Fix and keep going, no plan change.** Covers bugs in the ticket's own work, review findings, unlisted files, wrong names and failing checks. The agent records the fix in the step note, or in the review summary if the step is already done.
-2. **A step can't work as written, but the approved result stays the same.** `ticket_plan_change` updates the step, logs before and after, and returns straight away.
-3. **The owner is needed.** The fix would change what was approved (behaviour, acceptance criteria or mock), risk losing data, or need something only the owner can give. The agent sets `needs_owner: true`, which gives today's card and wait.
-4. **Reviewer.** Sees every step the agent changed alone, with its original text. Accepts noted fixes that serve the approved result. Sends back any that change it without asking.
+1. **Fix and keep going.** Bugs in the ticket's own work, review findings, unlisted files, wrong names and failing checks are not questions. The agent notes the fix in the step note, or in the review summary if the step is already done.
+2. **Levels.** `ticket_ask` and `ticket_plan_change` carry a `level` from 1 to 10. `ticket_ask` also carries `decision`: what the agent would do.
+
+   | Level | Meaning |
+   |---|---|
+   | 1-3 | Routine detail |
+   | 4-6 | Choosing between approaches with the same result, or how to check the work |
+   | 7-8 | Small visible behaviour change, or unclear acceptance criteria |
+   | 9 | Changes the approved mock, scope or acceptance criteria |
+   | 10 | Could lose data, spends money, publishes something, or needs a password or secret |
+
+3. **Setting.** Board settings, "Agents decide up to", default 6, from 0 (always ask) to 9. At or below it the call returns at once and the agent carries on. Above it the owner is asked, as today. Level 10 always asks, and so does a call with no level. The setting is read when the agent asks, so a change reaches tickets already running.
+4. **Record.** Each decision is logged on the ticket timeline with its level.
+5. **Reviewer.** Sees every decision and every step changed alone, with the step's original text. Accepts sound ones. Sends back work that was rated too low and changes what the owner approved.
 
 Unrelated bugs still go to `ticket_create`.
 
 ## Approaches
 
-- **Flag on the existing tool, plus prompts (picked).** Routine changes never block, and real decisions still reach the owner.
-- **Prompts only.** Smaller, but any plan change would still block overnight.
+- **Level out of 10 with a board setting (picked).** The owner can hand over harder questions without a new build.
+- **Yes/no `needs_owner` flag.** Simpler, but the owner cannot adjust it.
+- **Prompts only.** Any plan change would still block overnight.
 - **Approve everything automatically.** Never blocks, but an agent could change what was asked for.
-
-## Not included
-
-- `ticket_ask` rules, such as T-1 asking to run a headless browser. Next piece of work.
-- Changes to the approval card.
 
 ## Builder's calls
 
-- A call without `needs_owner` that changes nothing in the step is refused, with a message telling the agent to fix it and note it.
-- While the ticket is blocked, a change without `needs_owner` is refused, so an agent cannot get round a question it already asked.
+- A plan change the agent may decide, but which changes nothing in the step, is refused with a message telling it to fix the problem and note it.
+- While the ticket is blocked, the agent cannot decide anything, so it cannot get round a question it already asked.
 - A changed step must be marked done again, even if it was done before.
+- The advisor's "escalate when the agent asks" fires only when the owner is really asked.
+- An agent's rating is its own judgment. The timeline and the reviewer are the check on it.

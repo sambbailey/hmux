@@ -107,6 +107,9 @@ pub struct BoardConfig {
     pub agent_ticket_mode: AgentTicketMode,
     pub max_created_per_run: u32,
     pub max_nudges: u32,
+    /// Questions and plan changes the agent rates at or below this level (1 to
+    /// 10) are its own to decide. Level 10 always goes to the owner.
+    pub agents_decide_up_to: u32,
     pub ask_timeout_secs: u64,
     /// Seconds a chat tab's asking board tool waits for the owner's Allow.
     pub confirm_timeout_secs: u64,
@@ -192,6 +195,7 @@ impl Default for BoardConfig {
             agent_ticket_mode: AgentTicketMode::Auto,
             max_created_per_run: 5,
             max_nudges: 1,
+            agents_decide_up_to: 6,
             ask_timeout_secs: 600,
             confirm_timeout_secs: 600,
             branch_template: "hmux/t-{{id}}-{{slug}}".to_string(),
@@ -325,6 +329,12 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
     }
     if c.check_timeout_secs < 1 {
         bad("check_timeout_secs", "must be at least 1");
+    }
+    if c.agents_decide_up_to > 9 {
+        bad(
+            "agents_decide_up_to",
+            "must be 0 to 9; level 10 always asks you",
+        );
     }
     if c.ask_timeout_secs < 1 {
         bad("ask_timeout_secs", "must be at least 1");
@@ -675,6 +685,18 @@ mod tests {
         let err = save_override(&mut db, None, &json!({"branch_template": "no-id"})).unwrap_err();
         assert!(err.to_string().contains("branch_template"), "{err}");
         assert!(db.config_raw(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn agents_decide_up_to_six_and_never_ten() {
+        assert_eq!(BoardConfig::default().agents_decide_up_to, 6);
+        let at = |n| BoardConfig {
+            agents_decide_up_to: n,
+            ..Default::default()
+        };
+        assert!(validate(&at(0)).is_ok() && validate(&at(9)).is_ok());
+        let errs = validate(&at(10)).unwrap_err();
+        assert_eq!(errs[0].0, "agents_decide_up_to");
     }
 
     #[test]

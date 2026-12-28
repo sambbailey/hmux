@@ -1990,9 +1990,216 @@ fn step_done_out_of_range() {
     assert_eq!(err, "no step 3; the plan has 2 steps");
 }
 
-fn spawn_change(e: &Env, args: Value) -> std::thread::JoinHandle<Result<String, String>> {
+/// Proposes a change above the agent's limit, which waits for the answer.
+fn spawn_change(e: &Env, mut args: Value) -> std::thread::JoinHandle<Result<String, String>> {
+    args["level"] = json!(9);
     let eng = e.eng.clone();
     std::thread::spawn(move || eng.call(AGENT, "ticket_plan_change", &args))
+}
+
+#[test]
+fn plan_change_applies_without_waiting() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
+        return;
+    };
+    approved(&e);
+    let out = call(
+        &e,
+        "ticket_plan_change",
+        json!({"n": 2, "reason": "no such API", "level": 6, "title": "Second v2"}),
+    )
+    .unwrap();
+    assert_eq!(out, "Step 2 updated to \"Second v2\". Carry on.");
+    let t = ticket(&e, 1);
+    assert_eq!(t.state, TicketState::InProgress);
+    assert_eq!(t.plan[1].title, "Second v2");
+    assert_eq!(t.plan[1].status, crate::tickets::StepStatus::Changed);
+    assert!(t.plan_change.is_none());
+    assert!(!event_kinds(&e).contains(&"ask".to_string()));
+    let ev = e
+        .eng
+        .with_db(|db| db.events(P, 1))
+        .unwrap()
+        .into_iter()
+        .find(|ev| ev.kind == "plan_change_applied")
+        .unwrap();
+    assert_eq!(ev.payload["n"], 2);
+    assert_eq!(ev.payload["reason"], "no such API");
+    assert_eq!(ev.payload["level"], 6);
+    assert_eq!(ev.payload["before"]["title"], "Second");
+    assert_eq!(ev.payload["after"]["title"], "Second v2");
+}
+
+#[test]
+fn plan_change_reopens_a_done_step() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
+        return;
+    };
+    approved(&e);
+    call(&e, "ticket_step_done", json!({"n": 1, "note": "did it"})).unwrap();
+    call(
+        &e,
+        "ticket_plan_change",
+        json!({"n": 1, "reason": "wrong check", "level": 2, "check": "ls"}),
+    )
+    .unwrap();
+    assert_eq!(
+        ticket(&e, 1).plan[0].status,
+        crate::tickets::StepStatus::Changed
+    );
+    call(&e, "ticket_step_done", json!({"n": 1, "note": "again"})).unwrap();
+    let t = ticket(&e, 1);
+    assert_eq!(t.plan[0].status, crate::tickets::StepStatus::Done);
+    assert_eq!(t.plan[0].note, "again");
+}
+
+#[test]
+fn plan_change_with_nothing_changed_is_refused() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
+        return;
+    };
+    approved(&e);
+    let err = call(
+        &e,
+        "ticket_plan_change",
+        json!({"n": 2, "reason": "r", "level": 2}),
+    )
+    .unwrap_err();
+    assert_eq!(err, "Nothing in step 2 changes. Fix the problem, note it in ticket_step_done or your review summary, and carry on.");
+    assert!(!event_kinds(&e).contains(&"plan_change_applied".to_string()));
+}
+
+#[test]
+fn plan_change_refused_while_blocked() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
+        return;
+    };
+    approved(&e);
+    // The ask times out, so nothing waits on it but the ticket stays blocked.
+    call(&e, "ticket_ask", json!({"question": "which db?"})).unwrap();
+    assert_eq!(ticket(&e, 1).state, TicketState::Blocked);
+    let err = call(
+        &e,
+        "ticket_plan_change",
+        json!({"n": 2, "reason": "r", "level": 2, "title": "Second v2"}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "You are waiting on the owner. End your turn; the answer arrives as a message."
+    );
+    assert_eq!(ticket(&e, 1).plan[1].title, "Second");
+}
+
+/// Whether a plan change with these args went to the owner.
+fn change_asks(cfg: Value, args: Value) -> Option<bool> {
+    let e = env(cfg)?;
+    approved(&e);
+    call(&e, "ticket_plan_change", args).unwrap();
+    Some(ticket(&e, 1).state == TicketState::Blocked)
+}
+
+#[test]
+fn plan_change_above_the_limit_asks() {
+    let cfg = json!({"ask_timeout_secs": 1});
+    let args = json!({"n": 2, "reason": "r", "title": "New", "level": 7});
+    assert_ne!(change_asks(cfg, args), Some(false));
+}
+
+#[test]
+fn level_ten_always_asks() {
+    let cfg = json!({"ask_timeout_secs": 1, "agents_decide_up_to": 9});
+    let args = |l: u32| json!({"n": 2, "reason": "r", "title": "New", "level": l});
+    assert_ne!(change_asks(cfg.clone(), args(9)), Some(true));
+    assert_ne!(change_asks(cfg, args(10)), Some(false));
+}
+
+#[test]
+fn a_change_without_a_level_asks() {
+    let cfg = json!({"ask_timeout_secs": 1});
+    let args = json!({"n": 2, "reason": "r", "title": "New"});
+    assert_ne!(change_asks(cfg, args), Some(false));
+}
+
+#[test]
+fn ask_within_the_limit_goes_with_the_agents_decision() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
+        return;
+    };
+    let out = call(
+        &e,
+        "ticket_ask",
+        json!({"question": "which db?", "detail": "both work", "decision": "sqlite", "level": 5}),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "This one is yours to decide. Go with your decision and carry on: sqlite"
+    );
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+    assert!(!event_kinds(&e).contains(&"ask".to_string()));
+    let ev = e
+        .eng
+        .with_db(|db| db.events(P, 1))
+        .unwrap()
+        .into_iter()
+        .find(|ev| ev.kind == "decided")
+        .unwrap();
+    assert!(ev.run_id.is_some());
+    assert_eq!(
+        ev.payload,
+        json!({"question": "which db?", "detail": "both work", "decision": "sqlite", "level": 5})
+    );
+}
+
+#[test]
+fn ask_within_the_limit_needs_a_decision() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
+        return;
+    };
+    let err = call(&e, "ticket_ask", json!({"question": "q?", "level": 5})).unwrap_err();
+    assert_eq!(
+        err,
+        "This one is yours to decide. Call again with decision: what you will do and why."
+    );
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn a_raised_limit_reaches_a_running_ticket() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
+        return;
+    };
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &json!({"agents_decide_up_to": 8})))
+        .unwrap();
+    let args = json!({"question": "q?", "decision": "a", "level": 8});
+    call(&e, "ticket_ask", args).unwrap();
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn asks_cannot_be_decided_while_blocked() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
+        return;
+    };
+    call(&e, "ticket_ask", json!({"question": "q?", "level": 9})).unwrap();
+    let args = json!({"question": "q?", "decision": "a", "level": 1});
+    let err = call(&e, "ticket_ask", args).unwrap_err();
+    assert!(err.starts_with("You are waiting on the owner."), "{err}");
+    assert!(!event_kinds(&e).contains(&"decided".to_string()));
+}
+
+#[test]
+fn level_must_be_one_to_ten() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
+        return;
+    };
+    for bad in [json!(0), json!(11), json!("high"), json!(2.5)] {
+        let args = json!({"question": "q?", "decision": "a", "level": bad});
+        let err = call(&e, "ticket_ask", args).unwrap_err();
+        assert_eq!(err, "level must be a whole number from 1 to 10");
+    }
 }
 
 #[test]
