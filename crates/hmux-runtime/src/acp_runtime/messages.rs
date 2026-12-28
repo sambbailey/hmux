@@ -266,9 +266,14 @@ impl AcpRuntime {
         if let Pending::Steer(id) = kind {
             return self.steer_answered(agent_id, tab, id, msg);
         }
-        if let Pending::Queued(id) = kind {
-            return self.queued_answered(agent_id, tab, id, msg);
-        }
+        let kind = match kind {
+            Pending::Queued(id) if Self::ran_to_end(msg) => {
+                self.earlier_answers_lost(agent_id, tab, id);
+                Pending::Prompt
+            }
+            Pending::Queued(id) => return self.queued_answered(agent_id, tab, id, msg),
+            kind => kind,
+        };
         if kind == Pending::Prompt && Self::handed_off(tab, msg) {
             // Not the end: Claude took the next message in, and the turn goes on.
             return self.take_in_next(agent_id, tab);
@@ -514,9 +519,14 @@ impl AcpRuntime {
         kind: Pending,
         msg: &Value,
     ) {
-        if let Pending::Queued(id) = kind {
-            return self.queued_answered(agent_id, tab, id, msg);
-        }
+        let kind = match kind {
+            Pending::Queued(id) if Self::ran_to_end(msg) => {
+                self.earlier_answers_lost(agent_id, tab, id);
+                Pending::Prompt
+            }
+            Pending::Queued(id) => return self.queued_answered(agent_id, tab, id, msg),
+            kind => kind,
+        };
         if kind == Pending::Prompt && Self::handed_off(tab, msg) {
             return self.take_in_next(agent_id, tab);
         }

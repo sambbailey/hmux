@@ -119,6 +119,12 @@ impl AcpRuntime {
                                 Resume::Fresh | Resume::Replay { .. } => rt.on_live(&id, gen),
                             }
                         }
+                        Some(m)
+                            if m.get("jsonrpc").is_none()
+                                && m.get("gap") == Some(&Value::Bool(true)) =>
+                        {
+                            rt.on_gap(&id, gen)
+                        }
                         Some(m) if m.get("jsonrpc").is_none() && m.get("exited").is_some() => {
                             eventlog::log(format!("acp {id} host reports exit {}", m["exited"]));
                             exited = true;
@@ -263,14 +269,16 @@ impl AcpRuntime {
                     let text = text.join("\n");
                     if tab.quiet {
                         // A cancelled message was put back in the queue when its cancel was
-                        // replayed; this prompt is hmux sending it from there (the queue goes
-                        // in order), so it is not owed again.
+                        // replayed; this prompt is hmux sending it from there, so it is not
+                        // owed again. Older ones may still stand before it.
                         let shown = shown_content(&msg["params"]["prompt"]);
                         let it_is = |q: &AcpQueued| {
                             q.text == text || shown_prompt(&q.text, &q.files) == shown
                         };
-                        if tab.queue.front().is_some_and(it_is) {
-                            tab.queue.pop_front();
+                        if let Some(at) = tab.queue.iter().position(it_is) {
+                            if let Some(q) = tab.queue.remove(at) {
+                                tab.held.remove(&q.id);
+                            }
                             self.announce_queue(agent_id, tab);
                         }
                     }

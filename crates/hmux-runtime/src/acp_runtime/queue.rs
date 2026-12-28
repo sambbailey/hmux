@@ -156,6 +156,7 @@ impl AcpRuntime {
         let tab = tabs.get_mut(agent_id)?;
         let at = tab.queue.iter().position(|q| q.id == id)?;
         let q = tab.queue.remove(at);
+        tab.held.remove(&id);
         if tab.editing == Some(id) {
             tab.editing = None;
         }
@@ -194,6 +195,7 @@ impl AcpRuntime {
         if let Some(text) = text {
             if text.trim().is_empty() && tab.queue[at].files.is_empty() {
                 tab.queue.remove(at);
+                tab.held.remove(&id);
             } else {
                 tab.queue[at].text = text;
             }
@@ -238,6 +240,7 @@ impl AcpRuntime {
             // The owner's click starts an agent stopped with all others.
             self.0.core.release_agent(agent_id);
             let q = tab.queue.remove(at).expect("found above");
+            tab.held.remove(&id);
             tab.hold_queue = false;
             if tab.editing == Some(id) {
                 tab.editing = None;
@@ -327,11 +330,14 @@ impl AcpRuntime {
     /// The owner's messages waiting in hmux's queue go to Claude Code's (oldest
     /// first) when a running turn can take them; anyone else's wait for it to end.
     pub(super) fn send_queue_ahead(&self, agent_id: &str, tab: &mut Tab) {
-        if !Self::can_queue_ahead(tab) || !tab.queue.iter().any(|q| q.origin == Origin::Owner) {
+        if !Self::can_queue_ahead(tab) {
             return;
         }
-        let (owner, rest): (Vec<_>, Vec<_>) =
-            tab.queue.drain(..).partition(|q| q.origin == Origin::Owner);
+        let held = &tab.held;
+        let (owner, rest): (Vec<_>, Vec<_>) = tab
+            .queue
+            .drain(..)
+            .partition(|q| q.origin == Origin::Owner && !held.contains(&q.id));
         tab.queue.extend(rest);
         for q in owner {
             self.send_ahead(agent_id, tab, q);
@@ -357,7 +363,8 @@ impl AcpRuntime {
     }
 
     /// A waiting prompt answered before Claude took it in (the turn was stopped, or
-    /// the adapter refused it): back in hmux's queue, to go when a turn ends.
+    /// the adapter refused it): back in hmux's queue, to go when a turn ends. Replayed,
+    /// the log can't say whether the owner removed it since: held.
     pub(super) fn queued_answered(&self, agent_id: &str, tab: &mut Tab, id: u64, msg: &Value) {
         let Some(at) = tab.waiting.iter().position(|(i, _)| *i == id) else {
             return;
@@ -371,9 +378,70 @@ impl AcpRuntime {
                     .unwrap_or("error")
             ));
         }
-        q.sent = false;
-        tab.queue.push_back(q);
+        if tab.quiet {
+            tab.hold(q);
+        } else {
+            q.sent = false;
+            tab.queue.push_back(q);
+        }
         self.announce_queue(agent_id, tab);
+    }
+
+    /// Whether a prompt's answer says its turn ran to its end.
+    pub(super) fn ran_to_end(msg: &Value) -> bool {
+        msg.get("error").is_none()
+            && msg
+                .pointer("/result/stopReason")
+                .and_then(Value::as_str)
+                .is_some_and(|r| r != "cancelled")
+    }
+
+    /// Waiting prompt `id` ran to its end while an earlier one still looks unanswered.
+    /// Prompts are answered in order, so the earlier answers were lost (the host's log
+    /// misses lines when the disk is full): those turns are over, and `id` was the
+    /// running one. The caller handles its answer as any turn's.
+    pub(super) fn earlier_answers_lost(&self, agent_id: &str, tab: &mut Tab, id: u64) {
+        eventlog::log(format!(
+            "acp {agent_id} missed an answer before prompt {id}"
+        ));
+        while tab.waiting.front().is_some_and(|(n, _)| *n <= id) {
+            self.take_in_next(agent_id, tab);
+        }
+        if let Some(conn) = tab.conn.as_mut() {
+            conn.pending.retain(|n, k| *k != Pending::Prompt || *n > id);
+        }
+    }
+
+    /// The host's log misses lines here: whether the running turn ended, or a card was
+    /// answered, is unknown. Nothing is left running or open, and what waited is held.
+    pub(super) fn on_gap(&self, agent_id: &str, gen: u64) -> bool {
+        let mut tabs = self.tabs();
+        let Some(tab) = tabs
+            .get_mut(agent_id)
+            .filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen))
+        else {
+            return false;
+        };
+        if !tab.quiet {
+            return true;
+        }
+        eventlog::log(format!("acp {agent_id} host log has a gap"));
+        tab.permissions.clear();
+        while let Some((_, q)) = tab.waiting.pop_front() {
+            tab.hold(q);
+        }
+        self.announce_queue(agent_id, tab);
+        let Some(conn) = tab.conn.as_mut() else {
+            return true;
+        };
+        let before = conn.pending.len();
+        conn.pending
+            .retain(|_, k| !matches!(k, Pending::Prompt | Pending::Queued(_)));
+        if conn.pending.len() != before {
+            self.finish_turn(agent_id, tab, subagents::TurnEnd::Failed);
+            self.set_state(agent_id, tab, AcpTabState::Ready);
+        }
+        true
     }
 
     /// What the queue shows: the prompts Claude Code holds, then hmux's own.
@@ -438,7 +506,7 @@ impl AcpRuntime {
     pub(super) fn requeue(&self, agent_id: &str, tab: &mut Tab, q: AcpQueued) {
         if tab.state() == AcpTabState::Ready
             && tab.conn.is_some()
-            && tab.queue.is_empty()
+            && tab.next_in_queue().is_none()
             && !tab.hold_queue
         {
             tab.next_origin = Some(q.origin);
@@ -454,13 +522,14 @@ impl AcpRuntime {
             // Stopped with all others: it goes once the owner writes to the agent.
             return false;
         }
-        if tab.editing.is_some() && tab.queue.front().map(|q| q.id) == tab.editing {
+        let Some(at) = tab.next_in_queue() else {
+            return false;
+        };
+        if tab.editing == Some(tab.queue[at].id) {
             // First in line is being edited: the queue waits for the edit (see `end_edit`).
             return false;
         }
-        let Some(q) = tab.queue.pop_front() else {
-            return false;
-        };
+        let q = tab.queue.remove(at).expect("found above");
         self.announce_queue(agent_id, tab);
         tab.next_origin = Some(q.origin);
         self.send_prompt(agent_id, tab, q.text, q.files);
