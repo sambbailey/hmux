@@ -17,21 +17,9 @@ HMUX_QA_BUILD="${HMUX_QA_BUILD:-}" HMUX_DAEMON_FEATURES=qa scripts/copy-hook.sh
   --features qa --config src-tauri/tauri.qa.conf.json
 
 BUNDLE="$root/target/debug/bundle/macos/hmux QA.app"
-[ -d "$BUNDLE" ] || { echo "build-qa: bundle missing: $BUNDLE" >&2; exit 1; }
-id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$BUNDLE/Contents/Info.plist")"
-[ "$id" = "com.hmux.app.qa" ] || { echo "build-qa: unexpected bundle id $id" >&2; exit 1; }
+id=com.hmux.app.qa
+scripts/check-bundle.sh "$BUNDLE" "$id" hmux-qa
 echo
-"$BUNDLE/Contents/MacOS/claude-agent-acp" --version >/dev/null 2>&1 || {
-  echo "build-qa: bundled claude-agent-acp does not start (signing/entitlements?)" >&2; exit 1; }
-# The daemon must be the qa build, or it opens prod's data. token-path only
-# prints a path: it creates nothing and starts no server.
-token_path="$(env -u HMUX_DATA_DIR "$BUNDLE/Contents/MacOS/hmux-daemon" token-path)"
-case "$token_path" in
-  */hmux-qa/*) ;;
-  *) echo "build-qa: bundled hmux-daemon is not the qa build (token path: $token_path)" >&2; exit 1 ;;
-esac
-[ -f "$BUNDLE/Contents/Library/LaunchAgents/$id.server.plist" ] || {
-  echo "build-qa: launch agent plist missing from the bundle" >&2; exit 1; }
 echo "Built qa ($id): $BUNDLE"
 
 if [ "${1:-}" = "--open" ]; then

@@ -1,7 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
+    "externalBin": ["binaries/hmux-hook", "binaries/hmux-cli", "binaries/claude-agent-acp", "binaries/hmux-voice", "binaries/hmux-daemon"],
     "macOS": {
+      "minimumSystemVersion": "13.0",
+      "files": {
+        "Library/LaunchAgents/com.hmux.app.server.plist": "launchd/com.hmux.app.server.plist"
+      },
       "signingIdentity": "Apple Development: Sam Bailey (362R6GZYH6)"
     }
   }

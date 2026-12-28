@@ -366,7 +366,15 @@ impl Tmux {
             }
         }
         c.arg("--").args(with_identity(&s.command, &leaked)?);
-        let out = output_with_timeout(c, self.timeout, "tmux new-session")?;
+        let out = match output_with_timeout(c, self.timeout, "tmux new-session") {
+            Ok(out) => out,
+            // It may have started all the same, and would run on unknown to us.
+            // No older one had the name: tmux answers that at once.
+            Err(e) => match self.list_panes(&s.name) {
+                Ok(panes) if !panes.is_empty() => return Ok(panes[0].id.clone()),
+                _ => return Err(e),
+            },
+        };
         if !out.status.success() {
             bail!(
                 "tmux new-session failed: {}",

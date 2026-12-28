@@ -304,6 +304,7 @@ fn stop_everything<H: Host>(host: &H) -> StopReport {
     }
     end_sessions(&state.tmux, &mut report);
     if report.failed.is_empty() {
+        end_empty_tmux(&state.tmux);
         // A blocked ticket's agent shows that it needs the owner: not now.
         // Not in the `for` line: its lock would be held through the loop.
         let left = running(&lock(&core.store));
@@ -341,6 +342,21 @@ fn end_sessions(tmux: &Tmux, report: &mut StopReport) {
                 report.failed.push(session);
             }
         }
+    }
+}
+
+/// End the tmux server once nothing runs in it. The next agent then starts one
+/// under this server: one that an older hmux app started belongs to that app for
+/// macOS, and its Force Quit would end every agent in it.
+fn end_empty_tmux(tmux: &Tmux) {
+    match tmux.list_sessions() {
+        Ok(l) if l.is_empty() => {
+            if let Err(e) = tmux.kill_server() {
+                eventlog::log(format!("empty tmux server not ended: {e:#}"));
+            }
+        }
+        Ok(l) => eventlog::log(format!("tmux server kept: {} sessions", l.len())),
+        Err(e) => eventlog::log(format!("tmux server kept: {e:#}")),
     }
 }
 

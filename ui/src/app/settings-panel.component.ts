@@ -127,7 +127,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
               <div class="row">
                 <div class="text">
                   <div class="label">Keep this Mac awake</div>
-                  <div class="note">While working: until a minute after your agents finish. Always: as long as hmux is open. Closing the lid still sleeps the Mac.</div>
+                  <div class="note">While working: until a minute after your agents finish. Always: also while hmux is closed. Closing the lid still sleeps the Mac.</div>
                 </div>
                 <div class="hmx-seg awake" role="radiogroup" aria-label="Keep this Mac awake">
                   @for (o of awakeOptions; track o.value) {

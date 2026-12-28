@@ -105,7 +105,7 @@ fn note_due(client_dir: Option<&Path>, reason: Reason) -> Option<&Path> {
 }
 
 /// What the owner chose. Whether to quit.
-#[cfg(any(test, all(target_os = "macos", feature = "qa")))]
+#[cfg(any(test, target_os = "macos"))]
 fn answered(dir: &Path, quit: bool) -> bool {
     if quit {
         if let Err(e) = std::fs::write(dir.join(NOTE_FILE), "") {
@@ -122,7 +122,7 @@ pub fn quit_asked(app: &AppHandle) {
 
 /// Quit, saying first what keeps running if `reason` calls for it.
 pub fn quit(app: &AppHandle, reason: Reason) {
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     {
         if held_by_stop(reason, stop_holds_quits(app)) {
             return eventlog::log("quit ignored: hmux is stopping everything");
@@ -133,26 +133,26 @@ pub fn quit(app: &AppHandle, reason: Reason) {
             return note::ask(app, dir.to_path_buf());
         }
     }
-    #[cfg(not(all(target_os = "macos", feature = "qa")))]
+    #[cfg(not(target_os = "macos"))]
     let _ = (note_due(None, reason), held_by_stop(reason, false));
     app.exit(0);
 }
 
 /// A stop of everything is under way.
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 pub fn is_stopping(app: &AppHandle) -> bool {
     app.try_state::<std::sync::Arc<crate::server_link::Client>>()
         .is_some_and(|c| c.stopping())
 }
 
 /// Only an app with a server can stop everything.
-#[cfg(not(all(target_os = "macos", feature = "qa")))]
+#[cfg(not(target_os = "macos"))]
 pub fn is_stopping(_app: &AppHandle) -> bool {
     false
 }
 
 /// As [`is_stopping`], but not for one that is stuck.
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 fn stop_holds_quits(app: &AppHandle) -> bool {
     app.try_state::<std::sync::Arc<crate::server_link::Client>>()
         .is_some_and(|c| c.holds_quits(std::time::Instant::now()))
@@ -160,7 +160,7 @@ fn stop_holds_quits(app: &AppHandle) -> bool {
 
 /// Where Quit is among the names of a menu's predefined items, empty for the
 /// others. Unbundled apps get "&Quit", without the app's name.
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 fn quit_at(names: impl Iterator<Item = String>) -> Option<usize> {
     names
         .map(|n| n.trim_start_matches('&').to_string())
@@ -168,7 +168,7 @@ fn quit_at(names: impl Iterator<Item = String>) -> Option<usize> {
 }
 
 /// The app menu's Quit ends the app in AppKit, past us: ours takes its place.
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 fn own_quit_item(app: &AppHandle) -> tauri::Result<()> {
     use tauri::menu::MenuItemKind;
     let Some(menu) = app.menu() else {
@@ -194,7 +194,7 @@ fn own_quit_item(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// The note before the first quit.
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 mod note {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -260,7 +260,7 @@ pub fn setup(app: &mut App) -> anyhow::Result<()> {
         let _ = w.set_title(crate::FLAVOR.product_name());
     }
     build_tray(app)?;
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     if is_client(app.handle()) {
         own_quit_item(app.handle())?;
     }
@@ -326,7 +326,7 @@ pub fn menu_rows(client: bool, working: Option<usize>) -> Vec<Row> {
 struct StatusRow(MenuItem<Wry>);
 
 /// The Stop row, kept to disable it during a stop.
-#[cfg_attr(not(all(target_os = "macos", feature = "qa")), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct StopRow(MenuItem<Wry>);
 
 /// Agents at work, as the server last said; `usize::MAX` while unknown.
@@ -355,11 +355,11 @@ pub fn set_server_working(app: &AppHandle, working: Option<usize>) {
 }
 
 fn is_client(app: &AppHandle) -> bool {
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     return app
         .try_state::<std::sync::Arc<crate::server_link::Client>>()
         .is_some();
-    #[cfg(not(all(target_os = "macos", feature = "qa")))]
+    #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
         false
@@ -417,7 +417,7 @@ fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
                 eventlog::log("quit requested with the keyboard");
                 quit_asked(app);
             }
-            #[cfg(all(target_os = "macos", feature = "qa"))]
+            #[cfg(target_os = "macos")]
             MENU_STOP => stop::asked(app),
             _ => {}
         })
@@ -426,7 +426,7 @@ fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
 }
 
 /// "Stop hmux and all agents…": the words, and the steps behind them.
-#[cfg(all(target_os = "macos", feature = "qa"))]
+#[cfg(target_os = "macos")]
 mod stop {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -836,7 +836,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_stop_text_for_0_1_2_and_unknown() {
         use super::stop::{stop_failed, stop_note};
@@ -873,7 +873,7 @@ mod tests {
         assert_eq!((a.cancel.as_str(), a.action.as_str()), ("", "OK"));
     }
 
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_quit_note_for_0_1_2_and_unknown() {
         use super::note::quit_note;
@@ -944,7 +944,7 @@ mod tests {
     }
 
     /// The names tauri's default menu gives them, on their own and in a bundle.
-    #[cfg(all(target_os = "macos", feature = "qa"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_quit_item_is_found_by_its_name() {
         let found = |names: &[&str]| quit_at(names.iter().map(|n| n.to_string()));
