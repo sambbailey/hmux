@@ -588,6 +588,8 @@ pub fn run() {
             commands::boot_simulator,
             commands::shutdown_simulator,
             commands::repair_simulator,
+            commands::take_over_simulator,
+            commands::hand_back_simulator,
             commands::simulator_screenshot,
             commands::set_simulator_choice,
             commands::set_favorite,
