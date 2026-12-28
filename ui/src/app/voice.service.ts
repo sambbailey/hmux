@@ -1,6 +1,6 @@
 import { inject, Injectable, signal } from '@angular/core';
 import { HmuxApi } from './api.service';
-import { joinVoiceText, VoiceEvent } from './voice';
+import { joinVoiceText, typingDelta, VoiceEvent } from './voice';
 import { VoiceSounds, voiceSounds } from './voice-sounds';
 
 /** What the service needs from the backend (HmuxApi in the app, a fake in tests). */
@@ -25,10 +25,10 @@ const MAX_MS = 120_000;
 const END_GRACE_MS = 5_000;
 
 /**
- * One dictation session at a time, owned by the tab it started in. Text is
- * handed to the owner through `onFinal` once the engine has ended (a pane
- * session's text is typed into the pane, without Enter); nothing here ever
- * sends a message.
+ * One dictation session at a time, owned by the tab it started in. A pane
+ * session's text is typed into the pane as it is heard, without Enter; the
+ * owner also gets it through `onFinal` once the engine has ended. Nothing
+ * here ever sends a message.
  */
 @Injectable({ providedIn: 'root', useFactory: () => new VoiceService(inject(HmuxApi), window, voiceSounds) })
 export class VoiceService {
@@ -47,6 +47,10 @@ export class VoiceService {
   private finals: ((ownerId: string, text: string) => void)[] = [];
   private cancels: ((ownerId: string) => void)[] = [];
   private cancelled = false;
+  /** What this session has typed into its pane. */
+  private typed = '';
+  private detached = false;
+  private writes: Promise<void> = Promise.resolve();
   private startedAt = 0;
   private tick: ReturnType<typeof setInterval> | null = null;
   private maxTimer: ReturnType<typeof setTimeout> | null = null;
@@ -85,6 +89,8 @@ export class VoiceService {
     this.level.set(0);
     this.elapsedMs.set(0);
     this.cancelled = false;
+    this.typed = '';
+    this.detached = false;
     this.blocked.set(false);
     this.startedAt = Date.now();
     this.tick = setInterval(() => this.elapsedMs.set(Date.now() - this.startedAt), 100);
@@ -115,8 +121,29 @@ export class VoiceService {
     this.volatile.set('');
     this.clearTimers();
     this.endTimer = setTimeout(() => this.end(), END_GRACE_MS);
+    this.type('');
     for (const cb of this.cancels) cb(owner);
     void this.api.voiceCancel().catch(() => this.end());
+  }
+
+  /** The user took over the pane: write nothing more this session. */
+  detach(): void {
+    this.detached = true;
+  }
+
+  /** Makes the owner pane read `next`, for a pane session. Writes stay in order. */
+  private type(next: string): void {
+    const owner = this.ownerId();
+    if (this.target() !== 'pane' || owner === null || this.detached) return;
+    // A newline or escape from the engine must never reach the terminal.
+    const clean = next.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ');
+    const data = typingDelta(this.typed, clean);
+    if (!data) return;
+    this.typed = clean;
+    this.writes = this.writes
+      .then(() => (this.detached ? undefined : this.api.writePane(owner, data)))
+      // What is on screen is now unknown: erasing more could eat the user's text.
+      .catch(() => this.detach());
   }
 
   private onEvent(e: VoiceEvent): void {
@@ -126,6 +153,8 @@ export class VoiceService {
         if (this.cancelled) break;
         this.settled.set(e.settled);
         this.volatile.set(e.volatile);
+        // An empty update never erases: only Esc takes words back out.
+        if (joinVoiceText(e.settled, e.volatile)) this.type(joinVoiceText(e.settled, e.volatile));
         break;
       case 'level':
         this.level.set(e.rms);
@@ -143,9 +172,9 @@ export class VoiceService {
     const owner = this.ownerId();
     const text = joinVoiceText(this.settled(), this.volatile());
     if (owner !== null && !this.cancelled && text) {
-      // A pane gets the text here, not from its component: the tab may have
-      // been switched away (and its pane destroyed) before the engine ended.
-      if (this.target() === 'pane') void this.api.writePane(owner, text).catch(() => {});
+      // A pane is typed into from here, not from its component: the tab may
+      // have been switched away (and its pane destroyed) before the engine ended.
+      this.type(text);
       for (const cb of this.finals) cb(owner, text);
     }
     this.reset();

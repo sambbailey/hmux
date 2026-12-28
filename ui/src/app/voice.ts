@@ -28,6 +28,17 @@ export function joinVoiceText(settled: string, volatile: string): string {
 }
 
 /**
+ * What to send a terminal that already holds `typed` so it reads `next`: one
+ * DEL per code point past the common start, then the new tail.
+ */
+export function typingDelta(typed: string, next: string): string {
+  const a = [...typed], b = [...next];
+  let same = 0;
+  while (same < a.length && same < b.length && a[same] === b[same]) same++;
+  return '\x7f'.repeat(a.length - same) + b.slice(same).join('');
+}
+
+/**
  * Puts `text` into `draft` at `at`, replacing the `prevLen` characters this
  * session inserted there before. A space goes in front when the character
  * before `at` is not whitespace. `len` is what now sits at `at`.
