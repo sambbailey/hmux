@@ -5,6 +5,17 @@ export type QuestionCard = Extract<AcpTabState, { type: 'question' }>;
 
 let nextId = 0;
 
+/** The adapter's optional free-text box under a question: shown as one compact input. */
+const isOther = (f: QuestionField): boolean => f.kind === 'text' && f.title === 'Other';
+
+/** One question, one choice: a pick is the whole answer. */
+const isOneChoice = (card: QuestionCard): boolean => card.fields[0]?.kind === 'single' && card.fields.slice(1).every(isOther);
+
+/** The field an answer typed in the message box fills, when the card is one choice that takes the owner's own words. */
+export function typedAnswerKey(card: QuestionCard): string | null {
+  return isOneChoice(card) ? (card.fields.find(isOther)?.key ?? null) : null;
+}
+
 /**
  * Claude's question (AskUserQuestion, or a simple MCP form) as a card in the
  * chat, one question at a time like Claude Code: tabs name the questions,
@@ -13,13 +24,30 @@ let nextId = 0;
  * the owner filled (nothing is required); Skip declines. ↑/↓ move between a
  * question's options, Enter goes to the next question (submits on the last).
  * The chevron in the header collapses the card to its header and expands it again.
+ * `joined`: it sits in the top of the message box (a ticket's docked chat), and
+ * one choice is plain rows that answer on a pick.
  * All text is interpolated, never rendered as HTML.
  */
 @Component({
   selector: 'hmx-question-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <form class="q" role="group" [attr.aria-label]="'Question from ' + from()" (submit)="$event.preventDefault(); send()" (keydown)="onKey($event)">
+    @if (joined() && oneChoice(); as f) {
+      <div class="q-rows" role="group" [attr.aria-label]="'Question from ' + from()" (keydown)="onRowKey($event)">
+        <div class="q-ask">
+          <span>{{ f.description || f.title || card().message }}</span>
+          <button type="button" class="hmx-tb" (click)="skip.emit()">Skip</button>
+        </div>
+        @for (o of options(f); track o.value; let i = $index) {
+          <button type="button" class="q-row" (focus)="focused.set({ key: f.key, value: o.value })" (mouseenter)="focused.set({ key: f.key, value: o.value })" (click)="pick(f, o.value)">
+            <span class="q-n">{{ i + 1 }}</span> <span>{{ o.title }}</span>
+            @if (o.description) { <span class="q-rd">{{ o.description }}</span> }
+          </button>
+        }
+        @if (preview(f); as p) { <pre class="q-preview">{{ p }}</pre> }
+      </div>
+    } @else {
+    <form class="q" [class.joined]="joined()" role="group" [attr.aria-label]="'Question from ' + from()" (submit)="$event.preventDefault(); send()" (keydown)="onKey($event)">
       <div class="q-head">
         <svg class="q-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>
         <span class="q-head-title">{{ from() }} has a question</span>
@@ -98,6 +126,7 @@ let nextId = 0;
       </div>
       }
     </form>
+    }
   `,
   styles: `
     /* Sits just above the message box, with a small gap. */
@@ -182,6 +211,8 @@ let nextId = 0;
 })
 export class QuestionCardComponent {
   readonly card = input.required<QuestionCard>();
+  /** In the top of the message box, not a card of its own. */
+  readonly joined = input(false);
   /** Who asks: Claude, or one of its subagents by name. */
   readonly from = input('Claude');
   /** Submit: the filled fields only. */
@@ -198,7 +229,7 @@ export class QuestionCardComponent {
   protected readonly groups = computed(() => {
     const out: QuestionField[][] = [];
     for (const f of this.card().fields) {
-      if (this.isOther(f) && out.length) out[out.length - 1].push(f);
+      if (isOther(f) && out.length) out[out.length - 1].push(f);
       else out.push([f]);
     }
     return out;
@@ -219,10 +250,8 @@ export class QuestionCardComponent {
     });
   }
 
-  /** The adapter's optional free-text box under a question: shown as one compact input. */
-  protected isOther(f: QuestionField): boolean {
-    return f.kind === 'text' && f.title === 'Other';
-  }
+  protected readonly isOther = isOther;
+  protected readonly oneChoice = computed(() => (isOneChoice(this.card()) ? this.card().fields[0] : null));
 
   protected options(f: QuestionField): QuestionOption[] {
     return f.kind === 'text' ? [] : f.options;
@@ -277,6 +306,19 @@ export class QuestionCardComponent {
       if (Array.isArray(v) ? v.length > 0 : v.trim() !== '') out[k] = v;
     }
     this.answer.emit(out);
+  }
+
+  protected pick(f: QuestionField, value: string): void {
+    this.answer.emit({ [f.key]: value });
+  }
+
+  protected onRowKey(e: KeyboardEvent): void {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const row = (e.target as HTMLElement).closest('.q-row');
+    if (!row) return;
+    e.preventDefault();
+    const rows = Array.from(row.parentElement!.querySelectorAll<HTMLElement>('.q-row'));
+    rows[rows.indexOf(row as HTMLElement) + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
   }
 
   protected onKey(e: KeyboardEvent): void {

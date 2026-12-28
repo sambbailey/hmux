@@ -3,7 +3,7 @@ import { CallView, GroupItem, Item, groupSummary } from './transcript-view';
 import { DiffRow, lineDiff } from './diff';
 import { BgTaskDto, HmuxApi } from './api.service';
 import { BgTaskRowComponent } from './bg-task-row.component';
-import { SAFE_HREF, renderMarkdown } from './markdown';
+import { clickedLink, renderMarkdown } from './markdown';
 import { FindState, stepped } from './find';
 import { MatchPainter, TextMatch, findInSegments, relocate, segments } from './transcript-find';
 
@@ -194,11 +194,8 @@ export class TranscriptBlocksComponent {
 
   /** A link in Claude's text opens in the browser; the app's webview never navigates. */
   protected onLinkClick(e: MouseEvent): void {
-    const a = (e.target as Element | null)?.closest?.('.md a');
-    if (!a) return;
-    e.preventDefault();
-    const href = a.getAttribute('href') ?? '';
-    if (SAFE_HREF.test(href)) void this.api.openUrl(href).catch(() => {});
+    const href = clickedLink(e);
+    if (href) void this.api.openUrl(href).catch(() => {});
   }
 
   private readonly diffCache = new WeakMap<object, DiffRow[]>();

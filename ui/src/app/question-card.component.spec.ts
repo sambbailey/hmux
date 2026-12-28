@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
-import { QuestionCardComponent, QuestionCard } from './question-card.component';
+import { QuestionCardComponent, QuestionCard, typedAnswerKey } from './question-card.component';
 import { QuestionContent } from './api.service';
 
 const CARD: QuestionCard = {
@@ -22,10 +22,11 @@ const CARD: QuestionCard = {
 
 @Component({
   imports: [QuestionCardComponent],
-  template: `<hmx-question-card [card]="card()" (answer)="answers.push($event)" (skip)="skips = skips + 1" />`,
+  template: `<hmx-question-card [card]="card()" [joined]="joined()" (answer)="answers.push($event)" (skip)="skips = skips + 1" />`,
 })
 class Host {
   card = signal<QuestionCard>(CARD);
+  joined = signal(false);
   answers: QuestionContent[] = [];
   skips = 0;
 }
@@ -217,5 +218,64 @@ describe('QuestionCardComponent', () => {
     f.componentInstance.card.set({ ...CARD, request_id: '43' });
     f.detectChanges();
     expect(el.querySelector('.q-body')).not.toBeNull();
+  });
+});
+
+describe('QuestionCardComponent joined to the message box', () => {
+  const ONE: QuestionCard = { ...CARD, fields: CARD.fields.slice(0, 2) };
+
+  afterEach(() => document.body.replaceChildren());
+
+  async function joined(card: QuestionCard) {
+    const t = await setup(card);
+    t.host.joined.set(true);
+    document.body.appendChild(t.el);
+    t.f.detectChanges();
+    return t;
+  }
+
+  it('one choice is numbered rows, and picking one answers', async () => {
+    const { el, host } = await joined(ONE);
+    const rows = [...el.querySelectorAll<HTMLButtonElement>('.q-row')];
+    expect(rows.map((r) => [...r.children].map((c) => c.textContent))).toEqual([['1', 'Red', 'warm'], ['2', 'Blue']]);
+    expect(el.textContent).toContain('Which colour?');
+    expect(el.querySelector('input')).toBeNull();
+    rows[0].click();
+    expect(host.answers).toEqual([{ question_0: 'Red' }]);
+  });
+
+  it('arrows move between rows without answering, and show a preview', async () => {
+    const { el, host, key, f } = await joined(ONE);
+    const rows = [...el.querySelectorAll<HTMLButtonElement>('.q-row')];
+    rows[0].focus();
+    key(rows[0], 'ArrowDown');
+    expect(document.activeElement).toBe(rows[1]);
+    f.detectChanges();
+    expect(el.querySelector('.q-preview')!.textContent).toBe('fn blue() {}');
+    expect(host.answers).toEqual([]);
+  });
+
+  it('can be skipped', async () => {
+    const { click, host } = await joined(ONE);
+    click('Skip');
+    expect(host.skips).toBe(1);
+  });
+
+  it('several questions keep their steps, tick boxes and Other', async () => {
+    const { el, inputs, click, submit, host } = await joined(CARD);
+    expect(el.querySelector('.q-row')).toBeNull();
+    expect(el.querySelectorAll('[role=tab]').length).toBe(2);
+    inputs('question_0')[1].click();
+    click('Next');
+    inputs('question_1')[0].click();
+    inputs('question_1')[1].click();
+    submit();
+    expect(host.answers).toEqual([{ question_0: 'Blue', question_1: ['A', 'B'] }]);
+  });
+
+  it('knows which answer can be typed in the box instead', () => {
+    expect(typedAnswerKey(ONE)).toBe('question_0_custom');
+    expect(typedAnswerKey({ ...ONE, fields: ONE.fields.slice(0, 1) })).toBeNull();
+    expect(typedAnswerKey(CARD)).toBeNull();
   });
 });

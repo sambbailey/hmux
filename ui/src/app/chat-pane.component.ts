@@ -17,10 +17,11 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { BoardService } from './board/board.service';
 import { claimPaneFocus, releasePaneFocus } from './pane-focus';
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, OpenAskDto, PermissionOption, QuestionContent } from './api.service';
-import { QuestionCardComponent } from './question-card.component';
+import { QuestionCardComponent, typedAnswerKey } from './question-card.component';
 import { BoardConfirmCardComponent } from './board/board-confirm-card.component';
 import { BoardConfirmService } from './board/board-confirm.service';
 import { RuleSuggestionsComponent } from './rule-suggestions.component';
@@ -38,7 +39,11 @@ import { SubagentNamesComponent } from './subagent-names.component';
 import { SubagentPeekComponent } from './subagent-peek.component';
 import { SubagentNames } from './subagent-names.service';
 import { VERBS, formatElapsed } from './transcript-status';
-import { buildView } from './transcript-view';
+import { buildView, categoryOf } from './transcript-view';
+import { clickedLink, renderMarkdown } from './markdown';
+import { formatElapsed as clock } from './elapsed';
+import { ClaudeMarkComponent } from './claude-mark.component';
+import { VoicePillComponent } from './voice-pill.component';
 import { BgTasks, bgEnds } from './bg-tasks';
 import { BRIEF_PROMPT } from './handoff';
 import { BRAND_ICONS } from './brand-icons';
@@ -75,6 +80,33 @@ export class ChatDrafts {
   }
 }
 
+/** The last message of the conversation (a subagent's brief is not one). */
+const lastPrompt = (blocks: ChatBlock[]): number => blocks.map((b) => b.kind === 'prompt' && !b.parent).lastIndexOf(true);
+
+/** What Claude itself has written since the last message. */
+export function latestReply(blocks: ChatBlock[]): string {
+  return blocks
+    .slice(lastPrompt(blocks) + 1)
+    .flatMap((b) => (b.kind === 'text' && !b.parent && b.text.trim() ? [b.text.trim()] : []))
+    .join('\n\n');
+}
+
+/** What Claude is doing right now, from the tool call it is waiting on. */
+function activity(blocks: ChatBlock[]): string {
+  const last = blocks.filter((b) => !b.parent).at(-1);
+  if (last?.kind !== 'tool_use') return 'Working';
+  switch (categoryOf(last.name)) {
+    case 'read':
+      return `Reading ${last.arg.split('/').filter(Boolean).pop() ?? 'a file'}`;
+    case 'search':
+      return 'Searching';
+    case 'shell':
+      return 'Running a command';
+    default:
+      return 'Working';
+  }
+}
+
 /**
  * hmux's own "Claude" tab (ACP): the conversation, drawn with the same blocks
  * as the subagent view, a permission card when Claude asks, and a composer.
@@ -83,9 +115,24 @@ export class ChatDrafts {
 @Component({
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '(window:focus)': 'checkCursorLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
+  host: { '[attr.data-layout]': "dock() ? 'dock' : null", '(window:focus)': 'checkCursorLogin()', '(keydown)': 'onPaneKey($event)' },
+  imports: [ClaudeMarkComponent, NgTemplateOutlet, VoicePillComponent, TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
   template: `
+    <ng-template #ask>
+      @if (permission(); as p) {
+        <div class="permission" role="group" aria-label="Permission request">
+          <div class="p-head">
+            <span class="p-dot" aria-hidden="true"></span>
+            <span class="p-text">Allow {{ who() }} to <b>{{ p.title }}</b>?</span>
+          </div>
+          <div class="p-actions">
+            @for (o of p.options; track o.id; let i = $index) {
+              <button type="button" [class.primary]="i === 0" [class.secondary]="i !== 0" [class.reject]="isReject(o)" (click)="answer(p.request_id, o)">{{ o.label }}</button>
+            }
+          </div>
+        </div>
+      }
+    </ng-template>
     @if (hasTeammates()) {
       <hmx-tasks-toggle [agentId]="agent().id" />
     }
@@ -93,7 +140,7 @@ export class ChatDrafts {
       <div class="sub-head">From {{ leadName() ?? 'Claude' }} · {{ agent().name }}</div>
     }
     <!-- Styled inline: this component's CSS is at its size budget. -->
-    <div class="view" style="position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column">
+    <div class="view" style="position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column" [style.display]="chatShown() ? 'flex' : 'none'">
     <div #scroller class="body" [attr.inert]="peeked() ? '' : null" tabindex="-1" aria-label="Conversation" aria-live="off" (scroll)="onScroll()" (wheel)="onWheel($event)">
       @if (items().length === 0 && !pending().length) {
         @if (resuming()) {
@@ -115,19 +162,7 @@ export class ChatDrafts {
       @for (p of pending(); track $index) {
         <div class="pending mono" aria-label="Sending">{{ p.shown }}</div>
       }
-      @if (permission(); as p) {
-        <div class="permission" role="group" aria-label="Permission request">
-          <div class="p-head">
-            <span class="p-dot" aria-hidden="true"></span>
-            <span class="p-text">Allow {{ who() }} to <b>{{ p.title }}</b>?</span>
-          </div>
-          <div class="p-actions">
-            @for (o of p.options; track o.id; let i = $index) {
-              <button type="button" [class.primary]="i === 0" [class.secondary]="i !== 0" [class.reject]="isReject(o)" (click)="answer(p.request_id, o)">{{ o.label }}</button>
-            }
-          </div>
-        </div>
-      }
+      @if (!dock()) { <ng-container [ngTemplateOutlet]="ask" /> }
     </div>
     @if (peeked(); as s) {
       <hmx-subagent-peek [agentId]="s.id" [name]="s.name" [running]="s.state === 'working' || s.state === 'needs_you'" />
@@ -156,6 +191,21 @@ export class ChatDrafts {
     }
     @if (!readOnly()) {
     <div class="composer" [class.wide]="expanded()">
+      @if (dock()) {
+        @if (reply(); as html) { <div class="hmx-reply md" role="region" aria-label="Claude’s latest reply" tabindex="0" [innerHTML]="html" (click)="onLink($event)"></div> }
+        @if (line(); as l) {
+          <div class="hmx-dockline">
+            @if (l.text) {
+              <span class="dot" [attr.data-kind]="l.kind"></span>
+              <span class="t" role="status">{{ l.text }}</span>
+              @if (l.time) { <span class="mono">{{ l.time }}</span> }
+            } @else { <span class="t"></span> }
+            @if (hasChat()) { <button type="button" class="hmx-tb" [attr.aria-expanded]="chatShown()" (click)="toggleChat()">{{ chatShown() ? 'Hide chat' : 'Show chat' }}</button> }
+            @if (stoppable()) { <button type="button" class="hmx-tb" (click)="cancel()">Stop</button> }
+          </div>
+        }
+        <ng-container [ngTemplateOutlet]="ask" />
+      }
       @if (menuShown() && !viewing()) {
         <div class="slash">
           <hmx-command-menu #menu [sections]="slashSections()" ariaLabel="Commands" listId="hmx-slash-list" (picked)="onPick($event)" (closed)="slashDismissed.set(true)" />
@@ -172,7 +222,7 @@ export class ChatDrafts {
         <hmx-needs-you class="ticket-ask" [question]="a.question" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [busy]="askBusy()" [error]="askError()"
           (answer)="answerTicketAsk(a, $event)" (open)="openAskFile(a)" />
       }
-      @if (question(); as qc) {
+      @if (!dock() && question(); as qc) {
         <hmx-question-card [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
       }
       @if (handoff() === 'review') {
@@ -198,6 +248,9 @@ export class ChatDrafts {
         </div>
       }
       <div class="box hmx-msgbox" [style.display]="viewing() ? 'none' : null" [class.joined]="queue().length > 0" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
+        @if (dock() && question(); as qc) {
+          <hmx-question-card [joined]="true" [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
+        }
         @if (queue().length) {
           <div class="queue" [class.open]="queueOpen()">
             @if (queue().length > 1) {
@@ -259,13 +312,14 @@ export class ChatDrafts {
             }
           </div>
         }
-        <div class="row">
+        <div class="row" [class.hmx-msgrow]="dock()">
+        @if (dock()) { <hmx-claude-mark /> }
         <textarea
           #field
           data-app-shortcuts
           rows="1"
           [attr.aria-label]="'Message ' + who()"
-          [attr.placeholder]="peeked() ? 'Message lead…' : (placeholder() ?? 'Message ' + who() + '…')"
+          [attr.placeholder]="peeked() ? 'Message lead…' : (dock() ? (typedKey() ? 'Or type your own answer' : (placeholder() ?? 'Message ' + who())) : (placeholder() ?? 'Message ' + who() + '…'))"
           spellcheck="false"
           autocorrect="off"
           autocapitalize="off"
@@ -282,6 +336,12 @@ export class ChatDrafts {
           (paste)="onPaste($event)"
         ></textarea>
         <div class="actions">
+        @if (dock()) {
+          <button type="button" class="hmx-ib" aria-label="Add screenshot" title="Add screenshot" (click)="pickImages()">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="5.6" cy="6" r="1"/><path d="M2.5 12 6.4 8.6l2.6 2.2 2.1-1.7 2.6 2.4"/></svg>
+          </button>
+          <hmx-voice-pill [agentId]="agent().id" />
+        } @else {
         <button
           type="button"
           class="expand"
@@ -296,7 +356,8 @@ export class ChatDrafts {
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 1.5h3v3M4.5 10.5h-3v-3M10.5 1.5 7 5M1.5 10.5 5 7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
           }
         </button>
-        @if (stoppable() && !hasDraft()) {
+        }
+        @if (stoppable() && !hasDraft() && !dock()) {
           <button type="button" class="stop" title="Stop (Esc)" aria-label="Stop" (click)="cancel()">
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" fill="currentColor"/></svg>
           </button>
@@ -489,6 +550,16 @@ export class ChatPaneComponent implements OnInit, Findable {
   readonly embedded = input(false);
   /** Composer placeholder; null keeps "Message <who>…". */
   readonly placeholder = input<string | null>(null);
+  /** `dock`: under a ticket. The conversation is folded away; the latest reply, one line and the box remain. */
+  readonly layout = input<'pane' | 'dock'>('pane');
+  /** The dock's line while Claude is idle ("Plan ready"). */
+  readonly readyLine = input('');
+  /** The owner is editing the ticket: fold the reply they have read, until a new one. */
+  readonly foldReply = input(false);
+  /** A message or an answer is about to go to Claude. */
+  readonly sent = output<void>();
+  /** Whether the box holds something unsent. */
+  readonly draftChange = output<boolean>();
   /** The tab isn't logged in and the user asked to log in. */
   readonly login = output<void>();
 
@@ -553,6 +624,33 @@ export class ChatPaneComponent implements OnInit, Findable {
   });
   /** The one kept on screen by a click: a read-only line stands in for the message box. */
   protected readonly viewing = computed(() => (this.pinned() ? this.peeked() : null));
+  protected readonly dock = computed(() => this.layout() === 'dock');
+  private readonly chatOpen = signal(false);
+  protected readonly chatShown = computed(() => !this.dock() || this.chatOpen() || this.peeked() !== null);
+  /** There is more than hmux's own brief to show. */
+  protected readonly hasChat = computed(() => this.items().some((i) => i.type !== 'orphan_result'));
+  /** The message whose reply the owner folded away by editing the ticket. */
+  private readonly foldedAt = signal<number | null>(null);
+  protected readonly reply = computed(() => {
+    if (this.chatShown() || this.foldedAt() === lastPrompt(this.blocks())) return '';
+    const text = latestReply(this.blocks());
+    return text && renderMarkdown(text);
+  });
+  /** The field a typed answer fills, when Claude's question takes one. */
+  protected readonly typedKey = computed(() => {
+    const q = this.question();
+    return q && typedAnswerKey(q);
+  });
+  protected readonly line = computed<{ kind: 'run' | 'ask' | 'ready'; text: string; time: string } | null>(() => {
+    const type = this.state().type;
+    if (this.question() || this.permission() || this.confirms().length || this.ticketAsk()) return { kind: 'ask', text: `${this.who()} has a question`, time: '' };
+    if (type === 'starting') return { kind: 'run', text: `Starting ${this.who()}`, time: '' };
+    if (type === 'running') {
+      const since = this.agent().status === 'running' ? this.agent().statusChangedMs : null;
+      return { kind: 'run', text: activity(this.blocks()), time: since ? clock(this.now() - since) : '' };
+    }
+    return this.readyLine() || this.hasChat() ? { kind: 'ready', text: this.readyLine(), time: '' } : null;
+  });
   private readonly back = viewChild<ElementRef<HTMLElement>>('back');
   protected readonly adapterCommands = signal<AcpCommand[]>([]);
   /** The adapter's session config options (model, effort). */
@@ -684,6 +782,13 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   constructor() {
     this.initVoice();
+    effect(() => this.draftChange.emit(this.hasDraft()));
+    effect(() => {
+      if (!this.foldReply()) return;
+      untracked(() => {
+        if (latestReply(this.blocks())) this.foldedAt.set(lastPrompt(this.blocks()));
+      });
+    });
     // ⌘K Model… / Effort… / Mode… for this tab: open the picker once the palette has closed.
     const shortcuts = inject(PickerShortcuts);
     const injector = inject(Injector);
@@ -719,6 +824,7 @@ export class ChatPaneComponent implements OnInit, Findable {
       this.permission();
       this.question();
       this.pending();
+      this.chatShown();
       const el = this.scroller()?.nativeElement;
       // A match being looked at holds the view still.
       if (el && this.stick && untracked(this.findState).index < 0) el.scrollTop = el.scrollHeight;
@@ -860,7 +966,9 @@ export class ChatPaneComponent implements OnInit, Findable {
       });
     this.destroyRef.onDestroy(() => subs.forEach((p) => void p.then((un) => un())));
     setTimeout(() => {
-      this.field()?.nativeElement.focus({ preventScroll: true });
+      // Docked under a ticket, the caret may be in one of its fields: leave it there.
+      const at = document.activeElement;
+      if (!this.dock() || !at || at === document.body) this.field()?.nativeElement.focus({ preventScroll: true });
       this.resize();
     });
   }
@@ -1070,7 +1178,7 @@ export class ChatPaneComponent implements OnInit, Findable {
       return;
     }
     // ⇧Tab in the box cycles the mode (Manual, Accept edits, Plan), as in Claude Code.
-    if (e.key === 'Tab' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.isComposing && !this.menuShown()) {
+    if (e.key === 'Tab' && e.shiftKey && !this.embedded() && !e.altKey && !e.metaKey && !e.ctrlKey && !e.isComposing && !this.menuShown()) {
       e.preventDefault();
       this.footer()?.cycle('mode');
       return;
@@ -1098,6 +1206,8 @@ export class ChatPaneComponent implements OnInit, Findable {
         }
       }
     }
+    // Docked with nothing to send, ⌘↵ is the page's button.
+    if (this.dock() && e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !this.hasDraft() && !this.queue().length) return;
     // Collapsed: Enter sends. Expanded (a tall editor): Enter is a new line, Cmd+Enter sends.
     const sends = this.expanded() ? e.metaKey || e.ctrlKey : !e.shiftKey && !e.altKey;
     if (e.key === 'Enter' && sends && !e.isComposing) {
@@ -1121,6 +1231,18 @@ export class ChatPaneComponent implements OnInit, Findable {
       // Mid-turn only ⌘/Ctrl+Enter does it, because that stops the turn; plain Enter leaves the queue to go out by itself.
       const next = this.queue()[0];
       if (next && (now || !this.stoppable())) this.sendNow(next);
+      return;
+    }
+    this.sent.emit();
+    const asked = this.dock() ? this.question() : null;
+    const key = this.typedKey();
+    if (asked && key) {
+      this.setFiles([]);
+      this.setDraft('');
+      this.api.acpAnswerQuestion(this.agent().id, asked.request_id, 'accept', { [key]: [text, ...files].filter(Boolean).join('\n') }).catch(() => {
+        this.setFiles([...this.files(), ...files]);
+        this.setDraft(this.givenBack(text));
+      });
       return;
     }
     // Mid-turn the backend queues it (in Claude Code's own queue when it can, which Claude
@@ -1320,6 +1442,23 @@ export class ChatPaneComponent implements OnInit, Findable {
     this.field()?.nativeElement.focus({ preventScroll: true });
   }
 
+  protected onLink(e: MouseEvent): void {
+    const href = clickedLink(e);
+    if (href) void this.api.openUrl(href).catch(() => {});
+  }
+
+  protected toggleChat(): void {
+    const open = !this.chatShown();
+    this.unpin();
+    this.stick = true;
+    this.chatOpen.set(open);
+  }
+
+  protected async pickImages(): Promise<void> {
+    const picked = await this.api.pickImages().catch(() => [] as string[]);
+    if (picked.length) this.attach(picked);
+  }
+
   protected removeFile(path: string): void {
     this.setFiles(this.files().filter((f) => f !== path));
     this.field()?.nativeElement.focus({ preventScroll: true });
@@ -1488,7 +1627,8 @@ export class ChatPaneComponent implements OnInit, Findable {
   }
 
   protected answerQuestion(requestId: string, content: QuestionContent): void {
-    void this.api.acpAnswerQuestion(this.agent().id, requestId, 'accept', content);
+    this.sent.emit();
+    void this.api.acpAnswerQuestion(this.agent().id, requestId, 'accept', content).catch(() => {});
   }
 
   protected skipQuestion(requestId: string): void {

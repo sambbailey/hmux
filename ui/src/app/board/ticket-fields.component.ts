@@ -1,6 +1,6 @@
-import { ChangeDetectionStrategy, Component, ElementRef, afterRenderEffect, computed, input, output, viewChild } from '@angular/core';
-import { TicketDto } from '../api.service';
-import { renderMarkdown } from '../markdown';
+import { ChangeDetectionStrategy, Component, ElementRef, afterRenderEffect, computed, inject, input, output, viewChild } from '@angular/core';
+import { HmuxApi, TicketDto } from '../api.service';
+import { clickedLink, renderMarkdown } from '../markdown';
 import { growTextarea } from './grow';
 import { PlanStepsComponent } from './plan-steps.component';
 import { ScreenshotStripComponent } from './screenshot-strip.component';
@@ -32,7 +32,7 @@ import type { TicketField, TicketWords } from './ticket-editor.service';
       @if (t.design || t.mockPath) {
         <section class="in">
           <h2>Design</h2>
-          @if (t.design) { <div class="md" [innerHTML]="designHtml()"></div> }
+          @if (t.design) { <div class="md" [innerHTML]="designHtml()" (click)="onLink($event)"></div> }
           @if (t.mockPath) { <button type="button" class="link" (click)="openMock.emit()">Open mock</button> }
         </section>
       }
@@ -59,6 +59,7 @@ import type { TicketField, TicketWords } from './ticket-editor.service';
   `,
 })
 export class TicketFieldsComponent {
+  private readonly api = inject(HmuxApi);
   readonly text = input.required<TicketWords>();
   readonly screenshots = input<string[]>([]);
   /** Claude hasn't named the ticket yet: its title is a stopgap. */
@@ -89,6 +90,11 @@ export class TicketFieldsComponent {
     const el = this.title().nativeElement;
     el.focus({ preventScroll: true });
     el.setSelectionRange(el.value.length, el.value.length);
+  }
+
+  protected onLink(e: MouseEvent): void {
+    const href = clickedLink(e);
+    if (href) void this.api.openUrl(href).catch(() => {});
   }
 
   protected on(field: TicketField, el: HTMLTextAreaElement): void {

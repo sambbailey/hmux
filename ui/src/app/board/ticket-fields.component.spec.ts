@@ -6,7 +6,7 @@ const step = { n: 1, title: 'Add a timer', files: ['a.ts'], newFiles: [], change
 const dto = (over: Partial<TicketDto> = {}): TicketDto => ({ id: 7, title: 'T', design: '', plan: [], ...over }) as TicketDto;
 
 describe('TicketFieldsComponent', () => {
-  const api = { imagePreview: vi.fn(async () => ''), savePastedImage: vi.fn(async () => '/pasted.png'), pickImages: vi.fn(async () => []) };
+  const api = { openUrl: vi.fn(async () => {}), imagePreview: vi.fn(async () => ''), savePastedImage: vi.fn(async () => '/pasted.png'), pickImages: vi.fn(async () => []) };
 
   function setup(inputs: Record<string, unknown> = {}) {
     TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
@@ -66,6 +66,14 @@ describe('TicketFieldsComponent', () => {
     f.detectChanges();
     expect(heads()).toEqual(['Done when', 'Design', 'Plan']);
     expect(el.textContent).toContain('Add a timer');
+  });
+
+  it('a link in the design opens in the browser', () => {
+    const { el } = setup({ ticket: dto({ design: '[site](https://example.com/)' }) });
+    const e = new MouseEvent('click', { bubbles: true, cancelable: true });
+    el.querySelector('.md a')!.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+    expect(api.openUrl).toHaveBeenCalledWith('https://example.com/');
   });
 
   it('opens the mock from the Design section', () => {

@@ -27,3 +27,12 @@ md.use({
 export function renderMarkdown(text: string): string {
   return (md.parse(text, { async: false }) as string).trim();
 }
+
+/** A click on a link in rendered markdown: the app's webview never navigates. Returns the address to open in the browser, if any. */
+export function clickedLink(e: MouseEvent): string | null {
+  const a = (e.target as Element | null)?.closest?.('.md a');
+  if (!a) return null;
+  e.preventDefault();
+  const href = a.getAttribute('href') ?? '';
+  return SAFE_HREF.test(href) ? href : null;
+}
