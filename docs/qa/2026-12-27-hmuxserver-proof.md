@@ -203,6 +203,7 @@ These are planned for stage 2. They are not failures.
 | 4 | | | | | | Not run yet |
 | 5 | 2026-12-27 23:09Z | 27.0 | 526ca5f | | | PASS. The finished dot stayed green, fixed in 7f68ee5 |
 | 6 | 2026-12-27 23:10Z | 27.0 | 526ca5f | | | PARTIAL. Banners arrive after about 10 s. Not tested: 10 minutes hidden, a permission ask, the Dock badge |
+| 6 again | 2026-12-28 12:25-12:34Z | 27.0 | 706533f | | | PASS (smapp). Window closed for 9 min 34 s, then the agent asked a question: banner posted 24 ms and badge 1 shown 53 ms after `needs_you`; the owner saw it work. Not tried: a permission ask (the same `needs_you` path), a longer time hidden |
 | a | 2026-12-27 23:13Z | 27.0 | 526ca5f | server 39649 | server 39649 | PASS |
 | b | 2026-12-27 23:13Z | 27.0 | 526ca5f | server 39649 | no server | FAIL. macOS said Enabled with no job in launchd. Fixed in 0671db2 |
 | b again | 2026-12-27 23:17Z | 27.0 | 0671db2 | server 45238 | server 45439, same agents | PASS, also smapp to plist, and `remove` after either |
