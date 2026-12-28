@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, inject, signal } from '@angular/core';
 import { HmuxApi, type MachineStatsDto } from './api.service';
-import { loadRows, memLine, memPct } from './machine';
+import { type Level, CPU_HIGH, level, loadRows, memLevel, memLine, memPct } from './machine';
 
 const CLOSED_MS = 5_000;
 const OPEN_MS = 2_000;
@@ -10,12 +10,13 @@ const SECOND_MS = 1_000;
 const RETRY_MS = 30_000;
 /** Grace before a hover-opened card closes, so the pointer can cross to it. */
 const LEAVE_MS = 160;
+/** How long the CPU stays high before it takes a colour: a build's short spikes do not. */
+const CPU_HOLD_MS = 30_000;
 
 /**
- * Title-bar CPU and memory of this Mac: two small bars, no numbers. Only when
- * macOS says memory is running low do they grow into a pill with the percent.
- * Hover or click opens a card with the totals and what each tab uses. Hidden
- * where the machine cannot be read.
+ * Title-bar CPU and memory of this Mac: a small bar and the percent for each,
+ * amber when high and red when nearly full. Hover or click opens a card with
+ * the totals and what each tab uses. Hidden where the machine cannot be read.
  */
 @Component({
   selector: 'hmx-machine-meter',
@@ -32,33 +33,35 @@ const LEAVE_MS = 160;
     @if (stats(); as s) {
       <button
         type="button"
-        class="btn"
-        [class.hmx-pill]="low()"
+        class="btn hmx-pill"
         [class.open]="open()"
-        [attr.data-pressure]="s.pressure"
         aria-haspopup="dialog"
         [attr.aria-expanded]="open()"
         [attr.aria-label]="ariaLabel()"
         (click)="toggle()"
       >
-        <span class="bars" aria-hidden="true">
-          <span class="v"><i class="cpu" [style.height.%]="cpu() ?? 0"></i></span>
-          <span class="v"><i class="mem" [style.height.%]="mem()"></i></span>
+        <span class="gauge" data-key="cpu" [attr.data-level]="cpuLevel()">
+          <span class="v" aria-hidden="true"><i [style.height.%]="cpu() ?? 0"></i></span>
+          <span class="label">CPU</span>
+          <span class="pct">{{ cpuText() }}</span>
         </span>
-        @if (low()) {
-          <span class="low">RAM {{ mem() }}%</span>
-        }
+        <span class="sep" aria-hidden="true"></span>
+        <span class="gauge" data-key="mem" [attr.data-level]="memLevel()">
+          <span class="v" aria-hidden="true"><i [style.height.%]="mem()"></i></span>
+          <span class="label">RAM</span>
+          <span class="pct">{{ mem() }}%</span>
+        </span>
       </button>
       @if (open()) {
         <div class="hmx-pop card" role="dialog" aria-label="CPU and memory">
-          <div class="total">
-            <div class="head"><span class="title">CPU</span><span class="num">{{ cpu() === null ? '–' : cpu() + '%' }}</span></div>
+          <div class="total" [attr.data-level]="cpuLevel()">
+            <div class="head"><span class="title">CPU</span><span class="num">{{ cpuText() }}</span></div>
             <div class="bar" aria-hidden="true"><div [style.width.%]="cpu() ?? 0"></div></div>
             <div class="hmx-pop-muted">{{ s.cores }} cores</div>
           </div>
-          <div class="total" [attr.data-pressure]="s.pressure">
-            <div class="head"><span class="title">Memory</span><span class="num mem-num">{{ mem() }}%</span></div>
-            <div class="bar" aria-hidden="true"><div class="mem" [style.width.%]="mem()"></div></div>
+          <div class="total" [attr.data-level]="memLevel()">
+            <div class="head"><span class="title">Memory</span><span class="num">{{ mem() }}%</span></div>
+            <div class="bar" aria-hidden="true"><div [style.width.%]="mem()"></div></div>
             <div class="hmx-pop-muted num">{{ memLine() }}</div>
           </div>
           <table>
@@ -78,25 +81,24 @@ const LEAVE_MS = 160;
   styles: `
     :host { position: relative; display: flex; flex: none; align-items: center; height: 100%; }
     :host(.hidden) { display: none; }
-    [data-pressure] { --lvl: var(--text-2); }
-    [data-pressure='warn'] { --lvl: var(--st-needs-you); }
-    [data-pressure='critical'] { --lvl: var(--danger); }
-    .btn:not(.hmx-pill) {
-      display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent;
-      transition: background-color 120ms var(--ease);
-    }
-    .btn:not(.hmx-pill):hover { background: var(--hover); }
-    .btn:not(.hmx-pill).open { background: var(--selected); }
+    [data-level] { --lvl: var(--text-2); }
+    [data-level='warn'] { --lvl: var(--st-needs-you); }
+    [data-level='crit'] { --lvl: var(--danger); }
     .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-    .btn.hmx-pill { gap: 8px; }
-    .bars { display: flex; gap: 3px; }
+    .gauge { display: flex; align-items: center; gap: 6px; }
     .v { display: flex; align-items: flex-end; width: 4px; height: 16px; border-radius: 2px; background: var(--divider); overflow: hidden; }
-    .v i { width: 100%; border-radius: 2px; background: var(--text-2); transition: height 300ms var(--ease); }
-    .v .mem { background: var(--lvl); }
-    .low { color: var(--lvl); font-variant-numeric: tabular-nums; }
-    /* Narrow title bar (container on .chrome): the bars' colour says it alone. */
-    @container chrome (max-width: 960px) {
-      .low { display: none; }
+    .v i { width: 100%; border-radius: 2px; background: var(--lvl); transition: height 300ms var(--ease); }
+    .label { color: var(--text-3); }
+    /* Room for two digits, so the title bar does not shift at 9% and 10%. */
+    .pct { min-width: 3.4ch; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+    .gauge[data-level='warn'] .pct, .gauge[data-level='crit'] .pct { color: var(--lvl); }
+    .sep { flex: none; width: 1px; height: 14px; background: var(--border); }
+    /* Narrow title bar (container on .chrome): only the two bars, in a 30px icon button. */
+    @container chrome (max-width: 1100px) {
+      .label, .pct, .sep { display: none; }
+      .btn { width: 30px; padding: 0; justify-content: center; gap: 3px; border-color: transparent; }
+      .btn:hover { background: var(--hover); }
+      .btn.open { background: var(--selected); }
     }
     .card {
       position: absolute; top: calc(100% - 6px); right: 0; width: 320px;
@@ -106,11 +108,9 @@ const LEAVE_MS = 160;
     .head { display: flex; align-items: baseline; justify-content: space-between; }
     .title { font-weight: 500; }
     .num { font-variant-numeric: tabular-nums; }
-    .head .num { color: var(--text-2); }
-    .head .mem-num { color: var(--lvl); }
+    .head .num { color: var(--lvl); }
     .bar { height: 4px; border-radius: 2px; background: var(--divider); overflow: hidden; }
-    .bar div { height: 100%; border-radius: 2px; background: var(--text-2); }
-    .bar .mem { background: var(--lvl); }
+    .bar div { height: 100%; border-radius: 2px; background: var(--lvl); }
     table { width: 100%; table-layout: fixed; border-collapse: collapse; border-top: 1px solid var(--hairline); }
     thead th { padding-top: 10px; }
     th { padding: 0; text-align: left; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -120,7 +120,7 @@ const LEAVE_MS = 160;
     tbody tr { height: 26px; }
     td { padding: 0; color: var(--text-2); font-size: calc(11.5px * var(--text-scale, 1)); }
     .muted th { color: var(--text-3); }
-    @media (prefers-reduced-motion: reduce) { .btn, .v i { transition: none; } }
+    @media (prefers-reduced-motion: reduce) { .v i { transition: none; } }
   `,
 })
 export class MachineMeterComponent implements OnDestroy {
@@ -129,14 +129,19 @@ export class MachineMeterComponent implements OnDestroy {
 
   readonly stats = signal<MachineStatsDto | null>(null);
   readonly open = signal(false);
-  readonly low = computed(() => (this.stats()?.pressure ?? 'normal') !== 'normal');
   readonly cpu = computed(() => {
     const pct = this.stats()?.cpuPct ?? null;
     return pct === null ? null : Math.round(pct);
   });
+  readonly cpuText = computed(() => (this.cpu() === null ? '–' : `${this.cpu()}%`));
+  readonly cpuLevel = signal<Level>('ok');
   readonly mem = computed(() => {
     const s = this.stats();
     return s ? memPct(s) : 0;
+  });
+  readonly memLevel = computed<Level>(() => {
+    const s = this.stats();
+    return s ? memLevel(s) : 'ok';
   });
   readonly memLine = computed(() => {
     const s = this.stats();
@@ -148,13 +153,15 @@ export class MachineMeterComponent implements OnDestroy {
   });
   readonly ariaLabel = computed(() => {
     const cpu = this.cpu();
-    return `This Mac: ${cpu === null ? '' : `CPU ${cpu}%, `}memory ${this.mem()}%${this.low() ? ', running low' : ''}`;
+    return `This Mac: ${cpu === null ? '' : `CPU ${cpu}%, `}memory ${this.mem()}%${(this.stats()?.pressure ?? 'normal') === 'normal' ? '' : ', running low'}`;
   });
 
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private leaveTimer: ReturnType<typeof setTimeout> | null = null;
   /** Opened by a click (stays until dismissed) rather than by hover. */
   private pinned = false;
+  /** Since when the CPU has been at each level or above, without a break. */
+  private cpuSince: { warn: number | null; crit: number | null } = { warn: null, crit: null };
   /** Bumped to drop the answer of a call that no longer counts. */
   private run = 0;
 
@@ -178,8 +185,21 @@ export class MachineMeterComponent implements OnDestroy {
     }
     if (run !== this.run) return;
     this.stats.set(s);
+    this.holdCpu();
     if (!s) this.close();
     this.pollTimer = setTimeout(() => void this.poll(), next);
+  }
+
+  /** A CPU level counts once it has held for CPU_HOLD_MS; it ends at the first lower reading. */
+  private holdCpu(): void {
+    const at = level(this.cpu() ?? 0, CPU_HIGH);
+    const now = Date.now();
+    this.cpuSince = {
+      warn: at === 'ok' ? null : (this.cpuSince.warn ?? now),
+      crit: at === 'crit' ? (this.cpuSince.crit ?? now) : null,
+    };
+    const held = (since: number | null) => since !== null && now - since >= CPU_HOLD_MS;
+    this.cpuLevel.set(held(this.cpuSince.crit) ? 'crit' : held(this.cpuSince.warn) ? 'warn' : 'ok');
   }
 
   private stopPolling(): void {
@@ -189,8 +209,11 @@ export class MachineMeterComponent implements OnDestroy {
   }
 
   onVisibility(): void {
-    if (document.hidden) this.stopPolling();
-    else void this.poll();
+    if (document.hidden) {
+      this.stopPolling();
+      // Nobody watched the CPU meanwhile.
+      this.cpuSince = { warn: null, crit: null };
+    } else void this.poll();
   }
 
   toggle(): void {

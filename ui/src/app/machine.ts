@@ -23,6 +23,23 @@ export function memPct(s: MachineStatsDto): number {
   return s.memTotalBytes > 0 ? Math.min(100, Math.round((s.memUsedBytes / s.memTotalBytes) * 100)) : 0;
 }
 
+export type Level = 'ok' | 'warn' | 'crit';
+
+/** From which percent a reading turns amber, then red. */
+export const CPU_HIGH = { warn: 80, crit: 95 };
+export const MEM_HIGH = { warn: 80, crit: 92 };
+
+export function level(pct: number, high: { warn: number; crit: number }): Level {
+  return pct >= high.crit ? 'crit' : pct >= high.warn ? 'warn' : 'ok';
+}
+
+/** By percent, or sooner when macOS itself says memory runs low. */
+export function memLevel(s: MachineStatsDto): Level {
+  const at = level(memPct(s), MEM_HIGH);
+  if (at === 'crit' || s.pressure === 'critical') return 'crit';
+  return s.pressure === 'warn' ? 'warn' : at;
+}
+
 /** "22.7 of 32 GB · pressure normal" */
 export function memLine(s: MachineStatsDto): string {
   const gb = (n: number) => (n / 1024 ** 3).toFixed(1).replace(/\.0$/, '');

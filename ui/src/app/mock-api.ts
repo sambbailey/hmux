@@ -417,7 +417,7 @@ export function mockUsage(kind: MockUsage, now = Date.now()): UsageDto | null {
   };
 }
 
-/** `?usage=hot` also runs low on memory. */
+/** `?usage=hot` also has a busy CPU and little memory left. */
 export function mockMachine(kind: MockUsage, agents: { id: string; name: string }[]): MachineStatsDto {
   const GB = 1024 ** 3;
   const low = kind === 'hot';
@@ -425,8 +425,8 @@ export function mockMachine(kind: MockUsage, agents: { id: string; name: string 
   const hmux = { cpuPct: 3, memBytes: 0.4 * GB };
   const used = (low ? 29.8 : 22.7) * GB;
   return {
-    cpuPct: 58, cores: 10, memUsedBytes: used, memTotalBytes: 32 * GB, pressure: low ? 'warn' : 'normal', tabs, hmux,
-    other: { cpuPct: 6, memBytes: used - hmux.memBytes - tabs.reduce((n, t) => n + t.memBytes, 0) },
+    cpuPct: low ? 88 : 58, cores: 10, memUsedBytes: used, memTotalBytes: 32 * GB, pressure: low ? 'warn' : 'normal', tabs, hmux,
+    other: { cpuPct: low ? 36 : 6, memBytes: used - hmux.memBytes - tabs.reduce((n, t) => n + t.memBytes, 0) },
   };
 }
 
