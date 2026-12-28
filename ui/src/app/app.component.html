@@ -8,7 +8,7 @@
           class="ws-rename"
           aria-label="Workspace name"
           [value]="w.name"
-          [attr.maxlength]="maxName"
+          [attr.maxlength]="maxWsName"
           (keydown.enter)="commitWsRename(w, wsRename.value)"
           (keydown.escape)="cancelWsRename()"
           (blur)="commitWsRename(w, wsRename.value)"

@@ -410,8 +410,12 @@ struct StoreFile {
 /// Name of the built-in workspace at the home dir (see [`Store::ensure_home`]).
 pub const HOME_WORKSPACE_NAME: &str = "Home";
 
-/// Longest agent name accepted by [`Store::rename_agent`], in characters.
-pub const MAX_AGENT_NAME: usize = 40;
+/// Longest agent name accepted by [`Store::rename_agent`], in characters. The
+/// UI shortens a name to the room it has, so this only stops runaway titles.
+pub const MAX_AGENT_NAME: usize = 80;
+
+/// Longest workspace name, in characters.
+pub const MAX_WORKSPACE_NAME: usize = 40;
 
 /// A Claude session title as a tab name: one line, at most [`MAX_AGENT_NAME`]
 /// characters, cut at a word. `None` when nothing is left.
@@ -432,23 +436,22 @@ pub fn title_to_name(title: &str) -> Option<String> {
 /// Trimmed name, or an error when empty, longer than [`MAX_AGENT_NAME`] or
 /// containing control characters.
 pub fn validate_agent_name(name: &str) -> anyhow::Result<String> {
-    validate_name("agent", name)
+    validate_name("agent", name, MAX_AGENT_NAME)
 }
 
-/// Same rule as [`validate_agent_name`], for workspace names.
+/// Same rule as [`validate_agent_name`], for workspace names (at most
+/// [`MAX_WORKSPACE_NAME`]).
 pub fn validate_workspace_name(name: &str) -> anyhow::Result<String> {
-    validate_name("workspace", name)
+    validate_name("workspace", name, MAX_WORKSPACE_NAME)
 }
 
-fn validate_name(what: &str, name: &str) -> anyhow::Result<String> {
+fn validate_name(what: &str, name: &str, max: usize) -> anyhow::Result<String> {
     let name = name.trim();
     if name.is_empty() {
         return Err(anyhow!("{what} name cannot be empty"));
     }
-    if name.chars().count() > MAX_AGENT_NAME {
-        return Err(anyhow!(
-            "{what} name is longer than {MAX_AGENT_NAME} characters"
-        ));
+    if name.chars().count() > max {
+        return Err(anyhow!("{what} name is longer than {max} characters"));
     }
     // Names end up in tab-separated CLI output, log lines and terminal
     // titles: no newlines, tabs, escapes or other control characters.
@@ -1624,10 +1627,16 @@ mod tests {
         );
         assert_eq!(title_to_name(" \n\t"), None);
         assert_eq!(
-            title_to_name("Function icon with refresh button in the sidebar").as_deref(),
-            Some("Function icon with refresh button in…")
+            title_to_name("Search text in agent windows and terminals").as_deref(),
+            Some("Search text in agent windows and terminals"),
+            "an ordinary title is kept whole"
         );
-        let long = title_to_name(&"é".repeat(60)).unwrap();
+        assert_eq!(
+            title_to_name(&"word ".repeat(20)).unwrap(),
+            format!("{}…", ["word"; 15].join(" ")),
+            "cut at a word"
+        );
+        let long = title_to_name(&"é".repeat(100)).unwrap();
         assert_eq!(long.chars().count(), MAX_AGENT_NAME);
         assert!(long.ends_with('…'));
         assert!(validate_agent_name(&title_to_name("a\u{1b}[31mb").unwrap()).is_ok());
@@ -1737,8 +1746,8 @@ mod tests {
         assert_eq!(s.rename_agent(&a, "  builder  ").unwrap(), "builder");
         assert_eq!(s.agent(&a).unwrap().name, "builder");
         assert!(s.rename_agent(&a, "   ").is_err());
-        assert!(s.rename_agent(&a, &"x".repeat(41)).is_err());
-        // 40 characters, not bytes.
+        assert!(s.rename_agent(&a, &"x".repeat(MAX_AGENT_NAME + 1)).is_err());
+        // Characters, not bytes.
         let max = "é".repeat(MAX_AGENT_NAME);
         assert_eq!(s.rename_agent(&a, &max).unwrap(), max);
         assert!(s.rename_agent(&AgentId("anope00".into()), "x").is_err());
@@ -2039,7 +2048,9 @@ mod tests {
         let (mut s, w) = three(&d);
         assert!(s.rename_workspace(&w[0], "").is_err());
         assert!(s.rename_workspace(&w[0], "   ").is_err());
-        assert!(s.rename_workspace(&w[0], &"x".repeat(41)).is_err());
+        assert!(s
+            .rename_workspace(&w[0], &"x".repeat(MAX_WORKSPACE_NAME + 1))
+            .is_err());
         assert_eq!(
             s.workspace(&w[0]).unwrap().name,
             "a",
@@ -2047,7 +2058,7 @@ mod tests {
         );
         s.rename_workspace(&w[0], "  X ").unwrap();
         assert_eq!(s.workspace(&w[0]).unwrap().name, "X");
-        let max = "é".repeat(MAX_AGENT_NAME);
+        let max = "é".repeat(MAX_WORKSPACE_NAME);
         s.rename_workspace(&w[0], &max).unwrap();
         assert_eq!(s.workspace(&w[0]).unwrap().name, max);
         assert!(s

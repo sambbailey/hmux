@@ -84,8 +84,9 @@ import { paletteEntries, type PaletteActions } from './palette-entries';
 import { AddCommandComponent } from './add-command.component';
 import { dropRect, groupsAfterDrop, isTerminalItem, stripItems, type StripItem } from './strip';
 
-/** Matches the backend limit (hmux-core `MAX_AGENT_NAME`). */
-const MAX_NAME = 40;
+/** Match the backend limits (hmux-core `MAX_AGENT_NAME`, `MAX_WORKSPACE_NAME`). */
+const MAX_NAME = 80;
+const MAX_WS_NAME = 40;
 
 /** macOS gets an overlay title bar (see tauri.conf.json): the tabs clear its traffic lights. */
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent);
@@ -156,6 +157,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly menu = inject(AgentMenuService);
   private readonly wsMenu = inject(WorkspaceMenuService);
   readonly maxName = MAX_NAME;
+  readonly maxWsName = MAX_WS_NAME;
   /** Agent whose name is being edited inline. */
   readonly editingId = signal<string | null>(null);
   /** Its name when editing began: a title arriving meanwhile must not replace what is typed. */

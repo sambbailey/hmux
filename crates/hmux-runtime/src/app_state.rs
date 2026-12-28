@@ -21,7 +21,7 @@ use hmux_core::pty::{self, PtySession};
 use hmux_core::settings::Settings;
 use hmux_core::status::{on_viewed, Status};
 use hmux_core::store::{
-    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, Store, MAX_AGENT_NAME,
+    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, Store, MAX_WORKSPACE_NAME,
 };
 use hmux_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
 use hmux_core::usage::{self, Usage};
@@ -689,7 +689,7 @@ impl CoreState {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| canon.to_string_lossy().into_owned());
-            base.chars().take(MAX_AGENT_NAME).collect()
+            base.chars().take(MAX_WORKSPACE_NAME).collect()
         } else {
             validate_workspace_name(name)?
         };
@@ -2433,7 +2433,7 @@ mod tests {
             assert!(f.state.rename_agent(&a.0, " ", &mut sink).is_err());
             assert!(f
                 .state
-                .rename_agent(&a.0, &"x".repeat(41), &mut sink)
+                .rename_agent(&a.0, &"x".repeat(81), &mut sink)
                 .is_err());
             assert_eq!(sink.0.len(), 1, "invalid names emit nothing");
             assert_eq!(reload(&f).agent(&a).unwrap().name, "builder");

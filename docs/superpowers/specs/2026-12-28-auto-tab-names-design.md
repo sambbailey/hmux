@@ -16,7 +16,7 @@ Every Claude tab is called "Claude", so a row of them can't be told apart. A tab
 - **After `/clear` in a chat tab** the adapter (0.113.0, checked live) sends the old title again and never a new one. hmux ignores it and reads the new conversation's title from the session file Claude Code started: the first one in the same folder, made since the `/clear`, that opens with it.
 - **While the owner is typing a new name**, an arriving title leaves the field alone.
 - **Later titles:** the tab follows a changed title. In chat tabs the adapter titles a conversation once †, so the name stays until `/clear`, `/rename` or a handoff to a new session.
-- **Length:** at most 40 characters (`MAX_AGENT_NAME`), cut at a word, ending in "…".
+- **Length:** at most 80 characters (`MAX_AGENT_NAME`; first 40, which cut ordinary titles where there was room), cut at a word, ending in "…". Where a name shows, the UI shortens it to the room there.
 - **Existing tabs** still on a default name are named after their next turn.
 
 ## Non-goals
