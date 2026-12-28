@@ -20,7 +20,11 @@ async function setup(answer: () => Promise<MachineStatsDto | null>) {
     f.detectChanges();
   };
   await pass(0);
-  return { f, el, machineStats, pass, btn: () => el.querySelector<HTMLButtonElement>('.btn'), card: () => el.querySelector('.card') };
+  const gauge = (key: string) => {
+    const g = el.querySelector<HTMLElement>(`.gauge[data-key='${key}']`)!;
+    return { pct: g.querySelector('.pct')!.textContent, bar: g.querySelector<HTMLElement>('.v i')!.style.height, level: g.dataset['level'] };
+  };
+  return { f, el, machineStats, pass, gauge, btn: () => el.querySelector<HTMLButtonElement>('.btn'), card: () => el.querySelector('.card') };
 }
 
 describe('MachineMeterComponent', () => {
@@ -30,18 +34,45 @@ describe('MachineMeterComponent', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows two bars and no numbers while memory is fine', async () => {
+  it('shows both percents with a bar each', async () => {
     const t = await setup(async () => sample());
-    expect(t.btn()!.textContent!.trim()).toBe('');
-    expect(t.btn()!.classList).not.toContain('hmx-pill');
+    expect(t.gauge('cpu')).toEqual({ pct: '34%', bar: '34%', level: 'ok' });
+    expect(t.gauge('mem')).toEqual({ pct: '71%', bar: '71%', level: 'ok' });
     expect(t.btn()!.getAttribute('aria-label')).toBe('This Mac: CPU 34%, memory 71%');
-    expect(t.el.querySelector<HTMLElement>('.v .mem')!.style.height).toBe('71%');
   });
 
-  it('grows into a pill when macOS says memory runs low', async () => {
-    const t = await setup(async () => sample({ pressure: 'warn', memUsedBytes: 29.8 * GB }));
-    expect(t.btn()!.classList).toContain('hmx-pill');
-    expect(t.btn()!.textContent!.trim()).toBe('RAM 93%');
+  it('colours memory at once', async () => {
+    const t = await setup(async () => sample({ memUsedBytes: 27 * GB }));
+    expect(t.gauge('mem')).toMatchObject({ pct: '84%', level: 'warn' });
+  });
+
+  it('colours the CPU only after 30 s high, and drops it at the first lower reading', async () => {
+    let cpuPct = 88;
+    const t = await setup(async () => sample({ cpuPct }));
+    await t.pass(25_000);
+    expect(t.gauge('cpu')).toMatchObject({ pct: '88%', level: 'ok' });
+    await t.pass(5_000);
+    expect(t.gauge('cpu').level).toBe('warn');
+    cpuPct = 97;
+    await t.pass(25_000);
+    expect(t.gauge('cpu').level).toBe('warn');
+    await t.pass(10_000);
+    expect(t.gauge('cpu').level).toBe('crit');
+    cpuPct = 40;
+    await t.pass(5_000);
+    expect(t.gauge('cpu').level).toBe('ok');
+  });
+
+  it('starts counting again after the window was hidden', async () => {
+    const t = await setup(async () => sample({ cpuPct: 88 }));
+    await t.pass(20_000);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await t.pass(60_000);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await t.pass(0);
+    expect(t.gauge('cpu').level).toBe('ok');
   });
 
   it('is hidden where the machine cannot be read', async () => {
