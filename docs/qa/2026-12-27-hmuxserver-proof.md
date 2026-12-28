@@ -223,6 +223,13 @@ Prompts seen (and the app name on each): one, for the Documents folder, when the
 workspace was opened. macOS logged it for `com.hmux.app.qa`. The agent did not
 cause another.
 
+## Switched off in Login Items (2026-12-28, build stop1)
+
+PASS. The owner quit with Cmd-Q, switched hmux QA off and opened it: the card
+"hmux QA is switched off in Login Items" showed. After switching it on and Try
+again, the server was up in about a second. The one running agent was kept and
+reconnected, and its chat came back.
+
 ## Deciding
 
 - Check 1: use `SMAppService` if it passed, otherwise the plist if that passed.
