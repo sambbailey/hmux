@@ -57,6 +57,7 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 
 - **Command palette** (`⌘K`): jump to any agent in any workspace, switch workspace, or run an action.
 - **`hmux` CLI**: inside an hmux tab, `hmux term new|ls|read|send|close` lets an agent (or you) open, read and type into named terminal tabs in the same workspace. An opt-in Claude skill teaches Claude about it.
+- **About you:** agents can suggest rules about how you work, you approve each one, and Settings > Claude > About you lists them.
 - Opt-in hmux status line for Claude Code, auto-updates, and a menu bar item.
 
 ![The command palette filtered to one workspace](docs/screenshots/command-palette.png)

@@ -851,6 +851,7 @@ pub fn start<H: Host>(app: H) -> anyhow::Result<()> {
                 &crate::tab_mcp::config_dir(&state.paths.data_dir),
                 &caller,
                 tools,
+                state.about_you.get(),
                 &req,
             ) {
                 return resp;

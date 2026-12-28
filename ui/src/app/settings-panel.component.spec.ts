@@ -79,6 +79,15 @@ async function settle(f: { detectChanges(): void; whenStable(): Promise<unknown>
 describe('SettingsPanelComponent', () => {
   afterEach(() => vi.useRealTimers());
 
+  it('About you sits at the end of the Claude section', async () => {
+    const about = { available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [] };
+    const { f, el } = setup({ aboutYou: vi.fn(async () => about), onAboutYouChanged: vi.fn(async () => () => {}) });
+    await nav(f, 'Claude');
+    const section = el.querySelector('.body section')!;
+    expect(section.lastElementChild!.tagName.toLowerCase()).toBe('hmx-about-you-settings');
+    expect(section.textContent).toContain('Learn from my corrections');
+  });
+
   it('Board section hosts the global board settings, with a Global defaults / project picker', async () => {
     const boardConfigGet = vi.fn(async () => ({ effective: { auto_start: true }, overridden: [] }));
     const { f, el } = setup({ boardConfigGet });

@@ -4,7 +4,7 @@ import { ChatFooterComponent } from './chat-footer.component';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { BoardService } from './board/board.service';
 import { Component, signal, viewChild } from '@angular/core';
-import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpSubagentDto, AcpTabState, AgentDto, BoardConfirmDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
+import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpSubagentDto, AcpTabState, AgentDto, AboutYouDto, BoardConfirmDto, RuleSuggestionDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
 import { ChatPaneComponent } from './chat-pane.component';
 import { BRIEF_PROMPT } from './handoff';
 import { VoiceService } from './voice.service';
@@ -40,7 +40,11 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
   let onQueue: (e: AcpQueueEvent) => void = () => {};
   let onNotice: (e: { agentId: string; message: string }) => void = () => {};
   let onConfirms: (e: BoardConfirmsEvent) => void = () => {};
+  let onAboutYou: (e: AboutYouDto) => void = () => {};
   const api = {
+    aboutYou: vi.fn().mockResolvedValue({ available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [] } as AboutYouDto),
+    onAboutYouChanged: vi.fn((cb: (e: AboutYouDto) => void) => ((onAboutYou = cb), Promise.resolve(() => {}))),
+    aboutYouAnswer: vi.fn().mockResolvedValue(undefined),
     boardConfirms: vi.fn().mockResolvedValue([] as BoardConfirmDto[]),
     onBoardConfirms: vi.fn((cb: (e: BoardConfirmsEvent) => void) => ((onConfirms = cb), Promise.resolve(() => {}))),
     boardConfirmRespond: vi.fn().mockResolvedValue(undefined),
@@ -99,6 +103,8 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     pushQueue: (queue: AcpQueued[]) => onQueue({ agentId: 'a1', queue }),
     pushNotice: (agentId: string, message: string) => onNotice({ agentId, message }),
     pushConfirms: (confirms: BoardConfirmDto[]) => onConfirms({ confirms }),
+    pushRules: (suggestions: RuleSuggestionDto[]) =>
+      onAboutYou({ available: true, writable: true, enabled: true, max: 30, rules: [], suggestions }),
   };
 }
 
@@ -1429,6 +1435,33 @@ describe('ChatPaneComponent board confirms', () => {
     await flush(t.f);
     expect(t.api.boardConfirmRespond).toHaveBeenCalledWith(7, false);
     expect(q(t.el, 'hmx-board-confirm-card [role=alert]')!.textContent).toContain('That request is no longer open.');
+  });
+});
+
+describe('ChatPaneComponent rule cards', () => {
+  const rule = (id: number, agentId = 'a1'): RuleSuggestionDto => ({ id, agentId, text: `Rule ${id}` });
+
+  it('chat_shows_only_this_tabs_rule_cards_after_board_confirms', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushRules([rule(2), rule(3, 'other')]);
+    t.pushConfirms([{ id: 7, agentId: 'a1', workspaceId: 'w1', ticketId: 4, ticketTitle: 'T', action: 'delete', expiresMs: 0 }]);
+    await flush(t.f);
+    const cards = qa(t.el, 'hmx-board-confirm-card, hmx-rule-card');
+    expect(cards.map((c) => c.tagName.toLowerCase())).toEqual(['hmx-board-confirm-card', 'hmx-rule-card']);
+    expect((q(t.el, 'hmx-rule-card input') as HTMLInputElement).value).toBe('Rule 2');
+    qa(q(t.el, 'hmx-rule-card')!, 'button').find((b) => b.textContent!.trim() === 'Use everywhere')!.click();
+    expect(t.api.aboutYouAnswer).toHaveBeenCalledWith(2, true, 'Rule 2');
+  });
+
+  it('an_answer_error_shows_on_the_card_and_keeps_it', async () => {
+    const t = setup({ type: 'running' }, [], { aboutYouAnswer: vi.fn().mockRejectedValue('You have 30 rules. Remove one in Settings first.') });
+    await flush(t.f);
+    t.pushRules([rule(2)]);
+    await flush(t.f);
+    qa(q(t.el, 'hmx-rule-card')!, 'button').find((b) => b.textContent!.trim() === 'Use everywhere')!.click();
+    await flush(t.f);
+    expect(q(t.el, 'hmx-rule-card [role=alert]')!.textContent).toContain('You have 30 rules.');
   });
 });
 

@@ -10,7 +10,7 @@ interface StateLike {
 }
 
 /** Events about this machine (its Claude account, its settings, its mic): a remote's are not ours. */
-const LOCAL_ONLY_EVENTS = new Set(['usage-changed', 'usage-status', 'settings-changed', 'voice:event']);
+const LOCAL_ONLY_EVENTS = new Set(['usage-changed', 'usage-status', 'settings-changed', 'voice:event', 'about-you-changed']);
 /** Confirm ids are per runtime, so a remote's are shifted into their own range. */
 const CONFIRM_RANGE = 1_000_000_000;
 

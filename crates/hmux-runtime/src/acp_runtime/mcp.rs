@@ -196,6 +196,20 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
             req.id,
         ));
     }
+    if tool == "suggest_rule" {
+        // A chat tab's own lead, never a reviewer (planners were refused above).
+        let reviewer = rt.ticket_tools().is_some_and(|t| t.is_reviewer_agent(lead));
+        let r = match (role, rt.0.core.about_you.get()) {
+            (CallerRole::Lead, Some(about)) if !reviewer => {
+                match about.suggest(lead, arg(args, "text")) {
+                    Ok(body) => text(rt, lead, body),
+                    Err(e) => Response::err(0, "rules", e),
+                }
+            }
+            _ => Response::err(0, "unsupported", "rule suggestions are not available here"),
+        };
+        return Some(with_id(r, req.id));
+    }
     if tool.starts_with("board_") {
         // A top-level chat tab that never worked a ticket, on its own project only.
         let r = match (role, rt.ticket_tools(), rt.workspace_of(lead)) {

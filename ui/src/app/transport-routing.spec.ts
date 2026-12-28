@@ -184,6 +184,15 @@ describe('RoutingTransport', () => {
     expect(box.listeners.get('usage-changed') ?? []).toEqual([]);
   });
 
+  it('a_remotes_about_you_event_is_ignored', async () => {
+    const { local, box, r } = setup();
+    const cb = vi.fn();
+    await r.on('about-you-changed', cb);
+    box.emit('about-you-changed', 'theirs');
+    local.emit('about-you-changed', 'mine');
+    expect(cb.mock.calls.flat()).toEqual(['mine']);
+  });
+
   it('dictation is this machine only: voice events from a remote are dropped, voice calls go local', async () => {
     const { local, box, r } = setup();
     const voice = vi.fn();

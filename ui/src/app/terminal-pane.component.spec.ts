@@ -54,6 +54,7 @@ const TERMINAL_THEME = TERMINAL_THEMES.dark as Record<string, string> & {
   background: string; foreground: string; yellow: string; red: string; green: string; blue: string; brightBlack: string;
 };
 import { BoardConfirmService } from './board/board-confirm.service';
+import { AboutYouDto } from './api.service';
 
 class FakeRO {
   observe() {}
@@ -160,6 +161,29 @@ describe('TerminalPaneComponent', () => {
     const cards = el.querySelectorAll('hmx-board-confirm-stack hmx-board-confirm-card');
     expect(cards.length).toBe(1);
     expect(cards[0].textContent).toContain('Claude wants to start T-4');
+    f.destroy();
+  });
+
+  it('terminal_stacks_board_confirms_then_rule_cards', async () => {
+    let onChange: (e: AboutYouDto) => void = () => {};
+    TestBed.overrideProvider(HmuxApi, {
+      useValue: {
+        ...api,
+        aboutYou: () => new Promise<AboutYouDto>(() => {}),
+        onAboutYouChanged: (cb: (e: AboutYouDto) => void) => ((onChange = cb), Promise.resolve(() => {})),
+      },
+    });
+    const f = make();
+    const el = f.nativeElement as HTMLElement;
+    const rule = (id: number, agentId: string) => ({ id, agentId, text: `Rule ${id}` });
+    onChange({ available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [rule(1, 'a1'), rule(2, 'other')] });
+    f.detectChanges();
+    expect(el.querySelectorAll('hmx-board-confirm-stack hmx-rule-card').length).toBe(1);
+    TestBed.inject(BoardConfirmService).all.set([{ id: 4, agentId: 'a1', workspaceId: 'w1', ticketId: 4, ticketTitle: 'T', action: 'start', expiresMs: 0 }]);
+    f.detectChanges();
+    const cards = Array.from(el.querySelectorAll('hmx-board-confirm-card, hmx-rule-card'));
+    expect(cards.map((c) => c.tagName.toLowerCase())).toEqual(['hmx-board-confirm-card', 'hmx-rule-card']);
+    expect(el.querySelector('.stack')!.getAttribute('aria-label')).toBe("Claude's requests");
     f.destroy();
   });
 
