@@ -260,6 +260,27 @@ fn two_clients_both_receive_events() {
 }
 
 #[test]
+fn output_leaves_without_waiting() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::Subscribe);
+    c.call(1, "get_state", json!({}));
+    let mut took: Vec<Duration> = (0..21)
+        .map(|_| {
+            // At a different point of the server's wait each time.
+            std::thread::sleep(Duration::from_millis(7));
+            let t = Instant::now();
+            f.host.emit("probe", json!({}));
+            while !matches!(c.recv(), ServerFrame::Event { event, .. } if event == "probe") {}
+            t.elapsed()
+        })
+        .collect();
+    took.sort();
+    assert!(took[10] < Duration::from_millis(5), "{took:?}");
+}
+
+#[test]
 fn a_terminal_streams_output_and_takes_input() {
     let f = fx();
     let mut c = Client::connect(f.handle.addr());

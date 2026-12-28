@@ -1758,6 +1758,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hmux-core",
  "hmux-runtime",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

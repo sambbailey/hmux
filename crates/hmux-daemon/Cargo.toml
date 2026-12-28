@@ -25,6 +25,7 @@ serde_json.workspace = true
 dirs.workspace = true
 getrandom.workspace = true
 tungstenite = "0.26"
+libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true
