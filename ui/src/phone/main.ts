@@ -2,14 +2,15 @@ import { provideBrowserGlobalErrorListeners, provideZonelessChangeDetection } fr
 import { bootstrapApplication } from '@angular/platform-browser';
 import { invoke } from '@tauri-apps/api/core';
 import { REMOTE_LINK, RemotesService } from '../app/remotes.service';
-import { applyTheme, readStoredPair, readStoredTheme, resolveTheme, systemPrefersDark, watchSystemDark } from '../app/theme';
+import { applyTheme, resolveTheme, systemPrefersDark, watchSystemDark } from '../app/theme';
 import { RoutingTransport } from '../app/transport-routing';
 import { WsTransport } from '../app/transport-ws';
 import { NoLocal } from './no-local';
 import { PhoneComponent } from './phone.component';
 import { resume } from './resume';
 
-const theme = (dark: boolean) => applyTheme(resolveTheme(readStoredTheme(), dark, readStoredPair()));
+/** The phone has no theme of its own: it follows iOS. */
+const theme = (dark: boolean) => applyTheme(resolveTheme('system', dark));
 theme(systemPrefersDark());
 watchSystemDark(theme);
 
@@ -29,6 +30,8 @@ textSize();
 function fit(): void {
   document.documentElement.style.height = `${window.visualViewport?.height ?? window.innerHeight}px`;
   window.scrollTo(0, 0);
+  const at = document.activeElement;
+  if (at?.matches('.ph-f')) at.scrollIntoView({ block: 'nearest' });
 }
 fit();
 window.visualViewport?.addEventListener('resize', fit);

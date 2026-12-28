@@ -141,6 +141,16 @@ describe('hmux on the iPhone', () => {
     expect(sent).toEqual([{ type: 'fields', content: { k_other: 'Hide it' } }]);
   });
 
+  it('goes to the box that Other or Request changes opens', async () => {
+    await open(choice);
+    await tap('Other…');
+    expect(document.activeElement).toBe(el.querySelector('.ph-f'));
+    await tap('Back');
+    await open(approval);
+    await tap('Request changes');
+    expect(document.activeElement).toBe(el.querySelector('.ph-f'));
+  });
+
   it('forgets what was typed under Other once a choice is made', async () => {
     await open(choice);
     await tap('Other…');

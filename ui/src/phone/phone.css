@@ -15,7 +15,9 @@ hmx-phone { box-sizing: border-box; padding-top: env(safe-area-inset-top); font-
 .ph-ic { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
 .ph-who { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
-.ph-who .mono { margin-left: auto; font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
+/* A name may break anywhere; where it is, only between words. */
+.ph-who span:nth-child(3) { overflow-wrap: break-word; }
+.ph-who .mono { flex: none; margin-left: auto; font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
 .ph-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--st-needs-you); }
 .ph-dot.ok { background: var(--st-done); }
 .ph-dot.off { background: var(--st-idle); }
@@ -51,7 +53,7 @@ hmx-phone { box-sizing: border-box; padding-top: env(safe-area-inset-top); font-
 .ph-f::placeholder { color: var(--text-3); }
 .ph-screen .ph-f:focus { border-color: var(--focus-border); outline: none; box-shadow: 0 0 0 3px var(--focus-ring); }
 textarea.ph-f { min-height: 92px; }
-.ph-opt + .ph-f { margin-top: 8px; }
+[role='radiogroup'] + .ph-f, [role='group'] + .ph-f { margin-top: 8px; }
 
 .ph-foot { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--hairline); }
 .ph-foot .two { display: flex; gap: 8px; }
@@ -72,4 +74,4 @@ textarea.ph-f { min-height: 92px; }
 .ph-off p { margin: 4px 0 12px; color: var(--text-2); font-size: calc(14px * var(--text-scale, 1)); }
 
 /* The shared confirm dialog, with buttons a thumb can hit. */
-hmx-phone hmx-confirm-dialog .btn { min-height: 44px; }
+hmx-phone hmx-confirm-dialog .btn.btn { min-height: 44px; }

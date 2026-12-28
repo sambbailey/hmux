@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
 import { QuestionField, QuestionOption } from '../app/api.service';
 import { QuestionForm } from '../app/question-form';
 import { Reply, titleOf } from './questions';
@@ -73,7 +73,7 @@ import { WhoComponent } from './who.component';
         } @else if (ticket(); as t) {
           @if (t.approval && !changing()) {
             <button type="button" class="ph-b p" [disabled]="busy()" (click)="send({ type: 'approve' })">Approve</button>
-            <button type="button" class="ph-b" [disabled]="busy()" (click)="changing.set(true)">Request changes</button>
+            <button type="button" class="ph-b" [disabled]="busy()" (click)="changing.set(true); toBox()">Request changes</button>
           } @else {
             <button type="button" class="ph-b p" [disabled]="busy() || !text().trim()" (click)="send({ type: changing() ? 'changes' : 'text', text: text().trim() })">{{ changing() ? 'Send' : 'Answer' }}</button>
             @if (changing()) { <button type="button" class="ph-b g" [disabled]="busy()" (click)="changing.set(false)">Back</button> }
@@ -95,6 +95,8 @@ import { WhoComponent } from './who.component';
 })
 export class QuestionScreenComponent {
   private readonly questions = inject(QuestionsService);
+  private readonly injector = inject(Injector);
+  private readonly el: HTMLElement = inject(ElementRef).nativeElement;
   /** As it was opened: it stays on screen while its machine is away. */
   readonly w = input.required<Waiting>();
   readonly done = output<void>();
@@ -159,6 +161,12 @@ export class QuestionScreenComponent {
     // One answer only: the pick gives way.
     if (f.kind === 'single') this.form.setText(f.key, '');
     this.other.update((o) => ({ ...o, [box.key]: true }));
+    this.toBox();
+  }
+
+  /** The box that just opened may be below the fold. */
+  protected toBox(): void {
+    afterNextRender(() => this.el.querySelector<HTMLElement>('textarea')?.focus(), { injector: this.injector });
   }
 
   private closeOther(box: QuestionField): void {
