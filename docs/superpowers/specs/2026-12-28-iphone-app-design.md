@@ -87,7 +87,9 @@ The token still gives full control of that hmux, whatever the app shows. A lost 
 
 ### Setup on the Mac
 
-Settings gets a small Phone section: the Apple push key, the phones that get alerts with Remove, and Send a test alert. It needs a mock and the owner's pick before it is built.
+Settings › Notifications gets an iPhone group (mock: `docs/design/iphone-alerts-mock.html`, picked 2026-12-28): Alert my iPhone, the phones that get alerts with Send test and Remove, and why the last alert failed. A phone adds itself when its owner opens the app and allows alerts.
+
+The Apple push key is not in Settings. The owner stores it once with a command, on the Mac and on each server that should alert while the Mac is asleep. It only works with the iPhone app signed by the same Apple account, so alerts are for the owner's own app. Other people's phones would need a relay that holds the key; it is never shipped inside hmux.
 
 ## Stages
 
