@@ -718,6 +718,7 @@ fn prompt_streams_reply_and_ends_done() {
     wait_for("Finished banner", || !lock(&f.banners.0).is_empty());
     let banners = lock(&f.banners.0).clone();
     assert_eq!(banners.len(), 1, "one Finished banner: {banners:?}");
+    assert!(banners[0].contains("needs_owner: None"), "{banners:?}");
     let seen = lock(&f.fake.seen);
     assert_eq!(
         seen.methods,
@@ -1571,6 +1572,9 @@ fn stale_active_view_is_refreshed_so_sdk_alert_banners() {
     *lock(&f.sink.window_active) = Some(false);
     f.rt.prompt(&f.id, "go").unwrap();
     wait_for("banner", || !lock(&f.banners.0).is_empty());
+    let banner = lock(&f.banners.0)[0].clone();
+    let asks = format!("needs_owner: Some(Agent({:?}))", f.id);
+    assert!(banner.contains(&asks), "{banner}");
     // Recorded for the notification center, but no in-app toast.
     let toasts = lock(&f.sink.toasts).clone();
     assert!(toasts.iter().all(|t| !t.toast && !t.sound), "{toasts:?}");

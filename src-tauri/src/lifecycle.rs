@@ -424,7 +424,9 @@ mod stop {
 
         fn uninstall(&self) -> Result<(), String> {
             let i = &self.installed;
-            server_agent::uninstall(i.method, &i.spec).map_err(|e| format!("{e:#}"))
+            server_agent::uninstall(i.method, &i.spec).map_err(|e| format!("{e:#}"))?;
+            server_link::disown(&i.spec.data_dir);
+            Ok(())
         }
 
         fn gone(&self) -> Result<(), String> {
@@ -617,7 +619,15 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
             );
         }
         #[cfg(target_os = "macos")]
-        RunEvent::Reopen { .. } => show_main(app),
+        RunEvent::Reopen { .. } => {
+            #[cfg(feature = "qa")]
+            if let Some(launch) = app.try_state::<crate::server_link::Launch>() {
+                if !launch.shows(std::time::Instant::now()) {
+                    return eventlog::log("asked to open again while starting hidden: ignored");
+                }
+            }
+            show_main(app)
+        }
         _ => {}
     }
 }

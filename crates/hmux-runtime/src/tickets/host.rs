@@ -20,7 +20,7 @@ use crate::acp_runtime::{AcpError, AcpRuntime, AcpTabState};
 use crate::app_state::{lock, now_ms, AppState};
 use crate::eventlog;
 use crate::hooks_runtime::{refresh_app_active, AgentToastEvent, AppSink, EventSink};
-use crate::notify::{Banner, TicketRef};
+use crate::notify::{About, Banner, TicketRef};
 use crate::stop_all::Stopped;
 
 pub trait TicketHost: Send + Sync {
@@ -469,6 +469,7 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                     body: body.clone(),
                     sound,
                     ticket: ticket.clone(),
+                    needs_owner: needs_owner(kind, agent_id, ticket.as_ref()),
                 });
                 sink.agent_toast(event(false, false));
             }
@@ -512,6 +513,14 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
     fn now_ms(&self) -> u64 {
         now_ms()
     }
+}
+
+/// Who an alert of `kind` says needs the owner.
+fn needs_owner(kind: &str, agent_id: &str, ticket: Option<&TicketRef>) -> Option<About> {
+    (kind == "needs-you").then(|| match ticket {
+        Some(t) => About::Ticket(t.clone()),
+        None => About::Agent(agent_id.into()),
+    })
 }
 
 /// The title and kind of the owner's alert when `ticket` reaches `state`, and
@@ -575,6 +584,22 @@ mod tests {
             plan_approved_ms: None,
             plan_change: None,
         }
+    }
+
+    #[test]
+    fn a_blocked_ticket_and_a_board_question_need_the_owner_a_review_does_not() {
+        let about = |state| {
+            let (_, kind, t) = ticket_alert("w1", None, &ticket(4), state).unwrap();
+            needs_owner(kind, "a1", Some(&t))
+        };
+        let t = TicketRef {
+            workspace_id: "w1".into(),
+            ticket_id: 4,
+        };
+        assert_eq!(about(TicketState::Blocked), Some(About::Ticket(t)));
+        assert_eq!(about(TicketState::Review), None);
+        let asks = needs_owner("needs-you", "a1", None);
+        assert_eq!(asks, Some(About::Agent("a1".into())));
     }
 
     #[test]

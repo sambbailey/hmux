@@ -10,13 +10,13 @@ use hmux_runtime::app_state::{lock, AppState};
 use hmux_runtime::eventlog;
 use hmux_runtime::hooks_runtime::AppSink;
 use hmux_runtime::host::Host;
-use hmux_runtime::notify::{banner_payload, Banner, Notifier, REMOTE_BANNER_EVENT};
+use hmux_runtime::notify::{banner_payload, About, Banner, Notifier, REMOTE_BANNER_EVENT};
 use hmux_runtime::tickets::engine::TicketEngine;
 use hmux_runtime::tickets::TicketState;
 use hmux_runtime::usage_poller::Poller;
 use serde_json::Value;
 
-use crate::attention::{About, Attention, Server};
+use crate::attention::{Attention, Server};
 use crate::hub::Hub;
 
 /// Which connection last told us what the user sees: only its end takes that
@@ -219,11 +219,8 @@ impl Server for DaemonHost {
     }
 
     fn send(&self, banner: &Banner, alert_id: Option<&str>) {
-        let mut payload = banner_payload(banner);
-        if let Some(id) = alert_id {
-            payload["alertId"] = id.into();
-        }
-        self.hub.publish(REMOTE_BANNER_EVENT, payload);
+        self.hub
+            .publish(REMOTE_BANNER_EVENT, banner_payload(banner, alert_id));
     }
 }
 
@@ -239,6 +236,23 @@ impl HubNotifier {
 impl Notifier for HubNotifier {
     fn request_permission(&self) {}
     fn notify(&self, b: Banner) {
-        self.0.publish(REMOTE_BANNER_EVENT, banner_payload(&b));
+        self.0
+            .publish(REMOTE_BANNER_EVENT, banner_payload(&b, None));
+    }
+}
+
+/// As [`HubNotifier`], and hmux is opened for a banner that needs the owner.
+pub struct AttentionNotifier(Arc<Attention>);
+
+impl AttentionNotifier {
+    pub fn new(attention: Arc<Attention>) -> AttentionNotifier {
+        AttentionNotifier(attention)
+    }
+}
+
+impl Notifier for AttentionNotifier {
+    fn request_permission(&self) {}
+    fn notify(&self, b: Banner) {
+        self.0.raised(b);
     }
 }

@@ -11,7 +11,7 @@ use hmux_core::paths::Paths;
 use hmux_core::status::Status;
 use hmux_core::store::{AgentKind, Store};
 use hmux_core::tmux::Tmux;
-use hmux_daemon::attention::{About, Attention, Clock, Opener, Raised, Server, GRACE};
+use hmux_daemon::attention::{Attention, Clock, Opener, Server, GRACE};
 use hmux_daemon::host::{DaemonHost, HubNotifier};
 use hmux_daemon::hub::Hub;
 use hmux_daemon::protocol::{split_pty_frame, Ask, ClientFrame, ServerFrame, PROTOCOL_VERSION};
@@ -19,7 +19,7 @@ use hmux_daemon::server::{serve, ServerHandle};
 use hmux_runtime::app_state::{AppState, CoreState};
 use hmux_runtime::hooks_runtime::{handle_msg_with, AppSink};
 use hmux_runtime::host::Host;
-use hmux_runtime::notify::{Banner, Notifier, TicketRef};
+use hmux_runtime::notify::{About, Banner, Notifier, TicketRef};
 use hmux_runtime::tickets::db::Db;
 use hmux_runtime::tickets::engine::TicketEngine;
 use hmux_runtime::tickets::host::AppTicketHost;
@@ -381,6 +381,7 @@ fn a_banner_on_the_daemon_reaches_subscribed_clients_as_an_event() {
             workspace_id: "w1".into(),
             ticket_id: 7,
         }),
+        needs_owner: None,
     });
     let end = Instant::now() + Duration::from_secs(10);
     loop {
@@ -1125,14 +1126,12 @@ impl Attended {
     }
 
     fn raise(&self, title: &str, about: About) {
-        self.attention.raised(Raised {
-            banner: Banner {
-                agent_id: String::new(),
-                title: title.into(),
-                body: "b".into(),
-                sound: false,
-                ticket: None,
-            },
+        self.attention.raised(Banner {
+            agent_id: String::new(),
+            title: title.into(),
+            body: "b".into(),
+            sound: false,
+            ticket: None,
             needs_owner: Some(about),
         });
     }

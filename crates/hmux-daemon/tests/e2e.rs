@@ -7,6 +7,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use hmux_core::hook_event::{HookEvent, HookMessage};
+use hmux_core::paths::Paths;
 use hmux_daemon::protocol::{split_pty_frame, Ask, ClientFrame, ServerFrame, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
@@ -359,6 +361,52 @@ fn agent_status(c: &mut Client, agent: &str) -> String {
         .find(|a| a["id"] == agent)
         .unwrap();
     a["status"].as_str().unwrap().to_string()
+}
+
+/// The banner `c` is sent when `agent` asks for a permission.
+fn asks(env: &Env, c: &mut Client, agent: &str) -> Value {
+    let msg = HookMessage {
+        agent_id: agent.into(),
+        event: HookEvent::PermissionRequested {
+            tool_name: "Bash".into(),
+        },
+        ts_ms: 1,
+        pane: None,
+        sub: None,
+        origin: None,
+    };
+    let socket = Paths::at(&env.data()).socket;
+    hmux_core::ipc::send(&socket, &msg, Duration::from_secs(5)).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < end, "no banner");
+        if let ServerFrame::Event { event, data } = c.recv() {
+            if event == "remote-banner" {
+                return data;
+            }
+        }
+    }
+}
+
+#[test]
+fn only_a_local_daemon_keeps_an_ask_until_it_is_shown() {
+    let env = Env::new();
+    let mut d = env.start();
+    let mut c = Client::connect(d.addr, &env.token());
+    let (_, agent) = one_shell(&env, &mut c);
+    c.send(ClientFrame::Subscribe);
+    let sent = asks(&env, &mut c, &agent);
+    assert_eq!(sent["needsOwner"], json!({ "agent": agent }));
+    assert!(sent.get("alertId").is_none(), "{sent}");
+
+    d.kill();
+    let d = start_local(&env);
+    let mut c = Client::connect(d.addr, &env.token());
+    c.send(ClientFrame::Subscribe);
+    c.call(1, "restart_agent", json!({ "agentId": agent }));
+    let sent = asks(&env, &mut c, &agent);
+    let id = sent["alertId"].as_str().expect("no alertId");
+    c.call(2, "alert_shown", json!({ "alertId": id }));
 }
 
 #[test]

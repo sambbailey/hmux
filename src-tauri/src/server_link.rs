@@ -2,7 +2,7 @@
 //! app holds one connection to it for banners and the needs-you count. The
 //! page has its own connection (see `server_connection` in commands.rs).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
-use hmux_core::paths::Paths;
+use hmux_core::paths::{Paths, SERVER_OWNED};
 use hmux_core::settings::Settings;
 use hmux_runtime::notify::{Banner, REMOTE_BANNER_EVENT};
 use serde::Deserialize;
@@ -115,6 +115,16 @@ pub fn choose_mode(env: Option<&str>, data_dir: &Path, test_run: bool) -> anyhow
 
 // ---- removing ----
 
+/// The server is uninstalled: hmux-hook opens the app again itself.
+pub fn disown(data_dir: &Path) {
+    match std::fs::remove_file(data_dir.join(SERVER_OWNED)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            eventlog::log(format!("server: remove {SERVER_OWNED}: {e}"));
+        }
+        _ => {}
+    }
+}
+
 /// `HMUX_QA_SERVER=remove`: uninstall the server and exit. Only the app itself
 /// can unregister its SMAppService agent.
 pub const REMOVE: &str = "remove";
@@ -147,6 +157,10 @@ fn remove_server(
                 }
             }
         }
+    }
+    // One that is still there still opens the app.
+    if ok {
+        disown(data_dir);
     }
     match std::fs::remove_file(&file) {
         Err(e) if e.kind() != ErrorKind::NotFound => {
@@ -242,6 +256,8 @@ fn switch(
 
 /// The daemon's `PROTOCOL_VERSION`.
 const PROTOCOL: u32 = 1;
+/// The daemon's `APP_LINK`: this connection is the app, and shows alerts.
+const APP_LINK: &str = "hmux-app-link";
 /// Events after which the needs-you count may differ.
 const REFETCH_ON: [&str; 4] = [
     "agent-status",
@@ -276,6 +292,7 @@ pub enum LinkEvent {
         version: String,
     },
     Down,
+    /// Return once it is shown: then the server is told so.
     Banner(Banner),
     /// What `get_state` says, for the badge and the menu.
     Counts {
@@ -323,6 +340,7 @@ fn banner(data: &Value) -> Option<Banner> {
         body: text("body")?,
         sound: data["sound"].as_bool().unwrap_or(false),
         ticket: serde_json::from_value(data["ticket"].clone()).unwrap_or(None),
+        needs_owner: serde_json::from_value(data["needsOwner"].clone()).unwrap_or(None),
     })
 }
 
@@ -362,6 +380,8 @@ struct Shared {
     /// How many calls were ever made. Not per connection: a caller that times
     /// out late must not remove a newer connection's call.
     calls_made: AtomicU64,
+    /// The alerts this run of the app has shown.
+    alerts: Mutex<HashSet<String>>,
 }
 
 /// Why there is no connection to give the page.
@@ -623,7 +643,7 @@ fn session(
                         *lock(&shared.refused) = None;
                         send(
                             &mut ws,
-                            json!({ "type": "hello", "protocol": PROTOCOL, "token": token, "client": "hmux-app" }),
+                            json!({ "type": "hello", "protocol": PROTOCOL, "token": token, "client": APP_LINK }),
                         )?;
                         continue;
                     }
@@ -694,9 +714,25 @@ fn session(
             (Some("event"), true) => {
                 let event = frame["event"].as_str().unwrap_or("");
                 if event == REMOTE_BANNER_EVENT {
-                    if let Some(b) = banner(&frame["data"]) {
+                    let Some(b) = banner(&frame["data"]) else {
+                        continue;
+                    };
+                    let Some(alert) = frame["data"]["alertId"].as_str() else {
                         on(LinkEvent::Banner(b));
+                        continue;
+                    };
+                    // Sent again when the server did not hear that it was shown.
+                    if !lock(&shared.alerts).contains(alert) {
+                        on(LinkEvent::Banner(b));
+                        lock(&shared.alerts).insert(alert.to_string());
                     }
+                    // Nobody waits for the answer.
+                    let id = CALL_IDS + shared.calls_made.fetch_add(1, SeqCst);
+                    let args = json!({ "alertId": alert });
+                    send(
+                        &mut ws,
+                        json!({ "type": "call", "id": id, "method": "alert_shown", "args": args }),
+                    )?;
                 } else if event == "agent-toast" {
                     if frame["data"]["sound"] == true {
                         on(LinkEvent::Sound);
@@ -827,6 +863,43 @@ impl Opening {
 
     pub fn end_stop(&mut self) {
         self.stopping = false;
+    }
+}
+
+// ---- started by the server ----
+
+/// How long after its launch the app may still be asked to open again.
+const OPENED_FOR: Duration = Duration::from_secs(15);
+
+/// The server opens the app hidden, and asks again every 2 s until the link
+/// is up. macOS passes that on as a click on the Dock icon, which would show
+/// the window.
+pub struct Launch {
+    background: bool,
+    at: Instant,
+    linked: AtomicBool,
+}
+
+impl Launch {
+    /// `background`: started with `--background`.
+    pub fn new(background: bool, at: Instant) -> Launch {
+        Launch {
+            background,
+            at,
+            linked: AtomicBool::new(false),
+        }
+    }
+
+    /// The link is up: the server asks no more.
+    pub fn linked(&self) {
+        self.linked.store(true, SeqCst);
+    }
+
+    /// Whether to show the window when asked to open again at `now`.
+    pub fn shows(&self, now: Instant) -> bool {
+        !self.background
+            || self.linked.load(SeqCst)
+            || now.saturating_duration_since(self.at) >= OPENED_FOR
     }
 }
 
@@ -961,7 +1034,7 @@ mod tests {
     use std::thread::JoinHandle;
 
     use hmux_daemon::protocol::{Ask, ClientFrame, Outcome, ServerFrame, Session};
-    use hmux_runtime::notify::{banner_payload, TicketRef};
+    use hmux_runtime::notify::{banner_payload, About, TicketRef};
 
     use super::*;
 
@@ -983,6 +1056,8 @@ mod tests {
 
     #[derive(Default)]
     struct Ctl {
+        /// What the last `hello` said it is.
+        client: Mutex<String>,
         /// The version answered to `control`; None for this app's.
         version: Mutex<Option<String>>,
         /// What an exit turns the version into, as a restart would.
@@ -1121,7 +1196,11 @@ mod tests {
                 }
                 Err(_) => break,
             };
-            let outcome = session.on_frame(serde_json::from_str(&text).unwrap());
+            let frame = serde_json::from_str(&text).unwrap();
+            if let ClientFrame::Hello { client, .. } = &frame {
+                *c.client.lock().unwrap() = client.clone();
+            }
+            let outcome = session.on_frame(frame);
             if let Outcome::Proceed(f) = &outcome {
                 c.received.lock().unwrap().push(f.clone());
             }
@@ -1587,9 +1666,93 @@ mod tests {
                 body: "Fix".into(),
                 sound,
                 ticket,
+                needs_owner: Some(About::Everyone),
             };
-            s.event(REMOTE_BANNER_EVENT, banner_payload(&b));
+            s.event(REMOTE_BANNER_EVENT, banner_payload(&b, None));
             assert_eq!(next(&rx), LinkEvent::Banner(b));
+        }
+    }
+
+    /// The ids the server was told were shown.
+    fn confirmed(s: &Server) -> Vec<String> {
+        let calls = s.asked_of_us.lock().unwrap();
+        calls
+            .iter()
+            .filter(|(_, method, _)| method == "alert_shown")
+            .map(|(_, _, args)| args["alertId"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn an_alert_is_confirmed_each_time_and_shown_once() {
+        let s = Server::start(0, "tok");
+        let (_dir, file) = token_file("tok");
+        // What the server had been told while the banner was being shown.
+        let (seen, shown) = channel();
+        let ctl = s.ctl.clone();
+        let _link = Link::start_with(TIMES, s.port, file, BUILD.into(), move |e| {
+            if let LinkEvent::Banner(b) = e {
+                std::thread::sleep(Duration::from_millis(50));
+                let calls = ctl.asked_of_us.lock().unwrap().len();
+                let _ = seen.send((b.title, calls));
+            }
+        });
+        let alert = |title: &str, id| {
+            let b = Banner {
+                agent_id: "a1".into(),
+                title: title.into(),
+                body: "b".into(),
+                sound: false,
+                ticket: None,
+                needs_owner: Some(About::Agent("a1".into())),
+            };
+            s.event(REMOTE_BANNER_EVENT, banner_payload(&b, id));
+        };
+        let within = Duration::from_secs(5);
+        alert("one", Some("1-1"));
+        assert_eq!(shown.recv_timeout(within).unwrap(), ("one".into(), 0));
+        // Sent again, as after a lost link.
+        alert("one", Some("1-1"));
+        alert("news", None);
+        assert_eq!(shown.recv_timeout(within).unwrap().0, "news");
+        alert("two", Some("1-2"));
+        assert_eq!(shown.recv_timeout(within).unwrap().0, "two");
+        let end = Instant::now() + within;
+        while confirmed(&s).len() < 3 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(confirmed(&s), ["1-1", "1-1", "1-2"]);
+        assert_eq!(*s.client.lock().unwrap(), hmux_daemon::attention::APP_LINK);
+    }
+
+    #[test]
+    fn asked_to_open_again_the_window_stays_hidden_only_while_it_starts_hidden() {
+        let at = Instant::now();
+        let after = |secs| at + Duration::from_secs(secs);
+        let hidden = Launch::new(true, at);
+        assert!(!hidden.shows(after(0)));
+        assert!(!hidden.shows(after(14)));
+        assert!(hidden.shows(after(15)));
+        hidden.linked();
+        assert!(hidden.shows(after(2)));
+        assert!(Launch::new(false, at).shows(after(0)));
+    }
+
+    #[test]
+    fn a_removed_server_owns_nothing_and_one_that_stays_does() {
+        for removed in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let owned = dir.path().join(SERVER_OWNED);
+            std::fs::write(&owned, "").unwrap();
+            let uninstall = |_| {
+                ensure!(removed, "not permitted");
+                Ok(())
+            };
+            assert_eq!(
+                remove_server(dir.path(), true, uninstall, || false),
+                removed
+            );
+            assert_eq!(owned.exists(), !removed);
         }
     }
 

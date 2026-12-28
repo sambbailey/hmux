@@ -1,5 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
+use hmux_runtime::notify::TicketRef;
+
 use super::*;
 
 struct FakeClock {
@@ -99,19 +101,17 @@ impl Fx {
     }
 }
 
-fn raised(title: &str, needs_owner: Option<About>) -> Raised {
+fn raised(title: &str, needs_owner: Option<About>) -> Banner {
     let ticket = match &needs_owner {
         Some(About::Ticket(t)) => Some(t.clone()),
         _ => None,
     };
-    Raised {
-        banner: Banner {
-            agent_id: "a1".into(),
-            title: title.into(),
-            body: "b".into(),
-            sound: true,
-            ticket,
-        },
+    Banner {
+        agent_id: "a1".into(),
+        title: title.into(),
+        body: "b".into(),
+        sound: true,
+        ticket,
         needs_owner,
     }
 }

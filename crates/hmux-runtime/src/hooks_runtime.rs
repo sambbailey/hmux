@@ -19,7 +19,7 @@ use crate::app_state::{lock, now_ms, status_name, CoreState};
 use crate::dto::UsageDto;
 use crate::eventlog;
 use crate::host::Host;
-use crate::notify::{banner_for, Banner};
+use crate::notify::{banner_for, About, Banner};
 
 /// Where status changes are published (Tauri events in the app, a recorder
 /// in tests).
@@ -613,6 +613,8 @@ pub fn handle_msg_with(
                         body: body.clone(),
                         sound,
                         ticket: None,
+                        needs_owner: matches!(alert, Alert::NeedsYou { .. })
+                            .then(|| About::Agent(msg.agent_id.clone())),
                     });
                     sink.agent_toast(event(false, false));
                 }
@@ -698,6 +700,7 @@ fn alert_red_usage(state: &CoreState, usage: &Usage, sink: &mut impl EventSink) 
                 body: body.clone(),
                 sound,
                 ticket: None,
+                needs_owner: None,
             });
         }
         sink.agent_toast(AgentToastEvent {
@@ -1298,6 +1301,7 @@ mod tests {
         assert_eq!(b[0].agent_id, f.agent);
         assert_eq!(b[0].title, "Scran · agent 2");
         assert_eq!(b[0].body, "Needs permission: Bash");
+        assert_eq!(b[0].needs_owner, Some(About::Agent(f.agent.clone())));
         assert_eq!(sink.0, vec![(f.agent.clone(), Status::NeedsYou)]);
         // persisted
         let reloaded = Store::load(&f.state.paths.store).unwrap();
@@ -2394,6 +2398,7 @@ mod tests {
         assert_eq!(f.banners.lock().unwrap().len(), 1);
         assert_eq!(f.banners.lock().unwrap()[0].title, "Claude usage 92%");
         assert_eq!(f.banners.lock().unwrap()[0].agent_id, "");
+        assert_eq!(f.banners.lock().unwrap()[0].needs_owner, None);
         assert_eq!(sink.1.len(), 1);
         assert!(!sink.1[0].toast && sink.1[0].agent_id.is_none());
 

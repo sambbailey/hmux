@@ -16,11 +16,12 @@ use hmux_core::store::Store;
 use hmux_core::tmux::Tmux;
 use hmux_runtime::acp_runtime::{self, app::AppAcpSink};
 use hmux_runtime::app_state::{set_own_exe, sidecar_path, AppState, CoreState};
+use hmux_runtime::notify::Notifier;
 use hmux_runtime::{boot, eventlog, hooks_runtime, hooks_setup, keep_awake, usage_poller, FLAVOR};
 use hmux_runtime::{subagents_runtime, teams_runtime};
 
 use crate::attention::{Attention, Opener, SystemClock};
-use crate::host::{DaemonHost, HubNotifier};
+use crate::host::{AttentionNotifier, DaemonHost, HubNotifier};
 use crate::hub::Hub;
 use crate::server::{serve, ServerHandle};
 use crate::token::{load_or_create_token, token_path};
@@ -207,8 +208,20 @@ pub fn start(o: &Options) -> Result<Running> {
         let _ = hooks_setup::install_for(FLAVOR, false);
     }
 
+    let attention = o.local.then(|| {
+        let opener: Box<dyn Opener> = if opens_app {
+            Box::new(OpenApp)
+        } else {
+            Box::new(NoApp)
+        };
+        Arc::new(Attention::new(opener, Arc::new(SystemClock)))
+    });
+    let notifier: Box<dyn Notifier> = match &attention {
+        Some(a) => Box::new(AttentionNotifier::new(a.clone())),
+        None => Box::new(HubNotifier::new(hub.clone())),
+    };
     let core = Arc::new(
-        CoreState::new(store, paths, Box::new(HubNotifier::new(hub.clone())))
+        CoreState::new(store, paths, notifier)
             .with_settings(settings)
             .with_local_server(o.local),
     );
@@ -257,18 +270,12 @@ pub fn start(o: &Options) -> Result<Running> {
         keep_awake::hold::start(host.clone());
     }
 
-    let host = if o.local {
-        let opener: Box<dyn Opener> = if opens_app {
-            Box::new(OpenApp)
-        } else {
-            Box::new(NoApp)
-        };
-        let attention = Arc::new(Attention::new(opener, Arc::new(SystemClock)));
-        let host = host.with_attention(attention.clone());
-        attention.start()?;
-        host
-    } else {
-        host
+    let host = match attention {
+        Some(a) => {
+            a.start()?;
+            host.with_attention(a)
+        }
+        None => host,
     };
 
     let addr: SocketAddr = ([127, 0, 0, 1], o.port).into();

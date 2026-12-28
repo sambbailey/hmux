@@ -21,7 +21,7 @@ use crate::app_state::{default_shell, lock, now_ms, CoreState};
 use crate::eventlog;
 use crate::hooks_runtime::AppSink;
 use crate::host::Host;
-use crate::notify::Banner;
+use crate::notify::{About, Banner};
 
 /// What a revived agent that was mid-turn is told.
 pub const CUT_OFF: &str = "hmux restarted your terminal and your last turn was cut off. \
@@ -812,6 +812,8 @@ fn alert_paused<H: Host>(host: &H) {
     banner(host, None, "Agents stopped", body, true);
 }
 
+/// `loud`: the owner is needed. Such news is about all agents, whatever `agent`
+/// a click opens.
 fn banner<H: Host>(host: &H, agent: Option<&String>, title: &str, body: &str, loud: bool) {
     let core = &host.state().core;
     let s = core.settings();
@@ -826,6 +828,7 @@ fn banner<H: Host>(host: &H, agent: Option<&String>, title: &str, body: &str, lo
         body: body.into(),
         sound: loud && s.sound,
         ticket: None,
+        needs_owner: loud.then_some(About::Everyone),
     });
 }
 

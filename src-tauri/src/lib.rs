@@ -135,7 +135,11 @@ fn reopen_detached(app: &AppHandle) {
 /// of the server's data is opened.
 #[cfg(all(target_os = "macos", feature = "qa"))]
 fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result<()> {
-    use server_link::{Client, Link, LinkEvent};
+    use server_link::{Client, Launch, Link, LinkEvent};
+
+    let args: Vec<String> = std::env::args().collect();
+    let hidden = lifecycle::is_background(&args);
+    app.manage(Launch::new(hidden, std::time::Instant::now()));
 
     let paths = Paths::from_env_for(FLAVOR)?;
     // launchd starts the server in another folder.
@@ -179,6 +183,7 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
         move |event| match event {
             LinkEvent::Up { version } => {
                 eventlog::log(format!("server up, version {version}"));
+                handle.state::<Launch>().linked();
                 reopen_detached(&handle);
             }
             LinkEvent::Down => {

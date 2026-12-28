@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hmux_runtime::notify::{Banner, TicketRef};
+use hmux_runtime::notify::{About, Banner};
 
 /// What the app calls itself in the `hello` of its own link. Its window's
 /// connection says something else: that alone shows no alerts.
@@ -33,23 +33,6 @@ impl Clock for SystemClock {
 /// Starts the app, hidden.
 pub trait Opener: Send + Sync {
     fn open(&self);
-}
-
-/// Who an alert says needs the owner.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum About {
-    Agent(String),
-    Ticket(TicketRef),
-    /// All agents at once ("Agents stopped"): never out of date.
-    Everyone,
-}
-
-/// A banner on its way to the owner.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Raised {
-    pub banner: Banner,
-    /// Set when the owner is needed: then hmux is opened for it.
-    pub needs_owner: Option<About>,
 }
 
 /// What [`Attention`] asks of the server around it.
@@ -143,17 +126,17 @@ impl Attention {
     }
 
     /// Send a banner, and keep one that needs the owner until it is shown.
-    pub fn raised(&self, r: Raised) {
+    pub fn raised(&self, b: Banner) {
         let server = self.server.get();
         let mut id = None;
-        if let Some(about) = r.needs_owner {
+        if let Some(about) = b.needs_owner.clone() {
             if !server.is_some_and(|s| s.quiet()) {
                 let mut i = self.inner();
                 let new = format!("{}-{}", self.run, i.next);
                 i.next += 1;
                 i.kept.push(Kept {
                     id: new.clone(),
-                    banner: r.banner.clone(),
+                    banner: b.clone(),
                     about,
                 });
                 i.tries = 0;
@@ -162,7 +145,7 @@ impl Attention {
         }
         // Before it is attached nobody can be connected.
         if let Some(s) = server {
-            s.send(&r.banner, id.as_deref());
+            s.send(&b, id.as_deref());
         }
     }
 

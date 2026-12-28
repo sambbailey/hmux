@@ -46,6 +46,7 @@ pub fn show_banner(
         body,
         sound,
         ticket,
+        needs_owner: None,
     };
     deliver_banner(&app, banner);
 }
@@ -1555,6 +1556,7 @@ mod tests {
             body: "b".into(),
             sound: false,
             ticket: None,
+            needs_owner: None,
         };
         deliver_banner(app.handle(), banner.clone());
         assert_eq!(*shown.lock().unwrap(), [banner]);
