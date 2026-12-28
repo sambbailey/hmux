@@ -235,7 +235,7 @@ Log who took and lost the hold, by agent ID and device ID, nothing else.
 | `outside_the_picture_is_an_error` | (460, 10) and (-1, 10): the text names 460 by 1000; no steps |
 | `a_swipe_is_paced` | 1 down, 16 moves, 1 up; the last move is at the end point |
 | `every_action_returns_the_screen_after_it` | each of the four: an image in the reply |
-| `which_device_without_a_name` | the one held, else the one in the caller's split, else the only one open; with two open and neither: an error naming both |
+| `which_device_without_a_name` | the one this agent used last, also after a take-over or a quiet minute, else the one in the caller's split, else the only one open; with two open and neither: an error naming both |
 | `it_must_be_open_and_allowed` | not open: the text says to call `sim_open`; open but not on the list: refused as `sim_open` does |
 | `off_starting_and_dead_touch_say_what_to_do` | the three texts below; no steps |
 | `typed_text_is_nowhere_but_on_the_device` | typing `hunter2`, once ok and once refused: it is in no event log line, event or error |
