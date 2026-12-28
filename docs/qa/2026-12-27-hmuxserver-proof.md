@@ -189,7 +189,6 @@ These are planned for stage 2. They are not failures.
   `hmux` on their path.
 - No start error screen. A server that can never be reached is retried every
   2 s; after the first load nothing on screen says so.
-- A terminal the server refuses to reopen is asked for again on every reconnect.
 - `HMUX_QA_SERVER=off` leaves the server installed. Use `remove`.
 
 ## Results

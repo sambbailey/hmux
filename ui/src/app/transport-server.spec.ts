@@ -299,6 +299,65 @@ describe('LocalTransport', () => {
     await pty;
   });
 
+  it('recovers_by_itself_after_a_failed_ask', async () => {
+    const m = make();
+    m.asks[0].reject('no server');
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(m.asks.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(m.asks.length).toBe(2);
+    m.asks[1].reject('still the old server'); // no error is final
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(m.asks.length).toBe(3);
+    m.asks[2].resolve({ port: 47602, token: 'one' });
+    await tick();
+    m.sockets[0].welcome();
+    await tick();
+    expect(m.resyncs()).toBe(1);
+    expect(m.states.at(-1)).toBe('connected');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(m.asks.length).toBe(3);
+    expect(m.resyncs()).toBe(1);
+  });
+
+  it('runs one ask loop however many callers come', async () => {
+    const m = make();
+    m.asks[0].reject('no server');
+    await tick();
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(2000);
+      // Callers during an ask wait for it; between asks they get the reason.
+      const during = expect(m.t.call('get_state')).rejects.toBe('no server');
+      m.asks.at(-1)!.reject('no server');
+      await during;
+      void m.t.on('agent-status', () => {});
+      await expect(m.t.call('get_state')).rejects.toBe('no server');
+    }
+    expect(m.asks.length).toBe(4);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it('keeps asking for a new address when that fails', async () => {
+    const m = make();
+    m.asks[0].resolve({ port: 47602, token: 'one' });
+    await tick();
+    m.sockets[0].welcome();
+    await vi.advanceTimersByTimeAsync(3000);
+    m.sockets[0].drop();
+    await vi.advanceTimersByTimeAsync(100);
+    m.sockets[1].refuse();
+    await tick();
+    m.asks[1].reject('no server');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(m.asks.length).toBe(3);
+    m.asks[2].resolve({ port: 47602, token: 'two' });
+    await tick();
+    m.sockets[2].welcome();
+    await tick();
+    expect(m.resyncs()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('never falls back to the app once in client mode', async () => {
     const m = make();
     m.asks[0].resolve({ port: 47602, token: 'one' });

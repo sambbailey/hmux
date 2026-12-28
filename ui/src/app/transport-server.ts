@@ -97,7 +97,8 @@ interface Sub {
 
 /**
  * This machine's runtime, wherever it is: asks once, holds everything until the
- * answer, then uses the app (null) or the server. In client mode a refused
+ * answer, then uses the app (null) or the server. A failed ask is repeated
+ * until one is answered. In client mode a refused
  * link (the server restarted with a new token) is asked for again, and the app's
  * own runtime is never used.
  */
@@ -115,6 +116,8 @@ export class LocalTransport implements Transport {
   private server: ServerTransport | null = null;
   /** Why the last ask failed; null while asking or connected. */
   private down: string | null = null;
+  /** The next ask, when one is due. There is never more than one. */
+  private next: ReturnType<typeof setTimeout> | null = null;
   private askedAt = 0;
   /** Whether the link was ever up: from then on it resyncs by itself. */
   private up = false;
@@ -159,10 +162,7 @@ export class LocalTransport implements Transport {
 
   private send<T>(go: (t: Transport) => Promise<T>): Promise<T> {
     if (this.target) return go(this.target);
-    if (this.down !== null) {
-      if (Date.now() - this.askedAt < ASK_EVERY_MS) return Promise.reject(this.down);
-      this.connect();
-    }
+    if (this.down !== null) return Promise.reject(this.down);
     return new Promise<T>((resolve, reject) => {
       this.waiting.push({ run: (t) => void go(t).then(resolve, reject), fail: reject });
     });
@@ -228,7 +228,14 @@ export class LocalTransport implements Transport {
     this.target = null;
     this.stale = true;
     this.state.next('reconnecting');
-    setTimeout(() => this.connect(), Math.max(0, this.askedAt + ASK_EVERY_MS - Date.now()));
+    this.askIn(Math.max(0, this.askedAt + ASK_EVERY_MS - Date.now()));
+  }
+
+  private askIn(ms: number): void {
+    this.next ??= setTimeout(() => {
+      this.next = null;
+      this.connect();
+    }, ms);
   }
 
   private fail(reason: string): void {
@@ -238,6 +245,7 @@ export class LocalTransport implements Transport {
     this.state.next('offline');
     this.link?.failOpens(reason);
     this.flush((w) => w.fail(reason));
+    this.askIn(ASK_EVERY_MS);
   }
 
   private flush(f: (w: Waiting) => void): void {

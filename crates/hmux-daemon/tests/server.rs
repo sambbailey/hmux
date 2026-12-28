@@ -305,6 +305,30 @@ fn a_terminal_streams_output_and_takes_input() {
 }
 
 #[test]
+fn a_refused_terminal_is_named_by_its_stream() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::PtyOpen {
+        id: 9,
+        agent_id: "nope".into(),
+        cols: 80,
+        rows: 24,
+        native: false,
+    });
+    c.send(ClientFrame::PtyInput {
+        id: 4,
+        data: "x".into(),
+        binary: false,
+    });
+    for want in [9, 4] {
+        let v = serde_json::to_value(c.recv()).unwrap();
+        assert_eq!(v["code"], "pty_failed", "{v}");
+        assert_eq!(v["stream"], want, "{v}");
+    }
+}
+
+#[test]
 fn claude_tab_events_reach_a_subscribed_client() {
     use hmux_runtime::acp_runtime::{app::AppAcpSink, AcpSink};
     let f = fx();

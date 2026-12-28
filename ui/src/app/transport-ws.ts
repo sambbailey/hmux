@@ -40,6 +40,8 @@ interface Pty {
   opened?: (gen: number, native: boolean) => void;
   /** Set while the first open is unanswered. */
   failed?: (message: string) => void;
+  /** A `pty_open` is unanswered. */
+  asked?: boolean;
 }
 
 /** A refused handshake: retrying cannot help, so the link stays offline. */
@@ -232,6 +234,7 @@ export class WsTransport implements Transport {
   }
 
   private sendPtyOpen(id: number, p: Pty): void {
+    p.asked = true;
     this.sendRaw({ type: 'pty_open', id, agent_id: p.agentId, cols: p.cols, rows: p.rows, native: p.native });
   }
 
@@ -278,11 +281,17 @@ export class WsTransport implements Transport {
             this.state.next('offline');
           } else if (code === 'pty_failed') {
             // The attach could not start: that terminal fails, the link is fine.
-            for (const [id, p] of this.ptys) {
-              if (p.failed) {
-                p.failed(message);
-                this.ptys.delete(id);
-              }
+            const stream = f['stream'] as number | undefined;
+            if (stream == null) {
+              // An older daemon does not say which one.
+              this.failOpens(message);
+              break;
+            }
+            // Refused: not asked for again. An open one whose input failed stays.
+            const p = this.ptys.get(stream);
+            if (p?.asked) {
+              p.failed?.(message);
+              this.ptys.delete(stream);
             }
           }
           // too_slow, invalid_frame, ...: the server closes if it must, and the
@@ -297,9 +306,13 @@ export class WsTransport implements Transport {
       case 'event':
         for (const cb of this.listeners.get(f['event'] as string) ?? []) cb(f['data']);
         break;
-      case 'pty_opened':
-        this.ptys.get(f['id'] as number)?.opened?.(f['generation'] as number, f['native'] === true);
+      case 'pty_opened': {
+        const p = this.ptys.get(f['id'] as number);
+        if (!p) break;
+        p.asked = false;
+        p.opened?.(f['generation'] as number, f['native'] === true);
         break;
+      }
       case 'pty_closed':
         this.ptys.delete(f['id'] as number);
         break;

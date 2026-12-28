@@ -71,6 +71,7 @@ fn guarded(
             id: Some(id),
             code: e.code,
             message: e.message,
+            stream: None,
         },
         Err(p) => {
             let what = p
@@ -82,6 +83,7 @@ fn guarded(
                 id: Some(id),
                 code: "panicked".into(),
                 message: format!("the command panicked: {what}"),
+                stream: None,
             }
         }
     }
@@ -287,6 +289,7 @@ fn run(
                     id: None,
                     code: "too_slow".into(),
                     message: "client is not reading fast enough".into(),
+                    stream: None,
                 },
             );
             let _ = ws.close(None);
@@ -307,6 +310,7 @@ fn run(
                                 id: None,
                                 code: "invalid_frame".into(),
                                 message: e.to_string(),
+                                stream: None,
                             },
                         )?;
                         continue;
@@ -361,11 +365,13 @@ fn run(
     }
 }
 
-fn fail(out: &ClientOut, id: Option<u64>, code: &str, message: String) {
+/// A terminal's error; the link and the other terminals are fine.
+fn pty_failed(out: &ClientOut, stream: u32, message: String) {
     out.push(Out::Frame(ServerFrame::Error {
-        id,
-        code: code.into(),
+        id: None,
+        code: "pty_failed".into(),
         message,
+        stream: Some(stream),
     }));
 }
 
@@ -478,7 +484,7 @@ fn act(
                         native: at.native,
                     }));
                 }
-                Err(m) => fail(out, None, "pty_failed", m),
+                Err(m) => pty_failed(out, id, m),
             }
         }
         ClientFrame::PtyInput { id, data, binary } => match ptys.get(&id) {
@@ -491,10 +497,10 @@ fn act(
                         binary,
                     },
                 ) {
-                    fail(out, None, "pty_failed", m);
+                    pty_failed(out, id, m);
                 }
             }
-            None => fail(out, None, "pty_failed", format!("stream {id} is not open")),
+            None => pty_failed(out, id, format!("stream {id} is not open")),
         },
         ClientFrame::PtyResize { id, cols, rows } => {
             if let Some((agent_id, _)) = ptys.get(&id) {
@@ -524,7 +530,10 @@ mod tests {
     #[test]
     fn a_panicking_command_answers_with_an_error_instead_of_hanging_the_caller() {
         let f = guarded(7, || panic!("boom"));
-        let ServerFrame::Error { id, code, message } = f else {
+        let ServerFrame::Error {
+            id, code, message, ..
+        } = f
+        else {
             panic!("expected an error frame")
         };
         assert_eq!((id, code.as_str()), (Some(7), "panicked"));

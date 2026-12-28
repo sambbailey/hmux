@@ -90,6 +90,9 @@ pub enum ServerFrame {
         id: Option<u64>,
         code: String,
         message: String,
+        /// The terminal a `pty_failed` is about; an older daemon does not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream: Option<u32>,
     },
     Event {
         event: String,
@@ -193,6 +196,7 @@ fn error(code: &str, message: String) -> ServerFrame {
         id: None,
         code: code.into(),
         message,
+        stream: None,
     }
 }
 
