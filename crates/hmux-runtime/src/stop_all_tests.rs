@@ -18,7 +18,7 @@ use crate::acp_runtime::{app::AppAcpSink, AcpRuntime, Launcher, Spawned};
 use crate::app_state::{now_ms, AppState};
 use crate::notify::{Banner, Notifier};
 use crate::tickets::engine::TicketEngine;
-use crate::tickets::machine::{block_kind, Input, BLOCK_STOPPED};
+use crate::tickets::machine::{block_kind, Input, BLOCK_PERMISSION, BLOCK_STOPPED};
 use crate::tickets::trigger::{Schedule, TriggerInput};
 use crate::tickets::{
     config, CreatedBy, NewTicket, PlanChange, PlanStep, StepStatus, Ticket, TicketKind, TicketState,
@@ -157,6 +157,15 @@ fn launcher(w: &Arc<World>) -> Launcher {
                     "session/prompt" => {
                         let text = m["params"]["prompt"][0]["text"].as_str().unwrap();
                         lock(&prompts).push((agent.clone(), text.into()));
+                        if text.contains("needs a permission") {
+                            let ask = json!({"jsonrpc": "2.0", "id": 900,
+                                "method": "session/request_permission",
+                                "params": {"sessionId": "sess-1",
+                                    "toolCall": {"toolCallId": "t1", "title": "Write a.txt"},
+                                    "options": [{"optionId": "allow-once", "name": "Yes",
+                                        "kind": "allow_once"}]}});
+                            writeln!(out, "{ask}").unwrap();
+                        }
                         if text.contains("T-") || text.contains("wait") {
                             continue;
                         }
@@ -816,9 +825,15 @@ fn send_now_on_a_held_chat_sends_the_message() {
 
 #[test]
 fn a_stop_alerts_about_nothing() {
-    let w = world(json!({"max_concurrent": 4}));
+    let w = world(json!({"max_concurrent": 5, "blocked_after_secs": 1}));
     let h = start(&w);
     let (working, checked, reviewed) = (h.add("one"), h.add("two"), h.add("three"));
+    // Blocked on a card that closes as its agent ends.
+    let permission = h.add("needs a permission");
+    wait_for("the block", || {
+        let reason = h.ticket(permission).blocked_reason;
+        reason.is_some_and(|r| block_kind(&r) == BLOCK_PERMISSION)
+    });
     for id in [working, checked, reviewed] {
         h.at_work(id);
     }
@@ -834,7 +849,7 @@ fn a_stop_alerts_about_nothing() {
         .with_db(|db| db.set_review_agent(h.ws(), reviewed, Some(&reviewer)));
     set.unwrap();
     // One whose agent is not there yet when everything stops.
-    let slow = json!({"max_concurrent": 4, "setup_command": "sleep 1"});
+    let slow = json!({"max_concurrent": 5, "setup_command": "sleep 1"});
     let saved = h
         .eng()
         .with_db(|db| config::save_override(db, Some(h.ws()), &slow));
@@ -845,7 +860,7 @@ fn a_stop_alerts_about_nothing() {
     h.call("stop_all").unwrap();
     settle();
     h.eng().idle();
-    for id in [working, checked, starting] {
+    for id in [working, checked, permission, starting] {
         h.stopped_by_owner(id);
     }
     assert_eq!(h.ticket(reviewed).state, TicketState::Review);
@@ -878,6 +893,27 @@ fn a_ticket_made_after_the_stop_starts_while_the_old_ones_wait() {
     settle();
     assert_eq!(h.ticket(old).state, TicketState::Backlog);
     assert!(h.state.holds_project(h.ws()).is_some());
+}
+
+#[test]
+fn an_unreadable_mark_holds_what_was_queued() {
+    let w = world(json!({"max_concurrent": 1}));
+    let h = start(&w);
+    let first = h.add("one");
+    h.at_work(first);
+    let queued = h.add("two");
+    h.call("stop_all").unwrap();
+    let file = h.mark_file();
+    h.killed();
+    std::fs::write(file, "{").unwrap();
+
+    let h = start(&w);
+    assert!(h.state.quiet());
+    h.call("reopened").unwrap();
+    settle();
+    assert_eq!(h.ticket(queued).state, TicketState::Backlog);
+    let new = h.add("three");
+    h.at_work(new);
 }
 
 #[test]

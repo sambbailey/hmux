@@ -62,19 +62,23 @@ fn everything(store: &Store) -> (BTreeSet<String>, BTreeSet<String>) {
 }
 
 /// The mark in `<data dir>/stopped.json`. One that can't be read still says
-/// that hmux was stopped.
+/// that hmux was stopped; what is queued by now counts as from before that.
 pub(crate) fn load(data_dir: &std::path::Path) -> Option<Mark> {
+    let unreadable = || Mark {
+        at_ms: now_ms(),
+        ..Mark::default()
+    };
     let bytes = match std::fs::read(data_dir.join("stopped.json")) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
             eventlog::log(format!("stopped.json not read: {e}"));
-            return Some(Mark::default());
+            return Some(unreadable());
         }
     };
     Some(serde_json::from_slice(&bytes).unwrap_or_else(|e| {
         eventlog::log(format!("stopped.json not understood: {e}"));
-        Mark::default()
+        unreadable()
     }))
 }
 
