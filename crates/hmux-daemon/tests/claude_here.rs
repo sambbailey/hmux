@@ -7,8 +7,10 @@
 //!
 //! "The remote" and "this Mac" are two folders of one temporary directory,
 //! joined by a private sshd on 127.0.0.1 with throwaway keys. Nothing of the
-//! user's ssh is read or written. The adapter is this test binary, scripted
-//! (see [`child_adapter`]). Skipped where sshd or ssh is missing.
+//! user's ssh is read or written, and what runs on "the remote" has a HOME of the
+//! test's. The adapter is this test binary, scripted
+//! (see [`child_adapter`]). Skipped where sshd or ssh is missing, unless
+//! `HMUX_REQUIRE_SSHD` is set.
 //!
 //! By hand, with the real adapter and this Mac's Claude login (model haiku):
 //!
@@ -41,6 +43,8 @@ const KEYGEN: &str = "/usr/bin/ssh-keygen";
 const APP: &str = "app-e2e";
 /// The Mac's beat over ssh, in place of 15 s; the remote waits for three.
 const BEAT_MS: u64 = 700;
+/// The scripted command. It tells whose environment it runs in.
+const WORK: &str = r#"echo made > made.txt; pwd; echo "home=$HOME shell=$SHELL""#;
 /// In a prompt: it must never be on a command line.
 const MARK: &str = "PROMPT-MARK-7f3a9c";
 
@@ -128,9 +132,13 @@ struct Sshd {
 }
 
 impl Sshd {
-    /// `None`, with why, where this machine cannot run one.
-    fn start(dir: &Path) -> Option<Sshd> {
+    /// `None` where a program it needs is missing, unless `HMUX_REQUIRE_SSHD` is
+    /// set (as in CI). Anything else that goes wrong fails the test. What runs
+    /// over it has `home` as its HOME.
+    fn start(dir: &Path, home: &Path) -> Option<Sshd> {
         if let Some(missing) = [SSHD, SSH, KEYGEN].iter().find(|p| !Path::new(p).exists()) {
+            let required = std::env::var_os("HMUX_REQUIRE_SSHD").is_some();
+            assert!(!required, "{missing} is not here");
             say(&format!("SKIPPED: {missing} is not here"));
             return None;
         }
@@ -145,6 +153,20 @@ impl Sshd {
             assert!(made.success(), "ssh-keygen failed");
         }
         fs::copy(dir.join("client_key.pub"), dir.join("authorized_keys")).unwrap();
+        // Another program may take the port before sshd does: tried once more.
+        let first = match Sshd::launch(dir, home) {
+            Ok(sshd) => return Some(sshd),
+            Err(why) => why,
+        };
+        match Sshd::launch(dir, home) {
+            Ok(sshd) => Some(sshd),
+            Err(why) => panic!("the private sshd does not work:\n{first}\nand again:\n{why}"),
+        }
+    }
+
+    /// On a free port, or sshd's log.
+    fn launch(dir: &Path, home: &Path) -> Result<Sshd, String> {
+        let d = |name: &str| dir.join(name).display().to_string();
         let user = std::env::var("USER").expect("USER");
         let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = free.local_addr().unwrap().port();
@@ -158,7 +180,8 @@ impl Sshd {
                  KbdInteractiveAuthentication no\nAllowTcpForwarding no\n\
                  AllowStreamLocalForwarding no\nAllowAgentForwarding no\nX11Forwarding no\n\
                  PermitTunnel no\nPermitUserRC no\nPermitUserEnvironment no\n\
-                 SetEnv HMUX_TEST_BEAT_MS={BEAT_MS}\n",
+                 SetEnv HMUX_TEST_BEAT_MS={BEAT_MS} HOME={home} SHELL=/bin/sh\n",
+                home = home.display(),
                 host = d("host_key"),
                 pid = d("sshd.pid"),
                 keys = d("authorized_keys"),
@@ -209,14 +232,10 @@ impl Sshd {
                     .status()
                     .is_ok_and(|s| s.success());
             if works {
-                return Some(sshd);
+                return Ok(sshd);
             }
             if Instant::now() > end || !matches!(sshd.child.try_wait(), Ok(None)) {
-                say(&format!(
-                    "SKIPPED: a private sshd does not work here:\n{}",
-                    read(&dir.join("sshd.log"))
-                ));
-                return None;
+                return Err(read(&dir.join("sshd.log")));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -310,16 +329,22 @@ impl Drop for World {
 /// `hmux-hook`, built now: cargo does not build another package's program for
 /// this test, and what is there may be old or a placeholder.
 fn built_hook() -> PathBuf {
-    let bin = Path::new(env!("CARGO_BIN_EXE_hmux-daemon"))
-        .parent()
-        .unwrap();
     let mut cargo = Command::new(env!("CARGO"));
-    cargo.args(["build", "-q", "-p", "hmux-hook", "-j", "4"]);
-    if bin.ends_with("release") {
+    cargo
+        .args(["build", "-q", "-p", "hmux-hook", "-j", "4"])
+        .args(["--bin", "hmux-hook", "--message-format=json"])
+        .stderr(Stdio::inherit());
+    if !cfg!(debug_assertions) {
         cargo.arg("--release");
     }
-    assert!(cargo.status().unwrap().success(), "hmux-hook did not build");
-    bin.join("hmux-hook")
+    let built = cargo.output().unwrap();
+    assert!(built.status.success(), "hmux-hook did not build");
+    // Where it is depends on the target and its folder: cargo says.
+    String::from_utf8_lossy(&built.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find_map(|v| v["executable"].as_str().map(PathBuf::from))
+        .expect("cargo named no hmux-hook")
 }
 
 impl World {
@@ -327,7 +352,9 @@ impl World {
         // Canonical: hmux and the tools report paths without the /var link.
         let dir = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
         let d = dir.path().to_path_buf();
-        let sshd = Sshd::start(&d.join("ssh"))?;
+        let home = d.join("remote/home");
+        fs::create_dir_all(&home).unwrap();
+        let sshd = Sshd::start(&d.join("ssh"), &home)?;
         let hook = built_hook();
         for side in ["remote", "mac"] {
             fs::create_dir_all(d.join(side)).unwrap();
@@ -335,9 +362,7 @@ impl World {
         }
         let bin = d.join("remote/hmux-daemon");
         fs::copy(env!("CARGO_BIN_EXE_hmux-daemon"), &bin).unwrap();
-        let home = d.join("remote/home");
         let project = d.join("remote/project");
-        fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&project).unwrap();
         fs::write(project.join("notes.txt"), "alpha\n").unwrap();
         fs::write(
@@ -345,8 +370,6 @@ impl World {
             "Rule of this project: RULE-41d.\n",
         )
         .unwrap();
-        // A file of the Mac's, named like one of the project's.
-        fs::write(d.join("mac/notes.txt"), "alpha\n").unwrap();
 
         let socket = format!("hmux-test-here-{}", std::process::id());
         let mut command = Command::new(&bin);
@@ -586,6 +609,12 @@ impl Watch {
         }
     }
 
+    /// Look out for this run's token too.
+    fn add(&self, wanted: &Wanted) {
+        let token = wanted.mcp_env["HMUX_MCP_TOKEN"].clone();
+        self.secrets.lock().unwrap().push(token);
+    }
+
     /// The secrets found on a command line: how many, never which.
     fn finish(mut self) -> usize {
         self.stop.store(true, Ordering::SeqCst);
@@ -645,8 +674,7 @@ fn a_remote_tab_runs_its_claude_here() {
     // 1. The first message asks this Mac for a Claude, and is answered by it.
     client.prompt(&agent, &format!("hello {MARK}"));
     let wanted = mac.run(&mut client, &agent, scripted_adapter(&log));
-    let token = wanted.mcp_env["HMUX_MCP_TOKEN"].clone();
-    watch.secrets.lock().unwrap().push(token);
+    watch.add(&wanted);
     assert_eq!(wanted.root, project.to_str().unwrap());
     client.wait_state(&agent, "ready");
     assert!(client.blocks(&agent).contains("done: hello"));
@@ -666,11 +694,9 @@ fn a_remote_tab_runs_its_claude_here() {
     // 2 and 3. A read asks nobody; an edit and a command act on the remote,
     // the command once the owner allows it.
     client.prompt(&agent, &format!("work {MARK}"));
-    for tool in ["Edit", "Bash"] {
+    for (tool, asks) in [("Edit", "Edit notes.txt"), ("Bash", WORK)] {
         let card = client.wait_state(&agent, "permission");
-        let title = card["title"].as_str().unwrap();
-        assert!(!title.contains("mcp__"), "{title}");
-        assert!(card.to_string().contains("Allow"), "{card}");
+        assert_eq!(card["title"], asks);
         client.call(
             "acp_permission",
             json!({"agentId": agent, "requestId": card["request_id"], "optionId": "once"}),
@@ -695,9 +721,10 @@ fn a_remote_tab_runs_its_claude_here() {
             .contains(project.to_str().unwrap()),
         "{ran}"
     );
+    let env = format!("home={} shell=/bin/sh", world.path("remote/home").display());
+    assert!(ran["result"].to_string().contains(&env), "{ran}");
     assert_eq!(fs::read_dir(&cwd).unwrap().count(), 0, "stand-in folder");
-    assert_eq!(read(&world.path("mac/notes.txt")), "alpha\n", "the decoy");
-    say("2 ok: edit and command ran in the remote project; this Mac's folders untouched");
+    say("2 ok: edit and command ran in the remote project, with the test's HOME");
     say("3 ok: cards reached the daemon's client, answers reached the adapter; Read asked nobody");
 
     // 4. The network goes while a command runs.
@@ -731,6 +758,8 @@ fn a_remote_tab_runs_its_claude_here() {
         (!alive(sleep)).then_some(())
     });
     let slept = cut.elapsed();
+    // Its id may be another program's from here on.
+    world.commands.clear();
     let card = client.wait_state(&agent, "waiting_for_app");
     assert_eq!(card["name"], "Studio");
     until("the adapter's group to go", PATIENCE, || {
@@ -749,7 +778,8 @@ fn a_remote_tab_runs_its_claude_here() {
     // 5. The next message asks again, and the conversation goes on.
     client.events.clear();
     client.prompt(&agent, &format!("again {MARK}"));
-    mac.run(&mut client, &agent, scripted_adapter(&log));
+    let wanted = mac.run(&mut client, &agent, scripted_adapter(&log));
+    watch.add(&wanted);
     client.wait_state(&agent, "ready");
     assert!(client.blocks(&agent).contains("done: again"));
     let made = noted(&log, "new");
@@ -788,6 +818,7 @@ fn a_remote_tab_runs_its_claude_here() {
             (!alive(sleep)).then_some(())
         });
         let slept = began.elapsed();
+        world.commands.clear();
         client.wait_state(&agent, "waiting_for_app");
         assert_eq!(mac.ends.try_recv(), Err(mpsc::TryRecvError::Empty));
         drop(frozen);
@@ -795,7 +826,8 @@ fn a_remote_tab_runs_its_claude_here() {
 
         client.events.clear();
         client.prompt(&agent, &format!("again {MARK}"));
-        mac.run(&mut client, &agent, scripted_adapter(&log));
+        let wanted = mac.run(&mut client, &agent, scripted_adapter(&log));
+        watch.add(&wanted);
         client.wait_state(&agent, "ready");
         assert_eq!(noted(&log, "load").len(), 2);
         say(&format!(
@@ -971,7 +1003,7 @@ fn real_adapter_asks_as_claudes_own_tools_do() {
         "Do these four things in order, then reply with one word. 1: your Read tool on \
          notes.txt. 2: your Edit tool, to change alpha to beta in it. 3: your Bash tool, \
          exactly: echo one > one.txt . 4: your Bash tool again, a separate call, exactly: \
-         echo one > two.txt",
+         echo $HOME > two.txt",
     );
     mac.run(
         &mut client,
@@ -981,7 +1013,18 @@ fn real_adapter_asks_as_claudes_own_tools_do() {
     let asked = turn(&mut client, &agent);
     say(&format!("asked: {asked:?}"));
     assert_eq!(read(&project.join("notes.txt")), "beta\n");
-    assert_eq!(read(&project.join("two.txt")), "one\n");
+    assert_eq!(read(&project.join("one.txt")), "one\n");
+    let home = world.path("remote/home");
+    assert_eq!(
+        read(&project.join("two.txt")).trim(),
+        home.to_str().unwrap()
+    );
+    // The edit, and the first command: it was answered "don't ask again".
+    let titles: Vec<&str> = asked.iter().map(|(title, _)| title.as_str()).collect();
+    let edits = titles.iter().filter(|t| **t == "Edit notes.txt").count();
+    let commands = titles.iter().filter(|t| t.starts_with("echo")).count();
+    assert_eq!((edits, commands), (1, 1), "{titles:?}");
+    assert_eq!(titles.len(), 2, "something else asked: {titles:?}");
 
     for mode in ["acceptEdits", "default"] {
         client.call(
@@ -1196,11 +1239,7 @@ impl Adapter {
                                 json!({"file_path": "notes.txt", "old_string": "alpha",
                                        "new_string": "beta"}),
                             );
-                            self.tool(
-                                session,
-                                "Bash",
-                                json!({"command": "echo made > made.txt; pwd"}),
-                            );
+                            self.tool(session, "Bash", json!({"command": WORK}));
                         }
                         "sleep" => self.tool(
                             session,

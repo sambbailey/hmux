@@ -1,8 +1,9 @@
 # Running hmux on a server
 
 `hmux-daemon` runs the hmux runtime without a window, so agents keep working
-24/7 on a server (but see [Run Claude on this Mac](#run-claude-on-this-mac)). The desktop app connects to it as a **Remote** and shows its
-workspaces, tabs and terminals next to your local ones.
+24/7 on a server. Claude tabs set to run on [This Mac](#run-claude-on-this-mac), as
+new remotes are, stop when it is away. The desktop app connects to it as a **Remote**
+and shows its workspaces, tabs and terminals next to your local ones.
 
 With the lid open, the desktop app keeps a Mac awake while its local agents work.
 Closing the lid still puts it to sleep: for that, run them on a server.
