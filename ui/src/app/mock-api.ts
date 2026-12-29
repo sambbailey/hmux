@@ -2327,7 +2327,6 @@ export class MockTransport implements Transport {
       ],
       terminal_text: MOCK_TERMINAL,
       open_tickets: this.tickets,
-      mark_agents_viewed: null,
       open_questions: this.questions,
     };
     if (!(method in answers)) throw { code: 'not_found', message: `no such method: ${method}` };

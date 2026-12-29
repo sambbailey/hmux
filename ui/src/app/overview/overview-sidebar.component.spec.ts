@@ -9,15 +9,16 @@ const agent = (id: string, over: Partial<AgentDto> = {}): AgentDto => ({ id, nam
 const ws = (id: string, over: Partial<WorkspaceDto> = {}): WorkspaceDto => ({ id, name: id, path: `/${id}`, agents: [], groups: [], ...over });
 const HMUX = ws('hmux');
 const row = (id: string, over: Partial<WorkRow> = {}): WorkRow => ({
-  key: `a:${id}`, ws: HMUX, agent: agent(id), ticket: null, state: 'working', title: id, line: 'cargo test', time: '3:05', sinceMs: 1, under: null, ...over,
+  key: `a:${id}`, ws: HMUX, agent: agent(id), sim: null, ticketTab: null, ticket: null, state: 'working', title: id, time: '3:05', under: null, ...over,
 });
-const group = (w: WorkspaceDto, rows: WorkRow[] = [], idle: WorkRow[] = []): Group => {
+const group = (w: WorkspaceDto, rows: WorkRow[] = []): Group => {
   const n = (s: WorkRow['state']) => rows.filter((r) => r.state === s).length;
-  return { ws: w, rows: rows.map((r) => ({ ...r, ws: w })), idle: idle.map((r) => ({ ...r, ws: w })), counts: { quiet: n('quiet'), working: n('working'), done: n('done') } };
+  return { ws: w, rows: rows.map((r) => ({ ...r, ws: w })), counts: { quiet: n('quiet'), working: n('working'), done: n('done') } };
 };
 const host: OverviewHost = {
   elapsed: () => null, reason: () => null, tabOpen: () => false, burners: () => [], finished: () => 0,
   machine: (w) => (w.connectionId ? 'studio' : null), leadName: () => null, hasTeammates: () => false,
+  sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null,
 };
 
 describe('OverviewSidebarComponent', () => {
@@ -45,7 +46,7 @@ describe('OverviewSidebarComponent', () => {
   }
   afterEach(() => document.body.querySelectorAll('hmx-overview-sidebar, [ng-version]').forEach((e) => e.remove()));
 
-  const two = (): SidebarModel => ({ needs: [], groups: [group(HMUX, [row('Panes'), row('Find', { state: 'done', time: '2m ago' })], [row('Old', { state: 'idle' })]), group(ws('blog'))] });
+  const two = (): SidebarModel => ({ needs: [], groups: [group(HMUX, [row('Panes'), row('Find', { state: 'done', time: '' }), row('Old', { state: 'idle', time: '' })]), group(ws('blog'))] });
 
   it('Esc clears the search first; the next one is not its own', () => {
     const { f, el, type } = render(two());
@@ -64,17 +65,17 @@ describe('OverviewSidebarComponent', () => {
   it('a click on the heading, its tile or its chevron folds it once', () => {
     const { fold, titles, click } = render(two());
     expect(fold('hmux').getAttribute('aria-expanded')).toBe('true');
-    expect(titles('hmux')).toEqual(['Panes', 'Find']);
+    expect(titles('hmux')).toEqual(['Panes', 'Find', 'Old']);
     click(fold('hmux'));
     expect(titles('hmux')).toEqual([]);
     expect(fold('hmux').getAttribute('aria-expanded')).toBe('false');
     click(fold('hmux').querySelector<HTMLElement>('hmx-workspace-tile')!);
-    expect(titles('hmux')).toEqual(['Panes', 'Find']);
+    expect(titles('hmux')).toEqual(['Panes', 'Find', 'Old']);
     fold('hmux').querySelector('svg')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(TestBed.inject(OverviewViewService).folds()).toEqual({ hmux: true });
   });
 
-  it('+ and ⋯ are beside the heading and do not fold it', () => {
+  it('+ and “open” are beside the heading and do not fold it', () => {
     const { f, section, fold, click } = render(two());
     expect(fold('hmux').querySelector('button, hmx-new-agent-menu')).toBeNull();
     const made: unknown[] = [];
@@ -84,20 +85,15 @@ describe('OverviewSidebarComponent', () => {
     click(section('hmux').querySelector<HTMLElement>('hmx-new-agent-menu .new')!);
     click([...section('hmux').querySelectorAll<HTMLElement>('hmx-agent-kind-list [role=menuitem]')].find((x) => x.textContent!.includes('Plain shell'))!);
     expect(made).toEqual([{ workspaceId: 'hmux', kind: 'shell' }]);
-    click(section('hmux').querySelector<HTMLElement>('hmx-group-menu button')!);
-    const items = [...section('hmux').querySelectorAll<HTMLElement>('hmx-group-menu [role=menuitem]')];
-    expect(items.map((i) => i.textContent!.trim())).toEqual(['Open workspace', 'Clear completed']);
-    click(items[0]);
+    click(section('hmux').querySelector<HTMLElement>('[aria-label="Open hmux"]')!);
     expect(opened).toEqual(['hmux']);
     expect(fold('hmux').getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('a folded heading still says what is in it; one with nothing is grey', () => {
-    const { section, fold, click } = render({ needs: [], groups: [group(HMUX, [row('Q', { state: 'quiet' }), row('Panes'), row('P2')]), group(ws('blog'), [], [row('x', { state: 'idle' })])] });
+  it('a folded heading still says what is in it', () => {
+    const { section, fold, click } = render({ needs: [], groups: [group(HMUX, [row('Q', { state: 'quiet' }), row('Panes'), row('P2')])] });
     click(fold('hmux'));
     expect([...section('hmux').querySelectorAll('.count')].map((c) => [c.getAttribute('aria-label'), c.textContent!.trim()])).toEqual([['1 quiet', '1'], ['2 running', '2']]);
-    expect(section('hmux').classList).not.toContain('calm');
-    expect(section('blog').classList).toContain('calm');
   });
 
   it('says which machine a workspace is on', () => {
@@ -105,14 +101,24 @@ describe('OverviewSidebarComponent', () => {
     expect(fold('reports').textContent).toContain('studio');
   });
 
-  it('“1 idle” opens the idle ones', () => {
-    const { section, titles, click } = render(two());
-    const more = section('hmux').querySelector<HTMLElement>('.idle')!;
-    expect(more.textContent!.trim()).toBe('1 idle');
-    click(more);
-    expect(titles('hmux')).toEqual(['Panes', 'Find', 'Old']);
-    click(section('hmux').querySelector<HTMLElement>('.idle')!);
-    expect(titles('hmux')).toEqual(['Panes', 'Find']);
+  it('teammates are set in with a dot; ticket and simulator tabs have their own icon', () => {
+    const sim = { id: 's', udid: 'u', name: 'iPhone', kind: 'simulator' as const };
+    const { f, el } = render({ needs: [], groups: [group(HMUX, [row('Lead'), row('Mate', { under: 'Lead' }), row('T-5', { agent: null, ticketTab: 5 }), row('iPhone', { agent: null, sim })])] });
+    const icon = (r: Element) => r.firstElementChild!.tagName.toLowerCase();
+    expect([...el.querySelectorAll('.row')].map(icon)).toEqual(['hmx-agent-icon', 'span', 'hmx-ticket-tab-icon', 'hmx-sim-icon']);
+    const out: string[] = [];
+    f.componentInstance.open.subscribe((r) => out.push(r.key));
+    f.componentInstance.jump.subscribe((r) => out.push(`jump ${r}`));
+    const last = [...el.querySelectorAll<HTMLElement>('.row')].at(-1)!;
+    last.click();
+    last.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    expect(out).toEqual(['a:iPhone']);
+  });
+
+  it('who needs you wears the mark its tab wears', () => {
+    const { el } = render({ needs: [], groups: [group(HMUX, [row('A', { agent: agent('A', { status: 'needs_you' }) })])] });
+    expect(el.querySelector('.row.asks .ask')!.textContent).toBe('!');
+    expect(el.querySelector('.row .time')).toBeNull();
   });
 
   it('search looks into folded workspaces and leaves the folds alone', () => {
@@ -157,49 +163,33 @@ describe('OverviewSidebarComponent', () => {
     expect(list.scrollTop).toBe(100);
   });
 
-  it('a row’s subagents sit beside its ticket, not between the lines', () => {
+  it('a row’s subagents are dots before its time', () => {
     const { f, el } = render(two());
     f.componentRef.setInput('host', { ...host, burners: (x: AgentDto) => (x.id === 'Panes' ? [{ id: 's', name: 's', state: 'active' }] : []) });
     f.detectChanges();
     expect(el.querySelectorAll('hmx-burner-row').length).toBe(1);
-    expect(el.querySelector('.row .meta .under hmx-burner-row')).toBeTruthy();
+    expect(el.querySelector('.row hmx-burner-row + .time')).toBeTruthy();
   });
 
-  it('while the pointer is in it nothing changes places', () => {
-    const { f, el, titles, set } = render({ needs: [], groups: [group(HMUX, [row('A'), row('B')])] });
+  it('while the pointer or the keyboard is in it no card changes places', () => {
+    const card = (id: string) => ({ key: `open:${id}`, ws: HMUX, agent: agent(id), ticket: null, title: id, sinceMs: 1, ask: { kind: 'open' as const, line: '?' } });
+    const of = (...ids: string[]) => ({ needs: ids.map(card), groups: [group(HMUX, [row('A')])] });
+    const { f, el, set } = render(of('A', 'B'));
+    const cards = () => [...el.querySelectorAll('hmx-need-card [data-card]')].map((c) => c.getAttribute('data-card'));
     const list = el.querySelector<HTMLElement>('.list')!;
     list.dispatchEvent(new Event('pointerenter'));
     f.detectChanges();
-    set({ needs: [], groups: [group(HMUX, [row('C', { state: 'quiet' }), row('B'), row('A', { state: 'done' })])] });
-    expect(titles('hmux')).toEqual(['A', 'B', 'C']);
-    // Seen elsewhere, it is idle now: still there.
-    set({ needs: [], groups: [group(HMUX, [row('C', { state: 'quiet' }), row('B')], [row('A', { state: 'idle' })])] });
-    expect(titles('hmux')).toEqual(['A', 'B', 'C']);
-    expect(el.querySelector('.idle')).toBeNull();
+    set(of('C', 'B', 'A'));
+    expect(cards()).toEqual(['open:A', 'open:B', 'open:C']);
     list.dispatchEvent(new Event('pointerleave'));
     f.detectChanges();
-    expect(titles('hmux')).toEqual(['C', 'B']);
-  });
-
-  it('nor does a workspace fold by itself under it', () => {
-    const { f, el, titles, set } = render({ needs: [], groups: [group(HMUX, [row('A')])] });
-    el.querySelector('.list')!.dispatchEvent(new Event('pointerenter'));
-    f.detectChanges();
-    set({ needs: [], groups: [group(HMUX, [], [row('A', { state: 'idle' })])] });
-    expect(titles('hmux')).toEqual(['A']);
-  });
-
-  it('while a row has the keyboard neither', () => {
-    const { f, el, titles, set } = render({ needs: [], groups: [group(HMUX, [row('A'), row('B')])] });
-    const pick = el.querySelector<HTMLElement>('[data-agent="B"]')!;
+    expect(cards()).toEqual(['open:C', 'open:B', 'open:A']);
+    const pick = el.querySelector<HTMLElement>('[data-agent="A"]')!;
     vi.spyOn(pick, 'matches').mockReturnValue(true);
     pick.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     f.detectChanges();
-    set({ needs: [], groups: [group(HMUX, [row('B'), row('A', { state: 'done' })])] });
-    expect(titles('hmux')).toEqual(['A', 'B']);
-    pick.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-    f.detectChanges();
-    expect(titles('hmux')).toEqual(['B', 'A']);
+    set(of('A', 'C'));
+    expect(cards()).toEqual(['open:C', 'open:A']);
   });
 
   it('a long title is cut and does not widen it', () => {

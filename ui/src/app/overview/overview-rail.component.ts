@@ -3,6 +3,8 @@ import { AgentIconComponent } from '../agent-icon.component';
 import { HeatService } from '../heat.service';
 import { RailLabel, RailLabelComponent } from '../rail-label.component';
 import { WorkspaceTileComponent } from '../workspace-tile.component';
+import { SimIconComponent } from '../sim/sim-icon.component';
+import { TicketTabIconComponent } from '../board/ticket-tab-icon.component';
 import { OverviewViewService } from './overview-view.service';
 import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-model';
 
@@ -10,7 +12,7 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
 @Component({
   selector: 'hmx-overview-rail',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentIconComponent, RailLabelComponent, WorkspaceTileComponent],
+  imports: [AgentIconComponent, RailLabelComponent, WorkspaceTileComponent, SimIconComponent, TicketTabIconComponent],
   host: {
     role: 'navigation', 'aria-label': 'All agents',
     '(pointerenter)': 'pointer.set(true)', '(pointerleave)': 'pointer.set(false); label.set(null)', '(focusout)': 'label.set(null)', '(pointerdown)': 'label.set(null)',
@@ -34,9 +36,13 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
           </button>
           @if (!g.folded) {
             @for (r of g.rows; track r.key) {
-              <button type="button" class="it" [class.on]="isOn(r)" [attr.data-agent]="r.agent.id" [attr.aria-label]="r.title + (r.time ? ', ' + r.time : '')" (click)="open.emit(r)" (pointerover)="tip($event, r.title, r.time)" (focusin)="tip($event, r.title, r.time)">
-                <hmx-agent-icon [agent]="r.agent" [connecting]="false" [heat]="heats.tabHeat(r.agent)" />
-              </button>
+              @if (!r.under) {
+                <button type="button" class="it" [class.on]="isOn(r)" [attr.data-agent]="r.agent?.id" [attr.aria-label]="r.title + (r.time ? ', ' + r.time : '')" (click)="open.emit(r)" (pointerover)="tip($event, r.title, r.time)" (focusin)="tip($event, r.title, r.time)">
+                  @if (r.agent; as a) { <hmx-agent-icon [agent]="a" [connecting]="false" [heat]="heats.tabHeat(a)" /> }
+                  @else if (r.sim; as x) { <hmx-sim-icon [tablet]="x.name.includes('iPad')" /> }
+                  @else { <hmx-ticket-tab-icon [ticket]="null" /> }
+                </button>
+              }
             }
           }
         </div>
@@ -79,9 +85,9 @@ export class OverviewRailComponent {
   protected readonly pointer = signal(false);
 
   /** Under the pointer nothing changes places. */
-  protected readonly shown = linkedSignal<{ next: Shown; held: boolean; folds: Readonly<Record<string, boolean>> }, Shown>({
-    source: () => ({ next: { needs: this.model().needs, groups: this.model().groups.map((g) => ({ ...g, folded: this.view.isFolded(g) })) }, held: this.pointer(), folds: this.view.folds() }),
-    computation: (s, prev) => (s.held && prev ? hold(prev.value, s.next, s.folds) : s.next),
+  protected readonly shown = linkedSignal<{ next: Shown; held: boolean }, Shown>({
+    source: () => ({ next: { needs: this.model().needs, groups: this.model().groups.map((g) => ({ ...g, folded: this.view.isFolded(g.ws.id) })) }, held: this.pointer() }),
+    computation: (s, prev) => (s.held && prev ? hold(prev.value, s.next) : s.next),
   });
 
   protected isOn(r: WorkRow | NeedCard): boolean {

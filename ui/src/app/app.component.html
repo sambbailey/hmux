@@ -345,6 +345,7 @@
           [simulators]="sims.available()"
           [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null"
           (openWorkspace)="pickWorkspace($event)"
+          (openTab)="openOverviewTab($event)"
           (openAgent)="focusAgent($event)"
           (openTicket)="openTicket($event.workspaceId, $event.ticketId)"
           (login)="focusAgent($event.id); agentLogin($event)"

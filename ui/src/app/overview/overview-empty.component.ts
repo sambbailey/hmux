@@ -12,8 +12,8 @@ import { TERMINAL_ICON } from '../terminal-icon';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [SelectComponent],
   template: `
-    <h2>{{ any() ? 'No agents running' : 'No agents yet' }}</h2>
-    <p>Agents from every workspace show up here while they work, when they need you and when they finish.</p>
+    <h2>No agents yet</h2>
+    <p>The tabs of every workspace show up here.</p>
     @if (target(); as w) {
       <div class="kinds">
         @for (k of kinds(); track k.kind) {
@@ -52,7 +52,6 @@ export class OverviewEmptyComponent {
   protected readonly claude = BRAND_ICONS.claude.path;
   protected readonly terminal = TERMINAL_ICON;
   protected readonly picked = linkedSignal(() => this.selected());
-  protected readonly any = computed(() => this.workspaces().some((w) => w.agents.length));
   protected readonly target = computed(() => this.workspaces().find((w) => w.id === this.picked()) ?? this.workspaces()[0] ?? null);
   protected readonly options = computed(() => this.workspaces().map((w) => ({ value: w.id, label: w.name })));
   protected readonly kinds = computed(() => {

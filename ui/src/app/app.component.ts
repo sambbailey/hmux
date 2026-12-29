@@ -97,6 +97,7 @@ import { SimIconComponent } from './sim/sim-icon.component';
 import { SimPaneComponent } from './sim/sim-pane.component';
 import { OverviewViewService } from './overview/overview-view.service';
 import { OverviewComponent, type OverviewHost } from './overview/overview.component';
+import type { WorkRow } from './overview/sidebar-model';
 import { paletteEntries, type PaletteActions, ticketRows } from './palette-entries';
 import { AddCommandComponent } from './add-command.component';
 import { dropRect, groupsAfterDrop, isTerminalItem, stripItems, type StripItem } from './strip';
@@ -1525,6 +1526,13 @@ export class AppComponent implements OnInit, OnDestroy {
     this.switchWorkspace(id);
   }
 
+  /** A ticket's or a simulator's tab picked in Overview. */
+  protected openOverviewTab({ ws, sim, ticketTab }: WorkRow): void {
+    this.pickWorkspace(ws.id);
+    if (sim) this.pickAgent(sim.id);
+    else if (ticketTab !== null) this.showTicketTab(ticketTab);
+  }
+
   /** ⌘B: Tabs ⇄ Board (from Settings it goes to the Board). */
   toggleBoard(): void {
     this.setView(this.settingsOpen() || this.overview.visible() ? true : !this.boardOpen());
@@ -2076,6 +2084,13 @@ export class AppComponent implements OnInit, OnDestroy {
     finished: (a) => this.finishedList(a).length,
     leadName: (a) => this.leadNameOf(a),
     hasTeammates: (a) => this.hasTeammates(a),
+    sims: (ws) => this.sims.tabs(ws),
+    simTablet: (s) => this.simTablet(s),
+    ticketTabs: (ws) => this.ticketTabs.tabs(ws.id).map((id) => ({ id, name: (ws.id === this.workspace()?.id && this.ticketTitle(id)) || null })),
+    mateColor: (a) => {
+      const lead = a.parentId ? this.store.agentById(a.parentId) : null;
+      return lead ? this.subColor(lead, a) : null;
+    },
     machine: (ws) => (ws.connectionId ? (this.remotes.remotes().find((r) => r.id === ws.connectionId)?.name ?? null) : null),
   };
   protected readonly elapsedFn = (a: AgentDto) => this.elapsed(a);

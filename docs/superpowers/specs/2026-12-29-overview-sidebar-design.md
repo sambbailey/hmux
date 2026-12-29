@@ -2,6 +2,8 @@
 
 Status: approved by the owner 2026-12-29 (option F).
 Mock: [canvas](https://claude.ai/artifact/FRXrJy8gzjYg1fbjXPwBVb), boards [one workspace open](https://claude.ai/artifact/FRXrJy8gzjYg1fbjXPwBVb#artboard-F-open), [all folded](https://claude.ai/artifact/FRXrJy8gzjYg1fbjXPwBVb#artboard-F-folded), [collapsed](https://claude.ai/artifact/FRXrJy8gzjYg1fbjXPwBVb#artboard-F-collapsed), [no agents](https://claude.ai/artifact/FRXrJy8gzjYg1fbjXPwBVb#artboard-E-empty).
+
+> **Changed by the owner, 2026-12-29, after using it.** Overview lists each workspace's tabs exactly as the workspace's own sidebar does: every tab, idle ones too, one line each, same order, Home like any other. Clicking the heading folds it; nothing folds, hides or moves by itself. So these parts below no longer hold: sorting by state, "N idle", Clear completed, the second line (last action, ticket number), workspaces folded while idle, and "No agents running".
 Replaces the wall in `2026-12-28-overview-design.md`. What that spec says about safe answers and read-only terminals still holds.
 
 ## Intent
