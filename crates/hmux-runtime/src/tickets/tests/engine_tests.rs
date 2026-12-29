@@ -1854,6 +1854,8 @@ fn reconcile_interrupted_merge_already_landed() {
     e.eng.reconcile_all();
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Done);
+    // The merge the restart found is recorded as the base's tip.
+    assert_eq!(state(&e, 1).merge_sha, Some(base_sha(&e)));
 }
 
 #[test]
@@ -4086,3 +4088,38 @@ fn limit_tick_is_quiet_when_nothing_changed() {
 
 #[path = "trigger_tests.rs"]
 mod trigger_tests;
+
+#[test]
+fn approve_records_the_merge_commit() {
+    for style in ["no_ff", "squash", "ff_only"] {
+        let Some(e) = env(json!({ "merge_style": style })) else {
+            return;
+        };
+        e.eng.create(P, nt("Add widget", false)).unwrap();
+        e.eng.idle();
+        to_review(&e, 1, "b.txt", "b\n");
+        e.eng.approve(P, 1).unwrap();
+        e.eng.idle();
+        let t = state(&e, 1);
+        assert_eq!(t.state, TicketState::Done, "{style}");
+        assert_eq!(t.merge_sha, Some(base_sha(&e)), "{style}");
+    }
+}
+
+#[test]
+fn a_sub_task_records_none() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 2, "sub.txt", "sub\n");
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    let t = state(&e, 2);
+    assert_eq!((t.state, t.merge_sha), (TicketState::Done, None));
+}

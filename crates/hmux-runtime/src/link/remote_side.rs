@@ -4,7 +4,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{base_of, folder, LinkInfo};
+use super::state::LinkTicket;
+use super::{base_of, folder, repo_of, LinkInfo};
 use crate::host::Host;
 use crate::tickets::config::MergeStyle;
 use crate::tickets::git::{self, MergeError};
@@ -24,6 +25,36 @@ pub fn info<H: Host>(host: &H, workspace_id: &str) -> Result<LinkInfo, String> {
         is_repo,
         trusted,
     })
+}
+
+/// How many merged tickets a Mac is told about.
+const TICKETS: u32 = 200;
+
+/// The workspace's merged tickets, newest first, with each one's diff size.
+pub fn tickets<H: Host>(host: &H, workspace_id: &str) -> Result<Vec<LinkTicket>, String> {
+    let repo = repo_of(host, workspace_id)?;
+    let Some(engine) = host.ticket_engine() else {
+        return Ok(Vec::new());
+    };
+    let all = engine
+        .with_db(|db| db.merged_tickets(workspace_id, TICKETS))
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(all
+        .into_iter()
+        .filter_map(|t| {
+            let merge_sha = t.merge_sha?;
+            let (_, additions, deletions) =
+                git::diff_stat(&repo, &format!("{merge_sha}^1"), &merge_sha).unwrap_or_default();
+            Some(LinkTicket {
+                id: t.id,
+                label: format!("T-{}", t.id),
+                title: t.title,
+                merge_sha,
+                additions,
+                deletions,
+            })
+        })
+        .collect())
 }
 
 /// What became of the commits the Mac sent.

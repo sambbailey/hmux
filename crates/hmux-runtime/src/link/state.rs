@@ -1,0 +1,163 @@
+//! What is waiting on the remote, as the Mac sees it.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::process::Command;
+
+use hmux_core::store::LinkUndo;
+use serde::{Deserialize, Serialize};
+
+use super::{base_of, git, link_of};
+use crate::app_state::lock;
+use crate::host::Host;
+use crate::tickets::git as tgit;
+
+/// A ticket the remote has merged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkTicket {
+    pub id: u32,
+    pub label: String,
+    pub title: String,
+    pub merge_sha: String,
+    pub additions: u32,
+    pub deletions: u32,
+}
+
+/// What a Bring in is doing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    #[default]
+    Idle,
+    BringingIn,
+    Checking,
+    Pushing,
+}
+
+/// How the last Bring in or push ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Outcome {
+    Done { tickets: u32, pushed: bool },
+    Clash { paths: Vec<String> },
+    Dirty { paths: Vec<String> },
+    ChecksFailed { output_tail: String },
+    PushFailed { message: String },
+    Failed { message: String },
+}
+
+/// A workspace's Bring in, while the server runs. Not persisted.
+#[derive(Debug, Clone, Default)]
+pub struct LinkRuntime {
+    pub phase: Phase,
+    pub outcome: Option<Outcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkState {
+    pub phase: Phase,
+    /// The fetched tip.
+    pub tip: Option<String>,
+    /// On the fetched tip, not on the base.
+    pub tickets: Vec<LinkTicket>,
+    /// Waiting commits made by no ticket (merge commits not counted).
+    pub other_commits: u32,
+    pub additions: u32,
+    pub deletions: u32,
+    /// The sent commit is no longer on the base.
+    pub rewritten: bool,
+    pub outcome: Option<Outcome>,
+    pub undo: Option<LinkUndo>,
+    pub ahead_of_origin: Option<u32>,
+}
+
+fn lines(repo: &Path, args: &[&str]) -> Vec<String> {
+    let out = Command::new("git").arg("-C").arg(repo).args(args).output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Commits on `base` that its upstream (else `origin/<base>`) doesn't have.
+fn ahead_of_origin(repo: &Path, base: &str) -> Option<u32> {
+    let upstream = format!("{base}@{{upstream}}..refs/heads/{base}");
+    let origin = format!("refs/remotes/origin/{base}..refs/heads/{base}");
+    [upstream, origin].iter().find_map(|range| {
+        lines(repo, &["rev-list", "--count", range, "--"])
+            .first()?
+            .parse()
+            .ok()
+    })
+}
+
+/// The state of the workspace's link, given the remote's merged `tickets`.
+/// `None` when the workspace isn't linked.
+pub fn of<H: Host>(
+    host: &H,
+    workspace_id: &str,
+    tickets: Vec<LinkTicket>,
+) -> Result<Option<LinkState>, String> {
+    let Some(link) = link_of(host, workspace_id) else {
+        return Ok(None);
+    };
+    let (repo, base) = base_of(host, workspace_id)?;
+    let runtime = lock(&host.state().links)
+        .get(workspace_id)
+        .cloned()
+        .unwrap_or_default();
+    let base_ref = format!("refs/heads/{base}");
+    let tip = tgit::rev(&repo, &git::from_ref(&link.remote_id)).ok();
+    let rewritten = tgit::rev(&repo, &git::sent_ref(&link.remote_id))
+        .is_ok_and(|sent| !tgit::contains(&repo, &base_ref, &sent));
+    let mut state = LinkState {
+        phase: runtime.phase,
+        outcome: runtime.outcome,
+        undo: link.undo,
+        ahead_of_origin: ahead_of_origin(&repo, &base),
+        rewritten,
+        tip: tip.clone(),
+        tickets: Vec::new(),
+        other_commits: 0,
+        additions: 0,
+        deletions: 0,
+    };
+    let Some(tip) = tip.filter(|t| !tgit::contains(&repo, &base_ref, t)) else {
+        return Ok(Some(state));
+    };
+    let range = format!("{base_ref}..{tip}");
+    let mut waiting: HashSet<String> = lines(&repo, &["rev-list", "--no-merges", &range, "--"])
+        .into_iter()
+        .collect();
+    state.tickets = tickets
+        .into_iter()
+        .filter(|t| {
+            // A sha the remote sent: never let it look like an option.
+            t.merge_sha.bytes().all(|b| b.is_ascii_hexdigit())
+                && tgit::contains(&repo, &tip, &t.merge_sha)
+                && !tgit::contains(&repo, &base_ref, &t.merge_sha)
+        })
+        .collect();
+    for t in &state.tickets {
+        let own = format!("{0}^1..{0}", t.merge_sha);
+        for sha in lines(&repo, &["rev-list", &own, "--"]) {
+            waiting.remove(&sha);
+        }
+    }
+    state.other_commits = waiting.len() as u32;
+    if let Some(from) = tgit::merge_base(&repo, &base_ref, &tip) {
+        if let Ok((_, add, del)) = tgit::diff_stat(&repo, &from, &tip) {
+            (state.additions, state.deletions) = (add, del);
+        }
+    }
+    Ok(Some(state))
+}

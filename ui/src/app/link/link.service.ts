@@ -7,4 +7,6 @@ export const LINK_CALLS = [
   'link_fetch',
   'link_send',
   'link_receive',
+  'link_tickets',
+  'link_state',
 ] as const;

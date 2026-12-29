@@ -220,7 +220,10 @@ impl TicketEngine {
             // them soon, so a top-level merge waits and retries, and fails
             // only when the checkout stays dirty.
             let input = match git::merge(&repo, &base, &tip, cfg.merge_style, &msg) {
-                Ok(_) => Input::MergeOk,
+                Ok(sha) => {
+                    self.with_db(|db| db.set_merge_sha(project, id, &sha))?;
+                    Input::MergeOk
+                }
                 Err(e @ MergeError::Dirty(..))
                     if ticket.parent_id.is_none() && dirty_waits < DIRTY_TRIES =>
                 {

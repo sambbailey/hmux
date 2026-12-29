@@ -10,6 +10,7 @@ use hmux_core::tmux::Tmux;
 use serde_json::{json, Value};
 
 use super::remote_side::Received;
+use super::state::{LinkState, LinkTicket};
 use super::*;
 use crate::api;
 use crate::app_state::{AppState, CoreState};
@@ -396,4 +397,115 @@ fn sent_commits_cannot_be_undone_or_amended() {
     )
     .unwrap_err();
     assert!(amend.contains("already sent to devbox"), "{amend}");
+}
+
+/// Merge a ticket's one-commit branch into the devbox's master, as Approve does.
+pub(super) fn box_ticket(t: &Twin, id: u32, file: &str, text: &str) -> LinkTicket {
+    let branch = format!("t-{id}");
+    self::git(&t.boxed, &["checkout", "-q", "-b", &branch]);
+    commit(&t.boxed, file, text);
+    self::git(&t.boxed, &["checkout", "-q", "master"]);
+    let msg = format!("T-{id}");
+    self::git(&t.boxed, &["merge", "-q", "--no-ff", "-m", &msg, &branch]);
+    LinkTicket {
+        id,
+        label: format!("T-{id}"),
+        title: format!("Ticket {id}"),
+        merge_sha: self::git(&t.boxed, &["rev-parse", "HEAD"]),
+        additions: 1,
+        deletions: 0,
+    }
+}
+
+fn fetched(t: &Twin) {
+    git::fetch(&t.mac, url(t), "devbox", "master").unwrap();
+}
+
+fn state_of(h: &TestHost, tickets: Vec<LinkTicket>) -> LinkState {
+    state::of(h, &h.ws, tickets).unwrap().unwrap()
+}
+
+#[test]
+fn state_lists_only_tickets_not_on_base() {
+    let t = twin();
+    let first = box_ticket(&t, 1, "one.txt", "1\n");
+    let (mac, _) = linked(&t);
+    self::git(
+        &t.mac,
+        &["merge", "-q", "--ff-only", "refs/hmux/from/devbox"],
+    );
+    let second = box_ticket(&t, 2, "two.txt", "2\n");
+    let unmerged = LinkTicket {
+        merge_sha: "0".repeat(40),
+        ..second.clone()
+    };
+    fetched(&t);
+    let s = state_of(&mac, vec![unmerged, second.clone(), first]);
+    assert_eq!(s.tickets, vec![second]);
+    assert_eq!((s.other_commits, s.additions, s.deletions), (0, 1, 0));
+    assert!(!s.rewritten);
+}
+
+#[test]
+fn state_counts_commits_without_a_ticket() {
+    let t = twin();
+    let (mac, _) = linked(&t);
+    let one = box_ticket(&t, 1, "one.txt", "1\n");
+    commit(&t.boxed, "by-hand.txt", "x\n");
+    commit(&t.boxed, "by-hand-2.txt", "y\n");
+    fetched(&t);
+    let s = state_of(&mac, vec![one]);
+    assert_eq!((s.tickets.len(), s.other_commits), (1, 2));
+    assert_eq!(s.ahead_of_origin, Some(0));
+}
+
+#[test]
+fn state_after_a_manual_merge_is_empty() {
+    let t = twin();
+    let (mac, _) = linked(&t);
+    let one = box_ticket(&t, 1, "one.txt", "1\n");
+    fetched(&t);
+    self::git(
+        &t.mac,
+        &["merge", "-q", "--ff-only", "refs/hmux/from/devbox"],
+    );
+    let s = state_of(&mac, vec![one]);
+    assert!(s.tickets.is_empty());
+    assert_eq!(s.other_commits, 0);
+    assert!(s.tip.is_some());
+}
+
+#[test]
+fn rewritten_when_the_sent_commit_is_gone() {
+    let t = twin();
+    let (mac, _) = linked(&t);
+    commit(&t.mac, "mac.txt", "m\n");
+    send(&t);
+    assert!(!state_of(&mac, vec![]).rewritten);
+    self::git(&t.mac, &["commit", "-q", "--amend", "-m", "reworded"]);
+    assert!(state_of(&mac, vec![]).rewritten);
+}
+
+#[test]
+fn the_remote_lists_its_merged_tickets() {
+    let t = twin();
+    let h = host_for(&t.boxed, true);
+    let one = box_ticket(&t, 1, "one.txt", "1\n");
+    h.engine.with_db(|db| {
+        let new = crate::tickets::NewTicket {
+            title: "Ticket 1".into(),
+            description: String::new(),
+            acceptance: String::new(),
+            created_by: crate::tickets::CreatedBy::User,
+            proposed: false,
+            screenshots: vec![],
+            starts_after: None,
+            kind: crate::tickets::TicketKind::Task,
+            parent_id: None,
+        };
+        db.create_ticket(&h.ws, new, 1).unwrap();
+        db.set_merge_sha(&h.ws, 1, &one.merge_sha).unwrap();
+        db.exec("UPDATE tickets SET state = 'done'");
+    });
+    assert_eq!(remote_side::tickets(&h, &h.ws).unwrap(), vec![one]);
 }

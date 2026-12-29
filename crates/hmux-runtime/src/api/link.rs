@@ -5,6 +5,7 @@ use serde::Deserialize;
 use super::WorkspaceIdArgs;
 use crate::host::Host;
 use crate::link::remote_side::Received;
+use crate::link::state::{LinkState, LinkTicket};
 use crate::link::{self, LinkInfo, RemoteEnd};
 
 pub fn link_info<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<LinkInfo, String> {
@@ -72,4 +73,22 @@ pub struct LinkReceiveArgs {
 pub fn link_receive<H: Host>(host: &H, a: LinkReceiveArgs) -> Result<Received, String> {
     let (repo, base) = link::base_of(host, &a.workspace_id)?;
     link::remote_side::receive(&repo, &base, &a.sha)
+}
+
+/// Run by the remote.
+pub fn link_tickets<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<Vec<LinkTicket>, String> {
+    link::remote_side::tickets(host, &a.workspace_id)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkStateArgs {
+    pub workspace_id: String,
+    #[serde(default)]
+    pub tickets: Vec<LinkTicket>,
+}
+
+/// `None` when the workspace isn't linked.
+pub fn link_state<H: Host>(host: &H, a: LinkStateArgs) -> Result<Option<LinkState>, String> {
+    link::state::of(host, &a.workspace_id, a.tickets)
 }

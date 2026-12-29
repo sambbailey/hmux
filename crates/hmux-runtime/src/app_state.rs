@@ -107,6 +107,8 @@ pub struct CoreState {
     /// Claude tabs waiting for the usage limit, and when it lifts (Unix seconds).
     /// Kept by the ACP runtime's `limit_poll`.
     pub limit_waits: Mutex<std::collections::HashMap<String, u64>>,
+    /// Each linked workspace's Bring in (see [`crate::link`]); runtime only.
+    pub links: Mutex<std::collections::HashMap<String, crate::link::state::LinkRuntime>>,
     /// How long each working agent has been silent, as of the last look (see `heat`).
     pub heats: Mutex<std::collections::HashMap<crate::heat::HeatKey, u64>>,
     /// When each terminal lead's own Claude Code last sent a hook (Unix ms).
@@ -176,6 +178,7 @@ impl CoreState {
             refused_until: Default::default(),
             left_account: Default::default(),
             limit_waits: Default::default(),
+            links: Default::default(),
             heats: Default::default(),
             lead_heard: Default::default(),
             history: std::sync::OnceLock::new(),

@@ -18,6 +18,7 @@ use crate::tickets::git as tgit;
 
 pub mod git;
 pub mod remote_side;
+pub mod state;
 
 #[cfg(test)]
 mod tests;
