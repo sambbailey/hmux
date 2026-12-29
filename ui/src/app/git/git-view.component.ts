@@ -285,7 +285,7 @@ function segPath(s: GraphSeg): string {
     .tchip:hover { background: var(--selected); }
     .tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
     .files { padding: 4px 2px 24px; }
-    :host(.filemode) { grid-template-columns: 224px 300px minmax(0, 1fr); }
+    :host(.filemode) { grid-template-columns: 224px minmax(0, 300px) minmax(0, 1fr); }
     :host(.filemode) .main { display: none; }
     :host(.comparing) .main, :host(.comparing) .detail { display: none; }
     .compare { grid-column: 2 / -1; grid-row: 2; }

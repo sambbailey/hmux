@@ -236,4 +236,33 @@ describe('GitBarComponent', () => {
     await click(q<HTMLButtonElement>('.bname')!);
     expect(q('hmx-git-switcher .sw')).not.toBeNull();
   });
+
+  describe('⋯ menu (narrow bar)', () => {
+    const rows = (el: HTMLElement) => Array.from(el.querySelectorAll<HTMLButtonElement>('hmx-git-more [role=menuitem]'));
+
+    it('has Undo, Redo and New branch, disabled as the buttons are', async () => {
+      const { settle, q, el, click } = setup();
+      await settle();
+      await click(q('hmx-git-more .ib')!);
+      expect(rows(el).map((b) => [b.textContent!.trim(), b.disabled])).toEqual([['↶ Undo', false], ['↷ Redo', true], ['New branch…', false]]);
+    });
+
+    it('undoes from the menu and closes it', async () => {
+      const { settle, q, el, click, api } = setup();
+      await settle();
+      await click(q('hmx-git-more .ib')!);
+      await click(rows(el)[0]);
+      expect(api.gitUndoCommit).toHaveBeenCalledWith('w1', 'abc123full');
+      expect(rows(el)).toEqual([]);
+    });
+
+    it('asks for a new branch from the menu', async () => {
+      const { settle, q, el, click } = setup();
+      await settle();
+      const ask = vi.spyOn(TestBed.inject(GitViewService), 'askNewBranch');
+      await click(q('hmx-git-more .ib')!);
+      await click(rows(el)[2]);
+      expect(ask).toHaveBeenCalledWith(null, q('hmx-git-more'));
+    });
+  });
 });

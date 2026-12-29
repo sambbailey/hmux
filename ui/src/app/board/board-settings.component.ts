@@ -188,7 +188,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
         <h3 class="sub">{{ g.title }}</h3>
         <div class="group">
           @for (f of g.fields; track f.key) {
-            <div class="row" [class.stack]="f.kind === 'textarea' || f.kind === 'columns'" [attr.data-key]="f.key">
+            <div class="row" [class.stack]="f.kind === 'textarea' || f.kind === 'columns'" [class.wraps]="f.kind === 'notify'" [attr.data-key]="f.key">
               <div class="top">
                 <div class="text">
                   <div class="label">{{ f.label }}</div>
@@ -286,6 +286,10 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
     .row + .row { border-top: 1px solid var(--hairline); }
     .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
     .text { min-width: 0; flex: 1; }
+    /* The boxes drop under the label rather than squeezing it. */
+    .wraps .top { flex-wrap: wrap; row-gap: 8px; }
+    .wraps .text { flex: 1 0 auto; }
+    .wraps .checks { flex: 1 1 260px; }
     .label { color: var(--text); }
     .note { margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .meta { flex: none; text-align: right; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
