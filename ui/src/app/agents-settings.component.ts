@@ -139,7 +139,7 @@ export class AgentRowComponent {
   }
 }
 
-/** Settings › Agents: the ones in use on top, the rest to add. Mock: `docs/design/agents-settings-mock.html`. */
+/** Settings › Agents: the ones in use on top, the rest to add. Mock: https://claude.ai/artifact/LQmGKbfk3ZTyHaMmdYxNgb. */
 @Component({
   selector: 'hmx-agents-settings',
   imports: [AgentRowComponent],

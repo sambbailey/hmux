@@ -869,6 +869,15 @@ describe('SettingsPanelComponent', () => {
       expect(api.agentsSetup).toHaveBeenCalledTimes(2);
     });
 
+    it('Find rules is only on the page of an added Claude', async () => {
+      const about = { available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [] };
+      const agentsSetup = vi.fn(async () => [{ id: 'claude', added: false, state: 'found' }]);
+      const { f, el } = setup({ agentsSetup, aboutYou: vi.fn(async () => about), onAboutYouChanged: vi.fn(async () => () => {}) }, { initialAgent: undefined });
+      await settle(f);
+      expect(el.querySelector('hmx-about-you-settings')).toBeNull();
+      expect(el.querySelector('[data-agent="claude"] button.open')).toBeNull();
+    });
+
     it('passes a sign-in on', async () => {
       const agentsSetup = vi.fn(async () => [{ id: 'grok', added: false, state: 'signed_out' }]);
       const { f, el, host } = setup({ agentsSetup }, { initialAgent: undefined });

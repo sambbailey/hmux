@@ -107,6 +107,20 @@ describe('OverviewComponent', () => {
     expect(opened).toEqual(['ws store', 'agent Tickets', 'shell in store']);
   });
 
+  it('offers the added agents, and to add one', () => {
+    const { f, el, box } = render();
+    f.componentRef.setInput('agents', ['codex']);
+    f.detectChanges();
+    let adds = 0;
+    f.componentInstance.addAgent.subscribe(() => adds++);
+    box('store').querySelector<HTMLElement>('hmx-new-agent-menu .new')!.click();
+    f.detectChanges();
+    const rows = [...el.querySelectorAll<HTMLElement>('hmx-agent-kind-list .row')];
+    expect(rows.map((r) => r.querySelector('.label')!.textContent)).toEqual(['Codex', 'Terminal', 'Add agent…']);
+    rows[2].click();
+    expect(adds).toBe(1);
+  });
+
   it('a double click opens the row it began on, though the wall has moved under it', () => {
     const { f, el, box } = render(LIST.map((w) => ({ ...w, agents: w.agents.map((a) => ({ ...a, kind: 'shell' as const })) })));
     const view = TestBed.inject(OverviewViewService);

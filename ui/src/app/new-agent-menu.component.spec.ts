@@ -1,16 +1,19 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
-import { NewAgentKind } from './api.service';
+import { AgentId, NewAgentKind } from './api.service';
 
 @Component({
   imports: [NewAgentMenuComponent],
-  template: `<hmx-new-agent-menu [simulators]="simulators()" (pick)="picked.push($event)" (simulator)="asked = asked + 1" />`,
+  template: `<hmx-new-agent-menu [simulators]="simulators()" [agents]="agents()" (addAgent)="adds = adds + 1" (opened)="opens = opens + 1" (pick)="picked.push($event)" (simulator)="asked = asked + 1" />`,
 })
 class Host {
   picked: NewAgentKind[] = [];
   asked = 0;
   simulators = signal(false);
+  agents = signal<AgentId[]>(['claude', 'codex', 'grok']);
+  adds = 0;
+  opens = 0;
 }
 
 async function setup() {
@@ -71,6 +74,20 @@ describe('NewAgentMenuComponent', () => {
     expect(host.asked).toBe(1);
     expect(host.picked).toEqual([]);
     expect(panel()).toBeNull();
+  });
+
+  it('offers the added agents; Add agent… closes it and asks', async () => {
+    const { rows, open, settle, panel, host } = await setup();
+    host.agents.set(['grok']);
+    await open();
+    expect(host.opens).toBe(1);
+    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Grok Build', 'Terminal', 'Add agent…']);
+    rows()[2].click();
+    await settle();
+    expect(host.adds).toBe(1);
+    expect(host.picked).toEqual([]);
+    expect(panel()).toBeNull();
+    expect(host.opens).toBe(1);
   });
 
   it('opens with Claude (⌘T) highlighted, so Enter starts one', async () => {

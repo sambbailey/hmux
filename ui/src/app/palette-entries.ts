@@ -1,10 +1,13 @@
-import { AgentDto, CommandsDto, NewAgentKind, SimDeviceDto, WorkspaceDto } from './api.service';
+import { AGENT_IDS, agentOfKind } from './agent-setup.service';
+import { AgentDto, AgentId, CommandsDto, NewAgentKind, SimDeviceDto, WorkspaceDto } from './api.service';
 import { PaletteEntry } from './command-palette.component';
 import { tildePath } from './paths';
 import { initials, isBusy, isRunning, tileColour } from './rail';
 
 /** What the palette lists, as the window has it now. */
 export interface PaletteState {
+  /** The added agents (defaults to all). */
+  agents?: readonly AgentId[];
   /** The project on screen: its agents come first. */
   current: WorkspaceDto | null;
   workspaces: WorkspaceDto[];
@@ -36,6 +39,8 @@ export interface PaletteActions {
   focusAgent(id: string): void;
   pickWorkspace(id: string): void;
   newAgent(kind: NewAgentKind): void;
+  /** Settings › Agents. */
+  addAgent(): void;
   addWorkspace(): void;
   openOverview(): void;
   toggleBoard(): void;
@@ -127,12 +132,18 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
             })),
         ]
       : [];
+  const added = s.agents ?? AGENT_IDS;
+  const tab = (kind: NewAgentKind, label: string, icon: PaletteEntry['icon'], hint: string): PaletteEntry[] => {
+    const agent = agentOfKind(kind);
+    return agent && !added.includes(agent) ? [] : [{ id: `new:${kind}`, group: 'Actions', label, icon, hint, run: () => run.newAgent(kind) }];
+  };
   const actions: PaletteEntry[] = [
-    { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '⌘T', run: () => run.newAgent('acp') },
-    { id: 'new:codex', group: 'Actions', label: 'New Codex tab', icon: 'plus', hint: '⌥⌘C', run: () => run.newAgent('codex') },
-    { id: 'new:grok', group: 'Actions', label: 'New Grok Build tab', icon: 'plus', hint: '⌥⌘G', run: () => run.newAgent('grok') },
-    { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌥⌘T', run: () => run.newAgent('claude') },
-    { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => run.newAgent('shell') },
+    ...tab('acp', 'New Claude tab', 'claude', '⌘T'),
+    ...tab('codex', 'New Codex tab', 'plus', '⌥⌘C'),
+    ...tab('grok', 'New Grok Build tab', 'plus', '⌥⌘G'),
+    ...tab('claude', 'New Claude Code agent', 'claude', '⌥⌘T'),
+    ...tab('shell', 'New Terminal', 'terminal', '⇧⌘T'),
+    ...(AGENT_IDS.some((id) => !added.includes(id)) ? [{ id: 'add-agent', group: 'Actions' as const, label: 'Add agent…', icon: 'plus' as const, run: () => run.addAgent() }] : []),
     ...simulators,
     { id: 'add', group: 'Actions', label: 'Add workspace…', icon: 'folder', run: () => run.addWorkspace() },
     ...s.pickers,
@@ -141,7 +152,8 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     ...(cur ? [{ id: 'add-command', group: 'Actions' as const, label: 'Add command…', icon: 'plus' as const, run: () => run.addCommand() }] : []),
     { id: 'overview', group: 'Actions', label: 'Open Overview', hint: '⌥⌘0', run: () => run.openOverview() },
     ...(s.board ? [{ id: 'board', group: 'Actions' as const, label: 'Board', hint: '⌘B', run: () => run.toggleBoard() }] : []),
-    ...(s.board && cur ? [{ id: 'new:ticket', group: 'Actions' as const, label: 'New ticket', icon: 'ticket' as const, run: () => run.newTicket() }] : []),
+    // A ticket runs on Claude.
+    ...(s.board && cur && added.includes('claude') ? [{ id: 'new:ticket', group: 'Actions' as const, label: 'New ticket', icon: 'ticket' as const, run: () => run.newTicket() }] : []),
     ...(s.usageHistory ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => run.openUsageHistory() }] : []),
     { id: 'side-tabs', group: 'Actions', label: s.sideTabs ? 'Agents in title bar' : 'Agents in sidebar', run: () => run.toggleSideTabs() },
     { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => run.openSettings() },

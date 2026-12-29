@@ -1,5 +1,5 @@
 import { type HarnessId, harnessOf, isClaudeTab } from './harness';
-import { AGENT_NAMES } from './agent-setup.service';
+import { AGENT_NAMES, AgentSetupService, addedAgents, agentOfKind } from './agent-setup.service';
 import {
   Component,
   ElementRef,
@@ -241,6 +241,9 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly usageHistoryOpen = signal(false);
   /** The Settings section to open on (Board when arriving from the board's link). */
   protected readonly settingsSection = signal<SettingsSection | undefined>(undefined);
+  /** The agents offered for new tabs. */
+  protected readonly added = computed(() => addedAgents(this.settings()));
+  protected readonly agentSetup = inject(AgentSetupService);
   protected readonly settingsAgent = signal<AgentId | undefined>(undefined);
   /** The Git view (history graph and the main checkout's changes) replaces the tab area while open, like the board. */
   private readonly gitView = inject(GitViewService);
@@ -460,6 +463,7 @@ export class AppComponent implements OnInit, OnDestroy {
     focusAgent: (id) => this.focusAgent(id),
     pickWorkspace: (id) => this.pickWorkspace(id),
     newAgent: (kind) => void this.newAgent(kind),
+    addAgent: () => this.openSettingsAt('agents'),
     addWorkspace: () => void this.addWorkspace(),
     openOverview: () => this.openOverview(),
     toggleBoard: () => this.toggleBoard(),
@@ -490,6 +494,7 @@ export class AppComponent implements OnInit, OnDestroy {
       {
         current: this.workspace(),
         workspaces: this.workspaces(),
+        agents: this.added(),
         now: this.now(),
         status: (a) => this.paletteStatus(a),
         reason: (a) => this.needsReason(a),
@@ -507,7 +512,7 @@ export class AppComponent implements OnInit, OnDestroy {
     ),
   );
   /** ⌘K's rows that make a ticket out of the typed text; none without a board. */
-  protected readonly paletteTicketRows = computed(() => (this.boardAvailable() ? (text: string) => ticketRows(text, (t) => this.newTicket(t)) : null));
+  protected readonly paletteTicketRows = computed(() => (this.boardAvailable() && this.added().includes('claude') ? (text: string) => ticketRows(text, (t) => this.newTicket(t)) : null));
   /** Whether each workspace was on its board (not its tabs) when you left it. */
   private boardWas: Record<string, boolean> = {};
   /** A focus-agent event that arrived before the state did. */
@@ -2574,7 +2579,9 @@ export class AppComponent implements OnInit, OnDestroy {
     if (typingInField(active)) return;
     e.preventDefault();
     if (s.kind === 'new') {
-      void this.newAgent(s.agent);
+      const agent = agentOfKind(s.agent);
+      if (agent && !this.added().includes(agent)) this.openSettingsAt('agents');
+      else void this.newAgent(s.agent);
     } else if (this.overview.visible() && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {
       // They are about the tab underneath, which nobody sees.
     } else if ((this.filesOpen() || this.ticketTabOpen() !== null) && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {

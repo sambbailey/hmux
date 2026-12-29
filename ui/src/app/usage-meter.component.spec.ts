@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
 import { vi } from 'vitest';
-import { HmuxApi, type AgentLimitsDto, type UsageDto, type UsageStatusDto, type UsageVerdictDto } from './api.service';
+import { HmuxApi, type AgentId, type AgentLimitsDto, type UsageDto, type UsageStatusDto, type UsageVerdictDto } from './api.service';
 import type { HarnessId } from './harness';
 import { forecast, limitGauges } from './usage';
 import { UsageMeterComponent } from './usage-meter.component';
@@ -21,11 +21,12 @@ const sample = (over: Partial<UsageDto> = {}): UsageDto => ({
 
 @Component({
   imports: [UsageMeterComponent],
-  template: `<hmx-usage-meter [usage]="usage()" [limits]="limits()" [agent]="agent()" [status]="status()" [every]="every()" [remote]="remote()" [now]="now" (history)="history = history + 1" /><button class="outside">x</button>`,
+  template: `<hmx-usage-meter [usage]="usage()" [limits]="limits()" [agent]="agent()" [added]="added()" [status]="status()" [every]="every()" [remote]="remote()" [now]="now" (history)="history = history + 1" /><button class="outside">x</button>`,
 })
 class Host {
   usage = signal<UsageDto | null>(sample());
   limits = signal<AgentLimitsDto[]>([]);
+  added = signal<AgentId[]>(['claude', 'codex', 'grok']);
   agent = signal<HarnessId | null>(null);
   every = signal<Partial<Record<HarnessId | 'claude', number>> | null>(null);
   remote = signal(false);
@@ -372,6 +373,14 @@ describe('UsageMeterComponent follows the open tab', () => {
     expect(text(t.card()!.querySelector('.head'))).toBe('CodexGo');
     expect(others(t)).toEqual(['Claude26% Session · 71% Week', 'Grok Build93% Week']);
     expect(text(t.card()!.querySelector('.fresh'))).toBe('Updated 3m ago');
+  });
+
+  it('leaves out agents that are not added, but an open tab still shows its own', async () => {
+    const t = await open('codex');
+    t.f.componentInstance.added.set(['grok']);
+    await t.settle();
+    expect(text(t.pill())).toBe('2%Month');
+    expect(others(t)).toEqual(['Grok Build93% Week']);
   });
 
   it('a Claude tab keeps its own, and lists only agents that report limits', async () => {

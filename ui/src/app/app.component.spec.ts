@@ -7,7 +7,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Component, input, output, signal } from '@angular/core';
 import { AppComponent, tildePath } from './app.component';
-import { AgentKind, HmuxApi, StateDto } from './api.service';
+import { AgentKind, HmuxApi, SettingsDto, StateDto } from './api.service';
 import { DEFAULT_SETTINGS } from './settings';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { ChatPaneComponent } from './chat-pane.component';
@@ -62,6 +62,8 @@ class StubPane {
 
 @Component({ selector: 'hmx-board', template: '' })
 class StubBoard {
+  claude = input(true);
+  addClaude = output<void>();
   workspaceId = input.required<string>();
   workspaceName = input<string>('');
   agentSince = input<Record<string, number>>({});
@@ -2894,6 +2896,44 @@ describe('AppComponent', () => {
       press({ code: 'KeyT', metaKey: true, shiftKey: true });
       await settle(f);
       expect(createAgent).toHaveBeenLastCalledWith('w1', undefined, 'shell');
+      f.destroy();
+    });
+
+    it('shortcuts of an agent that is not added open Settings › Agents instead of a tab', async () => {
+      const createAgent = vi.fn(async (_w: string, _n?: string, _kind: AgentKind = 'claude') => created('shell'));
+      setup(mixed, { createAgent });
+      const f = await render();
+      const c = f.componentInstance;
+      for (const [added, keys, opens] of [
+        [['claude', 'codex'], { code: 'KeyG', altKey: true }, null],
+        [['claude', 'grok'], { code: 'KeyC', altKey: true }, null],
+        [['codex', 'grok'], { code: 'KeyT' }, null],
+        [['codex', 'grok'], { code: 'KeyT', altKey: true }, null],
+        [['grok'], { code: 'KeyG', altKey: true }, 'grok'],
+        [[], { code: 'KeyT', shiftKey: true }, 'shell'],
+      ] as const) {
+        createAgent.mockClear();
+        c.settingsOpen.set(false);
+        c.settings.update((s) => ({ ...s, agents: [...added] }));
+        press({ ...keys, metaKey: true });
+        await settle(f);
+        if (opens) expect(createAgent).toHaveBeenCalledExactlyOnceWith('w1', undefined, opens);
+        else {
+          expect(createAgent).not.toHaveBeenCalled();
+          expect((f.nativeElement as HTMLElement).querySelector('hmx-settings-panel h2')!.textContent).toBe('Agents');
+        }
+        expect(c.settingsOpen()).toBe(!opens);
+      }
+      f.destroy();
+    });
+
+    it('without Claude ⌘K has no rows that make a ticket', async () => {
+      setup(mixed);
+      const f = await render();
+      const c = f.componentInstance as unknown as { paletteTicketRows(): unknown; settings: { update(fn: (s: SettingsDto) => SettingsDto): void } };
+      expect(c.paletteTicketRows()).not.toBeNull();
+      c.settings.update((s) => ({ ...s, agents: ['codex'] }));
+      expect(c.paletteTicketRows()).toBeNull();
       f.destroy();
     });
 
