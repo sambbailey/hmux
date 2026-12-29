@@ -32,7 +32,12 @@ const JOIN_FOR: Duration = Duration::from_secs(5);
 const JOIN_PAUSE: Duration = Duration::from_millis(250);
 const POLL: Duration = Duration::from_millis(30);
 /// The most runs one remote may have at once.
-const MAX_RUNS: usize = 32;
+pub const MAX_RUNS: usize = 32;
+
+/// What a remote is told past [`MAX_RUNS`].
+pub fn too_many() -> String {
+    format!("this remote already runs {MAX_RUNS} Claudes on this Mac: close one first")
+}
 /// How long a process group has to leave after being asked to.
 const GRACE: Duration = Duration::from_millis(500);
 /// The end of the adapter's stderr that is kept.
@@ -218,6 +223,13 @@ impl Runner {
         })
     }
 
+    /// The agents of the remote's tabs that have a run.
+    pub fn agents(&self, remote_id: &str) -> Vec<String> {
+        let table = lock(&self.runs);
+        let theirs = table.runs.keys().filter(|k| k.0 == remote_id);
+        theirs.map(|k| k.1.clone()).collect()
+    }
+
     /// Start `adapter` for the tab, in place of one already running for it. It
     /// returns at once; `on_end` tells of a join or an adapter that failed, with
     /// `number`, so the caller can tell one start's end from another's.
@@ -243,9 +255,7 @@ impl Runner {
         // The remote asks: it must not fill this Mac with Claudes.
         let others = table.runs.keys().filter(|k| k.0 == key.0 && **k != key);
         if others.count() >= MAX_RUNS {
-            return Err(format!(
-                "this remote already runs {MAX_RUNS} Claudes on this Mac: close one first"
-            ));
+            return Err(too_many());
         }
         // Claimed before the new header files are written: ending a run
         // removes its own.

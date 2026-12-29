@@ -122,6 +122,21 @@ describe('WsTransport', () => {
     expect(b.mock.calls).toEqual([[{ n: 1 }], [{ n: 2 }]]);
   });
 
+  it('a listener that throws does not keep the event from the others', async () => {
+    const t = make();
+    await ready(t);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const after = vi.fn();
+    await t.on('acp-state', () => {
+      throw new Error('bad payload');
+    });
+    await t.on('acp-state', after);
+    expect(() => sock().text({ type: 'event', event: 'acp-state', data: { n: 1 } })).not.toThrow();
+    expect(after).toHaveBeenCalledWith({ n: 1 });
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
   it('reconnects with growing backoff, re-subscribes and signals a resync', async () => {
     const t = make();
     const states: ConnState[] = [];

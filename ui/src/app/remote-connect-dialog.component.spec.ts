@@ -25,8 +25,9 @@ describe('parseAddress', () => {
   });
 });
 
-function setup(remote: RemoteDto | null = null) {
+function setup(remote: RemoteDto | null = null, saved: () => Promise<RemoteDto | undefined> = async () => remote ?? undefined) {
   const svc = {
+    saved: vi.fn(saved),
     remotes: signal<RemoteDto[]>([]),
     status: signal({}),
     supportsClaudeHere: signal<Record<string, boolean>>({}),
@@ -237,5 +238,60 @@ describe('RemoteConnectDialogComponent', () => {
     await settle();
     expect(el.querySelector('.err')!.textContent).toContain('disk is full');
     expect(svc.setClaudeHere).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** This window's list loads at startup: another may have changed the remote since. */
+describe('RemoteConnectDialogComponent: editing from a stale list', () => {
+  const current: RemoteDto = { ...box, name: 'Renamed', sshHost: 'new.example.com', daemonPort: 9000, claudeHere: true };
+  const value = (el: HTMLElement, label: string) => el.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!.value;
+
+  it('shows and saves the record as it is now', async () => {
+    const t = setup(box, async () => current);
+    await t.settle();
+    expect(t.svc.saved).toHaveBeenCalledWith('r1');
+    expect(value(t.el, 'Address')).toBe('sam@new.example.com:9000');
+    expect(value(t.el, 'Name')).toBe('Renamed');
+    expect(t.el.querySelector('h2')!.textContent).toBe('Edit Renamed');
+    expect(t.el.querySelector('[role="radio"][aria-checked="true"]')!.textContent!.trim()).toBe('This Mac');
+    await t.submit();
+    expect(t.svc.update).toHaveBeenCalledWith('r1', { name: 'Renamed', sshHost: 'new.example.com', sshUser: 'sam', daemonPort: 9000 }, undefined);
+  });
+
+  it('keeps what was typed while it was read, and waits for it before saving', async () => {
+    let answer!: (r: RemoteDto) => void;
+    const t = setup(box, () => new Promise((resolve) => (answer = resolve)));
+    t.type('Name', 'Mine');
+    await t.submit();
+    expect(t.svc.update).not.toHaveBeenCalled();
+    answer(current);
+    await t.settle();
+    expect(value(t.el, 'Name')).toBe('Mine');
+    expect(t.svc.update).toHaveBeenCalledWith('r1', { name: 'Mine', sshHost: 'new.example.com', sshUser: 'sam', daemonPort: 9000 }, undefined);
+  });
+
+  it('says a removed remote is gone and saves nothing', async () => {
+    const t = setup(box, async () => undefined);
+    await t.settle();
+    const gone = 'This remote was removed from hmux in another window.';
+    expect(t.el.querySelector('.err')!.textContent).toBe(gone);
+    await t.submit();
+    expect(t.svc.update).not.toHaveBeenCalled();
+    expect(t.el.querySelector('.err')!.textContent).toBe(gone);
+  });
+
+  it('does not save over a record it could not read, and reads again', async () => {
+    let fails = true;
+    const t = setup(box, async () => {
+      if (fails) throw 'no app';
+      return current;
+    });
+    await t.settle();
+    await t.submit();
+    expect(t.svc.update).not.toHaveBeenCalled();
+    expect(t.el.querySelector('.err')!.textContent).toContain('no app');
+    fails = false;
+    await t.submit();
+    expect(t.svc.update).toHaveBeenCalledWith('r1', expect.objectContaining({ name: 'Renamed' }), undefined);
   });
 });

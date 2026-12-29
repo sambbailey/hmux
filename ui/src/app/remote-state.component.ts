@@ -17,7 +17,7 @@ export function remoteView(s: RemoteStatus | undefined): RemoteView {
   const why = s.error;
   if (why === 'wrong token') return { text: 'Wrong token', dot: 'warn', act: 'edit' };
   if (!why || why.startsWith('could not open the SSH tunnel')) return { text: 'Offline. Could not reach it over SSH', ...(why ? { detail: why } : {}), dot: 'err', act: 'retry' };
-  return { text: `Offline. ${why}`, dot: 'err', act: why.includes('token is missing') ? 'edit' : 'retry' };
+  return { text: `Offline. ${why[0].toUpperCase()}${why.slice(1)}`, dot: 'err', act: why.includes('token is missing') ? 'edit' : 'retry' };
 }
 
 /** A remote's dot and words, under its name in the list and on its page. */

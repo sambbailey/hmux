@@ -71,7 +71,7 @@ describe('RemotesPanelComponent', () => {
 
   it('shows any other reason as it came, as text', async () => {
     const s = await setup([box], { r1: { state: 'offline', error: 'daemon speaks <b>protocol</b> 2' } });
-    expect(s.stateOf()).toBe('Offline. daemon speaks <b>protocol</b> 2');
+    expect(s.stateOf()).toBe('Offline. Daemon speaks <b>protocol</b> 2');
     expect(s.rows()[0].querySelector('b')).toBeNull();
   });
 

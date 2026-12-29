@@ -367,6 +367,17 @@ export class WsTransport implements Transport {
     if (this.ready) this.sendRaw(frame);
   }
 
+  /** A listener that throws does not keep the event from the others. */
+  private tell(event: string, data: unknown): void {
+    for (const cb of this.listeners.get(event) ?? []) {
+      try {
+        cb(data);
+      } catch (e) {
+        console.error(`hmux: a ${JSON.stringify(event)} listener failed`, e);
+      }
+    }
+  }
+
   private onText(f: Record<string, unknown>): void {
     switch (f['type']) {
       case 'welcome':
@@ -417,7 +428,7 @@ export class WsTransport implements Transport {
               if (p.failed) p.failed(message);
               else {
                 // Already open: its pane hears it as it hears an ended terminal.
-                for (const cb of this.listeners.get('pane-exited') ?? []) cb({ agentId: p.agentId, message });
+                this.tell('pane-exited', { agentId: p.agentId, message });
               }
               this.ptys.delete(stream);
             }
@@ -437,7 +448,7 @@ export class WsTransport implements Transport {
           const agent = (f['data'] as { agentId?: string } | null)?.agentId;
           for (const p of this.ptys.values()) if (p.agentId === agent) this.drop(p);
         }
-        for (const cb of this.listeners.get(f['event'] as string) ?? []) cb(f['data']);
+        this.tell(f['event'] as string, f['data']);
         break;
       case 'pty_opened': {
         const p = this.ptys.get(f['id'] as number);

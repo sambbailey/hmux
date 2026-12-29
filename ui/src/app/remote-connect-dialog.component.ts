@@ -45,7 +45,7 @@ const FOCUSABLE = 'button:not([disabled]):not([tabindex="-1"]), input:not([disab
   template: `
     <form class="hmx-modal dlg" role="dialog" aria-modal="true" aria-labelledby="rcd-title" (submit)="$event.preventDefault(); primary()">
       <div class="head">
-        <h2 id="rcd-title">{{ remote() ? 'Edit ' + remote()!.name : 'Add a remote' }}</h2>
+        <h2 id="rcd-title">{{ record() ? 'Edit ' + record()!.name : 'Add a remote' }}</h2>
         <p class="lede">A machine running <span class="mono">hmux-daemon</span>, reached over SSH with your own keys. Nothing is opened to the network.</p>
       </div>
       <div class="fields">
@@ -75,7 +75,7 @@ const FOCUSABLE = 'button:not([disabled]):not([tabindex="-1"]), input:not([disab
         <div class="f">
           <span class="lbl">Run Claude on</span>
           <hmx-run-claude-on class="wide" [here]="here()" [name]="machine() || 'The remote'" [disabled]="busy() || unsupported()" (changed)="picked.set($event)" />
-          <span class="hint">{{ unsupported() ? updateNote(remote()?.name ?? machine()) : note(here(), machine() || 'the remote') }}</span>
+          <span class="hint">{{ unsupported() ? updateNote(record()?.name ?? machine()) : note(here(), machine() || 'the remote') }}</span>
         </div>
         @if (steps().length) {
           <ol class="checks" aria-live="polite">
@@ -168,6 +168,10 @@ export class RemoteConnectDialogComponent implements OnInit, OnDestroy {
   protected readonly created = signal<string | null>(null);
   /** A remote this dialog added, connected or not. */
   private readonly addedId = signal<string | null>(null);
+  /** The remote being edited, as last read. */
+  protected readonly record = signal<RemoteDto | null>(null);
+  /** Resolves true once the fields hold the saved record. */
+  private reading = Promise.resolve(true);
   private readonly savedId = computed(() => this.remote()?.id ?? this.addedId());
   /** This dialog saved it with Claude on this Mac. */
   private readonly savedHere = signal(false);
@@ -178,7 +182,7 @@ export class RemoteConnectDialogComponent implements OnInit, OnDestroy {
   protected readonly updateNote = updateHmuxNote;
   protected readonly unsupported = computed(() => this.svc.supportsClaudeHere()[this.savedId() ?? ''] === false);
   /** New remotes start on this Mac. */
-  protected readonly here = computed(() => !this.unsupported() && (this.picked() ?? (this.remote() ? !!this.remote()!.claudeHere : true)));
+  protected readonly here = computed(() => !this.unsupported() && (this.picked() ?? (this.record() ? !!this.record()!.claudeHere : true)));
   protected readonly machine = computed(() => this.name().trim() || this.parsed()?.host || '');
   protected readonly primaryLabel = computed(() =>
     this.done() ? 'Done' : this.busy() ? 'Connecting…' : this.steps().some((s) => s.state === 'bad') ? 'Try again' : this.remote() ? 'Save and connect' : 'Connect',
@@ -197,11 +201,34 @@ export class RemoteConnectDialogComponent implements OnInit, OnDestroy {
   ngOnInit(): void {
     const r = this.remote();
     if (r) {
-      this.address.set(formatAddress(r));
-      this.name.set(r.name);
+      this.fill(r);
+      this.reading = this.read(r.id);
     } else {
       this.address.set(this.host());
     }
+  }
+
+  /** Show `r`, leaving a field that was typed in as it is. */
+  private fill(r: RemoteDto): void {
+    const was = this.record();
+    if (this.address() === (was ? formatAddress(was) : '')) this.address.set(formatAddress(r));
+    if (this.name() === (was?.name ?? '')) this.name.set(r.name);
+    this.record.set(r);
+  }
+
+  /** This window's list loads at startup: saving from it could undo another window's edit. */
+  private async read(id: string): Promise<boolean> {
+    try {
+      const saved = await this.svc.saved(id);
+      if (saved) {
+        this.fill(saved);
+        return true;
+      }
+      this.error.set('This remote was removed from hmux in another window.');
+    } catch (e) {
+      this.error.set(`Couldn't read this remote: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return false;
   }
 
   ngOnDestroy(): void {
@@ -211,6 +238,15 @@ export class RemoteConnectDialogComponent implements OnInit, OnDestroy {
   protected async primary(): Promise<void> {
     if (this.done()) return this.closed.emit(this.savedId());
     if (this.busy()) return;
+    const edited = this.remote();
+    if (edited) {
+      this.busy.set(true);
+      let read = await this.reading;
+      // Tried once more: it may have failed only then.
+      if (!read) read = await (this.reading = this.read(edited.id));
+      this.busy.set(false);
+      if (!read) return;
+    }
     const p = this.parsed();
     if (!p) return this.error.set('Enter an address: user@host, host:port or an ssh alias.');
     const id = this.remote()?.id ?? this.created();

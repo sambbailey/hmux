@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use hmux_remotes::claude_here::runner::{End, OnEnd, Runner, Wanted};
+use hmux_remotes::claude_here::runner::{too_many, End, OnEnd, Runner, Wanted, MAX_RUNS};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
@@ -131,6 +131,16 @@ struct Gate {
     last: u64,
     /// Per remote, how often its runs were stopped.
     stopped: HashMap<String, u64>,
+    searching: Vec<Search>,
+}
+
+/// A start looking for its adapter.
+#[derive(PartialEq)]
+struct Search {
+    remote_id: String,
+    wanted: Wanted,
+    /// The remote's `stopped` when it began.
+    seen: u64,
 }
 
 /// The Claudes this app runs for its remotes' tabs.
@@ -202,15 +212,20 @@ impl ClaudeHere {
     /// Run the Claude a tab of a saved remote asks for. The remote is not
     /// trusted: ssh goes where this Mac saved, never where `wanted` says.
     pub fn start(&self, remote_id: &str, wanted: Wanted) -> CmdResult<()> {
-        let seen = lock(&self.gate).stopped.get(remote_id).copied();
+        let Some(search) = self.search(remote_id, &wanted)? else {
+            return Ok(());
+        };
         // Outside the gate: finding it may ask the login shell.
         let adapter = (self.adapter)();
         let mut gate = lock(&self.gate);
+        if let Some(at) = gate.searching.iter().position(|s| *s == search) {
+            gate.searching.swap_remove(at);
+        }
         if gate.quitting {
             return Err("hmux is quitting".into());
         }
         // Stopped meanwhile: the tab is asked for again on the next connect.
-        if gate.stopped.get(remote_id).copied() != seen {
+        if gate.stopped.get(remote_id).copied().unwrap_or(0) != search.seen {
             return Ok(());
         }
         let remote = self.remotes.list().into_iter().find(|r| r.id == remote_id);
@@ -247,6 +262,31 @@ impl ClaudeHere {
                     None => current.remove(&key),
                 };
             })
+    }
+
+    /// Note a search for the adapter; `None` when the same one is under way.
+    /// Searches count towards the cap, so a remote can't make many at once.
+    fn search(&self, remote_id: &str, wanted: &Wanted) -> CmdResult<Option<Search>> {
+        let mut gate = lock(&self.gate);
+        let search = || Search {
+            remote_id: remote_id.into(),
+            wanted: wanted.clone(),
+            seen: gate.stopped.get(remote_id).copied().unwrap_or(0),
+        };
+        let (new, noted) = (search(), search());
+        // Every window asks.
+        if gate.searching.contains(&new) {
+            return Ok(None);
+        }
+        let theirs = || gate.searching.iter().filter(|s| s.remote_id == remote_id);
+        let runs = self.runner.agents(remote_id).into_iter();
+        let others =
+            runs.filter(|a| *a != wanted.agent_id && theirs().all(|s| s.wanted.agent_id != *a));
+        if theirs().count() + others.count() >= MAX_RUNS {
+            return Err(too_many());
+        }
+        gate.searching.push(noted);
+        Ok(Some(new))
     }
 
     /// Save an edit of a remote. Its runs go on unless the edit is about them.
@@ -533,7 +573,10 @@ exec sleep 100
             let adapter: Adapter = Arc::new(move || {
                 // While `hold` is there, the adapter is still being looked for.
                 if dir.join("hold").exists() {
-                    std::fs::write(dir.join("looking"), "").unwrap();
+                    let file = dir.join("looking");
+                    let mut looks = std::fs::OpenOptions::new();
+                    let mut looks = looks.create(true).append(true).open(file).unwrap();
+                    std::io::Write::write_all(&mut looks, b"x\n").unwrap();
                     until("the hold to go", || !dir.join("hold").exists());
                 }
                 if !installed {
@@ -865,5 +908,43 @@ exec sleep 100
                 until("the adapter", || rig.lines("adapters").len() == 1);
             }
         }
+    }
+
+    /// Looking for the adapter may ask the login shell: a remote gets no more
+    /// searches at once than it may have runs.
+    #[test]
+    fn searches_count_towards_the_cap() {
+        let rig = Rig::with(false);
+        std::fs::write(rig.tmp.path().join("hold"), "").unwrap();
+        let ask = |agent: usize, dir: &str| {
+            let mut w = wanted();
+            w.agent_id = format!("agent-{agent}");
+            w.dir = dir.into();
+            w
+        };
+        let looks = || rig.lines("looking").len();
+        std::thread::scope(|s| {
+            let (here, id) = (&rig.here, &rig.id);
+            // One tab asked in many ways counts each time.
+            for n in 0..16 {
+                let (one, other) = (ask(n, "/srv/a"), ask(99, &format!("/srv/{n}")));
+                s.spawn(move || here.start(id, one));
+                s.spawn(move || here.start(id, other));
+            }
+            until("32 searches", || looks() == 32);
+            // Every window asks the same: one search.
+            assert_eq!(here.start(id, ask(0, "/srv/a")), Ok(()));
+            assert_eq!(
+                here.start(id, ask(40, "/srv/a")),
+                Err("this remote already runs 32 Claudes on this Mac: close one first".into())
+            );
+            assert_eq!(looks(), 32);
+            // After a stop the same ask is a new one; the old searches still count.
+            here.stop_remote(id);
+            assert!(here.start(id, ask(0, "/srv/a")).is_err());
+            std::fs::remove_file(rig.tmp.path().join("hold")).unwrap();
+        });
+        // Their places are free again.
+        assert_eq!(rig.here.start(&rig.id, ask(40, "/srv/a")), Ok(()));
     }
 }

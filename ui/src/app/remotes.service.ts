@@ -129,9 +129,14 @@ export class RemotesService {
     return r;
   }
 
-  /** Change only where a remote's Claude runs. The saved remote is read first: this window's may be behind. */
+  /** The record as saved now, since this window's list may be behind; none once removed. */
+  async saved(id: string): Promise<RemoteDto | undefined> {
+    return (await invoke<RemoteDto[]>('remotes_list')).find((r) => r.id === id);
+  }
+
+  /** Change only where a remote's Claude runs. The saved remote is read first. */
   async setClaudeHere(id: string, claudeHere: boolean): Promise<void> {
-    const saved = (await invoke<RemoteDto[]>('remotes_list')).find((r) => r.id === id);
+    const saved = await this.saved(id);
     if (!saved) throw new Error('it was removed from hmux in another window');
     const { id: _id, ...input } = saved;
     await this.update(id, { ...input, claudeHere });
