@@ -239,11 +239,14 @@ impl AcpRuntime {
                     if let Some(kind) = kind {
                         self.on_response(agent_id, tab, kind, msg, &mut hooks);
                         // A reload asked for mid-turn runs once the tab is idle again.
+                        let signed_out = tab.state() == AcpTabState::NotLoggedIn;
                         if tab.reload_after_turn
-                            && (tab.conn.is_none() || tab.state() == AcpTabState::Ready)
+                            && (tab.conn.is_none()
+                                || signed_out
+                                || tab.state() == AcpTabState::Ready)
                         {
                             // The flag stays set until the reload really runs.
-                            reload = tab.conn.is_some();
+                            reload = tab.conn.is_some() || signed_out;
                             tab.reload_after_turn = reload;
                         }
                     }

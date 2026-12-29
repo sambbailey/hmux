@@ -200,16 +200,22 @@ impl AcpRuntime {
     /// Start the tab over: end the adapter, clear the conversation and load
     /// the stored session again (no stored session leaves it not started).
     pub fn reload(&self, agent_id: &str) {
-        self.reload_inner(agent_id, false);
+        self.reload_when(agent_id, |_| true);
     }
 
     /// Reload only if the tab is idle right now (checked under the lock), so a
     /// prompt that slipped in since the caller decided isn't killed.
     pub(super) fn reload_if_idle(&self, agent_id: &str) {
-        self.reload_inner(agent_id, true);
+        self.reload_when(agent_id, |tab| {
+            matches!(
+                tab.state(),
+                AcpTabState::Ready | AcpTabState::NotStarted | AcpTabState::NotLoggedIn
+            )
+        });
     }
 
-    pub(super) fn reload_inner(&self, agent_id: &str, only_if_idle: bool) {
+    /// Reload the tab if `due` says so, asked under the lock that ends the adapter.
+    fn reload_when(&self, agent_id: &str, due: impl FnOnce(&mut Tab) -> bool) {
         {
             let mut tabs = self.tabs();
             let Some(tab) = tabs.get_mut(agent_id) else {
@@ -217,12 +223,7 @@ impl AcpRuntime {
                 self.release_foreground(agent_id);
                 return;
             };
-            if only_if_idle
-                && !matches!(
-                    tab.state(),
-                    AcpTabState::Ready | AcpTabState::NotStarted | AcpTabState::NotLoggedIn
-                )
-            {
+            if !due(tab) {
                 return;
             }
             let was_at_work = restart_wait::at_work(tab);
@@ -266,38 +267,42 @@ impl AcpRuntime {
     /// of the app whose Mac runs their Claude.
     fn reload_account_tabs(&self, app_id: Option<&str>) {
         let mut now = Vec::new();
-        {
-            let mut tabs = self.tabs();
-            for (id, tab) in tabs.iter_mut() {
-                let busy = matches!(
-                    tab.state(),
-                    AcpTabState::Starting
-                        | AcpTabState::Running
-                        | AcpTabState::Permission { .. }
-                        | AcpTabState::Question { .. }
-                );
-                if self.run_on(id).as_ref().map(|r| r.app_id.as_str()) != app_id {
-                    continue;
-                }
-                // A bridge nobody has joined has no Claude yet: the one that
-                // comes has the new account.
-                if app_id.is_some()
-                    && (tab.launching.is_some() || self.awaiting_join(id, tab).is_some())
-                {
-                    continue;
-                }
-                if (tab.conn.is_some() || tab.launching.is_some()) && busy {
-                    tab.reload_after_turn = true;
-                } else if tab.conn.is_some() || tab.state() == AcpTabState::NotLoggedIn {
-                    now.push(id.clone());
-                }
+        for (id, tab) in self.tabs().iter_mut() {
+            if self.account_reload_due(id, tab, app_id) {
+                now.push(id.clone());
             }
         }
-        // Codex and Grok tabs have their own login: a Claude account change leaves them be.
-        now.retain(|id| self.is_claude(id));
         for id in now {
-            self.reload(&id);
+            // Asked again: the reloads before it took a while, and it may be at work by now.
+            self.reload_when(&id, |tab| self.account_reload_due(&id, tab, app_id));
         }
+    }
+
+    /// Whether a tab is to reload now for a change of the account `app_id`
+    /// stands for (see [`Self::reload_account_tabs`]). One at work is marked to
+    /// reload when its turn ends.
+    fn account_reload_due(&self, id: &str, tab: &mut Tab, app_id: Option<&str>) -> bool {
+        // Codex and Grok tabs have their own login: a Claude account change leaves them be.
+        if !self.is_claude(id) || self.run_on(id).as_ref().map(|r| r.app_id.as_str()) != app_id {
+            return false;
+        }
+        // A bridge nobody has joined has no Claude yet: the one that comes has
+        // the new account.
+        if app_id.is_some() && (tab.launching.is_some() || self.awaiting_join(id, tab).is_some()) {
+            return false;
+        }
+        let busy = matches!(
+            tab.state(),
+            AcpTabState::Starting
+                | AcpTabState::Running
+                | AcpTabState::Permission { .. }
+                | AcpTabState::Question { .. }
+        );
+        if (tab.conn.is_some() || tab.launching.is_some()) && busy {
+            tab.reload_after_turn = true;
+            return false;
+        }
+        tab.conn.is_some() || tab.state() == AcpTabState::NotLoggedIn
     }
 
     /// End every adapter (tmux hosts too).

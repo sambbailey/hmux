@@ -1097,3 +1097,69 @@ fn a_restarted_run_on_tab_shows_starting_and_never_waiting() {
         .iter()
         .any(|(_, s)| matches!(s, AcpTabState::WaitingForApp { .. })));
 }
+
+/// While the first of two idle tabs reloads, the second is sent a message:
+/// it is answered before that tab reloads.
+fn a_message_during_a_reload_is_answered(f: &Fx, fake: &Fake, reload: fn(&AcpRuntime)) {
+    let other = another_tab(f);
+    if run_on_of(f, &f.id).is_some() {
+        set_run_on(f, &other, studio());
+    }
+    chat(f, &[&f.id, &other]);
+    lock(&f.sink.statuses).clear();
+
+    let rt = f.rt.clone();
+    let reloading = std::thread::spawn(move || reload(&rt));
+    // The launch takes a while, so the second tab is still to come.
+    wait_for("the first reload", || launched(fake) == 3);
+    let first = lock(&fake.seen).cwds.last().unwrap().0.clone();
+    let second = if first == f.id { &other } else { &f.id };
+    f.rt.prompt(second, "meanwhile").unwrap();
+    reloading.join().unwrap();
+
+    assert_eq!(f.rt.state(second), AcpTabState::Running, "not cut off");
+    wait_for("the answer", || {
+        lock(&f.sink.statuses).contains(&(second.clone(), Status::Done))
+    });
+    wait_for("its reload", || launched(fake) == 4);
+    assert_eq!(&lock(&fake.seen).cwds.last().unwrap().0, second);
+    wait_state(f, second, AcpTabState::Ready);
+}
+
+fn slow() -> Script {
+    Script {
+        load: true,
+        launch_delay_ms: 300,
+        reply_delay_ms: 900,
+        ..Script::default()
+    }
+}
+
+#[test]
+fn a_message_sent_while_reload_all_runs_is_answered() {
+    let f = fx(slow());
+    a_message_during_a_reload_is_answered(&f, &f.fake, |rt| rt.reload_all());
+}
+
+#[test]
+fn a_message_sent_while_claude_here_reload_runs_is_answered() {
+    let (f, bridge) = remote(slow());
+    a_message_during_a_reload_is_answered(&f, &bridge, |rt| rt.claude_here_reload("app-1"));
+}
+
+#[test]
+fn a_tab_to_reload_that_turns_out_signed_out_reloads() {
+    let f = fx(Script {
+        logged_out: true,
+        launch_delay_ms: 300,
+        ..Script::default()
+    });
+    let (rt, id) = (f.rt.clone(), f.id.clone());
+    let sending = std::thread::spawn(move || rt.prompt(&id, "hi").unwrap());
+    wait_for("the launch", || launched(&f.fake) == 1);
+    f.rt.reload_all();
+    sending.join().unwrap();
+    // With no conversation yet, a reload leaves it not started.
+    wait_state(&f, &f.id, AcpTabState::NotStarted);
+    assert!(lock(&f.sink.states).contains(&(f.id.clone(), AcpTabState::NotLoggedIn)));
+}
