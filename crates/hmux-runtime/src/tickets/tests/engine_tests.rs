@@ -5591,3 +5591,38 @@ fn a_base_conflict_does_not_bring_a_waiting_ticket_back() {
     wait_until("the rebase message", || !rebase_prompts(&e, &a1).is_empty());
     assert_eq!(notes_sent(&e, &a1), 1);
 }
+
+/// The count and the move of a send-back share the scheduler lock, so it
+/// cannot slip in while the scheduler is starting tickets.
+fn waits_for_the_scheduler(e: &Env, input: Input, before: &str) {
+    let held = e.eng.inner.sched.lock().unwrap();
+    let eng = e.eng.clone();
+    let sender = std::thread::spawn(move || eng.input(P, 1, input).unwrap());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(state(e, 1).sub_status.as_deref(), Some(before));
+    drop(held);
+    sender.join().unwrap();
+    e.eng.idle();
+    assert_ne!(state(e, 1).sub_status.as_deref(), Some(before));
+}
+
+#[test]
+fn a_reviewer_send_back_waits_for_the_scheduler() {
+    let Some((e, _)) = full_board_with_a_review(json!({})) else {
+        return;
+    };
+    let input = Input::ReviewSendBack { notes: "n".into() };
+    waits_for_the_scheduler(&e, input, "reviewing");
+}
+
+#[test]
+fn a_failed_pre_merge_check_waits_for_the_scheduler() {
+    let Some((e, _)) = full_board_with_a_review(json!({})) else {
+        return;
+    };
+    leave_sub_status(&e, 1, "merging");
+    let input = Input::ChecksFailed {
+        output_tail: "no".into(),
+    };
+    waits_for_the_scheduler(&e, input, "merging");
+}

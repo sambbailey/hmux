@@ -4,13 +4,13 @@ import { formatDuration, formatElapsed } from '../elapsed';
 import { formatWhen } from '../usage';
 import { ClaudeMarkComponent } from '../claude-mark.component';
 
-/** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
 /** Sent back on a full board: it goes on when a slot frees. */
 export const SENT_BACK_LINE = 'Sent back, waiting for a slot';
 export function waitsForSlot(t: { state: string; subStatus?: string | null }): boolean {
   return t.state === 'review' && t.subStatus === 'waiting for slot';
 }
 
+/** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
 export function ticketDot(t: Pick<TicketDto, 'state'> & { subStatus?: string | null }): string {
   switch (t.state) {
     case 'in_progress': return 'running';

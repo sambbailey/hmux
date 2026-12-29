@@ -627,6 +627,9 @@ impl TicketEngine {
             .and_then(|r| self.host().chat_mark(&r.agent_id));
         let (by, outcome) = stops::ender(&input);
         let (prev, new, run, step) = {
+            // Taken before the db lock, as the scheduler does. Not for other
+            // inputs: Start, SlotFree and Resume arrive with it already held.
+            let _sched = takes_slot.then(|| lock(&self.inner.sched));
             let mut db = lock(&self.inner.db);
             let prev = db
                 .ticket(project, id)?
