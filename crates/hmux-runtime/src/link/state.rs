@@ -56,6 +56,8 @@ pub enum Outcome {
 pub struct LinkRuntime {
     pub phase: Phase,
     pub outcome: Option<Outcome>,
+    /// The remote's merged tickets, as the page last listed them.
+    pub tickets: Vec<LinkTicket>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111,10 +113,12 @@ pub fn of<H: Host>(
         return Ok(None);
     };
     let (repo, base) = base_of(host, workspace_id)?;
-    let runtime = lock(&host.state().links)
-        .get(workspace_id)
-        .cloned()
-        .unwrap_or_default();
+    let runtime = {
+        let mut links = lock(&host.state().links);
+        let r = links.entry(workspace_id.to_string()).or_default();
+        r.tickets = tickets.clone();
+        r.clone()
+    };
     let base_ref = format!("refs/heads/{base}");
     let tip = tgit::rev(&repo, &git::from_ref(&link.remote_id)).ok();
     let rewritten = tgit::rev(&repo, &git::sent_ref(&link.remote_id))

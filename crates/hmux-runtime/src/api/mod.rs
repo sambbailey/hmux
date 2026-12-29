@@ -143,6 +143,10 @@ rpc_commands! {
     link_receive(LinkReceiveArgs) => link_receive;
     link_tickets(WorkspaceIdArgs) => link_tickets;
     link_state(LinkStateArgs) => link_state;
+    link_bring_in(LinkBringInArgs) => link_bring_in;
+    link_undo(WorkspaceIdArgs) => link_undo;
+    link_push(WorkspaceIdArgs) => link_push;
+    link_dismiss(WorkspaceIdArgs) => link_dismiss;
     remove_workspace(WorkspaceIdArgs) => remove_workspace;
     list_simulators(NoArgs) => list_simulators;
     open_simulator(OpenSimulatorArgs) => open_simulator;

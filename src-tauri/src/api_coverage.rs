@@ -83,6 +83,10 @@ mod tests {
         "link_receive",
         "link_tickets",
         "link_state",
+        "link_bring_in",
+        "link_undo",
+        "link_push",
+        "link_dismiss",
     ];
 
     /// The iPhone app's: it talks to the server without this app.

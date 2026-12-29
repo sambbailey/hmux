@@ -16,6 +16,7 @@ use crate::host::Host;
 use crate::tickets::config::{self, BoardConfig};
 use crate::tickets::git as tgit;
 
+pub mod bring;
 pub mod git;
 pub mod remote_side;
 pub mod state;
@@ -245,6 +246,16 @@ fn set_at<H: Host>(
         undo: None,
         skip_tip: None,
     };
+    // Pin the base, so work isn't brought into whatever branch happens to be
+    // checked out later.
+    if let Some(engine) = host.ticket_engine() {
+        engine
+            .with_db(|db| {
+                let partial = serde_json::json!({ "base_branch": base });
+                config::save_override(db, Some(workspace_id), &partial)
+            })
+            .map_err(|e| format!("{e:#}"))?;
+    }
     host.state()
         .update_link(
             workspace_id,

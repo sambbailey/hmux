@@ -92,3 +92,28 @@ pub struct LinkStateArgs {
 pub fn link_state<H: Host>(host: &H, a: LinkStateArgs) -> Result<Option<LinkState>, String> {
     link::state::of(host, &a.workspace_id, a.tickets)
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkBringInArgs {
+    pub workspace_id: String,
+    #[serde(default)]
+    pub accept_rewritten: bool,
+}
+
+/// Returns at once; `link-changed` follows.
+pub fn link_bring_in<H: Host>(host: &H, a: LinkBringInArgs) -> Result<(), String> {
+    link::bring::bring_in(host, &a.workspace_id, a.accept_rewritten)
+}
+
+pub fn link_undo<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<(), String> {
+    link::bring::undo(host, &a.workspace_id)
+}
+
+pub fn link_push<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<(), String> {
+    link::bring::push(host, &a.workspace_id)
+}
+
+pub fn link_dismiss<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<(), String> {
+    link::bring::dismiss(host, &a.workspace_id)
+}

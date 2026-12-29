@@ -431,7 +431,7 @@ impl TicketEngine {
     /// After a merge: every other in-flight ticket whose branch lacks the new
     /// base tip is told its base moved, with what (if anything) would conflict.
     /// No agent is interrupted for a clean move.
-    pub(super) fn flag_behind_base_others(&self, project: &str, merged: u32, base: &str) {
+    pub(crate) fn flag_behind_base_others(&self, project: &str, merged: u32, base: &str) {
         let Some(repo) = self.repo_of(project) else {
             return;
         };

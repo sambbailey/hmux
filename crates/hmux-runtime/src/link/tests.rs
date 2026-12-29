@@ -10,7 +10,7 @@ use hmux_core::tmux::Tmux;
 use serde_json::{json, Value};
 
 use super::remote_side::Received;
-use super::state::{LinkState, LinkTicket};
+use super::state::{LinkState, LinkTicket, Outcome, Phase};
 use super::*;
 use crate::api;
 use crate::app_state::{AppState, CoreState};
@@ -508,4 +508,359 @@ fn the_remote_lists_its_merged_tickets() {
         db.exec("UPDATE tickets SET state = 'done'");
     });
     assert_eq!(remote_side::tickets(&h, &h.ws).unwrap(), vec![one]);
+}
+
+fn set_config(h: &TestHost, partial: Value) {
+    h.engine
+        .with_db(|db| config::save_override(db, Some(&h.ws), &partial))
+        .unwrap();
+}
+
+fn wait_idle(h: &TestHost) -> Option<Outcome> {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let r = lock(&h.state.links).get(&h.ws).cloned().unwrap_or_default();
+        if r.phase == Phase::Idle {
+            return r.outcome;
+        }
+        assert!(std::time::Instant::now() < end, "still working");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn bring(h: &TestHost) -> Option<Outcome> {
+    bring::bring_in(h, &h.ws, false).unwrap();
+    wait_idle(h)
+}
+
+fn head(dir: &Path) -> String {
+    self::git(dir, &["rev-parse", "master"])
+}
+
+fn done(tickets: u32) -> Option<Outcome> {
+    Some(Outcome::Done {
+        tickets,
+        pushed: false,
+    })
+}
+
+/// Linked, with one ticket merged on the devbox and fetched.
+fn ready(t: &Twin) -> TestHost {
+    let (mac, _) = linked(t);
+    let one = box_ticket(t, 1, "one.txt", "1\n");
+    fetched(t);
+    state_of(&mac, vec![one]);
+    mac
+}
+
+fn no_check_dir(t: &Twin) {
+    let list = self::git(&t.mac, &["worktree", "list"]);
+    assert!(!list.contains("bring-in-"), "{list}");
+}
+
+#[test]
+fn fast_forward_runs_no_checks() {
+    let t = twin();
+    let mac = ready(&t);
+    set_config(&mac, json!({"check_command": "false"}));
+    assert_eq!(bring(&mac), done(1));
+    assert_eq!(head(&t.mac), head(&t.boxed));
+    assert!(t.mac.join("one.txt").exists());
+    assert_eq!(state_of(&mac, vec![]).undo.unwrap().after, head(&t.mac));
+}
+
+#[test]
+fn both_moved_merges_after_checks() {
+    let t = twin();
+    let mac = ready(&t);
+    set_config(
+        &mac,
+        json!({"check_command": "test -e one.txt && test -e mine.txt"}),
+    );
+    let mine = commit(&t.mac, "mine.txt", "m\n");
+    assert_eq!(bring(&mac), done(1));
+    let show = self::git(&t.mac, &["show", "-s", "--format=%P %s", "master"]);
+    assert!(show.starts_with(&mine), "{show}");
+    assert!(show.ends_with("Merge 1 ticket from devbox"), "{show}");
+    no_check_dir(&t);
+}
+
+#[test]
+fn failing_checks_leave_base_alone() {
+    let t = twin();
+    let mac = ready(&t);
+    set_config(&mac, json!({"check_command": "echo broken; false"}));
+    let mine = commit(&t.mac, "mine.txt", "m\n");
+    let Some(Outcome::ChecksFailed { output_tail }) = bring(&mac) else {
+        panic!("checks should fail");
+    };
+    assert!(output_tail.contains("broken"), "{output_tail}");
+    assert_eq!(head(&t.mac), mine);
+    no_check_dir(&t);
+}
+
+#[test]
+fn a_clash_names_files_and_leaves_base_alone() {
+    let t = twin();
+    let (mac, _) = linked(&t);
+    commit(&t.boxed, "shared.txt", "box\n");
+    fetched(&t);
+    let mine = commit(&t.mac, "shared.txt", "mac\n");
+    assert_eq!(
+        bring(&mac),
+        Some(Outcome::Clash {
+            paths: vec!["shared.txt".into()]
+        })
+    );
+    assert_eq!(head(&t.mac), mine);
+    assert_eq!(self::git(&t.mac, &["status", "--porcelain"]), "");
+    no_check_dir(&t);
+}
+
+#[test]
+fn overlapping_uncommitted_changes_are_named() {
+    let t = twin();
+    let (mac, _) = linked(&t);
+    commit(&t.boxed, "shared.txt", "box\n");
+    fetched(&t);
+    let before = head(&t.mac);
+    std::fs::write(t.mac.join("shared.txt"), "unsaved\n").unwrap();
+    assert_eq!(
+        bring(&mac),
+        Some(Outcome::Dirty {
+            paths: vec!["shared.txt".into()]
+        })
+    );
+    assert_eq!(head(&t.mac), before);
+    let text = std::fs::read_to_string(t.mac.join("shared.txt")).unwrap();
+    assert_eq!(text, "unsaved\n");
+}
+
+#[test]
+fn other_uncommitted_changes_are_kept() {
+    let t = twin();
+    let mac = ready(&t);
+    std::fs::write(t.mac.join("shared.txt"), "unsaved\n").unwrap();
+    std::fs::write(t.mac.join("new.txt"), "new\n").unwrap();
+    assert_eq!(bring(&mac), done(1));
+    let text = std::fs::read_to_string(t.mac.join("shared.txt")).unwrap();
+    assert_eq!(text, "unsaved\n");
+    assert!(t.mac.join("new.txt").exists() && t.mac.join("one.txt").exists());
+}
+
+#[test]
+fn a_commit_during_checks_is_kept() {
+    let t = twin();
+    let mac = ready(&t);
+    let flag = t.root.path().join("committed");
+    set_config(
+        &mac,
+        json!({"check_command": format!(
+            "test -e '{flag}' || (git -C '{repo}' commit -q --allow-empty -m during && touch '{flag}')",
+            flag = flag.display(),
+            repo = t.mac.display(),
+        )}),
+    );
+    commit(&t.mac, "mine.txt", "m\n");
+    assert_eq!(bring(&mac), done(1));
+    let log = self::git(&t.mac, &["log", "--format=%s", "master"]);
+    assert!(log.contains("during"), "{log}");
+    assert!(t.mac.join("one.txt").exists());
+}
+
+#[test]
+fn works_while_another_branch_is_checked_out() {
+    let t = twin();
+    let mac = ready(&t);
+    self::git(&t.mac, &["checkout", "-q", "-b", "side"]);
+    let side = self::git(&t.mac, &["rev-parse", "HEAD"]);
+    assert_eq!(bring(&mac), done(1));
+    assert_eq!(head(&t.mac), head(&t.boxed));
+    assert_eq!(self::git(&t.mac, &["rev-parse", "HEAD"]), side);
+    bring::undo(&mac, &mac.ws).unwrap();
+    assert_eq!(head(&t.mac), side);
+}
+
+#[test]
+fn a_merge_under_way_is_left_alone() {
+    let t = twin();
+    let mac = ready(&t);
+    self::git(&t.mac, &["checkout", "-q", "-b", "other"]);
+    commit(&t.mac, "other.txt", "o\n");
+    self::git(&t.mac, &["checkout", "-q", "master"]);
+    self::git(&t.mac, &["merge", "-q", "--no-ff", "--no-commit", "other"]);
+    let before = head(&t.mac);
+    let Some(Outcome::Failed { message }) = bring(&mac) else {
+        panic!("should say why");
+    };
+    assert!(message.contains("merge is under way"), "{message}");
+    assert_eq!(head(&t.mac), before);
+    assert!(t.mac.join(".git/MERGE_HEAD").exists());
+}
+
+#[test]
+fn a_second_bring_in_is_refused() {
+    let t = twin();
+    let mac = ready(&t);
+    set_config(&mac, json!({"check_command": "sleep 1"}));
+    commit(&t.mac, "mine.txt", "m\n");
+    bring::bring_in(&mac, &mac.ws, false).unwrap();
+    let err = bring::bring_in(&mac, &mac.ws, false).unwrap_err();
+    assert_eq!(err, "Already bringing work in.");
+    assert_eq!(wait_idle(&mac), done(1));
+}
+
+#[test]
+fn a_leftover_worktree_is_cleaned_up() {
+    let t = twin();
+    let mac = ready(&t);
+    let root = mac.engine.worktree_root_for(&mac.ws, &Default::default());
+    let left = root.join(format!("bring-in-{}", mac.ws));
+    let add = |dir: &Path| {
+        std::fs::create_dir_all(&root).unwrap();
+        self::git(
+            &t.mac,
+            &["worktree", "add", "-q", "--detach", dir.to_str().unwrap()],
+        );
+    };
+    add(&left);
+    bring::clean_up(&mac);
+    assert!(!left.exists());
+    no_check_dir(&t);
+    add(&left);
+    commit(&t.mac, "mine.txt", "m\n");
+    assert_eq!(bring(&mac), done(1));
+    no_check_dir(&t);
+}
+
+#[test]
+fn rewritten_history_needs_acceptance() {
+    let t = twin();
+    let mac = ready(&t);
+    commit(&t.mac, "mac.txt", "m\n");
+    send(&t);
+    self::git(&t.mac, &["commit", "-q", "--amend", "-m", "reworded"]);
+    let err = bring::bring_in(&mac, &mac.ws, false).unwrap_err();
+    assert!(err.contains("gone from master"), "{err}");
+    bring::bring_in(&mac, &mac.ws, true).unwrap();
+    assert_eq!(wait_idle(&mac), done(1));
+}
+
+#[test]
+fn push_off_never_touches_origin() {
+    let t = twin();
+    let mac = ready(&t);
+    let before = refs(&t.origin);
+    send(&t);
+    commit(&t.mac, "mine.txt", "m\n");
+    assert_eq!(bring(&mac), done(1));
+    bring::undo(&mac, &mac.ws).unwrap();
+    commit(&t.boxed, "shared.txt", "box\n");
+    commit(&t.mac, "shared.txt", "mac\n");
+    fetched(&t);
+    assert!(matches!(bring(&mac), Some(Outcome::Clash { .. })));
+    send(&t);
+    assert_eq!(refs(&t.origin), before);
+}
+
+#[test]
+fn push_on_pushes_base() {
+    let t = twin();
+    let mac = ready(&t);
+    set_options(&mac, &mac.ws, false, true).unwrap();
+    assert_eq!(
+        bring(&mac),
+        Some(Outcome::Done {
+            tickets: 1,
+            pushed: true
+        })
+    );
+    assert_eq!(head(&t.origin), head(&t.mac));
+    assert_eq!(state_of(&mac, vec![]).undo, None);
+}
+
+/// Someone else pushes to origin, so the Mac's push is refused.
+fn move_origin(t: &Twin) {
+    let other = t.root.path().join("other-clone");
+    self::git(
+        t.root.path(),
+        &["clone", "-q", t.origin.to_str().unwrap(), "other-clone"],
+    );
+    commit(&other, "theirs.txt", "t\n");
+    self::git(&other, &["push", "-q", "origin", "master"]);
+}
+
+#[test]
+fn a_refused_push_keeps_base_and_says_why() {
+    let t = twin();
+    let mac = ready(&t);
+    move_origin(&t);
+    let origin = head(&t.origin);
+    set_options(&mac, &mac.ws, false, true).unwrap();
+    let Some(Outcome::PushFailed { message }) = bring(&mac) else {
+        panic!("push should be refused");
+    };
+    assert!(message.contains("rejected"), "{message}");
+    assert_eq!(head(&t.origin), origin, "never forced");
+    assert!(t.mac.join("one.txt").exists());
+    bring::push(&mac, &mac.ws).unwrap();
+    assert!(matches!(wait_idle(&mac), Some(Outcome::PushFailed { .. })));
+    assert_eq!(head(&t.origin), origin);
+}
+
+#[test]
+fn undo_puts_base_back() {
+    let t = twin();
+    let mac = ready(&t);
+    let before = head(&t.mac);
+    bring(&mac);
+    bring::undo(&mac, &mac.ws).unwrap();
+    assert_eq!(head(&t.mac), before);
+    assert!(!t.mac.join("one.txt").exists());
+    let s = state_of(&mac, vec![]);
+    assert_eq!((s.undo, s.outcome), (None, None));
+}
+
+#[test]
+fn undo_is_refused_after_another_commit() {
+    let t = twin();
+    let mac = ready(&t);
+    bring(&mac);
+    let mine = commit(&t.mac, "mine.txt", "m\n");
+    let err = bring::undo(&mac, &mac.ws).unwrap_err();
+    assert!(err.contains("moved on"), "{err}");
+    assert_eq!(head(&t.mac), mine);
+}
+
+#[test]
+fn undo_is_refused_after_a_push() {
+    let t = twin();
+    let mac = ready(&t);
+    bring(&mac);
+    self::git(&t.mac, &["push", "-q", "origin", "master"]);
+    let after = head(&t.mac);
+    let err = bring::undo(&mac, &mac.ws).unwrap_err();
+    assert!(err.contains("already pushed"), "{err}");
+    assert_eq!(head(&t.mac), after);
+}
+
+#[test]
+fn undo_keeps_uncommitted_changes() {
+    let t = twin();
+    let mac = ready(&t);
+    bring(&mac);
+    std::fs::write(t.mac.join("shared.txt"), "unsaved\n").unwrap();
+    bring::undo(&mac, &mac.ws).unwrap();
+    let text = std::fs::read_to_string(t.mac.join("shared.txt")).unwrap();
+    assert_eq!(text, "unsaved\n");
+}
+
+#[test]
+fn undo_sets_skip_tip() {
+    let t = twin();
+    let mac = ready(&t);
+    bring(&mac);
+    bring::undo(&mac, &mac.ws).unwrap();
+    let skip = link_of(&mac, &mac.ws).unwrap().skip_tip;
+    assert_eq!(skip, Some(head(&t.boxed)));
 }
