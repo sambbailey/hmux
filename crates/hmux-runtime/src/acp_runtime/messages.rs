@@ -62,7 +62,7 @@ impl AcpRuntime {
                     if let Some(u) = msg.pointer("/params/update") {
                         self.note_remote_call(agent_id, tab, u, remote);
                         self.note_own_turn(agent_id, tab, u);
-                        plan_usage = self.note_plan_limit(tab, u);
+                        plan_usage = self.note_plan_limit(agent_id, tab, u);
                         if u["sessionUpdate"] == "available_commands_update" {
                             tab.commands = u["availableCommands"]
                                 .as_array()

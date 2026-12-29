@@ -2445,6 +2445,52 @@ fn credits_in_use_do_not_hold() {
     assert_eq!(f.core.limited_until(now), Some(reset));
 }
 
+/// Make the tab's Claude another Mac's, which signs in with its own account.
+fn on_another_mac(f: &Fx) {
+    run_on::set_run_on(
+        f,
+        &f.id,
+        hmux_core::store::RunOn {
+            app_id: "mac-2".into(),
+            name: "Other".into(),
+        },
+    );
+}
+
+/// Another account's limit and credits say nothing of this machine's.
+#[test]
+fn a_run_on_tab_keeps_its_limit_to_itself() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let f = silent_turn();
+    on_another_mac(&f);
+    let mine = now_ms() / 1000 + 300;
+    f.core.refused_until.store(mine, Relaxed);
+    let theirs = now_ms() / 1000 + 600;
+    rate_limit(
+        &f,
+        json!({"status": "rejected", "resetsAt": theirs, "rateLimitType": "five_hour",
+            "isUsingOverage": false, "unifiedWindows": {
+                "five_hour": {"utilization": 1.0, "resetsAt": theirs, "status": "rejected"}}}),
+    );
+    assert_eq!(f.core.refused_until.load(Relaxed), mine);
+    assert!(lock(&f.sink.plan_usage).is_empty());
+    f.rt.limit_poll(Duration::from_secs(60));
+    assert_eq!(waits_until(&f), Some(theirs), "its own refusal shows");
+    rate_limit(&f, json!({"status": "allowed", "isUsingOverage": true}));
+    says(&f, "paid for");
+    assert_eq!(f.core.credits_ms.load(Relaxed), 0);
+    assert_eq!(f.core.refused_until.load(Relaxed), mine);
+}
+
+#[test]
+fn a_silent_run_on_tab_does_not_wait_for_this_machines_limit() {
+    let f = silent_turn();
+    on_another_mac(&f);
+    hit_limit(&f);
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), None);
+}
+
 #[test]
 fn usage_update_uses_the_window_a_terminal_tab_reported_for_its_model() {
     let f = fx(Script {
