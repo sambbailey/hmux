@@ -9,12 +9,13 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use crate::ollama::{self, LocalModel, OllamaError};
 use hmux_core::settings::AGENT_IDS;
 use hmux_core::store::AgentKind;
 use install::Outcome;
 use serde::Serialize;
 
-use crate::acp_runtime::{agent_auth, auth, codex, grok, launch};
+use crate::acp_runtime::{agent_auth, auth, codex, grok, launch, local};
 use crate::app_state::CoreState;
 use crate::eventlog;
 use crate::host::Host;
@@ -31,6 +32,10 @@ pub enum AgentState {
         path: String,
     },
     SignedOut,
+    /// Local: OpenCode is here, then what Ollama still lacks, in this order.
+    NeedsOllama,
+    OllamaStopped,
+    NoModel,
     Ready,
     Installing,
     Failed {
@@ -47,6 +52,9 @@ pub struct AgentSetupDto {
     pub added: bool,
     #[serde(flatten)]
     pub state: AgentState,
+    /// Local works, but Ollama gave its model only this many tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_context: Option<u64>,
 }
 
 /// Whether an agent's program is on this Mac.
@@ -60,6 +68,14 @@ pub enum Presence {
 /// How hmux looks at the Mac. Tests answer for it.
 pub trait Probe: Send + Sync {
     fn presence(&self, id: &str) -> Presence;
+    /// Local's models on this Mac.
+    fn ollama(&self) -> Result<Vec<LocalModel>, OllamaError> {
+        Err(OllamaError::NotInstalled)
+    }
+    /// The context Ollama gave `model`; `None` while it isn't loaded.
+    fn loaded_context(&self, _model: &str) -> Option<u64> {
+        None
+    }
     /// `Err` when the check itself failed.
     fn signed_in(&self, id: &str) -> Result<bool, String>;
     /// Run the vendor's installer in the folder `dir`. Blocks.
@@ -81,9 +97,18 @@ impl Probe for RealProbe {
             "claude" => launch::find_claude(path, home.as_deref()),
             "codex" => return codex::presence(path, home.as_deref()),
             "grok" => grok::find(path, home.as_deref()),
+            "local" => local::find(path, home.as_deref()),
             _ => None,
         };
         found.map_or(Presence::Missing, Presence::At)
+    }
+
+    fn ollama(&self) -> Result<Vec<LocalModel>, OllamaError> {
+        ollama::models(ollama::BASE)
+    }
+
+    fn loaded_context(&self, model: &str) -> Option<u64> {
+        ollama::loaded_context(ollama::BASE, model)
     }
 
     fn signed_in(&self, id: &str) -> Result<bool, String> {
@@ -157,6 +182,42 @@ pub fn state_of(
             Ok(true) | Err(_) => AgentState::Ready,
         },
     }
+}
+
+/// Smallest context Local works well with; under it, Settings says so.
+const LOW_CONTEXT: u64 = 65_536;
+
+fn low_context(loaded: Option<u64>) -> Option<u64> {
+    loaded.filter(|c| *c < LOW_CONTEXT)
+}
+
+/// Local's state: OpenCode, then Ollama, then a model; the first thing missing wins.
+fn local_state(
+    present: &Presence,
+    models: impl FnOnce() -> Result<Vec<LocalModel>, OllamaError>,
+    added: bool,
+    pending: bool,
+) -> AgentState {
+    if matches!(present, Presence::At(_)) {
+        match models() {
+            Err(OllamaError::NotInstalled) => return AgentState::NeedsOllama,
+            Err(_) => return AgentState::OllamaStopped,
+            Ok(m) if m.is_empty() => return AgentState::NoModel,
+            Ok(_) => {}
+        }
+    }
+    // It has no sign-in.
+    state_of(present, || Ok(true), added, pending)
+}
+
+/// The context to warn about: that of the model new Local tabs start on.
+fn warned_context(core: &CoreState) -> Option<u64> {
+    let probe = &core.agent_setup.probe;
+    let model = core
+        .settings()
+        .local_model
+        .or_else(|| Some(probe.ollama().ok()?.first()?.id.clone()))?;
+    low_context(probe.loaded_context(&model))
 }
 
 /// The first list of agents: the ones `found` here plus those with a tab open.
@@ -241,6 +302,9 @@ pub fn check<H: Host>(host: &H) -> Vec<AgentSetupDto> {
         .map(|(id, state)| AgentSetupDto {
             id: id.into(),
             added: is_added(core, id),
+            low_context: (id == "local" && state == AgentState::Ready)
+                .then(|| warned_context(core))
+                .flatten(),
             state,
         })
         .collect()
@@ -260,6 +324,12 @@ fn look(core: &CoreState, id: &str) -> AgentState {
     match (step, &present) {
         // A failure stands until the agent turns up some other way.
         (Some(failed), Presence::Missing | Presence::TooOld(_)) => failed,
+        _ if id == "local" => local_state(
+            &present,
+            || probe.ollama(),
+            is_added(core, id),
+            installs.pending(id),
+        ),
         _ => state_of(
             &present,
             || probe.signed_in(id),
@@ -395,10 +465,51 @@ mod tests {
     }
 
     #[test]
+    fn local_states_come_in_order() {
+        use crate::ollama::{LocalModel, OllamaError};
+        let model = LocalModel {
+            id: "gemma4:26b".into(),
+            name: "gemma4:26b".into(),
+            size: 1,
+            vision: true,
+            thinking: false,
+        };
+        let here = Presence::At("/opencode".into());
+        let look = |present: &Presence, models: Result<Vec<LocalModel>, OllamaError>| {
+            local_state(present, || models, false, false)
+        };
+        assert_eq!(
+            look(&Presence::Missing, Err(OllamaError::NotInstalled)),
+            AgentState::NotFound
+        );
+        assert_eq!(
+            look(&here, Err(OllamaError::NotInstalled)),
+            AgentState::NeedsOllama
+        );
+        for e in [OllamaError::NotRunning, OllamaError::Failed("x".into())] {
+            assert_eq!(look(&here, Err(e)), AgentState::OllamaStopped);
+        }
+        assert_eq!(look(&here, Ok(vec![])), AgentState::NoModel);
+        assert_eq!(look(&here, Ok(vec![model.clone()])), AgentState::Found);
+        assert_eq!(
+            local_state(&here, || Ok(vec![model]), true, false),
+            AgentState::Ready
+        );
+    }
+
+    #[test]
+    fn low_context_warns_but_is_ready() {
+        assert_eq!(low_context(Some(32_768)), Some(32_768));
+        assert_eq!(low_context(Some(65_536)), None);
+        assert_eq!(low_context(None), None, "nothing loaded");
+    }
+
+    #[test]
     fn the_ui_gets_flat_states() {
         let dto = AgentSetupDto {
             id: "codex".into(),
             added: false,
+            low_context: None,
             state: AgentState::TooOld {
                 path: "/old/codex".into(),
             },

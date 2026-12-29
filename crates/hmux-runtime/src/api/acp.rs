@@ -402,6 +402,9 @@ pub struct LoginArgs {
 pub fn acp_login<H: Host>(host: &H, a: LoginArgs) -> Result<AgentDto, String> {
     let state = host.state();
     let path = hmux_core::paths::login_path();
+    if a.acp_agent.as_deref() == Some("local") {
+        return Err("Local has no sign-in".into());
+    }
     if a.acp_agent.as_deref() == Some("codex") {
         let bin = crate::acp_runtime::codex::find(
             Some(std::ffi::OsStr::new(&path)),

@@ -29,6 +29,7 @@ pub fn installer(id: &str) -> Option<Installer> {
         "claude" => ("https://claude.ai/install.sh", "bash"),
         "codex" => ("https://chatgpt.com/codex/install.sh", "sh"),
         "grok" => ("https://x.ai/cli/unified/install.sh", "bash"),
+        "local" => ("https://opencode.ai/v2/install", "bash"),
         _ => return None,
     };
     Some(Installer { url, shell })
@@ -459,11 +460,15 @@ printf '\033[31mno space left\033[0m\n' >&2; exit 3"#;
     }
 
     #[test]
-    fn only_the_three_agents_have_an_installer() {
-        // Local's installer comes with its setup states.
-        for id in ["claude", "codex", "grok"] {
+    fn every_agent_has_an_installer() {
+        for id in hmux_core::settings::AGENT_IDS {
             assert!(installer(id).unwrap().url.starts_with("https://"), "{id}");
         }
         assert!(installer("cursor").is_none());
+        let local = installer("local").unwrap();
+        assert_eq!(
+            (local.url, local.shell),
+            ("https://opencode.ai/v2/install", "bash")
+        );
     }
 }

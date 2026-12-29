@@ -1791,6 +1791,20 @@ pub async fn grok_models(
         .map_err(|e| e.to_string())?
 }
 
+/// The models a Local tab offers. `Err` is `not_installed`, `not_running` or `failed`.
+#[tauri::command]
+pub async fn local_models(app: AppHandle) -> CmdResult<Vec<crate::ollama::LocalModel>> {
+    tauri::async_runtime::spawn_blocking(move || api::local_models(&TauriHost(app), api::NoArgs {}))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Start the Ollama app.
+#[tauri::command(async)]
+pub fn open_ollama(app: AppHandle) -> CmdResult<()> {
+    api::open_ollama(&TauriHost(app), api::NoArgs {})
+}
+
 /// The models the user's Claude Code offers (cached). `Err` is
 /// `not_installed`, `not_logged_in` or `failed`.
 #[tauri::command]

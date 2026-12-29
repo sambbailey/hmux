@@ -3879,6 +3879,15 @@ fn a_local_chat_is_never_copied() {
     assert!(e.contains("stays on this Mac"), "{e}");
 }
 
+#[test]
+fn local_has_no_sign_in() {
+    let h = host();
+    let (ws, _) = repo_workspace(&h);
+    let args = json!({"workspaceId": ws, "acpAgent": "local"});
+    let e = dispatch(&h, "acp_login", args).unwrap_err().message;
+    assert!(e.contains("no sign-in"), "{e}");
+}
+
 /// [`host`] with a Claude runtime whose adapters never answer.
 fn host_with_chats() -> TestHost {
     let h = host();

@@ -319,6 +319,8 @@ rpc_commands! {
     codex_models(NoArgs) => codex_models;
     grok_auth_status(NoArgs) => grok_auth_status;
     grok_models(NoArgs) => grok_models;
+    local_models(NoArgs) => local_models;
+    open_ollama(NoArgs) => open_ollama;
     claude_models(NoArgs) => claude_models;
     acp_auth_status(NoArgs) => acp_auth_status;
     acp_auth_login(NoArgs) => acp_auth_login;

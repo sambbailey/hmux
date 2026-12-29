@@ -339,6 +339,7 @@ fn new_agent(state: &AppState, args: &Value, sink: &mut impl EventSink) -> Resul
         "acp" => (AgentKind::Acp, Some("claude")),
         "codex" => (AgentKind::Acp, Some("codex")),
         "grok" => (AgentKind::Acp, Some("grok")),
+        "local" => (AgentKind::Acp, Some("local")),
         other => {
             return fail(
                 "bad_args",
