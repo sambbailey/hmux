@@ -53,15 +53,34 @@ pub fn validate(t: &Target) -> Result<(), String> {
     Ok(())
 }
 
+/// macOS: take a passphrase-protected key's passphrase from the Keychain (no
+/// prompt), including after a reboot. Other systems ignore these.
+const KEYCHAIN: [&str; 6] = [
+    "-o",
+    "IgnoreUnknown=UseKeychain",
+    "-o",
+    "UseKeychain=yes",
+    "-o",
+    "AddKeysToAgent=yes",
+];
+
+/// The one argument naming where ssh goes; `t` must have passed [`validate`].
+fn destination(t: &Target) -> String {
+    match &t.user {
+        Some(u) => format!("{u}@{}", t.host),
+        None => t.host.clone(),
+    }
+}
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|s| s.to_string()).collect()
+}
+
 /// The ssh arguments (never through a shell) forwarding `local_port` to the
 /// daemon. `BatchMode` makes a missing key fail instead of prompting; on macOS
 /// `UseKeychain` supplies a protected key's passphrase so it never needs to.
 pub fn argv(t: &Target, local_port: u16) -> Vec<String> {
-    let dest = match &t.user {
-        Some(u) => format!("{u}@{}", t.host),
-        None => t.host.clone(),
-    };
-    let mut v: Vec<String> = [
+    let mut v = strings(&[
         "-N",
         "-T",
         "-o",
@@ -72,25 +91,44 @@ pub fn argv(t: &Target, local_port: u16) -> Vec<String> {
         "ServerAliveCountMax=3",
         "-o",
         "BatchMode=yes",
-        // macOS: take a passphrase-protected key's passphrase from the Keychain
-        // (no prompt), including after a reboot. Other systems ignore these.
-        "-o",
-        "IgnoreUnknown=UseKeychain",
-        "-o",
-        "UseKeychain=yes",
-        "-o",
-        "AddKeysToAgent=yes",
-        "-L",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    ]);
+    v.extend(strings(&KEYCHAIN));
+    v.push("-L".into());
     v.push(format!(
         "127.0.0.1:{local_port}:127.0.0.1:{}",
         t.daemon_port
     ));
     v.push("--".into());
-    v.push(dest);
+    v.push(destination(t));
+    v
+}
+
+/// The ssh arguments running `command` in the remote's shell, its stdio ours.
+/// The remote gets nothing else of this Mac: no agent, display or forwarded
+/// port, whatever `~/.ssh/config` says. A connection of its own, so that
+/// losing it is noticed.
+pub fn run_argv(t: &Target, command: &str) -> Vec<String> {
+    let mut v = strings(&[
+        "-T",
+        "-a",
+        "-x",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "ControlPath=none",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ServerAliveInterval=5",
+        "-o",
+        "ServerAliveCountMax=3",
+    ]);
+    v.extend(strings(&KEYCHAIN));
+    v.push("--".into());
+    v.push(destination(t));
+    v.push(command.to_string());
     v
 }
 

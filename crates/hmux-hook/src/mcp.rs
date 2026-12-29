@@ -3,6 +3,7 @@
 //! tool call is forwarded to hmux over its request socket; hmux does the work
 //! and answers with the text to return. Conversation text is never logged.
 
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::time::Duration;
@@ -804,16 +805,63 @@ fn forward(
     }
 }
 
-pub fn run() {
-    let socket = hmux_core::env::var("SOCKET").unwrap_or_default();
-    let agent_id = hmux_core::env::var("AGENT_ID").unwrap_or_default();
-    let token = hmux_core::env::var("MCP_TOKEN").unwrap_or_default();
+/// The flag that takes the environment from the first line of stdin, for a
+/// client over ssh, which keeps the token off the command line.
+const HEADER_FLAG: &str = "--header";
+
+/// What hmux set for this server.
+struct Settings {
+    socket: String,
+    agent_id: String,
+    token: String,
+    role: String,
+    features: String,
+}
+
+impl Settings {
+    fn from(get: impl Fn(&str) -> Option<String>) -> Settings {
+        let var = |suffix| hmux_core::env::var_with(suffix, &get).unwrap_or_default();
+        Settings {
+            socket: var("SOCKET"),
+            agent_id: var("AGENT_ID"),
+            token: var("MCP_TOKEN"),
+            role: var("MCP_ROLE"),
+            features: var("MCP_FEATURES"),
+        }
+    }
+}
+
+/// The `env` of the header line, `{"env": {…}}`.
+fn header_env(input: &mut impl BufRead) -> Option<HashMap<String, String>> {
+    let mut line = String::new();
+    input.read_line(&mut line).ok()?;
+    let mut header: Value = serde_json::from_str(&line).ok()?;
+    serde_json::from_value(header.get_mut("env")?.take()).ok()
+}
+
+/// The exit code: non-zero when the header asked for is not usable.
+pub fn run() -> i32 {
     let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let settings = if std::env::args().nth(2).as_deref() == Some(HEADER_FLAG) {
+        let Some(env) = header_env(&mut input) else {
+            eprintln!("hmux-hook mcp: the first line must be a header with an \"env\"");
+            return 1;
+        };
+        Settings::from(|k| env.get(k).cloned())
+    } else {
+        Settings::from(|k| std::env::var(k).ok())
+    };
+    let Settings {
+        socket,
+        agent_id,
+        token,
+        role,
+        features,
+    } = settings;
     let mut stdout = std::io::stdout();
-    let role = hmux_core::env::var("MCP_ROLE").unwrap_or_default();
-    let features = hmux_core::env::var("MCP_FEATURES").unwrap_or_default();
     serve(
-        stdin.lock(),
+        input,
         &mut stdout,
         &tools_for(&role, &features),
         &|name, args| {
@@ -827,6 +875,7 @@ pub fn run() {
             )
         },
     );
+    0
 }
 
 #[cfg(test)]
@@ -863,6 +912,31 @@ mod tests {
         let v: Value =
             serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap();
         v["result"]["tools"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn mcp_takes_its_env_from_the_header() {
+        let header = json!({"env": {
+            "HMUX_SOCKET": "/s", "HMUX_AGENT_ID": "a1", "HMUX_MCP_TOKEN": "t",
+            "HMUX_MCP_ROLE": "lead", "HMUX_MCP_FEATURES": "board",
+        }});
+        let mut input = std::io::Cursor::new(format!("{header}\nrest\n"));
+        let env = header_env(&mut input).unwrap();
+        let s = Settings::from(|k| env.get(k).cloned());
+        assert_eq!(
+            [s.socket, s.agent_id, s.token, s.role, s.features],
+            ["/s", "a1", "t", "lead", "board"]
+        );
+        // Only the header is read: what follows is MCP.
+        let mut rest = String::new();
+        input.read_line(&mut rest).unwrap();
+        assert_eq!(rest, "rest\n");
+        for bad in ["", "nonsense\n", "{}\n"] {
+            assert!(
+                header_env(&mut std::io::Cursor::new(bad)).is_none(),
+                "{bad:?}"
+            );
+        }
     }
 
     fn names(tools: &[Value]) -> Vec<&str> {
