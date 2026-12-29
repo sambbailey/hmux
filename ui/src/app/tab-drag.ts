@@ -26,6 +26,9 @@ export class TabDrag {
   /** Called once with the dragged tab and the final target when a drag is released. */
   onDrop: (agentId: string, target: DragTarget) => void = () => {};
 
+  /** Whether the tab may be dropped there at all; elsewhere nothing lights up. */
+  accepts: (agentId: string, target: DragTarget) => boolean = () => true;
+
   private stop?: () => void;
 
   start(agentId: string, ev: PointerEvent): void {
@@ -36,6 +39,10 @@ export class TabDrag {
     const pointerId = ev.pointerId;
     let active = false;
 
+    const at = (e: MouseEvent): DragTarget => {
+      const t = this.hit(e.clientX, e.clientY);
+      return this.accepts(agentId, t) ? t : { kind: 'none' };
+    };
     const move = (e: MouseEvent) => {
       if (!active) {
         if (Math.hypot(e.clientX - x0, e.clientY - y0) < THRESHOLD) return;
@@ -47,7 +54,7 @@ export class TabDrag {
         }
       }
       this.state.set({ agentId, x: e.clientX, y: e.clientY });
-      this.over.set(this.hit(e.clientX, e.clientY));
+      this.over.set(at(e));
     };
     const finish = (drop: DragTarget | null, held = false) => {
       cleanup();
@@ -56,7 +63,7 @@ export class TabDrag {
       this.over.set({ kind: 'none' });
       if (active && drop) this.onDrop(agentId, drop);
     };
-    const up = (e: MouseEvent) => finish(active ? this.hit(e.clientX, e.clientY) : null);
+    const up = (e: MouseEvent) => finish(active ? at(e) : null);
     // pointercancel: the pointer is gone, no click follows.
     const abort = () => finish(null);
     const key = (e: KeyboardEvent) => {

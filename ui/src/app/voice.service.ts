@@ -1,6 +1,6 @@
 import { inject, Injectable, signal } from '@angular/core';
 import { HmuxApi } from './api.service';
-import { joinVoiceText, typingDelta, VoiceEvent } from './voice';
+import { countWords, dropWords, joinVoiceText, typingDelta, VoiceEvent } from './voice';
 import { VoiceSounds, voiceSounds } from './voice-sounds';
 
 /** What the service needs from the backend (HmuxApi in the app, a fake in tests). */
@@ -22,7 +22,7 @@ export type VoiceTarget = 'composer' | 'pane';
 export type VoicePhase = 'idle' | 'recording' | 'stopping';
 
 /** Longest dictation before it stops on its own. */
-const MAX_MS = 120_000;
+const MAX_MS = 20 * 60_000;
 /** How long to wait for the engine to end after stop or cancel before giving up on it. */
 const END_GRACE_MS = 5_000;
 
@@ -49,6 +49,11 @@ export class VoiceService {
   private finals: ((ownerId: string, text: string) => void)[] = [];
   private cancels: ((ownerId: string) => void)[] = [];
   private cancelled = false;
+  /** Recording for as long as a key is down, rather than until the next click. */
+  private held = true;
+  /** All the engine has heard this session, and how many of its words `cut` has let go. */
+  private heard = '';
+  private cutWords = 0;
   /** What this session has typed into its pane. */
   private typed = '';
   private detached = false;
@@ -63,7 +68,7 @@ export class VoiceService {
     win: EventTarget,
     private readonly sounds: VoiceSounds = { start() {}, stop() {} },
   ) {
-    win.addEventListener('blur', () => this.stop());
+    win.addEventListener('blur', () => this.release());
     // Writes sent as a link dropped may never have arrived.
     void Promise.resolve()
       .then(() => api.onResync?.(() => this.detach()))
@@ -85,8 +90,9 @@ export class VoiceService {
     return () => (this.cancels = this.cancels.filter((f) => f !== cb));
   }
 
-  async start(ownerId: string, target: VoiceTarget = 'composer'): Promise<void> {
+  async start(ownerId: string, target: VoiceTarget = 'composer', held = true): Promise<void> {
     if (this.phase() !== 'idle' || !this.supported()) return;
+    this.held = held;
     this.phase.set('recording');
     this.ownerId.set(ownerId);
     this.target.set(target);
@@ -95,6 +101,8 @@ export class VoiceService {
     this.level.set(0);
     this.elapsedMs.set(0);
     this.cancelled = false;
+    this.heard = '';
+    this.cutWords = 0;
     this.typed = '';
     this.detached = false;
     this.blocked.set(false);
@@ -107,6 +115,11 @@ export class VoiceService {
     } catch {
       this.reset();
     }
+  }
+
+  /** The key was let go, or may have been: another app has the keyboard. A clicked session goes on. */
+  release(): void {
+    if (this.held) this.stop();
   }
 
   stop(): void {
@@ -130,6 +143,18 @@ export class VoiceService {
     this.type('');
     for (const cb of this.cancels) cb(owner);
     void this.api.voiceCancel().catch(() => this.end());
+  }
+
+  /**
+   * The words so far were sent: keep listening, but report only what comes
+   * after them. The engine repeats the whole session in every update and may
+   * still revise its last words, so they are dropped by count, not by text.
+   */
+  cut(): void {
+    if (this.phase() === 'idle') return;
+    this.cutWords = countWords(this.heard);
+    this.settled.set('');
+    this.volatile.set('');
   }
 
   /** The user took over the pane: write nothing more this session. */
@@ -158,8 +183,9 @@ export class VoiceService {
     switch (e.t) {
       case 'text':
         if (this.cancelled) break;
-        this.settled.set(e.settled);
-        this.volatile.set(e.volatile);
+        this.heard = joinVoiceText(e.settled, e.volatile);
+        this.settled.set(dropWords(e.settled, this.cutWords));
+        this.volatile.set(this.cutWords ? dropWords(e.volatile, this.cutWords - countWords(e.settled)) : e.volatile);
         // An empty update never erases: only Esc takes words back out.
         if (joinVoiceText(e.settled, e.volatile)) this.type(joinVoiceText(e.settled, e.volatile));
         break;

@@ -1,4 +1,4 @@
-import { GroupDto, LayoutNode, TabDto, isSim } from './api.service';
+import { AgentDto, GroupDto, LayoutNode, SimTabDto, TabDto, WorkspaceDto, isSim } from './api.service';
 import { applyDrop, DropZone, groupOf, leaves, removeFromGroups } from './group-layout';
 import { DragTarget } from './tab-drag';
 
@@ -44,6 +44,34 @@ export function stripItems(tops: TabDto[], groups: GroupDto[]): StripItem[] {
   const items = [...out.filter((i) => !isTerminalItem(i)), ...out.filter(isTerminalItem)];
   items.flatMap((i) => i.members).forEach((m, i) => (m.i = i));
   return items;
+}
+
+/** The cell a tab lives in: a subagent or reviewer shows inside its lead's (so a split never changes shape), anything else is its own. */
+export function cellOf(agents: AgentDto[], id: string): string {
+  const a = agents.find((x) => x.id === id);
+  const lead = a?.parentId ?? a?.reviewOf;
+  return lead && agents.some((x) => x.id === lead) ? lead : id;
+}
+
+/** A split group on screen, with the tab that is focused in it. */
+export interface Split {
+  group: GroupDto;
+  /** The focused cell. */
+  cell: string;
+  /** The subagent or reviewer shown in it instead of its lead. */
+  child: { leadId: string; agent: AgentDto } | null;
+}
+
+/** The split a tab is part of, if two or more of its members still exist. `sims`: those that can be shown. */
+export function splitOf(ws: WorkspaceDto | null, id: string | null, sims: SimTabDto[]): Split | null {
+  if (!ws || !id) return null;
+  const cell = cellOf(ws.agents, id);
+  const group = groupOf(ws.groups ?? [], cell);
+  if (!group) return null;
+  const live = new Set([...ws.agents, ...sims].map((a) => a.id));
+  if (leaves(group.tree).filter((l) => live.has(l)).length < 2) return null;
+  const agent = cell === id ? undefined : ws.agents.find((a) => a.id === id);
+  return { group, cell, child: agent ? { leadId: cell, agent } : null };
 }
 
 export interface Rect {

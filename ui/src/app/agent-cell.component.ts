@@ -188,7 +188,7 @@ export class AgentCellComponent {
   readonly peek = input(false);
   private readonly overview = inject(OverviewViewService);
   /** Overview shows this agent: its chat or terminal is up there, and only there. */
-  protected readonly beneath = computed(() => !this.peek() && this.overview.visible() && this.overview.panel() === this.agent().id);
+  protected readonly beneath = computed(() => !this.peek() && this.overview.holds(this.agent().id));
   readonly leadName = input<string | null>(null);
   readonly hasTeammates = input(false);
   readonly fontSize = input(13);

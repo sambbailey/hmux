@@ -1696,6 +1696,26 @@ describe('AppComponent', () => {
         expect([c.overview.panel(), c.workspace().id, c.selectedId()]).toEqual(['n', 'w2', 'n']);
       });
 
+      it('a tab dropped on the one shown splits it here and in its workspace; never across workspaces', async () => {
+        const setGroups = vi.fn(async () => {});
+        setup(twoProjects, { setGroups });
+        const f = await render();
+        await settle(f);
+        const c = f.componentInstance as any;
+        toggle();
+        await settle(f);
+        c.focusAgent('a1');
+        await settle(f);
+        expect(c.drag.accepts('b1', { kind: 'cell', agentId: 'a1', zone: 'right' })).toBe(false);
+        c.drag.onDrop('b1', { kind: 'cell', agentId: 'a1', zone: 'right' });
+        expect(setGroups).not.toHaveBeenCalled();
+        c.drag.onDrop('a2', { kind: 'cell', agentId: 'a1', zone: 'right' });
+        await settle(f);
+        expect(setGroups).toHaveBeenCalledWith('w1', [expect.objectContaining({ tree: expect.objectContaining({ dir: 'row' }) })]);
+        expect([...ov(f)!.querySelectorAll<HTMLElement>('[data-cell]')].map((x) => x.dataset['cell'])).toEqual(['a1', 'a2']);
+        expect(ov(f)!.querySelectorAll('.cluster .tab').length).toBe(2);
+      });
+
       it('an agent asked for from elsewhere opens here; its workspace follows', async () => {
         setup(twoProjects);
         const f = await render();

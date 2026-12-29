@@ -4,7 +4,7 @@ import { stripItems } from '../strip';
 import { LOCAL } from '../transport-routing';
 import { OpenTicket, TicketAt } from './open-tickets.service';
 import { Asked } from './questions';
-import { buildSidebar, keepOrder, search, SidebarContext, SidebarModel } from './sidebar-model';
+import { buildSidebar, clusters, draggable, keepOrder, search, SidebarContext, SidebarModel } from './sidebar-model';
 import { openTicket } from './testing';
 
 const NOW = 100_000_000;
@@ -35,6 +35,13 @@ describe('buildSidebar', () => {
     const there = stripItems(list[0].agents, list[0].groups!).flatMap((x) => x.members.map((y) => y.a.name));
     expect(titles(build(list))).toEqual(there);
     expect(there).toEqual(['a', 'c', 'b']);
+  });
+
+  it('a split is one box, with the teams of its members in it', () => {
+    const tree = { type: 'split', dir: 'row', ratio: 0.5, a: { type: 'leaf', agentId: 'a' }, b: { type: 'leaf', agentId: 'c' } } as const;
+    const rows = build([ws('w', [agent('a'), agent('rev', { reviewOf: 'a' }), agent('b'), agent('c')], { groups: [{ id: 'g', tree }] })]).groups[0].rows;
+    expect(clusters(rows).map((c) => [c.size, c.rows.map((r) => r.title)])).toEqual([[2, ['a', 'rev', 'c']], [0, ['b']]]);
+    expect(rows.map(draggable)).toEqual(['a', null, 'c', 'b']);
   });
 
   it('a tab keeps its own name with a ticket too, and a merged or tabless ticket adds nothing', () => {

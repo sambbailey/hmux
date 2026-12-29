@@ -1,4 +1,8 @@
-import { computed, Injectable, signal } from '@angular/core';
+import { computed, inject, Injectable, Injector, signal } from '@angular/core';
+import { leaves } from '../group-layout';
+import { SimStore } from '../sim/sim-store';
+import { splitOf } from '../strip';
+import { WorkspaceStore } from '../workspace-store';
 import type { NeedCard, WorkRow } from './sidebar-model';
 
 const KEY = 'hmux.overview.';
@@ -17,6 +21,23 @@ export class OverviewViewService {
   readonly panel = signal<string | null>(null);
   /** The subagent of a terminal tab shown there instead of its output. */
   readonly sub = signal<string | null>(null);
+
+  private readonly store = inject(WorkspaceStore);
+  private readonly injector = inject(Injector);
+  /** The split the open agent is part of in its workspace: shown whole here too. */
+  readonly split = computed(() => {
+    const ws = this.store.workspaceOf(this.panel() ?? '');
+    if (!ws?.groups?.length) return null;
+    const sims = this.injector.get(SimStore).tabs(ws);
+    const split = splitOf(ws, this.panel(), sims);
+    return split && { ...split, ws, sims };
+  });
+  private readonly picked = signal<string | null>(null);
+  /** The simulator in that split that has the keyboard; null when an agent has. */
+  readonly sim = computed(() => {
+    const [id, s] = [this.picked(), this.split()];
+    return s && s.sims.some((x) => x.id === id) && leaves(s.group.tree).includes(id!) ? id : null;
+  });
 
   /** Workspaces folded (true) by hand. */
   readonly folds = signal(savedFolds());
@@ -67,7 +88,26 @@ export class OverviewViewService {
   show(agentId: string, sub: string | null = null): void {
     this.panel.set(agentId);
     this.sub.set(sub);
+    this.picked.set(null);
     write('last', agentId);
+  }
+
+  /** A cell of the split was clicked or got the keyboard. A click says so twice. */
+  focusCell(id: string): void {
+    const s = this.split();
+    const sim = s?.sims.some((x) => x.id === id) ? id : null;
+    this.picked.set(sim);
+    if (!s || sim || s.cell === id) return;
+    this.panel.set(id);
+    write('last', id);
+  }
+
+  /** This agent's chat or terminal is up here, so its pane underneath lets go of it. */
+  holds(id: string): boolean {
+    if (!this.visible()) return false;
+    if (this.panel() === id) return true;
+    const s = this.split();
+    return !!s && id !== s.cell && leaves(s.group.tree).includes(id);
   }
 
   /** Open an agent beside the sidebar once its row is there, with the keyboard in it. */
@@ -81,7 +121,8 @@ export class OverviewViewService {
 
   /** It is the one open beside the sidebar. */
   shows(r: WorkRow | NeedCard): boolean {
-    const open = this.panel();
+    const [open, sim] = [this.panel(), this.sim()];
+    if (sim) return 'sim' in r && r.sim?.id === sim;
     return open !== null && (r.agent?.id === open || ('ask' in r && r.ticket?.t.reviewerId === open));
   }
 

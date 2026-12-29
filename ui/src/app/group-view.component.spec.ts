@@ -18,7 +18,9 @@ class StubCell {
   elapsed = input<string | null>(null);
   waitingOnBg = input(false);
   openSub = input<unknown>(null);
+  peek = input(false);
   login = output<void>();
+  runAgain = output<void>();
   focusCell = output<void>();
   closeSub = output<void>();
   messageLead = output<unknown>();

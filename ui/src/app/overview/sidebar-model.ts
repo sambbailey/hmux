@@ -28,6 +28,8 @@ export interface WorkRow {
   time: string;
   /** The lead's id, for a teammate or a reviewer. */
   under: string | null;
+  /** The split group it is in. */
+  split: string | null;
 }
 
 /** Something that waits for the owner. */
@@ -130,7 +132,7 @@ function buildGroup(ws: WorkspaceDto, tickets: TicketAt[], asked: Asked[], ctx: 
 
 /** Exactly the workspace's tabs, in their order there: agents, each with its team, then ticket tabs, then terminals and simulators. */
 function rowsOf(ws: WorkspaceDto, ticketOf: (a: AgentDto) => TicketAt | null, tickets: TicketAt[], ctx: SidebarContext): WorkRow[] {
-  const blank = { ws, agent: null, sim: null, ticketTab: null, ticket: null, state: 'idle' as const, time: '', under: null };
+  const blank = { ws, agent: null, sim: null, ticketTab: null, ticket: null, state: 'idle' as const, time: '', under: null, split: null };
   const agentRow = (agent: AgentDto, under: string | null = null): WorkRow => {
     const quiet = ctx.quiet(agent);
     const limit = limitWaitMs(agent);
@@ -142,17 +144,42 @@ function rowsOf(ws: WorkspaceDto, ticketOf: (a: AgentDto) => TicketAt | null, ti
   };
   const items = stripItems([...topLevel(ws.agents), ...ctx.sims(ws)], ws.groups ?? []);
   const rows = (terminals: boolean) =>
-    items.filter((i) => isTerminalItem(i) === terminals).flatMap((i) => i.members).flatMap(({ a }): WorkRow[] =>
-      isSim(a)
+    items.filter((i) => isTerminalItem(i) === terminals).flatMap((i) => i.members.flatMap(({ a }): WorkRow[] => {
+      const rows = isSim(a)
         ? [{ ...blank, key: `s:${a.id}`, sim: a, title: a.name }]
-        : [agentRow(a), ...[...subsOf(ws.agents, a.id).filter((s) => ctx.tabOpen(s)), ...reviewsOf(ws.agents, a.id)].map((s) => agentRow(s, a.id))],
-    );
+        : [agentRow(a), ...[...subsOf(ws.agents, a.id).filter((s) => ctx.tabOpen(s)), ...reviewsOf(ws.agents, a.id)].map((s) => agentRow(s, a.id))];
+      return i.grouped ? rows.map((r) => ({ ...r, split: i.key })) : rows;
+    }));
   const open = ctx.ticketTabs(ws).map(({ id, name }): WorkRow => {
     const ticket = tickets.find((x) => x.t.id === id) ?? null;
     const title = name ?? ticket?.t.title;
     return { ...blank, key: `t:${id}`, ticketTab: id, ticket, title: id === NEW_TICKET ? 'New ticket' : title ? `T-${id} ${title}` : `T-${id}` };
   });
   return [...rows(false), ...open, ...rows(true)];
+}
+
+/** Rows drawn together: a split's in one box, any other by itself. */
+export interface Cluster {
+  key: string;
+  /** How many tabs the split has here; 0 for a row by itself. */
+  size: number;
+  rows: WorkRow[];
+}
+
+export function clusters(rows: WorkRow[]): Cluster[] {
+  const out: Cluster[] = [];
+  for (const r of rows) {
+    const last = out.at(-1);
+    if (r.split && last?.key === r.split) last.rows.push(r);
+    else out.push({ key: r.split ?? r.key, size: 0, rows: [r] });
+  }
+  for (const c of out) if (c.rows[0].split) c.size = numbered(c.rows).length;
+  return out;
+}
+
+/** What a press on it can drag into a split: an agent's, a terminal's or a simulator's own tab. */
+export function draggable(r: WorkRow): string | null {
+  return r.under ? null : ((r.agent ?? r.sim)?.id ?? null);
 }
 
 /** Folded or not, everything can be found. A workspace's name finds all it has. */

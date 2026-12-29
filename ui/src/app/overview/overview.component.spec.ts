@@ -34,7 +34,10 @@ class PanelStub {
   readonly theme = input('dark');
   readonly elapsed = input<string | null>(null);
   readonly waitingOnBg = input(false);
+  readonly host = input<unknown>(null);
+  readonly covered = input(false);
   readonly runAgain = output<void>();
+  readonly ratioChange = output<unknown>();
   readonly leadName = input<string | null>(null);
   readonly hasTeammates = input(false);
   readonly head = input(false);
