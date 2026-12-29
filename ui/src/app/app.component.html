@@ -78,6 +78,9 @@
         @if (!trusted()) {
           <button type="button" class="hmx-pill" aria-haspopup="dialog" title="Git, the board and this workspace's Claude settings are off. Click to trust the folder" (click)="askTrust(gw.id)">Not trusted</button>
         } @else {
+          @if (!gw.connectionId) {
+            <hmx-link-pill [workspaceId]="gw.id" (openGit)="openGit()" (openTicket)="openTicket(gw.id, $event)" />
+          }
           <hmx-git-pill [workspaceId]="gw.id" [refresh]="gitTick()" [active]="gitOpen() && !settingsOpen()" (open)="openGit($event)" (repo)="gitRepo.set($event)" />
         }
       }

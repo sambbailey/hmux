@@ -1,5 +1,5 @@
 import { computed, effect, inject, Injectable, Signal, signal, untracked } from '@angular/core';
-import { WorkspaceDto, WorkspaceLinkDto } from '../api.service';
+import { FileChangeDto, WorkspaceDto, WorkspaceLinkDto } from '../api.service';
 import { RemotesService } from '../remotes.service';
 import { LOCAL, RoutingTransport } from '../transport-routing';
 import { WorkspaceStore } from '../workspace-store';
@@ -21,6 +21,7 @@ export const LINK_CALLS = [
   'link_dismiss',
   'link_fix',
   'link_here',
+  'link_changes',
   'link_base_ready',
 ] as const;
 
@@ -42,6 +43,8 @@ export type LinkOutcome =
   | { kind: 'failed'; message: string };
 export interface LinkState {
   phase: LinkPhase;
+  /** The base branch: "master" in the copy. */
+  base: string;
   tip: string | null;
   tickets: LinkTicket[];
   otherCommits: number;
@@ -212,6 +215,11 @@ export class LinkService {
   async dismiss(id: string): Promise<void> {
     this.clear(id);
     await this.mac('link_dismiss', { workspaceId: id });
+  }
+
+  /** The files the remote's base changes, for See changes. */
+  changes(id: string): Promise<FileChangeDto[]> {
+    return this.mac<FileChangeDto[]>('link_changes', { workspaceId: id });
   }
 
   /** Fetch what the remote has merged, one look at a time. */

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{base_of, git, link_of};
 use crate::app_state::lock;
 use crate::host::Host;
+use crate::tickets::commands::FileChangeDto;
 use crate::tickets::git as tgit;
 
 /// A ticket the remote has merged.
@@ -64,6 +65,8 @@ pub struct LinkRuntime {
 #[serde(rename_all = "camelCase")]
 pub struct LinkState {
     pub phase: Phase,
+    /// The base branch: "master" in the copy.
+    pub base: String,
     /// The fetched tip.
     pub tip: Option<String>,
     /// On the fetched tip, not on the base.
@@ -126,6 +129,7 @@ pub fn of<H: Host>(
     let mut state = LinkState {
         phase: runtime.phase,
         outcome: runtime.outcome,
+        base: base.clone(),
         undo: link.undo,
         ahead_of_origin: ahead_of_origin(&repo, &base),
         rewritten,
@@ -164,4 +168,23 @@ pub fn of<H: Host>(
         }
     }
     Ok(Some(state))
+}
+
+/// The files the remote's base changes since it and the Mac's parted.
+pub fn changes<H: Host>(host: &H, workspace_id: &str) -> Result<Vec<FileChangeDto>, String> {
+    let link = link_of(host, workspace_id).ok_or("this workspace is not linked")?;
+    let (repo, base) = base_of(host, workspace_id)?;
+    let tip = git::from_ref(&link.remote_id);
+    let from = tgit::merge_base(&repo, &format!("refs/heads/{base}"), &tip)
+        .ok_or("there is nothing fetched to compare")?;
+    Ok(tgit::changes(&repo, &from, &tip)
+        .map_err(|e| format!("{e:#}"))?
+        .into_iter()
+        .map(|c| FileChangeDto {
+            path: c.path,
+            status: c.status.to_string(),
+            old: c.old,
+            new: c.new,
+        })
+        .collect())
 }

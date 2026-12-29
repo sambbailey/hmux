@@ -89,6 +89,7 @@ mod tests {
         "link_dismiss",
         "link_fix",
         "link_here",
+        "link_changes",
         "link_base_ready",
     ];
 

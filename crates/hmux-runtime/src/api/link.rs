@@ -147,3 +147,10 @@ pub fn link_base_ready<H: Host>(host: &H, a: LinkBaseReadyArgs) -> Result<(), St
     link::remote_side::base_ready(host, a.nonce);
     Ok(())
 }
+
+pub fn link_changes<H: Host>(
+    host: &H,
+    a: WorkspaceIdArgs,
+) -> Result<Vec<crate::tickets::commands::FileChangeDto>, String> {
+    link::state::changes(host, &a.workspace_id)
+}

@@ -2,6 +2,7 @@ import { LinkState } from './link.service';
 
 export const linkState = (over: Partial<LinkState> = {}): LinkState => ({
   phase: 'idle',
+  base: 'master',
   tip: null,
   tickets: [],
   otherCommits: 0,

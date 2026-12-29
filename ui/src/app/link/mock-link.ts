@@ -28,7 +28,7 @@ export const MOCK_LINK_CHANGES: FileChangeDto[] = [
 ];
 
 export function mockLinkState(scene: MockLinkScene): LinkState {
-  const waiting: LinkState = { phase: 'idle', tip: 'f'.repeat(40), tickets: MOCK_LINK_TICKETS, otherCommits: 2, additions: 566, deletions: 144, rewritten: false, outcome: null, undo: null, aheadOfOrigin: 0 };
+  const waiting: LinkState = { phase: 'idle', base: 'master', tip: 'f'.repeat(40), tickets: MOCK_LINK_TICKETS, otherCommits: 2, additions: 566, deletions: 144, rewritten: false, outcome: null, undo: null, aheadOfOrigin: 0 };
   const clean: LinkState = { ...waiting, tickets: [], otherCommits: 0, additions: 0, deletions: 0 };
   const files = ['src/parse/dates.ts', 'src/parse/columns.ts'];
   switch (scene) {

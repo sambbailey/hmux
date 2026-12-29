@@ -457,6 +457,10 @@ fn state_counts_commits_without_a_ticket() {
     let s = state_of(&mac, vec![one]);
     assert_eq!((s.tickets.len(), s.other_commits), (1, 2));
     assert_eq!(s.ahead_of_origin, Some(0));
+    assert_eq!(s.base, "master");
+    let files = state::changes(&mac, &mac.ws).unwrap();
+    let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["by-hand-2.txt", "by-hand.txt", "one.txt"]);
 }
 
 #[test]
