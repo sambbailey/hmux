@@ -75,7 +75,7 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
     }
     @if (open(); as o) {
       <hmx-overview-panel
-        [agent]="o.agent" [where]="o.where" [machine]="o.machine" [head]="view.narrow()"
+        [agent]="o.agent" [where]="o.where" [machine]="o.machine" [head]="view.narrow()" [name]="title()?.name ?? null"
         [leadName]="host().leadName(o.agent)" [hasTeammates]="host().hasTeammates(o.agent)"
         (leave)="leave()" (jump)="openAgent.emit(o.agent.id)" (login)="login.emit(o.agent)" (messageLead)="messageLead.emit({ lead: o.agent, sub: $event })"
       />

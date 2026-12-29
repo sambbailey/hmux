@@ -28,7 +28,7 @@ import { TerminalTextComponent } from './terminal-text.component';
       }
       <hmx-agent-icon [agent]="agent()" [connecting]="false" [heat]="heats.tabHeat(agent())" />
       <span class="txt">
-        <h2 [title]="agent().name">{{ agent().name }}</h2>
+        <h2 [title]="name() ?? agent().name">{{ name() ?? agent().name }}</h2>
         <span class="where">{{ where() }}</span>
       </span>
       @if (head()) { <button type="button" class="hmx-gbtn jump" (click)="jump.emit()">Open in workspace</button> }
@@ -71,6 +71,8 @@ export class OverviewPanelComponent {
   readonly hasTeammates = input(false);
   /** Say whose it is up here: there is no title bar for it, and a way back to the list. */
   readonly head = input(false);
+  /** Its ticket's title. */
+  readonly name = input<string | null>(null);
   /** Esc, with nothing left in here to go back from. */
   readonly leave = output<void>();
   /** Open it in its workspace. */

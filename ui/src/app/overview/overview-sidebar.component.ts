@@ -33,7 +33,7 @@ import { Group, hold, NeedCard, search, Shown, ShownGroup, SidebarModel, WorkRow
         <section class="needs" aria-label="Needs you">
           <h2>Needs you <span class="n mono">{{ s.needs.length }}</span></h2>
           @for (c of s.needs; track c.key) {
-            <hmx-need-card [card]="c" [now]="now()" [busy]="held() || busy().has(c.key)" [note]="notes().get(c.key) ?? null"
+            <hmx-need-card [card]="c" [on]="isOn(c)" [now]="now()" [busy]="held() || busy().has(c.key)" [note]="notes().get(c.key) ?? null"
               (reply)="reply.emit({ card: c, reply: $event })" (approve)="approve.emit(c)" (openTicket)="openTicket.emit(c)" (open)="open.emit(c)" (jump)="jump.emit(c.agent!.id)" />
           }
         </section>
@@ -254,7 +254,7 @@ export class OverviewSidebarComponent {
     this.idleOpen.update((s) => new Set(s.has(id) ? [...s].filter((x) => x !== id) : [...s, id]));
   }
 
-  protected isOn(r: WorkRow): boolean {
+  protected isOn(r: WorkRow | NeedCard): boolean {
     return this.view.shows(r);
   }
 

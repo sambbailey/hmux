@@ -10,9 +10,10 @@ import type { NeedCard } from './sidebar-model';
 @Component({
   selector: 'hmx-need-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { '[class.on]': 'on()' },
   imports: [AgentIconComponent],
   template: `
-    <button type="button" class="pick" [attr.data-card]="card().key" (click)="head()">
+    <button type="button" class="pick" [attr.data-card]="card().key" [attr.data-agent]="card().agent?.id" [attr.aria-pressed]="on()" (click)="head()">
       <span class="ic">
         @if (card().agent; as a) {
           <hmx-agent-icon [agent]="a" [connecting]="false" [heat]="heats.tabHeat(a)" />
@@ -58,6 +59,7 @@ import type { NeedCard } from './sidebar-model';
   `,
   styles: `
     :host { box-sizing: border-box; min-width: 0; display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid var(--needs-you-line); border-radius: 8px; background: var(--needs-you-bg); --icon-cut: var(--sidebar-bg); }
+    :host(.on) { background: color-mix(in srgb, var(--st-needs-you) 13%, var(--sidebar-bg)); }
     .pick { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 8px; align-items: center; width: 100%; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: default; }
     .pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
     .ic { display: grid; place-items: center; color: var(--text-2); }
@@ -80,6 +82,8 @@ import type { NeedCard } from './sidebar-model';
 export class NeedCardComponent {
   readonly card = input.required<NeedCard>();
   readonly now = input(0);
+  /** Its agent is the open one. */
+  readonly on = input(false);
   /** An answer is on its way, or was just given to another card. */
   readonly busy = input(false);
   readonly note = input<string | null>(null);

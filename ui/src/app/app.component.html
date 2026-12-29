@@ -73,7 +73,7 @@
       @if (overview.visible()) {
         @if (overviewTitle(); as t) {
           @if (t.ticket; as x) { <button type="button" class="hmx-gbtn ov-go" (click)="openTicket(t.ws.id, x.t.id)">Open ticket</button> }
-          @if (t.agent; as a) { <button type="button" class="hmx-gbtn ov-go ov-jump" (click)="focusAgent(a.id)">Open in workspace</button> }
+          @if (t.agent; as a) { <button type="button" class="hmx-gbtn ov-go ov-jump" (click)="focusAgent(a.id)" aria-label="Open in workspace" title="Open in workspace"><span>Open in workspace</span><svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11 11.5 4.5M6 4.5h5.5V10"/></svg></button> }
         }
       }
       @if (!overview.visible() && workspace(); as gw) {

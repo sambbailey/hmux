@@ -31,6 +31,7 @@ class PanelStub {
   readonly leadName = input<string | null>(null);
   readonly hasTeammates = input(false);
   readonly head = input(false);
+  readonly name = input<string | null>(null);
   readonly leave = output<void>();
   readonly jump = output<void>();
   readonly login = output<void>();
@@ -437,5 +438,17 @@ describe('OverviewComponent', () => {
     el.querySelector<HTMLElement>('hmx-overview-rail [data-agent="Panes"]')!.click();
     f.detectChanges();
     expect(view.panel()).toBe('Panes');
+  });
+
+  it('the card of the open agent is filled, and only that one', () => {
+    open.set([inStore('k2', 'Cart'), inStore('k3', 'Pay')]);
+    const { f, el, view } = render();
+    const on = () => [...el.querySelectorAll('hmx-need-card')].map((c) => [c.classList.contains('on'), c.querySelector('.pick')!.getAttribute('aria-pressed')]);
+    const card = el.querySelector<HTMLElement>('hmx-need-card .pick[data-agent]')!;
+    card.click();
+    f.detectChanges();
+    expect(view.panel()).toBe(card.getAttribute('data-agent'));
+    expect(on().filter(([o]) => o)).toEqual([[true, 'true']]);
+    expect(card.closest('hmx-need-card')!.classList.contains('on')).toBe(true);
   });
 });
