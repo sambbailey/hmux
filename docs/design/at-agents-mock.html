@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>hmux: @ agents</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;600&display=swap">
+<style>
+/* Tokens from ui/src/styles.css (Dark, Light). */
+:root { --pane-bg:#0a0a0b; --pop-bg:#111113; --hairline:#1c1c20; --border:#232328; --field-border:#3a3a40; --text:#ededef; --text-2:#a1a1a8; --text-3:#7c7c85; --hover-strong:#26262b; --row-active:#1f1f24; --wash:#fff; --st-running:#ededef; --st-done:#45c46e; --st-idle:#4a4a52; --st-needs-you:#f5a524; --primary-bg:#ededef; --primary-fg:#0a0a0b; --brand-claude:#d97757; --shadow-pop:0 16px 48px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.4); }
+[data-theme=light] { --pane-bg:#fff; --pop-bg:#fff; --hairline:#ececef; --border:#e2e2e6; --field-border:#8e8e96; --text:#1b1b1f; --text-2:#4d4d55; --text-3:#66666e; --hover-strong:#dcdce0; --row-active:#e6e6ea; --wash:#000; --st-running:#1b1b1f; --st-done:#177a40; --st-idle:#a0a0a8; --st-needs-you:#8f5a00; --primary-bg:#1b1b1f; --primary-fg:#fff; --shadow-pop:0 12px 32px rgba(15,15,25,.16),0 2px 6px rgba(15,15,25,.1); }
+* { box-sizing:border-box; }
+body { margin:0 auto; padding:28px 32px 40px; max-width:1184px; background:var(--pane-bg); color:var(--text); font:13px/1.45 Geist,sans-serif; }
+header { display:flex; align-items:center; margin-bottom:24px; } h1 { font-size:15px; font-weight:600; margin:0; }
+header button { margin-left:auto; height:30px; padding:0 12px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--text-2); font:12px Geist,sans-serif; }
+section { margin-bottom:40px; } section > p { margin:0 0 10px; color:var(--text-2); font-size:12px; max-width:860px; } p b { color:var(--text); font-weight:600; margin-right:6px; }
+.pane { border:1px solid var(--border); border-radius:10px; padding:0 24px 16px; overflow:hidden; }
+.pane .chat { height:44px; padding-top:14px; color:var(--text-2); font-size:12.5px; }
+.menus { display:flex; align-items:flex-end; gap:8px; margin-bottom:6px; }
+.pop { background:var(--pop-bg); border:1px solid var(--border); border-radius:10px; box-shadow:var(--shadow-pop); padding:4px; min-width:0; }
+.r { display:flex; align-items:center; gap:8px; height:30px; padding:0 10px; border-radius:6px; font-size:12.5px; white-space:nowrap; }
+.r.on { background:var(--row-active); } .r svg { flex:none; color:var(--text-3); }
+.r .n { flex:none; } .r .p { min-width:0; overflow:hidden; text-overflow:ellipsis; } .r .k { margin-left:auto; padding-left:16px; }
+.mono, .p { font-family:"Geist Mono",monospace; font-size:11.5px; color:var(--text-3); } .r b { font-weight:600; } .r .n, .crumb { color:var(--text-2); } .r.on .n, .crumb b { color:var(--text); }
+.crumb { display:flex; align-items:center; height:30px; padding:0 10px; margin-bottom:4px; border-bottom:1px solid var(--hairline); font:11.5px "Geist Mono",monospace; } .crumb b { font-weight:400; }
+.hint { display:flex; gap:14px; margin-top:4px; padding:7px 10px 4px; border-top:1px solid var(--hairline); font-size:11px; color:var(--text-3); white-space:nowrap; overflow:hidden; }
+.hint i { font:normal 11px "Geist Mono",monospace; color:var(--text-2); margin-right:4px; }
+.card { padding:10px 12px; font-size:12.5px; } .card .t { font:12px "Geist Mono",monospace; margin-bottom:2px; } .card .s { color:var(--text-3); font-size:11.5px; margin-bottom:8px; } .card .f { color:var(--text-2); font:11.5px/1.75 "Geist Mono",monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.box { display:flex; min-height:66px; padding:8px 8px 8px 14px; border:1px solid var(--field-border); border-radius:8px; background:var(--pop-bg); }
+.box .b { flex:1; min-width:0; padding-top:2px; line-height:1.6; } .send { align-self:flex-end; flex:none; display:grid; place-items:center; width:26px; height:26px; border-radius:6px; background:var(--primary-bg); color:var(--primary-fg); }
+.cur { display:inline-block; width:1px; height:15px; margin-left:1px; vertical-align:-3px; background:var(--text); }
+.at { padding:1px 3px; margin:0 -1px; border-radius:4px; background:var(--hover-strong); overflow-wrap:anywhere; }
+.chips { display:flex; gap:6px; margin-bottom:6px; } .chip { display:flex; align-items:center; gap:6px; height:24px; padding:0 8px; border:1px solid var(--border); border-radius:6px; font-size:12px; color:var(--text-2); }
+.grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; } .cap { display:block; margin-bottom:8px; color:var(--text-3); font-size:11.5px; } .cap b { color:var(--text); font-weight:600; }
+.h { padding:8px 10px 4px; font-size:11px; color:var(--text-3); }
+.ag { position:relative; flex:none; display:grid; width:14px; height:14px; place-items:center; } .ag svg { color:var(--brand-claude) !important; } .ag.t svg { color:var(--text-3) !important; }
+.ag i { position:absolute; right:-3px; bottom:-2px; width:6px; height:6px; border-radius:50%; box-shadow:0 0 0 1.5px var(--pop-bg); }
+.r .last { min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--text-3); font-size:11.5px; }
+.tool { color:var(--text-3); font:12px/1.9 "Geist Mono",monospace; } .say { padding-top:4px; }
+.none { padding:7px 10px; color:var(--text-3); font-size:12.5px; }
+@media (max-width:760px) { body { padding:20px 14px; } .grid { grid-template-columns:minmax(0,1fr); } .pane { padding:0 12px 12px; } .menus { flex-direction:column; align-items:stretch; } .menus .pop { width:100% !important; } }
+</style></head><body>
+<header><h1>@ agents in the message box</h1><button type="button" onclick="const r=document.documentElement;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark'">Dark / Light</button></header>
+<main></main>
+<script>
+const svg = (d, w = 1.6) => `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+const D = svg('M2 12.5v-9h4l1.5 2H14v7z'), F = svg('M4 2h5l3 3v9H4zM9 2v3h3'), UP = svg('M8 13V3M4 7l4-4 4 4');
+const C = svg('M8 2v12M2 8h12M3.8 3.8l8.4 8.4M12.2 3.8l-8.4 8.4', 1.4), T = svg('M2 3h12v10H2zM4.5 6l2 2-2 2M8.5 10h3');
+const cur = '<span class="cur"></span>';
+const ag = (st, t) => `<span class="ag ${t ? 't' : ''}">${t ? T : C}<i style="background:var(--st-${st})"></i></span>`;
+const row = (ic, n, p = '', on = 0, k = '') => `<div class="r ${on ? 'on' : ''}">${ic}<span class="n">${n}</span>${p}${k ? `<span class="k mono">${k}</span>` : ''}</div>`;
+const path = (p) => `<span class="p">${p}</span>`, last = (p) => `<span class="last">${p}</span>`, h = (t) => `<div class="h">${t}</div>`;
+const pop = (h, w) => `<div class="pop" style="width:${w}">${h}</div>`;
+const hint = (...a) => `<div class="hint">${a.map(([k, t]) => `<span><i>${k}</i>${t}</span>`).join('')}</div>`;
+const keys = hint(['↵', 'add'], ['⇥', 'look inside'], ['esc', 'close']);
+const box = (t, chips = '') => `<div class="box"><div class="b">${chips}${t}</div><span class="send">${UP}</span></div>`;
+const pane = (menus, t) => `<div class="pane"><div class="chat">Merged. The login tests pass.</div><div class="menus">${menus}</div>${box(t)}</div>`;
+const sec = (t, d, h) => `<section><p><b>${t}</b>${d}</p>${h}</section>`;
+const b = '<b>login</b>', typed = `Use the same approach as @login${cur}`;
+const files = row(D, b + '/', path('ui/src/app')) + row(F, b + '.component.ts', path('ui/src/app/login')) + row(F, b + '.service.ts', path('ui/src/app/login'));
+document.querySelector('main').innerHTML =
+  sec('A · Agents first, in the same list', 'Matching agents sit on top under a heading, then folders and files. Each shows its status and what it did last. Just @ lists this workspace’s agents, then folders.', pane(pop(h('Agents') + row(ag('running'), 'Fix ' + b, last('Edit session.rs'), 1, '4m') + row(ag('done'), b + ' tests', last('Bash cargo test login'), 0, '12m') + h('Folders and files') + files + keys, '520px'), typed)) +
+  sec('B · One list, no headings', 'Agents are mixed in by how well the name matches; only the icon tells them apart. Shortest, but an agent can end up below files with a closer name.', pane(pop(row(D, b + '/', path('ui/src/app'), 1) + row(ag('done'), b + ' tests', path('agent')) + row(F, b + '.component.ts', path('ui/src/app/login')) + row(F, b + '.service.ts', path('ui/src/app/login')) + row(ag('running'), 'Fix ' + b, path('agent')) + keys, '520px'), typed)) +
+  sec('C · A look at the chat before you add it', 'As A, and the agent you are on shows its last message and reply beside the list. Helps when names say little (“Claude”, “agent 6”). Takes the most room.', pane(pop(h('Agents') + row(ag('running'), 'Fix ' + b, '', 1, '4m') + row(ag('done'), b + ' tests', '', 0, '12m') + h('Folders and files') + files + hint(['↵', 'add'], ['⇥', 'look inside']), '400px') + `<div class="pop card" style="flex:1"><div class="s" style="margin:0">You</div><div>Why does login fail after a restart?</div><div class="s" style="margin:10px 0 0">Fix login</div><div>The session token is read before the store has loaded. I moved the read into the store’s ready step and added a test.</div></div>`, typed)) +
+  sec('Added and sent', 'The same in every option.', `<div class="grid"><div><span class="cap">A chip with the agent’s icon, next to folders and files</span>${box(`Use the same approach for the signup form${cur}`, `<div class="chips"><span class="chip">${ag('running')}Fix login ✕</span><span class="chip">${D}signup/ ✕</span></div>`)}</div><div><span class="cap">In the chat: you see when the agent reads it</span><div class="box" style="min-height:0;border-color:transparent;background:color-mix(in srgb,var(--wash) 5%,transparent)"><div class="b">Use the same approach for the signup form<br>@Fix login @signup/</div></div><div class="tool">› Read Fix login’s chat</div><div class="say">Fix login moved the token read into the store’s ready step. Signup has the same early read, so I’ll do the same there.</div></div></div>`) +
+  sec('Other cases', '', `<div class="grid"><div><span class="cap">Just typed @: agents that need you or work first, then folders</span>${pop(h('Agents') + row(ag('needs-you'), 'Release notes', last('Needs you'), 1, '2m') + row(ag('running'), 'Fix login', last('Edit session.rs'), 0, '4m') + row(ag('running', 1), 'dev server', last('Terminal'), 0, '1h') + h('Folders and files') + row(D, 'crates/') + row(D, 'docs/'), '100%')}</div><div><span class="cap">A terminal tab can be added too: the agent reads what is on its screen</span>${box(`Why does this keep restarting?${cur}`, `<div class="chips"><span class="chip">${ag('running', 1)}dev server ✕</span></div>`)}</div></div>`);
+</script></body></html>

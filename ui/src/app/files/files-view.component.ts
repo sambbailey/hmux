@@ -16,6 +16,7 @@ import {
 } from '@angular/core';
 import { HmuxApi, type FileEntryDto, type GitFileStatus } from '../api.service';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
+import { FileIconComponent } from '../file-icon.component';
 import { FilesViewService, type FilesSession, type OpenFile } from './files-view.service';
 
 type Cm = typeof import('./cm');
@@ -46,6 +47,8 @@ interface Row {
   open: boolean;
   /** The name as shown: a folded chain reads `.github / workflows`. */
   label: string;
+  /** The name its icon goes by: a folded chain's first folder. */
+  icon: string;
   /** Dotfiles are dimmed, like ignored ones. */
   dot: boolean;
   /** Shown after the name while filtering: the folder it is in. */
@@ -74,7 +77,7 @@ const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 @Component({
   selector: 'hmx-files-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ConfirmDialogComponent],
+  imports: [ConfirmDialogComponent, FileIconComponent],
   host: { tabindex: '-1', '[style.grid-template-columns]': 'treeWidth() + "px minmax(0, 1fr)"' },
   template: `
     <aside class="side" aria-label="Files">
@@ -168,60 +171,7 @@ const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
             (click)="r.dir ? toggleDir(r.path) : openFile(r.path)"
           >
             <span class="ind" [style.width.px]="(r.depth + 1) * 16" aria-hidden="true"></span>
-            @if (r.dir) {
-              @if (r.open) {
-                <svg
-                  class="ic"
-                  width="15"
-                  height="15"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.3"
-                  stroke-linejoin="round"
-                  stroke-linecap="round"
-                  aria-hidden="true"
-                >
-                  <path d="M2 12V4.5a1 1 0 0 1 1-1h3.5L8 5h4a1 1 0 0 1 1 1v1.2" />
-                  <path
-                    d="M2 12l1.5-4a1 1 0 0 1 .95-.65h9.3a.6.6 0 0 1 .56.8L12.9 12.3a1 1 0 0 1-.94.7H3a1 1 0 0 1-1-1Z"
-                  />
-                </svg>
-              } @else {
-                <svg
-                  class="ic"
-                  width="15"
-                  height="15"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.3"
-                  stroke-linejoin="round"
-                  stroke-linecap="round"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3a1 1 0 0 0-1 1Z"
-                  />
-                </svg>
-              }
-            } @else {
-              <svg
-                class="ic"
-                width="15"
-                height="15"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.3"
-                stroke-linejoin="round"
-                stroke-linecap="round"
-                aria-hidden="true"
-              >
-                <path d="M4 1.5h5l3.5 3.5v9.5h-8.5z" />
-                <path d="M9 1.5V5h3.5" />
-              </svg>
-            }
+            <hmx-file-icon [name]="r.icon" [dir]="r.dir" [open]="r.open" />
             <span class="name">{{ r.label }}</span>
             @if (r.where) {
               <span class="where">{{ r.where }}</span>
@@ -490,10 +440,6 @@ const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
       width: 16px;
       color: var(--text-3);
     }
-    .row[data-git] .ic {
-      color: inherit;
-      opacity: 0.8;
-    }
     .name {
       overflow: hidden;
       text-overflow: ellipsis;
@@ -714,6 +660,7 @@ export class FilesViewComponent implements OnDestroy {
               path: p,
               name: e.name,
               label: e.name,
+              icon: e.name,
               dot: e.name.startsWith('.'),
               depth: 0,
               dir: false,
@@ -734,6 +681,7 @@ export class FilesViewComponent implements OnDestroy {
           path: p,
           name: e.name,
           label: e.name.split('/').join(' / '),
+          icon: e.name.split('/')[0],
           dot: e.name.startsWith('.'),
           depth,
           dir: e.dir,

@@ -4,6 +4,7 @@
  * never active inside Tauri.
  */
 import { applyDrop, removeFromGroups } from './group-layout';
+import { baseName } from './at-mention';
 import { HARNESSES } from './harness';
 import { NEVER, of } from 'rxjs';
 import type { ServerStatus } from './server-state';
@@ -22,7 +23,7 @@ import type {
   BoardChangedEvent,
   RemoteBannerEvent,
   FsListingDto,
-  FileEntryDto,
+  FileEntryDto, FoundFileDto,
   FileTextDto,
   FileWriteDto,
   BoardConfirmDto,
@@ -875,6 +876,9 @@ export class MockHmuxApi implements Api {
   private readonly mockFiles = new Map<string, { text: string; v: number }>([
     ['README.md', { text: '# demo\n', v: 1 }],
     ['src/main.ts', { text: "console.log('hmux');\n", v: 1 }],
+    // One of each common kind, so the icons can be looked at.
+    ...['.github/ci.yml', 'crates/core/lib.rs', 'design/board.png', 'docs/plan.md', 'phone/App.swift', 'scripts/build.sh', 'tests/demo.spec.ts', 'ui/index.html', 'ui/styles.css', '.gitignore', 'Cargo.lock', 'Cargo.toml', 'CLAUDE.md', 'hook.c', 'LICENSE', 'notes', 'package.json', 'ping.wav', 'settings.json', 'setup.py']
+      .map((p): [string, { text: string; v: number }] => [p, { text: `${p}\n`, v: 1 }]),
   ]);
   async filesList(_workspaceId: string, dir: string): Promise<FileEntryDto[]> {
     const pre = dir ? dir + '/' : '';
@@ -887,6 +891,21 @@ export class MockHmuxApi implements Api {
     return [...seen]
       .map(([name, isDir]) => ({ name, dir: isDir, ignored: false }))
       .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+  }
+  async filesSearch(_agentId: string, query: string): Promise<FoundFileDto[]> {
+    const found = (path: string): FoundFileDto => {
+      const parts = path.split('/').filter(Boolean);
+      const dir = path.endsWith('/');
+      return { path: '/home/dev/demo/' + path, name: parts.at(-1)! + (dir ? '/' : ''), dir, detail: parts.slice(0, -1).join('/') };
+    };
+    const all = ['src/', 'src/app/', 'src/app/board/', 'docs/', 'docs/board/', 'src/app/board/board.component.ts', 'src/app/board/board.service.ts', 'docs/ticket-board.md', 'README.md', 'src/main.ts'].map(found);
+    const cut = query.lastIndexOf('/') + 1;
+    const inside = query.slice(0, cut).replace(/\/$/, '');
+    const part = query.slice(cut).toLowerCase();
+    return all.filter((f) => (part ? `${f.detail}/`.startsWith(inside) && f.name.toLowerCase().includes(part) : f.detail === inside));
+  }
+  async chatCopy(_agentId: string, of: string, name: string): Promise<string> {
+    return `/tmp/hmux-mock/chats/${of}/${name}`;
   }
   async fileRead(_workspaceId: string, path: string): Promise<FileTextDto> {
     const f = this.mockFiles.get(path);
@@ -1218,7 +1237,7 @@ export class MockHmuxApi implements Api {
       this.emit('acp-queue', { agentId, queue: [...this.queueOf(agentId)] } satisfies AcpQueueEvent);
       return;
     }
-    if (files.length) text = [text, files.map((f) => `@${f.split('/').pop()}`).join(' ')].filter(Boolean).join('\n\n');
+    if (files.length) text = [text, files.map((f) => `@${baseName(f)}`).join(' ')].filter(Boolean).join('\n\n');
     const fresh = t.state.type === 'not_started';
     this.acpSet(agentId, { type: fresh ? 'starting' : 'running' });
     setTimeout(() => {

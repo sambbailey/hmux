@@ -768,6 +768,16 @@ export interface FileEntryDto {
   /** Matched by .gitignore (shown dimmed). */
   ignored: boolean;
 }
+/** A row of a chat tab's `@` list (`files_search`). */
+export interface FoundFileDto {
+  /** Absolute; a folder's ends in `/`. */
+  path: string;
+  /** Its last part; a folder's ends in `/`. */
+  name: string;
+  dir: boolean;
+  /** The folder it is in, as typed after `@` ('' at the top). */
+  detail: string;
+}
 /** A project file (`file_read`): text is null for binary or too-large files. */
 export interface FileTextDto {
   text: string | null;
@@ -1655,6 +1665,14 @@ export class HmuxApi {
   /** One folder of the project (relative; '' for the top), folders first. */
   filesList(workspaceId: string, dir: string): Promise<FileEntryDto[]> {
     return this.t.call<FileEntryDto[]>('files_list', { workspaceId, dir });
+  }
+  /** Folders and files under the folder the agent works in, best match first (what follows an `@`). */
+  filesSearch(agentId: string, query: string): Promise<FoundFileDto[]> {
+    return this.t.call<FoundFileDto[]>('files_search', { agentId, query });
+  }
+  /** Save a copy of agent `of`'s chat as a file called `name`, for a message to `agentId`; its path. */
+  chatCopy(agentId: string, of: string, name: string): Promise<string> {
+    return this.t.call<string>('chat_copy', { agentId, of, name });
   }
   fileRead(workspaceId: string, path: string): Promise<FileTextDto> {
     return this.t.call<FileTextDto>('file_read', { workspaceId, path });

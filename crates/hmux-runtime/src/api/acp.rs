@@ -13,7 +13,7 @@ use crate::host::Host;
 
 use super::AgentIdArgs;
 
-fn acp(state: &AppState) -> Result<&AcpRuntime, String> {
+pub(super) fn acp(state: &AppState) -> Result<&AcpRuntime, String> {
     state
         .acp
         .get()

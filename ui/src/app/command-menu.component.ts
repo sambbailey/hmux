@@ -1,4 +1,7 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, input, output, signal, untracked, inject } from '@angular/core';
+import { AgentIconComponent } from './agent-icon.component';
+import { AgentDto } from './api.service';
+import { FileIconComponent } from './file-icon.component';
 import { PICKER_STYLES } from './picker-styles';
 
 export interface MenuRow {
@@ -8,6 +11,13 @@ export interface MenuRow {
   hint?: string;
   enabled: boolean;
   mono?: boolean;
+  /** A folder or file (the `@` list): its icon, the folder it is in, and the part of the name to show in bold. */
+  icon?: 'folder' | 'file';
+  path?: string;
+  match?: string;
+  /** An agent (the `@` list): its icon, with `path` in words, not mono, and how long it has been in its state. */
+  agent?: AgentDto;
+  time?: string;
 }
 
 export interface MenuSection {
@@ -26,6 +36,7 @@ export interface MenuSection {
 @Component({
   selector: 'hmx-command-menu',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [AgentIconComponent, FileIconComponent],
   template: `
     <div class="wrap" [class.plain]="!hasDetails()">
     <div
@@ -62,9 +73,28 @@ export interface MenuSection {
               (mousedown)="$event.preventDefault()"
               (click)="r.enabled && picked.emit(r.id)"
             >
-              <span class="label" [class.mono]="r.mono">{{ r.label }}</span>
+              @if (r.icon || r.agent) {
+                @if (r.agent) {
+                  <hmx-agent-icon [agent]="r.agent" />
+                } @else {
+                  <hmx-file-icon [attr.data-kind]="r.icon" [name]="r.label" [dir]="r.icon === 'folder'" />
+                }
+                @let p = parts(r);
+                <span class="name">{{ p[0] }}<b>{{ p[1] }}</b>{{ p[2] }}</span>
+                @if (r.path) { <span class="path" [class.words]="r.agent">{{ r.path }}</span> }
+                @if (r.time) { <span class="time">{{ r.time }}</span> }
+              } @else {
+                <span class="label" [class.mono]="r.mono">{{ r.label }}</span>
+              }
             </button>
           }
+        </div>
+      }
+      @if (empty()) {
+        <div class="empty" role="status">{{ empty() }}</div>
+      } @else if (hints().length) {
+        <div class="hints" aria-hidden="true">
+          @for (h of hints(); track h[0]) { <span><i>{{ h[0] }}</i>{{ h[1] }}</span> }
         </div>
       }
     </div>
@@ -95,6 +125,17 @@ export interface MenuSection {
     .note { padding: 2px 10px 4px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
     .row { gap: 10px; }
     .label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+    .name b { font-weight: 600; }
+    .active .name { color: var(--text); }
+    .path { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
+    .path.words { font-family: inherit; }
+    .time { flex: none; margin-left: auto; padding-left: 10px; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
+    .row { --icon-cut: var(--pop-bg); }
+    .row.active { --icon-cut: var(--row-active); }
+    .empty { padding: 7px 10px; color: var(--text-3); overflow-wrap: anywhere; }
+    .hints { position: sticky; bottom: -4px; display: flex; gap: 14px; margin: 4px 0 -4px; padding: 7px 10px; border-top: 1px solid var(--hairline); background: var(--pop-bg); font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; }
+    .hints i { margin-right: 4px; font-family: var(--font-mono); font-style: normal; color: var(--text-2); }
     .card {
       position: static; flex: 1 1 0; min-width: 0; max-height: 50vh; overflow-y: auto; padding: 10px 12px;
       line-height: 1.45; user-select: text; -webkit-user-select: text; overflow-wrap: anywhere;
@@ -116,12 +157,16 @@ export class CommandMenuComponent {
   /** DOM id of the listbox, for `aria-controls` on a textarea that keeps focus. */
   readonly listId = input<string>('hmx-cmd-list');
   readonly ariaLabel = input<string>('Commands');
+  /** Said in place of rows. */
+  readonly empty = input<string>('');
+  /** Keys shown under the rows: [key, what it does]. */
+  readonly hints = input<[string, string][]>([]);
   readonly picked = output<string>();
   readonly closed = output<void>();
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly active = signal<string | null>(null);
-  protected readonly activeId = this.active.asReadonly();
+  readonly activeId = this.active.asReadonly();
   /** DOM id of the active row, for `aria-activedescendant` on a textarea that keeps focus. */
   readonly activeDomId = computed(() => (this.active() ? 'hmx-cmd-' + this.active() : null));
 
@@ -138,9 +183,9 @@ export class CommandMenuComponent {
   );
 
   constructor() {
-    // New sections: back to the first enabled row.
+    // Other rows: back to the first enabled one. The same rows with a new time or status keep the highlight.
     effect(() => {
-      this.sections();
+      this.shape();
       untracked(() => this.reset());
     });
     // Keep the active row visible.
@@ -150,6 +195,16 @@ export class CommandMenuComponent {
       queueMicrotask(() => this.host.nativeElement.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView?.({ block: 'nearest' }));
     });
   }
+
+  /** A name around its matched part. */
+  protected parts(r: MenuRow): [string, string, string] {
+    const i = r.match ? r.label.toLowerCase().indexOf(r.match.toLowerCase()) : -1;
+    if (i < 0) return [r.label, '', ''];
+    const end = i + r.match!.length;
+    return [r.label.slice(0, i), r.label.slice(i, end), r.label.slice(end)];
+  }
+
+  private readonly shape = computed(() => JSON.stringify(this.sections().map((s) => s.rows.map((r) => [r.id, r.label, r.path && !r.agent ? r.path : '', r.enabled]))));
 
   private enabledIds(): string[] {
     return this.sections().flatMap((s) => s.rows.filter((r) => r.enabled).map((r) => r.id));

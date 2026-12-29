@@ -97,7 +97,12 @@ describe('CommandMenuComponent', () => {
     menu.move(1);
     f.detectChanges();
     expect(active()).toBe('d');
+    // The same rows again (a new time, a new object): the highlight stays.
     host.s.set(sections());
+    f.detectChanges();
+    expect(active()).toBe('d');
+    const [other] = sections();
+    host.s.set([{ ...other, rows: [...other.rows, { id: 'e', label: 'e', enabled: true }] }]);
     f.detectChanges();
     expect(active()).toBe('b');
   });

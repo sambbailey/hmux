@@ -132,7 +132,7 @@ Tools for agents that lead a tab: Claude chats, Claude Code tabs, and ticket age
 
 | Tool | Does |
 |---|---|
-| `sim_open` | Opens a device beside the agent's tab, booting it if needed. One that is open elsewhere in the workspace moves there, unless another agent is using it or the agent's split is full. No name: the one that opens first in the workspace. Lists the devices if none fits. |
+| `sim_open` | Opens a device beside the agent's tab, booting it if needed; with `wait` it returns once the device has started, after 90 s at most. One that is open elsewhere in the workspace moves there, unless another agent is using it or the agent's split is full. No name: the one that opens first in the workspace. Lists the devices if none fits. |
 | `sim_close` | Closes the pane. The device keeps running, unless the agent asks for it to be shut down and no other workspace shows it. Refused while another agent or the owner has it. |
 | `sim_look` | Returns the current screen as a picture. |
 | `sim_tap`, `sim_swipe` | Take positions in that picture's pixels, and return the screen once it has settled. |
@@ -146,7 +146,7 @@ Tools for agents that lead a tab: Claude chats, Claude Code tabs, and ticket age
 - What an agent types is never written to hmux's logs, nor put in an error. The conversation itself is the exception: a chat's own record (`log.jsonl`) keeps every tool call and reply, so also the text typed and the pictures, about 240 KB a picture.
 - A call without a device name means the one the agent opened, looked at or used last, also after a take-over. Else the one beside its tab, else the only one open.
 - A tap or swipe needs a look first: one made since the agent took hold of the device.
-- The screen has settled after 300 ms without a new picture, and at least 800 ms after the last input; it waits 2 s at most.
+- The screen has settled after 300 ms without a new picture, and at least 800 ms after the last input; it waits 2 s at most. A blank screen (one plain colour, but for the status bar and the Home bar) is an app that is starting: it waits on until 3 s after the last change or input, 4 s at most.
 - A call to a device that is still starting waits for it, 20 s at most.
 
 ### Who is in control

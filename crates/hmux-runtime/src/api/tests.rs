@@ -2226,6 +2226,23 @@ fn an_agent_opens_the_first_simulator_beside_its_tab() {
 }
 
 #[test]
+fn an_agent_can_wait_until_it_has_started() {
+    let (h, _, agent, token) = sim_agent(r#"[ "$1" = boot ] && sleep 0.5"#);
+    let args = json!({"name": SIM, "wait": true});
+    let data = sim_tool(&h, &agent, &token, "sim_open", args).unwrap();
+    let text = data["text"].as_str().unwrap();
+    assert!(text.ends_with(" It has started."), "{text}");
+    assert!(!text.contains("bootstatus"), "{text}");
+
+    let (h, _, agent, token) =
+        sim_agent(r#"[ "$1" = boot ] && { echo 'no disk space' >&2; exit 1; }"#);
+    let args = json!({"name": SIM, "wait": true});
+    let (code, why) = sim_tool(&h, &agent, &token, "sim_open", args).unwrap_err();
+    assert_eq!(code, "simulator");
+    assert!(why.contains("did not start: "), "{why}");
+}
+
+#[test]
 fn an_agent_names_a_simulator_by_name_label_or_id() {
     for name in ["iphone 17", " iPhone 17 (iOS 26.5) ", SIM] {
         let (h, _, agent, token) = sim_agent("");
@@ -3566,4 +3583,52 @@ fn steps_stop_when_the_screen_turned_or_is_not_seen() {
     );
     assert!(data.get("image").is_none());
     assert_eq!(s.acted().len(), 2);
+}
+
+#[test]
+fn files_search_looks_in_the_agents_folder() {
+    use crate::acp_runtime::{app::AppAcpSink, AcpRuntime, LaunchError};
+    let (h, ..) = sim_agent("");
+    let never =
+        Arc::new(|_: &str, _: &std::path::Path, _: &str| Err(LaunchError::ClaudeNotInstalled));
+    let sink = Arc::new(AppAcpSink(h.clone()));
+    let rt = AcpRuntime::new(h.state.core.clone(), sink, never);
+    assert!(h.state.acp.set(rt).is_ok());
+    let (ws, dir) = repo_workspace(&h);
+    std::fs::create_dir(dir.join("board")).unwrap();
+    std::fs::write(dir.join("board/x.rs"), "x").unwrap();
+    let args = json!({"workspaceId": ws, "kind": "acp"});
+    let a = dispatch(&h, "create_agent", args).unwrap();
+    let args = json!({"agentId": a["id"], "query": "bo"});
+    let v = dispatch(&h, "files_search", args).unwrap();
+    assert_eq!(v[0]["name"], "board/");
+    assert_eq!(v[0]["dir"], true);
+    let err = dispatch(&h, "files_search", json!({"agentId": "nope"})).unwrap_err();
+    assert!(err.message.contains("unknown agent"), "{}", err.message);
+}
+
+#[test]
+fn chat_copy_is_for_agents_of_the_same_workspace_with_something_to_read() {
+    use crate::acp_runtime::{app::AppAcpSink, AcpRuntime, LaunchError};
+    let (h, ..) = sim_agent("");
+    let never =
+        Arc::new(|_: &str, _: &std::path::Path, _: &str| Err(LaunchError::ClaudeNotInstalled));
+    let sink = Arc::new(AppAcpSink(h.clone()));
+    let rt = AcpRuntime::new(h.state.core.clone(), sink, never);
+    assert!(h.state.acp.set(rt).is_ok());
+    let (ws, _) = repo_workspace(&h);
+    let (elsewhere, _) = repo_workspace(&h);
+    let make = |ws: &str| {
+        let args = json!({"workspaceId": ws, "kind": "acp"});
+        dispatch(&h, "create_agent", args).unwrap()["id"].clone()
+    };
+    let (me, other, far) = (make(&ws), make(&ws), make(&elsewhere));
+    let ask = |of: &Value, name: &str| {
+        let args = json!({"agentId": me, "of": of, "name": name});
+        dispatch(&h, "chat_copy", args).unwrap_err().message
+    };
+    assert!(ask(&far, "x").contains("another workspace"));
+    assert!(ask(&json!("nope"), "x").contains("closed"));
+    assert!(ask(&other, "x").contains("no messages"));
+    assert!(ask(&other, "../x").contains("not a file name"));
 }

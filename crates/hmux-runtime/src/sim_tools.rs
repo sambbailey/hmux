@@ -52,7 +52,8 @@ pub fn handle<H: Host>(host: &H, req: &Request) -> Option<Response> {
     };
     let done = check_caller(host, &req.agent_id, arg("token"), chat).and_then(|ws| match tool {
         "sim_open" => {
-            open(host, &ws, &req.agent_id, arg("name")).map(|text| json!({ "text": text }))
+            let wait = req.args["wait"] == true;
+            open(host, &ws, &req.agent_id, arg("name"), wait).map(|text| json!({ "text": text }))
         }
         "sim_close" => {
             let off = req.args["shut_down"] == true;
@@ -176,7 +177,13 @@ fn not_usable(usable: &[SimDevice], name: &str) -> Refusal {
     ("simulator", why)
 }
 
-fn open<H: Host>(host: &H, ws: &WorkspaceId, agent: &str, name: &str) -> Result<String, Refusal> {
+fn open<H: Host>(
+    host: &H,
+    ws: &WorkspaceId,
+    agent: &str,
+    name: &str,
+    wait: bool,
+) -> Result<String, Refusal> {
     let fail = |why: String| ("simulator", why);
     let Listed {
         usable,
@@ -226,11 +233,24 @@ fn open<H: Host>(host: &H, ws: &WorkspaceId, agent: &str, name: &str) -> Result<
         "{} {place}. Its ID is {udid}; use that with simctl to install and launch an app.",
         label(device)
     );
-    if device.state != SimState::On {
-        text.push_str(&format!(
-            " It is still starting: run \"xcrun simctl bootstatus {udid}\" before you use it."
-        ));
+    if device.state == SimState::On {
+        return Ok(text);
     }
+    if wait {
+        host.state().sims.wait_opened(udid);
+        let now = listed(host, ws)?.all;
+        let now = now.into_iter().find(|d| &d.device.udid == udid);
+        if let Some(why) = now.as_ref().and_then(|d| d.boot_error.as_ref()) {
+            return Err(fail(format!("{} did not start: {why}", label(device))));
+        }
+        if now.is_some_and(|d| d.device.state == SimState::On) {
+            text.push_str(" It has started.");
+            return Ok(text);
+        }
+    }
+    text.push_str(&format!(
+        " It is still starting: run \"xcrun simctl bootstatus {udid}\" before you use it."
+    ));
     Ok(text)
 }
 

@@ -3,7 +3,6 @@
 
 use super::*;
 
-/// A file's name (the last path component).
 /// A prompt's ACP content: its text, then each attached file: an image inline (Claude
 /// sees it), anything else as a link Claude can read.
 pub(super) fn prompt_content(text: &str, files: &[String]) -> Vec<Value> {
@@ -100,10 +99,12 @@ pub(super) fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The last part of a path. A folder picked with `@` ends in `/` and keeps it.
 pub(super) fn file_name(path: &str) -> String {
+    let end = if path.ends_with('/') { "/" } else { "" };
     Path::new(path)
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
+        .map(|n| format!("{}{end}", n.to_string_lossy()))
         .unwrap_or_else(|| path.to_string())
 }
 

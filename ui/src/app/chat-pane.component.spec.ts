@@ -1,13 +1,16 @@
+import { loadFileIcons } from './file-icon.component';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ChatFooterComponent } from './chat-footer.component';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { BoardService } from './board/board.service';
 import { Component, signal, viewChild } from '@angular/core';
-import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpSubagentDto, AcpTabState, AgentDto, AboutYouDto, BoardConfirmDto, RuleSuggestionDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
+import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpSubagentDto, AcpTabState, AgentDto, AboutYouDto, BoardConfirmDto, RuleSuggestionDto, WorkspaceDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
 import { OverviewViewService } from './overview/overview-view.service';
 import { ChatDrafts, ChatPaneComponent, latestReply } from './chat-pane.component';
 import { BRIEF_PROMPT } from './handoff';
+import { ServerCalls } from './overview/server-calls.service';
+import { WorkspaceStore } from './workspace-store';
 import { VoiceService } from './voice.service';
 import { fakeVoice } from './voice.testing';
 import { DONE_MS, SubagentNames } from './subagent-names.service';
@@ -95,7 +98,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     ...over,
     onFileDrop: vi.fn((cb: (e: { type: string; paths: string[] }) => void) => ((onDrop = cb), Promise.resolve(() => {}))),
   };
-  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }, ...(voice ? [{ provide: VoiceService, useValue: voice }] : [])] });
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }, { provide: ServerCalls, useValue: { lastActions: signal(new Map([['fix', 'Edit session.rs']])), watchActions: () => () => {} } }, ...(voice ? [{ provide: VoiceService, useValue: voice }] : [])] });
   const f = TestBed.createComponent(Host);
   const el = f.nativeElement as HTMLElement;
   return {
@@ -1248,6 +1251,7 @@ describe('ChatPaneComponent', () => {
     t.drop('over');
     await flush(t.f);
     expect(q(t.el, '.box')!.classList).toContain('dropping');
+    await loadFileIcons();
     t.drop('drop', ['/a/My File.txt', '/b/shot.png', '/a/My File.txt']);
     await flush(t.f);
     expect(q(t.el, '.box')!.classList).not.toContain('dropping');
@@ -1255,6 +1259,7 @@ describe('ChatPaneComponent', () => {
     expect(chips.map((c) => q(c, '.f-name')!.textContent)).toEqual(['My File.txt', 'shot.png']);
     expect(chips[0].getAttribute('title')).toBe('/a/My File.txt');
     expect(q(chips[0], '.f-icon')!.dataset['kind']).toBe('file');
+    expect(q(chips[0], '.f-icon img')!.getAttribute('src')).toBe('file-icons/file_type_text.svg');
     expect(q(chips[1], 'img.f-thumb')!.getAttribute('src')).toBe('data:image/png;base64,11');
     expect(t.api.imagePreview).toHaveBeenCalledTimes(1);
     expect(input(t.el).value).toBe('look at');
@@ -2438,5 +2443,177 @@ describe('ChatPaneComponent subagent names', () => {
       await flush(f);
       expect(peek(el)).toBeNull();
     });
+  });
+});
+
+describe('ChatPaneComponent @ list', () => {
+  const found = (path: string, detail = '') => ({ path, detail, dir: path.endsWith('/'), name: path.split('/').filter(Boolean).pop()! + (path.endsWith('/') ? '/' : '') });
+  const rows = [found('/p/ui/board/', 'ui'), found('/p/board.ts')];
+  const pause = async (f: Parameters<typeof flush>[0]) => {
+    await flush(f);
+    await new Promise((r) => setTimeout(r, 100));
+    await flush(f);
+  };
+  async function open(value: string, over: Record<string, unknown> = {}) {
+    const t = setup({ type: 'ready' }, [], { filesSearch: vi.fn().mockResolvedValue(rows), ...over });
+    await flush(t.f);
+    type(t.el, value);
+    await pause(t.f);
+    return t;
+  }
+
+  it('Enter adds the row as a chip and takes the @ out of the text', async () => {
+    const t = await open('tidy @bo');
+    expect(t.api['filesSearch' as keyof typeof t.api]).toHaveBeenCalledWith('a1', 'bo');
+    expect(qa(t.el, '.at .row').map((r) => r.textContent!.trim())).toEqual(['board/ui', 'board.ts']);
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['board/']);
+    expect(input(t.el).value).toBe('tidy ');
+    expect(q(t.el, '.at')).toBeNull();
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'tidy', ['/p/ui/board/']);
+  });
+
+  it('Tab looks inside a folder and adds a file', async () => {
+    const t = await open('@bo');
+    key(t.el, 'Tab');
+    await pause(t.f);
+    expect(input(t.el).value).toBe('@ui/board/');
+    expect(t.api['filesSearch' as keyof typeof t.api]).toHaveBeenLastCalledWith('a1', 'ui/board/');
+    key(t.el, 'ArrowDown');
+    key(t.el, 'Tab');
+    await flush(t.f);
+    expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['board.ts']);
+  });
+
+  it('Esc closes it, keeps the text and does not stop the turn', async () => {
+    const t = await open('@bo');
+    t.pushState({ type: 'running' } as AcpTabState);
+    await flush(t.f);
+    key(t.el, 'Escape');
+    await flush(t.f);
+    expect(q(t.el, '.at')).toBeNull();
+    expect(input(t.el).value).toBe('@bo');
+    expect(t.api.acpCancel).not.toHaveBeenCalled();
+  });
+
+  it('says when nothing matches, and Enter sends', async () => {
+    const t = await open('@bord2', { filesSearch: vi.fn().mockResolvedValue([]) });
+    expect(q(t.el, '.at .empty')!.textContent).toBe('Nothing matches “bord2”');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', '@bord2', []);
+  });
+
+  it('drops a late answer to older text, and Enter waits for the newest', async () => {
+    const answers: ((r: unknown[]) => void)[] = [];
+    const t = await open('@', { filesSearch: vi.fn(() => new Promise((r) => answers.push(r))) });
+    answers[0](rows);
+    await flush(t.f);
+    type(t.el, '@x');
+    await pause(t.f);
+    type(t.el, '@xy');
+    await flush(t.f);
+    key(t.el, 'Enter');
+    answers[1](rows);
+    await pause(t.f);
+    expect(q(t.el, '.f-name')).toBeNull();
+    answers[2]([found('/p/xy.ts')]);
+    await flush(t.f);
+    expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['xy.ts']);
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+  });
+
+  it('stays away when the machine cannot search, and for an email address', async () => {
+    const t = await open('@bo', { filesSearch: vi.fn().mockRejectedValue('unknown method') });
+    expect(q(t.el, '.at')).toBeNull();
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', '@bo', []);
+    type(t.el, 'sam@bo');
+    await pause(t.f);
+    expect(t.api['filesSearch' as keyof typeof t.api]).toHaveBeenCalledTimes(1);
+  });
+
+  describe('agents', () => {
+    const team = (): AgentDto[] => [
+      agent(),
+      { ...agent('running'), id: 'fix', name: 'Fix board' },
+      { ...agent('needs_you'), id: 'rel', name: 'Release' },
+    ];
+    const withTeam = async (value: string, over: Record<string, unknown> = {}) => {
+      const t = await open('', { chatCopy: vi.fn().mockResolvedValue('/data/chats/1/Fix board'), ...over });
+      TestBed.inject(WorkspaceStore).workspaces.set([{ id: 'w', name: 'hmux', path: '/p', agents: team() } as WorkspaceDto]);
+      type(t.el, value);
+      await pause(t.f);
+      return t;
+    };
+
+    it('come first, under a heading, with what they did last', async () => {
+      const t = await withTeam('@bo');
+      expect(qa(t.el, '.at .heading').map((h) => h.textContent!.trim())).toEqual(['Agents', 'Folders and files']);
+      expect(q(t.el, '.at .row .name')!.textContent).toBe('Fix board');
+      expect(q(t.el, '.at .row .path')!.textContent).toBe('Edit session.rs');
+      type(t.el, '@');
+      await pause(t.f);
+      expect(qa(t.el, '.at .row .name').slice(0, 3).map((n) => n.textContent)).toEqual(['Release', 'Fix board', 'board/']);
+    });
+
+    it('keep the highlight when an agent only changes what it is doing', async () => {
+      const t = await withTeam('@bo');
+      key(t.el, 'ArrowDown');
+      TestBed.inject(WorkspaceStore).patchAgent('fix', { status: 'done', statusChangedMs: 1 });
+      await flush(t.f);
+      expect(q(t.el, '.at .row.active .name')!.textContent).toBe('board/');
+    });
+
+    it('go out as a copy of the chat, shown by name', async () => {
+      const t = await withTeam('do as @bo');
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['Fix board']);
+      expect(t.api['chatCopy' as keyof typeof t.api]).not.toHaveBeenCalled();
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(t.api['chatCopy' as keyof typeof t.api]).toHaveBeenCalledWith('a1', 'fix', 'Fix board');
+      expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'do as', ['/data/chats/1/Fix board']);
+      expect(t.el.textContent).toContain('@Fix board');
+    });
+
+    it('that can’t be read send nothing and give the message back', async () => {
+      const t = await withTeam('do as @bo', { chatCopy: vi.fn().mockRejectedValue('it was closed') });
+      key(t.el, 'Enter');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(t.api.acpPrompt).not.toHaveBeenCalled();
+      expect(input(t.el).value).toBe('do as');
+      expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['Fix board']);
+      expect(q(t.el, '.notice')!.textContent).toContain('Not sent. Couldn’t read Fix board’s chat: it was closed');
+    });
+
+    it('are still offered when the machine cannot search files', async () => {
+      const t = await withTeam('@bo', { filesSearch: vi.fn().mockRejectedValue('unknown method') });
+      expect(qa(t.el, '.at .row .name').map((n) => n.textContent)).toEqual(['Fix board']);
+    });
+
+    it('stay in the words when a page takes the draft', async () => {
+      const t = await withTeam('do as @bo');
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(t.f.componentInstance.pane().takeDraft()).toEqual({ text: 'do as\n\n@Fix board', files: [] });
+    });
+  });
+
+  it('works in a Cursor tab', async () => {
+    const t = await open('');
+    t.f.componentInstance.agent.set({ ...agent(), acpAgent: 'cursor' });
+    await flush(t.f);
+    type(t.el, '@bo');
+    await pause(t.f);
+    expect(qa(t.el, '.at .row').length).toBe(2);
   });
 });
