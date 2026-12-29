@@ -1763,6 +1763,7 @@ impl AcpRuntime {
                                 | AcpTabState::ClaudeNotInstalled
                                 | AcpTabState::CodexNotInstalled
                                 | AcpTabState::GrokNotInstalled
+                                | AcpTabState::OpenCodeNotInstalled
                         ),
                         match t.state() {
                             AcpTabState::WaitingForApp { name } => Some(name),

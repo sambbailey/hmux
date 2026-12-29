@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { AgentId, NewAgentKind } from './api.service';
+import { REMOTE_AGENTS } from './agent-setup.service';
 
 @Component({
   imports: [NewAgentMenuComponent],
@@ -11,7 +12,8 @@ class Host {
   picked: NewAgentKind[] = [];
   asked = 0;
   simulators = signal(false);
-  agents = signal<AgentId[]>(['claude', 'codex', 'grok']);
+  /** Everything but Local: nothing left to add. */
+  agents = signal(REMOTE_AGENTS as AgentId[]);
   adds = 0;
   opens = 0;
 }

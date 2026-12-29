@@ -8,24 +8,34 @@ impl AcpRuntime {
     /// starts too, to report its models. False when there is nothing to start
     /// or the adapter already runs.
     pub fn resume(&self, agent_id: &str) -> bool {
+        self.try_resume(agent_id).unwrap_or(false)
+    }
+
+    /// [`AcpRuntime::resume`] that says why a Local tab can't start, for the
+    /// tab to show.
+    pub fn try_resume(&self, agent_id: &str) -> Result<bool, AcpError> {
         // A Codex or Grok tab with no session yet still starts on open, like Zed's thread: its
         // model list comes from the adapter, so the picker needs it before a first message.
         // Claude tabs stay lazy: their adapter (and a session on disk) wait for a prompt.
         if self.session_id(agent_id).is_none() && self.is_claude(agent_id) {
-            return false;
+            return Ok(false);
         }
         let Some(cwd) = self.agent_cwd(agent_id) else {
-            return false;
+            return Ok(false);
         };
+        // A Local OpenCode is set up from what Ollama says: not without it.
+        if self.is_local(agent_id) {
+            self.local_models()?;
+        }
         let mut tabs = self.tabs();
         // Under the tabs lock: a stop of everything then finds what starts here.
         if self.0.core.quiet() {
-            return false;
+            return Ok(false);
         }
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
         if tab.conn.is_some() || tab.state() != AcpTabState::NotStarted {
-            return false;
+            return Ok(false);
         }
         let gen = self.start(agent_id, tab);
         drop(tabs);
@@ -39,7 +49,7 @@ impl AcpRuntime {
         if stopped {
             self.set_status(agent_id, Status::Idle, "resumed", true);
         }
-        true
+        Ok(true)
     }
 
     /// Get the tab ready for a fresh adapter, under the tabs lock: it shows
@@ -78,6 +88,13 @@ impl AcpRuntime {
             .agent(&AgentId(agent_id.to_string()))
             .and_then(|a| a.acp.as_ref().map(|i| i.agent.clone()))
             .unwrap_or_else(|| "claude".to_string());
+        // A Local tab's OpenCode is configured for the tab's model.
+        let local = acp_agent == "local";
+        let acp_agent = if local {
+            self.local_launch(agent_id)
+        } else {
+            acp_agent
+        };
         let run_on = self.run_on(agent_id).is_some();
         let launched = if run_on {
             // A fresh token for the Mac that joins this bridge.
@@ -99,6 +116,7 @@ impl AcpRuntime {
             return;
         };
         tab.launching = None;
+        tab.local_launched = local.then(|| acp_agent.clone());
         match launched {
             Ok(sp) => {
                 let mut conn = Conn {
@@ -143,6 +161,7 @@ impl AcpRuntime {
                     LaunchError::ClaudeNotInstalled => AcpTabState::ClaudeNotInstalled,
                     LaunchError::CodexNotInstalled => AcpTabState::CodexNotInstalled,
                     LaunchError::GrokNotInstalled => AcpTabState::GrokNotInstalled,
+                    LaunchError::OpenCodeNotInstalled => AcpTabState::OpenCodeNotInstalled,
                     LaunchError::AdapterMissing(_) => AcpTabState::Crashed {
                         stderr_tail: e.to_string(),
                     },

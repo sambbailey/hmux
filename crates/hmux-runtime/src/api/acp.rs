@@ -196,7 +196,9 @@ pub fn acp_blocks<H: Host>(host: &H, a: BlocksArgs) -> Result<AcpBlocksDto, Stri
 /// Load a Claude tab's stored conversation without a prompt (opened after a
 /// relaunch); false when there is nothing to resume or it already runs.
 pub fn acp_resume<H: Host>(host: &H, a: AgentIdArgs) -> Result<bool, String> {
-    Ok(acp(host.state())?.resume(&a.agent_id))
+    acp(host.state())?
+        .try_resume(&a.agent_id)
+        .map_err(|e| e.to_string())
 }
 
 /// The subagents of a Claude tab, oldest first.
@@ -402,6 +404,9 @@ pub struct LoginArgs {
 pub fn acp_login<H: Host>(host: &H, a: LoginArgs) -> Result<AgentDto, String> {
     let state = host.state();
     let path = hmux_core::paths::login_path();
+    if a.acp_agent.as_deref() == Some("local") {
+        return Err("Local has no sign-in".into());
+    }
     if a.acp_agent.as_deref() == Some("codex") {
         let bin = crate::acp_runtime::codex::find(
             Some(std::ffi::OsStr::new(&path)),

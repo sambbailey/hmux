@@ -5,8 +5,8 @@ pub mod clipboard;
 pub use hmux_remotes::{remotes, ssh_tunnel};
 pub use hmux_runtime::{
     acp_runtime, agent_model, app_state, boot, claude_skill_setup, cli_link, eventlog, git_panel,
-    hooks_runtime, hooks_setup, host, statusline_setup, subagent_transcript, subagents_runtime,
-    tab_mcp, teams_runtime, term_ops, tickets, usage_history, usage_poller,
+    hooks_runtime, hooks_setup, host, ollama, statusline_setup, subagent_transcript,
+    subagents_runtime, tab_mcp, teams_runtime, term_ops, tickets, usage_history, usage_poller,
 };
 mod api_coverage;
 mod command_guard;
@@ -594,6 +594,8 @@ pub fn run() {
             commands::codex_models,
             commands::grok_auth_status,
             commands::grok_models,
+            commands::local_models,
+            commands::open_ollama,
             commands::claude_models,
             commands::acp_auth_status,
             commands::acp_auth_login,

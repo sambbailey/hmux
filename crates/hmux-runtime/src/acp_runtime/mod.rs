@@ -26,6 +26,7 @@ pub mod host;
 pub mod launch;
 mod lifecycle;
 mod limit_wait;
+pub mod local;
 pub mod mcp;
 mod messages;
 pub mod model_probe;
@@ -212,6 +213,8 @@ struct Tab {
     auto_compact_blocked: bool,
     /// Which remembered picks the current session start already tried.
     apply_model_tried: bool,
+    /// What a Local tab's OpenCode was started for (`local_launch`).
+    local_launched: Option<String>,
     apply_effort_tried: bool,
     /// This Codex or Grok session is brand new (not `session/load`ed): the
     /// saved model for that agent may be applied to it.
@@ -378,6 +381,9 @@ struct Inner {
     core: Arc<CoreState>,
     sink: Arc<dyn AcpSink>,
     launcher: Launcher,
+    /// Where Local tabs ask Ollama (tests point it at a fake).
+    ollama: Mutex<String>,
+    ollama_installed: Mutex<fn() -> bool>,
     /// The owner's home folder, where Claude Code keeps which projects they trust.
     home: Option<PathBuf>,
     attacher: Mutex<Option<Attacher>>,
@@ -505,6 +511,8 @@ impl AcpRuntime {
             core,
             sink,
             launcher,
+            ollama: Mutex::new(crate::ollama::BASE.to_string()),
+            ollama_installed: Mutex::new(crate::ollama::installed),
             home,
             attacher: Mutex::new(None),
             killer: Mutex::new(None),

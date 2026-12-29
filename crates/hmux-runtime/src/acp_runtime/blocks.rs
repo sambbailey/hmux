@@ -478,6 +478,27 @@ mod tests {
         json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}})
     }
 
+    /// Recorded from OpenCode on a local model (`docs/qa/local-agent-trial.md`).
+    #[test]
+    fn local_replays_reply_permission_cancel_and_load() {
+        let text = |c: &Conversation| {
+            c.blocks_from(0)
+                .iter()
+                .filter_map(|b| match &b.block {
+                    Block::Text { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect::<String>()
+        };
+        assert!(text(&run("local_reply")).contains("git worktree"));
+        let perm = run("local_permission");
+        assert!(kinds(&perm).contains(&"tool_use") && kinds(&perm).contains(&"tool_result"));
+        assert!(text(&perm).contains("Could not resolve host"));
+        assert!(!text(&run("local_cancel")).is_empty());
+        assert!(text(&run("local_load")).contains("git worktree"));
+        assert!(text(&run("local_image")).contains("CHANGELOG"));
+    }
+
     #[test]
     fn plain_reply_becomes_one_text_block() {
         let c = run("reply");

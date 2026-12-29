@@ -41,6 +41,7 @@ pub mod keep_awake;
 pub mod link;
 pub mod machine;
 pub mod notify;
+pub mod ollama;
 pub mod phone_alerts;
 pub mod project_commands;
 pub mod pty_stream;

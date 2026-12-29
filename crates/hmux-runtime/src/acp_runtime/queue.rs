@@ -37,6 +37,10 @@ impl AcpRuntime {
         origin: Origin,
     ) -> Result<(), AcpError> {
         let cwd = self.agent_cwd(agent_id).ok_or(AcpError::UnknownAgent)?;
+        // Before the tabs lock: it asks Ollama.
+        if self.is_local(agent_id) {
+            self.check_local(agent_id, files)?;
+        }
         let mut tabs = self.tabs();
         // Under the tabs lock: a stop of everything then finds what starts here.
         if self.0.core.quiet() {
@@ -50,6 +54,9 @@ impl AcpRuntime {
         self.0.core.release_agent(agent_id);
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
+        if self.is_local(agent_id) {
+            self.end_stale_local(agent_id, tab);
+        }
         // The owner typing to a lead that is blocked in one of hmux's wait tools frees it
         // (nothing is cancelled); its short turn then ends and this message goes out.
         if tab.parent.is_none()
@@ -601,6 +608,9 @@ impl AcpRuntime {
             return;
         };
         if tab.conn.is_none() {
+            return;
+        }
+        if self.is_local(agent_id) && self.hold_for_model(agent_id, tab, &text, &files) {
             return;
         }
         if self.clears(agent_id, &text) {

@@ -39,6 +39,9 @@ pub const DEFAULT_CODEX_MODE: &str = "agent";
 pub const GROK_MODES: [&str; 3] = ["manual", "auto", "always-approve"];
 /// Grok's own default for a session started by another app.
 pub const DEFAULT_GROK_MODE: &str = "manual";
+/// What a Local tab runs without asking: no edit or command, or everything.
+pub const LOCAL_MODES: [&str; 2] = ["ask", "full"];
+pub const DEFAULT_LOCAL_MODE: &str = "ask";
 /// Where a Claude tab's subagents work: `same` folder as the lead, its own
 /// worktree for `lead` only, or `always` a worktree per agent.
 pub const AGENT_FOLDERS: [&str; 3] = ["same", "lead", "always"];
@@ -149,7 +152,7 @@ pub fn theme_info(id: &str) -> Option<&'static ThemeInfo> {
 }
 /// The agents Settings › Agents lists, in the order they are shown. `claude`
 /// covers the Claude and Claude Code tabs.
-pub const AGENT_IDS: [&str; 3] = ["claude", "codex", "grok"];
+pub const AGENT_IDS: [&str; 4] = ["claude", "codex", "grok", "local"];
 /// Max length (in characters) of a remembered model/effort value.
 pub const MAX_PICK_LEN: usize = 100;
 
@@ -214,6 +217,11 @@ pub struct Settings {
     pub grok_model: Option<String>,
     /// What Grok tabs run without asking, one of [`GROK_MODES`].
     pub grok_mode: String,
+    /// The Ollama model new Local tabs start on; `None` = none picked yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_model: Option<String>,
+    /// Mode new Local tabs start in, one of [`LOCAL_MODES`].
+    pub local_mode: String,
     /// Which folder Claude tab subagents work in, one of [`AGENT_FOLDERS`].
     pub agent_folders: String,
     /// The effort last picked, remembered like `claude_mode`.
@@ -298,6 +306,8 @@ impl Default for Settings {
             codex_mode: DEFAULT_CODEX_MODE.into(),
             grok_model: None,
             grok_mode: DEFAULT_GROK_MODE.into(),
+            local_model: None,
+            local_mode: DEFAULT_LOCAL_MODE.into(),
             agent_folders: DEFAULT_AGENT_FOLDERS.into(),
             claude_effort: None,
             auto_compact: true,
@@ -370,7 +380,14 @@ fn check_grok_mode(m: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A saved Codex or Grok model (`who`): an opaque id, only its shape is checked.
+fn check_local_mode(m: &str) -> anyhow::Result<()> {
+    if !LOCAL_MODES.contains(&m) {
+        return Err(anyhow!("unknown Local mode {m}"));
+    }
+    Ok(())
+}
+
+/// A saved Codex, Grok or Local model (`who`): an opaque id, only its shape is checked.
 fn check_agent_model(who: &str, m: Option<&str>) -> anyhow::Result<()> {
     match m {
         Some(v) if v.is_empty() || v.chars().any(char::is_whitespace) => {
@@ -479,6 +496,8 @@ impl Settings {
         check_agent_model("Codex", self.codex_model.as_deref())?;
         check_grok_mode(&self.grok_mode)?;
         check_agent_model("Grok", self.grok_model.as_deref())?;
+        check_local_mode(&self.local_mode)?;
+        check_agent_model("Local", self.local_model.as_deref())?;
         check_agent_folders(&self.agent_folders)?;
         check_theme(&self.theme)?;
         check_theme_kind(&self.theme_dark, true)?;
@@ -503,6 +522,10 @@ impl Settings {
             .filter(|m| !m.is_empty());
         self.grok_model = self
             .grok_model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        self.local_model = self
+            .local_model
             .map(|m| m.trim().to_string())
             .filter(|m| !m.is_empty());
         self.validate()?;
@@ -555,6 +578,16 @@ impl Settings {
         }
         if check_grok_mode(&s.grok_mode).is_err() {
             s.grok_mode = d.grok_mode;
+        }
+        s.local_model = s
+            .local_model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        if check_agent_model("Local", s.local_model.as_deref()).is_err() {
+            s.local_model = None;
+        }
+        if check_local_mode(&s.local_mode).is_err() {
+            s.local_mode = d.local_mode;
         }
         if check_agent_folders(&s.agent_folders).is_err() {
             s.agent_folders = d.agent_folders;
@@ -748,6 +781,33 @@ mod tests {
         let s = Settings::load(&p);
         assert_eq!(s.grok_mode, "manual");
         assert_eq!(s.grok_model.as_deref(), Some("grok-4.7"));
+        assert!(!s.sound);
+    }
+
+    #[test]
+    fn local_settings_check_and_fall_back_alone() {
+        let d = Settings::default();
+        assert_eq!((d.local_model.as_deref(), &*d.local_mode), (None, "ask"));
+        for m in LOCAL_MODES {
+            let s = Settings {
+                local_mode: m.into(),
+                ..Settings::default()
+            };
+            assert!(s.validate().is_ok(), "{m}");
+        }
+        let bad_mode = Settings {
+            local_mode: "yolo".into(),
+            ..Settings::default()
+        };
+        assert!(bad_mode.validate().is_err());
+        let bad_model = Settings {
+            local_model: Some("a b".into()),
+            ..Settings::default()
+        };
+        assert!(bad_model.validate().is_err());
+        let s = load_text(r#"{"localMode":"yolo","localModel":"gemma4:26b","sound":false}"#);
+        assert_eq!(s.local_mode, "ask");
+        assert_eq!(s.local_model.as_deref(), Some("gemma4:26b"));
         assert!(!s.sound);
     }
 
@@ -952,7 +1012,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "codexMode": "agent", "grokMode": "manual", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "codexMode": "agent", "grokMode": "manual", "localMode": "ask", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
         );
     }
 
@@ -1124,6 +1184,8 @@ mod tests {
             codex_mode: "read-only".into(),
             grok_model: Some("grok-4.7".into()),
             grok_mode: "auto".into(),
+            local_model: Some("gemma4:26b".into()),
+            local_mode: "full".into(),
             agent_folders: "always".into(),
             claude_effort: Some("high".into()),
             auto_compact: false,
@@ -1388,8 +1450,11 @@ mod tests {
 
     #[test]
     fn load_keeps_known_agents_once_in_order() {
-        let s = load_text(r#"{"agents":["grok","nope","claude","grok"]}"#);
-        assert_eq!(s.agents, Some(vec!["claude".into(), "grok".into()]));
+        let s = load_text(r#"{"agents":["local","grok","nope","claude","grok"]}"#);
+        assert_eq!(
+            s.agents,
+            Some(vec!["claude".into(), "grok".into(), "local".into()])
+        );
         assert_eq!(load_text(r#"{"agents":[]}"#).agents, Some(vec![]));
     }
 

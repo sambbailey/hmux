@@ -1,7 +1,8 @@
 import { MateIconComponent } from './mate/mate-icon.component';
 import type { Job } from './mate/job';
 import { type HarnessId, harnessOf, isClaudeTab } from './harness';
-import { AGENT_IDS, AGENT_NAMES, AgentSetupService, addedAgents, agentOfKind } from './agent-setup.service';
+import { agentOfAgent, usageAgentOf } from './local-models';
+import { AGENT_IDS, AGENT_NAMES, REMOTE_AGENTS, AgentSetupService, addedAgents, agentOfKind } from './agent-setup.service';
 import {
   Component,
   ElementRef,
@@ -243,7 +244,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The agents offered for new tabs. */
   protected readonly added = computed(() => addedAgents(this.settings()));
   /** The agents the open workspace offers: all of them on a remote, since `added` is about this Mac. */
-  protected readonly offered = computed<readonly AgentId[]>(() => (this.workspace()?.connectionId ? AGENT_IDS : this.added()));
+  protected readonly offered = computed<readonly AgentId[]>(() => (this.workspace()?.connectionId ? REMOTE_AGENTS : this.added()));
   protected readonly agentSetup = inject(AgentSetupService);
   protected readonly settingsAgent = signal<AgentId | undefined>(undefined);
   /** The workspace Settings › Board opens on when it is not the one on screen. */
@@ -436,7 +437,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Whose limits the title-bar meter shows: the open tab's harness, else Claude (null). */
   protected readonly meterAgent = computed(() => {
     const a = this.selectedAgent();
-    return a ? (harnessOf(a)?.id ?? null) : null;
+    return a ? usageAgentOf(a) : null;
   });
   /** On Overview: how many of this Mac's agents use each account (their subagents are part of them). */
   protected readonly accountAgents = computed(() => {
@@ -446,7 +447,9 @@ export class AppComponent implements OnInit, OnDestroy {
       if (w.connectionId) continue;
       for (const a of w.agents) {
         if (a.kind === 'shell' || a.parentId) continue;
-        const id = harnessOf(a)?.id ?? 'claude';
+        const id = agentOfAgent(a);
+        // Local runs on no account.
+        if (id === 'local') continue;
         n[id] = (n[id] ?? 0) + 1;
       }
     }
@@ -2030,6 +2033,8 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Settings › Agents › Sign in: a Terminal tab with that agent's own login. */
   async signInAgent(id: AgentId): Promise<void> {
+    // Local has no sign-in.
+    if (id === 'local') return;
     const ws = this.toLocalWorkspace();
     if (!ws) return;
     try {
@@ -2048,7 +2053,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!ws) return;
     const harness = harnessOf(agent);
     try {
-      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id, harness?.id));
+      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id, usageAgentOf(agent) ?? undefined));
     } catch (e) {
       this.error.set(`Could not open ${harness?.label ?? 'Claude Code'} to log in: ${errText(e)}`);
     }

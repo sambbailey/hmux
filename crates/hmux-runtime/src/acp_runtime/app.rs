@@ -301,7 +301,8 @@ pub fn build_spec(
 }
 
 /// How to start the tab's agent in `cwd`: the bundled Claude adapter, the
-/// user's own `grok agent stdio`, or the bundled Codex adapter.
+/// user's own `grok agent stdio`, the bundled Codex adapter, or OpenCode on a
+/// local model.
 pub fn spec_for(
     flavor: Flavor,
     cwd: &Path,
@@ -327,6 +328,29 @@ pub fn spec_for(
             std::env::vars_os().collect(),
             Some(std::ffi::OsStr::new(&path)),
             home.as_deref(),
+        );
+    }
+    // `local`, or `local:<mode>:<model>` for the tab's own (the model may be empty).
+    if acp_agent == "local" || acp_agent.starts_with("local:") {
+        let paths = hmux_core::paths::Paths::from_env_for(flavor)
+            .map_err(|e| super::LaunchError::AdapterMissing(e.to_string().into()))?;
+        let settings = hmux_core::settings::Settings::load(&paths.settings);
+        let path = hmux_core::paths::login_path();
+        let own = acp_agent
+            .strip_prefix("local:")
+            .and_then(|r| r.split_once(':'));
+        let mode = own.map(|(mode, _)| mode.to_string());
+        let model = own
+            .map(|(_, model)| model.to_string())
+            .filter(|m| !m.is_empty());
+        return super::local::spec(
+            cwd,
+            &paths.data_dir,
+            model.or(settings.local_model).as_deref(),
+            mode.as_deref().unwrap_or(&settings.local_mode),
+            std::env::vars_os().collect(),
+            Some(std::ffi::OsStr::new(&path)),
+            dirs::home_dir().as_deref(),
         );
     }
     if !matches!(acp_agent, "claude" | "") {

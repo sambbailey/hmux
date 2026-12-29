@@ -15,8 +15,8 @@ import { TauriTransport } from './transport-tauri';
  * (Terminal); `acp` is hmux's own "Claude" tab (chat view, no terminal).
  */
 export type AgentKind = 'claude' | 'shell' | 'acp';
-/** What the + menu can create: `codex` and `grok` are `acp` tabs running that agent. */
-export type NewAgentKind = AgentKind | 'codex' | 'grok';
+/** What the + menu can create: `codex`, `grok` and `local` are `acp` tabs running that agent. */
+export type NewAgentKind = AgentKind | 'codex' | 'grok' | 'local';
 
 /** A saved project command (`.hmux/commands.json`, Zed's `.zed/tasks.json` or VS Code's `.vscode/tasks.json`). */
 export interface ProjectCommandDto {
@@ -79,7 +79,10 @@ export interface AgentDto {
   /** A remote's Claude tab whose Claude runs on the Mac of the app that made it. */
   runOn?: RunOn;
   /** Which ACP agent a chat tab runs; absent for terminal tabs. */
-  acpAgent?: 'claude' | 'codex' | 'grok';
+  acpAgent?: 'claude' | 'codex' | 'grok' | 'local';
+  /** A Local tab's Ollama model and mode (`ask` or `full`). */
+  acpModel?: string | null;
+  acpMode?: string | null;
   /** A chat tab's conversation is stored, so opening it loads one; absent from an older runtime. */
   stored?: boolean;
   /** The Claude tab this agent is an hmux-owned subagent of. */
@@ -162,6 +165,7 @@ export type AcpTabState =
   | { type: 'claude_not_installed' }
   | { type: 'codex_not_installed' }
   | { type: 'grok_not_installed' }
+  | { type: 'open_code_not_installed' }
   | { type: 'crashed'; stderr_tail: string }
   /** A remote's tab whose Mac is not connected; the next message starts it again. */
   | { type: 'waiting_for_app'; name: string };
@@ -537,14 +541,16 @@ export interface AgentUpdatedEvent {
 }
 
 /** An agent Settings › Agents lists; `claude` covers the Claude and Claude Code tabs. */
-export type AgentId = 'claude' | 'codex' | 'grok';
+export type AgentId = 'claude' | 'codex' | 'grok' | 'local';
 /** What Settings › Agents shows for one agent (`agents_setup`, `agents-setup-changed`). */
 export interface AgentSetupDto {
   id: AgentId;
   /** Offered for new tabs. */
   added: boolean;
   /** `found`: on this Mac but not added. */
-  state: 'not_found' | 'found' | 'too_old' | 'signed_out' | 'ready' | 'installing' | 'failed';
+  state: 'not_found' | 'found' | 'too_old' | 'signed_out' | 'ready' | 'installing' | 'failed' | 'needs_ollama' | 'ollama_stopped' | 'no_model';
+  /** Local works, but Ollama gave its model only this many tokens. */
+  lowContext?: number;
   /** `too_old`: where the old one is. */
   path?: string;
   /** `failed`: why, and the installer's last lines. */
@@ -588,6 +594,10 @@ export interface SettingsDto {
   grokModel?: string | null;
   /** What Grok Build tabs run without asking: `manual`, `auto` or `always-approve`. */
   grokMode?: string;
+  /** Model new Local tabs start on; absent or null = the first one Ollama lists. */
+  localModel?: string | null;
+  /** Mode new Local tabs start in: `ask` or `full`. */
+  localMode?: string;
   /** The agents offered for new tabs. Absent (an older build, or not filled yet) = all. Saving settings never changes it. */
   agents?: string[];
   /** The effort last picked in a Claude tab. */
@@ -621,6 +631,15 @@ export interface ClaudeModelDto {
   value: string;
   name: string;
   description?: string;
+}
+/** A model on this Mac that chats and uses tools (`local_models`). */
+export interface LocalModelDto {
+  id: string;
+  name: string;
+  /** Bytes on disk. */
+  size: number;
+  vision: boolean;
+  thinking: boolean;
 }
 /** A model a new Codex or Grok Build tab offers. */
 export interface HarnessModelDto {
@@ -1308,7 +1327,7 @@ export class HmuxApi {
     return typeof picked === 'string' ? picked : null;
   }
   createAgent(workspaceId: string, name?: string, kind: NewAgentKind = 'claude'): Promise<AgentDto> {
-    return kind === 'codex' || kind === 'grok'
+    return kind === 'codex' || kind === 'grok' || kind === 'local'
       ? this.t.call<AgentDto>('create_agent', { workspaceId, name, kind: 'acp', acpAgent: kind })
       : this.t.call<AgentDto>('create_agent', { workspaceId, name, kind });
   }
@@ -1512,6 +1531,14 @@ export class HmuxApi {
   harnessModels(id: 'codex' | 'grok'): Promise<HarnessModelDto[]> {
     const cmd = { codex: 'codex_models', grok: 'grok_models' }[id];
     return this.t.call<HarnessModelDto[]>(cmd);
+  }
+  /** This Mac's models for Local; rejects with `not_installed`, `not_running` or `failed`. */
+  localModels(): Promise<LocalModelDto[]> {
+    return this.t.call<LocalModelDto[]>('local_models');
+  }
+  /** Start the Ollama app. */
+  openOllama(): Promise<void> {
+    return this.t.call<void>('open_ollama');
   }
   /** Commands Claude Code advertises for this tab (empty until its adapter starts). */
   acpCommands(agentId: string): Promise<AcpCommand[]> {

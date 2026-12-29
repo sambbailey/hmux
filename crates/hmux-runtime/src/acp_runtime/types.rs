@@ -57,6 +57,8 @@ pub enum AcpTabState {
     WaitingForApp {
         name: String,
     },
+    /// Sent as `open_code_not_installed`.
+    OpenCodeNotInstalled,
     Crashed {
         stderr_tail: String,
     },
@@ -102,6 +104,14 @@ pub enum AcpError {
     Stopped,
     /// `/clear` in a tab whose Claude runs on the app's Mac, which can't take it.
     NoClear,
+    /// A Local tab's model isn't in Ollama (any more); empty: it has none at all.
+    LocalModelGone(String),
+    /// An image for a Local tab whose model can't see.
+    NoVision(String),
+    /// Ollama isn't on this Mac.
+    OllamaNotInstalled,
+    /// Ollama doesn't answer.
+    OllamaNotRunning,
     Io(String),
 }
 
@@ -134,6 +144,18 @@ impl std::fmt::Display for AcpError {
             }
             AcpError::Stopped => write!(f, "{}", crate::stop_all::Stopped),
             AcpError::NoClear => write!(f, "{}", titles::NO_CLEAR),
+            AcpError::LocalModelGone(m) if m.is_empty() => {
+                write!(f, "Ollama has no model that can chat and use tools yet")
+            }
+            AcpError::LocalModelGone(m) => {
+                write!(f, "{m} is no longer in Ollama. Pick another model.")
+            }
+            AcpError::NoVision(m) => write!(
+                f,
+                "{m} can't see images. Remove the image or pick a model that does."
+            ),
+            AcpError::OllamaNotInstalled => write!(f, "Ollama isn't installed"),
+            AcpError::OllamaNotRunning => write!(f, "Ollama isn't running"),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }

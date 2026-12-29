@@ -405,6 +405,7 @@ impl AcpRuntime {
                     | AcpTabState::ClaudeNotInstalled
                     | AcpTabState::CodexNotInstalled
                     | AcpTabState::GrokNotInstalled
+                    | AcpTabState::OpenCodeNotInstalled
             ) {
                 false
             } else {

@@ -351,11 +351,16 @@ impl AcpRuntime {
                 }
                 return;
             }
-            let text = err
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("error")
-                .to_string();
+            let lost = self.is_local(agent_id)
+                && err.pointer("/data/errorName") == Some(&json!("provider.transport"));
+            let text = if lost {
+                AcpError::OllamaNotRunning.to_string()
+            } else {
+                err.get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("error")
+                    .to_string()
+            };
             if kind == Pending::Prompt {
                 tab.conv.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("Error: {text}")}}));
                 self.0

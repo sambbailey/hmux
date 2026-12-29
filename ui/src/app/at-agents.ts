@@ -26,7 +26,7 @@ export function agentsFor(agents: AgentDto[], self: string, query: string): Agen
   if (query.includes('/') || query.startsWith('~') || query.startsWith('.')) return [];
   const q = query.toLowerCase();
   const found = topLevel(agents)
-    .filter((a) => a.id !== self && a.name.toLowerCase().includes(q))
+    .filter((a) => a.id !== self && a.acpAgent !== 'local' && a.name.toLowerCase().includes(q))
     .sort((a, b) => rank(a) - rank(b) || (b.statusChangedMs ?? 0) - (a.statusChangedMs ?? 0));
   return q ? found : found.slice(0, FIRST);
 }

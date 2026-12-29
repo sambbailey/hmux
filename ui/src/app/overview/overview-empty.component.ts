@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, input, linkedSignal, output } from '@angular/core';
-import { AGENT_IDS, agentOfKind } from '../agent-setup.service';
+import { AGENT_IDS, REMOTE_AGENTS, agentOfKind } from '../agent-setup.service';
 import { AGENT_KINDS } from '../agent-kind-list.component';
 import { AgentId, NewAgentKind, WorkspaceDto } from '../api.service';
 import { BRAND_ICONS } from '../brand-icons';
@@ -56,7 +56,7 @@ export class OverviewEmptyComponent {
   protected readonly options = computed(() => this.workspaces().map((w) => ({ value: w.id, label: w.name })));
   protected readonly kinds = computed(() => {
     // `agents` is about this Mac.
-    const added = this.target()?.connectionId ? AGENT_IDS : this.agents();
+    const added = this.target()?.connectionId ? REMOTE_AGENTS : this.agents();
     return AGENT_KINDS.filter(({ kind }) => {
       const agent = agentOfKind(kind);
       return !agent || added.includes(agent);

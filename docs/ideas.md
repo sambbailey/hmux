@@ -38,14 +38,10 @@ Stops worktrees feeling broken:
 - **Bound what stays loaded**: cap transcript and scrollback memory in long Claude chats, and unload hidden tabs. Size: medium.
 - **Type before the agent is ready**: a new Claude tab takes input while its adapter starts, and sends it once the session is live. Size: small–medium.
 
-## Any ACP agent, set up in config (local models)
-*Seen in: DeepSeek Harness, where model providers are config entries. Size: medium. Only if the test below goes well.*
+## Local ticket workers, reviewed by Opus 5.6
+*Local chat is built (T-9). Size: medium. Needs its own design.*
 
-- An agent is a **name, command and arguments** in Settings, instead of the fixed `"claude"` / `"cursor"` list in `spawn_acp_agent`.
-- Opens OpenCode (`opencode acp`), and through it local models (Ollama, LM Studio). The model's URL lives in the agent's own config; hmux makes no model calls.
-- The launch is the easy part. Model list, effort, permission mode names, session resume and login differ per agent; the usage meter is Claude only.
-- **Test first**: run OpenCode with a local model in a Terminal tab on a few small real tasks. If it isn't worth keeping, drop this idea.
-- Background: `docs/superpowers/specs/2026-12-04-multi-model-worker-reviewer-research.md`.
+- A local model does ticket work and Opus 5.6 reviews it. Missing: a choice of worker agent, Local using hmux's ticket tools, and a fresh look at the network block (ticket work often needs `npm install`).
 
 ## Session forecast that learns your usual pace
 *Size: small–medium. Not started.*

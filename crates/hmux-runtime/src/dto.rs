@@ -66,6 +66,11 @@ pub struct AgentDto {
     /// terminal tabs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acp_agent: Option<String>,
+    /// A Local tab's Ollama model and mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acp_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acp_mode: Option<String>,
     /// Whether a chat tab has a stored conversation to load; absent for terminal tabs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored: Option<bool>,
@@ -153,6 +158,8 @@ impl From<&Agent> for AgentDto {
             plan_of: a.acp.as_ref().and_then(|i| i.plan_of.clone()),
             run_on: a.acp.as_ref().and_then(|i| i.run_on.clone()),
             acp_agent: a.acp.as_ref().map(|i| i.agent.clone()),
+            acp_model: a.acp.as_ref().and_then(|i| i.model.clone()),
+            acp_mode: a.acp.as_ref().and_then(|i| i.mode.clone()),
             stored: a.acp.as_ref().map(|i| i.session_id.is_some()),
             run_name: a.run.as_ref().map(|r| r.name.clone()),
             run_end: a.run.as_ref().and_then(|r| r.ended),

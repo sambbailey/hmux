@@ -997,6 +997,18 @@ describe('SettingsPanelComponent', () => {
       expect(el.querySelector('hmx-select button[aria-label="Grok Build default mode"]')).not.toBeNull();
     });
 
+    it.each([
+      ['not_installed', "Ollama isn't installed, so the model list isn't available."],
+      ['not_running', 'Ollama isn’t running, so the model list isn’t available.'],
+    ])('local_page_says_why_ollama_has_no_list_%s', async (kind, message) => {
+      const { f, el } = setup({
+        agentsSetup: vi.fn(async () => [{ id: 'local', added: true, state: 'ready' }]),
+        localModels: vi.fn(async () => { throw kind; }),
+      });
+      await openAgent(f, 'local');
+      expect(el.querySelector('.harness-models-note')!.textContent!.trim()).toBe(message);
+    });
+
     it('codex_page_has_codex_models_and_modes_and_saves_them_apart_from_groks', async () => {
       const harnessModels = vi.fn(async () => [{ id: 'gpt-6-luna', name: '6 Luna' }]);
       const { f, el, api } = setup({ harnessModels });

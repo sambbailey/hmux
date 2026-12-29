@@ -35,13 +35,16 @@ fn save(store: &Store) {
 
 impl AcpRuntime {
     /// A chat tab of its own: no terminal, subagent, or ticket planner or reviewer.
+    /// Not a Local one: asking it would carry a private chat to Anthropic.
     fn is_plain_chat(&self, a: &Agent) -> bool {
-        a.acp
-            .as_ref()
-            .is_some_and(|i| i.parent_id.is_none() && i.review_of.is_none() && i.plan_of.is_none())
-            && !self
-                .ticket_tools()
-                .is_some_and(|t| t.is_planner_agent(&a.id.0) || t.is_reviewer_agent(&a.id.0))
+        a.acp.as_ref().is_some_and(|i| {
+            i.agent != "local"
+                && i.parent_id.is_none()
+                && i.review_of.is_none()
+                && i.plan_of.is_none()
+        }) && !self
+            .ticket_tools()
+            .is_some_and(|t| t.is_planner_agent(&a.id.0) || t.is_reviewer_agent(&a.id.0))
     }
 
     /// The owner mentioned `targets` in a message to `asker`: a Claude tab may

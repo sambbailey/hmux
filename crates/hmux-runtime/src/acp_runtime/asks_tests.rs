@@ -787,3 +787,37 @@ fn a_sweep_that_waited_while_hmux_quit_reports_nothing() {
     f.rt.sweep_asks(0);
     assert!(!idle_grant(&f));
 }
+
+#[test]
+fn a_local_tab_cannot_be_asked() {
+    let (f, to) = mentioned(Script::default(), "local");
+    assert!(grants(&f).is_empty(), "a mention grants nothing");
+    let e = f.rt.ask_agent(&f.id, &to, "hi").unwrap_err();
+    assert!(e.contains("has not mentioned"), "{e}");
+    // One granted before (or by hand) is refused too.
+    lock(&f.core.store)
+        .agent_mut(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap()
+        .asks
+        .push(AskGrant {
+            agent: to.clone(),
+            name: "Local".into(),
+            left: 3,
+            untold: false,
+            waiting: None,
+        });
+    let e = f.rt.ask_agent(&f.id, &to, "hi").unwrap_err();
+    assert!(e.contains("can't be messaged"), "{e}");
+    assert_eq!(f.rt.state(&to), AcpTabState::NotStarted);
+}
+
+#[test]
+fn local_has_no_hmux_tools() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    let local = add(&f, "local", None);
+    assert_eq!(f.rt.mcp_servers(&local), serde_json::json!([]));
+}

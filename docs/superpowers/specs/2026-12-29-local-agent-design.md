@@ -56,13 +56,13 @@ In the same step, check over ACP, with a throwaway script:
 
 ## What you see
 
-Drawn as mock options for the owner to pick from before any UI code. The proposal:
+The owner picked from [the mock options](2026-12-29-local-agent-mocks.html) on 2026-12-29: the logo follows the model, with no "Local" tag and nothing added to the footer (option C without its chip). Settings and error screens are as drawn there.
 
 - **Name:** "Local", with "On this Mac" under it in the + menu. OpenCode is named only in Settings.
 - **Icon:** the logo of the model's maker (Qwen, Gemma, …), so it follows the model. The Ollama logo in menus and for unknown makers. Official SVGs, coloured like the Codex mark.
-- **Tag:** a small neutral "Local" `.hmx-tag`, since the logo alone doesn't say where the model runs.
+- **Tag:** none. The tab is told apart by its name and logo.
 - **Model picker:** the installed Ollama models that can chat and use tools. One without vision refuses an image and says why.
-- **Modes:** "Ask first" (default) asks before edits and commands. "Full access" doesn't.
+- **Modes:** "Ask first" (default) asks before edits and commands. "Full access" doesn't, and Settings says that its commands can reach other apps on this Mac ([trial](../../qa/local-agent-trial.md), "Holes").
 - **Usage meter:** Local isn't in it. There is no limit to show.
 
 Settings › Agents gets a Local row and page, like the others, with a default model and mode. It has no sign-in. Its extra states:

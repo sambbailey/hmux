@@ -40,6 +40,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   claudeMode: 'default',
   codexMode: 'agent',
   grokMode: 'manual',
+  localMode: 'ask',
   autoCompact: true,
   autoCompactThreshold: 90,
   useDefaultSettings: true,

@@ -1791,6 +1791,20 @@ pub async fn grok_models(
         .map_err(|e| e.to_string())?
 }
 
+/// The models a Local tab offers. `Err` is `not_installed`, `not_running` or `failed`.
+#[tauri::command]
+pub async fn local_models(app: AppHandle) -> CmdResult<Vec<crate::ollama::LocalModel>> {
+    tauri::async_runtime::spawn_blocking(move || api::local_models(&TauriHost(app), api::NoArgs {}))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Start the Ollama app.
+#[tauri::command(async)]
+pub fn open_ollama(app: AppHandle) -> CmdResult<()> {
+    api::open_ollama(&TauriHost(app), api::NoArgs {})
+}
+
 /// The models the user's Claude Code offers (cached). `Err` is
 /// `not_installed`, `not_logged_in` or `failed`.
 #[tauri::command]
@@ -2296,7 +2310,7 @@ mod tests {
         let v = serde_json::to_value(SettingsDto::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "codexMode": "agent", "grokMode": "manual", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "codexMode": "agent", "grokMode": "manual", "localMode": "ask", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
         );
         let d: SettingsDto =
             serde_json::from_value(serde_json::json!({"claudeArgs": "--x", "fontSize": 15}))

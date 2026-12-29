@@ -1,3 +1,4 @@
+import { modelMark } from './local-models';
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { AgentDto, Heat } from './api.service';
 import { commandState, effectiveKind, limitWaitMs } from './status';
@@ -121,7 +122,11 @@ export class AgentIconComponent {
     this.dot() === 'running' && !this.isCommand() && !this.connecting() && this.shownHeat() !== 'quiet');
 
   /** A Codex or Grok tab wears that agent's mark instead of the Claude logo. */
-  protected readonly harness = computed(() => harnessOf(this.agent()));
+  protected readonly harness = computed(() => {
+    const h = harnessOf(this.agent());
+    // A Local tab's logo follows its model.
+    return h?.id === 'local' ? { ...h, icon: modelMark(this.agent().acpModel).icon } : h;
+  });
 
   /** Presented kind: a Terminal running Claude shows the Claude icon. */
   protected readonly kind = computed(() => effectiveKind(this.agent()));

@@ -217,6 +217,32 @@ pub fn grok_models<H: Host>(_: &H, _: NoArgs) -> Result<Vec<agent_models::AgentM
     .map_err(|e| e.kind().to_string())
 }
 
+/// The models a Local tab offers: those on this Mac that chat and use tools.
+/// `Err` is `not_installed`, `not_running` or `failed`.
+pub fn local_models<H: Host>(_: &H, _: NoArgs) -> Result<Vec<crate::ollama::LocalModel>, String> {
+    use crate::ollama::OllamaError;
+    crate::ollama::models(crate::ollama::BASE).map_err(|e| {
+        match e {
+            OllamaError::NotInstalled => "not_installed",
+            OllamaError::NotRunning => "not_running",
+            OllamaError::Failed(_) => "failed",
+        }
+        .to_string()
+    })
+}
+
+/// Start the Ollama app.
+pub fn open_ollama<H: Host>(_: &H, _: NoArgs) -> Result<(), String> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .args(["-a", "Ollama"])
+        .status()
+        .map_err(|e| e.to_string())?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| "Ollama didn't open".to_string())
+}
+
 /// Whether `codex` is logged in. `Err` when it isn't installed.
 pub fn codex_auth_status<H: Host>(_: &H, _: NoArgs) -> Result<bool, String> {
     let path = hmux_core::paths::login_path();

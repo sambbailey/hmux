@@ -1712,7 +1712,7 @@ impl AppState {
         self.spawn_agent_full(ws, name, kind, command, None, None, vec![])
     }
 
-    /// Add an ACP chat tab running `acp_agent` (`"claude"`, `"codex"` or `"grok"`).
+    /// Add an ACP chat tab running `acp_agent` (`"claude"`, `"codex"`, `"grok"` or `"local"`).
     /// No tmux session: the adapter starts lazily (AcpRuntime).
     pub fn spawn_acp_agent(
         &self,
@@ -1732,14 +1732,20 @@ impl AppState {
         run_on: Option<RunOn>,
     ) -> anyhow::Result<AgentId> {
         anyhow::ensure!(
-            matches!(acp_agent, "claude" | "codex" | "grok"),
+            matches!(acp_agent, "claude" | "codex" | "grok" | "local"),
             "unknown ACP agent {acp_agent}"
         );
+        // A Local tab starts on the defaults, and keeps them as its own.
+        let local = (acp_agent == "local").then(|| self.settings());
         let mut store = lock(&self.store);
         self.may_start()?;
         let id = store.add_acp_agent(ws, name, acp_agent)?;
         if let Some(info) = store.agent_mut(&id).and_then(|a| a.acp.as_mut()) {
             info.run_on = run_on;
+            if let Some(s) = local {
+                info.model = s.local_model;
+                info.mode = Some(s.local_mode);
+            }
         }
         store.save()?;
         eventlog::log(format!("agent created {id} (acp {acp_agent})"));
@@ -3334,6 +3340,7 @@ mod tests {
                 back.agent(&id).unwrap().acp.as_ref().unwrap().agent,
                 "codex"
             );
+            assert!(f.state.spawn_acp_agent(&f.ws, None, "local").is_ok());
             assert!(f.state.spawn_acp_agent(&f.ws, None, "cursor").is_err());
             let c = spawn_acp(&f);
             assert_eq!(

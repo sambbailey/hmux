@@ -97,6 +97,8 @@ struct Script {
     question: Option<Value>,
     /// The adapter's output ends right after it asks for permission.
     lose_after_permission: bool,
+    /// The prompt fails as OpenCode does when it loses Ollama.
+    transport_error: bool,
 }
 
 #[derive(Default)]
@@ -356,6 +358,13 @@ fn fake_adapter(
                     }
                 }
                 (Some("session/prompt"), Some(id)) => {
+                    if script.transport_error {
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "Internal error: ECONNREFUSED", "data": {"errorName": "provider.transport"}}}),
+                        );
+                        continue;
+                    }
                     if let Some(msg) = &script.crash_with {
                         writeln!(err, "{msg}").unwrap();
                         err.flush().unwrap();
@@ -11695,4 +11704,251 @@ fn a_teammates_failed_lead_turn_says_it_did_not_finish() {
     wait_for("lead told", || {
         lead_prompts_with(&f, r#"[Teammate "alpha" did not finish: "#) == 1
     });
+}
+
+/// A Local tab, its Ollama answering with a model that sees and one that doesn't.
+fn fx_local(script: Script) -> Fx {
+    let value = |m: &str| json!({"value": format!("ollama/{m}"), "name": m});
+    let f = fx_agent(
+        "local",
+        Script {
+            load: true,
+            config: vec![json!({
+                "id": "model", "name": "Model", "category": "model", "type": "select",
+                "currentValue": "ollama/qwen3:14b",
+                "options": [value("gemma4:26b"), value("qwen3:14b")],
+            })],
+            ..script
+        },
+    );
+    f.rt.set_ollama(&ollama_with(&["gemma4:26b", "qwen3:14b"]));
+    f.rt.set_ollama_installed(|| true);
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            local_model: Some("gemma4:26b".into()),
+            ..f.core.settings()
+        })
+        .unwrap();
+    f
+}
+
+/// A fake Ollama holding `models`; only the gemma ones see.
+fn ollama_with(models: &[&str]) -> String {
+    let list: Vec<Value> = models
+        .iter()
+        .map(|m| json!({"name": m, "size": 1}))
+        .collect();
+    crate::ollama::tests::fake(move |path, body| match path {
+        "/api/tags" => json!({ "models": list }).to_string(),
+        _ if body.contains("gemma") => {
+            json!({"capabilities": ["completion", "tools", "vision"]}).to_string()
+        }
+        _ => json!({"capabilities": ["completion", "tools"]}).to_string(),
+    })
+}
+
+#[test]
+fn local_starts_on_its_saved_model() {
+    let f = fx_local(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("reply", || texts(&f) == ["hi", "hello"]);
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.launch_agents, ["local:ask:gemma4:26b"]);
+    assert_eq!(
+        seen.set_config.as_ref().unwrap()["value"],
+        "ollama/gemma4:26b"
+    );
+    let at = |m: &str| seen.methods.iter().position(|x| x == m).unwrap();
+    assert!(at("session/set_config_option") < at("session/prompt"));
+    let store = lock(&f.core.store);
+    let info = store.agent(&AgentId(f.id.clone())).unwrap().acp.clone();
+    assert_eq!(
+        info.unwrap().model.as_deref(),
+        Some("gemma4:26b"),
+        "kept with the tab"
+    );
+}
+
+#[test]
+fn a_local_tabs_mode_is_its_own_and_applies_from_the_next_start() {
+    let f = fx_local(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || status(&f) == Status::Done);
+    assert!(f.rt.set_config(&f.id, "mode", "yolo", false).is_err());
+    f.rt.set_config(&f.id, "mode", "full", false).unwrap();
+    assert_eq!(f.core.settings().local_mode, "ask", "not the default");
+    f.rt.prompt(&f.id, "again").unwrap();
+    wait_for("second reply", || texts(&f).len() == 4);
+    assert_eq!(
+        lock(&f.fake.seen).launch_agents,
+        ["local:ask:gemma4:26b", "local:full:gemma4:26b"]
+    );
+    let store = lock(&f.core.store);
+    let dto = crate::dto::AgentDto::from(store.agent(&AgentId(f.id.clone())).unwrap());
+    assert_eq!(dto.acp_model.as_deref(), Some("gemma4:26b"));
+    assert_eq!(dto.acp_mode.as_deref(), Some("full"));
+}
+
+#[test]
+fn a_deleted_model_asks_for_another() {
+    let f = fx_local(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || status(&f) == Status::Done);
+    f.rt.set_ollama(&ollama_with(&["qwen3:14b"]));
+    let before = lock(&f.fake.seen).methods.len();
+    assert_eq!(
+        f.rt.prompt(&f.id, "again").unwrap_err(),
+        AcpError::LocalModelGone("gemma4:26b".into())
+    );
+    assert_eq!(
+        lock(&f.fake.seen).methods.len(),
+        before,
+        "no other model is set"
+    );
+    // Picking another one carries on.
+    f.rt.set_config(&f.id, "model", "ollama/qwen3:14b", false)
+        .unwrap();
+    f.rt.prompt(&f.id, "again").unwrap();
+    wait_for("second reply", || texts(&f).len() == 4);
+}
+
+#[test]
+fn an_unstarted_local_tab_can_pick_a_model_and_never_a_cloud_one() {
+    let f = fx_local(Script::default());
+    assert_eq!(
+        f.rt.set_config(&f.id, "model", "ollama/big:cloud", false)
+            .unwrap_err(),
+        AcpError::LocalModelGone("big:cloud".into())
+    );
+    f.rt.set_config(&f.id, "model", "ollama/qwen3:14b", false)
+        .unwrap();
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("reply", || texts(&f) == ["hi", "hello"]);
+    assert_eq!(lock(&f.fake.seen).launch_agents, ["local:ask:qwen3:14b"]);
+}
+
+#[test]
+fn another_model_means_a_new_opencode() {
+    let f = fx_local(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || status(&f) == Status::Done);
+    f.rt.set_config(&f.id, "model", "ollama/qwen3:14b", false)
+        .unwrap();
+    f.rt.prompt(&f.id, "again").unwrap();
+    wait_for("second reply", || texts(&f).len() == 4);
+    assert_eq!(
+        lock(&f.fake.seen).launch_agents,
+        ["local:ask:gemma4:26b", "local:ask:qwen3:14b"]
+    );
+}
+
+#[test]
+fn a_model_is_not_picked_mid_reply() {
+    let f = fx_local(Script {
+        hang: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "one").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    assert_eq!(
+        f.rt.set_config(&f.id, "model", "ollama/qwen3:14b", false),
+        Err(AcpError::Busy)
+    );
+}
+
+#[test]
+fn nothing_goes_to_a_model_opencode_did_not_take() {
+    let f = fx_local(Script {
+        config_error: Some("no such model".into()),
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "secret").unwrap();
+    wait_for("held", || f.rt.queue(&f.id).len() == 1);
+    assert_eq!(f.rt.queue(&f.id)[0].text, "secret");
+    assert!(lock(&f.fake.seen).prompt_texts.is_empty());
+}
+
+#[test]
+fn opening_a_local_tab_starts_nothing_while_ollama_is_away() {
+    let f = fx_local(Script::default());
+    f.rt.set_ollama("http://127.0.0.1:1");
+    // Said why, for the tab to show.
+    assert_eq!(f.rt.try_resume(&f.id), Err(AcpError::OllamaNotRunning));
+    let garbled = crate::ollama::tests::fake(|_, _| "not json".to_string());
+    f.rt.set_ollama(&garbled);
+    let why = f.rt.try_resume(&f.id).unwrap_err().to_string();
+    assert!(why.starts_with("Ollama didn't answer"), "{why}");
+    assert!(lock(&f.fake.seen).launch_agents.is_empty());
+}
+
+#[test]
+fn a_missing_ollama_is_not_called_a_stopped_one() {
+    let f = fx_local(Script::default());
+    f.rt.set_ollama("http://127.0.0.1:1");
+    f.rt.set_ollama_installed(|| false);
+    assert_eq!(f.rt.try_resume(&f.id), Err(AcpError::OllamaNotInstalled));
+    assert_eq!(
+        f.rt.prompt(&f.id, "hi").unwrap_err().to_string(),
+        "Ollama isn't installed"
+    );
+    assert!(lock(&f.fake.seen).launch_agents.is_empty());
+}
+
+#[test]
+fn an_image_needs_a_model_that_sees() {
+    let f = fx_local(Script::default());
+    let shot = f._dir.path().join("shot.png");
+    std::fs::write(&shot, b"png").unwrap();
+    let files = [shot.display().to_string()];
+    f.rt.set_config(&f.id, "model", "ollama/qwen3:14b", false)
+        .unwrap();
+    assert_eq!(
+        f.rt.prompt_with_files(&f.id, "look", &files).unwrap_err(),
+        AcpError::NoVision("qwen3:14b".into())
+    );
+    assert!(lock(&f.fake.seen).methods.is_empty(), "nothing sent");
+    f.rt.set_config(&f.id, "model", "ollama/gemma4:26b", false)
+        .unwrap();
+    f.rt.prompt_with_files(&f.id, "look", &files).unwrap();
+    wait_for("sent", || lock(&f.fake.seen).last_prompt.is_some());
+    assert_eq!(
+        lock(&f.fake.seen).last_prompt.as_ref().unwrap()[1]["type"],
+        "image"
+    );
+}
+
+#[test]
+fn a_second_message_waits_for_the_turn() {
+    let f = fx_local(Script {
+        hang: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "one").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.prompt(&f.id, "two").unwrap();
+    assert_eq!(f.rt.queue(&f.id).len(), 1);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(lock(&f.fake.seen).prompt_texts, ["one"]);
+}
+
+#[test]
+fn ollama_gone_mid_turn_ends_the_turn() {
+    let f = fx_local(Script {
+        transport_error: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ended", || {
+        texts(&f).last().map(String::as_str) == Some("Error: Ollama isn't running")
+    });
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    // Gone: refused. Back: it goes out.
+    f.rt.set_ollama("http://127.0.0.1:1");
+    assert!(matches!(
+        f.rt.prompt(&f.id, "again"),
+        Err(AcpError::OllamaNotRunning)
+    ));
+    f.rt.set_ollama(&ollama_with(&["gemma4:26b"]));
+    f.rt.prompt(&f.id, "again").unwrap();
+    wait_for("sent", || lock(&f.fake.seen).prompt_texts.len() == 2);
 }

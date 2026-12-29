@@ -5071,7 +5071,7 @@ describe('AppComponent', () => {
       expect(ids).toEqual([
         // Active tabs from every project first: needs you, done, running.
         'agent:b1', 'agent:b2', 'agent:a2', 'agent:a1', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:codex', 'new:grok', 'new:shell', 'add', 'edit-commands', 'add-command', 'overview', 'board', 'new:ticket', 'usage-history', 'settings', 'files',
+        'new:acp', 'new:codex', 'new:grok', 'new:shell', 'add-agent', 'add', 'edit-commands', 'add-command', 'overview', 'board', 'new:ticket', 'usage-history', 'settings', 'files',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);
@@ -7657,15 +7657,14 @@ describe('simulator tabs', () => {
       return Array.from(el.querySelectorAll<HTMLElement>('hmx-new-agent-menu .row'));
     };
     const inPalette = () => f.componentInstance.paletteItems().some((e) => e.id.startsWith('sim'));
-    const last = (await rows()).at(-1)!;
-    expect(last.textContent).toContain('Simulator');
+    const last = (await rows()).find((r) => r.textContent!.includes('Simulator'))!;
     expect(inPalette()).toBe(true);
     last.click();
     await settle(f);
     expect(openSimulator).toHaveBeenCalledWith('w1', { udid: undefined, besideId: 'a1' });
     h['sims']({ available: false, reason: 'Xcode is not installed', devices: [] });
     await settle(f);
-    expect((await rows()).at(-1)!.textContent).toContain('Terminal');
+    expect((await rows()).some((r) => r.textContent!.includes('Simulator'))).toBe(false);
     expect(inPalette()).toBe(false);
     f.destroy();
   });
