@@ -5,6 +5,8 @@ import { RemotesPanelComponent } from './remotes-panel.component';
 
 const box: RemoteDto = { id: 'r1', name: 'Box', sshHost: 'box.example.com', sshUser: 'sam', daemonPort: 7777 };
 
+type Dialog = { closed: { emit(id: string | null): void } };
+
 async function setup(list: RemoteDto[] = [box], status: Record<string, RemoteStatus> = { r1: { state: 'connected' } }, opts: { hosts?: string[]; here?: boolean } = {}) {
   const svc = {
     remotes: signal(list),
@@ -112,5 +114,50 @@ describe('RemotesPanelComponent', () => {
   it('with no remotes it explains what one is', async () => {
     const s = await setup([], {});
     expect(s.el.querySelector('.empty')!.textContent).toContain('hmux-daemon serve');
+  });
+
+  describe('when the dialog closes and the button that opened it is gone', () => {
+    async function openWith(s: Awaited<ReturnType<typeof setup>>, label: string) {
+      document.body.appendChild(s.el);
+      s.button(label)!.focus();
+      s.button(label)!.click();
+      await s.settle();
+      return s.f.debugElement.query((d) => d.name === 'hmx-remote-connect-dialog').componentInstance as Dialog;
+    }
+    afterEach(() => (document.activeElement as HTMLElement | null)?.blur());
+
+    it('focus goes to the row of the remote that was edited', async () => {
+      const s = await setup([box], { r1: { state: 'offline', error: 'wrong token' } });
+      const d = await openWith(s, 'Edit Box');
+      s.svc.status.set({ r1: { state: 'connected' } });
+      await s.settle();
+      d.closed.emit('r1');
+      await s.settle();
+      expect(document.activeElement).toBe(s.button('Box settings'));
+      s.el.remove();
+    });
+
+    it('focus goes to the row of the remote that was added', async () => {
+      const s = await setup([], {}, { hosts: ['nas'] });
+      const d = await openWith(s, 'Add nas');
+      s.svc.remotes.set([{ ...box, id: 'r2', name: 'NAS', sshHost: 'nas' }]);
+      await s.settle();
+      d.closed.emit('r2');
+      await s.settle();
+      expect(document.activeElement).toBe(s.button('NAS settings'));
+      s.el.remove();
+    });
+
+    it('focus goes back to the host when adding it was given up', async () => {
+      const s = await setup([], {}, { hosts: ['nas'] });
+      const d = await openWith(s, 'Add nas');
+      s.svc.remotes.set([{ ...box, id: 'r2', sshHost: 'nas' }]);
+      await s.settle();
+      s.svc.remotes.set([]);
+      d.closed.emit(null);
+      await s.settle();
+      expect(document.activeElement).toBe(s.button('Add nas'));
+      s.el.remove();
+    });
   });
 });

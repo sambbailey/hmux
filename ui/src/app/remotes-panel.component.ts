@@ -1,7 +1,8 @@
-import { ChangeDetectionStrategy, Component, OnInit, computed, inject, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, Injector, OnInit, afterNextRender, computed, inject, output, signal } from '@angular/core';
 import { RemoteConnectDialogComponent } from './remote-connect-dialog.component';
 import { RemoteStateComponent, remoteView } from './remote-state.component';
 import { RemoteDto, RemotesService } from './remotes.service';
+import { ServerIconComponent } from './server-icon.component';
 
 /**
  * Settings → Remotes: servers running `hmux-daemon`, reached through an SSH
@@ -11,17 +12,17 @@ import { RemoteDto, RemotesService } from './remotes.service';
 @Component({
   selector: 'hmx-remotes-panel',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RemoteConnectDialogComponent, RemoteStateComponent],
+  imports: [RemoteConnectDialogComponent, RemoteStateComponent, ServerIconComponent],
   template: `
     @if (rows().length) {
       <div class="hmx-set-group">
         @for (r of rows(); track r.remote.id) {
           <div class="hmx-set-line" [attr.data-remote]="r.remote.id">
             <button type="button" class="hmx-set-open" [attr.aria-label]="r.remote.name + ' settings'" [attr.aria-describedby]="'remote-st-' + r.remote.id" (click)="open.emit(r.remote.id)"></button>
-            <svg class="mark" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.75" width="12" height="4.25" rx="1.2"/><rect x="2" y="9" width="12" height="4.25" rx="1.2"/><path d="M4.5 4.9v.1M4.5 11.1v.1"/></svg>
+            <hmx-server-icon />
             <div class="hmx-set-text">
               <div class="name">{{ r.remote.name }}</div>
-              <hmx-remote-state [id]="'remote-st-' + r.remote.id" [view]="r.view" [suffix]="r.suffix" [detail]="r.detail" />
+              <hmx-remote-state [id]="'remote-st-' + r.remote.id" [view]="r.view" [suffix]="r.suffix" />
             </div>
             @if (r.view.act === 'retry') {
               <button type="button" class="hmx-gbtn act" [attr.aria-label]="'Try again ' + r.remote.name" (click)="retry(r.remote, $event)">Try again</button>
@@ -42,9 +43,9 @@ import { RemoteDto, RemotesService } from './remotes.service';
     <div class="hmx-set-group available">
       @for (h of hosts(); track h) {
         <div class="hmx-set-line">
-          <svg class="mark" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.75" width="12" height="4.25" rx="1.2"/><rect x="2" y="9" width="12" height="4.25" rx="1.2"/><path d="M4.5 4.9v.1M4.5 11.1v.1"/></svg>
+          <hmx-server-icon />
           <div class="hmx-set-text"><div class="name">{{ h }}</div><div class="hmx-set-st">In your SSH config</div></div>
-          <button type="button" class="hmx-gbtn" [attr.aria-label]="'Add ' + h" (click)="dialog.set({ remote: null, host: h })">Add</button>
+          <button type="button" class="hmx-gbtn" [attr.data-host]="h" [attr.aria-label]="'Add ' + h" (click)="dialog.set({ remote: null, host: h })">Add</button>
         </div>
       }
       <div class="hmx-set-line">
@@ -54,7 +55,7 @@ import { RemoteDto, RemotesService } from './remotes.service';
       </div>
     </div>
     @if (dialog(); as d) {
-      <hmx-remote-connect-dialog [remote]="d.remote" [host]="d.host" (closed)="dialog.set(null)" />
+      <hmx-remote-connect-dialog [remote]="d.remote" [host]="d.host" (closed)="closeDialog(d.host, $event)" />
     }
   `,
   styles: `
@@ -70,6 +71,8 @@ export class RemotesPanelComponent implements OnInit {
   readonly open = output<string>();
 
   private readonly svc = inject(RemotesService);
+  private readonly injector = inject(Injector);
+  private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly dialog = signal<{ remote: RemoteDto | null; host: string } | null>(null);
   private readonly sshHosts = signal<string[]>([]);
   /** Those not added yet. */
@@ -79,15 +82,28 @@ export class RemotesPanelComponent implements OnInit {
   });
   protected readonly rows = computed(() =>
     this.svc.remotes().map((remote) => {
-      const s = this.svc.status()[remote.id];
-      const view = remoteView(s);
+      const view = remoteView(this.svc.status()[remote.id]);
       const suffix = view.dot === 'ok' && this.svc.claudeHere(remote.id) ? ' · Claude runs on this Mac' : '';
-      return { remote, view, suffix, detail: s?.error ?? '' };
+      return { remote, view, suffix };
     }),
   );
 
   ngOnInit(): void {
     void this.svc.sshHosts().then((h) => this.sshHosts.set(h));
+  }
+
+  /** The dialog gives focus back to what opened it. If that is gone: the remote's row, or the host that wasn't added. */
+  protected closeDialog(host: string, id: string | null): void {
+    this.dialog.set(null);
+    afterNextRender(
+      () => {
+        if (document.activeElement && document.activeElement !== document.body) return;
+        const buttons = Array.from(this.el.nativeElement.querySelectorAll<HTMLElement>('.hmx-set-open, [data-host]'));
+        const row = (b: HTMLElement) => b.closest<HTMLElement>('[data-remote]')?.dataset['remote'];
+        buttons.find((b) => (id ? row(b) === id : b.dataset['host'] === host))?.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
   }
 
   protected retry(r: RemoteDto, e: MouseEvent): void {

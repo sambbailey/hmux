@@ -52,6 +52,9 @@ export const REMOTE_LINK = new InjectionToken<(port: number, token: string) => L
   factory: () => (port, token) => new WsTransport({ url: `ws://127.0.0.1:${port}`, token }),
 });
 
+/** How long a test waits for the daemon's answer. */
+const TEST_MS = 10_000;
+
 function sameAddress(a: RemoteDto, b: RemoteDto): boolean {
   return a.sshHost === b.sshHost && (a.sshUser ?? '') === (b.sshUser ?? '') && a.daemonPort === b.daemonPort;
 }
@@ -119,6 +122,14 @@ export class RemotesService {
     // Tabs may wait since it was off.
     else if (link && r.claudeHere && !old.claudeHere) void this.startWaiting(id, link);
     return r;
+  }
+
+  /** Change only where a remote's Claude runs. The saved remote is read first: this window's may be behind. */
+  async setClaudeHere(id: string, claudeHere: boolean): Promise<void> {
+    const saved = (await invoke<RemoteDto[]>('remotes_list')).find((r) => r.id === id);
+    if (!saved) throw new Error('it was removed from hmux in another window');
+    const { id: _id, ...input } = saved;
+    await this.update(id, { ...input, claudeHere });
   }
 
   /** Host aliases of this Mac's ssh config; none where there is no app. */
@@ -271,11 +282,19 @@ export class RemotesService {
     const link = this.links.get(id);
     if (!link) return this.status()[id]?.error ?? 'could not connect';
     onTunnel?.();
+    // A hung link takes far longer to be noticed. It is left as it is: only the test ends.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      const name = this.remotes().find((r) => r.id === id)?.name ?? 'The remote';
+      timer = setTimeout(() => reject(`${name} didn't answer within ${TEST_MS / 1000} seconds`), TEST_MS);
+    });
     try {
-      await link.call('get_state');
+      await Promise.race([link.call('get_state'), late]);
       return null;
     } catch (e) {
       return String(e);
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

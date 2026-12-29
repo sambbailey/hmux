@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS } from './settings';
 import { MODELS } from './model';
 import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
+import { Toasts } from './toasts.service';
 
 @Component({
   imports: [SettingsPanelComponent],
@@ -195,6 +196,38 @@ describe('SettingsPanelComponent', () => {
     expect(el.querySelector('hmx-remote-page')).toBeNull();
     expect(document.activeElement).toBe(el.querySelector('button[aria-label="Box settings"]'));
     el.remove();
+  });
+
+  describe('a remote whose save fails after its page is left', () => {
+    async function failing(leave: (f: ReturnType<typeof setup>['f'], el: HTMLElement) => Promise<void>) {
+      const { f, el } = setup({}, { initialSection: 'remotes' });
+      const svc = TestBed.inject(RemotesService) as unknown as { remotes: ReturnType<typeof signal<unknown[]>>; setClaudeHere: unknown };
+      let fail!: (e: unknown) => void;
+      svc.setClaudeHere = () => new Promise((_, no) => (fail = no));
+      svc.remotes.set([{ id: 'r1', name: 'Box', sshHost: 'box', daemonPort: 7777 }]);
+      await settle(f);
+      el.querySelector<HTMLButtonElement>('button[aria-label="Box settings"]')!.click();
+      await settle(f);
+      el.querySelector<HTMLButtonElement>('hmx-remote-page [role="radio"]')!.click();
+      await settle(f);
+      await leave(f, el);
+      fail('disk is full');
+      await new Promise((r) => setTimeout(r));
+      return { f, el };
+    }
+
+    it('says so in the header while Settings is open', async () => {
+      const { f, el } = await failing((f) => nav(f, 'General'));
+      await settle(f);
+      expect(el.querySelector('.save-state')!.textContent!.trim()).toBe('Could not save: Box: disk is full');
+      expect(TestBed.inject(Toasts).notice()).toBeNull();
+    });
+
+    it('says so in a toast once Settings is closed', async () => {
+      await failing(async (f) => f.destroy());
+      expect(TestBed.inject(Toasts).notice()).toBe('Could not save Box: disk is full');
+      TestBed.inject(Toasts).clear();
+    });
   });
 
   it('sizes the dialog responsively: grows with the viewport, never exceeds the available space', () => {

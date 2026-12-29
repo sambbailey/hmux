@@ -575,4 +575,42 @@ describe('RemotesService: editing a remote', () => {
     await tick();
     expect(links[1].calls.map((c) => c[0])).not.toContain('claude_here_reload');
   });
+
+  it('choosing where Claude runs changes nothing else, also when this window is behind', async () => {
+    const { svc } = await up();
+    saved = { ...saved, name: 'Renamed elsewhere', sshUser: 'me' };
+    await svc.setClaudeHere('r1', false);
+    expect(invoke).toHaveBeenCalledWith('remote_update', {
+      id: 'r1',
+      input: { name: 'Renamed elsewhere', sshHost: 'box', sshUser: 'me', daemonPort: 7777, claudeHere: false },
+      token: null,
+    });
+    expect(svc.remotes()[0].name).toBe('Renamed elsewhere');
+  });
+
+  it('choosing it for a remote removed elsewhere says so and saves nothing', async () => {
+    const { svc } = await up();
+    invoke.mockImplementation(async (cmd: unknown) => (cmd === 'remotes_list' ? [] : undefined));
+    await expect(svc.setClaudeHere('r1', false)).rejects.toThrow('it was removed from hmux in another window');
+    expect(invoke.mock.calls.some((c) => c[0] === 'remote_update')).toBe(false);
+  });
+
+  it('a test that gets no answer says so after 10 seconds and keeps the link', async () => {
+    const { svc, links } = await up();
+    links[0].answer = () => new Promise(() => {});
+    vi.useFakeTimers();
+    try {
+      const said = vi.fn();
+      void svc.test('r1').then(said);
+      await vi.advanceTimersByTimeAsync(9_900);
+      expect(said).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(said).toHaveBeenCalledWith("Box didn't answer within 10 seconds");
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(links.length).toBe(1);
+    expect(links[0].closed).toBe(false);
+    expect(svc.status()['r1']).toEqual({ state: 'connected' });
+  });
 });

@@ -33,6 +33,7 @@ function setup(remote: RemoteDto | null = null) {
     add: vi.fn(async () => box),
     update: vi.fn(async () => box),
     remove: vi.fn(async () => {}),
+    setClaudeHere: vi.fn(async () => {}),
     test: vi.fn(async (_id: string, onTunnel?: () => void): Promise<string | null> => {
       onTunnel?.();
       return null;
@@ -180,5 +181,61 @@ describe('RemoteConnectDialogComponent', () => {
     f.detectChanges();
     expect([...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].every((b) => b.disabled)).toBe(true);
     expect(el.textContent).toContain('Update hmux on Box to run Claude on this Mac.');
+  });
+
+  it('a new remote that turns out too old shows and saves the remote', async () => {
+    const { el, svc, type, submit, settle, btn, closed } = setup();
+    type('Address', 'sam@box.example.com');
+    type('Token', 't');
+    await submit();
+    expect(svc.add).toHaveBeenCalledWith(expect.objectContaining({ claudeHere: true }), 't');
+    expect(svc.setClaudeHere).not.toHaveBeenCalled();
+    svc.supportsClaudeHere.set({ r1: false });
+    await settle();
+    expect(picked(el)).toBe('box.example.com');
+    expect([...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].every((b) => b.disabled)).toBe(true);
+    expect(el.textContent).toContain('Update hmux on box.example.com to run Claude on this Mac.');
+    expect(svc.setClaudeHere).toHaveBeenCalledTimes(1);
+    expect(svc.setClaudeHere).toHaveBeenCalledWith('r1', false);
+    btn('Done').click();
+    expect(closed).toHaveBeenCalledWith('r1');
+  });
+
+  it('trying again on one that is too old saves what is shown', async () => {
+    const { el, svc, type, submit, settle } = setup();
+    svc.test.mockResolvedValueOnce("Box didn't answer within 10 seconds");
+    type('Address', 'box');
+    type('Token', 't');
+    await submit();
+    svc.supportsClaudeHere.set({ r1: false });
+    await settle();
+    // A new link asks again: until it answers nothing is known.
+    svc.update.mockImplementationOnce(async () => (svc.supportsClaudeHere.set({}), box));
+    await submit();
+    expect(svc.update).toHaveBeenCalledWith('r1', expect.objectContaining({ claudeHere: false }), 't');
+    expect(picked(el)).toBe('box');
+  });
+
+  it('a pick in an edit is put back when the remote turns out too old', async () => {
+    const { el, svc, submit, settle, btn, f } = setup(box);
+    btn('This Mac').click();
+    f.detectChanges();
+    await submit();
+    svc.supportsClaudeHere.set({ r1: false });
+    await settle();
+    expect(picked(el)).toBe('Box');
+    expect(svc.setClaudeHere).toHaveBeenCalledWith('r1', false);
+  });
+
+  it('says so when that cannot be saved', async () => {
+    const { el, svc, type, submit, settle } = setup();
+    svc.setClaudeHere.mockRejectedValueOnce('disk is full');
+    type('Address', 'box');
+    type('Token', 't');
+    await submit();
+    svc.supportsClaudeHere.set({ r1: false });
+    await settle();
+    expect(el.querySelector('.err')!.textContent).toContain('disk is full');
+    expect(svc.setClaudeHere).toHaveBeenCalledTimes(1);
   });
 });
