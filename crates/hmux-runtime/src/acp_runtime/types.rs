@@ -57,6 +57,8 @@ pub enum AcpTabState {
     WaitingForApp {
         name: String,
     },
+    /// Sent as `open_code_not_installed`.
+    OpenCodeNotInstalled,
     Crashed {
         stderr_tail: String,
     },

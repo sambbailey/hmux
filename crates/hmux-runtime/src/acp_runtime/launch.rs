@@ -29,6 +29,8 @@ pub enum LaunchError {
     CodexNotInstalled,
     /// No `grok` install was found.
     GrokNotInstalled,
+    /// No `opencode` new enough for a Local tab was found.
+    OpenCodeNotInstalled,
 }
 
 impl std::fmt::Display for LaunchError {
@@ -40,6 +42,7 @@ impl std::fmt::Display for LaunchError {
             LaunchError::ClaudeNotInstalled => write!(f, "Claude Code isn't installed"),
             LaunchError::CodexNotInstalled => write!(f, "no recent enough Codex is installed"),
             LaunchError::GrokNotInstalled => write!(f, "Grok Build isn't installed"),
+            LaunchError::OpenCodeNotInstalled => write!(f, "OpenCode isn't installed"),
         }
     }
 }

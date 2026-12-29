@@ -143,6 +143,7 @@ impl AcpRuntime {
                     LaunchError::ClaudeNotInstalled => AcpTabState::ClaudeNotInstalled,
                     LaunchError::CodexNotInstalled => AcpTabState::CodexNotInstalled,
                     LaunchError::GrokNotInstalled => AcpTabState::GrokNotInstalled,
+                    LaunchError::OpenCodeNotInstalled => AcpTabState::OpenCodeNotInstalled,
                     LaunchError::AdapterMissing(_) => AcpTabState::Crashed {
                         stderr_tail: e.to_string(),
                     },

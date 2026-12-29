@@ -26,6 +26,7 @@ pub mod host;
 pub mod launch;
 mod lifecycle;
 mod limit_wait;
+pub mod local;
 pub mod mcp;
 mod messages;
 pub mod model_probe;
