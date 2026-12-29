@@ -43,11 +43,13 @@ pub trait TicketHost: Send + Sync {
     /// Where planners' UI mocks are stored (see `plan::mock_path`).
     fn mocks_root(&self) -> PathBuf;
     /// Create an ACP tab in `cwd` and apply the model, effort and permission
-    /// mode from `cfg`. Returns the agent (tab) id.
+    /// mode from `cfg`. `label` is the ticket it works on (`ticket_of`).
+    /// Returns the agent (tab) id.
     fn create_ticket_tab(
         &self,
         project: &str,
         name: &str,
+        label: &str,
         cwd: &Path,
         cfg: &BoardConfig,
     ) -> anyhow::Result<String>;
@@ -240,6 +242,32 @@ impl<H: Host> AppTicketHost<H> {
         AppSink(self.app.clone()).workspaces_changed();
         Ok(id.0)
     }
+
+    /// Records which ticket each tab works on (`(tab id, label)`). Tabs that
+    /// are gone are skipped.
+    pub fn mark_ticket_tabs(&self, tabs: &[(String, String)]) -> anyhow::Result<()> {
+        let mut changed = false;
+        {
+            let state = self.state();
+            let mut store = lock(&state.store);
+            for (id, label) in tabs {
+                let info = store
+                    .agent_mut(&AgentId(id.clone()))
+                    .and_then(|a| a.acp.as_mut());
+                if let Some(info) = info.filter(|i| i.ticket_of.as_ref() != Some(label)) {
+                    info.ticket_of = Some(label.clone());
+                    changed = true;
+                }
+            }
+            if changed {
+                store.save()?;
+            }
+        }
+        if changed {
+            AppSink(self.app.clone()).workspaces_changed();
+        }
+        Ok(())
+    }
 }
 
 impl<H: Host> TicketHost for AppTicketHost<H> {
@@ -282,10 +310,11 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
         &self,
         project: &str,
         name: &str,
+        label: &str,
         cwd: &Path,
         cfg: &BoardConfig,
     ) -> anyhow::Result<String> {
-        self.create_tab(
+        let id = self.create_tab(
             project,
             name,
             cwd,
@@ -294,7 +323,9 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 model: cfg.agent_model(),
                 effort: cfg.effort.clone(),
             },
-        )
+        )?;
+        self.mark_ticket_tabs(&[(id.clone(), label.to_string())])?;
+        Ok(id)
     }
 
     /// The reviewer runs in `cfg.reviewer_permission_mode` (default: asks

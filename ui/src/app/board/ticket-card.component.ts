@@ -29,6 +29,11 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
   return t.parentId != null && t.subtaskIndex != null ? `T-${t.parentId}.${t.subtaskIndex}` : `T-${t.id}`;
 }
 
+/** The label of the ticket with internal id `id`; `T-<id>` when the board doesn't have it. */
+export function labelFor(id: number, t: TicketDto | null | undefined): string {
+  return t ? ticketLabel(t) : `T-${id}`;
+}
+
 /**
  * One ticket on the board: the title, then who has it with the id on the right,
  * then one status line with one fact on the right (timer, diff stat or
@@ -105,6 +110,8 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
 })
 export class TicketCardComponent {
   readonly ticket = input.required<TicketDto>();
+  /** The ticket `startsAfter` names, for its label. */
+  readonly waitsFor = input<TicketDto | null>(null);
   /** Claude is planning it (a planner is open and the plan isn't approved). */
   readonly planning = input(false);
   /** Wall clock (ms), ticked by the board, for the running timer. */
@@ -217,7 +224,7 @@ export class TicketCardComponent {
   protected readonly tags = computed(() => {
     const t = this.ticket();
     const out: string[] = [];
-    if (t.waiting && t.startsAfter != null) out.push(`After T-${t.startsAfter}`);
+    if (t.waiting && t.startsAfter != null) out.push(`After ${labelFor(t.startsAfter, this.waitsFor())}`);
     if (t.state === 'review' && t.reviewVerdict === 'pass') out.push('Reviewer passed');
     if (t.state === 'review' && t.reviewVerdict === 'gave_up') out.push('Reviewer gave up');
     if (t.state === 'review' && t.reviewVerdict === 'failed') out.push('Reviewer failed');

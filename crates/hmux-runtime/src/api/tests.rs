@@ -3995,7 +3995,7 @@ fn tickets_reviewers_and_planners_never_get_run_on() {
     let tickets = AppTicketHost::new(h.clone());
     let made = [
         tickets
-            .create_ticket_tab(&project, "T-1", cwd, &cfg)
+            .create_ticket_tab(&project, "T-1 Fix", "T-1", cwd, &cfg)
             .unwrap(),
         tickets
             .create_reviewer_tab(&project, "Review", cwd, &cfg, lead)
@@ -4015,10 +4015,13 @@ fn tickets_reviewers_and_planners_never_get_run_on() {
             .unwrap(),
     ];
     let store = lock(&h.state.store);
+    let mut ticket_of = Vec::new();
     for id in made {
         let a = store.agent(&hmux_core::ids::AgentId(id)).unwrap();
         assert_eq!(a.acp.as_ref().unwrap().run_on, None);
+        ticket_of.push(crate::dto::AgentDto::from(a).ticket_of);
     }
+    assert_eq!(ticket_of, [Some("T-1".to_string()), None, None]);
 }
 
 #[test]

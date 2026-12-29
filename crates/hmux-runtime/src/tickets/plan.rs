@@ -7,6 +7,7 @@ use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::board_tools::Order;
 use super::engine::{StartOutcome, TicketEngine};
 use super::{CreatedBy, NewTicket, PlanStep, StepStatus, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::subagents::StartPicks;
@@ -189,13 +190,14 @@ fn edit_text(
 
 /// Add a sub-task under a Backlog ticket for its planner, making the ticket an
 /// epic first if it is a task. Returns the sub-task's id and the `plan_subtask` event id.
-pub fn plan_add_subtask(
+pub(crate) fn plan_add_subtask(
     eng: &TicketEngine,
     project: &str,
     parent: u32,
     title: String,
     description: String,
     acceptance: String,
+    order: &Order,
 ) -> Result<(u32, i64)> {
     if title.trim().is_empty() {
         bail!("a ticket needs a title");
@@ -210,12 +212,14 @@ pub fn plan_add_subtask(
             p.label()
         );
     }
+    // Refuse a bad `after` before anything changes.
+    eng.with_db(|db| order.resolve(db, project, Some(parent)))?;
     if p.kind == TicketKind::Task {
         eng.with_db(|db| db.set_kind(project, parent, TicketKind::Epic))?;
     }
     let was_task = p.kind == TicketKind::Task;
     let text = json!({"title": title.trim(), "description": description, "acceptance": acceptance});
-    let sub = eng.create(
+    let sub = eng.create_ordered(
         project,
         NewTicket {
             title: title.trim().to_string(),
@@ -228,6 +232,7 @@ pub fn plan_add_subtask(
             kind: TicketKind::Task,
             parent_id: Some(parent),
         },
+        Some(order),
     )?;
     let now = eng.host().now_ms();
     eng.with_db(|db| {

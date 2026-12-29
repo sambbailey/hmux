@@ -845,6 +845,14 @@ impl Db {
             "DELETE FROM ticket_plans WHERE project_id = ?1 AND ticket_id = ?2",
             params![project, id],
         )?;
+        // Whatever waited for it now waits for what it waited for, so
+        // deleting a link does not start the rest of a chain early.
+        tx.execute(
+            "UPDATE tickets SET starts_after = \
+             (SELECT starts_after FROM tickets WHERE project_id = ?1 AND id = ?2) \
+             WHERE project_id = ?1 AND starts_after = ?2",
+            params![project, id],
+        )?;
         tx.execute(
             "DELETE FROM tickets WHERE project_id = ?1 AND id = ?2",
             params![project, id],
@@ -1124,6 +1132,21 @@ impl Db {
              AND state = 'review' AND sub_status = 'reviewing') ORDER BY id"
         ))?;
         let rows = st.query_map([project], row_run)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Every tab that ever ran a ticket, with the label of its latest one.
+    pub fn ticket_tabs(&self) -> Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT r.agent_id, t.id, t.parent_id, t.sub_no FROM ticket_runs r \
+             JOIN tickets t ON t.project_id = r.project_id AND t.id = r.ticket_id \
+             WHERE r.id IN (SELECT MAX(id) FROM ticket_runs GROUP BY agent_id) ORDER BY r.id",
+        )?;
+        let rows = st.query_map([], |r| {
+            let (id, parent, no): (u32, Option<u32>, Option<u32>) =
+                (r.get(1)?, r.get(2)?, r.get(3)?);
+            Ok((r.get(0)?, super::label_of(id, parent, no)))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1924,6 +1947,28 @@ mod tests {
             submitted_sha: None,
             recoveries: Default::default(),
         }
+    }
+
+    #[test]
+    fn ticket_tabs_name_the_latest_ticket_of_each_tab() {
+        let mut db = Db::open_in_memory().unwrap();
+        for t in ["one", "two", "three"] {
+            db.create_ticket("A", nt(t), 1).unwrap();
+        }
+        assert!(db.ticket_tabs().unwrap().is_empty());
+        db.insert_run(&run_for("A", 1, "ag")).unwrap();
+        db.insert_run(&run_for("A", 2, "other")).unwrap();
+        db.insert_run(&run_for("A", 3, "ag")).unwrap();
+        db.conn
+            .execute(
+                "UPDATE tickets SET parent_id = 1, sub_no = 4 WHERE id = 2",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            db.ticket_tabs().unwrap(),
+            [("other", "T-1.4"), ("ag", "T-3")].map(|(a, l)| (a.to_string(), l.to_string()))
+        );
     }
 
     #[test]

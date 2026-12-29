@@ -6952,11 +6952,26 @@ describe('sidebar groups', () => {
 
   it('headings', async () => {
     const { f, nav } = await sidebar(mixed);
-    expect(Array.from(nav.querySelectorAll('.side-head')).map((h) => h.textContent!.trim())).toEqual(['Agents', 'Terminals']);
+    expect(Array.from(nav.querySelectorAll('.side-head')).map((h) => h.textContent!.trim())).toEqual(['Chats', 'Terminals']);
     expect(nav.querySelector('.side-head hmx-new-agent-menu')).toBeTruthy();
     f.componentInstance.toggleSideRail();
     await settle(f);
     expect(nav.querySelector('.side-head')).toBeNull();
+    f.destroy();
+  });
+
+  it('ticket_agents_have_their_own_group', async () => {
+    const s = structuredClone(mixed);
+    s.workspaces[0].agents.unshift({ id: 'k', name: 'T-4 Fix it', status: 'running', kind: 'claude', ticketOf: 'T-4' });
+    const { f, nav } = await sidebar(s);
+    expect(Array.from(nav.querySelectorAll('.side-head')).map((h) => h.textContent!.trim())).toEqual(['Chats', 'Tickets', 'Terminals']);
+    expect(tabIds(nav)).toEqual(['a', 'k', 't1']);
+    expect(tabIds(nav.querySelector('.side-tickets')!)).toEqual(['k']);
+    const tab = nav.querySelector('[data-tab="k"]')!;
+    expect([tab.querySelector('.tid')!.textContent, tab.querySelector('.name')!.textContent]).toEqual(['T-4', 'Fix it']);
+    digit(2);
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('k');
     f.destroy();
   });
 

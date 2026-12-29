@@ -206,6 +206,13 @@ pub fn start_ticket_board<H: Host>(host: &H, rt: &acp_runtime::AcpRuntime) -> Op
     match tickets::db::Db::open(&path) {
         Ok(db) => {
             let ticket_host = Arc::new(tickets::host::AppTicketHost::new(host.clone()));
+            // Tabs made before `ticket_of` was kept.
+            let marked = db
+                .ticket_tabs()
+                .and_then(|tabs| ticket_host.mark_ticket_tabs(&tabs));
+            if let Err(e) = marked {
+                eventlog::log(format!("ticket tabs not marked: {e:#}"));
+            }
             let engine = TicketEngine::new(db, ticket_host);
             // After ACP reconnect (`tab_alive` must see the reconnected tabs) and
             // before anything can reach the engine (tools, commands, events), so

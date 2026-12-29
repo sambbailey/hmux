@@ -56,6 +56,10 @@ pub struct AcpAgentInfo {
     /// strip groups it under that tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_of: Option<String>,
+    /// The ticket (`T-12`, `T-12.1`) this tab was made to work on. Display
+    /// only: the tab strip keeps these apart from the owner's own chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_of: Option<String>,
     /// The ticket (`T-12`) this tab is the planning chat of. Display only:
     /// the tab strip leaves it out; the ticket view shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1589,6 +1593,19 @@ mod tests {
     fn load_missing_is_empty() {
         let d = tempfile::tempdir().unwrap();
         assert!(store_in(&d).workspaces.is_empty());
+    }
+
+    #[test]
+    fn ticket_of_round_trips_and_is_skipped_when_none() {
+        let none = serde_json::to_value(AcpAgentInfo::default()).unwrap();
+        assert!(none.get("ticket_of").is_none());
+        let info = AcpAgentInfo {
+            ticket_of: Some("T-9.1".into()),
+            ..Default::default()
+        };
+        let back: AcpAgentInfo =
+            serde_json::from_value(serde_json::to_value(&info).unwrap()).unwrap();
+        assert_eq!(back.ticket_of.as_deref(), Some("T-9.1"));
     }
 
     #[test]

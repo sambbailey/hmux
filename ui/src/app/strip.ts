@@ -7,6 +7,15 @@ export function isTerminalItem(item: StripItem): boolean {
   return item.members.every((m) => m.a.kind === 'shell' || isSim(m.a));
 }
 
+/** The sidebar's groups, in their order there. */
+export type Section = 'chats' | 'tickets' | 'terminals';
+
+/** A split with a chat in it is a chat's; without one, a ticket agent takes its terminals and simulators along. */
+export function sectionOf(item: StripItem): Section {
+  if (isTerminalItem(item)) return 'terminals';
+  return item.members.every(({ a }) => isSim(a) || a.kind === 'shell' || !!a.ticketOf) ? 'tickets' : 'chats';
+}
+
 /** One entry of the tab strip: a solo tab, or a split group's tabs together. */
 export interface StripItem {
   key: string;
@@ -19,7 +28,7 @@ export interface StripItem {
 /**
  * Strip order: a group's members sit together (in layout order) where its
  * first member is; solo tabs stay put. A group with under two live top-level
- * members shows as plain tabs. Terminal items come after all others.
+ * members shows as plain tabs. Chats come first, then ticket agents, then terminals.
  */
 export function stripItems(tops: TabDto[], groups: GroupDto[]): StripItem[] {
   const out: StripItem[] = [];
@@ -41,7 +50,7 @@ export function stripItems(tops: TabDto[], groups: GroupDto[]): StripItem[] {
       out.push({ key: a.id, grouped: false, members: [{ a, i: -1 }] });
     }
   });
-  const items = [...out.filter((i) => !isTerminalItem(i)), ...out.filter(isTerminalItem)];
+  const items = (['chats', 'tickets', 'terminals'] as const).flatMap((s) => out.filter((i) => sectionOf(i) === s));
   items.flatMap((i) => i.members).forEach((m, i) => (m.i = i));
   return items;
 }

@@ -7,7 +7,7 @@ import { Group, NeedCard, SidebarModel, WorkRow } from './sidebar-model';
 
 const agent = (id: string, over: Partial<AgentDto> = {}): AgentDto => ({ id, name: id, status: 'running', kind: 'acp', ...over });
 const ws = (id: string): WorkspaceDto => ({ id, name: id, path: `/${id}`, agents: [], groups: [] });
-const row = (id: string, state: WorkRow['state'] = 'working'): WorkRow => ({ key: `a:${id}`, ws: ws('w'), agent: agent(id), sim: null, ticketTab: null, ticket: null, state, title: id, time: '3:05', under: null, split: null });
+const row = (id: string, state: WorkRow['state'] = 'working'): WorkRow => ({ key: `a:${id}`, ws: ws('w'), agent: agent(id), sim: null, ticketTab: null, ticket: null, state, title: id, time: '3:05', under: null, split: null, section: 'chats' });
 const group = (id: string, rows: WorkRow[] = []): Group => {
   const n = (s: WorkRow['state']) => rows.filter((r) => r.state === s).length;
   return { ws: ws(id), rows, counts: { quiet: n('quiet'), working: n('working'), done: n('done') } };

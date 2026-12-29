@@ -236,6 +236,9 @@ fn epic_tools() -> Vec<Value> {
     ]
 }
 
+/// When to make more than one ticket of a piece of work.
+const SPLIT_RULES: &str = "One ticket is the default. Split only where a part can merge and work by itself, at most 4 parts, never one per plan task. Run parts in parallel only if neither needs the other's code and they edit different files; otherwise chain them. Settle mock picks, trial results and permissions with the owner before creating the tickets, and write the answers in each description.";
+
 /// The tools of a ticket's reviewer tab (feature `review`): its verdict, and
 /// follow-up tickets for problems outside the ticket. Nothing else.
 /// A Backlog ticket's planning chat: read and edit its own ticket, nothing else.
@@ -269,11 +272,13 @@ fn plan_tools() -> Vec<Value> {
         }),
         json!({
             "name": "plan_add_subtask",
-            "description": "Add a sub-task under the ticket you are planning. The ticket becomes an epic, run by a lead. The owner can undo it.",
+            "description": format!("Add a sub-task under the ticket you are planning. The ticket becomes an epic, run by a lead. It waits for the previous sub-task unless you pass after or parallel. The owner can undo it. {SPLIT_RULES}"),
             "inputSchema": {"type": "object", "properties": {
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What the sub-task does (optional)."},
-                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."}
+                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."},
+                "after": {"type": "string", "description": "A sibling sub-task (\"T-3.1\") that must be Done before this one starts (optional)."},
+                "parallel": {"type": "boolean", "description": "true lets it start without waiting for the previous sub-task (optional)."}
             }, "required": ["title"]}
         }),
         json!({
@@ -423,19 +428,21 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_create",
-            "Create a ticket in Backlog. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. A multi-step plan is ONE ticket, never one per task: tasks depend on each other and tickets can start together. Put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover the whole plan.".into(),
+            format!("Create a ticket in Backlog. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. For a plan, put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover what the ticket builds. A sub-task waits for the previous one unless you pass after or parallel. {SPLIT_RULES}"),
             json!({
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
                 "acceptance": {"type": "string", "description": "How to tell it is done (optional)."},
                 "kind": {"type": "string", "enum": ["task", "epic"], "description": "task (default) or epic: an epic is split into sub-tasks that a lead agent runs on one shared branch. Sub-tasks cannot be epics."},
-                "parent_id": {"type": "integer", "description": "Make this a sub-task of that open epic (its ticket number). Only epics take sub-tasks, one level deep."}
+                "parent_id": {"type": "integer", "description": "Make this a sub-task of that open epic (its ticket number). Only epics take sub-tasks, one level deep."},
+                "after": {"type": "string", "description": "A ticket (\"T-3\" or \"T-3.1\") that must be Done before this one starts (optional). For a sub-task it must be a sibling."},
+                "parallel": {"type": "boolean", "description": "Sub-tasks only: true lets it start without waiting for the previous sub-task (optional)."}
             }),
             &["title"],
         ),
         board_tool(
             "board_update",
-            "Change a Backlog ticket's title, description or acceptance criteria. Tickets that have started cannot be edited. Keep one ticket per plan: do not split a plan's tasks across tickets.".into(),
+            format!("Change a Backlog ticket's title, description or acceptance criteria. Tickets that have started cannot be edited. {SPLIT_RULES}"),
             json!({
                 "id": id_prop(),
                 "title": {"type": "string", "description": "New title (optional)."},
@@ -446,7 +453,7 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_reorder",
-            "Set the Backlog order, top first. Tickets not listed keep their relative order after the listed ones. Use it to order separate pieces of work, not to sequence a plan's tasks: keep one ticket per plan.".into(),
+            "Set the Backlog order, top first. Tickets not listed keep their relative order after the listed ones. Order alone does not make one ticket wait for another: board_create's after does.".into(),
             json!({"ids": {"type": "array", "items": id_prop(), "description": "Backlog tickets, top first."}}),
             &["ids"],
         ),
@@ -1516,14 +1523,22 @@ mod tests {
             assert!(!desc(n).contains("Allow"), "{n}");
         }
         assert!(desc("board_create").contains("parked"));
-        // A plan is one ticket, never one per task (tickets can start together).
+        // One ticket by default; the split rules travel with every tool that splits.
         let create = desc("board_create");
-        assert!(create.contains("ONE ticket"), "{create}");
+        assert!(create.contains("One ticket is the default"), "{create}");
         assert!(create.contains("plan file"), "{create}");
         assert!(create.contains("in order"), "{create}");
         assert!(create.contains("only when the user asks"), "{create}");
-        for n in ["board_update", "board_reorder"] {
-            assert!(desc(n).contains("one ticket per plan"), "{n}");
+        for n in ["board_create", "board_update"] {
+            let d = desc(n);
+            for rule in [
+                "at most 4 parts",
+                "Otherwise",
+                "before creating the tickets",
+            ] {
+                assert!(d.to_lowercase().contains(&rule.to_lowercase()), "{n}: {d}");
+            }
+            assert!(!d.contains("do not split"), "{n}: {d}");
         }
     }
 

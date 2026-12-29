@@ -1,3 +1,4 @@
+import { BoardService } from './board.service';
 import { Component, input } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
@@ -329,6 +330,14 @@ describe('TicketDrawerComponent', () => {
       expect(el.querySelector('.waiting')?.textContent).toContain('Starts after T-3');
       click(el.querySelector('.waiting .link') as HTMLElement);
       expect(opened).toEqual([3]);
+    });
+
+    it('names a waited-for sub-task T-<epic>.<n>', async () => {
+      const { f, el } = await setup(waiting());
+      const sub = ticket({ id: 3, parentId: 1, subtaskIndex: 1 });
+      TestBed.inject(BoardService).board.set({ isGit: true, columns: [], tickets: [sub], running: 0, maxConcurrent: 1 });
+      f.detectChanges();
+      expect(el.querySelector('.waiting')?.textContent).toContain('Starts after T-1.1');
     });
 
     it('Start now starts the ticket and the line disappears', async () => {

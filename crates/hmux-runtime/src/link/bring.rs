@@ -282,6 +282,7 @@ fn advance(
             })),
             Err(e @ MergeError::Changed) => Err(e.to_string()),
             Err(MergeError::Conflict(paths)) => Ok(Err(Outcome::Clash { paths })),
+            Err(e @ MergeError::Locked(_)) => Err(e.to_string()),
             Err(MergeError::Other(m)) => Err(m),
         }
     })

@@ -63,6 +63,14 @@ describe('buildSidebar', () => {
     expect(titles(m)).toEqual(['a', 'T-4 Mine', 'T-5 Known', 'T-6', 'New ticket', 'zsh', 'iPhone']);
   });
 
+  it('ticket agents follow the chats, under one line, their open pages after them', () => {
+    const list = [ws('w', [agent('k', { ticketOf: 'T-4' }), agent('rev', { reviewOf: 'k' }), agent('zsh', { kind: 'shell' }), agent('a')])];
+    const rows = build(list, [], [], { ticketTabs: () => [{ id: 7, name: 'Page' }] }).groups[0].rows;
+    expect(clusters(rows).map((c) => [c.rows[0].title, c.line])).toEqual([['a', false], ['k', true], ['rev', false], ['T-7 Page', false], ['zsh', false]]);
+    const alone = build([ws('w', [agent('k', { ticketOf: 'T-4' })])]).groups[0].rows;
+    expect(clusters(alone).map((c) => c.line)).toEqual([false]);
+  });
+
   it('says at the right what the tab says there', () => {
     const list = [ws('w', [agent('a'), agent('q'), agent('i', { status: 'idle' })])];
     const m = build(list, [], [], { elapsed: (a) => (a.id === 'i' ? null : '3:05'), quiet: (a) => (a.id === 'q' ? '9m' : null) });

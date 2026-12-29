@@ -123,6 +123,14 @@ describe('TicketCardComponent', () => {
     expect(render({ state: 'backlog', startsAfter: 3, waiting: false }).querySelector('.line')).toBeNull();
   });
 
+  it('names a waited-for sub-task by its epic label', () => {
+    const f = TestBed.createComponent(TicketCardComponent);
+    f.componentRef.setInput('ticket', { id: 3, title: 'x', state: 'backlog', startsAfter: 2, waiting: true, retries: 0 } as TicketDto);
+    f.componentRef.setInput('waitsFor', { id: 2, parentId: 1, subtaskIndex: 1 } as TicketDto);
+    f.detectChanges();
+    expect((f.nativeElement as HTMLElement).querySelector('.line')?.textContent).toBe('After T-1.1');
+  });
+
   it('shows no problem line for a clean behind-base ticket', () => {
     expect(render({ behindBase: true, baseConflicts: [] }).querySelector('.line[data-kind="err"]')).toBeNull();
   });

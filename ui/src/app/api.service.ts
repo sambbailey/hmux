@@ -89,6 +89,8 @@ export interface AgentDto {
   parentId?: string;
   /** The ticket agent's tab this ticket reviewer is attached to (not a subagent). */
   reviewOf?: string;
+  /** The ticket (`T-12`, `T-12.1`) this tab was made to work on; absent for the owner's own chats and from an older runtime. */
+  ticketOf?: string;
   /** The ticket (`T-12`) this tab is the planning chat of; never a tab in the strip. */
   planOf?: string;
   /** Mid-turn, waiting for the plan's usage limit to lift then (Unix seconds). */

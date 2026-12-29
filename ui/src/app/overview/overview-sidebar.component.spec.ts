@@ -10,7 +10,7 @@ const agent = (id: string, over: Partial<AgentDto> = {}): AgentDto => ({ id, nam
 const ws = (id: string, over: Partial<WorkspaceDto> = {}): WorkspaceDto => ({ id, name: id, path: `/${id}`, agents: [], groups: [], ...over });
 const HMUX = ws('hmux');
 const row = (id: string, over: Partial<WorkRow> = {}): WorkRow => ({
-  key: `a:${id}`, ws: HMUX, agent: agent(id), sim: null, ticketTab: null, ticket: null, state: 'working', title: id, time: '3:05', under: null, split: null, ...over,
+  key: `a:${id}`, ws: HMUX, agent: agent(id), sim: null, ticketTab: null, ticket: null, state: 'working', title: id, time: '3:05', under: null, split: null, section: 'chats', ...over,
 });
 const group = (w: WorkspaceDto, rows: WorkRow[] = []): Group => {
   const n = (s: WorkRow['state']) => rows.filter((r) => r.state === s).length;

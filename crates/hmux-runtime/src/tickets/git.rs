@@ -1,9 +1,16 @@
 //! Git operations behind the ticket board: branch/commit inspection, file
 //! diffs, and local merges. Everything shells out to `git -C <dir> …`, never
 //! panics, and returns failures to the caller.
+//!
+//! A merge or catch-up that meets another git process's lock file waits for it
+//! (see [`retry_locked`]) and reports it as `Locked`. Lock files are never
+//! removed here.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 
@@ -18,7 +25,13 @@ use crate::acp_runtime::worktree::git;
 const MAX_BLOB: usize = 1_000_000;
 
 fn raw(dir: &Path, args: &[&str]) -> Result<Output> {
-    Ok(Command::new("git").arg("-C").arg(dir).args(args).output()?)
+    Ok(Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        // `status` must not take `index.lock` just to refresh the index.
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()?)
 }
 
 fn stderr_of(o: &Output) -> String {
@@ -316,7 +329,18 @@ pub fn log_range(repo: &Path, from: &str, to: &str, limit: usize) -> Result<Vec<
 /// `(files, insertions, deletions)` of tracked changes (staged + unstaged)
 /// in `dir` versus `HEAD`.
 pub fn uncommitted_stat(dir: &Path) -> Result<(u32, u32, u32)> {
-    let s = git(dir, &["diff", "--numstat", "-M", "HEAD", "--"])?;
+    // Reading must not rewrite the index. Only here: with the setting off,
+    // `--name-only` also lists files whose content is unchanged.
+    let args = [
+        "-c",
+        "diff.autoRefreshIndex=false",
+        "diff",
+        "--numstat",
+        "-M",
+        "HEAD",
+        "--",
+    ];
+    let s = git(dir, &args)?;
     let (mut files, mut add, mut del) = (0, 0, 0);
     for line in s.lines() {
         let mut f = line.split('\t');
@@ -342,6 +366,134 @@ pub fn checked_out_at(repo: &Path, branch: &str) -> Option<PathBuf> {
     None
 }
 
+/// Pauses between tries while a lock is held: about 30 seconds in all.
+#[cfg(not(test))]
+const LOCK_PAUSES_MS: &[u64] = &[100, 200, 400, 800, 1600, 3200, 6400, 8000, 8000];
+#[cfg(test)]
+const LOCK_PAUSES_MS: &[u64] = &[100, 200, 400, 800, 1600];
+
+/// Run `attempt`, and again after growing pauses while it reports a lock.
+fn retry_locked<T>(mut attempt: impl FnMut() -> T, locked: impl Fn(&T) -> bool) -> T {
+    let mut pauses = LOCK_PAUSES_MS.iter();
+    loop {
+        let done = attempt();
+        match pauses.next() {
+            Some(ms) if locked(&done) => std::thread::sleep(Duration::from_millis(*ms)),
+            _ => return done,
+        }
+    }
+}
+
+/// Where git keeps `name` for the checkout at `dir`.
+pub fn git_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    let p = git(dir, &["rev-parse", "--git-path", name]).ok()?;
+    Some(dir.join(p))
+}
+
+/// The lock on `refs/heads/<branch>`, when another git process holds it.
+fn held_ref_lock(dir: &Path, branch: &str) -> Option<PathBuf> {
+    git_path(dir, &format!("refs/heads/{branch}.lock")).filter(|p| p.exists())
+}
+
+/// The first lock a merge in `dir`'s checkout of `branch` needs that another
+/// git process holds. Looked for before starting, so that a merge does not
+/// stop halfway.
+fn held_lock(dir: &Path, branch: &str) -> Option<PathBuf> {
+    ["index.lock", "HEAD.lock", "ORIG_HEAD.lock"]
+        .iter()
+        .filter_map(|name| git_path(dir, name))
+        .find(|p| p.exists())
+        .or_else(|| held_ref_lock(dir, branch))
+}
+
+/// The lock file a failed git command named, if that is why it failed.
+fn lock_in(message: &str) -> Option<PathBuf> {
+    let (_, rest) = message.split_once("Unable to create '")?;
+    let (path, _) = rest.split_once("': File exists")?;
+    path.ends_with(".lock").then(|| PathBuf::from(path))
+}
+
+/// A merge of `tip` onto `head` that a lock stopped partway.
+#[derive(Debug, Clone)]
+struct HalfMerge {
+    head: String,
+    tip: String,
+}
+
+/// Half merges by checkout, until they are undone.
+fn half_merges() -> std::sync::MutexGuard<'static, HashMap<PathBuf, HalfMerge>> {
+    static HALF: OnceLock<Mutex<HashMap<PathBuf, HalfMerge>>> = OnceLock::new();
+    HALF.get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// A lock stopped the merge of `tip` in `dir`: undo what it did, now or (while
+/// the lock still prevents it) before the next try. Returns `lock`.
+fn interrupted(dir: &Path, head: &str, tip: &str, lock: PathBuf) -> PathBuf {
+    let half = HalfMerge {
+        head: head.to_string(),
+        tip: tip.to_string(),
+    };
+    half_merges().insert(dir.to_path_buf(), half);
+    let _ = settle(dir);
+    lock
+}
+
+/// Undo a half merge left in `dir`; `Err` with the lock still in the way.
+fn settle(dir: &Path) -> Result<(), PathBuf> {
+    let Some(half) = half_merges().get(dir).cloned() else {
+        return Ok(());
+    };
+    undo(dir, &half)?;
+    half_merges().remove(dir);
+    Ok(())
+}
+
+/// Put back the files the half merge changed. Only those: other uncommitted
+/// work, and a file edited since, stay as they are.
+fn undo(dir: &Path, half: &HalfMerge) -> Result<(), PathBuf> {
+    // HEAD moved on since: nothing of ours is left to take back.
+    if !rev(dir, "HEAD").is_ok_and(|h| h == half.head) {
+        return Ok(());
+    }
+    let blocked = || git_path(dir, "index.lock").unwrap_or_else(|| dir.join(".git/index.lock"));
+    if rev(dir, "MERGE_HEAD").is_ok_and(|h| h == half.tip) {
+        // Forgets the merge without touching index or files.
+        let _ = raw(dir, &["merge", "--quit"]);
+    }
+    if let Some(msg) = git_path(dir, "SQUASH_MSG") {
+        let _ = std::fs::remove_file(msg);
+    }
+    let from = merge_base(dir, &half.head, &half.tip).unwrap_or_else(|| half.head.clone());
+    let names = |args: &[&str]| diff_names(dir, args).map_err(|_| blocked());
+    let merged = names(&[&from, &half.tip])?;
+    let staged = names(&["--cached", &half.head])?;
+    let edited = names(&[])?;
+    let restore: Vec<&String> = staged
+        .iter()
+        .filter(|p| merged.contains(p) && !edited.contains(p))
+        .collect();
+    if restore.is_empty() {
+        return Ok(());
+    }
+    let source = format!("--source={}", half.head);
+    let mut args = vec![
+        "--literal-pathspecs",
+        "restore",
+        &source,
+        "--staged",
+        "--worktree",
+        "--",
+    ];
+    args.extend(restore.iter().map(|p| p.as_str()));
+    match raw(dir, &args) {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(lock_in(&stderr_of(&o)).unwrap_or_else(blocked)),
+        Err(_) => Err(blocked()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeError {
     /// Base is checked out here with uncommitted changes to these files, which
@@ -350,6 +502,8 @@ pub enum MergeError {
     Conflict(Vec<String>),
     /// The checkout changed while merging into it: nothing was lost, try again.
     Changed,
+    /// Another git process holds this lock file.
+    Locked(PathBuf),
     Other(String),
 }
 
@@ -364,6 +518,7 @@ impl fmt::Display for MergeError {
             ),
             MergeError::Conflict(paths) => write!(f, "merge conflict in {}", paths.join(", ")),
             MergeError::Changed => write!(f, "the checkout changed while merging"),
+            MergeError::Locked(lock) => write!(f, "git is locked: {} exists", lock.display()),
             MergeError::Other(m) => write!(f, "{m}"),
         }
     }
@@ -377,7 +532,7 @@ pub fn clash_paths(clashes: &[Clash]) -> Vec<String> {
 
 /// Merge `branch` into `base` and return the new `base` sha. Never leaves a
 /// half-finished merge behind and never loses or commits uncommitted changes
-/// in the checkout where `base` is checked out.
+/// in the checkout where `base` is checked out. Waits out a briefly held lock.
 pub fn merge(
     repo: &Path,
     base: &str,
@@ -413,7 +568,22 @@ pub fn merge_resolved(
     merge_as(repo, base, tip, style, message, Some(resolved))
 }
 
+/// Waits out a briefly held lock around [`merge_once`].
 fn merge_as(
+    repo: &Path,
+    base: &str,
+    tip: &str,
+    style: MergeStyle,
+    message: &str,
+    combine: Option<&[Combined]>,
+) -> Result<(String, Option<LandId>), MergeError> {
+    retry_locked(
+        || merge_once(repo, base, tip, style, message, combine),
+        |r| matches!(r, Err(MergeError::Locked(_))),
+    )
+}
+
+fn merge_once(
     repo: &Path,
     base: &str,
     tip: &str,
@@ -428,7 +598,18 @@ fn merge_as(
     if contains(repo, &base_ref, &tip) {
         return Ok((old, None)); // already merged
     }
-    match checked_out_at(repo, base) {
+    let checkout = checked_out_at(repo, base);
+    let lock = match &checkout {
+        Some(p) => {
+            settle(p).map_err(MergeError::Locked)?;
+            held_lock(p, base)
+        }
+        None => held_ref_lock(repo, base),
+    };
+    if let Some(lock) = lock {
+        return Err(MergeError::Locked(lock));
+    }
+    match checkout {
         // Untracked files count too: a real merge would stop on one it would
         // overwrite and then roll back; the fast-forward path names them.
         Some(p) if is_dirty(&p) => {
@@ -505,6 +686,8 @@ pub enum CatchUp {
     /// The board left the worktree alone (uncommitted changes, another branch
     /// checked out); the reason is for the agent.
     Refused(String),
+    /// Another git process holds this lock file.
+    Locked(PathBuf),
 }
 
 /// Merge `base_tip` (the tip of `base`) into `branch`, checked out in the
@@ -512,11 +695,24 @@ pub enum CatchUp {
 /// on `branch`, so it can never lose uncommitted work; a failed merge is
 /// rolled back to the commit it started from.
 pub fn catch_up(wt: &Path, branch: &str, base: &str, base_tip: &str) -> Result<CatchUp> {
+    retry_locked(
+        || catch_up_once(wt, branch, base, base_tip),
+        |r| matches!(r, Ok(CatchUp::Locked(_))),
+    )
+}
+
+fn catch_up_once(wt: &Path, branch: &str, base: &str, base_tip: &str) -> Result<CatchUp> {
     if current_branch(wt).as_deref() != Some(branch) {
         return Ok(CatchUp::Refused(format!(
             "{} does not have {branch} checked out",
             wt.display()
         )));
+    }
+    if let Err(lock) = settle(wt) {
+        return Ok(CatchUp::Locked(lock));
+    }
+    if let Some(lock) = held_lock(wt, branch) {
+        return Ok(CatchUp::Locked(lock));
     }
     if is_dirty(wt) {
         return Ok(CatchUp::Refused(format!(
@@ -531,6 +727,11 @@ pub fn catch_up(wt: &Path, branch: &str, base: &str, base_tip: &str) -> Result<C
     }
     let unmerged = git(wt, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
     let paths: Vec<String> = unmerged.lines().map(str::to_string).collect();
+    if paths.is_empty() {
+        if let Some(lock) = lock_in(&stderr_of(&o)).or_else(|| held_lock(wt, branch)) {
+            return Ok(CatchUp::Locked(interrupted(wt, &before, base_tip, lock)));
+        }
+    }
     // Clean when we began, so going back to `before` loses nothing.
     let _ = raw(wt, &["merge", "--abort"]);
     if rev(wt, "HEAD").is_ok_and(|h| h == before) {
@@ -555,6 +756,8 @@ pub enum WorktreeMerge {
     /// The worktree is not on the epic branch (what it is on: a branch name
     /// or "a detached HEAD"); nothing was touched.
     WrongBranch(String),
+    /// Another git process holds this lock file.
+    Locked(PathBuf),
 }
 
 /// `None` when `wt` has `branch` checked out, else what it is on instead.
@@ -597,13 +800,33 @@ pub fn merge_into_worktree(
     branch: &str,
     message: &str,
 ) -> Result<WorktreeMerge> {
+    retry_locked(
+        || merge_into_worktree_once(wt, epic_branch, branch, message),
+        |r| matches!(r, Ok(WorktreeMerge::Locked(_))),
+    )
+}
+
+fn merge_into_worktree_once(
+    wt: &Path,
+    epic_branch: &str,
+    branch: &str,
+    message: &str,
+) -> Result<WorktreeMerge> {
     if let Some(on) = off_branch(wt, epic_branch)? {
         return Ok(WorktreeMerge::WrongBranch(on));
+    }
+    if let Err(lock) = settle(wt) {
+        return Ok(WorktreeMerge::Locked(lock));
+    }
+    if let Some(lock) = held_lock(wt, epic_branch) {
+        return Ok(WorktreeMerge::Locked(lock));
     }
     let dirty = tracked_changes(wt)?;
     if !dirty.is_empty() {
         return Ok(WorktreeMerge::Dirty(dirty));
     }
+    let before = rev(wt, "HEAD")?;
+    let tip = rev(wt, branch)?;
     let o = raw(wt, &["merge", "--no-ff", "-m", message, branch])?;
     if o.status.success() {
         return Ok(WorktreeMerge::Merged(rev(wt, "HEAD")?));
@@ -611,6 +834,10 @@ pub fn merge_into_worktree(
     let unmerged = git(wt, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
     let paths: Vec<String> = unmerged.lines().map(str::to_string).collect();
     if paths.is_empty() {
+        if let Some(lock) = lock_in(&stderr_of(&o)).or_else(|| held_lock(wt, epic_branch)) {
+            let lock = interrupted(wt, &before, &tip, lock);
+            return Ok(WorktreeMerge::Locked(lock));
+        }
         let _ = raw(wt, &["merge", "--abort"]);
         return Err(anyhow!("git merge {branch} failed: {}", stderr_of(&o)));
     }
@@ -703,7 +930,10 @@ fn merge_ref_only(
         repo,
         &["update-ref", &format!("refs/heads/{base}"), &new, old],
     )
-    .map_err(|e| MergeError::Other(e.to_string()))?;
+    .map_err(|e| match lock_in(&e.to_string()) {
+        Some(lock) => MergeError::Locked(lock),
+        None => MergeError::Other(e.to_string()),
+    })?;
     Ok(new)
 }
 
@@ -782,6 +1012,9 @@ fn merge_around_local_changes(
         if !rev(p, "HEAD").is_ok_and(|h| h == old) {
             return Err(moved());
         }
+        if let Some(lock) = lock_in(&stderr_of(&o)).or_else(|| held_lock(p, base)) {
+            return Err(MergeError::Locked(interrupted(p, old, &new, lock)));
+        }
         return Err(MergeError::Other(format!(
             "git merge failed: {}",
             stderr_of(&o)
@@ -802,6 +1035,8 @@ fn merge_in_checkout(
     message: &str,
 ) -> Result<String, MergeError> {
     let before = rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string()))?;
+    let branch = current_branch(p).unwrap_or_default();
+    let locked = |said: &str| lock_in(said).or_else(|| held_lock(p, &branch));
     let attempt = || -> Result<(), MergeError> {
         let mut args: Vec<&str> = vec!["merge"];
         match style {
@@ -817,18 +1052,27 @@ fn merge_in_checkout(
             if !paths.is_empty() {
                 return Err(MergeError::Conflict(paths));
             }
+            if let Some(lock) = locked(&stderr_of(&o)) {
+                return Err(MergeError::Locked(lock));
+            }
             return Err(MergeError::Other(format!(
                 "git merge failed: {}",
                 stderr_of(&o)
             )));
         }
         if style == MergeStyle::Squash {
-            git(p, &["commit", "-m", message]).map_err(|e| MergeError::Other(e.to_string()))?;
+            git(p, &["commit", "-m", message]).map_err(|e| match locked(&e.to_string()) {
+                Some(lock) => MergeError::Locked(lock),
+                None => MergeError::Other(e.to_string()),
+            })?;
         }
         Ok(())
     };
     match attempt() {
         Ok(()) => rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string())),
+        Err(MergeError::Locked(lock)) => {
+            Err(MergeError::Locked(interrupted(p, &before, tip, lock)))
+        }
         Err(e) => {
             // Back to where this merge started: no MERGE_HEAD, no staged squash.
             // `reset --merge` keeps a file saved since the merge began.
@@ -1313,6 +1557,110 @@ mod tests {
         if detach_main {
             run(d, &["checkout", "-q", "-b", "other"]);
         }
+    }
+
+    /// The status and index of a checkout, to show nothing was left behind.
+    fn untouched(d: &Path, head: &str, ctx: &str) {
+        assert_eq!(rev(d, "HEAD").unwrap(), head, "{ctx}");
+        assert_eq!(out(d, &["status", "--porcelain"]), "", "{ctx}");
+        assert!(no_merge_head(d), "{ctx}");
+    }
+
+    #[test]
+    fn a_lock_stops_the_merge_before_it_starts() {
+        for lock in ["index.lock", "HEAD.lock", "refs/heads/main.lock"] {
+            for style in STYLES {
+                let Some(d) = init() else { return };
+                let d = d.path();
+                topic_touching(d, "b.txt", style);
+                let head = rev(d, "HEAD").unwrap();
+                let file = d.join(".git").join(lock);
+                std::fs::write(&file, "").unwrap();
+                let ctx = format!("{lock} {style:?}");
+                match merge_once(d, "main", "topic", style, "m", None) {
+                    Err(MergeError::Locked(p)) => assert!(p.ends_with(lock), "{ctx}: {p:?}"),
+                    other => panic!("{ctx}: {other:?}"),
+                }
+                assert!(file.exists(), "{ctx}");
+                untouched(d, &head, &ctx);
+            }
+        }
+    }
+
+    /// The lock appears after the merge has started.
+    #[test]
+    fn a_lock_met_midway_leaves_nothing_half_merged() {
+        for lock in ["index.lock", "HEAD.lock", "refs/heads/main.lock"] {
+            for style in STYLES {
+                for dirty in [false, true] {
+                    let Some(d) = init() else { return };
+                    let d = d.path();
+                    commit_file(d, "keep.txt", "k\n", "keep");
+                    topic_touching(d, "b.txt", style);
+                    if dirty {
+                        write(d, "keep.txt", "mine\n");
+                        run(d, &["add", "keep.txt"]);
+                        write(d, "a.txt", "mine too\n");
+                    }
+                    let head = rev(d, "HEAD").unwrap();
+                    let tip = rev(d, "topic").unwrap();
+                    let status = out(d, &["status", "--porcelain"]);
+                    let file = d.join(".git").join(lock);
+                    std::fs::write(&file, "").unwrap();
+                    let ctx = format!("{lock} {style:?} dirty={dirty}");
+                    let r = if dirty {
+                        merge_around_local_changes(d, "main", &head, &tip, style, "m", None)
+                    } else {
+                        merge_in_checkout(d, &tip, style, "m").map(|sha| (sha, None))
+                    };
+                    assert!(matches!(r, Err(MergeError::Locked(_))), "{ctx}: {r:?}");
+                    assert!(file.exists(), "{ctx}");
+                    std::fs::remove_file(&file).unwrap();
+                    // The next try undoes whatever the lock kept it from undoing.
+                    assert!(settle(d).is_ok(), "{ctx}");
+                    assert_eq!(rev(d, "HEAD").unwrap(), head, "{ctx}");
+                    assert_eq!(out(d, &["status", "--porcelain"]), status, "{ctx}");
+                    assert!(no_merge_head(d), "{ctx}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uncommitted_stat_leaves_the_index_alone() {
+        let Some(d) = init() else { return };
+        let d = d.path();
+        // Same content, new mtime: what makes `git diff` rewrite the index.
+        let earlier = std::time::SystemTime::now() - Duration::from_secs(100);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(d.join("a.txt"))
+            .unwrap();
+        file.set_modified(earlier).unwrap();
+        let index = d.join(".git/index");
+        let stamp = || std::fs::metadata(&index).unwrap().modified().unwrap();
+        let before = stamp();
+        assert_eq!(uncommitted_stat(d).unwrap(), (0, 0, 0));
+        assert_eq!(stamp(), before);
+    }
+
+    #[test]
+    fn catch_up_and_worktree_merges_report_a_lock() {
+        let Some(d) = init() else { return };
+        let d = d.path();
+        with_topic(d, false);
+        commit_file(d, "c.txt", "c\n", "moved");
+        run(d, &["checkout", "-q", "topic"]);
+        let head = rev(d, "HEAD").unwrap();
+        let file = d.join(".git/index.lock");
+        std::fs::write(&file, "").unwrap();
+        let main = rev(d, "main").unwrap();
+        let r = catch_up_once(d, "topic", "main", &main).unwrap();
+        assert!(matches!(r, CatchUp::Locked(_)), "{r:?}");
+        let r = merge_into_worktree_once(d, "topic", "main", "m").unwrap();
+        assert!(matches!(r, WorktreeMerge::Locked(_)), "{r:?}");
+        assert!(file.exists());
+        untouched(d, &head, "locked");
     }
 
     #[test]

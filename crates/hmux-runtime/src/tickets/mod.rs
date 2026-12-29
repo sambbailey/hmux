@@ -274,10 +274,14 @@ impl Ticket {
     /// The name the owner and agents see: `T-18.1` for a sub-task, `T-<id>`
     /// otherwise. Branch names keep the real id.
     pub fn label(&self) -> String {
-        match (self.parent_id, self.sub_no) {
-            (Some(p), Some(n)) => format!("T-{p}.{n}"),
-            _ => format!("T-{}", self.id),
-        }
+        label_of(self.id, self.parent_id, self.sub_no)
+    }
+}
+
+fn label_of(id: u32, parent: Option<u32>, sub_no: Option<u32>) -> String {
+    match (parent, sub_no) {
+        (Some(p), Some(n)) => format!("T-{p}.{n}"),
+        _ => format!("T-{id}"),
     }
 }
 

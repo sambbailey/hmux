@@ -428,6 +428,9 @@ impl TicketEngine {
                     WorktreeMerge::WrongBranch(on) => {
                         return Err(anyhow!("the ticket's worktree is on {on}"))
                     }
+                    WorktreeMerge::Locked(lock) => {
+                        return Err(anyhow!("git is locked: {} exists", lock.display()))
+                    }
                 }
             }
             ConflictWith::LocalEdits => {

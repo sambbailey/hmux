@@ -101,7 +101,7 @@ pub fn receive(repo: &Path, base: &str, sha: &str) -> Result<Received, String> {
         Err(MergeError::Clash(_, c)) => Ok(Received::Dirty {
             paths: git::clash_paths(&c),
         }),
-        Err(e @ MergeError::Changed) => Err(e.to_string()),
+        Err(e @ (MergeError::Changed | MergeError::Locked(_))) => Err(e.to_string()),
         Err(MergeError::Other(m)) => Err(m),
     }
 }

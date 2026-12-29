@@ -150,7 +150,8 @@ pub enum Input {
         error: String,
         conflict: bool,
     },
-    /// The base checkout's uncommitted changes block the merge; it retries.
+    /// The base checkout's uncommitted changes, or a git lock file, block the
+    /// merge; it retries.
     MergeWaiting {
         error: String,
         /// Tell the owner: set on the first wait of a stop only.
@@ -984,7 +985,7 @@ fn apply(
             Ok("merged")
         }
         Input::MergeWaiting { error, alert } => {
-            if in_review && t.parent_id.is_none() && t.sub_status.as_deref() == Some(SUB_MERGING) {
+            if in_review && t.sub_status.as_deref() == Some(SUB_MERGING) {
                 s.sub_status = Some(SUB_MERGE_WAIT.into());
                 s.event("merge_waiting", json!({"error": error}));
                 if *alert {
@@ -2406,7 +2407,7 @@ mod tests {
         assert!(s.effects.contains(&Effect::NotifyMergeWaiting {
             error: "dirty".into()
         }));
-        // A sub-task's merge never waits.
+        // A sub-task's merge waits too, for a locked epic worktree.
         let mut child = t.clone();
         child.parent_id = Some(9);
         let s = step(
@@ -2419,7 +2420,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGE_WAIT));
     }
 
     #[test]

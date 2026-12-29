@@ -7,14 +7,14 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
-use super::board_tools::TicketRef;
+use super::board_tools::{Order, TicketRef};
 use super::commands::{open_ask, ticket_file_path, AskOption};
 use super::config::{self, AgentTicketMode};
 use super::engine::{lock, snapshot, AskSlot, TicketEngine};
 use super::git;
 use super::machine::{
-    self, block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_CONFLICT, SUB_MERGING, SUB_READY,
-    SUB_REVIEWING, SUB_RUNNING_CHECKS,
+    self, block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_CONFLICT, SUB_MERGE_WAIT,
+    SUB_MERGING, SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
 use super::plan::{ground_steps, StepInput};
 use super::stops::{EndedBy, StopKind};
@@ -418,8 +418,9 @@ impl TicketEngine {
                 .with_db(|db| db.ticket(project, n))
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("no ticket T-{n}"))?;
-            let merging =
-                t.state == TicketState::Review && t.sub_status.as_deref() == Some(SUB_MERGING);
+            // A merge waiting on a git lock has not ended either.
+            let merging = t.state == TicketState::Review
+                && matches!(t.sub_status.as_deref(), Some(SUB_MERGING | SUB_MERGE_WAIT));
             if !merging {
                 break t;
             }
@@ -1552,16 +1553,35 @@ impl TicketTools for TicketEngine {
                     }
                 }
             }
-            "plan_add_subtask" => plan_add_subtask(
-                self,
-                &project,
-                id,
-                s("title").unwrap_or_default(),
-                s("description").unwrap_or_default(),
-                s("acceptance").unwrap_or_default(),
-            )
-            .map(|(sub, ev)| format!("Added sub-task T-{sub} under T-{id}.{}", undo(ev)))
-            .map_err(|e| e.to_string()),
+            "plan_add_subtask" => {
+                let (sub, ev) = plan_add_subtask(
+                    self,
+                    &project,
+                    id,
+                    s("title").unwrap_or_default(),
+                    s("description").unwrap_or_default(),
+                    s("acceptance").unwrap_or_default(),
+                    &Order::from_args(args)?,
+                )
+                .map_err(|e| e.to_string())?;
+                let t = self
+                    .with_db(|db| db.ticket(&project, sub))
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("T-{sub} no longer exists."))?;
+                let waits = self
+                    .waits_note(&project, &t)
+                    .map(|n| {
+                        format!(
+                            " {}",
+                            n.replace(" starts after", " (this one) starts after")
+                        )
+                    })
+                    .unwrap_or_default();
+                Ok(format!(
+                    "Added sub-task T-{sub} under T-{id}.{waits}{}",
+                    undo(ev)
+                ))
+            }
             "plan_save_design" => {
                 let Some(markdown) = s("markdown") else {
                     return Err("plan_save_design needs markdown".into());

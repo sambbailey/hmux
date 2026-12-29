@@ -258,7 +258,10 @@ export class SideTabComponent {
   });
 
   protected readonly ticketName = computed(() => {
-    const m = this.ticket() === null ? null : /^(T-\d+) ?(.*)$/s.exec(this.name());
+    const [of, name] = [this.lead()?.ticketOf, this.name()];
+    // Renamed, it still says which ticket it is on.
+    if (of) return { id: of, title: name.startsWith(`${of} `) ? name.slice(of.length + 1) : name };
+    const m = this.ticket() === null ? null : /^(T-\d+) ?(.*)$/s.exec(name);
     return m && { id: m[1], title: m[2] };
   });
 

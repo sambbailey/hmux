@@ -1151,6 +1151,34 @@ fn epic_status_lists_labels() {
 }
 
 #[test]
+fn epic_merge_waits_out_a_locked_epic_worktree() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    sub_ready(&e, 2, "sub.txt", "sub\n");
+    let held = git::git_path(&wt(&e, 1), "index.lock").unwrap();
+    std::fs::write(&held, "").unwrap();
+    let has = |kind: &str| {
+        let events = e.eng.detail(P, 2).unwrap().events;
+        events.iter().any(|v| v.kind == kind)
+    };
+    let out = std::thread::scope(|scope| {
+        let call = scope.spawn(|| ecall(&e, "epic_merge", json!({"subtask": 2})));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !has("merge_waiting") {
+            assert!(Instant::now() < end, "no merge_waiting event");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(held.exists(), "hmux never removes a lock");
+        std::fs::remove_file(&held).unwrap();
+        call.join().unwrap()
+    });
+    assert_eq!(out.unwrap(), "Merged T-1.1.");
+    assert_eq!(ticket(&e, 2).state, TicketState::Done);
+    assert!(!has("merge_error"));
+}
+
+#[test]
 fn epic_merge_merges_ready_subtask() {
     let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
         return;

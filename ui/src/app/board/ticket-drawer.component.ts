@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRe
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto, AskOptionDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
-import { ticketDot, ticketLabel } from './ticket-card.component';
+import { labelFor, ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
@@ -243,9 +243,9 @@ export function stateLabel(state: string): string {
           <hmx-plan-steps mode="building" [steps]="livePlan()" [subtasks]="subtasks()" [change]="changeOpen() ? ticket().planChange : null" (approveChange)="approveChange()" (reply)="focusAnswer()" />
         </section>
       }
-      @if (waitingFor(); as n) {
+      @if (waitingFor(); as w) {
         <section class="waiting">
-          <span>Starts after <button type="button" class="link mono" (click)="openTicket.emit(n)">T-{{ n }}</button></span>
+          <span>Starts after <button type="button" class="link mono" (click)="openTicket.emit(w.id)">{{ w.label }}</button></span>
           <button type="button" class="btn" [disabled]="busy()" (click)="start()">Start now</button>
         </section>
       }
@@ -463,7 +463,9 @@ export class TicketDrawerComponent {
   private readonly released = signal(false);
   protected readonly waitingFor = computed(() => {
     const t = this.ticket();
-    return t.waiting && !this.released() && t.startsAfter != null ? t.startsAfter : null;
+    const id = t.startsAfter;
+    if (!t.waiting || this.released() || id == null) return null;
+    return { id, label: labelFor(id, this.board.board()?.tickets.find((x) => x.id === id)) };
   });
   /** Rail's Time: how long it has run (from the run's start), or how long it took once Done. */
   protected readonly runTime = computed(() => {

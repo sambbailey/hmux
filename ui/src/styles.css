@@ -1191,13 +1191,13 @@ nav.agent-side .grp.tray, :is(nav.agent-side, hmx-overview) .cluster { flex-dire
 nav.agent-side .tray-toggle { position: absolute; right: 30px; margin-top: 5px; }
 nav.agent-side .grp.tray { position: relative; }
 nav.agent-side .chip { max-width: none; margin-left: 26px; }
-/* Agents first, then every terminal in its own group; the whole list scrolls as one. */
+/* Chats first, then tickets and terminals, each in its own group; the whole list scrolls as one. */
 nav.agent-side .side-head {
   flex: none; display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 2px 0 12px;
   color: var(--text-3); font-size: calc(12px * var(--text-scale, 1));
 }
 nav.agent-side .side-head hmx-new-agent-menu .new { width: 26px; height: 26px; margin: 0; }
-nav.agent-side .side-terms { flex: none; display: flex; flex-direction: column; gap: 2px; }
+nav.agent-side .side-more { flex: none; display: flex; flex-direction: column; gap: 2px; }
 nav.agent-side .side-line { flex: none; height: 1px; margin: 6px 4px; background: var(--divider); }
 nav.agent-side .new-term {
   flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 8px;
