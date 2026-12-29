@@ -167,6 +167,9 @@ Spends a little of each account's usage. From a Claude tab, in one workspace wit
 6. Quit and reopen hmux while the target works: Claude hears the reply once.
 7. The target's account is at 90% or more of a limit: refused, nothing reaches the target.
 8. Both chats at desktop width and in a narrow window: the lines stay on one line, long names cut.
+9. T-25, not run. Give a second Claude tab a long job (for example "run `sleep 20` six times, one call each, then say done"), then `@` it from another and ask a question. It takes the question at its next step, calls `reply_agent`, carries on and finishes its job; the asker gets only the reply, not "done".
+10. T-25, not run. Ask a busy Codex tab: the queue row reads "Sends when <name> finishes this turn", cut with an ellipsis in a narrow window, the question text still visible. Check dark and light.
+11. T-25, not run. Ask a busy Claude tab, then quit and reopen hmux before it replies: it replies once, and the asker hears it once.
 
 ## Fixed (re-verify on the next run)
 | ID | Fix |

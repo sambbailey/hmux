@@ -517,6 +517,7 @@ impl AcpRuntime {
             .into_iter()
             .map(|(name, value)| json!({"name": name, "value": value}))
             .collect();
+        self.with_info(agent_id, |i| i.replies = true);
         json!([{"name": "hmux", "command": hook, "args": ["mcp"], "env": env}])
     }
 
@@ -661,6 +662,14 @@ impl AcpRuntime {
     pub(super) fn finish_turn(&self, agent_id: &str, tab: &mut Tab, end: TurnEnd) {
         let origin = tab.turn_origin.take();
         let Some(lead) = tab.parent.clone() else {
+            // A turn that ran to its end is chased for its replies once nothing follows it.
+            match end {
+                TurnEnd::Cancelled => {
+                    self.drop_asked(agent_id, tab, "it was stopped before it finished")
+                }
+                TurnEnd::Failed => self.drop_asked(agent_id, tab, "its turn failed"),
+                TurnEnd::Done => {}
+            }
             if let Some(Origin::Agent(n)) = origin {
                 let msg = super::asks::final_message(tab.conv.blocks_from(tab.turn_from))
                     .unwrap_or_default();

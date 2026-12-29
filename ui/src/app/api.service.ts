@@ -227,6 +227,8 @@ export interface AcpQueued {
   files: string[];
   /** Already in Claude Code's queue: Claude takes it in at its next step; can't be edited or removed. */
   sent?: boolean;
+  /** Why another agent's message has not gone in yet. */
+  why?: string;
 }
 export interface AcpQueueEvent {
   agentId: string;

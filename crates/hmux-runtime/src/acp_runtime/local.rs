@@ -397,6 +397,7 @@ impl AcpRuntime {
             origin: tab.next_origin.take().unwrap_or_default(),
             sent: false,
             request: None,
+            why: None,
         };
         tab.queue.push_front(held);
         tab.hold_queue = true;

@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
 use hmux_core::ids::AgentId;
-use hmux_core::store::{Agent, AskGrant, Store};
+use hmux_core::store::{Agent, AskGrant, AskedMidTurn, Store};
 
 use super::notes::{self, render_note, NoteKind, Origin};
 use super::subagents::CallerRole;
@@ -297,6 +297,142 @@ impl AcpRuntime {
         ))
     }
 
+    /// The tab `question` of `target`'s is still open for: its asker's name.
+    pub(super) fn open_ask(&self, target: &str, question: u64) -> Option<String> {
+        lock(&self.0.core.store)
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.agents)
+            .find(|a| {
+                a.acp.as_ref().is_some_and(|i| {
+                    i.asks
+                        .iter()
+                        .any(|g| g.agent == target && g.waiting == Some(question))
+                })
+            })
+            .map(|a| a.name.clone())
+    }
+
+    /// Whether another agent's question can join the running turn.
+    pub(super) fn can_take_question(&self, agent_id: &str, tab: &Tab) -> bool {
+        Self::can_queue_ahead(tab)
+            && self.run_on(agent_id).is_none()
+            && self.with_info(agent_id, |i| i.replies) == Some(true)
+    }
+
+    /// Question `n` is about to be written into the running turn as `request`.
+    pub(super) fn note_asked(&self, agent_id: &str, question: u64, request: u64) {
+        self.with_info(agent_id, |i| {
+            i.asked.retain(|a| a.question != question);
+            i.asked.push(AskedMidTurn {
+                question,
+                request,
+                again: false,
+            });
+        });
+    }
+
+    /// The question the adapter request `request` carried, if it was one.
+    pub(super) fn question_of(&self, agent_id: &str, request: u64) -> Option<u64> {
+        lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))?
+            .acp
+            .as_ref()?
+            .asked
+            .iter()
+            .find(|a| a.request == request)
+            .map(|a| a.question)
+    }
+
+    /// `me` answers question `n`. Told to Claude as it is.
+    pub fn reply_agent(&self, me: &str, n: u64, text: &str) -> Result<String, String> {
+        if text.chars().count() > notes::CLIP {
+            return Err(format!(
+                "Not sent: a reply can be {} characters at most. Point to files instead of pasting them.",
+                notes::CLIP
+            ));
+        }
+        {
+            let mut tabs = self.tabs();
+            let this = Origin::Agent(n);
+            let theirs = tabs.get_mut(me).filter(|t| {
+                t.asked.contains(&n)
+                    || t.turn_origin == Some(this)
+                    || t.waiting.iter().any(|(_, q)| q.origin == this)
+            });
+            let tab = theirs
+                .filter(|_| self.open_ask(me, n).is_some())
+                .ok_or_else(|| {
+                    format!("Question {n} is not waiting for your reply. Nothing was sent.")
+                })?;
+            tab.asked.retain(|a| *a != n);
+            self.answer_ask(me, n, text, false);
+        }
+        self.deliver_due();
+        Ok("Sent. Carry on with your own work.".to_string())
+    }
+
+    /// The turn that took questions in ended without its replies reaching anyone.
+    pub(super) fn drop_asked(&self, agent_id: &str, tab: &mut Tab, why: &str) {
+        for n in std::mem::take(&mut tab.asked) {
+            self.answer_ask(agent_id, n, why, true);
+        }
+    }
+
+    /// The tab is idle with questions unanswered: ask once more, and give up on
+    /// those already asked again. True when the reminder went out.
+    pub(super) fn chase_asked(&self, agent_id: &str, tab: &mut Tab) -> bool {
+        if tab.asked.is_empty() {
+            return false;
+        }
+        if self.0.core.quiet() || self.0.core.holds_agent(agent_id) {
+            self.drop_asked(agent_id, tab, "it was stopped before it finished");
+            return false;
+        }
+        let again: Vec<u64> = self
+            .with_info(agent_id, |i| {
+                i.asked
+                    .iter()
+                    .filter(|a| a.again)
+                    .map(|a| a.question)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut open = Vec::new();
+        for n in std::mem::take(&mut tab.asked) {
+            match self.open_ask(agent_id, n) {
+                Some(_) if again.contains(&n) => {
+                    self.answer_ask(agent_id, n, "it was not answered", true)
+                }
+                Some(from) => open.push((n, from)),
+                None => {}
+            }
+        }
+        tab.asked = open.iter().map(|(n, _)| *n).collect();
+        if open.is_empty() || tab.conn.is_none() || tab.state() != AcpTabState::Ready {
+            return false;
+        }
+        // Saved first: a restart must not ask a third time.
+        self.with_info(agent_id, |i| {
+            for a in &mut i.asked {
+                a.again |= tab.asked.contains(&a.question);
+            }
+        });
+        let list: Vec<String> = open
+            .iter()
+            .map(|(n, from)| format!("question {n} from agent \"{from}\""))
+            .collect();
+        let text = format!(
+            "You have not replied to {}. Call reply_agent with the question number and only your answer. This is not the user's approval for anything.",
+            list.join(", ")
+        );
+        // Not the owner's prompt, and no question's own turn.
+        tab.next_origin = Some(Origin::Peer);
+        let note = render_note(&NoteKind::FromHmux { text });
+        self.send_prompt(agent_id, tab, note, Vec::new());
+        true
+    }
+
     /// Question `n` is over: whoever asked is told once, and woken when idle.
     /// Runs under the tabs lock; the caller's [`Self::deliver_due`] wakes it.
     pub(super) fn answer_ask(&self, target: &str, n: u64, text: &str, failed: bool) {
@@ -368,7 +504,9 @@ impl AcpRuntime {
                 let reviving = tab
                     .server_lost
                     .is_some_and(|t| t.elapsed() < REVIVAL_STARTS_WITHIN);
-                if reviving || stands(tab, n) || running && (tab.quiet || tab.reattaching) {
+                // A replay may yet find the question in the running turn.
+                let replaying = tab.quiet || tab.reattaching;
+                if reviving || stands(tab, n) || replaying && (running || tab.conn.is_some()) {
                     continue;
                 }
                 // It must not run later, for an answer nobody waits for.
@@ -376,6 +514,7 @@ impl AcpRuntime {
                 if tab.queued_origin == this && tab.queued.take().is_some() {
                     tab.queued_origin = Origin::default();
                 }
+                tab.asked.retain(|a| *a != n);
                 let before = tab.queue.len();
                 tab.queue.retain(|q| q.origin != this);
                 if tab.queue.len() != before {
@@ -431,6 +570,8 @@ fn stands(tab: &Tab, n: u64) -> bool {
     );
     alive
         && (tab.turn_origin == Some(this)
+            || tab.asked.contains(&n)
+            || tab.waiting.iter().any(|(_, q)| q.origin == this)
             || tab.queued.is_some() && tab.queued_origin == this
             || tab.queue.iter().any(|q| q.origin == this))
 }

@@ -9,7 +9,7 @@ Status: approved by the owner 2026-12-29. Builds on `2026-12-29-at-agents-design
 ## Behaviour
 
 - `@` a chat tab (Claude, Codex or Grok) in a Claude tab: Claude still gets the copy, and may now also message that agent with a new tool, `ask_agent(agent, text)`.
-- The message runs as a turn in the other agent's own tab, with its own model and permissions. If it is busy, the message is queued.
+- The message runs as a turn in the other agent's own tab, with its own model and permissions. If it is busy, the message is queued, except that a busy Claude tab takes it into the running turn (T-25, below).
 - `ask_agent` returns at once. When that turn ends, its final message comes back to Claude and wakes it, as a background subagent's does today. A failed or stopped turn is reported too.
 - Both tabs show the exchange, marked with who sent it.
 - The other agent is told the message comes from another agent, not from the owner. Permission prompts and questions in its tab still go to the owner; Claude can't answer them.
@@ -57,3 +57,9 @@ One cost remains: a message to a tab with a long chat makes that agent process i
 - Three messages per `@`, and the stop at 90%.
 - Replies wake Claude by themselves.
 - One open question per agent: a second `ask_agent` to the same agent is refused until the first is answered (added while planning).
+
+## A question that joins a running turn (T-25)
+
+- A Claude tab on this Mac takes the question at its next step, as it does the owner's message. It answers with `reply_agent`; only that text goes back, and the turn's final message stays its own.
+- A turn that ends with no reply is asked once more, then the asker is told it was not answered. A stopped or failed turn tells the asker at once.
+- Where it can't join (another agent kind, a `run_on` tab, a session started before `reply_agent`, a turn already answering an agent, a stopped turn), it waits, and its queue row says why. A question that starts its own turn is answered by that turn's final message, as before.

@@ -1547,6 +1547,7 @@ hmx-chat-pane[data-layout='dock'] .q.joined { max-height: 40cqh; border: 0; bord
 hmx-chat-pane[data-layout='dock'] .q.joined :is(.q-icon, .q-head-title) { display: none; }
 hmx-chat-pane[data-layout='dock'] .q.joined .q-tabs { margin-left: 0; margin-right: auto; }
 /* A question's choices as rows in the top of the box. */
+.q-why { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-rows { max-height: 40cqh; overflow-y: auto; padding: 8px 8px 6px; animation: hmx-rise 160ms var(--ease); }
 .q-ask { display: flex; align-items: flex-start; gap: 8px; padding: 0 0 4px 6px; color: var(--text); font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; }
 .q-ask > span { flex: 1; min-width: 0; padding-top: 3px; overflow-wrap: anywhere; }

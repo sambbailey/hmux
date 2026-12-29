@@ -344,6 +344,17 @@ fn ask_agent_tool() -> Value {
     })
 }
 
+fn reply_agent_tool() -> Value {
+    json!({
+        "name": "reply_agent",
+        "description": "Answer another agent's question that arrived while you were working. Only this text goes back to it; your own work and final message stay yours.",
+        "inputSchema": {"type": "object", "properties": {
+            "question": {"type": "integer", "description": "The question number given with it."},
+            "text": {"type": "string", "description": "Your answer, complete on its own."}
+        }, "required": ["question", "text"]}
+    })
+}
+
 /// The tools of a ticket's merger tab (feature `merger`).
 fn merge_tools() -> Vec<Value> {
     let report = json!({"type": "string", "description": "Four parts: what clashed, what each side wanted, what you chose, why."});
@@ -692,6 +703,7 @@ pub fn tools_for(role: &str, features: &str) -> Value {
             }, "required": ["agent"]}
         }),
         ask_agent_tool(),
+        reply_agent_tool(),
     ];
     if teams {
         tools.extend(team_tools());
@@ -1762,7 +1774,8 @@ mod tests {
                 "list_agents",
                 "stop_agent",
                 "close_agent",
-                "ask_agent"
+                "ask_agent",
+                "reply_agent"
             ]
         );
         for t in r[0]["result"]["tools"].as_array().unwrap() {
