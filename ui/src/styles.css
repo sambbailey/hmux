@@ -1646,3 +1646,15 @@ hmx-chat-pane[data-layout='dock'] .q.joined .q-tabs { margin-left: 0; margin-rig
 .hmx-mark[data-mark='done'] { background: var(--st-done); }
 @keyframes hmx-throb { 50% { opacity: 0.4; transform: scale(0.7); } }
 @media (prefers-reduced-motion: reduce) { .hmx-mark { animation: none !important; } }
+
+/* The title bar on Overview: whose agent is open. */
+.ov-branch { display: flex; align-items: center; gap: 6px; flex: 0 1000 auto; min-width: 0; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
+.ov-branch svg { flex: none; }
+.ov-branch span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ov-slash { flex: none; margin: 0 4px; color: var(--text-3); }
+.ov-id { flex: none; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
+.hmx-gbtn.ov-go { flex: none; color: var(--text); }
+.ov-jump svg { display: none; }
+@container chrome (max-width: 1000px) { .ov-branch { display: none; } }
+@container chrome (max-width: 760px) { .ov-go:not(.ov-jump) { display: none; } }
+@container chrome (max-width: 620px) { .ov-id, .ov-jump span { display: none; } .ov-jump svg { display: block; } }

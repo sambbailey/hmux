@@ -14,14 +14,6 @@
 .more-wrap { display: none; }
 /* Clear of the traffic lights (x 20 + ~52pt of buttons, plus a 24px gap). */
 :host(.mac) .chrome:not(.beside) { padding-left: 96px; }
-/* On Overview: whose agent is open. */
-.ov-branch { display: flex; align-items: center; gap: 6px; flex: 0 1000 auto; min-width: 0; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
-.ov-branch svg { flex: none; }
-.ov-branch span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.ov-slash { flex: none; margin: 0 4px; color: var(--text-3); }
-.ov-id { flex: none; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
-.ov-go { flex: none; color: var(--text); }
-.ov-jump svg { display: none; }
 button { font: inherit; color: inherit; cursor: default; }
 .divider { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--divider); }
 .spacer { flex: 1 1 0; min-width: 12px; align-self: stretch; }
@@ -211,7 +203,4 @@ input:focus { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--foc
   .palette-btn, .icon-btn.settings { display: none; }
   .more-wrap { display: flex; }
 }
-@container chrome (max-width: 1000px) { .ov-branch { display: none; } }
-@container chrome (max-width: 760px) { .ov-go:not(.ov-jump) { display: none; } }
-@container chrome (max-width: 620px) { .ov-id, .ov-jump span { display: none; } .ov-jump svg { display: block; } }
 .ticket-tab .tid { margin-right: 6px; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
