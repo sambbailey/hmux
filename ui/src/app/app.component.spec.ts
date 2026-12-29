@@ -4386,7 +4386,8 @@ describe('AppComponent', () => {
       h.remotes.remotes.set([{ id: 'r1', name: 'Box', sshHost: 'box', daemonPort: 7777 }]);
       const f = await render();
       await f.componentInstance.addWorkspace('r1');
-      await settle(f);
+      await settle(f); // the dialog loads on demand
+      await settle(f); // and then lists the folder
       const el = f.nativeElement as HTMLElement;
       expect(h.api.pickFolder).not.toHaveBeenCalled();
       expect(el.querySelector('hmx-remote-folder-dialog')).not.toBeNull();

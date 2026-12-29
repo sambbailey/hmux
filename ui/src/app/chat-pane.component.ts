@@ -29,13 +29,19 @@ import { BoardConfirmService } from './board/board-confirm.service';
 import { RuleSuggestionsComponent } from './rule-suggestions.component';
 import { AgentAskService } from './board/agent-ask.service';
 import { NeedsYouComponent } from './board/needs-you.component';
+import { agentChip, agentsFor, chipAgent } from './at-agents';
+import { AgentIconComponent } from './agent-icon.component';
+import { ServerCalls } from './overview/server-calls.service';
+import { WorkspaceStore } from './workspace-store';
+import { ago } from './notifications.service';
+import { tabStatusLabel } from './status';
 import { atQuery, baseName, chipNames, withoutAt } from './at-mention';
 import { ClaudeActionId, lockAccountRows, slashMenu } from './claude-actions';
 import { ChatFooterComponent } from './chat-footer.component';
 import { PickerCategory } from './picker-cycle';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { TasksToggleComponent } from './team-tasks.component';
-import { CommandMenuComponent, MenuSection } from './command-menu.component';
+import { CommandMenuComponent, MenuRow, MenuSection } from './command-menu.component';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
 import { SubagentCardsComponent } from './subagent-cards.component';
 import { SubagentNamesComponent } from './subagent-names.component';
@@ -144,7 +150,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[attr.data-layout]': "dock() ? 'dock' : null", '(window:focus)': 'checkHarnessLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [ClaudeMarkComponent, MarkdownDirective, NgTemplateOutlet, VoicePillComponent, TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
+  imports: [AgentIconComponent, ClaudeMarkComponent, MarkdownDirective, NgTemplateOutlet, VoicePillComponent, TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
   template: `
     <ng-template #ask>
       @if (permission(); as p) {
@@ -243,7 +249,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
       }
       @if (atShown() && !viewing()) {
         <div class="slash at">
-          <hmx-command-menu #atMenu [sections]="atSections()" [hints]="atHints" [empty]="atRows()?.length ? '' : 'Nothing matches “' + (atFor() ?? '') + '”'" ariaLabel="Folders and files" listId="hmx-at-list" (picked)="pickAt($event)" />
+          <hmx-command-menu #atMenu [sections]="atSections()" [hints]="atHints" [empty]="atSections().length ? '' : 'Nothing matches “' + (atFor() ?? '') + '”'" ariaLabel="Agents, folders and files" listId="hmx-at-list" (picked)="pickAt($event)" />
         </div>
       }
       @if (subNames().length) {
@@ -330,12 +336,14 @@ function cannotRun(type: AcpTabState['type']): boolean {
         @if (files().length) {
           <div class="files" role="list" aria-label="Attached files">
             @for (f of files(); track f) {
-              <span class="file" role="listitem" [title]="f">
+              <span class="file" role="listitem" [title]="agentOf(f) ? chips()[f] + '’s chat' : f">
                 @if (previews()[f]; as src) {
                   <!-- Styled inline: the component's CSS is at its size budget. -->
                   <img class="f-thumb f-icon" [src]="src" alt="" height="40" style="max-width: 64px; margin: 3px 0 3px -4px; border-radius: 3px; object-fit: cover" />
                 } @else if (isImage(f)) {
                   <svg class="f-icon" data-kind="image" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.25" y="1.75" width="9.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="4.2" cy="4.6" r="0.9" fill="currentColor"/><path d="M1.6 9.2 4.6 6.6l2 1.7 1.6-1.3 2.3 2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
+                } @else if (chipAgents()[f]; as a) {
+                  <hmx-agent-icon [agent]="a" />
                 } @else if (f.endsWith('/')) {
                   <svg class="f-icon" data-kind="folder" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 9.5v-7h3l1.2 1.5h4.8v5.5z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
                 } @else {
@@ -743,6 +751,8 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** Rows for `atFor`; null until the first answer, or when this machine can't search. */
   protected readonly atRows = signal<FoundFileDto[] | null>(null);
   protected readonly atFor = signal<string | null>(null);
+  /** The agents found with those rows, by id: the list keeps their order while their status changes. */
+  private readonly atAgents = signal<string[]>([]);
   /** Where the `@` closed with Esc is. */
   private readonly atDismissed = signal<number | null>(null);
   /** Enter or Tab pressed before the rows for the newest text came. */
@@ -750,11 +760,25 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly atShown = computed(() => !this.menuShown() && this.atRows() !== null && this.at() !== null && this.at()!.start !== this.atDismissed());
   protected readonly atSections = computed<MenuSection[]>(() => {
     const match = (this.atFor() ?? '').split('/').pop();
-    return [{ rows: (this.atRows() ?? []).map((f, i) => ({ id: `at-${i}`, label: f.name, icon: f.dir ? 'folder' : 'file', path: f.detail, match, enabled: true })) }];
+    const now = Date.now();
+    const did = this.calls()?.lastActions();
+    const agents: MenuRow[] = this.atAgents().map((id) => this.store.agentById(id)).filter((a) => a !== null).map((a) => ({
+      id: `ag-${a.id}`, label: a.name, agent: a, match, enabled: true,
+      path: (a.status === 'needs_you' || a.status === 'stopped' ? null : did?.get(a.id)) ?? tabStatusLabel(a),
+      time: a.statusChangedMs == null ? '' : ago(a.statusChangedMs, now),
+    }));
+    const files: MenuRow[] = (this.atRows() ?? []).map((f, i) => ({ id: `at-${i}`, label: f.name, icon: f.dir ? 'folder' : 'file', path: f.detail, match, enabled: true }));
+    return [{ heading: 'Agents', rows: agents }, { heading: 'Folders and files', rows: files }].filter((s) => s.rows.length);
   });
   protected readonly atHints: [string, string][] = [['↵', 'add'], ['⇥', 'look inside'], ['esc', 'close']];
   protected readonly atMenu = viewChild<CommandMenuComponent>('atMenu');
   protected readonly chips = computed(() => chipNames(this.files()));
+  protected readonly agentOf = chipAgent;
+  /** The agents among the chips, as they are now; one that was closed has no icon. */
+  protected readonly chipAgents = computed(() => Object.fromEntries(this.files().map((f) => [f, this.store.agentById(chipAgent(f)?.id ?? null)])));
+  private readonly store = inject(WorkspaceStore);
+  /** What agents did last: asked for only while the `@` list is open. */
+  private readonly calls = signal<ServerCalls | null>(null);
   private readonly footer = viewChild(ChatFooterComponent);
   protected readonly notice = computed<{ kind: 'login' | 'install' | 'crashed' | 'action'; title: string; text: string; detail?: string } | null>(() => {
     const s = this.state();
@@ -961,6 +985,7 @@ export class ChatPaneComponent implements OnInit, Findable {
       if (uncovered) untracked(() => this.readDraft());
     });
     this.watchAt();
+    this.watchActions();
     // Dismissal lasts until the `/` word is gone.
     effect(() => {
       if (this.slashQuery() === null) untracked(() => this.slashDismissed.set(false));
@@ -1234,6 +1259,7 @@ export class ChatPaneComponent implements OnInit, Findable {
       if (query === undefined) {
         untracked(() => {
           this.atRows.set(null);
+          this.atAgents.set([]);
           this.atFor.set(null);
           this.atDismissed.set(null);
           this.atInside.set('');
@@ -1243,11 +1269,16 @@ export class ChatPaneComponent implements OnInit, Findable {
       let live = true;
       const show = (rows: FoundFileDto[] | null) => {
         if (!live) return;
-        this.atRows.set(rows);
+        const ws = this.store.workspaceOf(id);
+        const agents = agentsFor(ws?.agents ?? [], id, query).map((a) => a.id);
+        this.atAgents.set(agents);
+        // An older remote finds no files, but its agents are known here.
+        this.atRows.set(rows ?? (agents.length ? [] : null));
         this.atFor.set(query);
         const key = this.atWaiting;
         this.atWaiting = null;
-        if (key && rows?.length) this.pickAt('at-0', key === 'Tab');
+        const first = this.atSections()[0]?.rows[0];
+        if (key && first) this.pickAt(first.id, key === 'Tab');
       };
       const timer = setTimeout(() => {
         // An older remote has no `files_search`: no list, and typing goes on.
@@ -1258,6 +1289,42 @@ export class ChatPaneComponent implements OnInit, Findable {
         clearTimeout(timer);
       });
     });
+  }
+
+  /** Follow what agents do while the list is open. */
+  private watchActions(): void {
+    effect((done) => {
+      if (!this.atShown()) return;
+      const calls = this.editInjector.get(ServerCalls);
+      this.calls.set(calls);
+      done(untracked(() => calls.watchActions()));
+    });
+  }
+
+  /** The files a message goes out with: each `@agent` becomes a copy of its chat as it is now. */
+  private async withCopies(files: string[]): Promise<string[]> {
+    const to = this.agent().id;
+    const out: string[] = [];
+    for (const f of files) {
+      const a = chipAgent(f);
+      if (!a) out.push(f);
+      else {
+        out.push(
+          await this.api.chatCopy(to, a.id, a.name).catch((e: unknown) => {
+            if (this.agent().id === to) this.actionNote.set(`Not sent. Couldn’t read ${a.name}’s chat: ${errText(e)}`);
+            throw e;
+          }),
+        );
+      }
+    }
+    return out;
+  }
+
+  /** Send, with no wait unless an agent's chat has to be copied first. */
+  private prompt(text: string, files: string[]): Promise<void> {
+    const id = this.agent().id;
+    if (!files.some(chipAgent)) return this.api.acpPrompt(id, text, files);
+    return this.withCopies(files).then((real) => this.api.acpPrompt(id, text, real));
   }
 
   /** A key while the `@` list is open; true when the list took it. */
@@ -1285,6 +1352,12 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** Add a row as a chip, in place of its `@…`; `open` looks inside a folder instead. */
   protected pickAt(id: string, open = false): void {
     const at = this.at();
+    const agent = id.startsWith('ag-') ? this.store.agentById(id.slice('ag-'.length)) : null;
+    if (at && agent) {
+      this.setDraft(withoutAt(this.draft(), at), at.start);
+      this.attach([agentChip(agent)]);
+      return;
+    }
     const row = this.atRows()?.[Number(id.slice('at-'.length))];
     if (!at || !row) return;
     const draft = this.draft();
@@ -1424,7 +1497,9 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   /** Take the unsent message out of the box: the page is keeping it. */
   takeDraft(): { text: string; files: string[] } {
-    const out = { text: this.draft().trim(), files: this.files() };
+    // The page keeps words and files; an agent's chat is only ever copied into a message.
+    const named = this.files().filter(chipAgent).map((f) => `@${baseName(f)}`);
+    const out = { text: [this.draft().trim(), named.join(' ')].filter(Boolean).join('\n\n'), files: this.files().filter((f) => !chipAgent(f)) };
     this.setFiles([]);
     this.setDraft('');
     return out;
@@ -1447,7 +1522,9 @@ export class ChatPaneComponent implements OnInit, Findable {
     if (asked && key) {
       this.setFiles([]);
       this.setDraft('');
-      this.api.acpAnswerQuestion(this.agent().id, asked.request_id, 'accept', { [key]: [text, ...files].filter(Boolean).join('\n') }).catch(() => {
+      const id = this.agent().id;
+      const answer = (real: string[]) => this.api.acpAnswerQuestion(id, asked.request_id, 'accept', { [key]: [text, ...real].filter(Boolean).join('\n') });
+      (files.some(chipAgent) ? this.withCopies(files).then(answer) : answer(files)).catch(() => {
         this.setFiles([...this.files(), ...files]);
         this.setDraft(this.givenBack(text));
       });
@@ -1468,7 +1545,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     this.setFiles([]);
     this.scrollToBottom();
     if (queued) {
-      void this.api.acpPrompt(this.agent().id, text, files).catch(() => {
+      void this.prompt(text, files).catch(() => {
         this.setFiles([...this.files(), ...files]);
         this.setDraft(this.givenBack(text));
       });
@@ -1476,7 +1553,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     }
     const sending: Sending = { text, files, shown: this.shownAs(text, files), back: false };
     this.pending.update((p) => [...p, sending]);
-    void this.api.acpPrompt(this.agent().id, text, files).catch(() => {
+    void this.prompt(text, files).catch(() => {
       // Busy or failed: give the text and files back.
       this.pending.update((p) => p.filter((m) => m !== sending));
       this.giveBack(sending);

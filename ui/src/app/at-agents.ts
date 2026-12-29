@@ -1,0 +1,32 @@
+import { topLevel } from './acp-subagents';
+import { AgentDto } from './api.service';
+
+/** Agents shown for a bare `@`. */
+const FIRST = 5;
+const SCHEME = 'agent:';
+
+/** An `@agent` chip among the attached files, until its message is sent: `agent:<id>/<name>`. */
+export function agentChip(a: Pick<AgentDto, 'id' | 'name'>): string {
+  // The name becomes a file's: one part, and never an image's.
+  const name = a.name.replace(/[/\x00-\x1f]/g, '-').replace(/\.(?=(png|jpe?g|gif|webp|heic|bmp|tiff?|svg)$)/i, '-');
+  return `${SCHEME}${a.id}/${/^\.*$/.test(name) ? 'agent' : name}`;
+}
+
+/** The agent of a chip; null for a real file. */
+export function chipAgent(file: string): { id: string; name: string } | null {
+  if (!file.startsWith(SCHEME)) return null;
+  const cut = file.indexOf('/');
+  return { id: file.slice(SCHEME.length, cut), name: file.slice(cut + 1) };
+}
+
+const rank = (a: AgentDto) => (a.status === 'needs_you' ? 0 : a.status === 'running' ? 1 : 2);
+
+/** The tabs `@query` offers in the chat of `self`: those that need you first, then running, then the most recent. */
+export function agentsFor(agents: AgentDto[], self: string, query: string): AgentDto[] {
+  if (query.includes('/') || query.startsWith('~') || query.startsWith('.')) return [];
+  const q = query.toLowerCase();
+  const found = topLevel(agents)
+    .filter((a) => a.id !== self && a.name.toLowerCase().includes(q))
+    .sort((a, b) => rank(a) - rank(b) || (b.statusChangedMs ?? 0) - (a.statusChangedMs ?? 0));
+  return q ? found : found.slice(0, FIRST);
+}
