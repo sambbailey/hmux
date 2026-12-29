@@ -4,11 +4,13 @@
 
 use std::io::Read;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use hmux_core::full_run::{self, Slot};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckOutcome {
@@ -18,22 +20,27 @@ pub struct CheckOutcome {
     pub duration_ms: u64,
 }
 
-/// Held while a check runs: one at a time across the machine.
-static SLOT: Mutex<()> = Mutex::new(());
-
-/// Wait for the check slot. `None` as soon as the check is no longer `wanted`.
-pub fn slot(wanted: impl Fn() -> bool) -> Option<MutexGuard<'static, ()>> {
-    loop {
-        match SLOT.try_lock() {
-            Ok(g) => return Some(g),
-            Err(TryLockError::Poisoned(g)) => return Some(g.into_inner()),
-            Err(TryLockError::WouldBlock) if !wanted() => return None,
-            Err(TryLockError::WouldBlock) => thread::sleep(QUEUE_POLL),
-        }
-    }
+/// Wait for a turn in the machine-wide full-run queue, which agents' `hmux
+/// full-run` shares. `None` as soon as the check is no longer `wanted`.
+pub fn slot(what: &str, wanted: impl Fn() -> bool) -> Option<Slot> {
+    let inherited = std::env::var(full_run::HELD_ENV).ok();
+    full_run::wait(&lock_path(), what, inherited.as_deref(), wanted).unwrap_or_else(|e| {
+        crate::eventlog::log(format!("full-run queue unusable, running anyway: {e}"));
+        Some(Slot::unqueued())
+    })
 }
 
-const QUEUE_POLL: Duration = Duration::from_millis(50);
+#[cfg(not(test))]
+fn lock_path() -> PathBuf {
+    full_run::default_path()
+}
+
+/// Tests must not wait behind a real full run on this machine.
+#[cfg(test)]
+pub(crate) fn lock_path() -> PathBuf {
+    std::env::temp_dir().join(format!("hmux-test-full-run-{}.lock", std::process::id()))
+}
+
 const POLL: Duration = Duration::from_millis(20);
 /// How long to wait for the output pipe to reach EOF after the child is gone.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
@@ -43,11 +50,27 @@ const DRAIN_GRACE: Duration = Duration::from_millis(500);
 /// child runs in its own process group, which is SIGKILLed on timeout and
 /// again after a normal exit so background jobs cannot hold the pipe open.
 pub fn run(cmd: &str, cwd: &Path, timeout: Duration, tail_bytes: usize) -> CheckOutcome {
+    run_in(None, cmd, cwd, timeout, tail_bytes)
+}
+
+/// [`run`] in a turn taken with [`slot`]: a full run the command starts
+/// itself does not wait for this one.
+pub fn run_in(
+    turn: Option<&Slot>,
+    cmd: &str,
+    cwd: &Path,
+    timeout: Duration,
+    tail_bytes: usize,
+) -> CheckOutcome {
     let started = Instant::now();
     // `exec 2>&1` merges stderr into the stdout pipe for the whole command
     // string, including `;` sequences and background jobs.
     let script = format!("exec 2>&1; {cmd}");
-    let spawned = Command::new("/bin/zsh")
+    let mut shell = Command::new("/bin/zsh");
+    if let Some(pid) = turn.and_then(Slot::holder_pid) {
+        shell.env(full_run::HELD_ENV, pid);
+    }
+    let spawned = shell
         .arg("-lc")
         .arg(&script)
         .current_dir(cwd)
@@ -155,6 +178,36 @@ mod tests {
 
     fn dir() -> std::path::PathBuf {
         std::env::temp_dir()
+    }
+
+    #[test]
+    fn a_check_waits_for_another_full_run() {
+        let other = full_run::wait(&lock_path(), "an agent", None, || true)
+            .unwrap()
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let check = thread::spawn(move || {
+            let turn = slot("a check", || true).unwrap();
+            tx.send(()).unwrap();
+            drop(turn);
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        drop(other);
+        rx.recv_timeout(Duration::from_secs(60)).unwrap();
+        check.join().unwrap();
+    }
+
+    #[test]
+    fn a_command_in_a_turn_knows_who_holds_it() {
+        let turn = slot("a check", || true).unwrap();
+        let out = run_in(
+            Some(&turn),
+            "echo $HMUX_FULL_RUN_HELD",
+            &dir(),
+            Duration::from_secs(10),
+            16_384,
+        );
+        assert!(out.output_tail.ends_with(turn.holder_pid().unwrap()));
     }
 
     #[test]

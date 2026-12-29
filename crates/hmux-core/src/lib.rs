@@ -8,6 +8,7 @@ pub mod control;
 pub mod data_lock;
 pub mod env;
 pub mod flavor;
+pub mod full_run;
 pub mod hook_event;
 pub mod ids;
 pub mod installer;
