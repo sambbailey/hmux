@@ -353,6 +353,7 @@ impl AcpRuntime {
             else {
                 return;
             };
+            self.restore_queue(agent_id, tab);
             // Reap the exited child (kill on an exited process is harmless, and waits);
             // for a tmux host, end its session and remove its files.
             tab.reattaching = false;

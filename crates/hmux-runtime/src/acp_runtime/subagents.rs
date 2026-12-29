@@ -634,6 +634,7 @@ impl AcpRuntime {
 
     /// Learn from the store that this tab is a subagent (restored tabs).
     pub(super) fn adopt_parent(&self, agent_id: &str, tab: &mut Tab) {
+        self.load_queue(agent_id, tab);
         if tab.parent.is_none() {
             tab.parent = self.parent_of(agent_id);
             let store = lock(&self.0.core.store);

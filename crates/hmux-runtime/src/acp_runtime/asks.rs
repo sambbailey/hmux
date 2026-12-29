@@ -10,7 +10,7 @@ use hmux_core::store::{Agent, AskGrant, Store};
 
 use super::notes::{self, render_note, NoteKind, Origin};
 use super::subagents::CallerRole;
-use super::{AcpRuntime, AcpTabState, Block, ChatBlock, Tab};
+use super::{AcpQueued, AcpRuntime, AcpTabState, Block, ChatBlock, Tab};
 use crate::app_state::{lock, now_ms};
 use crate::ask_usage::{self, AskUsage};
 use crate::eventlog;
@@ -412,6 +412,15 @@ pub(super) fn final_message(turn: &[ChatBlock]) -> Option<String> {
 /// Question `n` runs in this tab, or will.
 fn stands(tab: &Tab, n: u64) -> bool {
     let this = Origin::Agent(n);
+    // Saved by the last run and not back in the queue yet, or held there for the owner.
+    if tab.unrestored.iter().any(|s| s.origin == this.saved()) {
+        return true;
+    }
+    let stopped = tab.owner_stopped || matches!(tab.state(), AcpTabState::Crashed { .. });
+    let held = |q: &AcpQueued| q.origin == this && tab.held.contains(&q.id);
+    if !stopped && tab.queue.iter().any(held) {
+        return true;
+    }
     let alive = matches!(
         tab.state(),
         AcpTabState::Starting

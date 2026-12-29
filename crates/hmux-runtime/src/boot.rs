@@ -284,6 +284,8 @@ pub fn finish_acp<H: Host>(
     // Before anything else can start an agent, and with the board there to block its tickets.
     crate::stop_all::finish(host);
     // A subagent finished before the last quit and its lead was never told.
+    // What was queued at the last quit; before the sweep for unanswered questions.
+    rt.resume_queues();
     rt.deliver_pending_all();
 }
 

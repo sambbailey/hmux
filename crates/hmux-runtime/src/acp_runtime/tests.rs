@@ -3276,6 +3276,7 @@ fn a_steer_the_adapter_says_came_too_late_is_sent_as_a_prompt() {
                 files: vec![],
                 origin: Origin::Owner,
                 sent: false,
+                request: None,
             },
         );
     }
@@ -3365,6 +3366,7 @@ fn send_now_while_idle_sends_at_once() {
             files: vec![],
             origin: Origin::Owner,
             sent: false,
+            request: None,
         });
     f.rt.send_now(&f.id, 7).unwrap();
     wait_for("sent", || prompt_texts(&f) == ["hi", "later"]);
@@ -12022,3 +12024,5 @@ fn ollama_gone_mid_turn_ends_the_turn() {
     f.rt.prompt(&f.id, "again").unwrap();
     wait_for("sent", || lock(&f.fake.seen).prompt_texts.len() == 2);
 }
+#[path = "saved_queue_tests.rs"]
+mod saved_queue;

@@ -120,6 +120,7 @@ impl AcpRuntime {
                     files: files.to_vec(),
                     origin,
                     sent: false,
+                    request: None,
                 };
                 self.send_ahead(agent_id, tab, q);
                 return Ok(());
@@ -135,6 +136,7 @@ impl AcpRuntime {
                     files: files.to_vec(),
                     origin,
                     sent: false,
+                    request: None,
                 });
                 self.announce_queue(agent_id, tab);
                 return Ok(());
@@ -368,13 +370,19 @@ impl AcpRuntime {
             with_notes(self.mention_notes(agent_id).as_deref(), &q.text)
         };
         let params = json!({"sessionId": sid, "prompt": prompt_content(&text, &q.files)});
+        q.sent = true;
+        q.request = Some(id);
+        tab.waiting.push_back((id, q));
+        self.persist_queue(agent_id, tab);
+        let conn = tab.conn.as_mut().expect("checked above");
         if !Self::request(conn, "session/prompt", Pending::Queued(id), params) {
             conn.pending.remove(&id);
-            tab.queue.push_back(q);
-            return self.announce_queue(agent_id, tab);
+            if let Some((_, mut q)) = tab.waiting.pop_back() {
+                q.sent = false;
+                q.request = None;
+                tab.queue.push_back(q);
+            }
         }
-        q.sent = true;
-        tab.waiting.push_back((id, q));
         self.announce_queue(agent_id, tab);
     }
 
@@ -517,7 +525,7 @@ impl AcpRuntime {
 
     /// Send a message into the running turn. It shows in the transcript once the
     /// adapter takes it; if it can't, it goes back to the queue (see [`Self::steer_answered`]).
-    pub(super) fn steer(&self, agent_id: &str, tab: &mut Tab, q: AcpQueued) {
+    pub(super) fn steer(&self, agent_id: &str, tab: &mut Tab, mut q: AcpQueued) {
         let (Some(sid), Some(conn)) = (self.session_id(agent_id), tab.conn.as_mut()) else {
             return self.requeue(agent_id, tab, q);
         };
@@ -529,11 +537,16 @@ impl AcpRuntime {
             // When the turn has already ended, hmux sends it as a prompt itself.
             "_meta": {"steering": {"idleBehavior": "promptRequired"}},
         });
+        q.request = Some(id);
+        tab.steers.insert(id, (q, shown));
+        self.persist_queue(agent_id, tab);
+        let conn = tab.conn.as_mut().expect("checked above");
         if !Self::request(conn, "_session/steering", Pending::Steer(id), params) {
             conn.pending.remove(&id);
-            return self.requeue(agent_id, tab, q);
+            if let Some((q, _)) = tab.steers.remove(&id) {
+                self.requeue(agent_id, tab, q);
+            }
         }
-        tab.steers.insert(id, (q, shown));
     }
 
     /// The adapter answered a steer: shown in the transcript when it joined the
@@ -561,7 +574,9 @@ impl AcpRuntime {
 
     /// A message that couldn't join the turn: sent now if the tab is ready,
     /// else it waits in the queue like any other.
-    pub(super) fn requeue(&self, agent_id: &str, tab: &mut Tab, q: AcpQueued) {
+    pub(super) fn requeue(&self, agent_id: &str, tab: &mut Tab, mut q: AcpQueued) {
+        // The adapter did not take it: it never left.
+        q.request = None;
         if tab.state() == AcpTabState::Ready
             && tab.conn.is_some()
             && tab.next_in_queue().is_none()
@@ -591,10 +606,20 @@ impl AcpRuntime {
                 continue;
             }
             tab.next_origin = Some(q.origin);
-            self.send_prompt(agent_id, tab, q.text, q.files);
+            self.send_saved(agent_id, tab, q);
             return true;
         }
         false
+    }
+
+    /// [`Self::send_prompt`] for a message that waited: on disk as sent before it is
+    /// written, so a restart in between holds it rather than losing or repeating it.
+    fn send_saved(&self, agent_id: &str, tab: &mut Tab, mut q: AcpQueued) {
+        q.request = tab.conn.as_ref().map(|c| c.next_id + 1);
+        tab.sending = Some(saved_queue::saved(&q, false, true));
+        self.persist_queue(agent_id, tab);
+        self.send_prompt(agent_id, tab, q.text, q.files);
+        tab.sending = None;
     }
 
     pub(super) fn send_prompt(
@@ -616,6 +641,10 @@ impl AcpRuntime {
         if self.clears(agent_id, &text) {
             tab.clear_sent = Some(std::time::SystemTime::now());
             self.conversation_cleared(agent_id, tab);
+        }
+        // A new turn: what waits goes after it, as usual.
+        if !tab.hold_queue {
+            tab.parked.clear();
         }
         tab.turn_origin = Some(tab.next_origin.take().unwrap_or_default());
         self.new_turn_for_sub(agent_id, tab);
@@ -682,13 +711,22 @@ impl AcpRuntime {
             return false;
         }
         tab.next_origin = Some(origin);
-        self.send_prompt(agent_id, tab, text, files);
+        let q = AcpQueued {
+            id: 0,
+            text,
+            files,
+            origin,
+            sent: false,
+            request: None,
+        };
+        self.send_saved(agent_id, tab, q);
         true
     }
 
     /// Input that arrived while the tab replayed or reconnected (typed, or a lead's
     /// wake) goes out now, as `start_ready` would send it; true if a prompt went.
     pub(super) fn send_held_input(&self, agent_id: &str, tab: &mut Tab) -> bool {
+        self.restore_queue(agent_id, tab);
         let sent = tab.state() == AcpTabState::Ready
             && !self.0.core.quiet()
             && (self.send_queued(agent_id, tab)
@@ -705,6 +743,7 @@ impl AcpRuntime {
                     files,
                     origin,
                     sent: false,
+                    request: None,
                 });
                 self.announce_queue(agent_id, tab);
             }
