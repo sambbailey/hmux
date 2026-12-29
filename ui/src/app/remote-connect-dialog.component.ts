@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, OnInit, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
 import { RemoteDto, RemoteInput, RemotesService } from './remotes.service';
+import { RunClaudeOnComponent, runClaudeNote } from './run-claude-on.component';
 
 export const DEFAULT_PORT = 7777;
 
@@ -29,7 +30,7 @@ interface Step {
   note?: string;
 }
 
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled])';
+const FOCUSABLE = 'button:not([disabled]):not([tabindex="-1"]), input:not([disabled])';
 
 /**
  * Add or edit a remote. One address field, a token, an optional name; Connect
@@ -39,12 +40,13 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled])';
 @Component({
   selector: 'hmx-remote-connect-dialog',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [RunClaudeOnComponent],
   host: { class: 'hmx-modal-backdrop', '(click)': 'onBackdrop($event)', '(keydown)': 'onKey($event)' },
   template: `
     <form class="hmx-modal dlg" role="dialog" aria-modal="true" aria-labelledby="rcd-title" (submit)="$event.preventDefault(); primary()">
       <div class="head">
-        <h2 id="rcd-title">{{ remote() ? 'Edit ' + remote()!.name : 'Connect a remote' }}</h2>
-        <p class="lede">A server running <span class="mono">hmux-daemon serve</span>, reached over SSH with your own keys. Nothing is opened to the network.</p>
+        <h2 id="rcd-title">{{ remote() ? 'Edit ' + remote()!.name : 'Add a remote' }}</h2>
+        <p class="lede">A machine running <span class="mono">hmux-daemon</span>, reached over SSH with your own keys. Nothing is opened to the network.</p>
       </div>
       <div class="fields">
         <label class="f">
@@ -64,12 +66,17 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled])';
         <label class="f">
           <span class="lbl">Token</span>
           <input aria-label="Token" type="password" class="mono" autocomplete="off" [placeholder]="remote() || created() ? 'unchanged' : 'paste the token'" [value]="token()" [disabled]="busy()" (input)="token.set($any($event.target).value)" />
-          <span class="hint">In the <span class="mono">daemon-token</span> file on the server. Kept in your Keychain.</span>
+          <span class="hint">In the <span class="mono">daemon-token</span> file on {{ parsed()?.host ?? 'the remote' }}. Kept in your Keychain.</span>
         </label>
         <label class="f">
           <span class="lbl">Name <span class="opt">optional</span></span>
           <input aria-label="Name" autocomplete="off" [placeholder]="parsed()?.host ?? 'Build box'" [value]="name()" [disabled]="busy()" (input)="name.set($any($event.target).value)" />
         </label>
+        <div class="f">
+          <span class="lbl">Run Claude on</span>
+          <hmx-run-claude-on class="wide" [here]="here()" [name]="machine() || 'The remote'" [disabled]="busy() || unsupported()" (changed)="picked.set($event)" />
+          <span class="hint">{{ unsupported() ? 'Update hmux on ' + remote()!.name + ' to run Claude on this Mac.' : note(here(), machine() || 'the remote') }}</span>
+        </div>
         @if (steps().length) {
           <ol class="checks" aria-live="polite">
             @for (s of steps(); track s.label) {
@@ -110,7 +117,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled])';
     .hint { line-height: 1.4; }
     .bad, .err { color: var(--danger); }
     input { box-sizing: border-box; width: 100%; padding: 7px 9px; border: 1px solid var(--field-border); border-radius: 6px; background: var(--input-bg); color: var(--text); font: inherit; font-size: calc(12.5px * var(--text-scale, 1)); outline: none; transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease); }
-    input.mono { font-size: calc(12px * var(--text-scale, 1)); }
+    input.mono { font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); }
     input::placeholder { color: var(--text-3); opacity: 0.8; }
     input:focus { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
     input:disabled { color: var(--text-2); }
@@ -140,6 +147,8 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled])';
 export class RemoteConnectDialogComponent implements OnInit, OnDestroy {
   /** The remote to edit; none to add one. */
   readonly remote = input<RemoteDto | null>(null);
+  /** The ssh config host a new one starts from. */
+  readonly host = input('');
   readonly closed = output<void>();
 
   private readonly svc = inject(RemotesService);
@@ -157,12 +166,20 @@ export class RemoteConnectDialogComponent implements OnInit, OnDestroy {
   /** A remote this dialog added that has not connected yet. */
   protected readonly created = signal<string | null>(null);
   protected readonly parsed = computed(() => parseAddress(this.address()));
+  /** What was picked here; null leaves a saved remote's choice alone. */
+  protected readonly picked = signal<boolean | null>(null);
+  protected readonly note = runClaudeNote;
+  protected readonly unsupported = computed(() => this.svc.supportsClaudeHere()[this.remote()?.id ?? ''] === false);
+  /** New remotes start on this Mac. */
+  protected readonly here = computed(() => !this.unsupported() && (this.picked() ?? (this.remote() ? !!this.remote()!.claudeHere : true)));
+  protected readonly machine = computed(() => this.name().trim() || this.parsed()?.host || '');
   protected readonly primaryLabel = computed(() =>
     this.done() ? 'Done' : this.busy() ? 'Connecting…' : this.steps().some((s) => s.state === 'bad') ? 'Try again' : this.remote() ? 'Save and connect' : 'Connect',
   );
 
   constructor() {
-    afterNextRender(() => this.el.nativeElement.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true }));
+    // With the address filled in, the token is next.
+    afterNextRender(() => this.el.nativeElement.querySelectorAll<HTMLInputElement>('input')[this.host() ? 1 : 0]?.focus({ preventScroll: true }));
   }
 
   ngOnInit(): void {
@@ -170,6 +187,8 @@ export class RemoteConnectDialogComponent implements OnInit, OnDestroy {
     if (r) {
       this.address.set(formatAddress(r));
       this.name.set(r.name);
+    } else {
+      this.address.set(this.host());
     }
   }
 
@@ -186,6 +205,10 @@ export class RemoteConnectDialogComponent implements OnInit, OnDestroy {
     if (!id && !this.token().trim()) return this.error.set('Paste the daemon token: it is in the daemon-token file on the server.');
     this.error.set(null);
     const input: RemoteInput = { name: this.name().trim() || p.host, sshHost: p.host, ...(p.user ? { sshUser: p.user } : {}), daemonPort: p.port };
+    // A saved remote keeps its choice unless one was picked.
+    const picked = this.picked();
+    if (!this.remote()) input.claudeHere = picked ?? true;
+    else if (picked !== null) input.claudeHere = picked;
     const token = this.token().trim() || undefined;
     this.busy.set(true);
     this.steps.set([

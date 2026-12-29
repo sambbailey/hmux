@@ -474,3 +474,15 @@ describe('RemotesService: an account change while a remote is away', () => {
     expect(rounds(link)).toEqual(['claude_here_reload', 'claude_wanted']);
   });
 });
+
+describe('RemotesService.sshHosts', () => {
+  it('lists the ssh config hosts, and none where there is no app', async () => {
+    const { svc } = setup();
+    invoke.mockImplementation(async (cmd: unknown) => (cmd === 'ssh_config_hosts' ? ['box', 'nas'] : undefined));
+    expect(await svc.sshHosts()).toEqual(['box', 'nas']);
+    invoke.mockRejectedValue('no such command');
+    expect(await svc.sshHosts()).toEqual([]);
+    invoke.mockImplementation(async () => undefined);
+    expect(await svc.sshHosts()).toEqual([]);
+  });
+});

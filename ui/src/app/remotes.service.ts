@@ -20,6 +20,8 @@ export interface RemoteInput {
   sshHost: string;
   sshUser?: string;
   daemonPort: number;
+  /** Absent: off for a new remote, unchanged for a saved one. */
+  claudeHere?: boolean;
 }
 /** A tab of a remote waiting for this Mac's Claude. Holds a token: passed on, never logged or kept. */
 interface Wanted {
@@ -109,6 +111,15 @@ export class RemotesService {
     this.remotes.update((l) => l.map((x) => (x.id === id ? r : x)));
     void this.connect(id);
     return r;
+  }
+
+  /** Host aliases of this Mac's ssh config; none where there is no app. */
+  async sshHosts(): Promise<string[]> {
+    try {
+      return (await invoke<string[]>('ssh_config_hosts')) ?? [];
+    } catch {
+      return [];
+    }
   }
 
   async remove(id: string): Promise<void> {

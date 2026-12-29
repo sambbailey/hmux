@@ -29,6 +29,7 @@ function setup(remote: RemoteDto | null = null) {
   const svc = {
     remotes: signal<RemoteDto[]>([]),
     status: signal({}),
+    supportsClaudeHere: signal<Record<string, boolean>>({}),
     add: vi.fn(async () => box),
     update: vi.fn(async () => box),
     remove: vi.fn(async () => {}),
@@ -77,7 +78,7 @@ describe('RemoteConnectDialogComponent', () => {
     type('Address', 'sam@box.example.com');
     type('Token', 'abc123');
     await submit();
-    expect(svc.add).toHaveBeenCalledWith({ name: 'box.example.com', sshHost: 'box.example.com', sshUser: 'sam', daemonPort: 7777 }, 'abc123');
+    expect(svc.add).toHaveBeenCalledWith({ name: 'box.example.com', sshHost: 'box.example.com', sshUser: 'sam', daemonPort: 7777, claudeHere: true }, 'abc123');
     expect(svc.test).toHaveBeenCalledWith('r1', expect.any(Function));
     const states = [...el.querySelectorAll('.checks li')].map((l) => l.getAttribute('data-state'));
     expect(states).toEqual(['ok', 'ok']);
@@ -98,7 +99,7 @@ describe('RemoteConnectDialogComponent', () => {
     expect(btn('Try again')).toBeTruthy();
     await submit();
     expect(svc.add).toHaveBeenCalledTimes(1);
-    expect(svc.update).toHaveBeenCalledWith('r1', { name: 'Build box', sshHost: 'box', daemonPort: 7777 }, 't');
+    expect(svc.update).toHaveBeenCalledWith('r1', { name: 'Build box', sshHost: 'box', daemonPort: 7777, claudeHere: true }, 't');
   });
 
   it('a new remote that never connected is forgotten on Cancel', async () => {
@@ -138,5 +139,46 @@ describe('RemoteConnectDialogComponent', () => {
     expect(el.querySelector<HTMLInputElement>('input[aria-label="Token"]')!.placeholder).toBe('unchanged');
     await submit();
     expect(svc.update).toHaveBeenCalledWith('r1', { name: 'Box', sshHost: 'box.example.com', sshUser: 'sam', daemonPort: 7777 }, undefined);
+  });
+
+  const picked = (el: HTMLElement) => el.querySelector('[role="radio"][aria-checked="true"]')!.textContent!.trim();
+
+  it('adding starts Claude on this Mac and can put it on the remote', async () => {
+    const { el, svc, type, submit, btn, f } = setup();
+    expect(el.querySelector('h2')!.textContent).toBe('Add a remote');
+    expect(picked(el)).toBe('This Mac');
+    expect(btn('The remote')).toBeTruthy();
+    type('Address', 'sam@box.lan');
+    type('Token', 't');
+    btn('box.lan').click();
+    f.detectChanges();
+    expect(el.textContent).toContain('Uses the Claude account signed in on box.lan. Agents keep running without this Mac.');
+    await submit();
+    expect(svc.add).toHaveBeenCalledWith(expect.objectContaining({ claudeHere: false }), 't');
+  });
+
+  it('editing shows the saved value and leaves it alone', async () => {
+    const { el, svc, type, submit } = setup({ ...box, claudeHere: true });
+    expect(picked(el)).toBe('This Mac');
+    type('Name', 'Other');
+    await submit();
+    expect(svc.update.mock.calls[0]).toEqual(['r1', { name: 'Other', sshHost: 'box.example.com', sshUser: 'sam', daemonPort: 7777 }, undefined]);
+  });
+
+  it('editing one on the remote starts there and saves a change', async () => {
+    const { el, svc, submit, btn, f } = setup(box);
+    expect(picked(el)).toBe('Box');
+    btn('This Mac').click();
+    f.detectChanges();
+    await submit();
+    expect(svc.update).toHaveBeenCalledWith('r1', expect.objectContaining({ claudeHere: true }), undefined);
+  });
+
+  it('editing an old remote cannot put Claude on this Mac', () => {
+    const { el, svc, f } = setup(box);
+    svc.supportsClaudeHere.set({ r1: false });
+    f.detectChanges();
+    expect([...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].every((b) => b.disabled)).toBe(true);
+    expect(el.textContent).toContain('Update hmux on Box to run Claude on this Mac.');
   });
 });

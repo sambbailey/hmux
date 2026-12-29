@@ -1608,3 +1608,36 @@ hmx-chat-pane[data-layout='dock'] .q.joined .q-tabs { margin-left: 0; margin-rig
 @container chrome (max-width: 1000px) { .ov-branch { display: none; } }
 @container chrome (max-width: 760px) { .ov-go:not(.ov-jump) { display: none; } }
 @container chrome (max-width: 620px) { .ov-id, .ov-jump span { display: none; } .ov-jump svg { display: block; } }
+
+/* A Settings list with a page per row (Agents, Remotes): a card of 56px lines,
+   each with a mark, a name over its state, and at most one button. */
+.hmx-set-head { margin: 24px 0 8px 2px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
+.hmx-set-group { overflow: hidden; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
+.hmx-set-group + .hmx-set-group { margin-top: 12px; }
+.hmx-set-line { position: relative; display: flex; align-items: center; gap: 12px; min-height: 56px; box-sizing: border-box; padding: 8px 12px; }
+/* The whole line opens the page; its button lies above, and so does `.act`. */
+.hmx-set-open { position: absolute; inset: 0; padding: 0; border: 0; background: transparent; }
+.hmx-set-open:hover { background: var(--row-active); }
+.hmx-set-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.hmx-set-open ~ * { position: relative; pointer-events: none; }
+.hmx-set-open ~ .act { pointer-events: auto; }
+.hmx-set-text { flex: 1; min-width: 0; color: var(--text); }
+.hmx-set-st { display: flex; align-items: flex-start; gap: 7px; margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); overflow-wrap: anywhere; }
+/* On the first line, also when the words wrap. */
+.hmx-set-st > :first-child:not(:last-child) { margin-top: calc(0.725em - 3px); }
+.hmx-set-st > .hmx-spin:first-child { margin-top: calc(0.725em - 6px); }
+.hmx-set-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-done); }
+.hmx-set-dot[data-tone='warn'] { background: var(--st-needs-you); }
+.hmx-set-dot[data-tone='err'] { background: var(--danger); }
+.hmx-set-chev { flex: none; color: var(--text-3); }
+/* A page's way back to the list. */
+.hmx-back { display: inline-flex; align-items: center; gap: 4px; height: 24px; margin: 0 0 6px -4px; padding: 0 8px 0 2px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default; }
+.hmx-back:hover { background: var(--hover); color: var(--text); }
+/* Inside: the scrolling body cuts off anything above it. */
+.hmx-back:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A page's cards: a setting and its control on each row. */
+.hmx-set-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; box-sizing: border-box; padding: 10px 12px; }
+.hmx-set-row + .hmx-set-row { border-top: 1px solid var(--hairline); }
+.hmx-set-note { margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); overflow-wrap: anywhere; }
+.hmx-set-note.err { color: var(--danger); }
+.hmx-gbtn.danger, .hmx-gbtn.danger:hover:not(:disabled) { color: var(--danger); }

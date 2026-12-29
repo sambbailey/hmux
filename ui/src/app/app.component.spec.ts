@@ -2399,7 +2399,7 @@ describe('AppComponent', () => {
       expect(panel(f)).toBeTruthy();
       Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Agents'))!.click();
       await settle(f);
-      el(f).querySelector<HTMLButtonElement>('[data-agent="claude"] button.open')!.click();
+      el(f).querySelector<HTMLButtonElement>('[data-agent="claude"] button.hmx-set-open')!.click();
       await settle(f);
       const flags = el(f).querySelector<HTMLInputElement>('input.flags')!;
       flags.focus();
@@ -2416,7 +2416,7 @@ describe('AppComponent', () => {
       await settle(f);
       Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Agents'))!.click();
       await settle(f);
-      el(f).querySelector<HTMLButtonElement>('[data-agent="claude"] button.open')!.click();
+      el(f).querySelector<HTMLButtonElement>('[data-agent="claude"] button.hmx-set-open')!.click();
       await settle(f);
       const flags = el(f).querySelector<HTMLInputElement>('input.flags')!;
       flags.focus();
@@ -6748,7 +6748,7 @@ describe('sidebar groups', () => {
     const root = f.nativeElement as HTMLElement;
     Array.from(root.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === 'Agents')!.click();
     await settle();
-    root.querySelector<HTMLButtonElement>('[data-agent="claude"] button.open')!.click();
+    root.querySelector<HTMLButtonElement>('[data-agent="claude"] button.hmx-set-open')!.click();
     await settle();
     root.querySelector<HTMLButtonElement>('hmx-about-you-settings [aria-label=Edit]')!.click();
     await settle();

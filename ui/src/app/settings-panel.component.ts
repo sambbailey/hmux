@@ -31,6 +31,7 @@ import { SelectComponent, SelectOption } from './select.component';
 import { BoardSettingsComponent } from './board/board-settings.component';
 import { SimSettingsComponent } from './sim/sim-settings.component';
 import { RemotesPanelComponent } from './remotes-panel.component';
+import { RemotePageComponent } from './remote-page.component';
 import { AboutYouSettingsComponent } from './about-you-settings.component';
 import { AgentPageComponent, AgentsSettingsComponent } from './agents-settings.component';
 import { AgentSetupService, addedAgents } from './agent-setup.service';
@@ -71,7 +72,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
  */
 @Component({
   selector: 'hmx-settings-panel',
-  imports: [PhoneAlertsGroupComponent, NgTemplateOutlet, SelectComponent, BoardSettingsComponent, SimSettingsComponent, RemotesPanelComponent, ThemePickerComponent, AboutYouSettingsComponent, AgentPageComponent, AgentsSettingsComponent],
+  imports: [PhoneAlertsGroupComponent, NgTemplateOutlet, SelectComponent, BoardSettingsComponent, SimSettingsComponent, RemotesPanelComponent, RemotePageComponent, ThemePickerComponent, AboutYouSettingsComponent, AgentPageComponent, AgentsSettingsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
@@ -498,7 +499,12 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
           }
           @case ('remotes') {
           <section>
-            <hmx-remotes-panel />
+          @if (!remote()) {
+            <h2>Remotes</h2>
+            <hmx-remotes-panel (open)="openRemote($event)" />
+          } @else {
+            <hmx-remote-page [id]="remote()!" (back)="backToRemotes()" />
+          }
           </section>
           }
           @case ('about') {
@@ -763,6 +769,8 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   readonly section = signal<SettingsSection>('general');
   /** Agents: whose page shows; null is the list. */
   protected readonly agent = signal<AgentId | null>(null);
+  /** Remotes: whose page shows; null is the list. */
+  protected readonly remote = signal<string | null>(null);
   protected readonly added = computed(() => addedAgents(this.settings()));
   /** Board section scope: '' is the global defaults, else a workspace id. */
   protected readonly boardScope = signal('');
@@ -844,6 +852,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   go(id: SettingsSection, agent: AgentId | null = null): void {
     this.flushArgs();
     this.section.set(id);
+    this.remote.set(null);
     this.showAgent(agent);
   }
 
@@ -854,7 +863,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
 
   protected openAgent(id: AgentId): void {
     this.showAgent(id);
-    this.focusNext('hmx-agent-page .back');
+    this.focusNext('hmx-agent-page .hmx-back');
   }
 
   /** From an agent's page to the list, on that agent's row. */
@@ -863,6 +872,18 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     this.flushArgs();
     this.showAgent(null);
     this.focusNext(`[data-agent="${id}"] button`);
+  }
+
+  protected openRemote(id: string): void {
+    this.remote.set(id);
+    this.focusNext('hmx-remote-page .hmx-back');
+  }
+
+  /** From a remote's page to the list, on its row (gone if it was removed: then the dialog). */
+  protected backToRemotes(): void {
+    const id = this.remote();
+    this.remote.set(null);
+    this.focusNext(`[data-remote="${id}"] button`);
   }
 
   /** The last press was the mouse's: WebKit would ring a button focused from code. */
