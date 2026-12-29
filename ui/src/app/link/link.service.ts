@@ -37,7 +37,7 @@ export type LinkPhase = 'idle' | 'bringingIn' | 'checking' | 'pushing';
 export type LinkOutcome =
   | { kind: 'done'; tickets: number; pushed: boolean }
   | { kind: 'clash'; paths: string[] }
-  | { kind: 'dirty'; paths: string[] }
+  | { kind: 'dirty'; paths: string[]; on?: string }
   | { kind: 'checksFailed'; outputTail: string }
   | { kind: 'pushFailed'; message: string }
   | { kind: 'failed'; message: string };
@@ -51,6 +51,8 @@ export interface LinkState {
   additions: number;
   deletions: number;
   rewritten: boolean;
+  /** The fetched tip is work the owner undid: not brought in by itself. */
+  skipped: boolean;
   outcome: LinkOutcome | null;
   undo: { before: string; after: string; tickets: number } | null;
   aheadOfOrigin: number | null;
@@ -98,6 +100,10 @@ export class LinkService {
   private readonly collecting = new Map<string, Promise<void>>();
   /** `workspace tip` pairs already brought in by itself. */
   private readonly tried = new Set<string>();
+  /** The newest look at each workspace; an older answer is dropped. */
+  private readonly looks = new Map<string, number>();
+  /** The tip whose rewritten history the owner accepted. */
+  private readonly accepted = new Map<string, string>();
   /** Workspaces whose done outcome has been sent back. */
   private readonly sentBack = new Set<string>();
   private up = new Set<string>();
@@ -178,6 +184,8 @@ export class LinkService {
   async link(workspaceId: string, remoteId: string, remoteWorkspaceId: string): Promise<void> {
     const end = await this.end(remoteId, remoteWorkspaceId);
     await this.mac('link_set', { workspaceId, end, remoteWorkspaceId });
+    // Pin the remote's base too, so a branch checked out there later is not taken for reviewed work.
+    if (end.base) await this.router.call('board_config_set', { connectionId: remoteId, workspaceId: remoteWorkspaceId, partial: { base_branch: end.base } }).catch(() => {});
   }
 
   async unlink(id: string): Promise<void> {
@@ -191,10 +199,20 @@ export class LinkService {
   }
 
   async bringIn(id: string, acceptRewritten = false): Promise<void> {
-    this.clear(id);
+    const problem = this.problems()[id];
     const l = this.find(id);
-    if (l && this.up.has(l.link.remoteId)) await this.collect(id);
-    await this.run(id, () => this.mac('link_bring_in', { workspaceId: id, acceptRewritten }));
+    this.clear(id);
+    // What stopped is on the remote: the Mac has the work, so send it again.
+    if (problem?.kind === 'dirty' && problem.on && l) return this.send(l);
+    if (l && this.up.has(l.link.remoteId)) {
+      await this.collect(id);
+      // A fetch that failed: an older tip must not come in under its message.
+      if (this.problems()[id]) return;
+    }
+    const tip = this.states()[id]?.tip;
+    if (acceptRewritten && tip) this.accepted.set(id, tip);
+    const accept = acceptRewritten || (!!tip && this.accepted.get(id) === tip);
+    await this.run(id, () => this.mac('link_bring_in', { workspaceId: id, acceptRewritten: accept }));
   }
 
   async undo(id: string): Promise<void> {
@@ -208,8 +226,18 @@ export class LinkService {
 
   async fix(id: string): Promise<number> {
     const acceptRewritten = this.states()[id]?.rewritten ?? false;
-    const { ticketId } = await this.mac<{ ticketId: number }>('link_fix', { workspaceId: id, acceptRewritten });
-    return ticketId;
+    try {
+      const { ticketId } = await this.mac<{ ticketId: number }>('link_fix', { workspaceId: id, acceptRewritten });
+      return ticketId;
+    } catch (e) {
+      this.problem(id, { kind: 'failed', message: text(e) });
+      throw e;
+    }
+  }
+
+  /** Look again: the Git view may have committed or pushed since. */
+  reread(id: string): Promise<void> {
+    return this.refresh(id);
   }
 
   async dismiss(id: string): Promise<void> {
@@ -253,9 +281,11 @@ export class LinkService {
   }
 
   private async refresh(id: string): Promise<void> {
+    const look = (this.looks.get(id) ?? 0) + 1;
+    this.looks.set(id, look);
     try {
       const state = await this.mac<LinkState | null>('link_state', { workspaceId: id, tickets: this.tickets.get(id) ?? [] });
-      if (!state) return;
+      if (!state || this.looks.get(id) !== look) return;
       this.states.update((all) => ({ ...all, [id]: state }));
       this.after(id, state);
     } catch {
@@ -276,7 +306,7 @@ export class LinkService {
     }
     const waiting = state.tickets.length + state.otherCommits;
     if (!l.link.autoBringIn || !this.up.has(l.link.remoteId) || state.phase !== 'idle') return;
-    if (!state.tip || !waiting || state.rewritten || state.tip === l.link.skipTip) return;
+    if (!state.tip || !waiting || state.rewritten || state.skipped) return;
     if (state.outcome && state.outcome.kind !== 'done') return;
     const key = `${id} ${state.tip}`;
     if (this.tried.has(key)) return;
@@ -291,7 +321,8 @@ export class LinkService {
       const end = await this.end(remoteId, remoteWorkspaceId);
       const { sha } = await this.mac<{ sha: string }>('link_send', { workspaceId: l.id, end });
       const got = await this.remote<Received>(remoteId, 'link_receive', { workspaceId: remoteWorkspaceId, sha });
-      if (got?.kind === 'clash' || got?.kind === 'dirty') this.problem(l.id, got);
+      if (got?.kind === 'clash') this.problem(l.id, got);
+      if (got?.kind === 'dirty') this.problem(l.id, { ...got, on: l.link.remoteName });
     } catch {
       // The remote carries on from what it has.
     }

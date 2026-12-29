@@ -141,6 +141,7 @@ pub fn remove<H: Host>(host: &H, workspace_id: &str) -> Result<(), String> {
             &mut AppSink(host.clone()),
         )
         .map_err(|e| format!("{e:#}"))?;
+    lock(&host.state().links).remove(workspace_id);
     if let (Some(id), Ok(repo)) = (remote, repo_of(host, workspace_id)) {
         if name_ok(&id, 64) {
             for r in private_refs(&id) {

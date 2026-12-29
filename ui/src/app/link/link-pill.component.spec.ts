@@ -47,7 +47,7 @@ describe('LinkPillComponent', () => {
     connect = vi.fn(async () => {});
     TestBed.configureTestingModule({
       providers: [
-        { provide: LinkService, useValue: { ...links, state: () => state, online: () => online, lastSeen: () => seen } },
+        { provide: LinkService, useValue: { ...links, state: () => state, reread: async () => {}, online: () => online, lastSeen: () => seen } },
         { provide: RemotesService, useValue: { connect } },
         { provide: WorkspaceStore, useValue: { workspaces } },
         { provide: GitViewService, useValue: { compare: signal<string | null>(null) } },
@@ -168,5 +168,11 @@ describe('LinkPillComponent', () => {
     await c.openCard();
     await c.click('Let Claude fix it');
     expect(ticket).toBe(49);
+  });
+
+  it('names the machine whose files are in the way', async () => {
+    const r = await render(linkState({ outcome: { kind: 'dirty', paths: ['a.ts'], on: 'devbox' } }));
+    await r.openCard();
+    expect(r.el.textContent).toContain('Commit or stash these on devbox first');
   });
 });

@@ -57,6 +57,8 @@ pub enum Outcome {
 pub struct LinkRuntime {
     pub phase: Phase,
     pub outcome: Option<Outcome>,
+    /// The fetched tip when `outcome` was reached.
+    pub outcome_tip: Option<String>,
     /// The remote's merged tickets, as the page last listed them.
     pub tickets: Vec<LinkTicket>,
 }
@@ -77,6 +79,8 @@ pub struct LinkState {
     pub deletions: u32,
     /// The sent commit is no longer on the base.
     pub rewritten: bool,
+    /// The fetched tip is work the owner undid: not brought in by itself.
+    pub skipped: bool,
     pub outcome: Option<Outcome>,
     pub undo: Option<LinkUndo>,
     pub ahead_of_origin: Option<u32>,
@@ -105,6 +109,11 @@ fn ahead_of_origin(repo: &Path, base: &str) -> Option<u32> {
     })
 }
 
+/// A push went out with `sha` in it.
+fn on_remote(repo: &Path, sha: &str) -> bool {
+    !lines(repo, &["branch", "-r", "--contains", sha]).is_empty()
+}
+
 /// The state of the workspace's link, given the remote's merged `tickets`.
 /// `None` when the workspace isn't linked.
 pub fn of<H: Host>(
@@ -126,13 +135,51 @@ pub fn of<H: Host>(
     let tip = tgit::rev(&repo, &git::from_ref(&link.remote_id)).ok();
     let rewritten = tgit::rev(&repo, &git::sent_ref(&link.remote_id))
         .is_ok_and(|sent| !tgit::contains(&repo, &base_ref, &sent));
+    let mut outcome = runtime.outcome;
+    // What stopped a Bring in says nothing once that work has landed, or the
+    // remote has moved on to other work.
+    let stopped = matches!(
+        outcome,
+        Some(
+            Outcome::Clash { .. }
+                | Outcome::Dirty { .. }
+                | Outcome::ChecksFailed { .. }
+                | Outcome::Failed { .. }
+        )
+    );
+    let landed = tip
+        .as_ref()
+        .is_some_and(|t| tgit::contains(&repo, &base_ref, t));
+    if stopped && (landed || tip != runtime.outcome_tip) {
+        outcome = None;
+        if let Some(r) = lock(&host.state().links).get_mut(workspace_id) {
+            r.outcome = None;
+        }
+    }
+    // Undo only while the base is still exactly its result, unpushed.
+    let at_base = tgit::rev(&repo, &base_ref).ok();
+    let pushed_since = link
+        .undo
+        .as_ref()
+        .is_some_and(|u| on_remote(&repo, &u.after));
+    if let (true, Some(Outcome::Done { pushed, .. })) = (pushed_since, outcome.as_mut()) {
+        *pushed = true;
+    }
+    let undo = link
+        .undo
+        .filter(|u| !pushed_since && at_base.as_ref() == Some(&u.after));
+    let skipped = match (&tip, &link.skip_tip) {
+        (Some(tip), Some(undone)) => tgit::contains(&repo, undone, tip),
+        _ => false,
+    };
     let mut state = LinkState {
         phase: runtime.phase,
-        outcome: runtime.outcome,
+        outcome,
         base: base.clone(),
-        undo: link.undo,
+        undo,
         ahead_of_origin: ahead_of_origin(&repo, &base),
         rewritten,
+        skipped,
         tip: tip.clone(),
         tickets: Vec::new(),
         other_commits: 0,

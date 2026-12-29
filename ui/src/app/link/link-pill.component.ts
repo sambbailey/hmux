@@ -24,7 +24,7 @@ const TICK_MS = 30_000;
   },
   template: `
     @if (view(); as v) {
-      <button type="button" class="hmx-pill pill" [class.open]="open()" aria-haspopup="dialog" [attr.aria-expanded]="open()" (click)="open.set(!open())">
+      <button type="button" class="hmx-pill pill" [class.open]="open()" aria-haspopup="dialog" [attr.aria-expanded]="open()" (click)="toggle()">
         <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10" /></svg>
         <span>{{ v.pill }}</span>
       </button>
@@ -129,6 +129,12 @@ export class LinkPillComponent implements OnDestroy {
   });
   protected readonly base = computed(() => this.state()?.base ?? 'master');
   protected readonly warning = computed(() => pushWarning(this.base(), this.state()?.aheadOfOrigin ?? null));
+
+  protected toggle(): void {
+    this.open.set(!this.open());
+    // The Git view may have committed or pushed since the last look.
+    if (this.open()) void this.links.reread(this.workspaceId());
+  }
 
   protected act(action: LinkAction): void {
     const id = this.workspaceId();

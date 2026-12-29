@@ -865,8 +865,7 @@ fn undo_sets_skip_tip() {
     let mac = ready(&t);
     bring(&mac);
     bring::undo(&mac, &mac.ws).unwrap();
-    let skip = link_of(&mac, &mac.ws).unwrap().skip_tip;
-    assert_eq!(skip, Some(head(&t.boxed)));
+    assert!(state_of(&mac, vec![]).skipped);
 }
 
 #[test]
@@ -953,4 +952,105 @@ fn start_does_not_ask_when_no_mac_was_here_for_90_seconds() {
     remote_side::here(&h, &h.ws, 1_000);
     remote_side::ask_mac(&h, &h.ws, &|| 91_001);
     assert_eq!(wants_base(&h), None);
+}
+
+/// Both sides change `shared.txt`, and Bring in stops on the clash.
+fn clashed(t: &Twin) -> TestHost {
+    let (mac, _) = linked(t);
+    commit(&t.boxed, "shared.txt", "box\n");
+    fetched(t);
+    commit(&t.mac, "shared.txt", "mac\n");
+    assert!(matches!(bring(&mac), Some(Outcome::Clash { .. })));
+    mac
+}
+
+#[test]
+fn a_clash_goes_once_the_work_has_landed() {
+    let t = twin();
+    let mac = clashed(&t);
+    assert!(state_of(&mac, vec![]).outcome.is_some());
+    let tip = head(&t.boxed);
+    git(&t.mac, &["merge", "-q", "-X", "ours", &tip]);
+    assert_eq!(state_of(&mac, vec![]).outcome, None);
+}
+
+#[test]
+fn a_clash_goes_when_the_remote_has_newer_work() {
+    let t = twin();
+    let mac = clashed(&t);
+    commit(&t.boxed, "more.txt", "more\n");
+    fetched(&t);
+    assert_eq!(state_of(&mac, vec![]).outcome, None);
+}
+
+#[test]
+fn unlinking_forgets_the_last_outcome() {
+    let t = twin();
+    let mac = clashed(&t);
+    remove(&mac, &mac.ws).unwrap();
+    assert!(!lock(&mac.state().links).contains_key(&mac.ws));
+}
+
+#[test]
+fn undone_work_the_remote_took_back_is_skipped() {
+    let t = twin();
+    let mac = ready(&t);
+    commit(&t.mac, "mine.txt", "mine\n");
+    bring(&mac);
+    git(
+        &t.boxed,
+        &["pull", "-q", "--ff-only", t.mac.to_str().unwrap(), "master"],
+    );
+    bring::undo(&mac, &mac.ws).unwrap();
+    fetched(&t);
+    assert!(state_of(&mac, vec![]).skipped);
+    commit(&t.boxed, "next.txt", "next\n");
+    fetched(&t);
+    assert!(!state_of(&mac, vec![]).skipped);
+}
+
+#[test]
+fn sending_is_refused_while_a_sent_commit_is_gone() {
+    let t = twin();
+    commit(&t.mac, "a.txt", "one\n");
+    let sent = send(&t);
+    git(&t.mac, &["commit", "-q", "--amend", "-m", "rewritten"]);
+    let again = git::send(&t.mac, url(&t), "devbox", "master");
+    assert!(again.unwrap_err().contains("are gone from master"));
+    let kept = git(&t.mac, &["rev-parse", &git::sent_ref("devbox")]);
+    assert_eq!(kept, sent);
+}
+
+#[test]
+fn sending_takes_no_tags_along() {
+    let t = twin();
+    git(&t.mac, &["config", "push.followTags", "true"]);
+    commit(&t.mac, "a.txt", "one\n");
+    git(&t.mac, &["tag", "-a", "v9", "-m", "v9"]);
+    send(&t);
+    assert_eq!(git(&t.boxed, &["tag"]), "");
+}
+
+#[test]
+fn undo_is_not_offered_after_another_commit() {
+    let t = twin();
+    let mac = ready(&t);
+    bring(&mac);
+    assert!(state_of(&mac, vec![]).undo.is_some());
+    commit(&t.mac, "later.txt", "later\n");
+    assert_eq!(state_of(&mac, vec![]).undo, None);
+}
+
+#[test]
+fn a_push_made_elsewhere_ends_undo_and_shows_as_pushed() {
+    let t = twin();
+    let mac = ready(&t);
+    bring(&mac);
+    git(&t.mac, &["push", "-q", "origin", "master"]);
+    let s = state_of(&mac, vec![]);
+    assert_eq!(s.undo, None);
+    assert!(matches!(
+        s.outcome,
+        Some(Outcome::Done { pushed: true, .. })
+    ));
 }

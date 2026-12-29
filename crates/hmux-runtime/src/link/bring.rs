@@ -41,11 +41,16 @@ fn set_phase<H: Host>(host: &H, workspace_id: &str, phase: Phase) {
 
 /// Back to idle, showing `outcome`.
 fn finish<H: Host>(host: &H, workspace_id: &str, outcome: Option<Outcome>) {
+    let tip = link_of(host, workspace_id).and_then(|l| {
+        let (repo, _) = base_of(host, workspace_id).ok()?;
+        tgit::rev(&repo, &git::from_ref(&l.remote_id)).ok()
+    });
     {
         let mut links = lock(&host.state().links);
         let r: &mut LinkRuntime = links.entry(workspace_id.to_string()).or_default();
         r.phase = Phase::Idle;
         r.outcome = outcome;
+        r.outcome_tip = tip;
     }
     changed(host, workspace_id);
 }
@@ -435,10 +440,11 @@ pub fn undo<H: Host>(host: &H, workspace_id: &str) -> Result<(), String> {
     if tgit::rev(&repo, &sent).is_ok_and(|s| s == done.after) {
         git::update_ref(&repo, &sent, &done.before)?;
     }
-    let tip = tgit::rev(&repo, &git::from_ref(&link.remote_id)).ok();
     update(host, workspace_id, |l| {
         l.undo = None;
-        l.skip_tip = tip;
+        // Anything within what was undone counts, also after the remote took
+        // the merge back.
+        l.skip_tip = Some(done.after.clone());
     })?;
     finish(host, workspace_id, None);
     Ok(())

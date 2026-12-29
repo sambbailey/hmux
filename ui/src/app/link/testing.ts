@@ -9,6 +9,7 @@ export const linkState = (over: Partial<LinkState> = {}): LinkState => ({
   additions: 0,
   deletions: 0,
   rewritten: false,
+  skipped: false,
   outcome: null,
   undo: null,
   aheadOfOrigin: null,

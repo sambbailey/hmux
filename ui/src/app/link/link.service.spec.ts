@@ -176,8 +176,8 @@ describe('LinkService', () => {
     });
 
     it('does not bring back what was undone', async () => {
-      workspaces.set([ws({ link: { ...link, autoBringIn: true, skipTip: 't1' } })]);
-      await start(waiting());
+      auto();
+      await start(waiting({ skipped: true }));
       expect(named('link_bring_in')).toHaveLength(0);
     });
 
@@ -196,5 +196,62 @@ describe('LinkService', () => {
     await settle();
     expect(svc.online('w1')()).toBe(false);
     expect(svc.lastSeen('w1')()).toEqual({ at: 5_000_000, running: 1 });
+  });
+
+  it('does not bring in when the fetch before it fails', async () => {
+    await start();
+    answers['link_fetch'] = () => Promise.reject('key locked');
+    await svc.bringIn('w1');
+    expect(named('link_bring_in')).toHaveLength(0);
+    expect(svc.state('w1')()?.outcome).toEqual({ kind: 'failed', message: 'key locked' });
+  });
+
+  it('ignores a look that answers after a newer one', async () => {
+    await start();
+    const replies: ((s: unknown) => void)[] = [];
+    answers['link_state'] = () => new Promise((r) => replies.push(r));
+    events['link-changed']({ workspaceId: 'w1' });
+    events['link-changed']({ workspaceId: 'w1' });
+    await settle();
+    replies[1](linkState({ phase: 'idle', tip: 'new' }));
+    replies[0](linkState({ phase: 'bringingIn', tip: 'old' }));
+    await settle();
+    expect(svc.state('w1')()?.tip).toBe('new');
+  });
+
+  it('keeps "Bring in anyway" through Try again', async () => {
+    await start(linkState({ tip: 't1', rewritten: true }));
+    await svc.bringIn('w1', true);
+    await svc.bringIn('w1');
+    expect(named('link_bring_in').map((c) => c.args['acceptRewritten'])).toEqual([true, true]);
+  });
+
+  it('sends again when the remote had uncommitted files', async () => {
+    let state = linkState();
+    answers['link_state'] = () => state;
+    await start();
+    answers['link_receive'] = () => ({ kind: 'dirty', paths: ['a.ts'] });
+    state = linkState({ outcome: { kind: 'done', tickets: 1, pushed: false } });
+    events['link-changed']({ workspaceId: 'w1' });
+    await settle();
+    expect(svc.state('w1')()?.outcome).toEqual({ kind: 'dirty', paths: ['a.ts'], on: 'devbox' });
+    answers['link_receive'] = () => ({ kind: 'upToDate' });
+    await svc.bringIn('w1');
+    expect(named('link_send')).toHaveLength(2);
+    expect(named('link_bring_in')).toHaveLength(0);
+    expect(svc.state('w1')()?.outcome?.kind).toBe('done');
+  });
+
+  it('shows why Claude could not be asked to fix it', async () => {
+    await start();
+    answers['link_fix'] = () => Promise.reject('there is nothing to bring in');
+    await expect(svc.fix('w1')).rejects.toBe('there is nothing to bring in');
+    expect(svc.state('w1')()?.outcome).toEqual({ kind: 'failed', message: 'there is nothing to bring in' });
+  });
+
+  it('pins the base of the remote when linking', async () => {
+    await start();
+    await svc.link('w1', 'box', 'r1');
+    expect(named('board_config_set')[0].args).toEqual({ connectionId: 'box', workspaceId: 'r1', partial: { base_branch: 'master' } });
   });
 });

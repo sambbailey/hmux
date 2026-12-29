@@ -58,7 +58,7 @@ export function linkView(i: LinkViewInput): LinkView | null {
     const n = o.paths.length;
     return { kind: 'clash', tone: 'warn', pill: `${plural(n, 'file')} ${n === 1 ? 'clashes' : 'clash'}`, title: `${plural(n, 'file')} ${n === 1 ? 'needs' : 'need'} sorting out`, text: `Your ${base} has not changed.`, files: o.paths, buttons: [SEE, FIX] };
   }
-  if (o?.kind === 'dirty') return { kind: 'dirty', tone: 'warn', pill: 'Not brought in', title: 'Commit or stash these first', files: o.paths, buttons: [TRY_AGAIN] };
+  if (o?.kind === 'dirty') return { kind: 'dirty', tone: 'warn', pill: 'Not brought in', title: o.on ? `Commit or stash these on ${o.on} first` : 'Commit or stash these first', files: o.paths, buttons: [TRY_AGAIN] };
   if (o?.kind === 'checksFailed') return { kind: 'checks', tone: 'bad', pill: 'Checks failed', title: 'Checks failed on the combined code', text: `Your ${base} has not changed.`, output: o.outputTail, buttons: [FIX] };
   if (o?.kind === 'pushFailed') return { kind: 'pushFailed', tone: 'bad', pill: 'Not pushed', title: `The work is in your ${base}, but not pushed`, text: o.message, buttons: [{ text: 'Try again', action: 'retryPush' }] };
   if (o?.kind === 'failed') return { kind: 'failed', tone: 'bad', pill: 'Not brought in', title: 'Not brought in', text: o.message, buttons: [TRY_AGAIN] };

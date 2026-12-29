@@ -83,9 +83,26 @@ pub fn fetch(repo: &Path, url: &str, remote_id: &str, remote_base: &str) -> Resu
 
 /// Push `base` to the remote's private inbox; returns the commit sent.
 pub fn send(repo: &Path, url: &str, remote_id: &str, base: &str) -> Result<String, String> {
-    let sha = rev(repo, &format!("refs/heads/{base}"))?;
+    let base_ref = format!("refs/heads/{base}");
+    let sha = rev(repo, &base_ref)?;
+    // Overwriting the record would hide that history was rewritten.
+    if rev(repo, &sent_ref(remote_id)).is_ok_and(|sent| !git::contains(repo, &base_ref, &sent)) {
+        return Err(format!(
+            "Commits you sent are gone from {base}. Bring work in first."
+        ));
+    }
     let spec = format!("+{sha}:refs/hmux/incoming");
-    transport(repo, &["push", "--no-verify", "--", url, &spec])?;
+    // The Mac's push settings must not carry tags or submodules along.
+    let args = [
+        "push",
+        "--no-verify",
+        "--no-follow-tags",
+        "--recurse-submodules=no",
+        "--",
+        url,
+        &spec,
+    ];
+    transport(repo, &args)?;
     update_ref(repo, &sent_ref(remote_id), &sha)?;
     Ok(sha)
 }
