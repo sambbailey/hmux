@@ -107,6 +107,7 @@ import type { WorkRow } from './overview/sidebar-model';
 import { paletteEntries, type PaletteActions, ticketRows } from './palette-entries';
 import { AddCommandComponent } from './add-command.component';
 import { cellOf, dropRect, groupsAfterDrop, sectionOf, splitOf, stripItems, type Section, type StripItem } from './strip';
+import { labelFor, ticketLabel } from './board/ticket-card.component';
 
 /** Match the backend limits (hmux-core `MAX_AGENT_NAME`, `MAX_WORKSPACE_NAME`). */
 const MAX_WS_NAME = 40;
@@ -2139,7 +2140,11 @@ export class AppComponent implements OnInit, OnDestroy {
     leadName: (a) => this.leadNameOf(a),
     hasTeammates: (a) => this.hasTeammates(a),
     sims: (ws) => this.sims.tabs(ws),
-    ticketTabs: (ws) => this.ticketTabs.tabs(ws.id).map((id) => ({ id, name: (ws.id === this.workspace()?.id && this.ticketTitle(id)) || null })),
+    ticketTabs: (ws) => this.ticketTabs.tabs(ws.id).map((id) => {
+      const current = ws.id === this.workspace()?.id;
+      const t = current ? this.ticketOf(id) : null;
+      return { id, name: (current && this.ticketTitle(id)) || null, label: t ? ticketLabel(t) : undefined };
+    }),
     paneKey: (a) => this.paneKey(a.id),
     fontSize: () => this.settings().fontSize,
     theme: () => this.resolvedTheme(),
@@ -2748,7 +2753,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** A ticket tab's name: `T-42 Snooze a toast`, or `New ticket`. */
   protected ticketTabName(id: number): string {
-    return id === NEW_TICKET ? 'New ticket' : `T-${id} ${this.ticketTitle(id)}`;
+    return id === NEW_TICKET ? 'New ticket' : `${labelFor(id, this.ticketOf(id))} ${this.ticketTitle(id)}`;
   }
 
   /** What a ticket tab is tracked by: it stays the same when a blank one gets its ticket. */

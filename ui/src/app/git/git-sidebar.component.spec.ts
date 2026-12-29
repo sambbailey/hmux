@@ -47,7 +47,7 @@ const STASHES: StashDto[] = [
   { name: 'stash@{1}', hash: H(71), message: 'spike: retry loop', branch: 'feature/x', timeSecs: Math.floor(Date.now() / 1000) - 86400 * 3 },
 ];
 
-async function setup(opts: { dirty?: boolean; graph?: GraphDto | null; stashes?: StashDto[] } = {}) {
+async function setup(opts: { dirty?: boolean; graph?: GraphDto | null; stashes?: StashDto[]; tickets?: TicketDto[] } = {}) {
   const api = {
     gitStashList: vi.fn(async (_w: string) => opts.stashes ?? []),
     gitStashApply: vi.fn(async (_w: string, _h: string, _pop: boolean) => ({ conflicts: [] as string[] })),
@@ -68,7 +68,7 @@ async function setup(opts: { dirty?: boolean; graph?: GraphDto | null; stashes?:
     gitMergeAbort: vi.fn(async (_w: string) => undefined),
     gitRenameBranch: vi.fn(async (_w: string, _o: string, _n: string) => undefined),
     gitDeleteRemoteBranch: vi.fn(async (_w: string, _n: string) => undefined),
-    boardState: vi.fn(async () => ({ tickets: [ticket(35, 'hmux/t-35-prefetch', 'Prefetch git log'), ticket(39, null, 'Notification opens ticket')] })),
+    boardState: vi.fn(async () => ({ tickets: opts.tickets ?? [ticket(35, 'hmux/t-35-prefetch', 'Prefetch git log'), ticket(39, null, 'Notification opens ticket')] })),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   const svc = TestBed.inject(GitViewService);
@@ -556,6 +556,12 @@ describe('GitSidebarComponent (through the view)', () => {
       confirm(el, 'Delete from remote').click();
       await flush(f);
       expect(el.querySelector('hmx-git-strip [role="alert"]')!.textContent).toContain('Permission denied');
+    });
+
+    it('names a sub-task T-<epic>.<n> in its row and delete warning', async () => {
+      const { f, el } = await setup({ tickets: [{ ...ticket(35, 'hmux/t-35-prefetch', 'Prefetch'), parentId: 30, subtaskIndex: 1 }] });
+      await del(f, el, 'T-30.1');
+      expect(el.querySelector('hmx-confirm-dialog')!.textContent).toContain('T-30.1 is still in progress');
     });
 
     it('a ticket branch always asks, and warns when the ticket is still active', async () => {

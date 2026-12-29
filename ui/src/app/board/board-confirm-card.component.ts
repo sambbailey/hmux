@@ -30,7 +30,7 @@ const COLUMN: Partial<Record<TicketState, string>> = { backlog: 'Backlog', in_pr
       </div>
       <div class="q-body">
         <div class="q-msg">
-          <span class="t-id">T-{{ confirm().ticketId }}</span> · {{ confirm().ticketTitle }}
+          <span class="t-id">{{ label() }}</span> · {{ confirm().ticketTitle }}
           @if (target(); as to) {
             <span class="to">to {{ to }}</span>
           }
@@ -93,7 +93,8 @@ export class BoardConfirmCardComponent {
   /** true = Allow, false = Deny. */
   readonly decide = output<boolean>();
 
-  protected readonly title = computed(() => `Claude wants to ${VERB[this.confirm().action]} T-${this.confirm().ticketId}`);
+  protected readonly label = computed(() => this.confirm().ticketLabel ?? `T-${this.confirm().ticketId}`);
+  protected readonly title = computed(() => `Claude wants to ${VERB[this.confirm().action]} ${this.label()}`);
   protected readonly target = computed(() => {
     const c = this.confirm();
     return c.action === 'move' && c.to ? (COLUMN[c.to] ?? c.to) : null;

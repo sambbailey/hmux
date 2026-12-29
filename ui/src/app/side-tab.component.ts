@@ -261,13 +261,13 @@ export class SideTabComponent {
     const [of, name] = [this.lead()?.ticketOf, this.name()];
     // Renamed, it still says which ticket it is on.
     if (of) return { id: of, title: name.startsWith(`${of} `) ? name.slice(of.length + 1) : name };
-    const m = this.ticket() === null ? null : /^(T-\d+) ?(.*)$/s.exec(name);
+    const m = this.ticket() === null ? null : /^(T-\d+(?:\.\d+)?) ?(.*)$/s.exec(name);
     return m && { id: m[1], title: m[2] };
   });
 
   protected readonly closing = computed(() => {
     const [a, id, name] = [this.agent(), this.ticket(), this.name()];
-    if (id !== null) return { label: id === NEW_TICKET ? 'Close new ticket' : `Close T-${id}`, title: 'Close tab' };
+    if (id !== null) return { label: id === NEW_TICKET ? 'Close new ticket' : `Close ${this.ticketName()?.id ?? `T-${id}`}`, title: 'Close tab' };
     if (this.sim()) return { label: `Close ${name}`, title: 'Close tab (the simulator keeps running)' };
     if (!a || a.reviewOf) return null;
     return this.under() ? { label: `Close ${name}`, title: 'Close tab (the teammate keeps its conversation)' } : { label: `Remove ${name}`, title: 'Remove agent' };

@@ -1404,6 +1404,21 @@ describe('AppComponent', () => {
       expect(el(f).querySelectorAll('.tab[data-tab="pl"]').length).toBe(0);
     });
 
+    it('a sub-task’s ticket tab is titled T-<epic>.<n>', async () => {
+      setup(twoAgents, {
+        boardState: vi.fn(async () => ({ isGit: true, columns: [], running: 0, maxConcurrent: 1,
+          tickets: [{ id: 42, title: 'Runner', state: 'backlog', parentId: 40, subtaskIndex: 2 }] })),
+      });
+      const f = await render();
+      await openFromBoard(f, 42);
+      // The stub ticket page doesn't load the board; the real one does.
+      TestBed.inject(BoardService).open('w1');
+      await settle(f);
+      expect(tabs(f)[0].textContent).toContain('T-40.2');
+      expect(tabs(f)[0].textContent).toContain('Runner');
+      expect(tabs(f)[0].querySelector('button[aria-label="Close T-40.2"]')).toBeTruthy();
+    });
+
     it('Open in tab from the board adds a selected T-n tab and shows the ticket page', async () => {
       setup(twoAgents);
       const f = await render();

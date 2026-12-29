@@ -946,6 +946,7 @@ fn raise_creates_parked_ticket_tagged_with_source() {
     let ev = e.eng.detail(P, 1).unwrap().events;
     let raised = ev.iter().find(|x| x.kind == "review_raised").unwrap();
     assert_eq!(raised.payload["ticket"], 2);
+    assert_eq!(raised.payload["label"], "T-2");
 }
 
 #[test]

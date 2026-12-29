@@ -1162,6 +1162,8 @@ export interface BoardConfirmDto {
   agentId: string;
   workspaceId: string;
   ticketId: number;
+  /** `T-18.1` for a sub-task; absent from an older remote. */
+  ticketLabel?: string;
   ticketTitle: string;
   action: BoardConfirmAction;
   /** Move only: the target state. */

@@ -225,7 +225,7 @@ export class BoardComponent implements OnInit {
     effect(() => {
       for (const t of this.board()?.tickets ?? []) {
         const e = t.state === 'review' ? (t.lastError ?? '') : '';
-        if (e && this.toasted.get(t.id) !== e) this.notify.emit(`T-${t.id} merge failed: ${e}`);
+        if (e && this.toasted.get(t.id) !== e) this.notify.emit(`${ticketLabel(t)} merge failed: ${e}`);
         if (e) this.toasted.set(t.id, e);
         else this.toasted.delete(t.id);
       }
@@ -530,13 +530,13 @@ export class BoardComponent implements OnInit {
     if (this.sameColumn(d, to)) return null;
     if (to === 'in_progress' && d.state === 'backlog') return async () => {
         const queued = await this.svc.start(d.id);
-        if (queued) this.notify.emit(`T-${d.id}: ${queued}`);
+        if (queued) this.notify.emit(`${ticketLabel(d)}: ${queued}`);
       };
     if (to === 'done' && d.state === 'review') {
-      return () => this.confirmThen(`Approve T-${d.id} and merge it into the base branch?`, 'Merge', () => this.svc.move(d.id, 'done'));
+      return () => this.confirmThen(`Approve ${ticketLabel(d)} and merge it into the base branch?`, 'Merge', () => this.svc.move(d.id, 'done'));
     }
     if (to === 'backlog') {
-      const msg = `Reset T-${d.id} to Backlog? This stops its agent and will delete its worktree and branch, including any commits.`;
+      const msg = `Reset ${ticketLabel(d)} to Backlog? This stops its agent and will delete its worktree and branch, including any commits.`;
       return () => this.confirmThen(msg, 'Reset', () => this.svc.move(d.id, 'backlog'));
     }
     return null;

@@ -616,6 +616,7 @@ fn confirm_dto_fields() {
         agent_id: "a1".into(),
         project: "w1".into(),
         ticket_id: 4,
+        ticket_label: "T-2.1".into(),
         ticket_title: "Fix it".into(),
         action: ConfirmAction::SendBack {
             notes: "more tests".into(),
@@ -623,6 +624,7 @@ fn confirm_dto_fields() {
         expires_ms: 99,
     };
     let d = confirm_dto(&r);
+    assert_eq!(d.ticket_label, "T-2.1");
     assert_eq!(
         (d.action.as_str(), d.notes.as_deref(), d.to.as_deref()),
         ("send_back", Some("more tests"), None)

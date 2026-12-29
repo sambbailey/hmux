@@ -4,6 +4,7 @@ import { commitLabel, defaultSelection } from '../git-panel';
 import { GitFilesComponent, type ListFile } from './git-files.component';
 import { ago } from '../notifications.service';
 import { GitViewService } from './git-view.service';
+import { ticketLabel } from '../board/ticket-card.component';
 
 const POLL_MS = 30_000;
 
@@ -414,7 +415,7 @@ export class GitChangesComponent implements OnDestroy {
     const paths = [...this.selection()].filter((p) => present.has(p));
     if (!paths.length || this.writing()) return;
     const t = this.ticketByBranch().get(this.status()?.branch ?? '');
-    const context = t ? `This work is for ticket T-${t.id}: ${t.title}` : null;
+    const context = t ? `This work is for ticket ${ticketLabel(t)}: ${t.title}` : null;
     const seq = ++this.writeSeq;
     this.writing.set(true);
     try {
