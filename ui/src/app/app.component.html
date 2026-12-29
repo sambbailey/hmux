@@ -391,7 +391,7 @@
           [initialSection]="settingsSection()"
           [initialAgent]="settingsAgent()"
           (signIn)="signInAgent($event)"
-          [initialBoardWorkspace]="workspace()!.id"
+          [initialBoardWorkspace]="settingsBoardWorkspace() ?? workspace()!.id"
           (saved)="settings.set($event); themePreview.set(null)"
           (themePreview)="themePreview.set($event)"
           (close)="settingsOpen.set(false)"

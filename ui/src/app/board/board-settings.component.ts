@@ -2,8 +2,10 @@ import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject
 import { BoardConfigDto, HmuxApi, TicketState } from '../api.service';
 import { defaultModelChoices } from '../model';
 import { EFFORTS } from '../effort';
+import { LinkSettingsComponent } from '../link/link-settings.component';
 import { LevelSliderComponent } from '../level-slider.component';
 import { SelectComponent, SelectOption } from '../select.component';
+import { WorkspaceStore } from '../workspace-store';
 
 const DEBOUNCE_MS = 400;
 const SAVED_MS = 1600;
@@ -172,11 +174,14 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
  */
 @Component({
   selector: 'hmx-board-settings',
-  imports: [LevelSliderComponent, SelectComponent],
+  imports: [LevelSliderComponent, LinkSettingsComponent, SelectComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (loadError(); as e) {
       <div class="field-error" role="alert">Could not load board settings: {{ e }}</div>
+    }
+    @if (linkable(); as id) {
+      <hmx-link-settings [workspaceId]="id" />
     }
     @if (cfg(); as c) {
       @for (g of groups; track g.title) {
@@ -326,6 +331,12 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
 export class BoardSettingsComponent implements OnInit, OnDestroy {
   /** A project's overrides; omit for the global defaults. */
   readonly workspaceId = input<string | undefined>(undefined);
+
+  private readonly store = inject(WorkspaceStore);
+  /** The workspace to offer Machines for: one of this Mac's repos, not global defaults. */
+  protected readonly linkable = computed(
+    () => this.store.workspaces().find((w) => w.id === this.workspaceId() && !w.connectionId && !w.isHome && w.isRepo !== false)?.id,
+  );
 
   protected readonly groups = GROUPS;
   /** A field's choices; the model selects read the current Claude model list. */

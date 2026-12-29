@@ -181,4 +181,19 @@ describe('WorkspaceMenuService', () => {
       expect.anything(),
     );
   });
+
+  it('offers Link to a remote only for a local repo', async () => {
+    const link = vi.fn();
+    const handlers = { rename() {}, reveal() {}, remove() {}, link };
+    const texts = async (over: object) => {
+      await new WorkspaceMenuService().open({ ...ws([]), isRepo: true, ...over }, handlers);
+      return menu.items.map((i) => i.text);
+    };
+    expect(await texts({})).toContain('Link to a remote…');
+    menu.items.find((i) => i.text === 'Link to a remote…').action();
+    expect(link).toHaveBeenCalled();
+    expect(await texts({ isRepo: false })).not.toContain('Link to a remote…');
+    expect(await texts({ connectionId: 'd' })).not.toContain('Link to a remote…');
+    expect(await texts({ isHome: true })).not.toContain('Link to a remote…');
+  });
 });

@@ -239,6 +239,8 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly offered = computed<readonly AgentId[]>(() => (this.workspace()?.connectionId ? AGENT_IDS : this.added()));
   protected readonly agentSetup = inject(AgentSetupService);
   protected readonly settingsAgent = signal<AgentId | undefined>(undefined);
+  /** The workspace Settings › Board opens on when it is not the one on screen. */
+  protected readonly settingsBoardWorkspace = signal<string | undefined>(undefined);
   /** The Git view (history graph and the main checkout's changes) replaces the tab area while open, like the board. */
   private readonly gitView = inject(GitViewService);
   readonly gitOpen = this.gitView.visible;
@@ -1688,14 +1690,15 @@ export class AppComponent implements OnInit, OnDestroy {
     else if (this.gitAvailable()) this.openGit();
   }
 
-  protected openSettingsAt(section: SettingsSection | undefined, agent?: AgentId): void {
+  protected openSettingsAt(section: SettingsSection | undefined, agent?: AgentId, boardWorkspace?: string): void {
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
     this.settingsSection.set(section);
     this.settingsAgent.set(agent);
+    this.settingsBoardWorkspace.set(boardWorkspace);
     // Already open: it reads where to start only once.
-    if (section) this.settingsPanel()?.go(section, agent);
+    if (section) this.settingsPanel()?.go(section, agent, boardWorkspace);
     this.usageHistoryOpen.set(false);
     this.settingsOpen.set(true);
   }
@@ -1867,6 +1870,7 @@ export class AppComponent implements OnInit, OnDestroy {
             .catch((e: unknown) => this.error.set(`Could not reveal workspace: ${errText(e)}`)),
         remove: () => void this.removeWorkspace(ws.id),
         enableBoard: () => void this.enableBoard(ws),
+        link: () => this.openSettingsAt('board', undefined, ws.id),
         favorite: () => void this.toggleFavorite(ws),
         ...(movable(list, ws.id).length > 1 ? { move: { up: step(-1), down: step(1) } } : {}),
       })

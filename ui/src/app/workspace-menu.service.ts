@@ -9,6 +9,8 @@ export interface WorkspaceMenuHandlers {
   remove(): void;
   /** A plain folder: turn it into a git repo so it gets the board and git panel. */
   enableBoard?(): void;
+  /** A local repo: link it to the same project on a remote. */
+  link?(): void;
   /** Add to the favorites, or take out. */
   favorite?(): void;
   /** Move one place in the saved order; null where it can go no further. Left out when it can't move at all. */
@@ -38,6 +40,10 @@ export class WorkspaceMenuService {
       ws.isRepo === false && ws.trusted !== false && handlers.enableBoard
         ? [await MenuItem.new({ id: 'enable-board', text: 'Enable Board (git init)…', action: () => handlers.enableBoard?.() })]
         : [];
+    const link =
+      local && ws.isRepo !== false && handlers.link
+        ? [await MenuItem.new({ id: 'link', text: 'Link to a remote…', action: () => handlers.link?.() })]
+        : [];
     const favorite = handlers.favorite
       ? [
           await MenuItem.new({
@@ -64,6 +70,7 @@ export class WorkspaceMenuService {
           await MenuItem.new({ id: 'rename', text: 'Rename…', action: () => handlers.rename() }),
           ...(local ? [await reveal()] : []),
           ...(await enable()),
+          ...link,
           ...favorite,
           ...move,
           await PredefinedMenuItem.new({ item: 'Separator' }),
