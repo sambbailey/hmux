@@ -1,6 +1,7 @@
 //! The app's side of the ACP runtime: Tauri events and the real launcher.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -279,63 +280,90 @@ pub fn spawn_adapter(mut cmd: Command) -> std::io::Result<Spawned> {
     })
 }
 
-/// How to start the bundled adapter (or the Dev/QA override) in `cwd`.
+/// What the launch specs need to know about this machine.
+struct Machine {
+    exe_dir: PathBuf,
+    base_env: Vec<(OsString, OsString)>,
+    /// The `PATH` agents are found on and get.
+    path: OsString,
+    home: Option<PathBuf>,
+}
+
+impl Machine {
+    /// This one, with the login `PATH`.
+    fn this() -> Result<Machine, super::LaunchError> {
+        let exe = crate::app_state::own_exe()
+            .map_err(|_| super::LaunchError::AdapterMissing("hmux executable".into()))?;
+        Ok(Machine {
+            exe_dir: exe.parent().map(Path::to_path_buf).unwrap_or_default(),
+            base_env: std::env::vars_os().collect(),
+            path: hmux_core::paths::login_path().into(),
+            home: dirs::home_dir(),
+        })
+    }
+}
+
+fn claude_spec(
+    flavor: Flavor,
+    m: &Machine,
+    cwd: &Path,
+) -> Result<super::launch::LaunchSpec, super::LaunchError> {
+    let dev = dev_override_for(flavor, std::env::var_os(ADAPTER_OVERRIDE_ENV));
+    adapter_spec(&LaunchInputs {
+        exe_dir: &m.exe_dir,
+        dev_override: dev.as_deref(),
+        cwd,
+        base_env: m.base_env.clone(),
+        path_env: Some(&m.path),
+        home: m.home.as_deref(),
+    })
+}
+
+/// How to start the bundled adapter (or the Dev/QA override) in `cwd`, for
+/// asking it about itself; a tab's agent starts with [`spec_for`].
 pub fn build_spec(
     flavor: Flavor,
     cwd: &Path,
 ) -> Result<super::launch::LaunchSpec, super::LaunchError> {
-    let exe = crate::app_state::own_exe()
-        .map_err(|_| super::LaunchError::AdapterMissing("hmux executable".into()))?;
-    let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
-    let dev = dev_override_for(flavor, std::env::var_os(ADAPTER_OVERRIDE_ENV));
-    let path = hmux_core::paths::login_path();
-    let home = dirs::home_dir();
-    adapter_spec(&LaunchInputs {
-        exe_dir: &exe_dir,
-        dev_override: dev.as_deref(),
-        cwd,
-        base_env: std::env::vars_os().collect(),
-        path_env: Some(std::ffi::OsStr::new(&path)),
-        home: home.as_deref(),
-    })
+    claude_spec(flavor, &Machine::this()?, cwd)
 }
 
 /// How to start the tab's agent in `cwd`: the bundled Claude adapter, the
 /// user's own `grok agent stdio`, the bundled Codex adapter, or OpenCode on a
-/// local model.
+/// local model. The agent finds `data_dir`'s `hmux` first on its `PATH`.
 pub fn spec_for(
     flavor: Flavor,
+    data_dir: &Path,
     cwd: &Path,
     acp_agent: &str,
 ) -> Result<super::launch::LaunchSpec, super::LaunchError> {
+    spec_on(Machine::this()?, flavor, data_dir, cwd, acp_agent)
+}
+
+fn spec_on(
+    mut m: Machine,
+    flavor: Flavor,
+    data_dir: &Path,
+    cwd: &Path,
+    acp_agent: &str,
+) -> Result<super::launch::LaunchSpec, super::LaunchError> {
+    // Chat agents get their environment from here, not from `agent_env`.
+    m.path = crate::app_state::session_path(
+        &m.path.to_string_lossy(),
+        Some(&crate::cli_link::bin_dir(data_dir)),
+    )
+    .into();
+    let home = m.home.as_deref();
     if acp_agent == "grok" {
-        let path = hmux_core::paths::login_path();
-        return super::grok::spec(
-            cwd,
-            std::env::vars_os().collect(),
-            Some(std::ffi::OsStr::new(&path)),
-            dirs::home_dir().as_deref(),
-        );
+        return super::grok::spec(cwd, m.base_env, Some(&m.path), home);
     }
     if acp_agent == "codex" {
-        let exe = crate::app_state::own_exe()
-            .map_err(|_| super::LaunchError::AdapterMissing("hmux executable".into()))?;
-        let path = hmux_core::paths::login_path();
-        let home = dirs::home_dir();
-        return super::codex::spec(
-            exe.parent().unwrap_or(Path::new("")),
-            cwd,
-            std::env::vars_os().collect(),
-            Some(std::ffi::OsStr::new(&path)),
-            home.as_deref(),
-        );
+        return super::codex::spec(&m.exe_dir, cwd, m.base_env, Some(&m.path), home);
     }
     // `local`, or `local:<mode>:<model>` for the tab's own (the model may be empty).
     if acp_agent == "local" || acp_agent.starts_with("local:") {
-        let paths = hmux_core::paths::Paths::from_env_for(flavor)
-            .map_err(|e| super::LaunchError::AdapterMissing(e.to_string().into()))?;
-        let settings = hmux_core::settings::Settings::load(&paths.settings);
-        let path = hmux_core::paths::login_path();
+        let settings =
+            hmux_core::settings::Settings::load(&hmux_core::paths::Paths::at(data_dir).settings);
         let own = acp_agent
             .strip_prefix("local:")
             .and_then(|r| r.split_once(':'));
@@ -345,25 +373,25 @@ pub fn spec_for(
             .filter(|m| !m.is_empty());
         return super::local::spec(
             cwd,
-            &paths.data_dir,
+            data_dir,
             model.or(settings.local_model).as_deref(),
             mode.as_deref().unwrap_or(&settings.local_mode),
-            std::env::vars_os().collect(),
-            Some(std::ffi::OsStr::new(&path)),
-            dirs::home_dir().as_deref(),
+            m.base_env,
+            Some(&m.path),
+            home,
         );
     }
     if !matches!(acp_agent, "claude" | "") {
         // A saved tab of an agent hmux no longer runs must not start as Claude.
         return Err(super::LaunchError::AdapterMissing(acp_agent.into()));
     }
-    build_spec(flavor, cwd)
+    claude_spec(flavor, &m, cwd)
 }
 
 /// Starts the bundled adapter (or the Dev/QA override) as a child process.
-pub fn real_launcher(flavor: Flavor) -> Launcher {
+pub fn real_launcher(flavor: Flavor, data_dir: PathBuf) -> Launcher {
     Arc::new(move |_agent_id: &str, cwd: &Path, acp_agent: &str| {
-        let spec = spec_for(flavor, cwd, acp_agent)?;
+        let spec = spec_for(flavor, &data_dir, cwd, acp_agent)?;
         spawn_adapter(spec.command()).map_err(|e| {
             super::LaunchError::AdapterMissing(format!("{}: {e}", spec.program.display()).into())
         })
@@ -384,9 +412,44 @@ mod tests {
     #[test]
     fn an_agent_hmux_no_longer_runs_does_not_start_as_claude() {
         assert_eq!(
-            spec_for(Flavor::Prod, Path::new("/"), "cursor").unwrap_err(),
+            spec_for(Flavor::Prod, Path::new("/d"), Path::new("/"), "cursor").unwrap_err(),
             crate::acp_runtime::LaunchError::AdapterMissing("cursor".into())
         );
+    }
+
+    #[test]
+    fn every_chat_agent_has_hmux_first_on_its_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        for (name, says) in [
+            ("claude", "2.0.0"),
+            ("codex", "codex-cli 999.0.0"),
+            ("grok", "1.0.0"),
+            ("opencode", "2.0.0"),
+            (super::super::launch::ADAPTER_NAME, "1.0.0"),
+        ] {
+            let p = bin.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\necho '{says}'\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let data = d.path().join("data");
+        let want = crate::cli_link::bin_dir(&data);
+        for agent in ["claude", "codex", "grok", "local:ask:some-model"] {
+            let machine = Machine {
+                exe_dir: bin.clone(),
+                base_env: vec![("PATH".into(), "/inherited".into())],
+                path: bin.clone().into(),
+                home: Some(d.path().to_path_buf()),
+            };
+            let spec = spec_on(machine, Flavor::Prod, &data, d.path(), agent)
+                .unwrap_or_else(|e| panic!("{agent}: {e}"));
+            let paths: Vec<_> = spec.env.iter().filter(|(k, _)| k == "PATH").collect();
+            assert_eq!(paths.len(), 1, "{agent}");
+            let dirs: Vec<_> = std::env::split_paths(&paths[0].1).collect();
+            assert_eq!(dirs, [want.clone(), bin.clone()], "{agent}");
+        }
     }
 
     /// Stop must end what the adapter started too (claude, its tools), not

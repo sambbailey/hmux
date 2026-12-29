@@ -4,6 +4,7 @@
 
 use std::fs::{File, TryLockError};
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,16 +16,17 @@ pub const HELD_ENV: &str = "HMUX_FULL_RUN_HELD";
 
 const POLL: Duration = Duration::from_millis(50);
 
-/// One lock per user, the same for every app, daemon and agent.
+/// One lock per user, the same for every app, daemon and agent. It is in
+/// `/tmp` (not `$TMPDIR`, which differs between processes) because a sandboxed
+/// agent, Codex's `workspace-write` among them, may not write under `$HOME`.
 pub fn default_path() -> PathBuf {
     std::env::var_os(LOCK_ENV)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            dirs::cache_dir()
-                .unwrap_or_else(std::env::temp_dir)
-                .join("hmux-checks")
-                .join("full-run.lock")
+            // SAFETY: plain syscall, always succeeds.
+            let uid = unsafe { libc::getuid() };
+            PathBuf::from(format!("/tmp/hmux-full-run-{uid}.lock"))
         })
 }
 
@@ -78,6 +80,8 @@ pub fn try_take(path: &Path, what: &str, inherited: Option<&str>) -> io::Result<
         .write(true)
         .create(true)
         .truncate(false)
+        // `/tmp` is shared: never write through a link someone left there.
+        .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
     match file.try_lock() {
         Ok(()) => {
@@ -154,6 +158,17 @@ mod tests {
         let (_d, p) = lock();
         let _held = try_take(&p, "other", None).unwrap().unwrap();
         assert!(try_take(&p, "late", Some("1")).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_link_is_not_followed() {
+        let (d, p) = lock();
+        let victim = d.path().join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&victim, &p).unwrap();
+        assert!(try_take(&p, "me", None).is_err());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
     }
 
     #[test]
