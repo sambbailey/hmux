@@ -904,7 +904,10 @@ export class FilesViewComponent implements OnDestroy {
 
   private async readInto(f: OpenFile): Promise<void> {
     try {
-      const r = await this.api.fileRead(this.workspaceId(), f.path);
+      const [r, language] = await Promise.all([
+        this.api.fileRead(this.workspaceId(), f.path),
+        this.cm!.loadLanguage(f.path),
+      ]);
       f.version = r.version;
       f.conflict = false;
       if (r.text === null) {
@@ -917,7 +920,7 @@ export class FilesViewComponent implements OnDestroy {
       } else {
         f.state = this.cm!.makeState(
           r.text,
-          f.path,
+          language,
           () => void this.save(f.path),
           () => this.onEdit(),
         );
