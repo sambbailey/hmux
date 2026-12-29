@@ -6526,8 +6526,8 @@ fn two_mates(f: &Fx) -> (SpawnedSub, SpawnedSub) {
     // The lead's wakes for their first replies are prompts that reset the storm guard:
     // let them land before a test counts peer messages.
     wait_for("lead told of both", || {
-        lead_prompts_with(f, r#"[Subagent "alpha" replied"#) == 1
-            && lead_prompts_with(f, r#"[Subagent "beta" replied"#) == 1
+        lead_prompts_with(f, r#"[Teammate "alpha" answered"#) == 1
+            && lead_prompts_with(f, r#"[Teammate "beta" answered"#) == 1
     });
     wait_for("lead idle", || {
         f.rt.state(&f.id) == AcpTabState::Ready && lead_info(f).pending_wakes.is_empty()
@@ -11668,4 +11668,31 @@ fn close_teammate_refuses_anyone_else() {
     assert!(f.rt.close_teammate(&f.id).is_err());
     assert_eq!(f.rt.state(&plain.id), before);
     assert!(!sub_info(&f, &plain.id).ended);
+}
+
+#[test]
+fn a_teammates_lead_turn_says_answered_and_the_owners_stays_a_reply() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let s = spawn_tm(&f, "alpha");
+    wait_for("lead told", || {
+        lead_prompts_with(&f, r#"[Teammate "alpha" answered: hello]"#) == 1
+    });
+    wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.prompt(&s.id, "mine").unwrap();
+    wait_for("owner turn noted", || pending_notes(&f).len() == 2);
+    assert!(matches!(pending_notes(&f)[1], NoteKind::SubReplied { .. }));
+}
+
+#[test]
+fn a_teammates_failed_lead_turn_says_it_did_not_finish() {
+    let f = fx(Script {
+        crash_with: Some("boom".into()),
+        ..Script::default()
+    });
+    teams_on(&f);
+    spawn_tm(&f, "alpha");
+    wait_for("lead told", || {
+        lead_prompts_with(&f, r#"[Teammate "alpha" did not finish: "#) == 1
+    });
 }

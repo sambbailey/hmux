@@ -742,12 +742,13 @@ impl AcpRuntime {
         let blocked = lock(&self.0.subs.foreground)
             .get(lead)
             .is_some_and(|l| l.iter().any(|s| s == sub));
-        let note = |sub: String, text: String| {
-            if failed {
-                NoteKind::SubFailed { sub, text }
-            } else {
-                NoteKind::SubReplied { sub, text }
-            }
+        // The lead's chat shows what a teammate answered to a turn it started.
+        let mate = origin == Origin::Lead && self.is_teammate(sub);
+        let note = |sub: String, text: String| match (mate, failed) {
+            (true, true) => NoteKind::MateFailed { from: sub, text },
+            (true, false) => NoteKind::MateAnswered { from: sub, text },
+            (false, true) => NoteKind::SubFailed { sub, text },
+            (false, false) => NoteKind::SubReplied { sub, text },
         };
         let delivery = super::notes::route_finish(origin, blocked);
         {

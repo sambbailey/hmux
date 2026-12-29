@@ -69,6 +69,8 @@ struct Call {
     result_at: Option<usize>,
     /// Output streamed so far through `_meta.terminal_output_delta` (Codex).
     output: String,
+    /// Its result's notes are blocks of their own already.
+    noted: bool,
 }
 
 /// One Claude tab's conversation, built from its updates.
@@ -321,6 +323,7 @@ impl Conversation {
                         use_at: at,
                         result_at: None,
                         output: String::new(),
+                        noted: false,
                     },
                 );
                 changed.push(at);
@@ -375,7 +378,18 @@ impl Conversation {
             } else {
                 raw
             };
-            let text = clip(unfence(&raw));
+            // What hmux added to one of its own tools' results reads as it does in a
+            // prompt: note blocks. Split before clipping, or a late one is lost.
+            let (clean, mut notes) = if call.name.starts_with("mcp__hmux__") {
+                let (clean, notes) = crate::acp_runtime::notes::split_notes(unfence(&raw));
+                (Some(clean).filter(|_| !notes.is_empty()), notes)
+            } else {
+                (None, Vec::new())
+            };
+            if call.noted {
+                notes.clear();
+            }
+            let text = clip(clean.as_deref().unwrap_or_else(|| unfence(&raw)));
             let summary = result_summary(&call.name, &Value::Null, &text, is_error, None);
             let block = Block::ToolResult {
                 tool_use_id: id.to_string(),
@@ -385,6 +399,7 @@ impl Conversation {
                 ts_ms: Some(now_ms()),
             };
             let parent = self.blocks[call.use_at].parent.clone();
+            let note_parent = parent.clone();
             match call.result_at {
                 Some(at) => {
                     self.blocks[at].block = block;
@@ -400,6 +415,15 @@ impl Conversation {
                     self.calls.get_mut(id).expect("registered").result_at = Some(at);
                     changed.push(at);
                 }
+            }
+            for text in notes {
+                self.calls.get_mut(id).expect("registered").noted = true;
+                changed.push(self.blocks.len());
+                self.blocks.push(ChatBlock {
+                    block: Block::Note { text },
+                    parent: note_parent.clone(),
+                    diff: None,
+                });
             }
         }
         changed
@@ -672,6 +696,51 @@ mod tests {
             }
             b => panic!("{b:?}"),
         }
+    }
+
+    /// One `name` call that ends with `result`, the end reported twice.
+    fn noted(name: &str, result: &str) -> Conversation {
+        let mut c = Conversation::default();
+        c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "m", "_meta": {"claudeCode": {"toolName": name}}}));
+        let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "m", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": result}}]});
+        c.apply(&done);
+        c.apply(&done);
+        c
+    }
+
+    fn result_text(c: &Conversation) -> String {
+        match &c.blocks_from(0)[1].block {
+            Block::ToolResult { text, .. } => text.clone(),
+            b => panic!("{b:?}"),
+        }
+    }
+
+    const NOTED: &str = "list\n\n<hmux-note>[Teammate \"a\" says: hi]</hmux-note>";
+
+    #[test]
+    fn a_note_in_an_hmux_result_becomes_a_note_block_once() {
+        let c = noted("mcp__hmux__team_tasks", NOTED);
+        assert_eq!(kinds(&c), ["tool_use", "tool_result", "note"]);
+        assert_eq!(result_text(&c), "list");
+        match &c.blocks_from(0)[2].block {
+            Block::Note { text } => assert_eq!(text, "[Teammate \"a\" says: hi]"),
+            b => panic!("{b:?}"),
+        }
+    }
+
+    #[test]
+    fn a_marker_in_any_other_result_is_only_text() {
+        let c = noted("Bash", NOTED);
+        assert_eq!(kinds(&c), ["tool_use", "tool_result"]);
+        assert_eq!(result_text(&c), NOTED);
+    }
+
+    #[test]
+    fn a_marker_past_the_shown_length_still_becomes_a_note() {
+        let long = format!("{}{NOTED}", "x".repeat(MAX_TEXT));
+        let c = noted("mcp__hmux__wait_agent", &long);
+        assert_eq!(kinds(&c), ["tool_use", "tool_result", "note"]);
     }
 
     #[test]
