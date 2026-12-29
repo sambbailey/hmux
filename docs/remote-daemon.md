@@ -89,15 +89,10 @@ its Claudes stop, the commands they were running on the remote are ended, and ea
 tab says it is waiting for this Mac. The next message carries the conversation on.
 Messages Claude never got stay in the queue for you to send.
 
-A Mac that sleeps or loses its network closes nothing, so the remote learns of it
-only when its `sshd` gives up, which by default can take hours. Until then the tab
-looks busy and its command runs on. To make that about a minute, set this in the
-remote's `sshd_config` and restart `sshd`:
-
-```
-ClientAliveInterval 15
-ClientAliveCountMax 3
-```
+A Mac that sleeps or loses its network closes nothing, so it also sends a small
+beat every 15 seconds while a Claude runs. A remote that hears nothing for 45
+seconds does the same as on a disconnect: it ends the commands, and the tab waits.
+A command that prints nothing for a long time is not affected.
 
 **Limits**
 

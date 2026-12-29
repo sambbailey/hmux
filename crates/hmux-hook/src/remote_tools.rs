@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
+use crate::beat::{self, Beating};
 use crate::mcp::{serve, Reply};
 
 pub const ARG: &str = "remote-tools";
@@ -708,7 +709,8 @@ impl<R> Drop for Ending<'_, R> {
 
 /// The exit code: non-zero without a usable header.
 pub fn run() -> i32 {
-    let mut input = std::io::stdin().lock();
+    // A Mac gone silent is the end of the input: running commands end with it.
+    let mut input = std::io::BufReader::new(Beating::new(std::io::stdin(), beat::silence()));
     let mut header = String::new();
     let root = input
         .read_line(&mut header)

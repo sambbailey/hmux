@@ -862,3 +862,37 @@ fn wanted_has_the_json_a_remote_writes() {
     let w: Wanted = serde_json::from_str(WANTED_JSON).unwrap();
     assert_eq!(serde_json::to_string(&w).unwrap(), WANTED_JSON);
 }
+
+#[test]
+fn a_quiet_run_beats_to_the_remote_and_never_to_the_adapter() {
+    let mut rig = Rig::new();
+    rig.runner = Rig::runner(rig.tmp.path())
+        .0
+        .with_beat(Duration::from_millis(50));
+    let dir = rig.remote("remote");
+    let beats = || read(&dir.join("out")).bytes().filter(|b| *b == 0).count();
+    rig.start(rig.wanted(&dir), rig.adapter("mac")).unwrap();
+    // Before the remote's hmux has said anything.
+    until("a beat", || (beats() >= 2).then_some(()));
+    say(&dir, INITIALIZE);
+    say(&dir, NEW);
+    let answer = line_with(&dir.join("out"), r#""sessionId":"s-1""#);
+    let answer = answer.trim_start_matches('\0');
+    assert!(serde_json::from_str::<serde_json::Value>(answer).is_ok());
+    let before = beats();
+    until("more beats", || (beats() >= before + 3).then_some(()));
+    assert!(!read(&rig.path("mac/got")).contains('\0'));
+}
+
+#[test]
+fn a_stopped_child_has_not_exited() {
+    let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+    let signal = |s| unsafe { libc::kill(child.id() as i32, s) };
+    signal(libc::SIGSTOP);
+    std::thread::sleep(Duration::from_millis(100));
+    let stopped = exited(&child);
+    signal(libc::SIGKILL);
+    until("the child to go", || exited(&child).then_some(()));
+    child.wait().unwrap();
+    assert!(!stopped);
+}

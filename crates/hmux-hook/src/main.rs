@@ -25,6 +25,7 @@
 
 mod acp_bridge;
 mod acp_host;
+mod beat;
 mod mcp;
 mod origin;
 mod relaunch;

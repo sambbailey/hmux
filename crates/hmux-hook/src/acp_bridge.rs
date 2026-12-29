@@ -7,7 +7,9 @@
 //! relay <-> bridge <-> bridge.sock <-> join <-> ssh <-> adapter.
 //!
 //! The bridge first sends one byte, [`ACCEPTED`] or [`REFUSED`]; the join
-//! keeps it to itself. Everything after it is copied unchanged, never logged.
+//! keeps it to itself. Everything after it is copied unchanged, never logged;
+//! only the Mac's beats end at the join, which leaves when they stop (see
+//! [`crate::beat`]).
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -18,6 +20,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::acp_host::{ident, unlink_if_mine};
+use crate::beat::{self, Beating};
 
 pub const BRIDGE_ARG: &str = "acp-bridge";
 pub const JOIN_ARG: &str = "acp-join";
@@ -54,7 +57,8 @@ pub fn run_bridge(dir: &Path, wait: Duration) -> i32 {
 }
 
 pub fn run_join(dir: &Path) -> i32 {
-    join(dir, std::io::stdin(), std::io::stdout())
+    let input = Beating::new(std::io::stdin(), beat::silence());
+    join(dir, input, std::io::stdout())
 }
 
 enum Event {
@@ -430,5 +434,28 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_mac_that_goes_silent_ends_the_join_and_the_bridge() {
+        let d = tempfile::tempdir().unwrap();
+        let mut b = bridge_in(d.path(), PATIENCE);
+        let dir = d.path().to_path_buf();
+        let silence = Duration::from_millis(600);
+        let mut j = Side::start(move |i, o| join(&dir, Beating::new(i, silence), o));
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(150));
+            j.send(&[beat::BEAT]);
+        }
+        // Alive past the silence allowed, and the beats went no further.
+        j.send(b"to relay\n");
+        b.expect(b"to relay\n");
+        // Frozen: nothing is closed.
+        let Side { stdin, code, .. } = j;
+        assert_eq!(code.recv_timeout(PATIENCE), Ok(0));
+        assert!(stdin.is_some());
+        let Side { stdin, code, .. } = b;
+        assert_eq!(code.recv_timeout(PATIENCE), Ok(0));
+        assert!(stdin.is_some());
     }
 }

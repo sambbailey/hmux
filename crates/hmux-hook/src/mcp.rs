@@ -11,6 +11,8 @@ use std::time::Duration;
 use hmux_core::ipc::{self, Request, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 
+use crate::beat::{self, Beating};
+
 pub const ARG: &str = "mcp";
 
 /// A foreground subagent can run for a long time.
@@ -850,8 +852,16 @@ fn header_env(input: &mut impl BufRead) -> Option<HashMap<String, String>> {
 /// The exit code: non-zero when the header asked for is not usable.
 pub fn run() -> i32 {
     let stdin = std::io::stdin();
-    let mut input = stdin.lock();
-    let settings = if std::env::args().nth(2).as_deref() == Some(HEADER_FLAG) {
+    let over_ssh = std::env::args().nth(2).as_deref() == Some(HEADER_FLAG);
+    let mut input: Box<dyn BufRead> = if over_ssh {
+        Box::new(std::io::BufReader::new(Beating::new(
+            stdin,
+            beat::silence(),
+        )))
+    } else {
+        Box::new(stdin.lock())
+    };
+    let settings = if over_ssh {
         let Some(env) = header_env(&mut input) else {
             eprintln!("hmux-hook mcp: the first line must be a header with an \"env\"");
             return 1;

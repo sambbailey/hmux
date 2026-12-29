@@ -39,6 +39,8 @@ const SSHD: &str = "/usr/sbin/sshd";
 const SSH: &str = "/usr/bin/ssh";
 const KEYGEN: &str = "/usr/bin/ssh-keygen";
 const APP: &str = "app-e2e";
+/// The Mac's beat over ssh, in place of 15 s; the remote waits for three.
+const BEAT_MS: u64 = 700;
 /// In a prompt: it must never be on a command line.
 const MARK: &str = "PROMPT-MARK-7f3a9c";
 
@@ -155,7 +157,8 @@ impl Sshd {
                  AuthenticationMethods publickey\nPasswordAuthentication no\n\
                  KbdInteractiveAuthentication no\nAllowTcpForwarding no\n\
                  AllowStreamLocalForwarding no\nAllowAgentForwarding no\nX11Forwarding no\n\
-                 PermitTunnel no\nPermitUserRC no\nPermitUserEnvironment no\n",
+                 PermitTunnel no\nPermitUserRC no\nPermitUserEnvironment no\n\
+                 SetEnv HMUX_TEST_BEAT_MS={BEAT_MS}\n",
                 host = d("host_key"),
                 pid = d("sshd.pid"),
                 keys = d("authorized_keys"),
@@ -228,6 +231,38 @@ impl Sshd {
             .collect();
         theirs.iter().for_each(|p| kill(p.pid));
         theirs.len()
+    }
+}
+
+/// This Mac's ssh clients stopped, as when it sleeps: nothing is closed, and
+/// nothing more comes. They go on when it is dropped.
+struct Frozen(Vec<i32>);
+
+impl Frozen {
+    fn all(world: &World) -> Frozen {
+        let config = world.path("ssh/ssh_config").display().to_string();
+        let frozen = Frozen(
+            processes()
+                .into_iter()
+                .filter(|p| p.command.starts_with(SSH) && p.command.contains(&config))
+                .map(|p| p.pid)
+                .collect(),
+        );
+        frozen.signal(libc::SIGSTOP);
+        frozen
+    }
+
+    fn signal(&self, signal: i32) {
+        // SAFETY: plain syscall, on processes this test started.
+        self.0.iter().for_each(|p| unsafe {
+            libc::kill(*p, signal);
+        });
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        self.signal(libc::SIGCONT);
     }
 }
 
@@ -481,7 +516,8 @@ impl Mac {
             let _ = tx.send(end);
         });
         let runner = Runner::new(world.path("mac/data"), world.path("mac/hmux-hook"), on_end)
-            .with_ssh(world.sshd.ssh.clone());
+            .with_ssh(world.sshd.ssh.clone())
+            .with_beat(Duration::from_millis(BEAT_MS));
         Mac {
             runner,
             ends,
@@ -512,7 +548,8 @@ impl Mac {
 fn scripted_adapter(log: &Path) -> Command {
     let mut c = Command::new(std::env::current_exe().unwrap());
     c.args(["--exact", "child_adapter", "--ignored", "--nocapture"])
-        .env("HMUX_TEST_ADAPTER", log);
+        .env("HMUX_TEST_ADAPTER", log)
+        .env("HMUX_TEST_BEAT_MS", BEAT_MS.to_string());
     c
 }
 
@@ -721,10 +758,55 @@ fn a_remote_tab_runs_its_claude_here() {
     assert_eq!(made[0]["session"], loaded[0]["session"]);
     say("5 ok: claude-wanted again, the same session loaded and answered");
 
+    // 6. This Mac sleeps while a command runs: no connection is closed. In a
+    // release build the beat is the real one, and this would take a minute.
+    if cfg!(debug_assertions) {
+        fs::remove_file(project.join("sleep.pid")).unwrap();
+        client.prompt(&agent, &format!("sleep {MARK}"));
+        let card = client.wait_state(&agent, "permission");
+        client.call(
+            "acp_permission",
+            json!({"agentId": agent, "requestId": card["request_id"], "optionId": "once"}),
+        );
+        let sleep: i32 = until("the sleep", PATIENCE, || {
+            read(&project.join("sleep.pid")).trim().parse().ok()
+        });
+        world.commands.push(sleep);
+        // Quiet for longer than the remote waits: the beats keep it.
+        std::thread::sleep(Duration::from_millis(BEAT_MS * 4));
+        assert!(alive(sleep), "ended though the link was fine");
+        assert_eq!(client.state(&agent)["type"], "running");
+
+        let began = Instant::now();
+        let frozen = Frozen::all(&world);
+        assert!(
+            frozen.0.len() >= 3,
+            "a join and two servers: {:?}",
+            frozen.0
+        );
+        until("the sleep to end", Duration::from_secs(8), || {
+            (!alive(sleep)).then_some(())
+        });
+        let slept = began.elapsed();
+        client.wait_state(&agent, "waiting_for_app");
+        assert_eq!(mac.ends.try_recv(), Err(mpsc::TryRecvError::Empty));
+        drop(frozen);
+        assert_eq!(mac.ends.recv_timeout(PATIENCE).unwrap(), End::Closed);
+
+        client.events.clear();
+        client.prompt(&agent, &format!("again {MARK}"));
+        mac.run(&mut client, &agent, scripted_adapter(&log));
+        client.wait_state(&agent, "ready");
+        assert_eq!(noted(&log, "load").len(), 2);
+        say(&format!(
+            "6 ok: ssh frozen, sleep ended after {slept:?}, waiting_for_app, and the next message went on"
+        ));
+    }
+
     mac.runner.stop_all();
     assert_eq!(watch.finish(), 0, "a token or prompt was on a command line");
     say(&format!(
-        "6 ok: no token or prompt on a command line. All in {:?}",
+        "7 ok: no token or prompt on a command line. All in {:?}",
         began.elapsed()
     ));
 }

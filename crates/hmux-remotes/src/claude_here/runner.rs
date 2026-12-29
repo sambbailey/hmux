@@ -30,6 +30,10 @@ const QUEUED: usize = 4;
 /// How long a refused join is tried again, and the pause between tries.
 const JOIN_FOR: Duration = Duration::from_secs(5);
 const JOIN_PAUSE: Duration = Duration::from_millis(250);
+/// The remote's hook takes these out, and a link without them for three times
+/// as long as lost (`beat.rs` in `hmux-hook`): a Mac that sleeps closes nothing.
+const BEAT: &[u8] = &[0];
+const BEAT_EVERY: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(30);
 /// The most runs one remote may have at once.
 pub const MAX_RUNS: usize = 32;
@@ -125,6 +129,7 @@ pub struct Runner {
     /// The `hmux-hook` on this Mac.
     hook: PathBuf,
     ssh: PathBuf,
+    beat: Duration,
     on_end: OnEnd,
     runs: Runs,
 }
@@ -202,6 +207,7 @@ impl Runner {
             base,
             hook,
             ssh: "ssh".into(),
+            beat: BEAT_EVERY,
             on_end,
             runs: Runs::default(),
         }
@@ -210,6 +216,12 @@ impl Runner {
     /// Run `ssh` in place of the one on `PATH`, for tests.
     pub fn with_ssh(mut self, ssh: PathBuf) -> Runner {
         self.ssh = ssh;
+        self
+    }
+
+    /// Beat this often, for tests.
+    pub fn with_beat(mut self, every: Duration) -> Runner {
+        self.beat = every;
         self
     }
 
@@ -284,12 +296,13 @@ impl Runner {
             .process_group(0);
 
         let (runs_of, on_end) = (self.runs.clone(), self.on_end.clone());
+        let beat = self.beat;
         let failed = (run.clone(), key.clone());
         let supervisor = std::thread::Builder::new()
             .name("hmux-claude-here".into())
             .spawn(move || {
                 // `None`: we were stopped or replaced.
-                let Some(why) = supervise(&run, join, adapter, config) else {
+                let Some(why) = supervise(&run, join, beat, adapter, config) else {
                     return;
                 };
                 let claim = Run::claim(run.clone());
@@ -500,8 +513,11 @@ fn exited(child: &Child) -> bool {
     if unsafe { libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, flags) } != 0 {
         return true;
     }
-    // SAFETY: filled in by waitid for a child, zero when none has exited.
-    unsafe { info.si_pid() != 0 }
+    // SAFETY: filled in by waitid for a child, zero when none has exited. macOS
+    // also tells of one that is only stopped.
+    let any = unsafe { info.si_pid() } != 0;
+    let gone = [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED];
+    any && gone.contains(&info.si_code)
 }
 
 fn signal_group(child: &Child, signal: libc::c_int) {
@@ -578,15 +594,27 @@ fn each_line(from: impl Read, mut f: impl FnMut(String) -> bool) -> Result<(), (
 }
 
 /// Lines written to `to` from a thread of their own, so that reading one side
-/// is not held up by writing to it.
-fn writer(mut to: impl Write + Send + 'static) -> SyncSender<String> {
+/// is not held up by writing to it. With `beat`, it beats when there has been
+/// nothing to write for that long.
+fn writer(mut to: impl Write + Send + 'static, beat: Option<Duration>) -> SyncSender<String> {
     let (tx, rx) = mpsc::sync_channel::<String>(QUEUED);
-    std::thread::spawn(move || {
-        for mut line in rx {
-            line.push('\n');
-            if to.write_all(line.as_bytes()).is_err() || to.flush().is_err() {
-                return;
-            }
+    std::thread::spawn(move || loop {
+        let next = match beat {
+            Some(every) => rx.recv_timeout(every),
+            None => rx.recv().map_err(Into::into),
+        };
+        let line = match next {
+            Ok(line) => line + "\n",
+            Err(mpsc::RecvTimeoutError::Timeout) => String::new(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        let bytes = if line.is_empty() {
+            BEAT
+        } else {
+            line.as_bytes()
+        };
+        if to.write_all(bytes).is_err() || to.flush().is_err() {
+            return;
         }
     });
     tx
@@ -609,10 +637,10 @@ fn remote_lines(out: ChildStdout) -> Receiver<Option<String>> {
 /// tried again for [`JOIN_FOR`]. `None` when the run has been ended.
 type Joined = (SyncSender<String>, Receiver<Option<String>>, String);
 
-fn join(run: &Run, ssh: &mut Command) -> Option<Result<Joined, End>> {
+fn join(run: &Run, ssh: &mut Command, beat: Duration) -> Option<Result<Joined, End>> {
     let deadline = Instant::now() + JOIN_FOR;
     loop {
-        let (input, lines) = {
+        let (to_remote, lines) = {
             let mut state = lock(&run.state);
             if state.ended {
                 return None;
@@ -625,13 +653,14 @@ fn join(run: &Run, ssh: &mut Command) -> Option<Result<Joined, End>> {
                 return Some(Err(End::LinkLost));
             };
             state.ssh = Some(child);
-            (input, remote_lines(out))
+            // From the start: the remote may be slow to say something.
+            (writer(input, Some(beat)), remote_lines(out))
         };
         loop {
             match lines.recv_timeout(POLL) {
                 // A login shell may print things of its own first.
                 Ok(Some(line)) if !line.starts_with('{') => {}
-                Ok(Some(line)) => return Some(Ok((writer(input), lines, line))),
+                Ok(Some(line)) => return Some(Ok((to_remote, lines, line))),
                 Ok(None) => return Some(Err(End::LinkLost)),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -679,10 +708,11 @@ fn keep_tail(mut from: ChildStderr) -> (Arc<Mutex<Vec<u8>>>, Receiver<()>) {
 fn supervise(
     run: &Arc<Run>,
     mut ssh: Command,
+    beat: Duration,
     mut adapter: Command,
     config: GuardConfig,
 ) -> Option<End> {
-    let (to_remote, from_remote, first) = match join(run, &mut ssh)? {
+    let (to_remote, from_remote, first) = match join(run, &mut ssh, beat)? {
         Ok(joined) => joined,
         Err(end) => return Some(end),
     };
@@ -712,7 +742,7 @@ fn supervise(
     };
 
     let guard = Arc::new(Mutex::new(Guard::new(config)));
-    let to_adapter = writer(input);
+    let to_adapter = writer(input, None);
     let (tail, tail_read) = keep_tail(errors);
     let (broke, broken) = mpsc::channel();
     remote_to_adapter(
