@@ -504,7 +504,7 @@ mod tests {
 dir=$(dirname "$0")
 printf '%s\n' "$*" >> "$dir/joins"
 echo $$ > "$dir/ssh.pid"
-while [ ! -e "$dir/speak" ]; do sleep 0.02; done
+while [ ! -e "$dir/speak" ]; do [ -d "$dir" ] || exit 1; sleep 0.02; done
 echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}'
 exec sleep 100
 "#;
@@ -538,6 +538,13 @@ exec sleep 100
         ends: mpsc::Receiver<Ended>,
         /// The saved remote that runs Claude here.
         id: String,
+    }
+
+    /// `watch` keeps `here` alive, so its runs are ended here.
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            self.here.quit();
+        }
     }
 
     fn input(name: &str, claude_here: bool) -> RemoteInput {
