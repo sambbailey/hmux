@@ -1,4 +1,5 @@
 export { MOCK_LINK_REMOTE, MOCK_LINK_SCENES } from './link/mock-link';
+import type { Job } from './mate/job';
 import { MOCK_LINK, MOCK_LINK_CHANGES, MOCK_LINK_TICKETS, MockLinkScene, mockLinkState } from './link/mock-link';
 import type { LinkState } from './link/link.service';
 /*
@@ -1189,6 +1190,13 @@ export class MockHmuxApi implements Api {
     if (!a) throw new Error(`no such agent: ${agentId}`);
     a.modelChoice = choice === DEFAULT_MODEL ? null : choice;
     this.emit('agent-model', { agentId, model: a.model ?? null, modelId: a.modelId ?? null, modelChoice: a.modelChoice });
+  }
+  async setAgentJob(agentId: string, job: Job | null): Promise<AgentDto> {
+    const a = this.agent(agentId);
+    if (!a?.teammate) throw new Error(`${agentId} is not a teammate`);
+    a.job = job ?? undefined;
+    this.emit('acp-subagents', { agentId: a.parentId });
+    return { ...a };
   }
   async renameAgent(agentId: string, name: string): Promise<AgentDto> {
     const a = this.agent(agentId);

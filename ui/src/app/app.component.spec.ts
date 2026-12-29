@@ -1,3 +1,4 @@
+import type { Job } from './mate/job';
 import { OverviewViewService } from './overview/overview-view.service';
 import { SimStore } from './sim/sim-store';
 import { ClaudeHere } from './claude-here.service';
@@ -96,6 +97,7 @@ let menu: {
   showSim: ReturnType<typeof vi.fn>;
   pickSim?: (a: 'close' | 'shutdown') => void;
   pickModel?: (c: ModelChoice) => void;
+  pickJob?: (j: Job) => void;
 };
 
 let wsMenu: {
@@ -112,7 +114,8 @@ function setup(
 ) {
   const handlers: Record<string, (e: any) => void> = {};
   menu = {
-    show: vi.fn(async (_agent: unknown, onAction: (a: AgentMenuAction) => void, onModel?: (c: ModelChoice) => void) => {
+    show: vi.fn(async (_agent: unknown, onAction: (a: AgentMenuAction) => void, onModel?: (c: ModelChoice) => void, _close?: unknown, onJob?: (j: Job) => void) => {
+      menu.pickJob = onJob;
       menu.pick = onAction;
       menu.pickModel = onModel;
     }),
@@ -150,6 +153,7 @@ function setup(
     restartAgent: vi.fn(async () => {}),
     listCommands: vi.fn(async () => ({ commands: [], errors: [] })),
     stopAgent: vi.fn(async () => {}),
+    setAgentJob: vi.fn(async (id: string, job: string | null) => ({ id, name: 'tests', status: 'running', kind: 'acp', parentId: 'c1', teammate: true, ...(job ? { job } : {}) })),
     closeTeammate: vi.fn(async () => {}),
     getState: async () => state,
     appVersion: async () => '0.1.0 · abc1234',
@@ -6200,11 +6204,38 @@ describe('Claude tab subagents', () => {
       expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
     });
 
-    it('its tab has a colour dot and the branch in the tooltip', async () => {
+    it('its tab has its character and the branch in the tooltip', async () => {
       const { f } = await open(withSub, [mate({ worktreeBranch: 'hmux/tests' })]);
       const row = rows(f)[1];
       expect(row.title).toContain('hmux/tests');
-      expect(row.querySelector<HTMLElement>('.mate-dot')!.style.getPropertyValue('--c')).not.toBe('');
+      expect(row.querySelector('hmx-mate-icon')!.getAttribute('data-job')).toBe('tests');
+    });
+
+    it('its closed chip keeps the character, without a dot', async () => {
+      const { f } = await open(withSub, [mate({ ...idle, ended: true })]);
+      const chip = (f.nativeElement as HTMLElement).querySelector('.sub-chip')!;
+      expect(chip.querySelector('hmx-mate-icon')!.getAttribute('data-job')).toBe('tests');
+      expect(chip.querySelector('.dot, .chip-dot')).toBeNull();
+    });
+
+    it('a job picked from its menu is saved and shown; a later listing may change it', async () => {
+      const over = { id: 's1', name: 'tests', status: 'running', kind: 'acp', parentId: 'c1', teammate: true };
+      const subs: unknown[] = [mate({ agent: over })];
+      const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+      stubChat();
+      const f = await render();
+      await settle(f);
+      const job = () => rows(f)[1].querySelector('hmx-mate-icon')!.getAttribute('data-job');
+      rows(f)[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      menu.pickJob!('docs');
+      await settle(f);
+      expect(h.api.setAgentJob).toHaveBeenCalledWith('s1', 'docs');
+      expect(job()).toBe('docs');
+      subs[0] = mate({ agent: { ...over, job: 'data' } });
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(job()).toBe('data');
     });
   });
 

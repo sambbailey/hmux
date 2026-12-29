@@ -14,7 +14,7 @@ const APP = join(root, 'ui/src/app');
 const STYLES = join(root, 'ui/src/styles.css');
 const LITERAL = /#[0-9a-fA-F]{3,8}\b|rgba?\(/g;
 /** Files that legitimately hold colours: palettes and identity hue lists, tests, the mock. */
-const SKIP = new Set(['mock-api.ts', 'terminal-themes.ts', 'rail.ts', 'acp-subagents.ts', 'team-tray.ts']);
+const SKIP = new Set(['mock-api.ts', 'terminal-themes.ts', 'rail.ts']);
 
 function walk(dir) {
   return readdirSync(dir).flatMap((n) => {

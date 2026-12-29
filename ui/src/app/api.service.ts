@@ -1368,6 +1368,10 @@ export class HmuxApi {
   setModelChoice(agentId: string, choice: string | null): Promise<void> {
     return this.t.call<void>('set_model_choice', { agentId, choice });
   }
+  /** The owner's choice of a teammate's job; `null` clears it. */
+  setAgentJob(agentId: string, job: Job | null): Promise<AgentDto> {
+    return this.t.call<AgentDto>('set_agent_job', { agentId, job });
+  }
   renameAgent(agentId: string, name: string): Promise<AgentDto> {
     return this.t.call<AgentDto>('rename_agent', { agentId, name });
   }

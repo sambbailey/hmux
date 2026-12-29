@@ -9,11 +9,12 @@ import { BurnerRowComponent } from './burner-row.component';
 import type { Burner } from './burners';
 import { ClaudeMarkComponent } from './claude-mark.component';
 import { HeatService } from './heat.service';
+import { jobFromName, jobOf, mateDot } from './mate/job';
+import { MateIconComponent } from './mate/mate-icon.component';
 import { PaneLoading } from './pane-loading.service';
 import { SimIconComponent } from './sim/sim-icon.component';
 import { SimStore } from './sim/sim-store';
 import { claudeLike } from './status';
-import { mateColor } from './team-tray';
 
 export const MAX_NAME = 80;
 
@@ -31,8 +32,6 @@ export interface TabHost {
   burners(a: AgentDto): Burner[];
   /** Its finished ones that are still listed. */
   finished(a: AgentDto): number;
-  /** A teammate's own colour. */
-  mateColor(a: AgentDto): string | null;
   renaming(a: AgentDto): boolean;
   /** null: as it was. */
   rename(a: AgentDto, name: string | null): void;
@@ -57,16 +56,18 @@ export function labelledTab(e: Event): HTMLElement | null {
 @Component({
   selector: 'hmx-side-tab',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentIconComponent, BurnerAnchorDirective, BurnerRowComponent, ClaudeMarkComponent, SimIconComponent, TicketTabIconComponent],
+  imports: [AgentIconComponent, BurnerAnchorDirective, BurnerRowComponent, ClaudeMarkComponent, MateIconComponent, SimIconComponent, TicketTabIconComponent],
   host: {
     class: 'tab', role: 'presentation',
     '[class.rail]': 'rail()', '[class.tight]': 'tight()', '[class.selected]': 'selected()', '[class.editing]': 'editing()', '[class.with-burners]': '!!burners().length',
-    '[class.mate]': 'under() || !!mate()', '[class.sub]': 'under()', '[class.sim-tab]': '!!sim()', '[class.off]': "simState() === 'off'", '[class.ticket-tab]': 'ticket() !== null',
+    '[class.mate]': 'under() || !!mate()', '[class.sub]': 'under()', '[class.reviewer]': 'under() && !!agent()?.reviewOf', '[class.sim-tab]': '!!sim()', '[class.off]': "simState() === 'off'", '[class.ticket-tab]': 'ticket() !== null',
     '[attr.data-status]': 'agent()?.status ?? mate()?.status',
   },
   template: `
-    @if (under() || mate()) {
-      <span class="mate-dot" [attr.data-status]="agent()?.status ?? mate()?.status" [style.--c]="color()" aria-hidden="true"></span>
+    @if (character(); as c) {
+      <hmx-mate-icon [job]="c.job" [dot]="c.dot" />
+    } @else if (under()) {
+      <span class="mate-dot" [attr.data-status]="agent()?.status" aria-hidden="true"></span>
     } @else if (agent(); as a) {
       <hmx-agent-icon [agent]="a" [connecting]="paneLoading.ids().has(a.id)" [heat]="heats.tabHeat(a)" />
     } @else if (sim(); as s) {
@@ -127,6 +128,8 @@ export function labelledTab(e: Event): HTMLElement | null {
     :host(:has(> .restart)) { padding-right: 58px; }
     :host(.editing) { padding-right: 12px; }
     :host(.mate) { min-height: 28px; padding: 0 12px 0 calc(26px + var(--tab-in, 0px)); }
+    /* A teammate's row holds its character. A reviewer's stays as it was. */
+    :host(.mate:not(.reviewer)) { min-height: 36px; padding-left: calc(12px + var(--tab-in, 0px)); gap: 10px; }
     button { font: inherit; color: inherit; cursor: default; }
     .tab-btn { flex: 1 1 auto; min-width: 0; height: 100%; padding: 0; border: 0; background: none; outline: none; display: flex; align-items: center; text-align: left; }
     .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -140,7 +143,7 @@ export function labelledTab(e: Event): HTMLElement | null {
     .check { color: var(--st-done); }
     .by { display: inline-flex; margin-left: auto; }
     :host(.sim-tab.off) .name { color: var(--text-3); }
-    .mate-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--icon-dim)); opacity: 0.55; }
+    .mate-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--icon-dim); opacity: 0.55; }
     .mate-dot[data-status='running'] { opacity: 1; animation: mate-pulse 1.8s ease-in-out infinite; }
     /* The time stands at the edge; the × takes its place while the tab is pointed at. */
     :host(.tight:not(.rail)) { padding-right: 10px; }
@@ -163,7 +166,7 @@ export function labelledTab(e: Event): HTMLElement | null {
     /* Collapsed: the icon alone, its burners centred under it. The button covers it unseen, so the keyboard still gets there. */
     :host(.rail) { justify-content: center; min-height: 36px; padding: 0; gap: 0; }
     :host(.rail.with-burners) { flex-direction: column; row-gap: 7px; padding: 9px 0; }
-    :host(.rail.mate) { display: none; }
+    :host(.rail.reviewer) { display: none; }
     :host(.rail) .tab-btn { position: absolute; inset: 0; height: auto; opacity: 0; }
     :host(.rail) hmx-burner-row { position: relative; }
     :host(.rail) :is(.elapsed, .sub-badge, .restart) { display: none; }
@@ -228,7 +231,12 @@ export class SideTabComponent {
   protected readonly simState = computed(() => (this.sim() ? this.host().simState(this.sim()!) : null));
   /** The agent that is using this simulator. */
   protected readonly user = computed(() => (this.sim() ? this.sims.agentOn(this.sim()!.udid) : null));
-  protected readonly color = computed(() => (this.agent() ? this.host().mateColor(this.agent()!) : mateColor(this.mate()?.color)));
+  /** A teammate's pixel character: a Claude tab's (under its lead, and no review) or a terminal team's. */
+  protected readonly character = computed(() => {
+    const [a, m] = [this.agent(), this.mate()];
+    if (m) return { job: jobFromName(m.name), dot: m.done ? ('idle' as const) : mateDot(m.status) };
+    return a && this.under() && !a.reviewOf ? { job: jobOf(a), dot: mateDot(a.status) } : null;
+  });
 
   protected readonly time = computed<{ kind: 'until' | 'quiet' | 'run' | 'off'; text: string } | null>(() => {
     if (this.simState() === 'off') return { kind: 'off', text: 'off' };

@@ -1,3 +1,5 @@
+import { MateIconComponent } from './mate/mate-icon.component';
+import type { Job } from './mate/job';
 import { type HarnessId, harnessOf, isClaudeTab } from './harness';
 import { AGENT_IDS, AGENT_NAMES, AgentSetupService, addedAgents, agentOfKind } from './agent-setup.service';
 import {
@@ -65,7 +67,7 @@ import { BurnerPopup } from './burner-popup';
 import { labelledTab, MAX_NAME, SideTabComponent, type TabHost } from './side-tab.component';
 import { Burner, burnersOf } from './burners';
 import { atWork } from './subagent-chips';
-import { chipsFor, isTeammateTab, landing, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
+import { chipsFor, isTeammateTab, landing, reviewsOf, subsOf, topLevel } from './acp-subagents';
 import { HeatService } from './heat.service';
 import { SubagentNames } from './subagent-names.service';
 import { BgTasks } from './bg-tasks';
@@ -156,7 +158,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, AgentIconComponent, SimIconComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent],
+  imports: [MateIconComponent, NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, AgentIconComponent, SimIconComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -1153,7 +1155,9 @@ export class AppComponent implements OnInit, OnDestroy {
       if (!this.ticketTabIds().includes(h.id)) return null;
       return { tab: h.tab, name: this.ticketTabName(h.id), state: '', stopped: false, hint: '' };
     }
-    const a = this.shownTabs(this.workspace()?.agents ?? []).find((t) => t.id === h.id);
+    const agents = this.workspace()?.agents ?? [];
+    // One under its lead is no tab of the strip's own.
+    const a = this.shownTabs(agents).find((t) => t.id === h.id) ?? agents.find((t) => t.id === h.id);
     if (!a) return null;
     return { tab: h.tab, name: a.name, ...this.tabHost.railState(a), hint: this.tabHints(a).join(' · ') };
   });
@@ -1379,13 +1383,6 @@ export class AppComponent implements OnInit, OnDestroy {
     return (this.acpSubs()[lead.id] ?? []).some((s) => s.teammate);
   }
 
-  /** A teammate's tab dot colour, by its place on the team; none for a plain subagent. */
-  protected subColor(lead: AgentDto, s: AgentDto): string | null {
-    const mates = (this.acpSubs()[lead.id] ?? []).filter((m) => m.teammate);
-    const i = mates.findIndex((m) => m.id === s.id);
-    return i < 0 ? null : memberColor(i);
-  }
-
   protected subTitle(lead: AgentDto, s: AgentDto): string {
     const branch = (this.acpSubs()[lead.id] ?? []).find((m) => m.id === s.id)?.worktreeBranch;
     return s.name + ' — ' + this.statusText(s) + (branch ? ` · ${branch}` : '');
@@ -1446,6 +1443,11 @@ export class AppComponent implements OnInit, OnDestroy {
     const fresh = subs.filter((s) => !known.has(s.id)).map((s) => s.agent);
     if (fresh.length) {
       this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, agents: [...w.agents, ...fresh] } : w)));
+    }
+    // The lead or the owner may have changed a teammate's job.
+    for (const s of subs) {
+      const a = ws.agents.find((x) => x.id === s.id);
+      if (a && (a.job !== s.agent.job || !!a.teammate !== !!s.agent.teammate)) this.store.patchAgent(s.id, { job: s.agent.job, teammate: s.agent.teammate });
     }
     // Only teammates are tabs; plain subagents are names in the lead's chat (SubagentNames).
     const toOpen = subs.filter((s) => isTeammateTab(s) && !this.seenSubs.has(s.id)).map((s) => s.id);
@@ -2102,10 +2104,6 @@ export class AppComponent implements OnInit, OnDestroy {
     limitResets: (a) => this.limitResets(a),
     burners: (a) => this.workingSubs(a),
     finished: (a) => this.finishedList(a).length,
-    mateColor: (a) => {
-      const lead = a.parentId ? this.store.agentById(a.parentId) : null;
-      return lead ? this.subColor(lead, a) : null;
-    },
     renaming: (a) => this.editingId() === a.id,
     rename: (a, name) => (name === null ? this.cancelRename() : void this.commitRename(a, name)),
     simState: (s) => this.simState(s),
@@ -2304,6 +2302,7 @@ export class AppComponent implements OnInit, OnDestroy {
         (action) => void this.onMenuAction(action, agent),
         (choice) => void this.switchModel(agent, choice),
         close,
+        (job) => void this.setJob(agent, job),
       )
       .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
   }
@@ -2325,6 +2324,16 @@ export class AppComponent implements OnInit, OnDestroy {
       this.error.set(`Could not switch model: ${errText(e)}`);
     }
     this.focusPane();
+  }
+
+  /** Tab menu → Character ▸. */
+  private async setJob(agent: AgentDto, job: Job): Promise<void> {
+    try {
+      const saved = await this.api.setAgentJob(agent.id, job);
+      this.store.patchAgent(saved.id, { job: saved.job });
+    } catch (e) {
+      this.error.set(`Could not change the character: ${errText(e)}`);
+    }
   }
 
   /** Its session is a new one: mount the pane afresh so it attaches to that. */

@@ -27,9 +27,10 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ ask }));
 let AgentMenuService: typeof import('./agent-menu.service').AgentMenuService;
 let agentMenuEntries: typeof import('./agent-menu.service').agentMenuEntries;
 let modelMenuEntries: typeof import('./agent-menu.service').modelMenuEntries;
+let jobMenuEntries: typeof import('./agent-menu.service').jobMenuEntries;
 beforeAll(async () => {
   vi.resetModules();
-  ({ AgentMenuService, agentMenuEntries, modelMenuEntries } = await import('./agent-menu.service'));
+  ({ AgentMenuService, agentMenuEntries, modelMenuEntries, jobMenuEntries } = await import('./agent-menu.service'));
   // The fresh module graph has its own model list: give it the mock Claude Code's.
   (await import('./model')).setClaudeModels((await import('./mock-api')).MOCK_CLAUDE_MODELS);
 });
@@ -136,6 +137,25 @@ describe('AgentMenuService', () => {
   it('confirmRemove words a shell agent as closing its shell', async () => {
     await new AgentMenuService().confirmRemove({ ...agent, name: 'zsh', kind: 'shell' });
     expect(ask).toHaveBeenCalledWith('Remove zsh? Its shell will be closed.', expect.anything());
+  });
+
+  it('only a teammate has a Character menu, its job checked', () => {
+    expect(jobMenuEntries(agent)).toBeNull();
+    const entries = jobMenuEntries({ ...agent, name: 'ui', teammate: true })!;
+    expect(entries.map((e) => e.label)).toEqual(['Frontend', 'Backend', 'Tests', 'Docs', 'Security', 'DevOps', 'Design', 'Data', 'Plain']);
+    expect(entries.filter((e) => e.checked).map((e) => e.job)).toEqual(['frontend']);
+    expect(jobMenuEntries({ ...agent, name: 'ui', teammate: true, job: 'data' })!.filter((e) => e.checked).map((e) => e.job)).toEqual(['data']);
+  });
+
+  it('a teammate gets Character ▸ after Restart; picking calls back and the items are closed', async () => {
+    const picked: string[] = [];
+    await new AgentMenuService().show({ ...agent, kind: 'shell', teammate: true }, () => {}, undefined, undefined, (j) => picked.push(j));
+    expect(menu.items.map((i) => i.text ?? i.item)).toEqual(['Rename…', 'Restart', 'Character', 'Stop', 'Separator', 'Remove Agent']);
+    const sub = menu.items[2];
+    sub.items[3].action();
+    expect(picked).toEqual(['docs']);
+    for (const i of sub.items) expect(i.close).toHaveBeenCalledTimes(1);
+    expect(sub.close).toHaveBeenCalledTimes(1);
   });
 
   it('with a model handler, a Claude tab gets Model ▸ after Restart; picking calls back', async () => {

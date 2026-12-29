@@ -22,6 +22,23 @@ describe('AgentIconComponent', () => {
     return (f.nativeElement as HTMLElement).querySelector('.dot');
   }
 
+  it('a teammate wears its character in place of the Claude mark, with no dot when still', () => {
+    const render = (over: Partial<AgentDto>, still = false) => {
+      const f = TestBed.createComponent(AgentIconComponent);
+      f.componentRef.setInput('agent', { id: 'a', name: 'ui', status: 'running', kind: 'acp', ...over });
+      f.componentRef.setInput('still', still);
+      f.detectChanges();
+      return f.nativeElement as HTMLElement;
+    };
+    const mate = render({ teammate: true });
+    expect(mate.querySelector('hmx-mate-icon')!.getAttribute('data-job')).toBe('frontend');
+    expect(mate.querySelector('hmx-mate-icon .dot')!.getAttribute('data-dot')).toBe('running');
+    expect(mate.querySelector('.ic-claude, .kind > .dot')).toBeNull();
+    expect(render({ teammate: true }, true).querySelector('.dot')).toBeNull();
+    expect(render({}).querySelector('.ic-claude')).toBeTruthy();
+    expect(render({}).querySelector('hmx-mate-icon')).toBeNull();
+  });
+
   it('an idle dot is still while nothing is connecting', () => {
     expect(dot({ agent: { id: 'a', name: 'n', status: 'idle' }, connecting: false })!.classList.contains('pulse')).toBe(false);
   });

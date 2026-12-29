@@ -1171,9 +1171,7 @@ body {
   border-radius: 6px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3);
 }
 .agent-side .chip .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-side .chip-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; border: 1px solid currentColor; box-sizing: border-box; }
-.agent-side .chip:not(.done) .chip-dot { background: var(--st-running); border-color: var(--st-running); animation: mate-pulse 1.8s ease-in-out infinite; }
-.agent-side .chip.done { opacity: 0.7; }
+.agent-side .chip hmx-mate-icon { opacity: 0.55; }
 .agent-side button.chip { border: 0; background: transparent; font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default; }
 .agent-side button.chip:hover { background: var(--hover); color: var(--text); }
 .sub-body { padding: 0; display: flex; }

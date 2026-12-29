@@ -3,6 +3,8 @@ import { AgentDto, Heat } from './api.service';
 import { commandState, effectiveKind, limitWaitMs } from './status';
 import { BRAND_ICONS } from './brand-icons';
 import { harnessOf } from './harness';
+import { jobOf, mateDot } from './mate/job';
+import { MateIconComponent } from './mate/mate-icon.component';
 import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
 
 /**
@@ -20,7 +22,11 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
 @Component({
   selector: 'hmx-agent-icon',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [MateIconComponent],
   template: `
+    @if (agent().teammate) {
+    <span class="kind mate"><hmx-mate-icon [job]="job()" [dot]="still() ? null : teamDot()" /></span>
+    } @else {
     <span class="kind" [class.shell]="kind() === 'shell'" [class.harness]="harness()">
       @if (kind() === 'shell') {
         <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
@@ -50,6 +56,7 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
         <span class="dot" [attr.data-dot]="d" [attr.data-cmd]="isCommand() ? '' : null" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || connecting()"></span>
       }
     </span>
+    }
   `,
   styles: `
     :host { display: contents; }
@@ -57,6 +64,7 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
     .kind.shell { color: var(--icon-dim); }
     .kind.harness { color: var(--text-2); }
     .kind svg { display: block; }
+    .kind.mate { width: 20px; height: 20px; }
     /* No colour transition: the dot must change with its label, not after it. */
     .dot {
       position: absolute; right: -3px; bottom: -3px; width: 6px; height: 6px; box-sizing: border-box;
@@ -94,6 +102,8 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
   `,
 })
 export class AgentIconComponent {
+  protected readonly job = computed(() => jobOf(this.agent()));
+  protected readonly teamDot = computed(() => mateDot(this.agent().status));
   protected readonly claudePath = BRAND_ICONS.claude.path;
   protected readonly terminalPath = TERMINAL_ICON;
   protected readonly commandPath = COMMAND_ICON;
