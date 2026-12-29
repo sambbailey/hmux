@@ -1,25 +1,12 @@
-import { Component, CUSTOM_ELEMENTS_SCHEMA, input, output, signal } from '@angular/core';
+import { Component, CUSTOM_ELEMENTS_SCHEMA, input, output } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import { TestBed } from '@angular/core/testing';
 import { AgentDto, SubagentDto } from '../api.service';
 import { AgentCellComponent } from '../agent-cell.component';
-import { ChatPaneComponent } from '../chat-pane.component';
-import { SubagentPanelComponent } from '../subagent-panel.component';
 import { OverviewPanelComponent } from './overview-panel.component';
 import { OverviewViewService } from './overview-view.service';
 
-@Component({ selector: 'hmx-chat-pane', template: '<textarea></textarea>' })
-class StubChat {
-  agent = input.required<AgentDto>();
-  leadName = input<string | null>(null);
-  hasTeammates = input(false);
-  active = input(true);
-  peek = input(false);
-  login = output<void>();
-  pinned = signal(true);
-  leaveSubagent = () => (this.pinned() ? (this.pinned.set(false), true) : false);
-}
-@Component({ selector: 'hmx-agent-cell', template: '<hmx-terminal-pane></hmx-terminal-pane><ng-content />', schemas: [CUSTOM_ELEMENTS_SCHEMA] })
+@Component({ selector: 'hmx-agent-cell', template: '<hmx-terminal-pane></hmx-terminal-pane><textarea></textarea><ng-content />', schemas: [CUSTOM_ELEMENTS_SCHEMA] })
 class StubCell {
   agent = input.required<AgentDto>();
   active = input(true);
@@ -29,27 +16,28 @@ class StubCell {
   theme = input('dark');
   elapsed = input<string | null>(null);
   waitingOnBg = input(false);
+  leadName = input<string | null>(null);
+  hasTeammates = input(false);
+  openSub = input<SubagentDto | null>(null);
+  closeSub = output<void>();
+  messageLead = output<SubagentDto>();
   login = output<void>();
   runAgain = output<void>();
   focused = 0;
   focus = () => void this.focused++;
+  finds = 0;
+  openFind = () => void this.finds++;
+  inSub = true;
+  leaveSubagent = () => (this.inSub ? !(this.inSub = false) : false);
 }
-@Component({ selector: 'hmx-subagent-panel', template: '' })
-class StubSub {
-  agentId = input.required<string>();
-  sub = input.required<SubagentDto>();
-  closable = input(true);
-  messageLead = output<void>();
-}
-
 const sub: SubagentDto = { id: 's1', agentType: 'Explore', label: 'find it', startedMs: 1, running: true };
 const agent = (over: Partial<AgentDto> = {}): AgentDto => ({ id: 'a1', name: 'Fix cart', status: 'idle', kind: 'acp', ...over });
 
 describe('OverviewPanelComponent', () => {
   function render(a: AgentDto, subId: string | null = null, head = false) {
     TestBed.overrideComponent(OverviewPanelComponent, {
-      remove: { imports: [AgentCellComponent, ChatPaneComponent, SubagentPanelComponent] },
-      add: { imports: [StubCell, StubChat, StubSub] },
+      remove: { imports: [AgentCellComponent] },
+      add: { imports: [StubCell] },
     });
     const view = TestBed.inject(OverviewViewService);
     view.open();
@@ -71,21 +59,19 @@ describe('OverviewPanelComponent', () => {
       f.detectChanges();
       return e;
     };
-    return { f, el, did, view, esc, q: (s: string) => el.querySelector<HTMLElement>(s) };
+    const cell = f.debugElement.query(By.directive(StubCell)).componentInstance as StubCell;
+    return { f, el, did, view, esc, cell, q: (s: string) => el.querySelector<HTMLElement>(s) };
   }
 
   it('beside the sidebar the title bar says whose it is', () => {
     const { q } = render(agent());
     expect(q('header')).toBeNull();
-    expect(q('hmx-chat-pane')).toBeTruthy();
   });
 
   it('alone in a narrow window it says whose it is, with a way back', () => {
     const { el, q, did, view } = render(agent(), null, true);
     expect(q('h2')!.textContent).toContain('Fix cart');
     expect(el.textContent).toContain('store · build-box');
-    expect(q('hmx-chat-pane')).toBeTruthy();
-    expect(q('hmx-agent-cell')).toBeNull();
     q('.jump')!.click();
     expect(did).toEqual(['jump']);
     q('.back')!.click();
@@ -93,15 +79,17 @@ describe('OverviewPanelComponent', () => {
     expect(view.visible()).toBe(true);
   });
 
-  it('shows a terminal as its workspace does, to type in', () => {
-    const { f, el, q } = render(agent({ kind: 'claude' }));
-    const cell = f.debugElement.query(By.directive(StubCell)).componentInstance as StubCell;
-    expect(q('hmx-chat-pane')).toBeNull();
-    expect([cell.peek(), cell.active(), cell.paneKey()]).toEqual([true, false, 'a1:0']);
-    expect(el.textContent).not.toContain('Read-only');
-    f.componentInstance.focus();
-    expect(cell.focused).toBe(1);
-  });
+  for (const kind of ['acp', 'claude', 'shell'] as const) {
+    it(`shows ${kind} in its workspace's own agent view, to type and search in`, () => {
+      const { f, q, cell } = render(agent({ kind }));
+      expect([cell.agent().id, cell.peek(), cell.active(), cell.paneKey()]).toEqual(['a1', true, false, 'a1:0']);
+      f.componentInstance.focus();
+      expect(cell.focused).toBe(1);
+      expect(f.componentInstance.find(q('textarea'))).toBe(true);
+      expect(cell.finds).toBe(1);
+      expect(f.componentInstance.find(document.body)).toBe(false);
+    });
+  }
 
   it('Esc in a terminal is the program’s', () => {
     const { q, esc, did } = render(agent({ kind: 'claude' }));
@@ -109,15 +97,13 @@ describe('OverviewPanelComponent', () => {
     expect(did).toEqual([]);
   });
 
-  it('shows a terminal tab’s subagent, with a way back to its lead', () => {
-    const { f, q } = render(agent({ kind: 'claude', subagents: [sub] }), 's1');
-    expect(q('hmx-subagent-panel')).toBeTruthy();
-    expect(q('hmx-agent-cell')).toBeNull();
-    q('.back')!.click();
+  it('shows a terminal tab’s subagent there too, and closes it', () => {
+    const { f, cell, view } = render(agent({ kind: 'claude', subagents: [sub] }), 's1');
+    expect(cell.openSub()).toEqual(sub);
+    cell.closeSub.emit();
     f.detectChanges();
-    expect(q('hmx-subagent-panel')).toBeNull();
-    expect(q('hmx-agent-cell')).toBeTruthy();
-    expect(q('.back')).toBeNull();
+    expect(view.sub()).toBeNull();
+    expect(cell.openSub()).toBeNull();
   });
 
   it('Esc goes back one step at a time', () => {
@@ -129,7 +115,8 @@ describe('OverviewPanelComponent', () => {
   });
 
   it('leaves Esc to what took it, and to an open menu', () => {
-    const { f, el, q, esc, did } = render(agent({ kind: 'claude' }));
+    const { f, el, q, esc, did, cell } = render(agent({ kind: 'claude' }));
+    cell.inSub = false;
     const taken = (e: Event) => e.preventDefault();
     q('hmx-agent-cell')!.addEventListener('keydown', taken);
     esc(q('hmx-agent-cell')!);

@@ -1123,38 +1123,23 @@ describe('ChatPaneComponent', () => {
     };
     const load = (t: { el: HTMLElement }) => [...t.el.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Load conversation');
 
-    it('does not start the agent by itself, but offers to load', async () => {
+    it('loads a stored conversation by itself, as in its workspace', async () => {
       const t = peeking({ type: 'not_started' }, { stored: true });
       t.api.acpResume.mockResolvedValue(true);
-      await flush(t.f);
-      expect(t.api.acpResume).not.toHaveBeenCalled();
-      expect(q(t.el, '.welcome')).toBeNull();
-      expect(t.el.textContent).toContain('Not loaded');
-      load(t)!.click();
       await flush(t.f);
       expect(t.api.acpResume).toHaveBeenCalledOnce();
       expect(load(t)).toBeUndefined();
-      expect(q(t.el, '.loading')).not.toBeNull();
-    });
-
-    it('a load that fails says so and can be tried again', async () => {
-      const t = peeking({ type: 'not_started' }, { stored: true });
-      t.api.acpResume.mockRejectedValue('not connected');
-      await flush(t.f);
-      load(t)!.click();
-      await flush(t.f);
-      expect(q(t.el, '.welcome')).toBeNull();
-      expect(t.el.textContent).toContain('Could not load it: not connected');
-      t.api.acpResume.mockResolvedValue(true);
-      load(t)!.click();
-      await flush(t.f);
       expect(q(t.el, '.loading')!.textContent).toContain('Loading conversation');
     });
 
-    it('loads once, however often it is pressed', async () => {
+    it('a load that fails says so and can be tried again, once at a time', async () => {
       const t = peeking({ type: 'not_started' }, { stored: true });
-      t.api.acpResume.mockReturnValue(new Promise(() => {}));
+      t.api.acpResume.mockRejectedValue('not connected');
       await flush(t.f);
+      expect(q(t.el, '.welcome')).toBeNull();
+      expect(t.el.textContent).toContain('Could not load it: not connected');
+      t.api.acpResume.mockClear();
+      t.api.acpResume.mockReturnValue(new Promise(() => {}));
       load(t)!.click();
       await flush(t.f);
       load(t)?.click();
@@ -1168,10 +1153,8 @@ describe('ChatPaneComponent', () => {
       expect(q(t.el, '.welcome')).not.toBeNull();
     });
 
-    it('an older hmux does not say: it offers, and shows the empty chat when nothing was there', async () => {
+    it('an older hmux does not say: with nothing there it shows the empty chat', async () => {
       const t = peeking({ type: 'not_started' });
-      await flush(t.f);
-      load(t)!.click();
       await flush(t.f);
       expect(load(t)).toBeUndefined();
       expect(q(t.el, '.welcome')).not.toBeNull();
@@ -1222,14 +1205,13 @@ describe('ChatPaneComponent', () => {
       expect(t.api.acpPrompt).toHaveBeenCalled();
     });
 
-    it('Esc does not stop the turn: it is left to the panel', async () => {
+    it('Esc stops the turn, as in its workspace', async () => {
       const t = peeking({ type: 'running' });
       await flush(t.f);
       const free = key(t.el, 'Escape');
-      expect(t.api.acpCancel).not.toHaveBeenCalled();
-      expect(free).toBe(true);
-      expect(t.el.textContent).not.toContain('esc to stop');
-      expect(q(t.el, '.stop')).not.toBeNull();
+      expect(t.api.acpCancel).toHaveBeenCalled();
+      expect(free).toBe(false);
+      expect(t.el.textContent).toContain('esc to stop');
     });
   });
 

@@ -97,7 +97,7 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
     }
   `,
   styles: `
-    :host { position: absolute; inset: 0; z-index: 22; box-sizing: border-box; display: flex; background: var(--pane-bg); outline: none; user-select: none; -webkit-user-select: none; }
+    :host { position: absolute; inset: 0; z-index: 22; box-sizing: border-box; display: flex; background: var(--pane-bg); outline: none; }
     /* Its question lies over the title bar too. */
     :host(.asking) { z-index: 31; }
   `,
@@ -129,8 +129,6 @@ export class OverviewComponent {
   readonly login = output<AgentDto>();
   readonly runAgain = output<AgentDto>();
   readonly messageLead = output<{ lead: AgentDto; sub: SubagentDto }>();
-  /** Esc in the agent's chat: Overview is done with. */
-  readonly closed = output<void>();
 
   protected readonly view = inject(OverviewViewService);
   private readonly api = inject(HmuxApi);
@@ -324,9 +322,9 @@ export class OverviewComponent {
     return true;
   }
 
+  /** Esc with nothing left to go back from: to the list in a narrow window, nowhere beside it. */
   protected leave(): void {
     if (this.view.narrow()) this.view.panel.set(null);
-    else this.closed.emit();
   }
 
   /** The answer goes to the question that was on screen. */

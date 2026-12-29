@@ -87,7 +87,7 @@ import { hold, NeedCard, numbered, search, Shown, ShownGroup, SidebarModel, Work
     }
   `,
   styles: `
-    :host { position: fixed; inset: 0 auto 0 0; z-index: 1; box-sizing: border-box; display: flex; flex-direction: column; background: var(--sidebar-bg); border-right: 1px solid var(--hairline); --icon-cut: var(--sidebar-bg); }
+    :host { position: fixed; inset: 0 auto 0 0; z-index: 1; box-sizing: border-box; display: flex; flex-direction: column; background: var(--sidebar-bg); border-right: 1px solid var(--hairline); --icon-cut: var(--sidebar-bg); user-select: none; -webkit-user-select: none; }
     :host(.narrow) { top: 52px; right: 0; border-right: 0; }
     button { font: inherit; color: inherit; cursor: default; }
     .head { flex: none; box-sizing: border-box; height: 52px; padding: 0 12px 0 14px; display: flex; align-items: center; border-bottom: 1px solid var(--hairline); }
