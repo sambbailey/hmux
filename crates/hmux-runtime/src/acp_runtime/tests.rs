@@ -10391,6 +10391,10 @@ fn epic_tools_route_only_for_an_epic_lead_and_feature_is_listed() {
     // A teammate never gets them.
     let tm = spawn_tm(&f, "alpha");
     lock(&tools.leads).push(tm.id.clone());
+    // Its start builds its server list too, which would outdate the token.
+    wait_for("the teammate is up", || {
+        !matches!(f.rt.state(&tm.id), AcpTabState::Starting)
+    });
     let ttok = f.rt.issue_token(&tm.id);
     let r = super::mcp::handle(&f.rt, &mcp_req(&tm.id, "epic_status", &ttok, json!({}))).unwrap();
     assert_eq!(r.error.unwrap().code, "unsupported");
