@@ -5,6 +5,9 @@
 //! A turn Claude starts itself is never answered like a prompt. It shows as
 //! output while no prompt is out, and ends with a `usage_update` that names
 //! what started it (`_claude/origin`). Known only for the adapter hmux ships.
+//!
+//! The adapter also compacts a tab left idle for long with a big context. That
+//! is no turn: it has no end marker, and the tab stays at rest through it.
 
 use std::time::{Duration, Instant};
 
@@ -46,6 +49,14 @@ fn no_prompt_out(tab: &Tab) -> bool {
                 .values()
                 .any(|k| matches!(k, Pending::Prompt | Pending::Queued(_) | Pending::Load))
         })
+}
+
+/// A compaction's own tool call, as the adapter reports it.
+fn is_compaction(u: &Value) -> bool {
+    u["sessionUpdate"] == "tool_call"
+        && u.pointer("/_meta/claudeCode/toolName")
+            .and_then(Value::as_str)
+            == Some("compact")
 }
 
 /// The last thing Claude said, for the Finished alert.
@@ -128,7 +139,9 @@ impl AcpRuntime {
                 }
             }
             Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call")
-                if !tab.after.own_turn && tab.state() == AcpTabState::Ready =>
+                if !tab.after.own_turn
+                    && tab.state() == AcpTabState::Ready
+                    && !is_compaction(u) =>
             {
                 if tab
                     .after

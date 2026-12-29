@@ -10856,6 +10856,38 @@ fn a_turn_claude_starts_itself_is_running_until_its_end_marker() {
     assert_eq!(status(&f), Status::Done);
 }
 
+/// The adapter compacts a tab left idle by itself; no end marker follows (as recorded, v0.113.0).
+fn idle_compaction(f: &Fx) {
+    let meta = json!({"claudeCode": {"toolName": "compact"}});
+    for u in [
+        json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Compact conversation",
+            "kind": "think", "status": "in_progress", "_meta": meta}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "_meta": meta}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "_meta": meta,
+            "rawOutput": {"trigger": "idle", "preTokens": 209264, "postTokens": 18764, "durationMs": 22944}}),
+        json!({"sessionUpdate": "usage_update", "used": 18764, "size": 1000000,
+            "_meta": {"_claude/model": "claude-opus-5-6"}}),
+    ] {
+        f.rt.on_message(&f.id, live_gen(f), &update("sess-1", u));
+    }
+}
+
+#[test]
+fn an_idle_compaction_is_not_a_turn() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let (before, finished) = (status(&f), finished_count(&f));
+    idle_compaction(&f);
+    assert_eq!(status(&f), before, "the tab stays at rest");
+    assert!(!f.rt.in_turn(&f.id));
+    assert_eq!(finished_count(&f), finished, "no Finished for it");
+    // A turn Claude starts after it still counts.
+    says(&f, "the build is done");
+    assert_eq!(status(&f), Status::Running);
+    own_turn_ends(&f);
+    assert_eq!(status(&f), Status::Done);
+}
+
 #[test]
 fn output_right_after_a_stopped_turn_is_not_a_new_turn() {
     let f = fx(cfg_script());
