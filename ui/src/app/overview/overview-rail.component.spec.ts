@@ -6,10 +6,10 @@ import { Group, NeedCard, SidebarModel, WorkRow } from './sidebar-model';
 
 const agent = (id: string, over: Partial<AgentDto> = {}): AgentDto => ({ id, name: id, status: 'running', kind: 'acp', ...over });
 const ws = (id: string): WorkspaceDto => ({ id, name: id, path: `/${id}`, agents: [], groups: [] });
-const row = (id: string, state: WorkRow['state'] = 'working'): WorkRow => ({ key: `a:${id}`, ws: ws('w'), agent: agent(id), ticket: null, state, title: id, line: 'cargo test', time: '3:05', sinceMs: 1, under: null });
-const group = (id: string, rows: WorkRow[] = [], idle: WorkRow[] = []): Group => {
+const row = (id: string, state: WorkRow['state'] = 'working'): WorkRow => ({ key: `a:${id}`, ws: ws('w'), agent: agent(id), sim: null, ticketTab: null, ticket: null, state, title: id, time: '3:05', under: null });
+const group = (id: string, rows: WorkRow[] = []): Group => {
   const n = (s: WorkRow['state']) => rows.filter((r) => r.state === s).length;
-  return { ws: ws(id), rows, idle, counts: { quiet: n('quiet'), working: n('working'), done: n('done') } };
+  return { ws: ws(id), rows, counts: { quiet: n('quiet'), working: n('working'), done: n('done') } };
 };
 const card = (id: string): NeedCard => ({ key: `open:${id}`, ws: ws('w'), agent: agent(id, { status: 'needs_you' }), ticket: null, title: `${id} title`, sinceMs: 1, ask: { kind: 'open', line: 'Which one?' } });
 
@@ -34,11 +34,11 @@ describe('OverviewRailComponent', () => {
   });
 
   it('a click on a tile folds or unfolds it, and nothing else', () => {
-    const { f, el, tile } = render({ needs: [], groups: [group('w', [row('A')], [row('Idle', 'idle')])] });
+    const { f, el, tile } = render({ needs: [], groups: [group('w', [row('A'), row('Idle', 'idle'), { ...row('Mate'), under: 'A' }])] });
     const opened: unknown[] = [];
     f.componentInstance.open.subscribe((r) => opened.push(r.key));
     expect(tile('w').getAttribute('aria-expanded')).toBe('true');
-    expect([...el.querySelectorAll('.tray [data-agent]')].map((b) => b.getAttribute('data-agent'))).toEqual(['A']);
+    expect([...el.querySelectorAll('.tray [data-agent]')].map((b) => b.getAttribute('data-agent'))).toEqual(['A', 'Idle']);
     tile('w').click();
     f.detectChanges();
     expect(el.querySelector('.tray')).toBeNull();

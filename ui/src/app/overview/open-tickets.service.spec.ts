@@ -14,8 +14,6 @@ describe('OpenTicketsService', () => {
   const remotes = signal<RemoteDto[]>([]);
   let lists: Record<string, () => Promise<OpenTicket[]>>;
   let asked: string[];
-  let viewed: { connectionId: string; agentIds: string[] }[];
-  let refuse: string | null;
   let events: Record<string, () => void>;
   let s: OpenTicketsService;
   let stop: () => void;
@@ -23,20 +21,13 @@ describe('OpenTicketsService', () => {
   beforeEach(async () => {
     vi.useFakeTimers();
     asked = [];
-    viewed = [];
-    refuse = null;
     events = {};
     lists = { [LOCAL]: async () => [openTicket({ id: 1 })], box: async () => [openTicket({ id: 2 })] };
     remotes.set([{ id: 'box', name: 'build-box', sshHost: 'b', daemonPort: 7777 }]);
     status.set({ box: { state: 'connected' } });
     const router = {
       resync$: new Subject<void>(),
-      call: async (method: string, a: { connectionId: string; agentIds: string[] }) => {
-        if (method === 'open_tickets') return asked.push(a.connectionId), lists[a.connectionId]();
-        if (a.connectionId === refuse) throw { code: 'not_found', message: `no such method: ${method}` };
-        viewed.push(a);
-        return null;
-      },
+      call: async (_: string, a: { connectionId: string }) => (asked.push(a.connectionId), lists[a.connectionId]()),
       on: async (e: string, cb: () => void) => ((events[e] = cb), () => {}),
     };
     TestBed.configureTestingModule({ providers: [{ provide: RoutingTransport, useValue: router }, { provide: RemotesService, useValue: { remotes, status } }] });
@@ -99,11 +90,5 @@ describe('OpenTicketsService', () => {
     s.refresh();
     await settle();
     expect(asked).toEqual([]);
-  });
-
-  it('marks agents viewed on the machine each is on; an older one is no error', async () => {
-    refuse = 'box';
-    await s.markViewed([{ connection: LOCAL, id: 'a' }, { connection: 'box', id: 'b' }, { connection: LOCAL, id: 'c' }]);
-    expect(viewed).toEqual([{ connectionId: LOCAL, agentIds: ['a', 'c'] }]);
   });
 });

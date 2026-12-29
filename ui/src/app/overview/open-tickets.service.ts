@@ -55,11 +55,4 @@ export class OpenTicketsService extends MachineLists<OpenTicket> {
   refresh(): void {
     this.soon();
   }
-
-  /** Finished agents the owner has done with. An older hmux does not know the call. */
-  async markViewed(agents: { connection: string; id: string }[]): Promise<void> {
-    const by = new Map<string, string[]>();
-    for (const a of agents) by.set(a.connection, [...(by.get(a.connection) ?? []), a.id]);
-    await Promise.allSettled([...by].map(([connectionId, agentIds]) => this.router.call('mark_agents_viewed', { connectionId, agentIds })));
-  }
 }

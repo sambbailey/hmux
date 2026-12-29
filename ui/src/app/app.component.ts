@@ -45,7 +45,7 @@ import { DragTarget, TabDrag } from './tab-drag';
 import { claudeLike, commandState, limitWaitMs, statusLabel, tabStatusLabel } from './status';
 import { formatWhen } from './usage';
 import { FileDropEvent, shellPaths } from './drop';
-import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
+import { AgentMenuAction, AgentMenuService, CloseAvail } from './agent-menu.service';
 import { PaneAction, PaneActions } from './pane-actions.service';
 import { borrowPaneFocus, repeatPaneFocus } from './pane-focus';
 import { closeTargets, rangeIds, toggled } from './tab-select';
@@ -97,6 +97,7 @@ import { SimIconComponent } from './sim/sim-icon.component';
 import { SimPaneComponent } from './sim/sim-pane.component';
 import { OverviewViewService } from './overview/overview-view.service';
 import { OverviewComponent, type OverviewHost } from './overview/overview.component';
+import type { WorkRow } from './overview/sidebar-model';
 import { paletteEntries, type PaletteActions, ticketRows } from './palette-entries';
 import { AddCommandComponent } from './add-command.component';
 import { dropRect, groupsAfterDrop, isTerminalItem, stripItems, type StripItem } from './strip';
@@ -1429,7 +1430,12 @@ export class AppComponent implements OnInit, OnDestroy {
       return n;
     });
     void this.api.stopAgent(s.id).catch(() => {});
-    if (this.selectedId() === s.id && s.parentId) this.pickAgent(s.parentId);
+    if (!s.parentId) return;
+    if (this.overview.visible()) {
+      // Overview stays: `pickAgent` would leave it.
+      if (this.overview.panel() === s.id) this.overview.show(s.parentId);
+      if (this.selectedId() === s.id) this.select(s.parentId);
+    } else if (this.selectedId() === s.id) this.pickAgent(s.parentId);
   }
 
   protected reopenSubTab(id: string): void {
@@ -1523,6 +1529,26 @@ export class AppComponent implements OnInit, OnDestroy {
     this.overview.close();
     this.settingsOpen.set(false);
     this.switchWorkspace(id);
+  }
+
+  /** A ticket's or a simulator's tab picked in Overview. */
+  protected openOverviewTab({ ws, sim, ticketTab }: WorkRow): void {
+    this.pickWorkspace(ws.id);
+    if (sim) this.pickAgent(sim.id);
+    else if (ticketTab !== null) this.showTicketTab(ticketTab);
+  }
+
+  /** × and ⌘W in Overview, which stays: as in the tab's own workspace. */
+  protected closeOverviewTab({ ws, agent, sim, ticketTab }: WorkRow): void {
+    if (sim) void this.closeSim(sim);
+    else if (ticketTab !== null) this.closeTicketTab(ticketTab, ws.id);
+    else if (agent?.parentId) this.closeSubTab(agent);
+    else if (agent) void this.closeTab(agent);
+  }
+
+  protected openOverviewMenu(ev: MouseEvent, { agent, sim }: WorkRow): void {
+    if (sim) this.openSimMenu(ev, sim);
+    else if (agent) this.showAgentMenu(agent, ev);
   }
 
   /** ⌘B: Tabs ⇄ Board (from Settings it goes to the Board). */
@@ -2076,6 +2102,15 @@ export class AppComponent implements OnInit, OnDestroy {
     finished: (a) => this.finishedList(a).length,
     leadName: (a) => this.leadNameOf(a),
     hasTeammates: (a) => this.hasTeammates(a),
+    sims: (ws) => this.sims.tabs(ws),
+    simTablet: (s) => this.simTablet(s),
+    ticketTabs: (ws) => this.ticketTabs.tabs(ws.id).map((id) => ({ id, name: (ws.id === this.workspace()?.id && this.ticketTitle(id)) || null })),
+    renaming: (a) => this.editingId() === a.id,
+    rename: (a, name) => (name === null ? this.cancelRename() : void this.commitRename(a, name)),
+    mateColor: (a) => {
+      const lead = a.parentId ? this.store.agentById(a.parentId) : null;
+      return lead ? this.subColor(lead, a) : null;
+    },
     machine: (ws) => (ws.connectionId ? (this.remotes.remotes().find((r) => r.id === ws.connectionId)?.name ?? null) : null),
   };
   protected readonly elapsedFn = (a: AgentDto) => this.elapsed(a);
@@ -2243,6 +2278,11 @@ export class AppComponent implements OnInit, OnDestroy {
           agents: this.agentTabIds().length > 0,
         }
       : undefined;
+    this.showAgentMenu(agent, ev, close);
+  }
+
+  private showAgentMenu(agent: AgentDto, ev: MouseEvent, close?: CloseAvail): void {
+    ev.preventDefault();
     this.menu
       .show(
         this.models.withChoice(agent),
@@ -2280,6 +2320,8 @@ export class AppComponent implements OnInit, OnDestroy {
   async onMenuAction(action: AgentMenuAction, agent: AgentDto): Promise<void> {
     switch (action) {
       case 'rename':
+        // Overview's collapsed list has no names to write in.
+        if (this.overview.visible() && this.overview.rail() && !this.overview.narrow()) this.overview.toggleRail();
         this.editingId.set(agent.id);
         return;
       case 'restart':
@@ -2372,6 +2414,8 @@ export class AppComponent implements OnInit, OnDestroy {
     if (e.key === 'Escape' && this.overview.visible() && !this.paletteOpen() && !this.settingsOpen() && !this.usageHistoryOpen()) {
       // In the panel the chat has its own uses for it first; the panel goes back on what it leaves.
       if (active?.closest('hmx-overview-panel')) return;
+      // A name being edited takes the first Esc.
+      if (active?.matches('hmx-overview-sidebar .rename')) return;
       // The workspace menu and other fields of the title bar, and a typed filter, take the first Esc; so does the subagents' list.
       if (typingInField(active) && (!active?.closest('hmx-overview') || (active as HTMLInputElement).value)) return;
       if (this.burnerPopup.shown() || active?.closest('hmx-new-agent-menu, hmx-group-menu, hmx-confirm-dialog')) return;
@@ -2491,7 +2535,11 @@ export class AppComponent implements OnInit, OnDestroy {
       if (agent && !this.offered().includes(agent)) this.openSettingsAt('agents');
       else void this.newAgent(s.agent);
     } else if (this.overview.visible() && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {
-      // They are about the tab underneath, which nobody sees.
+      // Not about the tab underneath, which nobody sees.
+      if (s.kind === 'close' && !e.repeat && this.overviewInFront()) this.overviewRef()?.closeOpen();
+    } else if ((s.kind === 'agent' || s.kind === 'workspace') && this.overviewInFront()) {
+      if (s.kind === 'agent') this.overviewRef()?.pickTab(s.index);
+      else this.overviewRef()?.pickGroup(s.index);
     } else if ((this.filesOpen() || this.ticketTabOpen() !== null) && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {
       // Files or a ticket tab is in front: ⌘W closes its file or the ticket tab; agent-only shortcuts do nothing.
       if (s.kind === 'close') this.filesOpen() ? this.filesView.closeActive?.() : this.closeTicketTab(this.ticketTabOpen()!);
@@ -2517,6 +2565,11 @@ export class AppComponent implements OnInit, OnDestroy {
       else if (tab) this.pickAgent(tab);
     }
   };
+
+  /** Overview is on screen with nothing over it. */
+  private overviewInFront(): boolean {
+    return this.overview.visible() && !this.settingsOpen() && !this.usageHistoryOpen() && !this.paletteOpen();
+  }
 
   /**
    * Ticket toast, banner or notification: switch to the ticket's project and
@@ -2579,12 +2632,13 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** Save what's typed, then close; a tab that can't be saved stays, and is shown. */
-  protected closeTicketTab(id: number): void {
-    const ws = this.workspace()?.id;
+  protected closeTicketTab(id: number, ws = this.workspace()?.id): void {
     if (!ws) return;
     const closing = id === NEW_TICKET ? this.ticketEditor.closeBlank(ws, ...this.takeMessage(ws)) : this.ticketEditor.close(ws, id);
     void closing.then((closed) => {
-      if (!closed && this.workspace()?.id === ws) this.showTicketTab(this.ticketEditor.session(ws, id).id() ?? NEW_TICKET);
+      if (closed) return;
+      if (this.overview.visible()) this.pickWorkspace(ws);
+      if (this.workspace()?.id === ws) this.showTicketTab(this.ticketEditor.session(ws, id).id() ?? NEW_TICKET);
     });
   }
 

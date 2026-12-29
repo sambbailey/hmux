@@ -9,7 +9,6 @@ import { OverviewPanelComponent } from './overview-panel.component';
 import { OverviewViewService } from './overview-view.service';
 import { OverviewComponent, OverviewHost } from './overview.component';
 import { Asked } from './questions';
-import { ServerCalls } from './server-calls.service';
 import { openTicket } from './testing';
 
 const NOW = 100_000_000;
@@ -31,7 +30,6 @@ class PanelStub {
   readonly leadName = input<string | null>(null);
   readonly hasTeammates = input(false);
   readonly head = input(false);
-  readonly name = input<string | null>(null);
   readonly leave = output<void>();
   readonly jump = output<void>();
   readonly login = output<void>();
@@ -43,14 +41,12 @@ class PanelStub {
 
 describe('OverviewComponent', () => {
   const stop = vi.fn();
-  const watchActions = vi.fn(() => stop);
   const open = signal<Asked[]>([]);
   const tickets = signal<TicketAt[]>([]);
   const up = signal(['local', 'r1']);
   const loaded = signal<ReadonlySet<string>>(new Set(['local']));
-  const watch = vi.fn(() => () => {});
+  const watch = vi.fn(() => stop);
   const refresh = vi.fn();
-  const markViewed = vi.fn(async (_a: { connection: string; id: string }[]) => {});
   const answer = vi.fn<OpenQuestionsService['answer']>();
   const ticketApprove = vi.fn(async (_w: string, _id: number) => {});
 
@@ -63,13 +59,12 @@ describe('OverviewComponent', () => {
     loaded.set(new Set(['local']));
     answer.mockReset().mockResolvedValue('answered');
     ticketApprove.mockReset().mockResolvedValue(undefined);
-    for (const f of [stop, watchActions, refresh, markViewed]) f.mockClear();
+    for (const f of [stop, watch, refresh]) f.mockClear();
     TestBed.configureTestingModule({
       providers: [
         { provide: HmuxApi, useValue: { ticketApprove } },
         { provide: OpenQuestionsService, useValue: { open, up, loaded, watch, answer } },
-        { provide: OpenTicketsService, useValue: { tickets, up, loaded, watch, refresh, markViewed } },
-        { provide: ServerCalls, useValue: { lastActions: signal(new Map([['Panes', 'Edit pane.rs']])), watchActions } },
+        { provide: OpenTicketsService, useValue: { tickets, up, loaded, watch, refresh } },
       ],
     });
     TestBed.overrideComponent(OverviewComponent, { remove: { imports: [OverviewPanelComponent] }, add: { imports: [PanelStub] } });
@@ -86,7 +81,7 @@ describe('OverviewComponent', () => {
     const f = TestBed.createComponent(OverviewComponent);
     const host: OverviewHost = {
       elapsed: () => '3:05', reason: () => 'Needs permission: Bash', tabOpen: () => false, burners: () => [], finished: () => 0,
-      machine: (w) => (w.connectionId ? 'build-box' : null), leadName: () => null, hasTeammates: () => false, ...over,
+      machine: (w) => (w.connectionId ? 'build-box' : null), sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null, renaming: () => false, rename: () => {}, leadName: () => null, hasTeammates: () => false, ...over,
     };
     const set = (l: WorkspaceDto[]) => (f.componentRef.setInput('workspaces', l), f.detectChanges());
     f.componentRef.setInput('now', NOW);
@@ -118,13 +113,12 @@ describe('OverviewComponent', () => {
   const waiting = (over: object = {}) => at({ id: 95, agentId: 'Tickets', state: 'review', waitsForOwner: true, baseBranch: 'master', ...over });
   const merged = (over: object = {}) => at({ id: 94, title: 'Log it', state: 'done', sinceMs: NOW - 60_000, ...over });
 
-  it('asks what agents did last only while it is on screen', () => {
+  it('follows questions and tickets only while it is on screen', () => {
     const { f } = render();
-    expect(watchActions).toHaveBeenCalledOnce();
     expect(watch).toHaveBeenCalledTimes(2);
     expect(stop).not.toHaveBeenCalled();
     f.destroy();
-    expect(stop).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledTimes(2);
   });
 
   describe('answers', () => {
@@ -328,9 +322,9 @@ describe('OverviewComponent', () => {
       expect(render().panel()).toBe('Cart');
     });
 
-    it('a card without an agent and nobody at work: not an empty half', () => {
+    it('a card without an agent, and no other: not an empty half', () => {
       tickets.set([waiting({ agentId: undefined })]);
-      const { el, cards, panel } = render([ws('hmux', [agent('Old')])]);
+      const { el, cards, panel } = render([ws('hmux', [])]);
       expect(cards().length).toBe(1);
       expect(panel()).toBeNull();
       expect(el.querySelector('hmx-overview-empty')).toBeTruthy();
@@ -374,37 +368,18 @@ describe('OverviewComponent', () => {
       expect(panel()).toBe('Tickets');
     });
 
-    it('a finished one keeps its row until another is opened, though it is idle now', () => {
+    it('looked at, a finished one stays where it was', () => {
       const { set, rows, pick } = render();
-      pick('Cart');
-      const seen = LIST.map((w) => ({ ...w, agents: w.agents.map((a) => (a.id === 'Cart' ? { ...a, status: 'idle' as const, statusChangedMs: NOW } : a)) }));
-      set(seen);
+      pick('Pay');
+      set(LIST.map((w) => ({ ...w, agents: w.agents.map((a) => (a.id === 'Pay' ? { ...a, status: 'idle' as const, statusChangedMs: NOW } : a)) })));
       expect(rows('store')).toEqual(['Cart', 'Pay']);
-      pick('Panes');
-      expect(rows('store')).toEqual(['Pay']);
     });
 
-    it('a merged ticket without a tab is not listed, as its workspace does not list it', () => {
-      tickets.set([merged()]);
-      const { rows } = render();
-      expect(rows('hmux')).not.toContain('Log it');
-    });
-
-    it('its tab is closed at the merge: its row goes and the next one is picked', () => {
-      tickets.set([merged({ agentId: 'Panes' })]);
-      const { rows, set, pick, panel } = render();
-      pick('Panes');
-      expect(rows('hmux')).toContain('Log it');
-      set(LIST.map((w) => ({ ...w, agents: w.agents.filter((a) => a.id !== 'Panes') })));
-      expect(rows('hmux')).not.toContain('Log it');
-      expect(panel()).toBe('Tickets');
-    });
-
-    it('removed otherwise, the next one is picked', () => {
+    it('removed, the next one in its workspace is picked', () => {
       const { set, pick, panel } = render();
       pick('Panes');
       set(LIST.map((w) => ({ ...w, agents: w.agents.filter((a) => a.id !== 'Panes') })));
-      expect(panel()).toBe('Tickets');
+      expect(panel()).toBe('Old');
     });
 
     it('in a narrow window nothing opens by itself, and an opened one covers the list', () => {
@@ -438,55 +413,74 @@ describe('OverviewComponent', () => {
     });
   });
 
-  describe('clearing', () => {
-    const clear = (r: ReturnType<typeof render>, name: string) => {
-      r.el.querySelector<HTMLElement>(`[data-ws="${name}"] hmx-group-menu button`)!.click();
-      r.f.detectChanges();
-      const item = [...r.el.querySelectorAll<HTMLButtonElement>('hmx-group-menu [role=menuitem]')].find((b) => b.textContent!.includes('Clear'))!;
-      const off = item.disabled;
-      item.click();
-      r.f.detectChanges();
-      return off;
-    };
+  describe('closing and ⌘ numbers', () => {
+    const many = () => [ws('hmux', [agent('A'), agent('B'), agent('C'), agent('sh', { kind: 'shell' })]), ws('store', [agent('Cart'), agent('Pay')]), ws('empty', [])];
 
-    it('takes that workspace’s finished work off the list, and only that', () => {
-      tickets.set([merged({ agentId: 'Panes' }), at({ id: 3, workspaceId: 'store', agentId: 'Cart', state: 'done' }, 'r1')]);
-      const r = render();
-      expect(clear(r, 'store')).toBe(false);
-      expect(markViewed.mock.calls).toEqual([[[{ connection: 'r1', id: 'Cart' }, { connection: 'r1', id: 'Pay' }]]]);
-      // Also when that machine is too old to be told.
-      expect(r.rows('store')).toEqual([]);
-      expect(r.rows('hmux')).toContain('Log it');
-      expect([...r.view.cleared()]).toEqual([`r1:store:3:${NOW - 60_000}`]);
+    it('a closed one gives way to the next in its workspace, the last one to the one before', () => {
+      const { set, pick, panel } = render(many());
+      const without = (...ids: string[]) => many().map((w) => ({ ...w, agents: w.agents.filter((a) => !ids.includes(a.id)) }));
+      pick('Cart');
+      set(without('Cart'));
+      expect(panel()).toBe('Pay');
+      pick('B');
+      set(without('Cart', 'B'));
+      expect(panel()).toBe('C');
+      pick('sh');
+      set(without('Cart', 'B', 'sh'));
+      expect(panel()).toBe('C');
     });
 
-    it('the open one goes too, and one that finishes again is listed again', () => {
-      const r = render();
-      r.pick('Cart');
-      clear(r, 'store');
-      r.view.setFold('store', false);
-      r.f.detectChanges();
-      expect(r.rows('store')).toEqual([]);
-      r.set(LIST.map((w) => ({ ...w, agents: w.agents.map((a) => (a.id === 'Pay' ? { ...a, statusChangedMs: NOW } : a)) })));
-      expect(r.rows('store')).toEqual(['Pay']);
+    it('⌘W closes the open one', () => {
+      const { f, pick } = render(many());
+      const closed: string[] = [];
+      f.componentInstance.closeTab.subscribe((r) => closed.push(r.key));
+      pick('Cart');
+      f.componentInstance.closeOpen();
+      expect(closed).toEqual([expect.stringContaining('Cart')]);
     });
 
-    it('is off when nothing is finished', () => {
-      expect(clear(render(), 'hmux')).toBe(true);
-      expect(markViewed).not.toHaveBeenCalled();
+    it('⌘N counts the tabs of the open one’s workspace, and unfolds it', () => {
+      const { f, pick, panel, rows, view } = render(many());
+      pick('Cart');
+      view.setFold('store', true);
+      f.componentInstance.pickTab(1);
+      f.detectChanges();
+      expect(panel()).toBe('Pay');
+      expect(rows('store')).toEqual(['Cart', 'Pay']);
+      f.componentInstance.pickTab(7);
+      f.detectChanges();
+      expect(panel()).toBe('Pay');
+    });
+
+    it('⌥⌘N goes to that workspace’s last looked at, else its first; an empty one is opened', () => {
+      const { f, pick, panel } = render(many());
+      const opened: string[] = [];
+      f.componentInstance.openWorkspace.subscribe((id) => opened.push(id));
+      const go = (n: number) => (f.componentInstance.pickGroup(n), f.detectChanges());
+      pick('B');
+      go(1);
+      expect(panel()).toBe('Cart');
+      go(0);
+      expect(panel()).toBe('B');
+      go(2);
+      expect(opened).toEqual(['empty']);
     });
   });
 
-  it('nothing runs: offers a new agent, and an idle one can still be opened', () => {
-    const { f, el, panel, pick } = render([ws('hmux', [agent('Old')])]);
-    expect(el.querySelector('hmx-overview-empty h2')!.textContent).toBe('No agents running');
-    el.querySelector<HTMLElement>('button.fold')!.click();
-    f.detectChanges();
-    el.querySelector<HTMLElement>('.idle')!.click();
-    f.detectChanges();
-    pick('Old');
-    expect(panel()).toBe('Old');
-    expect(el.querySelector('hmx-overview-empty')).toBeNull();
+  it('no agent anywhere: offers a new one', () => {
+    expect(render([ws('hmux', [])]).el.querySelector('hmx-overview-empty h2')!.textContent).toBe('No agents yet');
+  });
+
+  it('only idle ones: one of them is open', () => {
+    expect(render([ws('hmux', [agent('Old')])]).panel()).toBe('Old');
+  });
+
+  it('a ticket’s or a simulator’s tab opens in its workspace', () => {
+    const { f, el } = render(LIST, { ticketTabs: (w) => (w.id === 'hmux' ? [{ id: 5, name: 'Mine' }] : []) });
+    const out: unknown[] = [];
+    f.componentInstance.openTab.subscribe((r) => out.push([r.ws.id, r.ticketTab]));
+    [...el.querySelectorAll<HTMLElement>('.row')].find((r) => r.textContent!.includes('T-5 Mine'))!.click();
+    expect(out).toEqual([['hmux', 5]]);
   });
 
   it('collapsed, the rail stands in for the sidebar', () => {

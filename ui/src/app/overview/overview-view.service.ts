@@ -1,9 +1,7 @@
 import { computed, Injectable, signal } from '@angular/core';
-import type { TicketAt } from './open-tickets.service';
-import { clearedKey, Group, NeedCard, WorkRow } from './sidebar-model';
+import type { NeedCard, WorkRow } from './sidebar-model';
 
 const KEY = 'hmux.overview.';
-const DAY_MS = 24 * 60 * 60 * 1000;
 export const WIDTH = { usual: 320, min: 260, max: 480 };
 
 /**
@@ -19,7 +17,7 @@ export class OverviewViewService {
   /** The subagent of a terminal tab shown there instead of its output. */
   readonly sub = signal<string | null>(null);
 
-  /** Workspaces folded (true) or opened by hand. */
+  /** Workspaces folded (true) by hand. */
   readonly folds = signal(savedFolds());
   readonly width = signal(savedWidth());
   /** Collapsed to icons; apart from the workspace sidebar's own. */
@@ -35,15 +33,9 @@ export class OverviewViewService {
   constructor() {
     addEventListener('resize', () => this.window.set(innerWidth));
   }
-  /** Merged tickets the owner has done with, by `clearedKey`. */
-  readonly cleared = signal<ReadonlySet<string>>(savedCleared());
 
-  isFolded({ ws, counts }: Group): boolean {
-    return this.folds()[ws.id] ?? counts.quiet + counts.working + counts.done === 0;
-  }
-
-  toggleFold(group: Group): void {
-    this.setFold(group.ws.id, !this.isFolded(group));
+  isFolded(wsId: string): boolean {
+    return this.folds()[wsId] ?? false;
   }
 
   setFold(wsId: string, folded: boolean): void {
@@ -60,11 +52,6 @@ export class OverviewViewService {
   toggleRail(): void {
     this.rail.update((r) => !r);
     write('rail', this.rail() || null);
-  }
-
-  clear(tickets: TicketAt[]): void {
-    this.cleared.update((c) => new Set([...c, ...tickets.map(clearedKey)]));
-    write('cleared', [...this.cleared()]);
   }
 
   open(): void {
@@ -85,9 +72,9 @@ export class OverviewViewService {
   }
 
   /** It is the one open beside the sidebar. */
-  shows({ agent, ticket }: WorkRow | NeedCard): boolean {
+  shows(r: WorkRow | NeedCard): boolean {
     const open = this.panel();
-    return open !== null && (agent?.id === open || ticket?.t.reviewerId === open);
+    return open !== null && (r.agent?.id === open || ('ask' in r && r.ticket?.t.reviewerId === open));
   }
 
   close(): void {
@@ -108,13 +95,6 @@ function savedWidth(): number {
 function savedFolds(): Readonly<Record<string, boolean>> {
   const f = read('folds');
   return f && typeof f === 'object' ? Object.fromEntries(Object.entries(f).filter(([, v]) => typeof v === 'boolean')) : {};
-}
-
-/** A ticket is listed for a day: older keys name none. */
-function savedCleared(): ReadonlySet<string> {
-  const c = read('cleared');
-  const from = Date.now() - DAY_MS;
-  return new Set(Array.isArray(c) ? c.filter((k) => typeof k === 'string' && Number(k.slice(k.lastIndexOf(':') + 1)) >= from) : []);
 }
 
 function read(name: string): unknown {
