@@ -1626,9 +1626,16 @@ hmx-chat-pane[data-layout='dock'] .q.joined .q-tabs { margin-left: 0; margin-rig
 .hmx-ask-pic:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .hmx-ask-file { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
 .hmx-ask-file .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.hmx-ask-full { z-index: 110; }
+.hmx-ask-full { z-index: 110; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; color: var(--text); }
 .hmx-ask-full > .hmx-modal { display: flex; flex-direction: column; gap: 10px; width: 100%; height: 100%; padding: 16px; box-sizing: border-box; outline: none; }
 .hmx-ask-full .big { flex: 1; min-height: 0; }
 .hmx-ask-full .big img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .hmx-ask-full .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .hmx-ask-full .txt { flex: 1; min-width: 160px; }
+/* An Overview card: picture, what differs, Pick. */
+.hmx-ask-options.rows { display: flex; flex-direction: column; gap: 0; }
+.rows .hmx-ask-option { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto; grid-template-rows: auto 1fr; column-gap: 9px; row-gap: 0; padding: 7px 0; border-top: 1px solid var(--divider); }
+.rows .hmx-ask-pic { grid-row: span 2; align-self: center; border-radius: 6px; }
+.rows .hmx-ask-option .pick { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
+/* The iPhone: one under another, full width. */
+.hmx-ask-options.stack { display: flex; flex-direction: column; gap: 18px; margin-bottom: 14px; }

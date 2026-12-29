@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
 import { QuestionField, QuestionOption } from '../app/api.service';
 import { QuestionForm } from '../app/question-form';
+import { AskDesignsComponent } from '../app/board/ask-designs.component';
 import { Reply, titleOf } from '../app/open-question';
 import { QuestionsService, Waiting } from './questions.service';
 import { WhoComponent } from './who.component';
@@ -9,7 +10,7 @@ import { WhoComponent } from './who.component';
 @Component({
   selector: 'hmx-ph-question',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [WhoComponent],
+  imports: [WhoComponent, AskDesignsComponent],
   host: { class: 'ph-screen' },
   template: `
     <header class="ph-top back">
@@ -37,8 +38,11 @@ import { WhoComponent } from './who.component';
             </details>
           }
           @if (t.file) { <p class="ph-sub"><span class="mono">{{ t.file }}</span><br />Open it on your Mac.</p> }
+          @if (designs(); as d) {
+            <hmx-ask-designs layout="stack" [options]="d.options" [source]="d.source" [question]="t.question" [busy]="busy()" (pick)="send({ type: 'text', text: $event })" />
+          }
           @if (!t.approval || changing()) {
-            <textarea class="ph-f" [attr.aria-label]="changing() ? 'What should change?' : 'Your answer'" [placeholder]="changing() ? 'What should change?' : 'Your answer'"
+            <textarea class="ph-f" [attr.aria-label]="changing() ? 'What should change?' : 'Your answer'" [placeholder]="changing() ? 'What should change?' : designs() ? 'Or type an answer' : 'Your answer'"
               [value]="text()" (input)="text.set($any($event.target).value)"></textarea>
           }
         }
@@ -64,6 +68,7 @@ import { WhoComponent } from './who.component';
           }
         }
       </div>
+      @if (failed() || !designs() || text().trim()) {
       <footer class="ph-foot">
         @if (failed()) { <p class="ph-err" role="alert">{{ failed() }}</p> }
         @if (permission(); as p) {
@@ -71,7 +76,8 @@ import { WhoComponent } from './who.component';
             <button type="button" class="ph-b" [class.p]="o.id === primary()" [disabled]="busy()" (click)="send({ type: 'option', optionId: o.id })">{{ o.label }}</button>
           }
         } @else if (ticket(); as t) {
-          @if (t.approval && !changing()) {
+          @if (designs() && !text().trim()) {
+          } @else if (t.approval && !changing()) {
             <button type="button" class="ph-b p" [disabled]="busy()" (click)="send({ type: 'approve' })">Approve</button>
             <button type="button" class="ph-b" [disabled]="busy()" (click)="changing.set(true); toBox()">Request changes</button>
           } @else {
@@ -90,6 +96,7 @@ import { WhoComponent } from './who.component';
           <button type="button" class="ph-b g" [disabled]="busy()" (click)="send({ type: 'skip' })">Skip question</button>
         }
       </footer>
+      }
     }
   `,
 })
@@ -124,6 +131,11 @@ export class QuestionScreenComponent {
   protected readonly ticket = computed(() => {
     const q = this.q();
     return q.kind === 'ticket' ? q : null;
+  });
+  protected readonly designs = computed(() => {
+    const t = this.ticket();
+    if (!t?.options?.length || t.ticketId === undefined) return null;
+    return { options: t.options, source: { connectionId: this.w().machine.id, workspaceId: t.workspaceId, id: t.ticketId } };
   });
   protected readonly permission = computed(() => {
     const q = this.q();

@@ -10,7 +10,7 @@ use crate::acp_runtime::{
 };
 use crate::app_state::{lock, CoreState};
 use crate::host::Host;
-use crate::tickets::commands::{answer_owner_ask, owner_asks, AskReply, OwnerAsk};
+use crate::tickets::commands::{answer_owner_ask, owner_asks, AskOption, AskReply, OwnerAsk};
 use crate::tickets::engine::TicketEngine;
 use hmux_core::ids::AgentId;
 use hmux_core::store::Store;
@@ -53,6 +53,9 @@ pub enum Ask {
         plan_change: bool,
         ticket_id: u32,
         ticket_title: String,
+        /// Designs to pick from; an answer is one's name.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        options: Vec<AskOption>,
     },
     Question {
         message: String,
@@ -191,6 +194,7 @@ pub(crate) fn list(
                         plan_change: a.plan_change,
                         ticket_id: a.ticket,
                         ticket_title: ticket.map(|t| t.title).unwrap_or_default(),
+                        options: a.options,
                     },
                 });
             }

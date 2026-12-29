@@ -61,6 +61,7 @@ export class QuestionListComponent {
 
   protected kind(q: OpenQuestion): string {
     if (q.kind === 'permission') return 'Asks for permission';
+    if (q.kind === 'ticket' && q.options?.length) return `${q.options.length} designs`;
     if (q.kind === 'ticket') return q.approval ? 'Approve or request changes' : 'Type an answer';
     const n = q.fields.reduce((all, f) => all + (f.kind === 'text' ? 0 : f.options.length), 0);
     return n ? `${n} choices` : 'Type an answer';

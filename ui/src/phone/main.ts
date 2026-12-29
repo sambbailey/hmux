@@ -1,6 +1,7 @@
-import { computed, effect, signal, untracked, provideBrowserGlobalErrorListeners, provideZonelessChangeDetection } from '@angular/core';
+import { computed, effect, inject, signal, untracked, provideBrowserGlobalErrorListeners, provideZonelessChangeDetection } from '@angular/core';
 import { bootstrapApplication } from '@angular/platform-browser';
 import { invoke } from '@tauri-apps/api/core';
+import { ASK_PICTURE, AskSource } from '../app/board/ask-designs.component';
 import { REMOTE_LINK, RemotesService } from '../app/remotes.service';
 import { applyTheme, resolveTheme, systemPrefersDark, watchSystemDark } from '../app/theme';
 import { RoutingTransport } from '../app/transport-routing';
@@ -44,6 +45,13 @@ bootstrapApplication(PhoneComponent, {
     provideBrowserGlobalErrorListeners(),
     provideZonelessChangeDetection(),
     { provide: RoutingTransport, useFactory: () => new RoutingTransport(new NoLocal()) },
+    {
+      provide: ASK_PICTURE,
+      useFactory: () => {
+        const router = inject(RoutingTransport);
+        return (from: AskSource, file: string) => router.call<string>('ticket_ask_picture', { ...from, file });
+      },
+    },
     {
       provide: REMOTE_LINK,
       useValue: (port: number, token: string) => new WsTransport({ url: `ws://127.0.0.1:${port}`, token, client: 'hmux-phone' }),

@@ -75,3 +75,15 @@ textarea.ph-f { min-height: 92px; }
 
 /* The shared confirm dialog, with buttons a thumb can hit. */
 hmx-phone hmx-confirm-dialog .btn.btn { min-height: 44px; }
+
+/* A question's designs. */
+hmx-phone .hmx-ask-options .name, hmx-phone .hmx-ask-full .name { font-size: calc(15px * var(--text-scale, 1)); }
+hmx-phone .hmx-ask-options .line, hmx-phone .hmx-ask-full .line { font-size: calc(13px * var(--text-scale, 1)); }
+.ph-screen .hmx-ask-option .hmx-ask-pic { text-align: center; border: 1px solid var(--border); }
+.ph-screen .hmx-ask-option .btn, .ph-screen .hmx-ask-full .btn { min-height: 48px; border-radius: 10px; font-size: calc(15px * var(--text-scale, 1)); font-weight: 500; text-align: center; }
+.ph-screen .hmx-ask-option .btn.primary, .ph-screen .hmx-ask-full .btn.primary { background: var(--primary-bg); color: var(--primary-fg); }
+.ph-screen .hmx-ask-full .btn:not(.primary) { background: var(--selected); }
+hmx-phone .hmx-ask-full { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+hmx-phone .hmx-ask-full > .hmx-modal { border: 0; border-radius: 0; }
+hmx-phone .hmx-ask-full .txt { flex-basis: 100%; }
+hmx-phone .hmx-ask-full .btn { flex: 1; }

@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteDto, RemotesService } from '../app/remotes.service';
 import { PhoneComponent } from './phone.component';
+import { ASK_PICTURE } from '../app/board/ask-designs.component';
 import { OpenQuestion, Reply } from '../app/open-question';
 import { Machine, QuestionsService, Waiting } from './questions.service';
 
@@ -39,12 +40,32 @@ const permission: OpenQuestion = {
 };
 
 describe('hmux on the iPhone', () => {
+  const designs: OpenQuestion = {
+    ...base, key: 'd', from: 'T-99', kind: 'ticket', ticketId: 99, question: 'Which layout?', detail: null, file: null, approval: false, planChange: false,
+    options: [{ name: 'Cards', line: 'Side by side', picture: 'a.png' }, { name: 'List', line: 'One per row', picture: 'b.png' }],
+  };
+
+  it('shows a question’s designs from the machine that asks, and Pick answers with the name', async () => {
+    waiting.set([{ machine: mac, q: designs }]);
+    await show();
+    expect(el.querySelector('hmx-ph-list .k')!.textContent).toBe('2 designs');
+    el.querySelector<HTMLButtonElement>('hmx-ph-list .ph-row')!.click();
+    await fx.whenStable();
+    expect(picture).toHaveBeenCalledWith({ connectionId: 'mac', workspaceId: 'w', id: 99 }, 'a.png');
+    expect(el.querySelectorAll('.hmx-ask-pic img').length).toBe(2);
+    expect(el.querySelector('textarea')!.placeholder).toBe('Or type an answer');
+    expect(el.querySelector('.ph-foot')).toBeNull();
+    el.querySelectorAll<HTMLButtonElement>('.hmx-ask-option .pick')[1].click();
+    expect(sent).toEqual([{ type: 'text', text: 'List' }]);
+  });
+
   const machines = signal<Machine[]>([]);
   const waiting = signal<Waiting[]>([]);
   const remotes = signal<RemoteDto[]>([]);
   let sent: Reply[];
   let result: () => Promise<'answered' | 'gone' | 'unknown'>;
   let links: { remotes: typeof remotes; init: () => Promise<void>; add: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn>; connect: ReturnType<typeof vi.fn> };
+  const picture = vi.fn(async (_from: unknown, file: string) => `data:image/png;base64,${file}`);
   let fx: ComponentFixture<PhoneComponent>;
   let el: HTMLElement;
 
@@ -58,6 +79,7 @@ describe('hmux on the iPhone', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: RemotesService, useValue: links },
+        { provide: ASK_PICTURE, useValue: picture },
         {
           provide: QuestionsService,
           useValue: { machines, waiting, now: signal(7_800_000), refresh: vi.fn(async () => {}), answer: (_w: Waiting, r: Reply) => (sent.push(r), result()) },

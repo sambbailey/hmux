@@ -1,5 +1,6 @@
-import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
-import { AskOptionDto, HmuxApi } from '../api.service';
+import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
+import { AskOptionDto } from '../api.service';
+import { AskDesignsComponent, AskSource } from './ask-designs.component';
 
 /** What the agent says when the owner approves. */
 export const APPROVED_TEXT = 'Approved. Go ahead.';
@@ -14,6 +15,7 @@ export const APPROVED_TEXT = 'Approved. Go ahead.';
 @Component({
   selector: 'hmx-needs-you',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [AskDesignsComponent],
   template: `
     <div class="lbl"><span class="dot" aria-hidden="true"></span>Needs you</div>
     <div class="q">{{ question() }}</div>
@@ -24,19 +26,7 @@ export const APPROVED_TEXT = 'Approved. Go ahead.';
       <div class="err" role="alert">{{ e }}</div>
     }
     @if (options().length) {
-      <div class="hmx-ask-options">
-        @for (o of options(); track o.name; let i = $index) {
-          <div class="hmx-ask-option">
-            <button type="button" class="hmx-ask-pic" [attr.aria-label]="'Show ' + o.name + ' full size'" (click)="shown.set(i)">
-              @if (pictures()[o.picture]; as src) { <img [src]="src" [alt]="o.name" /> }
-              @else if (pictures()[o.picture] === '') { <span>No picture</span> }
-            </button>
-            <div class="name">{{ o.name }}</div>
-            <div class="line">{{ o.line }}</div>
-            <button type="button" class="btn primary pick" [attr.aria-label]="'Pick ' + o.name" [disabled]="busy()" (click)="pick(o)">Pick</button>
-          </div>
-        }
-      </div>
+      <hmx-ask-designs [options]="options()" [source]="source()" [question]="question()" [busy]="busy()" (pick)="answer.emit($event)" />
     } @else if (file()) {
       <div class="hmx-ask-file">
         <span class="mono" [title]="file()">{{ fileName() }}</span>
@@ -61,20 +51,6 @@ export const APPROVED_TEXT = 'Approved. Go ahead.';
           <button type="button" class="btn" [disabled]="busy()" title="Carry on without answering" (click)="resume.emit()">Resume</button>
         }
         @if (file() && options().length) { <button type="button" class="btn ghost" (click)="open.emit()">Open {{ fileName() }}</button> }
-      </div>
-    }
-    @if (current(); as o) {
-      <div class="hmx-modal-backdrop hmx-ask-full" (click)="$event.target === $event.currentTarget && close()" (keydown)="onKey($event)">
-        <div #full class="hmx-modal" role="dialog" aria-modal="true" [attr.aria-label]="o.name" tabindex="-1">
-          <div class="big">@if (pictures()[o.picture]; as src) { <img [src]="src" [alt]="o.name" /> }</div>
-          <div class="bar">
-            <div class="txt"><div class="name">{{ o.name }}</div><div class="line">{{ o.line }}</div></div>
-            <button type="button" class="btn" aria-label="Previous" (click)="step(-1)">‹</button>
-            <button type="button" class="btn" aria-label="Next" (click)="step(1)">›</button>
-            <button type="button" class="btn close" (click)="close()">Close</button>
-            <button type="button" class="btn primary pick" [disabled]="busy()" (click)="pick(o)">Pick</button>
-          </div>
-        </div>
       </div>
     }
   `,
@@ -127,67 +103,7 @@ export class NeedsYouComponent {
 
   /** The designs to pick from, and whose worktree their pictures are in. */
   readonly options = input<AskOptionDto[]>([]);
-  readonly source = input<{ workspaceId: string; id: number } | null>(null);
-
-  private readonly api = inject(HmuxApi);
-  /** Data URLs by picture path; '' when it could not be read. */
-  protected readonly pictures = signal<Record<string, string>>({});
-  /** The option shown full size. */
-  protected readonly shown = signal<number | null>(null);
-  protected readonly current = computed(() => {
-    const i = this.shown();
-    return i === null ? null : (this.options()[i] ?? null);
-  });
-  private readonly full = viewChild<ElementRef<HTMLElement>>('full');
-  /** Changes only when another question (or ticket) is shown, not on every reload. */
-  private readonly asked = computed(() => JSON.stringify([this.source(), this.question(), this.options()]));
-
-  constructor() {
-    effect(() => {
-      this.asked();
-      untracked(() => this.loadPictures());
-    });
-    effect(() => this.full()?.nativeElement.focus({ preventScroll: true }));
-  }
-
-  private loadPictures(): void {
-    this.pictures.set({});
-    this.shown.set(null);
-    const from = this.source();
-    if (!from) return;
-    const asked = this.asked();
-    for (const { picture } of this.options()) {
-      const set = (src: string) => {
-        if (this.asked() === asked) this.pictures.update((m) => ({ ...m, [picture]: src }));
-      };
-      this.api.ticketAskPicture(from.workspaceId, from.id, picture).then(set, () => set(''));
-    }
-  }
-
-  protected pick(o: AskOptionDto): void {
-    if (this.busy()) return;
-    this.shown.set(null);
-    this.answer.emit(o.name);
-  }
-
-  protected close(): void {
-    this.shown.set(null);
-  }
-
-  protected step(by: number): void {
-    const n = this.options().length;
-    this.shown.update((i) => (i === null ? null : (i + by + n) % n));
-  }
-
-  /** Keys stay in the full-size view: the ticket and the tab have their own Esc and arrows. */
-  protected onKey(e: KeyboardEvent): void {
-    e.stopPropagation();
-    if (e.key === 'Escape') this.close();
-    else if (e.key === 'ArrowLeft') this.step(-1);
-    else if (e.key === 'ArrowRight') this.step(1);
-    else return;
-    e.preventDefault();
-  }
+  readonly source = input<AskSource | null>(null);
 
   protected fileName(): string {
     const f = this.file() ?? '';
