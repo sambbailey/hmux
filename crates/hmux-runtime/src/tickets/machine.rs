@@ -150,6 +150,11 @@ pub enum Input {
         error: String,
         conflict: bool,
     },
+    /// The branch moved after it was submitted, so nothing was merged: the
+    /// new commits need a look first. Never retried as it stands.
+    BranchChanged {
+        error: String,
+    },
     /// The base checkout's uncommitted changes, or a git lock file, block the
     /// merge; it retries.
     MergeWaiting {
@@ -250,6 +255,7 @@ impl Input {
             Input::Approve => "approve",
             Input::MergeOk => "merge_ok",
             Input::MergeFailed { .. } => "merge_failed",
+            Input::BranchChanged { .. } => "branch_changed",
             Input::MergeWaiting { .. } => "merge_waiting",
             Input::MergeResume => "merge_resume",
             Input::ConflictFound { .. } => "conflict_found",
@@ -1068,6 +1074,28 @@ fn apply(
             }
             Ok("")
         }
+        Input::BranchChanged { error } => {
+            if !in_review || t.sub_status.as_deref() != Some(SUB_MERGING) {
+                return Ok("");
+            }
+            if cfg.unattended && cfg.reviewer_enabled && t.parent_id.is_none() {
+                // Nobody approves while unattended: the reviewer looks at the
+                // new commits, and only its pass merges them.
+                s.event("branch_changed", json!({"error": error}));
+                s.sub_status = Some(SUB_REVIEWING.into());
+                s.effects.push(Effect::StartReviewer);
+                return Ok("");
+            }
+            let input = Input::MergeFailed {
+                error: error.clone(),
+                conflict: false,
+            };
+            let attended = BoardConfig {
+                unattended: false,
+                ..cfg.clone()
+            };
+            apply(t, run, &attended, input, s)
+        }
         Input::MergeFailed { error, conflict } => {
             if !in_review || t.sub_status.as_deref() != Some(SUB_MERGING) {
                 return Ok("");
@@ -1573,6 +1601,34 @@ mod tests {
             );
             assert_eq!(last.sub_status, None);
             assert!(last.effects.contains(&Effect::Notify(TicketState::Review)));
+        }
+
+        #[test]
+        fn a_branch_that_changed_after_review_is_reviewed_again_not_retried() {
+            let t = sub(TicketState::Review, SUB_MERGING);
+            let changed = Input::BranchChanged {
+                error: "changed".into(),
+            };
+            let review = BoardConfig {
+                reviewer_enabled: true,
+                ..on()
+            };
+            let s = step(
+                &t,
+                Some(&used(Recoveries::default())),
+                &review,
+                changed.clone(),
+            )
+            .unwrap();
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_REVIEWING));
+            assert_eq!(s.effects, vec![Effect::StartReviewer]);
+            assert_eq!(retried(&s), None);
+            // Attended: the owner looks again and approves.
+            let s = step(&t, Some(&run(0, 0)), &cfg(), changed).unwrap();
+            assert_eq!(s.sub_status, None);
+            assert!(!s.effects.contains(&Effect::MergeLater));
+            assert!(!s.effects.contains(&Effect::Merge));
+            assert!(s.events.iter().any(|e| e.0 == "merge_error"));
         }
 
         #[test]

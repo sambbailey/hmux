@@ -5285,3 +5285,34 @@ fn an_unattended_retry_is_a_stop_hmux_settled_then_one_alert() {
     assert_eq!(state(&e, 1).state, TicketState::Blocked);
     assert_eq!(notified(&e), before + 1);
 }
+
+#[test]
+fn unattended_commits_after_review_land_only_after_a_new_review() {
+    let cfg = json!({"unattended": true, "check_command": "true"});
+    let Some(e) = env(cfg) else { return };
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    let before = base_sha(&e);
+    to_review(&e, 1, "b.txt", "b\n");
+    assert_eq!(state(&e, 1).sub_status.as_deref(), Some("reviewing"));
+    work(&e, 1, "late.txt", "unseen\n");
+    let pass = || Input::ReviewPass {
+        summary: "ok".into(),
+    };
+    e.eng.input(P, 1, pass()).unwrap();
+    e.eng.idle();
+    // Longer than a merge retry takes in tests: nothing lands meanwhile.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(
+        (t.state, t.sub_status.as_deref()),
+        (TicketState::Review, Some("reviewing"))
+    );
+    assert_eq!(base_sha(&e), before, "nothing merged before a new review");
+    assert!(!e.repo_path.join("late.txt").exists());
+    e.eng.input(P, 1, pass()).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(e.repo_path.join("late.txt").exists());
+}

@@ -465,8 +465,7 @@ impl TicketEngine {
             "{} changed after it was submitted, so nothing was merged; look at the changes again, then approve",
             run.branch
         );
-        let conflict = false;
-        self.apply(project, id, Input::MergeFailed { error, conflict })?;
+        self.apply(project, id, Input::BranchChanged { error })?;
         Ok(())
     }
 
