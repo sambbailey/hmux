@@ -146,8 +146,12 @@ pub(crate) fn run_env(
     let mut child = Command::new("git")
         .arg("-C")
         .arg(dir)
+        // Reads (status, diff) must not take `index.lock` just to refresh the
+        // index: a ticket's merge in the same checkout would meet it.
+        .args(["-c", "diff.autoRefreshIndex=false"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1825,6 +1829,23 @@ mod tests {
         conf(t.path());
         commit_file(t.path(), "a.txt", "one\ntwo\n");
         Some(t)
+    }
+
+    /// The git pill reads status on a timer: writing the index then would
+    /// hold `index.lock` under a ticket's merge.
+    #[test]
+    fn reading_status_leaves_the_index_alone() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        // Same content, new mtime: what makes git want to refresh the index.
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(d.join("a.txt"), "one\ntwo\n").unwrap();
+        fs::write(d.join("new.txt"), "n\n").unwrap();
+        let index = d.join(".git/index");
+        let stamp = || fs::metadata(&index).unwrap().modified().unwrap();
+        let before = stamp();
+        status(d).unwrap();
+        assert_eq!(stamp(), before);
     }
 
     /// Repo plus a bare origin it tracks.

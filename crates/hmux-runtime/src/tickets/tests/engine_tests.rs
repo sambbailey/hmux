@@ -1289,6 +1289,100 @@ fn unrelated_dirty_checkout_still_merges() {
     assert!(e.repo_path.join("b.txt").exists());
 }
 
+/// A lock file as another git process leaves it while it works.
+fn hold_lock(e: &Env, file: &str) -> std::path::PathBuf {
+    let lock = e.repo_path.join(".git").join(file);
+    std::fs::write(&lock, "").unwrap();
+    lock
+}
+
+fn alerts(e: &Env) -> Vec<String> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::Alert { body, .. } => Some(body),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn merge_waits_out_a_briefly_held_lock() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    let lock = hold_lock(&e, "index.lock");
+    e.eng.approve(P, 1).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(lock.exists(), "hmux never removes a lock");
+    std::fs::remove_file(&lock).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(!has_event(&e, 1, "merge_error"));
+    assert!(!has_event(&e, 1, "merge_waiting"));
+    assert!(alerts(&e).is_empty());
+    assert_eq!(
+        std::fs::read_to_string(e.repo_path.join("a.txt")).unwrap(),
+        "dirty\n"
+    );
+}
+
+#[test]
+fn a_lasting_lock_waits_alerts_once_and_merges_when_it_goes() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    let before = base_sha(&e);
+    let lock = hold_lock(&e, "refs/heads/main.lock");
+    e.eng.approve(P, 1).unwrap();
+    wait_until("merge_waiting", || has_event(&e, 1, "merge_waiting"));
+    assert!(alerts(&e).is_empty(), "not before 15 minutes");
+    e.host.set_now(e.host.now_ms() + 15 * 60 * 1000);
+    wait_until("the alert", || !alerts(&e).is_empty());
+    e.host.set_now(e.host.now_ms() + 60 * 60 * 1000);
+    let waits = || {
+        let events = e.eng.detail(P, 1).unwrap().events;
+        events.iter().filter(|v| v.kind == "merge_waiting").count()
+    };
+    let seen = waits();
+    wait_until("two more tries", || waits() >= seen + 2);
+    let said = alerts(&e);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("main.lock"), "{said:?}");
+    assert!(lock.exists(), "hmux never removes a lock");
+    assert_eq!(base_sha(&e), before);
+    assert!(git::has_uncommitted(&e.repo_path) == false, "half merged");
+    std::fs::remove_file(&lock).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(!has_event(&e, 1, "merge_error"));
+}
+
+#[test]
+fn catch_up_waits_for_a_locked_worktree() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    std::fs::write(e.repo_path.join("c.txt"), "c\n").unwrap();
+    run_git(&e.repo_path, &["add", "."]);
+    run_git(&e.repo_path, &["commit", "-q", "-m", "moved"]);
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    let dir = git::git_path(&run.worktree_path, "index.lock").unwrap();
+    std::fs::write(&dir, "").unwrap();
+    e.eng.approve(P, 1).unwrap();
+    wait_until("merge_waiting", || has_event(&e, 1, "merge_waiting"));
+    assert!(dir.exists());
+    std::fs::remove_file(&dir).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(!has_event(&e, 1, "merge_error"));
+}
+
 /// Wait (bounded) until ticket 1 has logged a `merge_waiting` event.
 fn wait_for_merge_waiting(e: &Env) {
     for _ in 0..2000 {

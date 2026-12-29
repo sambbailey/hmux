@@ -20,7 +20,13 @@ fn worktree_lock() -> MutexGuard<'static, ()> {
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        // Reading must not take `index.lock` under another git command.
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()?;
     if !out.status.success() {
         return Err(anyhow!(
             "git {} failed: {}",

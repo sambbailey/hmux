@@ -99,6 +99,7 @@ pub fn receive(repo: &Path, base: &str, sha: &str) -> Result<Received, String> {
         Ok(tip) => Ok(Received::Merged { tip }),
         Err(MergeError::Conflict(paths)) => Ok(Received::Clash { paths }),
         Err(MergeError::Dirty(_, paths)) => Ok(Received::Dirty { paths }),
+        Err(e @ MergeError::Locked(_)) => Err(e.to_string()),
         Err(MergeError::Other(m)) => Err(m),
     }
 }
