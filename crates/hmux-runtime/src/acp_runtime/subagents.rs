@@ -189,6 +189,8 @@ pub struct Shared {
     /// Questions between agents are swept (see `asks`): from when the tabs that
     /// outlived the last hmux are back, until this one quits.
     pub(super) asks_swept: std::sync::atomic::AtomicBool,
+    /// hmux is quitting: [`AcpRuntime::detach_all`] let go of the tabs.
+    pub(super) detached: std::sync::atomic::AtomicBool,
     /// `reconnect_all` calls in progress: a subagent not reached yet may still be running.
     pub(super) reconnecting: std::sync::atomic::AtomicUsize,
     /// Where the hmux request socket and `hmux-hook` are, once the app has
@@ -607,7 +609,8 @@ impl AcpRuntime {
         let origin = tab.turn_origin.take();
         let Some(lead) = tab.parent.clone() else {
             if let Some(Origin::Agent(n)) = origin {
-                let msg = reply_since_last_prompt(tab.conv.blocks_from(0)).unwrap_or_default();
+                let msg = super::asks::final_message(tab.conv.blocks_from(tab.turn_from))
+                    .unwrap_or_default();
                 match end {
                     TurnEnd::Cancelled => {
                         self.answer_ask(agent_id, n, "it was stopped before it finished", true)
@@ -980,7 +983,12 @@ impl AcpRuntime {
         let notes = self
             .with_info(lead, |i| std::mem::take(&mut i.pending_notes))
             .unwrap_or_default();
-        notes.iter().map(render_note).collect::<Vec<_>>().join("\n")
+        let mut notes: Vec<String> = notes.iter().map(render_note).collect();
+        if let Some(mentions) = self.mention_notes(lead) {
+            notes.push(mentions);
+            self.mentions_told(lead);
+        }
+        notes.join("\n")
     }
 
     /// Send each lead its queued wake-ups (as one prompt) when it is idle.
@@ -1012,6 +1020,12 @@ impl AcpRuntime {
     }
 
     pub(super) fn deliver_due(&self) {
+        // A tab not reached yet looks stopped: a wake would start a second adapter and end
+        // the one still running. `reconnect_all` delivers when it is through.
+        let reconnecting = &self.0.subs.reconnecting;
+        if reconnecting.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            return;
+        }
         loop {
             {
                 // One deliverer at a time; a caller that finds one running leaves its leads in

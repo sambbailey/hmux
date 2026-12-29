@@ -290,6 +290,7 @@ impl AcpRuntime {
                         self.prompt_written(agent_id, n, true);
                     }
                     let at = tab.conv.len();
+                    tab.turn_from = at;
                     tab.conv.push_prompt(&text);
                     tab.conv.split_notes_in_last_prompt();
                     self.set_state(agent_id, tab, AcpTabState::Running);

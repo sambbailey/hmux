@@ -262,6 +262,8 @@ struct Tab {
     heard: Option<std::time::Instant>,
     /// Where the current turn starts in `conv`.
     turn_from: usize,
+    /// When its adapter last went down with the tmux server.
+    server_lost: Option<std::time::Instant>,
 }
 
 impl Tab {

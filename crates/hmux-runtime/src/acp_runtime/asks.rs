@@ -2,12 +2,15 @@
 //! that agent's own tab, and is woken by its answer. The mention is the
 //! permission and allows [`ASKS_PER_MENTION`] messages. Text is never logged.
 
+use std::sync::atomic::Ordering::SeqCst;
+use std::time::Duration;
+
 use hmux_core::ids::AgentId;
 use hmux_core::store::{Agent, AskGrant, Store};
 
-use super::notes::{render_note, NoteKind, Origin};
+use super::notes::{self, render_note, NoteKind, Origin};
 use super::subagents::CallerRole;
-use super::{AcpRuntime, AcpTabState, Tab};
+use super::{AcpRuntime, AcpTabState, Block, ChatBlock, Tab};
 use crate::app_state::{lock, now_ms};
 use crate::ask_usage::{self, AskUsage};
 use crate::eventlog;
@@ -16,6 +19,8 @@ use crate::eventlog;
 pub const ASKS_PER_MENTION: u8 = 3;
 /// A question this young may still be on its way into the other tab.
 pub(super) const ASK_GRACE_MS: u64 = 5_000;
+/// A dead tmux server is noticed, and its agents' revival begun, well within this.
+const REVIVAL_STARTS_WITHIN: Duration = Duration::from_secs(10);
 
 fn asks_mut<'a>(store: &'a mut Store, asker: &str) -> Option<&'a mut Vec<AskGrant>> {
     let a = store.agent_mut(&AgentId(asker.to_string()))?;
@@ -78,21 +83,49 @@ impl AcpRuntime {
             match info.asks.iter_mut().find(|g| g.agent == id) {
                 Some(g) => {
                     g.left = ASKS_PER_MENTION;
-                    g.name = name.clone();
+                    g.name = name;
+                    g.untold = true;
                 }
                 None => info.asks.push(AskGrant {
-                    agent: id.clone(),
-                    name: name.clone(),
+                    agent: id,
+                    name,
                     left: ASKS_PER_MENTION,
+                    untold: true,
                     waiting: None,
                 }),
             }
-            info.pending_notes
-                .retain(|n| !matches!(n, NoteKind::MayAsk { id: i, .. } if *i == id));
-            info.pending_notes
-                .push(NoteKind::MayAsk { agent: name, id });
         }
         save(&store);
+    }
+
+    /// Who this Claude tab may message, for the mentions it was not told of yet.
+    pub(super) fn mention_notes(&self, asker: &str) -> Option<String> {
+        let store = lock(&self.0.core.store);
+        let info = store.agent(&AgentId(asker.to_string()))?.acp.as_ref()?;
+        let notes: Vec<String> = info
+            .asks
+            .iter()
+            .filter(|g| g.untold)
+            .map(|g| {
+                render_note(&NoteKind::MayAsk {
+                    agent: g.name.clone(),
+                    id: g.agent.clone(),
+                })
+            })
+            .collect();
+        (!notes.is_empty()).then(|| notes.join("\n"))
+    }
+
+    /// Claude has [`Self::mention_notes`] now.
+    pub(super) fn mentions_told(&self, asker: &str) {
+        let mut store = lock(&self.0.core.store);
+        let mut any = false;
+        for g in asks_mut(&mut store, asker).into_iter().flatten() {
+            any |= std::mem::take(&mut g.untold);
+        }
+        if any {
+            save(&store);
+        }
     }
 
     /// The mentioned agent `who` (id or name) means.
@@ -116,9 +149,17 @@ impl AcpRuntime {
             .filter(|g| name(g).eq_ignore_ascii_case(who) || g.name.eq_ignore_ascii_case(who));
         match (named.next(), named.next()) {
             (Some(g), None) => Ok(g.clone()),
-            (Some(_), Some(_)) => Err(format!(
-                "The user mentioned more than one agent named \"{who}\": use its id."
-            )),
+            (Some(a), Some(b)) => {
+                let ids: Vec<&str> = [a, b]
+                    .into_iter()
+                    .chain(named)
+                    .map(|g| g.agent.as_str())
+                    .collect();
+                Err(format!(
+                    "The user mentioned more than one agent named \"{who}\": use its id ({}).",
+                    ids.join(" or ")
+                ))
+            }
             _ => Err(format!(
                 "The user has not mentioned an agent \"{who}\" in this chat. Ask them to type @ and pick it."
             )),
@@ -128,6 +169,12 @@ impl AcpRuntime {
     /// `asker` messages the mentioned agent `who`. The result, or why nothing
     /// was sent, is told to Claude as it is.
     pub fn ask_agent(&self, asker: &str, who: &str, text: &str) -> Result<String, String> {
+        if text.chars().count() > notes::CLIP {
+            return Err(format!(
+                "Not sent: a message can be {} characters at most. Point to files instead of pasting them.",
+                notes::CLIP
+            ));
+        }
         let grant = self.resolve_ask(asker, who)?;
         let to = grant.agent.as_str();
         let (me, target) = {
@@ -270,6 +317,10 @@ impl AcpRuntime {
         }
         for (to, n) in open {
             let mut tabs = self.tabs();
+            if self.0.subs.detached.load(SeqCst) {
+                // hmux is quitting and let go of the tabs: they go on without it.
+                return;
+            }
             let saved = lock(&self.0.core.store)
                 .agent(&AgentId(to.clone()))
                 .map(|a| a.acp.as_ref().and_then(|i| i.turn.clone()));
@@ -277,7 +328,11 @@ impl AcpRuntime {
                 let running = turn
                     .as_ref()
                     .is_some_and(|t| t.origin == Origin::Agent(n).saved());
-                if stands(tab, n) || running && (tab.quiet || tab.reattaching) {
+                // The tmux server died with it: it is about to be brought back.
+                let reviving = tab
+                    .server_lost
+                    .is_some_and(|t| t.elapsed() < REVIVAL_STARTS_WITHIN);
+                if reviving || stands(tab, n) || running && (tab.quiet || tab.reattaching) {
                     continue;
                 }
                 // It must not run later, for an answer nobody waits for.
@@ -300,6 +355,22 @@ impl AcpRuntime {
         }
         self.deliver_due();
     }
+}
+
+/// A question's answer: the turn's final message, which is what the agent wrote
+/// after its last tool call (or else the last thing it wrote).
+pub(super) fn final_message(turn: &[ChatBlock]) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for b in turn.iter().rev().filter(|b| b.parent.is_none()) {
+        match &b.block {
+            Block::Text { text } if !text.trim().is_empty() => parts.push(text.trim()),
+            Block::Text { .. } | Block::Thinking { .. } => {}
+            _ if parts.is_empty() => {}
+            _ => break,
+        }
+    }
+    parts.reverse();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// Question `n` runs in this tab, or will.

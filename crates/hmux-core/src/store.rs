@@ -128,6 +128,10 @@ pub struct AskGrant {
     pub name: String,
     /// Messages left until the owner mentions it again.
     pub left: u8,
+    /// Claude has not been told of this mention yet. Not a pending note: an
+    /// older hmux can't read a store with a note kind it doesn't know.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untold: bool,
     /// The number of the question it has not answered yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<u64>,

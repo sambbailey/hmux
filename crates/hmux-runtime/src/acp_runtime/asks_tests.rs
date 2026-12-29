@@ -559,3 +559,212 @@ fn a_prompt_that_is_refused_grants_nothing() {
     assert!(crate::api::dispatch(&api_host(&f), "acp_prompt", args).is_err());
     assert!(grants(&f).is_empty());
 }
+
+// ---- What the review found ----
+
+/// The prompts that told the asker how a question ended.
+fn reports(f: &Fx) -> Vec<String> {
+    sent_prompts(f)
+        .into_iter()
+        .filter(|t| t.contains("replied:") || t.contains("did not finish:"))
+        .collect()
+}
+
+const QUESTION: &str = "<hmux-note>[Agent \"Claude\" asks, not the user: check]</hmux-note>";
+
+#[test]
+fn only_the_questions_own_answer_is_sent_back() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    f.rt.prompt(&to, "the owner's question").unwrap();
+    wait_for("ready", || f.rt.state(&to) == AcpTabState::Ready);
+    for n in 1..=2 {
+        f.rt.ask_agent(&f.id, &to, "check").unwrap();
+        wait_for("told", || reports(&f).len() == n);
+        wait_for("asker done", || f.rt.state(&f.id) == AcpTabState::Ready);
+        assert!(reports(&f)[n - 1].contains("replied: hello]"), "{n}");
+    }
+}
+
+#[test]
+fn after_a_restart_only_the_questions_own_answer_is_sent_back() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    asked_before_restart(&f, &to, true);
+    let history = vec![
+        sent(prompt_req(2, "the owner's question")),
+        out(chunk("OLD ANSWER")),
+        out(end_turn(2)),
+        sent(prompt_req(3, QUESTION)),
+        LIVE.into(),
+    ];
+    let mut h = attach(&f, vec![(to.clone(), history)]);
+    f.rt.reconnect_all();
+    wait_for("running", || f.rt.state(&to) == AcpTabState::Running);
+    let t = h.get_mut(&to).unwrap();
+    t.send(&chunk("fine").to_string());
+    t.send(&end_turn(3).to_string());
+    wait_for("told", || !reports(&f).is_empty());
+    assert!(reports(&f)[0].contains("replied: fine]"));
+}
+
+#[test]
+fn an_answer_is_the_final_message_not_the_talk_before_it() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    asked_before_restart(&f, &to, true);
+    let call = update(
+        "sess-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "ls", "status": "completed"}),
+    );
+    let history = vec![
+        sent(prompt_req(3, QUESTION)),
+        out(chunk("Looking around first.")),
+        out(call),
+        out(chunk("The verdict.")),
+        out(end_turn(3)),
+        LIVE.into(),
+    ];
+    let _h = attach(&f, vec![(to.clone(), history)]);
+    f.rt.reconnect_all();
+    f.rt.deliver_pending_all();
+    wait_for("told", || !reports(&f).is_empty());
+    assert!(
+        reports(&f)[0].contains("replied: The verdict.]"),
+        "{}",
+        reports(&f)[0]
+    );
+}
+
+#[test]
+fn a_target_lost_with_the_tmux_server_still_owes_its_answer() {
+    let (f, to) = mentioned(
+        Script {
+            crash_with: Some("hangup".into()),
+            ..Script::default()
+        },
+        "codex",
+    );
+    f.rt.set_server_died(Arc::new(|| true));
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    wait_for("gone", || {
+        !sent_prompts(&f).is_empty() && f.rt.state(&to) == AcpTabState::NotStarted
+    });
+    f.rt.sweep_asks(0);
+    assert!(!idle_grant(&f), "it is brought back and answers then");
+}
+
+#[test]
+fn a_reply_waits_until_every_tab_is_reconnected() {
+    let f = fx(Script::default());
+    let to = add(&f, "codex", None);
+    f.rt.grant_asks(&f.id, std::slice::from_ref(&to));
+    asked_before_restart(&f, &to, true);
+    // The target stands before the asker, as an older tab does.
+    {
+        let mut s = lock(&f.core.store);
+        s.workspaces[0].agents.reverse();
+        assert_eq!(s.workspaces[0].agents[0].id.0, to);
+    }
+    let answered = vec![
+        sent(prompt_req(3, QUESTION)),
+        out(chunk("fine")),
+        out(end_turn(3)),
+        LIVE.into(),
+    ];
+    let working = vec![sent(prompt_req(5, "work")), LIVE.into()];
+    let _h = attach_slow(
+        &f,
+        vec![(to.clone(), answered), (f.id.clone(), working)],
+        &f.id,
+        400,
+    );
+    f.rt.reconnect_all();
+    settle();
+    assert_eq!(
+        lock(&f.fake.seen).launch_agents.len(),
+        0,
+        "a second adapter"
+    );
+    wait_for("still at work", || {
+        f.rt.state(&f.id) == AcpTabState::Running
+    });
+}
+
+#[test]
+fn a_mention_sent_while_claude_works_tells_it_whom_it_may_ask() {
+    let f = fx(Script {
+        hang: true,
+        queueing: true,
+        fold_after_ms: Some(200),
+        ..Script::default()
+    });
+    let to = add(&f, "codex", None);
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.grant_asks(&f.id, std::slice::from_ref(&to));
+    f.rt.prompt(&f.id, "ask it").unwrap();
+    wait_for("sent", || sent_prompts(&f).len() == 2);
+    let sent = sent_prompts(&f).remove(1);
+    assert!(sent.contains(&to) && sent.ends_with("ask it"), "{sent}");
+    assert_eq!(f.rt.queue(&f.id)[0].text, "ask it", "shown as typed");
+    wait_for("taken in", || f.rt.queue(&f.id).is_empty());
+    assert!(!blocks_text(&f, &f.id).contains("hmux-note"));
+    f.rt.prompt(&f.id, "again").unwrap();
+    wait_for("sent", || sent_prompts(&f).len() == 3);
+    assert_eq!(sent_prompts(&f)[2], "again", "told once");
+}
+
+#[test]
+fn two_tabs_with_one_name_are_listed_with_their_ids() {
+    let f = fx(Script::default());
+    let (a, b) = (add(&f, "codex", Some("Fix")), add(&f, "codex", Some("Fix")));
+    f.rt.grant_asks(&f.id, &[a.clone(), b.clone()]);
+    let e = f.rt.ask_agent(&f.id, "Fix", "hi").unwrap_err();
+    assert!(e.contains(&a) && e.contains(&b), "{e}");
+}
+
+#[test]
+fn what_the_owner_types_during_a_question_waits_for_its_end() {
+    let (f, to) = mentioned(
+        Script {
+            sub_hang: true,
+            queueing: true,
+            steering: true,
+            ..Script::default()
+        },
+        "claude",
+    );
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    wait_for("running", || f.rt.state(&to) == AcpTabState::Running);
+    f.rt.prompt(&to, "something else").unwrap();
+    let q = f.rt.queue(&to);
+    assert_eq!((q.len(), q[0].sent), (1, false));
+    f.rt.send_now(&to, q[0].id).unwrap();
+    wait_for("told", || !reports(&f).is_empty());
+    assert!(reports(&f)[0].contains("stopped before it finished"));
+}
+
+#[test]
+fn an_untold_mention_does_not_keep_an_older_hmux_from_reading_the_store() {
+    let (f, _) = mentioned(Script::default(), "codex");
+    let store = lock(&f.core.store);
+    let i = store.agent(&AgentId(f.id.clone())).unwrap();
+    // An older hmux fails on a note kind it doesn't know, and skips fields it doesn't.
+    assert!(i.acp.as_ref().unwrap().pending_notes.is_empty());
+}
+
+#[test]
+fn a_question_too_long_to_send_whole_is_refused_and_costs_nothing() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    let e = f.rt.ask_agent(&f.id, &to, &"x".repeat(4001)).unwrap_err();
+    assert!(e.contains("4000"), "{e}");
+    assert_eq!(left(&f), 3);
+    f.rt.ask_agent(&f.id, &to, &"x".repeat(4000)).unwrap();
+}
+
+#[test]
+fn a_sweep_that_waited_while_hmux_quit_reports_nothing() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    asked_before_restart(&f, &to, false);
+    f.rt.detach_all();
+    f.rt.sweep_asks(0);
+    assert!(!idle_grant(&f));
+}

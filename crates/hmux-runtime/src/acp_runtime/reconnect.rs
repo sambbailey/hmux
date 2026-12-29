@@ -96,7 +96,7 @@ impl AcpRuntime {
                 self.0.fetch_sub(1, SeqCst);
             }
         }
-        let _done = Done(&self.0.subs.reconnecting);
+        let done = Done(&self.0.subs.reconnecting);
         let ids: Vec<String> = {
             let store = lock(&self.0.core.store);
             store
@@ -149,6 +149,9 @@ impl AcpRuntime {
             self.spawn_readers(&id, gen, sp.stdout, sp.stderr, Resume::Fresh);
             n += 1;
         }
+        drop(done);
+        // Reports of tabs that came up meanwhile waited for this.
+        self.deliver_due();
         n
     }
 
@@ -196,6 +199,10 @@ impl AcpRuntime {
     /// plain child adapters end. Nothing hmux is not connected to is touched.
     pub fn detach_all(&self) {
         // Questions between agents go on without hmux too.
+        self.0
+            .subs
+            .detached
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.0
             .subs
             .asks_swept
@@ -356,6 +363,7 @@ impl AcpRuntime {
                 // Every agent went at once, and all are brought back: this is no crash
                 // to report to the lead or the board. The saved turn stays owed.
                 tab.turn_origin = None;
+                tab.server_lost = Some(std::time::Instant::now());
                 if let Some(lead) = tab.parent.clone() {
                     self.release_foreground(&lead);
                 }
