@@ -1,4 +1,4 @@
-import { TranscriptBlock } from './api.service';
+import { AgentDto, TranscriptBlock } from './api.service';
 import { Item, buildView, categoryOf, groupSummary, CallView } from './transcript-view';
 
 const use = (id: string, name: string, arg = ''): TranscriptBlock => ({ kind: 'tool_use', id, name, arg, ts_ms: null });
@@ -137,5 +137,99 @@ describe('groupSummary', () => {
 
   it('is empty for no calls', () => {
     expect(groupSummary([])).toBe('');
+  });
+});
+
+describe('buildView: teammates', () => {
+  const hmux = (tool: string) => `mcp__hmux__${tool}`;
+  const spawn = (id: string, name: string, job = '', brief = 'Do it') => use(id, hmux('spawn_agent'), `teammate\n${name}\n${job}\n${brief}`);
+  const started = (id: string, name: string, agentId: string) => res(id, `Started teammate "${name}" (id ${agentId}). It stays available.`);
+  const note = (t: string): TranscriptBlock => ({ kind: 'note', text: t });
+  const mate = (id: string, name: string, job?: string) => ({ id, name, status: 'idle', kind: 'acp', parentId: 'c1', teammate: true, ...(job ? { job } : {}) }) as AgentDto;
+  const team = [mate('a1', 'Frontend'), mate('a2', 'api', 'data')];
+  const lines = (items: Item[]) => items.flatMap((i) => (i.type === 'mate' ? [`${i.how} ${i.members.map((m) => m.name).join('+')}`] : []));
+
+  it('teammates started in a row share one line, each with its brief; text parts them', () => {
+    const items = buildView([
+      spawn('a', 'ui', 'frontend', 'Build\nit'), started('a', 'ui', 'x1'),
+      { kind: 'thinking', text: 'hm' },
+      spawn('b', 'qa'), started('b', 'qa', 'x2'),
+      spawn('c', '', 'docs'), started('c', 'subagent 3', 'x3'),
+      text('now'),
+      spawn('d', 'db'), started('d', 'db', 'x4'),
+    ]);
+    expect(lines(items)).toEqual(['joined ui+qa+subagent 3', 'joined db']);
+    expect(items.map((i) => i.type)).toEqual(['mate', 'thinking', 'text', 'mate']);
+    expect(items[0]).toMatchObject({
+      members: [
+        { id: 'x1', name: 'ui', job: 'frontend', text: 'Build\nit' },
+        { id: 'x2', name: 'qa', job: null, text: 'Do it' },
+        { id: 'x3', name: 'subagent 3', job: 'docs', text: 'Do it' },
+      ],
+    });
+  });
+
+  it('a spawn takes its name from its result once there is one', () => {
+    expect(lines(buildView([spawn('a', 'Tests')]))).toEqual(['joined Tests']);
+    expect(lines(buildView([spawn('a', 'Tests'), started('a', 'Tests 2', 'a1')]))).toEqual(['joined Tests 2']);
+  });
+
+  it('a failed spawn, message or stop stays a tool call with its error', () => {
+    const items = buildView(
+      [spawn('a', 'ui'), res('a', 'teams are off', true), use('b', hmux('message_agent'), 'api\nhi'), res('b', 'no', true), use('c', hmux('stop_agent'), 'api'), res('c', 'no', true)],
+      undefined,
+      team,
+    );
+    expect(lines(items)).toEqual([]);
+    expect(groups(items)[0].calls.map((c) => [c.arg, c.result!.summary])).toEqual([['ui', 'teams are off'], ['api', 'no'], ['api', 'no']]);
+  });
+
+  it('messages and stops name a teammate by name in any case or by id', () => {
+    const items = buildView(
+      [use('a', hmux('message_agent'), 'FRONTEND\nhello'), res('a', 'ok'), use('b', hmux('team_message'), 'a2\nyo'), res('b', 'ok'), use('c', hmux('stop_agent'), 'a2'), res('c', 'ok')],
+      undefined,
+      team,
+    );
+    expect(lines(items)).toEqual(['to Frontend', 'to api', 'left api']);
+    expect(items[0]).toMatchObject({ members: [{ id: 'a1', job: 'frontend', text: 'hello' }] });
+    expect(items[1]).toMatchObject({ members: [{ id: 'a2', job: 'data', text: 'yo' }] });
+    expect(groups(items)).toHaveLength(0);
+  });
+
+  it('a message to or a stop of a plain subagent stays a call naming it', () => {
+    const items = buildView([use('a', hmux('message_agent'), 'helper\na long\ntext'), res('a', 'ok'), use('b', hmux('stop_agent'), 'helper'), res('b', 'ok')], undefined, team);
+    expect(lines(items)).toEqual([]);
+    expect(groups(items)[0].calls.map((c) => c.arg)).toEqual(['helper', 'helper']);
+  });
+
+  it('what a teammate tells the lead is a line, other notes are not', () => {
+    const items = buildView([
+      note('[Teammate "api" says: see [1]\nand ]]'),
+      note('[Teammate "api" answered: done]'),
+      note('[Teammate "api" did not finish: its adapter stopped]'),
+      note('[Teammate "api" told "Frontend": he "x" says: no]'),
+      note('[Subagent "helper" replied: ok]'),
+      note('[The user told subagent "api": skip]'),
+    ]);
+    expect(lines(items)).toEqual(['from api', 'from api', 'failed api']);
+    expect(items[0]).toMatchObject({ members: [{ name: 'api', text: 'see [1]\nand ]' }] });
+  });
+
+  it('a note added to another call’s result is a line right after its row', () => {
+    const items = buildView([use('a', hmux('team_tasks')), res('a', 'list'), note('[Teammate "api" says: hi]'), use('b', 'Bash')], undefined, team);
+    expect(items.map((i) => i.type)).toEqual(['group', 'mate', 'group']);
+  });
+
+  it('a teammate known only from this conversation still gives lines, with the job it was started with', () => {
+    const items = buildView([spawn('a', 'gone', 'security'), started('a', 'gone', 'z9'), use('b', hmux('message_agent'), 'z9\nbye'), res('b', 'ok'), note('[Teammate "gone" answered: ok]')]);
+    expect(lines(items)).toEqual(['joined gone', 'to gone', 'from gone']);
+    expect(items[1]).toMatchObject({ members: [{ id: 'z9', job: 'security' }] });
+    expect(items[2]).toMatchObject({ members: [{ id: 'z9', job: 'security' }] });
+  });
+
+  it('waiting, the task list, the roster and closing stay calls', () => {
+    const tools = ['wait_agent', 'team_tasks', 'task_add', 'team_roster', 'close_agent'];
+    const items = buildView(tools.map((t, i) => use(`${i}`, hmux(t), 'api')), undefined, team);
+    expect(groups(items)[0].calls).toHaveLength(tools.length);
   });
 });

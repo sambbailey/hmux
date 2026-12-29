@@ -87,3 +87,55 @@ describe('TranscriptBlocksComponent messages between agents', () => {
     expect(el.querySelector('.agent-text')).not.toBeNull();
   });
 });
+
+describe('TranscriptBlocksComponent teammates', () => {
+  const member = (name: string, text = '', job: string | null = 'tests') => ({ id: null, name, job, text });
+  const line = (how: string, ...members: ReturnType<typeof member>[]) => ({ type: 'mate', how, members }) as Item;
+  const words = (el: Element) => el.textContent!.replace(/\s+/g, ' ').trim();
+
+  it('are quiet lines with each character before its name, and no status dot', () => {
+    const { el } = setup([line('to', member('X', 't')), line('from', member('X', 't')), line('failed', member('X', 't')), line('left', member('X')), line('joined', member('X', 'a'), member('Y', 'b'))]);
+    const lines = [...el.querySelectorAll('.mate-line')];
+    expect(lines.map(words)).toEqual(['Messaged X', 'Message from X', 'X did not finish', 'X left', 'X Y joined']);
+    expect(lines.map((l) => l.querySelectorAll('hmx-mate-icon').length)).toEqual([1, 1, 1, 1, 2]);
+    expect(lines.map((l) => l.tagName)).toEqual(['BUTTON', 'BUTTON', 'BUTTON', 'DIV', 'BUTTON']);
+    expect(el.querySelector('.dot')).toBeNull();
+  });
+
+  it('open on a click, the briefs each under their name', () => {
+    const { el, f } = setup([line('joined', member('X', 'Build **it**'), member('Y', 'Test it'))]);
+    el.querySelector<HTMLButtonElement>('.mate-line')!.click();
+    f.detectChanges();
+    const box = el.querySelector('.mate-text')!;
+    expect([...box.querySelectorAll('.brief-name')].map(words)).toEqual(['X', 'Y']);
+    expect(box.querySelector('strong')!.textContent).toBe('it');
+    expect(words(box)).toContain('Test it');
+  });
+
+  it('the character is the live agent’s, else the member’s job, else the name’s', () => {
+    const job = (over: object, agents: AgentDto[] = []) => {
+      const f = TestBed.createComponent(Host);
+      f.componentInstance.items = [{ type: 'mate', how: 'left', members: [{ id: 'm', name: 'ui', job: null, text: '', ...over }] }];
+      f.componentInstance.agents = agents;
+      f.detectChanges();
+      const el = f.nativeElement as HTMLElement;
+      return `${el.querySelector('hmx-mate-icon')!.getAttribute('data-job')} ${words(el.querySelector('.mate-line')!)}`;
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: {} }] });
+    expect(job({})).toBe('frontend ui left');
+    expect(job({ job: 'data' })).toBe('data ui left');
+    expect(job({ job: 'data' }, [{ id: 'm', name: 'renamed', status: 'idle', teammate: true, job: 'docs' } as AgentDto])).toBe('docs renamed left');
+  });
+
+  it('open while find is on their text', () => {
+    const { el, f } = setup([line('joined', member('X', 'alpha brief'), member('Y', 'needle brief')), { type: 'text', text: 'other' }]);
+    const c = f.debugElement.children[0].componentInstance as TranscriptBlocksComponent;
+    c.find('needle');
+    f.detectChanges();
+    expect(c.findState()).toEqual({ index: 0, total: 1 });
+    expect(el.querySelector('.mate-text')).not.toBeNull();
+    c.findClear();
+    f.detectChanges();
+    expect(el.querySelector('.mate-text')).not.toBeNull();
+  });
+});

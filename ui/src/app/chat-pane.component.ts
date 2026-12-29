@@ -648,7 +648,8 @@ export class ChatPaneComponent implements OnInit, Findable {
     // The first prompt of an embedded chat is hmux's brief, not the owner's words.
     const i = this.embedded() ? blocks.findIndex((b) => b.kind === 'prompt') : -1;
     const shown = i < 0 ? blocks : blocks.map((b, j) => (j === i ? ({ kind: 'note', text: '' } as ChatBlock) : b));
-    return buildView(shown, bgEnds(this.bgList()));
+    const team = this.mates().filter((a) => a.parentId === this.agent().id && a.teammate);
+    return buildView(shown, bgEnds(this.bgList()), team);
   });
   /** Text just sent, until it shows up as a prompt block (or the send fails). */
   protected readonly pending = signal<Sending[]>([]);
