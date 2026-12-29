@@ -13,6 +13,8 @@ Rate what you did from 1 to 10:
 - Dropping or changing what one side does is at least 8.
 - Losing work that can't be undone is 10.
 
+When both can't be kept, don't give up: make the choice you would defend, rate it 8 or more, and say in the report what was dropped. The owner sees a result rated above their limit before it is used, and can send it back. Give up only when you can't produce code that works.
+
 The report you pass to `merge_resolved` has four parts, under these headings: What clashed, What each side wanted, What I chose, Why.
 
 If you can't settle it, call `merge_give_up` with a report under the same headings.
