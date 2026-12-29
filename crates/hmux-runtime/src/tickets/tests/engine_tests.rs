@@ -4630,6 +4630,118 @@ fn sessions_are_told_what_the_merger_changed() {
     assert!(told);
 }
 
+/// A local clash the merger settled, held for the owner to apply.
+fn held(cfg: Value) -> Option<(Env, std::path::PathBuf)> {
+    let mut all = json!({"merger_show_first": true});
+    for (k, v) in cfg.as_object().unwrap() {
+        all[k] = v.clone();
+    }
+    let e = merger_board(all)?;
+    owner_edits(&e);
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    resolve(&e, &agent, 3).unwrap();
+    Some((e, cwd))
+}
+
+fn view(e: &Env) -> crate::tickets::merger::MergeView {
+    e.eng.merge_view(P, 1).unwrap().expect("a merger result")
+}
+
+#[test]
+fn accept_lands_what_was_shown() {
+    let Some((e, _)) = held(json!({})) else {
+        return;
+    };
+    let v = view(&e);
+    assert!(v.waiting && !v.can_undo);
+    assert_eq!(v.files.len(), 1);
+    assert!(
+        v.files[0].diff.contains("-OWNER") && v.files[0].diff.contains("+BOTH"),
+        "{}",
+        v.files[0].diff
+    );
+    assert_eq!(v.report, "What clashed: c.txt");
+    e.eng.merge_accept(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_eq!(file(&e), "BOTH\n2\n3\n4\n5\nsix\n");
+    let v = view(&e);
+    assert!(!v.waiting && v.can_undo);
+}
+
+#[test]
+fn accept_after_the_files_changed_works_again() {
+    let Some((e, _)) = held(json!({})) else {
+        return;
+    };
+    std::fs::write(e.repo_path.join("c.txt"), "OWNER 2\n2\n3\n4\n5\nsix\n").unwrap();
+    e.eng.merge_accept(P, 1).unwrap();
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 2);
+    assert!(std::fs::read_to_string(cwd.join("c.txt"))
+        .unwrap()
+        .contains("OWNER 2"));
+    std::fs::write(cwd.join("c.txt"), "BOTH 2\n2\n3\n4\n5\nsix\n").unwrap();
+    resolve(&e, &agent, 3).unwrap();
+    assert!(view(&e).files[0].diff.contains("+BOTH 2"));
+    assert_eq!(file(&e), "OWNER 2\n2\n3\n4\n5\nsix\n");
+}
+
+#[test]
+fn send_back_gives_the_merger_the_notes() {
+    let Some((e, _)) = held(json!({})) else {
+        return;
+    };
+    e.eng.merge_send_back(P, 1, "keep my first line").unwrap();
+    let (agent, _) = approve_and_wait_for_merger(&e, 2);
+    let listed = e
+        .eng
+        .merge_call(&agent, "merge_context", &json!({}))
+        .unwrap();
+    let notes = listed
+        .lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .find(|p| p.ends_with("owner-notes.md"))
+        .expect("owner notes");
+    assert!(std::fs::read_to_string(notes)
+        .unwrap()
+        .contains("keep my first line"));
+    // It was one of the two attempts: giving up now is the last.
+    e.eng
+        .merge_call(&agent, "merge_give_up", &json!({"report": "no"}))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(mergers(&e).len(), 2);
+}
+
+#[test]
+fn undo_restores_the_exact_bytes() {
+    let Some((e, _)) = held(json!({})) else {
+        return;
+    };
+    e.eng.merge_accept(P, 1).unwrap();
+    e.eng.idle();
+    let head = base_sha(&e);
+    e.eng.merge_undo(P, view(&e).id).unwrap();
+    assert_eq!(file(&e), "OWNER\n2\n3\n4\n5\nsix\n");
+    assert_eq!(base_sha(&e), head);
+    assert!(!view(&e).can_undo);
+    assert!(has_event(&e, 1, "merger_undone"));
+}
+
+#[test]
+fn undo_is_refused_when_the_file_changed_since() {
+    let Some((e, _)) = held(json!({})) else {
+        return;
+    };
+    e.eng.merge_accept(P, 1).unwrap();
+    e.eng.idle();
+    std::fs::write(e.repo_path.join("c.txt"), "later\n").unwrap();
+    let err = e.eng.merge_undo(P, view(&e).id).unwrap_err().to_string();
+    assert!(err.contains("c.txt") && err.contains("0.local"), "{err}");
+    assert_eq!(file(&e), "later\n");
+}
+
 use crate::tickets::stops::{EndedBy, Stop, StopKind};
 
 fn stops(e: &Env) -> Vec<Stop> {

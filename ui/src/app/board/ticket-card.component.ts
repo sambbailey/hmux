@@ -10,7 +10,7 @@ export function ticketDot(t: Pick<TicketDto, 'state'> & { subStatus?: string | n
     case 'in_progress': return 'running';
     case 'blocked': return 'needs_you';
     // A sub-task waiting on its lead (ready to merge, or mid-conflict) is not done.
-    case 'review': return t.subStatus === 'ready to merge' || t.subStatus === 'conflict' || t.subStatus === 'waiting for main checkout' ? 'idle' : 'done';
+    case 'review': return t.subStatus === 'ready to merge' || t.subStatus === 'conflict' || t.subStatus === 'waiting for main checkout' || t.subStatus === 'resolving conflict' || t.subStatus === 'waiting for you to apply' ? 'idle' : 'done';
     case 'done': return 'done';
     default: return 'idle';
   }
@@ -178,6 +178,8 @@ export class TicketCardComponent {
     if (t.parentId == null || t.state !== 'review') return '';
     if (t.subStatus === 'ready to merge') return 'Ready to merge · lead';
     if (t.subStatus === 'conflict') return 'Conflict · lead resolving';
+    if (t.subStatus === 'resolving conflict') return 'Resolving conflict · merger';
+    if (t.subStatus === 'waiting for you to apply') return 'Merger result · apply it';
     return '';
   });
   protected readonly elapsed = computed(() => {

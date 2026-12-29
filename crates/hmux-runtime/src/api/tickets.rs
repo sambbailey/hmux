@@ -1,6 +1,7 @@
 //! Ticket board commands. The logic lives in `tickets::commands`; these take
 //! the host's engine and the UI's argument shapes.
 
+use crate::tickets::merger::MergeView;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -313,6 +314,37 @@ pub fn ticket_stops<H: Host>(
 
 pub fn ticket_debug_report<H: Host>(host: &H, a: TicketArgs) -> Result<String, String> {
     c::ticket_debug_report(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+pub fn ticket_merge_get<H: Host>(host: &H, a: TicketArgs) -> Result<Option<MergeView>, String> {
+    c::ticket_merge_get(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+pub fn ticket_merge_accept<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {
+    c::ticket_merge_accept(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSendBackArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    pub notes: String,
+}
+
+pub fn ticket_merge_send_back<H: Host>(host: &H, a: MergeSendBackArgs) -> Result<(), String> {
+    c::ticket_merge_send_back(engine(host)?, &a.workspace_id, a.id, &a.notes).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeUndoArgs {
+    pub workspace_id: String,
+    pub merge_id: i64,
+}
+
+pub fn ticket_merge_undo<H: Host>(host: &H, a: MergeUndoArgs) -> Result<(), String> {
+    c::ticket_merge_undo(engine(host)?, &a.workspace_id, a.merge_id).map_err(msg)
 }
 
 pub fn ticket_detail<H: Host>(host: &H, a: TicketArgs) -> Result<TicketDetailDto, String> {

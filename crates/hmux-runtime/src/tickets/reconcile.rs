@@ -64,6 +64,7 @@ impl TicketEngine {
         if let Err(e) = combine::recover(&dir) {
             eventlog::log(format!("reconcile {project}: combine not recovered: {e}"));
         }
+        self.sweep_merges(project);
     }
 
     /// Agents that should be working: their ticket is in progress and waits neither for

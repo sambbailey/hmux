@@ -979,7 +979,8 @@ fn apply(
             Ok("")
         }
         Input::MergerFailed { alert } => {
-            if in_review && t.sub_status.as_deref() == Some(SUB_RESOLVING) {
+            let resolving = matches!(t.sub_status.as_deref(), Some(SUB_RESOLVING | SUB_APPLY));
+            if in_review && resolving {
                 // Back to the merge: it starts the merger again, or waits.
                 s.sub_status = Some(SUB_MERGING.into());
                 s.event("merger_failed", json!({"report": alert}));

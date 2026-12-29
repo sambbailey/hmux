@@ -6,6 +6,7 @@ import { TicketCommitsComponent } from './ticket-commits.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
+import { MergeResultComponent } from './merge-result.component';
 import { CopyReportComponent } from './copy-report.component';
 import { DRAWER_STYLES, checkSummary, errText, eventLine, isBusy } from './ticket-drawer.component';
 
@@ -21,7 +22,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
  */
 @Component({
   selector: 'hmx-review-drawer',
-  imports: [CopyReportComponent, TicketBarComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
+  imports: [CopyReportComponent, MergeResultComponent, TicketBarComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '[attr.data-layout]': '"page"' },
   template: `
@@ -54,6 +55,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
           <div class="error merge-error" role="alert">{{ e }}</div>
         </section>
       }
+      <hmx-merge-result [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" />
       @if (ticket().subStatus === 'reviewing') {
         <section>
           <h3 class="sec-title">Reviewer</h3>

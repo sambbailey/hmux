@@ -498,6 +498,60 @@ pub fn recover(checkout: &Path) -> Result<(), MergeError> {
     Ok(())
 }
 
+fn journal(dir: &Path) -> Option<Journal> {
+    serde_json::from_slice(&fs::read(dir.join("journal.json")).ok()?).ok()
+}
+
+/// True while the versions from before the combine `land` are still kept.
+pub fn can_undo(checkout: &Path, land: &str) -> bool {
+    git_dir(checkout)
+        .ok()
+        .and_then(|d| journal(&d.join(DIR).join(land)))
+        .is_some_and(|j| j.state == State::Done)
+}
+
+/// Put back the versions the combine `land` replaced, leaving the commit
+/// alone. All or nothing: a file saved over since means nothing is written.
+pub fn undo(checkout: &Path, land: &str) -> Result<(), MergeError> {
+    let dir = git_dir(checkout)?.join(DIR).join(land);
+    let Some(j) = journal(&dir).filter(|j| j.state == State::Done) else {
+        return Err(MergeError::Other(
+            "the versions from before are no longer kept".into(),
+        ));
+    };
+    let root = top(checkout)?;
+    let kept = |n: usize, kind: &str| dir.join(format!("{n}.{kind}"));
+    for (n, path) in j.paths.iter().enumerate() {
+        if fs::read(root.join(path)).ok() != fs::read(kept(n, "result")).ok() {
+            return Err(MergeError::Other(format!(
+                "{path} changed since, so nothing was undone. Your version from before is in {}",
+                kept(n, "local").display()
+            )));
+        }
+    }
+    for (n, path) in j.paths.iter().enumerate() {
+        let local = fs::read(kept(n, "local")).map_err(io)?;
+        replace(&root.join(path), &local).map_err(io)?;
+    }
+    fs::remove_dir_all(&dir).map_err(io)
+}
+
+/// Drop finished combines older than `days`; an unfinished one is never
+/// dropped, `recover` puts it right.
+pub fn sweep(checkout: &Path, now_ms: u64, days: u32) {
+    let Ok(read) = git_dir(checkout).and_then(|d| fs::read_dir(d.join(DIR)).map_err(io)) else {
+        return;
+    };
+    let keep_ms = u64::from(days) * 24 * 60 * 60 * 1000;
+    for dir in read.flatten().map(|e| e.path()) {
+        let old = journal(&dir)
+            .is_some_and(|j| j.state == State::Done && now_ms > j.created_ms + keep_ms);
+        if old {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/combine_tests.rs"]
 mod tests;

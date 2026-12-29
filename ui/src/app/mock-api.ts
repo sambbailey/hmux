@@ -22,7 +22,7 @@ import type { OpenTicket } from './overview/open-tickets.service';
 import type { OpenQuestion } from './open-question';
 import type { VoiceEvent } from './voice';
 import type {
-  StopDto,
+  MergeViewDto, StopDto,
   AboutYouDto,
   QuestionField,
   AcpBlocksEvent,
@@ -1943,6 +1943,12 @@ export class MockHmuxApi implements Api {
   async ticketDebugReport(_workspaceId: string, id: number): Promise<string> {
     return `T-${id} debug report (mock)`;
   }
+  async ticketMergeGet(_workspaceId: string, _id: number): Promise<MergeViewDto | null> {
+    return null;
+  }
+  async ticketMergeAccept(_workspaceId: string, _id: number): Promise<void> {}
+  async ticketMergeSendBack(_workspaceId: string, _id: number, _notes: string): Promise<void> {}
+  async ticketMergeUndo(_workspaceId: string, _mergeId: number): Promise<void> {}
   async ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
     return { ticket: { ...this.ticketOf(workspaceId, id) }, run: null, checks: [], events: [], planAgent: this.planners.get(`${workspaceId}:${id}`) ?? null };
   }

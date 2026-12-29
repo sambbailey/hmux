@@ -19,7 +19,7 @@ use super::effects::{template, vars};
 use super::engine::{lock, snapshot, AgentEvent, TicketEngine};
 use super::git::{self, WorktreeMerge};
 use super::host::EditSession;
-use super::machine::{ConflictWith, Input, SUB_RESOLVING};
+use super::machine::{ConflictWith, Input, SUB_APPLY, SUB_RESOLVING};
 use super::merge::repo_lock;
 use super::prompt;
 use super::{Run, Ticket};
@@ -64,6 +64,32 @@ pub const REJECTED: &str = "rejected";
 pub const FAILED: &str = "failed";
 /// Overtaken (files changed, hmux restarted): not counted as an attempt.
 pub const SUPERSEDED: &str = "superseded";
+
+pub const UNDONE: &str = "undone";
+
+/// One file of a merger's result.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MergeFile {
+    pub path: String,
+    /// Unified diff from the version before to the merger's.
+    pub diff: String,
+}
+
+/// A merger's result as the ticket shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeView {
+    pub id: i64,
+    pub with: ConflictWith,
+    pub status: String,
+    pub level: Option<u32>,
+    pub report: String,
+    pub files: Vec<MergeFile>,
+    /// Waits for Apply or Send back.
+    pub waiting: bool,
+    pub can_undo: bool,
+    pub ended_ms: Option<u64>,
+}
 
 /// The line a merger's context says instead of a private chat.
 const PRIVATE_EDIT: &str = "a private chat edited this";
@@ -286,6 +312,27 @@ impl TicketEngine {
             self.host().note_agent(&s.agent_id, &note);
         }
         self.remove_merger_dirs(project, &m);
+        self.sweep_merges(project);
+    }
+
+    /// Drop what is older than `merger_undo_days`: saved versions and merger
+    /// folders.
+    pub(super) fn sweep_merges(&self, project: &str) {
+        let Ok((cfg, rows)) = self.with_db(|db| {
+            Ok::<_, anyhow::Error>((config::load(db, project)?, db.project_merges(project)?))
+        }) else {
+            return;
+        };
+        let now = self.host().now_ms();
+        let keep_ms = u64::from(cfg.merger_undo_days) * 24 * 60 * 60 * 1000;
+        for m in rows {
+            if m.ended_ms.is_some_and(|t| now > t + keep_ms) {
+                let _ = fs::remove_dir_all(&m.work.context);
+            }
+        }
+        if let Some(dir) = self.host().project_dir(project) {
+            combine::sweep(&dir, now, cfg.merger_undo_days);
+        }
     }
 
     /// Worker: set up the folder, write the context and start the merger's tab.
@@ -515,6 +562,16 @@ impl TicketEngine {
             }
         }
 
+        let notes: String = earlier
+            .iter()
+            .filter(|p| p.ticket_id == ticket.id && p.run_id == run.id && p.status == REJECTED)
+            .map(|p| format!("{}\n\n", p.report))
+            .collect();
+        if !notes.is_empty() {
+            let head = "# The owner sent an earlier result back\n\n";
+            fs::write(dir.join("owner-notes.md"), format!("{head}{notes}"))?;
+        }
+
         let past: String = earlier
             .iter()
             .filter(|p| p.id != m.id && !p.report.is_empty())
@@ -611,13 +668,15 @@ impl TicketEngine {
         }
         m.report = report;
         m.level = Some(level);
-        match m.with {
+        let asked = m.with;
+        match asked {
             ConflictWith::Base => {
                 let mut add = vec!["add", "-A", "--"];
                 add.extend(m.paths.iter().map(String::as_str));
                 git::output(&m.work.dir, &add).map_err(say)?;
                 git::output(&m.work.dir, &["add", "-u"]).map_err(say)?;
                 git::output(&m.work.dir, &["commit", "--no-edit", "--quiet"]).map_err(say)?;
+                save_diffs(&m).map_err(say)?;
             }
             ConflictWith::LocalEdits => {
                 let mut changed = Vec::new();
@@ -650,6 +709,7 @@ impl TicketEngine {
                     fs::copy(m.work.dir.join(path), results.join(n.to_string()))
                         .map_err(|e| format!("{path}: {e}"))?;
                 }
+                save_diffs(&m).map_err(say)?;
             }
         }
         let run = self
@@ -687,7 +747,6 @@ impl TicketEngine {
             // What checks and review now look at is the merged branch.
             let tip = git::rev(&m.work.dir, "HEAD")?;
             self.with_db(|db| db.set_submitted_sha(m.run_id, &tip))?;
-            let _ = fs::remove_dir_all(&m.work.context);
         }
         self.input(project, id, Input::MergerDone { with })?;
         Ok(())
@@ -746,14 +805,140 @@ impl TicketEngine {
         }
     }
 
+    /// Remove the merger's own worktree. Its context folder holds what the
+    /// ticket shows, so it goes later (`sweep_merges`).
     fn remove_merger_dirs(&self, project: &str, m: &MergeRow) {
-        let _ = fs::remove_dir_all(&m.work.context);
         if m.with == ConflictWith::LocalEdits {
             if let Some(repo) = self.repo_of(project) {
                 let dir = m.work.dir.to_string_lossy();
                 let _ = git::output(&repo, &["worktree", "remove", "--force", &dir]);
             }
         }
+    }
+
+    /// The ticket's newest merger result, as its page shows it.
+    pub fn merge_view(&self, project: &str, id: u32) -> Result<Option<MergeView>> {
+        let (rows, ticket) = self.with_db(|db| {
+            Ok::<_, anyhow::Error>((db.merges(project, id)?, db.ticket(project, id)?))
+        })?;
+        let Some(m) = rows
+            .into_iter()
+            .rev()
+            .find(|m| matches!(m.status.as_str(), WAITING_OWNER | APPLIED | UNDONE))
+        else {
+            return Ok(None);
+        };
+        let waiting = m.status == WAITING_OWNER
+            && ticket.is_some_and(|t| t.sub_status.as_deref() == Some(SUB_APPLY));
+        let can_undo = m.status == APPLIED
+            && m.land_id.as_deref().is_some_and(|land| {
+                self.host()
+                    .project_dir(project)
+                    .is_some_and(|d| combine::can_undo(&d, land))
+            });
+        let files = m.paths.iter().enumerate().map(|(n, path)| MergeFile {
+            path: path.clone(),
+            diff: fs::read_to_string(m.work.context.join("diff").join(n.to_string()))
+                .unwrap_or_default(),
+        });
+        Ok(Some(MergeView {
+            id: m.id,
+            with: m.with,
+            status: m.status.clone(),
+            level: m.level,
+            report: m.report.clone(),
+            files: files.collect(),
+            waiting,
+            can_undo,
+            ended_ms: m.ended_ms,
+        }))
+    }
+
+    /// The result waiting for the owner on ticket `id`.
+    fn waiting_merge(&self, project: &str, id: u32) -> Result<MergeRow> {
+        let (rows, ticket) = self.with_db(|db| {
+            Ok::<_, anyhow::Error>((db.merges(project, id)?, db.ticket(project, id)?))
+        })?;
+        rows.into_iter()
+            .next_back()
+            .filter(|m| m.status == WAITING_OWNER)
+            .filter(|_| ticket.is_some_and(|t| t.sub_status.as_deref() == Some(SUB_APPLY)))
+            .ok_or_else(|| anyhow!("Nothing is waiting to be applied."))
+    }
+
+    /// Apply the result the owner was shown. If the files changed since, it is
+    /// not used: a new merger starts from the new version.
+    pub fn merge_accept(&self, project: &str, id: u32) -> Result<()> {
+        let mut m = self.waiting_merge(project, id)?;
+        if m.with == ConflictWith::LocalEdits && self.local_edits_moved(&m) {
+            m.status = SUPERSEDED.into();
+            m.ended_ms = Some(self.host().now_ms());
+            self.with_db(|db| db.save_merge(&m))?;
+            self.input(project, id, Input::MergerFailed { alert: None })?;
+            return Ok(());
+        }
+        let level = m.level.unwrap_or(10);
+        self.merger_done(project, id, m, level)
+    }
+
+    /// Refuse the result; the next merger gets `notes`. Counts as an attempt.
+    pub fn merge_send_back(&self, project: &str, id: u32, notes: &str) -> Result<()> {
+        let mut m = self.waiting_merge(project, id)?;
+        if notes.trim().is_empty() {
+            return Err(anyhow!("Say what to change."));
+        }
+        if m.with == ConflictWith::Base {
+            // The merger committed on the ticket's branch: take that back.
+            if git::is_dirty(&m.work.dir) {
+                return Err(anyhow!("the ticket's worktree has uncommitted changes"));
+            }
+            git::output(&m.work.dir, &["reset", "--hard", "--quiet", &m.work.tip])?;
+        }
+        m.status = REJECTED.into();
+        m.report = format!("{}\n\nThe owner sent it back: {}", m.report, notes.trim());
+        m.ended_ms = Some(self.host().now_ms());
+        self.with_db(|db| db.save_merge(&m))?;
+        let run = self
+            .with_db(|db| db.active_run(project, id))?
+            .ok_or_else(|| anyhow!("T-{id} has no run"))?;
+        let mut cfg = snapshot(&run).unwrap_or_default();
+        cfg.take_live_merger(&self.with_db(|db| config::load(db, project))?);
+        let rows = self.with_db(|db| db.merges(project, id))?;
+        let alert = spent(&rows, run.id, &cfg)
+            .then(|| "The merger has no attempts left. Settle it yourself.".to_string());
+        self.input(project, id, Input::MergerFailed { alert })?;
+        Ok(())
+    }
+
+    /// Put the owner's versions from before a landed result back.
+    pub fn merge_undo(&self, project: &str, merge_id: i64) -> Result<()> {
+        let rows = self.with_db(|db| db.project_merges(project))?;
+        let mut m = rows
+            .into_iter()
+            .find(|m| m.id == merge_id && m.status == APPLIED)
+            .ok_or_else(|| anyhow!("Nothing to undo."))?;
+        let land = m
+            .land_id
+            .clone()
+            .ok_or_else(|| anyhow!("Nothing to undo."))?;
+        let dir = self
+            .host()
+            .project_dir(project)
+            .ok_or_else(|| anyhow!("needs a git repo"))?;
+        combine::undo(&dir, &land).map_err(|e| anyhow!("{e}"))?;
+        m.status = UNDONE.into();
+        self.with_db(|db| {
+            db.save_merge(&m)?;
+            db.add_event(
+                project,
+                m.ticket_id,
+                "merger_undone",
+                &serde_json::json!({ "paths": m.paths }),
+                self.host().now_ms(),
+            )
+        })?;
+        self.host().board_changed(project);
+        Ok(())
     }
 
     /// Take the merger's tab down (on a worker: the caller may be its own tool
@@ -810,6 +995,33 @@ impl TicketEngine {
             self.merger_over(project, id, SUPERSEDED, "hmux restarted while merging");
         }
     }
+}
+
+/// Each clashing file's change, saved for the ticket to show: your version (or
+/// the ticket's) against the merger's.
+fn save_diffs(m: &MergeRow) -> Result<()> {
+    let out = m.work.context.join("diff");
+    fs::create_dir_all(&out)?;
+    for (n, path) in m.paths.iter().enumerate() {
+        let diff = match m.with {
+            ConflictWith::Base => {
+                git::output(&m.work.dir, &["diff", &m.work.tip, "HEAD", "--", path])?
+            }
+            ConflictWith::LocalEdits => {
+                let side = |kind: &str| m.work.context.join(kind).join(n.to_string());
+                // Exit 1 only says they differ.
+                let o = std::process::Command::new("git")
+                    .args(["diff", "--no-index", "--"])
+                    .arg(side("local"))
+                    .arg(side("result"))
+                    .output()?;
+                String::from_utf8_lossy(&o.stdout).into_owned()
+            }
+        };
+        let hunks = diff.find("@@").map_or("", |at| &diff[at..]);
+        fs::write(out.join(n.to_string()), hunks)?;
+    }
+    Ok(())
 }
 
 fn run_base(run: &Run) -> Option<String> {

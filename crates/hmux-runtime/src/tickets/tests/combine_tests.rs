@@ -325,3 +325,44 @@ fn off_means_wait() {
     assert_eq!(clash(r), one_clash("a.txt", ClashWhy::Overlap));
     assert_eq!(read(p, "a.txt"), lines(&[(9, "mine")]));
 }
+
+#[test]
+fn undo_gives_back_the_versions_from_before_or_nothing() {
+    let (d, old, new, files) = planned();
+    let p = d.path();
+    let id = land(p, &old, &new, &files, "t").unwrap();
+    assert!(can_undo(p, &id));
+    // One file saved over since: neither is written.
+    let after_a = read(p, "a.txt");
+    fs::write(p.join("b.txt"), "later\n").unwrap();
+    let err = undo(p, &id).unwrap_err().to_string();
+    assert!(err.contains("b.txt") && err.contains("1.local"), "{err}");
+    assert_eq!(read(p, "a.txt"), after_a);
+    fs::write(p.join("b.txt"), &files[1].result).unwrap();
+    undo(p, &id).unwrap();
+    assert_eq!(fs::read(p.join("a.txt")).unwrap(), files[0].local);
+    assert_eq!(fs::read(p.join("b.txt")).unwrap(), files[1].local);
+    assert_eq!(out(p, &["rev-parse", "HEAD"]).trim(), new);
+    assert!(!can_undo(p, &id));
+}
+
+#[test]
+fn old_done_journals_are_removed_and_unfinished_ones_kept() {
+    let (d, old, new, files) = planned();
+    let p = d.path();
+    let cut = land_until(p, &old, &new, &files, "t", &|at| at == Point::Saved);
+    assert!(cut.is_err());
+    let unfinished = || fs::read_dir(p.join(".git/hmux-merges")).unwrap().count();
+    assert_eq!(unfinished(), 1);
+    let done = land(p, &old, &new, &files, "t").unwrap();
+    let day = 24 * 60 * 60 * 1000;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    sweep(p, now + 6 * day, 7);
+    assert!(can_undo(p, &done));
+    sweep(p, now + 8 * day, 7);
+    assert!(!can_undo(p, &done));
+    assert_eq!(unfinished(), 1);
+}

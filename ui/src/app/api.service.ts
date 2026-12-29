@@ -1089,6 +1089,18 @@ export type StopKind =
   | 'reviewer_failed'
   | 'merge_waiting'
   | 'merge_failed';
+/** A merger agent's result on a ticket's conflict. */
+export interface MergeViewDto {
+  id: number;
+  with: 'base' | 'local_edits';
+  status: 'waiting_owner' | 'applied' | 'undone';
+  level: number | null;
+  report: string;
+  files: { path: string; diff: string }[];
+  waiting: boolean;
+  canUndo: boolean;
+  endedMs: number | null;
+}
 /** One time a ticket stopped. `closedMs` is null while it is still stopped. */
 export interface StopDto {
   id: number;
@@ -2123,6 +2135,18 @@ export class HmuxApi {
   /** One ticket's whole history as text. */
   ticketDebugReport(workspaceId: string, id: number): Promise<string> {
     return this.t.call<string>('ticket_debug_report', { workspaceId, id });
+  }
+  ticketMergeGet(workspaceId: string, id: number): Promise<MergeViewDto | null> {
+    return this.t.call<MergeViewDto | null>('ticket_merge_get', { workspaceId, id });
+  }
+  ticketMergeAccept(workspaceId: string, id: number): Promise<void> {
+    return this.t.call<void>('ticket_merge_accept', { workspaceId, id });
+  }
+  ticketMergeSendBack(workspaceId: string, id: number, notes: string): Promise<void> {
+    return this.t.call<void>('ticket_merge_send_back', { workspaceId, id, notes });
+  }
+  ticketMergeUndo(workspaceId: string, mergeId: number): Promise<void> {
+    return this.t.call<void>('ticket_merge_undo', { workspaceId, mergeId });
   }
   ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
     return this.t.call<TicketDetailDto>('ticket_detail', { workspaceId, id });

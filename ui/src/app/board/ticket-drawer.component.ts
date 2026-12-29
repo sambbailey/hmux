@@ -6,6 +6,7 @@ import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
+import { MergeResultComponent } from './merge-result.component';
 import { CopyReportComponent } from './copy-report.component';
 import { PlanStepsComponent } from './plan-steps.component';
 import { NeedsYouComponent } from './needs-you.component';
@@ -19,7 +20,7 @@ export function errText(e: unknown): string {
 
 /** Checks, a review or a merge are in flight; the backend refuses reset/delete until they end. */
 export function isBusy(t: TicketDto): boolean {
-  return t.subStatus === 'running checks' || t.subStatus === 'merging' || t.subStatus === 'reviewing';
+  return t.subStatus === 'running checks' || t.subStatus === 'merging' || t.subStatus === 'reviewing' || t.subStatus === 'resolving conflict';
 }
 
 function str(payload: unknown, key: string): string {
@@ -163,7 +164,7 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [NeedsYouComponent, CopyReportComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
+  imports: [NeedsYouComponent, CopyReportComponent, MergeResultComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': '"page"' },
   template: `
@@ -229,6 +230,9 @@ export function stateLabel(state: string): string {
             <div class="actions"><button type="button" class="btn primary" [disabled]="busy()" (click)="resume(true)">Resume</button></div>
           }
         </section>
+      }
+      @if (ticket().state !== 'backlog') {
+        <hmx-merge-result [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" />
       }
       @if (ticket().state === 'in_progress' && ticket().progress; as p) {
         <div class="now"><span class="dot" aria-hidden="true"></span>{{ p }}</div>

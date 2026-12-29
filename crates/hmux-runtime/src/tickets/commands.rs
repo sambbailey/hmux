@@ -3,6 +3,7 @@
 //! wrappers are thin. Nothing here waits on agent work: approve and start only
 //! kick work off, and results arrive through `board-changed`.
 
+use super::merger::MergeView;
 use std::path::{Path, PathBuf};
 
 use super::config::{self, PermissionMode, SaveError};
@@ -901,6 +902,27 @@ pub fn ticket_stops(eng: &TicketEngine, project: &str) -> Result<Vec<Stop>> {
 /// One ticket's whole history as text.
 pub fn ticket_debug_report(eng: &TicketEngine, project: &str, id: u32) -> Result<String> {
     super::stops::debug_report(eng, project, id)
+}
+
+pub fn ticket_merge_get(eng: &TicketEngine, project: &str, id: u32) -> Result<Option<MergeView>> {
+    eng.merge_view(project, id)
+}
+
+pub fn ticket_merge_accept(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    eng.merge_accept(project, id)
+}
+
+pub fn ticket_merge_send_back(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    notes: &str,
+) -> Result<()> {
+    eng.merge_send_back(project, id, notes)
+}
+
+pub fn ticket_merge_undo(eng: &TicketEngine, project: &str, merge_id: i64) -> Result<()> {
+    eng.merge_undo(project, merge_id)
 }
 
 pub fn ticket_answer(eng: &TicketEngine, project: &str, id: u32, text: &str) -> Result<()> {
