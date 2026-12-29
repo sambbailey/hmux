@@ -7,7 +7,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Component, input, output, signal } from '@angular/core';
 import { AppComponent, tildePath } from './app.component';
-import { AgentKind, HmuxApi, SettingsDto, StateDto } from './api.service';
+import { AgentDto, AgentKind, HmuxApi, SettingsDto, StateDto } from './api.service';
 import { DEFAULT_SETTINGS } from './settings';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { ChatPaneComponent } from './chat-pane.component';
@@ -6200,6 +6200,26 @@ describe('background tasks of a Claude tab', () => {
     expect(el.querySelector('hmx-bg-task-panel')).toBeNull();
     f.destroy();
   });
+
+  for (const [how, act] of [
+    ['restart', (c: AppComponent, a: AgentDto) => c.onMenuAction('restart', a)],
+    ['reload', (c: AppComponent, a: AgentDto) => c.onPaneAction('reload', a)],
+  ] as const) {
+    it(`${how} of a tab at work waits, and of an idle one is done at once`, async () => {
+      const acpRestartWhenDone = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+      const acpReload = vi.fn(async () => {});
+      const h = setup(withAcp(), { ...acpApi, acpRestartWhenDone, acpReload });
+      const f = await render();
+      const claude = { id: 'c1', name: 'Claude', status: 'running', kind: 'acp' } as AgentDto;
+      await act(f.componentInstance, claude);
+      expect(acpRestartWhenDone).toHaveBeenCalledWith('c1');
+      expect(h.api.restartAgent).not.toHaveBeenCalled();
+      expect(acpReload).not.toHaveBeenCalled();
+      await act(f.componentInstance, claude);
+      expect(how === 'restart' ? h.api.restartAgent : acpReload).toHaveBeenCalledWith('c1');
+      f.destroy();
+    });
+  }
 
   it('keeps the working timer when the turn ends while a background task runs (T-75)', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });

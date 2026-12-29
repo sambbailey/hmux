@@ -1564,6 +1564,35 @@ describe('ChatPaneComponent', () => {
       expect((q(t.el, '.notice button') as HTMLButtonElement).disabled).toBe(true);
     });
 
+    it('/reload of a tab at work waits for it', async () => {
+      const t = setup({ type: 'running' }, [], { acpRestartWhenDone: vi.fn().mockResolvedValue(true) });
+      await flush(t.f);
+      await (t.f.componentInstance.pane() as unknown as { runAction(id: string): Promise<void> }).runAction('reload');
+      expect(t.api.acpReload).not.toHaveBeenCalled();
+    });
+
+    it('a waiting restart is one line above the message box, with Restart now and Cancel', async () => {
+      const acpCancelRestart = vi.fn().mockResolvedValue(undefined);
+      const t = setup({ type: 'running' }, [], { acpRestartWaits: vi.fn().mockResolvedValue(true), acpCancelRestart });
+      await flush(t.f);
+      const line = q(t.el, '.composer hmx-restart-line')!;
+      expect(line.nextElementSibling!.classList).toContain('hmx-msgbox');
+      expect(line.querySelector('[role=status]')!.textContent).toBe('Restarts when Claude finishes');
+      const [now, cancel] = qa(line, 'button');
+      expect([now.textContent, cancel.textContent]).toEqual(['Restart now', 'Cancel']);
+      cancel.click();
+      expect(acpCancelRestart).toHaveBeenCalledWith('a1');
+      expect(t.api.acpReload).not.toHaveBeenCalled();
+      now.click();
+      expect(t.api.acpReload).toHaveBeenCalledWith('a1');
+    });
+
+    it('no line without a waiting restart', async () => {
+      const t = setup({ type: 'running' }, [], { acpRestartWaits: vi.fn().mockResolvedValue(false) });
+      await flush(t.f);
+      expect(q(t.el, 'hmx-restart-line')).toBeNull();
+    });
+
     it('reload during a pending login does nothing and keeps the note', async () => {
       const t = setup({ type: 'ready' }, [], { authLogin: vi.fn().mockReturnValue(new Promise(() => {})) });
       await flush(t.f);
