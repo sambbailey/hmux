@@ -66,14 +66,24 @@ fn bare_title(title: &str) -> Option<&'static str> {
     remote_tool(name)
 }
 
+/// The tool's name, where a part of a call has it.
+fn call_name(call: &Value) -> Option<&str> {
+    call.pointer("/_meta/claudeCode/toolName")
+        .or_else(|| call.get("name"))
+        .and_then(Value::as_str)
+}
+
+/// Name the tool of a call, or a part of one.
+fn set_name(call: &mut serde_json::Map<String, Value>, name: String) {
+    let meta = object(call.entry("_meta").or_insert(Value::Null));
+    let claude = object(meta.entry("claudeCode").or_insert(Value::Null));
+    claude.insert("toolName".into(), name.into());
+}
+
 /// [`normalise`] for one tool call, or a part of one.
 fn plain_call(call: &mut Value, root: &Path) -> Option<&'static str> {
     let title = call["title"].as_str();
-    let named = call
-        .pointer("/_meta/claudeCode/toolName")
-        .or_else(|| call.get("name"))
-        .and_then(Value::as_str);
-    let tool = match named {
+    let tool = match call_name(call) {
         Some(name) => remote_tool(name.strip_prefix(PREFIX)?)?,
         None => bare_title(title?)?,
     };
@@ -83,9 +93,7 @@ fn plain_call(call: &mut Value, root: &Path) -> Option<&'static str> {
     let worded = worded(tool, input, root);
     let diff = diff(tool, input);
     let call = call.as_object_mut()?;
-    let meta = object(call.entry("_meta").or_insert(Value::Null));
-    let claude = object(meta.entry("claudeCode").or_insert(Value::Null));
-    claude.insert("toolName".into(), tool.into());
+    set_name(call, tool.to_string());
     match worded {
         Some(title) => {
             call.insert("title".into(), title.into());
@@ -177,9 +185,24 @@ pub(super) fn auto_answer(mode: &str, tool: &str) -> bool {
     }
 }
 
-/// What hmux knows of a permission request about one of the remote's tools.
+/// A call of the `remote` server's that has not ended.
+#[derive(Debug, Default)]
+pub(super) struct RemoteCall {
+    /// As its last update named it; none when that was no tool of the remote's.
+    tool: Option<&'static str>,
+    /// Worded from its input, once that is known.
+    title: Option<String>,
+    /// Its updates did not all name the same tool.
+    changed: bool,
+}
+
+/// What hmux makes of a permission request.
 pub(super) struct Asked {
+    /// The remote's tool it is for.
     pub(super) tool: Option<&'static str>,
+    /// The tool's name for banners and the event log. Never the title: for Bash
+    /// that is the command.
+    pub(super) name: String,
     /// The title worded from the call's input.
     pub(super) title: Option<String>,
     /// The option hmux picks itself.
@@ -187,7 +210,9 @@ pub(super) struct Asked {
 }
 
 /// `call` is the request's tool call, `named` the name it has in the
-/// conversation, and `requested` what [`normalise`] read in the request.
+/// conversation, and `requested` what [`normalise`] read in the request. hmux
+/// answers only when the request and the call's updates name the same tool, or
+/// the request came before anything else about its call.
 pub(super) fn asked(
     tab: &Tab,
     call: Option<&str>,
@@ -195,25 +220,28 @@ pub(super) fn asked(
     requested: Option<&'static str>,
     options: &[PermissionOption],
 ) -> Asked {
-    let known = call.and_then(|id| tab.remote_calls.get(id));
-    // A call seen to be the remote's, or a request that came before its call.
-    // Any other call stays one, whatever the request's title reads.
-    let tool = match named {
-        Some(name) => known.and_then(|_| remote_tool(name)),
-        None => requested,
+    let known = call.and_then(|id| tab.conv.remote_calls.get(id));
+    let agrees = known.is_some_and(|k| requested.is_some() && k.tool == requested);
+    let clear = match known {
+        Some(k) => agrees && !k.changed,
+        None => named.is_none(),
     };
     let mode = tab
         .config
         .iter()
         .find(|o| o.category.as_deref() == Some("mode"))
         .map_or("", |o| o.current.as_str());
-    let auto = tool
-        .filter(|tool| auto_answer(mode, tool))
+    let auto = requested
+        .filter(|tool| clear && !own_turn::stopping(tab) && auto_answer(mode, tool))
         .and_then(|_| options.iter().find(|o| o.kind == "allow_once"))
         .map(|o| o.id.clone());
     Asked {
-        tool,
-        title: known.cloned().flatten(),
+        tool: requested,
+        name: requested
+            .or(named.filter(|_| known.is_none()))
+            .unwrap_or("a tool")
+            .to_string(),
+        title: known.filter(|_| agrees).and_then(|k| k.title.clone()),
         auto,
     }
 }
@@ -224,75 +252,101 @@ impl AcpRuntime {
     pub(super) fn plain_names<'a>(
         &self,
         agent_id: &str,
+        tab: &Tab,
         msg: &'a Value,
     ) -> (Cow<'a, Value>, Option<&'static str>) {
-        let about_a_call = msg["method"] == "session/request_permission"
-            || msg
-                .pointer("/params/update/sessionUpdate")
-                .and_then(Value::as_str)
-                .is_some_and(|k| k.starts_with("tool_call"));
-        if !about_a_call || self.run_on(agent_id).is_none() {
+        let update = msg.pointer("/params/update").filter(
+            |u| matches!(u["sessionUpdate"].as_str(), Some(k) if k.starts_with("tool_call")),
+        );
+        if update.is_none() && msg["method"] != "session/request_permission"
+            || self.run_on(agent_id).is_none()
+        {
             return (Cow::Borrowed(msg), None);
         }
+        // An update need not say again which tool its call is of.
+        let unnamed = update
+            .filter(|u| call_name(u).is_none())
+            .filter(|u| u["title"].as_str().and_then(bare_title).is_none())
+            .and_then(|u| tab.conv.remote_calls.get(u["toolCallId"].as_str()?)?.tool);
         let mut msg = msg.clone();
+        if let Some(tool) = unnamed {
+            if let Some(u) = msg
+                .pointer_mut("/params/update")
+                .and_then(Value::as_object_mut)
+            {
+                set_name(u, format!("{PREFIX}{tool}"));
+            }
+        }
         let root = self.agent_cwd(agent_id).unwrap_or_default();
         let tool = normalise(&mut msg, &root);
         (Cow::Owned(msg), tool)
     }
 
-    /// Keep the title of the remote call `u` tells of, and put it on the card
-    /// that asked about the call before it was known.
-    pub(super) fn note_remote_call(&self, agent_id: &str, tab: &mut Tab, u: &Value) {
+    /// Keep what the update `u` tells of a remote call, whose tool is `tool` now,
+    /// and put its title on the card that asked about it before it was known.
+    pub(super) fn note_remote_call(
+        &self,
+        agent_id: &str,
+        tab: &mut Tab,
+        u: &Value,
+        tool: Option<&'static str>,
+    ) {
         let Some(id) = u["toolCallId"].as_str() else {
             return;
         };
-        if matches!(u["status"].as_str(), Some("completed" | "failed")) {
-            tab.remote_calls.remove(id);
+        let calls = &mut tab.conv.remote_calls;
+        if tool.is_none() && (call_name(u).is_none() || !calls.contains_key(id)) {
             return;
         }
-        let known = tab.remote_calls.entry(id.to_string()).or_default();
-        let Some(title) = u["title"].as_str() else {
+        if matches!(u["status"].as_str(), Some("completed" | "failed")) {
+            calls.remove(id);
+            return;
+        }
+        let known = calls.entry(id.to_string()).or_insert(RemoteCall {
+            tool,
+            ..RemoteCall::default()
+        });
+        if known.tool != tool {
+            *known = RemoteCall {
+                tool,
+                title: None,
+                changed: true,
+            };
+        }
+        let (Some(tool), Some(title)) = (tool, u["title"].as_str()) else {
             return;
         };
-        *known = Some(title.to_string());
-        let mut shown_changed = false;
+        known.title = Some(title.to_string());
+        let mut front_changed = false;
         for (at, open) in tab.permissions.iter_mut().enumerate() {
-            if open.tool_call.as_deref() != Some(id) {
-                continue;
-            }
-            if let AcpTabState::Permission { title: old, .. } = &mut open.card {
-                if old != title {
-                    *old = title.to_string();
-                    shown_changed |= at == 0;
-                }
+            let same = matches!(&open.about, Some((call, t)) if call == id && *t == tool);
+            if same && open.retitle(title) {
+                front_changed |= at == 0;
             }
         }
-        if let Some(front) = tab.permissions.front().filter(|_| shown_changed) {
+        if let Some(front) = tab.permissions.front().filter(|_| front_changed) {
             let card = front.card.clone();
             self.set_state(agent_id, tab, card);
         }
     }
 
-    /// Answer the cards of a replayed log that nobody had answered and hmux
-    /// answers itself. Only once the log's own answers have closed theirs.
-    pub(super) fn answer_auto(&self, agent_id: &str, tab: &mut Tab) {
+    /// Answer the requests that waited for the connection. The log's own answers
+    /// have taken theirs out by now.
+    pub(super) fn answer_held(tab: &mut Tab) {
+        let stopping = own_turn::stopping(tab);
         let Some(conn) = tab.conn.as_mut() else {
             return;
         };
-        let before = tab.permissions.len();
-        tab.permissions.retain(|c| {
-            let Some(option) = &c.auto else {
-                return true;
+        for (rpc, option) in std::mem::take(&mut conn.held) {
+            let result = if stopping {
+                json!({"outcome": {"outcome": "cancelled"}})
+            } else {
+                cards::option_result(&option)
             };
             Self::write(
                 conn,
-                &json!({"jsonrpc": "2.0", "id": c.rpc, "result": cards::option_result(option)}),
+                &json!({"jsonrpc": "2.0", "id": rpc, "result": result}),
             );
-            false
-        });
-        if tab.permissions.len() != before {
-            let next = tab.permissions.front().map(|c| c.card.clone());
-            self.set_state(agent_id, tab, next.unwrap_or(AcpTabState::Running));
         }
     }
 }

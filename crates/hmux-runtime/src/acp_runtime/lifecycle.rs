@@ -114,6 +114,7 @@ impl AcpRuntime {
                     persistent: sp.persistent,
                     host_pid: sp.host_pid,
                     plan: Default::default(),
+                    held: Vec::new(),
                 };
                 Self::request(
                     &mut conn,

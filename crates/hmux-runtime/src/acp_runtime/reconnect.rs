@@ -141,6 +141,7 @@ impl AcpRuntime {
                 persistent: true,
                 host_pid: sp.host_pid,
                 plan: Default::default(),
+                held: Vec::new(),
             });
             tab.quiet = true;
             tab.reconnected = true;

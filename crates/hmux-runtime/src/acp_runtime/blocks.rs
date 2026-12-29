@@ -79,6 +79,8 @@ pub struct Conversation {
     /// `messageId` of the last text-like chunk; a chunk with a different id
     /// is a new message (e.g. a later turn) and starts its own block.
     last_message_id: Option<String>,
+    /// The `remote` server's calls under way in a `run_on` tab, by id.
+    pub(super) remote_calls: HashMap<String, super::remote_names::RemoteCall>,
 }
 
 fn clip(s: &str) -> String {

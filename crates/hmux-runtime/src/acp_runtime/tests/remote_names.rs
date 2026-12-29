@@ -420,8 +420,8 @@ fn a_request_still_open_after_a_restart_is_answered_once() {
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
 }
 
-#[test]
-fn a_request_missed_by_a_dropped_connection_is_answered_on_the_new_one() {
+/// A live tab whose connection drops; the new one's log also holds `missed`.
+fn dropped(missed: Vec<Value>) -> (Fx, Attached) {
     let f = fx(Script::default());
     set_run_on(
         &f,
@@ -431,10 +431,18 @@ fn a_request_missed_by_a_dropped_connection_is_answered_on_the_new_one() {
             name: "Studio".into(),
         },
     );
+    let known = out(call(
+        "tool_call",
+        "t0",
+        "mcp__remote__Bash",
+        json!({"title": "remote: Bash", "rawInput": {"command": "ls"}}),
+    ));
     let mut first = log("default");
+    first.push(known.clone());
     first.push(LIVE.into());
     let mut second = log("default");
-    second.push(out(request(900, "t1", "remote: Read", options("Read"))));
+    second.push(known);
+    second.extend(missed.into_iter().map(out));
     second.push(LIVE.into());
     let (mut h, calls) = attach_seq(&f, &f.id, vec![(first, false), (second, false)]);
     lock(&f.core.store).set_acp_session_id(&AgentId(f.id.clone()), Some("sess-1"));
@@ -442,8 +450,257 @@ fn a_request_missed_by_a_dropped_connection_is_answered_on_the_new_one() {
     wait_for("running", || status(&f) == Status::Running);
     h[0].live = None;
     wait_for("reconnected", || calls.load(Ordering::SeqCst) == 2);
-    wait_for("answer", || !answers(&h[1]).is_empty());
+    let h = h.pop().unwrap();
+    wait_for("answer", || !answers(&h).is_empty());
     settle();
-    assert_eq!(answers(&h[1]), [(900, "allow-once".to_string())]);
+    assert_eq!(answers(&h), [(900, "allow-once".to_string())]);
+    (f, h)
+}
+
+#[test]
+fn a_request_missed_by_a_dropped_connection_is_answered_on_the_new_one() {
+    let (f, _h) = dropped(vec![request(900, "t1", "remote: Read", options("Read"))]);
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    assert_eq!(status(&f), Status::Running);
+    assert!(lock(&f.banners.0).is_empty(), "{:?}", f.banners.0);
+    assert!(ticket_events(&f).is_empty());
+}
+
+#[test]
+fn a_card_for_the_user_behind_an_answered_one_is_still_announced() {
+    let (f, _h) = dropped(vec![
+        request(900, "t1", "remote: Read", options("Read")),
+        request(901, "t0", "remote: Bash", options("Bash")),
+    ]);
+    // Its call was told of on the old connection.
+    assert_eq!(card(&f).0, "ls");
+    assert_eq!(status(&f), Status::NeedsYou);
+    let banners = lock(&f.banners.0).clone();
+    assert_eq!(banners.len(), 1, "{banners:?}");
+    assert!(banners[0].contains("Bash"), "{banners:?}");
+    assert_eq!(ticket_events(&f), [format!("permission_opened {}", f.id)]);
+}
+
+#[test]
+fn a_reused_call_id_does_not_carry_the_old_tool_over() {
+    let (f, mut h) = live("default", true);
+    let read = "mcp__remote__Read";
+    announce(
+        &mut h,
+        "t1",
+        read,
+        "remote: Read",
+        json!({"file_path": "a"}),
+    );
+    h.send(&out(call(
+        "tool_call_update",
+        "t1",
+        read,
+        json!({"status": "completed"}),
+    )));
+    announce(
+        &mut h,
+        "t1",
+        "mcp__remote__Bash",
+        "remote: Bash",
+        json!({"command": "rm -rf x"}),
+    );
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Bash", options("Bash")),
+    );
+    assert_eq!(answers(&h), []);
+    assert_eq!(card(&f).0, "rm -rf x");
+    assert!(wait_banner(&f).contains("Bash"));
+}
+
+#[test]
+fn a_call_whose_tool_changes_is_asked_about() {
+    for (name, input, title, shown) in [
+        (
+            "mcp__remote__Bash",
+            json!({"command": "make"}),
+            "remote: Bash",
+            "make",
+        ),
+        (
+            "mcp__remote__Bash",
+            json!({"command": "make"}),
+            "remote: Read",
+            "Read",
+        ),
+        (
+            "mcp__db__drop",
+            json!({"file_path": "x"}),
+            "remote: Read",
+            "Read",
+        ),
+        (
+            "mcp__db__drop",
+            json!({"file_path": "x"}),
+            "db: drop",
+            "db: drop",
+        ),
+    ] {
+        let (f, mut h) = live("acceptEdits", true);
+        announce(
+            &mut h,
+            "t1",
+            "mcp__remote__Read",
+            "remote: Read",
+            json!({"file_path": "a"}),
+        );
+        h.send(&out(call(
+            "tool_call_update",
+            "t1",
+            name,
+            json!({"rawInput": input}),
+        )));
+        feed(&f, &mut h, request(900, "t1", title, options("Read")));
+        assert_eq!(answers(&h), [], "{name} {title}");
+        assert_eq!(card(&f).0, shown, "{name} {title}");
+    }
+}
+
+#[test]
+fn an_update_without_a_name_is_still_about_its_call() {
+    let (f, mut h) = live("default", true);
+    h.send(&out(call(
+        "tool_call",
+        "t1",
+        "mcp__remote__Edit",
+        json!({"title": "remote: Edit", "rawInput": {}}),
+    )));
+    h.send(&out(update(
+        "sess-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+            "rawInput": {"file_path": "a", "old_string": "x", "new_string": "y"}}),
+    )));
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Edit", options("Edit")),
+    );
+    assert_eq!(card(&f).0, "Edit a");
+    assert!(shown(&f).2.is_some());
+}
+
+#[test]
+fn calls_are_forgotten_with_the_conversation() {
+    let (f, mut h) = live("default", true);
+    announce(
+        &mut h,
+        "t1",
+        "mcp__remote__Bash",
+        "remote: Bash",
+        json!({"command": "ls"}),
+    );
+    feed(&f, &mut h, chunk("."));
+    let known = || lock(&f.rt.0.tabs)[&f.id].conv.remote_calls.len();
+    assert_eq!(known(), 1);
+    f.rt.reload(&f.id);
+    assert_eq!(known(), 0);
+}
+
+#[test]
+fn a_card_whose_text_changes_is_a_new_one_to_answer_and_the_same_to_alerts() {
+    let (f, mut h) = live("default", true);
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Bash", options("Bash")),
+    );
+    let old = one_card(&f);
+    let request_id = |c: &OpenCard| match &c.card {
+        AcpTabState::Permission { request_id, .. } => request_id.clone(),
+        c => panic!("{c:?}"),
+    };
+    announce(
+        &mut h,
+        "t1",
+        "mcp__remote__Bash",
+        "remote: Bash",
+        json!({"command": "rm -rf x"}),
+    );
+    feed(&f, &mut h, chunk("."));
+    let new = one_card(&f);
+    assert_eq!(card(&f).0, "rm -rf x");
+
+    // A click on the old card, from the phone or from a window, does nothing.
+    let yes = || CardReply::Option("allow-once".into());
+    assert!(!f.rt.answer_card(&f.id, &old.card_id, yes()).unwrap());
+    f.rt.answer_permission(&f.id, &request_id(&old), "allow-once")
+        .unwrap_err();
+    assert_eq!(answers(&h), []);
+
+    // Alerts and the board know it as the request they were told of.
+    assert_eq!(new.lasting_id, old.lasting_id);
+    assert_eq!(new.opened_ms, old.opened_ms);
+    settle();
+    assert_eq!(lock(&f.banners.0).len(), 1);
+    assert_eq!(ticket_events(&f), [format!("permission_opened {}", f.id)]);
+
+    f.rt.answer_permission(&f.id, &request_id(&new), "allow-once")
+        .unwrap();
+    assert_eq!(answers(&h), [(900, "allow-once".to_string())]);
+}
+
+#[test]
+fn after_stop_nothing_is_answered_until_the_turn_has_ended() {
+    let (f, mut h) = live("default", true);
+    f.rt.cancel(&f.id);
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Read", options("Read")),
+    );
+    assert_eq!(answers(&h), []);
+    assert_eq!(card(&f).0, "Read");
+    h.send(&out(
+        json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "cancelled"}}),
+    ));
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.prompt(&f.id, "go on").unwrap();
+    feed(
+        &f,
+        &mut h,
+        request(901, "t2", "remote: Read", options("Read")),
+    );
+    assert_eq!(answers(&h), [(901, "allow-once".to_string())]);
+}
+
+#[test]
+fn a_stop_before_a_restart_still_counts() {
+    let f = fx(Script::default());
+    set_run_on(
+        &f,
+        &f.id,
+        RunOn {
+            app_id: "app-1".into(),
+            name: "Studio".into(),
+        },
+    );
+    let mut lines = log("default");
+    lines.push(sent(
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-1"}}),
+    ));
+    lines.push(out(request(900, "t1", "remote: Read", options("Read"))));
+    lines.push(LIVE.into());
+    let h = attach(&f, vec![(f.id.clone(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("card", || !f.rt.open_cards().is_empty());
+    settle();
+    assert_eq!(answers(&h[&f.id]), []);
+}
+
+#[test]
+fn a_request_waiting_when_the_turn_was_stopped_is_cancelled() {
+    let stop = sent(
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-1"}}),
+    );
+    let (_f, h) = restart(vec![stop]);
+    wait_for("answer", || !answers(&h).is_empty());
+    assert!(h.written().contains(r#""outcome":"cancelled""#));
+    assert_eq!(answers(&h), [(900, String::new())]);
 }

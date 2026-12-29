@@ -28,6 +28,17 @@ pub(super) struct After {
     quiet_since: Option<Instant>,
     /// When the owner last stopped a turn.
     cancelled: Option<Instant>,
+    /// The owner stopped the turn of the last prompt.
+    pub(super) stopped: bool,
+}
+
+/// The owner stopped a prompt's turn, and the adapter has not ended it yet.
+pub(super) fn stopping(tab: &Tab) -> bool {
+    tab.after.stopped
+        && tab
+            .conn
+            .as_ref()
+            .is_some_and(|c| c.pending.values().any(|k| *k == Pending::Prompt))
 }
 
 /// The tab is live and none of hmux's prompts is out.
@@ -104,6 +115,7 @@ impl AcpRuntime {
     /// The owner stopped the turn. One Claude started itself ends here: nothing answers it.
     pub(super) fn own_turn_cancelled(&self, agent_id: &str, tab: &mut Tab) {
         tab.after.cancelled = Some(Instant::now());
+        tab.after.stopped = true;
         if tab.after.own_turn && no_prompt_out(tab) {
             self.own_turn_over(agent_id, tab);
         }

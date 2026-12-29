@@ -235,7 +235,11 @@ impl AcpRuntime {
                         }
                         None => return true,
                     },
-                    // session/cancel, and anything else: nothing to rebuild.
+                    "session/cancel" => {
+                        tab.after.stopped = true;
+                        return true;
+                    }
+                    // Anything else: nothing to rebuild.
                     _ => return true,
                 };
                 if matches!(kind, Pending::New | Pending::Load) && tab.quiet {
@@ -259,6 +263,7 @@ impl AcpRuntime {
                     }
                 }
                 if kind == Pending::Prompt {
+                    tab.after.stopped = false;
                     let text: Vec<&str> = msg
                         .pointer("/params/prompt")
                         .and_then(Value::as_array)
@@ -298,6 +303,9 @@ impl AcpRuntime {
             None => {
                 // Our answer to one of the adapter's requests: a permission card was settled.
                 let Some(rpc) = id else { return true };
+                if let Some(conn) = tab.conn.as_mut() {
+                    conn.held.retain(|(asked, _)| asked != rpc);
+                }
                 let before = tab.permissions.len();
                 tab.permissions.retain(|c| &c.rpc != rpc);
                 if tab.permissions.len() != before {
@@ -330,7 +338,7 @@ impl AcpRuntime {
             }
             tab.quiet = false;
             tab.reattaching = false;
-            self.answer_auto(agent_id, tab);
+            Self::answer_held(tab);
             if tab.parent.is_some() && tab.turn_origin.is_none() {
                 // The replay did not find the saved turn's prompt still running (it ended in
                 // the log, or never got there): nothing is left to wait for.
@@ -396,7 +404,7 @@ impl AcpRuntime {
                 return false;
             };
             tab.reattaching = false;
-            self.answer_auto(agent_id, tab);
+            Self::answer_held(tab);
             self.send_held_input(agent_id, tab);
         }
         eventlog::log(format!("acp {agent_id} live again gen {gen}"));

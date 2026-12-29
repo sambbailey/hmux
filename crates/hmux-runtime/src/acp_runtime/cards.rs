@@ -11,33 +11,56 @@ pub(super) struct Card {
     /// Made here and never used again: the adapter's ids start over with it.
     id: String,
     opened_ms: u64,
-    /// The tool call a permission is about.
-    pub(super) tool_call: Option<String>,
-    /// The option hmux picks itself, once it can send it.
-    pub(super) auto: Option<String>,
+    /// See [`OpenCard::lasting_id`].
+    lasting: String,
+    /// How often its text has changed.
+    changes: u32,
+    /// The remote's call it is about, by id, and the tool the request named.
+    pub(super) about: Option<(String, &'static str)>,
 }
 
 impl Card {
     pub(super) fn new(rpc: Value, card: AcpTabState) -> Card {
         Card {
+            lasting: lasting_id(&rpc, &card),
             rpc,
             card,
             id: subagents::random_token(),
             opened_ms: now_ms(),
-            tool_call: None,
-            auto: None,
+            changes: 0,
+            about: None,
         }
     }
 
-    fn lasting_id(&self) -> String {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut h = DefaultHasher::new();
-        self.rpc.to_string().hash(&mut h);
-        serde_json::to_string(&self.card)
-            .unwrap_or_default()
-            .hash(&mut h);
-        format!("{:016x}", h.finish())
+    /// Show `title` on a permission. An answer given to the old text must not
+    /// count for the new one, so both ids it is answered by change; it stays the
+    /// request alerts told of. False when it already says that.
+    pub(super) fn retitle(&mut self, title: &str) -> bool {
+        let AcpTabState::Permission {
+            request_id,
+            title: old,
+            ..
+        } = &mut self.card
+        else {
+            return false;
+        };
+        if old == title {
+            return false;
+        }
+        *old = title.to_string();
+        self.changes += 1;
+        *request_id = format!("{}~{}", self.rpc, self.changes);
+        self.id = subagents::random_token();
+        true
     }
+}
+
+fn lasting_id(rpc: &Value, card: &AcpTabState) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    rpc.to_string().hash(&mut h);
+    serde_json::to_string(card).unwrap_or_default().hash(&mut h);
+    format!("{:016x}", h.finish())
 }
 
 /// The card a tab shows, for a list of all of them.
@@ -45,7 +68,8 @@ impl Card {
 pub struct OpenCard {
     pub agent_id: String,
     pub card_id: String,
-    /// The same after a restart, when the card comes back with a new `card_id`.
+    /// The same after a restart or a change of its text, when the card comes back
+    /// with a new `card_id`.
     /// Not to answer by: the adapter's ids start over with it.
     pub lasting_id: String,
     pub opened_ms: u64,
@@ -74,7 +98,7 @@ impl AcpRuntime {
                 Some(OpenCard {
                     agent_id: agent.clone(),
                     card_id: c.id.clone(),
-                    lasting_id: c.lasting_id(),
+                    lasting_id: c.lasting.clone(),
                     opened_ms: c.opened_ms,
                     card: c.card.clone(),
                 })

@@ -145,6 +145,9 @@ struct Conn {
     host_pid: u32,
     /// What Claude last said about the plan's limit.
     plan: limit_wait::PlanLimit,
+    /// Permission requests hmux answers itself, by JSON-RPC id with the option to
+    /// pick, that came while nothing could be sent (see [`remote_names`]).
+    held: Vec<(Value, String)>,
 }
 
 #[derive(Default)]
@@ -161,9 +164,6 @@ struct Tab {
     /// Open cards, oldest first.
     /// The view shows the first; parallel tool calls can ask at once.
     permissions: VecDeque<Card>,
-    /// The `remote` server's calls under way in a `run_on` tab, by id, with the
-    /// title once their input is known.
-    remote_calls: HashMap<String, Option<String>>,
     stderr: VecDeque<u8>,
     /// Slash commands the adapter advertised; kept across stop/restart.
     commands: Vec<AcpCommand>,

@@ -34,8 +34,6 @@ impl AcpRuntime {
         let mut hooks = Vec::new();
         let mut reload = false;
         let quiet;
-        let (msg, remote) = self.plain_names(agent_id, msg);
-        let msg: &Value = &msg;
         {
             let mut tabs = self.tabs();
             let Some(tab) = tabs
@@ -45,6 +43,8 @@ impl AcpRuntime {
                 return false;
             };
             quiet = tab.quiet;
+            let (msg, remote) = self.plain_names(agent_id, tab, msg);
+            let msg: &Value = &msg;
             tab.heard = Some(std::time::Instant::now());
             let method = msg.get("method").and_then(Value::as_str);
             let id = msg.get("id");
@@ -59,9 +59,7 @@ impl AcpRuntime {
                         self.own_context(agent_id, tab);
                     }
                     if let Some(u) = msg.pointer("/params/update") {
-                        if remote.is_some() {
-                            self.note_remote_call(agent_id, tab, u);
-                        }
+                        self.note_remote_call(agent_id, tab, u, remote);
                         self.note_own_turn(agent_id, tab, u);
                         self.note_plan_limit(tab, u);
                         if u["sessionUpdate"] == "available_commands_update" {
@@ -155,24 +153,21 @@ impl AcpRuntime {
                         .or_else(|| p.pointer("/toolCall/title")?.as_str().map(str::to_string))
                         .or_else(|| asked.tool.map(str::to_string))
                         .unwrap_or_else(|| "Use a tool".to_string());
-                    let auto = asked.auto;
-                    // Never the title: for Bash it is the command, and the tool name
-                    // reaches banners and the event log.
-                    let tool = named
-                        .or_else(|| asked.tool.map(str::to_string))
-                        .unwrap_or_else(|| "a tool".to_string());
                     let request_id = match rpc {
                         Value::String(s) => s.clone(),
                         other => other.to_string(),
                     };
-                    // A replayed request may have its answer further down the log, and one
-                    // written while reattaching would be lost: both wait as cards.
-                    let now = !tab.quiet && !tab.reattaching;
-                    if let (Some(option), Some(conn), true) = (&auto, tab.conn.as_mut(), now) {
-                        Self::write(
-                            conn,
-                            &json!({"jsonrpc": "2.0", "id": rpc, "result": cards::option_result(option)}),
-                        );
+                    if let (Some(option), Some(conn)) = (asked.auto, tab.conn.as_mut()) {
+                        if tab.quiet || tab.reattaching {
+                            // A replayed request may have its answer further down the
+                            // log, and one written while reattaching would be lost.
+                            conn.held.push((rpc.clone(), option));
+                        } else {
+                            Self::write(
+                                conn,
+                                &json!({"jsonrpc": "2.0", "id": rpc, "result": cards::option_result(&option)}),
+                            );
+                        }
                     } else {
                         let card = AcpTabState::Permission {
                             request_id,
@@ -181,12 +176,13 @@ impl AcpRuntime {
                         };
                         let first = tab.permissions.is_empty();
                         let mut open = Card::new(rpc.clone(), card.clone());
-                        open.tool_call = call.map(str::to_string);
-                        open.auto = auto;
+                        open.about = call.map(str::to_string).zip(asked.tool);
                         tab.permissions.push_back(open);
                         if first {
                             self.set_state(agent_id, tab, card);
-                            hooks.push(HookEvent::PermissionRequested { tool_name: tool });
+                            hooks.push(HookEvent::PermissionRequested {
+                                tool_name: asked.name,
+                            });
                         }
                     }
                 }
@@ -455,6 +451,9 @@ impl AcpRuntime {
             Pending::SetMode => self.mode_set(agent_id, tab),
             Pending::Prompt => {
                 tab.permissions.clear();
+                if let Some(conn) = tab.conn.as_mut() {
+                    conn.held.clear();
+                }
                 // Record the turn (and queue any wake for the lead) before the tab turns Ready,
                 // so the lead's roll-up sees the wake and doesn't announce Finished early.
                 let end = if result["stopReason"] == "cancelled" {
@@ -614,6 +613,9 @@ impl AcpRuntime {
             Pending::Authenticate | Pending::SetMode | Pending::Steer(_) | Pending::Queued(_) => {}
             Pending::Prompt => {
                 tab.permissions.clear();
+                if let Some(conn) = tab.conn.as_mut() {
+                    conn.held.clear();
+                }
                 let end = if result["stopReason"] == "cancelled" {
                     subagents::TurnEnd::Cancelled
                 } else {
