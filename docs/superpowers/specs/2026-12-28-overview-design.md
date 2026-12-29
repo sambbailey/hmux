@@ -50,7 +50,7 @@ For a click, the owner picked the side panel over jumping straight to the agent'
 
 ### The wall
 
-- One box per workspace in the saved order, Home first. Boxes are dealt left to right into 3 columns (2, then 1, as the window narrows), so a box's place depends only on the order and the window's width.
+- One box per workspace in the saved order, Home first. Boxes are dealt left to right into 3 columns (2, then 1, as the window narrows), so a box's place depends only on the order and the width there is: the window's, less the side panel's. (Changed 2026-12-29 with the wider panel.)
 - Box header: name (opens the workspace), the machine if it is not this Mac, and + (the new-tab menu for that workspace).
 - Rows follow the sidebar's order: agents, then terminals. Teammates and reviewers have rows, after their lead. Plain subagents are the lead's burner dots, with today's list on hover. A ticket's planning chat is left out unless it needs you, as in ⌘K.
 - A row has the agent's icon with its usual status mark, name, time, and one mono line with its last action.
@@ -80,7 +80,7 @@ The row turns amber with its question. What it offers depends on the question:
 
 ### The side panel
 
-- A click on a row opens it on the right, 440px wide; the wall narrows and keeps its columns. Another row swaps it. The same row, × or Esc closes it. Below 900px it covers the wall.
+- A click on a row opens it on the right, 40% of the window wide (at least 440px); its edge drags and the width is remembered. The wall takes the columns that fit beside it. (Was 440px; changed 2026-12-29: too narrow in a wide window.) Another row swaps it. The same row, × or Esc closes it. Below 900px it covers the wall.
 - A double-click, or "Open in workspace", goes to the agent's tab.
 - **Chat tabs:** the app's own chat, question card and message box.
 - **Terminals and commands:** recent output as text, refreshed while open, read-only. It must not attach: a 440px attach would resize the agent's real terminal.

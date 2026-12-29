@@ -1332,7 +1332,8 @@ textarea.hmx-addcmd-in { resize: none; min-height: 64px; line-height: 1.5; }
 .md blockquote { padding-left: 10px; border-left: 3px solid var(--border); color: var(--text-2); }
 .md hr { margin: 1em 0; border: 0; border-top: 1px solid var(--border); }
 .md table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; }
-.md th, .md td { padding: 4px 10px; border: 1px solid var(--border); text-align: left; }
+/* Columns stay as wide as their longest word; the table scrolls when they do not fit. */
+.md th, .md td { padding: 4px 10px; border: 1px solid var(--border); text-align: left; overflow-wrap: break-word; }
 .md th { font-weight: 600; color: var(--text); }
 .thinking .md { color: var(--text-3); }
 .thinking .md strong { color: var(--text-2); }

@@ -44,7 +44,7 @@ import { TerminalTextComponent } from './terminal-text.component';
     }
   `,
   styles: `
-    :host { flex: 0 0 440px; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; background: var(--pane-bg); border-left: 1px solid var(--hairline); }
+    :host { flex: 0 0 auto; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; background: var(--pane-bg); border-left: 1px solid var(--hairline); }
     header { flex: none; display: flex; align-items: center; gap: 10px; min-height: 52px; box-sizing: border-box; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--hairline); }
     .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
     h2 { margin: 0; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; }

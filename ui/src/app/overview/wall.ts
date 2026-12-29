@@ -89,9 +89,9 @@ export function wallCounts(boxes: WallBox[]): Record<WallFilter, number> {
   return { all: rows.length + tickets, needs_you: of('needs_you') + tickets, quiet: of('quiet'), working: of('working'), done: of('done') };
 }
 
-/** From the window's width, not the wall's: opening the side panel moves nothing. */
-export function columnsFor(windowWidth: number): 1 | 2 | 3 {
-  return windowWidth >= 1200 ? 3 : windowWidth >= 640 ? 2 : 1;
+/** By what the side panel leaves of the window. */
+export function columnsFor(width: number): 1 | 2 | 3 {
+  return width >= 1200 ? 3 : width >= 640 ? 2 : 1;
 }
 
 /** Box i goes to column i % columns. */
