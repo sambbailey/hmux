@@ -1593,13 +1593,20 @@ fn run_exists_before_the_first_prompt() {
 fn base_moving_during_checks_catches_up_again_and_lands() {
     // T-2's pre-merge checks are slow (a marker file in its branch); T-1 merges meanwhile.
     // The sleep is T-1's window to merge, so keep it wide enough for a loaded machine.
-    let Some(e) = env(json!({
-        "check_command": "test ! -f slow || sleep 2",
-        "rerun_checks_before_merge": "always",
-    })) else {
+    // Checks run one at a time, so T-1 must not re-run any before its merge.
+    let Some(e) = env(json!({"check_command": "true", "rerun_checks_before_merge": "never"}))
+    else {
         return;
     };
     e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.idle();
+    let slow = json!({
+        "check_command": "test ! -f slow || sleep 2",
+        "rerun_checks_before_merge": "always",
+    });
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &slow))
+        .unwrap();
     e.eng.create(P, nt("two", false)).unwrap();
     e.eng.idle();
     let a2 = agent_of(&e, 2);
@@ -4533,4 +4540,72 @@ fn the_debug_report_has_everything_in_order() {
     at("test boom ... FAILED");
     at("exit 101");
     at("ended by owner: left");
+}
+
+// Checks run one at a time.
+
+#[test]
+fn two_checks_never_overlap() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let cmd = format!(
+        "echo start >> {0}; sleep 0.4; echo end >> {0}",
+        log.display()
+    );
+    let Some(a) = running(json!({"check_command": cmd}), 1) else {
+        return;
+    };
+    let Some(b) = running(json!({"check_command": cmd}), 1) else {
+        return;
+    };
+    a.eng.input(P, 1, submit()).unwrap();
+    b.eng.input(P, 1, submit()).unwrap();
+    a.eng.idle();
+    b.eng.idle();
+    let lines = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(lines, "start\nend\nstart\nend\n");
+}
+
+#[test]
+fn a_queued_check_says_so() {
+    let Some(e) = running(json!({"check_command": "true"}), 1) else {
+        return;
+    };
+    let slot = crate::tickets::checks::slot(|| true);
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("queued", || e.eng.checks_queued(P, 1));
+    drop(slot);
+    e.eng.idle();
+    assert!(!e.eng.checks_queued(P, 1));
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+}
+
+#[test]
+fn the_timeout_starts_when_the_check_does() {
+    let Some(e) = running(json!({"check_command": "true", "check_timeout_secs": 1}), 1) else {
+        return;
+    };
+    let slot = crate::tickets::checks::slot(|| true);
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("queued", || e.eng.checks_queued(P, 1));
+    std::thread::sleep(Duration::from_millis(1_300));
+    drop(slot);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+}
+
+#[test]
+fn a_stopped_ticket_leaves_the_check_queue() {
+    let Some(e) = running(json!({"check_command": "true"}), 1) else {
+        return;
+    };
+    let slot = crate::tickets::checks::slot(|| true);
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("queued", || e.eng.checks_queued(P, 1));
+    e.eng.block_all_stopped();
+    wait_until("left the queue", || !e.eng.checks_queued(P, 1));
+    e.eng.idle();
+    drop(slot);
+    assert!(e.eng.detail(P, 1).unwrap().checks.is_empty());
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
 }

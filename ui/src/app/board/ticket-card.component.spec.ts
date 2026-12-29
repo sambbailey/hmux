@@ -253,3 +253,10 @@ describe('TicketCardComponent planning', () => {
     expect(el.textContent).toContain('Draft');
   });
 });
+
+describe('TicketCardComponent checks queue', () => {
+  it('says it waits to run checks', () => {
+    const el = render({ subStatus: 'running checks', checksQueued: true, progress: 'writing tests' });
+    expect(el.querySelector('.line')?.textContent).toBe('Waiting to run checks');
+  });
+});

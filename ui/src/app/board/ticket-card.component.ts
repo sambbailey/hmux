@@ -164,6 +164,7 @@ export class TicketCardComponent {
     if (plain) return { text: plain, kind: 'plain' };
     const m = this.merged();
     const count = m ? `${m[0]} of ${m[1]} merged` : '';
+    if (t.checksQueued) return { text: 'Waiting to run checks', kind: 'plain' };
     if (t.state === 'in_progress') return { text: [count, t.progress].filter(Boolean).join(' · ') || 'Running', kind: 'plain' };
     if (this.planning()) return null;
     const text = [count, this.tags()].filter(Boolean).join(' · ');

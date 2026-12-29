@@ -446,6 +446,7 @@ export class TicketDrawerComponent {
   protected readonly tab = signal<'overview' | 'commits'>('overview');
   protected readonly label = computed(() => {
     const t = this.ticket();
+    if (t.checksQueued) return 'Waiting to run checks';
     // A merge blocked by the main checkout says so instead of just "In review".
     return t.state === 'review' && t.subStatus === 'waiting for main checkout' ? 'Waiting for main checkout' : stateLabel(t.state);
   });

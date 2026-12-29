@@ -78,6 +78,8 @@ pub struct TicketDto {
     /// Review only: 1-based place in the reviewer queue while the ticket waits
     /// for a free reviewer slot. `None` when not queued (reviewing or not in review).
     pub review_queue_position: Option<u32>,
+    /// Its checks wait for another ticket's to finish.
+    pub checks_queued: bool,
     /// Backlog only: held by the plan's usage limit until then (Unix seconds).
     pub limited_until: Option<u64>,
     /// `task` or `epic`.
@@ -282,6 +284,7 @@ fn ticket_dto(
         review_max_rounds: run.and_then(snapshot).map_or(0, |c| c.reviewer_max_rounds),
         review_verdict: None,
         review_queue_position: None,
+        checks_queued: false,
         limited_until: None,
         kind: t.kind.as_str().to_string(),
         parent_id: t.parent_id,
@@ -594,6 +597,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 dto.active_ms = *active;
                 dto.waiting = *waiting;
                 dto.review_queue_position = *queue;
+                dto.checks_queued = eng.checks_queued(project, t.id);
                 let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
                 let would_start = cfg.auto_start
                     && t.state == TicketState::Backlog
@@ -1370,6 +1374,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         last_check_failed(&d.checks),
         stat,
     );
+    ticket.checks_queued = eng.checks_queued(project, id);
     if d.ticket.state == TicketState::Review {
         ticket.last_error = last_merge_error(&d.events);
         ticket.review_verdict = last_review_verdict(&d.events);

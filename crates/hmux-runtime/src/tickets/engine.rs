@@ -87,6 +87,8 @@ pub(super) struct Inner {
     pub(super) trigger_zone: Mutex<Option<TimeZone>>,
     /// Serialises `ticket_plan_open`, so two callers never create two planners.
     pub(super) plan_open: Mutex<()>,
+    /// Tickets (project, id) waiting their turn to run checks.
+    pub(super) queued: Mutex<HashSet<(String, u32)>>,
     /// What each ticket's planner last read of its text, so it never writes
     /// over words of the owner's it has not seen. Lost on restart: the planner
     /// is then shown the text again before its next edit.
@@ -204,6 +206,7 @@ impl TicketEngine {
                 limit_seen: AtomicBool::new(false),
                 trigger_zone: Mutex::new(None),
                 plan_open: Mutex::new(()),
+                queued: Default::default(),
                 plan_seen: Mutex::new(HashMap::new()),
                 resetting: Mutex::new(HashSet::new()),
                 rsched: Mutex::new(()),
@@ -1276,6 +1279,11 @@ impl TicketEngine {
                 events,
             })
         })
+    }
+
+    /// The ticket's checks are waiting for another ticket's to finish.
+    pub fn checks_queued(&self, project: &str, id: u32) -> bool {
+        lock(&self.inner.queued).contains(&(project.to_string(), id))
     }
 
     /// Block until no worker thread is running (test hook).

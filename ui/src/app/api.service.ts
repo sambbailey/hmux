@@ -986,6 +986,8 @@ export interface TicketDto {
   /** [files, additions, deletions]. */
   diffStat: [number, number, number] | null;
   checksFailing: boolean;
+  /** Its checks wait for another ticket's to finish. */
+  checksQueued?: boolean;
   retries: number;
   /** Review only: why the last approve's merge failed. */
   lastError?: string | null;
