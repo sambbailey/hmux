@@ -22,6 +22,8 @@ const LOOK_EVERY: Duration = Duration::from_secs(15);
 /// waits hours for a reply, but the MCP client above it may give up after 60 s,
 /// and the action and the look after it take some of that too.
 const START_WAIT: Duration = Duration::from_secs(20);
+/// The same for an agent that asked to wait.
+const OPEN_WAIT: Duration = Duration::from_secs(90);
 const START_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -125,7 +127,17 @@ impl Simulators {
     /// Blocks while the device is starting, but not for ever. Call it with no
     /// lock held.
     pub(crate) fn wait_started(&self, udid: &str) {
-        let end = Instant::now() + *lock(&self.start_wait);
+        let wait = *lock(&self.start_wait);
+        self.wait_at_most(udid, wait);
+    }
+
+    /// `wait_started`, for an agent that opens a device to use it.
+    pub(crate) fn wait_opened(&self, udid: &str) {
+        self.wait_at_most(udid, OPEN_WAIT);
+    }
+
+    fn wait_at_most(&self, udid: &str, wait: Duration) {
+        let end = Instant::now() + wait;
         while self.is_starting(udid) && Instant::now() < end {
             std::thread::sleep(START_POLL);
         }

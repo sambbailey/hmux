@@ -2226,6 +2226,23 @@ fn an_agent_opens_the_first_simulator_beside_its_tab() {
 }
 
 #[test]
+fn an_agent_can_wait_until_it_has_started() {
+    let (h, _, agent, token) = sim_agent(r#"[ "$1" = boot ] && sleep 0.5"#);
+    let args = json!({"name": SIM, "wait": true});
+    let data = sim_tool(&h, &agent, &token, "sim_open", args).unwrap();
+    let text = data["text"].as_str().unwrap();
+    assert!(text.ends_with(" It has started."), "{text}");
+    assert!(!text.contains("bootstatus"), "{text}");
+
+    let (h, _, agent, token) =
+        sim_agent(r#"[ "$1" = boot ] && { echo 'no disk space' >&2; exit 1; }"#);
+    let args = json!({"name": SIM, "wait": true});
+    let (code, why) = sim_tool(&h, &agent, &token, "sim_open", args).unwrap_err();
+    assert_eq!(code, "simulator");
+    assert!(why.contains("did not start: "), "{why}");
+}
+
+#[test]
 fn an_agent_names_a_simulator_by_name_label_or_id() {
     for name in ["iphone 17", " iPhone 17 (iOS 26.5) ", SIM] {
         let (h, _, agent, token) = sim_agent("");

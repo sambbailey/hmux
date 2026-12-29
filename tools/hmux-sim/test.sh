@@ -7,5 +7,7 @@ for t in wire keys; do
   clang -fobjc-arc -Wall -Werror -framework Foundation "${t}_test.m" "$t.m" -o ".build/${t}_test"
   ".build/${t}_test"
 done
+clang -fobjc-arc -Wall -Werror -framework Foundation -framework IOSurface -framework CoreImage -framework CoreGraphics -framework ImageIO still_test.m still.m wire.m -o .build/still_test
+.build/still_test
 .build/hmux-sim check
 echo ok
