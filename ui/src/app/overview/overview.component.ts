@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, ElementRef, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { AGENT_IDS } from '../agent-setup.service';
-import { AgentDto, SimTabDto, AgentId, HmuxApi, NewAgentKind, SubagentDto, WorkspaceDto } from '../api.service';
+import { AgentDto, GroupDto, SimTabDto, AgentId, HmuxApi, NewAgentKind, SubagentDto, WorkspaceDto } from '../api.service';
 import { Burner } from '../burners';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import type { Reply } from '../open-question';
@@ -76,18 +76,18 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
         [style.display]="covered() || (view.narrow() && open()) ? 'none' : null"
         [model]="model()" [host]="host()" [now]="now()" [agents]="agents()" [simulators]="simulators()"
         [held]="held() > 0" [busy]="busy()" [notes]="noteTexts()"
-        (open)="show($event)" (jump)="openAgent.emit($event)" (reply)="answer($event.card, $event.reply)" (approve)="confirming.set($event)" (openTicket)="toTicket($event)" (closeTab)="closeTab.emit($event)" (restart)="runAgain.emit($event)" (tabMenu)="tabMenu.emit($event)"
+        (open)="show($event)" (jump)="openAgent.emit($event)" (reply)="answer($event.card, $event.reply)" (approve)="confirming.set($event)" (openTicket)="toTicket($event)" (closeTab)="closeTab.emit($event)" (restart)="runAgain.emit($event)" (tabMenu)="tabMenu.emit($event)" (tabDown)="tabDown.emit($event)"
         (openWorkspace)="openWorkspace.emit($event)" (create)="create.emit($event)" (createSim)="createSim.emit($event)" (addAgent)="addAgent.emit()" (menuOpened)="menuOpened.emit()"
       />
     } @else {
-      <hmx-overview-rail [model]="model()" [host]="host()" (open)="show($event)" (jump)="openAgent.emit($event)" (closeTab)="closeTab.emit($event)" (restart)="runAgain.emit($event)" (tabMenu)="tabMenu.emit($event)" />
+      <hmx-overview-rail [model]="model()" [host]="host()" (open)="show($event)" (jump)="openAgent.emit($event)" (closeTab)="closeTab.emit($event)" (restart)="runAgain.emit($event)" (tabMenu)="tabMenu.emit($event)" (tabDown)="tabDown.emit($event)" />
     }
     @if (open(); as o) {
       <hmx-overview-panel
         [agent]="o.agent" [where]="o.where" [path]="o.ws.path" [head]="view.narrow()"
-        [paneKey]="host().paneKey(o.agent)" [fontSize]="host().fontSize()" [theme]="host().theme()" [elapsed]="host().elapsed(o.agent)" [waitingOnBg]="host().waitingOnBg(o.agent)" (runAgain)="runAgain.emit(o.agent)"
+        [paneKey]="host().paneKey(o.agent)" [fontSize]="host().fontSize()" [theme]="host().theme()" [elapsed]="host().elapsed(o.agent)" [waitingOnBg]="host().waitingOnBg(o.agent)" [host]="host()" [covered]="covered()" (runAgain)="runAgain.emit($event)" (ratioChange)="ratioChange.emit({ workspaceId: o.ws.id, change: $event })"
         [leadName]="host().leadName(o.agent)" [hasTeammates]="host().hasTeammates(o.agent)"
-        (leave)="leave()" (jump)="openAgent.emit(o.agent.id)" (login)="login.emit(o.agent)" (messageLead)="messageLead.emit({ lead: o.agent, sub: $event })"
+        (leave)="leave()" (jump)="openAgent.emit(o.agent.id)" (login)="login.emit($event)" (messageLead)="messageLead.emit($event)"
       />
     } @else if (!view.narrow() && nobody()) {
       <hmx-overview-empty [workspaces]="workspaces()" [selected]="selected()" [agents]="agents()" (create)="create.emit($event)" />
@@ -122,6 +122,9 @@ export class OverviewComponent {
   readonly openTab = output<WorkRow>();
   readonly closeTab = output<WorkRow>();
   readonly tabMenu = output<{ ev: MouseEvent; row: WorkRow }>();
+  /** Pressed on a tab that can go into a split. */
+  readonly tabDown = output<{ ev: PointerEvent; row: WorkRow }>();
+  readonly ratioChange = output<{ workspaceId: string; change: { group: GroupDto; path: ('a' | 'b')[]; ratio: number } }>();
   readonly openAgent = output<string>();
   readonly openTicket = output<{ workspaceId: string; ticketId: number }>();
   readonly create = output<{ workspaceId: string; kind: NewAgentKind }>();
@@ -273,8 +276,8 @@ export class OverviewComponent {
 
   /** ⌘W. */
   closeOpen(): void {
-    const id = this.open()?.agent.id;
-    const row = this.confirming() ? null : this.rows().find((r) => r.agent?.id === id);
+    const id = this.view.sim() ?? this.open()?.agent.id;
+    const row = this.confirming() ? null : this.rows().find((r) => (r.agent ?? r.sim)?.id === id);
     if (id && row) this.closeTab.emit(row);
   }
 

@@ -14,6 +14,8 @@ Mock: [canvas](https://claude.ai/artifact/FRXrJy8gzjYg1fbjXPwBVb), boards [one w
 > **Same view as the workspace, 2026-12-29.** Overview shows every agent (chat, terminal, subagent) in the workspace's `hmx-agent-cell`. So its text can be selected, ⌘F finds in a chat too, a stored conversation loads when opened, and Esc stops a running Claude. Esc never closes Overview; ⌥⌘0 does. In a narrow window it still goes back to the list.
 >
 > **Tabs stay, the rest is the workspace's, 2026-12-29.** A new agent or terminal (⌘T, +, a saved command, a login) and an agent picked in ⌘K, a notification or a toast open in Overview, and become the selected tab of their workspace underneath. Files, Git, the board, tickets and simulators open in the workspace of the agent shown, on that agent. ⌘O, the arrow and a double-click on a tab leave Overview for it.
+>
+> **Splits, 2026-12-29.** An agent that is part of a split shows with the whole split, in the workspace's own `hmx-group-view`. Tabs drag onto an agent or another tab to split, as in the workspace; between tabs takes one out. It is the workspace's split: a change here is a change there, and it never spans two workspaces.
 Replaces the wall in `2026-12-28-overview-design.md`. What that spec says about safe answers and read-only terminals still holds.
 
 ## Intent

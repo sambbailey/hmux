@@ -1,5 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
+import type { AgentDto, WorkspaceDto } from '../api.service';
+import { SimStore } from '../sim/sim-store';
+import { WorkspaceStore } from '../workspace-store';
 import { OverviewViewService } from './overview-view.service';
 
 const fresh = () => {
@@ -72,5 +75,54 @@ describe('OverviewViewService', () => {
     const s = check();
     s.setFold('a', true);
     expect(s.isFolded('a')).toBe(true);
+  });
+
+  describe('split', () => {
+    const agent = (id: string, over: Partial<AgentDto> = {}) => ({ id, name: id, status: 'idle', kind: 'acp', ...over }) as AgentDto;
+    const leaf = (agentId: string) => ({ type: 'leaf', agentId }) as const;
+    function on(id: string, b: string) {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({ providers: [{ provide: SimStore, useValue: { tabs: () => [{ id: 'sim', name: 'iPhone', udid: 'u', kind: 'simulator' }] } }] });
+      const s = TestBed.inject(OverviewViewService);
+      const ws: WorkspaceDto = {
+        id: 'w', name: 'w', path: '/w', agents: [agent('a'), agent('b'), agent('rev', { reviewOf: 'a' }), agent('solo')],
+        groups: [{ id: 'g', tree: { type: 'split', dir: 'row', ratio: 0.5, a: leaf('a'), b: leaf(b) } }],
+      };
+      TestBed.inject(WorkspaceStore).workspaces.set([ws]);
+      s.open();
+      s.show(id);
+      return s;
+    }
+
+    it('every agent of it is up here, and only those', () => {
+      const s = on('a', 'b');
+      expect(['a', 'b', 'rev', 'solo'].map((x) => s.holds(x))).toEqual([true, true, false, false]);
+      s.show('solo');
+      expect([s.split(), s.holds('a'), s.holds('solo')]).toEqual([null, false, true]);
+      s.close();
+      expect(s.holds('solo')).toBe(false);
+    });
+
+    it('a reviewer shows in its lead’s cell', () => {
+      const s = on('rev', 'b');
+      expect([s.split()?.cell, s.split()?.child?.agent.id]).toEqual(['a', 'rev']);
+      // A click in that cell is not a change to the lead.
+      s.focusCell('a');
+      expect(s.panel()).toBe('rev');
+      s.focusCell('b');
+      expect(s.panel()).toBe('b');
+    });
+
+    it('a simulator in it can have the keyboard; the agent stays', () => {
+      const s = on('a', 'sim');
+      s.focusCell('sim');
+      expect([s.panel(), s.sim()]).toEqual(['a', 'sim']);
+      s.focusCell('a');
+      expect([s.panel(), s.sim()]).toEqual(['a', null]);
+    });
+
+    it('a split whose other member is gone is none', () => {
+      expect(on('a', 'gone').split()).toBeNull();
+    });
   });
 });
