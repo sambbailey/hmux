@@ -1,6 +1,6 @@
 # Unattended board: design
 
-Status: approved by the owner on 2026-12-29. The look of the Stops view is still to be picked from mocks.
+Status: approved by the owner on 2026-12-29. The owner picked option A of `docs/design/unattended-board-mock.html` on 2026-12-29.
 
 ## Intent
 
@@ -57,7 +57,7 @@ The first draft left the merger for later. The owner asked for it on 2026-12-29:
 - **Stops view:** one list across the workspace's tickets, newest first, with open stops on top. It shows how long each lasted and who settled it, can be filtered by kind, and marks what is new since the owner last looked. This is the morning summary.
 - **Copy debug report:** puts one ticket's full history on the clipboard as text.
 
-The look of the Stops view is not decided here. Mock options come first, and the owner picks one before any UI is written.
+The look is option A of `docs/design/unattended-board-mock.html`, picked by the owner on 2026-12-29: a Board | Stops switch in the board header with a list (open stops on top, then by day), a merger's result in the ticket drawer, and the Unattended switch in board settings.
 
 ### 2. Checks before every merge
 
