@@ -25,7 +25,7 @@ use crate::acp_runtime::worktree;
 use crate::eventlog;
 
 /// One lock per repository: merges into its base run one at a time.
-fn repo_lock(repo: &Path) -> Arc<Mutex<()>> {
+pub(crate) fn repo_lock(repo: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
     let mut map = lock(LOCKS.get_or_init(Mutex::default));
     map.entry(repo.to_path_buf()).or_default().clone()

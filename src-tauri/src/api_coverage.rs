@@ -77,6 +77,10 @@ mod tests {
         "link_info",
         "link_remove",
         "link_options",
+        "link_set",
+        "link_fetch",
+        "link_send",
+        "link_receive",
     ];
 
     /// The iPhone app's: it talks to the server without this app.

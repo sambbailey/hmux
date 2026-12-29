@@ -137,6 +137,10 @@ rpc_commands! {
     link_info(WorkspaceIdArgs) => link_info;
     link_remove(WorkspaceIdArgs) => link_remove;
     link_options(LinkOptionsArgs) => link_options;
+    link_set(LinkSetArgs) => link_set;
+    link_fetch(LinkEndArgs) => link_fetch;
+    link_send(LinkEndArgs) => link_send;
+    link_receive(LinkReceiveArgs) => link_receive;
     remove_workspace(WorkspaceIdArgs) => remove_workspace;
     list_simulators(NoArgs) => list_simulators;
     open_simulator(OpenSimulatorArgs) => open_simulator;

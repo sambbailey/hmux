@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use hmux_core::ids::WorkspaceId;
+use hmux_core::store::WorkspaceLink;
 use serde::{Deserialize, Serialize};
 
 use crate::acp_runtime::worktree;
@@ -13,8 +14,9 @@ use crate::app_state::lock;
 use crate::hooks_runtime::AppSink;
 use crate::host::Host;
 use crate::tickets::config::{self, BoardConfig};
-use crate::tickets::git;
+use crate::tickets::git as tgit;
 
+pub mod git;
 pub mod remote_side;
 
 #[cfg(test)]
@@ -30,7 +32,13 @@ pub struct RemoteEnd {
     #[serde(default)]
     pub ssh_user: Option<String>,
     pub path: String,
+    #[serde(default)]
     pub base: String,
+    /// What the remote's `link_info` said, checked when linking.
+    #[serde(default)]
+    pub is_repo: bool,
+    #[serde(default)]
+    pub trusted: bool,
 }
 
 /// A name that is safe as part of an ssh argument or a ref (`ssh_tunnel.rs`).
@@ -103,7 +111,7 @@ pub fn base_of<H: Host>(host: &H, workspace_id: &str) -> Result<(PathBuf, String
     let repo = repo_of(host, workspace_id)?;
     let base = board_config(host, workspace_id)?
         .base_branch
-        .or_else(|| git::current_branch(&repo))
+        .or_else(|| tgit::current_branch(&repo))
         .ok_or_else(|| "cannot pick a base branch (detached HEAD)".to_string())?;
     Ok((repo, base))
 }
@@ -168,4 +176,96 @@ pub fn set_options<H: Host>(
             &mut AppSink(host.clone()),
         )
         .map_err(|e| format!("{e:#}"))
+}
+
+/// The workspace's link, if it has one.
+pub fn link_of<H: Host>(host: &H, workspace_id: &str) -> Option<WorkspaceLink> {
+    lock(&host.state().store)
+        .workspace(&WorkspaceId(workspace_id.to_string()))
+        .and_then(|w| w.link.clone())
+}
+
+/// The link `end` belongs to.
+fn linked<H: Host>(host: &H, workspace_id: &str, end: &RemoteEnd) -> Result<WorkspaceLink, String> {
+    link_of(host, workspace_id)
+        .filter(|l| l.remote_id == end.remote_id)
+        .ok_or_else(|| format!("this workspace is not linked to {}", end.name))
+}
+
+fn unreachable(end: &RemoteEnd, e: String) -> String {
+    format!(
+        "The Mac can't reach {} on {} with git: {e}",
+        end.path, end.name
+    )
+}
+
+/// Link the workspace to `end`: both sides trusted git repos that share
+/// history, and the Mac can fetch from the folder.
+pub fn set<H: Host>(
+    host: &H,
+    workspace_id: &str,
+    end: &RemoteEnd,
+    remote_workspace_id: &str,
+) -> Result<(), String> {
+    set_at(host, workspace_id, end, remote_workspace_id, &end.url()?)
+}
+
+fn set_at<H: Host>(
+    host: &H,
+    workspace_id: &str,
+    end: &RemoteEnd,
+    remote_workspace_id: &str,
+    url: &str,
+) -> Result<(), String> {
+    if !name_ok(&end.remote_id, 64) {
+        return Err(format!("not a valid remote id: {:?}", end.remote_id));
+    }
+    let (repo, base) = base_of(host, workspace_id)?;
+    if !end.trusted {
+        return Err(format!("Trust this folder on {} first.", end.name));
+    }
+    if !end.is_repo {
+        return Err(format!("{} on {} is not a git repo.", end.path, end.name));
+    }
+    let tip = git::fetch(&repo, url, &end.remote_id, &end.base).map_err(|e| unreachable(end, e))?;
+    if tgit::merge_base(&repo, &format!("refs/heads/{base}"), &tip).is_none() {
+        delete_ref(&repo, &git::from_ref(&end.remote_id));
+        return Err(
+            "These two folders are different projects: their histories share no commit.".into(),
+        );
+    }
+    let link = WorkspaceLink {
+        remote_id: end.remote_id.clone(),
+        remote_name: end.name.clone(),
+        remote_workspace_id: remote_workspace_id.to_string(),
+        remote_path: end.path.clone(),
+        auto_bring_in: false,
+        push_after: false,
+        undo: None,
+        skip_tip: None,
+    };
+    host.state()
+        .update_link(
+            workspace_id,
+            |l| {
+                *l = Some(link);
+                Ok(())
+            },
+            &mut AppSink(host.clone()),
+        )
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Fetch the remote's base into its private ref; returns the tip.
+pub fn fetch<H: Host>(host: &H, workspace_id: &str, end: &RemoteEnd) -> Result<String, String> {
+    linked(host, workspace_id, end)?;
+    let (repo, _) = base_of(host, workspace_id)?;
+    git::fetch(&repo, &end.url()?, &end.remote_id, &end.base).map_err(|e| unreachable(end, e))
+}
+
+/// Send the Mac's base to the remote's inbox; returns the commit sent.
+pub fn send<H: Host>(host: &H, workspace_id: &str, end: &RemoteEnd) -> Result<String, String> {
+    linked(host, workspace_id, end)?;
+    let (repo, base) = base_of(host, workspace_id)?;
+    git::send(&repo, &end.url()?, &end.remote_id, &base).map_err(|e| unreachable(end, e))
 }

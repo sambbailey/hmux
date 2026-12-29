@@ -9,7 +9,9 @@ use hmux_core::store::Store;
 use hmux_core::tmux::Tmux;
 use serde_json::{json, Value};
 
+use super::remote_side::Received;
 use super::*;
+use crate::api;
 use crate::app_state::{AppState, CoreState};
 use crate::notify::{Banner, Notifier};
 use crate::tickets::db::Db;
@@ -149,6 +151,8 @@ fn end(host: &str, user: Option<&str>, path: &str) -> RemoteEnd {
         ssh_user: user.map(Into::into),
         path: path.into(),
         base: "master".into(),
+        is_repo: true,
+        trusted: true,
     }
 }
 
@@ -185,4 +189,211 @@ fn link_info_of_a_plain_folder() {
     let info = remote_side::info(&h, &h.ws).unwrap();
     assert!(!info.is_repo);
     assert_eq!(info.base, None);
+}
+
+/// The Mac's host, linked to the devbox clone by folder path.
+pub(super) fn linked(t: &Twin) -> (TestHost, RemoteEnd) {
+    let mac = host_for(&t.mac, true);
+    let e = end("devbox", None, t.boxed.to_str().unwrap());
+    set_at(&mac, &mac.ws, &e, "w-box", t.boxed.to_str().unwrap()).unwrap();
+    (mac, e)
+}
+
+fn url(t: &Twin) -> &str {
+    t.boxed.to_str().unwrap()
+}
+
+fn refs(dir: &Path) -> String {
+    git(dir, &["for-each-ref", "--format=%(refname) %(objectname)"])
+}
+
+fn send(t: &Twin) -> String {
+    git::send(&t.mac, url(t), "devbox", "master").unwrap()
+}
+
+#[test]
+fn fetch_changes_no_branch_and_no_file() {
+    let t = twin();
+    let theirs = commit(&t.boxed, "box.txt", "b\n");
+    let head = self::git(&t.mac, &["rev-parse", "HEAD"]);
+    let tip = git::fetch(&t.mac, url(&t), "devbox", "master").unwrap();
+    assert_eq!(tip, theirs);
+    assert_eq!(self::git(&t.mac, &["rev-parse", "master"]), head);
+    assert!(!t.mac.join("box.txt").exists());
+    assert!(!t.mac.join(".git/FETCH_HEAD").exists());
+}
+
+#[test]
+fn send_then_receive_fast_forwards() {
+    let t = twin();
+    let mine = commit(&t.mac, "mac.txt", "m\n");
+    assert_eq!(send(&t), mine);
+    let got = remote_side::receive(&t.boxed, "master", &mine).unwrap();
+    assert_eq!(got, Received::Merged { tip: mine.clone() });
+    assert_eq!(
+        self::git(&t.mac, &["rev-parse", "refs/hmux/sent/devbox"]),
+        mine
+    );
+    assert_eq!(
+        remote_side::receive(&t.boxed, "master", &mine).unwrap(),
+        Received::UpToDate
+    );
+}
+
+#[test]
+fn receive_merges_when_both_moved() {
+    let t = twin();
+    let h = host_for(&t.boxed, true);
+    h.engine
+        .with_db(|db| config::save_override(db, Some(&h.ws), &json!({"merge_style": "squash"})))
+        .unwrap();
+    commit(&t.boxed, "box.txt", "b\n");
+    let mine = commit(&t.mac, "mac.txt", "m\n");
+    send(&t);
+    let got = api::link_receive(
+        &h,
+        api::LinkReceiveArgs {
+            workspace_id: h.ws.clone(),
+            sha: mine,
+        },
+    )
+    .unwrap();
+    assert!(matches!(got, Received::Merged { .. }));
+    let parents = self::git(&t.boxed, &["show", "-s", "--format=%P", "master"]);
+    assert_eq!(parents.split_whitespace().count(), 2);
+}
+
+#[test]
+fn receive_clash_names_files_and_moves_nothing() {
+    let t = twin();
+    let theirs = commit(&t.boxed, "shared.txt", "box\n");
+    let mine = commit(&t.mac, "shared.txt", "mac\n");
+    send(&t);
+    let got = remote_side::receive(&t.boxed, "master", &mine).unwrap();
+    assert_eq!(
+        got,
+        Received::Clash {
+            paths: vec!["shared.txt".into()]
+        }
+    );
+    assert_eq!(self::git(&t.boxed, &["rev-parse", "master"]), theirs);
+    assert_eq!(self::git(&t.boxed, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn receive_keeps_uncommitted_changes() {
+    let t = twin();
+    let mine = commit(&t.mac, "shared.txt", "mac\n");
+    send(&t);
+    std::fs::write(t.boxed.join("shared.txt"), "unsaved\n").unwrap();
+    let got = remote_side::receive(&t.boxed, "master", &mine).unwrap();
+    assert_eq!(
+        got,
+        Received::Dirty {
+            paths: vec!["shared.txt".into()]
+        }
+    );
+    let text = std::fs::read_to_string(t.boxed.join("shared.txt")).unwrap();
+    assert_eq!(text, "unsaved\n");
+}
+
+#[test]
+fn receive_refuses_a_sha_that_was_not_sent() {
+    let t = twin();
+    let first = commit(&t.mac, "a.txt", "a\n");
+    commit(&t.mac, "b.txt", "b\n");
+    send(&t);
+    let err = remote_side::receive(&t.boxed, "master", &first).unwrap_err();
+    assert!(err.contains("not sent"), "{err}");
+}
+
+#[test]
+fn unreachable_url_leaves_refs_alone() {
+    let t = twin();
+    let before = refs(&t.mac);
+    let nowhere = t.root.path().join("nowhere");
+    let nowhere = nowhere.to_str().unwrap();
+    assert!(git::fetch(&t.mac, nowhere, "devbox", "master").is_err());
+    assert!(git::send(&t.mac, nowhere, "devbox", "master").is_err());
+    assert_eq!(refs(&t.mac), before);
+}
+
+#[test]
+fn a_branch_name_cannot_rewrite_the_refspec() {
+    let t = twin();
+    let err = git::fetch(&t.mac, url(&t), "devbox", "master:refs/heads/x").unwrap_err();
+    assert!(err.contains("branch name"), "{err}");
+}
+
+#[test]
+fn unrelated_history_cannot_be_linked() {
+    let t = twin();
+    let other = t.root.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    self::git(&other, &["init", "-q", "-b", "master"]);
+    commit(&other, "x.txt", "x\n");
+    let mac = host_for(&t.mac, true);
+    let path = other.to_str().unwrap();
+    let err = set_at(&mac, &mac.ws, &end("devbox", None, path), "w", path).unwrap_err();
+    assert_eq!(
+        err,
+        "These two folders are different projects: their histories share no commit."
+    );
+    assert_eq!(link_of(&mac, &mac.ws), None);
+    assert!(!refs(&t.mac).contains("refs/hmux"));
+}
+
+#[test]
+fn linking_says_what_is_wrong_with_the_remote() {
+    let t = twin();
+    let mac = host_for(&t.mac, true);
+    let mut e = end("devbox", None, url(&t));
+    e.trusted = false;
+    let err = set_at(&mac, &mac.ws, &e, "w", url(&t)).unwrap_err();
+    assert_eq!(err, "Trust this folder on devbox first.");
+    e.trusted = true;
+    e.is_repo = false;
+    let err = set_at(&mac, &mac.ws, &e, "w", url(&t)).unwrap_err();
+    assert_eq!(err, format!("{} on devbox is not a git repo.", url(&t)));
+}
+
+#[test]
+fn unlinking_drops_only_the_private_refs() {
+    let t = twin();
+    let (mac, _) = linked(&t);
+    send(&t);
+    remove(&mac, &mac.ws).unwrap();
+    assert_eq!(link_of(&mac, &mac.ws), None);
+    assert!(!refs(&t.mac).contains("refs/hmux"));
+    assert!(t.mac.join("shared.txt").exists());
+}
+
+#[test]
+fn sent_commits_cannot_be_undone_or_amended() {
+    let t = twin();
+    let (mac, _) = linked(&t);
+    let mine = commit(&t.mac, "mac.txt", "m\n");
+    send(&t);
+    let last = crate::git_panel::last_commit(&t.mac).unwrap().unwrap();
+    assert!(last.sent && !last.undoable && !last.pushed);
+    let ws = mac.ws.clone();
+    let undo = api::git_undo_commit(
+        &mac,
+        api::GitUndoCommitArgs {
+            workspace_id: ws.clone(),
+            hash: mine,
+        },
+    )
+    .unwrap_err();
+    assert!(undo.contains("already sent to devbox"), "{undo}");
+    let amend = api::git_amend(
+        &mac,
+        api::GitAmendArgs {
+            workspace_id: ws,
+            paths: vec![],
+            message: "new".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(amend.contains("already sent to devbox"), "{amend}");
 }

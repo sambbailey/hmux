@@ -751,6 +751,8 @@ export interface LastCommitDto {
   message: string;
   timeSecs: number;
   pushed: boolean;
+  /** Sent to a linked remote: can't be undone or amended. */
+  sent?: boolean;
   merge: boolean;
   undoable: boolean;
 }

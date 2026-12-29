@@ -4,7 +4,8 @@ use serde::Deserialize;
 
 use super::WorkspaceIdArgs;
 use crate::host::Host;
-use crate::link::{self, LinkInfo};
+use crate::link::remote_side::Received;
+use crate::link::{self, LinkInfo, RemoteEnd};
 
 pub fn link_info<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<LinkInfo, String> {
     link::remote_side::info(host, &a.workspace_id)
@@ -26,4 +27,49 @@ pub struct LinkOptionsArgs {
 /// The link's two settings. Emits `workspaces-changed`.
 pub fn link_options<H: Host>(host: &H, a: LinkOptionsArgs) -> Result<(), String> {
     link::set_options(host, &a.workspace_id, a.auto_bring_in, a.push_after)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkSetArgs {
+    pub workspace_id: String,
+    pub end: RemoteEnd,
+    pub remote_workspace_id: String,
+}
+
+pub fn link_set<H: Host>(host: &H, a: LinkSetArgs) -> Result<(), String> {
+    link::set(host, &a.workspace_id, &a.end, &a.remote_workspace_id)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkEndArgs {
+    pub workspace_id: String,
+    pub end: RemoteEnd,
+}
+
+pub fn link_fetch<H: Host>(host: &H, a: LinkEndArgs) -> Result<String, String> {
+    link::fetch(host, &a.workspace_id, &a.end)
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct Sent {
+    pub sha: String,
+}
+
+pub fn link_send<H: Host>(host: &H, a: LinkEndArgs) -> Result<Sent, String> {
+    link::send(host, &a.workspace_id, &a.end).map(|sha| Sent { sha })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkReceiveArgs {
+    pub workspace_id: String,
+    pub sha: String,
+}
+
+/// Run by the remote.
+pub fn link_receive<H: Host>(host: &H, a: LinkReceiveArgs) -> Result<Received, String> {
+    let (repo, base) = link::base_of(host, &a.workspace_id)?;
+    link::remote_side::receive(&repo, &base, &a.sha)
 }
