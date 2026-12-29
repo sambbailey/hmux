@@ -581,6 +581,8 @@ struct RecSink {
     restart_events: Mutex<Vec<String>>,
     /// `turn_ended` / `permission_*` / `tab_exited` calls, as short strings.
     ticket_events: Mutex<Vec<String>>,
+    /// Runs on every `turn_ended` (as the board's nudge does).
+    turn_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     toasts: Mutex<Vec<crate::hooks_runtime::AgentToastEvent>>,
     /// App and agent of every `claude_wanted`.
     wanted: Mutex<Vec<(String, String)>>,
@@ -660,6 +662,10 @@ impl AcpSink for RecSink {
     }
     fn turn_ended(&self, agent_id: &str, cancelled: bool) {
         lock(&self.ticket_events).push(format!("turn_ended {agent_id} {cancelled}"));
+        let probe = lock(&self.turn_probe).clone();
+        if let Some(p) = probe {
+            p();
+        }
     }
     fn permission_opened(&self, agent_id: &str) {
         lock(&self.ticket_events).push(format!("permission_opened {agent_id}"));
@@ -880,6 +886,31 @@ fn sink_sees_turn_end_and_permission() {
     // Settled: nothing more arrives for that one turn.
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(ticket_events(&f).len(), 3);
+}
+
+#[test]
+fn nudge_at_turn_end_leaves_the_tab_running() {
+    let f = fx(Script {
+        reply_delay_ms: 500,
+        ..Script::default()
+    });
+    let (rt, id) = (f.rt.clone(), f.id.clone());
+    let sent = Arc::new(AtomicUsize::new(0));
+    let count = sent.clone();
+    *lock(&f.sink.turn_probe) = Some(Arc::new(move || {
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            rt.prompt(&id, "nudge").unwrap();
+        }
+    }));
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("nudge", || texts(&f).iter().any(|t| t == "nudge"));
+    // Well inside the nudged turn: the first turn's `Stopped` has landed by now.
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    assert_eq!(status(&f), Status::Running);
+    wait_for("nudged turn done", || {
+        sent.load(Ordering::SeqCst) == 2 && status(&f) == Status::Done
+    });
 }
 
 #[test]

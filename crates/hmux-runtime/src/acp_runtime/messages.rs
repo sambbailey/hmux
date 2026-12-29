@@ -369,13 +369,14 @@ impl AcpRuntime {
                 self.finish_turn(agent_id, tab, subagents::TurnEnd::Failed);
                 self.set_state(agent_id, tab, AcpTabState::Ready);
                 self.flush_held_picks(agent_id, tab);
+                // Before the board hears of it: a nudge's turn starts after this one stops.
+                self.hook(agent_id, HookEvent::Stopped { last_message: None });
                 if tab.parent.is_none() {
                     self.effect(Effect::Ticket(TicketNote::TurnEnded {
                         agent_id: agent_id.to_string(),
                         cancelled: false,
                     }));
                 }
-                hooks.push(HookEvent::Stopped { last_message: None });
             } else {
                 Self::kill(agent_id, tab);
                 self.set_state(agent_id, tab, AcpTabState::Crashed { stderr_tail: text });
@@ -500,8 +501,9 @@ impl AcpRuntime {
                 }
                 let last = own_turn::last_text(tab);
                 // The turn ends here (nothing queued or owed continues it): tell the board.
+                let top = tab.parent.is_none();
                 let turn_over = |rt: &Self| {
-                    if tab.parent.is_none() {
+                    if top {
                         rt.effect(Effect::Ticket(TicketNote::TurnEnded {
                             agent_id: agent_id.to_string(),
                             cancelled: end == subagents::TurnEnd::Cancelled,
@@ -518,12 +520,15 @@ impl AcpRuntime {
                     self.set_status(agent_id, Status::Idle, "turn done, wake owed", false);
                     return;
                 }
-                turn_over(self);
                 if self.wait_for_bg(agent_id, tab) {
                     // Its Finished comes when they (and Claude's turn about them) are over.
+                    turn_over(self);
                     return;
                 }
-                hooks.push(HookEvent::Stopped { last_message: last });
+                // Queued here, under the tabs lock, and before the board hears of the end:
+                // a nudge (or any next prompt) then always starts after this turn stops.
+                self.hook(agent_id, HookEvent::Stopped { last_message: last });
+                turn_over(self);
             }
         }
     }
