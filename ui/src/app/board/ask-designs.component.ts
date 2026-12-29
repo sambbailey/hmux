@@ -40,7 +40,7 @@ export const ASK_PICTURE = new InjectionToken<(from: AskSource, file: string) =>
       }
     </div>
     @if (current(); as o) {
-      <div class="hmx-modal-backdrop hmx-ask-full" (click)="$event.target === $event.currentTarget && close()" (keydown)="onKey($event)">
+      <div #top popover="manual" class="hmx-modal-backdrop hmx-ask-full" (click)="$event.target === $event.currentTarget && close()" (keydown)="onKey($event)">
         <div #full class="hmx-modal" role="dialog" aria-modal="true" [attr.aria-label]="o.name" tabindex="-1">
           <div class="big">@if (pictures()[o.picture]; as src) { <img [src]="src" [alt]="o.name" /> }</div>
           <div class="bar">
@@ -85,6 +85,7 @@ export class AskDesignsComponent {
     const i = this.shown();
     return i === null ? null : (this.options()[i] ?? null);
   });
+  private readonly top = viewChild<ElementRef<HTMLElement>>('top');
   private readonly full = viewChild<ElementRef<HTMLElement>>('full');
   /** Changes only when another question (or ticket) is shown, not on every reload. */
   private readonly asked = computed(() => JSON.stringify([this.source(), this.question(), this.options()]));
@@ -94,7 +95,11 @@ export class AskDesignsComponent {
       this.asked();
       untracked(() => this.loadPictures());
     });
-    effect(() => this.full()?.nativeElement.focus({ preventScroll: true }));
+    effect(() => {
+      // The top layer: an Overview card sits under the title bar otherwise.
+      this.top()?.nativeElement.showPopover?.();
+      this.full()?.nativeElement.focus({ preventScroll: true });
+    });
   }
 
   private loadPictures(): void {

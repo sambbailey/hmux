@@ -58,6 +58,7 @@ A list, longest-waiting first. A tap opens the question on its own screen; answe
 - An answered entry leaves the list. One answered on the Mac leaves it too.
 - If a question is already gone when the answer arrives, the app says so and sends nothing else.
 - A file a ticket question names is shown by name only. Opening it stays on the Mac.
+- A ticket question's designs are shown one under another, each with Pick; a tap shows one full size. A typed answer still works. Mock: `docs/design/overview-iphone-designs-mock.html` (1, picked 2026-12-29).
 - Empty: "Nothing needs you."
 - No connection: which machine, why, and Try again. Its last questions stay, dimmed, and cannot be answered.
 
