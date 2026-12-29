@@ -1,6 +1,8 @@
 //! Settings › Agents: which of Claude, Codex and Grok Build this Mac has, and
 //! whether each is ready to use. Only added agents are offered for new tabs.
 
+pub mod install;
+
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -184,12 +186,14 @@ pub fn fill_at_start<H: Host>(host: &H) {
 
 /// What the runtime keeps for Settings › Agents.
 pub struct AgentSetup {
+    pub installs: install::Installs,
     pub probe: Box<dyn Probe>,
 }
 
 impl Default for AgentSetup {
     fn default() -> Self {
         AgentSetup {
+            installs: Default::default(),
             probe: Box::new(RealProbe),
         }
     }
