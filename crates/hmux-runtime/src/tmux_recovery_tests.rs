@@ -628,3 +628,96 @@ fn during_a_recovery_a_crash_on_the_new_server_is_a_plain_crash() {
         h.server.tmux.server_id().unwrap()
     );
 }
+
+/// A saved command that ends by itself; returns its tab once it has.
+fn ended_command(h: &TestHost, line: &str) -> String {
+    let dir = h.server.dir.path().join(".hmux");
+    std::fs::create_dir_all(&dir).unwrap();
+    let json = serde_json::json!([{ "name": "build", "command": line }]);
+    std::fs::write(dir.join("commands.json"), json.to_string()).unwrap();
+    let (id, _) = h.state.run_project_command(&h.ws, "build").unwrap();
+    let session = h.state.tmux_session_of(&id.0).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while h.server.tmux.exit_status(&session).unwrap().is_none() {
+        assert!(Instant::now() < end, "the command did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    id.0
+}
+
+fn toasts(h: &TestHost) -> Vec<Value> {
+    let events = lock(&h.events);
+    let toasts = events.iter().filter(|(e, _)| e == "agent-toast");
+    toasts.map(|(_, v)| v.clone()).collect()
+}
+
+#[test]
+fn a_command_that_ends_is_told_once_with_its_own_sound() {
+    let h = host();
+    let id = ended_command(&h, "exit 3");
+    tick(&h);
+    tick(&h);
+    let banners = lock(&h.banners).clone();
+    assert_eq!(banners.len(), 1);
+    let b = &banners[0];
+    assert_eq!(
+        (b.agent_id.as_str(), b.title.as_str()),
+        (id.as_str(), "p · build")
+    );
+    assert!(b.body.starts_with("Failed (exit 3) after "), "{}", b.body);
+    assert!(b.sound && b.tone == crate::notify::Tone::Command);
+    assert_eq!(b.needs_owner, None);
+    // The banner plays the sound; the notification center has a record.
+    let t = toasts(&h);
+    assert_eq!(t.len(), 1);
+    assert_eq!(
+        (&t[0]["toast"], &t[0]["sound"]),
+        (&false.into(), &false.into())
+    );
+}
+
+#[test]
+fn a_command_that_ends_while_hmux_is_in_front_is_a_toast_unless_on_screen() {
+    let h = host();
+    lock(&h.state.view).app_active = true;
+    ended_command(&h, "true");
+    tick(&h);
+    let t = toasts(&h);
+    assert_eq!(t.len(), 1);
+    assert_eq!(
+        (&t[0]["toast"], &t[0]["sound"]),
+        (&true.into(), &true.into())
+    );
+    assert_eq!(
+        (&t[0]["tone"], &t[0]["kind"]),
+        (&"command".into(), &"done".into())
+    );
+
+    let h = host();
+    let id = ended_command(&h, "true");
+    let mut sink = AppSink(h.clone());
+    h.state.set_app_active(true, &mut sink);
+    h.state.set_focused_agent(Some(id), &mut sink);
+    tick(&h);
+    assert!(toasts(&h).is_empty());
+    assert!(lock(&h.banners).is_empty());
+}
+
+#[test]
+fn a_command_that_ends_with_banners_off_is_only_recorded() {
+    let h = host();
+    let off = hmux_core::settings::Settings {
+        banners: false,
+        ..h.state.settings()
+    };
+    *lock(&h.state.settings) = off;
+    ended_command(&h, "true");
+    tick(&h);
+    assert!(lock(&h.banners).is_empty());
+    let t = toasts(&h);
+    assert_eq!(t.len(), 1);
+    assert_eq!(
+        (&t[0]["toast"], &t[0]["sound"]),
+        (&false.into(), &false.into())
+    );
+}

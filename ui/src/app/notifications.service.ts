@@ -1,8 +1,8 @@
 import type { TicketRef } from './api.service';
 import { Inject, Injectable, InjectionToken, Signal, WritableSignal, computed, signal } from '@angular/core';
 
-/** What raised it: an agent alert (needs you / done) or an app message. */
-export type NotificationKind = 'needs-you' | 'done' | 'info';
+/** What raised it: an agent alert (needs you / done), a failed command or an app message. */
+export type NotificationKind = 'needs-you' | 'done' | 'failed' | 'info';
 
 /** One entry in the notification center (top right). */
 export interface AppNotification {
@@ -36,7 +36,7 @@ export const NOTIFICATION_STORE = new InjectionToken<NotificationStore>('Notific
   factory: () => localStorage,
 });
 
-const KINDS: readonly string[] = ['needs-you', 'done', 'info'];
+const KINDS: readonly string[] = ['needs-you', 'done', 'failed', 'info'];
 
 /** A stored entry, if it still has the shape the center needs. */
 function parseEntry(v: unknown): AppNotification | null {

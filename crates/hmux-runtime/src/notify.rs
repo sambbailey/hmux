@@ -24,14 +24,37 @@ pub enum About {
     Everyone,
 }
 
+/// What an alert is about, as its sound tells it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tone {
+    /// Agents, tickets and usage: the sound picked in Settings.
+    #[default]
+    Agent,
+    /// A saved command ended.
+    Command,
+}
+
+impl Tone {
+    /// Reads a payload's `tone`; absent or unknown (another version) is [`Tone::Agent`].
+    pub fn read(v: &serde_json::Value) -> Tone {
+        serde::Deserialize::deserialize(v).unwrap_or_default()
+    }
+
+    pub fn is_agent(&self) -> bool {
+        *self == Tone::Agent
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Banner {
     /// Empty: about no agent (plan usage); a click only brings hmux forward.
     pub agent_id: String,
     pub title: String,
     pub body: String,
-    /// Play the default notification sound (Settings → Play sound).
+    /// Play the sound of `tone` (Settings → Play sound).
     pub sound: bool,
+    pub tone: Tone,
     /// A ticket alert: a click opens the ticket rather than the tab.
     pub ticket: Option<TicketRef>,
     /// Set when the owner is needed: a server opens hmux for it. None for news.
@@ -81,9 +104,12 @@ pub fn alert_sound_file(name: &str) -> Option<&'static str> {
     }
 }
 
-/// The file the picked sound plays from in a banner (None: the macOS default).
-pub fn current_alert_sound_file() -> Option<&'static str> {
-    alert_sound_file(&ALERT_SOUND.read().unwrap_or_else(|p| p.into_inner()))
+/// The file `tone` plays from (None: the macOS default).
+pub fn sound_file(tone: Tone) -> Option<&'static str> {
+    match tone {
+        Tone::Command => Some("hmux-command.wav"),
+        Tone::Agent => alert_sound_file(&ALERT_SOUND.read().unwrap_or_else(|p| p.into_inner())),
+    }
 }
 
 /// Where a bundled sound lives: the app's Resources folder, else (a dev
@@ -101,21 +127,22 @@ fn sound_path(file: &str) -> Option<std::path::PathBuf> {
     src.exists().then_some(src)
 }
 
-/// Play the alert sound for an in-app toast (a banner plays its own): the
-/// one picked in Settings, without blocking. macOS only; elsewhere nothing.
-pub fn play_alert_sound() {
-    let name = ALERT_SOUND
-        .read()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
-    play_sound(&name);
+/// Play the sound of `tone` for an in-app toast (a banner plays its own),
+/// without blocking. macOS only; elsewhere nothing.
+pub fn play_alert_sound(tone: Tone) {
+    play_file(sound_file(tone));
 }
 
 /// Play `name` (`pop`, `knock`, `system`) now: Settings previews a pick with it.
-pub fn play_sound(_name: &str) {
+pub fn play_sound(name: &str) {
+    play_file(alert_sound_file(name));
+}
+
+/// None plays the macOS sound.
+fn play_file(_file: Option<&str>) {
     #[cfg(target_os = "macos")]
     {
-        let path = alert_sound_file(_name)
+        let path = _file
             .and_then(sound_path)
             .unwrap_or_else(|| std::path::PathBuf::from("/System/Library/Sounds/Glass.aiff"));
         let _ = std::process::Command::new("/usr/bin/afplay")
@@ -140,6 +167,9 @@ pub fn banner_payload(b: &Banner, alert_id: Option<&str>) -> serde_json::Value {
         "sound": b.sound,
         "ticket": b.ticket,
     });
+    if !b.tone.is_agent() {
+        payload["tone"] = serde_json::json!(b.tone);
+    }
     if let Some(about) = &b.needs_owner {
         payload["needsOwner"] = serde_json::json!(about);
     }
@@ -235,6 +265,7 @@ mod tests {
             title: "T-4 needs you".into(),
             body: "Fix".into(),
             sound: false,
+            tone: Tone::Agent,
             ticket,
             needs_owner: None,
         }
@@ -266,6 +297,31 @@ mod tests {
             let p = banner_payload(&b, Some("7-1"));
             assert_eq!(p["needsOwner"], json);
             assert_eq!(p["alertId"], "7-1");
+        }
+    }
+
+    #[test]
+    fn a_command_has_its_own_sound_whatever_is_picked_for_agents() {
+        for picked in ["pop", "system"] {
+            set_alert_sound(picked);
+            assert_eq!(sound_file(Tone::Command), Some("hmux-command.wav"));
+        }
+        #[cfg(target_os = "macos")]
+        assert!(sound_path("hmux-command.wav").is_some());
+    }
+
+    #[test]
+    fn a_payload_without_a_known_tone_is_an_agents() {
+        let command = Banner {
+            tone: Tone::Command,
+            ..banner(None)
+        };
+        let p = banner_payload(&command, None);
+        assert_eq!(p["tone"], "command");
+        assert_eq!(Tone::read(&p["tone"]), Tone::Command);
+        assert!(banner_payload(&banner(None), None).get("tone").is_none());
+        for other in [serde_json::Value::Null, "bell".into(), 3.into()] {
+            assert_eq!(Tone::read(&other), Tone::Agent);
         }
     }
 

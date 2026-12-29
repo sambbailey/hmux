@@ -447,12 +447,12 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             <h2>Notifications</h2>
             <div class="group">
               <div class="row">
-                <div class="text"><div class="label">Show banners</div><div class="note">When an agent needs you or finishes. The Dock badge is unaffected.</div></div>
+                <div class="text"><div class="label">Show banners</div><div class="note">When an agent needs you or finishes, or a command ends. The Dock badge is unaffected.</div></div>
                 <button type="button" role="switch" class="switch" aria-label="Show banners"
                   [attr.aria-checked]="local().banners" (click)="patch({ banners: !local().banners })"><span></span></button>
               </div>
               <div class="row" [class.off]="!local().banners">
-                <div class="text"><div class="label">Play sound</div><div class="note">With each banner or in-app toast (once per burst).</div></div>
+                <div class="text"><div class="label">Play sound</div><div class="note">With each banner or in-app toast (once per burst). Commands have their own sound.</div></div>
                 <button type="button" role="switch" class="switch" aria-label="Play sound"
                   [attr.aria-checked]="local().sound" (click)="patch({ sound: !local().sound })"><span></span></button>
               </div>

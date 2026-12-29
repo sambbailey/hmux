@@ -211,9 +211,9 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
                     Err(e) => eventlog::log(format!("window-theme: {e}")),
                 }
             }
-            LinkEvent::Sound => {
+            LinkEvent::Sound(tone) => {
                 use_picked_sound();
-                notify::play_alert_sound();
+                notify::play_alert_sound(tone);
             }
         },
     );
