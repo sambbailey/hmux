@@ -17,6 +17,7 @@ use super::machine::{
     SUB_MERGING, SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
 use super::plan::{ground_steps, StepInput};
+use super::stops::{EndedBy, StopKind};
 use super::{
     CreatedBy, NewTicket, PlanChange, PlanStep, Run, StepStatus, Ticket, TicketKind, TicketState,
 };
@@ -362,6 +363,10 @@ impl TicketEngine {
                     return Err(format!("{lbl}'s question is for the owner to answer."));
                 }
                 self.answer(project, n, text).map_err(|e| e.to_string())?;
+                self.with_db(|db| {
+                    db.set_stop_ender(project, n, StopKind::Question, EndedBy::Agent)
+                })
+                .map_err(|e| e.to_string())?;
                 Ok(format!("Answered {lbl}."))
             }
             other => Err(format!("unknown tool {other}")),
@@ -829,6 +834,7 @@ impl TicketEngine {
         let limit = self
             .with_db(|db| config::load(db, project))
             .map_err(|e| e.to_string())?
+            .resolved()
             .agents_decide_up_to;
         Ok((level < 10 && level <= limit).then_some(level))
     }
@@ -1730,6 +1736,14 @@ impl TicketTools for TicketEngine {
             None if reviewer => Ok("This ticket is not part of an epic.".into()),
             None => Err("This ticket is not part of an epic.".into()),
         }
+    }
+
+    fn is_merger_agent(&self, agent_id: &str) -> bool {
+        matches!(self.with_db(|db| db.merge_of_agent(agent_id)), Ok(Some(_)))
+    }
+
+    fn merge_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
+        self.merger_call(agent_id, tool, args)
     }
 
     fn is_reviewer_agent(&self, agent_id: &str) -> bool {

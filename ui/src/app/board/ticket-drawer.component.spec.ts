@@ -615,3 +615,10 @@ describe('TicketDrawerComponent', () => {
   });
 
 });
+
+describe('TicketDrawerComponent checks queue', () => {
+  it('says it waits to run checks', async () => {
+    const { el } = await setup(ticket({ subStatus: 'running checks', checksQueued: true }));
+    expect(el.querySelector('hmx-ticket-bar')!.textContent).toContain('Waiting to run checks');
+  });
+});

@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use super::*;
 use crate::acp_runtime::TicketTools;
 use crate::tickets::fake_host::{FakeHost, HostCall};
+use crate::tickets::host::EditSession;
 use crate::tickets::machine::Input;
 use crate::tickets::{config, git};
 use crate::tickets::{CreatedBy, NewTicket, TicketKind, TicketState};
@@ -75,6 +76,8 @@ fn env_with(cfg: Value, project_dir: Option<&dyn Fn(&Path) -> std::path::PathBuf
     let dir = project_dir.map_or(repo_path.clone(), |f| f(&repo_path));
     let host = Arc::new(FakeHost::new(Some(dir), wt.path().to_path_buf()));
     let mut db = Db::open_in_memory().unwrap();
+    // Off unless a test turns it on: conflicts go to the ticket's agent.
+    config::save_override(&mut db, Some(P), &json!({"merger_for": "off"})).unwrap();
     config::save_override(&mut db, Some(P), &cfg).unwrap();
     let eng = TicketEngine::new(db, host.clone());
     Some(Env {
@@ -1344,10 +1347,8 @@ fn a_lasting_lock_waits_alerts_once_and_merges_when_it_goes() {
     e.host.set_now(e.host.now_ms() + 15 * 60 * 1000);
     wait_until("the alert", || !alerts(&e).is_empty());
     e.host.set_now(e.host.now_ms() + 60 * 60 * 1000);
-    let waits = || {
-        let events = e.eng.detail(P, 1).unwrap().events;
-        events.iter().filter(|v| v.kind == "merge_waiting").count()
-    };
+    // A merge that keeps waiting is one stop that counts its tries.
+    let waits = || merge_waits(&e);
     let seen = waits();
     wait_until("another try", || waits() > seen);
     let said = alerts(&e);
@@ -1396,10 +1397,8 @@ fn a_new_lock_is_not_blamed_for_an_earlier_wait() {
     let worktree = git::git_path(&run.worktree_path, "index.lock").unwrap();
     std::fs::write(&worktree, "").unwrap();
     let main = hold_lock(&e, "index.lock");
-    let waits = || {
-        let events = e.eng.detail(P, 1).unwrap().events;
-        events.iter().filter(|v| v.kind == "merge_waiting").count()
-    };
+    // A merge that keeps waiting is one stop that counts its tries.
+    let waits = || merge_waits(&e);
     e.eng.approve(P, 1).unwrap();
     wait_until("the worktree wait", || waits() > 0);
     std::fs::remove_file(&worktree).unwrap();
@@ -1411,6 +1410,15 @@ fn a_new_lock_is_not_blamed_for_an_earlier_wait() {
     std::fs::remove_file(&main).unwrap();
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+/// How many times ticket 1's merge has waited.
+fn merge_waits(e: &Env) -> u32 {
+    stops(e)
+        .iter()
+        .filter(|s| s.ticket_id == 1 && s.kind == StopKind::MergeWaiting)
+        .map(|s| s.tries)
+        .sum()
 }
 
 /// Wait (bounded) until ticket 1 has logged a `merge_waiting` event.
@@ -1534,33 +1542,107 @@ fn approve_while_waiting_leaves_one_worker() {
     );
 }
 
+fn waiting_alerts(e: &Env) -> Vec<String> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::Alert { title, body, .. } if title.contains("waiting to merge") => Some(body),
+            _ => None,
+        })
+        .collect()
+}
+
+fn discard(e: &Env, file: &str) {
+    let ok = std::process::Command::new("git")
+        .args(["checkout", "--", file])
+        .current_dir(&e.repo_path)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+}
+
 #[test]
-fn dirty_checkout_gives_up_after_tries() {
-    let Some(e) = env(json!({})) else { return };
+fn a_clash_with_the_merger_off_waits_and_alerts_once() {
+    let Some(e) = env(json!({"merger_for": "off"})) else {
+        return;
+    };
     e.eng.create(P, nt("x", false)).unwrap();
     e.eng.idle();
     to_review(&e, 1, "a.txt", "ticket\n");
     std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
-    let before = base_sha(&e);
     e.eng.approve(P, 1).unwrap();
+    wait_for_merge_waiting(&e);
+    // Not worth an alert yet: the owner usually commits soon.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(waiting_alerts(&e).is_empty());
+    e.host.set_now(e.host.now_ms() + 15 * 60 * 1000);
+    wait_until("the waiting alert", || !waiting_alerts(&e).is_empty());
+    // Far more tries than the old limit of 30, and still no second alert.
+    // Each try runs git several times: give a loaded machine time.
+    let end = Instant::now() + Duration::from_secs(90);
+    while stop_of(&e, 1).tries <= 31 {
+        assert!(Instant::now() < end, "only {} tries", stop_of(&e, 1).tries);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    let alerts = waiting_alerts(&e);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("a.txt"), "{alerts:?}");
+    discard(&e, "a.txt");
     e.eng.idle();
-    let d = e.eng.detail(P, 1).unwrap();
-    assert_eq!(d.ticket.state, TicketState::Review);
-    assert_eq!(d.ticket.sub_status, None);
-    let err = d
-        .events
-        .iter()
-        .find(|ev| ev.kind == "merge_error")
-        .expect("merge_error event");
-    let msg = err.payload.to_string();
-    assert!(
-        msg.contains("commit or stash your changes to a.txt"),
-        "{msg}"
-    );
-    assert_eq!(base_sha(&e), before);
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn another_ticket_merges_while_one_waits() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.create(P, nt("y", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "ticket\n");
+    to_review(&e, 2, "b.txt", "b\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    e.eng.approve(P, 1).unwrap();
+    wait_for_merge_waiting(&e);
+    e.eng.approve(P, 2).unwrap();
+    for _ in 0..2000 {
+        if state(&e, 2).state == TicketState::Done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    discard(&e, "a.txt");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn merger_settings_are_read_live() {
+    let Some(e) = env(json!({"combine_local_edits": false})) else {
+        return;
+    };
+    std::fs::write(e.repo_path.join("c.txt"), "one\n2\n3\n4\n5\nsix\n").unwrap();
+    run_git(&e.repo_path, &["add", "c.txt"]);
+    run_git(&e.repo_path, &["commit", "-q", "-m", "c"]);
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "c.txt", "ONE\n2\n3\n4\n5\nsix\n");
+    std::fs::write(e.repo_path.join("c.txt"), "one\n2\n3\n4\n5\nSIX\n").unwrap();
+    e.eng.approve(P, 1).unwrap();
+    wait_for_merge_waiting(&e);
+    // Turned on after the run started: the waiting merge combines.
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &json!({"combine_local_edits": true})))
+        .unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
     assert_eq!(
-        std::fs::read_to_string(e.repo_path.join("a.txt")).unwrap(),
-        "dirty\n"
+        std::fs::read_to_string(e.repo_path.join("c.txt")).unwrap(),
+        "ONE\n2\n3\n4\n5\nSIX\n"
     );
 }
 
@@ -1717,13 +1799,20 @@ fn run_exists_before_the_first_prompt() {
 fn base_moving_during_checks_catches_up_again_and_lands() {
     // T-2's pre-merge checks are slow (a marker file in its branch); T-1 merges meanwhile.
     // The sleep is T-1's window to merge, so keep it wide enough for a loaded machine.
-    let Some(e) = env(json!({
-        "check_command": "test ! -f slow || sleep 2",
-        "rerun_checks_before_merge": "always",
-    })) else {
+    // Checks run one at a time, so T-1 must not re-run any before its merge.
+    let Some(e) = env(json!({"check_command": "true", "rerun_checks_before_merge": "never"}))
+    else {
         return;
     };
     e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.idle();
+    let slow = json!({
+        "check_command": "test ! -f slow || sleep 2",
+        "rerun_checks_before_merge": "always",
+    });
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &slow))
+        .unwrap();
     e.eng.create(P, nt("two", false)).unwrap();
     e.eng.idle();
     let a2 = agent_of(&e, 2);
@@ -2160,6 +2249,7 @@ fn reconcile_skips_ticket_started_concurrently() {
         review_raised: 0,
         conflict_attempts: 0,
         submitted_sha: None,
+        recoveries: Default::default(),
     };
     e.eng.with_db(|db| db.insert_run(&run)).unwrap();
     drop(guard);
@@ -4357,4 +4447,925 @@ fn a_fix_ticket_that_did_not_merge_goes_back_on_submit() {
         .unwrap_err();
     assert!(err.contains(&sha), "{err}");
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+// The stop log.
+
+/// A board whose base `c.txt` has six lines, and ticket 1 in Review having
+/// changed the first.
+fn merger_board(cfg: Value) -> Option<Env> {
+    let mut all = json!({"merger_for": "all", "merger_quiet_mins": 0});
+    for (k, v) in cfg.as_object().unwrap() {
+        all[k] = v.clone();
+    }
+    let e = env(all)?;
+    std::fs::write(e.repo_path.join("c.txt"), "one\n2\n3\n4\n5\nsix\n").unwrap();
+    run_git(&e.repo_path, &["add", "c.txt"]);
+    run_git(&e.repo_path, &["commit", "-q", "-m", "c"]);
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "c.txt", "TICKET\n2\n3\n4\n5\nsix\n");
+    Some(e)
+}
+
+fn commit_on_base(e: &Env, text: &str) {
+    std::fs::write(e.repo_path.join("c.txt"), text).unwrap();
+    run_git(&e.repo_path, &["commit", "-q", "-a", "-m", "base side"]);
+}
+
+fn owner_edits(e: &Env) {
+    std::fs::write(e.repo_path.join("c.txt"), "OWNER\n2\n3\n4\n5\nsix\n").unwrap();
+}
+
+fn file(e: &Env) -> String {
+    std::fs::read_to_string(e.repo_path.join("c.txt")).unwrap()
+}
+
+/// Every merger tab created so far: `(agent id, folder)`.
+fn mergers(e: &Env) -> Vec<(String, std::path::PathBuf)> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::CreateMergerTab { agent, cwd, .. } => Some((agent, cwd)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn approve_and_wait_for_merger(e: &Env, nth: usize) -> (String, std::path::PathBuf) {
+    if nth == 1 {
+        e.eng.approve(P, 1).unwrap();
+    }
+    wait_until("a merger tab", || mergers(e).len() >= nth);
+    e.eng.idle();
+    mergers(e)[nth - 1].clone()
+}
+
+fn resolve(e: &Env, agent: &str, level: u32) -> Result<String, String> {
+    let args = json!({"report": "What clashed: c.txt", "level": level});
+    let out = e.eng.merge_call(agent, "merge_resolved", &args);
+    e.eng.idle();
+    out
+}
+
+#[test]
+fn a_base_conflict_starts_the_merger_not_the_agent() {
+    let Some(e) = merger_board(json!({})) else {
+        return;
+    };
+    commit_on_base(&e, "BASE\n2\n3\n4\n5\nsix\n");
+    let prompted = prompts(&e).len();
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    assert_eq!(
+        state(&e, 1).sub_status.as_deref(),
+        Some("resolving conflict")
+    );
+    assert!(std::fs::read_to_string(cwd.join("c.txt"))
+        .unwrap()
+        .contains("<<<<<<<"));
+    // Only the merger was prompted: the ticket's agent gets no rebase prompt.
+    assert_eq!(prompts(&e).len(), prompted + 1);
+    let listed = e
+        .eng
+        .merge_call(&agent, "merge_context", &json!({}))
+        .unwrap();
+    assert!(
+        listed.contains("ticket.md") && listed.contains("other-side.md"),
+        "{listed}"
+    );
+}
+
+#[test]
+fn a_resolved_base_conflict_is_checked_and_reviewed_again() {
+    let Some(e) = merger_board(json!({"check_command": "true"})) else {
+        return;
+    };
+    commit_on_base(&e, "BASE\n2\n3\n4\n5\nsix\n");
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    let checks = |e: &Env| {
+        let d = e.eng.detail(P, 1).unwrap();
+        d.events
+            .iter()
+            .filter(|ev| ev.kind == "checks_passed")
+            .count()
+    };
+    let before = checks(&e);
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    resolve(&e, &agent, 3).unwrap();
+    assert_eq!(checks(&e), before + 1);
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    assert_eq!(file(&e), "BASE\n2\n3\n4\n5\nsix\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_eq!(file(&e), "BOTH\n2\n3\n4\n5\nsix\n");
+}
+
+#[test]
+fn a_local_clash_lands_the_reviewed_commit() {
+    let Some(e) = merger_board(json!({})) else {
+        return;
+    };
+    owner_edits(&e);
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    assert!(std::fs::read_to_string(cwd.join("c.txt"))
+        .unwrap()
+        .contains("<<<<<<<"));
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    resolve(&e, &agent, 3).unwrap();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_eq!(file(&e), "BOTH\n2\n3\n4\n5\nsix\n");
+    // The commit is the reviewed ticket; the owner's edit stays uncommitted.
+    let committed = std::process::Command::new("git")
+        .args(["show", "HEAD:c.txt"])
+        .current_dir(&e.repo_path)
+        .output()
+        .unwrap();
+    assert_eq!(committed.stdout, b"TICKET\n2\n3\n4\n5\nsix\n");
+    assert!(!cwd.exists(), "the merger's worktree is removed");
+}
+
+#[test]
+fn the_merger_may_only_change_the_clashing_files() {
+    let Some(e) = merger_board(json!({})) else {
+        return;
+    };
+    owner_edits(&e);
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    let err = resolve(&e, &agent, 3).unwrap_err();
+    assert!(err.contains("markers") && err.contains("c.txt"), "{err}");
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    std::fs::write(cwd.join("a.txt"), "extra\n").unwrap();
+    let err = resolve(&e, &agent, 3).unwrap_err();
+    assert!(err.contains("a.txt"), "{err}");
+    assert_eq!(file(&e), "OWNER\n2\n3\n4\n5\nsix\n");
+}
+
+#[test]
+fn it_waits_until_files_are_quiet() {
+    let Some(e) = merger_board(json!({"merger_quiet_mins": 2})) else {
+        return;
+    };
+    let real = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    e.host.set_now(real);
+    owner_edits(&e);
+    e.eng.approve(P, 1).unwrap();
+    wait_for_merge_waiting(&e);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(mergers(&e).is_empty());
+    e.host.set_now(real + 3 * 60 * 1000);
+    wait_until("a merger tab", || mergers(&e).len() == 1);
+}
+
+#[test]
+fn edits_during_the_work_start_it_again() {
+    let Some(e) = merger_board(json!({"merger_max_attempts": 1})) else {
+        return;
+    };
+    owner_edits(&e);
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    std::fs::write(e.repo_path.join("c.txt"), "OWNER 2\n2\n3\n4\n5\nsix\n").unwrap();
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    let said = resolve(&e, &agent, 3).unwrap();
+    assert!(said.contains("changed"), "{said}");
+    let (_, cwd) = approve_and_wait_for_merger(&e, 2);
+    assert!(std::fs::read_to_string(cwd.join("c.txt"))
+        .unwrap()
+        .contains("OWNER 2"));
+}
+
+#[test]
+fn two_failed_attempts_alert_once_with_the_report() {
+    let Some(e) = merger_board(json!({})) else {
+        return;
+    };
+    owner_edits(&e);
+    for nth in 1..=2 {
+        let (agent, _) = approve_and_wait_for_merger(&e, nth);
+        let args = json!({"report": "Why: they disagree"});
+        e.eng.merge_call(&agent, "merge_give_up", &args).unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(mergers(&e).len(), 2);
+    let alerts = waiting_alerts(&e);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("they disagree"), "{alerts:?}");
+    discard(&e, "c.txt");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn a_level_above_the_limit_waits_for_the_owner() {
+    for (cfg, level) in [
+        (json!({"merger_decides_up_to": 4}), 8),
+        (json!({"merger_show_first": true}), 2),
+    ] {
+        let Some(e) = merger_board(cfg) else { return };
+        owner_edits(&e);
+        let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+        std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+        resolve(&e, &agent, level).unwrap();
+        assert_eq!(state(&e, 1).state, TicketState::Review);
+        assert_eq!(
+            state(&e, 1).sub_status.as_deref(),
+            Some("waiting for you to apply")
+        );
+        assert_eq!(file(&e), "OWNER\n2\n3\n4\n5\nsix\n");
+        assert_eq!(waiting_alerts(&e).len(), 1);
+    }
+}
+
+#[test]
+fn a_restart_starts_the_merger_again() {
+    let Some(e) = merger_board(json!({"merger_max_attempts": 1})) else {
+        return;
+    };
+    owner_edits(&e);
+    let (agent, _) = approve_and_wait_for_merger(&e, 1);
+    e.host.kill(&agent);
+    e.eng.reconcile_all();
+    wait_until("a second merger", || mergers(&e).len() == 2);
+}
+
+#[test]
+fn a_private_chat_never_reaches_the_merger() {
+    let Some(e) = merger_board(json!({})) else {
+        return;
+    };
+    e.host.set_editors(vec![
+        EditSession {
+            agent_id: "secret-tab".into(),
+            name: "diary".into(),
+            private: true,
+            last_ms: 1,
+        },
+        EditSession {
+            agent_id: "open-tab".into(),
+            name: "helper".into(),
+            private: false,
+            last_ms: 2,
+        },
+    ]);
+    e.host.set_text("secret-tab", "MY PRIVATE WORDS");
+    e.host.set_text("open-tab", "public words");
+    owner_edits(&e);
+    let (agent, _) = approve_and_wait_for_merger(&e, 1);
+    let listed = e
+        .eng
+        .merge_call(&agent, "merge_context", &json!({}))
+        .unwrap();
+    let mut all = String::new();
+    for path in listed.lines().filter_map(|l| l.strip_prefix("- ")) {
+        all.push_str(&std::fs::read_to_string(path).unwrap());
+    }
+    assert!(
+        !all.contains("MY PRIVATE WORDS") && !all.contains("diary"),
+        "{all}"
+    );
+    assert!(all.contains("a private chat edited this"), "{all}");
+    assert!(all.contains("public words"), "{all}");
+    // Both sides can be asked; the private one can't.
+    let asked: Vec<String> = e
+        .host
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            HostCall::AllowAsks { asker, targets } if asker == agent => Some(targets),
+            _ => None,
+        })
+        .unwrap();
+    let ticket_agent = e.eng.detail(P, 1).unwrap().ticket;
+    assert_eq!(asked.len(), 2, "{asked:?} {ticket_agent:?}");
+    assert!(asked.contains(&"open-tab".to_string()));
+    assert!(!asked.contains(&"secret-tab".to_string()));
+}
+
+#[test]
+fn sessions_are_told_what_the_merger_changed() {
+    let Some(e) = merger_board(json!({})) else {
+        return;
+    };
+    e.host.set_editors(vec![EditSession {
+        agent_id: "open-tab".into(),
+        name: "helper".into(),
+        private: false,
+        last_ms: 2,
+    }]);
+    owner_edits(&e);
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    resolve(&e, &agent, 3).unwrap();
+    let told = e.host.calls().into_iter().any(|c| {
+        matches!(c, HostCall::Note { agent, text } if agent == "open-tab" && text.contains("c.txt"))
+    });
+    assert!(told);
+}
+
+/// A local clash the merger settled, held for the owner to apply.
+fn held(cfg: Value) -> Option<(Env, std::path::PathBuf)> {
+    let mut all = json!({"merger_show_first": true});
+    for (k, v) in cfg.as_object().unwrap() {
+        all[k] = v.clone();
+    }
+    let e = merger_board(all)?;
+    owner_edits(&e);
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    resolve(&e, &agent, 3).unwrap();
+    Some((e, cwd))
+}
+
+fn view(e: &Env) -> crate::tickets::merger::MergeView {
+    e.eng.merge_view(P, 1).unwrap().expect("a merger result")
+}
+
+#[test]
+fn accept_lands_what_was_shown() {
+    let Some((e, _)) = held(json!({})) else {
+        return;
+    };
+    let v = view(&e);
+    assert!(v.waiting && !v.can_undo);
+    assert_eq!(v.files.len(), 1);
+    assert!(
+        v.files[0].diff.contains("-OWNER") && v.files[0].diff.contains("+BOTH"),
+        "{}",
+        v.files[0].diff
+    );
+    assert_eq!(v.report, "What clashed: c.txt");
+    e.eng.merge_accept(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_eq!(file(&e), "BOTH\n2\n3\n4\n5\nsix\n");
+    let v = view(&e);
+    assert!(!v.waiting && v.can_undo);
+}
+
+#[test]
+fn accept_after_the_files_changed_works_again() {
+    let Some((e, _)) = held(json!({})) else {
+        return;
+    };
+    std::fs::write(e.repo_path.join("c.txt"), "OWNER 2\n2\n3\n4\n5\nsix\n").unwrap();
+    e.eng.merge_accept(P, 1).unwrap();
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 2);
+    assert!(std::fs::read_to_string(cwd.join("c.txt"))
+        .unwrap()
+        .contains("OWNER 2"));
+    std::fs::write(cwd.join("c.txt"), "BOTH 2\n2\n3\n4\n5\nsix\n").unwrap();
+    resolve(&e, &agent, 3).unwrap();
+    assert!(view(&e).files[0].diff.contains("+BOTH 2"));
+    assert_eq!(file(&e), "OWNER 2\n2\n3\n4\n5\nsix\n");
+}
+
+#[test]
+fn send_back_gives_the_merger_the_notes() {
+    let Some((e, _)) = held(json!({})) else {
+        return;
+    };
+    e.eng.merge_send_back(P, 1, "keep my first line").unwrap();
+    let (agent, _) = approve_and_wait_for_merger(&e, 2);
+    let listed = e
+        .eng
+        .merge_call(&agent, "merge_context", &json!({}))
+        .unwrap();
+    let notes = listed
+        .lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .find(|p| p.ends_with("owner-notes.md"))
+        .expect("owner notes");
+    assert!(std::fs::read_to_string(notes)
+        .unwrap()
+        .contains("keep my first line"));
+    // It was one of the two attempts: giving up now is the last.
+    e.eng
+        .merge_call(&agent, "merge_give_up", &json!({"report": "no"}))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(mergers(&e).len(), 2);
+}
+
+#[test]
+fn undo_restores_the_exact_bytes() {
+    let Some((e, _)) = held(json!({})) else {
+        return;
+    };
+    e.eng.merge_accept(P, 1).unwrap();
+    e.eng.idle();
+    let head = base_sha(&e);
+    e.eng.merge_undo(P, view(&e).id).unwrap();
+    assert_eq!(file(&e), "OWNER\n2\n3\n4\n5\nsix\n");
+    assert_eq!(base_sha(&e), head);
+    assert!(!view(&e).can_undo);
+    assert!(has_event(&e, 1, "merger_undone"));
+}
+
+#[test]
+fn undo_is_refused_when_the_file_changed_since() {
+    let Some((e, _)) = held(json!({})) else {
+        return;
+    };
+    e.eng.merge_accept(P, 1).unwrap();
+    e.eng.idle();
+    std::fs::write(e.repo_path.join("c.txt"), "later\n").unwrap();
+    let err = e.eng.merge_undo(P, view(&e).id).unwrap_err().to_string();
+    assert!(err.contains("c.txt") && err.contains("0.local"), "{err}");
+    assert_eq!(file(&e), "later\n");
+}
+
+use crate::tickets::stops::{EndedBy, Stop, StopKind};
+
+fn stops(e: &Env) -> Vec<Stop> {
+    e.eng.with_db(|db| db.stops(P)).unwrap()
+}
+
+fn stop_of(e: &Env, id: u32) -> Stop {
+    let mut all: Vec<Stop> = stops(e).into_iter().filter(|s| s.ticket_id == id).collect();
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
+}
+
+fn ask(question: &str, level: Option<u32>) -> Input {
+    Input::Ask {
+        question: question.into(),
+        detail: None,
+        file: None,
+        approval: false,
+        level,
+        options: Vec::new(),
+    }
+}
+
+/// Started tickets 1..=n, all In Progress.
+fn running(cfg: Value, n: u32) -> Option<Env> {
+    let mut cfg = cfg;
+    cfg["max_concurrent"] = json!(10);
+    let e = env(cfg)?;
+    for i in 1..=n {
+        e.eng.create(P, nt(&format!("job {i}"), false)).unwrap();
+    }
+    e.eng.idle();
+    Some(e)
+}
+
+fn force(e: &Env, id: u32, state: TicketState, sub: Option<&str>) {
+    e.eng
+        .with_db(|db| {
+            db.transition(P, id, |t| {
+                t.state = state;
+                t.sub_status = sub.map(String::from);
+                t.blocked_reason = None;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+}
+
+#[test]
+fn asking_opens_a_stop_and_answering_closes_it() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    e.host.set_now(5_000);
+    e.eng.input(P, 1, ask("which way?", Some(8))).unwrap();
+    let s = stop_of(&e, 1);
+    assert_eq!(s.kind, StopKind::Question);
+    assert_eq!(s.level, Some(8));
+    assert_eq!(s.reason, "which way?");
+    assert_eq!(s.title, "job 1");
+    assert_eq!(s.opened_ms, 5_000);
+    assert_eq!(s.agent_id.as_deref(), Some(agent_of(&e, 1).as_str()));
+    assert!(s.run_id.is_some());
+    assert_eq!((s.closed_ms, s.ended_by), (None, None));
+
+    e.host.set_now(9_000);
+    e.eng.answer(P, 1, "left").unwrap();
+    let s = stop_of(&e, 1);
+    assert_eq!(s.closed_ms, Some(9_000));
+    assert_eq!(s.ended_by, Some(EndedBy::Owner));
+    assert_eq!(s.outcome.as_deref(), Some("left"));
+}
+
+#[test]
+fn each_block_kind_opens_its_stop() {
+    let Some(e) = running(
+        json!({"max_nudges": 0, "max_check_retries": 1, "auto_rebase_on_behind": false}),
+        6,
+    ) else {
+        return;
+    };
+    e.eng.input(P, 1, ask("?", None)).unwrap();
+    e.eng.input(P, 2, Input::PermissionStale).unwrap();
+    e.eng.input(P, 3, Input::TurnEnded).unwrap();
+    force(&e, 4, TicketState::InProgress, Some("running checks"));
+    let output_tail = "boom".to_string();
+    e.eng
+        .input(P, 4, Input::ChecksFailed { output_tail })
+        .unwrap();
+    let error = Some("tab died".to_string());
+    e.eng.input(P, 5, Input::TabExited { error }).unwrap();
+    force(&e, 6, TicketState::Review, Some("merging"));
+    let error = "conflict in a.txt".to_string();
+    let conflict = true;
+    e.eng
+        .input(P, 6, Input::MergeFailed { error, conflict })
+        .unwrap();
+    let kinds: Vec<_> = (1..=6).map(|id| stop_of(&e, id).kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            StopKind::Question,
+            StopKind::Permission,
+            StopKind::Stopped,
+            StopKind::Checks,
+            StopKind::TabExited,
+            StopKind::MergeFailed
+        ]
+    );
+    assert_eq!(stop_of(&e, 5).reason, "tab died");
+}
+
+#[test]
+fn a_waiting_merge_is_one_stop() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    force(&e, 1, TicketState::Review, Some("merging"));
+    for _ in 0..3 {
+        let error = "main checkout has edits".to_string();
+        e.eng
+            .input(
+                P,
+                1,
+                Input::MergeWaiting {
+                    error,
+                    alert: false,
+                },
+            )
+            .unwrap();
+        e.eng.input(P, 1, Input::MergeResume).unwrap();
+    }
+    let s = stop_of(&e, 1);
+    assert_eq!(s.kind, StopKind::MergeWaiting);
+    assert_eq!(s.tries, 3);
+    assert_eq!(s.closed_ms, None);
+    let events = e.eng.detail(P, 1).unwrap().events;
+    let waits = events
+        .iter()
+        .filter(|ev| ev.kind == "merge_waiting")
+        .count();
+    assert_eq!(waits, 1);
+}
+
+#[test]
+fn review_gave_up_and_reviewer_failed_open_stops() {
+    let Some(e) = running(json!({"reviewer_max_rounds": 0}), 2) else {
+        return;
+    };
+    force(&e, 1, TicketState::Review, Some("reviewing"));
+    let notes = "still wrong".to_string();
+    e.eng.input(P, 1, Input::ReviewSendBack { notes }).unwrap();
+    force(&e, 2, TicketState::Review, Some("reviewing"));
+    let error = "reviewer died".to_string();
+    e.eng.input(P, 2, Input::ReviewerFailed { error }).unwrap();
+    assert_eq!(stop_of(&e, 1).kind, StopKind::ReviewRounds);
+    assert_eq!(stop_of(&e, 1).reason, "still wrong");
+    assert_eq!(stop_of(&e, 2).kind, StopKind::ReviewerFailed);
+    assert_eq!(stop_of(&e, 2).reason, "reviewer died");
+
+    let notes = "fix it".to_string();
+    e.eng.input(P, 1, Input::SendBack { notes }).unwrap();
+    assert_eq!(stop_of(&e, 1).ended_by, Some(EndedBy::Owner));
+}
+
+#[test]
+fn a_stop_closed_by_a_merge_is_ended_by_hmux() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    force(&e, 1, TicketState::Review, Some("merging"));
+    let error = "edits".to_string();
+    e.eng
+        .input(
+            P,
+            1,
+            Input::MergeWaiting {
+                error,
+                alert: false,
+            },
+        )
+        .unwrap();
+    e.eng.input(P, 1, Input::MergeResume).unwrap();
+    e.eng.input(P, 1, Input::MergeOk).unwrap();
+    let s = stop_of(&e, 1);
+    assert_eq!(s.ended_by, Some(EndedBy::Hmux));
+    assert_eq!(s.outcome.as_deref(), Some("merged"));
+}
+
+#[test]
+fn an_agent_that_carries_on_closes_its_own_stop() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    e.eng.input(P, 1, Input::PermissionStale).unwrap();
+    e.eng.input(P, 1, submit()).unwrap();
+    assert_eq!(stop_of(&e, 1).ended_by, Some(EndedBy::Agent));
+}
+
+#[test]
+fn decided_events_keep_the_chat_mark() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    let agent = agent_of(&e, 1);
+    e.host.set_mark(&agent, "41");
+    e.eng
+        .input(
+            P,
+            1,
+            Input::Decided {
+                event: "decided",
+                payload: json!({"question": "q", "decision": "d"}),
+                step: None,
+            },
+        )
+        .unwrap();
+    e.eng.input(P, 1, ask("?", None)).unwrap();
+    let events = e.eng.detail(P, 1).unwrap().events;
+    for kind in ["decided", "ask"] {
+        let ev = events.iter().find(|ev| ev.kind == kind).unwrap();
+        assert_eq!(ev.payload["agent"], agent.as_str(), "{kind}");
+        assert_eq!(ev.payload["mark"], "41", "{kind}");
+    }
+    assert_eq!(stop_of(&e, 1).chat_mark.as_deref(), Some("41"));
+}
+
+#[test]
+fn deleting_a_ticket_keeps_its_history() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    e.eng
+        .with_db(|db| {
+            db.add_check(&crate::tickets::CheckRecord {
+                run_id: run.id,
+                command: "true".into(),
+                exit_code: Some(0),
+                timed_out: false,
+                output_tail: "ok".into(),
+                started_ms: 1,
+                ended_ms: 2,
+            })
+        })
+        .unwrap();
+    e.eng.input(P, 1, ask("?", None)).unwrap();
+    e.eng.delete(P, 1).unwrap();
+    e.eng.idle();
+    e.eng
+        .with_db(|db| {
+            assert!(db.ticket(P, 1)?.is_none());
+            let events = db.events(P, 1)?;
+            assert_eq!(events.last().unwrap().kind, "deleted");
+            assert!(events.iter().any(|ev| ev.kind == "ask"));
+            assert_eq!(db.checks(run.id)?.len(), 1);
+            let last = db.last_run(P, 1)?.unwrap();
+            assert_eq!(last.outcome.as_deref(), Some("deleted"));
+            assert!(last.ended_ms.is_some());
+            assert!(db.active_run(P, 1)?.is_none());
+            assert!(db.run_by_agent(&run.agent_id)?.is_none());
+            assert!(db.reviewing_runs(P)?.is_empty());
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    let s = stop_of(&e, 1);
+    assert_eq!(s.ended_by, Some(EndedBy::Owner));
+    assert_eq!(s.outcome.as_deref(), Some("deleted"));
+    assert_eq!(s.title, "job 1");
+    assert!(s.deleted);
+    let report = crate::tickets::stops::debug_report(&e.eng, P, 1).unwrap();
+    assert!(
+        report.contains("job 1") && report.contains("deleted"),
+        "{report}"
+    );
+}
+
+#[test]
+fn the_debug_report_has_everything_in_order() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    e.eng
+        .with_db(|db| {
+            db.add_check(&crate::tickets::CheckRecord {
+                run_id: run.id,
+                command: "cargo test".into(),
+                exit_code: Some(101),
+                timed_out: false,
+                output_tail: "test boom ... FAILED".into(),
+                started_ms: 2_000,
+                ended_ms: 3_000,
+            })
+        })
+        .unwrap();
+    e.host.set_now(86_400_000 + 3_600_000);
+    e.eng.input(P, 1, ask("which way?", Some(8))).unwrap();
+    e.eng.answer(P, 1, "left").unwrap();
+    let report = crate::tickets::stops::debug_report(&e.eng, P, 1).unwrap();
+    let at = |needle: &str| {
+        report
+            .find(needle)
+            .unwrap_or_else(|| panic!("no {needle} in:\n{report}"))
+    };
+    assert!(at("T-1 job 1") < at("Runs"));
+    assert!(at("Runs") < at("Events"));
+    assert!(at("Events") < at("Checks"));
+    assert!(at("Checks") < at("Stops"));
+    at(&run.branch);
+    at("1970-01-02 01:00:00");
+    at(r#""question":"which way?""#);
+    at("test boom ... FAILED");
+    at("exit 101");
+    at("ended by owner: left");
+}
+
+// Checks run one at a time.
+
+#[test]
+fn two_checks_never_overlap() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let cmd = format!(
+        "echo start >> {0}; sleep 0.4; echo end >> {0}",
+        log.display()
+    );
+    let Some(a) = running(json!({"check_command": cmd}), 1) else {
+        return;
+    };
+    let Some(b) = running(json!({"check_command": cmd}), 1) else {
+        return;
+    };
+    a.eng.input(P, 1, submit()).unwrap();
+    b.eng.input(P, 1, submit()).unwrap();
+    a.eng.idle();
+    b.eng.idle();
+    let lines = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(lines, "start\nend\nstart\nend\n");
+}
+
+#[test]
+fn a_queued_check_says_so() {
+    let Some(e) = running(json!({"check_command": "true"}), 1) else {
+        return;
+    };
+    let slot = crate::tickets::checks::slot(|| true);
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("queued", || e.eng.checks_queued(P, 1));
+    drop(slot);
+    e.eng.idle();
+    assert!(!e.eng.checks_queued(P, 1));
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+}
+
+#[test]
+fn the_timeout_starts_when_the_check_does() {
+    let Some(e) = running(json!({"check_command": "true", "check_timeout_secs": 1}), 1) else {
+        return;
+    };
+    let slot = crate::tickets::checks::slot(|| true);
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("queued", || e.eng.checks_queued(P, 1));
+    std::thread::sleep(Duration::from_millis(1_300));
+    drop(slot);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+}
+
+#[test]
+fn a_stopped_ticket_leaves_the_check_queue() {
+    let Some(e) = running(json!({"check_command": "true"}), 1) else {
+        return;
+    };
+    let slot = crate::tickets::checks::slot(|| true);
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("queued", || e.eng.checks_queued(P, 1));
+    e.eng.block_all_stopped();
+    wait_until("left the queue", || !e.eng.checks_queued(P, 1));
+    e.eng.idle();
+    drop(slot);
+    assert!(e.eng.detail(P, 1).unwrap().checks.is_empty());
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+}
+
+#[test]
+fn an_unattended_retry_is_a_stop_hmux_settled_then_one_alert() {
+    let cfg = json!({"unattended": true, "check_command": "true", "max_nudges": 0});
+    let Some(e) = running(cfg, 1) else { return };
+    e.eng.input(P, 1, Input::TurnEnded).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    let s = stop_of(&e, 1);
+    assert_eq!(
+        (s.kind, s.tries, s.ended_by),
+        (StopKind::Stopped, 1, Some(EndedBy::Hmux))
+    );
+    let run = e.eng.with_db(|db| db.active_run(P, 1)).unwrap().unwrap();
+    assert_eq!(run.recoveries.stopped, 1);
+    let notified = |e: &Env| {
+        e.host
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c, HostCall::Notify { .. }))
+            .count()
+    };
+    let before = notified(&e);
+    e.eng.input(P, 1, Input::TurnEnded).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    assert_eq!(notified(&e), before + 1);
+}
+
+#[test]
+fn unattended_commits_after_review_land_only_after_a_new_review() {
+    let cfg = json!({"unattended": true, "check_command": "true"});
+    let Some(e) = env(cfg) else { return };
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    let before = base_sha(&e);
+    to_review(&e, 1, "b.txt", "b\n");
+    assert_eq!(state(&e, 1).sub_status.as_deref(), Some("reviewing"));
+    work(&e, 1, "late.txt", "unseen\n");
+    let pass = || Input::ReviewPass {
+        summary: "ok".into(),
+    };
+    e.eng.input(P, 1, pass()).unwrap();
+    e.eng.idle();
+    // Longer than a merge retry takes in tests: nothing lands meanwhile.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(
+        (t.state, t.sub_status.as_deref()),
+        (TicketState::Review, Some("reviewing"))
+    );
+    assert_eq!(base_sha(&e), before, "nothing merged before a new review");
+    assert!(!e.repo_path.join("late.txt").exists());
+    e.eng.input(P, 1, pass()).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(e.repo_path.join("late.txt").exists());
+}
+
+fn merger_stop(e: &Env) -> Stop {
+    stops(e)
+        .into_iter()
+        .find(|s| s.kind == StopKind::MergerResult)
+        .expect("a stop for the held result")
+}
+
+#[test]
+fn a_held_merger_result_is_a_stop_the_owner_ends_by_accepting() {
+    let Some((e, _)) = held(json!({})) else {
+        return;
+    };
+    let s = merger_stop(&e);
+    assert_eq!((s.closed_ms, s.ended_by), (None, None));
+    assert!(!s.reason.is_empty());
+    e.eng.merge_accept(P, 1).unwrap();
+    e.eng.idle();
+    let s = merger_stop(&e);
+    assert!(s.closed_ms.is_some());
+    assert_eq!(s.ended_by, Some(EndedBy::Owner));
+    assert_eq!(s.outcome.as_deref(), Some("applied the merger's result"));
+}
+
+#[test]
+fn a_held_merger_result_sent_back_is_ended_by_the_owner_and_its_worktree_goes() {
+    let Some((e, cwd)) = held(json!({})) else {
+        return;
+    };
+    assert!(cwd.exists());
+    e.eng.merge_send_back(P, 1, "keep my first line").unwrap();
+    let s = merger_stop(&e);
+    assert!(s.closed_ms.is_some());
+    assert_eq!(s.ended_by, Some(EndedBy::Owner));
+    assert_eq!(s.outcome.as_deref(), Some("sent back: keep my first line"));
+    assert!(!cwd.exists(), "the merger's worktree is removed");
+}
+
+#[test]
+fn accepting_a_result_the_files_outran_removes_its_worktree() {
+    let Some((e, cwd)) = held(json!({})) else {
+        return;
+    };
+    std::fs::write(e.repo_path.join("c.txt"), "OWNER 2\n2\n3\n4\n5\nsix\n").unwrap();
+    e.eng.merge_accept(P, 1).unwrap();
+    assert!(!cwd.exists(), "the merger's worktree is removed");
+    assert_eq!(merger_stop(&e).ended_by, Some(EndedBy::Owner));
 }

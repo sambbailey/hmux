@@ -69,6 +69,15 @@ pub enum EpicQuestionsTo {
     Owner,
 }
 
+/// Which clashes between a merge and the checkout go to the merger agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergerFor {
+    All,
+    Committed,
+    Off,
+}
+
 /// Default model a ticket agent works on in advisor mode.
 pub const DEFAULT_ADVISOR_BASE_MODEL: &str = "claude-sonnet-5-5";
 /// Default model escalated to in advisor mode.
@@ -120,6 +129,30 @@ pub struct BoardConfig {
     pub merge_message_template: String,
     pub rerun_checks_before_merge: RerunChecks,
     pub auto_rebase_on_behind: bool,
+    /// Uncommitted edits in the checkout to a file the merge changes are
+    /// combined with it; off, the merge waits for them.
+    pub combine_local_edits: bool,
+    /// Tickets run and merge with nobody stepping in: agents decide up to 9,
+    /// the reviewer is on and merges, and a restart resumes. Read live; what
+    /// is saved keeps its own values (see `resolved`).
+    pub unattended: bool,
+    /// The merger agent settles clashes hmux can't combine. Every `merger_`
+    /// key is read live, not from the run's snapshot.
+    pub merger_for: MergerFor,
+    /// `None` = `advisor_model`.
+    pub merger_model: Option<String>,
+    /// `None` = the model's default effort.
+    pub merger_effort: Option<String>,
+    /// `None` = `agents_decide_up_to`.
+    pub merger_decides_up_to: Option<u32>,
+    /// Wait for the owner to apply the merger's result.
+    pub merger_show_first: bool,
+    /// Minutes the clashing files must be left alone before the merger starts.
+    pub merger_quiet_mins: u32,
+    pub merger_max_attempts: u32,
+    /// Days a merger's local changes stay undoable.
+    pub merger_undo_days: u32,
+    pub merger_prompt: String,
     /// Seconds a base-moved rebase message may wait for the agent to go idle
     /// before it is steered into the running turn.
     pub rebase_steer_after_secs: u64,
@@ -204,6 +237,17 @@ impl Default for BoardConfig {
             merge_message_template: "{{label}}: {{title}}".to_string(),
             rerun_checks_before_merge: RerunChecks::WhenBaseMoved,
             auto_rebase_on_behind: true,
+            combine_local_edits: true,
+            unattended: false,
+            merger_for: MergerFor::All,
+            merger_model: None,
+            merger_effort: None,
+            merger_decides_up_to: None,
+            merger_show_first: false,
+            merger_quiet_mins: 2,
+            merger_max_attempts: 2,
+            merger_undo_days: 7,
+            merger_prompt: prompt::DEFAULT_MERGER.to_string(),
             rebase_steer_after_secs: 300,
             delete_branch_on_merge: true,
             archive_tab_on_done: true,
@@ -251,6 +295,39 @@ impl BoardConfig {
             None if self.advisor_enabled => Some(self.advisor_base_model.clone()),
             None => None,
         }
+    }
+
+    /// The settings in force: with `unattended` on, it lays over what is saved.
+    pub fn resolved(mut self) -> BoardConfig {
+        if self.unattended {
+            self.agents_decide_up_to = 9;
+            self.reviewer_enabled = true;
+            self.reviewer_auto_merge = true;
+            self.on_restart = OnRestart::AutoResume;
+        }
+        self
+    }
+
+    /// The highest level the merger settles itself.
+    pub fn merger_limit(&self) -> u32 {
+        self.merger_decides_up_to
+            .unwrap_or(self.agents_decide_up_to)
+    }
+
+    /// Every merger key (and `unattended`) is read live: a change reaches tickets already running.
+    pub(super) fn take_live_merger(&mut self, live: &BoardConfig) {
+        let l = live.clone();
+        self.unattended = l.unattended;
+        self.combine_local_edits = l.combine_local_edits;
+        self.merger_for = l.merger_for;
+        self.merger_model = l.merger_model;
+        self.merger_effort = l.merger_effort;
+        self.merger_decides_up_to = l.merger_decides_up_to;
+        self.merger_show_first = l.merger_show_first;
+        self.merger_quiet_mins = l.merger_quiet_mins;
+        self.merger_max_attempts = l.merger_max_attempts;
+        self.merger_undo_days = l.merger_undo_days;
+        self.merger_prompt = l.merger_prompt;
     }
 
     /// The model to escalate to now, if advisor mode is on and the agent is
@@ -336,6 +413,12 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
             "must be 0 to 9; level 10 always asks you",
         );
     }
+    if c.unattended && c.check_command.trim().is_empty() {
+        bad(
+            "unattended",
+            "Set a check command first. Nothing would test a merge.",
+        );
+    }
     if c.ask_timeout_secs < 1 {
         bad("ask_timeout_secs", "must be at least 1");
     }
@@ -347,6 +430,16 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
     }
     if c.reviewer_max_concurrent < 1 {
         bad("reviewer_max_concurrent", "must be at least 1");
+    }
+    for (k, v, lo, hi) in [
+        ("merger_decides_up_to", c.merger_decides_up_to, 1, 9),
+        ("merger_quiet_mins", Some(c.merger_quiet_mins), 0, 60),
+        ("merger_max_attempts", Some(c.merger_max_attempts), 1, 5),
+        ("merger_undo_days", Some(c.merger_undo_days), 1, 30),
+    ] {
+        if v.is_some_and(|v| v < lo || v > hi) {
+            bad(k, &format!("must be {lo} to {hi}"));
+        }
     }
     for (k, m) in [
         ("advisor_model", &c.advisor_model),
@@ -506,6 +599,100 @@ mod tests {
         let own = format!("{old}mine");
         let c = effective(Some(&json!({ "epic_prompt": own })), None).unwrap();
         assert_eq!(c.epic_prompt, own);
+    }
+
+    #[test]
+    fn unattended_lays_over_the_settings() {
+        let saved = BoardConfig {
+            unattended: true,
+            check_command: "make test".into(),
+            ..BoardConfig::default()
+        };
+        let r = saved.clone().resolved();
+        assert_eq!(r.agents_decide_up_to, 9);
+        assert!(r.reviewer_enabled && r.reviewer_auto_merge);
+        assert_eq!(r.on_restart, OnRestart::AutoResume);
+        // What is saved keeps its own values.
+        assert_eq!(saved.agents_decide_up_to, 6);
+        assert!(!saved.reviewer_enabled);
+        // Off changes nothing.
+        let off = BoardConfig::default();
+        assert_eq!(off.clone().resolved(), off);
+    }
+
+    #[test]
+    fn a_hand_set_merger_level_wins() {
+        let on = |m: Option<u32>| {
+            BoardConfig {
+                unattended: true,
+                check_command: "t".into(),
+                merger_decides_up_to: m,
+                ..BoardConfig::default()
+            }
+            .resolved()
+        };
+        assert_eq!(on(None).merger_limit(), 9);
+        assert_eq!(on(Some(4)).merger_limit(), 4);
+    }
+
+    #[test]
+    fn it_needs_a_check_command() {
+        let c = effective(Some(&json!({"unattended": true})), None).unwrap();
+        let errs = validate(&c).unwrap_err();
+        assert_eq!(errs[0].0, "unattended");
+        assert_eq!(
+            errs[0].1,
+            "Set a check command first. Nothing would test a merge."
+        );
+        let mut db = Db::open_in_memory().unwrap();
+        save_override(
+            &mut db,
+            None,
+            &json!({"check_command": "t", "unattended": true}),
+        )
+        .unwrap();
+        let err = save_override(&mut db, None, &json!({"check_command": ""})).unwrap_err();
+        assert!(err.to_string().contains("unattended"), "{err}");
+    }
+
+    #[test]
+    fn merger_settings_validate() {
+        let ok = |k: &str, v: Value| {
+            let c = effective(Some(&json!({ k: v })), None).unwrap();
+            validate(&c).map_err(|e| e.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
+        };
+        for (key, lo, hi) in [
+            ("merger_decides_up_to", 1u32, 9u32),
+            ("merger_quiet_mins", 0, 60),
+            ("merger_max_attempts", 1, 5),
+            ("merger_undo_days", 1, 30),
+        ] {
+            assert_eq!(ok(key, json!(lo)), Ok(()), "{key}");
+            assert_eq!(ok(key, json!(hi)), Ok(()), "{key}");
+            assert_eq!(ok(key, json!(hi + 1)), Err(vec![key.to_string()]));
+            if lo > 0 {
+                assert_eq!(ok(key, json!(lo - 1)), Err(vec![key.to_string()]));
+            }
+        }
+        for v in ["all", "committed", "off"] {
+            assert_eq!(ok("merger_for", json!(v)), Ok(()), "{v}");
+        }
+        assert!(effective(Some(&json!({"merger_for": "some"})), None).is_err());
+    }
+
+    #[test]
+    fn an_old_saved_config_loads_with_the_defaults() {
+        let c = effective(Some(&json!({"max_concurrent": 3})), None).unwrap();
+        assert!(c.combine_local_edits);
+        assert_eq!(c.merger_for, MergerFor::All);
+        assert_eq!(c.merger_model, None);
+        assert_eq!(c.merger_effort, None);
+        assert_eq!(c.merger_decides_up_to, None);
+        assert!(!c.merger_show_first);
+        assert_eq!(c.merger_quiet_mins, 2);
+        assert_eq!(c.merger_max_attempts, 2);
+        assert_eq!(c.merger_undo_days, 7);
+        assert_eq!(c.merger_prompt, prompt::DEFAULT_MERGER);
     }
 
     #[test]

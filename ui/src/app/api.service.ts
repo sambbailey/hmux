@@ -988,6 +988,8 @@ export interface TicketDto {
   /** [files, additions, deletions]. */
   diffStat: [number, number, number] | null;
   checksFailing: boolean;
+  /** Its checks wait for another ticket's to finish. */
+  checksQueued?: boolean;
   retries: number;
   /** Review only: why the last approve's merge failed. */
   lastError?: string | null;
@@ -1078,6 +1080,49 @@ export interface OpenAskDto {
   approval: boolean;
   /** Absent from a server that predates options. */
   options?: AskOptionDto[];
+}
+export type StopKind =
+  | 'question'
+  | 'permission'
+  | 'stopped'
+  | 'tab_exited'
+  | 'checks'
+  | 'review_rounds'
+  | 'reviewer_failed'
+  | 'merge_waiting'
+  | 'merge_failed'
+  | 'merger_result';
+/** A merger agent's result on a ticket's conflict. */
+export interface MergeViewDto {
+  id: number;
+  with: 'base' | 'local_edits';
+  status: 'waiting_owner' | 'applied' | 'undone';
+  level: number | null;
+  report: string;
+  files: { path: string; diff: string }[];
+  waiting: boolean;
+  canUndo: boolean;
+  endedMs: number | null;
+}
+/** One time a ticket stopped. `closedMs` is null while it is still stopped. */
+export interface StopDto {
+  id: number;
+  projectId: string;
+  ticketId: number;
+  title: string;
+  /** The ticket was deleted; its history stays. */
+  deleted: boolean;
+  runId: number | null;
+  kind: StopKind;
+  level: number | null;
+  reason: string;
+  tries: number;
+  agentId: string | null;
+  chatMark: string | null;
+  openedMs: number;
+  closedMs: number | null;
+  endedBy: 'owner' | 'agent' | 'hmux' | null;
+  outcome: string | null;
 }
 export interface TicketDetailDto {
   ticket: TicketDto;
@@ -2087,6 +2132,26 @@ export class HmuxApi {
   /** When a schedule would first run (ms). */
   triggerPreview(workspaceId: string, schedule: ScheduleDto): Promise<number> {
     return this.t.call<number>('trigger_preview', { workspaceId, schedule });
+  }
+  /** The workspace's stops, open first. */
+  ticketStops(workspaceId: string): Promise<StopDto[]> {
+    return this.t.call<StopDto[]>('ticket_stops', { workspaceId });
+  }
+  /** One ticket's whole history as text. */
+  ticketDebugReport(workspaceId: string, id: number): Promise<string> {
+    return this.t.call<string>('ticket_debug_report', { workspaceId, id });
+  }
+  ticketMergeGet(workspaceId: string, id: number): Promise<MergeViewDto | null> {
+    return this.t.call<MergeViewDto | null>('ticket_merge_get', { workspaceId, id });
+  }
+  ticketMergeAccept(workspaceId: string, id: number): Promise<void> {
+    return this.t.call<void>('ticket_merge_accept', { workspaceId, id });
+  }
+  ticketMergeSendBack(workspaceId: string, id: number, notes: string): Promise<void> {
+    return this.t.call<void>('ticket_merge_send_back', { workspaceId, id, notes });
+  }
+  ticketMergeUndo(workspaceId: string, mergeId: number): Promise<void> {
+    return this.t.call<void>('ticket_merge_undo', { workspaceId, mergeId });
   }
   ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
     return this.t.call<TicketDetailDto>('ticket_detail', { workspaceId, id });

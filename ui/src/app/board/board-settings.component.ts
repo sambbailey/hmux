@@ -20,6 +20,8 @@ interface Field {
   options?: SelectOption[];
   /** A Claude model select (read when shown: the list loads at runtime); `named` leaves out Default. */
   models?: 'any' | 'named';
+  /** A select of numbers, saved as one. */
+  numeric?: boolean;
   /** Greyed out while this boolean key is on. */
   disabledBy?: string;
 }
@@ -57,6 +59,7 @@ const GROUPS: Group[] = [
   {
     title: 'Running',
     fields: [
+      { key: 'unattended', label: 'Unattended', note: 'Agents decide up to level 9, the reviewer checks and merges, and a restart carries on. Level 10 still comes to you.', kind: 'bool' },
       { key: 'auto_start', label: 'Start tickets automatically', note: 'Move waiting tickets into progress as slots free up.', kind: 'bool' },
       { key: 'max_concurrent', label: 'Run at once', note: 'Tickets running in parallel.', kind: 'int' },
       { key: 'on_restart', label: 'After an app restart', note: 'What running tickets do when hmux starts again.', kind: 'select', options: opt([['block', 'Block for me'], ['auto_resume', 'Resume automatically']]) },
@@ -107,6 +110,21 @@ const GROUPS: Group[] = [
     ],
   },
   {
+    title: 'Merger',
+    fields: [
+      { key: 'combine_local_edits', label: 'Combine with your edits', note: 'Merge around uncommitted edits in the same file when they don’t overlap; yours stay uncommitted. Off: the merge waits.', kind: 'bool' },
+      { key: 'merger_for', label: 'Merger agent', note: 'A Claude that settles what can’t be combined. Off: the merge waits for you.', kind: 'select', options: opt([['all', 'All conflicts'], ['committed', 'Committed changes only'], ['off', 'Off']]) },
+      { key: 'merger_model', label: 'Merger: model', note: 'Not set uses the Advisor’s escalation model.', kind: 'select', models: 'any' },
+      { key: 'merger_effort', label: 'Merger: effort', kind: 'select', options: EFFORT_OPTIONS },
+      { key: 'merger_decides_up_to', label: 'Merger decides up to', note: 'Results rated higher wait for you.', kind: 'select', numeric: true, options: opt([['', 'Same as agents'], ...Array.from({ length: 9 }, (_, i): [string, string] => [`${i + 1}`, `${i + 1}`])]) },
+      { key: 'merger_show_first', label: 'Show me before changing my files', kind: 'bool' },
+      { key: 'merger_quiet_mins', label: 'Merger: quiet time', note: 'Minutes the files must be left alone before it starts.', kind: 'int' },
+      { key: 'merger_max_attempts', label: 'Merger: attempts', note: '1 to 5.', kind: 'int' },
+      { key: 'merger_undo_days', label: 'Keep undo for', note: 'Days, 1 to 30.', kind: 'int' },
+      { key: 'merger_prompt', label: 'Merger prompt', kind: 'textarea' },
+    ],
+  },
+  {
     title: 'Checks',
     fields: [
       { key: 'check_command', label: 'Check command', note: 'Runs in the ticket’s worktree. Empty skips checks.', kind: 'text' },
@@ -125,7 +143,7 @@ const GROUPS: Group[] = [
       { key: 'merge_style', label: 'Merge style', kind: 'select', options: opt([['no_ff', 'Merge commit'], ['squash', 'Squash'], ['ff_only', 'Fast-forward only']]) },
       { key: 'merge_message_template', label: 'Merge message', kind: 'text' },
       { key: 'rerun_checks_before_merge', label: 'Re-run checks before merge', kind: 'select', options: opt([['always', 'Always'], ['when_base_moved', 'When base moved'], ['never', 'Never']]) },
-      { key: 'auto_rebase_on_behind', label: 'Rebase when behind base', kind: 'bool' },
+      { key: 'auto_rebase_on_behind', label: 'Rebase when behind base', note: 'No effect while the merger handles committed work.', kind: 'bool' },
       { key: 'delete_branch_on_merge', label: 'Delete branch on merge', kind: 'bool' },
       { key: 'archive_tab_on_done', label: 'Archive the tab when done', kind: 'bool' },
     ],
@@ -194,6 +212,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                   <div class="label">{{ f.label }}</div>
                   @if (f.kind === 'level') { <div class="note">{{ levelNote(f.key) }}</div> }
                   @if (f.note) { <div class="note">{{ f.note }}</div> }
+                  @if (f.key === 'unattended' && stillWaits(); as w) { <div class="note">{{ w }}</div> }
                 </div>
                 @switch (f.kind) {
                   @case ('bool') {
@@ -203,7 +222,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                   @case ('select') {
                     <hmx-select [ariaLabel]="f.label" [options]="optionsFor(f)" [value]="selectValue(f.key)"
                       [disabled]="!!f.disabledBy && c[f.disabledBy] === true"
-                      (changed)="commit(f.key, $event === '' ? null : $event)" />
+                      (changed)="pick(f.key, $event)" />
                   }
                   @case ('int') {
                     <input class="num" type="number" min="0" step="1" [attr.aria-label]="f.label"
@@ -381,13 +400,26 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
     this.destroyed = true;
   }
 
+  /** With Unattended on, why a conflict can still wait for the owner. */
+  protected readonly stillWaits = computed(() => {
+    const c = this.cfg();
+    if (!c?.['unattended']) return '';
+    if (c['merger_for'] === 'off') return 'Conflicts can still wait for you: the merger is off.';
+    if (c['merger_show_first']) return 'Conflicts can still wait for you: you see merger results first.';
+    return '';
+  });
+
   protected isOverridden(key: string): boolean {
     return this.data()?.overridden.includes(key) ?? false;
   }
 
   protected selectValue(key: string): string {
     const v = this.cfg()?.[key];
-    return typeof v === 'string' ? v : '';
+    return typeof v === 'string' || typeof v === 'number' ? String(v) : '';
+  }
+
+  protected pick(key: string, value: string): void {
+    void this.commit(key, value === '' ? null : this.fields.get(key)?.numeric ? Number(value) : value);
   }
 
   protected draftOf(key: string): string {

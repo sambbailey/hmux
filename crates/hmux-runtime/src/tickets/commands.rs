@@ -3,6 +3,7 @@
 //! wrappers are thin. Nothing here waits on agent work: approve and start only
 //! kick work off, and results arrive through `board-changed`.
 
+use super::merger::MergeView;
 use std::path::{Path, PathBuf};
 
 use super::config::{self, PermissionMode, SaveError};
@@ -12,6 +13,7 @@ use super::engine::{parent_ready, snapshot, StartOutcome, TicketEngine};
 use super::git::{self, FileChange};
 use super::machine::{block_kind, Input, BLOCK_ASK};
 use super::screenshots;
+use super::stops::Stop;
 use super::trigger::{next_due, Schedule, Trigger, TriggerInput};
 use super::{
     is_waiting, plan_stage, CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run,
@@ -77,6 +79,8 @@ pub struct TicketDto {
     /// Review only: 1-based place in the reviewer queue while the ticket waits
     /// for a free reviewer slot. `None` when not queued (reviewing or not in review).
     pub review_queue_position: Option<u32>,
+    /// Its checks wait for another ticket's to finish.
+    pub checks_queued: bool,
     /// Backlog only: held by the plan's usage limit until then (Unix seconds).
     pub limited_until: Option<u64>,
     /// `task` or `epic`.
@@ -281,6 +285,7 @@ fn ticket_dto(
         review_max_rounds: run.and_then(snapshot).map_or(0, |c| c.reviewer_max_rounds),
         review_verdict: None,
         review_queue_position: None,
+        checks_queued: false,
         limited_until: None,
         kind: t.kind.as_str().to_string(),
         parent_id: t.parent_id,
@@ -593,6 +598,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 dto.active_ms = *active;
                 dto.waiting = *waiting;
                 dto.review_queue_position = *queue;
+                dto.checks_queued = eng.checks_queued(project, t.id);
                 let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
                 let would_start = cfg.auto_start
                     && t.state == TicketState::Backlog
@@ -886,6 +892,37 @@ pub fn ticket_move(eng: &TicketEngine, project: &str, id: u32, to: &str) -> Resu
         TicketState::Backlog => eng.input(project, id, Input::ResetToBacklog).map(|_| ()),
         to => eng.input(project, id, Input::ManualMove { to }).map(|_| ()),
     }
+}
+
+/// The workspace's stops, open first.
+pub fn ticket_stops(eng: &TicketEngine, project: &str) -> Result<Vec<Stop>> {
+    eng.with_db(|db| db.stops(project))
+}
+
+/// One ticket's whole history as text.
+pub fn ticket_debug_report(eng: &TicketEngine, project: &str, id: u32) -> Result<String> {
+    super::stops::debug_report(eng, project, id)
+}
+
+pub fn ticket_merge_get(eng: &TicketEngine, project: &str, id: u32) -> Result<Option<MergeView>> {
+    eng.merge_view(project, id)
+}
+
+pub fn ticket_merge_accept(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    eng.merge_accept(project, id)
+}
+
+pub fn ticket_merge_send_back(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    notes: &str,
+) -> Result<()> {
+    eng.merge_send_back(project, id, notes)
+}
+
+pub fn ticket_merge_undo(eng: &TicketEngine, project: &str, merge_id: i64) -> Result<()> {
+    eng.merge_undo(project, merge_id)
 }
 
 pub fn ticket_answer(eng: &TicketEngine, project: &str, id: u32, text: &str) -> Result<()> {
@@ -1359,6 +1396,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         last_check_failed(&d.checks),
         stat,
     );
+    ticket.checks_queued = eng.checks_queued(project, id);
     if d.ticket.state == TicketState::Review {
         ticket.last_error = last_merge_error(&d.events);
         ticket.review_verdict = last_review_verdict(&d.events);
@@ -1640,7 +1678,7 @@ pub fn trigger_list(eng: &TicketEngine, project: &str) -> Result<TriggersDto> {
         tz.iana_name().map(String::from)
     };
     eng.with_db(|db| {
-        let cfg = config::load(db, project)?;
+        let cfg = config::load(db, project)?.resolved();
         let triggers = db
             .triggers(project)?
             .into_iter()

@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { NeedsClaudeComponent } from '../needs-claude.component';
-import { HmuxApi, TicketDto, TicketState, TriggerDto } from '../api.service';
+import { HmuxApi, TicketDto, StopDto, TicketState, TriggerDto } from '../api.service';
 import { WorkspaceStore } from '../workspace-store';
 import { isPlanning, plannerOf } from './planning';
 import { BoardService } from './board.service';
@@ -28,9 +28,12 @@ function errText(e: unknown): string {
  * only changes when the backend does, so a refused drop leaves the card in
  * place and says why through `notify`.
  */
+import { ChatJump } from '../chat-jump.service';
+import { ChatPlace, StopsViewComponent } from './stops-view.component';
+
 @Component({
   selector: 'hmx-board',
-  imports: [NeedsClaudeComponent, TicketCardComponent, SchedulesMenuComponent, ScheduleDialogComponent],
+  imports: [StopsViewComponent, NeedsClaudeComponent, TicketCardComponent, SchedulesMenuComponent, ScheduleDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', '[class.modal]': 'form()' },
   template: `
@@ -42,6 +45,12 @@ function errText(e: unknown): string {
         }
       }
       <span class="spacer"></span>
+      @if (board()?.isGit) {
+        <div class="hmx-seg view-seg" role="group" aria-label="View">
+          <button type="button" [attr.aria-pressed]="view() === 'board'" (click)="view.set('board')">Board</button>
+          <button type="button" [attr.aria-pressed]="view() === 'stops'" (click)="view.set('stops')">Stops@if (openStops()) { · {{ openStops() }}}</button>
+        </div>
+      }
       @if (hasEpics()) {
         <label class="show-sub"><input type="checkbox" [checked]="svc.showSubtasks()" (change)="svc.setShowSubtasks($any($event.target).checked)" />Show sub-tasks</label>
       }
@@ -69,6 +78,9 @@ function errText(e: unknown): string {
             }
           </div>
         } @else {
+          @if (view() === 'stops') {
+            <hmx-stops-view [workspaceId]="workspaceId()" [stops]="stops()" [agentIds]="agentIds()" [now]="now()" (openChat)="openChat($event)" (notify)="notify.emit($event)" />
+          } @else {
           <div class="work">
             <div class="cols">
               @for (name of b.columns; track $index; let i = $index) {
@@ -115,6 +127,7 @@ function errText(e: unknown): string {
               }
             </div>
           </div>
+          }
         }
       } @else if (svc.loading()) {
         <div class="loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Setting up board…</div>
@@ -133,6 +146,7 @@ function errText(e: unknown): string {
     .head { position: relative; flex: none; display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 8px 40px 0; box-sizing: border-box; flex-wrap: wrap; }
     /* The project name is already in the title bar's picker: keep it for screen readers only. */
     .name { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+    .view-seg > button { min-width: 64px; }
     .count { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .live { width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
     .spacer { flex: 1; }
@@ -210,6 +224,14 @@ export class BoardComponent implements OnInit {
     return new Set((this.svc.board()?.tickets ?? []).filter((t) => isPlanning(t, plannerOf(agents, t.id))).map((t) => t.id));
   });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly chatJump = inject(ChatJump);
+  /** Which of the header's two views is showing. */
+  protected readonly view = signal<'board' | 'stops'>('board');
+  protected readonly stops = signal<StopDto[]>([]);
+  protected readonly openStops = computed(() => this.stops().filter((s) => s.closedMs === null).length);
+  protected readonly agentIds = computed(
+    () => new Set((this.store.workspaces().find((w) => w.id === this.workspaceId())?.agents ?? []).map((a) => a.id)),
+  );
 
   /** Merge errors already toasted, by ticket id, so a refetch does not repeat one. */
   private readonly toasted = new Map<number, string>();
@@ -218,6 +240,10 @@ export class BoardComponent implements OnInit {
     // No data hides the button: don't let the list come back by itself later.
     effect(() => {
       if (!this.schedules.data()) this.schedulesOpen.set(false);
+    });
+    // The stops change when the board does.
+    effect(() => {
+      if (this.board()) untracked(() => void this.loadStops());
     });
     // Keyboard focus moves in from the (inert) panes underneath.
     afterNextRender(() => this.host.nativeElement.focus());
@@ -318,6 +344,21 @@ export class BoardComponent implements OnInit {
       this.svc.close();
       this.schedules.close();
     });
+  }
+
+  private async loadStops(): Promise<void> {
+    const ws = this.workspaceId();
+    try {
+      const stops = await this.api.ticketStops(ws);
+      if (ws === this.workspaceId()) this.stops.set(stops);
+    } catch {
+      /* the list keeps what it had */
+    }
+  }
+
+  protected openChat(at: ChatPlace): void {
+    if (at.mark !== null) this.chatJump.target.set({ agentId: at.agentId, mark: at.mark });
+    this.openTab.emit(at.agentId);
   }
 
   protected toggleSchedules(): void {

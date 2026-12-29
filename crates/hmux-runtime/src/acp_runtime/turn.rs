@@ -69,6 +69,33 @@ impl AcpRuntime {
         self.answer_option(agent_id, tab, option_id)
     }
 
+    /// Refuse the open permission request (its first reject option) and tell
+    /// Claude `why` with its next message. False when none is open.
+    pub fn deny_open_permission(&self, agent_id: &str, why: &str) -> bool {
+        let refused = {
+            let mut tabs = self.tabs();
+            let Some(tab) = tabs.get_mut(agent_id) else {
+                return false;
+            };
+            let Some(AcpTabState::Permission { options, .. }) = &tab.state else {
+                return false;
+            };
+            let Some(reject) = options.iter().find(|o| o.kind.starts_with("reject")) else {
+                return false;
+            };
+            let id = reject.id.clone();
+            self.answer_option(agent_id, tab, &id).is_ok()
+        };
+        if refused {
+            let text = why.to_string();
+            self.queue_note(
+                agent_id,
+                hmux_core::notes_model::NoteKind::FromHmux { text },
+            );
+        }
+        refused
+    }
+
     /// Answer the open question card (the oldest open card, like a permission).
     pub fn answer_question(
         &self,

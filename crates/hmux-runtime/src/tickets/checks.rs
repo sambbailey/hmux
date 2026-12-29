@@ -6,7 +6,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,22 @@ pub struct CheckOutcome {
     pub duration_ms: u64,
 }
 
+/// Held while a check runs: one at a time across the machine.
+static SLOT: Mutex<()> = Mutex::new(());
+
+/// Wait for the check slot. `None` as soon as the check is no longer `wanted`.
+pub fn slot(wanted: impl Fn() -> bool) -> Option<MutexGuard<'static, ()>> {
+    loop {
+        match SLOT.try_lock() {
+            Ok(g) => return Some(g),
+            Err(TryLockError::Poisoned(g)) => return Some(g.into_inner()),
+            Err(TryLockError::WouldBlock) if !wanted() => return None,
+            Err(TryLockError::WouldBlock) => thread::sleep(QUEUE_POLL),
+        }
+    }
+}
+
+const QUEUE_POLL: Duration = Duration::from_millis(50);
 const POLL: Duration = Duration::from_millis(20);
 /// How long to wait for the output pipe to reach EOF after the child is gone.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);

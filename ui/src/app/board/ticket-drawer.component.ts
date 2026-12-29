@@ -6,6 +6,8 @@ import { labelFor, ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
+import { MergeResultComponent } from './merge-result.component';
+import { CopyReportComponent } from './copy-report.component';
 import { PlanStepsComponent } from './plan-steps.component';
 import { NeedsYouComponent } from './needs-you.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
@@ -18,7 +20,7 @@ export function errText(e: unknown): string {
 
 /** Checks, a review or a merge are in flight; the backend refuses reset/delete until they end. */
 export function isBusy(t: TicketDto): boolean {
-  return t.subStatus === 'running checks' || t.subStatus === 'merging' || t.subStatus === 'reviewing';
+  return t.subStatus === 'running checks' || t.subStatus === 'merging' || t.subStatus === 'reviewing' || t.subStatus === 'resolving conflict';
 }
 
 function str(payload: unknown, key: string): string {
@@ -59,6 +61,7 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'checks_skipped': return { label: 'Checks skipped', detail: '' };
     case 'approve': return { label: 'Approved', detail: '' };
     case 'merge_error': return { label: 'Merge failed', detail: str(p, 'error') };
+    case 'branch_changed': return { label: 'Branch changed after review: reviewing again', detail: str(p, 'error') };
     case 'merge_waiting': return { label: 'Waiting for main checkout', detail: str(p, 'error') };
     case 'merge_conflict': return { label: 'Merge conflict', detail: str(p, 'error') };
     case 'behind_base': return { label: 'Behind base branch', detail: '' };
@@ -162,11 +165,14 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [NeedsYouComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
+  imports: [NeedsYouComponent, CopyReportComponent, MergeResultComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': '"page"' },
   template: `
     <hmx-ticket-bar [label]="labelOf(ticket())" [title]="ticket().title" [state]="label()" [dot]="dot()" (closed)="closed.emit()">
+      @if (ticket().state !== 'backlog') {
+        <hmx-copy-report [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
+      }
       @if (isBacklog() && !editing()) {
         @if (ticket().proposed) {
           <button type="button" class="hmx-gbtn" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
@@ -225,6 +231,9 @@ export function stateLabel(state: string): string {
             <div class="actions"><button type="button" class="btn primary" [disabled]="busy()" (click)="resume(true)">Resume</button></div>
           }
         </section>
+      }
+      @if (ticket().state !== 'backlog') {
+        <hmx-merge-result [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" />
       }
       @if (ticket().state === 'in_progress' && ticket().progress; as p) {
         <div class="now"><span class="dot" aria-hidden="true"></span>{{ p }}</div>
@@ -442,6 +451,7 @@ export class TicketDrawerComponent {
   protected readonly tab = signal<'overview' | 'commits'>('overview');
   protected readonly label = computed(() => {
     const t = this.ticket();
+    if (t.checksQueued) return 'Waiting to run checks';
     // A merge blocked by the main checkout says so instead of just "In review".
     return t.state === 'review' && t.subStatus === 'waiting for main checkout' ? 'Waiting for main checkout' : stateLabel(t.state);
   });

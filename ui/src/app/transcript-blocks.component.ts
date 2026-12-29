@@ -27,6 +27,9 @@ const PROMPT_LINES = 6;
       @if (hiddenCount() > 0 && $index === markerAt()) {
         <div class="hidden-note">{{ hiddenCount() }} earlier blocks hidden</div>
       }
+      @if (revealed() === $index) {
+        <span class="reveal-here"></span>
+      }
       @if (it.type === 'prompt') {
         <div class="prompt" [class.open]="isPromptOpen($index)">
           <div class="prompt-text" [attr.data-f]="'i' + $index">{{ it.text }}</div>
@@ -263,8 +266,16 @@ export class TranscriptBlocksComponent {
   /** Set by a find or a step: bring the match into view once it is drawn. */
   private readonly jump = signal(0);
   private jumped = 0;
+  /** The item `reveal` is scrolling to, marked just long enough to be found. */
+  protected readonly revealed = signal<number | null>(null);
 
   constructor() {
+    afterRenderEffect(() => {
+      if (this.revealed() === null) return;
+      const mark = this.el.nativeElement.querySelector('.reveal-here');
+      mark?.scrollIntoView?.({ block: 'center' });
+      this.revealed.set(null);
+    });
     afterRenderEffect(() => {
       const index = this.findState().index;
       const matches = this.matches();
@@ -282,6 +293,11 @@ export class TranscriptBlocksComponent {
       this.bringIntoView(range);
     });
     inject(DestroyRef).onDestroy(() => this.painter.clear());
+  }
+
+  /** Scroll item `index` to the middle of the conversation. */
+  reveal(index: number): void {
+    this.revealed.set(index);
   }
 
   find(query: string): void {

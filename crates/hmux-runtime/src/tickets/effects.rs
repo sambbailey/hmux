@@ -2,8 +2,17 @@
 //! (worktree + setup + tab, checks) on worker threads that feed results back
 //! through `TicketEngine::apply`.
 
+/// The wait before an unattended merge is tried again (short in tests).
+#[cfg(not(test))]
+const MERGE_RETRY: std::time::Duration =
+    std::time::Duration::from_secs(super::machine::MERGE_RETRY_SECS);
+#[cfg(test)]
+const MERGE_RETRY: std::time::Duration = std::time::Duration::from_millis(20);
+
+use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::MutexGuard;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
@@ -15,6 +24,7 @@ use super::config::{self, BoardConfig};
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
 use super::machine::{self, Effect, Input};
+use super::machine::{SUB_MERGING, SUB_RUNNING_CHECKS};
 use super::prompt::{self, PromptVars};
 use super::{CheckRecord, Run, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::worktree;
@@ -60,6 +70,7 @@ pub(super) fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
         "rebase_prompt" => &cfg.rebase_prompt,
         "send_back_prompt" => &cfg.send_back_prompt,
         "reviewer_prompt" => &cfg.reviewer_prompt,
+        "merger_prompt" => &cfg.merger_prompt,
         "epic_prompt" => &cfg.epic_prompt,
         "epic_ready_prompt" => &cfg.epic_ready_prompt,
         "epic_conflict_prompt" => &cfg.epic_conflict_prompt,
@@ -138,6 +149,11 @@ impl TicketEngine {
                         self.remove_worktree(project, r, delete_branch);
                     }
                 }
+                Effect::NotifyMergeWaiting { .. } if self.host().quiet() => {}
+                Effect::NotifyMergeWaiting { error } => {
+                    let agent = run.map(|r| r.agent_id.as_str());
+                    self.host().notify_waiting(project, ticket, agent, &error)
+                }
                 // The stop of everything moved it: the owner did that.
                 Effect::Notify(_) if self.host().quiet() => {}
                 Effect::Notify(state) => {
@@ -153,6 +169,34 @@ impl TicketEngine {
                 }
                 Effect::StartReviewer => self.schedule_reviewers(project),
                 Effect::StopReviewer => self.stop_reviewer(project, ticket.id),
+                Effect::StartMerger { with, paths } => {
+                    let (p, id) = (project.to_string(), ticket.id);
+                    let (with, paths) = (with.to_owned(), paths.to_owned());
+                    self.spawn_worker(project, ticket.id, move |eng| {
+                        eng.start_merger(&p, id, with, &paths)
+                    })?;
+                }
+                Effect::StopMerger => self.stop_merger(project, ticket.id),
+                Effect::DenyPermission => {
+                    let refused = run.is_some_and(|r| {
+                        self.host()
+                            .deny_permission(&r.agent_id, super::recover::NOBODY_HERE)
+                    });
+                    if !refused {
+                        let reason = format!(
+                            "{}: agent is waiting on a permission prompt",
+                            super::machine::BLOCK_PERMISSION
+                        );
+                        self.block_directly(project, ticket.id, &reason, "permission pending");
+                    }
+                }
+                Effect::MergeLater => {
+                    let (p, id) = (project.to_string(), ticket.id);
+                    self.spawn_worker(project, ticket.id, move |eng| {
+                        std::thread::sleep(MERGE_RETRY);
+                        eng.merge_run(&p, id)
+                    })?;
+                }
                 Effect::FlagBehindBaseOthers => {
                     let base = run
                         .and_then(snapshot)
@@ -631,6 +675,7 @@ impl TicketEngine {
             review_raised: 0,
             conflict_attempts: 0,
             submitted_sha: None,
+            recoveries: Default::default(),
         };
         // The ticket may have been reset (or otherwise moved) while we were
         // busy. Check and insert under one lock so a reset either sees the run
@@ -737,7 +782,9 @@ impl TicketEngine {
             .with_db(|db| db.active_run(project, id))?
             .ok_or_else(|| anyhow!("no active run"))?;
         let cfg = snapshot(&run).ok_or_else(|| anyhow!("run config snapshot unreadable"))?;
-        let (passed, tail) = self.check_once(project, &run, &cfg)?;
+        let Some((passed, tail)) = self.check_once(project, &run, &cfg)? else {
+            return Ok(());
+        };
         let input = if passed {
             Input::ChecksPassed
         } else {
@@ -746,14 +793,49 @@ impl TicketEngine {
         self.apply(project, id, input).map(|_| ())
     }
 
+    /// Whether `run` still waits for its checks: a stop or reset leaves the queue.
+    fn wants_checks(&self, project: &str, run: &Run) -> bool {
+        let id = run.ticket_id;
+        self.with_db(|db| {
+            let t = db.ticket(project, id)?;
+            let live = db.active_run(project, id)?.map(|r| r.id);
+            let sub = t.and_then(|t| t.sub_status);
+            let at_checks = matches!(sub.as_deref(), Some(SUB_RUNNING_CHECKS | SUB_MERGING));
+            Ok::<_, anyhow::Error>(at_checks && live == Some(run.id))
+        })
+        .unwrap_or(false)
+    }
+
+    /// This ticket's turn to run checks, waiting for one already running.
+    fn check_turn(&self, project: &str, run: &Run) -> Option<MutexGuard<'static, ()>> {
+        let key = (project.to_string(), run.ticket_id);
+        let waiting = Cell::new(false);
+        let slot = checks::slot(|| {
+            if !waiting.replace(true) {
+                lock(&self.inner.queued).insert(key.clone());
+                self.host().board_changed(project);
+            }
+            self.wants_checks(project, run)
+        });
+        if waiting.get() {
+            lock(&self.inner.queued).remove(&key);
+            self.host().board_changed(project);
+        }
+        slot
+    }
+
     /// Run the check command once in the run's worktree and record it.
-    /// Returns (passed, output tail for the agent).
+    /// Returns (passed, output tail for the agent), or `None` when the ticket
+    /// stopped wanting checks while it waited its turn.
     pub(super) fn check_once(
         &self,
         project: &str,
         run: &Run,
         cfg: &BoardConfig,
-    ) -> Result<(bool, String)> {
+    ) -> Result<Option<(bool, String)>> {
+        let Some(_slot) = self.check_turn(project, run) else {
+            return Ok(None);
+        };
         let cwd = self.run_cwd(project, run);
         let started_ms = self.host().now_ms();
         let out = checks::run(
@@ -781,7 +863,7 @@ impl TicketEngine {
             ended_ms: self.host().now_ms(),
         };
         self.with_db(|db| db.add_check(&rec))?;
-        Ok((passed, tail))
+        Ok(Some((passed, tail)))
     }
 
     /// Where the agent works: the worktree plus the project's subdir.

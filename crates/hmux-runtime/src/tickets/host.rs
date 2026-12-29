@@ -23,6 +23,16 @@ use crate::hooks_runtime::{refresh_app_active, AgentToastEvent, AppSink, EventSi
 use crate::notify::{About, Banner, TicketRef};
 use crate::stop_all::Stopped;
 
+/// A chat tab that edited files a merge clashes with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditSession {
+    pub agent_id: String,
+    pub name: String,
+    /// A Local chat: nothing of it goes to the merger.
+    pub private: bool,
+    pub last_ms: u64,
+}
+
 pub trait TicketHost: Send + Sync {
     /// The project's folder; `None` when it is gone or the owner has not
     /// trusted it: every caller goes on to run git there.
@@ -55,6 +65,25 @@ pub trait TicketHost: Send + Sync {
         cfg: &BoardConfig,
         parent: &str,
     ) -> anyhow::Result<String>;
+    /// Create the merger's tab in `cwd`, on `cfg.merger_model` and
+    /// `cfg.merger_effort`; `parent` is the ticket agent's tab.
+    fn create_merger_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        cfg: &BoardConfig,
+        parent: &str,
+    ) -> anyhow::Result<String>;
+    /// The chat tabs of `project` that edited any of `paths`.
+    fn sessions_that_edited(&self, project: &str, paths: &[String]) -> Vec<EditSession>;
+    /// The tab's conversation as text, or `None` when it has none or is private.
+    fn chat_copy(&self, agent_id: &str) -> Option<String>;
+    /// Tell the tab something with its next message, starting no turn.
+    fn note_agent(&self, agent_id: &str, text: &str);
+    /// Let `asker` message each of `targets` with `ask_agent`, as if the owner
+    /// had mentioned them.
+    fn allow_asks(&self, asker: &str, targets: &[String]);
     /// Create a Backlog ticket's planning chat: a read-only ACP tab in the
     /// project folder, kept out of the tab strip (`plan_of`), on `picks`
     /// (the planner model and effort). Returns its id.
@@ -69,6 +98,10 @@ pub trait TicketHost: Send + Sync {
     /// The planning chat's conversation, oldest first: `(true, owner text)` or
     /// `(false, Claude's text)`. Tool calls, thinking and the opening brief are left out.
     fn chat_lines(&self, agent_id: &str) -> Vec<(bool, String)>;
+    /// Where the chat is now: the position of its newest item.
+    fn chat_mark(&self, _agent_id: &str) -> Option<String> {
+        None
+    }
     /// Send `text` with `files` (absolute paths; images go inline) attached.
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()>;
     /// True while the agent is mid-turn (running, or waiting on a permission
@@ -108,6 +141,22 @@ pub trait TicketHost: Send + Sync {
     fn fresh_base(&self, _project: &str) {}
     /// Alert the owner that `ticket` reached `state`; `agent_id` is its tab.
     fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState);
+    /// Alert the owner that `ticket`'s merge is waiting; `why` names the files.
+    fn notify_waiting(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, why: &str) {
+        if let Some(agent_id) = agent_id {
+            let title = format!("{} is waiting to merge", ticket.label());
+            let tref = TicketRef {
+                workspace_id: project.to_string(),
+                ticket_id: ticket.id,
+            };
+            self.alert(agent_id, title, why.to_string(), "needs-you", Some(tref));
+        }
+    }
+    /// Refuse `agent_id`'s open permission prompt, telling it `why`. False when
+    /// none was open.
+    fn deny_permission(&self, _agent_id: &str, _why: &str) -> bool {
+        false
+    }
     /// Alert the owner about `agent_id`'s tab: a banner or a toast as
     /// Settings and the view allow, always recorded in the notification
     /// center. `ticket` makes a click open that ticket instead of the tab.
@@ -222,6 +271,12 @@ impl<H: Host> AppTicketHost<H> {
 }
 
 impl<H: Host> TicketHost for AppTicketHost<H> {
+    fn chat_mark(&self, agent_id: &str) -> Option<String> {
+        let rt = self.rt().ok()?;
+        let newest = rt.blocks(agent_id, 0).len().checked_sub(1)?;
+        Some(newest.to_string())
+    }
+
     fn fresh_base(&self, project: &str) {
         crate::link::remote_side::ask_mac(&self.app, project, &now_ms);
     }
@@ -307,6 +362,129 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
         }
         AppSink(self.app.clone()).workspaces_changed();
         Ok(id)
+    }
+
+    fn create_merger_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        cfg: &BoardConfig,
+        parent: &str,
+    ) -> anyhow::Result<String> {
+        let id = self.create_tab(
+            project,
+            name,
+            cwd,
+            StartPicks {
+                mode: Some(cfg.permission_mode.acp_id().to_string()),
+                model: cfg.merger_model.clone(),
+                effort: cfg.merger_effort.clone(),
+            },
+        )?;
+        {
+            let state = self.state();
+            let mut store = lock(&state.store);
+            if let Some(info) = store
+                .agent_mut(&AgentId(id.clone()))
+                .and_then(|a| a.acp.as_mut())
+            {
+                // Attached to the ticket's tab, like its reviewer.
+                info.review_of = Some(parent.to_string());
+                info.worktree = None;
+            }
+            store.save()?;
+        }
+        AppSink(self.app.clone()).workspaces_changed();
+        Ok(id)
+    }
+
+    fn sessions_that_edited(&self, project: &str, paths: &[String]) -> Vec<EditSession> {
+        let Ok(rt) = self.rt() else {
+            return Vec::new();
+        };
+        let Some(dir) = self.project_dir(project) else {
+            return Vec::new();
+        };
+        let chats: Vec<(String, String, bool)> = lock(&self.state().store)
+            .workspace(&WorkspaceId(project.to_string()))
+            .map(|w| {
+                w.agents
+                    .iter()
+                    .filter_map(|a| {
+                        let i = a.acp.as_ref()?;
+                        let plain =
+                            i.parent_id.is_none() && i.review_of.is_none() && i.plan_of.is_none();
+                        plain.then(|| (a.id.0.clone(), a.name.clone(), i.agent == "local"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let files: Vec<_> = paths.iter().map(|p| dir.join(p)).collect();
+        let changed = files
+            .iter()
+            .filter_map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok())
+            .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .max()
+            .unwrap_or(0);
+        chats
+            .into_iter()
+            .filter(|(id, _, _)| {
+                rt.blocks(id, 0).iter().any(|b| {
+                    b.diff
+                        .as_ref()
+                        .is_some_and(|d| files.iter().any(|f| Path::new(&d.path) == f))
+                })
+            })
+            .map(|(agent_id, name, private)| EditSession {
+                agent_id,
+                name,
+                private,
+                last_ms: changed,
+            })
+            .collect()
+    }
+
+    fn chat_copy(&self, agent_id: &str) -> Option<String> {
+        let (name, workspace) = {
+            let store = lock(&self.state().store);
+            let a = store.agent(&AgentId(agent_id.to_string()))?;
+            if a.acp.as_ref().is_some_and(|i| i.agent == "local") {
+                return None;
+            }
+            let w = store.workspace(&a.workspace_id);
+            (
+                a.name.clone(),
+                w.map(|w| w.name.clone()).unwrap_or_default(),
+            )
+        };
+        let about = crate::chat_copy::About {
+            agent: &name,
+            workspace: &workspace,
+            now_ms: self.now_ms(),
+        };
+        crate::chat_copy::chat_text(&about, &self.rt().ok()?.blocks(agent_id, 0))
+    }
+
+    fn note_agent(&self, agent_id: &str, text: &str) {
+        if let Ok(rt) = self.rt() {
+            let note = hmux_core::notes_model::NoteKind::FromHmux {
+                text: text.to_string(),
+            };
+            rt.queue_note(agent_id, note);
+        }
+    }
+
+    fn deny_permission(&self, agent_id: &str, why: &str) -> bool {
+        self.rt()
+            .is_ok_and(|rt| rt.deny_open_permission(agent_id, why))
+    }
+
+    fn allow_asks(&self, asker: &str, targets: &[String]) {
+        if let Ok(rt) = self.rt() {
+            rt.allow_asks(asker, targets);
+        }
     }
 
     fn create_planner_tab(

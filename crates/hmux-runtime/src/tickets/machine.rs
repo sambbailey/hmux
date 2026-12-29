@@ -4,7 +4,9 @@
 use serde_json::{json, Value};
 
 use super::commands::AskOption;
-use super::config::{BoardConfig, EpicQuestionsTo};
+use super::config::{BoardConfig, EpicQuestionsTo, MergerFor};
+use super::recover::{Recoveries, NOBODY_HERE};
+use super::stops::StopKind;
 use super::{
     CreatedBy, PlanStep, Run, Ticket, TicketKind, TicketState, REBASE_QUEUED, REBASE_SENT,
 };
@@ -23,6 +25,40 @@ pub const SUB_MERGING: &str = "merging";
 /// A top-level merge is blocked by uncommitted changes in the base checkout and
 /// retries. Not busy: the owner may still Approve, Send back or Reset.
 pub const SUB_MERGE_WAIT: &str = "waiting for main checkout";
+/// Seconds between unattended merge retries.
+pub const MERGE_RETRY_SECS: u64 = 300;
+
+/// The merger agent is settling a conflict.
+pub const SUB_RESOLVING: &str = "resolving conflict";
+/// The merger's result waits for the owner. Not busy: they may send it back.
+pub const SUB_APPLY: &str = "waiting for you to apply";
+
+/// What a ticket's merge conflicts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictWith {
+    /// Commits on the base branch.
+    Base,
+    /// Uncommitted edits in its checkout.
+    LocalEdits,
+}
+
+impl ConflictWith {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConflictWith::Base => "base",
+            ConflictWith::LocalEdits => "local_edits",
+        }
+    }
+
+    pub fn parse(s: &str) -> ConflictWith {
+        match s {
+            "local_edits" => ConflictWith::LocalEdits,
+            _ => ConflictWith::Base,
+        }
+    }
+}
+
 /// A reviewer agent is reviewing the ticket in Review.
 pub const SUB_REVIEWING: &str = "reviewing";
 /// A sub-task passed review (or was approved) and waits for the lead's merge.
@@ -114,13 +150,42 @@ pub enum Input {
         error: String,
         conflict: bool,
     },
+    /// The branch moved after it was submitted, so nothing was merged: the
+    /// new commits need a look first. Never retried as it stands.
+    BranchChanged {
+        error: String,
+    },
     /// The base checkout's uncommitted changes, or a git lock file, block the
     /// merge; it retries.
     MergeWaiting {
         error: String,
+        /// Tell the owner: set on the first wait of a stop only.
+        alert: bool,
     },
     /// The wait is over and the merge runs again.
     MergeResume,
+    /// The merge conflicts and the merger takes over.
+    ConflictFound {
+        with: ConflictWith,
+        paths: Vec<String>,
+    },
+    /// The merger settled it.
+    MergerDone {
+        with: ConflictWith,
+        /// What the owner did, when it was the owner (Accept).
+        owner: Option<String>,
+    },
+    /// The merger's result is for the owner to apply.
+    MergerHeld {
+        why: String,
+    },
+    /// The attempt ended without a result; `alert` once none are left.
+    MergerFailed {
+        alert: Option<String>,
+        /// What the owner did, when it was the owner (Send back, or Accept
+        /// of a result the files outran).
+        owner: Option<String>,
+    },
     SendBack {
         notes: String,
     },
@@ -195,8 +260,13 @@ impl Input {
             Input::Approve => "approve",
             Input::MergeOk => "merge_ok",
             Input::MergeFailed { .. } => "merge_failed",
+            Input::BranchChanged { .. } => "branch_changed",
             Input::MergeWaiting { .. } => "merge_waiting",
             Input::MergeResume => "merge_resume",
+            Input::ConflictFound { .. } => "conflict_found",
+            Input::MergerDone { .. } => "merger_done",
+            Input::MergerHeld { .. } => "merger_held",
+            Input::MergerFailed { .. } => "merger_failed",
             Input::SendBack { .. } => "send_back",
             Input::BaseMoved { .. } => "base_moved",
             Input::CaughtUp { .. } => "caught_up",
@@ -224,12 +294,27 @@ pub enum Effect {
     StartReviewer,
     /// Stop and archive the ticket's reviewer tab (no-op without one).
     StopReviewer,
+    /// Unattended: refuse the agent's open permission prompt.
+    DenyPermission,
+    /// Unattended: run the merge again after `MERGE_RETRY_SECS`.
+    MergeLater,
+    /// Start the merger agent's tab on a conflict.
+    StartMerger {
+        with: ConflictWith,
+        paths: Vec<String>,
+    },
+    /// Stop and archive the merger's tab (no-op without one).
+    StopMerger,
     ArchiveTab,
     RemoveWorktree {
         delete_branch: bool,
     },
     StopAgent,
     Notify(TicketState),
+    /// Alert the owner that a merge is waiting on the checkout, and why.
+    NotifyMergeWaiting {
+        error: String,
+    },
     /// Take the Done ticket off the board.
     ArchiveTicket,
     FlagBehindBaseOthers,
@@ -268,6 +353,8 @@ pub struct RunDelta {
     pub conflict_attempts: Option<u32>,
     /// Run outcome to record when the run ends.
     pub ended: Option<String>,
+    /// Retries used, when this step used one.
+    pub recoveries: Option<Recoveries>,
 }
 
 /// Full new ticket status after an input (not a diff): `to`, `sub_status`,
@@ -314,7 +401,7 @@ fn not_allowed(t: &Ticket, input: &Input) -> MachineError {
 pub(super) fn busy(t: &Ticket) -> bool {
     matches!(
         t.sub_status.as_deref(),
-        Some(SUB_RUNNING_CHECKS) | Some(SUB_MERGING) | Some(SUB_REVIEWING)
+        Some(SUB_RUNNING_CHECKS) | Some(SUB_MERGING) | Some(SUB_REVIEWING) | Some(SUB_RESOLVING)
     )
 }
 
@@ -398,6 +485,28 @@ impl Step {
         });
     }
 
+    /// Unattended: use a retry of `kind` instead of stopping, if one is left.
+    /// Records it as a stop hmux settled.
+    fn recover(&mut self, run: Option<&Run>, cfg: &BoardConfig, kind: StopKind, why: &str) -> bool {
+        if !cfg.unattended {
+            return false;
+        }
+        let mut used = self
+            .run_delta
+            .recoveries
+            .or_else(|| run.map(|r| r.recoveries))
+            .unwrap_or_default();
+        let Some(n) = used.take(kind) else {
+            return false;
+        };
+        self.run_delta.recoveries = Some(used);
+        self.event(
+            "recovered",
+            json!({"kind": kind.as_str(), "try": n, "reason": why}),
+        );
+        true
+    }
+
     fn prompt(&mut self, key: &str, extra: Option<&str>) {
         self.effects
             .push(Effect::Prompt(key.to_string(), extra.map(String::from)));
@@ -411,6 +520,9 @@ impl Step {
     }
 
     fn reset(&mut self) {
+        if self.sub_status.as_deref() == Some(SUB_RESOLVING) {
+            self.effects.push(Effect::StopMerger);
+        }
         self.go(TicketState::Backlog);
         self.behind_base = false;
         self.base_conflicts.clear();
@@ -544,6 +656,16 @@ fn turn_ended(
         s.run_delta.nudges = Some(nudges + 1);
         s.event("nudge", json!({"nudges": nudges + 1}));
         ""
+    } else if s.recover(
+        run,
+        cfg,
+        StopKind::Stopped,
+        "agent stopped without finishing",
+    ) {
+        s.run_delta.nudges = Some(0);
+        s.escalate(cfg, "stopped without finishing");
+        s.prompt(prompt_key, None);
+        ""
     } else {
         s.block(BLOCK_STOPPED, "agent stopped without finishing");
         "agent stopped without finishing"
@@ -651,6 +773,11 @@ fn apply(
             if !in_progress || busy(t) {
                 return Ok("");
             }
+            if cfg.unattended {
+                s.event("permission_refused", json!({"reason": NOBODY_HERE}));
+                s.effects.push(Effect::DenyPermission);
+                return Ok("");
+            }
             s.block(BLOCK_PERMISSION, "agent is waiting on a permission prompt");
             Ok("permission pending")
         }
@@ -666,7 +793,15 @@ fn apply(
             if !in_progress {
                 return Ok("");
             }
-            s.block(BLOCK_ERROR, error.as_deref().unwrap_or("agent tab exited"));
+            let why = error.as_deref().unwrap_or("agent tab exited");
+            if s.recover(run, cfg, StopKind::TabExited, why) {
+                s.prompt(
+                    "nudge_prompt",
+                    Some("Your tab exited and was started again."),
+                );
+                return Ok("");
+            }
+            s.block(BLOCK_ERROR, why);
             Ok("agent tab exited")
         }
         Input::Ask {
@@ -822,6 +957,17 @@ fn apply(
                 }
                 s.prompt("checks_failed_prompt", Some(output_tail));
                 Ok("")
+            } else if s.recover(
+                run,
+                cfg,
+                StopKind::Checks,
+                &format!("checks failed {failures} times"),
+            ) {
+                s.sub_status = None;
+                s.run_delta.check_failures = Some(0);
+                s.escalate(cfg, &format!("checks failed {failures} times"));
+                s.prompt("checks_failed_prompt", Some(output_tail));
+                Ok("")
             } else {
                 let detail = format!("checks failed {failures} times");
                 s.block(BLOCK_CHECKS, &detail);
@@ -849,10 +995,81 @@ fn apply(
             s.run_delta.ended = Some("merged".into());
             Ok("merged")
         }
-        Input::MergeWaiting { error } => {
+        Input::MergeWaiting { error, alert } => {
             if in_review && t.sub_status.as_deref() == Some(SUB_MERGING) {
                 s.sub_status = Some(SUB_MERGE_WAIT.into());
                 s.event("merge_waiting", json!({"error": error}));
+                if *alert {
+                    s.effects.push(Effect::NotifyMergeWaiting {
+                        error: error.clone(),
+                    });
+                }
+            }
+            Ok("")
+        }
+        Input::ConflictFound { with, paths } => {
+            if in_review && t.parent_id.is_none() && t.sub_status.as_deref() == Some(SUB_MERGING) {
+                s.sub_status = Some(SUB_RESOLVING.into());
+                s.event("merger_started", json!({"with": with, "paths": paths}));
+                s.effects.push(Effect::StartMerger {
+                    with: *with,
+                    paths: paths.clone(),
+                });
+            }
+            Ok("")
+        }
+        Input::MergerDone { with, .. } => {
+            let resolving = matches!(t.sub_status.as_deref(), Some(SUB_RESOLVING | SUB_APPLY));
+            if !in_review || !resolving {
+                return Ok("");
+            }
+            s.event("merger_done", json!({"with": with}));
+            s.effects.push(Effect::StopMerger);
+            match with {
+                ConflictWith::LocalEdits => {
+                    s.sub_status = Some(SUB_MERGING.into());
+                    s.effects.push(Effect::Merge);
+                    Ok("")
+                }
+                // The branch changed, so it is checked and reviewed again.
+                ConflictWith::Base => {
+                    s.resume_agent();
+                    s.behind_base = false;
+                    s.base_conflicts.clear();
+                    if cfg.check_command.trim().is_empty() {
+                        s.enter_review(cfg);
+                        Ok("conflict settled")
+                    } else {
+                        s.sub_status = Some(SUB_RUNNING_CHECKS.into());
+                        s.effects.push(Effect::RunChecks);
+                        Ok("")
+                    }
+                }
+            }
+        }
+        Input::MergerHeld { why } => {
+            if in_review && t.sub_status.as_deref() == Some(SUB_RESOLVING) {
+                s.sub_status = Some(SUB_APPLY.into());
+                s.event("merger_held", json!({"why": why}));
+                s.effects.push(Effect::StopMerger);
+                s.effects
+                    .push(Effect::NotifyMergeWaiting { error: why.clone() });
+            }
+            Ok("")
+        }
+        Input::MergerFailed { alert, .. } => {
+            let resolving = matches!(t.sub_status.as_deref(), Some(SUB_RESOLVING | SUB_APPLY));
+            if in_review && resolving {
+                // Back to the merge: it starts the merger again, or waits.
+                s.sub_status = Some(SUB_MERGING.into());
+                s.event("merger_failed", json!({"report": alert}));
+                s.effects.push(Effect::StopMerger);
+                if let Some(report) = alert {
+                    s.effects.push(Effect::NotifyMergeWaiting {
+                        error: report.clone(),
+                    });
+                }
+                s.effects.push(Effect::Merge);
             }
             Ok("")
         }
@@ -861,6 +1078,28 @@ fn apply(
                 s.sub_status = Some(SUB_MERGING.into());
             }
             Ok("")
+        }
+        Input::BranchChanged { error } => {
+            if !in_review || t.sub_status.as_deref() != Some(SUB_MERGING) {
+                return Ok("");
+            }
+            if cfg.unattended && cfg.reviewer_enabled && t.parent_id.is_none() {
+                // Nobody approves while unattended: the reviewer looks at the
+                // new commits, and only its pass merges them.
+                s.event("branch_changed", json!({"error": error}));
+                s.sub_status = Some(SUB_REVIEWING.into());
+                s.effects.push(Effect::StartReviewer);
+                return Ok("");
+            }
+            let input = Input::MergeFailed {
+                error: error.clone(),
+                conflict: false,
+            };
+            let attended = BoardConfig {
+                unattended: false,
+                ..cfg.clone()
+            };
+            apply(t, run, &attended, input, s)
         }
         Input::MergeFailed { error, conflict } => {
             if !in_review || t.sub_status.as_deref() != Some(SUB_MERGING) {
@@ -878,6 +1117,14 @@ fn apply(
                         ("error".into(), error.clone()),
                     ],
                 );
+                Ok("")
+            } else if !conflict && s.recover(run, cfg, StopKind::MergeFailed, error) {
+                // Stays merging: tried again a while later.
+                s.event(
+                    "merge_retry",
+                    json!({"error": error, "after_secs": MERGE_RETRY_SECS}),
+                );
+                s.effects.push(Effect::MergeLater);
                 Ok("")
             } else if !conflict {
                 // The state stays Review, so nothing below alerts: the owner
@@ -971,7 +1218,9 @@ fn apply(
                 return Ok("");
             }
             let rounds = run.map_or(0, |r| r.review_rounds);
-            if rounds >= cfg.reviewer_max_rounds {
+            let over = rounds >= cfg.reviewer_max_rounds;
+            let why = format!("{rounds} send-backs");
+            if over && !s.recover(run, cfg, StopKind::ReviewRounds, &why) {
                 s.event(
                     "review_gave_up",
                     json!({"notes": notes, "rounds": rounds, "max_rounds": cfg.reviewer_max_rounds}),
@@ -991,6 +1240,12 @@ fn apply(
         }
         Input::ReviewerFailed { error } => {
             if !in_review || t.sub_status.as_deref() != Some(SUB_REVIEWING) {
+                return Ok("");
+            }
+            if s.recover(run, cfg, StopKind::ReviewerFailed, error) {
+                // A new reviewer in its place.
+                s.effects.push(Effect::StopReviewer);
+                s.effects.push(Effect::StartReviewer);
                 return Ok("");
             }
             s.event("reviewer_failed", json!({"error": error}));
@@ -1013,7 +1268,14 @@ fn apply(
                 s.event("base_conflict", json!({"paths": conflicts}));
             }
             let changed = *conflicts != t.base_conflicts;
-            if !conflicts.is_empty() && cfg.auto_rebase_on_behind && !busy(t) && !waiting_on_lead(t)
+            // While the merger handles committed work, it settles this at
+            // merge time; a sub-task's conflicts are still the lead's.
+            let merger = cfg.merger_for != MergerFor::Off && t.parent_id.is_none();
+            if !conflicts.is_empty()
+                && cfg.auto_rebase_on_behind
+                && !merger
+                && !busy(t)
+                && !waiting_on_lead(t)
             {
                 if in_review {
                     // The agent is idle with the ticket parked in Review: take it
@@ -1203,11 +1465,317 @@ mod tests {
             review_raised: 0,
             conflict_attempts: 0,
             submitted_sha: None,
+            recoveries: Default::default(),
         }
     }
 
+    /// The merger off: conflicts go to the ticket's agent.
     fn cfg() -> BoardConfig {
-        BoardConfig::default()
+        BoardConfig {
+            merger_for: MergerFor::Off,
+            ..BoardConfig::default()
+        }
+    }
+
+    mod unattended {
+        use super::*;
+        use crate::tickets::recover::{Recoveries, NOBODY_HERE};
+
+        fn on() -> BoardConfig {
+            BoardConfig {
+                unattended: true,
+                check_command: "make test".into(),
+                ..cfg()
+            }
+        }
+
+        fn used(r: Recoveries) -> Run {
+            Run {
+                recoveries: r,
+                ..run(9, 9)
+            }
+        }
+
+        fn retried(s: &Step) -> Option<(String, u64)> {
+            s.events.iter().find(|e| e.0 == "recovered").map(|e| {
+                (
+                    e.1["kind"].as_str().unwrap().to_string(),
+                    e.1["try"].as_u64().unwrap(),
+                )
+            })
+        }
+
+        /// `input` on `t` with no retries used, then with them all used.
+        fn twice(t: &Ticket, input: Input, spent: Recoveries) -> (Step, Step) {
+            let first = step(t, Some(&used(Recoveries::default())), &on(), input.clone()).unwrap();
+            let last = step(t, Some(&used(spent)), &on(), input).unwrap();
+            (first, last)
+        }
+
+        #[test]
+        fn a_stopped_agent_is_resumed_once() {
+            let t = ticket(TicketState::InProgress);
+            let spent = Recoveries {
+                stopped: 1,
+                ..Default::default()
+            };
+            let (first, last) = twice(&t, Input::TurnEnded, spent);
+            assert_eq!(first.to, TicketState::InProgress);
+            assert_eq!(first.run_delta.nudges, Some(0));
+            assert_eq!(retried(&first), Some(("stopped".into(), 1)));
+            assert_eq!(first.run_delta.recoveries.unwrap().stopped, 1);
+            assert_eq!(last.to, TicketState::Blocked);
+            assert!(retried(&last).is_none());
+        }
+
+        #[test]
+        fn a_dead_tab_is_restarted_twice() {
+            let t = ticket(TicketState::InProgress);
+            let exited = Input::TabExited { error: None };
+            let once = Recoveries {
+                tab: 1,
+                ..Default::default()
+            };
+            let s = step(&t, Some(&used(once)), &on(), exited.clone()).unwrap();
+            assert_eq!(s.to, TicketState::InProgress);
+            assert_eq!(retried(&s), Some(("tab_exited".into(), 2)));
+            let spent = Recoveries {
+                tab: 2,
+                ..Default::default()
+            };
+            let (_, last) = twice(&t, exited, spent);
+            assert_eq!(last.to, TicketState::Blocked);
+        }
+
+        #[test]
+        fn failing_checks_get_one_more_set_of_tries() {
+            let t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+            let failed = Input::ChecksFailed {
+                output_tail: "x".into(),
+            };
+            let spent = Recoveries {
+                checks: 1,
+                ..Default::default()
+            };
+            let (first, last) = twice(&t, failed, spent);
+            assert_eq!(first.to, TicketState::InProgress);
+            assert_eq!(first.run_delta.check_failures, Some(0));
+            assert_eq!(retried(&first), Some(("checks".into(), 1)));
+            assert_eq!(last.to, TicketState::Blocked);
+        }
+
+        #[test]
+        fn used_up_reviews_get_one_more_round() {
+            let t = sub(TicketState::Review, SUB_REVIEWING);
+            let back = Input::ReviewSendBack { notes: "n".into() };
+            let at_max = |r: Recoveries| Run {
+                review_rounds: 3,
+                ..used(r)
+            };
+            let s = step(
+                &t,
+                Some(&at_max(Recoveries::default())),
+                &on(),
+                back.clone(),
+            )
+            .unwrap();
+            assert_eq!(s.to, TicketState::InProgress);
+            assert_eq!(retried(&s), Some(("review_rounds".into(), 1)));
+            let spent = Recoveries {
+                review: 1,
+                ..Default::default()
+            };
+            let s = step(&t, Some(&at_max(spent)), &on(), back).unwrap();
+            assert_eq!(s.to, TicketState::Review);
+            assert!(s.events.iter().any(|e| e.0 == "review_gave_up"));
+        }
+
+        #[test]
+        fn a_failed_reviewer_is_replaced_once() {
+            let t = sub(TicketState::Review, SUB_REVIEWING);
+            let failed = Input::ReviewerFailed { error: "e".into() };
+            let spent = Recoveries {
+                reviewer: 1,
+                ..Default::default()
+            };
+            let (first, last) = twice(&t, failed, spent);
+            assert_eq!(first.sub_status.as_deref(), Some(SUB_REVIEWING));
+            assert_eq!(
+                first.effects,
+                vec![Effect::StopReviewer, Effect::StartReviewer]
+            );
+            assert_eq!(last.sub_status, None);
+            assert!(last.effects.contains(&Effect::Notify(TicketState::Review)));
+        }
+
+        #[test]
+        fn a_branch_that_changed_after_review_is_reviewed_again_not_retried() {
+            let t = sub(TicketState::Review, SUB_MERGING);
+            let changed = Input::BranchChanged {
+                error: "changed".into(),
+            };
+            let review = BoardConfig {
+                reviewer_enabled: true,
+                ..on()
+            };
+            let s = step(
+                &t,
+                Some(&used(Recoveries::default())),
+                &review,
+                changed.clone(),
+            )
+            .unwrap();
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_REVIEWING));
+            assert_eq!(s.effects, vec![Effect::StartReviewer]);
+            assert_eq!(retried(&s), None);
+            // Attended: the owner looks again and approves.
+            let s = step(&t, Some(&run(0, 0)), &cfg(), changed).unwrap();
+            assert_eq!(s.sub_status, None);
+            assert!(!s.effects.contains(&Effect::MergeLater));
+            assert!(!s.effects.contains(&Effect::Merge));
+            assert!(s.events.iter().any(|e| e.0 == "merge_error"));
+        }
+
+        #[test]
+        fn a_failed_merge_is_retried_three_times_five_minutes_apart() {
+            let t = sub(TicketState::Review, SUB_MERGING);
+            let failed = Input::MergeFailed {
+                error: "locked".into(),
+                conflict: false,
+            };
+            let two = Recoveries {
+                merge: 2,
+                ..Default::default()
+            };
+            let s = step(&t, Some(&used(two)), &on(), failed.clone()).unwrap();
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+            assert_eq!(s.effects, vec![Effect::MergeLater]);
+            assert_eq!(retried(&s), Some(("merge_failed".into(), 3)));
+            let retry = s.events.iter().find(|e| e.0 == "merge_retry").unwrap();
+            assert_eq!(retry.1["after_secs"], 300);
+            let spent = Recoveries {
+                merge: 3,
+                ..Default::default()
+            };
+            let (_, last) = twice(&t, failed, spent);
+            assert_eq!(last.sub_status, None);
+            assert!(last.events.iter().any(|e| e.0 == "merge_error"));
+        }
+
+        #[test]
+        fn a_permission_prompt_is_refused() {
+            let t = ticket(TicketState::InProgress);
+            let s = step(
+                &t,
+                Some(&used(Recoveries::default())),
+                &on(),
+                Input::PermissionStale,
+            )
+            .unwrap();
+            assert_eq!(s.to, TicketState::InProgress);
+            assert_eq!(s.effects, vec![Effect::DenyPermission]);
+            let ev = s
+                .events
+                .iter()
+                .find(|e| e.0 == "permission_refused")
+                .unwrap();
+            assert_eq!(ev.1["reason"], NOBODY_HERE);
+            assert_eq!(
+                NOBODY_HERE,
+                "Nobody is here to allow this. Find another way, or call ticket_ask with a level."
+            );
+        }
+
+        #[test]
+        fn an_owner_stop_is_never_retried() {
+            let t = ticket(TicketState::InProgress);
+            let s = step(
+                &t,
+                Some(&used(Recoveries::default())),
+                &on(),
+                Input::OwnerStopped,
+            )
+            .unwrap();
+            assert_eq!(s.to, TicketState::Blocked);
+            assert!(retried(&s).is_none());
+        }
+
+        #[test]
+        fn off_means_off() {
+            let fresh = used(Recoveries::default());
+            for (t, input) in [
+                (ticket(TicketState::InProgress), Input::TurnEnded),
+                (
+                    ticket(TicketState::InProgress),
+                    Input::TabExited { error: None },
+                ),
+                (ticket(TicketState::InProgress), Input::PermissionStale),
+                (
+                    sub(TicketState::InProgress, SUB_RUNNING_CHECKS),
+                    Input::ChecksFailed {
+                        output_tail: "x".into(),
+                    },
+                ),
+                (
+                    sub(TicketState::Review, SUB_REVIEWING),
+                    Input::ReviewerFailed { error: "e".into() },
+                ),
+                (
+                    sub(TicketState::Review, SUB_MERGING),
+                    Input::MergeFailed {
+                        error: "e".into(),
+                        conflict: false,
+                    },
+                ),
+            ] {
+                let s = step(&t, Some(&fresh), &cfg(), input).unwrap();
+                assert!(retried(&s).is_none(), "{:?}", s.events);
+                assert!(s.run_delta.recoveries.is_none());
+            }
+        }
+
+        #[test]
+        fn a_new_run_starts_with_no_recoveries_used() {
+            let r: Run = serde_json::from_value(serde_json::json!({
+                "id": 1, "ticket_id": 1, "project_id": "p", "agent_id": "a", "branch": "b",
+                "worktree_path": "/w", "base_sha": "s", "config_json": "{}", "started_ms": 0,
+                "ended_ms": null, "outcome": null, "nudges": 0, "check_failures": 0, "created_count": 0,
+                "reviewed_sha": null
+            }))
+            .unwrap();
+            assert_eq!(r.recoveries, Recoveries::default());
+        }
+    }
+
+    #[test]
+    fn sub_tasks_never_go_to_the_merger() {
+        let mut t = ticket(TicketState::Review);
+        t.sub_status = Some(SUB_MERGING.into());
+        t.parent_id = Some(9);
+        let found = Input::ConflictFound {
+            with: ConflictWith::Base,
+            paths: vec!["a.rs".into()],
+        };
+        let s = step(&t, Some(&run(0, 0)), &BoardConfig::default(), found).unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+        assert!(s.effects.is_empty());
+    }
+
+    #[test]
+    fn with_the_merger_on_a_base_conflict_is_not_sent_to_the_agent() {
+        for state in [TicketState::InProgress, TicketState::Review] {
+            let conflicts = vec!["a.rs".into()];
+            let input = Input::BaseMoved { conflicts };
+            let s = step(
+                &ticket(state),
+                Some(&run(0, 0)),
+                &BoardConfig::default(),
+                input,
+            )
+            .unwrap();
+            assert_eq!(s.to, state);
+            assert!(s.effects.is_empty(), "{:?}", s.effects);
+        }
     }
 
     fn cfg_checks() -> BoardConfig {
@@ -1890,12 +2458,16 @@ mod tests {
             &cfg(),
             Input::MergeWaiting {
                 error: "dirty".into(),
+                alert: true,
             },
         )
         .unwrap();
         assert_eq!(s.to, TicketState::Review);
         assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGE_WAIT));
         assert!(s.events.iter().any(|e| e.0 == "merge_waiting"));
+        assert!(s.effects.contains(&Effect::NotifyMergeWaiting {
+            error: "dirty".into()
+        }));
         // A sub-task's merge waits too, for a locked epic worktree.
         let mut child = t.clone();
         child.parent_id = Some(9);
@@ -1905,6 +2477,7 @@ mod tests {
             &cfg(),
             Input::MergeWaiting {
                 error: "dirty".into(),
+                alert: true,
             },
         )
         .unwrap();

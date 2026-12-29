@@ -21,6 +21,7 @@ use super::confirm::Confirms;
 use super::db::Db;
 use super::host::TicketHost;
 use super::machine::{self, block_kind, Input, BLOCK_ASK, BLOCK_ERROR};
+use super::stops::{self, EndedBy, StopKind};
 use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
 use crate::eventlog;
 use crate::stop_all::Stopped;
@@ -87,6 +88,8 @@ pub(super) struct Inner {
     pub(super) trigger_zone: Mutex<Option<TimeZone>>,
     /// Serialises `ticket_plan_open`, so two callers never create two planners.
     pub(super) plan_open: Mutex<()>,
+    /// Tickets (project, id) waiting their turn to run checks.
+    pub(super) queued: Mutex<HashSet<(String, u32)>>,
     /// What each ticket's planner last read of its text, so it never writes
     /// over words of the owner's it has not seen. Lost on restart: the planner
     /// is then shown the text again before its next edit.
@@ -156,6 +159,31 @@ fn stopped_reason() -> String {
     )
 }
 
+/// The stops of a change made without the state machine.
+pub(super) fn settle_direct(
+    db: &mut Db,
+    before: &Ticket,
+    after: &Ticket,
+    (by, outcome): (EndedBy, &str),
+    now_ms: u64,
+) -> Result<()> {
+    let run = db.active_run(&after.project_id, after.id)?;
+    stops::settle(
+        db,
+        stops::Change {
+            before,
+            after,
+            events: &[],
+            by,
+            outcome,
+            run_id: run.as_ref().map(|r| r.id),
+            agent_id: run.as_ref().map(|r| r.agent_id.as_str()),
+            chat_mark: None,
+            now_ms,
+        },
+    )
+}
+
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -179,6 +207,7 @@ impl TicketEngine {
                 limit_seen: AtomicBool::new(false),
                 trigger_zone: Mutex::new(None),
                 plan_open: Mutex::new(()),
+                queued: Default::default(),
                 plan_seen: Mutex::new(HashMap::new()),
                 resetting: Mutex::new(HashSet::new()),
                 rsched: Mutex::new(()),
@@ -432,7 +461,8 @@ impl TicketEngine {
     pub(super) fn block_stopped(&self, project: &str, id: u32, from: TicketState) {
         let now = self.host().now_ms();
         let done = self.with_db(|db| {
-            db.transition(project, id, |t| {
+            let before = db.ticket(project, id)?;
+            let after = db.transition(project, id, |t| {
                 if t.state != from {
                     return Ok(vec![]);
                 }
@@ -443,7 +473,11 @@ impl TicketEngine {
                 let reason = Stopped.to_string();
                 let change = json!({"from": from.as_str(), "to": "blocked", "reason": reason});
                 Ok(vec![("state".to_string(), change)])
-            })
+            })?;
+            match &before {
+                Some(before) => settle_direct(db, before, &after, (EndedBy::Owner, "stopped"), now),
+                None => Ok(()),
+            }
         });
         if let Err(e) = done {
             eventlog::log(format!("ticket {project}/T-{id} not blocked: {e:#}"));
@@ -571,16 +605,23 @@ impl TicketEngine {
         let facts = (is_submit || is_send_back || matches!(input, Input::ChecksPassed))
             .then(|| self.branch_facts(project, id))
             .flatten();
+        // Where each stop and decision happened in the chat, also read unlocked.
+        let mark = self
+            .with_db(|db| db.active_run(project, id))?
+            .and_then(|r| self.host().chat_mark(&r.agent_id));
+        let (by, outcome) = stops::ender(&input);
         let (prev, new, run, step) = {
             let mut db = lock(&self.inner.db);
             let prev = db
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             let run = db.active_run(project, id)?;
-            let cfg = match run.as_ref().and_then(snapshot) {
+            let mut cfg = match run.as_ref().and_then(snapshot) {
                 Some(c) => c,
                 None => config::load(&db, project)?,
             };
+            cfg.take_live_merger(&config::load(&db, project)?);
+            let cfg = cfg.resolved();
             // An epic never merges to base past sub-tasks that are not Done.
             let open_children = if prev.kind == TicketKind::Epic
                 && matches!(
@@ -623,6 +664,23 @@ impl TicketEngine {
                 }
             }
             let now = self.host().now_ms();
+            let agent = run.as_ref().map(|r| r.agent_id.clone());
+            for (kind, payload) in &mut step.events {
+                if kind == "ask" || matches!(kind.as_str(), "decided" | "plan_change_applied") {
+                    payload["agent"] = json!(agent);
+                    payload["mark"] = json!(mark);
+                }
+            }
+            // A merge that keeps waiting is one stop with a count, not an
+            // event every retry.
+            let mut logged = step.events.clone();
+            if db
+                .open_stops(project, id)?
+                .iter()
+                .any(|s| s.kind == StopKind::MergeWaiting)
+            {
+                logged.retain(|(kind, _)| kind != "merge_waiting");
+            }
             let mut run_update = None;
             if let Some(r) = &run {
                 let mut r2 = r.clone();
@@ -649,6 +707,9 @@ impl TicketEngine {
                 }
                 if let Some(n) = d.check_failures {
                     r2.check_failures = n;
+                }
+                if let Some(n) = d.recoveries {
+                    r2.recoveries = n;
                 }
                 if let Some(outcome) = &d.ended {
                     r2.ended_ms = Some(now);
@@ -681,9 +742,23 @@ impl TicketEngine {
                         t.rebase_at = None;
                     }
                     t.updated_ms = now;
-                    Ok(step.events.clone())
+                    Ok(logged)
                 },
                 run_update.as_ref(),
+            )?;
+            stops::settle(
+                &mut db,
+                stops::Change {
+                    before: &prev,
+                    after: &new,
+                    events: &step.events,
+                    by,
+                    outcome: &outcome,
+                    run_id: run.as_ref().map(|r| r.id),
+                    agent_id: agent.as_deref(),
+                    chat_mark: mark.as_deref(),
+                    now_ms: now,
+                },
             )?;
             // A plan change is only open while the ticket waits on that ask. Any
             // other move (answer, resume, send-back, reset) drops it, in the same
@@ -791,6 +866,7 @@ impl TicketEngine {
             let cfg = config::load(db, project)?;
             let mut was_blocked = false;
             let mut changed = false;
+            let before = db.ticket(project, id)?;
             let t = db.transition(project, id, |t| {
                 if matches!(t.state, TicketState::Backlog | TicketState::Done) {
                     return Ok(vec![]);
@@ -810,6 +886,9 @@ impl TicketEngine {
                     ("error".to_string(), json!({"error": msg})),
                 ])
             })?;
+            if let (Some(before), true) = (&before, changed) {
+                settle_direct(db, before, &t, (EndedBy::Hmux, "failed"), now)?;
+            }
             Ok::<_, anyhow::Error>((t, run, cfg, changed, was_blocked))
         });
         match res {
@@ -959,7 +1038,12 @@ impl TicketEngine {
     pub fn on_agent_event(&self, agent_id: &str, ev: AgentEvent) {
         let run = match self.with_db(|db| db.run_by_agent(agent_id)) {
             Ok(Some(r)) => r,
-            Ok(None) => return self.on_reviewer_event(agent_id, ev),
+            Ok(None) => {
+                return match self.with_db(|db| db.merge_of_agent(agent_id)) {
+                    Ok(Some(_)) => self.on_merger_event(agent_id, ev),
+                    _ => self.on_reviewer_event(agent_id, ev),
+                };
+            }
             Err(e) => {
                 eventlog::log(format!("agent event lookup {agent_id} failed: {e:#}"));
                 return;
@@ -1151,7 +1235,9 @@ impl TicketEngine {
             for t in all.into_iter().rev() {
                 let run = db.active_run(project, t.id)?;
                 let planner = db.plan_agent(project, t.id)?;
-                db.delete_ticket(project, t.id)?;
+                let now = self.host().now_ms();
+                db.close_stops(project, t.id, EndedBy::Owner, "deleted", now)?;
+                db.delete_ticket(project, t.id, now)?;
                 gone.push((t, run, planner));
             }
             Ok::<_, anyhow::Error>(gone)
@@ -1218,6 +1304,11 @@ impl TicketEngine {
                 events,
             })
         })
+    }
+
+    /// The ticket's checks are waiting for another ticket's to finish.
+    pub fn checks_queued(&self, project: &str, id: u32) -> bool {
+        lock(&self.inner.queued).contains(&(project.to_string(), id))
     }
 
     /// Block until no worker thread is running (test hook).

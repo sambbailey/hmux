@@ -3,6 +3,7 @@
 
 pub mod board_tools;
 pub mod checks;
+pub mod combine;
 pub mod commands;
 pub mod config;
 pub mod confirm;
@@ -13,13 +14,16 @@ pub mod git;
 pub mod host;
 pub mod machine;
 pub mod merge;
+pub mod merger;
 pub mod open_tickets;
 pub mod overview;
 pub mod plan;
 pub mod prompt;
 pub mod reconcile;
+pub mod recover;
 pub mod review;
 pub mod screenshots;
+pub mod stops;
 pub mod tools;
 pub mod trigger;
 mod trigger_run;
@@ -337,6 +341,9 @@ pub struct Run {
     /// hmux recorded it.
     #[serde(default)]
     pub submitted_sha: Option<String>,
+    /// Retries used in this run while unattended.
+    #[serde(default)]
+    pub recoveries: recover::Recoveries,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

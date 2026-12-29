@@ -75,7 +75,7 @@ fn team_tools() -> Vec<Value> {
 /// How far a question or plan change is the owner's to settle. The owner sets
 /// the level up to which agents decide for themselves.
 fn level_prop() -> Value {
-    json!({"type": "integer", "minimum": 1, "maximum": 10, "description": "How much this is the owner's call. 1-3: routine detail. 4-6: choosing between approaches with the same result, or how to check the work. 7-8: a small visible behaviour change, or unclear acceptance criteria. 9: changes the approved mock, scope or acceptance criteria. 10: could lose data, spends money, publishes something, or needs a password or secret. Rate it honestly; the reviewer sees it. If unsure between two, pick the higher."})
+    json!({"type": "integer", "minimum": 1, "maximum": 10, "description": "How much this is the owner's call. 1-3: routine detail. 4-6: choosing between approaches with the same result, or how to check the work. 7-8: a small visible behaviour change, or unclear acceptance criteria. 9: changes the approved mock, scope or acceptance criteria. 10: could lose data, spends money, publishes something, or needs a password or secret. Level 10 is only for: pushing, releasing or publishing; spending money; deleting data outside your own worktree; accepting a security or privacy risk. Picking between mocks is at most 9. Rate it honestly; the reviewer sees it. If unsure between two, pick the higher."})
 }
 
 /// The tools an agent building from an approved plan gets (feature `planned`).
@@ -135,7 +135,7 @@ fn ticket_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ticket_ask",
-            "description": "Raise a question the ticket does not settle. Rate it with level and say in decision what you would do: up to the owner's limit you are told to go with your decision; above it, the owner is asked and you wait. The question is ONE short line the user reads at a glance on the board card; put everything else in detail. Use approval for a yes/no sign-off (the user gets Approve and Request changes buttons). If you ask the user to pick a design, they must see the designs in the question: give options, each with a picture and one line on how it differs from the others. Ask one thing per question. If the user types in your tab while it is open and that may not be the answer, the question stays open: reply, and call ticket_answer once they have answered it. If no answer comes in time, end your turn; the answer arrives later as a message.",
+            "description": "Raise a question the ticket does not settle. Call it for any choice you would have asked the owner about, even one you may decide yourself: it is recorded for the reviewer. Rate it with level and say in decision what you would do: up to the owner's limit you are told to go with your decision; above it, the owner is asked and you wait. The question is ONE short line the user reads at a glance on the board card; put everything else in detail. Use approval for a yes/no sign-off (the user gets Approve and Request changes buttons). If you ask the user to pick a design, they must see the designs in the question: give options, each with a picture and one line on how it differs from the others. Ask one thing per question. If the user types in your tab while it is open and that may not be the answer, the question stays open: reply, and call ticket_answer once they have answered it. If no answer comes in time, end your turn; the answer arrives later as a message.",
             "inputSchema": {"type": "object", "properties": {
                 "question": {"type": "string", "description": "One short line, e.g. \"Approve the tab-strip mock?\". No background here."},
                 "detail": {"type": "string", "description": "Optional background, shown folded away under Details."},
@@ -329,6 +329,42 @@ fn plan_tools() -> Vec<Value> {
             "inputSchema": {"type": "object", "properties": {
                 "n": {"type": "integer", "description": "The step number to remove."}
             }, "required": ["n"]}
+        }),
+    ]
+}
+
+fn ask_agent_tool() -> Value {
+    json!({
+        "name": "ask_agent",
+        "description": "Message an agent the user mentioned with @ (by name or id). It works in its own tab and you are told when it replies, so don't wait or check. You get 3 messages per mention, and each costs that agent's usage: ask one complete question, point to files and branches instead of pasting them. If this is refused, tell the user why.",
+        "inputSchema": {"type": "object", "properties": {
+            "agent": {"type": "string", "description": "The mentioned agent's name or id."},
+            "text": {"type": "string", "description": "The question or task, complete on its own."}
+        }, "required": ["agent", "text"]}
+    })
+}
+
+/// The tools of a ticket's merger tab (feature `merger`).
+fn merge_tools() -> Vec<Value> {
+    let report = json!({"type": "string", "description": "Four parts: what clashed, what each side wanted, what you chose, why."});
+    vec![
+        json!({
+            "name": "merge_context",
+            "description": "The clashing files and everything to read about both sides. Call this first.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "merge_resolved",
+            "description": "Call once, last, when the conflict markers are gone and the nearest tests pass. hmux commits or lands the result; you never do.",
+            "inputSchema": {"type": "object", "properties": {
+                "report": report,
+                "level": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Keeping both sides' behaviour: 1-7. Dropping or changing what one side does: 8 or more. Losing work that can't be undone: 10."}
+            }, "required": ["report", "level"]}
+        }),
+        json!({
+            "name": "merge_give_up",
+            "description": "Call once, last, when you can't settle the conflict.",
+            "inputSchema": {"type": "object", "properties": {"report": report}, "required": ["report"]}
         }),
     ]
 }
@@ -588,6 +624,12 @@ pub fn tools_for(role: &str, features: &str) -> Value {
         // A planner edits only its own ticket: nothing else.
         return Value::Array(plan_tools());
     }
+    if has("merger") {
+        // A merger settles its one conflict, asking either side.
+        let mut tools = merge_tools();
+        tools.push(ask_agent_tool());
+        return Value::Array(tools);
+    }
     if has("review") {
         // A reviewer is read-only: no subagents, no tickets, no board.
         let mut tools = review_tools();
@@ -649,14 +691,7 @@ pub fn tools_for(role: &str, features: &str) -> Value {
                 "agent": {"type": "string", "description": "The subagent's name or id."}
             }, "required": ["agent"]}
         }),
-        json!({
-            "name": "ask_agent",
-            "description": "Message an agent the user mentioned with @ (by name or id). It works in its own tab and you are told when it replies, so don't wait or check. You get 3 messages per mention, and each costs that agent's usage: ask one complete question, point to files and branches instead of pasting them. If this is refused, tell the user why.",
-            "inputSchema": {"type": "object", "properties": {
-                "agent": {"type": "string", "description": "The mentioned agent's name or id."},
-                "text": {"type": "string", "description": "The question or task, complete on its own."}
-            }, "required": ["agent", "text"]}
-        }),
+        ask_agent_tool(),
     ];
     if teams {
         tools.extend(team_tools());
@@ -1658,11 +1693,51 @@ mod tests {
             ("lead", "tickets,board", true),
             ("lead", "plan", false),
             ("lead", "review", false),
+            ("lead", "merger", true),
             ("teammate", "teams", false),
             (TAB_ROLE, "board", false),
         ] {
             let got = names(&listed(role, features)).contains(&"ask_agent");
             assert_eq!(got, has, "{role} {features}");
+        }
+    }
+
+    #[test]
+    fn the_level_text_defines_10() {
+        let text = "Level 10 is only for: pushing, releasing or publishing; spending money; deleting data outside your own worktree; accepting a security or privacy risk. Picking between mocks is at most 9.";
+        let t = listed("lead", "tickets,planned");
+        for name in ["ticket_ask", "ticket_plan_change"] {
+            let schema = &t.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+            let level = schema["properties"]["level"]["description"]
+                .as_str()
+                .unwrap();
+            assert!(level.contains(text), "{name}: {level}");
+        }
+    }
+
+    #[test]
+    fn agents_are_told_to_record_choices() {
+        let t = listed("lead", "tickets");
+        let ask = t.iter().find(|t| t["name"] == "ticket_ask").unwrap();
+        let d = ask["description"].as_str().unwrap();
+        assert!(d.contains("Call it for any choice you would have asked the owner about, even one you may decide yourself"), "{d}");
+    }
+
+    #[test]
+    fn a_merger_gets_only_its_tools_and_ask_agent() {
+        assert_eq!(
+            names(&listed("lead", "merger,tickets,board")),
+            [
+                "merge_context",
+                "merge_resolved",
+                "merge_give_up",
+                "ask_agent"
+            ]
+        );
+        for features in ["tickets", "review", "board"] {
+            assert!(!names(&listed("lead", features))
+                .iter()
+                .any(|n| n.starts_with("merge_")));
         }
     }
 

@@ -293,6 +293,69 @@ pub fn ticket_delete(app: AppHandle, workspace_id: String, id: u32) -> Result<()
 }
 
 #[tauri::command(async)]
+pub fn ticket_stops(
+    app: AppHandle,
+    workspace_id: String,
+) -> Result<Vec<hmux_runtime::tickets::stops::Stop>, String> {
+    api::ticket_stops(&TauriHost(app), api::ProjectArgs { workspace_id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_debug_report(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+) -> Result<String, String> {
+    api::ticket_debug_report(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_merge_get(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+) -> Result<Option<hmux_runtime::tickets::merger::MergeView>, String> {
+    api::ticket_merge_get(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_merge_accept(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+    api::ticket_merge_accept(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_merge_send_back(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    notes: String,
+) -> Result<(), String> {
+    api::ticket_merge_send_back(
+        &TauriHost(app),
+        api::MergeSendBackArgs {
+            workspace_id,
+            id,
+            notes,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn ticket_merge_undo(
+    app: AppHandle,
+    workspace_id: String,
+    merge_id: i64,
+) -> Result<(), String> {
+    api::ticket_merge_undo(
+        &TauriHost(app),
+        api::MergeUndoArgs {
+            workspace_id,
+            merge_id,
+        },
+    )
+}
+
+#[tauri::command(async)]
 pub fn ticket_detail(
     app: AppHandle,
     workspace_id: String,

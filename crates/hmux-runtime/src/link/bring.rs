@@ -277,7 +277,10 @@ fn advance(
         match tgit::merge(repo, base, to, MergeStyle::FfOnly, "") {
             Ok(_) => Ok(Ok(true)),
             Err(_) if at(&base_ref)? != base_tip => Ok(Ok(false)),
-            Err(MergeError::Dirty(_, paths)) => Ok(Err(Outcome::Dirty { paths })),
+            Err(MergeError::Clash(_, c)) => Ok(Err(Outcome::Dirty {
+                paths: tgit::clash_paths(&c),
+            })),
+            Err(e @ MergeError::Changed) => Err(e.to_string()),
             Err(MergeError::Conflict(paths)) => Ok(Err(Outcome::Clash { paths })),
             Err(e @ MergeError::Locked(_)) => Err(e.to_string()),
             Err(MergeError::Other(m)) => Err(m),

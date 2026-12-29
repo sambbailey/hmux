@@ -14,12 +14,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{anyhow, Result};
 
-use super::config::{self, RerunChecks};
+use super::config::{self, MergerFor, RerunChecks};
 use super::effects::vars;
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git::{self, CatchUp, MergeError, WorktreeMerge};
-use super::machine::{Input, SUB_MERGING};
+use super::machine::{ConflictWith, Input, SUB_MERGING};
 use super::prompt;
+use super::stops::StopKind;
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;
@@ -44,12 +45,13 @@ pub(super) struct BranchFacts {
 const CATCH_UP_TRIES: u32 = 3;
 
 /// A top-level merge blocked by the base checkout's uncommitted changes
-/// retries this often, at most `DIRTY_TRIES` times (15 min), then fails.
+/// retries this often until it can merge or the owner acts.
 #[cfg(not(test))]
 const DIRTY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(test)]
 const DIRTY_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
-const DIRTY_TRIES: u32 = 30;
+/// A merge waiting this long alerts the owner.
+const WAIT_ALERT_MS: u64 = 15 * 60 * 1000;
 
 /// A merge kept waiting by a git lock file this long alerts the owner.
 const LOCK_ALERT_MS: u64 = 15 * 60 * 1000;
@@ -79,6 +81,8 @@ enum CatchUpStep {
     Merged,
     /// Handed back to the state machine (conflict or worktree not clean).
     Stopped,
+    /// Nothing to do but try again later.
+    Waiting(String),
     /// A lock file kept the merge out of the worktree.
     Locked(PathBuf),
 }
@@ -123,7 +127,7 @@ impl TicketEngine {
         })
     }
 
-    fn repo_of(&self, project: &str) -> Option<std::path::PathBuf> {
+    pub(super) fn repo_of(&self, project: &str) -> Option<std::path::PathBuf> {
         self.host()
             .project_dir(project)
             .and_then(|d| worktree::repo_root(&d))
@@ -168,17 +172,32 @@ impl TicketEngine {
         let mut caught_up = false;
         // This worker's identity: the Approve that started it (see the wait below).
         let my_approve = self.latest_approve(project, id)?;
-        // Passes so far (a pass after the first only re-checks changed code),
-        // catch-ups lost to a moving base, and waits on a dirty base checkout.
-        let (mut pass, mut catch_ups, mut dirty_waits) = (0u32, 0u32, 0u32);
+        // Passes so far (a pass after the first only re-checks changed code)
+        // and catch-ups lost to a moving base.
+        let (mut pass, mut catch_ups) = (0u32, 0u32);
+        let mut alerted = false;
         let mut locks = LockWait::default();
         while catch_ups < CATCH_UP_TRIES {
             let attempt = pass;
             pass += 1;
-            let merged_now = match self.catch_up(project, id, &run, &repo, &base)? {
+            let merged_now = match self.catch_up(project, id, &run, &repo, &base, &cfg)? {
                 CatchUpStep::UpToDate => false,
                 CatchUpStep::Merged => true,
                 CatchUpStep::Stopped => return Ok(()),
+                CatchUpStep::Waiting(error) => {
+                    self.apply(
+                        project,
+                        id,
+                        Input::MergeWaiting {
+                            error,
+                            alert: false,
+                        },
+                    )?;
+                    if !self.wait_and_resume(project, id, my_approve)? {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 CatchUpStep::Locked(lock) => {
                     // Nothing was checked: this pass does not count.
                     pass = attempt;
@@ -214,7 +233,9 @@ impl TicketEngine {
                     RerunChecks::WhenBaseMoved => base_moved(&run, &repo, &base),
                 };
             if rerun {
-                let (passed, tail) = self.check_once(project, &run, &cfg)?;
+                let Some((passed, tail)) = self.check_once(project, &run, &cfg)? else {
+                    return Ok(());
+                };
                 if !passed {
                     let output_tail = if caught_up {
                         format!(
@@ -252,11 +273,21 @@ impl TicketEngine {
             );
             // A dirty base checkout only blocks when its changes overlap the
             // merge (see `git::merge`). The owner usually commits or discards
-            // them soon, so a top-level merge waits and retries, and fails
-            // only when the checkout stays dirty.
-            let input = match git::merge(&repo, &base, &tip, cfg.merge_style, &msg) {
-                Ok(sha) => {
+            // them soon, so a top-level merge waits and retries until then.
+            // Read live: a change reaches a merge already waiting.
+            let live = self.with_db(|db| config::load(db, project))?;
+            let resolved = self.resolution(project, id, &base_tip, &tip);
+            let merged = if live.combine_local_edits {
+                git::merge_resolved(&repo, &base, &tip, cfg.merge_style, &msg, &resolved)
+            } else {
+                git::merge(&repo, &base, &tip, cfg.merge_style, &msg).map(|sha| (sha, None))
+            };
+            let input = match merged {
+                Ok((sha, landed)) => {
                     self.with_db(|db| db.set_merge_sha(project, id, &sha))?;
+                    if let Some(land) = landed.filter(|_| !resolved.is_empty()) {
+                        self.resolution_landed(project, id, &land);
+                    }
                     Input::MergeOk
                 }
                 Err(MergeError::Locked(lock)) => {
@@ -268,21 +299,46 @@ impl TicketEngine {
                     }
                     continue;
                 }
-                Err(e @ MergeError::Dirty(..))
-                    if ticket.parent_id.is_none() && dirty_waits < DIRTY_TRIES =>
+                Err(e @ (MergeError::Clash(..) | MergeError::Changed))
+                    if ticket.parent_id.is_none() =>
                 {
+                    if let MergeError::Clash(checkout, clashes) = &e {
+                        let kind = ConflictWith::LocalEdits;
+                        if self.merger_takes(project, &ticket, run.id, &live, kind)?
+                            && self.ready_for_merger(checkout, clashes, &live)
+                        {
+                            let paths = clashes.iter().map(|c| c.path.clone()).collect();
+                            let found = Input::ConflictFound { with: kind, paths };
+                            return self.apply(project, id, found).map(|_| ());
+                        }
+                    }
+                    // Once, and only when the wait has gone on a while: the
+                    // owner usually commits or discards soon. A save that raced
+                    // the merge (`Changed`) is never worth it.
+                    let now = self.host().now_ms();
+                    let since = self.with_db(|db| {
+                        Ok::<_, anyhow::Error>(
+                            db.open_stops(project, id)?
+                                .iter()
+                                .find(|s| s.kind == StopKind::MergeWaiting)
+                                .map(|s| s.opened_ms),
+                        )
+                    })?;
+                    let alert = !alerted
+                        && matches!(e, MergeError::Clash(..))
+                        && since.is_some_and(|t| now.saturating_sub(t) >= WAIT_ALERT_MS);
+                    alerted |= alert;
                     locks.merge_since_ms = None;
                     let error = e.to_string();
-                    self.apply(project, id, Input::MergeWaiting { error })?;
+                    self.apply(project, id, Input::MergeWaiting { error, alert })?;
                     drop(_merging);
                     drop(repo_guard);
-                    dirty_waits += 1;
                     if !self.wait_and_resume(project, id, my_approve)? {
                         return Ok(());
                     }
                     continue;
                 }
-                Err(e @ MergeError::Dirty(..)) => Input::MergeFailed {
+                Err(e @ (MergeError::Clash(..) | MergeError::Changed)) => Input::MergeFailed {
                     error: e.to_string(),
                     conflict: false,
                 },
@@ -337,7 +393,14 @@ impl TicketEngine {
                 .alert(&run.agent_id, title, body, "needs-you", Some(about));
         }
         let error = MergeError::Locked(lock.to_path_buf()).to_string();
-        self.apply(project, id, Input::MergeWaiting { error })?;
+        self.apply(
+            project,
+            id,
+            Input::MergeWaiting {
+                error,
+                alert: false,
+            },
+        )?;
         self.wait_and_resume(project, id, my_approve)
     }
 
@@ -389,7 +452,9 @@ impl TicketEngine {
         tip: &str,
     ) -> Result<()> {
         if !cfg.check_command.trim().is_empty() {
-            let (passed, output_tail) = self.check_once(project, run, cfg)?;
+            let Some((passed, output_tail)) = self.check_once(project, run, cfg)? else {
+                return Ok(());
+            };
             if !passed {
                 self.apply(project, id, Input::ChecksFailed { output_tail })?;
                 return Ok(());
@@ -400,8 +465,7 @@ impl TicketEngine {
             "{} changed after it was submitted, so nothing was merged; look at the changes again, then approve",
             run.branch
         );
-        let conflict = false;
-        self.apply(project, id, Input::MergeFailed { error, conflict })?;
+        self.apply(project, id, Input::BranchChanged { error })?;
         Ok(())
     }
 
@@ -484,6 +548,7 @@ impl TicketEngine {
         run: &Run,
         repo: &Path,
         base: &str,
+        run_cfg: &config::BoardConfig,
     ) -> Result<CatchUpStep> {
         let base_tip = git::rev(repo, &format!("refs/heads/{base}"))?;
         let branch_ref = format!("refs/heads/{}", run.branch);
@@ -508,6 +573,24 @@ impl TicketEngine {
                 return Ok(CatchUpStep::Merged);
             }
             CatchUp::Conflict(paths) => {
+                let mut live = run_cfg.clone();
+                live.take_live_merger(&self.with_db(|db| config::load(db, project))?);
+                let ticket = self
+                    .with_db(|db| db.ticket(project, id))?
+                    .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+                if live.merger_for != MergerFor::Off && ticket.parent_id.is_none() {
+                    if self.merger_takes(project, &ticket, run.id, &live, ConflictWith::Base)? {
+                        let found = Input::ConflictFound {
+                            with: ConflictWith::Base,
+                            paths,
+                        };
+                        self.apply(project, id, found)?;
+                        return Ok(CatchUpStep::Stopped);
+                    }
+                    // Out of attempts: wait, and merge if the conflict goes.
+                    let error = format!("conflicts with {base} in {}", paths.join(", "));
+                    return Ok(CatchUpStep::Waiting(error));
+                }
                 let error = format!("conflicts with {base} in {}", paths.join(", "));
                 self.apply(project, id, Input::BaseMoved { conflicts: paths })?;
                 error

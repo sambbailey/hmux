@@ -6,14 +6,17 @@ use std::path::{Path, PathBuf};
 use hmux_core::store::AgentWorktree;
 use serde_json::json;
 
+use super::combine;
 use super::config::{self, BoardConfig, OnRestart};
+use super::engine::settle_direct;
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
 use super::machine::{
-    Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_CONFLICT, SUB_INTEGRATING, SUB_MERGE_WAIT,
-    SUB_MERGING, SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
+    Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_APPLY, SUB_CONFLICT, SUB_INTEGRATING,
+    SUB_MERGE_WAIT, SUB_MERGING, SUB_READY, SUB_RESOLVING, SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
 use super::review::STARTING;
+use super::stops::EndedBy;
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;
@@ -31,6 +34,7 @@ impl TicketEngine {
             }
         };
         for project in projects {
+            self.recover_combines(&project);
             match self.with_db(|db| db.tickets(&project)) {
                 Ok(tickets) => {
                     for t in tickets.iter().filter(|t| {
@@ -47,6 +51,20 @@ impl TicketEngine {
             self.sweep_orphans(&project);
             self.after(&project);
         }
+    }
+
+    /// Finish or take back what a kill cut off in the project's checkout.
+    fn recover_combines(&self, project: &str) {
+        let Some(dir) = self.host().project_dir(project) else {
+            return;
+        };
+        if worktree::repo_root(&dir).is_none() {
+            return;
+        }
+        if let Err(e) = combine::recover_all(&dir) {
+            eventlog::log(format!("reconcile {project}: combine not recovered: {e}"));
+        }
+        self.sweep_merges(project);
     }
 
     /// Agents that should be working: their ticket is in progress and waits neither for
@@ -105,9 +123,12 @@ impl TicketEngine {
                 }
             }
         };
-        let mut cfg = snapshot(&run)
-            .or_else(|| self.with_db(|db| config::load(db, project)).ok())
-            .unwrap_or_default();
+        let live = self.with_db(|db| config::load(db, project)).ok();
+        let mut cfg = snapshot(&run).or_else(|| live.clone()).unwrap_or_default();
+        if let Some(live) = &live {
+            cfg.take_live_merger(live);
+        }
+        let mut cfg = cfg.resolved();
         if self.host().recovering() {
             // `on_restart` is about hmux restarting. When tmux died (a reboot, say)
             // every agent is brought back, and its ticket always goes on.
@@ -130,6 +151,14 @@ impl TicketEngine {
             if let Err(e) = self.apply(project, id, Input::MergeOk) {
                 self.fail(project, id, &e);
             }
+            return;
+        }
+        if t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_RESOLVING) {
+            self.reconcile_resolving(project, id);
+            return;
+        }
+        if t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_APPLY) {
+            // Waiting on the owner, not in flight.
             return;
         }
         if t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_REVIEWING) {
@@ -276,11 +305,18 @@ impl TicketEngine {
     fn clear_sub_status(&self, project: &str, id: u32) {
         let now = self.host().now_ms();
         let res = self.with_db(|db| {
-            db.transition(project, id, |t| {
+            let before = db.ticket(project, id)?;
+            let after = db.transition(project, id, |t| {
                 t.sub_status = None;
                 t.updated_ms = now;
                 Ok(vec![("restart".to_string(), json!({}))])
-            })
+            })?;
+            match &before {
+                Some(before) => {
+                    settle_direct(db, before, &after, (EndedBy::Hmux, "restarted"), now)
+                }
+                None => Ok(()),
+            }
         });
         if let Err(e) = res {
             eventlog::log(format!("reconcile {project}/T-{id} clear failed: {e:#}"));
