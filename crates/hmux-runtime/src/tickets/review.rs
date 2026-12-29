@@ -176,6 +176,7 @@ impl TicketEngine {
         if ticket.kind == TicketKind::Epic {
             text.push_str("\nThis is the whole epic: all sub-tasks are merged here; check they work together. Call `epic_overview` for the plan.\n");
         }
+        text = format!("{}\n\n{}", text.trim_end(), prompt::FULL_RUN_NOTE);
         if let Err(e) = self.host().prompt(&agent, &text, &[]) {
             self.reviewer_failed(project, id, &format!("cannot prompt the reviewer: {e:#}"));
         }

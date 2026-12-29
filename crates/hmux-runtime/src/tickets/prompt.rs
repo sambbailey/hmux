@@ -91,6 +91,10 @@ fn design_text(design: &str) -> String {
 /// rendering, so a custom `prompt_template` gets it too.
 pub const SCHEDULED_NOTE: &str = "This ticket was created by a schedule. Do the check it describes first. If nothing needs changing, call `ticket_nothing_to_do` with what you checked; don't make a change just to have one.";
 
+/// Ends the prompts of agents that run tests (worker, reviewer, merger).
+/// Appended after rendering, like [`SCHEDULED_NOTE`].
+pub const FULL_RUN_NOTE: &str = "Only one full test run at a time on this machine: start a whole suite (or the check command) as `hmux full-run -- <command>` (several commands: `hmux full-run -- sh -c '<commands>'`). It may wait for another run, so run it in the background if your command tool has a time limit. Targeted tests don't need it. If `hmux full-run` isn't available, run the command directly.";
+
 /// `{{plan_block}}` of an approved ticket's first prompt: how to follow the
 /// plan, the design it came from, and the numbered steps.
 pub fn execute_plan_block(design: &str, mock: Option<&Path>, steps: &[PlanStep]) -> String {

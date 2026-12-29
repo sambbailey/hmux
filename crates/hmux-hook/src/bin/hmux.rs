@@ -5,6 +5,9 @@
 //! 1 usage error or other failure, 2 not inside hmux / app down / no reply,
 //! 3 not found. Plain text on stdout, `--json` for machines.
 
+#[path = "../full_run.rs"]
+mod full_run;
+
 use std::path::PathBuf;
 use std::process::exit;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -24,7 +27,8 @@ const USAGE: &str = "usage:
   hmux term ls [--json]
   hmux term read <name|id> [--tail N] [--json]
   hmux term send <name|id> [--enter] [--json] [--] <text…>
-  hmux term close <name|id> [--json]";
+  hmux term close <name|id> [--json]
+  hmux full-run [--] <cmd…>   (one full test run on this machine at a time)";
 
 /// A parsed command: the op, its args, and whether `--json` was given.
 #[derive(Debug, PartialEq)]
@@ -320,6 +324,9 @@ fn render(op: &str, data: &Value) -> String {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "full-run") {
+        exit(full_run::main(&args[1..]));
+    }
     let cmd = match parse(&args) {
         Ok(c) => c,
         Err(e) => {

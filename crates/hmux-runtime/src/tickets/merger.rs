@@ -468,7 +468,11 @@ impl TicketEngine {
         );
         self.host().allow_asks(&agent, &askable);
         let v = vars(&ticket, Some(&run), &cfg, "", "");
-        let text = prompt::render(template(&cfg, "merger_prompt")?, &v);
+        let text = format!(
+            "{}\n\n{}",
+            prompt::render(template(&cfg, "merger_prompt")?, &v).trim_end(),
+            prompt::FULL_RUN_NOTE
+        );
         self.host().prompt(&agent, &text, &[])?;
         Ok(())
     }

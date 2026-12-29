@@ -22,6 +22,11 @@
 # is x86_64. It catches Linux-vs-macOS differences, not arm-vs-x86 ones.
 # Volumes are Docker/Podman named volumes; reset with `<engine> volume rm hmux-ci-target ...`.
 set -euo pipefail
+# One full run on the machine at a time (--help does not queue).
+if [ -z "${HMUX_CI_QUEUED:-}" ] && [[ " $* " != *" --help "* && " $* " != *" -h "* ]]; then
+  export HMUX_CI_QUEUED=1
+  exec "$(dirname "$0")/full-run.sh" "$0" "$@"
+fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
