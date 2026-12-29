@@ -123,7 +123,7 @@ function errText(e: unknown): string {
     .more { color: var(--text-3); }
     .row { display: flex; justify-content: flex-end; gap: 8px; }
     button { font: inherit; cursor: default; }
-    .x { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
+    .x { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
     .x:hover { background: var(--hover-strong); color: var(--text); }
     :is(button):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .mono { font-family: var(--font-mono); }
