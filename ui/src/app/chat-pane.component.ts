@@ -799,10 +799,10 @@ export class ChatPaneComponent implements OnInit, Findable {
       case 'not_installed':
         return { kind: 'install', title: "Claude Code isn't installed on this Mac.", text: 'Install Claude Code, then send your message again.' };
       case 'start':
-        return { kind: 'failed', title: "Claude couldn't start on this Mac.", text: failure.detail ?? '' };
+        return { kind: 'failed', title: "Claude couldn't start on this Mac.", text: 'Send a message to try again.', detail: failure.detail };
       case 'link_lost':
-        // The waiting notice says it already.
-        return type === 'waiting_for_app' ? null : { kind: 'waiting', title: 'This Mac lost its connection to the remote.', text: 'Send a message to try again.' };
+        // Only until the tab says more: that it waits, or needs a sign-in.
+        return type !== 'starting' && type !== 'not_started' ? null : { kind: 'waiting', title: 'This Mac lost its connection to the remote.', text: 'Send a message to try again.' };
     }
   });
   protected readonly notice = computed<Notice | null>(() => {
@@ -1356,12 +1356,10 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   /** Send, with no wait unless an agent's chat has to be copied first. */
   private prompt(text: string, files: string[]): Promise<void> {
-    const { id, runOn } = this.agent();
+    const id = this.agent().id;
     this.claudeHere.clear(id);
-    const send = (real: string[]) => this.api.acpPrompt(id, text, real);
-    const go = () => (files.some(chipAgent) ? this.withCopies(files).then(send) : send(files));
-    // A sign-in on the Mac that runs it reaches only a newly started adapter.
-    return runOn && this.state().type === 'not_logged_in' ? this.api.acpReload(id).then(go) : go();
+    if (!files.some(chipAgent)) return this.api.acpPrompt(id, text, files);
+    return this.withCopies(files).then((real) => this.api.acpPrompt(id, text, real));
   }
 
   /** A key while the `@` list is open; true when the list took it. */
@@ -1845,7 +1843,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     if (this.handoff() !== 'writing') return;
     if (['running', 'permission', 'question'].includes(type)) {
       this.briefTurnSeen = true;
-    } else if (cannotRun(type)) {
+    } else if (cannotRun(type) || type === 'waiting_for_app') {
       this.abortHandoff(BRIEF_FAILED);
     } else if (this.briefTurnSeen && type === 'ready') {
       // A queued message goes out the moment the brief turn ends: its text would race the brief.

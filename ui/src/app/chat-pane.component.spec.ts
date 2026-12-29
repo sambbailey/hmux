@@ -1712,6 +1712,18 @@ describe('context handoff', () => {
     expect(panel(t)).toBeNull();
   });
 
+  it('a_mac_lost_while_the_brief_is_written_ends_the_handoff', async () => {
+    const t = await ctxSetup();
+    await pickItem(t, 1);
+    t.pushState({ type: 'running' });
+    t.pushState({ type: 'waiting_for_app', name: 'Studio' });
+    t.pushState({ type: 'running' });
+    t.pushState({ type: 'ready' });
+    await flush(t.f);
+    expect(t.api.acpLastReply).not.toHaveBeenCalled();
+    expect(panel(t)).toBeNull();
+  });
+
   it('brief_reply_opens_review_panel_with_the_reply_text', async () => {
     const t = await ctxSetup();
     await writeBrief(t);
@@ -2674,7 +2686,8 @@ describe('ChatPaneComponent: a tab whose Claude runs on a Mac', () => {
     t.here.fail('a1', { reason: 'start', detail: 'no such remote' });
     await flush(t.f);
     expect(q(t.el, '.n-title')!.textContent).toBe("Claude couldn't start on this Mac.");
-    expect(q(t.el, '.n-text')!.textContent).toBe('no such remote');
+    expect(q(t.el, '.n-text')!.textContent).toBe('Send a message to try again.');
+    expect(q(t.el, '.n-detail pre')!.textContent).toBe('no such remote');
   });
 
   it('says when Claude Code is missing here', async () => {
@@ -2685,17 +2698,28 @@ describe('ChatPaneComponent: a tab whose Claude runs on a Mac', () => {
     expect(t.notice()).not.toContain('Restart');
   });
 
-  it('signs in here, and the next message restarts the adapter first', async () => {
-    const order: string[] = [];
-    const t = await open({ type: 'not_logged_in' }, mine, {
-      acpReload: vi.fn(async () => void order.push('reload')),
-      acpPrompt: vi.fn(async () => void order.push('prompt')),
-    });
+  it.each<[AcpTabState, string]>([
+    [{ type: 'not_logged_in' }, "Claude isn't logged in on this Mac."],
+    [{ type: 'waiting_for_app', name: 'Studio' }, 'Waiting for Studio'],
+    [{ type: 'crashed', stderr_tail: '' }, 'Claude stopped.'],
+    [{ type: 'starting' }, 'This Mac lost its connection to the remote.'],
+  ])('a lost link gives way to what the tab itself says: %o', async (state, title) => {
+    const t = await open(state);
+    t.here.fail('a1', { reason: 'link_lost' });
+    await flush(t.f);
+    expect(q(t.el, '.n-title')!.textContent).toBe(title);
+    expect(q(t.el, '.notice button') !== null).toBe(state.type === 'not_logged_in' || state.type === 'crashed');
+  });
+
+  it('a signed-out tab only sends: the runtime starts its Claude again', async () => {
+    const t = await open({ type: 'not_logged_in' });
     expect(t.notice()).toContain("Claude isn't logged in on this Mac.");
     q(t.el, '.notice button')!.click();
     expect(t.f.componentInstance.logins).toBe(1);
-    await t.send('hello');
-    expect(order).toEqual(['reload', 'prompt']);
+    await t.send('one');
+    await t.send('two');
+    expect(t.api.acpPrompt.mock.calls).toEqual([['a1', 'one', []], ['a1', 'two', []]]);
+    expect(t.api.acpReload).not.toHaveBeenCalled();
   });
 
   it("in another Mac's app, names that Mac and offers no sign-in", async () => {

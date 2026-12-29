@@ -252,6 +252,41 @@ describe('RemotesService: Claude run on this Mac', () => {
     expect(starts()).toEqual([{ id: 'r1', wanted: waiting('a1') }, { id: 'r1', wanted: waiting('a2') }]);
   });
 
+  it('a reconnect asks once, after the link has subscribed again', async () => {
+    const { link } = await connected();
+    const asked = () => link.calls.filter((c) => c[0] === 'claude_wanted').length;
+    const before = asked();
+    // As WsTransport does it: the state, then its subscribe, then the resync.
+    link.state.next('connected');
+    expect(asked()).toBe(before);
+    link.resync$.next();
+    await tick();
+    expect(asked()).toBe(before + 1);
+  });
+
+  it.each([null, undefined, 'x', { agentId: 'a1' }, [null], ['a1']])('an odd claude_wanted answer (%o) is nothing waiting', async (odd) => {
+    const { link } = await connected([], () => odd);
+    link.listeners.get('claude-wanted')!({ appId: 'app-1', agentId: 'a1' });
+    link.listeners.get('claude-wanted')!(null);
+    await tick();
+    expect(starts()).toEqual([]);
+  });
+
+  it.each(['ready', 'running'])('a tab that is %s again forgets its failure', async (type) => {
+    const { link, here } = await connected();
+    here.fail('a1', { reason: 'crashed', detail: 'boom' });
+    link.listeners.get('acp-state')!({ agentId: 'a1', state: { type: 'waiting_for_app', name: 'Studio' } });
+    expect(here.failures()['a1']).toBeDefined();
+    link.listeners.get('acp-state')!({ agentId: 'a1', state: { type } });
+    expect(here.failures()['a1']).toBeUndefined();
+  });
+
+  it("a remote's own remote-claude-ended is not heard", async () => {
+    const { local, link } = await connected();
+    expect(local.listeners.has('remote-claude-ended')).toBe(true);
+    expect(link.listeners.has('remote-claude-ended')).toBe(false);
+  });
+
   it('an old remote that does not know claude_wanted is unsupported, and tabs open without runOn', async () => {
     const { svc, router, link } = await connected([], () => Promise.reject('no such method: claude_wanted'));
     expect(svc.supportsClaudeHere()).toEqual({ r1: false });

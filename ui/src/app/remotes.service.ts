@@ -1,5 +1,6 @@
 import { Injectable, InjectionToken, inject, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
+import type { AcpStateEvent } from './api.service';
 import { ClaudeHere, HereFailure, Install } from './claude-here.service';
 import { ConnState, Transport } from './transport';
 import { RoutingTransport } from './transport-routing';
@@ -141,16 +142,19 @@ export class RemotesService {
     this.router.addRemote(id, link);
     // Heard on the link itself, so it counts for this remote only.
     void link.on<{ appId: string; agentId: string }>('claude-wanted', (e) => {
-      if (this.links.get(id) !== link || e.appId !== this.here.install()?.id) return;
+      if (this.links.get(id) !== link || !e || e.appId !== this.here.install()?.id) return;
       this.here.clear(e.agentId);
       void this.start(id, link, e.agentId);
     });
-    link.resync$.subscribe(() => void this.startWaiting(id, link));
+    void link.on<AcpStateEvent>('acp-state', (e) => {
+      if (e.state.type === 'ready' || e.state.type === 'running') this.here.clear(e.agentId);
+    });
     let seenUp = false;
     link.state$.subscribe((state) => {
       if (this.links.get(id) !== link) return;
       this.set(id, link.failure ? { state, error: link.failure } : { state });
-      if (state === 'connected') void this.startWaiting(id, link);
+      // Once the link has subscribed too, so a tab that starts waiting meanwhile is heard.
+      if (state === 'connected') queueMicrotask(() => void this.startWaiting(id, link));
       if (state === 'connected' && !seenUp) {
         seenUp = true;
         this.router.notifyResync();
@@ -163,10 +167,12 @@ export class RemotesService {
   private async wanted(id: string, link: Link): Promise<Wanted[] | null> {
     const appId = this.here.install()?.id;
     if (!appId) return null;
-    let list: Wanted[] | null = null;
+    let list: Wanted[] = [];
     let supports = true;
     try {
-      list = await link.call<Wanted[]>('claude_wanted', { appId });
+      const answer = await link.call<unknown>('claude_wanted', { appId });
+      // The remote is not trusted to answer in shape.
+      if (Array.isArray(answer) && answer.every((w) => w && typeof w === 'object')) list = answer;
     } catch (e) {
       // Anything else (a lost link) says nothing about what it knows.
       if (!String(e).startsWith('no such method')) return null;
