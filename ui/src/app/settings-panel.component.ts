@@ -75,7 +75,8 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
-    '(keydown)': 'trapTab($event)',
+    '(keydown)': 'byMouse = false; trapTab($event)',
+    '(pointerdown)': 'byMouse = true',
   },
   template: `
     <ng-template #harnessPage let-h>
@@ -871,9 +872,13 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     this.focusNext(`[data-agent="${id}"] button`);
   }
 
-  /** Focus what the next render draws; the focused button is about to go. */
+  /** The last press was the mouse's: WebKit would ring a button focused from code. */
+  protected byMouse = false;
+
+  /** Focus what the next render draws (the focused button is about to go); after a mouse press, the dialog. */
   private focusNext(selector: string): void {
-    afterNextRender(() => (this.el.nativeElement.querySelector<HTMLElement>(selector) ?? this.dialog().nativeElement).focus(), { injector: this.injector });
+    const next = this.byMouse ? null : selector;
+    afterNextRender(() => ((next && this.el.nativeElement.querySelector<HTMLElement>(next)) || this.dialog().nativeElement).focus({ preventScroll: !next }), { injector: this.injector });
   }
 
   /** Ask an agent for its models (once per successful load; a failure is retried on the next visit). */

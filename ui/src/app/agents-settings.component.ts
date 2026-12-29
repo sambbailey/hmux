@@ -215,9 +215,10 @@ export class AgentsSettingsComponent {
   `,
   styles: `
     :host { display: block; }
-    .back { display: inline-flex; align-items: center; gap: 4px; height: 28px; margin: -8px 0 8px -4px; padding: 0 8px 0 2px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default; }
+    .back { display: inline-flex; align-items: center; gap: 4px; height: 24px; margin: 0 0 6px -4px; padding: 0 8px 0 2px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default; }
     .back:hover { background: var(--hover); color: var(--text); }
-    .back:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    /* Inside: the scrolling body cuts off anything above it. */
+    .back:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .settings { margin-top: 16px; }
     .group { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
     .t { min-width: 0; color: var(--text); }
