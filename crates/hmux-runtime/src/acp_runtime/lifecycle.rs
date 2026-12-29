@@ -213,6 +213,7 @@ impl AcpRuntime {
             {
                 return;
             }
+            let was_at_work = restart_wait::at_work(tab);
             self.release_foreground(agent_id);
             self.end_turn_stopped(agent_id, tab);
             self.end_host(agent_id, tab);
@@ -223,6 +224,10 @@ impl AcpRuntime {
             tab.reload_after_turn = false;
             tab.conv = Conversation::default();
             self.set_state(agent_id, tab, AcpTabState::NotStarted);
+            if was_at_work {
+                // Its work ended with the adapter: no Finished will follow.
+                self.set_status(agent_id, Status::Idle, "restart", true);
+            }
         }
         self.0.sink.blocks_changed(agent_id, 0);
         // `resume` takes the tabs lock itself.
@@ -303,6 +308,7 @@ impl AcpRuntime {
     /// connection, or, with none, its tmux host if one still runs. A launch in
     /// flight is not killed here: it ends itself once it sees it is unwanted.
     pub(super) fn end_host(&self, agent_id: &str, tab: &mut Tab) {
+        tab.bg.cut_off();
         let connected = tab.conn.is_some();
         Self::kill(agent_id, tab);
         if !connected && tab.launching.is_none() {

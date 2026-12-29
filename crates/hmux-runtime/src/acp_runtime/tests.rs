@@ -11019,6 +11019,43 @@ fn a_waiting_restart_lets_background_commands_and_claudes_follow_up_end() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn restarting_over_a_background_command_leaves_the_tab_idle_and_the_command_stopped() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    let (file, dir) = bg_task(&f, "rw2");
+    own_turn_ends(&f);
+    assert_eq!(status(&f), Status::Running);
+    f.rt.reload(&f.id);
+    drop(file);
+    wait_for("restarted", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && live_gen(&f) != gen
+    });
+    assert_eq!(status(&f), Status::Idle, "nothing runs any more");
+    f.rt.bg_poll();
+    f.rt.settle_after_bg(Duration::ZERO);
+    let states: Vec<_> = f.rt.bg_tasks(&f.id).iter().map(|t| t.state).collect();
+    assert_eq!(states, vec![super::bg_tasks::BgState::Stopped]);
+    assert_eq!(status(&f), Status::Idle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn restarting_mid_turn_leaves_the_tab_idle() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    says(&f, "looking");
+    assert_eq!(status(&f), Status::Running);
+    f.rt.reload(&f.id);
+    wait_for("restarted", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && live_gen(&f) != gen
+    });
+    assert_eq!(status(&f), Status::Idle);
+}
+
 // ---- rule suggestions ----
 
 fn learning(f: &Fx) -> &crate::about_you::AboutYou {

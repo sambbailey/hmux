@@ -6,7 +6,7 @@ use super::*;
 
 /// The tab has a turn going, a first message on its way, or background
 /// commands (or Claude's turn about them) to wait for.
-fn at_work(tab: &Tab) -> bool {
+pub(super) fn at_work(tab: &Tab) -> bool {
     match tab.state() {
         AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. } => {
             true
