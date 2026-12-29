@@ -62,18 +62,22 @@ mod tests {
     /// neither the UI's nor commands of the app.
     const SERVER_ONLY: &[&str] = &["stop_all", "reopened"];
 
-    /// The UI asks each connected server itself (phone-alerts.service.ts); not commands
-    /// of the app.
+    /// The UI asks each connected server itself (see the test below for where); not
+    /// commands of the app.
     const EACH_SERVER: &[&str] = &[
         "phone_alerts",
         "phone_alerts_sync",
         "phone_test",
         "owner_here",
         "owner_left",
+        "last_actions",
+        "terminal_text",
+        "open_questions",
+        "answer_open_question",
     ];
 
     /// The iPhone app's: it talks to the server without this app.
-    const PHONE_ONLY: &[&str] = &["open_questions", "answer_open_question", "phone_register"];
+    const PHONE_ONLY: &[&str] = &["phone_register"];
 
     fn command_names(src: &str) -> Vec<String> {
         let mut out = Vec::new();
@@ -153,8 +157,13 @@ mod tests {
     }
 
     #[test]
-    fn each_server_method_is_called_by_the_phone_alerts() {
-        let ui = include_str!("../../ui/src/app/phone-alerts.service.ts");
+    fn each_server_method_is_called_by_the_ui() {
+        let ui = [
+            include_str!("../../ui/src/app/phone-alerts.service.ts"),
+            include_str!("../../ui/src/app/overview/server-calls.service.ts"),
+            include_str!("../../ui/src/app/overview/open-questions.service.ts"),
+        ]
+        .concat();
         for m in EACH_SERVER {
             assert!(METHODS.contains(m), "{m} is not a method");
             assert!(ui.contains(&format!("'{m}'")), "nothing calls {m}");

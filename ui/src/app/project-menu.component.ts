@@ -91,7 +91,7 @@ function split(name: string, term: string): [string, string, string] {
       (contextmenu)="onContext($event, current())"
     >
       @if (currentRemote(); as r) { <span class="hmx-conn-dot" [attr.data-state]="r.state" aria-hidden="true"></span> }
-      <span class="current">{{ current()?.name ?? 'No workspace' }}</span>
+      <span class="current">{{ overviewOpen() ? 'Overview' : (current()?.name ?? 'No workspace') }}</span>
       @if (currentRemote(); as r) { <span class="machine">{{ r.name }}</span> }
       @if (othersNeedYou()) {
         <span class="attn" aria-hidden="true"></span>
@@ -124,7 +124,7 @@ function split(name: string, term: string): [string, string, string] {
           aria-expanded="true"
           aria-controls="pm-list"
           aria-autocomplete="list"
-          [attr.aria-activedescendant]="active() < 0 ? null : 'pm-opt-' + active()"
+          [attr.aria-activedescendant]="active() === OVERVIEW ? 'pm-opt-overview' : active() < 0 ? null : 'pm-opt-' + active()"
           placeholder="Search workspaces…"
           autocomplete="off"
           autocapitalize="off"
@@ -135,6 +135,23 @@ function split(name: string, term: string): [string, string, string] {
         />
         <div id="pm-list" class="opts" role="listbox" aria-label="Workspaces">
         <div class="list">
+        @if (!terms().length) {
+          <div
+            class="overview"
+            role="option"
+            id="pm-opt-overview"
+            [class.active]="active() === OVERVIEW"
+            [attr.aria-selected]="overviewOpen()"
+            (pointermove)="active.set(OVERVIEW)"
+            (click)="pickOverview()"
+          >
+            <span class="tile plus" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+            </span>
+            <span class="text"><span class="name">Overview</span></span>
+            <span class="hint mono" aria-hidden="true">⌥⌘0</span>
+          </div>
+        }
         @if (terms().length) {
           @if (!rows().length) { <div class="none" role="status">No workspaces match “{{ query().trim() }}”</div> }
         } @else if (!rows()[0]?.group) { <div class="head">Workspaces @if (canReorder()) { <button type="button" class="reorder" tabindex="-1" title="Change the order of your workspaces" (click)="ordering.set(true)">Reorder</button> }</div> }
@@ -290,11 +307,11 @@ function split(name: string, term: string): [string, string, string] {
     mark { background: none; color: var(--text); font-weight: 600; }
     .on { flex: none; }
     .head { display: flex; align-items: center; gap: 6px; padding: 6px 10px 6px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
-    .row {
+    .row, .overview {
       display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 6px 0 8px; border-radius: 8px;
       color: var(--text-2);
     }
-    .row.active { background: var(--selected); color: var(--text); }
+    .row.active, .overview.active { background: var(--selected); color: var(--text); }
     .row.current .name { color: var(--text); }
     .tile {
       flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px;
@@ -307,7 +324,7 @@ function split(name: string, term: string): [string, string, string] {
     .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
     .title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
     .name { min-width: 0; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .row.active .name { color: var(--text); }
+    .row.active .name, .overview.active .name { color: var(--text); }
     .cur { flex: none; font-size: calc(11px * var(--text-scale, 1)); font-weight: 400; color: var(--text-3); }
     .path { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
     .ptext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -332,7 +349,8 @@ function split(name: string, term: string): [string, string, string] {
     .row.active .more, .row.active .star { opacity: 1; }
     .more:hover, .star:hover { background: var(--button-hover); color: var(--text); }
     .sep { height: 1px; margin: 6px 4px; background: var(--hairline); }
-    .row.add { min-height: 36px; }
+    .row.add, .overview { min-height: 36px; }
+    .overview .hint { width: auto; margin-right: 4px; }
     @media (prefers-reduced-motion: reduce) { .pulse, .panel { animation: none; } .trigger svg { transition: none; } }
   `,
 })
@@ -351,6 +369,12 @@ export class ProjectMenuComponent {
   readonly reorder = output<string[]>();
   /** The star on a row: add to the favorites, or take out. */
   readonly favorite = output<WorkspaceDto>();
+
+  /** Overview is on screen, not a workspace. */
+  readonly overviewOpen = input(false);
+  readonly overview = output<void>();
+  /** `active` for the Overview row, before the first workspace. */
+  protected readonly OVERVIEW = -2;
 
   readonly open = signal(false);
   /** Reorder mode: the panel is one draggable list in saved order. */
@@ -376,10 +400,12 @@ export class ProjectMenuComponent {
   );
   /** The remote the current project lives on; null for this machine or a removed remote. */
   protected readonly currentRemote = computed<RemoteChip | null>(() => {
+    if (this.overviewOpen()) return null;
     const id = this.current()?.connectionId;
     return id ? (this.remotes().find((r) => r.id === id) ?? null) : null;
   });
   protected readonly triggerLabel = computed(() => {
+    if (this.overviewOpen()) return 'Switch workspace, on Overview';
     const r = this.currentRemote();
     const base = 'Switch workspace, current ' + (this.current()?.name ?? 'none');
     return r ? `${base} on ${r.name} (${r.state})` : base;
@@ -556,6 +582,11 @@ export class ProjectMenuComponent {
     if (refocus) this.triggerRef().nativeElement.focus();
   }
 
+  protected pickOverview(): void {
+    this.close();
+    this.overview.emit();
+  }
+
   pick(id: string): void {
     this.close();
     this.select.emit(id);
@@ -578,12 +609,13 @@ export class ProjectMenuComponent {
       return;
     }
     const n = this.rows().length + this.adds().length;
+    const top = this.terms().length ? 0 : this.OVERVIEW;
     switch (e.key) {
       case 'ArrowDown':
-        this.active.update((i) => (i + 1) % n);
+        this.active.update((i) => (i === this.OVERVIEW ? 0 : i + 1 === n ? top : i + 1));
         break;
       case 'ArrowUp':
-        this.active.update((i) => (i <= 0 ? n : i) - 1);
+        this.active.update((i) => (i === 0 && top < 0 ? top : i <= 0 ? n - 1 : i - 1));
         break;
       case 'Home':
         if (this.query()) return; // moves the caret
@@ -594,6 +626,7 @@ export class ProjectMenuComponent {
         this.active.set(n - 1);
         break;
       case 'Enter': {
+        if (this.active() === this.OVERVIEW) this.pickOverview();
         if (this.active() < 0) break;
         const r = this.rows()[this.active()];
         if (r) this.pick(r.ws.id);

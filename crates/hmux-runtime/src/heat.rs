@@ -198,6 +198,42 @@ fn activity_with(
     rows
 }
 
+/// What a chat tab did last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastAction {
+    pub agent_id: String,
+    pub action: String,
+}
+
+/// Every chat tab that has done something. Only reads: nothing is resumed.
+pub fn last_actions(state: &CoreState, acp: Option<&AcpRuntime>) -> Vec<LastAction> {
+    last_actions_with(state, &|id| acp?.last_action(id))
+}
+
+fn last_actions_with(
+    state: &CoreState,
+    acp_action: &dyn Fn(&str) -> Option<String>,
+) -> Vec<LastAction> {
+    // Copied out first: the store and the tabs are never locked together.
+    let chats: Vec<String> = lock(&state.store)
+        .workspaces
+        .iter()
+        .flat_map(|w| w.agents.iter())
+        .filter(|a| a.kind == AgentKind::Acp)
+        .map(|a| a.id.0.clone())
+        .collect();
+    chats
+        .into_iter()
+        .filter_map(|agent_id| {
+            Some(LastAction {
+                action: acp_action(&agent_id)?,
+                agent_id,
+            })
+        })
+        .collect()
+}
+
 /// The newest tool call ("Bash cargo test") or "Thinking".
 pub(crate) fn last_action_of<'a>(
     blocks: impl DoubleEndedIterator<Item = &'a Block>,
@@ -693,6 +729,22 @@ mod tests {
             "a teammate has its own tab"
         );
         assert!(activity_with(&w.core, &did, "gone").is_empty());
+    }
+
+    #[test]
+    fn last_actions_lists_chat_tabs_only() {
+        let w = world();
+        let chat = w.agent(AgentKind::Acp, Status::Running, MIN);
+        let silent = w.agent(AgentKind::Acp, Status::Idle, MIN);
+        w.agent(AgentKind::Shell, Status::Running, MIN);
+        let did = |id: &str| (id != silent).then(|| "Bash cargo test".to_string());
+        assert_eq!(
+            last_actions_with(&w.core, &did),
+            [LastAction {
+                agent_id: chat,
+                action: "Bash cargo test".into()
+            }]
+        );
     }
 
     #[test]

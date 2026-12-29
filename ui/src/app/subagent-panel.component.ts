@@ -43,7 +43,9 @@ const VERB_MS = 4000;
       <span class="meta">{{ sub().agentType }} · {{ atWork(sub()) ? 'running' : 'finished' }} · read-only</span>
       <span class="spacer"></span>
       <button type="button" class="msg-lead" (click)="messageLead.emit()">Message via lead</button>
-      <button type="button" class="close-panel" aria-label="Close" (click)="closed.emit()">✕</button>
+      @if (closable()) {
+        <button type="button" class="close-panel" aria-label="Close" (click)="closed.emit()">✕</button>
+      }
     </header>
     @if (note(); as n) {
       <div class="note">{{ n }}</div>
@@ -70,6 +72,9 @@ const VERB_MS = 4000;
     .head { flex: none; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 14px; border-bottom: 1px solid var(--hairline); font-size: calc(12.5px * var(--text-scale, 1)); }
     .title { font-weight: 600; color: var(--text); }
     .meta { color: var(--text-3); }
+    .title, .meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .meta { flex: 0 1000 auto; }
+    .msg-lead { flex: none; }
     .spacer { flex: 1; }
     button { font: inherit; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; cursor: default; }
     button:hover { color: var(--text); border-color: var(--field-border); }
@@ -85,6 +90,8 @@ const VERB_MS = 4000;
 export class SubagentPanelComponent implements OnInit {
   readonly agentId = input.required<string>();
   readonly sub = input.required<SubagentDto>();
+  /** False where it sits in a panel with its own way back. */
+  readonly closable = input(true);
   readonly closed = output<void>();
   readonly messageLead = output<void>();
 

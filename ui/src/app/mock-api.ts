@@ -5,15 +5,17 @@
  */
 import { applyDrop, removeFromGroups } from './group-layout';
 import { HARNESSES } from './harness';
-import { of } from 'rxjs';
+import { NEVER, of } from 'rxjs';
 import type { ServerStatus } from './server-state';
 import type { StartError } from './transport-server';
-import type { Attached, SimHandle } from './transport';
+import type { Attached, ConnState, PtyHandle, SimHandle, Transport } from './transport';
 import type { SimMsg } from './sim/sim-wire';
 import { MOCK_SIM_USERS, mockSim, mockTouches } from './sim/mock-sim';
+import type { OpenQuestion } from './open-question';
 import type { VoiceEvent } from './voice';
 import type {
   AboutYouDto,
+  QuestionField,
   AcpBlocksEvent,
   CommandsDto,
   GroupDto,
@@ -2140,4 +2142,65 @@ export function mockServerStatus(which: string | null): ServerStatus | null {
     showLog: () => {},
     quit: () => {},
   };
+}
+
+const MOCK_TERMINAL = `$ npm test
+
+ RUN  v4 ui
+ ✓ src/app/sync/backoff.spec.ts (14 tests)
+ ✓ src/app/sync/queue.spec.ts (31 tests)
+
+ Test Files  2 passed (2)
+      Tests  45 passed (45)
+
+$ `;
+
+/** One of each kind, for the `crowd` scenario. */
+function mockQuestions(): OpenQuestion[] {
+  const base = (key: string, min: number, agentId: string) => ({ key, agentId, askedMs: Date.now() - min * 60_000, workspaceId: 'w1', workspaceName: 'hmux', from: key });
+  const which = (n: number): QuestionField => ({ key: `q${n}`, title: 'Which backoff?', kind: 'single', options: [{ value: 'a', title: 'Full jitter' }, { value: 'b', title: 'Equal jitter, because the server drops clients that come back sooner than a second after they left' }] });
+  const other: QuestionField = { key: 'o', title: 'Other', kind: 'text' };
+  return [
+    { ...base('T-87', 22, 'c4'), kind: 'ticket', ticketId: 87, ticketTitle: 'Find bar in the transcript', question: 'The find bar is ready. Ship it?', detail: null, file: null, approval: true, planChange: false },
+    { ...base('T-92', 3, 'gone'), kind: 'ticket', ticketId: 92, ticketTitle: 'Offline mode', question: 'Split the sync step in two?', detail: 'Step 3', file: null, approval: true, planChange: true },
+    { ...base('p1', 4, 'c5'), kind: 'permission', title: 'Bash gh release create v0.42.0 --notes-file /Users/you/Development/hmux/target/release-notes/v0.42.0.md --verify-tag', options: [{ id: 'y', label: 'Allow', kind: 'allow_once' }, { id: 'a', label: 'Always allow', kind: 'allow_always' }, { id: 'n', label: 'Reject', kind: 'reject_once' }] },
+    { ...base('q1', 6, 'c2'), kind: 'question', message: 'Which backoff should the retries use?', fields: [which(0), other] },
+    { ...base('q2', 1, 'c2'), kind: 'question', message: 'And the cap?', fields: [which(0)] },
+    { ...base('q3', 9, 'c3'), kind: 'question', message: 'Two things before I go on.', fields: [which(0), which(1)] },
+  ];
+}
+
+/** What Overview and the phone alerts ask each machine for themselves. */
+export class MockTransport implements Transport {
+  readonly state$ = of<ConnState>('connected');
+  readonly resync$ = NEVER;
+  private questions: OpenQuestion[] = mockQuestions();
+
+  async call<T>(method: string, args?: object): Promise<T> {
+    if (method === 'answer_open_question') {
+      await new Promise((r) => setTimeout(r, 600));
+      const { key } = args as { key: string };
+      this.questions = this.questions.filter((q) => q.key !== key);
+      return { answered: true } as T;
+    }
+    const answers: Record<string, unknown> = {
+      last_actions: [
+        { agentId: 'c1', action: 'Edit session.rs' },
+        { agentId: 'a13', action: 'Bash cargo test -p sync backoff' },
+      ],
+      terminal_text: MOCK_TERMINAL,
+      open_questions: this.questions,
+    };
+    if (!(method in answers)) throw { code: 'not_found', message: `no such method: ${method}` };
+    return answers[method] as T;
+  }
+  async on(): Promise<() => void> {
+    return () => {};
+  }
+  openPty(): Promise<PtyHandle> {
+    return Promise.reject('no terminal in the mock');
+  }
+  openSim(): SimHandle {
+    throw new Error('no simulator in the mock');
+  }
 }

@@ -95,7 +95,8 @@ export class NewAgentMenuComponent {
       }
       const r = panel.getBoundingClientRect();
       const shift = Math.max(Math.min(0, window.innerHeight - 8 - r.bottom), 8 - r.top);
-      if (shift) panel.style.translate = `0 ${shift}px`;
+      const across = Math.min(0, window.innerWidth - 8 - r.right);
+      if (shift || across) panel.style.translate = `${across}px ${shift}px`;
       this.listRef()?.reset();
       (this.listEl()?.nativeElement as HTMLElement | undefined)?.focus({ preventScroll: true });
     });

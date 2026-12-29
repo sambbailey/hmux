@@ -20,6 +20,7 @@ import {
 } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { BoardService } from './board/board.service';
+import { OverviewViewService } from './overview/overview-view.service';
 import { claimPaneFocus, isRemount, releasePaneFocus, typingOutsidePanes } from './pane-focus';
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, OpenAskDto, PermissionOption, QuestionContent } from './api.service';
 import { QuestionCardComponent, typedAnswerKey } from './question-card.component';
@@ -171,6 +172,8 @@ function cannotRun(type: AcpTabState['type']): boolean {
       @if (items().length === 0 && !pending().length) {
         @if (resuming()) {
           <div class="loading" role="status">Loading conversation…</div>
+        } @else if (unloaded()) {
+          <div class="loading">Not loaded <button type="button" class="secondary" style="margin-left: 8px" [disabled]="loading()" (click)="load()">Load conversation</button>@if (loadError(); as why) { <div role="status">{{ why }}</div> }</div>
         } @else if (loaded()) {
           <div class="welcome">
             @if (harness(); as h) {
@@ -574,6 +577,8 @@ export class ChatPaneComponent implements OnInit, Findable {
    * and so is the model / mode / context footer.
    */
   readonly embedded = input(false);
+  /** Only looking (Overview's panel): showing it never starts the agent, and Esc is the panel's. */
+  readonly peek = input(false);
   /** Composer placeholder; null keeps "Message <who>…". */
   readonly placeholder = input<string | null>(null);
   /** `dock`: under a ticket. The conversation is folded away; the latest reply, one line and the box remain. */
@@ -595,6 +600,14 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly loaded = signal(false);
   /** A stored conversation is being loaded (the tab was opened after a relaunch). */
   protected readonly resuming = signal(false);
+  /** Peeking at a stored conversation nobody has loaded yet. */
+  protected readonly unloaded = computed(() => this.peek() && this.loaded() && !this.nothingStored() && this.agent().stored !== false && this.state().type === 'not_started');
+  private readonly nothingStored = signal(false);
+  protected readonly loading = signal(false);
+  protected readonly loadError = signal<string | null>(null);
+  private readonly overview = inject(OverviewViewService);
+  /** Overview lies over this pane: files and picked subagents are for the panel's. */
+  private readonly beneath = computed(() => this.overview.visible() && !this.peek());
   protected readonly draft = signal('');
   protected readonly now = signal(Date.now());
   /** Files are being dragged over the window. */
@@ -773,6 +786,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly footHint = computed(() => {
     if (this.viewing()) return 'esc to go back';
     const queued = !this.hasDraft() && this.queue().length > 0;
+    if (this.stoppable() && this.peek()) return this.hasDraft() ? '⏎ queue' : queued ? '⌘⏎ send queued now' : '';
     if (this.stoppable()) return this.hasDraft() ? '⏎ queue · esc to stop' : queued ? '⌘⏎ send queued now · esc to stop' : 'esc to stop';
     if (this.busy()) return '';
     if (queued) return '⏎ send queued';
@@ -853,7 +867,7 @@ export class ChatPaneComponent implements OnInit, Findable {
         const cell = document.activeElement?.closest('hmx-agent-cell');
         if (cell && !cell.contains(this.host)) untracked(() => this.focus());
       }
-      else if (!now) releasePaneFocus(this.api, id);
+      else if (!now && !this.peek()) releasePaneFocus(this.api, id);
     });
     // A Cursor, Codex or Grok tab that isn't logged in: notice when the login happens elsewhere.
     effect(() => {
@@ -906,11 +920,19 @@ export class ChatPaneComponent implements OnInit, Findable {
     // Picked in the sidebar's list of subagents.
     effect(() => {
       const id = this.subs.pinRequest(this.agent().id);
-      if (!id) return;
+      if (!id || this.beneath()) return;
       untracked(() => {
         this.pinned.set(id);
         this.subs.pinTaken();
       });
+    });
+    // Overview's panel shares this tab's draft: take what became of it there.
+    let wasBeneath = false;
+    effect(() => {
+      const now = this.beneath();
+      const uncovered = wasBeneath && !now;
+      wasBeneath = now;
+      if (uncovered) untracked(() => this.readDraft());
     });
     // Dismissal lasts until the `/` word is gone.
     effect(() => {
@@ -946,11 +968,9 @@ export class ChatPaneComponent implements OnInit, Findable {
     const remount = isRemount(id);
     if (this.active()) claimPaneFocus(this.api, id);
     // Gone (another tab, workspace or view): it is no longer being looked at.
-    this.destroyRef.onDestroy(() => releasePaneFocus(this.api, id));
+    if (!this.peek()) this.destroyRef.onDestroy(() => releasePaneFocus(this.api, id));
     this.initialised = true;
-    this.draft.set(this.drafts.get(id));
-    this.files.set(this.drafts.files(id));
-    this.loadPreviews(this.files());
+    this.readDraft();
     const subs = [
       this.api.onAcpBlocks((e) => {
         if (e.agentId === this.agent().id) void this.fetch(e.from);
@@ -970,7 +990,7 @@ export class ChatPaneComponent implements OnInit, Findable {
         if (e.agentId === this.agent().id) this.actionNote.set(e.message);
       }),
       this.api.onFileDrop((e) => {
-        if (this.board.visible()) {
+        if (this.beneath() || (this.board.visible() && !this.peek())) {
           this.dropping.set(false);
           return;
         }
@@ -1000,7 +1020,7 @@ export class ChatPaneComponent implements OnInit, Findable {
           .acpState(id)
           .then(async (s) => {
             this.state.set(s);
-            if (s.type === 'not_started' && (await this.api.acpResume(id))) this.resuming.set(true);
+            if (s.type === 'not_started' && !this.peek()) await this.load();
           })
           .catch(() => {});
         void this.api.acpCommands(id).then((c) => this.adapterCommands.update((cur) => (cur.length ? cur : c))).catch(() => {});
@@ -1018,6 +1038,30 @@ export class ChatPaneComponent implements OnInit, Findable {
       if (this.active() && free && !(remount && typingOutsidePanes())) this.field()?.nativeElement.focus({ preventScroll: true });
       this.resize();
     });
+  }
+
+  private readDraft(): void {
+    const id = this.agent().id;
+    this.draft.set(this.drafts.get(id));
+    this.files.set(this.drafts.files(id));
+    this.loadPreviews(this.files());
+    const el = this.field()?.nativeElement;
+    if (el) el.value = this.draft();
+  }
+
+  /** Start the agent with its stored conversation, if it has one. */
+  protected async load(): Promise<void> {
+    if (this.loading()) return;
+    this.loading.set(true);
+    this.loadError.set(null);
+    try {
+      if (await this.api.acpResume(this.agent().id)) this.resuming.set(true);
+      else this.nothingStored.set(true);
+    } catch (e) {
+      this.loadError.set(`Could not load it: ${e instanceof Error ? e.message : e}`);
+    } finally {
+      this.loading.set(false);
+    }
   }
 
   /** Fetch blocks from `from` and replace the tail from there. */
@@ -1074,6 +1118,8 @@ export class ChatPaneComponent implements OnInit, Findable {
       this.voicing = this.voiceDetached = false;
     });
     this.destroyRef.onDestroy(() => {
+      // The panel's is never the active one, so closing it is not a switch away.
+      if (this.peek() && this.mineVoice()) this.voice.stop();
       offFinal();
       offCancel();
     });
@@ -1265,7 +1311,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     } else if (e.key === 'Escape' && this.expanded()) {
       e.preventDefault();
       this.toggleExpanded();
-    } else if (e.key === 'Escape' && this.stoppable()) {
+    } else if (e.key === 'Escape' && this.stoppable() && !this.peek()) {
       e.preventDefault();
       this.cancel();
     }
@@ -1641,6 +1687,13 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected pin(id: string): void {
     if (this.pinned() === id) this.unpin();
     else this.pinned.set(id);
+  }
+
+  /** Esc in Overview's panel: from a subagent's work back to the chat. False when there is none. */
+  leaveSubagent(): boolean {
+    if (!this.viewing()) return false;
+    this.unpin();
+    return true;
   }
 
   protected unpin(): void {

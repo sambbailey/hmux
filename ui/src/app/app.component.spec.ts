@@ -29,7 +29,9 @@ import { ChatDrafts } from './chat-pane.component';
 import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
 import { WorkspaceStore } from './workspace-store';
 import { GitViewService } from './git/git-view.service';
-import { claimPaneFocus } from './pane-focus';
+import { claimPaneFocus, clearPaneFocus } from './pane-focus';
+import { OpenQuestionsService } from './overview/open-questions.service';
+import { ServerCalls } from './overview/server-calls.service';
 import { EditorView } from '@codemirror/view';
 import { FilesViewComponent } from './files/files-view.component';
 
@@ -139,9 +141,9 @@ function setup(
     removeWorkspace: vi.fn(async () => {}),
     revealWorkspace: vi.fn(async () => {}),
     pickFolder: vi.fn(async (): Promise<string | null> => null),
-    setFocusedAgent: vi.fn(async () => {}),
+    setFocusedAgent: vi.fn(async (_id: string | null) => {}),
     setGroups: vi.fn(async () => {}),
-    setOverlayOpen: vi.fn(async () => {}),
+    setOverlayOpen: vi.fn(async (_open: boolean) => {}),
     removeAgent: vi.fn(async () => {}),
     renameAgent: vi.fn(async (id: string, name: string) => ({ id, name: name.trim(), status: 'running' })),
     restartAgent: vi.fn(async () => {}),
@@ -216,6 +218,8 @@ function setup(
   TestBed.configureTestingModule({
     providers: [
       { provide: HmuxApi, useValue: api },
+      { provide: OpenQuestionsService, useValue: { open: signal([]), heard: signal(new Set(['local'])), watch: () => () => {} } },
+      { provide: ServerCalls, useValue: { lastActions: signal(new Map()), watchActions: () => () => {}, terminalText: async () => '$ ls' } },
       { provide: RemotesService, useValue: remotesStub },
       { provide: PhoneAlertsService, useValue: { on: signal(true), phones: signal([]), start: () => {} } },
       { provide: AgentMenuService, useValue: menu },
@@ -1597,6 +1601,337 @@ describe('AppComponent', () => {
       f.componentInstance.focusAgent('a1');
       f.detectChanges();
       expect(el(f).querySelector('hmx-usage-meter .pill')).toBeNull();
+    });
+
+    describe('Overview', () => {
+      const ov = (f: any) => el(f).querySelector('main hmx-overview');
+      const toggle = () => press({ code: 'Digit0', key: '0', metaKey: true, altKey: true });
+      const esc = () => press({ key: 'Escape', code: 'Escape' });
+      beforeEach(() => localStorage.clear());
+
+      it('⌥⌘0 opens and closes it, over a title bar of its own', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        await settle(f);
+        expect(ov(f)).toBeNull();
+        toggle();
+        await settle(f);
+        expect(ov(f)).toBeTruthy();
+        expect(h.api.setOverlayOpen).toHaveBeenLastCalledWith(true);
+        expect(el(f).querySelector('.trigger .current')!.textContent).toBe('Overview');
+        for (const gone of ['.tab', '.files-btn', '.git-btn', '.board-btn', '.pane-btn', 'hmx-git-pill']) expect(el(f).querySelector(`.chrome ${gone}`)).toBeNull();
+        for (const kept of ['.palette-btn', '.settings', 'hmx-notifications', 'hmx-usage-meter']) expect(el(f).querySelector(`.chrome ${kept}`)).toBeTruthy();
+        toggle();
+        await settle(f);
+        expect(ov(f)).toBeNull();
+        expect(h.api.setOverlayOpen).toHaveBeenLastCalledWith(false);
+        expect(rows(f).length).toBe(2);
+      });
+
+      it('counts this Mac’s agents per account, only while it is open', async () => {
+        const a = (id: string, over: object = {}) => ({ id, name: id, status: 'idle', kind: 'acp', ...over });
+        setup({
+          ...twoAgents,
+          workspaces: [
+            { ...twoAgents.workspaces[0], agents: [a('c1', { kind: 'claude' }), a('c2'), a('x', { acpAgent: 'codex' }), a('sh', { kind: 'shell' }), a('sub', { parentId: 'c2' })] },
+            { ...twoAgents.workspaces[0], id: 'far', connectionId: 'r1', agents: [a('g', { acpAgent: 'grok' })] },
+          ],
+        } as any);
+        const f = await render();
+        await settle(f);
+        const counts = () => (f.componentInstance as any).accountAgents();
+        expect(counts()).toBeNull();
+        toggle();
+        await settle(f);
+        expect(counts()).toEqual({ claude: 2, codex: 1 });
+      });
+
+      it('its rows, names and + act on their own workspace', async () => {
+        const made = { id: 'n', name: 'new', status: 'idle', kind: 'shell' as const };
+        const createAgent = vi.fn(async (_w: string, _n?: string, _k: AgentKind = 'claude') => made);
+        setup(twoProjects, { createAgent });
+        const f = await render();
+        await settle(f);
+        const c = f.componentInstance as any;
+        const box = (name: string) => ov(f)!.querySelector(`section[aria-label="${name}"]`)!;
+        const click = (name: string, sel: string) => box(name).querySelector<HTMLElement>(sel)!.click();
+        toggle();
+        await settle(f);
+        expect(box('Other').textContent).toContain('agent b');
+        for (const detail of [1, 2]) box('Other').querySelector('.pick')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
+        await settle(f);
+        expect(ov(f)).toBeNull();
+        expect(c.selectedId()).toBe('b1');
+        c.pickWorkspace('w1');
+        toggle();
+        await settle(f);
+        click('Other', 'hmx-new-agent-menu .new');
+        await settle(f);
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+        await settle(f);
+        expect(ov(f)).toBeTruthy();
+        expect(box('Other').querySelector('hmx-agent-kind-list')).toBeNull();
+        click('Other', 'hmx-new-agent-menu .new');
+        await settle(f);
+        [...box('Other').querySelectorAll<HTMLElement>('hmx-agent-kind-list *')].find((b) => b.textContent!.trim() === 'Terminal')!.click();
+        await settle(f);
+        expect(createAgent).toHaveBeenCalledWith('w2', undefined, 'shell');
+        expect(ov(f)).toBeNull();
+      });
+
+      describe('side panel', () => {
+        const pick = async (f: any, name: string) => {
+          const row = [...ov(f)!.querySelectorAll<HTMLElement>('.pick')].find((b) => b.querySelector('.nm')!.textContent!.trim() === name)!;
+          row.click();
+          await settle(f);
+        };
+        const panel = (f: any) => ov(f)!.querySelector<HTMLElement>('hmx-overview-panel');
+        /** Everything the backend was told about what is on screen, in order. */
+        const told = (h: any) => {
+          const calls: string[] = [];
+          h.api.setFocusedAgent.mockImplementation(async (id: string | null) => void calls.push(`focus ${id}`));
+          h.api.setOverlayOpen.mockImplementation(async (o: boolean) => void calls.push(o ? 'covered' : 'uncovered'));
+          return calls;
+        };
+        async function open() {
+          const h = setup(twoProjects);
+          const calls = told(h);
+          const f = await render();
+          await settle(f);
+          const pf = { setFocusedAgent: h.api.setFocusedAgent };
+          clearPaneFocus(pf);
+          claimPaneFocus(pf, 'a1');
+          toggle();
+          await settle(f);
+          calls.length = 0;
+          return { h, f, calls };
+        }
+
+        it('opening marks only the panel’s agent', async () => {
+          const { f, calls } = await open();
+          await pick(f, 'agent b');
+          expect(panel(f)!.textContent).toContain('agent b');
+          expect(calls).toEqual(['focus null', 'focus b1', 'uncovered']);
+        });
+
+        it('closing gives the focus back, under a cover', async () => {
+          const { f, calls } = await open();
+          await pick(f, 'agent b');
+          calls.length = 0;
+          esc();
+          await settle(f);
+          expect(panel(f)).toBeNull();
+          expect(ov(f)).toBeTruthy();
+          expect(calls).toEqual(['covered', 'focus a1']);
+        });
+
+        it('swapping agents never covers, and ends on the last one', async () => {
+          const { f, calls } = await open();
+          await pick(f, 'agent b');
+          calls.length = 0;
+          await pick(f, 'agent 2');
+          expect(calls).toEqual(['focus null', 'focus a2']);
+          await pick(f, 'agent 2'); // the same row closes it
+          expect(panel(f)).toBeNull();
+        });
+
+        it('closing Overview with it open ends on the pane underneath', async () => {
+          const { f, calls } = await open();
+          await pick(f, 'agent b');
+          calls.length = 0;
+          toggle();
+          await settle(f);
+          expect(calls).toEqual(['covered', 'focus a1', 'uncovered']);
+        });
+
+        it('Settings over it covers it', async () => {
+          const { f, calls } = await open();
+          await pick(f, 'agent b');
+          calls.length = 0;
+          f.componentInstance.toggleSettings();
+          await settle(f);
+          expect(calls[0]).toBe('covered');
+        });
+
+        it('reads the alerts of the panel’s agent, and of no other', async () => {
+          const { f } = await open();
+          const read = vi.spyOn(TestBed.inject(NotificationCenter), 'markAgentRead');
+          await pick(f, 'agent b');
+          expect(read.mock.calls.map((c) => c[0])).toEqual(['b1']);
+        });
+
+        it('closes when its agent is removed', async () => {
+          const { f } = await open();
+          await pick(f, 'agent b');
+          f.componentInstance.workspaces.update((l) => l.map((w) => ({ ...w, agents: w.agents.filter((a) => a.id !== 'b1') })));
+          await settle(f);
+          expect(panel(f)).toBeNull();
+          expect(ov(f)).toBeTruthy();
+        });
+
+        it('Open in workspace goes there', async () => {
+          const { f } = await open();
+          await pick(f, 'agent b');
+          panel(f)!.querySelector<HTMLElement>('.jump')!.click();
+          await settle(f);
+          expect(ov(f)).toBeNull();
+          expect((f.componentInstance as any).selectedId()).toBe('b1');
+        });
+
+        it('a subagent picked in the burners’ list opens in the panel; Esc goes list, subagent, panel, Overview', async () => {
+          const { f } = await open();
+          const c = f.componentInstance as any;
+          const s = { id: 's1', agentType: 'Explore', label: 'find it', startedMs: 1, running: true };
+          c.store.patchAgent('b1', { subagents: [s] });
+          await settle(f);
+          c.openWork(c.store.agentById('b1'), 's1');
+          await settle(f);
+          expect(ov(f)).toBeTruthy();
+          expect(panel(f)!.querySelector('hmx-subagent-panel')).toBeTruthy();
+          const dots = ov(f)!.querySelector<HTMLElement>('hmx-burner-row button')!;
+          dots.click();
+          await settle(f);
+          expect(el(f).querySelector('hmx-burner-list')).toBeTruthy();
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          await settle(f);
+          expect(el(f).querySelector('hmx-burner-list')).toBeNull();
+          expect(panel(f)!.querySelector('hmx-subagent-panel')).toBeTruthy();
+          esc();
+          await settle(f);
+          expect(panel(f)!.querySelector('hmx-subagent-panel')).toBeNull();
+          esc();
+          await settle(f);
+          expect(panel(f)).toBeNull();
+          esc();
+          await settle(f);
+          expect(ov(f)).toBeNull();
+        });
+
+        it('a file dropped on it is not typed into the terminal underneath', async () => {
+          const { h, f } = await open();
+          const write = vi.spyOn(h.api as any, 'writePane');
+          (h as any)['drop']({ type: 'drop', paths: ['/x/a.png'] });
+          await settle(f);
+          expect(write).not.toHaveBeenCalled();
+        });
+
+        it('the wall keeps its columns', async () => {
+          const { f } = await open();
+          const cols = () => ov(f)!.querySelectorAll('.col').length;
+          const n = cols();
+          await pick(f, 'agent b');
+          expect(cols()).toBe(n);
+        });
+      });
+
+      it('hides the sidebar', async () => {
+        setup(twoAgents, { getSettings: vi.fn(async () => ({ ...DEFAULT_SETTINGS, agentTabs: 'side' })) });
+        const f = await render();
+        await settle(f);
+        expect(el(f).querySelector('.agent-side')).toBeTruthy();
+        toggle();
+        await settle(f);
+        expect(el(f).querySelector('.agent-side')).toBeNull();
+      });
+
+      it('goes back to the board it was opened over', async () => {
+        setup(twoAgents);
+        const f = await render();
+        f.componentInstance.toggleBoard();
+        await settle(f);
+        toggle();
+        await settle(f);
+        esc();
+        await settle(f);
+        expect(ov(f)).toBeNull();
+        expect(board(f)).toBeTruthy();
+        esc();
+        await settle(f);
+        expect(board(f)).toBeNull();
+      });
+
+      it('opening anything else closes it', async () => {
+        setup(twoProjects);
+        const f = await render();
+        await settle(f);
+        const c = f.componentInstance as any;
+        const ways: [string, () => void][] = [
+          ['agent', () => c.focusAgent('b1')],
+          ['tab', () => c.pickAgent('a1')],
+          ['workspace', () => c.pickWorkspace('w1')],
+          ['board', () => c.toggleBoard()],
+          ['files', () => c.openFiles()],
+          ['ticket', () => c.openTicket('w1', 3)],
+          ['git', () => (c.gitRepo.set(true), c.openGit())],
+          ['git pane', () => (c.gitRepo.set(true), c.gitPaneOpen.set(false), c.toggleGitPane())],
+        ];
+        for (const [name, go] of ways) {
+          c.overview.open();
+          await settle(f);
+          expect(ov(f), name).toBeTruthy();
+          go();
+          await settle(f);
+          expect(ov(f), name).toBeNull();
+        }
+      });
+
+      it('⌘B over it shows the board, also one that lies underneath', async () => {
+        setup(twoAgents);
+        const f = await render();
+        f.componentInstance.toggleBoard();
+        await settle(f);
+        toggle();
+        await settle(f);
+        press({ code: 'KeyB', key: 'b', metaKey: true });
+        await settle(f);
+        expect(ov(f)).toBeNull();
+        expect(board(f)).toBeTruthy();
+      });
+
+      it('⌘W and ⌘R leave the tab underneath alone', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        toggle();
+        await settle(f);
+        press({ code: 'KeyW', key: 'w', metaKey: true });
+        press({ code: 'KeyR', key: 'r', metaKey: true });
+        await settle(f);
+        expect(h.api.removeAgent).not.toHaveBeenCalled();
+        expect(h.api.restartAgent).not.toHaveBeenCalled();
+      });
+
+      it('Esc belongs to ⌘K, Settings and a typed filter first', async () => {
+        setup(twoAgents);
+        const f = await render();
+        toggle();
+        await settle(f);
+        f.componentInstance.togglePalette();
+        await settle(f);
+        esc();
+        await settle(f);
+        expect(ov(f)).toBeTruthy();
+        f.componentInstance.closePalette();
+        f.componentInstance.toggleSettings();
+        await settle(f);
+        esc();
+        await settle(f);
+        expect(f.componentInstance.settingsOpen()).toBe(false);
+        expect(ov(f)).toBeTruthy();
+        const box = el(f).querySelector<HTMLInputElement>('hmx-overview input')!;
+        document.body.appendChild(f.nativeElement);
+        box.focus();
+        box.value = 'x';
+        box.dispatchEvent(new Event('input'));
+        await settle(f);
+        const key = () => box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        key();
+        await settle(f);
+        expect(box.value).toBe('');
+        expect(ov(f)).toBeTruthy();
+        key();
+        await settle(f);
+        expect(ov(f)).toBeNull();
+      });
     });
 
     describe('usage history', () => {
@@ -4608,7 +4943,7 @@ describe('AppComponent', () => {
       expect(ids).toEqual([
         // Active tabs from every project first: needs you, done, running.
         'agent:b1', 'agent:b2', 'agent:a2', 'agent:a1', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
+        'new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'overview', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);

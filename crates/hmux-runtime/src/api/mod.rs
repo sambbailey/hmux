@@ -273,6 +273,8 @@ rpc_commands! {
     prefill_lead(PrefillLeadArgs) => prefill_lead;
     subagent_transcript(SubagentTranscriptArgs) => subagent_transcript;
     agent_activity(AgentActivityArgs) => agent_activity;
+    last_actions(NoArgs) => last_actions;
+    terminal_text(TerminalTextArgs) => terminal_text;
     save_pasted_image(SavePastedImageArgs) => save_pasted_image;
     image_preview(ImagePreviewArgs) => image_preview;
     cursor_auth_status(NoArgs) => cursor_auth_status;

@@ -5,6 +5,7 @@ export type Shortcut =
   | { kind: 'settings' }
   | { kind: 'palette' }
   | { kind: 'board' }
+  | { kind: 'overview' }
   | { kind: 'git' }
   | { kind: 'files' }
   | { kind: 'find' }
@@ -19,7 +20,7 @@ export type Shortcut =
 type KeyLike = Pick<KeyboardEvent, 'code' | 'metaKey' | 'altKey' | 'ctrlKey' | 'shiftKey'>;
 
 /**
- * ⌘1-9 -> tab N-1 as drawn (agent or ticket) in the current workspace; ⌥⌘1-9 -> workspace N-1; ⌘, -> settings;
+ * ⌘1-9 -> tab N-1 as drawn (agent or ticket) in the current workspace; ⌥⌘1-9 -> workspace N-1; ⌥⌘0 -> Overview; ⌘, -> settings;
  * ⌘K -> command palette; ⌘J -> the agent or ticket of the newest alert; ⌘B -> ticket board; ⌘G -> Git view; ⌘E -> Files view; ⌘F -> find in the focused pane; ⌘\ -> collapse/expand the agent sidebar; ⇧⌘G -> Git side pane; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude (chat) tab; ⌥⌘T -> new Claude Code agent; ⌥⌘C -> new Codex tab; ⌥⌘G -> new Grok Build tab; ⌘W -> close (remove) the selected agent; ⇧⌘T -> new Terminal; anything else null.
  */
 export function matchShortcut(e: KeyLike): Shortcut | null {
@@ -43,6 +44,7 @@ export function matchShortcut(e: KeyLike): Shortcut | null {
   if (e.code === 'KeyE') return e.altKey ? null : { kind: 'files' };
   if (e.code === 'KeyF') return e.altKey ? null : { kind: 'find' };
   if (e.code === 'Backslash') return e.altKey ? null : { kind: 'sidebar' };
+  if (e.code === 'Digit0') return e.altKey ? { kind: 'overview' } : null;
   const m = /^Digit([1-9])$/.exec(e.code);
   if (!m) return null;
   const index = Number(m[1]) - 1;

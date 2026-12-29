@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteDto, RemotesService } from '../app/remotes.service';
 import { PhoneComponent } from './phone.component';
-import { OpenQuestion, Reply } from './questions';
+import { OpenQuestion, Reply } from '../app/open-question';
 import { Machine, QuestionsService, Waiting } from './questions.service';
 
 const invoke = vi.hoisted(() => vi.fn(async (..._a: unknown[]): Promise<unknown> => 'ssh-ed25519 AAAA hmux-iphone'));

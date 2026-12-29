@@ -21,6 +21,8 @@ const ws = (id: string, name: string, statuses: string[]): WorkspaceDto => ({ gr
     (contextMenu)="menus.push($event)"
     (reorder)="orders.push($event)"
     (favorite)="starred.push($event.id)"
+    [overviewOpen]="overviewOpen()"
+    (overview)="overviews = overviews + 1"
   />`,
 })
 class Host {
@@ -37,6 +39,8 @@ class Host {
   menus: WorkspaceDto[] = [];
   orders: string[][] = [];
   starred: string[] = [];
+  overviewOpen = signal(false);
+  overviews = 0;
   adds = 0;
 }
 
@@ -223,6 +227,8 @@ describe('ProjectMenuComponent', () => {
     expect(rows()[1].classList).toContain('active');
     await key('ArrowUp');
     expect(rows()[0].classList).toContain('active');
+    await key('ArrowUp');
+    expect(el.querySelector('.overview')!.classList).toContain('active');
     await key('ArrowUp'); // wraps to "Add workspace…"
     expect(el.querySelector('.row.add')!.classList).toContain('active');
     await key('Enter');
@@ -623,6 +629,60 @@ describe('ProjectMenuComponent', () => {
       await open();
       el.querySelector<HTMLElement>('.row.add')!.click();
       expect(host.addedOn).toEqual(['r1', null]);
+    });
+  });
+
+  describe('Overview', () => {
+    const key = (el: HTMLElement, k: string) =>
+      el.querySelector('.search')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    async function open() {
+      const f = TestBed.createComponent(Host);
+      f.detectChanges();
+      const el = f.nativeElement as HTMLElement;
+      el.querySelector<HTMLButtonElement>('.trigger')!.click();
+      f.detectChanges();
+      await f.whenStable();
+      return { f, el };
+    }
+
+    it('is the first row, above the workspaces', async () => {
+      const { f, el } = await open();
+      const row = el.querySelector<HTMLElement>('.panel .overview')!;
+      expect(row.textContent).toContain('Overview');
+      expect(row.compareDocumentPosition(el.querySelector('.panel .head')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      row.click();
+      f.detectChanges();
+      expect(f.componentInstance.overviews).toBe(1);
+      expect(el.querySelector('.panel')).toBeNull();
+    });
+
+    it('is reached with the arrow keys, before the first workspace', async () => {
+      const { f, el } = await open();
+      key(el, 'Home');
+      key(el, 'ArrowUp');
+      f.detectChanges();
+      expect(el.querySelector('.overview')!.classList).toContain('active');
+      key(el, 'Enter');
+      expect(f.componentInstance.overviews).toBe(1);
+      expect(f.componentInstance.selected).toEqual([]);
+    });
+
+    it('is left out while searching', async () => {
+      const { f, el } = await open();
+      const s = el.querySelector<HTMLInputElement>('.search')!;
+      s.value = 'scran';
+      s.dispatchEvent(new Event('input'));
+      f.detectChanges();
+      expect(el.querySelector('.overview')).toBeNull();
+    });
+
+    it('names the button while it is open', () => {
+      const f = TestBed.createComponent(Host);
+      f.componentInstance.overviewOpen.set(true);
+      f.detectChanges();
+      const t = (f.nativeElement as HTMLElement).querySelector('.trigger')!;
+      expect(t.querySelector('.current')!.textContent).toBe('Overview');
+      expect(t.getAttribute('aria-label')).toBe('Switch workspace, on Overview');
     });
   });
 });

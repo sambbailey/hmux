@@ -36,6 +36,24 @@ pub struct Attached {
     pub native: bool,
 }
 
+/// The most lines [`terminal_text`] gives.
+const MAX_TEXT_LINES: usize = 500;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalTextArgs {
+    pub agent_id: String,
+    pub tail: usize,
+}
+
+/// A terminal tab's last lines as plain text. Nothing attaches, so nothing is resized.
+pub fn terminal_text<H: Host>(host: &H, a: TerminalTextArgs) -> Result<String, String> {
+    let state = host.state();
+    let session = state.tmux_session_of(&a.agent_id).map_err(msg)?;
+    let tail = a.tail.min(MAX_TEXT_LINES);
+    state.tmux.capture_pane(&session, tail).map_err(msg)
+}
+
 /// Whether to attach natively; tmux is only asked when it matters.
 pub(crate) fn use_native(asked: bool, enabled: bool, supported: impl FnOnce() -> bool) -> bool {
     asked && enabled && supported()

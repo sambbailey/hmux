@@ -2,7 +2,7 @@ import { DestroyRef, Injectable, InjectionToken, computed, effect, inject, signa
 import { invoke } from '@tauri-apps/api/core';
 import { RemotesService } from '../app/remotes.service';
 import { RoutingTransport } from '../app/transport-routing';
-import { OpenQuestion, Reply } from './questions';
+import { OpenQuestion, Reply } from '../app/open-question';
 
 export interface Machine {
   id: string;
