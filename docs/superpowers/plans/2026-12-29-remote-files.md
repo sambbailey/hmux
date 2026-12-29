@@ -24,7 +24,8 @@
 ## Review Focus
 
 - The remote sends `session/new` with its own `mcpServers` command or `tools`: this Mac ignores them (Task 3).
-- The link drops during an edit or a build: the file is whole, the build is ended, the tab says why (Tasks 1, 2, 5).
+- The link drops during an edit or a build: the file is whole, the build is ended, the tab says why (Tasks 1, 2, 3b, 4).
+- A message names a file on this Mac (`@/path`, a file link) or a slash command: neither acts here (Task 3).
 - Two apps are connected to one remote: only the Mac that made the tab runs it (Task 4).
 - The remote's hmux is older than this feature: the setting is off and says to update it, and tabs still open (Tasks 6, 7).
 - This Mac isn't signed in to Claude: the tab says so and signs in here, not on the remote (Task 6).
@@ -74,23 +75,24 @@ The proof's `remote_tools.rs` ran shell scripts over ssh. Here the server itself
 - [ ] **Step 4:** Same command → PASS.
 - [ ] **Step 5: Commit** `feat(hook): a bridge for an adapter on another machine`.
 
-### Task 3: The guard and runner on this Mac
+### Task 3: The guard on this Mac
 
 **Files:**
 - Create: `crates/hmux-remotes/src/claude_here/guard.rs`, `crates/hmux-remotes/src/claude_here/mod.rs`
-- Create: `crates/hmux-hook/src/remote_mcp.rs` (`hmux-hook remote-mcp`)
-- Modify: `crates/hmux-remotes/src/lib.rs`, `crates/hmux-hook/src/main.rs`
+- Modify: `crates/hmux-remotes/src/lib.rs`
 
 **Interfaces:**
-- Produces: `Guard::new(g: GuardConfig) -> Guard`, `Guard::to_adapter(&mut self, line: &str) -> Option<String>` (`None` = dropped).
-- Produces: `struct GuardConfig { cwd: PathBuf, hook: PathBuf, header_dir: PathBuf }`.
-- Produces: `struct Wanted { agent_id: String, root: String, dir: String, hook: String, mcp_env: BTreeMap<String, String>, project_rules: String }` (serde camelCase), sent by the remote.
-- Produces: `Runner::start(&self, target: Target, w: Wanted, spec: std::process::Command) -> Result<(), String>`, `Runner::stop(&self, agent_id: &str)`, `Runner::stop_all(&self)`.
-- `hmux-hook remote-mcp --header <file>`: reads and deletes the 0600 file (ssh destination, remote hook path, mode, env, root), opens ssh to `<remote hook> remote-tools` or `<remote hook> mcp`, sends the header line first, then copies stdio.
+- Produces: `struct GuardConfig { cwd: PathBuf, hook: PathBuf, tools_header: PathBuf, hmux_header: Option<PathBuf>, project_rules: String, remote_root: String, sessions: BTreeSet<String> }`.
+- Produces: `Guard::new(c: GuardConfig) -> Guard`, `Guard::to_adapter(&mut self, line: &str) -> ToAdapter`, `Guard::from_adapter(&mut self, line: &str) -> FromAdapter`.
+- Produces: `enum ToAdapter { Pass(String), Refuse(String), Drop }`: `Refuse` holds a JSON-RPC error line to send back to the remote.
+- Produces: `struct FromAdapter { line: String, new_session: Option<String> }`: the caller saves `new_session`.
+- Produces: `const ADAPTER_ENV: [(&str, &str); 1] = [("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1")]`.
 
-Allowed from the remote: `initialize`, `session/new`, `session/load`, `session/prompt`, `session/cancel`, `session/set_mode`, `session/set_config_option`, and replies to the adapter's own requests.
+Passed from the remote: `initialize`, `session/new`, `session/load`, `session/prompt`, `_session/steering`, `session/cancel`, `session/set_mode`, `session/set_config_option`, and replies to requests the adapter made and that are still open. Other requests are refused; other notifications and broken JSON are dropped.
 
-- [ ] **Step 1: Write failing guard tests:**
+Messages are rebuilt from the fields the guard knows, never edited in place, so an unknown field cannot pass.
+
+- [ ] **Step 1: Write failing tests:**
 
 ```rust
 #[test]
@@ -113,13 +115,38 @@ fn the_remote_cannot_choose_programs_tools_or_settings() {
 }
 ```
 
-  Also: `session_load_is_rewritten_the_same_way`; `unknown_methods_and_broken_json_are_dropped`; `prompts_and_replies_pass_unchanged`; `project_rules_go_in_the_system_prompt` (as `systemPrompt.append`, clipped at 64 KB, with the remote root and "your tools act on that machine").
+  Also:
+  - `session_load_is_rewritten_the_same_way`; `only_known_sessions_load`; `a_new_session_becomes_known`.
+  - `unknown_methods_are_refused_and_broken_json_dropped`; `a_reply_nobody_asked_for_is_dropped`; `extra_fields_do_not_pass` (`additionalDirectories`, unknown `_meta`).
+  - `at_mentions_are_defused`: in every text block, each `@` gets U+2060 after it, except between two word characters (`a@b.com` is unchanged).
+  - `file_links_become_text`: a `resource_link` becomes a text block with its name and path, defused; a `resource` becomes its text; an `image` passes only with inline `data`; other block types are dropped.
+  - `only_compact_and_context_stay_commands`: `/config`, ` /plugin x` and `/usr/bin/x` get U+2060 before the slash; `/compact` and `/context` pass; text split over blocks is judged on the first non-empty one. The same for `_session/steering`.
+  - `the_command_list_names_only_those_two` (`available_commands_update` from the adapter).
+  - `project_rules_go_in_the_system_prompt`: `_meta.systemPrompt.append`, clipped at 64 KB on a character boundary, after a line naming the remote folder and saying the tools act on that machine.
 - [ ] **Step 2:** `cargo test -p hmux-remotes claude_here` → FAIL.
-- [ ] **Step 3: Implement the guard.** Copy only `model`, `effort`, `permissionMode`, `disallowedTools` and `mcp__`-prefixed `allowedTools` from the remote's options; build the rest. `permissionMode` `bypassPermissions` is allowed: no local tool exists to bypass.
-- [ ] **Step 4: Write failing runner tests** with a fake `ssh` script and a fake adapter: `joins_the_adapter_to_the_bridge`; `losing_ssh_ends_the_adapter_group`; `starting_twice_replaces_the_first`; `no_secret_is_on_a_command_line` (inspect the fake ssh's argv).
-- [ ] **Step 5: Implement `Runner` and `remote-mcp`.** The stand-in folder is `<data dir>/remote-claude/<remote id>/<agent id>`, empty, 0700, and kept, so `session/load` finds the conversation. The remote command is built from `w.hook` and `w.dir`, both shell-quoted.
-- [ ] **Step 6:** `cargo test -p hmux-remotes claude_here && cargo test -p hmux-hook --bin hmux-hook remote_mcp` → PASS.
-- [ ] **Step 7: Commit** `feat(remotes): run Claude here for a tab on a remote`.
+- [ ] **Step 3: Implement.** From the remote's options take only `model`, `effort`, `permissionMode`, `disallowedTools` and `mcp__`-prefixed `allowedTools`, each checked for type. MCP servers are `remote` (`<hook> remote-mcp --header <tools_header>`) and, when `hmux_header` is set, `hmux` (the same with that file).
+- [ ] **Step 4:** Same command → PASS.
+- [ ] **Step 5: Commit** `feat(remotes): a guard between a remote and the Claude it uses here`.
+
+### Task 3b: The runner on this Mac
+
+**Files:**
+- Create: `crates/hmux-remotes/src/claude_here/runner.rs`, `crates/hmux-hook/src/remote_mcp.rs`
+- Modify: `crates/hmux-remotes/src/claude_here/mod.rs`, `crates/hmux-hook/src/main.rs`, `crates/hmux-hook/src/mcp.rs`
+
+**Interfaces:**
+- Consumes: Task 3's `Guard`, `ADAPTER_ENV`; Tasks 1 and 2's commands.
+- Produces: `struct Wanted { agent_id: String, root: String, dir: String, hook: String, mcp_env: BTreeMap<String, String>, project_rules: String }` (serde camelCase), sent by the remote. `agent_id` must be a plain name (`[A-Za-z0-9_-]`, at most 64).
+- Produces: `Runner::new(data_dir: PathBuf, hook: PathBuf, on_end: OnEnd) -> Runner`, `Runner::start(&self, remote_id: &str, target: Target, w: Wanted, adapter: std::process::Command) -> Result<(), String>`, `Runner::stop(&self, remote_id: &str, agent_id: &str)`, `Runner::stop_remote(&self, remote_id: &str)`, `Runner::stop_all(&self)`.
+- Produces: `type OnEnd = Arc<dyn Fn(&str, &str, End) + Send + Sync>`, `enum End { LinkLost, Crashed { detail: String } }`.
+- Produces: `hmux-hook remote-mcp --header <file>`: reads and deletes the 0600 file `{"ssh": [argv], "header": {"root"?, "env"?}}`, starts ssh, sends the header line first, then copies stdio.
+- Produces: `hmux-hook mcp --header`: takes `env` from the first stdin line in place of its environment.
+
+- [ ] **Step 1: Write failing tests** with a fake `ssh` script and a fake adapter: `joins_the_adapter_to_the_bridge`; `a_join_refused_at_first_is_tried_again` (for at most 5 s); `losing_ssh_ends_the_adapter_group`; `an_adapter_that_dies_reports_its_last_words`; `starting_twice_replaces_the_first`; `no_secret_is_on_a_command_line`; `a_bad_agent_id_is_refused`; `known_sessions_survive_a_restart`; and for the hook `the_header_file_is_gone_once_read`, `mcp_takes_its_env_from_the_header`.
+- [ ] **Step 2:** `cargo test -p hmux-remotes claude_here` and `cargo test -p hmux-hook --bin hmux-hook remote_mcp` → FAIL.
+- [ ] **Step 3: Implement.** The stand-in folder is `<data dir>/remote-claude/<remote id>/<agent id>/cwd`, empty, 0700, and kept so a conversation can resume; known session ids are saved beside it. ssh runs without a terminal, with `BatchMode=yes`, `ConnectTimeout=10`, `ServerAliveInterval=5` and `ServerAliveCountMax=3`. The remote command is built from `w.hook` and `w.dir`, both shell-quoted.
+- [ ] **Step 4:** Same commands → PASS.
+- [ ] **Step 5: Commit** `feat(remotes): run Claude here for a tab on a remote`.
 
 ### Task 4: The remote's hmux asks for it
 

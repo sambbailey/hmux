@@ -37,6 +37,8 @@ The remote must not be able to run anything on this Mac or read its files. The g
 - It writes `cwd`, `mcpServers`, `tools`, `settingSources`, `strictMcpConfig` and `hooks` itself and never copies them from the remote.
 - It passes only the ACP methods it knows and drops the rest.
 - It never sends the login, a token or this Mac's environment to the remote.
+- Message text is not harmless. Tested on 2026-12-29: with every tool off, Claude Code still reads a local file named by `@/path` or a file link in a prompt, and runs slash commands such as `/config` and `/plugin` here. So `@` mentions are turned off (`CLAUDE_CODE_DISABLE_ATTACHMENTS=1`) and defused in the text, links become plain text, and only `/compact` and `/context` stay commands.
+- It resumes only conversations this Mac started for that tab.
 
 A remote can still use this Mac's Claude account for prompts while it is connected. That is what the setting means, and its page says whose account is used.
 
