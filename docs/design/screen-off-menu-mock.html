@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · Turn screen off, in the menu bar menu (options)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). The real menu is a native macOS menu: macOS draws its font, fill and highlight. */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --surface: #141417; --hairline: #1c1c20; --border: #232328;
+  --text: #ededef; --text-3: #7c7c85; --hover-strong: #26262b;
+  --font-sans: 'Geist Sans', Geist, sans-serif;
+  color-scheme: dark;
+}
+@font-face { font-family: 'Geist Sans'; font-weight: 400; src: url(../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2); }
+@font-face { font-family: 'Geist Sans'; font-weight: 600; src: url(../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-600-normal.woff2); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.page { width: 800px; padding: 28px 36px; }
+h1 { margin: 0 0 20px; font-size: 15px; font-weight: 600; }
+h2 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
+p { margin: 0 0 12px; color: var(--text-3); font-size: 12px; min-height: 35px; }
+.opts { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+.desk { height: 270px; overflow: hidden; background: var(--sidebar-bg); border: 1px solid var(--hairline); border-radius: 10px; }
+.bar { display: flex; align-items: center; gap: 14px; height: 28px; padding: 0 12px 0 20px; background: var(--surface); font-size: 12px; }
+.bar .tray { display: grid; place-items: center; width: 28px; height: 22px; border-radius: 5px; background: var(--hover-strong); }
+.bar img { width: 18px; height: 18px; filter: invert(1); }
+.bar time { margin-left: auto; }
+.menu { width: 270px; margin: 6px 0 0 20px; padding: 5px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.menu div { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px; border-radius: 6px; }
+.menu .off { color: var(--text-3); }
+.menu .new { background: var(--hover-strong); }
+.menu hr { margin: 5px 10px; border: 0; border-top: 1px solid var(--border); }
+svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<div class="page">
+<h1>Turn screen off, in the menu bar menu</h1>
+<div class="opts"></div>
+</div>
+<script>
+const moon = '<svg viewBox="0 0 16 16"><path d="M13.5 9.7A6 6 0 0 1 6.3 2.5a6 6 0 1 0 7.2 7.2Z"/></svg>';
+const opt = (title, note, icon) => `<section><h2>${title}</h2><p>${note}</p><div class="desk">
+<div class="bar"><span class="tray"><img src="../../src-tauri/icons/tray/tray@2x.png" alt="hmux"></span><time>22:07</time></div>
+<div class="menu"><div class="off">2 agents working</div><hr><div>Open hmux</div><div class="new">${icon}Turn screen off</div><div>Quit hmux, keep agents running</div><hr><div>Stop hmux and all agents…</div></div></div></section>`;
+document.querySelector('.opts').innerHTML =
+  opt('A · With a moon (recommended)', 'Easy to spot. The only row with an icon.', moon) +
+  opt('B · Words only', 'Matches the other rows. A little harder to spot.', '');
+</script>
+</body>
+</html>
