@@ -85,8 +85,8 @@ The proof's `remote_tools.rs` ran shell scripts over ssh. Here the server itself
 - Produces: `struct GuardConfig { cwd: PathBuf, hook: PathBuf, tools_header: PathBuf, hmux_header: Option<PathBuf>, project_rules: String, remote_root: String, sessions: BTreeSet<String> }`.
 - Produces: `Guard::new(c: GuardConfig) -> Guard`, `Guard::to_adapter(&mut self, line: &str) -> ToAdapter`, `Guard::from_adapter(&mut self, line: &str) -> FromAdapter`.
 - Produces: `enum ToAdapter { Pass(String), Refuse(String), Drop }`: `Refuse` holds a JSON-RPC error line to send back to the remote.
-- Produces: `struct FromAdapter { line: String, new_session: Option<String> }`: the caller saves `new_session`.
-- Produces: `const ADAPTER_ENV: [(&str, &str); 1] = [("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1")]`.
+- Produces: `enum FromAdapter { Pass { line: String, new_session: Option<String> }, Answer(String), Drop }`: the caller saves `new_session`; `Answer` goes back to the adapter. An allowlist: account details never leave this Mac.
+- Produces: `const ADAPTER_ENV: [(&str, &str); 2]` = `CLAUDE_CODE_DISABLE_ATTACHMENTS=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`.
 
 Passed from the remote: `initialize`, `session/new`, `session/load`, `session/prompt`, `_session/steering`, `session/cancel`, `session/set_mode`, `session/set_config_option`, and replies to requests the adapter made and that are still open. Other requests are refused; other notifications and broken JSON are dropped.
 
@@ -222,7 +222,7 @@ fn the_remote_cannot_choose_programs_tools_or_settings() {
 
 - [ ] **Step 1: Write the end-to-end test** with a private sshd on 127.0.0.1 and throwaway keys (skipped where sshd is missing), a real daemon and a scripted adapter: open a tab, edit a file and run a command on the remote side; cut ssh during `sleep 60`; the sleep ends, the tab is `waiting_for_app`, the stand-in folder is still empty; reconnect and the next message loads the same session.
 - [ ] **Step 2:** `cargo test -p hmux-daemon --test claude_here` → PASS.
-- [ ] **Step 3: Update the docs:** what the choice does, what still runs on the remote, that both machines need this version.
+- [ ] **Step 3: Update the docs:** what the choice does, what still runs on the remote, that both machines need this version, that a remote can learn the account's email address, and that a background process with redirected output outlives a disconnect.
 - [ ] **Step 4: Full suites, once:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `npm test -- --watch=false` in `ui`.
 - [ ] **Step 5: With the owner, on two real Macs signed in to different accounts:** `/status` shows this Mac's account; a build runs on the other Mac; approvals, a subagent, sleep and wake, and quitting hmux behave as the page says.
 - [ ] **Step 6: Commit** `test(remotes): Claude here, end to end`.

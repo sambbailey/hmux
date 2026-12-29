@@ -40,6 +40,8 @@ The remote must not be able to run anything on this Mac or read its files. The g
 - Message text is not harmless. Tested on 2026-12-29: with every tool off, Claude Code still reads a local file named by `@/path` or a file link in a prompt, and runs slash commands such as `/config` and `/plugin` here. So `@` mentions are turned off (`CLAUDE_CODE_DISABLE_ATTACHMENTS=1`) and defused in the text, links become plain text, and only `/compact` and `/context` stay commands.
 - It resumes only conversations this Mac started for that tab.
 
+Known limit: Claude Code tells Claude the account's email address, and no switch found on 2026-12-29 stops it. Someone who controls the remote could ask Claude for it. The guard sends no account details by itself.
+
 A remote can still use this Mac's Claude account for prompts while it is connected. That is what the setting means, and its page says whose account is used.
 
 ## Not in this change
