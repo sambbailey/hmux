@@ -1,4 +1,4 @@
-import { Injectable, signal } from '@angular/core';
+import { computed, Injectable, signal } from '@angular/core';
 import type { TicketAt } from './open-tickets.service';
 import { clearedKey, Group } from './sidebar-model';
 
@@ -26,28 +26,30 @@ export class OverviewViewService {
   readonly width = signal(savedWidth());
   /** Collapsed to icons; apart from the workspace sidebar's own. */
   readonly rail = signal(read('rail') === true);
+  private readonly window = signal(innerWidth);
+  /** Too narrow for two: an opened agent covers the sidebar. */
+  readonly narrow = computed(() => this.window() < 900);
+  /** Never so wide that the agent beside it has no room. */
+  readonly sideWidth = computed(() => Math.max(WIDTH.min, Math.min(this.width(), this.window() - 520)));
+  /** Where the title bar starts: beside the wide sidebar, which reaches the top of the window. */
+  readonly barStart = computed(() => (this.visible() && !this.rail() && !this.narrow() ? this.sideWidth() : 0));
+
+  constructor() {
+    addEventListener('resize', () => this.window.set(innerWidth));
+  }
   /** Merged tickets the owner has done with, by `clearedKey`. */
   readonly cleared = signal<ReadonlySet<string>>(savedCleared());
-
-  /** The wall's side panel; goes with it. */
-  readonly share = signal<number | null>(readShare());
-  setShare(share: number | null): void {
-    this.share.set(share);
-    try {
-      if (share === null) localStorage.removeItem('hmux.overview.panelShare');
-      else localStorage.setItem('hmux.overview.panelShare', String(share));
-    } catch {
-      /* storage off */
-    }
-  }
 
   isFolded({ ws, counts }: Group): boolean {
     return this.folds()[ws.id] ?? counts.quiet + counts.working + counts.done === 0;
   }
 
   toggleFold(group: Group): void {
-    const folded = !this.isFolded(group);
-    this.folds.update((f) => ({ ...f, [group.ws.id]: folded }));
+    this.setFold(group.ws.id, !this.isFolded(group));
+  }
+
+  setFold(wsId: string, folded: boolean): void {
+    this.folds.update((f) => ({ ...f, [wsId]: folded }));
     write('folds', this.folds());
   }
 
@@ -76,6 +78,13 @@ export class OverviewViewService {
     this.merged.set(null);
     this.panel.set(agentId);
     this.sub.set(sub);
+    write('last', agentId);
+  }
+
+  /** The agent looked at last, also before a restart. */
+  last(): string | null {
+    const id = read('last');
+    return typeof id === 'string' ? id : null;
   }
 
   showMerged(row: string): void {
@@ -89,11 +98,6 @@ export class OverviewViewService {
     this.merged.set(null);
     this.visible.set(false);
   }
-}
-
-function readShare(): number | null {
-  const n = read('panelShare');
-  return typeof n === 'number' && n > 0 && n < 1 ? n : null;
 }
 
 function clampWidth(px: number): number {

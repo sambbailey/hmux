@@ -91,7 +91,7 @@ function split(name: string, term: string): [string, string, string] {
       (contextmenu)="onContext($event, current())"
     >
       @if (currentRemote(); as r) { <span class="hmx-conn-dot" [attr.data-state]="r.state" aria-hidden="true"></span> }
-      <span class="current">{{ overviewOpen() ? 'Overview' : (current()?.name ?? 'No workspace') }}</span>
+      <span class="current">{{ overviewOpen() ? (overviewOn()?.name ?? 'Overview') : (current()?.name ?? 'No workspace') }}</span>
       @if (currentRemote(); as r) { <span class="machine">{{ r.name }}</span> }
       @if (othersNeedYou()) {
         <span class="attn" aria-hidden="true"></span>
@@ -370,6 +370,8 @@ export class ProjectMenuComponent {
 
   /** Overview is on screen, not a workspace. */
   readonly overviewOpen = input(false);
+  /** The workspace of the agent that is open there. */
+  readonly overviewOn = input<Pick<WorkspaceDto, 'name'> | null>(null);
   readonly overview = output<void>();
   /** `active` for the Overview row, before the first workspace. */
   protected readonly OVERVIEW = -2;

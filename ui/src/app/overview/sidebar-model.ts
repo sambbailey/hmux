@@ -208,6 +208,27 @@ function finished(since: number | null, now: number): string {
   return age && age !== 'now' ? `${age} ago` : age;
 }
 
+/** The open agent stays among the finished ones after it was looked at. `was` is its row while it was listed. */
+export function keepFinished(m: SidebarModel, was: WorkRow | null, now: number): SidebarModel {
+  if (!was) return m;
+  return {
+    ...m,
+    groups: m.groups.map((g) => {
+      const seen = g.idle.find((r) => r.key === was.key);
+      if (!seen?.agent || seen.agent.status !== 'idle') return g;
+      const sinceMs = was.state === 'done' ? was.sinceMs : seen.sinceMs;
+      const row: WorkRow = { ...seen, state: 'done', agent: { ...seen.agent, status: 'done' }, line: was.state === 'done' ? was.line : seen.line, sinceMs, time: finished(sinceMs, now) };
+      const at = g.rows.findIndex((r) => r.state === 'done' && (r.sinceMs ?? 0) < (sinceMs ?? 0));
+      return {
+        ...g,
+        rows: at < 0 ? [...g.rows, row] : [...g.rows.slice(0, at), row, ...g.rows.slice(at)],
+        idle: g.idle.filter((r) => r !== seen),
+        counts: { ...g.counts, done: g.counts.done + 1 },
+      };
+    }),
+  };
+}
+
 /** Folded or idle, everything can be found. A workspace's name finds all it has. */
 export function search(m: SidebarModel, text: string): SidebarModel {
   const q = text.trim().toLowerCase();
@@ -227,4 +248,32 @@ export function keepOrder<T extends { key: string }>(shown: T[], next: T[]): T[]
   const by = new Map(next.map((n) => [n.key, n]));
   const old = new Set(shown.map((s) => s.key));
   return [...shown.flatMap((s) => by.get(s.key) ?? []), ...next.filter((n) => !old.has(n.key))];
+}
+
+export interface ShownGroup extends Group {
+  folded: boolean;
+}
+
+export interface Shown {
+  needs: NeedCard[];
+  groups: ShownGroup[];
+}
+
+/** What to show under the pointer: nothing changes places, folds by itself or goes to the idle ones. */
+export function hold(shown: Shown, next: Shown, byHand: Readonly<Record<string, boolean>>): Shown {
+  return {
+    needs: keepOrder(shown.needs, next.needs),
+    groups: next.groups.map((g) => {
+      const was = shown.groups.find((s) => s.ws.id === g.ws.id);
+      if (!was) return g;
+      const listed = new Set(was.rows.map((r) => r.key));
+      const stays = g.idle.filter((r) => listed.has(r.key));
+      return {
+        ...g,
+        rows: keepOrder(was.rows, [...g.rows, ...stays]),
+        idle: keepOrder(was.idle, g.idle.filter((r) => !listed.has(r.key))),
+        folded: byHand[g.ws.id] ?? was.folded,
+      };
+    }),
+  };
 }

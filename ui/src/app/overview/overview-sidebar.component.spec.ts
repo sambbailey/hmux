@@ -1,0 +1,218 @@
+import { TestBed } from '@angular/core/testing';
+import { AgentDto, WorkspaceDto } from '../api.service';
+import type { OverviewHost } from './overview.component';
+import { OverviewSidebarComponent } from './overview-sidebar.component';
+import { OverviewViewService } from './overview-view.service';
+import { Group, SidebarModel, WorkRow } from './sidebar-model';
+
+const agent = (id: string, over: Partial<AgentDto> = {}): AgentDto => ({ id, name: id, status: 'running', kind: 'acp', ...over });
+const ws = (id: string, over: Partial<WorkspaceDto> = {}): WorkspaceDto => ({ id, name: id, path: `/${id}`, agents: [], groups: [], ...over });
+const HMUX = ws('hmux');
+const row = (id: string, over: Partial<WorkRow> = {}): WorkRow => ({
+  key: `a:${id}`, ws: HMUX, agent: agent(id), ticket: null, state: 'working', title: id, line: 'cargo test', time: '3:05', sinceMs: 1, under: null, ...over,
+});
+const group = (w: WorkspaceDto, rows: WorkRow[] = [], idle: WorkRow[] = []): Group => {
+  const n = (s: WorkRow['state']) => rows.filter((r) => r.state === s).length;
+  return { ws: w, rows: rows.map((r) => ({ ...r, ws: w })), idle: idle.map((r) => ({ ...r, ws: w })), counts: { quiet: n('quiet'), working: n('working'), done: n('done') } };
+};
+const host: OverviewHost = {
+  elapsed: () => null, reason: () => null, tabOpen: () => false, burners: () => [], finished: () => 0,
+  machine: (w) => (w.connectionId ? 'studio' : null), leadName: () => null, hasTeammates: () => false,
+};
+
+describe('OverviewSidebarComponent', () => {
+  beforeEach(() => localStorage.clear());
+
+  function render(model: SidebarModel) {
+    const f = TestBed.createComponent(OverviewSidebarComponent);
+    f.componentRef.setInput('model', model);
+    f.componentRef.setInput('host', host);
+    f.detectChanges();
+    const el = f.nativeElement as HTMLElement;
+    document.body.appendChild(el);
+    const section = (name: string) => el.querySelector<HTMLElement>(`[data-ws="${name}"]`)!;
+    const fold = (name: string) => section(name).querySelector<HTMLButtonElement>('button.fold')!;
+    const titles = (name: string) => [...section(name).querySelectorAll('.row .nm')].map((x) => x.textContent!.trim());
+    const set = (m: SidebarModel) => (f.componentRef.setInput('model', m), f.detectChanges());
+    const click = (e: HTMLElement) => (e.click(), f.detectChanges());
+    const type = (t: string) => {
+      const box = el.querySelector<HTMLInputElement>('.find input')!;
+      box.value = t;
+      box.dispatchEvent(new Event('input'));
+      f.detectChanges();
+    };
+    return { f, el, section, fold, titles, set, click, type };
+  }
+  afterEach(() => document.body.querySelectorAll('hmx-overview-sidebar, [ng-version]').forEach((e) => e.remove()));
+
+  const two = (): SidebarModel => ({ needs: [], groups: [group(HMUX, [row('Panes'), row('Find', { state: 'done', time: '2m ago' })], [row('Old', { state: 'idle' })]), group(ws('blog'))] });
+
+  it('Esc clears the search first; the next one is not its own', () => {
+    const { f, el, type } = render(two());
+    f.componentInstance.find();
+    const box = el.querySelector<HTMLInputElement>('.find input')!;
+    expect(box.placeholder).toBe('Search agents…');
+    expect(document.activeElement).toBe(box);
+    type('pan');
+    const esc = () => box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(esc()).toBe(false);
+    f.detectChanges();
+    expect(box.value).toBe('');
+    expect(esc()).toBe(true);
+  });
+
+  it('a click on the heading, its tile or its chevron folds it once', () => {
+    const { fold, titles, click } = render(two());
+    expect(fold('hmux').getAttribute('aria-expanded')).toBe('true');
+    expect(titles('hmux')).toEqual(['Panes', 'Find']);
+    click(fold('hmux'));
+    expect(titles('hmux')).toEqual([]);
+    expect(fold('hmux').getAttribute('aria-expanded')).toBe('false');
+    click(fold('hmux').querySelector<HTMLElement>('hmx-workspace-tile')!);
+    expect(titles('hmux')).toEqual(['Panes', 'Find']);
+    fold('hmux').querySelector('svg')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(TestBed.inject(OverviewViewService).folds()).toEqual({ hmux: true });
+  });
+
+  it('+ and ⋯ are beside the heading and do not fold it', () => {
+    const { f, section, fold, click } = render(two());
+    expect(fold('hmux').querySelector('button, hmx-new-agent-menu')).toBeNull();
+    const made: unknown[] = [];
+    const opened: string[] = [];
+    f.componentInstance.create.subscribe((x) => made.push(x));
+    f.componentInstance.openWorkspace.subscribe((x) => opened.push(x));
+    click(section('hmux').querySelector<HTMLElement>('hmx-new-agent-menu .new')!);
+    click([...section('hmux').querySelectorAll<HTMLElement>('hmx-agent-kind-list [role=menuitem]')].find((x) => x.textContent!.includes('Plain shell'))!);
+    expect(made).toEqual([{ workspaceId: 'hmux', kind: 'shell' }]);
+    click(section('hmux').querySelector<HTMLElement>('hmx-group-menu button')!);
+    const items = [...section('hmux').querySelectorAll<HTMLElement>('hmx-group-menu [role=menuitem]')];
+    expect(items.map((i) => i.textContent!.trim())).toEqual(['Open workspace', 'Clear completed']);
+    click(items[0]);
+    expect(opened).toEqual(['hmux']);
+    expect(fold('hmux').getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('a folded heading still says what is in it; one with nothing is grey', () => {
+    const { section, fold, click } = render({ needs: [], groups: [group(HMUX, [row('Q', { state: 'quiet' }), row('Panes'), row('P2')]), group(ws('blog'), [], [row('x', { state: 'idle' })])] });
+    click(fold('hmux'));
+    expect([...section('hmux').querySelectorAll('.count')].map((c) => [c.getAttribute('aria-label'), c.textContent!.trim()])).toEqual([['1 quiet', '1'], ['2 running', '2']]);
+    expect(section('hmux').classList).not.toContain('calm');
+    expect(section('blog').classList).toContain('calm');
+  });
+
+  it('says which machine a workspace is on', () => {
+    const { fold } = render({ needs: [], groups: [group(ws('reports', { connectionId: 'r1' }))] });
+    expect(fold('reports').textContent).toContain('studio');
+  });
+
+  it('“1 idle” opens the idle ones', () => {
+    const { section, titles, click } = render(two());
+    const more = section('hmux').querySelector<HTMLElement>('.idle')!;
+    expect(more.textContent!.trim()).toBe('1 idle');
+    click(more);
+    expect(titles('hmux')).toEqual(['Panes', 'Find', 'Old']);
+    click(section('hmux').querySelector<HTMLElement>('.idle')!);
+    expect(titles('hmux')).toEqual(['Panes', 'Find']);
+  });
+
+  it('search looks into folded workspaces and leaves the folds alone', () => {
+    const { el, section, fold, titles, click, type } = render(two());
+    click(fold('hmux'));
+    type('ol');
+    expect(titles('hmux')).toEqual(['Old']);
+    expect(section('blog')).toBeNull();
+    click(fold('hmux'));
+    type('zzz');
+    expect(el.textContent).toContain('No agents match');
+    type('');
+    expect(titles('hmux')).toEqual([]);
+    expect(TestBed.inject(OverviewViewService).folds()).toEqual({ hmux: true });
+  });
+
+  it('says so when nothing needs you, but not while searching', () => {
+    const { el, type } = render(two());
+    expect(el.textContent).toContain('Nothing needs you');
+    type('pan');
+    expect(el.textContent).not.toContain('Nothing needs you');
+  });
+
+  it('while the pointer is in it nothing changes places', () => {
+    const { f, el, titles, set } = render({ needs: [], groups: [group(HMUX, [row('A'), row('B')])] });
+    const list = el.querySelector<HTMLElement>('.list')!;
+    list.dispatchEvent(new Event('pointerenter'));
+    f.detectChanges();
+    set({ needs: [], groups: [group(HMUX, [row('C', { state: 'quiet' }), row('B'), row('A', { state: 'done' })])] });
+    expect(titles('hmux')).toEqual(['A', 'B', 'C']);
+    // Seen elsewhere, it is idle now: still there.
+    set({ needs: [], groups: [group(HMUX, [row('C', { state: 'quiet' }), row('B')], [row('A', { state: 'idle' })])] });
+    expect(titles('hmux')).toEqual(['A', 'B', 'C']);
+    expect(el.querySelector('.idle')).toBeNull();
+    list.dispatchEvent(new Event('pointerleave'));
+    f.detectChanges();
+    expect(titles('hmux')).toEqual(['C', 'B']);
+  });
+
+  it('nor does a workspace fold by itself under it', () => {
+    const { f, el, titles, set } = render({ needs: [], groups: [group(HMUX, [row('A')])] });
+    el.querySelector('.list')!.dispatchEvent(new Event('pointerenter'));
+    f.detectChanges();
+    set({ needs: [], groups: [group(HMUX, [], [row('A', { state: 'idle' })])] });
+    expect(titles('hmux')).toEqual(['A']);
+  });
+
+  it('while a row has the keyboard neither', () => {
+    const { f, el, titles, set } = render({ needs: [], groups: [group(HMUX, [row('A'), row('B')])] });
+    const pick = el.querySelector<HTMLElement>('[data-agent="B"]')!;
+    vi.spyOn(pick, 'matches').mockReturnValue(true);
+    pick.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    f.detectChanges();
+    set({ needs: [], groups: [group(HMUX, [row('B'), row('A', { state: 'done' })])] });
+    expect(titles('hmux')).toEqual(['A', 'B']);
+    pick.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    f.detectChanges();
+    expect(titles('hmux')).toEqual(['B', 'A']);
+  });
+
+  it('a long title is cut and does not widen it', () => {
+    const { el } = render({ needs: [], groups: [group(HMUX, [row('x'.repeat(80))])] });
+    const css = getComputedStyle(el.querySelector('.row .nm')!);
+    expect([css.overflow, css.textOverflow, css.whiteSpace]).toEqual(['hidden', 'ellipsis', 'nowrap']);
+    expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth);
+  });
+
+  it('a click opens a row once, a double click goes to its tab', () => {
+    const { f, el } = render(two());
+    const out: string[] = [];
+    f.componentInstance.open.subscribe((r) => out.push(`open ${r.key}`));
+    f.componentInstance.jump.subscribe((id) => out.push(`jump ${id}`));
+    const pick = el.querySelector<HTMLElement>('[data-agent="Panes"]')!;
+    pick.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    pick.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+    expect(out).toEqual(['open a:Panes', 'jump Panes']);
+  });
+
+  it('its edge sets the width: drag, arrow keys, double click', () => {
+    const { el } = render(two());
+    const view = TestBed.inject(OverviewViewService);
+    const edge = el.querySelector<HTMLElement>('[role=separator][aria-orientation=vertical]')!;
+    const key = (k: string) => edge.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    key('ArrowRight');
+    expect(view.width()).toBe(336);
+    key('ArrowLeft');
+    expect(view.width()).toBe(320);
+    edge.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 320 }));
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 400 }));
+    window.dispatchEvent(new PointerEvent('pointerup'));
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 300 }));
+    expect(view.width()).toBe(400);
+    edge.dispatchEvent(new MouseEvent('dblclick'));
+    expect(view.width()).toBe(320);
+  });
+
+  it('the window can be moved by its head, not by the search box', () => {
+    const { el } = render(two());
+    expect(el.querySelector('.head')!.hasAttribute('data-tauri-drag-region')).toBe(true);
+    expect(el.querySelector('.find')!.closest('[data-tauri-drag-region]')).toBe(el.querySelector('.head'));
+    expect(el.querySelector('.find input')!.hasAttribute('data-tauri-drag-region')).toBe(false);
+  });
+});

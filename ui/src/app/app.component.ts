@@ -316,7 +316,10 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.overview.visible()) return !this.panelAgent();
     return this.boardOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null;
   });
-  /** The agent in Overview's side panel. */
+  /** Overview's sidebar reaches the top of the window: the title bar starts beside it. */
+  protected readonly barStart = computed(() => (this.settingsOpen() || this.usageHistoryOpen() ? 0 : this.overview.barStart()));
+  protected readonly overviewTitle = computed(() => (this.settingsOpen() || this.usageHistoryOpen() || this.overview.narrow() ? null : (this.overviewRef()?.title() ?? null)));
+  /** The agent open in Overview. */
   private readonly panelAgent = computed(() => (this.overview.visible() ? this.overview.panel() : null));
   /** Another screen lies over the agents' panes. */
   protected readonly paneCovered = computed(
@@ -2484,7 +2487,7 @@ export class AppComponent implements OnInit, OnDestroy {
       if (active?.closest('hmx-overview-panel')) return;
       // The workspace menu and other fields of the title bar, and a typed filter, take the first Esc; so does the subagents' list.
       if (typingInField(active) && (!active?.closest('hmx-overview') || (active as HTMLInputElement).value)) return;
-      if (this.burnerPopup.shown() || active?.closest('hmx-new-agent-menu')) return;
+      if (this.burnerPopup.shown() || active?.closest('hmx-new-agent-menu, hmx-group-menu, hmx-confirm-dialog')) return;
       e.preventDefault();
       if (!this.overviewRef()?.back()) this.overview.close();
       return;
@@ -2542,10 +2545,17 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     if (s.kind === 'sidebar') {
       e.preventDefault();
-      if (this.sideTabs()) this.toggleSideRail();
+      if (this.overview.visible()) {
+        if (!this.settingsOpen() && !this.usageHistoryOpen() && !this.overview.narrow()) this.overview.toggleRail();
+      } else if (this.sideTabs()) this.toggleSideRail();
       return;
     }
     if (s.kind === 'find') {
+      if (this.overview.visible() && !this.paletteOpen() && !this.settingsOpen() && !this.usageHistoryOpen()) {
+        e.preventDefault();
+        this.overviewRef()?.find();
+        return;
+      }
       // Under another screen there is no pane to search; Files' editor has its own ⌘F.
       if (this.paneCovered() || this.paletteOpen()) return;
       e.preventDefault();

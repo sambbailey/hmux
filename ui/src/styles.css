@@ -1638,3 +1638,11 @@ hmx-chat-pane[data-layout='dock'] .q.joined .q-tabs { margin-left: 0; margin-rig
   .hmx-dock { padding: 0 12px 14px; }
   .hmx-dock .q-rd { display: none; }
 }
+
+/* A state beside a count or on a tile's corner, as the dot on an agent's icon. */
+.hmx-mark { flex: none; box-sizing: border-box; width: 6px; height: 6px; border-radius: 50%; }
+.hmx-mark[data-mark='quiet'] { width: 7px; height: 7px; border: 1.5px solid var(--st-needs-you); }
+.hmx-mark[data-mark='working'] { background: var(--brand-claude); animation: hmx-throb 1.6s ease-in-out infinite; }
+.hmx-mark[data-mark='done'] { background: var(--st-done); }
+@keyframes hmx-throb { 50% { opacity: 0.4; transform: scale(0.7); } }
+@media (prefers-reduced-motion: reduce) { .hmx-mark { animation: none !important; } }

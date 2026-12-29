@@ -20,13 +20,17 @@ export abstract class MachineLists<T> {
   private watchers = 0;
   private stop: (() => void) | null = null;
 
-  protected readonly up = computed(
+  /** Connected machines, this one first. */
+  readonly up = computed(
     () => {
       const status = this.remotes.status();
       return [LOCAL, ...this.remotes.remotes().map((r) => r.id).filter((id) => status[id]?.state === 'connected')];
     },
     { equal: (a, b) => a.join() === b.join() },
   );
+
+  /** Machines that have answered. */
+  readonly loaded = computed<ReadonlySet<string>>(() => new Set(Object.keys(this.lists())));
 
   protected constructor(
     private readonly method: string,
