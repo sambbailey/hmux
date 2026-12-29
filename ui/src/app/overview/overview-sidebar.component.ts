@@ -64,26 +64,25 @@ import { Group, hold, NeedCard, search, Shown, ShownGroup, SidebarModel, WorkRow
             @if (!g.folded) {
               <div class="rows">
                 @for (r of rowsOf(g); track r.key) {
-                  <div class="row" [class.on]="isOn(r)" [class.dim]="r.state === 'idle'" (click)="open.emit(r)" (dblclick)="r.agent && jump.emit(r.agent.id)">
-                    <button type="button" class="pick" [attr.data-agent]="r.agent?.id" [attr.aria-pressed]="isOn(r)">
+                  <div class="row" [class.on]="isOn(r)" [class.dim]="r.state === 'idle'" (click)="open.emit(r)" (dblclick)="jump.emit(r.agent.id)">
+                    <button type="button" class="pick" [attr.data-agent]="r.agent.id" [attr.aria-pressed]="isOn(r)">
                       <span class="ic">
-                        @if (r.agent; as a) {
-                          <hmx-agent-icon [agent]="a" [connecting]="false" [heat]="heats.tabHeat(a)" />
-                        } @else {
-                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M5 7h6M5 10h3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-                        }
+                        <hmx-agent-icon [agent]="r.agent" [connecting]="false" [heat]="heats.tabHeat(r.agent)" />
                       </span>
                       <span class="txt">
                         <span class="nm" [title]="r.title">{{ r.title }}</span>
                         <span class="line">{{ r.line }}</span>
                       </span>
                     </button>
-                    @if (r.agent; as a) {
-                      @let subs = host().burners(a);
-                      @let over = host().finished(a);
-                      @if (subs.length || over) { <hmx-burner-row [burners]="subs" [finished]="over" [hmxBurnerAnchor]="a.id" /> }
-                    }
-                    <span class="meta mono"><span [class.warn]="r.state === 'quiet'">{{ r.time }}</span><span>{{ r.ticket?.t?.label }}</span></span>
+                    <span class="meta mono">
+                      <span [class.warn]="r.state === 'quiet'">{{ r.time }}</span>
+                      <span class="under">
+                        @let subs = host().burners(r.agent);
+                        @let over = host().finished(r.agent);
+                        @if (subs.length || over) { <hmx-burner-row [burners]="subs" [finished]="over" [hmxBurnerAnchor]="r.agent.id" /> }
+                        {{ r.ticket?.t?.label }}
+                      </span>
+                    </span>
                   </div>
                 }
                 @if (g.idle.length && !searching()) {
@@ -139,24 +138,28 @@ import { Group, hold, NeedCard, search, Shown, ShownGroup, SidebarModel, WorkRow
     .gn, .mach, .nm, .line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .sp { flex: 1; }
     .count { flex: none; display: flex; align-items: center; gap: 5px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2); font-variant-numeric: tabular-nums; }
+    /* Its rows throb themselves. */
+    .fold[aria-expanded='true'] .hmx-mark { animation: none; }
     .tick { color: var(--st-done); }
     /* + and ⋯ stand in the counts' place while the heading is pointed at. */
     .acts { position: absolute; top: 1px; right: 4px; display: flex; align-items: center; opacity: 0; pointer-events: none; }
     .gh:is(:hover, .menu) .acts, .gh:has(.acts :focus-visible) .acts { opacity: 1; pointer-events: auto; }
     .gh:is(:hover, .menu) .count, .gh:has(.acts :focus-visible) .count { visibility: hidden; }
-    .rows { padding-left: 8px; display: flex; flex-direction: column; }
-    .row { box-sizing: border-box; min-width: 0; padding: 8px 10px; display: flex; align-items: center; gap: 10px; border-radius: 8px; }
+    /* An agent's icon and name stand under its workspace's. */
+    .rows { padding: 2px 0 6px; display: flex; flex-direction: column; gap: 2px; }
+    .row { box-sizing: border-box; min-width: 0; padding: 8px 10px 8px 27px; display: flex; align-items: center; gap: 10px; border-radius: 8px; }
     .row:hover { background: var(--hover); --icon-cut: var(--hover); }
     .row.on { background: var(--selected); --icon-cut: var(--selected); }
-    .pick { flex: 1; min-width: 0; padding: 0; display: flex; align-items: flex-start; gap: 10px; border: 0; background: transparent; text-align: left; outline: none; }
+    .pick { flex: 1; min-width: 0; padding: 0; display: flex; align-items: flex-start; gap: 9px; border: 0; background: transparent; text-align: left; outline: none; }
     .ic { flex: none; display: grid; place-items: center; width: 16px; height: 19px; color: var(--text-2); }
     .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
     .nm { font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; }
     .dim .nm { color: var(--text-2); }
     .line { min-height: 17px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .meta { flex: none; align-self: stretch; display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); font-variant-numeric: tabular-nums; }
+    .under { height: 17px; display: flex; align-items: center; gap: 8px; }
     .warn { color: var(--st-needs-you); }
-    .idle { align-self: flex-start; height: 28px; margin-left: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    .idle { align-self: flex-start; height: 28px; margin-left: 44px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .idle:hover, .ib:hover { background: var(--button-hover); color: var(--text); }
     .foot { flex: none; display: flex; justify-content: flex-end; padding: 0 10px 12px; }
     .ib { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }

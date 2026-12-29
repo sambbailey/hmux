@@ -157,6 +157,14 @@ describe('OverviewSidebarComponent', () => {
     expect(list.scrollTop).toBe(100);
   });
 
+  it('a row’s subagents sit beside its ticket, not between the lines', () => {
+    const { f, el } = render(two());
+    f.componentRef.setInput('host', { ...host, burners: (x: AgentDto) => (x.id === 'Panes' ? [{ id: 's', name: 's', state: 'active' }] : []) });
+    f.detectChanges();
+    expect(el.querySelectorAll('hmx-burner-row').length).toBe(1);
+    expect(el.querySelector('.row .meta .under hmx-burner-row')).toBeTruthy();
+  });
+
   it('while the pointer is in it nothing changes places', () => {
     const { f, el, titles, set } = render({ needs: [], groups: [group(HMUX, [row('A'), row('B')])] });
     const list = el.querySelector<HTMLElement>('.list')!;

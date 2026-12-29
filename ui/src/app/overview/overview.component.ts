@@ -6,7 +6,6 @@ import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { HeatService } from '../heat.service';
 import type { Reply } from '../open-question';
 import { LOCAL } from '../transport-routing';
-import { MergedSummaryComponent } from './merged-summary.component';
 import { OpenQuestionsService } from './open-questions.service';
 import { OpenTicketsService, TicketAt } from './open-tickets.service';
 import { OverviewEmptyComponent } from './overview-empty.component';
@@ -29,7 +28,7 @@ export interface OverviewHost extends Pick<SidebarContext, 'elapsed' | 'reason' 
   hasTeammates(a: AgentDto): boolean;
 }
 
-/** What the title bar says of the agent, or the merged ticket, that is open. */
+/** What the title bar says of the open agent. */
 export interface OverviewTitle {
   ws: WorkspaceDto;
   branch: string | null;
@@ -59,12 +58,12 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
 @Component({
   selector: 'hmx-overview',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ConfirmDialogComponent, MergedSummaryComponent, OverviewEmptyComponent, OverviewPanelComponent, OverviewRailComponent, OverviewSidebarComponent],
+  imports: [ConfirmDialogComponent, OverviewEmptyComponent, OverviewPanelComponent, OverviewRailComponent, OverviewSidebarComponent],
   host: { '[style.padding-left.px]': 'view.barStart()', '[class.asking]': '!!confirming()' },
   template: `
     @if (view.narrow() || !view.rail()) {
       <hmx-overview-sidebar
-        [style.display]="covered() || (view.narrow() && (open() || mergedRow())) ? 'none' : null"
+        [style.display]="covered() || (view.narrow() && open()) ? 'none' : null"
         [model]="model()" [host]="host()" [now]="now()" [agents]="agents()" [simulators]="simulators()"
         [held]="held() > 0" [busy]="busy()" [notes]="noteTexts()"
         (open)="show($event)" (jump)="openAgent.emit($event)" (reply)="answer($event.card, $event.reply)" (approve)="confirming.set($event)" (openTicket)="toTicket($event)"
@@ -79,15 +78,7 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
         [leadName]="host().leadName(o.agent)" [hasTeammates]="host().hasTeammates(o.agent)"
         (leave)="leave()" (jump)="openAgent.emit(o.agent.id)" (login)="login.emit(o.agent)" (messageLead)="messageLead.emit({ lead: o.agent, sub: $event })"
       />
-    } @else if (mergedRow(); as r) {
-      <div class="merged">
-        @if (view.narrow()) {
-          <button type="button" class="hmx-gbtn" (click)="view.merged.set(null)">All agents</button>
-        }
-        <hmx-merged-summary [ticket]="r.ticket!" [now]="now()" (openTicket)="toTicket(r)" />
-      </div>
-    }
-    @else if (!view.narrow() && nobody()) {
+    } @else if (!view.narrow() && nobody()) {
       <hmx-overview-empty [workspaces]="workspaces()" [selected]="selected()" [agents]="agents()" (create)="create.emit($event)" />
     }
     @if (confirming(); as c) {
@@ -98,8 +89,6 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
     :host { position: absolute; inset: 0; z-index: 22; box-sizing: border-box; display: flex; background: var(--pane-bg); outline: none; user-select: none; -webkit-user-select: none; }
     /* Its question lies over the title bar too. */
     :host(.asking) { z-index: 31; }
-    .merged { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-    .merged > button { align-self: flex-start; margin: 12px; }
   `,
 })
 export class OverviewComponent {
@@ -158,7 +147,7 @@ export class OverviewComponent {
     source: () => ({ id: this.view.panel(), m: this.live() }),
     computation: ({ id, m }, prev) => {
       if (!id) return null;
-      const row = m.groups.flatMap((g) => g.rows).find((r) => r.agent?.id === id);
+      const row = m.groups.flatMap((g) => g.rows).find((r) => r.agent.id === id);
       return row ?? (prev?.value?.agent?.id === id ? prev.value : null);
     },
   });
@@ -180,10 +169,6 @@ export class OverviewComponent {
     }
     return null;
   });
-  protected readonly mergedRow = computed(() => {
-    const key = this.view.merged();
-    return key ? (this.rows().find((r) => r.key === key && r.ticket) ?? null) : null;
-  });
   private readonly rows = computed(() => this.model().groups.flatMap((g) => g.rows));
 
   protected readonly nobody = computed(() => this.ready() && !this.rows().length && !this.model().needs.some((c) => c.agent));
@@ -195,8 +180,7 @@ export class OverviewComponent {
       const ticket = its.find((x) => x.t.state !== 'done') ?? its[0] ?? null;
       return { ws: o.ws, agent: o.agent, ticket, name: ticket?.t.title ?? o.agent.name, branch: ticket?.t.branch ?? null };
     }
-    const r = this.mergedRow();
-    return r && { ws: r.ws, agent: null, ticket: r.ticket, name: r.title, branch: null };
+    return null;
   });
 
   /** The merge that is asked about once more. */
@@ -213,14 +197,10 @@ export class OverviewComponent {
     // Never without an agent beside it, except in a narrow window.
     effect(() => {
       const gone = this.view.panel();
-      if (this.open() || this.mergedRow() || !this.ready()) return;
+      if (this.open() || !this.ready()) return;
       const [rows, needs, narrow] = [this.rows(), this.model().needs, this.view.narrow()];
       untracked(() => {
-        // A project can close a ticket's tab when it merges.
-        const done = gone && rows.find((r) => r.ticket?.t.agentId === gone && r.state === 'done');
-        if (done) this.view.showMerged(done.key);
-        else if (gone) this.view.panel.set(null);
-        else if (this.view.merged()) this.view.merged.set(null);
+        if (gone) this.view.panel.set(null);
         else if (!narrow) this.pickFirst(needs, rows);
       });
     });
@@ -261,19 +241,18 @@ export class OverviewComponent {
     if (!rows.length) return;
     const last = this.view.last();
     if (last && this.workspaces().some((w) => w.agents.some((a) => a.id === last))) return this.view.show(last);
-    this.show(rows[0]);
+    this.view.show(rows[0].agent.id);
   }
 
   protected show(r: WorkRow | NeedCard): void {
     if (r.agent) this.view.show(r.agent.id);
-    else if ('ask' in r) this.toTicket(r);
-    else this.view.showMerged(r.key);
+    else this.toTicket(r);
   }
 
   protected clearDone({ ws, rows }: Group): void {
     const done = rows.filter((r) => r.state === 'done');
     const connection = ws.connectionId ?? LOCAL;
-    const agents = done.flatMap((r) => (r.agent?.status === 'done' ? [{ connection, id: r.agent.id }] : []));
+    const agents = done.flatMap((r) => (r.agent.status === 'done' ? [{ connection, id: r.agent.id }] : []));
     if (agents.length) void this.tickets.markViewed(agents);
     this.view.clear(done.flatMap((r) => (r.ticket ? [r.ticket] : [])));
     this.off.update((o) => new Set([...o, ...done.map(finishKey)]));
@@ -289,9 +268,8 @@ export class OverviewComponent {
   /** Esc: one step back. False when there is none. */
   back(): boolean {
     if (this.panel()?.back()) return true;
-    if (!this.view.narrow() || !(this.view.panel() || this.view.merged())) return false;
+    if (!this.view.narrow() || !this.view.panel()) return false;
     this.view.panel.set(null);
-    this.view.merged.set(null);
     return true;
   }
 

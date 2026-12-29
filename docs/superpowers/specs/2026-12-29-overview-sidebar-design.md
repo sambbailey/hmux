@@ -67,7 +67,7 @@ It has failed if an answer reaches the wrong question, folding hides a question,
 - Agents that are Done and not yet viewed, and tickets merged in the last 24 hours.
 - Opening a finished agent counts as viewing it, as today. Its row stays until you open another one.
 - Clear completed marks the agents viewed and hides the merged tickets from Overview. Nothing is deleted or archived.
-- A project can close a ticket's tab when it merges (`archive_tab_on_done`). If the tab is gone, the row opens a short summary: title, merged when, time taken, Open ticket. No diff size: the branch is usually deleted at the merge.
+- Overview lists only what the workspace's own sidebar lists (owner, 2026-12-29). A ticket whose tab is gone has no row, whatever its state; one that waits for the owner is still a card.
 
 ### Collapsed
 
@@ -96,11 +96,11 @@ It has failed if an answer reaches the wrong question, folding hides a question,
 
 1. The new ticket call, and the grouping with its tests.
 2. The window layout, sidebar, folding, question cards and right side.
-3. Collapsed, empty states, Clear completed and the merged summary.
+3. Collapsed, empty states, Clear completed.
 
 ## Tests
 
-- Grouping: a ticket with agent and reviewer is one row; an agent and its ticket both asking; a merged ticket whose tab is gone; quiet, limited, command and epic cases.
+- Grouping: a ticket with agent and reviewer is one row; an agent and its ticket both asking; a ticket whose tab is gone (no row); quiet, limited, command and epic cases.
 - Folding: a question in a folded workspace still shows; folds survive a restart and are shared by both widths; search finds folded agents.
 - Answers: two asked at once each get their own; one already answered elsewhere; Approve merges only after the confirm, and says so if the ticket has moved on.
 - Order holds under the pointer. Opening a finished agent keeps its row until the next one.
@@ -110,7 +110,7 @@ It has failed if an answer reaches the wrong question, folding hides a question,
 ## Calls I made (owner to check)
 
 - A ticket waiting for your merge is in Needs you. Its Approve asks once more before it merges, because the sidebar does not show the changes.
-- Merged tickets stay for 24 hours or until cleared.
+- Merged tickets stay for 24 hours or until cleared, while their tab is there.
 - New agent and Clear completed are per workspace, on the heading. The mock has one New agent button at the bottom, which goes.
 - Idle agents sit inside their workspace, not in one list at the bottom.
 - Collapsed, a tile click only folds. Opening the workspace itself is in the wide sidebar's ⋯.

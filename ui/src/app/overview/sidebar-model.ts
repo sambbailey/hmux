@@ -11,12 +11,11 @@ import type { Asked } from './questions';
 
 export type RowState = 'quiet' | 'working' | 'done' | 'idle';
 
-/** One piece of work: a ticket with its agent and reviewer, or an agent without a ticket. */
+/** One tab of the workspace: an agent, with the ticket it is on and that one's reviewer. */
 export interface WorkRow {
   key: string;
   ws: WorkspaceDto;
-  /** null: a ticket whose tab is gone. */
-  agent: AgentDto | null;
+  agent: AgentDto;
   ticket: TicketAt | null;
   state: RowState;
   title: string;
@@ -127,12 +126,20 @@ function buildGroup(ws: WorkspaceDto, tickets: TicketAt[], asked: Asked[], clear
     if (agent.status === 'needs_you' && !heldAgents.has(agent.id)) need(`open:${agent.id}`, agent, ticketOf(agent), agent.name, agent.statusChangedMs ?? null, { kind: 'open', line: ctx.reason(agent) ?? tabStatusLabel(agent) });
 
   const rows: WorkRow[] = [];
-  for (const x of tickets) {
-    if (heldTickets.has(x)) continue;
-    const row = ticketRow(ws, x, agentOf(x.t.agentId), agentOf(x.t.reviewerId), cleared, ctx);
-    if (row) rows.push(row);
+  const listed = new Set<TicketAt>();
+  // Only what the workspace itself lists: a ticket whose tab is gone has no row.
+  for (const { agent, under } of tabs) {
+    if (agent.planOf) continue;
+    const x = ticketOf(agent);
+    if (!x) {
+      if (!heldAgents.has(agent.id)) rows.push(agentRow(ws, agent, under, ctx));
+      continue;
+    }
+    if (heldTickets.has(x) || listed.has(x)) continue;
+    listed.add(x);
+    const lead = x.t.agentId && shown.has(x.t.agentId) ? agentOf(x.t.agentId) : null;
+    rows.push(ticketRow(ws, x, lead ?? agent, agentOf(x.t.reviewerId), cleared, ctx));
   }
-  for (const { agent, under } of tabs) if (!agent.planOf && !heldAgents.has(agent.id) && !ticketOf(agent)) rows.push(agentRow(ws, agent, under, ctx));
 
   const of = (s: RowState) => rows.filter((r) => r.state === s);
   const oldest = (a: WorkRow, b: WorkRow) => (a.sinceMs ?? Infinity) - (b.sinceMs ?? Infinity) || 0;
@@ -152,11 +159,20 @@ function tabsOf(ws: WorkspaceDto, ctx: SidebarContext): { agent: AgentDto; under
   return [...tabs, ...ws.agents.filter((a) => a.planOf).map((agent) => ({ agent, under: null }))];
 }
 
+/** "Bash cd /x && cargo test" is "cargo test"; a tool goes by its name and a file by its own. */
+function lastDid(id: string, ctx: SidebarContext): string | undefined {
+  return ctx.lastActions
+    .get(id)
+    ?.replace(/^Bash (?:cd (?:"[^"]*"|'[^']*'|[^\s;&]+)\s*(?:&&|;)\s*)?(?=\S)/, '')
+    .replace(/^mcp__.+?__([\w-]+)/, (_, tool: string) => tool.replace(/[_-]+/g, ' ').trim())
+    .replace(/^(Read|Edit|Write|MultiEdit|NotebookEdit) \/.*\/(?=[^/]+$)/, '$1 ');
+}
+
 function agentRow(ws: WorkspaceDto, agent: AgentDto, under: string | null, ctx: SidebarContext): WorkRow {
   const quiet = ctx.quiet(agent);
   const state: RowState = quiet ? 'quiet' : isRunning(agent) ? 'working' : agent.status === 'done' ? 'done' : 'idle';
   const words = tabStatusLabel(agent);
-  const did = ctx.lastActions.get(agent.id) ?? words;
+  const did = lastDid(agent.id, ctx) ?? words;
   const since = agent.statusChangedMs ?? null;
   const row = { key: `a:${agent.id}`, ws, agent, ticket: null, state, title: agent.name, sinceMs: since, under };
   switch (state) {
@@ -173,31 +189,31 @@ function agentRow(ws: WorkspaceDto, agent: AgentDto, under: string | null, ctx: 
   }
 }
 
-function ticketRow(ws: WorkspaceDto, x: TicketAt, agent: AgentDto | null, reviewer: AgentDto | null, cleared: ReadonlySet<string>, ctx: SidebarContext): WorkRow | null {
+function ticketRow(ws: WorkspaceDto, x: TicketAt, agent: AgentDto, reviewer: AgentDto | null, cleared: ReadonlySet<string>, ctx: SidebarContext): WorkRow {
   const { t } = x;
-  const own = agent && agentRow(ws, agent, null, ctx);
+  const own = agentRow(ws, agent, null, ctx);
   const row: WorkRow = {
     key: `t:${ws.id}:${t.id}`, ws, agent, ticket: x, state: 'working', title: t.title, sinceMs: t.sinceMs, under: null,
-    line: own?.line ?? '', time: (own?.state === 'working' && own.time) || formatElapsed(ctx.now - t.sinceMs),
+    line: own.line, time: (own.state === 'working' && own.time) || formatElapsed(ctx.now - t.sinceMs),
   };
   if (t.state === 'done') {
     // Asked for something more since.
-    if (own?.state === 'working' || own?.state === 'quiet') return { ...row, state: own.state, time: own.time };
+    if (own.state === 'working' || own.state === 'quiet') return { ...row, state: own.state, time: own.time };
     // An epic counts its merged sub-tasks itself.
-    if (t.parentId !== null || cleared.has(clearedKey(x))) return own && { ...row, state: 'idle', line: own.line, time: own.time };
+    if (t.parentId !== null || cleared.has(clearedKey(x))) return { ...row, state: 'idle', line: own.line, time: own.time };
     return { ...row, state: 'done', line: t.nothingToDo ? 'Nothing to do' : 'Merged', time: finished(t.sinceMs, ctx.now) };
   }
   if (t.state === 'blocked') return { ...row, state: 'quiet', line: 'Blocked', time: ago(t.sinceMs, ctx.now) };
   if (t.state === 'review') {
     if (!reviewer) return { ...row, line: t.subStatus === 'reviewing' ? 'Waiting for a reviewer' : capital(t.subStatus ?? 'In review') };
     const quiet = ctx.quiet(reviewer);
-    const line = `Reviewer: ${ctx.lastActions.get(reviewer.id) ?? tabStatusLabel(reviewer).toLowerCase()}`;
+    const line = `Reviewer: ${lastDid(reviewer.id, ctx) ?? tabStatusLabel(reviewer).toLowerCase()}`;
     return quiet ? { ...row, state: 'quiet', line, time: `quiet ${quiet}` } : { ...row, line };
   }
   const line = t.kind === 'epic' && t.subtasks ? `${t.subtasksMerged} of ${t.subtasks} merged` : row.line;
-  if (own?.state === 'quiet') return { ...row, state: 'quiet', line, time: own.time };
-  // Nobody is on it: its tab is gone, or its agent stopped.
-  if (!agent || agent.status === 'stopped' || agent.status === 'error') return { ...row, state: 'quiet', line: agent ? tabStatusLabel(agent) : 'No agent', time: ago(t.sinceMs, ctx.now) };
+  if (own.state === 'quiet') return { ...row, state: 'quiet', line, time: own.time };
+  // Nobody is on it.
+  if (agent.status === 'stopped' || agent.status === 'error') return { ...row, state: 'quiet', line: tabStatusLabel(agent), time: ago(t.sinceMs, ctx.now) };
   return { ...row, line };
 }
 
@@ -215,7 +231,7 @@ export function keepFinished(m: SidebarModel, was: WorkRow | null, now: number):
     ...m,
     groups: m.groups.map((g) => {
       const seen = g.idle.find((r) => r.key === was.key);
-      if (!seen?.agent || seen.agent.status !== 'idle') return g;
+      if (!seen || seen.agent.status !== 'idle') return g;
       const sinceMs = was.state === 'done' ? was.sinceMs : seen.sinceMs;
       const row: WorkRow = { ...seen, state: 'done', agent: { ...seen.agent, status: 'done' }, line: was.state === 'done' ? was.line : seen.line, sinceMs, time: finished(sinceMs, now) };
       const at = g.rows.findIndex((r) => r.state === 'done' && (r.sinceMs ?? 0) < (sinceMs ?? 0));
@@ -240,7 +256,7 @@ export function takeOff(m: SidebarModel, off: ReadonlySet<string>): SidebarModel
     groups: m.groups.map((g) => {
       const n = g.rows.filter(gone);
       if (!n.length) return g;
-      return { ...g, rows: g.rows.filter((r) => !gone(r)), idle: [...n.filter((r) => r.agent).map((r) => ({ ...r, state: 'idle' as const })), ...g.idle], counts: { ...g.counts, done: g.counts.done - n.length } };
+      return { ...g, rows: g.rows.filter((r) => !gone(r)), idle: [...n.map((r) => ({ ...r, state: 'idle' as const })), ...g.idle], counts: { ...g.counts, done: g.counts.done - n.length } };
     }),
   };
 }

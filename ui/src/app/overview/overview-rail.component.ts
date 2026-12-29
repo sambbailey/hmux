@@ -34,9 +34,8 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
           </button>
           @if (!g.folded) {
             @for (r of g.rows; track r.key) {
-              <button type="button" class="it" [class.on]="isOn(r)" [attr.data-agent]="r.agent?.id" [attr.aria-label]="r.title + (r.time ? ', ' + r.time : '')" (click)="open.emit(r)" (pointerover)="tip($event, r.title, r.time)" (focusin)="tip($event, r.title, r.time)">
-                @if (r.agent; as a) { <hmx-agent-icon [agent]="a" [connecting]="false" [heat]="heats.tabHeat(a)" /> }
-                @else { <span class="tk"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path [attr.d]="TICKET" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><i class="hmx-mark" [attr.data-mark]="r.state"></i></span> }
+              <button type="button" class="it" [class.on]="isOn(r)" [attr.data-agent]="r.agent.id" [attr.aria-label]="r.title + (r.time ? ', ' + r.time : '')" (click)="open.emit(r)" (pointerover)="tip($event, r.title, r.time)" (focusin)="tip($event, r.title, r.time)">
+                <hmx-agent-icon [agent]="r.agent" [connecting]="false" [heat]="heats.tabHeat(r.agent)" />
               </button>
             }
           }
