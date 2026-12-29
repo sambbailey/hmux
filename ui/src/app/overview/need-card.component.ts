@@ -59,7 +59,7 @@ import type { NeedCard } from './sidebar-model';
   `,
   styles: `
     :host { box-sizing: border-box; min-width: 0; display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid var(--needs-you-line); border-radius: 8px; background: var(--needs-you-bg); --icon-cut: var(--sidebar-bg); }
-    :host(.on) { background: color-mix(in srgb, var(--st-needs-you) 13%, var(--sidebar-bg)); }
+    :host(.on) { background: color-mix(in srgb, var(--wash) 8%, var(--needs-you-bg)); }
     .pick { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 8px; align-items: center; width: 100%; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: default; }
     .pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
     .ic { display: grid; place-items: center; color: var(--text-2); }
