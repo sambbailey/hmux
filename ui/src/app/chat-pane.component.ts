@@ -281,7 +281,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
       }
       <hmx-rule-suggestions [agentId]="agent().id" />
       @if (ticketAsk(); as a) {
-        <hmx-needs-you class="ticket-ask" [question]="a.question" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [busy]="askBusy()" [error]="askError()"
+        <hmx-needs-you class="ticket-ask" [question]="a.question" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [options]="a.options ?? []" [source]="a" [busy]="askBusy()" [error]="askError()"
           (answer)="answerTicketAsk(a, $event)" (open)="openAskFile(a)" />
       }
       @if (!dock() && question(); as qc) {
@@ -501,7 +501,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
     .h-text { width: 100%; box-sizing: border-box; resize: vertical; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text); font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); }
     .h-actions { display: flex; gap: 8px; }
     /* Composer */
-    .ticket-ask { margin-bottom: 12px; padding: 0 2px; }
+    .ticket-ask { margin-bottom: 12px; padding: 0 2px; max-height: 65vh; overflow-y: auto; }
     .composer { flex: none; position: relative; }
     .slash { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 6px; z-index: 5; }
     /* Its surface is the shared .hmx-msgbox (styles.css). */

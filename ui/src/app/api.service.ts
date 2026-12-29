@@ -1059,6 +1059,13 @@ export interface TicketEventDto {
   kind: string;
   payload: unknown;
 }
+/** One design a question offers. */
+export interface AskOptionDto {
+  name: string;
+  line: string;
+  /** A path inside the ticket's worktree. */
+  picture: string;
+}
 /** The `ticket_ask` an agent is waiting on. */
 export interface OpenAskDto {
   workspaceId: string;
@@ -1067,6 +1074,8 @@ export interface OpenAskDto {
   detail: string | null;
   file: string | null;
   approval: boolean;
+  /** Absent from a server that predates options. */
+  options?: AskOptionDto[];
 }
 export interface TicketDetailDto {
   ticket: TicketDto;
@@ -2026,6 +2035,9 @@ export class HmuxApi {
   }
   ticketOpenAsk(agentId: string): Promise<OpenAskDto | null> {
     return this.t.call<OpenAskDto | null>('ticket_open_ask', { agentId });
+  }
+  ticketAskPicture(workspaceId: string, id: number, file: string): Promise<string> {
+    return this.t.call<string>('ticket_ask_picture', { workspaceId, id, file });
   }
   ticketOpenFile(workspaceId: string, id: number, file: string): Promise<void> {
     return this.t.call<void>('ticket_open_file', { workspaceId, id, file });

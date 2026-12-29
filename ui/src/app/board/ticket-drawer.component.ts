@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
+import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto, AskOptionDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
 import { ticketDot, ticketLabel } from './ticket-card.component';
@@ -213,7 +213,7 @@ export function stateLabel(state: string): string {
               }
             </div>
           } @else if (ticket().blockedKind === 'ask') {
-            <hmx-needs-you [question]="ask().question" [detail]="ask().detail" [file]="ask().file" [approval]="ask().approval" [busy]="busy()" [canResume]="true"
+            <hmx-needs-you [question]="ask().question" [detail]="ask().detail" [file]="ask().file" [approval]="ask().approval" [options]="ask().options" [source]="{ workspaceId: workspaceId(), id: ticket().id }" [busy]="busy()" [canResume]="true"
               (answer)="sendAnswer($event)" (resume)="resume(false)" (open)="openFile()" />
           } @else {
             <h3 class="sec-title">Needs you</h3>
@@ -592,8 +592,8 @@ export class TicketDrawerComponent {
   protected readonly ask = computed(() => {
     const t = this.ticket();
     const ev = [...(this.detail()?.events ?? [])].reverse().find((e) => e.kind === 'ask');
-    const p = (ev?.payload ?? {}) as { question?: string; detail?: string | null; file?: string | null; approval?: boolean };
-    return { question: t.blockedDetail || p.question || '', detail: p.detail ?? null, file: p.file ?? null, approval: !!p.approval };
+    const p = (ev?.payload ?? {}) as { question?: string; detail?: string | null; file?: string | null; approval?: boolean; options?: AskOptionDto[] };
+    return { question: t.blockedDetail || p.question || '', detail: p.detail ?? null, file: p.file ?? null, approval: !!p.approval, options: p.options ?? [] };
   });
 
   protected sendAnswer(text: string): Promise<boolean> {

@@ -124,7 +124,7 @@ describe('TicketDrawerComponent', () => {
     await flush(f);
     expect(el.querySelector('textarea.answer')).toBeNull();
     expect(el.querySelector('details.more')?.textContent).toContain('Long background');
-    click(btn(el, 'Open m.html'));
+    click(btn(el, 'Open file'));
     expect(api.ticketOpenFile).toHaveBeenCalledWith('w1', 4, 'docs/m.html');
     click(btn(el, 'Approve'));
     expect(api.ticketAnswer).toHaveBeenCalledWith('w1', 4, 'Approved. Go ahead.');
