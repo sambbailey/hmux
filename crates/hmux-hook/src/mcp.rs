@@ -21,7 +21,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(4 * 3600);
 fn spawn_description(teams: bool) -> String {
     let mut d = String::from("Start a subagent that works on `prompt` in this project. By default it runs in the background: it returns at once, so you stay free to talk to the user, and you are told when the subagent finishes. Pass background=false only when you need its answer to carry on the same task; then it waits and returns the subagent's final message. The user can open the subagent's tab and talk to it directly; you will be told what they said. Finished subagents are tidied away automatically, as with Claude Code's own subagents: you never need to close one, and you should not ask the user whether to. ");
     if teams {
-        d.push_str("Use a subagent for a one-off job; pass teammate=true for long, parallel work whose members coordinate with each other: a teammate stays available, shares a task list and can message its peers, and you shut it down with stop_agent when the team's work is done.");
+        d.push_str("Use a subagent for a one-off job; pass teammate=true for long, parallel work whose members coordinate with each other: a teammate stays available, shares a task list and can message its peers, and you shut it down with stop_agent when the team's work is done. Give each teammate its job.");
     }
     d
 }
@@ -584,6 +584,7 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     });
     if teams {
         spawn_props["teammate"] = json!({"type": "boolean", "description": "Default false. true starts a long-lived teammate that stays available, shares the task list and can message its peers."});
+        spawn_props["job"] = json!({"type": "string", "enum": ["frontend", "backend", "tests", "docs", "security", "devops", "design", "data"], "description": "With teammate=true: the teammate's main job, shown as its character. Leave it out if none fits."});
     }
     if worktree {
         spawn_props["worktree"] = json!({"type": "boolean", "description": "Give it its own git worktree and branch (optional; the default follows the user's setting)."});
@@ -1487,6 +1488,27 @@ mod tests {
         let spawn = t.iter().find(|t| t["name"] == "spawn_agent").unwrap();
         assert!(spawn["inputSchema"]["properties"].get("teammate").is_none());
         assert!(spawn["inputSchema"]["properties"].get("worktree").is_none());
+    }
+
+    #[test]
+    fn spawn_offers_a_job_only_with_teams() {
+        let spawn = |features| {
+            let t = listed("lead", features);
+            t.iter()
+                .find(|t| t["name"] == "spawn_agent")
+                .unwrap()
+                .clone()
+        };
+        let with = spawn("teams");
+        assert_eq!(
+            with["inputSchema"]["properties"]["job"]["enum"],
+            json!(["frontend", "backend", "tests", "docs", "security", "devops", "design", "data"])
+        );
+        assert!(with["description"]
+            .as_str()
+            .unwrap()
+            .ends_with(" Give each teammate its job."));
+        assert!(spawn("")["inputSchema"]["properties"].get("job").is_none());
     }
 
     #[test]

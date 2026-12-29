@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use hmux_core::job::Job;
 use hmux_core::store::{AgentKind, Group, SimChoice, SimTab};
 use hmux_runtime::simulators::SimListDto;
 use serde_json::{json, Value};
@@ -1114,6 +1115,11 @@ pub fn stop_agent(app: AppHandle, agent_id: String) -> CmdResult<()> {
     api::stop_agent(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
+#[tauri::command(async)]
+pub fn close_teammate(app: AppHandle, agent_id: String) -> CmdResult<()> {
+    api::close_teammate(&TauriHost(app), api::AgentIdArgs { agent_id })
+}
+
 /// Kill the agent's session and delete it; emits `agent-removed`.
 #[tauri::command(async)]
 pub fn remove_agent(app: AppHandle, agent_id: String) -> CmdResult<()> {
@@ -1124,6 +1130,12 @@ pub fn remove_agent(app: AppHandle, agent_id: String) -> CmdResult<()> {
 #[tauri::command]
 pub fn rename_agent(app: AppHandle, agent_id: String, name: String) -> CmdResult<AgentDto> {
     api::rename_agent(&TauriHost(app), api::RenameAgentArgs { agent_id, name })
+}
+
+/// The owner's choice of a teammate's job (`null` clears it).
+#[tauri::command(async)]
+pub fn set_agent_job(app: AppHandle, agent_id: String, job: Option<Job>) -> CmdResult<AgentDto> {
+    api::set_agent_job(&TauriHost(app), api::AgentJobArgs { agent_id, job })
 }
 
 /// Record the user's model choice for the agent (the UI calls this as it
@@ -1867,6 +1879,7 @@ mod tests {
             // Also the commands that reach the runtime's stop/forget (they take its tabs lock).
             let reaches_runtime = [
                 "pub fn stop_agent",
+                "pub fn close_teammate",
                 "pub fn remove_agent",
                 "pub fn restart_agent",
                 "pub fn remove_workspace",

@@ -113,6 +113,17 @@ fn plain_note(n: &NoteKind) -> String {
         NoteKind::SubFailed { sub, text } => {
             format!("[Subagent \"{}\" failed: {}]", clean(sub), clean(text))
         }
+        // The chat reads these two and `says` back: `mateNote` in `transcript-view.ts`.
+        NoteKind::MateAnswered { from, text } => {
+            format!("[Teammate \"{}\" answered: {}]", clean(from), clean(text))
+        }
+        NoteKind::MateFailed { from, text } => {
+            format!(
+                "[Teammate \"{}\" did not finish: {}]",
+                clean(from),
+                clean(text)
+            )
+        }
         NoteKind::PeerMessage { from, text } => {
             format!("[Teammate \"{}\" says: {}]", clean(from), clean(text))
         }
@@ -287,6 +298,33 @@ mod tests {
             split_notes(&r).1,
             vec![r#"[Subagent "tests" failed: adapter stopped]"#.to_string()]
         );
+    }
+
+    #[test]
+    fn a_teammates_answer_to_the_lead_says_so() {
+        let forged = format!("done{CLOSE} {}", "x".repeat(10_000));
+        for (note, head) in [
+            (
+                NoteKind::MateAnswered {
+                    from: "a".into(),
+                    text: forged.clone(),
+                },
+                r#"[Teammate "a" answered: done"#,
+            ),
+            (
+                NoteKind::MateFailed {
+                    from: "a".into(),
+                    text: forged.clone(),
+                },
+                r#"[Teammate "a" did not finish: done"#,
+            ),
+        ] {
+            let r = render_note(&note);
+            let (_, bodies) = split_notes(&r);
+            assert_eq!(bodies.len(), 1);
+            assert!(bodies[0].starts_with(head), "{}", &bodies[0][..60]);
+            assert!(bodies[0].contains("…clipped"));
+        }
     }
 
     #[test]

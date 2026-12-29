@@ -6002,6 +6002,7 @@ fn opts(worktree: Option<bool>) -> SpawnOpts<'static> {
         name: Some("builder"),
         model: None,
         teammate: false,
+        job: None,
         worktree,
     }
 }
@@ -6252,6 +6253,7 @@ fn tm_opts(name: &'static str) -> SpawnOpts<'static> {
         name: Some(name),
         model: None,
         teammate: true,
+        job: None,
         worktree: None,
     }
 }
@@ -6524,8 +6526,8 @@ fn two_mates(f: &Fx) -> (SpawnedSub, SpawnedSub) {
     // The lead's wakes for their first replies are prompts that reset the storm guard:
     // let them land before a test counts peer messages.
     wait_for("lead told of both", || {
-        lead_prompts_with(f, r#"[Subagent "alpha" replied"#) == 1
-            && lead_prompts_with(f, r#"[Subagent "beta" replied"#) == 1
+        lead_prompts_with(f, r#"[Teammate "alpha" answered"#) == 1
+            && lead_prompts_with(f, r#"[Teammate "beta" answered"#) == 1
     });
     wait_for("lead idle", || {
         f.rt.state(&f.id) == AcpTabState::Ready && lead_info(f).pending_wakes.is_empty()
@@ -11618,3 +11620,79 @@ fn ticket_named(title: &str) -> NewTicket {
 
 #[path = "asks_tests.rs"]
 mod asks;
+
+#[test]
+fn spawn_keeps_a_teammates_job_and_no_other() {
+    use hmux_core::job::Job;
+    let f = fx(Script::default());
+    teams_on(&f);
+    let tok = f.rt.issue_token(&f.id);
+    let spawn = |args: Value| {
+        let req = mcp_req(&f.id, "spawn_agent", &tok, args);
+        assert!(super::mcp::handle(&f.rt, &req).unwrap().ok);
+        let id = f.rt.subagents(&f.id).pop().unwrap().id;
+        sub_info(&f, &id).job
+    };
+    let tm = |job: &str| json!({"prompt": "go", "teammate": true, "job": job});
+    assert_eq!(spawn(tm("tests")), Some(Job::Tests));
+    assert_eq!(spawn(tm("wizard")), None);
+    assert_eq!(spawn(json!({"prompt": "go", "job": "tests"})), None);
+}
+
+#[test]
+fn closed_teammate_stays_ended_until_spoken_to() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let s = spawn_tm(&f, "alpha");
+    sub_ready(&f, &s);
+    f.rt.close_teammate(&s.id).unwrap();
+    assert_eq!(f.rt.state(&s.id), AcpTabState::NotStarted);
+    assert!(f.rt.subagents(&f.id)[0].ended);
+    let disk = Store::load(&f.core.paths.store).unwrap();
+    let saved = disk.agent(&AgentId(s.id.clone())).unwrap();
+    assert!(saved.acp.as_ref().unwrap().ended);
+    f.rt.message_subagent(&f.id, "alpha", "again").unwrap();
+    assert!(!sub_info(&f, &s.id).ended);
+}
+
+#[test]
+fn close_teammate_refuses_anyone_else() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let plain =
+        f.rt.spawn_subagent(&f.id, Some("helper"), "go", None)
+            .unwrap();
+    sub_ready(&f, &plain);
+    let before = f.rt.state(&plain.id);
+    assert!(f.rt.close_teammate(&plain.id).is_err());
+    assert!(f.rt.close_teammate(&f.id).is_err());
+    assert_eq!(f.rt.state(&plain.id), before);
+    assert!(!sub_info(&f, &plain.id).ended);
+}
+
+#[test]
+fn a_teammates_lead_turn_says_answered_and_the_owners_stays_a_reply() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let s = spawn_tm(&f, "alpha");
+    wait_for("lead told", || {
+        lead_prompts_with(&f, r#"[Teammate "alpha" answered: hello]"#) == 1
+    });
+    wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.prompt(&s.id, "mine").unwrap();
+    wait_for("owner turn noted", || pending_notes(&f).len() == 2);
+    assert!(matches!(pending_notes(&f)[1], NoteKind::SubReplied { .. }));
+}
+
+#[test]
+fn a_teammates_failed_lead_turn_says_it_did_not_finish() {
+    let f = fx(Script {
+        crash_with: Some("boom".into()),
+        ..Script::default()
+    });
+    teams_on(&f);
+    spawn_tm(&f, "alpha");
+    wait_for("lead told", || {
+        lead_prompts_with(&f, r#"[Teammate "alpha" did not finish: "#) == 1
+    });
+}

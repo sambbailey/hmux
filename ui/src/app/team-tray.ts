@@ -54,19 +54,3 @@ export function setCollapsed(leadId: string, collapsed: boolean, st: Store = loc
     /* storage unavailable: collapse just isn't remembered */
   }
 }
-
-const COLORS: Record<string, string> = {
-  blue: '#5b8def',
-  green: '#4cc38a',
-  red: '#ef6a5b',
-  yellow: '#e5b93c',
-  purple: '#a78bfa',
-  orange: '#f0914d',
-  pink: '#ef7bb6',
-  cyan: '#4cc3d6',
-};
-
-/** Claude's member colour name → a tab dot colour (grey when unknown). */
-export function mateColor(name: string | null | undefined): string {
-  return (name && COLORS[name.toLowerCase()]) || '#8a8a93';
-}

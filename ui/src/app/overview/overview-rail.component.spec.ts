@@ -36,11 +36,12 @@ describe('OverviewRailComponent', () => {
   });
 
   it('a click on a tile folds or unfolds it, and nothing else', () => {
-    const { f, el, tile } = render({ needs: [], groups: [group('w', [row('A'), row('Idle', 'idle'), { ...row('Mate'), under: 'A' }])] });
+    const { f, el, tile } = render({ needs: [], groups: [group('w', [row('A'), row('Idle', 'idle'), { ...row('Mate'), under: 'A' }, { ...row('Review'), agent: agent('Review', { reviewOf: 'A' }), under: 'A' }])] });
     const opened: unknown[] = [];
     f.componentInstance.open.subscribe((r) => opened.push(r.key));
     expect(tile('w').getAttribute('aria-expanded')).toBe('true');
-    expect([...el.querySelectorAll('.tray [data-agent]')].map((b) => b.getAttribute('data-agent'))).toEqual(['A', 'Idle']);
+    expect([...el.querySelectorAll('.tray [data-agent]')].map((b) => b.getAttribute('data-agent'))).toEqual(['A', 'Idle', 'Mate']);
+    expect(el.querySelector('[data-agent="Mate"]')!.closest('hmx-side-tab')!.querySelector('hmx-mate-icon')).toBeTruthy();
     tile('w').click();
     f.detectChanges();
     expect(el.querySelector('.tray')).toBeNull();

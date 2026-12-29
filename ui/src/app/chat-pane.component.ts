@@ -1,3 +1,6 @@
+import { jobOf } from './mate/job';
+import { MateIconComponent } from './mate/mate-icon.component';
+import { PartyComponent } from './mate/party.component';
 import { HARNESSES, harnessOf } from './harness';
 import {
   ChangeDetectionStrategy,
@@ -155,7 +158,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[attr.data-layout]': "dock() ? 'dock' : null", '(window:focus)': 'checkHarnessLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [RestartLineComponent, AgentIconComponent, ClaudeMarkComponent, FileIconComponent, MarkdownDirective, NgTemplateOutlet, VoicePillComponent, TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
+  imports: [RestartLineComponent, AgentIconComponent, ClaudeMarkComponent, FileIconComponent, MarkdownDirective, NgTemplateOutlet, VoicePillComponent, TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, MateIconComponent, PartyComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
   template: `
     <ng-template #ask>
       @if (permission(); as p) {
@@ -176,7 +179,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
       <hmx-tasks-toggle [agentId]="agent().id" />
     }
     @if (agent().parentId) {
-      <div class="sub-head">From {{ leadName() ?? 'Claude' }} · {{ agent().name }}</div>
+      <div class="sub-head">@if (agent().teammate) { <hmx-mate-icon [job]="mateJob()" style="vertical-align: middle; margin-right: 6px" /> }From {{ leadName() ?? 'Claude' }} · {{ agent().name }}</div>
     }
     <!-- Styled inline: this component's CSS is at its size budget. -->
     <div class="view" style="position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column" [style.display]="chatShown() ? 'flex' : 'none'">
@@ -422,16 +425,20 @@ function cannotRun(type: AcpTabState['type']): boolean {
       </div>
       @if (!embedded()) {
       <hmx-chat-footer [style.display]="viewing() ? 'none' : null" [agent]="agent()" [config]="config()" [busy]="busy()" [starting]="state().type === 'starting'" (failed)="actionNote.set($event)" [canCompact]="canCompact()" (compact)="compact()" (handoff)="startHandoff()" />
-      <div class="foot mono">
+      <div #foot class="foot mono">
         @if (pinned()) {
           <button type="button" class="f-status" title="Back to the chat" (click)="unpin()">{{ footStatus() || 'Back to chat' }}</button>
         } @else {
           <span class="f-status" [class.live]="busy()">{{ footStatus() }}</span>
         }
+        @if (party().length) {
+          <hmx-party [members]="party()" [line]="foot" [watch]="footStatus() + footHint() + subNames().length" (opened)="subs.openMate($event)" (crowded)="noHint.set($event)" />
+        }
         @if (subNames().length) {
           <hmx-subagent-names [names]="subNames()" [shown]="pinned()" (peek)="hovered.set($event)" (pin)="pin($event)" (stop)="stopSub($event)" />
         }
-        <span class="f-hint">{{ footHint() }}</span>
+        <!-- Unseen, not gone: the party measures it to know when it fits again. -->
+        <span class="f-hint" [style]="noHint() && party().length ? 'position: absolute; right: 0; visibility: hidden; white-space: nowrap' : null">{{ footHint() }}</span>
       </div>
       }
     </div>
@@ -648,7 +655,8 @@ export class ChatPaneComponent implements OnInit, Findable {
     // The first prompt of an embedded chat is hmux's brief, not the owner's words.
     const i = this.embedded() ? blocks.findIndex((b) => b.kind === 'prompt') : -1;
     const shown = i < 0 ? blocks : blocks.map((b, j) => (j === i ? ({ kind: 'note', text: '' } as ChatBlock) : b));
-    return buildView(shown, bgEnds(this.bgList()));
+    const team = this.mates().filter((a) => a.parentId === this.agent().id && a.teammate);
+    return buildView(shown, bgEnds(this.bgList()), team);
   });
   /** Text just sent, until it shows up as a prompt block (or the send fails). */
   protected readonly pending = signal<Sending[]>([]);
@@ -665,9 +673,13 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly queueOpen = signal(true);
   /** A turn that Stop / Esc can end (not while the adapter is still starting). */
   protected readonly stoppable = computed(() => ['running', 'permission', 'question'].includes(this.state().type));
-  private readonly subs = inject(SubagentNames);
+  protected readonly subs = inject(SubagentNames);
   /** This Claude tab's subagents, as names in the bottom line. */
   protected readonly subNames = computed(() => (this.agent().parentId ? [] : this.subs.names(this.agent().id)));
+  /** This Claude tab's teammates, under the message box. */
+  protected readonly party = computed(() => (this.agent().parentId ? [] : this.subs.party(this.agent().id)));
+  protected readonly noHint = signal(false);
+  protected readonly mateJob = computed(() => jobOf(this.agent()));
   protected readonly permission = computed(() => {
     const s = this.state();
     return s.type === 'permission' ? s : null;

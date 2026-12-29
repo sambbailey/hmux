@@ -522,13 +522,14 @@
                 <hmx-side-tab
                   [agent]="s" [under]="true" [name]="s.name" [host]="tabHost" [rail]="onRail()"
                   [selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && s.id === selectedId()"
-                  [title]="subTitle(a, s)"
+                  [attr.title]="onRail() ? null : subTitle(a, s)"
+                  (pointerover)="hoverTab($event, s.id)" (pointerleave)="hovered.set(null)" (focusin)="hoverTab($event, s.id)" (focusout)="hovered.set(null)" (pointerdown)="hovered.set(null)"
                   (click)="pickAgent(s.id)" (contextmenu)="openMenu($event, s)" (remove)="closeSubTab(s)"
                 />
               }
               @for (c of subChips(a); track c.id) {
-                <button type="button" class="chip sub-chip" [class.done]="!c.running" (click)="reopenSubTab(c.id)" (contextmenu)="openSubChipMenu($event, c.id)" [title]="c.name + (c.needsYou ? ' — needs you' : '')" [attr.aria-label]="'Open ' + c.name">
-                  <span class="chip-dot" aria-hidden="true"></span>
+                <button type="button" class="chip sub-chip" (click)="reopenSubTab(c.id)" (contextmenu)="openSubChipMenu($event, c.id)" [title]="c.name + (c.needsYou ? ' — needs you' : '')" [attr.aria-label]="'Open ' + c.name">
+                  <hmx-mate-icon [job]="c.job" />
                   <span class="name">{{ c.name }}</span>
                   @if (c.needsYou) {
                     <span class="meta pill" aria-hidden="true">!</span>

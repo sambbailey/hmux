@@ -1,4 +1,5 @@
 export { MOCK_LINK_REMOTE, MOCK_LINK_SCENES } from './link/mock-link';
+import type { Job } from './mate/job';
 import { MOCK_LINK, MOCK_LINK_CHANGES, MOCK_LINK_TICKETS, MockLinkScene, mockLinkState } from './link/mock-link';
 import type { LinkState } from './link/link.service';
 /*
@@ -247,8 +248,8 @@ export function mockShell(cwd: string): string[] {
   ];
 }
 
-/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) `terminals` (agents and terminals mixed) `simulators`, or `overview` (the scene of its mock), `overview-many` (20 workspaces, 30 agents) and `overview-idle`. */
-export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators' | 'overview' | 'overview-many' | 'overview-idle';
+/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) `terminals` (agents and terminals mixed) `simulators`, `team` (a lead with four teammates), or `overview` (the scene of its mock), `overview-many` (20 workspaces, 30 agents) and `overview-idle`. */
+export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators' | 'team' | 'overview' | 'overview-many' | 'overview-idle';
 
 /** The `limit` scenario: the Claude tab waits, and the limit lifts in 40 minutes. */
 const MOCK_LIMIT_S = Math.floor(Date.now() / 1000) + 2_400;
@@ -326,6 +327,31 @@ function terminalsState(): StateDto {
     workspaces: [MOCK_HOME(), { id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', agents, lastAgentId: 'c1', groups: [] }],
   };
 }
+
+/** The scene of docs/design/teammate-lead-chat-mock.html. */
+function teamState(): StateDto {
+  return {
+    selectedWorkspaceId: 'w1',
+    workspaces: [
+      MOCK_HOME(),
+      {
+        id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', lastAgentId: 'c1', groups: [],
+        agents: [
+          { id: 'c1', name: 'Account screens', status: 'needs_you', kind: 'acp' },
+          { id: 'c2', name: 'Release notes', status: 'done', kind: 'acp' },
+        ],
+      },
+    ],
+  };
+}
+
+/** Name, job (none: a plain character), what it was asked and how it stands. */
+const MOCK_TEAM: [string, AgentDto['job'], string, 'running' | 'done' | 'needs_you'][] = [
+  ['ui', 'frontend', 'Build the settings and profile screens.', 'running'],
+  ['api', 'backend', 'Add the profile endpoints.', 'done'],
+  ['tester', 'tests', 'Cover sign-in and profile editing.', 'needs_you'],
+  ['helper', undefined, 'Keep the changelog up to date.', 'running'],
+];
 
 /** The scene of docs/design/simulator-pane-mock.html. */
 function simulatorsState(): StateDto {
@@ -444,6 +470,7 @@ function initialState(scenario: MockScenario): StateDto {
   if (scenario.startsWith('overview')) return overviewState(scenario);
   if (scenario === 'terminals') return terminalsState();
   if (scenario === 'simulators') return simulatorsState();
+  if (scenario === 'team') return teamState();
   if (scenario === 'new') return { workspaces: [], selectedWorkspaceId: null };
   if (scenario === 'empty') {
     return {
@@ -738,6 +765,30 @@ export class MockHmuxApi implements Api {
     }
     this.git = mockGitStatus(gitKind);
     if (this.agentsKind) this.settings.agents = this.agentsKind === 'none' ? [] : ['claude'];
+    if (scenario === 'team') this.seedTeam('c1');
+  }
+
+  private seedTeam(lead: string): void {
+    const now = Date.now();
+    const blocks: ChatBlock[] = [{ kind: 'prompt', text: 'Build the account screens. Use a team.' }, { kind: 'text', text: 'I will split this into four parts.' }];
+    const call = (id: string, name: string, arg: string, text: string) => {
+      blocks.push({ kind: 'tool_use', id, name: `mcp__hmux__${name}`, arg, ts_ms: now });
+      blocks.push({ kind: 'tool_result', tool_use_id: id, is_error: false, summary: text, text, ts_ms: now });
+    };
+    const subs = MOCK_TEAM.map(([name, job, prompt, status], i): AgentDto => {
+      const id = `${lead}-sub${i + 1}`;
+      call(`spawn${i + 1}`, 'spawn_agent', `teammate\n${name}\n${job ?? ''}\n${prompt}`, `Started teammate "${name}" (id ${id})`);
+      const state: AcpTabState = status === 'needs_you'
+        ? { type: 'permission', request_id: 'team-ask', title: 'npm test -- account', options: [{ id: 'allow-once', label: 'Yes', kind: 'allow_once' }, { id: 'reject', label: 'No', kind: 'reject_once' }] }
+        : { type: status === 'running' ? 'running' : 'ready' };
+      this.acp.set(id, { blocks: [{ kind: 'prompt', text: prompt }], state });
+      return { id, name, job, teammate: true, status, kind: 'acp', parentId: lead, statusChangedMs: now };
+    });
+    call('tell1', 'message_agent', 'ui\nThe profile endpoint returns `avatarUrl`, not `avatar`.', 'Sent.');
+    blocks.push({ kind: 'note', text: '[Teammate "api" says: The endpoints are in. `GET /profile` and `PATCH /profile` pass their tests.]' });
+    blocks.push({ kind: 'text', text: 'The API is done. The screens and tests are still under way.' });
+    this.acpSubs.set(lead, subs);
+    this.acp.set(lead, { blocks, state: { type: 'ready' } });
   }
 
   private git: GitStatusDto | null;
@@ -1175,6 +1226,9 @@ export class MockHmuxApi implements Api {
   async stopAgent(agentId: string): Promise<void> {
     this.setStatus(agentId, 'stopped', false);
   }
+  async closeTeammate(agentId: string): Promise<void> {
+    this.setStatus(agentId, 'stopped', false);
+  }
   async removeAgent(agentId: string): Promise<void> {
     this.state.workspaces.forEach((w) => {
       w.agents = w.agents.filter((a) => a.id !== agentId);
@@ -1186,6 +1240,13 @@ export class MockHmuxApi implements Api {
     if (!a) throw new Error(`no such agent: ${agentId}`);
     a.modelChoice = choice === DEFAULT_MODEL ? null : choice;
     this.emit('agent-model', { agentId, model: a.model ?? null, modelId: a.modelId ?? null, modelChoice: a.modelChoice });
+  }
+  async setAgentJob(agentId: string, job: Job | null): Promise<AgentDto> {
+    const a = this.agent(agentId);
+    if (!a?.teammate) throw new Error(`${agentId} is not a teammate`);
+    a.job = job ?? undefined;
+    this.emit('acp-subagents', { agentId: a.parentId });
+    return { ...a };
   }
   async renameAgent(agentId: string, name: string): Promise<AgentDto> {
     const a = this.agent(agentId);
@@ -1937,7 +1998,7 @@ export class MockHmuxApi implements Api {
       const { state } = this.acpTab(agent.id);
       return {
         id: agent.id, name: agent.name, state, running: state.type === 'running', needsYou: state.type === 'permission' || state.type === 'question',
-        ownerTouched: false, teammate: false, ended: false, tidied: false, worktreeBranch: null, agent,
+        ownerTouched: false, teammate: !!agent.teammate, ended: false, tidied: false, worktreeBranch: null, agent,
       };
     });
   }

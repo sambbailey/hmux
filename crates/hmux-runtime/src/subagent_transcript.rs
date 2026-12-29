@@ -148,6 +148,12 @@ pub fn arg_summary(name: &str, input: &serde_json::Value) -> String {
             return clip_to(&format!("{who}\n{text}"), ASK_MAX);
         }
     }
+    if let Some(arg) = name
+        .strip_prefix("mcp__hmux__")
+        .and_then(|tool| team_arg(tool, input))
+    {
+        return clip_to(&arg, ASK_MAX);
+    }
     let Some(arg) = ARG_KEYS
         .iter()
         .find_map(|k| input.get(*k).and_then(|v| v.as_str()))
@@ -163,6 +169,26 @@ pub fn arg_summary(name: &str, input: &serde_json::Value) -> String {
         },
         ARG_MAX,
     )
+}
+
+/// What the lead's chat needs of its calls about teammates, one part a line
+/// (`transcript-view.ts` splits them); `None` for any other call.
+fn team_arg(tool: &str, input: &serde_json::Value) -> Option<String> {
+    let get = |k: &str| input.get(k).and_then(|v| v.as_str());
+    match tool {
+        "spawn_agent" if input.get("teammate").and_then(|v| v.as_bool()) == Some(true) => {
+            Some(format!(
+                "teammate\n{}\n{}\n{}",
+                get("name").unwrap_or_default(),
+                get("job").unwrap_or_default(),
+                get("prompt")?
+            ))
+        }
+        "message_agent" => Some(format!("{}\n{}", get("agent")?, get("text")?)),
+        "team_message" => Some(format!("{}\n{}", get("to")?, get("text")?)),
+        "stop_agent" => get("agent").map(str::to_string),
+        _ => None,
+    }
 }
 
 /// One line for a result, like `Did 1 search in 5s` or `Read 120 lines`.
@@ -863,6 +889,62 @@ mod tests {
         assert_eq!(
             arg_summary("mcp__hmux__ask_agent", &input),
             format!("Codex\n{text}")
+        );
+    }
+
+    #[test]
+    fn arg_summary_of_team_calls_is_what_the_chat_needs() {
+        let arg = |tool: &str, input: serde_json::Value| {
+            arg_summary(&format!("mcp__hmux__{tool}"), &input)
+        };
+        assert_eq!(
+            arg(
+                "spawn_agent",
+                serde_json::json!({"teammate": true, "name": "api", "job": "backend", "prompt": "go\nnow"})
+            ),
+            "teammate\napi\nbackend\ngo\nnow"
+        );
+        assert_eq!(
+            arg(
+                "spawn_agent",
+                serde_json::json!({"teammate": true, "prompt": "go"})
+            ),
+            "teammate\n\n\ngo"
+        );
+        assert_eq!(
+            arg(
+                "spawn_agent",
+                serde_json::json!({"name": "api", "prompt": "go"})
+            ),
+            "go"
+        );
+        assert_eq!(
+            arg(
+                "message_agent",
+                serde_json::json!({"agent": "api", "text": "hi\nthere"})
+            ),
+            "api\nhi\nthere"
+        );
+        assert_eq!(
+            arg(
+                "team_message",
+                serde_json::json!({"to": "lead", "text": "hi"})
+            ),
+            "lead\nhi"
+        );
+        assert_eq!(
+            arg("stop_agent", serde_json::json!({"agent": "api"})),
+            "api"
+        );
+        let long = "x".repeat(10_000);
+        assert_eq!(
+            arg(
+                "message_agent",
+                serde_json::json!({"agent": "a", "text": long})
+            )
+            .chars()
+            .count(),
+            ASK_MAX
         );
     }
 

@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core';
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from '@tauri-apps/api/menu';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { AgentDto } from './api.service';
+import { Job, JOBS, jobOf } from './mate/job';
 import { BUSY_HINT, MENU_MODEL_COUNT, MODELS, ModelChoice, canSwitchModel, chosenValue, showsModel } from './model';
 
 export type AgentMenuAction = 'rename' | 'restart' | 'stop' | 'remove' | 'close-left' | 'close-right' | 'close-others' | 'close-agents';
@@ -62,6 +63,13 @@ export function modelMenuEntries(agent: AgentDto): ModelMenuEntry[] | null {
   return MODELS().slice(0, MENU_MODEL_COUNT).map((choice) => ({ choice, enabled, checked: choice.value === current }));
 }
 
+/** The Character ▸ submenu of a teammate (null for anyone else), its job checked. */
+export function jobMenuEntries(agent: AgentDto): { job: Job; label: string; checked: boolean }[] | null {
+  if (!agent.teammate) return null;
+  const current = jobOf(agent);
+  return JOBS.map((j) => ({ ...j, checked: j.job === current }));
+}
+
 type AnyItem = MenuItem | PredefinedMenuItem | CheckMenuItem | Submenu;
 
 /**
@@ -92,13 +100,15 @@ export function removeAgentMessage(agent: AgentDto): string {
 export class AgentMenuService {
   /**
    * Pop up the native menu for `agent` at the cursor; `onAction` gets the
-   * choice. With `onModel`, a Claude tab also gets a Model ▸ submenu.
+   * choice. With `onModel`, a Claude tab also gets a Model ▸ submenu; with
+   * `onJob`, a teammate gets Character ▸.
    */
   async show(
     agent: AgentDto,
     onAction: (a: AgentMenuAction) => void,
     onModel?: (c: ModelChoice) => void,
     close?: CloseAvail,
+    onJob?: (j: Job) => void,
   ): Promise<void> {
     const items: AnyItem[] = await Promise.all(
       agentMenuEntries(agent, close).map((e) =>
@@ -136,7 +146,18 @@ export class AgentMenuService {
       // After Rename… and Restart, before Stop.
       items.splice(2, 0, sub);
     }
-    await popup(items, subItems);
+    const jobs = onJob ? jobMenuEntries(agent) : null;
+    const jobItems: AnyItem[] = [];
+    if (jobs && onJob) {
+      jobItems.push(
+        ...(await Promise.all(
+          jobs.map((j) => CheckMenuItem.new({ id: `job-${j.job}`, text: j.label, enabled: true, checked: j.checked, action: () => onJob(j.job) })),
+        )),
+      );
+      // Beside Model, after it.
+      items.splice(models ? 3 : 2, 0, await Submenu.new({ id: 'character', text: 'Character', items: jobItems }));
+    }
+    await popup(items, [...subItems, ...jobItems]);
   }
 
   /** Pop up the menu for several marked tabs at the cursor. */

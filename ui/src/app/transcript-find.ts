@@ -31,6 +31,10 @@ export function segments(items: readonly Item[], src: SegmentSource): Segment[] 
     const at = { item: i };
     if (it.type === 'prompt') out.push({ key: `i${i}`, text: it.text, at });
     else if (it.type === 'text' || it.type === 'thinking' || it.type === 'agent') out.push({ key: `i${i}`, text: src.plain(it.text), at });
+    else if (it.type === 'mate') {
+      // The briefs of those who joined are searched one by one; leaving says nothing.
+      it.members.forEach((m, n) => m.text && out.push({ key: `i${i}:${n}`, text: src.plain(m.text), at }));
+    }
     else if (it.type === 'orphan_result') out.push({ key: `i${i}`, text: it.summary, at });
     else if (it.type === 'group') {
       const group = it.calls[0].id;

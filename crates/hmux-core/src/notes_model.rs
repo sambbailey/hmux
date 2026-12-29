@@ -13,6 +13,11 @@ pub enum NoteKind {
     SubReplied { sub: String, text: String },
     /// A subagent's turn ended in an error, or its adapter stopped.
     SubFailed { sub: String, text: String },
+    /// A teammate answered a turn the lead started. Only ever rendered at once
+    /// (wake or tool result), so it is never saved in `pending_notes`.
+    MateAnswered { from: String, text: String },
+    /// Such a turn ended in an error, or the adapter stopped. As above.
+    MateFailed { from: String, text: String },
     /// A teammate sent this to another teammate (shown to the lead).
     PeerMessage { from: String, text: String },
     /// The lead is shown a copy of a message between two teammates.

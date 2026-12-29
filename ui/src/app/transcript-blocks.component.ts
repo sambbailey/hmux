@@ -1,7 +1,8 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterRenderEffect, computed, inject, input, output, signal } from '@angular/core';
-import { CallView, GroupItem, Item, groupSummary } from './transcript-view';
+import { CallView, GroupItem, Item, MateItem, groupSummary } from './transcript-view';
 import { DiffRow, lineDiff } from './diff';
 import { AgentLineComponent } from './agent-line.component';
+import { MateLineComponent } from './mate/mate-line.component';
 import { AgentDto, BgTaskDto, HmuxApi } from './api.service';
 import { BgTaskRowComponent } from './bg-task-row.component';
 import { clickedLink, renderMarkdown } from './markdown';
@@ -19,7 +20,7 @@ const PROMPT_LINES = 6;
 @Component({
   selector: 'hmx-transcript-blocks',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentLineComponent, BgTaskRowComponent, MarkdownDirective],
+  imports: [AgentLineComponent, BgTaskRowComponent, MarkdownDirective, MateLineComponent],
   host: { '(click)': 'onLinkClick($event)' },
   template: `
     @for (it of items(); track $index) {
@@ -42,6 +43,8 @@ const PROMPT_LINES = 6;
         </details>
       } @else if (it.type === 'agent') {
         <hmx-agent-line [item]="it" [agents]="agents()" [open]="isAgentOpen($index)" [html]="isAgentOpen($index) ? md(it.text) : ''" [key]="'i' + $index" (toggled)="toggle(agentOpen, $index)" />
+      } @else if (it.type === 'mate') {
+        <hmx-mate-line [item]="it" [agents]="agents()" [open]="isAgentOpen($index)" [html]="isAgentOpen($index) ? mateHtml(it) : []" [key]="'i' + $index" (toggled)="toggle(agentOpen, $index)" />
       } @else if (it.type === 'bg_end') {
         @if (bgById().get(it.taskId); as t) {
           <hmx-bg-task-row [task]="t" mode="end" [now]="now()" (opened)="bgOpen.emit(t.id)" />
@@ -199,6 +202,10 @@ export class TranscriptBlocksComponent {
     return html;
   }
 
+  protected mateHtml(it: MateItem): string[] {
+    return it.members.map((m) => this.md(m.text));
+  }
+
   /** A link in Claude's text opens in the browser; the app's webview never navigates. */
   protected onLinkClick(e: MouseEvent): void {
     const href = clickedLink(e);
@@ -296,7 +303,7 @@ export class TranscriptBlocksComponent {
       const add = <K>(s: { (): ReadonlySet<K>; set(v: ReadonlySet<K>): void }, key: K) => s.set(new Set(s()).add(key));
       if (it.type === 'prompt' && this.longPrompt(it.text)) add(this.promptOpen, item);
       if (it.type === 'thinking') add(this.thinkingOpen, item);
-      if (it.type === 'agent') add(this.agentOpen, item);
+      if (it.type === 'agent' || it.type === 'mate') add(this.agentOpen, item);
       if (it.type === 'group' && group && !this.openByUser(it)) this.toggle(this.openGroups, group);
       if (call) add(this.callOpen, call);
       if (call && m.end > PREVIEW) add(this.moreOpen, call);

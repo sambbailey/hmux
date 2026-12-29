@@ -54,3 +54,21 @@ describe('mock simulators', () => {
     expect(await user()).toBeNull();
   });
 });
+
+describe('mock team', () => {
+  it('has a lead with four teammates, one asking and one with no job', async () => {
+    const api = new MockHmuxApi('team');
+    const subs = await api.acpSubagents('c1');
+    expect(subs.map((s) => [s.name, s.teammate, s.agent.job ?? null, s.needsYou])).toEqual([
+      ['ui', true, 'frontend', false],
+      ['api', true, 'backend', false],
+      ['tester', true, 'tests', true],
+      ['helper', true, null, false],
+    ]);
+    const { blocks } = await api.acpBlocks('c1', 0);
+    const calls = blocks.flatMap((b) => (b.kind === 'tool_use' ? [b.name] : []));
+    expect(calls.filter((n) => n === 'mcp__hmux__spawn_agent').length).toBe(4);
+    expect(calls).toContain('mcp__hmux__message_agent');
+    expect(blocks.some((b) => b.kind === 'note' && b.text.startsWith('[Teammate "api" says:'))).toBe(true);
+  });
+});

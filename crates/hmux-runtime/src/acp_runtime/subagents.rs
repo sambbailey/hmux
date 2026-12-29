@@ -66,6 +66,8 @@ pub struct SpawnOpts<'a> {
     pub name: Option<&'a str>,
     pub model: Option<&'a str>,
     pub teammate: bool,
+    /// A teammate's job; ignored for a plain subagent.
+    pub job: Option<hmux_core::job::Job>,
     /// The lead's ask for its own folder (honoured when `agent_folders` is "lead").
     pub worktree: Option<bool>,
 }
@@ -740,12 +742,13 @@ impl AcpRuntime {
         let blocked = lock(&self.0.subs.foreground)
             .get(lead)
             .is_some_and(|l| l.iter().any(|s| s == sub));
-        let note = |sub: String, text: String| {
-            if failed {
-                NoteKind::SubFailed { sub, text }
-            } else {
-                NoteKind::SubReplied { sub, text }
-            }
+        // The lead's chat shows what a teammate answered to a turn it started.
+        let mate = origin == Origin::Lead && self.is_teammate(sub);
+        let note = |sub: String, text: String| match (mate, failed) {
+            (true, true) => NoteKind::MateFailed { from: sub, text },
+            (true, false) => NoteKind::MateAnswered { from: sub, text },
+            (false, true) => NoteKind::SubFailed { sub, text },
+            (false, false) => NoteKind::SubReplied { sub, text },
         };
         let delivery = super::notes::route_finish(origin, blocked);
         {
@@ -1528,6 +1531,7 @@ impl AcpRuntime {
                 name,
                 model,
                 teammate: false,
+                job: None,
                 worktree: None,
             },
         )
@@ -1619,6 +1623,7 @@ impl AcpRuntime {
                 info.run_on = run_on;
                 info.worktree = wt.clone();
                 info.teammate = opts.teammate;
+                info.job = opts.job.filter(|_| opts.teammate);
             }
             if let Err(e) = store.save() {
                 eventlog::log(format!("store save failed: {e:#}"));
@@ -1856,6 +1861,23 @@ impl AcpRuntime {
                 self.roll_eval(&lead, r);
             }
         }
+    }
+
+    /// The owner closed a teammate's tab: stop it, and remember it as ended so it
+    /// stays a chip until it is spoken to again.
+    pub fn close_teammate(&self, agent_id: &str) -> Result<(), AcpError> {
+        let lead = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref())
+            .filter(|i| i.teammate)
+            .and_then(|i| i.parent_id.clone())
+            .ok_or(AcpError::UnknownAgent)?;
+        // Under the tabs lock: a prompt arriving now sees `ended` and clears it after.
+        self.stop_then(agent_id, || {
+            self.with_info(agent_id, |i| i.ended = true);
+        });
+        self.0.sink.subagents_changed(&lead);
+        Ok(())
     }
 
     /// Stop a member's adapter and mark it ended; a lead waiting on a running turn is

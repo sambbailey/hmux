@@ -1,5 +1,5 @@
 import { AgentDto, TeammateDto } from './api.service';
-import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
+import { isCollapsed, nextTarget, setCollapsed, trayState } from './team-tray';
 
 const tm = (paneId: string, name: string, status = 'idle', color: string | null = 'blue'): TeammateDto => ({
   paneId,
@@ -62,14 +62,5 @@ describe('collapse persistence', () => {
     expect(isCollapsed('a2', st)).toBe(true);
     mem.set('hmux.teamCollapsed', '{not json');
     expect(isCollapsed('a1', st)).toBe(false);
-  });
-});
-
-describe('mateColor', () => {
-  it('maps Claude colour names and falls back to grey', () => {
-    expect(mateColor('Blue')).toBe(mateColor('blue'));
-    expect(mateColor('blue')).not.toBe(mateColor('green'));
-    expect(mateColor(null)).toBe('#8a8a93');
-    expect(mateColor('not-a-colour')).toBe('#8a8a93');
   });
 });

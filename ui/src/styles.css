@@ -80,6 +80,15 @@
   --ident-home: #a9b1d6;
   /* How much of a project/teammate identity hue shows (rest mixes toward --text). */
   --ident-strength: 100%;
+  /* Teammate characters' hues, the same in every theme; `--ident-strength` tones them down. */
+  --job-frontend: #5b9dff;
+  --job-backend: #a78bfa;
+  --job-tests: #3fbf9b;
+  --job-docs: #d9a441;
+  --job-security: #e0709a;
+  --job-devops: #e8824f;
+  --job-design: #c77ae0;
+  --job-data: #58b8d8;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
   --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
@@ -884,6 +893,9 @@
   --syn-type: #955f13;
   --ident-home: #4c4f69;
   --ident-strength: 60%;
+  /* Darker than elsewhere: 3:1 on the sidebar. */
+  --job-docs: #cf9a3a;
+  --job-data: #4cadcc;
   --shadow-pop: 0 16px 48px rgba(15, 15, 25, 0.14), 0 2px 8px rgba(15, 15, 25, 0.08);
 }
 [data-theme='solarized-light'] {
@@ -1159,9 +1171,7 @@ body {
   border-radius: 6px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3);
 }
 .agent-side .chip .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-side .chip-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; border: 1px solid currentColor; box-sizing: border-box; }
-.agent-side .chip:not(.done) .chip-dot { background: var(--st-running); border-color: var(--st-running); animation: mate-pulse 1.8s ease-in-out infinite; }
-.agent-side .chip.done { opacity: 0.7; }
+.agent-side .chip hmx-mate-icon { opacity: 0.55; }
 .agent-side button.chip { border: 0; background: transparent; font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default; }
 .agent-side button.chip:hover { background: var(--hover); color: var(--text); }
 .sub-body { padding: 0; display: flex; }

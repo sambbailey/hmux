@@ -1298,6 +1298,17 @@ impl AppState {
             .ok_or_else(|| anyhow!("unknown agent {agent_id}"))
     }
 
+    /// Close a teammate's tab: stop it, keep it ended until it is spoken to.
+    /// Errors, stopping nothing, for anyone else.
+    pub fn close_teammate(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+        let rt = self
+            .acp
+            .get()
+            .ok_or_else(|| anyhow::anyhow!("Claude tabs are unavailable"))?;
+        rt.close_teammate(agent_id)?;
+        self.set_status_direct(agent_id, Status::Stopped, "close", sink)
+    }
+
     /// Kill the agent's tmux session (if any), mark it Stopped, persist and
     /// emit. An attached pane is not detached first: its tmux client exits
     /// with the session, so the UI gets `pane-exited` and shows the pane as

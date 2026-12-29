@@ -1,3 +1,4 @@
+import type { Job } from './mate/job';
 import { OverviewViewService } from './overview/overview-view.service';
 import { SimStore } from './sim/sim-store';
 import { ClaudeHere } from './claude-here.service';
@@ -96,6 +97,7 @@ let menu: {
   showSim: ReturnType<typeof vi.fn>;
   pickSim?: (a: 'close' | 'shutdown') => void;
   pickModel?: (c: ModelChoice) => void;
+  pickJob?: (j: Job) => void;
 };
 
 let wsMenu: {
@@ -112,7 +114,8 @@ function setup(
 ) {
   const handlers: Record<string, (e: any) => void> = {};
   menu = {
-    show: vi.fn(async (_agent: unknown, onAction: (a: AgentMenuAction) => void, onModel?: (c: ModelChoice) => void) => {
+    show: vi.fn(async (_agent: unknown, onAction: (a: AgentMenuAction) => void, onModel?: (c: ModelChoice) => void, _close?: unknown, onJob?: (j: Job) => void) => {
+      menu.pickJob = onJob;
       menu.pick = onAction;
       menu.pickModel = onModel;
     }),
@@ -150,6 +153,8 @@ function setup(
     restartAgent: vi.fn(async () => {}),
     listCommands: vi.fn(async () => ({ commands: [], errors: [] })),
     stopAgent: vi.fn(async () => {}),
+    setAgentJob: vi.fn(async (id: string, job: string | null) => ({ id, name: 'tests', status: 'running', kind: 'acp', parentId: 'c1', teammate: true, ...(job ? { job } : {}) })),
+    closeTeammate: vi.fn(async () => {}),
     getState: async () => state,
     appVersion: async () => '0.1.0 · abc1234',
     appFlavor: async () => 'prod',
@@ -2045,7 +2050,7 @@ describe('AppComponent', () => {
           await settle(f);
           key('KeyW');
           await settle(f);
-          expect(h.api.stopAgent).toHaveBeenCalledWith('s1');
+          expect(h.api.closeTeammate).toHaveBeenCalledWith('s1');
           expect(h.api.removeAgent).not.toHaveBeenCalled();
           expect(ov(f)).toBeTruthy();
           expect(label(f)).toBe('Claude');
@@ -6057,11 +6062,12 @@ describe('Claude tab subagents', () => {
     expect(f.nativeElement.querySelector('.sub-chip')).toBeNull();
   });
 
-  it("closing a teammate's tab stops it and leaves a chip; the chip reopens it", async () => {
+  it("closing a teammate's tab closes it and leaves a chip; the chip reopens it", async () => {
     const { f, h } = await open(withSub, [member('s1', 'tests')]);
     rows(f)[1].querySelector<HTMLButtonElement>('.close')!.click();
     await settle(f);
-    expect(h.api.stopAgent).toHaveBeenCalledWith('s1');
+    expect(h.api.closeTeammate).toHaveBeenCalledWith('s1');
+    expect(h.api.stopAgent).not.toHaveBeenCalled();
     expect(h.api.removeAgent).not.toHaveBeenCalled();
     expect(names(f)).toEqual(['Claude', 'agent 2']);
     const chip = (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.sub-chip')!;
@@ -6170,16 +6176,96 @@ describe('Claude tab subagents', () => {
       expect(f.componentInstance.selectedId()).toBe('s1');
     });
 
+    it('a teammate closed before a relaunch is a chip until it starts again', async () => {
+      const subs: unknown[] = [mate({ ...idle, ended: true })];
+      const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+      stubChat();
+      const f = await render();
+      await settle(f);
+      expect(names(f)).toEqual(['Claude', 'agent 2']);
+      expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')!.textContent).toContain('tests');
+      subs[0] = mate({ ended: false });
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
+    });
+
+    it('closing on an older remote, which cannot remember it, still stops it', async () => {
+      const { f, h } = await open(withSub, [mate()]);
+      h.api.closeTeammate.mockRejectedValueOnce(new Error('not_found'));
+      rows(f)[1].querySelector<HTMLButtonElement>('.close')!.click();
+      await settle(f);
+      expect(h.api.stopAgent).toHaveBeenCalledWith('s1');
+      expect(names(f)).toEqual(['Claude', 'agent 2']);
+    });
+
+    it('one picked in the party gets its tab selected', async () => {
+      const { f } = await open(withSub, [mate(idle)]);
+      TestBed.inject(SubagentNames).openMate('s1');
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('s1');
+      expect(TestBed.inject(SubagentNames).mateToOpen()).toBeNull();
+    });
+
+    it('one picked in the party while Overview is open is shown there', async () => {
+      // Overview draws the chat itself: it needs the conversation's calls.
+      const off = async () => () => {};
+      const h = setup(withSub, {
+        acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [mate(idle)] : [])),
+        acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, acpQueue: async () => [], acpConfig: async () => [], acpCommands: async () => [],
+        onAcpBlocks: off, onAcpState: off, onAcpCommands: off, onAcpConfig: off, onAcpConfigError: off, onAcpQueue: off, onAcpNotice: off,
+      });
+      expect(h).toBeTruthy();
+      stubChat();
+      const f = await render();
+      await settle(f);
+      const c = f.componentInstance as any;
+      c.overview.open('c1');
+      c.overview.show('c1');
+      await settle(f);
+      TestBed.inject(SubagentNames).openMate('s1');
+      await settle(f);
+      expect(c.overview.visible()).toBeTruthy();
+      expect(c.overview.panel()).toBe('s1');
+    });
+
     it('teammate restored after restart opens as a tab', async () => {
       const { f } = await open(withSub, [mate(idle)]);
       expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
     });
 
-    it('its tab has a colour dot and the branch in the tooltip', async () => {
+    it('its tab has its character and the branch in the tooltip', async () => {
       const { f } = await open(withSub, [mate({ worktreeBranch: 'hmux/tests' })]);
       const row = rows(f)[1];
       expect(row.title).toContain('hmux/tests');
-      expect(row.querySelector<HTMLElement>('.mate-dot')!.style.getPropertyValue('--c')).not.toBe('');
+      expect(row.querySelector('hmx-mate-icon')!.getAttribute('data-job')).toBe('tests');
+    });
+
+    it('its closed chip keeps the character, without a dot', async () => {
+      const { f } = await open(withSub, [mate({ ...idle, ended: true })]);
+      const chip = (f.nativeElement as HTMLElement).querySelector('.sub-chip')!;
+      expect(chip.querySelector('hmx-mate-icon')!.getAttribute('data-job')).toBe('tests');
+      expect(chip.querySelector('.dot, .chip-dot')).toBeNull();
+    });
+
+    it('a job picked from its menu is saved and shown; a later listing may change it', async () => {
+      const over = { id: 's1', name: 'tests', status: 'running', kind: 'acp', parentId: 'c1', teammate: true };
+      const subs: unknown[] = [mate({ agent: over })];
+      const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+      stubChat();
+      const f = await render();
+      await settle(f);
+      const job = () => rows(f)[1].querySelector('hmx-mate-icon')!.getAttribute('data-job');
+      rows(f)[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      menu.pickJob!('docs');
+      await settle(f);
+      expect(h.api.setAgentJob).toHaveBeenCalledWith('s1', 'docs');
+      expect(job()).toBe('docs');
+      subs[0] = mate({ agent: { ...over, job: 'data' } });
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(job()).toBe('data');
     });
   });
 

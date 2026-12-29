@@ -339,7 +339,15 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let worktree = args.get("worktree").and_then(Value::as_bool);
-                match rt.spawn_member(lead, prompt, SpawnOpts { name, model, teammate, worktree }) {
+                let job = hmux_core::job::Job::parse_spawn(arg(args, "job")).filter(|_| teammate);
+                let opts = SpawnOpts {
+                    name,
+                    model,
+                    teammate,
+                    job,
+                    worktree,
+                };
+                match rt.spawn_member(lead, prompt, opts) {
                     Err(e) => fail(e),
                     Ok(s) if teammate => {
                         let mut t = format!("Started teammate \"{}\" (id {}). It stays available; message it with message_agent or team_message, and shut it down with stop_agent when the team's work is done.", s.name, s.id);

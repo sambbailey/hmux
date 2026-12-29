@@ -1,3 +1,4 @@
+import type { Job } from './mate/job';
 import type { VoiceEvent } from './voice';
 import { Injectable } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
@@ -89,6 +90,10 @@ export interface AgentDto {
   planOf?: string;
   /** Mid-turn, waiting for the plan's usage limit to lift then (Unix seconds). */
   limitedUntil?: number;
+  /** An agent-team teammate of a Claude tab. */
+  teammate?: boolean;
+  /** The job the lead or the owner gave it; else its name tells. */
+  job?: Job;
 }
 /** A background subagent, shown as a quiet chip in its lead's tray. */
 export interface SubagentDto {
@@ -1352,12 +1357,20 @@ export class HmuxApi {
   stopAgent(agentId: string): Promise<void> {
     return this.t.call('stop_agent', { agentId });
   }
+  /** Close a teammate's tab: stopped, and remembered as ended. */
+  closeTeammate(agentId: string): Promise<void> {
+    return this.t.call('close_teammate', { agentId });
+  }
   removeAgent(agentId: string): Promise<void> {
     return this.t.call('remove_agent', { agentId });
   }
   /** Record the user's model choice (`null` = Claude Code's default); emits `agent-model`. */
   setModelChoice(agentId: string, choice: string | null): Promise<void> {
     return this.t.call<void>('set_model_choice', { agentId, choice });
+  }
+  /** The owner's choice of a teammate's job; `null` clears it. */
+  setAgentJob(agentId: string, job: Job | null): Promise<AgentDto> {
+    return this.t.call<AgentDto>('set_agent_job', { agentId, job });
   }
   renameAgent(agentId: string, name: string): Promise<AgentDto> {
     return this.t.call<AgentDto>('rename_agent', { agentId, name });

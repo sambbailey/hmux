@@ -25,10 +25,30 @@ describe('SideTabComponent', () => {
     }
   });
 
-  it('one under another has a dot, and no subagents of its own', () => {
-    const { el } = render({ agent: agent(), under: true }, { burners });
-    expect(el.querySelector('.mate-dot')).toBeTruthy();
-    expect(el.querySelector('hmx-agent-icon, hmx-burner-row')).toBeNull();
+  it('a teammate wears its character, a reviewer a dot; neither has subagents of its own', () => {
+    // An older remote sends no `teammate`: under a lead and not a review, it is one.
+    const mate = render({ agent: agent({ name: 'api', status: 'needs_you' }), under: true }, { burners }).el;
+    expect(mate.querySelector('hmx-mate-icon')!.getAttribute('data-job')).toBe('backend');
+    expect(mate.querySelector('hmx-mate-icon .dot')!.getAttribute('data-dot')).toBe('needs_you');
+    expect(mate.querySelector('.mate-dot, hmx-agent-icon, hmx-burner-row')).toBeNull();
+    expect(render({ agent: agent({ name: 'api', job: 'docs' }), under: true }).el.querySelector('hmx-mate-icon')!.getAttribute('data-job')).toBe('docs');
+    const review = render({ agent: agent({ reviewOf: 'x' }), under: true }, { burners }).el;
+    expect(review.querySelector('.mate-dot')).toBeTruthy();
+    expect(review.querySelector('hmx-mate-icon, hmx-agent-icon, hmx-burner-row')).toBeNull();
+    expect(review.classList).toContain('reviewer');
+    expect(mate.classList).not.toContain('reviewer');
+  });
+
+  it('a terminal team’s member gets a character from its name', () => {
+    const { el } = render({ mate: { paneId: '%1', name: 'qa', status: 'running', done: false } });
+    expect(el.querySelector('hmx-mate-icon')!.getAttribute('data-job')).toBe('tests');
+    expect(el.querySelector('hmx-mate-icon .dot')!.getAttribute('data-dot')).toBe('running');
+    expect(el.querySelector('.mate-dot')).toBeNull();
+  });
+
+  it('a teammate that needs you wears the ! on the rail too', () => {
+    const { el } = render({ agent: agent({ status: 'needs_you' }), under: true, rail: true });
+    expect(el.querySelector('.pill')!.textContent).toBe('!');
   });
 
   it('its time: until a limit lifts, else how long it is quiet, else how long it works', () => {

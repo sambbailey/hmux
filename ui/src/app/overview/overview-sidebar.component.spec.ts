@@ -131,11 +131,11 @@ describe('OverviewSidebarComponent', () => {
     expect(fold('reports').textContent).toContain('studio');
   });
 
-  it('teammates are set in with a dot; ticket and simulator tabs have their own icon', () => {
+  it('teammates wear their character; ticket and simulator tabs have their own icon', () => {
     const sim = { id: 's', udid: 'u', name: 'iPhone', kind: 'simulator' as const };
     const { f, el } = render({ needs: [], groups: [group(HMUX, [row('Lead'), row('Mate', { under: 'Lead' }), row('T-5', { agent: null, ticketTab: 5 }), row('iPhone', { agent: null, sim })])] });
     const icon = (r: Element) => r.firstElementChild!.tagName.toLowerCase();
-    expect([...el.querySelectorAll('.tab')].map(icon)).toEqual(['hmx-agent-icon', 'span', 'hmx-ticket-tab-icon', 'hmx-sim-icon']);
+    expect([...el.querySelectorAll('.tab')].map(icon)).toEqual(['hmx-agent-icon', 'hmx-mate-icon', 'hmx-ticket-tab-icon', 'hmx-sim-icon']);
     const out: string[] = [];
     f.componentInstance.open.subscribe((r) => out.push(r.key));
     f.componentInstance.jump.subscribe((r) => out.push(`jump ${r}`));
