@@ -3213,3 +3213,30 @@ fn options_need_two_named_pictures_inside_the_worktree() {
     assert!(call(&e, "ticket_ask", args).is_err());
     assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
 }
+
+#[test]
+fn yes_typed_to_a_plan_change_leaves_it_open() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let before = ticket(&e, 1).plan[1].clone();
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || {
+        let args = json!({"n": 2, "reason": "no such API", "title": "New title"});
+        eng.call(AGENT, "ticket_plan_change", &args)
+    });
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    e.eng.on_owner_message(AGENT, "yes");
+    let told = h.join().unwrap().unwrap();
+    assert!(told.contains("buttons"), "{told}");
+    let t = ticket(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.plan_change.is_some());
+    assert_eq!(t.plan[1], before);
+    assert!(call(&e, "ticket_answer", json!({"answer": "yes"})).is_err());
+    // The buttons still decide it.
+    let a = one_ask(&e);
+    assert!(answer_owner_ask(&e.eng, P, 1, a.ask_id, AskReply::Approve).unwrap());
+    assert_eq!(ticket(&e, 1).plan[1].title, "New title");
+}

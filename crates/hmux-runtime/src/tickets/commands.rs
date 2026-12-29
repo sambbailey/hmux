@@ -934,8 +934,12 @@ pub fn ticket_file_path(eng: &TicketEngine, project: &str, id: u32, file: &str) 
 }
 
 /// A typed message that can only be `ask`'s answer: an option's name or letter,
-/// or a yes to an approval. Anything else is for the agent to judge.
+/// or a yes to an approval. Anything else is for the agent to judge. A plan
+/// change is only decided by the owner's buttons, so nothing typed answers it.
 pub(super) fn plain_answer(ask: &OwnerAsk, text: &str) -> Option<String> {
+    if ask.plan_change {
+        return None;
+    }
     let said = text
         .trim()
         .trim_end_matches(['.', '!'])
@@ -959,15 +963,92 @@ pub(super) fn plain_answer(ask: &OwnerAsk, text: &str) -> Option<String> {
             .contains(&said.as_str())
             .then(|| text.trim().to_string());
     }
-    let said = ["pick ", "option ", "go with "]
-        .iter()
-        .find_map(|p| said.strip_prefix(p))
-        .unwrap_or(&said);
-    ask.options
-        .iter()
-        .zip('a'..)
-        .find(|(o, letter)| said == o.name.to_lowercase() || said == letter.to_string())
-        .map(|(o, _)| o.name.clone())
+    picked_option(&ask.options, &said)
+}
+
+/// The option `said` (lower case) names: its whole name first, then without a
+/// leading "pick" or "option", then its place as a letter, unless the names
+/// carry letters of their own ("Option B", "B · List").
+fn picked_option(options: &[AskOption], said: &str) -> Option<String> {
+    let bare = |s: &str| -> String {
+        let mut s = s.trim();
+        for p in ["pick ", "go with ", "option "] {
+            s = s.strip_prefix(p).unwrap_or(s).trim_start();
+        }
+        s.to_string()
+    };
+    let names: Vec<String> = options.iter().map(|o| o.name.to_lowercase()).collect();
+    let by = |f: &dyn Fn(&str) -> bool| names.iter().position(|n| f(n));
+    let stripped = bare(said);
+    let found = by(&|n| n == said)
+        .or_else(|| by(&|n| n == stripped))
+        .or_else(|| by(&|n| bare(n) == stripped));
+    if let Some(i) = found {
+        return Some(options[i].name.clone());
+    }
+    // A name that starts with a letter on its own ("b", "b · list") is lettered.
+    let lettered = names.iter().any(|n| {
+        let b = bare(n);
+        let mut c = b.chars();
+        c.next().is_some_and(|l| l.is_ascii_alphabetic())
+            && c.next().is_none_or(|n| !n.is_alphanumeric())
+    });
+    if lettered {
+        return None;
+    }
+    let mut l = stripped.chars();
+    match (l.next(), l.next()) {
+        (Some(c @ 'a'..='z'), None) => options
+            .get((c as u8 - b'a') as usize)
+            .map(|o| o.name.clone()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod picked_option_tests {
+    use super::*;
+
+    fn opts(names: &[&str]) -> Vec<AskOption> {
+        names
+            .iter()
+            .map(|n| AskOption {
+                name: n.to_string(),
+                line: "x".into(),
+                picture: "p.png".into(),
+            })
+            .collect()
+    }
+
+    fn pick(names: &[&str], said: &str) -> Option<String> {
+        picked_option(&opts(names), &said.to_lowercase())
+    }
+
+    #[test]
+    fn a_name_wins_over_a_place() {
+        let n = ["Option B", "Option C"];
+        assert_eq!(pick(&n, "B").as_deref(), Some("Option B"));
+        assert_eq!(pick(&n, "option b").as_deref(), Some("Option B"));
+        assert_eq!(pick(&n, "pick option c").as_deref(), Some("Option C"));
+        assert_eq!(pick(&n, "A"), None);
+        let n = ["C", "A"];
+        assert_eq!(pick(&n, "a").as_deref(), Some("A"));
+        assert_eq!(pick(&n, "option c").as_deref(), Some("C"));
+        assert_eq!(pick(&n, "b"), None);
+        let n = ["A · Cards", "B · List"];
+        assert_eq!(pick(&n, "b · list").as_deref(), Some("B · List"));
+        assert_eq!(pick(&n, "b"), None);
+    }
+
+    #[test]
+    fn plain_names_take_a_letter_by_place() {
+        let n = ["Cards", "List"];
+        assert_eq!(pick(&n, "b").as_deref(), Some("List"));
+        assert_eq!(pick(&n, "option a").as_deref(), Some("Cards"));
+        assert_eq!(pick(&n, "go with list").as_deref(), Some("List"));
+        assert_eq!(pick(&n, "c"), None);
+        assert_eq!(pick(&n, "list but smaller"), None);
+    }
 }
 
 /// A question's picture, as a data URL the app can show.

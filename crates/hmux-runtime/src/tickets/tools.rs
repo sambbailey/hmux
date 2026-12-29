@@ -35,6 +35,9 @@ const NEEDS_DECISION_TEXT: &str =
 const ASK_TYPED_TEXT: &str =
     "The owner wrote in your tab; the message follows. Your question is still open. \
 End your turn to read it. Reply, and if it answers the question call ticket_answer.";
+const PLAN_CHANGE_TYPED_TEXT: &str =
+    "The owner wrote in your tab; the message follows. Your plan change is still open: \
+only the owner's Approve or Request changes buttons decide it. End your turn to read it and reply.";
 const ASK_TIMEOUT_TEXT: &str = "No answer yet. End your turn; the answer will arrive as a message.";
 
 fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
@@ -1108,7 +1111,18 @@ impl TicketEngine {
                 }
                 Some(AskSlot::Typed) => {
                     g.asks.remove(&key);
-                    return Ok(ASK_TYPED_TEXT.into());
+                    drop(g);
+                    let plan = self
+                        .with_db(|db| db.ticket(&project, id))
+                        .ok()
+                        .flatten()
+                        .is_some_and(|t| t.plan_change.is_some());
+                    return Ok(if plan {
+                        PLAN_CHANGE_TYPED_TEXT
+                    } else {
+                        ASK_TYPED_TEXT
+                    }
+                    .into());
                 }
                 Some(AskSlot::Answering) => {
                     // `answer` is mid-transition: the state change is its own.

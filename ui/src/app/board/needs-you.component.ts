@@ -49,7 +49,7 @@ export const APPROVED_TEXT = 'Approved. Go ahead.';
         <button type="button" class="btn" [disabled]="busy()" (click)="changing.set(true)">Request changes</button>
       </div>
     } @else {
-      <textarea class="answer"  [rows]="options().length ? 1 : 2" [attr.placeholder]="approval() ? 'What should change?' : options().length ? 'Or type an answer' : 'Your answer'" aria-label="Answer" spellcheck="false"
+      <textarea class="answer" [rows]="options().length ? 1 : 2" [attr.placeholder]="approval() ? 'What should change?' : options().length ? 'Or type an answer' : 'Your answer'" aria-label="Answer" spellcheck="false"
         [value]="text()" (input)="text.set($any($event.target).value)" (keydown.meta.enter)="send()" (keydown.control.enter)="send()"></textarea>
       <div class="row">
         @if (!options().length || text().trim()) {

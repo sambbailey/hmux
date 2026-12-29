@@ -10,4 +10,5 @@ Set up: start a ticket whose agent calls `ticket_ask` with three `options` (png 
 4. Ask again; type a free answer ("B but smaller"): the agent closes it with `ticket_answer`.
 5. Click Pick: the agent receives the option's name.
 6. A question with `file` only: "Open file" opens it. A plain question looks as before.
-7. The same pictures and Pick on a workspace served by hmux-daemon.
+7. Have an agent propose a plan change (`ticket_plan_change`), then type "yes" in its tab: the agent replies, the plan change stays open with its Approve / Request changes buttons, and the step is unchanged until Approve is clicked.
+8. The same pictures and Pick on a workspace served by hmux-daemon.
