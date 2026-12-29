@@ -96,3 +96,18 @@ If an installer can't run without questions, that agent uses approach 2.
 - UI: every row state, add and remove, the + menu, ⌘K and shortcuts with one, some and no agents, and the Needs Claude states.
 - By eye: the real app in dark and light, and in a narrow window.
 - `DESIGN.md` gets an Agents settings entry.
+
+## What the installers do
+
+Read and run on 2026-12-29, each in an empty temporary home folder with no input and a bare `PATH`. All three finished without questions, so background installs work.
+
+| Agent | Took | Binary | Also changes |
+| --- | --- | --- | --- |
+| Claude 2.1.358 | 10 s | `~/.local/bin/claude` | `~/.claude.json` |
+| Codex 0.180.0 | 8 s | `~/.local/bin/codex`, a link into `~/.codex/packages/standalone` | adds `~/.local/bin` to `PATH` in `~/.zprofile` |
+| Grok Build 2.0.31 | 13 s | `~/.grok/bin/grok`, linked from `~/.local/bin` | `~/.grok/config.toml`; adds `~/.local/bin` to `PATH` in `~/.zshrc`; the names `agent`, `gork` and, if free, `cursor-agent` in `~/.local/bin` |
+
+- hmux already looks in all three folders.
+- Codex's script asks questions on a terminal (remove another Codex, start Codex now). hmux sets `CODEX_NON_INTERACTIVE=1` so it never does.
+- Grok's `cursor-agent` is Grok, not Cursor. hmux must not take it for Cursor.
+- The new Grok answers `grok whoami` ("Not logged in") and `initialize` over `grok agent stdio`.
