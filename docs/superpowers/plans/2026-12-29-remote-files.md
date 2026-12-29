@@ -156,7 +156,7 @@ fn the_remote_cannot_choose_programs_tools_or_settings() {
 **Interfaces:**
 - Produces: `AcpAgentInfo.run_on: Option<RunOn>`, `struct RunOn { app_id: String, name: String }`; absent in old files.
 - Produces: `create_agent` argument `runOn`; refused unless `kind` is `acp` and `acpAgent` is `claude`.
-- Produces: event `claude-wanted` with `{appId, wanted: Wanted}`; command `claude_wanted {appId} -> Wanted[]` for tabs whose bridge is waiting. Both only name a tab once its `bridge.sock` exists.
+- Produces: event `claude-wanted` with `{appId, agentId}`, so the agent's token isn't broadcast; command `claude_wanted {appId} -> Wanted[]` for tabs whose bridge is waiting. Both only name a tab once its `bridge.sock` exists.
 - Produces: command `claude_here_failed {agentId, reason: "not_installed" | "crashed"}`: ends the wait and shows the tab as failed with a fixed sentence for that reason. The app keeps the adapter's own words to itself, as they can name its account or files.
 - Produces: `AcpTabState::WaitingForApp { name: String }`.
 
