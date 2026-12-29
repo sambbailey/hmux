@@ -128,7 +128,7 @@ impl AcpRuntime {
 
     /// `None` once something has joined the tab's bridge (or it has none), else
     /// whether it can be joined yet.
-    fn awaiting_join(&self, agent_id: &str, tab: &Tab) -> Option<bool> {
+    pub(super) fn awaiting_join(&self, agent_id: &str, tab: &Tab) -> Option<bool> {
         if !unanswered(tab) {
             return None;
         }

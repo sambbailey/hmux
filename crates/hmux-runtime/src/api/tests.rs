@@ -4012,3 +4012,20 @@ fn claude_wanted_and_claude_here_failed_take_the_apps_words_for_run_on() {
         "invalid_args"
     );
 }
+
+#[test]
+fn claude_here_reload_takes_the_apps_id() {
+    let h = host_with_chats();
+    assert_eq!(
+        dispatch(&h, "claude_here_reload", json!({"appId": "app-1"})).unwrap(),
+        Value::Null
+    );
+}
+
+#[test]
+fn an_account_change_here_is_told_to_the_clients() {
+    let h = host_with_chats();
+    let who = (true, Some("new@example.com".to_string()), None);
+    assert!(crate::api::account_seen(&h, &who));
+    assert_eq!(emitted(&h, "claude-account-changed"), 1);
+}

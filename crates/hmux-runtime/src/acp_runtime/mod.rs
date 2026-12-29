@@ -375,6 +375,8 @@ struct Inner {
     killer: Mutex<Option<Killer>>,
     /// What starts a `run_on` tab's bridge; none without a tmux host.
     bridge: Mutex<Option<Bridge>>,
+    /// One `claude_here_reload` at a time.
+    here_reload: Mutex<()>,
     /// Whether the tmux server the adapters run in just died.
     server_died: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     tabs: Mutex<HashMap<String, Tab>>,
@@ -498,6 +500,7 @@ impl AcpRuntime {
             attacher: Mutex::new(None),
             killer: Mutex::new(None),
             bridge: Mutex::new(None),
+            here_reload: Mutex::default(),
             server_died: Mutex::new(None),
             tabs: Mutex::new(HashMap::new()),
             next_gen: Mutex::new(0),

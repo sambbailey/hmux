@@ -917,3 +917,166 @@ fn an_undelivered_first_task_is_quoted_without_hmuxs_introduction() {
     }
     assert_eq!(without_preamble("and the docs"), "and the docs");
 }
+
+/// A second Claude tab beside the fixture's.
+fn another_tab(f: &Fx) -> String {
+    let mut store = lock(&f.core.store);
+    let ws = store.workspaces[0].id.clone();
+    store.add_acp_agent(&ws, None, "claude").unwrap().0
+}
+
+fn air() -> RunOn {
+    RunOn {
+        app_id: "app-2".into(),
+        name: "Air".into(),
+    }
+}
+
+/// Prompt each tab and wait until it is idle again.
+fn chat(f: &Fx, ids: &[&String]) {
+    for id in ids {
+        f.rt.prompt(id, "hi").unwrap();
+        wait_state(f, id, AcpTabState::Ready);
+    }
+}
+
+fn launched(fake: &Fake) -> usize {
+    fake.launches.load(Ordering::SeqCst)
+}
+
+/// A `run_on` tab whose first bridge leads to a scripted adapter; nobody joins a later one.
+fn joined_once(script: Script) -> (Fx, Fake, Arc<Piped>) {
+    let f = fx(Script::default());
+    set_run_on(&f, &f.id, studio());
+    let (first, fake) = launcher(Script {
+        lead_id: f.id.clone(),
+        ..script
+    });
+    let later = Arc::new(Piped::default());
+    use_bridge(&f, first_then(first, later.launcher()));
+    (f, fake, later)
+}
+
+#[test]
+fn claude_here_reload_touches_only_that_apps_tabs() {
+    let (f, bridge) = remote(Script {
+        load: true,
+        ..Script::default()
+    });
+    let (other, local) = (another_tab(&f), another_tab(&f));
+    set_run_on(&f, &other, air());
+    chat(&f, &[&f.id, &other]);
+    chat(&f, &[&local]);
+    assert_eq!((launched(&bridge), launched(&f.fake)), (2, 1));
+
+    f.rt.claude_here_reload("app-1");
+
+    assert_eq!((launched(&bridge), launched(&f.fake)), (3, 1));
+    wait_state(&f, &f.id, AcpTabState::Ready);
+    // The same conversation, loaded again, and no banner on the way.
+    assert!(lock(&bridge.seen)
+        .methods
+        .contains(&"session/load".to_string()));
+    assert!(!lock(&f.sink.states)
+        .iter()
+        .any(|(_, s)| matches!(s, AcpTabState::WaitingForApp { .. })));
+}
+
+#[test]
+fn claude_here_reload_asks_for_the_app_again() {
+    let (f, _bridge, later) = joined_once(Script {
+        load: true,
+        ..Script::default()
+    });
+    chat(&f, &[&f.id]);
+
+    f.rt.claude_here_reload("app-1");
+    assert_eq!(later.launches.load(Ordering::SeqCst), 1);
+    listen(&f, &f.id);
+
+    wait_for("claude-wanted", || !lock(&f.sink.wanted).is_empty());
+    assert_eq!(*lock(&f.sink.wanted), [("app-1".to_string(), f.id.clone())]);
+    assert_eq!(f.rt.claude_wanted("app-1").len(), 1);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Starting);
+}
+
+/// Every window of the app sends the command.
+#[test]
+fn claude_here_reload_asked_again_does_not_reload_again() {
+    let (f, _bridge, later) = joined_once(Script {
+        load: true,
+        ..Script::default()
+    });
+    chat(&f, &[&f.id]);
+    f.rt.claude_here_reload("app-1");
+    say(&f, "next");
+
+    f.rt.claude_here_reload("app-1");
+
+    assert_eq!(later.launches.load(Ordering::SeqCst), 1);
+    assert!(!lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn);
+    let tabs = lock(&f.rt.0.tabs);
+    assert_eq!(
+        tabs[&f.id].queued.as_ref().map(|q| q.0.as_str()),
+        Some("next")
+    );
+}
+
+#[test]
+fn a_busy_tab_reloads_when_its_turn_ends() {
+    let (f, bridge) = remote(Script {
+        load: true,
+        permission: true,
+        ..Script::default()
+    });
+    say(&f, "go");
+    wait_for("permission", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
+    say(&f, "and then");
+
+    f.rt.claude_here_reload("app-1");
+    f.rt.claude_here_reload("app-1");
+    assert_eq!(launched(&bridge), 1, "work is not cut off");
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once")
+        .unwrap();
+
+    // The queued message goes to the new adapter, not the old one.
+    wait_for("the queued message", || {
+        lock(&bridge.seen).prompt_texts == ["go", "and then"]
+    });
+    assert_eq!(launched(&bridge), 2);
+    assert!(queued(&f).is_empty());
+}
+
+#[test]
+fn a_waiting_tab_is_left_alone() {
+    let (f, piped) = unjoined();
+    say(&f, "do it");
+    piped.exit(75);
+    wait_state(&f, &f.id, waiting());
+
+    f.rt.claude_here_reload("app-1");
+
+    assert_eq!(f.rt.state(&f.id), waiting());
+    assert_eq!(queued(&f), ["do it"]);
+    assert_eq!(piped.launches.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn reload_all_still_leaves_run_on_tabs_alone() {
+    let (f, bridge) = remote(Script {
+        load: true,
+        ..Script::default()
+    });
+    let local = another_tab(&f);
+    chat(&f, &[&f.id, &local]);
+
+    f.rt.reload_all();
+
+    wait_state(&f, &local, AcpTabState::Ready);
+    assert_eq!((launched(&bridge), launched(&f.fake)), (1, 2));
+}

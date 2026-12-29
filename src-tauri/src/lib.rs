@@ -577,6 +577,7 @@ pub fn run() {
             commands::acp_reload,
             commands::claude_wanted,
             commands::claude_here_failed,
+            commands::claude_here_reload,
             commands::acp_restart_when_done,
             commands::acp_cancel_restart,
             commands::acp_restart_waits,

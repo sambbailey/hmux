@@ -330,3 +330,45 @@ describe('RemotesService: Claude run on this Mac', () => {
     expect(here.failures()['a1']).toEqual({ reason: 'link_lost', detail: undefined });
   });
 });
+
+describe('RemotesService: an account change on this Mac', () => {
+  const nas = { id: 'r2', name: 'Nas', sshHost: 'nas', daemonPort: 7777 };
+  beforeEach(() => {
+    invoke.mockReset();
+    invoke.mockImplementation(async (cmd: unknown) => {
+      if (cmd === 'app_install_id') return me;
+      if (cmd === 'remotes_list') return [box, nas];
+      if (cmd === 'remote_connect') return { port: 5555, token: 'tok' };
+      return undefined;
+    });
+  });
+
+  const reloads = (l: FakeLink) => l.calls.filter((c) => c[0] === 'claude_here_reload').map((c) => c[1]);
+
+  async function two() {
+    const t = setup();
+    await t.svc.init();
+    t.links.forEach((l) => l.state.next('connected'));
+    return t;
+  }
+
+  it("an account change here reloads this Mac's tabs on every connected remote", async () => {
+    const { links, local } = await two();
+    local.listeners.get('claude-account-changed')!(null);
+    expect(links.map(reloads)).toEqual([[{ appId: 'app-1' }], [{ appId: 'app-1' }]]);
+  });
+
+  it('an account change on a remote does not', async () => {
+    const { links } = await two();
+    links.forEach((l) => l.listeners.get('claude-account-changed')?.(null));
+    expect(links.map(reloads)).toEqual([[], []]);
+  });
+
+  it('a remote that does not know the command is ignored', async () => {
+    const { links, local } = await two();
+    links[0].answer = () => Promise.reject('no such method: claude_here_reload');
+    local.listeners.get('claude-account-changed')!(null);
+    await new Promise((r) => setTimeout(r));
+    expect(links.map((l) => reloads(l).length)).toEqual([1, 1]);
+  });
+});

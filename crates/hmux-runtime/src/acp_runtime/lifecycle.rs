@@ -246,9 +246,25 @@ impl AcpRuntime {
         self.resume(agent_id);
     }
 
-    /// After an account change: reload every live tab. A tab mid-turn is
-    /// reloaded when its turn ends, not killed under the user.
+    /// After an account change here: reload every live tab that uses this
+    /// machine's account. A tab mid-turn is reloaded when its turn ends, not
+    /// killed under the user.
     pub fn reload_all(&self) {
+        self.reload_account_tabs(None);
+    }
+
+    /// The same after an account change on the Mac of the app `app_id`, for the
+    /// tabs whose Claude runs there. Every window of the app asks, so asking
+    /// again changes nothing.
+    pub fn claude_here_reload(&self, app_id: &str) {
+        // Held until the new bridges are up, so two requests cannot both reload a tab.
+        let _one_at_a_time = self.held(&self.0.here_reload);
+        self.reload_account_tabs(Some(app_id));
+    }
+
+    /// Reload the tabs that use one account: this machine's (`None`), or that
+    /// of the app whose Mac runs their Claude.
+    fn reload_account_tabs(&self, app_id: Option<&str>) {
         let mut now = Vec::new();
         {
             let mut tabs = self.tabs();
@@ -260,8 +276,14 @@ impl AcpRuntime {
                         | AcpTabState::Permission { .. }
                         | AcpTabState::Question { .. }
                 );
-                // Its Claude uses the app's account, not this machine's.
-                if self.run_on(id).is_some() {
+                if self.run_on(id).as_ref().map(|r| r.app_id.as_str()) != app_id {
+                    continue;
+                }
+                // A bridge nobody has joined has no Claude yet: the one that
+                // comes has the new account.
+                if app_id.is_some()
+                    && (tab.launching.is_some() || self.awaiting_join(id, tab).is_some())
+                {
                     continue;
                 }
                 if (tab.conn.is_some() || tab.launching.is_some()) && busy {

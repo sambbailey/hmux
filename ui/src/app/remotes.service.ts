@@ -81,6 +81,7 @@ export class RemotesService {
     try {
       this.here.install.set((await invoke<Install>('app_install_id')) ?? null);
       await this.router.on<Ended>('remote-claude-ended', (e) => this.ended(e));
+      await this.router.on('claude-account-changed', () => this.reloadOnRemotes());
     } catch {
       /* no app around the page: nothing runs here */
     }
@@ -198,6 +199,17 @@ export class RemotesService {
     } catch (e) {
       this.here.fail(agentId, { reason: 'start', detail: String(e) });
     }
+  }
+
+  /**
+   * This Mac's Claude account changed: each remote reloads the tabs run here.
+   * Every window asks; the remote reloads once. A remote that is not connected
+   * has no run here to reload, and one too old to know this has none either.
+   */
+  private reloadOnRemotes(): void {
+    const appId = this.here.install()?.id;
+    if (!appId) return;
+    for (const link of this.links.values()) void link.call('claude_here_reload', { appId }).catch(() => {});
   }
 
   /** Every window hears it, so it may repeat. The remote gets the reason only. */

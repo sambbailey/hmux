@@ -1564,6 +1564,12 @@ pub fn claude_wanted(app: AppHandle, app_id: String) -> CmdResult<Vec<crate::acp
     api::claude_wanted(&TauriHost(app), api::ClaudeWantedArgs { app_id })
 }
 
+/// The account changed on an app's Mac: reload the tabs whose Claude runs there.
+#[tauri::command(async)]
+pub fn claude_here_reload(app: AppHandle, app_id: String) -> CmdResult<()> {
+    api::claude_here_reload(&TauriHost(app), api::ClaudeWantedArgs { app_id })
+}
+
 /// The app could not run a tab's Claude on its Mac.
 #[tauri::command(async)]
 pub fn claude_here_failed(

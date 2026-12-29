@@ -367,6 +367,12 @@ pub fn claude_wanted<H: Host>(host: &H, a: ClaudeWantedArgs) -> Result<Vec<Wante
     Ok(acp(host.state())?.claude_wanted(&a.app_id))
 }
 
+/// The account changed on this app's Mac: reload the tabs whose Claude runs there.
+pub fn claude_here_reload<H: Host>(host: &H, a: ClaudeWantedArgs) -> Result<(), String> {
+    acp(host.state())?.claude_here_reload(&a.app_id);
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeHereFailedArgs {
