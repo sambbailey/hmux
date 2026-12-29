@@ -95,6 +95,17 @@ fn read_text(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("{}: not a text file", path.display()))
 }
 
+/// A file may change only as it was last seen here.
+fn check_seen(seen: Option<&u64>, now: Option<&str>) -> Result<(), String> {
+    match seen {
+        None => Err("Read it first, then change it".into()),
+        Some(h) if now.map(|t| hash(t.as_bytes())) != Some(*h) => {
+            Err("the file changed since it was read; Read it again".into())
+        }
+        Some(_) => Ok(()),
+    }
+}
+
 /// The file a path leads to through any links, whether or not it exists yet.
 fn target(path: &Path) -> PathBuf {
     if let Ok(p) = fs::canonicalize(path) {
@@ -372,6 +383,9 @@ impl Tools {
         let content = str_arg(args, "content")?;
         let to = target(&path);
         let mut seen = lock(&self.seen);
+        if fs::metadata(&to).is_ok_and(|m| m.is_file()) {
+            check_seen(seen.get(&to), read_text(&to).ok().as_deref())?;
+        }
         store(&to, content).map_err(|e| format!("{}: {e}", path.display()))?;
         seen.insert(to, hash(content.as_bytes()));
         Ok(format!("wrote {}", path.display()))
@@ -384,13 +398,7 @@ impl Tools {
         let to = target(&path);
         let mut seen = lock(&self.seen);
         let text = read_text(&to)?;
-        match seen.get(&to) {
-            None => return Err("Read it first, then edit it".into()),
-            Some(h) if *h != hash(text.as_bytes()) => {
-                return Err("the file changed since it was read; Read it again".into())
-            }
-            Some(_) => {}
-        }
+        check_seen(seen.get(&to), Some(&text))?;
         let text = replace(&text, old, new, all)?;
         store(&to, &text).map_err(|e| format!("{}: {e}", path.display()))?;
         seen.insert(to, hash(text.as_bytes()));
@@ -550,7 +558,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "Write",
-            "description": "Create or replace a whole file on the remote machine.",
+            "description": "Create or replace a whole file on the remote machine. To replace an existing file, Read it first.",
             "inputSchema": {"type": "object", "properties": {
                 "file_path": file,
                 "content": {"type": "string"}
@@ -741,6 +749,7 @@ mod tests {
         fs::write(&real, "old\n").unwrap();
         fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
         symlink("run.sh", &link).unwrap();
+        ok(&t, "Read", json!({"file_path": "link.sh"}));
         ok(
             &t,
             "Write",
@@ -822,6 +831,36 @@ mod tests {
         );
         assert!(e.contains("Read it first"), "{e}");
         assert_eq!(fs::read_to_string(dir.path().join("f")).unwrap(), "one\n");
+    }
+
+    #[test]
+    fn write_over_an_existing_file_needs_a_read_first() {
+        let (dir, t) = tools_in();
+        let f = dir.path().join("f");
+        fs::write(&f, "one\n").unwrap();
+        let e = err(&t, "Write", json!({"file_path": "f", "content": "two"}));
+        assert!(e.contains("Read it first"), "{e}");
+        assert_eq!(fs::read_to_string(&f).unwrap(), "one\n");
+        assert_eq!(entries(dir.path()), 1);
+        ok(&t, "Read", json!({"file_path": "f"}));
+        ok(&t, "Write", json!({"file_path": "f", "content": "two"}));
+        // What it wrote counts as seen.
+        ok(&t, "Write", json!({"file_path": "f", "content": "three"}));
+        assert_eq!(fs::read_to_string(&f).unwrap(), "three");
+    }
+
+    #[test]
+    fn write_refuses_when_the_file_changed_since_it_was_read() {
+        let (dir, t) = tools_in();
+        let f = dir.path().join("f");
+        fs::write(&f, "one\n").unwrap();
+        ok(&t, "Read", json!({"file_path": "f"}));
+        for other in [b"one more\n".as_slice(), &[0xff, 0xfe]] {
+            fs::write(&f, other).unwrap();
+            let e = err(&t, "Write", json!({"file_path": "f", "content": "two"}));
+            assert!(e.contains("changed"), "{e}");
+            assert_eq!(fs::read(&f).unwrap(), other);
+        }
     }
 
     #[test]
