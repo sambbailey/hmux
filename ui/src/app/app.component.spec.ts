@@ -1815,13 +1815,6 @@ describe('AppComponent', () => {
           expect(write).not.toHaveBeenCalled();
         });
 
-        it('the wall keeps its columns', async () => {
-          const { f } = await open();
-          const cols = () => ov(f)!.querySelectorAll('.col').length;
-          const n = cols();
-          await pick(f, 'agent b');
-          expect(cols()).toBe(n);
-        });
       });
 
       it('hides the sidebar', async () => {

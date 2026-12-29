@@ -72,6 +72,77 @@ describe('OverviewComponent', () => {
     expect(box('hmux').textContent).toContain('Needs permission: Bash');
   });
 
+  describe('the panel’s width', () => {
+    const was = window.innerWidth;
+    const size = (w: number) => ((window.innerWidth = w), window.dispatchEvent(new Event('resize')));
+    beforeEach(() => localStorage.clear());
+    afterEach(() => size(was));
+    function opened(w: number) {
+      size(w);
+      const r = render(LIST.map((x) => ({ ...x, agents: x.agents.map((a) => ({ ...a, kind: 'shell' as const })) })));
+      const cols = () => r.el.querySelectorAll('.col').length;
+      const before = cols();
+      TestBed.inject(OverviewViewService).show('Tickets');
+      r.f.detectChanges();
+      const split = () => r.el.querySelector<HTMLElement>('[role=separator]');
+      const width = () => r.el.querySelector<HTMLElement>('hmx-overview-panel')!.style.flexBasis;
+      const drag = (from: number, to: number) => {
+        split()!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: from }));
+        window.dispatchEvent(new MouseEvent('pointermove', { clientX: to }));
+        window.dispatchEvent(new MouseEvent('pointerup', { clientX: to }));
+        r.f.detectChanges();
+      };
+      const key = (k: string) => (split()!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })), r.f.detectChanges());
+      return { ...r, cols, before, split, width, drag, key };
+    }
+
+    it('is 40% of the window, and the wall has the columns that fit beside it', () => {
+      const { before, cols, width } = opened(1700);
+      expect([before, cols()]).toEqual([3, 2]);
+      expect(width()).toBe('680px');
+      size(1000);
+      TestBed.tick();
+      expect(width()).toBe('440px');
+      expect(cols()).toBe(1);
+    });
+
+    it('follows a drag, within what leaves both sides usable, and is remembered as a share', () => {
+      const a = opened(1700);
+      a.drag(1020, 870);
+      expect(a.width()).toBe('830px');
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 400 }));
+      a.f.detectChanges();
+      expect(a.width()).toBe('830px');
+      a.drag(870, 0);
+      expect(a.width()).toBe('1280px');
+      a.drag(320, 1690);
+      expect(a.width()).toBe('360px');
+      a.drag(1340, 850);
+      expect(a.width()).toBe('850px');
+      a.f.destroy();
+      const b = opened(1400);
+      expect(b.width()).toBe('700px');
+    });
+
+    it('moves with the arrow keys and a double click puts it back', () => {
+      const { split, width, key } = opened(1700);
+      key('ArrowLeft');
+      expect(width()).toBe('696px');
+      expect(split()!.getAttribute('aria-valuenow')).toBe('696');
+      key('ArrowRight');
+      key('ArrowRight');
+      expect(width()).toBe('664px');
+      split()!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      TestBed.tick();
+      expect(width()).toBe('680px');
+      expect(localStorage.length).toBe(0);
+    });
+
+    it('has no handle where the panel covers the wall', () => {
+      expect(opened(899).split()).toBeNull();
+    });
+  });
+
   it('a filter leaves the boxes where they are', () => {
     const { el, box, rows, show } = render();
     const order = () => [...el.querySelectorAll('.col')].map((c) => [...c.querySelectorAll('section')].map((s) => s.getAttribute('aria-label')));
