@@ -16,7 +16,7 @@ A Claude tab in a remote workspace uses the Claude account signed in on the remo
 
 ## How it works
 
-The tab stays where it is today: in the remote's hmux, with its history, splits, approvals, subagents and alerts. Only the Claude process moves.
+The tab stays where it is today: in the remote's hmux, with its history, splits, approvals, subagents and alerts. Only the Claude process moves. hmux's own window on the remote does not list such a tab, count it or alert for it (owner's decision, 2026-12-29): the Mac that runs its Claude does.
 
 ```
 remote hmux ─stdio─ acp-host ─ acp-bridge ═══ssh═══ guard ─stdio─ claude-agent-acp + claude (this Mac)

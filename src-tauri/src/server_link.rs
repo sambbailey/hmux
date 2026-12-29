@@ -363,9 +363,21 @@ fn agents(state: &Value) -> impl Iterator<Item = &Value> {
     list(&state["workspaces"]).flat_map(|w| list(&w["agents"]))
 }
 
-/// Agents that need the owner, in a `get_state` answer.
+/// Agents that need the owner here, in a `get_state` answer: a tab whose Claude
+/// runs on another Mac is that Mac's to show.
 pub fn needs_you(state: &Value) -> usize {
-    agents(state).filter(|a| a["status"] == "needs_you").count()
+    agents(state)
+        .filter(|a| a["status"] == "needs_you" && a["runOn"].is_null())
+        .count()
+}
+
+/// The tabs in a `get_state` answer whose Claude runs on another Mac, which
+/// alerts for them.
+fn elsewhere(state: &Value) -> HashSet<String> {
+    agents(state)
+        .filter(|a| !a["runOn"].is_null())
+        .filter_map(|a| a["id"].as_str().map(String::from))
+        .collect()
 }
 
 /// Agents at work in a `get_state` answer: running, and neither a plain
@@ -658,6 +670,8 @@ fn session(
     let mut asked: Option<Instant> = None;
     // Answers can overtake each other: an older one never replaces a newer.
     let (mut last_id, mut shown_id) = (0u64, 0u64);
+    // Tabs whose alerts are not for here.
+    let mut away = HashSet::new();
     let mut last_error = String::new();
     while !shared.stop.load(SeqCst) {
         if heard.elapsed() > times.silent {
@@ -797,12 +811,15 @@ fn session(
                     let Some(b) = banner(&frame["data"]) else {
                         continue;
                     };
+                    let theirs = away.contains(&b.agent_id);
                     let Some(alert) = frame["data"]["alertId"].as_str() else {
-                        on(LinkEvent::Banner(b));
+                        if !theirs {
+                            on(LinkEvent::Banner(b));
+                        }
                         continue;
                     };
                     // Sent again when the server did not hear that it was shown.
-                    if !lock(&shared.alerts).contains(alert) {
+                    if !theirs && !lock(&shared.alerts).contains(alert) {
                         on(LinkEvent::Banner(b));
                         lock(&shared.alerts).insert(alert.to_string());
                     }
@@ -814,7 +831,10 @@ fn session(
                         json!({ "type": "call", "id": id, "method": "alert_shown", "args": args }),
                     )?;
                 } else if event == "agent-toast" {
-                    if frame["data"]["sound"] == true {
+                    let theirs = frame["data"]["agentId"]
+                        .as_str()
+                        .is_some_and(|id| away.contains(id));
+                    if frame["data"]["sound"] == true && !theirs {
                         on(LinkEvent::Sound(Tone::read(&frame["data"]["tone"])));
                     }
                 } else if event == "settings-changed" {
@@ -832,6 +852,7 @@ fn session(
                 } else if id > shown_id {
                     shown_id = id;
                     let state = &frame["ok"];
+                    away = elsewhere(state);
                     on(LinkEvent::Counts {
                         needs_you: needs_you(state),
                         working: working(state),
@@ -1317,7 +1338,10 @@ mod tests {
     fn state() -> Value {
         json!({ "workspaces": [
             { "agents": [{ "status": "needs_you" }, { "status": "running" }] },
-            { "agents": [{ "status": "needs_you" }] },
+            { "agents": [
+                { "status": "needs_you" },
+                { "id": "far", "status": "needs_you", "runOn": { "appId": "app-1", "name": "Studio" } },
+            ] },
         ]})
     }
 
@@ -1943,6 +1967,41 @@ mod tests {
         }
         assert_eq!(confirmed(&s), ["1-1", "1-1", "1-2"]);
         assert_eq!(*s.client.lock().unwrap(), hmux_daemon::attention::APP_LINK);
+    }
+
+    #[test]
+    fn an_alert_of_another_macs_tab_is_confirmed_and_not_shown() {
+        let s = Server::start(0, "tok");
+        let (_dir, file) = token_file("tok");
+        let (_link, rx) = link(TIMES, s.port, &file);
+        assert_eq!(next(&rx), up());
+        // It knows whose tab is whose once it has read the state.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)), Ok(counts()));
+        let alert = |agent: &str| {
+            let b = Banner {
+                agent_id: agent.into(),
+                title: agent.into(),
+                body: "b".into(),
+                sound: true,
+                tone: Tone::Agent,
+                ticket: None,
+                needs_owner: Some(About::Agent(agent.into())),
+            };
+            s.event(REMOTE_BANNER_EVENT, banner_payload(&b, Some(agent)));
+            s.event(REMOTE_BANNER_EVENT, banner_payload(&b, None));
+            s.event("agent-toast", json!({ "agentId": agent, "sound": true }));
+            b
+        };
+        alert("far");
+        let near = alert("near");
+        assert_eq!(next(&rx), LinkEvent::Banner(near.clone()));
+        assert_eq!(next(&rx), LinkEvent::Banner(near));
+        assert_eq!(next(&rx), LinkEvent::Sound(Tone::Agent));
+        let end = Instant::now() + Duration::from_secs(5);
+        while confirmed(&s).len() < 2 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(confirmed(&s), ["far", "near"]);
     }
 
     #[test]

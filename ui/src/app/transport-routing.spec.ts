@@ -51,6 +51,45 @@ function setup() {
 }
 
 describe('RoutingTransport', () => {
+  describe("a tab here whose Claude runs on another Mac", () => {
+    const leaf = (agentId: string) => ({ type: 'leaf', agentId });
+    const pair = (id: string, a: string, b: string) => ({ id, tree: { type: 'split', dir: 'row', ratio: 0.5, a: leaf(a), b: leaf(b) } });
+    const far = (id: string) => ({ id, runOn: { appId: 'app-1', name: 'Studio' } });
+    const groups = [pair('g1', 'a1', 'a2'), pair('g2', 'f1', 'f2')];
+    function withFar() {
+      const s = setup();
+      const w = { ...ws('wl', ['a1', 'a2', 'a3']), groups };
+      s.local.results.set('get_state', { workspaces: [{ ...w, agents: [...w.agents, far('f1'), far('f2')] }], selectedWorkspaceId: 'wl' });
+      s.box.results.set('get_state', { workspaces: [{ ...ws('wr', []), agents: [far('fr')] }] });
+      return s;
+    }
+
+    it('is not listed, while the Mac that runs it lists it', async () => {
+      const { r } = withFar();
+      const s = await r.call<{ workspaces: { agents: { id: string }[]; groups: { id: string }[] }[] }>('get_state');
+      expect(s.workspaces.map((w) => w.agents.map((a) => a.id))).toEqual([['a1', 'a2', 'a3'], ['fr']]);
+      expect(s.workspaces[0].groups.map((g) => g.id)).toEqual(['g1']);
+    });
+
+    it('keeps its splits when the splits here are saved', async () => {
+      const { r, local } = withFar();
+      await r.call('get_state');
+      const mine = pair('g3', 'a1', 'a3');
+      await r.call('set_groups', { workspaceId: 'wl', groups: [mine] });
+      expect(local.calls.at(-1)).toEqual(['set_groups', { workspaceId: 'wl', groups: [mine, groups[1]] }]);
+    });
+
+    it('raises no toast here, even before it was ever read', async () => {
+      const { r, local, box } = withFar();
+      const seen: unknown[] = [];
+      await r.on('agent-toast', (d) => seen.push((d as { agentId?: string }).agentId));
+      for (const agentId of ['f1', 'a1', undefined]) local.emit('agent-toast', { agentId });
+      box.emit('agent-toast', { agentId: 'fr' });
+      await vi.waitFor(() => expect(seen).toHaveLength(3));
+      expect(new Set(seen)).toEqual(new Set(['a1', undefined, 'fr']));
+    });
+  });
+
   it('merges every connection\'s workspaces and tags the remote ones', async () => {
     const { r } = setup();
     const s = await r.call<{ workspaces: { id: string; connectionId?: string }[]; selectedWorkspaceId: string }>('get_state');

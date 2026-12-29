@@ -218,7 +218,11 @@ impl Server for DaemonHost {
         match about {
             About::Agent(id) => lock(&self.state.core.store)
                 .agent(&AgentId(id.clone()))
-                .is_some_and(|a| a.status == Status::NeedsYou),
+                .is_some_and(|a| {
+                    // The Mac that runs a tab's Claude shows its alerts.
+                    let elsewhere = a.acp.as_ref().is_some_and(|i| i.run_on.is_some());
+                    a.status == Status::NeedsYou && !elsewhere
+                }),
             About::Ticket(t) => {
                 let Some(engine) = self.engine.get() else {
                     return true;

@@ -72,8 +72,9 @@ remote starts on **This Mac**. Remotes saved by an older hmux stay on the remote
 | Files, commands, builds | on the remote | on the remote |
 | Without this Mac | the agent stops | the agent keeps working |
 
-With **This Mac**, the tab, its history, approval cards, subagents, teammates and
-alerts stay in the remote's hmux. This Mac runs the Claude process, and reaches the
+With **This Mac**, the tab, its history, approval cards, subagents and teammates
+are kept by the remote's hmux, but only this Mac shows them and alerts for them: a
+hmux window open on the remote itself leaves these tabs out. This Mac runs the Claude process, and reaches the
 project through ssh, with file and command tools that run on the remote. Your Claude
 login is not sent to the remote; changing the account here reloads these tabs.
 This Mac needs Claude Code, signed in; the remote

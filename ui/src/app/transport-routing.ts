@@ -1,12 +1,21 @@
 import { Observable, Subject } from 'rxjs';
-import type { RunOn } from './api.service';
+import type { LayoutNode, RunOn } from './api.service';
+import { leaves } from './group-layout';
 import { SimMsg } from './sim/sim-wire';
 import { ConnState, PtyHandle, SimHandle, Transport } from './transport';
 
 export const LOCAL = 'local';
 
+interface AgentLike {
+  id: string;
+  runOn?: unknown;
+}
+interface GroupLike {
+  id: string;
+  tree: LayoutNode;
+}
 interface StateLike {
-  workspaces: { id: string; connectionId?: string; agents?: { id: string }[] }[];
+  workspaces: { id: string; connectionId?: string; agents?: AgentLike[]; groups?: GroupLike[] }[];
   selectedWorkspaceId?: string | null;
   heats?: unknown[];
 }
@@ -52,6 +61,15 @@ export class RoutingTransport implements Transport {
   private readonly slot = new Map<string, number>();
   private nextSlot = 1;
   private readonly confirmLists = new Map<string, ConfirmLike[]>();
+  /**
+   * This machine's tabs whose Claude runs on another Mac. That Mac shows them and
+   * alerts for them; here they would only double it.
+   */
+  private readonly elsewhere = new Set<string>();
+  /** This machine's other tabs, as last read. */
+  private readonly shown = new Set<string>();
+  /** Splits with such a tab in them, by workspace: saving the splits here must not lose them. */
+  private readonly keptGroups = new Map<string, GroupLike[]>();
   /**
    * The Mac that runs Claude for a remote's new Claude chats (set by `RemotesService`);
    * undefined for the remote itself. It throws when that can't be told: the chat is not made.
@@ -129,6 +147,7 @@ export class RoutingTransport implements Transport {
     const claudeChat = method === 'create_agent' && a['kind'] === 'acp' && (a['acpAgent'] ?? 'claude') === 'claude';
     const runOn = claudeChat && connection !== LOCAL ? await this.runOn(connection) : undefined;
     if (runOn) sent = { ...sent, runOn };
+    if (method === 'set_groups' && connection === LOCAL) sent = this.withKeptGroups(a);
     const result = await this.transport(connection).call<T>(method, sent);
     this.learn(method, connection, a, result);
     return result;
@@ -146,6 +165,41 @@ export class RoutingTransport implements Transport {
     }
   }
 
+  /** This machine's state without the tabs that another Mac shows. */
+  private withoutElsewhere(state: StateLike): StateLike {
+    this.elsewhere.clear();
+    this.shown.clear();
+    this.keptGroups.clear();
+    const workspaces = state.workspaces.map((w) => {
+      for (const a of w.agents ?? []) (a.runOn ? this.elsewhere : this.shown).add(a.id);
+      const kept = (w.groups ?? []).filter((g) => leaves(g.tree).some((id) => this.elsewhere.has(id)));
+      if (kept.length) this.keptGroups.set(w.id, kept);
+      return {
+        ...w,
+        ...(w.agents ? { agents: w.agents.filter((a) => !a.runOn) } : {}),
+        ...(w.groups ? { groups: w.groups.filter((g) => !kept.includes(g)) } : {}),
+      };
+    });
+    return { ...state, workspaces };
+  }
+
+  /** A kept split goes when a tab of it was put in another here. */
+  private withKeptGroups(args: Record<string, unknown>): object {
+    const groups = args['groups'] as GroupLike[];
+    const placed = new Set(groups.flatMap((g) => leaves(g.tree)));
+    const kept = this.keptGroups.get(args['workspaceId'] as string) ?? [];
+    return { ...args, groups: [...groups, ...kept.filter((g) => !leaves(g.tree).some((id) => placed.has(id)))] };
+  }
+
+  /** Whether this machine's alert is another Mac's to show. A tab made since the last read is looked up. */
+  private async isElsewhere(agentId: string): Promise<boolean> {
+    if (!this.elsewhere.has(agentId) && !this.shown.has(agentId)) {
+      const state = await this.local.call<StateLike>('get_state').catch(() => null);
+      if (state) this.withoutElsewhere(state);
+    }
+    return this.elsewhere.has(agentId);
+  }
+
   private async mergedState(): Promise<StateLike> {
     const ids = [...this.remotes.keys()];
     const [local, ...rest] = await Promise.allSettled([
@@ -153,7 +207,8 @@ export class RoutingTransport implements Transport {
       ...ids.map((id) => this.remotes.get(id)!.call<StateLike>('get_state')),
     ]);
     if (local.status === 'rejected') throw local.reason;
-    const workspaces = [...local.value.workspaces];
+    const here = this.withoutElsewhere(local.value);
+    const workspaces = [...here.workspaces];
     const heats = [...(local.value.heats ?? [])];
     ids.forEach((id, i) => {
       const r = rest[i];
@@ -180,6 +235,15 @@ export class RoutingTransport implements Transport {
         if (!isConfirms(confirms)) return;
         this.confirmLists.set(connection, confirms);
         this.emitConfirms(l);
+      };
+    }
+    if (event === 'agent-toast') {
+      l.wrap = (connection) => (d) => {
+        const id = (d as { agentId?: unknown } | null)?.agentId;
+        if (connection !== LOCAL || typeof id !== 'string' || this.shown.has(id)) return l.cb(d);
+        void this.isElsewhere(id).then((skip) => {
+          if (!skip && !l.dead) l.cb(d);
+        });
       };
     }
     this.listeners.add(l);

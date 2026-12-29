@@ -1379,6 +1379,25 @@ fn an_agent_and_a_ticket_need_the_owner_only_while_they_say_so() {
     assert_eq!(status(&f, &agent), Status::NeedsYou);
     assert!(f.host.still_needed(&about));
     assert!(!f.host.still_needed(&About::Agent("gone".into())));
+    // Not here, once its Claude runs on another Mac: that one alerts.
+    {
+        let mut store = f.host.state().store.lock().unwrap();
+        let ws = store.workspaces[0].id.clone();
+        let far = store.add_acp_agent(&ws, None, "claude").unwrap();
+        let a = store.agent_mut(&far).unwrap();
+        a.status = Status::NeedsYou;
+        drop(store);
+        let about = About::Agent(far.0.clone());
+        assert!(f.host.still_needed(&about));
+        let mut store = f.host.state().store.lock().unwrap();
+        let a = store.agent_mut(&far).unwrap();
+        a.acp.as_mut().unwrap().run_on = Some(hmux_core::store::RunOn {
+            app_id: "app-1".into(),
+            name: "Studio".into(),
+        });
+        drop(store);
+        assert!(!f.host.still_needed(&about));
+    }
 
     let host = Arc::new(AppTicketHost::new(f.host.clone()));
     let engine = TicketEngine::new(Db::open_in_memory().unwrap(), host);
