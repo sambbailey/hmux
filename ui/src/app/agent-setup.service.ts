@@ -58,8 +58,12 @@ export class AgentSetupService {
   /** Look again. A failed look keeps what is shown. */
   async refresh(): Promise<void> {
     const seq = ++this.seq;
-    const all = await this.api.agentsSetup().catch(() => null);
-    if (all && seq === this.seq) this.agents.set(all);
+    try {
+      const all = await this.api.agentsSetup();
+      if (seq === this.seq) this.agents.set(all);
+    } catch {
+      /* The next look may do better. */
+    }
   }
 
   /** Look again if someone may just have signed in. */

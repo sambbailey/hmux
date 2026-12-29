@@ -363,6 +363,8 @@
           [version]="version()"
           [workspaces]="workspaces()"
           [initialSection]="settingsSection()"
+          [initialAgent]="settingsAgent()"
+          (signIn)="signInAgent($event)"
           [initialBoardWorkspace]="workspace()!.id"
           (saved)="settings.set($event); themePreview.set(null)"
           (themePreview)="themePreview.set($event)"

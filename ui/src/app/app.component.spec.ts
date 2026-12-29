@@ -2367,7 +2367,9 @@ describe('AppComponent', () => {
       await settle(f);
       expect(ev.defaultPrevented).toBe(true);
       expect(panel(f)).toBeTruthy();
-      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Claude'))!.click();
+      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Agents'))!.click();
+      await settle(f);
+      el(f).querySelector<HTMLButtonElement>('[data-agent="claude"] button.open')!.click();
       await settle(f);
       const flags = el(f).querySelector<HTMLInputElement>('input.flags')!;
       flags.focus();
@@ -2382,7 +2384,9 @@ describe('AppComponent', () => {
       const f = await render();
       gear(f).click();
       await settle(f);
-      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Claude'))!.click();
+      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Agents'))!.click();
+      await settle(f);
+      el(f).querySelector<HTMLButtonElement>('[data-agent="claude"] button.open')!.click();
       await settle(f);
       const flags = el(f).querySelector<HTMLInputElement>('input.flags')!;
       flags.focus();
@@ -6911,7 +6915,9 @@ describe('sidebar groups', () => {
     f.componentInstance.toggleSettings();
     await settle();
     const root = f.nativeElement as HTMLElement;
-    Array.from(root.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === 'Claude')!.click();
+    Array.from(root.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === 'Agents')!.click();
+    await settle();
+    root.querySelector<HTMLButtonElement>('[data-agent="claude"] button.open')!.click();
     await settle();
     root.querySelector<HTMLButtonElement>('hmx-about-you-settings [aria-label=Edit]')!.click();
     await settle();
@@ -6985,6 +6991,19 @@ describe('sidebar groups', () => {
       expect(api.acpPrompt).not.toHaveBeenCalled();
       expect(c.workspace()!.agents).toEqual([]);
       expect(c.error()).toBe('No project notes to read yet.');
+      f.destroy();
+    });
+
+    it('signing in from Settings opens the login on this Mac, also with a remote workspace open', async () => {
+      const acpLogin = vi.fn(async () => ({ ...agent, id: 'l1', kind: 'shell' as const }));
+      const { f, c } = await open({ acpLogin, aboutYouFind: vi.fn(async () => Promise.reject('no')) }, 'w2', [remote, local]);
+      c.switchWorkspace('w2');
+      c.toggleSettings();
+      await c.signInAgent('grok');
+      expect(acpLogin).toHaveBeenCalledExactlyOnceWith('w1', 'grok');
+      expect(c.settingsOpen()).toBe(false);
+      expect(c.workspace()!.id).toBe('w1');
+      expect(c.selectedId()).toBe('l1');
       f.destroy();
     });
   });

@@ -7,19 +7,22 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  Injector,
   OnDestroy,
   OnInit,
+  afterNextRender,
   computed,
+  effect,
   inject,
   input,
   linkedSignal,
   output,
   signal,
+  untracked,
   viewChild,
   AfterViewInit,
 } from '@angular/core';
-import { AlertSound, HarnessModelDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
-import { BRAND_ICONS } from './brand-icons';
+import { AgentId, AlertSound, HarnessModelDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { CLAUDE_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, CONTEXT_WINDOWS, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
 import { defaultModelChoices, listedModel } from './model';
 import { formatTokens } from './transcript-status';
@@ -29,6 +32,8 @@ import { BoardSettingsComponent } from './board/board-settings.component';
 import { SimSettingsComponent } from './sim/sim-settings.component';
 import { RemotesPanelComponent } from './remotes-panel.component';
 import { AboutYouSettingsComponent } from './about-you-settings.component';
+import { AgentPageComponent, AgentsSettingsComponent } from './agents-settings.component';
+import { AgentSetupService, addedAgents } from './agent-setup.service';
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -48,9 +53,7 @@ type Awake = 'off' | 'working' | 'always';
 /** Settings sections, in nav order. */
 export const SETTINGS_SECTIONS = [
   { id: 'general', label: 'General' },
-  { id: 'claude', label: 'Claude' },
-  { id: 'codex', label: 'Codex' },
-  { id: 'grok', label: 'Grok Build' },
+  { id: 'agents', label: 'Agents' },
   { id: 'board', label: 'Board' },
   { id: 'simulators', label: 'Simulators' },
   { id: 'remotes', label: 'Remotes' },
@@ -68,7 +71,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
  */
 @Component({
   selector: 'hmx-settings-panel',
-  imports: [PhoneAlertsGroupComponent, NgTemplateOutlet, SelectComponent, BoardSettingsComponent, SimSettingsComponent, RemotesPanelComponent, ThemePickerComponent, AboutYouSettingsComponent],
+  imports: [PhoneAlertsGroupComponent, NgTemplateOutlet, SelectComponent, BoardSettingsComponent, SimSettingsComponent, RemotesPanelComponent, ThemePickerComponent, AboutYouSettingsComponent, AgentPageComponent, AgentsSettingsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
@@ -76,8 +79,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
   },
   template: `
     <ng-template #harnessPage let-h>
-      <section>
-        <h2>{{ h.label }}</h2>
         <div class="group harness-defaults">
           <div class="row">
             <div class="text">
@@ -99,7 +100,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
               (changed)="saveHarness(h.modeKey, $event)" />
           </div>
         </div>
-      </section>
     </ng-template>
     <div
       #dialog
@@ -119,14 +119,10 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             [attr.aria-current]="section() === s.id ? 'page' : null"
             (click)="go(s.id)"
           >
-            @switch (s.id) {
-              @case ('claude') { <svg class="brand" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path [attr.d]="claudePath"/></svg> }
-              @case ('codex') { <svg class="brand" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path [attr.d]="harnesses.codex.icon"/></svg> }
-              @case ('grok') { <svg class="brand" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path [attr.d]="harnesses.grok.icon"/></svg> }
-              @default {
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               @switch (s.id) {
                 @case ('general') { <path d="M2 4.75h6M12 4.75h2M2 11.25h2M8 11.25h6"/><circle cx="10" cy="4.75" r="1.75"/><circle cx="6" cy="11.25" r="1.75"/> }
+                @case ('agents') { <rect x="2.5" y="5" width="11" height="8.25" rx="2.5"/><path d="M8 5V2.5M6 8.4v1.4M10 8.4v1.4M1 8.5v1.5M15 8.5v1.5"/> }
                 @case ('board') { <rect x="2" y="2.75" width="3.5" height="10.5" rx="1"/><rect x="6.25" y="2.75" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.75" width="3.5" height="9" rx="1"/> }
                 @case ('simulators') { <rect x="4" y="1.75" width="8" height="12.5" rx="1.75"/><path d="M7.2 12h1.6"/> }
                 @case ('remotes') { <rect x="2" y="2.75" width="12" height="4.25" rx="1.2"/><rect x="2" y="9" width="12" height="4.25" rx="1.2"/><path d="M4.5 4.9v.1M4.5 11.1v.1"/> }
@@ -135,8 +131,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 @case ('about') { <circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.9v.1"/> }
               }
             </svg>
-              }
-            }
             <span>{{ s.label }}</span>
           </button>
         }
@@ -174,9 +168,15 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             </div>
           </section>
           }
-          @case ('claude') {
+          @case ('agents') {
           <section>
-            <h2>Claude</h2>
+          @if (!agent()) {
+            <h2>Agents</h2>
+            <hmx-agents-settings [added]="added()" (open)="openAgent($event)" (signIn)="signIn.emit($event)" />
+          } @else {
+          <hmx-agent-page [id]="agent()!" (back)="backToAgents()" (signIn)="signIn.emit(agent()!)">
+          @switch (agent()) {
+          @case ('claude') {
             <h3 class="sub">Claude Code</h3>
             <div class="group use-default-settings">
               <div class="row">
@@ -407,10 +407,14 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
               </div>
             </div>
             <hmx-about-you-settings (findRules)="findRules.emit()" />
-          </section>
           }
           @case ('codex') { <ng-container [ngTemplateOutlet]="harnessPage" [ngTemplateOutletContext]="{ $implicit: harnesses.codex }" /> }
           @case ('grok') { <ng-container [ngTemplateOutlet]="harnessPage" [ngTemplateOutletContext]="{ $implicit: harnesses.grok }" /> }
+          }
+          </hmx-agent-page>
+          }
+          </section>
+          }
           @case ('board') {
           <section>
             <h2>Board</h2>
@@ -665,12 +669,16 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   /** A save succeeded (newest only). */
   readonly saved = output<SettingsDto>();
   readonly close = output<void>();
-  /** Settings › Claude › About you › Find rules. */
+  /** Agents › Claude › About you › Find rules. */
   readonly findRules = output<void>();
   /** A theme being previewed from the picker (arrow keys; not saved), or null to drop it. */
   readonly themePreview = output<ThemeId | null>();
-  /** The section to open on (default Claude). */
+  /** Log in to an agent, in a Terminal tab. */
+  readonly signIn = output<AgentId>();
+  /** The section to open on (default General). */
   readonly initialSection = input<SettingsSection | undefined>(undefined);
+  /** With the section `agents`: the agent whose page to open on. */
+  readonly initialAgent = input<AgentId | undefined>(undefined);
   /** Projects for the Board section's picker. */
   readonly workspaces = input<{ id: string; name: string }[]>([]);
   /** The project the Board section opens on; unset means Global defaults. */
@@ -706,7 +714,6 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     { value: 'always', label: 'Own worktree' },
   ];
   protected readonly tabModeOptions: SelectOption[] = CLAUDE_TAB_MODES.map((m) => ({ value: m.value, label: m.label }));
-  protected readonly claudePath = BRAND_ICONS.claude.path;
   protected readonly harnesses = HARNESSES;
   /** Each agent page's model list: loaded when the page first shows. */
   protected readonly harnessLists = signal<Record<HarnessId, ModelList>>({ cursor: { state: 'idle' }, codex: { state: 'idle' }, grok: { state: 'idle' } });
@@ -750,11 +757,15 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   });
 
   private readonly api = inject(HmuxApi);
+  private readonly injector = inject(Injector);
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly dialog = viewChild.required<ElementRef<HTMLElement>>('dialog');
   protected readonly sections = SETTINGS_SECTIONS;
   /** The section shown on the right. */
   readonly section = signal<SettingsSection>('general');
+  /** Agents: whose page shows; null is the list. */
+  protected readonly agent = signal<AgentId | null>(null);
+  protected readonly added = computed(() => addedAgents(this.settings()));
   /** Board section scope: '' is the global defaults, else a workspace id. */
   protected readonly boardScope = signal('');
   protected readonly scopeOptions = computed<SelectOption[]>(() => [
@@ -788,11 +799,18 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   private seq = 0;
   private destroyed = false;
 
+  constructor() {
+    const setup = inject(AgentSetupService);
+    effect((onCleanup) => {
+      if (this.section() === 'agents') onCleanup(untracked(() => setup.watch()));
+    });
+  }
+
   ngOnInit(): void {
     document.addEventListener('focusin', this.keepFocus, true);
     const section = this.initialSection();
     if (section) this.section.set(section);
-    if (section) this.loadModels(section);
+    if (section === 'agents') this.showAgent(this.initialAgent() ?? null);
     if (section === 'board') this.boardScope.set(this.initialBoardWorkspace() ?? '');
     this.api.hooksStatus().then(
       (h) => this.hooks.set(h),
@@ -828,12 +846,34 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   go(id: SettingsSection): void {
     this.flushArgs();
     this.section.set(id);
-    this.loadModels(id);
+    this.showAgent(null);
+  }
+
+  private showAgent(id: AgentId | null): void {
+    this.agent.set(id);
+    if (id === 'codex' || id === 'grok') this.loadModels(id);
+  }
+
+  protected openAgent(id: AgentId): void {
+    this.showAgent(id);
+    this.focusNext('hmx-agent-page .back');
+  }
+
+  /** From an agent's page to the list, on that agent's row. */
+  protected backToAgents(): void {
+    const id = this.agent();
+    this.flushArgs();
+    this.showAgent(null);
+    this.focusNext(`[data-agent="${id}"] button`);
+  }
+
+  /** Focus what the next render draws; the focused button is about to go. */
+  private focusNext(selector: string): void {
+    afterNextRender(() => (this.el.nativeElement.querySelector<HTMLElement>(selector) ?? this.dialog().nativeElement).focus(), { injector: this.injector });
   }
 
   /** Ask an agent for its models (once per successful load; a failure is retried on the next visit). */
-  private loadModels(id: SettingsSection | null): void {
-    if (id !== 'codex' && id !== 'grok') return;
+  private loadModels(id: 'codex' | 'grok'): void {
     const st = this.harnessLists()[id].state;
     if (st === 'loading' || st === 'ok') return;
     const set = (l: ModelList) => !this.destroyed && this.harnessLists.update((all) => ({ ...all, [id]: l }));

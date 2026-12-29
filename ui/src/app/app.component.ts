@@ -1,4 +1,5 @@
 import { type HarnessId, harnessOf, isClaudeTab } from './harness';
+import { AGENT_NAMES } from './agent-setup.service';
 import {
   Component,
   ElementRef,
@@ -24,7 +25,7 @@ import { PaneClipboard } from './clipboard';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
-import { AcpSubagentDto, AgentDto, AgentLimitsDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SimTab, SimTabDto, SubagentDto, SettingsDto, StateDto, TabDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto, isSim } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentId, AgentLimitsDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SimTab, SimTabDto, SubagentDto, SettingsDto, StateDto, TabDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto, isSim } from './api.service';
 import { MachineMeterComponent } from './machine-meter.component';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
@@ -240,6 +241,7 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly usageHistoryOpen = signal(false);
   /** The Settings section to open on (Board when arriving from the board's link). */
   protected readonly settingsSection = signal<SettingsSection | undefined>(undefined);
+  protected readonly settingsAgent = signal<AgentId | undefined>(undefined);
   /** The Git view (history graph and the main checkout's changes) replaces the tab area while open, like the board. */
   private readonly gitView = inject(GitViewService);
   readonly gitOpen = this.gitView.visible;
@@ -1767,11 +1769,12 @@ export class AppComponent implements OnInit, OnDestroy {
     else if (this.gitAvailable()) this.openGit();
   }
 
-  private openSettingsAt(section: SettingsSection | undefined): void {
+  protected openSettingsAt(section: SettingsSection | undefined, agent?: AgentId): void {
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
     this.settingsSection.set(section);
+    this.settingsAgent.set(agent);
     this.usageHistoryOpen.set(false);
     this.settingsOpen.set(true);
   }
@@ -2039,18 +2042,12 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * Settings › About you › Find rules: a Claude tab on this Mac that reads the
+   * Agents › Claude › About you › Find rules: a Claude tab on this Mac that reads the
    * project notes and suggests rules. Settings closes, so errors can be seen.
    */
   async findRules(): Promise<void> {
-    this.settingsOpen.set(false);
-    const current = this.workspace();
-    const ws = current && !current.connectionId ? current : this.workspaces().find((w) => !w.connectionId);
-    if (!ws) {
-      this.error.set('Add a workspace on this Mac first.');
-      return;
-    }
-    this.switchWorkspace(ws.id);
+    const ws = this.toLocalWorkspace();
+    if (!ws) return;
     let agent: AgentDto;
     try {
       agent = await this.api.createAgent(ws.id, 'Find rules', 'acp');
@@ -2071,6 +2068,30 @@ export class AppComponent implements OnInit, OnDestroy {
       await this.api.acpPrompt(agent.id, prompt);
     } catch (e) {
       this.error.set(errText(e));
+    }
+  }
+
+  /** Close Settings for a tab that has to be on this Mac: the open workspace, else the first one here. */
+  private toLocalWorkspace(): WorkspaceDto | null {
+    this.settingsOpen.set(false);
+    const current = this.workspace();
+    const ws = current && !current.connectionId ? current : this.workspaces().find((w) => !w.connectionId);
+    if (!ws) {
+      this.error.set('Add a workspace on this Mac first.');
+      return null;
+    }
+    this.switchWorkspace(ws.id);
+    return ws;
+  }
+
+  /** Settings › Agents › Sign in: a Terminal tab with that agent's own login. */
+  async signInAgent(id: AgentId): Promise<void> {
+    const ws = this.toLocalWorkspace();
+    if (!ws) return;
+    try {
+      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id, id));
+    } catch (e) {
+      this.error.set(`Could not open ${AGENT_NAMES[id]} to log in: ${errText(e)}`);
     }
   }
 
