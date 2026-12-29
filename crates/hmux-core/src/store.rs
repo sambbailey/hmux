@@ -45,6 +45,9 @@ pub struct AcpAgentInfo {
     /// The Ollama model a Local tab chats with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// A Local tab's mode (`ask` or `full`); absent: the default for new tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     /// The lead's agent id when this is a subagent of a Claude tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,

@@ -53,6 +53,10 @@ impl AcpRuntime {
         value: &str,
         remember: bool,
     ) -> Result<(), AcpError> {
+        if config_id == "mode" && self.is_local(agent_id) {
+            // hmux's mode, not OpenCode's Build/Plan.
+            return self.pick_local_mode(agent_id, value);
+        }
         if config_id == "model" && self.is_local(agent_id) {
             self.pick_local(agent_id, value)?;
             // Not running: the next start takes it.

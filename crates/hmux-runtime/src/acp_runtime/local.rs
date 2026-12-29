@@ -5,6 +5,7 @@
 //! that reaches nothing beyond this Mac. What works there and what doesn't:
 //! `docs/qa/local-agent-trial.md`.
 
+use hmux_core::settings::LOCAL_MODES;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use serde_json::{json, Map, Value};
 
 use super::auth::run_auth;
 use super::launch::{cli_spec, is_executable, LaunchError, LaunchSpec};
-use super::{lock, AcpError, AcpRuntime};
+use super::{lock, AcpError, AcpRuntime, AcpTabState};
 use crate::ollama;
 use hmux_core::ids::AgentId;
 
@@ -260,7 +261,55 @@ impl AcpRuntime {
     }
 
     fn keep_model(&self, agent_id: &str, model: &str) {
-        self.with_info(agent_id, |i| i.model = Some(model.to_string()));
+        let changed = self.with_info(agent_id, |i| {
+            i.model.replace(model.to_string()).as_deref() != Some(model)
+        });
+        if changed == Some(true) {
+            // The tab's row carries its model: the view reads the workspaces again.
+            self.0.sink.limit_waits_changed();
+        }
+    }
+
+    /// The mode a Local tab is in: its own, else the default for new ones.
+    pub(super) fn local_mode(&self, agent_id: &str) -> String {
+        let own = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref())
+            .and_then(|i| i.mode.clone());
+        own.unwrap_or_else(|| self.0.core.settings().local_mode)
+    }
+
+    /// The owner picked a tab's mode. OpenCode reads it when it starts, so a
+    /// running one is ended here and the next message starts it in the new mode.
+    pub(super) fn pick_local_mode(&self, agent_id: &str, mode: &str) -> Result<(), AcpError> {
+        if !LOCAL_MODES.contains(&mode) {
+            return Err(AcpError::Io(format!("unknown mode {mode}")));
+        }
+        if self.local_mode(agent_id) == mode {
+            return Ok(());
+        }
+        let mut tabs = self.tabs();
+        if let Some(tab) = tabs.get_mut(agent_id) {
+            if tab.launching.is_some()
+                || matches!(
+                    tab.state(),
+                    AcpTabState::Starting
+                        | AcpTabState::Running
+                        | AcpTabState::Permission { .. }
+                        | AcpTabState::Question { .. }
+                )
+            {
+                return Err(AcpError::Busy);
+            }
+            if tab.conn.is_some() {
+                self.end_host(agent_id, tab);
+                self.set_state(agent_id, tab, AcpTabState::NotStarted);
+            }
+        }
+        self.with_info(agent_id, |i| i.mode = Some(mode.to_string()));
+        drop(tabs);
+        self.0.sink.limit_waits_changed();
+        Ok(())
     }
 
     /// Before a prompt: the tab's model is in Ollama and takes what is sent.

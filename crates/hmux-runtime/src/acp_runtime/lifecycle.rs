@@ -79,9 +79,12 @@ impl AcpRuntime {
             .and_then(|a| a.acp.as_ref().map(|i| i.agent.clone()))
             .unwrap_or_else(|| "claude".to_string());
         // A Local tab's OpenCode is configured for the tab's model.
-        let acp_agent = match self.local_model(agent_id) {
-            Some(m) if acp_agent == "local" => format!("local:{m}"),
-            _ => acp_agent,
+        let acp_agent = if acp_agent == "local" {
+            let mode = self.local_mode(agent_id);
+            let model = self.local_model(agent_id).unwrap_or_default();
+            format!("local:{mode}:{model}")
+        } else {
+            acp_agent
         };
         let run_on = self.run_on(agent_id).is_some();
         let launched = if run_on {

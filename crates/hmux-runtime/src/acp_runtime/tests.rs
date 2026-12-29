@@ -11752,7 +11752,7 @@ fn local_starts_on_its_saved_model() {
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("reply", || texts(&f) == ["hi", "hello"]);
     let seen = lock(&f.fake.seen);
-    assert_eq!(seen.launch_agents, ["local:gemma4:26b"]);
+    assert_eq!(seen.launch_agents, ["local:ask:gemma4:26b"]);
     assert_eq!(
         seen.set_config.as_ref().unwrap()["value"],
         "ollama/gemma4:26b"
@@ -11766,6 +11766,26 @@ fn local_starts_on_its_saved_model() {
         Some("gemma4:26b"),
         "kept with the tab"
     );
+}
+
+#[test]
+fn a_local_tabs_mode_is_its_own_and_applies_from_the_next_start() {
+    let f = fx_local(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || status(&f) == Status::Done);
+    assert!(f.rt.set_config(&f.id, "mode", "yolo", false).is_err());
+    f.rt.set_config(&f.id, "mode", "full", false).unwrap();
+    assert_eq!(f.core.settings().local_mode, "ask", "not the default");
+    f.rt.prompt(&f.id, "again").unwrap();
+    wait_for("second reply", || texts(&f).len() == 4);
+    assert_eq!(
+        lock(&f.fake.seen).launch_agents,
+        ["local:ask:gemma4:26b", "local:full:gemma4:26b"]
+    );
+    let store = lock(&f.core.store);
+    let dto = crate::dto::AgentDto::from(store.agent(&AgentId(f.id.clone())).unwrap());
+    assert_eq!(dto.acp_model.as_deref(), Some("gemma4:26b"));
+    assert_eq!(dto.acp_mode.as_deref(), Some("full"));
 }
 
 #[test]
@@ -11803,7 +11823,7 @@ fn an_unstarted_local_tab_can_pick_a_model_and_never_a_cloud_one() {
         .unwrap();
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("reply", || texts(&f) == ["hi", "hello"]);
-    assert_eq!(lock(&f.fake.seen).launch_agents, ["local:qwen3:14b"]);
+    assert_eq!(lock(&f.fake.seen).launch_agents, ["local:ask:qwen3:14b"]);
 }
 
 #[test]
