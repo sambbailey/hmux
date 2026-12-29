@@ -91,32 +91,32 @@ describe('buildSidebar', () => {
     expect(m.groups[0].rows[0].time).toBe('quiet 9m');
   });
 
-  it('a merged ticket stays, without its agent too, until cleared', () => {
+  it('a merged ticket stays with its agent until cleared', () => {
     const list = [ws('w', [agent('a', { status: 'idle' })])];
-    const merged = at(94, { state: 'done', agentId: 'gone' });
     const none = at(93, { state: 'done', agentId: 'a', nothingToDo: true, sinceMs: NOW - 31 * MIN });
-    expect(build(list, [none, merged]).groups[0].rows).toMatchObject([
-      { key: 't:w:94', agent: null, line: 'Merged', time: '10m ago' },
-      { key: 't:w:93', agent: { id: 'a' }, line: 'Nothing to do', time: '31m ago' },
-    ]);
-    const m = build(list, [none, merged], [], {}, [clearedKey(none), clearedKey(merged)]);
+    expect(build(list, [none]).groups[0].rows).toMatchObject([{ key: 't:w:93', agent: { id: 'a' }, line: 'Nothing to do', time: '31m ago' }]);
+    const m = build(list, [none], [], {}, [clearedKey(none)]);
     expect(m.groups[0].rows).toEqual([]);
     expect(m.groups[0].idle.map((r) => r.key)).toEqual(['t:w:93']);
   });
 
-  it('a merged sub-task is its epic’s to count', () => {
-    const m = build([ws('w', [])], [at(2, { state: 'done', parentId: 1 })]);
-    expect(keys(m)).toEqual([]);
+  it('a ticket without a tab in its workspace has no row, whatever its state', () => {
+    const m = build([ws('w', [agent('lead'), agent('plain', { parentId: 'lead' })])], [at(1, { state: 'done', agentId: 'gone' }), at(2, { state: 'blocked', agentId: 'gone' }), at(3, { agentId: 'gone' }), at(4), at(5, { agentId: 'plain' })]);
+    expect(keys(m)).toEqual(['a:lead']);
+    expect(m.groups[0]).toMatchObject({ idle: [], counts: { quiet: 0, working: 1, done: 0 } });
   });
 
-  it('a blocked ticket that asks nothing is not lost', () => {
-    const m = build([ws('w', [])], [at(5, { state: 'blocked', agentId: 'gone' })]);
-    expect(m.groups[0].rows).toMatchObject([{ key: 't:w:5', state: 'quiet', line: 'Blocked' }]);
+  it('but one that waits for your merge is still a card', () => {
+    expect(build([ws('w', [])], [at(95, { agentId: 'gone', state: 'review', waitsForOwner: true })]).needs).toMatchObject([{ agent: null, ask: { kind: 'merge' } }]);
+  });
+
+  it('an agent with an earlier ticket too is one row, as it is one tab', () => {
+    expect(keys(build([ws('w', [agent('a')])], [at(1, { state: 'done', agentId: 'a' }), at(2, { agentId: 'a' })]))).toEqual(['t:w:2']);
   });
 
   it('keeps the order of the workspaces, empty ones too, and tickets on their own machine', () => {
-    const list = [ws('w', []), ws('b', []), ws('w', [], { connectionId: 'box' })];
-    const m = build(list, [{ ...at(1), connection: 'box' }]);
+    const list = [ws('w', []), ws('b', []), ws('w', [agent('a')], { connectionId: 'box' })];
+    const m = build(list, [{ ...at(1, { agentId: 'a' }), connection: 'box' }]);
     expect(m.groups.map((g) => g.rows.length)).toEqual([0, 0, 1]);
   });
 });
@@ -144,5 +144,19 @@ describe('keepOrder', () => {
   it('what is shown stays where it is, with its news; the new joins the end', () => {
     const k = (key: string, v = 0) => ({ key, v });
     expect(keepOrder([k('a'), k('b'), k('c')], [k('c', 1), k('d'), k('b')])).toEqual([k('b'), k('c', 1), k('d')]);
+  });
+
+  it.each([
+    ['Bash cargo test -p hmux', 'cargo test -p hmux'],
+    ['Bash cd /Users/me/dev/hmux && git status', 'git status'],
+    ['Bash cd "/a b/c"; ls', 'ls'],
+    ['Bash cd /tmp', 'cd /tmp'],
+    ['Bash', 'Bash'],
+    ['mcp__hmux__spawn_agent Reviewer', 'spawn agent Reviewer'],
+    ['mcp__plugin_docs__get-doc', 'get doc'],
+    ['Edit /Users/me/dev/hmux/src/a b.rs', 'Edit a b.rs'],
+    ['Thinking', 'Thinking'],
+  ])('%s reads as %s', (action, line) => {
+    expect(build([ws('w', [agent('a')])], [], [], { lastActions: new Map([['a', action]]) }).groups[0].rows[0].line).toBe(line);
   });
 });

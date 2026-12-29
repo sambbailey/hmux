@@ -345,7 +345,6 @@ describe('OverviewComponent', () => {
       f.componentInstance.openTicket.subscribe((t) => to.push(t));
       el.querySelector<HTMLElement>('hmx-overview-rail [data-card]')!.click();
       expect(to).toEqual([{ workspaceId: 'hmux', ticketId: 95 }]);
-      expect(view.merged()).toBeNull();
     });
 
     it('else on the last one looked at, else on the first row', () => {
@@ -385,28 +384,20 @@ describe('OverviewComponent', () => {
       expect(rows('store')).toEqual(['Pay']);
     });
 
-    it('a merged ticket without a tab shows what it was', () => {
+    it('a merged ticket without a tab is not listed, as its workspace does not list it', () => {
       tickets.set([merged()]);
-      const { f, el, panel } = render();
-      const opened: unknown[] = [];
-      f.componentInstance.openTicket.subscribe((t) => opened.push(t));
-      [...el.querySelectorAll<HTMLElement>('.row')].find((r) => r.textContent!.includes('Log it'))!.click();
-      f.detectChanges();
-      expect(panel()).toBeNull();
-      const summary = el.querySelector('hmx-merged-summary')!;
-      expect(summary.textContent).toContain('Merged 1m ago');
-      summary.querySelector('button')!.click();
-      expect(opened).toEqual([{ workspaceId: 'hmux', ticketId: 94 }]);
+      const { rows } = render();
+      expect(rows('hmux')).not.toContain('Log it');
     });
 
-    it('its tab is closed at the merge: the summary takes its place', () => {
+    it('its tab is closed at the merge: its row goes and the next one is picked', () => {
       tickets.set([merged({ agentId: 'Panes' })]);
-      const { el, set, pick, panel } = render();
+      const { rows, set, pick, panel } = render();
       pick('Panes');
-      expect(panel()).toBe('Panes');
+      expect(rows('hmux')).toContain('Log it');
       set(LIST.map((w) => ({ ...w, agents: w.agents.filter((a) => a.id !== 'Panes') })));
-      expect(panel()).toBeNull();
-      expect(el.querySelector('hmx-merged-summary')!.textContent).toContain('Log it');
+      expect(rows('hmux')).not.toContain('Log it');
+      expect(panel()).toBe('Tickets');
     });
 
     it('removed otherwise, the next one is picked', () => {
@@ -459,7 +450,7 @@ describe('OverviewComponent', () => {
     };
 
     it('takes that workspace’s finished work off the list, and only that', () => {
-      tickets.set([merged(), at({ id: 3, workspaceId: 'store', state: 'done' }, 'r1')]);
+      tickets.set([merged({ agentId: 'Panes' }), at({ id: 3, workspaceId: 'store', agentId: 'Cart', state: 'done' }, 'r1')]);
       const r = render();
       expect(clear(r, 'store')).toBe(false);
       expect(markViewed.mock.calls).toEqual([[[{ connection: 'r1', id: 'Cart' }, { connection: 'r1', id: 'Pay' }]]]);

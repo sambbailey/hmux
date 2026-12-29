@@ -1,6 +1,6 @@
 import { computed, Injectable, signal } from '@angular/core';
 import type { TicketAt } from './open-tickets.service';
-import { clearedKey, Group, WorkRow } from './sidebar-model';
+import { clearedKey, Group, NeedCard, WorkRow } from './sidebar-model';
 
 const KEY = 'hmux.overview.';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -18,8 +18,6 @@ export class OverviewViewService {
   readonly panel = signal<string | null>(null);
   /** The subagent of a terminal tab shown there instead of its output. */
   readonly sub = signal<string | null>(null);
-  /** A merged ticket's row, open instead of an agent. */
-  readonly merged = signal<string | null>(null);
 
   /** Workspaces folded (true) or opened by hand. */
   readonly folds = signal(savedFolds());
@@ -75,7 +73,6 @@ export class OverviewViewService {
 
   /** Open an agent beside the sidebar, or one of a terminal tab's subagents. */
   show(agentId: string, sub: string | null = null): void {
-    this.merged.set(null);
     this.panel.set(agentId);
     this.sub.set(sub);
     write('last', agentId);
@@ -87,21 +84,14 @@ export class OverviewViewService {
     return typeof id === 'string' ? id : null;
   }
 
-  showMerged(row: string): void {
-    this.panel.set(null);
-    this.sub.set(null);
-    this.merged.set(row);
-  }
-
   /** It is the one open beside the sidebar. */
-  shows({ agent, ticket, key }: Pick<WorkRow, 'agent' | 'ticket' | 'key'>): boolean {
+  shows({ agent, ticket }: WorkRow | NeedCard): boolean {
     const open = this.panel();
-    return open ? agent?.id === open || ticket?.t.reviewerId === open : this.merged() === key;
+    return open !== null && (agent?.id === open || ticket?.t.reviewerId === open);
   }
 
   close(): void {
     this.panel.set(null);
-    this.merged.set(null);
     this.visible.set(false);
   }
 }

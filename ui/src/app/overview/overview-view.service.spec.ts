@@ -73,13 +73,4 @@ describe('OverviewViewService', () => {
     s.toggleFold(group('a', 1));
     expect(s.isFolded(group('a', 1))).toBe(true);
   });
-
-  it('an agent and a merged ticket are never both open', () => {
-    const s = fresh();
-    s.show('a');
-    s.showMerged('t:w:1');
-    expect([s.panel(), s.merged()]).toEqual([null, 't:w:1']);
-    s.show('a');
-    expect([s.panel(), s.merged()]).toEqual(['a', null]);
-  });
 });
