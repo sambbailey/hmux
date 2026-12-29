@@ -452,7 +452,7 @@ fn last_check_failed(checks: &[CheckRecord]) -> bool {
 
 /// How the reviewer ended its review of the latest submit, if it did: the
 /// newest verdict event, unless a newer submit, send-back or approve came after.
-fn last_review_verdict(events: &[EventRow]) -> Option<String> {
+pub(super) fn last_review_verdict(events: &[EventRow]) -> Option<String> {
     for e in events.iter().rev() {
         match e.kind.as_str() {
             "review_pass" => return Some("pass".into()),
@@ -467,7 +467,7 @@ fn last_review_verdict(events: &[EventRow]) -> Option<String> {
 
 /// Why the newest approve's merge failed: the last `merge_error` unless an
 /// `approve` came after it (a retry in flight or a conflict sent back).
-fn last_merge_error(events: &[EventRow]) -> Option<String> {
+pub(super) fn last_merge_error(events: &[EventRow]) -> Option<String> {
     for e in events.iter().rev() {
         match e.kind.as_str() {
             "approve" => return None,
@@ -505,7 +505,7 @@ pub(crate) fn active_ms(events: &[EventRow]) -> Option<u64> {
 /// branch, so a base that moved (or was merged into the branch) never counts
 /// as ticket work. Falls back to the run's recorded `base_sha` when the base
 /// branch is unknown/gone, or the branch is already merged into it.
-fn effective_base(repo: &Path, run: &Run) -> String {
+pub(super) fn effective_base(repo: &Path, run: &Run) -> String {
     let Some(base) = snapshot(run).and_then(|c| c.base_branch) else {
         return run.base_sha.clone();
     };
@@ -521,7 +521,7 @@ fn effective_base(repo: &Path, run: &Run) -> String {
 }
 
 /// Repo root of the project's folder, `None` when it is not a git repo.
-fn project_repo(eng: &TicketEngine, project: &str) -> Option<PathBuf> {
+pub(super) fn project_repo(eng: &TicketEngine, project: &str) -> Option<PathBuf> {
     eng.host()
         .project_dir(project)
         .and_then(|d| worktree::repo_root(&d))

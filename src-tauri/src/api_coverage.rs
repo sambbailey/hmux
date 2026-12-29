@@ -74,6 +74,8 @@ mod tests {
         "terminal_text",
         "open_questions",
         "answer_open_question",
+        "open_tickets",
+        "mark_agents_viewed",
     ];
 
     /// The iPhone app's: it talks to the server without this app.
@@ -162,6 +164,7 @@ mod tests {
             include_str!("../../ui/src/app/phone-alerts.service.ts"),
             include_str!("../../ui/src/app/overview/server-calls.service.ts"),
             include_str!("../../ui/src/app/overview/open-questions.service.ts"),
+            include_str!("../../ui/src/app/overview/open-tickets.service.ts"),
         ]
         .concat();
         for m in EACH_SERVER {

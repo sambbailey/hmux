@@ -30,7 +30,7 @@ const sub: SubagentDto = { id: 's1', agentType: 'Explore', label: 'find it', sta
 const agent = (over: Partial<AgentDto> = {}): AgentDto => ({ id: 'a1', name: 'Fix cart', status: 'idle', kind: 'acp', ...over });
 
 describe('OverviewPanelComponent', () => {
-  function render(a: AgentDto, subId: string | null = null) {
+  function render(a: AgentDto, subId: string | null = null, head = false) {
     TestBed.configureTestingModule({ providers: [{ provide: ServerCalls, useValue: { terminalText: async () => '$ ls' } }] });
     TestBed.overrideComponent(OverviewPanelComponent, {
       remove: { imports: [ChatPaneComponent, SubagentPanelComponent] },
@@ -43,8 +43,10 @@ describe('OverviewPanelComponent', () => {
     f.componentRef.setInput('agent', a);
     f.componentRef.setInput('where', 'store · build-box');
     f.componentRef.setInput('machine', 'build-box');
+    f.componentRef.setInput('head', head);
     const did: string[] = [];
     f.componentInstance.jump.subscribe(() => did.push('jump'));
+    f.componentInstance.leave.subscribe(() => did.push('leave'));
     f.detectChanges();
     const el = f.nativeElement as HTMLElement;
     const esc = (from: Element = el) => {
@@ -56,15 +58,21 @@ describe('OverviewPanelComponent', () => {
     return { f, el, did, view, esc, q: (s: string) => el.querySelector<HTMLElement>(s) };
   }
 
-  it('shows a chat, only looking, with where it runs', () => {
-    const { el, q, did, view } = render(agent());
+  it('beside the sidebar the title bar says whose it is', () => {
+    const { q } = render(agent());
+    expect(q('header')).toBeNull();
+    expect(q('hmx-chat-pane')).toBeTruthy();
+  });
+
+  it('alone in a narrow window it says whose it is, with a way back', () => {
+    const { el, q, did, view } = render(agent(), null, true);
     expect(q('h2')!.textContent).toContain('Fix cart');
     expect(el.textContent).toContain('store · build-box');
     expect(q('hmx-chat-pane')).toBeTruthy();
     expect(q('hmx-terminal-text')).toBeNull();
     q('.jump')!.click();
     expect(did).toEqual(['jump']);
-    q('.x')!.click();
+    q('.back')!.click();
     expect(view.panel()).toBeNull();
     expect(view.visible()).toBe(true);
   });
@@ -88,30 +96,29 @@ describe('OverviewPanelComponent', () => {
   });
 
   it('Esc goes back one step at a time', () => {
-    const { q, esc, view } = render(agent());
+    const { q, esc, did } = render(agent());
     expect(esc(q('textarea')!).defaultPrevented).toBe(true);
-    expect(view.panel()).toBe('a1'); // the subagent shown in the chat
+    expect(did).toEqual([]); // the subagent shown in the chat
     esc(q('textarea')!);
-    expect(view.panel()).toBeNull();
-    expect(view.visible()).toBe(true);
+    expect(did).toEqual(['leave']);
   });
 
   it('leaves Esc to what took it, and to an open menu', () => {
-    const { f, el, q, esc, view } = render(agent({ kind: 'claude' }));
+    const { f, el, q, esc, did } = render(agent({ kind: 'claude' }));
     const taken = (e: Event) => e.preventDefault();
     q('hmx-terminal-text')!.addEventListener('keydown', taken);
     esc(q('hmx-terminal-text')!);
-    expect(view.panel()).toBe('a1');
+    expect(did).toEqual([]);
     q('hmx-terminal-text')!.removeEventListener('keydown', taken);
     const menu = document.createElement('button');
     menu.setAttribute('aria-haspopup', 'menu');
     menu.setAttribute('aria-expanded', 'true');
     el.appendChild(menu);
     esc(menu);
-    expect(view.panel()).toBe('a1');
+    expect(did).toEqual([]);
     menu.remove();
     esc(el);
-    expect(view.panel()).toBeNull();
+    expect(did).toEqual(['leave']);
     f.destroy();
   });
 });

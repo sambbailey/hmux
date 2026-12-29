@@ -117,7 +117,7 @@ describe('paletteEntries', () => {
     const h = rows.find((e) => e.id === 'ws:home')!;
     const p = rows.find((e) => e.id === 'ws:proj')!;
     expect([h.icon, h.tile, h.hint]).toEqual(['home', undefined, '⌥⌘1']);
-    expect(p.tile?.initials).toBeTruthy();
+    expect(p.tile?.name).toBeTruthy();
     expect(p.hint).toBe('⌥⌘2');
   });
 

@@ -1,7 +1,7 @@
 # Overview: every workspace and agent on one screen
 
-Status: approved by the owner 2026-12-28.
-Mock: `docs/design/overview-mock.html` (clickable), and option A on the [canvas](https://claude.ai/artifact/AtuERVFw6cj9xsNMzKeE1f#artboard-Main).
+Status: replaced 2026-12-29 by [the sidebar](2026-12-29-overview-sidebar-design.md). Approved by the owner 2026-12-28.
+Mock: option A on the [canvas](https://claude.ai/artifact/AtuERVFw6cj9xsNMzKeE1f#artboard-Main).
 
 ## Intent
 

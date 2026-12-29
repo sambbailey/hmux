@@ -17,7 +17,7 @@ interface Entry {
 }
 
 /** The entries (the shortcuts are handled by the app's keydown). Claude Code has none: run `claude` in a Terminal. */
-const ENTRIES: Entry[] = [
+export const AGENT_KINDS: Entry[] = [
   { kind: 'acp', label: 'Claude', sub: 'Chat view', keys: ['⌘', 'T'] },
   { kind: 'codex', label: 'Codex', sub: 'Agent CLI', keys: ['⌥', '⌘', 'C'], harness: HARNESSES.codex },
   { kind: 'grok', label: 'Grok Build', sub: 'Agent CLI', keys: ['⌥', '⌘', 'G'], harness: HARNESSES.grok },
@@ -125,7 +125,7 @@ export class AgentKindListComponent {
   /** The first row is the default pick. */
   protected readonly active = signal(0);
 
-  protected readonly entries = computed(() => ENTRIES.filter((e) => {
+  protected readonly entries = computed(() => AGENT_KINDS.filter((e) => {
     const agent = agentOfKind(e.kind);
     return !agent || this.agents().includes(agent);
   }));

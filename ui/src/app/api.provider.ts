@@ -33,7 +33,7 @@ async function serverConnection(): Promise<ServerAddress | null> {
 
 /** This machine's runtime: the app's own, or the server hmux QA is a client of. */
 export function createLocalTransport(win: Window): Transport {
-  if (useMockApi(win)) return new mock.MockTransport();
+  if (useMockApi(win)) return new mock.MockTransport(new URLSearchParams(win.location.search).get('scenario'));
   const app = new TauriTransport();
   if (!('__TAURI_INTERNALS__' in win)) return app;
   return new LocalTransport(
@@ -61,7 +61,7 @@ export function createHmuxApi(win: Window, router?: RoutingTransport): HmuxApi {
   if (!useMockApi(win)) return router ? HmuxApi.over(router) : new HmuxApi();
   const params = new URLSearchParams(win.location.search);
   const scenario = params.get('scenario');
-  const known: MockScenario[] = ['full', 'empty', 'new', 'limit', 'crowd', 'terminals', 'simulators'];
+  const known: MockScenario[] = ['full', 'empty', 'new', 'limit', 'crowd', 'terminals', 'simulators', 'overview', 'overview-many', 'overview-idle'];
   const pick = known.find((k) => k === scenario) ?? 'full';
   const usageKinds: MockUsage[] = ['normal', 'hot', 'fast', 'stale', 'none'];
   const usage = usageKinds.find((k) => k === params.get('usage')) ?? 'normal';

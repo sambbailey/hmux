@@ -13,6 +13,7 @@ import type { StartError } from './transport-server';
 import type { Attached, ConnState, PtyHandle, SimHandle, Transport } from './transport';
 import type { SimMsg } from './sim/sim-wire';
 import { MOCK_SIM_USERS, mockSim, mockTouches } from './sim/mock-sim';
+import type { OpenTicket } from './overview/open-tickets.service';
 import type { OpenQuestion } from './open-question';
 import type { VoiceEvent } from './voice';
 import type {
@@ -243,8 +244,8 @@ export function mockShell(cwd: string): string[] {
   ];
 }
 
-/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) `terminals` (agents and terminals mixed) or `simulators`. */
-export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators';
+/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) `terminals` (agents and terminals mixed) `simulators`, or `overview` (the scene of its mock), `overview-many` (20 workspaces, 30 agents) and `overview-idle`. */
+export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators' | 'overview' | 'overview-many' | 'overview-idle';
 
 /** The `limit` scenario: the Claude tab waits, and the limit lifts in 40 minutes. */
 const MOCK_LIMIT_S = Math.floor(Date.now() / 1000) + 2_400;
@@ -358,6 +359,54 @@ const MOCK_SIMS = (): SimDeviceDto[] => {
   ];
 };
 
+/** The scene of docs/design/overview-mock.html. */
+function overviewState(scenario: MockScenario): StateDto {
+  const now = Date.now();
+  const at = (id: string, name: string, status: AgentDto['status'], min: number, over: Partial<AgentDto> = {}): AgentDto => ({ id, name, status, kind: 'acp', statusChangedMs: now - min * 60_000, ...over });
+  const ws = (id: string, name: string, agents: AgentDto[]): WorkspaceDto => ({ id, name, path: `/Users/you/Development/${name}`, agents, lastAgentId: agents[0]?.id ?? null, groups: [], isRepo: true });
+  const workspaces = [
+    { ...MOCK_HOME(), agents: [] },
+    ws('w1', 'hmux', [
+      at('h1', 'T-90', 'running', 48), at('h2', 'T-98', 'running', 13), at('h3', 'T-96', 'running', 2), at('h3r', 'Review T-96', 'running', 2, { reviewOf: 'h3' }),
+      at('h4', 'T-93', 'done', 31), at('h5', 'T-95', 'idle', 21), at('h6', 'T-97', 'needs_you', 3), at('h7', 'notes', 'idle', 90), at('h8', 'zsh', 'idle', 200, { kind: 'shell' }),
+    ]),
+    ws('w2', 'storefront', [at('s1', 'Checkout copy', 'running', 5), at('s2', 'Price import', 'running', 1, { acpAgent: 'codex' }), at('s3', 'Fix login redirect', 'needs_you', 8), at('s4', 'Empty states', 'done', 6)]),
+    ws('w3', 'docs-site', [at('d1', 'Search index', 'running', 25, { acpAgent: 'codex' }), at('d2', 'Broken links', 'done', 48, { acpAgent: 'codex' })]),
+    ws('w4', 'reports', [at('r1', 'Weekly numbers', 'running', 62, { limitedUntil: Math.floor(now / 1000) + 2_400 })]),
+    ws('w5', 'blog', []),
+  ];
+  const heats: HeatDto[] = [{ agentId: 'd1', sub: null, heat: 'quiet', silentMs: 540_000 }];
+  if (scenario === 'overview-idle') for (const w of workspaces) w.agents = w.agents.filter((a) => !a.reviewOf).map((a) => ({ ...a, status: 'idle' }));
+  if (scenario === 'overview-many')
+    for (let i = 6; i <= 20; i++) workspaces.push(ws(`w${i}`, `project ${i} with a rather long name`, [at(`m${i}`, `A long agent name that has to be cut somewhere, number ${i}`, i % 3 ? 'running' : 'done', i)]));
+  return { selectedWorkspaceId: 'w1', heats, workspaces };
+}
+
+function mockTickets(): OpenTicket[] {
+  const now = Date.now();
+  const t = (id: number, title: string, min: number, over: Partial<OpenTicket>): OpenTicket => ({
+    workspaceId: 'w1', id, label: `T-${id}`, title, kind: 'task', parentId: null, state: 'in_progress', subStatus: null, progress: null, reviewVerdict: null, lastError: null,
+    waitsForOwner: false, nothingToDo: false, agentId: null, reviewerId: null, branch: null, baseBranch: 'master', diffStat: null, subtasks: 0, subtasksMerged: 0, sinceMs: now - min * 60_000, activeMs: null, ...over,
+  });
+  return [
+    t(90, 'Scheduled tickets', 48, { kind: 'epic', agentId: 'h1', branch: 'scheduled', subtasks: 5, subtasksMerged: 3 }),
+    t(98, 'Keep split sizes after a restart', 13, { agentId: 'h2', branch: 'split-sizes' }),
+    t(96, 'Show the branch in the pane footer', 2, { state: 'review', subStatus: 'reviewing', agentId: 'h3', reviewerId: 'h3r', branch: 'pane-branch' }),
+    t(95, 'Terminal keeps its history on resize', 21, { state: 'review', reviewVerdict: 'pass', waitsForOwner: true, agentId: 'h5', branch: 'resize-history', diffStat: [7, 214, 38] }),
+    t(97, 'Drag files into a chat', 3, { state: 'blocked', agentId: 'h6', branch: 'chat-drop' }),
+    t(94, 'Log why the tmux server stopped', 2, { state: 'done', agentId: 'gone', activeMs: 4_320_000 }),
+    t(93, 'Close finished subagent tabs', 31, { state: 'done', agentId: 'h4', activeMs: 1_500_000 }),
+  ];
+}
+
+function overviewQuestions(): OpenQuestion[] {
+  const ago = (min: number) => Date.now() - min * 60_000;
+  return [
+    { key: 'p1', agentId: 's3', askedMs: ago(8), workspaceId: 'w2', workspaceName: 'storefront', from: 'Fix login redirect', kind: 'permission', title: 'npx prisma migrate deploy', options: [{ id: 'y', label: 'Allow', kind: 'allow_once' }, { id: 'a', label: 'Always allow', kind: 'allow_always' }, { id: 'n', label: 'Deny', kind: 'reject_once' }] },
+    { key: 't97', agentId: 'h6', askedMs: ago(3), workspaceId: 'w1', workspaceName: 'hmux', from: 'T-97', kind: 'ticket', ticketId: 97, ticketTitle: 'Drag files into a chat', question: 'Copy the file into the worktree, or link to the original?', detail: null, file: null, approval: false, planChange: false },
+  ];
+}
+
 function crowdState(): StateDto {
   const subs = (n: number, heat: (i: number) => Heat) =>
     Array.from({ length: n }, (_, i): SubagentDto => {
@@ -389,6 +438,7 @@ function crowdState(): StateDto {
 
 function initialState(scenario: MockScenario): StateDto {
   if (scenario === 'crowd') return crowdState();
+  if (scenario.startsWith('overview')) return overviewState(scenario);
   if (scenario === 'terminals') return terminalsState();
   if (scenario === 'simulators') return simulatorsState();
   if (scenario === 'new') return { workspaces: [], selectedWorkspaceId: null };
@@ -2254,7 +2304,14 @@ function mockQuestions(): OpenQuestion[] {
 export class MockTransport implements Transport {
   readonly state$ = of<ConnState>('connected');
   readonly resync$ = NEVER;
-  private questions: OpenQuestion[] = mockQuestions();
+  private questions: OpenQuestion[];
+  private tickets: OpenTicket[];
+
+  constructor(scenario: string | null = null) {
+    const scene = scenario === 'overview' || scenario === 'overview-many';
+    this.questions = scene ? overviewQuestions() : scenario === 'overview-idle' ? [] : mockQuestions();
+    this.tickets = scene ? mockTickets() : [];
+  }
 
   async call<T>(method: string, args?: object): Promise<T> {
     if (method === 'answer_open_question') {
@@ -2269,6 +2326,8 @@ export class MockTransport implements Transport {
         { agentId: 'a13', action: 'Bash cargo test -p sync backoff' },
       ],
       terminal_text: MOCK_TERMINAL,
+      open_tickets: this.tickets,
+      mark_agents_viewed: null,
       open_questions: this.questions,
     };
     if (!(method in answers)) throw { code: 'not_found', message: `no such method: ${method}` };
