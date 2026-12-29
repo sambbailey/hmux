@@ -20,6 +20,7 @@ use super::engine::{lock, snapshot, TicketEngine};
 use super::git::{self, CatchUp, MergeError, WorktreeMerge};
 use super::machine::{Input, SUB_MERGING};
 use super::prompt;
+use super::stops::StopKind;
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;
@@ -44,12 +45,11 @@ pub(super) struct BranchFacts {
 const CATCH_UP_TRIES: u32 = 3;
 
 /// A top-level merge blocked by the base checkout's uncommitted changes
-/// retries this often, at most `DIRTY_TRIES` times (15 min), then fails.
+/// retries this often until it can merge or the owner acts.
 #[cfg(not(test))]
 const DIRTY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(test)]
 const DIRTY_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
-const DIRTY_TRIES: u32 = 30;
 
 /// Result of one catch-up attempt in `merge_run`.
 enum CatchUpStep {
@@ -146,9 +146,9 @@ impl TicketEngine {
         let mut caught_up = false;
         // This worker's identity: the Approve that started it (see the wait below).
         let my_approve = self.latest_approve(project, id)?;
-        // Passes so far (a pass after the first only re-checks changed code),
-        // catch-ups lost to a moving base, and waits on a dirty base checkout.
-        let (mut pass, mut catch_ups, mut dirty_waits) = (0u32, 0u32, 0u32);
+        // Passes so far (a pass after the first only re-checks changed code)
+        // and catch-ups lost to a moving base.
+        let (mut pass, mut catch_ups) = (0u32, 0u32);
         while catch_ups < CATCH_UP_TRIES {
             let attempt = pass;
             pass += 1;
@@ -219,9 +219,10 @@ impl TicketEngine {
             );
             // A dirty base checkout only blocks when its changes overlap the
             // merge (see `git::merge`). The owner usually commits or discards
-            // them soon, so a top-level merge waits and retries, and fails
-            // only when the checkout stays dirty.
-            let merge = if cfg.combine_local_edits {
+            // them soon, so a top-level merge waits and retries until then.
+            // Read live: a change reaches a merge already waiting.
+            let live = self.with_db(|db| config::load(db, project))?;
+            let merge = if live.combine_local_edits {
                 git::merge_combining
             } else {
                 git::merge
@@ -232,14 +233,23 @@ impl TicketEngine {
                     Input::MergeOk
                 }
                 Err(e @ (MergeError::Clash(..) | MergeError::Changed))
-                    if ticket.parent_id.is_none() && dirty_waits < DIRTY_TRIES =>
+                    if ticket.parent_id.is_none() =>
                 {
+                    // A save that raced the merge (`Changed`) is not worth an
+                    // alert: the next try settles it.
+                    let alert = matches!(e, MergeError::Clash(..))
+                        && !self.with_db(|db| {
+                            Ok::<_, anyhow::Error>(
+                                db.open_stops(project, id)?
+                                    .iter()
+                                    .any(|s| s.kind == StopKind::MergeWaiting),
+                            )
+                        })?;
                     let error = e.to_string();
-                    self.apply(project, id, Input::MergeWaiting { error })?;
+                    self.apply(project, id, Input::MergeWaiting { error, alert })?;
                     drop(_merging);
                     drop(repo_guard);
                     std::thread::sleep(DIRTY_WAIT);
-                    dirty_waits += 1;
                     // The owner may have acted meanwhile. A Send back or Reset
                     // leaves no MERGE_WAIT to resume; a newer Approve started
                     // its own worker, which owns the merge now. Either way this

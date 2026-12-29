@@ -1410,33 +1410,98 @@ fn approve_while_waiting_leaves_one_worker() {
     );
 }
 
+fn waiting_alerts(e: &Env) -> Vec<String> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::Alert { title, body, .. } if title.contains("waiting to merge") => Some(body),
+            _ => None,
+        })
+        .collect()
+}
+
+fn discard(e: &Env, file: &str) {
+    let ok = std::process::Command::new("git")
+        .args(["checkout", "--", file])
+        .current_dir(&e.repo_path)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+}
+
 #[test]
-fn dirty_checkout_gives_up_after_tries() {
-    let Some(e) = env(json!({})) else { return };
+fn a_clash_with_the_merger_off_waits_and_alerts_once() {
+    let Some(e) = env(json!({"merger_for": "off"})) else {
+        return;
+    };
     e.eng.create(P, nt("x", false)).unwrap();
     e.eng.idle();
     to_review(&e, 1, "a.txt", "ticket\n");
     std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
-    let before = base_sha(&e);
     e.eng.approve(P, 1).unwrap();
+    wait_for_merge_waiting(&e);
+    e.host.set_now(e.host.now_ms() + 15 * 60 * 1000);
+    // Far more retries than the old limit of 30 (one every 20 ms here).
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    let alerts = waiting_alerts(&e);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("a.txt"), "{alerts:?}");
+    discard(&e, "a.txt");
     e.eng.idle();
-    let d = e.eng.detail(P, 1).unwrap();
-    assert_eq!(d.ticket.state, TicketState::Review);
-    assert_eq!(d.ticket.sub_status, None);
-    let err = d
-        .events
-        .iter()
-        .find(|ev| ev.kind == "merge_error")
-        .expect("merge_error event");
-    let msg = err.payload.to_string();
-    assert!(
-        msg.contains("commit or stash your changes to a.txt"),
-        "{msg}"
-    );
-    assert_eq!(base_sha(&e), before);
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn another_ticket_merges_while_one_waits() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.create(P, nt("y", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "ticket\n");
+    to_review(&e, 2, "b.txt", "b\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    e.eng.approve(P, 1).unwrap();
+    wait_for_merge_waiting(&e);
+    e.eng.approve(P, 2).unwrap();
+    for _ in 0..2000 {
+        if state(&e, 2).state == TicketState::Done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    discard(&e, "a.txt");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn merger_settings_are_read_live() {
+    let Some(e) = env(json!({"combine_local_edits": false})) else {
+        return;
+    };
+    std::fs::write(e.repo_path.join("c.txt"), "one\n2\n3\n4\n5\nsix\n").unwrap();
+    run_git(&e.repo_path, &["add", "c.txt"]);
+    run_git(&e.repo_path, &["commit", "-q", "-m", "c"]);
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "c.txt", "ONE\n2\n3\n4\n5\nsix\n");
+    std::fs::write(e.repo_path.join("c.txt"), "one\n2\n3\n4\n5\nSIX\n").unwrap();
+    e.eng.approve(P, 1).unwrap();
+    wait_for_merge_waiting(&e);
+    // Turned on after the run started: the waiting merge combines.
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &json!({"combine_local_edits": true})))
+        .unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
     assert_eq!(
-        std::fs::read_to_string(e.repo_path.join("a.txt")).unwrap(),
-        "dirty\n"
+        std::fs::read_to_string(e.repo_path.join("c.txt")).unwrap(),
+        "ONE\n2\n3\n4\n5\nSIX\n"
     );
 }
 
@@ -4363,7 +4428,16 @@ fn a_waiting_merge_is_one_stop() {
     force(&e, 1, TicketState::Review, Some("merging"));
     for _ in 0..3 {
         let error = "main checkout has edits".to_string();
-        e.eng.input(P, 1, Input::MergeWaiting { error }).unwrap();
+        e.eng
+            .input(
+                P,
+                1,
+                Input::MergeWaiting {
+                    error,
+                    alert: false,
+                },
+            )
+            .unwrap();
         e.eng.input(P, 1, Input::MergeResume).unwrap();
     }
     let s = stop_of(&e, 1);
@@ -4406,7 +4480,16 @@ fn a_stop_closed_by_a_merge_is_ended_by_hmux() {
     };
     force(&e, 1, TicketState::Review, Some("merging"));
     let error = "edits".to_string();
-    e.eng.input(P, 1, Input::MergeWaiting { error }).unwrap();
+    e.eng
+        .input(
+            P,
+            1,
+            Input::MergeWaiting {
+                error,
+                alert: false,
+            },
+        )
+        .unwrap();
     e.eng.input(P, 1, Input::MergeResume).unwrap();
     e.eng.input(P, 1, Input::MergeOk).unwrap();
     let s = stop_of(&e, 1);

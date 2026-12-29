@@ -40,6 +40,9 @@ pub const DEFAULT_PLAN_PROMPT: &str = include_str!("prompts/plan_chat.md");
 /// the superpowers executing-plans skill).
 pub const EXECUTE_PLAN_PROMPT: &str = include_str!("prompts/execute_plan.md");
 
+/// The merger agent's instructions.
+pub const DEFAULT_MERGER: &str = include_str!("prompts/merger.md");
+
 /// Opens the plan section of a planned ticket's reviewer prompt.
 pub const REVIEW_PLAN_PROMPT: &str = include_str!("prompts/review_plan.md");
 

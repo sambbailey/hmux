@@ -20,6 +20,8 @@ interface Field {
   options?: SelectOption[];
   /** A Claude model select (read when shown: the list loads at runtime); `named` leaves out Default. */
   models?: 'any' | 'named';
+  /** A select of numbers, saved as one. */
+  numeric?: boolean;
   /** Greyed out while this boolean key is on. */
   disabledBy?: string;
 }
@@ -107,6 +109,21 @@ const GROUPS: Group[] = [
     ],
   },
   {
+    title: 'Merger',
+    fields: [
+      { key: 'combine_local_edits', label: 'Combine with your edits', note: 'Merge around uncommitted edits in the same file when they don’t overlap; yours stay uncommitted. Off: the merge waits.', kind: 'bool' },
+      { key: 'merger_for', label: 'Merger agent', note: 'A Claude that settles what can’t be combined. Off: the merge waits for you.', kind: 'select', options: opt([['all', 'All conflicts'], ['committed', 'Committed changes only'], ['off', 'Off']]) },
+      { key: 'merger_model', label: 'Merger: model', note: 'Not set uses the Advisor’s escalation model.', kind: 'select', models: 'any' },
+      { key: 'merger_effort', label: 'Merger: effort', kind: 'select', options: EFFORT_OPTIONS },
+      { key: 'merger_decides_up_to', label: 'Merger decides up to', note: 'Results rated higher wait for you.', kind: 'select', numeric: true, options: opt([['', 'Same as agents'], ...Array.from({ length: 9 }, (_, i): [string, string] => [`${i + 1}`, `${i + 1}`])]) },
+      { key: 'merger_show_first', label: 'Show me before changing my files', kind: 'bool' },
+      { key: 'merger_quiet_mins', label: 'Merger: quiet time', note: 'Minutes the files must be left alone before it starts.', kind: 'int' },
+      { key: 'merger_max_attempts', label: 'Merger: attempts', note: '1 to 5.', kind: 'int' },
+      { key: 'merger_undo_days', label: 'Keep undo for', note: 'Days, 1 to 30.', kind: 'int' },
+      { key: 'merger_prompt', label: 'Merger prompt', kind: 'textarea' },
+    ],
+  },
+  {
     title: 'Checks',
     fields: [
       { key: 'check_command', label: 'Check command', note: 'Runs in the ticket’s worktree. Empty skips checks.', kind: 'text' },
@@ -125,7 +142,7 @@ const GROUPS: Group[] = [
       { key: 'merge_style', label: 'Merge style', kind: 'select', options: opt([['no_ff', 'Merge commit'], ['squash', 'Squash'], ['ff_only', 'Fast-forward only']]) },
       { key: 'merge_message_template', label: 'Merge message', kind: 'text' },
       { key: 'rerun_checks_before_merge', label: 'Re-run checks before merge', kind: 'select', options: opt([['always', 'Always'], ['when_base_moved', 'When base moved'], ['never', 'Never']]) },
-      { key: 'auto_rebase_on_behind', label: 'Rebase when behind base', kind: 'bool' },
+      { key: 'auto_rebase_on_behind', label: 'Rebase when behind base', note: 'No effect while the merger handles committed work.', kind: 'bool' },
       { key: 'delete_branch_on_merge', label: 'Delete branch on merge', kind: 'bool' },
       { key: 'archive_tab_on_done', label: 'Archive the tab when done', kind: 'bool' },
     ],
@@ -203,7 +220,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                   @case ('select') {
                     <hmx-select [ariaLabel]="f.label" [options]="optionsFor(f)" [value]="selectValue(f.key)"
                       [disabled]="!!f.disabledBy && c[f.disabledBy] === true"
-                      (changed)="commit(f.key, $event === '' ? null : $event)" />
+                      (changed)="pick(f.key, $event)" />
                   }
                   @case ('int') {
                     <input class="num" type="number" min="0" step="1" [attr.aria-label]="f.label"
@@ -387,7 +404,11 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
 
   protected selectValue(key: string): string {
     const v = this.cfg()?.[key];
-    return typeof v === 'string' ? v : '';
+    return typeof v === 'string' || typeof v === 'number' ? String(v) : '';
+  }
+
+  protected pick(key: string, value: string): void {
+    void this.commit(key, value === '' ? null : this.fields.get(key)?.numeric ? Number(value) : value);
   }
 
   protected draftOf(key: string): string {

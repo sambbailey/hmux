@@ -310,9 +310,8 @@ fn failed_auto_merge_alerts_once_and_shows_why_the_next_run_waits() {
     tick_at(&e, utc(27, 16));
     to_review(&e, 1, "b.txt", "b\n");
     assert_eq!(state(&e, 1).sub_status.as_deref(), Some("reviewing"));
-    // Uncommitted work in the base checkout overlaps the ticket's: the merge
-    // waits for it, then gives up.
-    std::fs::write(e.repo_path.join("b.txt"), "the owner's\n").unwrap();
+    // A lock left in the base checkout: the merge fails there.
+    std::fs::write(e.repo_path.join(".git/index.lock"), "").unwrap();
     let pass = Input::ReviewPass {
         summary: "good".into(),
     };

@@ -117,6 +117,8 @@ pub enum Input {
     /// The base checkout's uncommitted changes block the merge; it retries.
     MergeWaiting {
         error: String,
+        /// Tell the owner: set on the first wait of a stop only.
+        alert: bool,
     },
     /// The wait is over and the merge runs again.
     MergeResume,
@@ -229,6 +231,10 @@ pub enum Effect {
     },
     StopAgent,
     Notify(TicketState),
+    /// Alert the owner that a merge is waiting on the checkout, and why.
+    NotifyMergeWaiting {
+        error: String,
+    },
     /// Take the Done ticket off the board.
     ArchiveTicket,
     FlagBehindBaseOthers,
@@ -848,10 +854,15 @@ fn apply(
             s.run_delta.ended = Some("merged".into());
             Ok("merged")
         }
-        Input::MergeWaiting { error } => {
+        Input::MergeWaiting { error, alert } => {
             if in_review && t.parent_id.is_none() && t.sub_status.as_deref() == Some(SUB_MERGING) {
                 s.sub_status = Some(SUB_MERGE_WAIT.into());
                 s.event("merge_waiting", json!({"error": error}));
+                if *alert {
+                    s.effects.push(Effect::NotifyMergeWaiting {
+                        error: error.clone(),
+                    });
+                }
             }
             Ok("")
         }
@@ -1889,12 +1900,16 @@ mod tests {
             &cfg(),
             Input::MergeWaiting {
                 error: "dirty".into(),
+                alert: true,
             },
         )
         .unwrap();
         assert_eq!(s.to, TicketState::Review);
         assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGE_WAIT));
         assert!(s.events.iter().any(|e| e.0 == "merge_waiting"));
+        assert!(s.effects.contains(&Effect::NotifyMergeWaiting {
+            error: "dirty".into()
+        }));
         // A sub-task's merge never waits.
         let mut child = t.clone();
         child.parent_id = Some(9);
@@ -1904,6 +1919,7 @@ mod tests {
             &cfg(),
             Input::MergeWaiting {
                 error: "dirty".into(),
+                alert: true,
             },
         )
         .unwrap();

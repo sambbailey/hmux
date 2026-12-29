@@ -110,6 +110,17 @@ pub trait TicketHost: Send + Sync {
     fn fresh_base(&self, _project: &str) {}
     /// Alert the owner that `ticket` reached `state`; `agent_id` is its tab.
     fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState);
+    /// Alert the owner that `ticket`'s merge is waiting; `why` names the files.
+    fn notify_waiting(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, why: &str) {
+        if let Some(agent_id) = agent_id {
+            let title = format!("{} is waiting to merge", ticket.label());
+            let tref = TicketRef {
+                workspace_id: project.to_string(),
+                ticket_id: ticket.id,
+            };
+            self.alert(agent_id, title, why.to_string(), "needs-you", Some(tref));
+        }
+    }
     /// Alert the owner about `agent_id`'s tab: a banner or a toast as
     /// Settings and the view allow, always recorded in the notification
     /// center. `ticket` makes a click open that ticket instead of the tab.

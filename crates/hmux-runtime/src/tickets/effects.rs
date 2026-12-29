@@ -141,6 +141,11 @@ impl TicketEngine {
                         self.remove_worktree(project, r, delete_branch);
                     }
                 }
+                Effect::NotifyMergeWaiting { .. } if self.host().quiet() => {}
+                Effect::NotifyMergeWaiting { error } => {
+                    let agent = run.map(|r| r.agent_id.as_str());
+                    self.host().notify_waiting(project, ticket, agent, &error)
+                }
                 // The stop of everything moved it: the owner did that.
                 Effect::Notify(_) if self.host().quiet() => {}
                 Effect::Notify(state) => {

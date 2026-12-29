@@ -69,6 +69,15 @@ pub enum EpicQuestionsTo {
     Owner,
 }
 
+/// Which clashes between a merge and the checkout go to the merger agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergerFor {
+    All,
+    Committed,
+    Off,
+}
+
 /// Default model a ticket agent works on in advisor mode.
 pub const DEFAULT_ADVISOR_BASE_MODEL: &str = "claude-sonnet-5-5";
 /// Default model escalated to in advisor mode.
@@ -123,6 +132,23 @@ pub struct BoardConfig {
     /// Uncommitted edits in the checkout to a file the merge changes are
     /// combined with it; off, the merge waits for them.
     pub combine_local_edits: bool,
+    /// The merger agent settles clashes hmux can't combine. Every `merger_`
+    /// key is read live, not from the run's snapshot.
+    pub merger_for: MergerFor,
+    /// `None` = `advisor_model`.
+    pub merger_model: Option<String>,
+    /// `None` = the model's default effort.
+    pub merger_effort: Option<String>,
+    /// `None` = `agents_decide_up_to`.
+    pub merger_decides_up_to: Option<u32>,
+    /// Wait for the owner to apply the merger's result.
+    pub merger_show_first: bool,
+    /// Minutes the clashing files must be left alone before the merger starts.
+    pub merger_quiet_mins: u32,
+    pub merger_max_attempts: u32,
+    /// Days a merger's local changes stay undoable.
+    pub merger_undo_days: u32,
+    pub merger_prompt: String,
     /// Seconds a base-moved rebase message may wait for the agent to go idle
     /// before it is steered into the running turn.
     pub rebase_steer_after_secs: u64,
@@ -208,6 +234,15 @@ impl Default for BoardConfig {
             rerun_checks_before_merge: RerunChecks::WhenBaseMoved,
             auto_rebase_on_behind: true,
             combine_local_edits: true,
+            merger_for: MergerFor::All,
+            merger_model: None,
+            merger_effort: None,
+            merger_decides_up_to: None,
+            merger_show_first: false,
+            merger_quiet_mins: 2,
+            merger_max_attempts: 2,
+            merger_undo_days: 7,
+            merger_prompt: prompt::DEFAULT_MERGER.to_string(),
             rebase_steer_after_secs: 300,
             delete_branch_on_merge: true,
             archive_tab_on_done: true,
@@ -351,6 +386,16 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
     }
     if c.reviewer_max_concurrent < 1 {
         bad("reviewer_max_concurrent", "must be at least 1");
+    }
+    for (k, v, lo, hi) in [
+        ("merger_decides_up_to", c.merger_decides_up_to, 1, 9),
+        ("merger_quiet_mins", Some(c.merger_quiet_mins), 0, 60),
+        ("merger_max_attempts", Some(c.merger_max_attempts), 1, 5),
+        ("merger_undo_days", Some(c.merger_undo_days), 1, 30),
+    ] {
+        if v.is_some_and(|v| v < lo || v > hi) {
+            bad(k, &format!("must be {lo} to {hi}"));
+        }
     }
     for (k, m) in [
         ("advisor_model", &c.advisor_model),
@@ -510,6 +555,46 @@ mod tests {
         let own = format!("{old}mine");
         let c = effective(Some(&json!({ "epic_prompt": own })), None).unwrap();
         assert_eq!(c.epic_prompt, own);
+    }
+
+    #[test]
+    fn merger_settings_validate() {
+        let ok = |k: &str, v: Value| {
+            let c = effective(Some(&json!({ k: v })), None).unwrap();
+            validate(&c).map_err(|e| e.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
+        };
+        for (key, lo, hi) in [
+            ("merger_decides_up_to", 1u32, 9u32),
+            ("merger_quiet_mins", 0, 60),
+            ("merger_max_attempts", 1, 5),
+            ("merger_undo_days", 1, 30),
+        ] {
+            assert_eq!(ok(key, json!(lo)), Ok(()), "{key}");
+            assert_eq!(ok(key, json!(hi)), Ok(()), "{key}");
+            assert_eq!(ok(key, json!(hi + 1)), Err(vec![key.to_string()]));
+            if lo > 0 {
+                assert_eq!(ok(key, json!(lo - 1)), Err(vec![key.to_string()]));
+            }
+        }
+        for v in ["all", "committed", "off"] {
+            assert_eq!(ok("merger_for", json!(v)), Ok(()), "{v}");
+        }
+        assert!(effective(Some(&json!({"merger_for": "some"})), None).is_err());
+    }
+
+    #[test]
+    fn an_old_saved_config_loads_with_the_defaults() {
+        let c = effective(Some(&json!({"max_concurrent": 3})), None).unwrap();
+        assert!(c.combine_local_edits);
+        assert_eq!(c.merger_for, MergerFor::All);
+        assert_eq!(c.merger_model, None);
+        assert_eq!(c.merger_effort, None);
+        assert_eq!(c.merger_decides_up_to, None);
+        assert!(!c.merger_show_first);
+        assert_eq!(c.merger_quiet_mins, 2);
+        assert_eq!(c.merger_max_attempts, 2);
+        assert_eq!(c.merger_undo_days, 7);
+        assert_eq!(c.merger_prompt, prompt::DEFAULT_MERGER);
     }
 
     #[test]
