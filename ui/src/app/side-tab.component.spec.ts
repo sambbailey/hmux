@@ -25,6 +25,16 @@ describe('SideTabComponent', () => {
     }
   });
 
+  it('a ticket agent’s number stands apart from its title, also once it is renamed', () => {
+    const parts = (name: string) => {
+      const { el } = render({ name, agent: agent({ name, ticketOf: 'T-4.1' }) });
+      return [el.querySelector('.tid')?.textContent, el.querySelector('.name')!.textContent];
+    };
+    expect(parts('T-4.1 Fix it')).toEqual(['T-4.1', 'Fix it']);
+    expect(parts('Mine')).toEqual(['T-4.1', 'Mine']);
+    expect(render({ name: 'T-4 talk', agent: agent() }).el.querySelector('.tid')).toBeNull();
+  });
+
   it('a teammate wears its character, a reviewer a dot; neither has subagents of its own', () => {
     // An older remote sends no `teammate`: under a lead and not a review, it is one.
     const mate = render({ agent: agent({ name: 'api', status: 'needs_you' }), under: true }, { burners }).el;

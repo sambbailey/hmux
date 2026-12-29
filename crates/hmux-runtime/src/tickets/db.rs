@@ -1082,6 +1082,21 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Every tab that ever ran a ticket, with the label of its latest one.
+    pub fn ticket_tabs(&self) -> Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT r.agent_id, t.id, t.parent_id, t.sub_no FROM ticket_runs r \
+             JOIN tickets t ON t.project_id = r.project_id AND t.id = r.ticket_id \
+             WHERE r.id IN (SELECT MAX(id) FROM ticket_runs GROUP BY agent_id) ORDER BY r.id",
+        )?;
+        let rows = st.query_map([], |r| {
+            let (id, parent, no): (u32, Option<u32>, Option<u32>) =
+                (r.get(1)?, r.get(2)?, r.get(3)?);
+            Ok((r.get(0)?, super::label_of(id, parent, no)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Whether `agent_id` ever ran a ticket, ended or not.
     pub fn any_run_by_agent(&self, agent_id: &str) -> Result<bool> {
         Ok(self
@@ -1876,6 +1891,28 @@ mod tests {
             conflict_attempts: 0,
             submitted_sha: None,
         }
+    }
+
+    #[test]
+    fn ticket_tabs_name_the_latest_ticket_of_each_tab() {
+        let mut db = Db::open_in_memory().unwrap();
+        for t in ["one", "two", "three"] {
+            db.create_ticket("A", nt(t), 1).unwrap();
+        }
+        assert!(db.ticket_tabs().unwrap().is_empty());
+        db.insert_run(&run_for("A", 1, "ag")).unwrap();
+        db.insert_run(&run_for("A", 2, "other")).unwrap();
+        db.insert_run(&run_for("A", 3, "ag")).unwrap();
+        db.conn
+            .execute(
+                "UPDATE tickets SET parent_id = 1, sub_no = 4 WHERE id = 2",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            db.ticket_tabs().unwrap(),
+            [("other", "T-1.4"), ("ag", "T-3")].map(|(a, l)| (a.to_string(), l.to_string()))
+        );
     }
 
     #[test]

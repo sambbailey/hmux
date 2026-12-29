@@ -600,7 +600,10 @@ impl TicketEngine {
         // prompt, and `session/new` offers the `tickets` MCP feature only to an agent
         // that has an active run. So the run is inserted below, before that prompt.
         let name = format!("{} {}", ticket.label(), ticket.title);
-        let agent_id = match self.host().create_ticket_tab(project, &name, &cwd, &cfg) {
+        let made = self
+            .host()
+            .create_ticket_tab(project, &name, &ticket.label(), &cwd, &cfg);
+        let agent_id = match made {
             Ok(a) => a,
             Err(e) => {
                 worktree::remove(&repo, &wt);

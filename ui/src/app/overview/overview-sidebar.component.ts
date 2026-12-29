@@ -70,6 +70,7 @@ import { clusters, draggable, hold, NeedCard, numbered, search, Shown, ShownGrou
                   />
                 </ng-template>
                 @for (c of clusters(g.rows); track c.key) {
+                  @if (c.line) { <span class="sect" aria-hidden="true"></span> }
                   @if (c.size > 1) {
                     <div class="cluster" role="group" [attr.aria-label]="'Split group of ' + c.size" [title]="'Split: ' + c.size + ' tabs side by side'">
                       @for (r of c.rows; track r.key) { <ng-container *ngTemplateOutlet="rowTpl; context: { $implicit: r }" /> }
@@ -137,6 +138,7 @@ import { clusters, draggable, hold, NeedCard, numbered, search, Shown, ShownGrou
     /* Icon and name stand under the workspace's. */
     .rows { --tab-in: 16px; --tab-gap: 10px; padding: 2px 0 6px; display: flex; flex-direction: column; gap: 2px; }
     .rows .cluster { --tab-in: 0px; margin-left: 16px; }
+    .sect { flex: none; height: 1px; margin: 5px 10px 5px 28px; background: var(--divider); }
     .ib:hover { background: var(--button-hover); color: var(--text); }
     .foot { flex: none; display: flex; justify-content: flex-end; padding: 0 10px 12px; }
     .ib { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }

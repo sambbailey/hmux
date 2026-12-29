@@ -2,7 +2,7 @@ import { reviewsOf, subsOf, topLevel } from '../acp-subagents';
 import { AgentDto, isSim, SimTabDto, WorkspaceDto } from '../api.service';
 import { isRunning } from '../rail';
 import { limitWaitMs, tabStatusLabel } from '../status';
-import { isTerminalItem, stripItems } from '../strip';
+import { Section, sectionOf, stripItems } from '../strip';
 import { LOCAL } from '../transport-routing';
 import { formatWhen } from '../usage';
 import { NEW_TICKET } from '../board/ticket-tabs.service';
@@ -30,6 +30,7 @@ export interface WorkRow {
   under: string | null;
   /** The split group it is in. */
   split: string | null;
+  section: Section;
 }
 
 /** Something that waits for the owner. */
@@ -130,9 +131,9 @@ function buildGroup(ws: WorkspaceDto, tickets: TicketAt[], asked: Asked[], ctx: 
   return { needs, group: { ws, rows, counts: { quiet: n('quiet'), working: n('working'), done: n('done') } } };
 }
 
-/** Exactly the workspace's tabs, in their order there: agents, each with its team, then ticket tabs, then terminals and simulators. */
+/** Exactly the workspace's tabs, in their order there: chats, ticket agents, each with its team, then ticket tabs, then terminals and simulators. */
 function rowsOf(ws: WorkspaceDto, ticketOf: (a: AgentDto) => TicketAt | null, tickets: TicketAt[], ctx: SidebarContext): WorkRow[] {
-  const blank = { ws, agent: null, sim: null, ticketTab: null, ticket: null, state: 'idle' as const, time: '', under: null, split: null };
+  const blank = { ws, agent: null, sim: null, ticketTab: null, ticket: null, state: 'idle' as const, time: '', under: null, split: null, section: 'chats' as Section };
   const agentRow = (agent: AgentDto, under: string | null = null): WorkRow => {
     const quiet = ctx.quiet(agent);
     const limit = limitWaitMs(agent);
@@ -143,19 +144,19 @@ function rowsOf(ws: WorkspaceDto, ticketOf: (a: AgentDto) => TicketAt | null, ti
     };
   };
   const items = stripItems([...topLevel(ws.agents), ...ctx.sims(ws)], ws.groups ?? []);
-  const rows = (terminals: boolean) =>
-    items.filter((i) => isTerminalItem(i) === terminals).flatMap((i) => i.members.flatMap(({ a }): WorkRow[] => {
+  const rows = (section: Section) =>
+    items.filter((i) => sectionOf(i) === section).flatMap((i) => i.members.flatMap(({ a }): WorkRow[] => {
       const rows = isSim(a)
         ? [{ ...blank, key: `s:${a.id}`, sim: a, title: a.name }]
         : [agentRow(a), ...[...subsOf(ws.agents, a.id).filter((s) => ctx.tabOpen(s)), ...reviewsOf(ws.agents, a.id)].map((s) => agentRow(s, a.id))];
-      return i.grouped ? rows.map((r) => ({ ...r, split: i.key })) : rows;
+      return rows.map((r) => ({ ...r, section, split: i.grouped ? i.key : null }));
     }));
   const open = ctx.ticketTabs(ws).map(({ id, name }): WorkRow => {
     const ticket = tickets.find((x) => x.t.id === id) ?? null;
     const title = name ?? ticket?.t.title;
-    return { ...blank, key: `t:${id}`, ticketTab: id, ticket, title: id === NEW_TICKET ? 'New ticket' : title ? `T-${id} ${title}` : `T-${id}` };
+    return { ...blank, key: `t:${id}`, section: 'tickets', ticketTab: id, ticket, title: id === NEW_TICKET ? 'New ticket' : title ? `T-${id} ${title}` : `T-${id}` };
   });
-  return [...rows(false), ...open, ...rows(true)];
+  return [...rows('chats'), ...rows('tickets'), ...open, ...rows('terminals')];
 }
 
 /** Rows drawn together: a split's in one box, any other by itself. */
@@ -164,6 +165,8 @@ export interface Cluster {
   /** How many tabs the split has here; 0 for a row by itself. */
   size: number;
   rows: WorkRow[];
+  /** A line above it: the tickets start here, after the chats. */
+  line: boolean;
 }
 
 export function clusters(rows: WorkRow[]): Cluster[] {
@@ -171,7 +174,7 @@ export function clusters(rows: WorkRow[]): Cluster[] {
   for (const r of rows) {
     const last = out.at(-1);
     if (r.split && last?.key === r.split) last.rows.push(r);
-    else out.push({ key: r.split ?? r.key, size: 0, rows: [r] });
+    else out.push({ key: r.split ?? r.key, size: 0, rows: [r], line: r.section === 'tickets' && last?.rows[0].section === 'chats' });
   }
   for (const c of out) if (c.rows[0].split) c.size = numbered(c.rows).length;
   return out;

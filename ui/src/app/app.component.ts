@@ -106,7 +106,7 @@ import { OverviewComponent, type OverviewHost } from './overview/overview.compon
 import type { WorkRow } from './overview/sidebar-model';
 import { paletteEntries, type PaletteActions, ticketRows } from './palette-entries';
 import { AddCommandComponent } from './add-command.component';
-import { cellOf, dropRect, groupsAfterDrop, isTerminalItem, splitOf, stripItems, type StripItem } from './strip';
+import { cellOf, dropRect, groupsAfterDrop, sectionOf, splitOf, stripItems, type Section, type StripItem } from './strip';
 
 /** Match the backend limits (hmux-core `MAX_AGENT_NAME`, `MAX_WORKSPACE_NAME`). */
 const MAX_WS_NAME = 40;
@@ -1111,12 +1111,12 @@ export class AppComponent implements OnInit, OnDestroy {
     this.addingCommand.set(false);
   }
 
-  /** Tabs as drawn, agent ids and ticket numbers: what ⌘N counts. Terminals follow the tickets. */
+  /** Tabs as drawn, agent ids and ticket numbers: what ⌘N counts. Open ticket pages follow the ticket agents. */
   private readonly drawnTabs = computed<(string | number)[]>(() => {
     const agents = this.workspace()?.agents ?? [];
     const ids = (items: StripItem[]) => items.flatMap((it) => it.members.map((m) => m.a.id));
     const groups = this.sideGroups(agents);
-    return [...ids(groups.agents), ...this.ticketTabIds(), ...ids(groups.terminals)];
+    return [...ids(groups.chats), ...ids(groups.tickets), ...this.ticketTabIds(), ...ids(groups.terminals)];
   });
 
   /** Tab tooltip: name, status, its ⌘N shortcut (first nine only) and the agent that opened it. */
@@ -2160,16 +2160,17 @@ export class AppComponent implements OnInit, OnDestroy {
   /**
    * Strip order: a group's members sit together (in layout order) where its
    * first member is; solo tabs stay put. A group with under two live top-level
-   * members shows as plain tabs. Terminals come after agents.
+   * members shows as plain tabs. Chats, then ticket agents, then terminals.
    */
   protected stripItems(agents: AgentDto[]): StripItem[] {
     return stripItems([...this.top(agents), ...this.simTabs()], this.workspace()?.groups ?? []);
   }
 
-  /** The sidebar's two groups, in `stripItems` order. */
-  protected sideGroups(agents: AgentDto[]): { agents: StripItem[]; terminals: StripItem[] } {
+  /** The sidebar's groups, in `stripItems` order. */
+  protected sideGroups(agents: AgentDto[]): Record<Section, StripItem[]> {
     const items = this.stripItems(agents);
-    return { agents: items.filter((i) => !isTerminalItem(i)), terminals: items.filter(isTerminalItem) };
+    const of = (s: Section) => items.filter((i) => sectionOf(i) === s);
+    return { chats: of('chats'), tickets: of('tickets'), terminals: of('terminals') };
   }
 
   /** Top-level tabs in the order the strip shows them (group members together). */
@@ -2901,7 +2902,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Only tabs are candidates: landing on a planner, subagent or reviewer
     // would show a chat with no tab in the strip.
     const tops: TabDto[] = [...topLevel(ws.agents), ...this.sims.tabs(ws)];
-    // The sidebar shows terminals after agents: the next tab is the next one on screen.
+    // The sidebar shows its tabs by group: the next tab is the next one on screen.
     const tabs = stripItems(tops, ws.groups ?? []).flatMap((it) => it.members.map((m) => m.a));
     const i = tabs.findIndex((a) => a.id === agentId);
     const gone = ws.agents.find((a) => a.id === agentId);

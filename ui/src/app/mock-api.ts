@@ -394,12 +394,13 @@ const MOCK_SIMS = (): SimDeviceDto[] => {
 function overviewState(scenario: MockScenario): StateDto {
   const now = Date.now();
   const at = (id: string, name: string, status: AgentDto['status'], min: number, over: Partial<AgentDto> = {}): AgentDto => ({ id, name, status, kind: 'acp', statusChangedMs: now - min * 60_000, ...over });
+  const on = (id: string, ticket: number, title: string, status: AgentDto['status'], min: number) => at(id, `T-${ticket} ${title}`, status, min, { ticketOf: `T-${ticket}` });
   const ws = (id: string, name: string, agents: AgentDto[]): WorkspaceDto => ({ id, name, path: `/Users/you/Development/${name}`, agents, lastAgentId: agents[0]?.id ?? null, groups: [], isRepo: true });
   const workspaces = [
     { ...MOCK_HOME(), agents: [] },
     ws('w1', 'hmux', [
-      at('h1', 'T-90', 'running', 48), at('h2', 'T-98', 'running', 13), at('h3', 'T-96', 'running', 2), at('h3r', 'Review T-96', 'running', 2, { reviewOf: 'h3' }),
-      at('h4', 'T-93', 'done', 31), at('h5', 'T-95', 'idle', 21), at('h6', 'T-97', 'needs_you', 3), at('h7', 'notes', 'idle', 90), at('h8', 'zsh', 'idle', 200, { kind: 'shell' }),
+      on('h1', 90, 'Scheduled tickets', 'running', 48), on('h2', 98, 'Keep split sizes after a restart', 'running', 13), on('h3', 96, 'Show the branch in the pane footer', 'running', 2), at('h3r', 'T-96 review', 'running', 2, { reviewOf: 'h3' }),
+      on('h4', 93, 'Close finished subagent tabs', 'done', 31), on('h5', 95, 'Terminal keeps its history on resize', 'idle', 21), on('h6', 97, 'Drag files into a chat', 'needs_you', 3), at('h7', 'notes', 'idle', 90), at('h8', 'zsh', 'idle', 200, { kind: 'shell' }),
     ]),
     ws('w2', 'storefront', [at('s1', 'Checkout copy', 'running', 5), at('s2', 'Price import', 'running', 1, { acpAgent: 'codex' }), at('s3', 'Fix login redirect', 'needs_you', 8), at('s4', 'Empty states', 'done', 6)]),
     ws('w3', 'docs-site', [at('d1', 'Search index', 'running', 25, { acpAgent: 'codex' }), at('d2', 'Broken links', 'done', 48, { acpAgent: 'codex' })]),

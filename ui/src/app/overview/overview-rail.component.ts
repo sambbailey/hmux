@@ -50,6 +50,7 @@ import { clusters, draggable, Group, hold, NeedCard, Shown, SidebarModel, WorkRo
                 }
               </ng-template>
               @for (c of clusters(g.rows); track c.key) {
+                @if (c.line) { <span class="line" aria-hidden="true"></span> }
                 @if (c.size > 1) {
                   <div class="cluster" role="group" [attr.aria-label]="'Split group of ' + c.size">
                     @for (r of c.rows; track r.key) { <ng-container *ngTemplateOutlet="rowTpl; context: { $implicit: r }" /> }
@@ -73,6 +74,7 @@ import { clusters, draggable, Group, hold, NeedCard, Shown, SidebarModel, WorkRo
     .list { flex: 1 1 0; min-height: 0; width: 100%; box-sizing: border-box; padding: 10px 0 4px; overflow: hidden auto; scrollbar-width: none; display: flex; flex-direction: column; align-items: center; gap: 4px; }
     .list::-webkit-scrollbar { display: none; }
     .line { flex: none; width: 24px; height: 1px; margin: 6px 0; background: var(--divider); }
+    .tabs .line { align-self: center; margin: 4px 0; }
     .ws { flex: none; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 0 2px; border-radius: 10px; }
     .tabs { width: 36px; display: flex; flex-direction: column; gap: 2px; }
     /* On the tray's own shade, as in a split group. */

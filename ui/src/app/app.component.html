@@ -583,15 +583,28 @@
           </ng-template>
           @let groups = sideGroups(w.agents);
           @if (!sideRail()) {
-            <div class="side-head"><span>Agents</span><hmx-new-agent-menu floating [agents]="offered()" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" /></div>
+            <div class="side-head"><span>Chats</span><hmx-new-agent-menu floating [agents]="offered()" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" /></div>
           }
-          <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.agents }" />
-          <ng-container *ngTemplateOutlet="ticketTabsTpl" />
+          <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.chats }" />
           @if (sideRail()) {
             <hmx-new-agent-menu floating [agents]="offered()" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" />
           }
+          @if (groups.tickets.length || ticketTabRows().length) {
+            <div class="side-more side-tickets" role="group" aria-label="Tickets">
+              <span class="side-line" aria-hidden="true"></span>
+              @if (!sideRail()) {
+                <div class="side-head"><span>Tickets</span>@if (boardAvailable()) {
+                <button type="button" class="new-term" title="New ticket" aria-label="New ticket" (click)="newTicket()">
+                  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
+                </button>
+                }</div>
+              }
+              <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.tickets }" />
+              <ng-container *ngTemplateOutlet="ticketTabsTpl" />
+            </div>
+          }
           @if (groups.terminals.length) {
-            <div class="side-terms" role="group" aria-label="Terminals">
+            <div class="side-more side-terms" role="group" aria-label="Terminals">
               <ng-template #newTermTpl>
                 <button type="button" class="new-term" title="New terminal (⇧⌘T)" aria-label="New terminal" (click)="newAgent('shell')">
                   <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>

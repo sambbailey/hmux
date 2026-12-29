@@ -182,6 +182,7 @@ impl TicketHost for FakeHost {
         &self,
         _project: &str,
         name: &str,
+        _label: &str,
         cwd: &Path,
         _cfg: &BoardConfig,
     ) -> anyhow::Result<String> {

@@ -56,6 +56,9 @@ pub struct AgentDto {
     /// The ticket agent's tab this ticket reviewer is attached to (display only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_of: Option<String>,
+    /// The ticket this tab was made to work on (`T-12`, `T-12.1`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket_of: Option<String>,
     /// The ticket this tab is the planning chat of (`T-12`); the strip leaves it out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_of: Option<String>,
@@ -158,6 +161,7 @@ impl From<&Agent> for AgentDto {
             subagents: Vec::new(),
             parent_id: a.acp.as_ref().and_then(|i| i.parent_id.clone()),
             review_of: a.acp.as_ref().and_then(|i| i.review_of.clone()),
+            ticket_of: a.acp.as_ref().and_then(|i| i.ticket_of.clone()),
             plan_of: a.acp.as_ref().and_then(|i| i.plan_of.clone()),
             run_on: a.acp.as_ref().and_then(|i| i.run_on.clone()),
             acp_agent: a.acp.as_ref().map(|i| i.agent.clone()),

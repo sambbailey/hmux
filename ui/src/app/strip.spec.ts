@@ -1,5 +1,5 @@
 import { AgentDto, GroupDto, LayoutNode, SimTabDto } from './api.service';
-import { dropRect, groupsAfterDrop, isTerminalItem, stripItems } from './strip';
+import { dropRect, groupsAfterDrop, isTerminalItem, sectionOf, stripItems } from './strip';
 
 const agent = (id: string, extra: Partial<AgentDto> = {}): AgentDto => ({ id, name: id, status: 'idle', ...extra }) as AgentDto;
 const leaf = (agentId: string): LayoutNode => ({ type: 'leaf', agentId });
@@ -50,6 +50,24 @@ describe('stripItems terminals', () => {
   it('claude_in_a_terminal_stays_with_the_terminals', () => {
     const claude = agent('t1', { kind: 'shell', claudeActive: true });
     expect(stripItems([claude, agent('a')], []).map((i) => i.key)).toEqual(['a', 't1']);
+  });
+});
+
+describe('stripItems ticket agents', () => {
+  const t = (id: string) => agent(id, { kind: 'shell' });
+  const on = (id: string) => agent(id, { ticketOf: 'T-9' });
+
+  it('they_stand_between_the_chats_and_the_terminals_and_are_numbered_so', () => {
+    const items = stripItems([on('k1'), t('t1'), agent('a'), on('k2'), agent('b')], []);
+    expect(items.map((i) => [i.key, sectionOf(i), i.members[0].i])).toEqual([
+      ['a', 'chats', 0], ['b', 'chats', 1], ['k1', 'tickets', 2], ['k2', 'tickets', 3], ['t1', 'terminals', 4],
+    ]);
+  });
+
+  it('a_split_with_a_chat_is_a_chats_and_one_without_stays_with_the_tickets', () => {
+    const tops = [on('k1'), on('k2'), on('k3'), agent('a'), t('t1'), sim('s1')];
+    const items = stripItems(tops, [pair('mix', 'k1', 'a'), pair('term', 'k2', 't1'), pair('sim', 'k3', 's1')]);
+    expect(items.map((i) => [i.key, sectionOf(i)])).toEqual([['mix', 'chats'], ['term', 'tickets'], ['sim', 'tickets']]);
   });
 });
 
