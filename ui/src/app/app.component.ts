@@ -40,7 +40,6 @@ import { ClaudeModels, ModelChoice, ModelSwitcher } from './model';
 import { NgTemplateOutlet } from '@angular/common';
 import { AgentCellComponent } from './agent-cell.component';
 import { GroupViewComponent } from './group-view.component';
-import { GroupGlyphComponent } from './group-glyph.component';
 import { groupOf, leaves, neighbour, removeFromGroups, setRatio } from './group-layout';
 import { DragTarget, TabDrag } from './tab-drag';
 import { claudeLike, commandState, limitWaitMs, statusLabel, tabStatusLabel } from './status';
@@ -62,7 +61,7 @@ import { BurnerListComponent } from './burner-list.component';
 import { BurnerAnchorDirective, BurnerPopup } from './burner-popup';
 import { BurnerRowComponent } from './burner-row.component';
 import { Burner, burnersOf } from './burners';
-import { atWork, chipState, subagentTitle } from './subagent-chips';
+import { atWork } from './subagent-chips';
 import { chipsFor, isTeammateTab, landing, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
 import { HeatService } from './heat.service';
 import { SubagentNames } from './subagent-names.service';
@@ -154,7 +153,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, SimIconComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, SimIconComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -212,18 +211,13 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly overviewRef = viewChild<OverviewComponent>('overviewRef');
   private readonly groupRef = viewChild(GroupViewComponent);
   private readonly injector = inject(Injector);
-  private stripObserver: ResizeObserver | null = null;
-  /** Title-bar menus for narrow windows: every tab, and the ⋯ overflow. */
-  protected readonly tabListOpen = signal(false);
+  /** The title bar's ⋯ menu, for narrow windows. */
   protected readonly moreOpen = signal(false);
 
   protected onChromePointer(e: Event): void {
     const t = e.target as Element | null;
-    if (this.tabListOpen() && !t?.closest?.('.tlist-wrap')) this.tabListOpen.set(false);
     if (this.moreOpen() && !t?.closest?.('.more-wrap')) this.moreOpen.set(false);
   }
-  /** Tab strip overflow: thumb position/size in % of the strip, or null when it all fits. */
-  readonly stripScroll = signal<{ left: number; width: number; atStart: boolean; atEnd: boolean } | null>(null);
   /** Projects, tabs and the selection (see `WorkspaceStore`). */
   protected readonly store = inject(WorkspaceStore);
   readonly workspaces = this.store.workspaces;
@@ -266,8 +260,7 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly gitTick = signal(0);
   /** The Git side pane beside the tabs (⇧⌘G); remembered across launches. */
   readonly gitPaneOpen = signal(readGitPaneOpen());
-  /** Agent tabs in a left sidebar (Settings › Appearance, or ⌘K); ⌘\ collapses it to an icon rail. */
-  readonly sideTabs = computed(() => this.settings().agentTabs === 'side');
+  /** The tabs' sidebar collapsed to an icon rail (⌘\). */
   readonly sideRail = signal(readFlag(SIDE_RAIL_KEY));
   /** Shown while open, for a git project, unless a full-window view covers the tabs. */
   readonly gitPaneShown = computed(() => this.gitPaneOpen() && this.gitAvailable() && !this.fullViewOpen() && !this.overview.visible() && !this.settingsOpen() && !this.usageHistoryOpen());
@@ -480,7 +473,6 @@ export class AppComponent implements OnInit, OnDestroy {
     openSettings: () => this.openSettingsAt(undefined),
     openGit: () => this.openGit(),
     openFiles: () => this.openFiles(),
-    toggleSideTabs: () => this.toggleSideTabs(),
     toggleGitPane: () => this.toggleGitPane(),
     runCommand: (name) => void this.runCommand(name),
     editCommands: () => void this.editCommands(),
@@ -512,7 +504,6 @@ export class AppComponent implements OnInit, OnDestroy {
         files: this.filesAvailable(),
         usageHistory: this.settings().usageMeter,
         git: this.gitAvailable(),
-        sideTabs: this.sideTabs(),
         commands: this.paletteCommands(),
         simulators: this.sims.available() ? this.sims.devices() : null,
       },
@@ -727,16 +718,13 @@ export class AppComponent implements OnInit, OnDestroy {
       if (wasOpen && !open) this.focusMain();
       wasOpen = open;
     });
-    // Keep the selected tab in view when the strip overflows (⌘N, banners).
+    // Keep the selected tab in view when the sidebar overflows (⌘N, banners).
     afterRenderEffect(() => {
       this.selectedId();
       this.ticketTabOpen();
       const tab = this.stripRef()?.nativeElement.querySelector<HTMLElement>('.tab.selected');
       this.workspace();
       tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-      // Not tracked: measuring reads the scroll-indicator signal, and re-running
-      // this effect on every scroll would snap the strip back to the selected tab.
-      untracked(() => this.measureStrip());
     });
     // Keep each agent's working clock across a turn that ends while a background task runs.
     effect(() => {
@@ -769,23 +757,6 @@ export class AppComponent implements OnInit, OnDestroy {
       this.workspace();
       this.onRail();
       if (this.hovered()?.tab.isConnected === false) this.hovered.set(null);
-    });
-    afterNextRender(() => {
-      if (typeof ResizeObserver === 'undefined') return;
-      this.stripObserver = new ResizeObserver(() => this.measureStrip(true));
-      effect(
-        () => {
-          this.workspace(); // tabs added, removed or changed: observe the new groups
-          this.stripObserver?.disconnect();
-          const el = this.stripRef()?.nativeElement;
-          if (!el) return;
-          this.stripObserver?.observe(el);
-          // The strip's own width is fixed; what changes is its content (a
-          // timer gaining a digit, a chip appearing), so watch the groups too.
-          el.querySelectorAll('.grp').forEach((g) => this.stripObserver?.observe(g));
-        },
-        { injector: this.injector },
-      );
     });
   }
 
@@ -856,7 +827,6 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onFileDrop((e) => this.onFileDrop(e)),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
       this.api.onSettingsChanged((s) => {
-        this.settingsLoaded = true;
         this.settings.set(s);
       }),
       this.api.onUsageChanged((u) => this.usage.set(u)),
@@ -917,15 +887,11 @@ export class AppComponent implements OnInit, OnDestroy {
     });
   }
 
-  /** Whether settings were ever read; until then the signal holds defaults. */
-  private settingsLoaded = false;
-
   private async readSettings(): Promise<void> {
     const before = this.settings();
     const s = await this.api.getSettings();
     // A change made meanwhile is newer.
     if (this.settings() !== before) return;
-    this.settingsLoaded = true;
     // The same settings again would reset what is being edited in Settings.
     if (JSON.stringify(s) !== JSON.stringify(before)) this.settings.set(s);
   }
@@ -981,7 +947,6 @@ export class AppComponent implements OnInit, OnDestroy {
     this.toasts.clear();
     this.destroyed = true;
     window.removeEventListener('keydown', this.onKeydown, true);
-    this.stripObserver?.disconnect();
     this.unlisteners.forEach((u) => u());
   }
 
@@ -996,43 +961,6 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Select an agent and remember it as its workspace's last agent. */
   select(id: string | null): void {
     this.store.select(id);
-  }
-
-  /** The strip was scrolled to its end the last time it was measured. */
-  private stripAtEnd = false;
-
-  /**
-   * Recompute the drawn scroll indicator for the tab strip. When the content
-   * itself changed (`contentChanged`: a timer gained a digit, a chip came or
-   * went) and the owner was at the end, stay at the end instead of letting
-   * the growth push it out of reach.
-   */
-  measureStrip(contentChanged = false): void {
-    const el = this.stripRef()?.nativeElement;
-    if (!el || el.scrollWidth <= el.clientWidth + 1) {
-      this.stripAtEnd = false;
-      if (this.stripScroll()) this.stripScroll.set(null);
-      return;
-    }
-    if (contentChanged && this.stripAtEnd) el.scrollLeft = el.scrollWidth - el.clientWidth;
-    const { scrollLeft, scrollWidth, clientWidth } = el;
-    const next = {
-      left: (scrollLeft / scrollWidth) * 100,
-      width: (clientWidth / scrollWidth) * 100,
-      atStart: scrollLeft <= 1,
-      atEnd: scrollLeft + clientWidth >= scrollWidth - 1,
-    };
-    this.stripAtEnd = next.atEnd;
-    const cur = this.stripScroll();
-    if (!cur || Object.entries(next).some(([k, v]) => cur[k as keyof typeof next] !== v)) this.stripScroll.set(next);
-  }
-
-  /** A plain mouse wheel scrolls the strip sideways. */
-  onStripWheel(e: WheelEvent): void {
-    const el = e.currentTarget as HTMLElement;
-    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || el.scrollWidth <= el.clientWidth) return;
-    e.preventDefault();
-    el.scrollLeft += e.deltaY;
   }
 
   /** Presented as Claude: a Claude agent, or a Terminal running Claude Code. */
@@ -1174,11 +1102,10 @@ export class AppComponent implements OnInit, OnDestroy {
     this.addingCommand.set(false);
   }
 
-  /** Tabs as drawn, agent ids and ticket numbers: what ⌘N counts. At the side terminals follow the tickets. */
+  /** Tabs as drawn, agent ids and ticket numbers: what ⌘N counts. Terminals follow the tickets. */
   private readonly drawnTabs = computed<(string | number)[]>(() => {
     const agents = this.workspace()?.agents ?? [];
     const ids = (items: StripItem[]) => items.flatMap((it) => it.members.map((m) => m.a.id));
-    if (!this.sideTabs()) return [...ids(this.stripItems(agents)), ...this.ticketTabIds()];
     const groups = this.sideGroups(agents);
     return [...ids(groups.agents), ...this.ticketTabIds(), ...ids(groups.terminals)];
   });
@@ -1194,7 +1121,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** The sidebar is shown and collapsed. */
-  protected readonly onRail = computed(() => this.sideTabs() && this.sideRail());
+  protected readonly onRail = this.sideRail.asReadonly();
   /** Tab under the pointer or keyboard focus: an agent's id, or a ticket's number. */
   protected readonly hovered = signal<{ tab: HTMLElement; id: string | number } | null>(null);
 
@@ -1218,7 +1145,6 @@ export class AppComponent implements OnInit, OnDestroy {
       const middle = (tab.top + tab.bottom) / 2;
       this.hovered.set(middle < list.top || middle > list.bottom ? null : { ...h });
     }
-    this.measureStrip();
   }
 
   /** What the collapsed sidebar says beside that tab; null when there is nothing to say or something else is in front. */
@@ -1292,15 +1218,6 @@ export class AppComponent implements OnInit, OnDestroy {
     return trayState(a, this.isCol(a.id));
   }
   protected readonly mateColor = mateColor;
-  protected readonly chipState = chipState;
-  protected readonly atWork = atWork;
-  protected readonly subagentTitle = subagentTitle;
-  protected readonly chipsOpen = signal<string | null>(null);
-
-  protected sinceStart(startedMs: number): string {
-    return formatElapsed(this.now() - startedMs);
-  }
-
   protected isCol(leadId: string): boolean {
     return this.collapsedLeads()[leadId] ?? isCollapsed(leadId);
   }
@@ -1415,7 +1332,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** This tab's dots in the sidebar: its working subagents. */
   protected burners(a: AgentDto): Burner[] {
-    return this.sideTabs() ? this.workingSubs(a) : [];
+    return this.workingSubs(a);
   }
 
   protected workingSubs(a: AgentDto): Burner[] {
@@ -1427,7 +1344,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Finished subagents of a terminal tab that the sidebar still leads to (a Claude tab's chat lists its own). */
   protected finishedSubs(a: AgentDto): number {
-    return this.sideTabs() ? this.finishedList(a).length : 0;
+    return this.finishedList(a).length;
   }
 
   protected finishedList(a: AgentDto): SubagentDto[] {
@@ -1436,7 +1353,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   protected readonly burnerPopup = inject(BurnerPopup);
 
-  /** Picked in the burners' list: show that subagent's work, as its name in the chat or its chip does. */
+  /** Picked in the burners' list: show that subagent's work, as its name in the chat does. */
   protected openWork(lead: AgentDto, id: string): void {
     this.burnerPopup.hide();
     const sub = (lead.subagents ?? []).find((s) => s.id === id);
@@ -1453,9 +1370,9 @@ export class AppComponent implements OnInit, OnDestroy {
     this.subNames.requestPin(lead.id, id);
   }
 
-  /** Subagents working for this tab: the number on its icon. */
-  protected workingCount(a: AgentDto): number {
-    return a.kind === 'acp' ? this.subNames.working(a.id) : chipState(a).running;
+  /** Subagents working for this tab. */
+  private workingCount(a: AgentDto): number {
+    return a.kind === 'acp' ? this.subNames.working(a.id) : (a.subagents ?? []).filter(atWork).length;
   }
 
   /** The tab's status in words, with its working subagents. */
@@ -1723,23 +1640,6 @@ export class AppComponent implements OnInit, OnDestroy {
 
   closeFiles(): void {
     this.filesView.hide();
-  }
-
-  /** ⌘K: the agent tabs between the title bar and the sidebar (saved like Settings › Appearance). */
-  toggleSideTabs(): void {
-    if (!this.settingsLoaded) {
-      this.readSettings().then(
-        () => this.settingsLoaded && this.toggleSideTabs(),
-        (e: unknown) => this.error.set(`Could not save settings: ${errText(e)}`),
-      );
-      return;
-    }
-    const next = { ...this.settings(), agentTabs: this.sideTabs() ? ('top' as const) : ('side' as const) };
-    this.settings.set(next);
-    this.api.updateSettings(next).then(
-      (saved) => this.settings.set(saved),
-      (e: unknown) => this.error.set(`Could not save settings: ${errText(e)}`),
-    );
   }
 
   /** ⌘\: the agent sidebar between full width and an icon rail. */
@@ -2192,10 +2092,10 @@ export class AppComponent implements OnInit, OnDestroy {
   /**
    * Strip order: a group's members sit together (in layout order) where its
    * first member is; solo tabs stay put. A group with under two live top-level
-   * members shows as plain tabs. In the sidebar terminals come after agents.
+   * members shows as plain tabs. Terminals come after agents.
    */
   protected stripItems(agents: AgentDto[]): StripItem[] {
-    return stripItems([...this.top(agents), ...this.simTabs()], this.workspace()?.groups ?? [], this.sideTabs());
+    return stripItems([...this.top(agents), ...this.simTabs()], this.workspace()?.groups ?? []);
   }
 
   /** The sidebar's two groups, in `stripItems` order. */
@@ -2217,18 +2117,6 @@ export class AppComponent implements OnInit, OnDestroy {
   protected dropTabId(): string | null {
     const o = this.drag.over();
     return o.kind === 'tab' ? o.agentId : null;
-  }
-
-  /** Insertion line after the last tab while a grouped tab hovers the title bar: releasing there takes it out of its split. */
-  protected stripDropLine(): { left: number; top: number; height: number } | null {
-    const d = this.drag.state();
-    const ws = this.workspace();
-    if (!d || !ws || this.sideTabs() || this.drag.over().kind !== 'strip' || !groupOf(ws.groups ?? [], d.agentId)) return null;
-    const tabs = document.querySelectorAll<HTMLElement>('.chrome .tabs [data-tab]');
-    const last = tabs[tabs.length - 1];
-    if (!last) return null;
-    const r = last.getBoundingClientRect();
-    return { left: r.right + 3, top: r.top + 2, height: r.height - 4 };
   }
 
   /** Where the dragged tab would land: the hovered cell's rect, narrowed to the zone's edge (all of it for center). */
@@ -2476,9 +2364,8 @@ export class AppComponent implements OnInit, OnDestroy {
     if (e.key === 'Escape' && active?.closest('hmx-select .panel')) return;
     // The theme picker takes the first Esc while a theme is previewed (reverts it).
     if (e.key === 'Escape' && this.themePreview() !== null && active?.closest('hmx-theme-picker')) return;
-    if (e.key === 'Escape' && (this.tabListOpen() || this.moreOpen())) {
+    if (e.key === 'Escape' && this.moreOpen()) {
       e.preventDefault();
-      this.tabListOpen.set(false);
       this.moreOpen.set(false);
       return;
     }
@@ -2547,7 +2434,7 @@ export class AppComponent implements OnInit, OnDestroy {
       e.preventDefault();
       if (this.overview.visible()) {
         if (!this.settingsOpen() && !this.usageHistoryOpen() && !this.overview.narrow()) this.overview.toggleRail();
-      } else if (this.sideTabs()) this.toggleSideRail();
+      } else this.toggleSideRail();
       return;
     }
     if (s.kind === 'find') {
@@ -2858,7 +2745,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // would show a chat with no tab in the strip.
     const tops: TabDto[] = [...topLevel(ws.agents), ...this.sims.tabs(ws)];
     // The sidebar shows terminals after agents: the next tab is the next one on screen.
-    const tabs = this.sideTabs() ? stripItems(tops, ws.groups ?? [], true).flatMap((it) => it.members.map((m) => m.a)) : tops;
+    const tabs = stripItems(tops, ws.groups ?? []).flatMap((it) => it.members.map((m) => m.a));
     const i = tabs.findIndex((a) => a.id === agentId);
     const gone = ws.agents.find((a) => a.id === agentId);
     const lead = gone?.parentId ?? gone?.reviewOf;

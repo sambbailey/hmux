@@ -1,28 +1,20 @@
 import type { AgentDto, TeammateDto } from './api.service';
 
-export interface TrayDot {
-  color: string | null | undefined;
-  status: string;
-}
-
 export interface TrayState {
   /** The agent leads a team (has teammates). */
   team: boolean;
   /** Teammate tabs to render: all of them when open, none when collapsed. */
   visible: TeammateDto[];
-  /** Collapsed: one mini dot per teammate. */
-  dots: TrayDot[];
   /** The most urgent badge for a collapsed tray (the lead needs you). */
   badge: 'needs_you' | null;
 }
 
 export function trayState(agent: AgentDto, collapsed: boolean): TrayState {
   const all = agent.teammates ?? [];
-  if (all.length === 0) return { team: false, visible: [], dots: [], badge: null };
+  if (all.length === 0) return { team: false, visible: [], badge: null };
   return {
     team: true,
     visible: collapsed ? [] : all,
-    dots: collapsed ? all.map((t) => ({ color: t.color, status: t.status })) : [],
     badge: agent.status === 'needs_you' ? 'needs_you' : null,
   };
 }

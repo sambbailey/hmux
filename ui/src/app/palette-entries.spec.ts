@@ -18,7 +18,6 @@ function actions() {
     openSettings: vi.fn<PaletteActions['openSettings']>(),
     openGit: vi.fn<PaletteActions['openGit']>(),
     openFiles: vi.fn<PaletteActions['openFiles']>(),
-    toggleSideTabs: vi.fn<PaletteActions['toggleSideTabs']>(),
     toggleGitPane: vi.fn<PaletteActions['toggleGitPane']>(),
     runCommand: vi.fn<PaletteActions['runCommand']>(),
     editCommands: vi.fn<PaletteActions['editCommands']>(),
@@ -79,7 +78,7 @@ describe('paletteEntries', () => {
 
   it('lists_the_current_projects_agents_first_then_projects_then_actions', () => {
     const ids = paletteEntries(state(), actions()).map((e) => e.id);
-    expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:codex', 'new:grok', 'new:shell', 'add', 'edit-commands', 'add-command', 'overview', 'side-tabs', 'settings']);
+    expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:codex', 'new:grok', 'new:shell', 'add', 'edit-commands', 'add-command', 'overview', 'settings']);
   });
 
   it('active_tabs_from_every_project_come_first_most_urgent_then_newest', () => {
@@ -125,7 +124,7 @@ describe('paletteEntries', () => {
   it('picker_rows_sit_after_add_project', () => {
     const picker = { id: 'picker:model', group: 'Actions' as const, label: 'Model…', run: () => {} };
     const ids = paletteEntries(state({ pickers: [picker] }), actions()).map((e) => e.id);
-    expect(ids.slice(ids.indexOf('add'))).toEqual(['add', 'picker:model', 'edit-commands', 'add-command', 'overview', 'side-tabs', 'settings']);
+    expect(ids.slice(ids.indexOf('add'))).toEqual(['add', 'picker:model', 'edit-commands', 'add-command', 'overview', 'settings']);
   });
 
   it('board_usage_history_and_git_rows_appear_only_when_available', () => {

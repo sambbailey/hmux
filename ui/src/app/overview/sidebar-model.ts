@@ -143,7 +143,7 @@ function buildGroup(ws: WorkspaceDto, tickets: TicketAt[], asked: Asked[], clear
 
 /** As the workspace's own sidebar lists them: agents, each followed by its team, then terminals; planning chats last. */
 function tabsOf(ws: WorkspaceDto, ctx: SidebarContext): { agent: AgentDto; under: string | null }[] {
-  const tops = stripItems(topLevel(ws.agents), ws.groups ?? [], true).flatMap((i) => i.members.map((m) => m.a as AgentDto));
+  const tops = stripItems(topLevel(ws.agents), ws.groups ?? []).flatMap((i) => i.members.map((m) => m.a as AgentDto));
   const tabs = tops.flatMap((a) => [
     { agent: a, under: null },
     ...subsOf(ws.agents, a.id).filter((s) => ctx.tabOpen(s)).map((s) => ({ agent: s, under: a.id })),
