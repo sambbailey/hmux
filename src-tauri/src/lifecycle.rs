@@ -20,6 +20,9 @@ pub const BACKGROUND_ARG: &str = "--background";
 // Tauri sends every menu's clicks to the tray's handler, the UI's context menus
 // too: the prefix keeps these ids apart from theirs.
 const MENU_OPEN: &str = "tray-open";
+/// Mac only: the display goes dark, the agents work on.
+const MENU_SCREEN_OFF: &str = "tray-screen-off";
+const SCREEN_OFF_TEXT: &str = "Turn screen off";
 const MENU_QUIT: &str = "tray-quit";
 const MENU_STOP: &str = "tray-stop";
 /// Our own ⌘Q item, in client mode.
@@ -293,6 +296,7 @@ pub enum Row {
     Status(String),
     Line,
     Open(String),
+    ScreenOff,
     Quit(String),
     Stop(String),
 }
@@ -311,17 +315,24 @@ fn status_text(working: Option<usize>) -> String {
 pub fn menu_rows(client: bool, working: Option<usize>) -> Vec<Row> {
     let name = crate::FLAVOR.product_name();
     let open = Row::Open(format!("Open {name}"));
-    if !client {
-        return vec![open, Row::Quit(format!("Quit {name}"))];
+    let mut rows = Vec::new();
+    if client {
+        rows.extend([Row::Status(status_text(working)), Row::Line]);
     }
-    vec![
-        Row::Status(status_text(working)),
-        Row::Line,
-        open,
-        Row::Quit(format!("Quit {name}, keep agents running")),
-        Row::Line,
-        Row::Stop(format!("Stop {name} and all agents…")),
-    ]
+    rows.push(open);
+    if cfg!(target_os = "macos") {
+        rows.push(Row::ScreenOff);
+    }
+    if client {
+        rows.extend([
+            Row::Quit(format!("Quit {name}, keep agents running")),
+            Row::Line,
+            Row::Stop(format!("Stop {name} and all agents…")),
+        ]);
+    } else {
+        rows.push(Row::Quit(format!("Quit {name}")));
+    }
+    rows
 }
 
 /// The disabled row, kept to change its text.
@@ -384,6 +395,7 @@ fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
                 continue;
             }
             Row::Open(text) => (MENU_OPEN, text),
+            Row::ScreenOff => (MENU_SCREEN_OFF, SCREEN_OFF_TEXT.into()),
             Row::Quit(text) => (MENU_QUIT, text),
             Row::Stop(text) => {
                 let item = MenuItem::with_id(app, MENU_STOP, text, true, None::<&str>)?;
@@ -410,6 +422,7 @@ fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
         .show_menu_on_left_click(true)
         .on_menu_event(|app, ev| match ev.id().as_ref() {
             MENU_OPEN => show_main(app),
+            MENU_SCREEN_OFF => turn_screen_off(),
             MENU_QUIT => {
                 eventlog::log("quit requested from tray");
                 quit_asked(app);
@@ -424,7 +437,61 @@ fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
             _ => {}
         })
         .build(app)?;
+    #[cfg(target_os = "macos")]
+    moon_when_opened();
     Ok(tray)
+}
+
+/// The system's moon beside "Turn screen off". Set on the native item: Tauri's
+/// own menu icons keep their colour, this one follows the menu's. The native
+/// menu is out of reach until it opens, so it is set as it does.
+#[cfg(target_os = "macos")]
+fn moon_when_opened() {
+    use objc2_app_kit::{NSImage, NSMenu, NSMenuDidBeginTrackingNotification};
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
+
+    let opened = block2::RcBlock::new(|note: std::ptr::NonNull<NSNotification>| {
+        // SAFETY: the notification is valid for the length of the call.
+        let menu = unsafe { note.as_ref() }
+            .object()
+            .and_then(|o| o.downcast::<NSMenu>().ok());
+        let Some(item) = menu.and_then(|m| m.itemWithTitle(&NSString::from_str(SCREEN_OFF_TEXT)))
+        else {
+            return;
+        };
+        if item.image().is_none() {
+            let moon = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str("moon"),
+                None,
+            );
+            item.setImage(moon.as_deref());
+        }
+    });
+    // SAFETY: AppKit posts this on the main thread, where the block runs. The
+    // observer is never removed: the menu lives as long as the app.
+    unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSMenuDidBeginTrackingNotification),
+            None,
+            None,
+            &opened,
+        );
+    }
+}
+
+/// Turn the display off now. Whether the Mac then stays awake is up to
+/// "Keep this Mac awake" (`hmux_runtime::keep_awake`).
+fn turn_screen_off() {
+    run_detached(|| {
+        let ran = std::process::Command::new("/usr/bin/pmset")
+            .arg("displaysleepnow")
+            .status();
+        eventlog::log(match ran {
+            Ok(s) if s.success() => "screen turned off from tray".into(),
+            Ok(s) => format!("screen off failed: {s}"),
+            Err(e) => format!("screen off failed: {e}"),
+        });
+    });
 }
 
 /// "Stop hmux and all agents…": the words, and the steps behind them.
@@ -850,6 +917,8 @@ mod tests {
                     Row::Status(first.into()),
                     Row::Line,
                     Row::Open(format!("Open {name}")),
+                    #[cfg(target_os = "macos")]
+                    Row::ScreenOff,
                     Row::Quit(format!("Quit {name}, keep agents running")),
                     Row::Line,
                     Row::Stop(format!("Stop {name} and all agents…")),
@@ -859,6 +928,8 @@ mod tests {
                 menu_rows(false, working),
                 [
                     Row::Open(format!("Open {name}")),
+                    #[cfg(target_os = "macos")]
+                    Row::ScreenOff,
                     Row::Quit(format!("Quit {name}")),
                 ]
             );
