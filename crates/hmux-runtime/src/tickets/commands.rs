@@ -19,7 +19,7 @@ use super::{
 };
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Serialize)]
@@ -892,6 +892,17 @@ pub fn ticket_answer(eng: &TicketEngine, project: &str, id: u32, text: &str) -> 
     eng.answer(project, id, text)
 }
 
+/// One design a question offers: the owner picks it by name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AskOption {
+    pub name: String,
+    /// How it differs from the others, in one line.
+    #[serde(default)]
+    pub line: String,
+    /// An image, as a path inside the ticket's worktree.
+    pub picture: String,
+}
+
 /// The `ticket_ask` an agent is waiting on, for its own tab.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -902,6 +913,7 @@ pub struct OpenAskDto {
     pub detail: Option<String>,
     pub file: Option<String>,
     pub approval: bool,
+    pub options: Vec<AskOption>,
 }
 
 /// The file an agent's question points at, as an absolute path inside the
@@ -919,6 +931,134 @@ pub fn ticket_file_path(eng: &TicketEngine, project: &str, id: u32, file: &str) 
         bail!("{file} is outside the ticket's worktree");
     }
     Ok(path)
+}
+
+/// A typed message that can only be `ask`'s answer: an option's name or letter,
+/// or a yes to an approval. Anything else is for the agent to judge. A plan
+/// change is only decided by the owner's buttons, so nothing typed answers it.
+pub(super) fn plain_answer(ask: &OwnerAsk, text: &str) -> Option<String> {
+    if ask.plan_change {
+        return None;
+    }
+    let said = text
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_lowercase()
+        .replace(',', "");
+    if ask.approval {
+        const YES: [&str; 11] = [
+            "yes",
+            "yes ok",
+            "yes please",
+            "ok",
+            "okay",
+            "approve",
+            "approved",
+            "yes approved",
+            "go ahead",
+            "lgtm",
+            "looks good",
+        ];
+        return YES
+            .contains(&said.as_str())
+            .then(|| text.trim().to_string());
+    }
+    picked_option(&ask.options, &said)
+}
+
+/// The option `said` (lower case) names: its whole name first, then without a
+/// leading "pick" or "option", then its place as a letter, unless the names
+/// carry letters of their own ("Option B", "B · List").
+fn picked_option(options: &[AskOption], said: &str) -> Option<String> {
+    let bare = |s: &str| -> String {
+        let mut s = s.trim();
+        for p in ["pick ", "go with ", "option "] {
+            s = s.strip_prefix(p).unwrap_or(s).trim_start();
+        }
+        s.to_string()
+    };
+    let names: Vec<String> = options.iter().map(|o| o.name.to_lowercase()).collect();
+    let by = |f: &dyn Fn(&str) -> bool| names.iter().position(|n| f(n));
+    let stripped = bare(said);
+    let found = by(&|n| n == said)
+        .or_else(|| by(&|n| n == stripped))
+        .or_else(|| by(&|n| bare(n) == stripped));
+    if let Some(i) = found {
+        return Some(options[i].name.clone());
+    }
+    // A name that starts with a letter on its own ("b", "b · list") is lettered.
+    let lettered = names.iter().any(|n| {
+        let b = bare(n);
+        let mut c = b.chars();
+        c.next().is_some_and(|l| l.is_ascii_alphabetic())
+            && c.next().is_none_or(|n| !n.is_alphanumeric())
+    });
+    if lettered {
+        return None;
+    }
+    let mut l = stripped.chars();
+    match (l.next(), l.next()) {
+        (Some(c @ 'a'..='z'), None) => options
+            .get((c as u8 - b'a') as usize)
+            .map(|o| o.name.clone()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod picked_option_tests {
+    use super::*;
+
+    fn opts(names: &[&str]) -> Vec<AskOption> {
+        names
+            .iter()
+            .map(|n| AskOption {
+                name: n.to_string(),
+                line: "x".into(),
+                picture: "p.png".into(),
+            })
+            .collect()
+    }
+
+    fn pick(names: &[&str], said: &str) -> Option<String> {
+        picked_option(&opts(names), &said.to_lowercase())
+    }
+
+    #[test]
+    fn a_name_wins_over_a_place() {
+        let n = ["Option B", "Option C"];
+        assert_eq!(pick(&n, "B").as_deref(), Some("Option B"));
+        assert_eq!(pick(&n, "option b").as_deref(), Some("Option B"));
+        assert_eq!(pick(&n, "pick option c").as_deref(), Some("Option C"));
+        assert_eq!(pick(&n, "A"), None);
+        let n = ["C", "A"];
+        assert_eq!(pick(&n, "a").as_deref(), Some("A"));
+        assert_eq!(pick(&n, "option c").as_deref(), Some("C"));
+        assert_eq!(pick(&n, "b"), None);
+        let n = ["A · Cards", "B · List"];
+        assert_eq!(pick(&n, "b · list").as_deref(), Some("B · List"));
+        assert_eq!(pick(&n, "b"), None);
+    }
+
+    #[test]
+    fn plain_names_take_a_letter_by_place() {
+        let n = ["Cards", "List"];
+        assert_eq!(pick(&n, "b").as_deref(), Some("List"));
+        assert_eq!(pick(&n, "option a").as_deref(), Some("Cards"));
+        assert_eq!(pick(&n, "go with list").as_deref(), Some("List"));
+        assert_eq!(pick(&n, "c"), None);
+        assert_eq!(pick(&n, "list but smaller"), None);
+    }
+}
+
+/// A question's picture, as a data URL the app can show.
+pub fn ticket_ask_picture(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    file: &str,
+) -> Result<String> {
+    crate::api::misc::preview_data_url(&ticket_file_path(eng, project, id, file)?)
 }
 
 /// The ticket's saved mock, if its file is still there.
@@ -962,6 +1102,7 @@ pub struct OwnerAsk {
     pub approval: bool,
     /// Approving it also changes the plan.
     pub plan_change: bool,
+    pub options: Vec<AskOption>,
 }
 
 /// What the owner answers an [`OwnerAsk`] with.
@@ -1011,6 +1152,9 @@ fn ask_of(db: &Db, project: &str, t: &Ticket) -> Result<Option<(OwnerAsk, bool)>
         file: text("file"),
         approval: flag("approval") || t.plan_change.is_some(),
         plan_change: t.plan_change.is_some(),
+        options: (e.payload.get("options"))
+            .and_then(|o| serde_json::from_value(o.clone()).ok())
+            .unwrap_or_default(),
     };
     Ok(Some((ask, flag("lead"))))
 }
@@ -1097,6 +1241,7 @@ pub fn ticket_open_ask(eng: &TicketEngine, agent_id: &str) -> Result<Option<Open
                 question: a.question,
                 detail: a.detail,
                 file: a.file,
+                options: a.options,
                 // A plan change has its own card there.
                 approval: a.approval && !a.plan_change,
             }),

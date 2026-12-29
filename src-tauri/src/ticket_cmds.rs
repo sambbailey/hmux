@@ -186,6 +186,24 @@ pub fn ticket_open_ask(
     api::ticket_open_ask(&TauriHost(app), api::AgentArgs { agent_id })
 }
 
+/// A question's picture, as a data URL.
+#[tauri::command(async)]
+pub fn ticket_ask_picture(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    file: String,
+) -> Result<String, String> {
+    api::ticket_ask_picture(
+        &TauriHost(app),
+        api::TicketFileArgs {
+            workspace_id,
+            id,
+            file,
+        },
+    )
+}
+
 /// Open the file a question points at (a mock, a doc) in its default app.
 #[tauri::command]
 pub async fn ticket_open_file(

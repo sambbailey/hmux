@@ -426,6 +426,7 @@ fn activity_disarms_pending_permission_timer() {
                         file: None,
                         approval: false,
                         level: None,
+                        options: vec![],
                     },
                 )
                 .unwrap();
@@ -489,6 +490,7 @@ fn ask_from_stale_permission_block_proceeds_without_repeat_alert() {
                 file: None,
                 approval: false,
                 level: None,
+                options: vec![],
             },
         )
         .unwrap();
@@ -684,6 +686,7 @@ fn delete_review_and_blocked_tickets() {
                 file: None,
                 approval: false,
                 level: None,
+                options: vec![],
             },
         )
         .unwrap();
@@ -1766,6 +1769,7 @@ fn only_an_agent_whose_ticket_waits_for_nothing_is_at_work() {
         file: None,
         approval: false,
         level: None,
+        options: vec![],
     };
     e.eng.input(P, 1, ask).unwrap();
     assert!(e.eng.agents_at_work().is_empty(), "it waits for the owner");
@@ -2057,7 +2061,7 @@ fn owner_message_resumes_blocked_ticket_without_extra_prompt() {
 }
 
 #[test]
-fn owner_message_answers_ask_block() {
+fn owner_message_in_free_words_leaves_the_question_open() {
     let Some(e) = started(json!({})) else { return };
     e.eng
         .input(
@@ -2069,14 +2073,15 @@ fn owner_message_answers_ask_block() {
                 file: None,
                 approval: false,
                 level: None,
+                options: vec![],
             },
         )
         .unwrap();
     assert_eq!(state(&e, 1).state, TicketState::Blocked);
     e.eng.on_owner_message("agent-1", "postgres");
-    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
     let d = e.eng.detail(P, 1).unwrap();
-    assert!(d.events.iter().any(|ev| ev.kind == "answer"));
+    assert!(d.events.iter().any(|ev| ev.kind == "owner_message"));
 }
 
 #[test]

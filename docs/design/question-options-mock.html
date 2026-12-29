@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>hmux · designs inside the question (T-15 mock)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --surface: #141417; --pop-bg: #111113; --hairline: #1c1c20; --border: #232328; --divider: #26262b;
+  --field-border: #3a3a40; --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85;
+  --primary-bg: #ededef; --primary-fg: #0a0a0b; --hover: #141417; --selected: #1a1a1e; --hover-strong: #26262b;
+  --st-needs-you: #f5a524;
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.page { padding: 24px 28px 32px; display: flex; flex-direction: column; gap: 40px; }
+section h1 { margin: 0 0 4px; font-size: 20px; font-weight: 600; }
+section > p { margin: 0 0 16px; color: var(--text-2); max-width: 90ch; }
+.frames { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+.cap { margin: 0 0 6px; color: var(--text-3); font-size: 11.5px; }
+.frame { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--pane-bg); }
+.ticket { width: 620px; padding: 16px 24px 20px; display: flex; flex-direction: column; gap: 14px; }
+.ticket h2 { margin: 0; font-size: 20px; font-weight: 600; }
+.id { color: var(--text-3); font-family: var(--font-mono); font-size: 12px; }
+.tab { width: 620px; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+.narrow { width: 340px; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+.chat { color: var(--text-2); }
+.box { border: 1px solid var(--field-border); background: var(--pop-bg); border-radius: 12px; padding: 12px 14px 34px; color: var(--text-3); }
+.q { display: flex; flex-direction: column; gap: 8px; }
+.lbl { display: flex; align-items: center; gap: 6px; color: var(--st-needs-you); font-size: 11.5px; font-weight: 500; }
+.lbl i { width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); }
+.title { font-weight: 500; }
+.more { color: var(--text-3); font-size: 12px; }
+.answer { border: 1px solid var(--hairline); border-radius: 8px; padding: 6px 10px; color: var(--text-3); height: 34px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 28px; padding: 0 12px; border-radius: 8px; background: var(--selected); font-size: 12.5px; white-space: nowrap; }
+.btn.primary { background: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }
+.name { font-weight: 600; font-size: 12.5px; }
+.line { color: var(--text-2); font-size: 12px; line-height: 1.4; }
+.pic { display: block; width: 100%; aspect-ratio: 16 / 10; border: 1px solid var(--border); border-radius: 8px; background: var(--sidebar-bg); cursor: zoom-in; }
+/* A */
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.card { display: flex; flex-direction: column; gap: 6px; }
+.card .line { flex: 1; }
+.narrow .cards { grid-template-columns: 1fr; gap: 16px; }
+/* B */
+.rows { display: flex; flex-direction: column; }
+.row { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--hairline); }
+.row .pic { width: 128px; flex: none; }
+.row .txt { flex: 1; min-width: 0; }
+.narrow .row { align-items: flex-start; }
+.narrow .row .pic { width: 104px; }
+.narrow .row .btn { margin-top: 6px; }
+/* C */
+.stage { display: flex; flex-direction: column; gap: 8px; }
+.under { display: flex; align-items: center; gap: 12px; }
+.under .txt { flex: 1; }
+.strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.thumb { padding: 4px; border-radius: 10px; color: var(--text-3); font-size: 11.5px; text-align: center; }
+.thumb.on { background: var(--selected); color: var(--text); }
+.thumb .pic { margin-bottom: 4px; cursor: default; }
+.thumb:not(.on) .pic { opacity: .5; }
+/* file only, full size */
+.file { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); }
+.file > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
+.full { width: 720px; padding: 16px; background: var(--pop-bg); display: flex; flex-direction: column; gap: 10px; }
+.bar { display: flex; align-items: center; gap: 10px; }
+.bar .txt { flex: 1; }
+.shot { object-fit: contain; aspect-ratio: 4 / 3; }
+.tab.wide { width: 720px; }
+.btns { display: flex; gap: 8px; }
+.shooting .page { padding: 0; }
+.shooting .ticket { padding: 16px; }
+</style>
+</head>
+<body>
+<div class="page" id="page"></div>
+<script>
+const OPTIONS = [
+  ['Status line', 'One line on top of the board says what ran overnight.'],
+  ['Morning card', 'A card lists each finished ticket with Approve.'],
+  ['Own column', 'Unattended work sits in a column of its own.'],
+];
+// Stand-ins for the agent's screenshots.
+const r = (x, y, w, h, f) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="${f}"/>`;
+const cols = (n, y) => Array.from({ length: n }, (_, i) => {
+  const w = (148 - (n - 1) * 4) / n, x = 6 + i * (w + 4);
+  return r(x, y, w, 94 - y, '#141417') + r(x + 3, y + 4, w - 6, 12, '#26262b') + r(x + 3, y + 20, w - 6, 12, '#26262b');
+}).join('');
+const DRAW = [
+  r(6, 6, 148, 12, '#2c2414') + r(10, 10, 70, 4, '#f5a524') + cols(3, 24),
+  r(6, 6, 148, 44, '#1f1f24') + [12, 24, 36].map((y) => r(12, y, 80, 5, '#a1a1a8') + r(124, y - 1, 24, 8, '#ededef')).join('') + cols(3, 56),
+  cols(4, 8) + r(118, 8, 36, 86, '#2c2414') + r(121, 12, 30, 12, '#f5a524') + r(121, 28, 30, 12, '#3a3a40'),
+];
+const pic = (i) => `<svg class="pic" viewBox="0 0 160 100">${DRAW[i]}</svg>`;
+const pick = '<span class="btn primary">Pick</span>';
+
+const LAYOUT = {
+  a: () => `<div class="cards">${OPTIONS.map(([n, l], i) => `<div class="card">${pic(i)}<div class="name">${n}</div><div class="line">${l}</div>${pick}</div>`).join('')}</div>`,
+  b: () => `<div class="rows">${OPTIONS.map(([n, l], i) => `<div class="row">${pic(i)}<div class="txt"><div class="name">${n}</div><div class="line">${l}</div>${W === 'narrow' ? pick : ''}</div>${W === 'narrow' ? '' : pick}</div>`).join('')}</div>`,
+  c: () => `<div class="stage">${pic(1)}<div class="under"><div class="txt"><div class="name">${OPTIONS[1][0]}</div><div class="line">${OPTIONS[1][1]}</div></div>${pick}</div><div class="strip">${OPTIONS.map(([n], i) => `<div class="thumb${i === 1 ? ' on' : ''}">${pic(i)}${n}</div>`).join('')}</div></div>`,
+};
+let W = '';
+const question = (body, typed = true, title = 'Which look for the unattended board?') =>
+  `<div class="q"><div class="lbl"><i></i>Needs you</div><div class="title">${title}</div><div class="more">▸ Details</div>${body}${typed ? '<div class="answer">Or type an answer</div>' : ''}</div>`;
+const frame = (cap, cls, inner) => `<div><div class="cap">${cap}</div><div class="frame ${cls}">${inner}</div></div>`;
+const option = (k, head, text) => {
+  const at = (w) => { W = w; return question(LAYOUT[k]()); };
+  return `<section id="${k}"><h1>${head}</h1><p>${text}</p><div class="frames">` +
+    frame('Ticket view', 'ticket', `<div class="id">T-14</div><h2>The unattended board</h2>${at('ticket')}`) +
+    frame("Agent's tab, above the message box", 'tab', `<div class="chat">I drew three options and need your pick.</div>${at('tab')}<div class="box">Message Claude…</div>`) +
+    frame('Narrow window', 'narrow', at('narrow')) + '</div></section>';
+};
+const file = `<div class="file"><span>unattended-board-mock.html</span><span class="btn primary">Open file</span></div>`;
+const all = [
+  option('a', 'A · Cards side by side (recommended)', 'All pictures at the same size, next to each other. One click picks. Stacks in a narrow window.'),
+  option('b', 'B · Compact list', 'One row each. Shortest above the message box, but the pictures are small until you click one.'),
+  option('c', 'C · One big picture', 'Biggest preview, one at a time. Thumbnails switch it; comparing takes clicks.'),
+  `<section id="common"><h1>Same in every option</h1><p>Left: a question with a file and no pictures gets a main button. Right: a clicked picture opens full size over the window; ← → change it, Esc closes.</p><div class="frames">` +
+    frame('File only', 'tab', question(file, true, 'Is this the mock you meant?')) +
+    frame('Full size', 'full', `${pic(1)}<div class="bar"><div class="txt"><div class="name">${OPTIONS[1][0]}</div><div class="line">${OPTIONS[1][1]}</div></div><span class="btn">‹</span><span class="btn">›</span><span class="btn">Close</span>${pick}</div>`) +
+    '</div></section>',
+];
+// This ticket's own question, shown the way it would look.
+const LOOKS = [['a', 'A · Cards', 'Side by side. One click picks.'], ['b', 'B · List', 'One row each. Shortest.'], ['c', 'C · One big picture', 'Thumbnails switch it.']];
+const shots = `<div class="cards">${LOOKS.map(([k, n, l]) => `<div class="card"><img class="pic shot" src="question-options/shot-${k}.png" alt="${n}"><div class="name">${n}</div><div class="line">${l}</div>${pick}</div>`).join('')}</div>`;
+const rule = `<div class="q"><div class="lbl"><i></i>Needs you</div><div class="title">OK this rule for messages typed in the agent's tab?</div><div class="line">“B” or “yes” closes the question. Anything else goes to the agent, and the question stays open until it has a real answer.</div><div class="btns"><span class="btn primary">Approve</span><span class="btn">Request changes</span></div></div>`;
+const thisOne = `<section id="this"><h1>This ticket's own question</h1><p>It asked two things at once, so it becomes two questions: first the look, then the rule.</p><div class="frames">` +
+  frame('1 · Pick the look', 'tab wide', question(shots, true, 'Which look for designs in a question?')) +
+  frame('2 · Then, after the pick', 'tab', rule) + '</div></section>';
+const only = location.hash.slice(1);
+const shot = only.startsWith('shot-') && only.slice(5);
+if (shot) { W = 'ticket'; document.body.className = 'shooting'; }
+document.getElementById('page').innerHTML = shot ? `<div class="ticket">${LAYOUT[shot]()}</div>` : only === 'this' ? thisOne : only ? all['abc'.indexOf(only[0]) >= 0 && only.length === 1 ? 'abc'.indexOf(only) : 3] : thisOne + all.join('');
+</script>
+</body>
+</html>

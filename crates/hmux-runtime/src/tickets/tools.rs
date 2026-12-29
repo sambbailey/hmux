@@ -8,6 +8,7 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
 use super::board_tools::TicketRef;
+use super::commands::{open_ask, ticket_file_path, AskOption};
 use super::config::{self, AgentTicketMode};
 use super::engine::{lock, snapshot, AskSlot, TicketEngine};
 use super::git;
@@ -20,6 +21,7 @@ use super::{
     CreatedBy, NewTicket, PlanChange, PlanStep, Run, StepStatus, Ticket, TicketKind, TicketState,
 };
 use crate::acp_runtime::TicketTools;
+use crate::api::misc::preview_data_url;
 use crate::eventlog;
 
 const SUBMIT_WAIT_SLACK: Duration = Duration::from_secs(60);
@@ -30,6 +32,12 @@ const WAITING_TEXT: &str =
     "You are waiting on the owner. End your turn; the answer arrives as a message.";
 const NEEDS_DECISION_TEXT: &str =
     "This one is yours to decide. Call again with decision: what you will do and why.";
+const ASK_TYPED_TEXT: &str =
+    "The owner wrote in your tab; the message follows. Your question is still open. \
+End your turn to read it. Reply, and if it answers the question call ticket_answer.";
+const PLAN_CHANGE_TYPED_TEXT: &str =
+    "The owner wrote in your tab; the message follows. Your plan change is still open: \
+only the owner's Approve or Request changes buttons decide it. End your turn to read it and reply.";
 const ASK_TIMEOUT_TEXT: &str = "No answer yet. End your turn; the answer will arrive as a message.";
 
 fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
@@ -144,7 +152,7 @@ impl TicketEngine {
             None => Claimed::NoCall,
             Some(r) => match lock(&self.inner.signal.0).asks.get_mut(&r.id) {
                 None => Claimed::NoCall,
-                Some(slot @ AskSlot::Open) => {
+                Some(slot @ (AskSlot::Open | AskSlot::Typed)) => {
                     *slot = AskSlot::Answering;
                     Claimed::Ours
                 }
@@ -210,6 +218,7 @@ impl TicketEngine {
             "ticket_get" => self.tool_get(run),
             "ticket_progress" => self.tool_progress(run, arg(args, "text")),
             "ticket_ask" => self.tool_ask(run, args),
+            "ticket_answer" => self.tool_answer(run, arg(args, "answer").trim()),
             "ticket_submit_for_review" => self.tool_submit(run, arg(args, "summary")),
             "ticket_create" => self.tool_create(run, args),
             "ticket_nothing_to_do" => self.tool_nothing_to_do(run, arg(args, "reason")),
@@ -1049,6 +1058,10 @@ impl TicketEngine {
             .get("approval")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let options = self.ask_options(run, args)?;
+        if approval && !options.is_empty() {
+            return Err("An approval takes no options: ask which one, or ask for approval.".into());
+        }
         let (project, id) = (run.project_id.clone(), run.ticket_id);
         let key = run.id;
         let cfg = snapshot(run).unwrap_or_default();
@@ -1072,6 +1085,7 @@ impl TicketEngine {
                 file,
                 approval,
                 level,
+                options,
             },
         ) {
             Ok(t) => {
@@ -1094,6 +1108,21 @@ impl TicketEngine {
                 Some(AskSlot::Answered(answer)) => {
                     g.asks.remove(&key);
                     return Ok(answer);
+                }
+                Some(AskSlot::Typed) => {
+                    g.asks.remove(&key);
+                    drop(g);
+                    let plan = self
+                        .with_db(|db| db.ticket(&project, id))
+                        .ok()
+                        .flatten()
+                        .is_some_and(|t| t.plan_change.is_some());
+                    return Ok(if plan {
+                        PLAN_CHANGE_TYPED_TEXT
+                    } else {
+                        ASK_TYPED_TEXT
+                    }
+                    .into());
                 }
                 Some(AskSlot::Answering) => {
                     // `answer` is mid-transition: the state change is its own.
@@ -1138,6 +1167,75 @@ impl TicketEngine {
                 .wait_timeout(g, deadline - now)
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
+        }
+    }
+
+    /// The designs a question offers, each with a picture the app can show.
+    fn ask_options(&self, run: &Run, args: &Value) -> Result<Vec<AskOption>, String> {
+        let Some(raw) = args.get("options").filter(|o| !o.is_null()) else {
+            return Ok(vec![]);
+        };
+        let mut options: Vec<AskOption> = serde_json::from_value(raw.clone())
+            .map_err(|e| format!("options need a name, a line and a picture each: {e}"))?;
+        if options.is_empty() {
+            return Ok(options);
+        }
+        if !(2..=6).contains(&options.len()) {
+            return Err("Give 2 to 6 options, or none.".into());
+        }
+        let mut seen = vec![];
+        for o in &mut options {
+            o.name = o.name.trim().to_string();
+            o.line = o.line.trim().to_string();
+            let name = o.name.to_lowercase();
+            if name.is_empty() || o.line.is_empty() || seen.contains(&name) {
+                return Err("Each option needs its own name and a line on how it differs.".into());
+            }
+            seen.push(name);
+            ticket_file_path(self, &run.project_id, run.ticket_id, &o.picture)
+                .and_then(|p| preview_data_url(&p))
+                .map_err(|e| {
+                    format!(
+                        "picture of {}: {e}. Use a png, jpg, gif or webp in your worktree.",
+                        o.name
+                    )
+                })?;
+        }
+        Ok(options)
+    }
+
+    /// The agent closes its question: what the owner typed in its tab answered it.
+    fn tool_answer(&self, run: &Run, answer: &str) -> Result<String, String> {
+        if answer.is_empty() {
+            return Err("ticket_answer needs the answer".into());
+        }
+        let (project, id) = (run.project_id.as_str(), run.ticket_id);
+        let (ask, typed) = self
+            .with_db(|db| {
+                let events = db.events(project, id)?;
+                let since_ask = events.iter().rev().take_while(|e| e.kind != "ask");
+                let typed = since_ask.into_iter().any(|e| e.kind == "owner_message");
+                Ok::<_, anyhow::Error>((open_ask(db, project, id)?, typed))
+            })
+            .map_err(|e| e.to_string())?;
+        match ask {
+            None => Err("You have no question open.".into()),
+            Some(a) if a.plan_change => {
+                Err("Only the owner's buttons decide a plan change.".into())
+            }
+            Some(_) if !typed => {
+                Err("The owner has not written since you asked; only they can answer.".into())
+            }
+            Some(_) => {
+                let claim = self.claim_ask(project, id).map_err(|e| e.to_string())?;
+                let input = Input::Answered {
+                    answer: answer.to_string(),
+                };
+                let done = self.input(project, id, input);
+                self.release(&claim);
+                done.map_err(|e| e.to_string())?;
+                Ok("Question closed. Carry on.".into())
+            }
         }
     }
 

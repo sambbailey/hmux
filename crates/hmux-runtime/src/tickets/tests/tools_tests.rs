@@ -3124,3 +3124,119 @@ fn approve_and_changes_use_the_macs_words() {
         assert_eq!(h.join().unwrap().unwrap(), want);
     }
 }
+
+// ---- design options and typed messages ----
+
+/// Two pictures in the run's worktree, as `options` for `ticket_ask`.
+fn options(e: &Env) -> Value {
+    let root = e.eng.detail(P, 1).unwrap().run.unwrap().worktree_path;
+    for f in ["a.png", "b.png"] {
+        std::fs::write(root.join(f), b"png").unwrap();
+    }
+    json!([
+        {"name": "Cards", "line": "Side by side.", "picture": "a.png"},
+        {"name": "List", "line": "One row each.", "picture": "b.png"},
+    ])
+}
+
+#[test]
+fn options_reach_the_open_ask_and_a_typed_letter_picks_one() {
+    let Some(e) = env(json!({})) else { return };
+    let h = ask_as(
+        &e,
+        AGENT,
+        1,
+        json!({"question": "Which?", "options": options(&e)}),
+    );
+    let names: Vec<String> = one_ask(&e).options.into_iter().map(|o| o.name).collect();
+    assert_eq!(names, ["Cards", "List"]);
+    e.eng.on_owner_message(AGENT, "pick B.");
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+    let d = e.eng.detail(P, 1).unwrap();
+    let answer = d.events.iter().rfind(|ev| ev.kind == "answer").unwrap();
+    assert_eq!(answer.payload["answer"], "List");
+    h.join().unwrap().unwrap();
+}
+
+#[test]
+fn another_typed_message_leaves_the_question_open_until_the_agent_closes_it() {
+    let Some(e) = env(json!({})) else { return };
+    let h = ask_as(
+        &e,
+        AGENT,
+        1,
+        json!({"question": "Which?", "options": options(&e)}),
+    );
+    // Only the owner's message lets the agent close it.
+    assert!(call(&e, "ticket_answer", json!({"answer": "Cards"})).is_err());
+    e.eng.on_owner_message(AGENT, "I can't see it");
+    let told = h.join().unwrap().unwrap();
+    assert!(told.contains("still open"), "{told}");
+    assert_eq!(ticket(&e, 1).state, TicketState::Blocked);
+    assert_eq!(one_ask(&e).question, "Which?");
+    call(&e, "ticket_answer", json!({"answer": "Cards, smaller"})).unwrap();
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn yes_closes_an_approval_and_other_words_do_not() {
+    let Some(e) = env(json!({})) else { return };
+    let h = ask_as(&e, AGENT, 1, json!({"question": "OK?", "approval": true}));
+    e.eng.on_owner_message(AGENT, "open it");
+    h.join().unwrap().unwrap();
+    assert_eq!(ticket(&e, 1).state, TicketState::Blocked);
+    e.eng.on_owner_message(AGENT, "Yes, ok");
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn options_need_two_named_pictures_inside_the_worktree() {
+    let Some(e) = env(json!({})) else { return };
+    let good = options(&e);
+    let (a, b) = (good[0].clone(), good[1].clone());
+    let with = |k: &str, v: &str| {
+        let mut o = b.clone();
+        o[k] = json!(v);
+        json!([a, o])
+    };
+    for bad in [
+        json!([a]),
+        with("name", "cards"),
+        with("line", " "),
+        with("picture", "none.png"),
+        with("picture", "/etc/hosts"),
+    ] {
+        let args = json!({"question": "Which?", "options": bad});
+        assert!(call(&e, "ticket_ask", args.clone()).is_err(), "{args}");
+    }
+    let args = json!({"question": "OK?", "approval": true, "options": good});
+    assert!(call(&e, "ticket_ask", args).is_err());
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn yes_typed_to_a_plan_change_leaves_it_open() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let before = ticket(&e, 1).plan[1].clone();
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || {
+        let args = json!({"n": 2, "reason": "no such API", "title": "New title"});
+        eng.call(AGENT, "ticket_plan_change", &args)
+    });
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    e.eng.on_owner_message(AGENT, "yes");
+    let told = h.join().unwrap().unwrap();
+    assert!(told.contains("buttons"), "{told}");
+    let t = ticket(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.plan_change.is_some());
+    assert_eq!(t.plan[1], before);
+    assert!(call(&e, "ticket_answer", json!({"answer": "yes"})).is_err());
+    // The buttons still decide it.
+    let a = one_ask(&e);
+    assert!(answer_owner_ask(&e.eng, P, 1, a.ask_id, AskReply::Approve).unwrap());
+    assert_eq!(ticket(&e, 1).plan[1].title, "New title");
+}

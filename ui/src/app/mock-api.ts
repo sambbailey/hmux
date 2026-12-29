@@ -1891,6 +1891,9 @@ export class MockHmuxApi implements Api {
   }
   async openTicketMock(_w: string, _id: number): Promise<void> {}
   async ticketOpenFile(_w: string, _id: number, _file: string): Promise<void> {}
+  async ticketAskPicture(_w: string, _id: number, _file: string): Promise<string> {
+    return 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100"/>';
+  }
   async confirmAction(message: string, _okLabel: string): Promise<boolean> {
     return window.confirm(message);
   }

@@ -1614,3 +1614,21 @@ hmx-chat-pane[data-layout='dock'] .q.joined .q-tabs { margin-left: 0; margin-rig
 .hmx-set-note { margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); overflow-wrap: anywhere; }
 .hmx-set-note.err { color: var(--danger); }
 .hmx-gbtn.danger, .hmx-gbtn.danger:hover:not(:disabled) { color: var(--danger); }
+
+/* A question's designs (`ticket_ask` options): cards side by side, one column when narrow. */
+.hmx-ask-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px 10px; }
+.hmx-ask-option { display: flex; flex-direction: column; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.hmx-ask-option .name, .hmx-ask-full .name { font-weight: 600; color: var(--text); font-size: calc(12.5px * var(--text-scale, 1)); }
+.hmx-ask-option .line, .hmx-ask-full .line { color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); line-height: 1.4; }
+.hmx-ask-option .line { flex: 1; }
+.hmx-ask-pic { display: grid; place-items: center; width: 100%; aspect-ratio: 16 / 10; padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--sidebar-bg); color: var(--text-3); cursor: zoom-in; }
+.hmx-ask-pic img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.hmx-ask-pic:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.hmx-ask-file { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.hmx-ask-file .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.hmx-ask-full { z-index: 110; }
+.hmx-ask-full > .hmx-modal { display: flex; flex-direction: column; gap: 10px; width: 100%; height: 100%; padding: 16px; box-sizing: border-box; outline: none; }
+.hmx-ask-full .big { flex: 1; min-height: 0; }
+.hmx-ask-full .big img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.hmx-ask-full .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.hmx-ask-full .txt { flex: 1; min-width: 160px; }

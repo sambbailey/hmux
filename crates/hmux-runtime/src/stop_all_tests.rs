@@ -731,9 +731,10 @@ fn a_blocked_ticket_stays_blocked_while_stopped() {
     settle();
     unchanged();
 
+    // The message reaches the agent; only it can tell whether that answered.
     api::dispatch(&h, "acp_prompt", tab(asking)).unwrap();
-    assert_eq!(h.ticket(asking).state, TicketState::InProgress);
-    wait_for("the answer", || h.prompts_with("blue") == 1);
+    assert_eq!(h.ticket(asking).state, TicketState::Blocked);
+    wait_for("the message", || h.prompts_with("blue") == 1);
 }
 
 fn step(title: &str) -> PlanStep {
