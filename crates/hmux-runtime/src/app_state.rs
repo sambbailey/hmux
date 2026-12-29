@@ -2222,8 +2222,10 @@ mod tests {
                     features
                 );
             };
-            let sims = "mcp__hmux__sim_open,mcp__hmux__sim_look,mcp__hmux__sim_tap,\
-                        mcp__hmux__sim_swipe,mcp__hmux__sim_type,mcp__hmux__sim_press";
+            let sims =
+                "mcp__hmux__sim_open,mcp__hmux__sim_close,mcp__hmux__sim_look,mcp__hmux__sim_tap,\
+                        mcp__hmux__sim_swipe,mcp__hmux__sim_type,mcp__hmux__sim_press,\
+                        mcp__hmux__sim_steps";
             launch(sims, "board,sims");
             let about = crate::about_you::AboutYou::new(dir.path(), None, Box::new(|_| {}));
             assert!(core.about_you.set(about).is_ok());

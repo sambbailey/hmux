@@ -432,6 +432,31 @@ pub(crate) fn takes_input<H: Host>(host: &H, udid: &str) -> bool {
     !lock(&host.state().sim_control.table).deaf.contains(udid)
 }
 
+/// Width, height and orientation as this agent last saw them, while it holds it.
+pub(crate) fn seen_by<H: Host>(host: &H, udid: &str, agent_id: &str) -> Option<(u32, u32, u32)> {
+    let t = lock(&host.state().sim_control.table);
+    let held = t.holds.get(udid);
+    held.filter(|h| !h.owner && h.agent_id == agent_id)?.picture
+}
+
+/// This agent is done with it.
+pub(crate) fn let_go<H: Host>(host: &H, udid: &str, agent_id: &str) {
+    let control = &host.state().sim_control;
+    {
+        let mut t = lock(&control.table);
+        let held = t.holds.get(udid);
+        if !held.is_some_and(|h| !h.owner && h.agent_id == agent_id) {
+            return;
+        }
+        t.holds.remove(udid);
+    }
+    eventlog::log(format!(
+        "simulator {udid} let go by agent {agent_id} (closed)"
+    ));
+    control.changed.notify_all();
+    simulators::resend(host);
+}
+
 /// Whether an agent other than `agent_id` holds it, not the owner.
 pub(crate) fn other_agent_has<H: Host>(host: &H, udid: &str, agent_id: &str) -> bool {
     let t = lock(&host.state().sim_control.table);

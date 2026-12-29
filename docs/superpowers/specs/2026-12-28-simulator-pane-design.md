@@ -133,9 +133,11 @@ Tools for agents that lead a tab: Claude chats, Claude Code tabs, and ticket age
 | Tool | Does |
 |---|---|
 | `sim_open` | Opens a device beside the agent's tab, booting it if needed. One that is open elsewhere in the workspace moves there, unless another agent is using it or the agent's split is full. No name: the one that opens first in the workspace. Lists the devices if none fits. |
+| `sim_close` | Closes the pane. The device keeps running, unless the agent asks for it to be shut down and no other workspace shows it. Refused while another agent or the owner has it. |
 | `sim_look` | Returns the current screen as a picture. |
 | `sim_tap`, `sim_swipe` | Take positions in that picture's pixels, and return the screen once it has settled. |
 | `sim_type`, `sim_press` | Text; Home, Return or Delete. |
+| `sim_steps` | 1 to 8 taps, swipes, texts and keys in one call, and the screen after the last. Settles after each. Stops at a take-over or when the screen turned, and says how far it got. |
 
 - The tool descriptions say when to use them: after changing an iOS app, to check the result.
 - `sim_open` never takes keyboard focus or changes the selected tab. In a tab that isn't on screen, the pane is there when the owner goes to it.

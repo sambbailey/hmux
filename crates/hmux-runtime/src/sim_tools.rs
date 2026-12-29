@@ -12,7 +12,7 @@ use hmux_core::ipc::{Request, Response};
 use hmux_core::store::{AgentKind, SimTab};
 use serde_json::{json, Value};
 
-use crate::api::{move_simulator, open_simulator, OpenSimulatorArgs};
+use crate::api::{close_simulator, move_simulator, open_simulator, OpenSimulatorArgs, SimTabArgs};
 use crate::app_state::lock;
 use crate::eventlog;
 use crate::host::Host;
@@ -22,13 +22,15 @@ use crate::simctl::{SimDevice, SimState, Touch};
 use crate::simulators::{self, SimDeviceDto};
 
 const TOUCH_EVENT: &str = "simulator-touch";
-const TOOLS: [&str; 6] = [
+const TOOLS: [&str; 8] = [
     "sim_open",
+    "sim_close",
     "sim_look",
     "sim_tap",
     "sim_swipe",
     "sim_type",
     "sim_press",
+    "sim_steps",
 ];
 
 type Refusal = (&'static str, String);
@@ -51,6 +53,14 @@ pub fn handle<H: Host>(host: &H, req: &Request) -> Option<Response> {
     let done = check_caller(host, &req.agent_id, arg("token"), chat).and_then(|ws| match tool {
         "sim_open" => {
             open(host, &ws, &req.agent_id, arg("name")).map(|text| json!({ "text": text }))
+        }
+        "sim_close" => {
+            let off = req.args["shut_down"] == true;
+            close(host, &ws, &req.agent_id, arg("name"), off).map(|text| json!({ "text": text }))
+        }
+        "sim_steps" => {
+            let inputs = Input::parse_steps(&req.args).map_err(|why| ("invalid", why))?;
+            in_steps(host, &ws, &req.agent_id, arg("name"), &inputs)
         }
         _ => {
             let input = Input::parse(tool, &req.args).map_err(|why| ("invalid", why))?;
@@ -224,6 +234,51 @@ fn open<H: Host>(host: &H, ws: &WorkspaceId, agent: &str, name: &str) -> Result<
     Ok(text)
 }
 
+/// Close the pane, and shut the device down if `off`.
+fn close<H: Host>(
+    host: &H,
+    ws: &WorkspaceId,
+    agent: &str,
+    name: &str,
+    off: bool,
+) -> Result<String, Refusal> {
+    let fail = |why: String| ("simulator", why);
+    let l = listed(host, ws)?;
+    let device = target(host, ws, agent, name, &l)?;
+    let (udid, label) = (device.udid.as_str(), label(&device));
+    if sim_control::owner_has(host, udid) {
+        return Err(denied(Denied::TakenOver, &label));
+    }
+    if sim_control::other_agent_has(host, udid, agent) {
+        return Err(denied(Denied::OtherAgent("Another agent".into()), &label));
+    }
+    for tab in l.tabs.iter().filter(|t| t.udid == udid) {
+        let tab_id = tab.id.0.clone();
+        close_simulator(host, SimTabArgs { tab_id }).map_err(fail)?;
+    }
+    sim_control::let_go(host, udid, agent);
+    let closed = format!("Closed the pane of {label}");
+    if device.state == SimState::Off {
+        return Ok(format!("{closed}. The device is off."));
+    }
+    if !off {
+        return Ok(format!("{closed}. The device is still on."));
+    }
+    let shown = lock(&host.state().store)
+        .workspaces
+        .iter()
+        .any(|w| w.sims.iter().any(|t| t.udid == udid));
+    if shown {
+        return Ok(format!(
+            "{closed}. The device is still on: another workspace shows it."
+        ));
+    }
+    Ok(match simulators::shutdown(host, udid) {
+        Ok(()) => format!("{closed} and shut the device down."),
+        Err(why) => format!("{closed}, but the device did not shut down: {why}"),
+    })
+}
+
 /// The device a tool without `open` means: an open one of the workspace's.
 fn target<H: Host>(
     host: &H,
@@ -286,44 +341,8 @@ fn target<H: Host>(
     }
 }
 
-/// `sim_look`, or an `input` and the screen after it.
-fn on_screen<H: Host>(
-    host: &H,
-    ws: &WorkspaceId,
-    agent: &str,
-    name: &str,
-    input: Option<Input>,
-) -> Result<Value, Refusal> {
-    let mut l = listed(host, ws)?;
-    let mut device = target(host, ws, agent, name, &l)?;
-    if device.state == SimState::Starting {
-        // `bootstatus` returns before hmux's own start has finished.
-        host.state().sims.wait_started(&device.udid);
-        l = listed(host, ws)?;
-        device = target(host, ws, agent, &device.udid, &l)?;
-    }
-    let (udid, label) = (device.udid.as_str(), label(&device));
-    match device.state {
-        SimState::On => {}
-        SimState::Starting => {
-            let why = format!("{label} is still starting. Try again in a few seconds.");
-            return Err(("starting", why));
-        }
-        SimState::Off | SimState::Stopping => {
-            let why = format!("{label} is off. Call sim_open to start it.");
-            return Err(("device_off", why));
-        }
-    }
-    let tab = lock(&host.state().store)
-        .agent(&AgentId(agent.into()))
-        .map(|a| a.name.clone())
-        .unwrap_or_default();
-    let by = Caller {
-        agent_id: agent,
-        name: &tab,
-    };
-    let denied = |d: Denied| {
-        match d {
+fn denied(d: Denied, label: &str) -> Refusal {
+    match d {
         Denied::OtherAgent(other) => (
             "in_use",
             format!("{other} is using {label}. You can open a different simulator with sim_open."),
@@ -341,11 +360,137 @@ fn on_screen<H: Host>(
             "Call sim_look first: positions are pixels of the picture it returns.".into(),
         ),
     }
-    };
+}
 
+fn no_input() -> Refusal {
+    let why = "Taps and keys don't work with this version of Xcode. You can still use sim_look.";
+    ("no_input", why.into())
+}
+
+/// A running device of the workspace's, and the agent that calls.
+struct Ready<'a, H: Host> {
+    host: &'a H,
+    agent: &'a str,
+    /// The agent's tab.
+    tab: String,
+    udid: String,
+    label: String,
+    dead_touch: bool,
+}
+
+fn ready<'a, H: Host>(
+    host: &'a H,
+    ws: &WorkspaceId,
+    agent: &'a str,
+    name: &str,
+) -> Result<Ready<'a, H>, Refusal> {
+    let mut l = listed(host, ws)?;
+    let mut device = target(host, ws, agent, name, &l)?;
+    if device.state == SimState::Starting {
+        // `bootstatus` returns before hmux's own start has finished.
+        host.state().sims.wait_started(&device.udid);
+        l = listed(host, ws)?;
+        device = target(host, ws, agent, &device.udid, &l)?;
+    }
+    let label = label(&device);
+    match device.state {
+        SimState::On => {}
+        SimState::Starting => {
+            let why = format!("{label} is still starting. Try again in a few seconds.");
+            return Err(("starting", why));
+        }
+        SimState::Off | SimState::Stopping => {
+            let why = format!("{label} is off. Call sim_open to start it.");
+            return Err(("device_off", why));
+        }
+    }
+    let tab = lock(&host.state().store)
+        .agent(&AgentId(agent.into()))
+        .map(|a| a.name.clone())
+        .unwrap_or_default();
+    let dead = |d: &SimDeviceDto| d.device.udid == device.udid && d.touch == Some(Touch::Dead);
+    Ok(Ready {
+        host,
+        agent,
+        tab,
+        dead_touch: l.all.iter().any(dead),
+        udid: device.udid,
+        label,
+    })
+}
+
+impl<H: Host> Ready<'_, H> {
+    fn by(&self) -> Caller<'_> {
+        Caller {
+            agent_id: self.agent,
+            name: &self.tab,
+        }
+    }
+
+    /// Whether the device takes input, and touches if they are wanted.
+    fn takes(&self, touches: bool) -> Result<(), Refusal> {
+        if !sim_control::takes_input(self.host, &self.udid) {
+            return Err(no_input());
+        }
+        if self.dead_touch && touches {
+            let label = &self.label;
+            let why = format!("Taps don't work on {label}. Ask the user to press Repair in its pane; it closes the apps open there.");
+            return Err(("dead_touch", why));
+        }
+        Ok(())
+    }
+
+    fn act(&self, input: &Input, needs_look: bool) -> Result<(), Refusal> {
+        let (mut gesture, mut bad) = (None, false);
+        sim_control::act(self.host, &self.udid, self.by(), needs_look, |picture| {
+            // Under the control lock: only compute.
+            let made = input.steps(picture);
+            bad = made.is_err();
+            made.map(|(steps, g)| {
+                gesture = g;
+                steps
+            })
+        })
+        .map_err(|d| denied(d, &self.label))?
+        .map_err(|why| (if bad { "invalid" } else { "simulator" }, why))?;
+        if let Some(g) = gesture {
+            let point = |p: Point| json!({"x": p.x, "y": p.y});
+            self.host.emit(
+                TOUCH_EVENT,
+                json!({"udid": self.udid, "from": point(g.from), "to": g.to.map(point)}),
+            );
+        }
+        Ok(())
+    }
+
+    /// The screen after an `act`.
+    fn after(&self) -> Result<SimPicture, String> {
+        sim_control::look(self.host, &self.udid, self.by())
+            .unwrap_or_else(|_| Err("another agent is using it now".into()))
+    }
+
+    /// To end the reply to an `act` with.
+    fn taken(&self) -> &'static str {
+        match sim_control::owner_has(self.host, &self.udid) {
+            true => " The user has taken over since. Don't tap or type until they hand it back.",
+            false => "",
+        }
+    }
+}
+
+/// `sim_look`, or an `input` and the screen after it.
+fn on_screen<H: Host>(
+    host: &H,
+    ws: &WorkspaceId,
+    agent: &str,
+    name: &str,
+    input: Option<Input>,
+) -> Result<Value, Refusal> {
+    let r = ready(host, ws, agent, name)?;
+    let label = &r.label;
     let Some(input) = input else {
-        let p = sim_control::look(host, udid, by)
-            .map_err(denied)?
+        let p = sim_control::look(host, &r.udid, r.by())
+            .map_err(|d| denied(d, label))?
             .map_err(|why| ("simulator", why))?;
         let text = format!(
             "{label}, {} by {}. Positions for sim_tap and sim_swipe are pixels of this picture.",
@@ -353,51 +498,13 @@ fn on_screen<H: Host>(
         );
         return Ok(with_picture(text, &p));
     };
-
-    let no_input = || {
-        let why =
-            "Taps and keys don't work with this version of Xcode. You can still use sim_look.";
-        ("no_input", why.to_string())
-    };
-    if !sim_control::takes_input(host, udid) {
-        return Err(no_input());
-    }
-    let dead = l
-        .all
-        .iter()
-        .any(|d| d.device.udid == udid && d.touch == Some(Touch::Dead));
-    if dead && input.touches() {
-        let why = format!("Taps don't work on {label}. Ask the user to press Repair in its pane; it closes the apps open there.");
-        return Err(("dead_touch", why));
-    }
-    let (mut gesture, mut bad) = (None, false);
-    sim_control::act(host, udid, by, input.touches(), |picture| {
-        // Under the control lock: only compute.
-        let made = input.steps(picture);
-        bad = made.is_err();
-        made.map(|(steps, g)| {
-            gesture = g;
-            steps
-        })
-    })
-    .map_err(denied)?
-    .map_err(|why| (if bad { "invalid" } else { "simulator" }, why))?;
-    if let Some(g) = gesture {
-        let point = |p: Point| json!({"x": p.x, "y": p.y});
-        host.emit(
-            TOUCH_EVENT,
-            json!({"udid": udid, "from": point(g.from), "to": g.to.map(point)}),
-        );
-    }
+    r.takes(input.touches())?;
+    r.act(&input, input.touches())?;
 
     // From here on it is done: no reply may read as if it were not. The
     // exception is input that this Xcode ignores, when only the picture says so.
-    let seen = sim_control::look(host, udid, by)
-        .unwrap_or_else(|_| Err("another agent is using it now".into()));
-    let taken = match sim_control::owner_has(host, udid) {
-        true => " The user has taken over since. Don't tap or type until they hand it back.",
-        false => "",
-    };
+    let seen = r.after();
+    let taken = r.taken();
     match seen {
         Ok(p) if !p.input => Err(no_input()),
         Ok(p) => {
@@ -411,6 +518,88 @@ fn on_screen<H: Host>(
             "Done, but there is no picture of {label} now: {why}. Don't do it again; call sim_look to see the result.{taken}"
         ) })),
     }
+}
+
+/// `sim_steps`: each input once the screen has settled after the one before,
+/// and the screen after the last. Stops at the first that can't be done.
+fn in_steps<H: Host>(
+    host: &H,
+    ws: &WorkspaceId,
+    agent: &str,
+    name: &str,
+    inputs: &[Input],
+) -> Result<Value, Refusal> {
+    let r = ready(host, ws, agent, name)?;
+    let touches = |inputs: &[Input]| inputs.iter().any(Input::touches);
+    r.takes(touches(inputs))?;
+    // The positions are pixels of this one, not of those taken in between.
+    let given = sim_control::seen_by(host, &r.udid, agent);
+    if given.is_some() {
+        for (i, input) in inputs.iter().enumerate() {
+            let bad = |why| ("invalid", format!("Step {}: {why}", i + 1));
+            input.steps(given).map_err(bad)?;
+        }
+    }
+
+    let (mut did, mut stopped, mut seen) = (0, None, Err(String::new()));
+    for (i, input) in inputs.iter().enumerate() {
+        let needs_look = if i == 0 {
+            touches(inputs)
+        } else {
+            input.touches()
+        };
+        match r.act(input, needs_look) {
+            Ok(()) => did += 1,
+            Err(refusal) if i == 0 => return Err(refusal),
+            Err((_, why)) => {
+                stopped = Some(why);
+                break;
+            }
+        }
+        seen = r.after();
+        let left = &inputs[i + 1..];
+        match &seen {
+            Ok(p) if !p.input => return Err(no_input()),
+            _ if left.is_empty() => {}
+            Ok(p) if touches(left) && given != Some((p.width, p.height, p.orientation)) => {
+                stopped = Some("the screen has turned, so the positions no longer fit".into());
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                stopped = Some("the screen could not be seen".into());
+                break;
+            }
+        }
+    }
+
+    // As for one input: what is done must read as done.
+    let all = inputs.len();
+    let mut text = match &stopped {
+        Some(why) => format!(
+            "Did {did} of {all} steps, then stopped: {}.",
+            why.trim_end_matches('.')
+        ),
+        None if all == 1 => "Did the step.".into(),
+        None => format!("Did all {all} steps."),
+    };
+    let label = &r.label;
+    match &seen {
+        Ok(p) => text.push_str(&format!(
+            " This is {label} now, {} by {}.",
+            p.width, p.height
+        )),
+        Err(why) => text.push_str(&format!(
+            " There is no picture of {label} now: {why}. Don't do them again; call sim_look to see the result."
+        )),
+    }
+    if stopped.is_none() {
+        text.push_str(r.taken());
+    }
+    Ok(match &seen {
+        Ok(p) => with_picture(text, p),
+        Err(_) => json!({ "text": text }),
+    })
 }
 
 fn with_picture(text: String, p: &SimPicture) -> Value {
