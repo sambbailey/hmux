@@ -1326,8 +1326,9 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** Send, with no wait unless an agent's chat has to be copied first. */
   private prompt(text: string, files: string[]): Promise<void> {
     const id = this.agent().id;
-    if (!files.some(chipAgent)) return this.api.acpPrompt(id, text, files);
-    return this.withCopies(files).then((real) => this.api.acpPrompt(id, text, real));
+    const mentions = files.flatMap((f) => chipAgent(f)?.id ?? []);
+    if (!mentions.length) return this.api.acpPrompt(id, text, files);
+    return this.withCopies(files).then((real) => this.api.acpPrompt(id, text, real, mentions));
   }
 
   /** A key while the `@` list is open; true when the list took it. */

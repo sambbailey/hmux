@@ -33,7 +33,7 @@ fn idle_grant(f: &Fx) -> bool {
 fn mentioned(script: Script, agent: &str) -> (Fx, String) {
     let f = fx(script);
     let to = add(&f, agent, None);
-    f.rt.grant_asks(&f.id, &[to.clone()]);
+    f.rt.grant_asks(&f.id, std::slice::from_ref(&to));
     (f, to)
 }
 
@@ -82,7 +82,7 @@ fn a_mention_allows_three_asks_and_a_new_one_resets_to_three() {
     }
     let e = f.rt.ask_agent(&f.id, &to, "again").unwrap_err();
     assert!(e.contains("3 messages"), "{e}");
-    f.rt.grant_asks(&f.id, &[to.clone()]);
+    f.rt.grant_asks(&f.id, std::slice::from_ref(&to));
     f.rt.grant_asks(&f.id, &[to]);
     assert_eq!(left(&f), 3, "never more than three");
     assert_eq!(grants(&f).len(), 1);
@@ -91,7 +91,7 @@ fn a_mention_allows_three_asks_and_a_new_one_resets_to_three() {
 #[test]
 fn a_mention_tells_claude_once_that_it_may_ask() {
     let (f, to) = mentioned(Script::default(), "codex");
-    f.rt.grant_asks(&f.id, &[to.clone()]);
+    f.rt.grant_asks(&f.id, std::slice::from_ref(&to));
     f.rt.prompt(&f.id, "go").unwrap();
     wait_for("sent", || !sent_prompts(&f).is_empty());
     let sent = sent_prompts(&f).remove(0);
@@ -499,4 +499,63 @@ fn ask_agent_over_the_socket_returns_the_usage_line() {
     assert!(!empty.ok);
     let r = call(json!({"agent": to, "text": "hi"})).unwrap();
     assert!(mcp_text(&r).contains("session 12% used"));
+}
+
+/// The app around a fixture's chat tabs, for calls that go through the API.
+#[derive(Clone)]
+struct ApiHost {
+    state: Arc<crate::app_state::AppState>,
+    poller: Arc<crate::usage_poller::Poller>,
+}
+
+impl crate::host::Host for ApiHost {
+    fn emit(&self, _: &str, _: Value) {}
+    fn state(&self) -> &crate::app_state::AppState {
+        &self.state
+    }
+    fn ticket_engine(&self) -> Option<&crate::tickets::engine::TicketEngine> {
+        None
+    }
+    fn poller(&self) -> &Arc<crate::usage_poller::Poller> {
+        &self.poller
+    }
+    fn window_active(&self) -> Option<bool> {
+        None
+    }
+}
+
+fn api_host(f: &Fx) -> ApiHost {
+    // Only named here: nothing in these tests starts a tmux server.
+    let conf = f.core.paths.tmux_conf.clone();
+    let tmux = hmux_core::tmux::Tmux::new("hmux-test-asks", conf).unwrap();
+    let state = crate::app_state::AppState::new(f.core.clone(), tmux);
+    assert!(state.acp.set(f.rt.clone()).is_ok());
+    ApiHost {
+        state: Arc::new(state),
+        poller: Arc::new(crate::usage_poller::Poller::new(f.core.clone())),
+    }
+}
+
+#[test]
+fn a_prompt_with_mentions_grants_before_it_is_sent() {
+    let f = fx(Script::default());
+    let to = add(&f, "codex", None);
+    let args = json!({"agentId": f.id, "text": "ask it", "mentions": [to]});
+    crate::api::dispatch(&api_host(&f), "acp_prompt", args).unwrap();
+    assert_eq!(left(&f), 3);
+    wait_for("sent", || !sent_prompts(&f).is_empty());
+    let sent = sent_prompts(&f).remove(0);
+    assert!(
+        sent.contains("ask_agent") && sent.contains("ask it"),
+        "{sent}"
+    );
+}
+
+#[test]
+fn a_prompt_that_is_refused_grants_nothing() {
+    let f = fx(Script::default());
+    let to = add(&f, "codex", None);
+    let args = json!({"agentId": f.id, "text": " ", "mentions": [to]});
+    assert!(crate::api::dispatch(&api_host(&f), "acp_prompt", args).is_err());
+    assert!(grants(&f).is_empty());
 }

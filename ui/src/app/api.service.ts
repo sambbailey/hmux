@@ -1366,9 +1366,10 @@ export class HmuxApi {
   prefillLead(agentId: string, text: string): Promise<void> {
     return this.t.call('prefill_lead', { agentId, text });
   }
-  /** Send a prompt to a Claude (ACP) tab, starting its adapter if needed. */
-  acpPrompt(agentId: string, text: string, files: string[] = []): Promise<void> {
-    return this.t.call('acp_prompt', { agentId, text, files });
+  /** Send a prompt to a Claude (ACP) tab, starting its adapter if needed.
+      `mentions`: agents named with `@`, which a Claude tab may then message. */
+  acpPrompt(agentId: string, text: string, files: string[] = [], mentions: string[] = []): Promise<void> {
+    return this.t.call('acp_prompt', { agentId, text, files, ...(mentions.length ? { mentions } : {}) });
   }
   /** Cancel a Claude tab's running turn (answers an open permission card as cancelled). */
   /** Stops the turn; queued messages stay queued. */

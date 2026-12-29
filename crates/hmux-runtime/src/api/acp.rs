@@ -30,6 +30,8 @@ pub struct PromptArgs {
     pub agent_id: String,
     pub text: String,
     pub files: Option<Vec<String>>,
+    /// Ids of the agents mentioned with @, which this tab may now message.
+    pub mentions: Option<Vec<String>>,
 }
 
 /// Send a prompt (and attached files) to a Claude (ACP) tab, starting its
@@ -47,8 +49,10 @@ pub fn acp_prompt<H: Host>(host: &H, a: PromptArgs) -> Result<(), String> {
     if let Some(engine) = host.ticket_engine() {
         engine.on_owner_message(&a.agent_id, a.text.trim());
     }
-    acp(host.state())?
-        .prompt_with_files(&a.agent_id, a.text.trim(), &files)
+    let rt = acp(host.state())?;
+    // Before the prompt, which carries the note saying who may be asked.
+    rt.grant_asks(&a.agent_id, &a.mentions.unwrap_or_default());
+    rt.prompt_with_files(&a.agent_id, a.text.trim(), &files)
         .map_err(err)
 }
 

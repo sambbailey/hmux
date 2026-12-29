@@ -1371,6 +1371,7 @@ pub fn acp_prompt(
     agent_id: String,
     text: String,
     files: Option<Vec<String>>,
+    mentions: Option<Vec<String>>,
 ) -> CmdResult<()> {
     api::acp_prompt(
         &TauriHost(app),
@@ -1378,6 +1379,7 @@ pub fn acp_prompt(
             agent_id,
             text,
             files,
+            mentions,
         },
     )
 }

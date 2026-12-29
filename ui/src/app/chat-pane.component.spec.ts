@@ -2608,8 +2608,17 @@ describe('ChatPaneComponent @ list', () => {
       key(t.el, 'Enter');
       await flush(t.f);
       expect(t.api['chatCopy' as keyof typeof t.api]).toHaveBeenCalledWith('a1', 'fix', 'Fix board');
-      expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'do as', ['/data/chats/1/Fix board']);
+      expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'do as', ['/data/chats/1/Fix board'], ['fix']);
       expect(t.el.textContent).toContain('@Fix board');
+    });
+
+    it('are named once each, and files are not named', async () => {
+      const t = await withTeam('');
+      t.f.componentInstance.pane()['attach'](['/p/a.ts', 'agent:fix/Fix board', 'agent:rel/Release']);
+      type(t.el, 'compare');
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(vi.mocked(t.api.acpPrompt).mock.calls.at(-1)![3]).toEqual(['fix', 'rel']);
     });
 
     it('that can’t be read send nothing and give the message back', async () => {
