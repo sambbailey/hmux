@@ -21,7 +21,8 @@ use hmux_core::pty::{self, PtySession};
 use hmux_core::settings::Settings;
 use hmux_core::status::{on_viewed, Status};
 use hmux_core::store::{
-    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, RunOn, Store, MAX_WORKSPACE_NAME,
+    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, RunOn, Store, WorkspaceLink,
+    MAX_WORKSPACE_NAME,
 };
 use hmux_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
 use hmux_core::usage::{self, Usage};
@@ -106,6 +107,10 @@ pub struct CoreState {
     /// Claude tabs waiting for the usage limit, and when it lifts (Unix seconds).
     /// Kept by the ACP runtime's `limit_poll`.
     pub limit_waits: Mutex<std::collections::HashMap<String, u64>>,
+    /// Each linked workspace's Bring in (see [`crate::link`]); runtime only.
+    pub links: Mutex<std::collections::HashMap<String, crate::link::state::LinkRuntime>>,
+    /// On a remote: which linked Macs are here, and what they were asked.
+    pub mac: Mutex<crate::link::remote_side::MacWatch>,
     /// How long each working agent has been silent, as of the last look (see `heat`).
     pub heats: Mutex<std::collections::HashMap<crate::heat::HeatKey, u64>>,
     /// When each terminal lead's own Claude Code last sent a hook (Unix ms).
@@ -175,6 +180,8 @@ impl CoreState {
             refused_until: Default::default(),
             left_account: Default::default(),
             limit_waits: Default::default(),
+            links: Default::default(),
+            mac: Default::default(),
             heats: Default::default(),
             lead_heard: Default::default(),
             history: std::sync::OnceLock::new(),
@@ -904,6 +911,30 @@ impl CoreState {
             store.save()?;
         }
         eventlog::log(format!("workspace favorite={favorite} {workspace_id}"));
+        sink.workspaces_changed();
+        Ok(())
+    }
+
+    /// Change the workspace's link with `f`, persist and emit
+    /// `workspaces-changed`.
+    pub fn update_link(
+        &self,
+        workspace_id: &str,
+        f: impl FnOnce(&mut Option<WorkspaceLink>) -> anyhow::Result<()>,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<()> {
+        {
+            let mut store = lock(&self.store);
+            let id = WorkspaceId(workspace_id.to_string());
+            let mut link = store
+                .workspace(&id)
+                .ok_or_else(|| anyhow::anyhow!("unknown workspace {workspace_id}"))?
+                .link
+                .clone();
+            f(&mut link)?;
+            store.set_link(&id, link)?;
+            store.save()?;
+        }
         sink.workspaces_changed();
         Ok(())
     }

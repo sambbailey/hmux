@@ -4,13 +4,13 @@ import { VoiceService } from './voice.service';
 import { fakeVoice } from './voice.testing';
 
 async function setup(supported = true) {
-  const { api, voice } = await fakeVoice(supported);
+  const { api, voice, win } = await fakeVoice(supported);
   TestBed.configureTestingModule({ providers: [{ provide: VoiceService, useValue: voice }] });
   const f = TestBed.createComponent(VoicePillComponent);
   f.componentRef.setInput('agentId', 'a1');
   f.detectChanges();
   const el = f.nativeElement as HTMLElement;
-  return { f, el, api, voice, pill: () => el.querySelector<HTMLButtonElement>('button.hmx-pill') };
+  return { f, el, api, voice, win, pill: () => el.querySelector<HTMLButtonElement>('button.hmx-pill') };
 }
 
 describe('VoicePillComponent', () => {
@@ -37,6 +37,14 @@ describe('VoicePillComponent', () => {
     expect(pill()!.classList).toContain('rec');
     pill()!.click();
     expect(api.calls).toEqual(['start', 'stop']);
+  });
+
+  it('clicked on, it keeps recording when hmux loses focus', async () => {
+    const { voice, win, pill } = await setup();
+    pill()!.click();
+    await Promise.resolve();
+    win.dispatchEvent(new Event('blur'));
+    expect(voice.phase()).toBe('recording');
   });
 
   it('shows a mono timer while recording', async () => {

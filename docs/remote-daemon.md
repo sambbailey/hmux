@@ -133,6 +133,27 @@ panel. A plain folder runs agents and terminals only (a server managing Podman o
 Docker, say). The workspace menu marks which is which. A folder's context menu offers
 **Enable Board (git init)…**, which asks first: hmux never runs `git init` on its own.
 
+## Link a workspace
+
+A git workspace on your Mac can be linked to the same project on a remote. Tickets
+merged there then show in a title-bar pill, and **Bring in** puts them in your Mac's
+master (your base branch). **Undo** takes them out again while that is safe.
+
+To link: open the Mac workspace's menu → **Link to a remote…** (or Settings › Board),
+choose the remote and its workspace (or **Pick a folder…**), then **Link**. The remote
+must be connected and running a version of hmux that knows linking.
+
+- The Mac needs SSH access without a prompt and git access to the folder on the
+  remote; it fetches from there and sends your master back to it.
+- The remote never pushes to GitHub. The Mac pushes only when you click **Push**, or
+  if **Push master after bringing work in** is on (off by default).
+- Uncommitted changes on either machine are never overwritten.
+- The Mac's hmux has to be open to carry work across. With it closed the remote
+  carries on, and nothing is lost.
+
+To unlink: Settings › Board → **Unlink**. You get two workspaces again; nothing is
+deleted.
+
 ## Schedules
 
 A remote workspace's schedules run on the server, in the server's time zone, and keep

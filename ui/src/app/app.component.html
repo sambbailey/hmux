@@ -78,6 +78,9 @@
         @if (!trusted()) {
           <button type="button" class="hmx-pill" aria-haspopup="dialog" title="Git, the board and this workspace's Claude settings are off. Click to trust the folder" (click)="askTrust(gw.id)">Not trusted</button>
         } @else {
+          @if (!gw.connectionId) {
+            <hmx-link-pill [workspaceId]="gw.id" (openGit)="openGit()" (openTicket)="openTicket(gw.id, $event)" />
+          }
           <hmx-git-pill [workspaceId]="gw.id" [refresh]="gitTick()" [active]="gitOpen() && !settingsOpen()" (open)="openGit($event)" (repo)="gitRepo.set($event)" />
         }
       }
@@ -184,6 +187,18 @@
         </button>
         @if (moreOpen()) {
           <div class="hmx-pop tb-menu more" role="menu" aria-label="More">
+            @if (filesAvailable() && !overview.visible()) {
+              <button type="button" role="menuitem" class="tb-mi tb-linked tb-files" (click)="moreOpen.set(false); toggleFiles()">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3a1 1 0 0 0-1 1Z"/></svg>
+                <span class="tb-mn">Files</span><span class="tb-kh mono">⌘E</span>
+              </button>
+            }
+            @if (gitAvailable() && !overview.visible()) {
+              <button type="button" role="menuitem" class="tb-mi tb-linked tb-pane" (click)="moreOpen.set(false); toggleGitPane()">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10 2.5v11"/></svg>
+                <span class="tb-mn">{{ gitPaneTitle() }}</span>
+              </button>
+            }
             <button type="button" role="menuitem" class="tb-mi" (click)="moreOpen.set(false); togglePalette()">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
               <span class="tb-mn">Search</span><span class="tb-kh mono">⌘K</span>
@@ -395,7 +410,7 @@
           [initialSection]="settingsSection()"
           [initialAgent]="settingsAgent()"
           (signIn)="signInAgent($event)"
-          [initialBoardWorkspace]="workspace()!.id"
+          [initialBoardWorkspace]="settingsBoardWorkspace() ?? workspace()!.id"
           (saved)="settings.set($event); themePreview.set(null)"
           (themePreview)="themePreview.set($event)"
           (close)="settingsOpen.set(false)"

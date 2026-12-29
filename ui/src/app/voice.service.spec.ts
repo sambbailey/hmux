@@ -304,10 +304,29 @@ describe('VoiceService', () => {
     expect(v.phase()).toBe('stopping');
   });
 
-  it('stops after 120 s', async () => {
+  it('one started by a click outlives blur and a key release, until it is stopped', async () => {
+    const { api, win, v } = await setup();
+    await v.start('a1', 'composer', false);
+    win.dispatchEvent(new Event('blur'));
+    v.release();
+    expect(v.phase()).toBe('recording');
+    api.emit(text('said elsewhere'));
+    expect(v.settled()).toBe('said elsewhere');
+    v.stop();
+    expect(api.calls).toContain('stop');
+  });
+
+  it('one started by a click still stops after 20 min', async () => {
+    const { api, v } = await setup();
+    await v.start('a1', 'composer', false);
+    vi.advanceTimersByTime(20 * 60_000);
+    expect(api.calls).toContain('stop');
+  });
+
+  it('stops after 20 min', async () => {
     const { api, v } = await setup();
     await v.start('a1');
-    vi.advanceTimersByTime(119_999);
+    vi.advanceTimersByTime(20 * 60_000 - 1);
     expect(api.calls).not.toContain('stop');
     vi.advanceTimersByTime(1);
     expect(api.calls).toContain('stop');

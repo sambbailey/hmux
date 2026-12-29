@@ -22,7 +22,7 @@ export type VoiceTarget = 'composer' | 'pane';
 export type VoicePhase = 'idle' | 'recording' | 'stopping';
 
 /** Longest dictation before it stops on its own. */
-const MAX_MS = 120_000;
+const MAX_MS = 20 * 60_000;
 /** How long to wait for the engine to end after stop or cancel before giving up on it. */
 const END_GRACE_MS = 5_000;
 
@@ -49,6 +49,8 @@ export class VoiceService {
   private finals: ((ownerId: string, text: string) => void)[] = [];
   private cancels: ((ownerId: string) => void)[] = [];
   private cancelled = false;
+  /** Recording for as long as a key is down, rather than until the next click. */
+  private held = true;
   /** All the engine has heard this session, and how many of its words `cut` has let go. */
   private heard = '';
   private cutWords = 0;
@@ -66,7 +68,7 @@ export class VoiceService {
     win: EventTarget,
     private readonly sounds: VoiceSounds = { start() {}, stop() {} },
   ) {
-    win.addEventListener('blur', () => this.stop());
+    win.addEventListener('blur', () => this.release());
     // Writes sent as a link dropped may never have arrived.
     void Promise.resolve()
       .then(() => api.onResync?.(() => this.detach()))
@@ -88,8 +90,9 @@ export class VoiceService {
     return () => (this.cancels = this.cancels.filter((f) => f !== cb));
   }
 
-  async start(ownerId: string, target: VoiceTarget = 'composer'): Promise<void> {
+  async start(ownerId: string, target: VoiceTarget = 'composer', held = true): Promise<void> {
     if (this.phase() !== 'idle' || !this.supported()) return;
+    this.held = held;
     this.phase.set('recording');
     this.ownerId.set(ownerId);
     this.target.set(target);
@@ -112,6 +115,11 @@ export class VoiceService {
     } catch {
       this.reset();
     }
+  }
+
+  /** The key was let go, or may have been: another app has the keyboard. A clicked session goes on. */
+  release(): void {
+    if (this.held) this.stop();
   }
 
   stop(): void {

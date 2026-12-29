@@ -53,6 +53,8 @@ export class GitViewService {
   putLast(ws: string, l: LastCommitDto | null): void {
     this.lastCache.set(ws, l);
   }
+  /** See changes: the linked workspace whose remote is compared, instead of the history. */
+  readonly compare = signal<string | null>(null);
   /** Branch to pick out once the graph loads (from a ticket). */
   readonly focusBranch = signal<string | null>(null);
   /** Open with the push confirm showing. */
@@ -307,6 +309,7 @@ export class GitViewService {
 
   hide(): void {
     this.visible.set(false);
+    this.compare.set(null);
     this.newBranch.set(null);
     this.dropAsk.set(null);
     this.autoPush.set(false);

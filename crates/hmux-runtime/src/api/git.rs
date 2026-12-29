@@ -144,12 +144,25 @@ pub struct GitUndoCommitArgs {
     pub hash: String,
 }
 
+/// A commit the linked remote already has can't be taken back or amended; the
+/// message names that remote.
+fn refuse_sent<H: Host>(host: &H, workspace_id: &str, dir: &std::path::Path) -> Result<(), String> {
+    let name = crate::link::link_of(host, workspace_id).map(|l| l.remote_name);
+    match name {
+        Some(name) if git_panel::last_commit(dir)?.is_some_and(|l| l.sent && !l.pushed) => {
+            Err(format!("the last commit is already sent to {name}"))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn git_undo_commit<H: Host>(
     host: &H,
     a: GitUndoCommitArgs,
 ) -> Result<crate::git_panel::UndoDto, String> {
     let dir = git_dir(host.state(), &a.workspace_id)?;
     let GitUndoCommitArgs { workspace_id, hash } = a;
+    refuse_sent(host, &workspace_id, &dir)?;
     git_panel::with_write_lock(&workspace_id, || git_panel::undo_commit(&dir, &hash))
 }
 
@@ -181,6 +194,7 @@ pub fn git_amend<H: Host>(host: &H, a: GitAmendArgs) -> Result<(), String> {
         paths,
         message,
     } = a;
+    refuse_sent(host, &workspace_id, &dir)?;
     git_panel::with_write_lock(&workspace_id, || git_panel::amend(&dir, &paths, &message))
 }
 

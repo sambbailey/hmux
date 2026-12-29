@@ -98,8 +98,8 @@ pub fn with_write_lock<T>(workspace: &str, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-struct Out {
-    ok: bool,
+pub(crate) struct Out {
+    pub(crate) ok: bool,
     stdout: Vec<u8>,
     stderr: String,
 }
@@ -109,7 +109,7 @@ impl Out {
         String::from_utf8_lossy(&self.stdout).into_owned()
     }
     /// Git's message for a failure: stderr, else stdout.
-    fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         let e = self.stderr.trim();
         if e.is_empty() {
             self.text().trim().to_string()
@@ -133,11 +133,22 @@ fn drain<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<
 
 /// Run git in `dir`; `Err` for spawn failure or timeout (child killed).
 fn run(dir: &Path, args: &[&str], timeout: Duration) -> Result<Out, String> {
+    run_env(dir, args, &[], timeout)
+}
+
+/// [`run`] with more environment.
+pub(crate) fn run_env(
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<Out, String> {
     let mut child = Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -725,6 +736,8 @@ pub struct LastCommitDto {
     pub time_secs: i64,
     /// Some remote branch already has it.
     pub pushed: bool,
+    /// Sent to a linked remote, which has it now: as fixed as a pushed one.
+    pub sent: bool,
     pub merge: bool,
     /// Not pushed, not a merge, not the first commit.
     pub undoable: bool,
@@ -765,6 +778,12 @@ pub fn last_commit(dir: &Path) -> Result<Option<LastCommitDto>, String> {
     let pushed = ok(dir, &["branch", "-r", "--contains", "HEAD"])
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
+    let sent = ok(
+        dir,
+        &["for-each-ref", "--contains", "HEAD", "refs/hmux/sent/"],
+    )
+    .map(|s| !s.trim().is_empty())
+    .unwrap_or(false);
     Ok(Some(LastCommitDto {
         hash: f[0].to_string(),
         short: f[1].to_string(),
@@ -772,8 +791,9 @@ pub fn last_commit(dir: &Path) -> Result<Option<LastCommitDto>, String> {
         message: f[5].trim().to_string(),
         time_secs: f[3].trim().parse().unwrap_or(0),
         pushed,
+        sent,
         merge: parents > 1,
-        undoable: !pushed && parents == 1,
+        undoable: !pushed && !sent && parents == 1,
     }))
 }
 
@@ -788,6 +808,8 @@ pub fn undo_commit(dir: &Path, hash: &str) -> Result<UndoDto, String> {
     if !last.undoable {
         return Err(if last.pushed {
             "the last commit is already pushed".into()
+        } else if last.sent {
+            "the last commit is already sent to the linked remote".into()
         } else {
             "the last commit can't be undone (a merge or the first commit)".into()
         });
@@ -1635,6 +1657,12 @@ pub fn amend(dir: &Path, paths: &[String], message: &str) -> Result<(), String> 
             "the last commit is already pushed; amending it would rewrite shared history".into(),
         );
     }
+    if last.sent {
+        return Err(
+            "the last commit is already sent to the linked remote; amending it would rewrite shared history"
+                .into(),
+        );
+    }
     if last.merge {
         return Err("the last commit is a merge".into());
     }
@@ -1695,29 +1723,51 @@ pub fn push(dir: &Path) -> Result<PushResult, String> {
     if st.detached {
         return Err("cannot push a detached HEAD".into());
     }
+    push_branch(dir, &st.branch)
+}
+
+/// [`push`] for `branch`, whatever is checked out.
+pub fn push_branch(dir: &Path, branch: &str) -> Result<PushResult, String> {
     let dir = root(dir).ok_or("not a git repository")?;
     let dir = dir.as_path();
-    let pushed = st.ahead;
-    let target = match &st.upstream {
-        Some(u) => {
-            let o = run(dir, &["push"], PUSH_TIMEOUT)?;
-            if !o.ok {
-                return Err(o.message());
-            }
-            u.clone()
+    let config = |key: &str| {
+        ok(dir, &["config", "--get", key])
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let local = format!("refs/heads/{branch}");
+    let remote = config(&format!("branch.{branch}.remote"));
+    let merge = config(&format!("branch.{branch}.merge"));
+    let count = |range: String| {
+        ok(dir, &["rev-list", "--count", &range, "--"])
+            .ok()
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    let (args, upstream, pushed) = match (remote, merge) {
+        (Some(remote), Some(merge)) => {
+            let to = config(&format!("branch.{branch}.pushRemote"))
+                .or_else(|| config("remote.pushDefault"))
+                .unwrap_or_else(|| remote.clone());
+            // Elsewhere than the upstream, the branch keeps its own name.
+            let dst = if to == remote { merge } else { local.clone() };
+            let short = dst.strip_prefix("refs/heads/").unwrap_or(&dst).to_string();
+            let pushed = count(format!("{branch}@{{upstream}}..{local}"));
+            let args = vec!["push".into(), to.clone(), format!("{local}:{dst}")];
+            (args, format!("{to}/{short}"), pushed)
         }
-        None => {
-            let o = run(dir, &["push", "-u", "origin", &st.branch], PUSH_TIMEOUT)?;
-            if !o.ok {
-                return Err(o.message());
-            }
-            format!("origin/{}", st.branch)
+        _ => {
+            let args: Vec<String> = ["push", "-u", "origin", branch].map(String::from).into();
+            (args, format!("origin/{branch}"), count(local.clone()))
         }
     };
-    Ok(PushResult {
-        pushed,
-        upstream: target,
-    })
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let o = run(dir, &args, PUSH_TIMEOUT)?;
+    if !o.ok {
+        return Err(o.message());
+    }
+    Ok(PushResult { pushed, upstream })
 }
 
 #[cfg(test)]

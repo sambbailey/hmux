@@ -1161,6 +1161,18 @@ impl TicketEngine {
                 "{open} sub-tasks are not merged yet; once they all are, you integrate the epic and submit it"
             ));
         }
+        let merge_in = self
+            .with_db(|db| db.ticket(project, id))
+            .map_err(|e| e.to_string())?
+            .and_then(|t| t.merge_in);
+        if let Some(sha) = merge_in {
+            if !git::contains(&run.worktree_path, "HEAD", &sha) {
+                return Err(format!(
+                    "Your branch does not contain {sha}. Run git merge {sha}, resolve the \
+                     conflicts, commit the merge, then submit again. Don't squash or rebase it."
+                ));
+            }
+        }
         let dirty = git::is_dirty(&run.worktree_path);
         let has_commits = git::commits_past(&run.worktree_path, &run.base_sha)
             .map_err(|e| format!("cannot read the branch: {e:#}"))?

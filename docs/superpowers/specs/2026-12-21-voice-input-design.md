@@ -79,7 +79,8 @@ Mock: `docs/design/voice-input-mock.html` (option B).
 - **Click:** clicking the pill toggles (start / stop).
 - **Esc while recording:** cancel; discard this utterance (SDK tab: remove the
   text inserted during this session; terminal: nothing was typed).
-- **Auto-stop:** tab switch, window blur, or 120 s max → stop and keep text.
+- **Auto-stop:** tab switch, window blur (held ⌥Space only; a clicked mic keeps
+  going in other apps), or 20 min max → stop and keep text.
 - **One session at a time**, owned by the tab it started in.
 - **Permissions:** first use triggers macOS mic + speech recognition prompts.
   Denied → pill shows a muted "Mic blocked" hint linking to System Settings

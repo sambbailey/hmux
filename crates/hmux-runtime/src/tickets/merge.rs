@@ -25,7 +25,7 @@ use crate::acp_runtime::worktree;
 use crate::eventlog;
 
 /// One lock per repository: merges into its base run one at a time.
-fn repo_lock(repo: &Path) -> Arc<Mutex<()>> {
+pub(crate) fn repo_lock(repo: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
     let mut map = lock(LOCKS.get_or_init(Mutex::default));
     map.entry(repo.to_path_buf()).or_default().clone()
@@ -220,7 +220,10 @@ impl TicketEngine {
             // them soon, so a top-level merge waits and retries, and fails
             // only when the checkout stays dirty.
             let input = match git::merge(&repo, &base, &tip, cfg.merge_style, &msg) {
-                Ok(_) => Input::MergeOk,
+                Ok(sha) => {
+                    self.with_db(|db| db.set_merge_sha(project, id, &sha))?;
+                    Input::MergeOk
+                }
                 Err(e @ MergeError::Dirty(..))
                     if ticket.parent_id.is_none() && dirty_waits < DIRTY_TRIES =>
                 {
@@ -428,7 +431,7 @@ impl TicketEngine {
     /// After a merge: every other in-flight ticket whose branch lacks the new
     /// base tip is told its base moved, with what (if anything) would conflict.
     /// No agent is interrupted for a clean move.
-    pub(super) fn flag_behind_base_others(&self, project: &str, merged: u32, base: &str) {
+    pub(crate) fn flag_behind_base_others(&self, project: &str, merged: u32, base: &str) {
         let Some(repo) = self.repo_of(project) else {
             return;
         };

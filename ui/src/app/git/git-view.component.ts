@@ -1,3 +1,4 @@
+import { LinkChangesComponent } from '../link/link-changes.component';
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { HmuxApi, type BranchDto, type GitStatusDto, type GraphCommitDto, type GraphDto, type StashDto, type TicketDto } from '../api.service';
 import { FileView, fileRows, rowStat } from '../board/file-rows';
@@ -66,7 +67,7 @@ function segPath(s: GraphSeg): string {
 @Component({
   selector: 'hmx-git-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GitFilesComponent, GitDiffComponent, GitBarComponent, GitChangesComponent, GitNewBranchComponent, GitSidebarComponent, GitStripComponent],
+  imports: [LinkChangesComponent, GitFilesComponent, GitDiffComponent, GitBarComponent, GitChangesComponent, GitNewBranchComponent, GitSidebarComponent, GitStripComponent],
   host: {
     '(window:focus)': 'reload()',
     '(window:click)': 'menu.set(null)',
@@ -75,10 +76,14 @@ function segPath(s: GraphSeg): string {
     '(keydown.escape)': 'onEscape($event)',
     '(document:keydown)': 'onFileKey($event)',
     '[class.filemode]': '!!openPath()',
+    '[class.comparing]': 'comparing()',
   },
   template: `
     <hmx-git-bar [workspaceId]="workspaceId()" [status]="status()" [graph]="graph()" [autoPush]="svc.autoPush()" (closed)="closed.emit()" (changed)="onChanged()" />
     <hmx-git-sidebar [workspaceId]="workspaceId()" [graph]="graph()" [status]="status()" [tickets]="tickets()" [selectedBranch]="selectedBranch()" [selectedStash]="stashHash()" [colors]="branchColors()" [(mergeConflicts)]="mergeConflicts" (pickBranch)="pickBranch($event)" (pickTag)="pick($event.hash)" (pickStash)="pickStash($event)" (retarget)="onRetarget($event)" (changed)="onChanged()" />
+    @if (comparing()) {
+      <hmx-link-changes class="compare" [workspaceId]="workspaceId()" />
+    }
     <section class="main" aria-label="History">
       @if (!loaded()) {
         <div class="skel" aria-busy="true" aria-label="Loading commits">
@@ -282,6 +287,8 @@ function segPath(s: GraphSeg): string {
     .files { padding: 4px 2px 24px; }
     :host(.filemode) { grid-template-columns: 224px 300px minmax(0, 1fr); }
     :host(.filemode) .main { display: none; }
+    :host(.comparing) .main, :host(.comparing) .detail { display: none; }
+    .compare { grid-column: 2 / -1; grid-row: 2; }
     .smeta { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .sname { color: var(--text-2); }
     .sact { display: flex; gap: 6px; }
@@ -315,6 +322,7 @@ export class GitViewComponent implements OnDestroy {
   protected readonly filesSlow = signal(false);
   /** The picked row; the uncommitted work on open. */
   protected readonly selected = signal<string | null>(WORKING);
+  protected readonly comparing = computed(() => this.svc.compare() === this.workspaceId());
   protected readonly selectedBranch = signal<string | null>(null);
   /** The stash open in the detail (by hash), instead of a commit. */
   protected readonly stashHash = signal<string | null>(null);

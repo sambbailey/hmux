@@ -310,6 +310,37 @@ pub struct Workspace {
     pub sims: Vec<SimTab>,
     #[serde(default)]
     pub sim_choice: SimChoice,
+    /// The same project on a remote, whose work can be brought in here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<WorkspaceLink>,
+}
+
+/// A workspace's link to its twin on a remote. Kept on the Mac only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceLink {
+    pub remote_id: String,
+    pub remote_name: String,
+    pub remote_workspace_id: String,
+    pub remote_path: String,
+    #[serde(default)]
+    pub auto_bring_in: bool,
+    #[serde(default)]
+    pub push_after: bool,
+    /// The last Bring in, while it can be undone.
+    #[serde(default)]
+    pub undo: Option<LinkUndo>,
+    /// A tip the owner undid: not brought in by itself again.
+    #[serde(default)]
+    pub skip_tip: Option<String>,
+}
+
+/// What a Bring in moved the base from and to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkUndo {
+    pub before: String,
+    pub after: String,
+    pub tickets: u32,
 }
 
 /// A tab that shows an iOS simulator. In splits its id is a leaf like an agent's.
@@ -713,8 +744,24 @@ impl Store {
             favorite: false,
             sims: vec![],
             sim_choice: SimChoice::default(),
+            link: None,
         });
         Ok((id, true))
+    }
+
+    /// Set or drop the workspace's link to a remote.
+    pub fn set_link(
+        &mut self,
+        id: &WorkspaceId,
+        link: Option<WorkspaceLink>,
+    ) -> anyhow::Result<()> {
+        let w = self
+            .workspaces
+            .iter_mut()
+            .find(|w| &w.id == id)
+            .ok_or_else(|| anyhow!("unknown workspace {}", id.0))?;
+        w.link = link;
+        Ok(())
     }
 
     /// Record that the owner trusts this project's folder.
@@ -2788,6 +2835,7 @@ mod tests {
             favorite: false,
             sims: vec![],
             sim_choice: SimChoice::default(),
+            link: None,
         });
         s.ensure_home(&real).unwrap();
         assert_eq!(s.workspaces.len(), 1);
@@ -2850,6 +2898,7 @@ mod tests {
                 favorite: false,
                 sims: vec![],
                 sim_choice: SimChoice::default(),
+                link: None,
             });
         }
         s.ensure_home(&home).unwrap();
@@ -2878,6 +2927,7 @@ mod tests {
             favorite: false,
             sims: vec![],
             sim_choice: SimChoice::default(),
+            link: None,
         });
         assert!(
             s.ensure_home(&real).unwrap(),
@@ -3336,5 +3386,38 @@ mod tests {
         );
         let back: Group = serde_json::from_value(v).unwrap();
         assert_eq!(back, g);
+    }
+
+    #[test]
+    fn a_store_without_links_loads() {
+        let old = r#"{"id":"w1","name":"a","path":"/tmp/a","agents":[]}"#;
+        let w: Workspace = serde_json::from_str(old).unwrap();
+        assert_eq!(w.link, None);
+    }
+
+    #[test]
+    fn a_link_survives_save_and_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("store.json");
+        let mut store = Store::load(&file).unwrap();
+        let (id, _) = store.add_workspace("a", dir.path()).unwrap();
+        let link = WorkspaceLink {
+            remote_id: "devbox".into(),
+            remote_name: "devbox".into(),
+            remote_workspace_id: "w9".into(),
+            remote_path: "/home/sam/code".into(),
+            auto_bring_in: true,
+            push_after: false,
+            undo: Some(LinkUndo {
+                before: "a".repeat(40),
+                after: "b".repeat(40),
+                tickets: 2,
+            }),
+            skip_tip: None,
+        };
+        store.set_link(&id, Some(link.clone())).unwrap();
+        store.save().unwrap();
+        let again = Store::load(&file).unwrap();
+        assert_eq!(again.workspace(&id).unwrap().link, Some(link));
     }
 }

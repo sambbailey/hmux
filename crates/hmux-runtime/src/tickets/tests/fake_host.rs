@@ -95,6 +95,8 @@ pub struct FakeHost {
     /// between a transition and the engine's return, where a racing owner
     /// action would.
     pub on_needs_you: Mutex<Option<NeedsYouHook>>,
+    /// Runs when a starting ticket asks for a linked Mac's work.
+    pub on_fresh_base: Mutex<Option<PromptHook>>,
 }
 
 impl FakeHost {
@@ -118,6 +120,7 @@ impl FakeHost {
             on_prompt: Mutex::new(None),
             on_stop: Mutex::new(None),
             on_needs_you: Mutex::new(None),
+            on_fresh_base: Mutex::new(None),
         }
     }
 
@@ -153,6 +156,12 @@ impl FakeHost {
 }
 
 impl TicketHost for FakeHost {
+    fn fresh_base(&self, project: &str) {
+        if let Some(f) = self.on_fresh_base.lock().unwrap().as_ref() {
+            f(project);
+        }
+    }
+
     fn project_dir(&self, _project: &str) -> Option<PathBuf> {
         self.project_dir.lock().unwrap().clone()
     }

@@ -5347,6 +5347,8 @@ fn send_now_on_a_blocked_lead_keeps_the_notes_it_was_owed() {
     f.rt.prompt(&f.id, "work").unwrap();
     wait_for("lead running", || f.rt.state(&f.id) == AcpTabState::Running);
     spawn(&f, "tests", "go");
+    // Its own prompt must not come after the one looked at below.
+    wait_for("the subagent's prompt", || prompt_count(&f) == 2);
     let tok = f.rt.current_token(&f.id);
     let req = mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests"}));
     // Typed first, so that it is "send now" that ends the wait.

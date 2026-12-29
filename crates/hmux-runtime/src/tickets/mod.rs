@@ -197,6 +197,14 @@ pub struct Ticket {
     /// A step change the building agent asked for, awaiting the owner.
     #[serde(default)]
     pub plan_change: Option<PlanChange>,
+    /// The base's tip right after this ticket merged into it; tells a linked
+    /// Mac whether it has the ticket. None for sub-tasks and older tickets.
+    #[serde(default)]
+    pub merge_sha: Option<String>,
+    /// A linked remote's commit this ticket's branch must merge in; it always
+    /// lands as a merge commit.
+    #[serde(default)]
+    pub merge_in: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

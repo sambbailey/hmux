@@ -101,6 +101,9 @@ pub trait TicketHost: Send + Sync {
     }
     /// The owner starts or resumes a ticket of the project.
     fn release_project(&self, _project: &str) {}
+    /// Before a top-level ticket's worktree is cut: ask a linked Mac that is
+    /// connected for its latest work, waiting a few seconds at most.
+    fn fresh_base(&self, _project: &str) {}
     /// Alert the owner that `ticket` reached `state`; `agent_id` is its tab.
     fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState);
     /// Alert the owner about `agent_id`'s tab: a banner or a toast as
@@ -191,6 +194,10 @@ impl<H: Host> AppTicketHost<H> {
 }
 
 impl<H: Host> TicketHost for AppTicketHost<H> {
+    fn fresh_base(&self, project: &str) {
+        crate::link::remote_side::ask_mac(&self.app, project, &now_ms);
+    }
+
     fn project_dir(&self, project: &str) -> Option<PathBuf> {
         let state = self.state();
         let store = lock(&state.store);
@@ -590,6 +597,8 @@ mod tests {
             plan: Vec::new(),
             plan_approved_ms: None,
             plan_change: None,
+            merge_sha: None,
+            merge_in: None,
         }
     }
 

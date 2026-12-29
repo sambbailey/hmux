@@ -79,6 +79,23 @@ mod tests {
         "open_questions",
         "answer_open_question",
         "open_tickets",
+        "link_info",
+        "link_remove",
+        "link_options",
+        "link_set",
+        "link_fetch",
+        "link_send",
+        "link_receive",
+        "link_tickets",
+        "link_state",
+        "link_bring_in",
+        "link_undo",
+        "link_push",
+        "link_dismiss",
+        "link_fix",
+        "link_here",
+        "link_changes",
+        "link_base_ready",
     ];
 
     /// The iPhone app's: it talks to the server without this app.
@@ -168,6 +185,7 @@ mod tests {
             include_str!("../../ui/src/app/overview/server-calls.service.ts"),
             include_str!("../../ui/src/app/overview/open-questions.service.ts"),
             include_str!("../../ui/src/app/overview/open-tickets.service.ts"),
+            include_str!("../../ui/src/app/link/link.service.ts"),
         ]
         .concat();
         for m in EACH_SERVER {

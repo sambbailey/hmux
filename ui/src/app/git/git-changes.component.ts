@@ -205,7 +205,7 @@ export class GitChangesComponent implements OnDestroy {
   protected readonly canCommitPlain = computed(() => !!this.message().trim() && this.selection().size > 0 && !this.svc.busy() && !this.writing());
   protected readonly canAmendLast = computed(() => {
     const l = this.last();
-    return !!l && !l.pushed && !l.merge && !this.svc.busy();
+    return !!l && !l.pushed && !l.sent && !l.merge && !this.svc.busy();
   });
   /** The commit menu opens only when one of its choices can be taken. */
   protected readonly canOpenMenu = computed(() => !this.svc.busy() && (this.amending() || this.canCommitPlain() || this.canAmendLast()));
@@ -216,7 +216,7 @@ export class GitChangesComponent implements OnDestroy {
   });
   protected readonly amendTitle = computed(() => {
     const l = this.last();
-    return !l ? 'No commit yet' : l.pushed ? 'Already pushed' : l.merge ? 'The last commit is a merge' : 'Fold the checked files and a new message into ' + l.short;
+    return !l ? 'No commit yet' : l.pushed ? 'Already pushed' : l.sent ? 'Already sent to the linked remote' : l.merge ? 'The last commit is a merge' : 'Fold the checked files and a new message into ' + l.short;
   });
   private readonly ticketByBranch = computed(() => new Map(this.tickets().filter((t) => t.branch).map((t) => [t.branch!, t])));
 

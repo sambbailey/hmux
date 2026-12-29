@@ -1256,7 +1256,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   }
 
   protected onKeyup(e: KeyboardEvent): void {
-    if ((e.code === 'Space' || e.key === 'Alt') && this.mineVoice()) this.voice.stop();
+    if ((e.code === 'Space' || e.key === 'Alt') && this.mineVoice()) this.voice.release();
     this.syncCaret();
   }
 

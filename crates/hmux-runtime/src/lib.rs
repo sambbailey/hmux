@@ -38,6 +38,7 @@ pub mod hooks_runtime;
 pub mod hooks_setup;
 pub mod host;
 pub mod keep_awake;
+pub mod link;
 pub mod machine;
 pub mod notify;
 pub mod phone_alerts;

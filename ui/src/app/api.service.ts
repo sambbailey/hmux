@@ -394,6 +394,17 @@ export interface SimChoice {
   first: string | null;
   lastUsed: string | null;
 }
+/** A Mac workspace's link to the same project on a remote. */
+export interface WorkspaceLinkDto {
+  remoteId: string;
+  remoteName: string;
+  remoteWorkspaceId: string;
+  remotePath: string;
+  autoBringIn: boolean;
+  pushAfter: boolean;
+  /** A tip the owner undid: not brought in by itself again. */
+  skipTip?: string | null;
+}
 export interface WorkspaceDto {
   id: string;
   name: string;
@@ -417,6 +428,7 @@ export interface WorkspaceDto {
   /** Simulator tabs; absent from an older runtime. */
   sims?: SimTab[];
   simChoice?: SimChoice;
+  link?: WorkspaceLinkDto;
 }
 export interface FsEntryDto {
   name: string;
@@ -760,6 +772,8 @@ export interface LastCommitDto {
   message: string;
   timeSecs: number;
   pushed: boolean;
+  /** Sent to a linked remote: can't be undone or amended. */
+  sent?: boolean;
   merge: boolean;
   undoable: boolean;
 }

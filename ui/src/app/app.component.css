@@ -129,3 +129,10 @@ main:has(> .error) > hmx-overview { top: 34px; }
   .palette-btn, .icon-btn.settings { display: none; }
   .more-wrap { display: flex; }
 }
+/* A linked workspace's pill takes room: what has another way in makes way for it. */
+.tb-linked { display: none; }
+@container chrome (max-width: 760px) {
+  :has(> hmx-link-pill:not(.hidden)) > :is(.side-title, .divider, .files-btn, .git-btn, .pane-btn) { display: none; }
+  :has(> hmx-link-pill:not(.hidden)) .tb-linked { display: flex; }
+}
+

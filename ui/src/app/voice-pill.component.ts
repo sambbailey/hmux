@@ -56,7 +56,7 @@ export class VoicePillComponent {
 
   protected toggle(): void {
     if (this.mine()) this.voice.stop();
-    else void this.voice.start(this.agentId());
+    else void this.voice.start(this.agentId(), 'composer', false);
   }
 
   protected openSettings(): void {
