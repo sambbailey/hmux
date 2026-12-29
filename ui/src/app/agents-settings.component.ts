@@ -34,18 +34,18 @@ function errText(e: unknown): string {
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[class.head]': 'head()' },
   template: `
-    <div class="line">
+    <div class="hmx-set-line">
       @if (row().added && !head()) {
-        <button type="button" class="open" [attr.aria-label]="name() + ' settings'" [attr.aria-describedby]="'agent-st-' + row().id" (click)="open.emit()"></button>
+        <button type="button" class="hmx-set-open" [attr.aria-label]="name() + ' settings'" [attr.aria-describedby]="'agent-st-' + row().id" (click)="open.emit()"></button>
       }
       <svg class="mark" [class.claude]="row().id === 'claude'" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path [attr.d]="icon()"/></svg>
-      <div class="t">
+      <div class="hmx-set-text">
         @if (head()) { <h2>{{ name() }}</h2> } @else { <div>{{ name() }}</div> }
-        <div class="st" [id]="'agent-st-' + row().id" aria-live="polite">
+        <div class="hmx-set-st" [id]="'agent-st-' + row().id" aria-live="polite">
           @switch (view().dot) {
             @case ('busy') { <span class="hmx-spin"></span> }
             @case (undefined) {}
-            @default { <span class="dot" [attr.data-tone]="view().dot"></span> }
+            @default { <span class="hmx-set-dot" [attr.data-tone]="view().dot"></span> }
           }
           <span [title]="row().path ?? ''">{{ row().state === 'failed' ? (row().message ?? view().line) : warnLine() }}</span>
         </div>
@@ -54,7 +54,7 @@ function errText(e: unknown): string {
         <button type="button" class="hmx-gbtn act" [class.primary]="row().state === 'signed_out'" [title]="actTitle()" [attr.aria-label]="act + ' ' + name()" [disabled]="busy()" (click)="run()">{{ act }}</button>
       }
       @if (row().added && !head()) {
-        <svg class="chev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
+        <svg class="hmx-set-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
       }
     </div>
     @if (error(); as e) { <div class="more err" role="alert">{{ e }}</div> }
@@ -68,36 +68,20 @@ function errText(e: unknown): string {
   styles: `
     :host { display: block; }
     button { font: inherit; color: inherit; cursor: default; }
-    .line { position: relative; display: flex; align-items: center; gap: 12px; min-height: 56px; box-sizing: border-box; padding: 8px 12px; }
-    /* The whole line opens the page; its button lies above. */
-    .open { position: absolute; inset: 0; padding: 0; border: 0; background: transparent; }
-    .open:hover { background: var(--row-active); }
-    .open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    .open ~ * { position: relative; pointer-events: none; }
-    .open ~ .act { pointer-events: auto; }
     .mark { flex: none; width: 16px; height: 16px; color: var(--icon-dim); }
     .mark.claude { color: var(--brand-claude); }
-    .t { flex: 1; min-width: 0; color: var(--text); }
-    .st { display: flex; align-items: flex-start; gap: 7px; margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
-    /* On the first line, also when the words wrap. */
-    .st > :first-child:not(:last-child) { margin-top: calc(0.725em - 3px); }
-    .st > .hmx-spin:first-child { margin-top: calc(0.725em - 6px); }
-    .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-done); }
-    .dot[data-tone='warn'] { background: var(--st-needs-you); }
-    .dot[data-tone='err'] { background: var(--danger); }
     .act { flex: none; }
-    .chev { flex: none; color: var(--text-3); }
     .more { padding: 0 12px 10px 40px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .more.err { color: var(--danger); overflow-wrap: anywhere; }
     .details { padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--text-2); }
     .details:hover { color: var(--text); }
     .details:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     pre { margin: 8px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
-    :host(.head) .line { min-height: 28px; padding: 0 0 0 2px; }
+    :host(.head) .hmx-set-line { min-height: 28px; padding: 0 0 0 2px; }
     :host(.head) .mark { width: 20px; height: 20px; }
-    :host(.head) .t { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; }
+    :host(.head) .hmx-set-text { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; }
     :host(.head) h2 { flex: 1; margin: 0; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; white-space: nowrap; }
-    :host(.head) .st { margin: 0; }
+    :host(.head) .hmx-set-st { margin: 0; }
     :host(.head) .more { padding: 8px 0 0 34px; }
   `,
 })
@@ -149,26 +133,23 @@ export class AgentRowComponent {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (mine().length) {
-      <div class="group">
+      <div class="hmx-set-group">
         @for (a of mine(); track a.id) { <hmx-agent-row [attr.data-agent]="a.id" [row]="a" (open)="open.emit(a.id)" (signIn)="signIn.emit(a.id)" /> }
       </div>
     } @else {
-      <div class="group none"><div>No agents yet</div> <div class="note">Add one below. Terminals work without any.</div></div>
+      <div class="hmx-set-group none"><div>No agents yet</div> <div class="hmx-set-note">Add one below. Terminals work without any.</div></div>
     }
     @if (others().length) {
-      <h3>Available</h3>
-      <div class="group">
+      <h3 class="hmx-set-head">Available</h3>
+      <div class="hmx-set-group">
         @for (a of others(); track a.id) { <hmx-agent-row [attr.data-agent]="a.id" [row]="a" (signIn)="signIn.emit(a.id)" /> }
       </div>
     }
   `,
   styles: `
     :host { display: block; }
-    .group { overflow: hidden; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
     hmx-agent-row + hmx-agent-row { border-top: 1px solid var(--hairline); }
-    h3 { margin: 24px 0 8px 2px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
     .none { padding: 10px 12px; color: var(--text); }
-    .note { margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
   `,
 })
 export class AgentsSettingsComponent {
@@ -194,19 +175,19 @@ export class AgentsSettingsComponent {
   imports: [AgentRowComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <button type="button" class="back" (click)="back.emit()">
+    <button type="button" class="hmx-back" (click)="back.emit()">
       <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4L6 8l4 4"/></svg>Agents
     </button>
     <hmx-agent-row [head]="true" [row]="row()" (signIn)="signIn.emit()" />
     <div class="settings"><ng-content /></div>
     @if (row().added) {
-      <div class="group">
-        <div class="t">
+      <div class="hmx-set-group hmx-set-row remove-card">
+        <div class="hmx-set-text">
           <div>Remove {{ name() }} from hmux</div>
-          <div class="note">{{ name() }} and its login stay on this Mac.</div>
-          @if (error(); as e) { <div class="note err" role="alert">{{ e }}</div> }
+          <div class="hmx-set-note">{{ name() }} and its login stay on this Mac.</div>
+          @if (error(); as e) { <div class="hmx-set-note err" role="alert">{{ e }}</div> }
         </div>
-        <button type="button" class="hmx-gbtn remove" (click)="asking.set(true)">Remove</button>
+        <button type="button" class="hmx-gbtn danger remove" (click)="asking.set(true)">Remove</button>
       </div>
     }
     @if (asking()) {
@@ -215,17 +196,9 @@ export class AgentsSettingsComponent {
   `,
   styles: `
     :host { display: block; }
-    .back { display: inline-flex; align-items: center; gap: 4px; height: 24px; margin: 0 0 6px -4px; padding: 0 8px 0 2px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default; }
-    .back:hover { background: var(--hover); color: var(--text); }
-    /* Inside: the scrolling body cuts off anything above it. */
-    .back:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .settings { margin-top: 16px; }
-    .group { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
-    .t { min-width: 0; color: var(--text); }
-    .note { margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
-    .err { color: var(--danger); }
-    .remove { flex: none; color: var(--danger); }
-    .remove:hover:not(:disabled) { color: var(--danger); }
+    .remove-card { margin-top: 12px; }
+    .remove { flex: none; }
   `,
 })
 export class AgentPageComponent {

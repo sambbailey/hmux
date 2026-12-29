@@ -95,6 +95,14 @@ export function slashMenu(query: string, auth: AuthStatus | null, adapter: AcpCo
   ].filter((s) => s.rows.length > 0);
 }
 
+/** Disable Log in and Log out: the account is another Mac's. */
+export function lockSignIn(sections: MenuSection[]): MenuSection[] {
+  return sections.map((s) => ({
+    ...s,
+    rows: s.rows.map((r) => (r.id === 'action:login' || r.id === 'action:logout' ? { ...r, enabled: false } : r)),
+  }));
+}
+
 /** Disable the action rows while an action is in flight. */
 export function lockAccountRows(sections: MenuSection[], locked: boolean): MenuSection[] {
   if (!locked) return sections;

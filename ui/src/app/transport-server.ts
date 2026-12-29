@@ -35,9 +35,13 @@ export const APP_METHODS: ReadonlySet<string> = new Set([
   'remote_connect',
   'remote_disconnect',
   'remote_status',
+  'app_install_id',
+  'remote_claude_start',
+  'remote_claude_stop',
+  'ssh_config_hosts',
 ]);
 /** Events only the app raises. */
-export const APP_EVENTS: ReadonlySet<string> = new Set(['focus-agent', 'open-ticket', 'update-available', 'voice:event']);
+export const APP_EVENTS: ReadonlySet<string> = new Set(['focus-agent', 'open-ticket', 'update-available', 'voice:event', 'remote-claude-ended']);
 
 /** Client mode: the runtime is a server on this machine, the rest is the app's. */
 export class ServerTransport implements Transport {

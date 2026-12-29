@@ -15,8 +15,8 @@ use hmux_core::flavor::Flavor;
 use hmux_core::paths::MAX_SOCKET_PATH;
 use hmux_core::tmux::{SessionSpec, Tmux};
 
-use super::launch::{LaunchError, LaunchSpec};
-use super::{Launcher, Spawned};
+use super::launch::{bridge_spec, LaunchError, LaunchSpec};
+use super::{Bridge, Launcher, Spawned};
 
 const SOCKET_WAIT: Duration = Duration::from_secs(5);
 const HELLO_WAIT: Duration = Duration::from_secs(5);
@@ -48,6 +48,20 @@ pub struct Host {
 impl Host {
     pub fn new(tmux: Tmux, root: PathBuf, hook: PathBuf) -> Host {
         Host { tmux, root, hook }
+    }
+
+    /// What starts the bridge of a tab whose Claude runs on the app's Mac, in
+    /// the same kind of host an adapter gets.
+    pub fn bridge(host: Arc<Host>) -> Bridge {
+        let (hook, dirs) = (host.hook.clone(), host.clone());
+        Bridge {
+            hook,
+            dir: Arc::new(move |agent_id: &str| dirs.dir(agent_id)),
+            launcher: Arc::new(move |agent_id: &str, cwd: &Path, _: &str| {
+                let spec = bridge_spec(&host.hook, &host.dir(agent_id), cwd);
+                host.launch(agent_id, &spec, cwd)
+            }),
+        }
     }
 
     /// `<root>/<agent>`, or a short stable `/tmp` path when `host.sock`
@@ -787,6 +801,21 @@ mod tests {
         drop(sp);
         let again = f.host.attach("a1").expect("the old host is out of reach");
         assert_eq!(again.host_pid, pid);
+        f.host.kill("a1");
+    }
+
+    #[test]
+    fn a_run_on_tabs_bridge_listens_in_its_host_folder() {
+        let Some(f) = fx() else { return };
+        let host = Host::new(f.tmux.clone(), f.host.root.clone(), f.host.hook.clone());
+        let bridge = Host::bridge(Arc::new(host));
+        let sp = (bridge.launcher)("a1", f.dir.path(), "claude").unwrap();
+        assert!(sp.persistent);
+        assert_eq!(bridge.hook, f.host.hook);
+        assert_eq!((bridge.dir)("a1"), f.host.dir("a1"));
+        wait_until("bridge.sock", || {
+            f.host.dir("a1").join("bridge.sock").exists()
+        });
         f.host.kill("a1");
     }
 

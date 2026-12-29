@@ -3,13 +3,13 @@
 //! never in that file.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ssh_tunnel::{self, Probe, Spawn, Status, Target, Tunnel};
+use crate::ssh_tunnel::{self, Probe, Proc, Spawn, Status, Target, Tunnel};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,10 +20,13 @@ pub struct Remote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_user: Option<String>,
     pub daemon_port: u16,
+    /// Claude tabs of this remote run their Claude on this Mac.
+    #[serde(default)]
+    pub claude_here: bool,
 }
 
 impl Remote {
-    fn target(&self) -> Target {
+    pub fn target(&self) -> Target {
         Target {
             host: self.ssh_host.clone(),
             user: self.ssh_user.clone(),
@@ -41,6 +44,20 @@ pub struct RemoteInput {
     #[serde(default)]
     pub ssh_user: Option<String>,
     pub daemon_port: u16,
+    /// Absent: off for a new remote, unchanged for a saved one.
+    #[serde(default)]
+    pub claude_here: Option<bool>,
+}
+
+/// A saved edit.
+#[derive(Debug)]
+pub struct Edited {
+    pub remote: Remote,
+    /// It is reached another way now: an open tunnel was dropped.
+    pub dropped: bool,
+    /// The Claudes run here for it are to stop: it is reached another way now,
+    /// or no longer runs them here.
+    pub stop_runs: bool,
 }
 
 /// Where tokens are kept.
@@ -108,6 +125,30 @@ pub struct Connection {
     pub token: String,
 }
 
+/// Told the id of a remote whose ssh exited by itself.
+type Lost = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// A tunnel's ssh, telling of its exit.
+struct Watched {
+    proc: Box<dyn Proc>,
+    id: String,
+    /// Emptied once told.
+    lost: Option<Lost>,
+}
+
+impl Proc for Watched {
+    fn exited(&mut self) -> bool {
+        let gone = self.proc.exited();
+        if let Some(lost) = self.lost.take_if(|_| gone) {
+            lost(&self.id);
+        }
+        gone
+    }
+    fn kill(&mut self) {
+        self.proc.kill();
+    }
+}
+
 pub struct Remotes {
     path: PathBuf,
     secrets: Arc<dyn SecretStore>,
@@ -118,6 +159,9 @@ pub struct Remotes {
     up_timeout: Duration,
     list: Mutex<Vec<Remote>>,
     tunnels: Mutex<HashMap<String, Tunnel>>,
+    /// Per remote, how often it was removed or reached another way.
+    moves: Mutex<HashMap<String, u64>>,
+    lost: OnceLock<Lost>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -139,6 +183,7 @@ fn check(i: &RemoteInput) -> Result<RemoteInput, String> {
         ssh_host: i.ssh_host.trim().to_string(),
         ssh_user: user,
         daemon_port: i.daemon_port,
+        claude_here: i.claude_here,
     };
     ssh_tunnel::validate(&Target {
         host: out.ssh_host.clone(),
@@ -169,6 +214,8 @@ impl Remotes {
             up_timeout: Duration::from_secs(15),
             list: Mutex::new(list),
             tunnels: Mutex::new(HashMap::new()),
+            moves: Mutex::default(),
+            lost: OnceLock::new(),
         }
     }
 
@@ -202,6 +249,7 @@ impl Remotes {
             ssh_host: i.ssh_host,
             ssh_user: i.ssh_user,
             daemon_port: i.daemon_port,
+            claude_here: i.claude_here.unwrap_or(false),
         };
         list.push(r.clone());
         if let Err(e) = self.save(&list) {
@@ -212,16 +260,17 @@ impl Remotes {
         Ok(r)
     }
 
-    /// Edit a remote; a new `token` replaces the stored one. An open tunnel
-    /// is dropped so the next connect uses the new address. Nothing changes
-    /// unless the file was saved.
+    /// Edit a remote; a new `token` replaces the stored one. With a new address
+    /// or token an open tunnel is dropped, so the next connect uses them.
+    /// Nothing changes unless the file was saved.
     pub fn update(
         &self,
         id: &str,
         input: &RemoteInput,
         token: Option<&str>,
-    ) -> Result<Remote, String> {
+    ) -> Result<Edited, String> {
         let i = check(input)?;
+        let token = token.map(str::trim).filter(|t| !t.is_empty());
         let mut list = lock(&self.list);
         if list.iter().any(|r| r.id != id && r.name == i.name) {
             return Err(format!("a remote named {:?} already exists", i.name));
@@ -236,21 +285,35 @@ impl Remotes {
             ssh_host: i.ssh_host,
             ssh_user: i.ssh_user,
             daemon_port: i.daemon_port,
+            claude_here: i.claude_here.unwrap_or(list[at].claude_here),
         };
+        let moved = token.is_some() || list[at].target() != updated.target();
+        if moved {
+            // Before the new token is stored: a connect under way must not
+            // send it where the old tunnel goes.
+            self.note_move(id);
+        }
         let mut next = list.clone();
         next[at] = updated.clone();
         self.save(&next)?;
-        if let Some(t) = token.map(str::trim).filter(|t| !t.is_empty()) {
+        if let Some(t) = token {
             if let Err(e) = self.secrets.set(id, t) {
                 // Put the file back as it was: the edit did not happen.
                 let _ = self.save(&list);
                 return Err(e);
             }
         }
-        *list = next;
+        let old = std::mem::replace(&mut *list, next).swap_remove(at);
+        // Out of the map before the list is let go, so that no connect finds it
+        // with the new record; dropped once both locks are free.
+        let gone = moved.then(|| lock(&self.tunnels).remove(id)).flatten();
         drop(list);
-        lock(&self.tunnels).remove(id);
-        Ok(updated)
+        drop(gone);
+        Ok(Edited {
+            dropped: moved,
+            stop_runs: moved || (old.claude_here && !updated.claude_here),
+            remote: updated,
+        })
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
@@ -261,14 +324,89 @@ impl Remotes {
             return Err("no such remote".into());
         }
         self.save(&list)?;
+        self.note_move(id);
         drop(list);
-        lock(&self.tunnels).remove(id);
+        self.disconnect(id);
         self.secrets.delete(id);
         Ok(())
     }
 
+    fn note_move(&self, id: &str) {
+        *lock(&self.moves).entry(id.to_string()).or_default() += 1;
+    }
+
+    fn moves(&self, id: &str) -> u64 {
+        lock(&self.moves).get(id).copied().unwrap_or(0)
+    }
+
+    /// Call `f` with a remote's id when its tunnel's ssh exits by itself: the
+    /// connection is lost, though the tunnel is tried again. `f` runs on the
+    /// tunnel's thread, and only tunnels opened from now on are watched.
+    pub fn on_lost(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.lost.set(Arc::new(f));
+    }
+
+    fn watched(&self, id: &str) -> Spawn {
+        let Some(lost) = self.lost.get().cloned() else {
+            return self.spawn.clone();
+        };
+        let (spawn, id) = (self.spawn.clone(), id.to_string());
+        Arc::new(move |args| {
+            Ok(Box::new(Watched {
+                proc: spawn(args)?,
+                id: id.clone(),
+                lost: Some(lost.clone()),
+            }) as Box<dyn Proc>)
+        })
+    }
+
+    /// The plain host names `Host` lines of the ssh config at `config` give,
+    /// without those already saved. `Include` is not followed.
+    pub fn ssh_config_hosts(&self, config: &Path) -> Vec<String> {
+        // Not a pipe or device, which reading could wait on for ever.
+        if !std::fs::metadata(config).is_ok_and(|m| m.is_file()) {
+            return Vec::new();
+        }
+        let Ok(text) = std::fs::read(config) else {
+            return Vec::new();
+        };
+        let saved = self.list();
+        let mut hosts: Vec<String> = Vec::new();
+        for line in String::from_utf8_lossy(&text).lines() {
+            let line = line.trim();
+            let Some(end) = line.find(|c: char| c.is_whitespace() || c == '=') else {
+                continue;
+            };
+            let (word, rest) = line.split_at(end);
+            if !word.eq_ignore_ascii_case("host") {
+                continue;
+            }
+            let rest = rest.trim_start();
+            let rest = rest.strip_prefix('=').unwrap_or(rest);
+            for name in rest.split_whitespace().take_while(|n| !n.starts_with('#')) {
+                let name = name.trim_matches('"');
+                // Patterns are not names ssh could go to.
+                let target = Target {
+                    host: name.to_string(),
+                    user: None,
+                    daemon_port: 1,
+                };
+                if ssh_tunnel::validate(&target).is_ok()
+                    && !saved.iter().any(|r| r.ssh_host == name)
+                    && !hosts.iter().any(|h| h == name)
+                {
+                    hosts.push(target.host);
+                }
+            }
+        }
+        hosts
+    }
+
     /// Bring the tunnel up (once) and return what the UI needs to connect.
     pub fn connect(&self, id: &str) -> Result<Connection, String> {
+        // Read before the address and token: it tells whether they still hold.
+        let seen = self.moves(id);
+        let changed = || "this remote changed while connecting: try again".to_string();
         let remote = lock(&self.list)
             .iter()
             .find(|r| r.id == id)
@@ -279,10 +417,13 @@ impl Remotes {
             .get(id)
             .ok_or_else(|| "this remote's token is missing from the keychain: edit the remote and enter it again".to_string())?;
         let mut tunnels = lock(&self.tunnels);
+        if self.moves(id) != seen {
+            return Err(changed());
+        }
         if !tunnels.contains_key(id) {
             let t = Tunnel::open(
                 &remote.target(),
-                self.spawn.clone(),
+                self.watched(id),
                 self.probe.clone(),
                 self.retry,
                 Duration::from_millis(50),
@@ -294,7 +435,17 @@ impl Remotes {
         // Hand the port out only once our own ssh holds it: the token goes to
         // whatever listens there.
         let end = std::time::Instant::now() + self.up_timeout;
-        while self.status(id) != Some(Status::Up) {
+        loop {
+            // Only this tunnel: a new one may go elsewhere, with another token.
+            let status = lock(&self.tunnels)
+                .get(id)
+                .filter(|t| t.local_port == port && self.moves(id) == seen)
+                .map(Tunnel::status);
+            match status {
+                Some(Status::Up) => break,
+                Some(_) => {}
+                None => return Err(changed()),
+            }
             if std::time::Instant::now() >= end {
                 return Err(format!(
                     "could not open the SSH tunnel to {}: check that `ssh {}` works without a prompt",
@@ -308,11 +459,15 @@ impl Remotes {
 
     /// Stop every tunnel (the app is quitting): no ssh is left behind.
     pub fn shutdown(&self) {
-        lock(&self.tunnels).clear();
+        // Dropped once the lock is free: stopping a tunnel waits for its ssh.
+        let all = std::mem::take(&mut *lock(&self.tunnels));
+        drop(all);
     }
 
     pub fn disconnect(&self, id: &str) {
-        lock(&self.tunnels).remove(id);
+        // As in `shutdown`.
+        let gone = lock(&self.tunnels).remove(id);
+        drop(gone);
     }
 
     pub fn status(&self, id: &str) -> Option<Status> {
@@ -354,6 +509,7 @@ mod tests {
             ssh_host: host.into(),
             ssh_user: Some("sam".into()),
             daemon_port: 7777,
+            claude_here: None,
         }
     }
 
@@ -443,7 +599,8 @@ mod tests {
         r.connect(&a.id).unwrap();
         let b = r
             .update(&a.id, &input("Box2", "box2"), Some("new"))
-            .unwrap();
+            .unwrap()
+            .remote;
         assert_eq!((b.name.as_str(), b.ssh_host.as_str()), ("Box2", "box2"));
         assert_eq!(mem.get(&a.id).as_deref(), Some("new"));
         assert_eq!(r.status(&a.id), None, "old tunnel dropped");
@@ -455,6 +612,37 @@ mod tests {
         assert!(r.remove(&a.id).is_err());
         let file = std::fs::read_to_string(d.path().join("remotes.json")).unwrap();
         assert_eq!(file.trim(), "[]");
+    }
+
+    #[test]
+    fn only_a_new_address_or_token_drops_the_tunnel() {
+        let same = || input("Box", "box");
+        // Whether the tunnel is still there, on its port, after the edit.
+        let kept = |edit: &RemoteInput, token: Option<&str>| {
+            let (_d, _mem, r) = fx();
+            let id = r.add(&same(), "t").unwrap().id;
+            let port = r.connect(&id).unwrap().port;
+            r.update(&id, edit, token).unwrap();
+            let kept = r.status(&id).is_some();
+            assert!(!kept || r.connect(&id).unwrap().port == port);
+            kept
+        };
+        let here = |on| RemoteInput {
+            claude_here: Some(on),
+            ..same()
+        };
+        assert!(kept(&same(), None), "no change");
+        assert!(kept(&same(), Some(" ")), "no new token");
+        assert!(kept(&input("Renamed", "box"), None), "a rename");
+        assert!(kept(&here(true), None), "Claude here on");
+        assert!(kept(&here(false), None), "Claude here off");
+        let (mut user, mut port) = (same(), same());
+        user.ssh_user = None;
+        port.daemon_port = 7778;
+        assert!(!kept(&input("Box", "box2"), None), "host");
+        assert!(!kept(&user, None), "user");
+        assert!(!kept(&port, None), "port");
+        assert!(!kept(&same(), Some("new")), "token");
     }
 
     #[test]
@@ -484,6 +672,228 @@ mod tests {
         assert_eq!(r.status(&a.id), None);
     }
 
+    /// Runs `f` after the next token read: an edit made while a connect is
+    /// between reading the remote and opening its tunnel.
+    #[derive(Default)]
+    struct Between(Mem, Mutex<Option<Box<dyn FnOnce() + Send>>>);
+    impl SecretStore for Between {
+        fn get(&self, id: &str) -> Option<String> {
+            let token = self.0.get(id);
+            let then = lock(&self.1).take();
+            if let Some(f) = then {
+                f();
+            }
+            token
+        }
+        fn set(&self, id: &str, t: &str) -> Result<(), String> {
+            self.0.set(id, t)
+        }
+        fn delete(&self, id: &str) {
+            self.0.delete(id);
+        }
+    }
+
+    fn loaded(d: &Path, secrets: Arc<dyn SecretStore>, spawn: Spawn, probe: Probe) -> Arc<Remotes> {
+        Arc::new(Remotes::load(d.join("remotes.json"), secrets, spawn, probe))
+    }
+
+    fn until(f: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !f() {
+            assert!(std::time::Instant::now() < end, "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn an_edit_while_connecting_leaves_no_tunnel_to_the_old_address() {
+        for (to, token) in [("box2", None), ("box", Some("new"))] {
+            let d = tempfile::tempdir().unwrap();
+            let secrets = Arc::new(Between::default());
+            let spawn: Spawn = Arc::new(|_| Ok(Box::new(Idle) as Box<dyn Proc>));
+            let r = loaded(d.path(), secrets.clone(), spawn, Arc::new(|_| true));
+            let id = r.add(&input("Box", "box"), "old").unwrap().id;
+            let (theirs, their_id) = (r.clone(), id.clone());
+            *lock(&secrets.1) = Some(Box::new(move || {
+                theirs.update(&their_id, &input("Box", to), token).unwrap();
+            }));
+            assert!(r.connect(&id).is_err(), "{to} {token:?}");
+            assert_eq!(r.status(&id), None, "{to} {token:?}");
+            assert!(r.connect(&id).is_ok(), "the next one");
+        }
+    }
+
+    #[test]
+    fn a_connect_still_waiting_does_not_get_a_newer_tunnels_port() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let d = tempfile::tempdir().unwrap();
+        let up = Arc::new(AtomicBool::new(false));
+        let flag = up.clone();
+        let spawn: Spawn = Arc::new(|_| Ok(Box::new(Idle) as Box<dyn Proc>));
+        let r = loaded(
+            d.path(),
+            Arc::new(Mem::default()),
+            spawn,
+            Arc::new(move |_| flag.load(SeqCst)),
+        );
+        let id = r.add(&input("Box", "box"), "t").unwrap().id;
+        std::thread::scope(|s| {
+            let first = s.spawn(|| r.connect(&id));
+            until(|| r.status(&id).is_some());
+            r.update(&id, &input("Box", "box2"), None).unwrap();
+            let second = s.spawn(|| r.connect(&id));
+            until(|| r.status(&id).is_some());
+            up.store(true, SeqCst);
+            assert!(second.join().unwrap().is_ok());
+            assert!(first.join().unwrap().is_err());
+        });
+    }
+
+    /// Stopping a tunnel waits for its ssh to go: not under the lock, where the
+    /// window asking a status would wait too.
+    #[test]
+    fn a_status_is_not_held_up_by_a_tunnel_being_stopped() {
+        use std::sync::mpsc;
+        struct Slow(mpsc::Sender<()>, Arc<Mutex<mpsc::Receiver<()>>>);
+        impl Proc for Slow {
+            fn exited(&mut self) -> bool {
+                false
+            }
+            fn kill(&mut self) {
+                let _ = self.0.send(());
+                let _ = lock(&self.1).recv_timeout(Duration::from_secs(5));
+            }
+        }
+        for stop in ["disconnect", "update", "remove", "shutdown"] {
+            let d = tempfile::tempdir().unwrap();
+            let (killing, killed) = mpsc::channel();
+            let (release, released) = mpsc::channel();
+            let released = Arc::new(Mutex::new(released));
+            let spawn: Spawn = Arc::new(move |_| {
+                Ok(Box::new(Slow(killing.clone(), released.clone())) as Box<dyn Proc>)
+            });
+            let r = loaded(
+                d.path(),
+                Arc::new(Mem::default()),
+                spawn,
+                Arc::new(|_| true),
+            );
+            let id = r.add(&input("Box", "box"), "t").unwrap().id;
+            r.connect(&id).unwrap();
+            std::thread::scope(|s| {
+                s.spawn(|| match stop {
+                    "disconnect" => r.disconnect(&id),
+                    "update" => drop(r.update(&id, &input("Box", "box2"), None).unwrap()),
+                    "remove" => r.remove(&id).unwrap(),
+                    _ => r.shutdown(),
+                });
+                killed.recv_timeout(Duration::from_secs(5)).unwrap();
+                let asked = std::time::Instant::now();
+                let _ = r.status(&id);
+                assert!(asked.elapsed() < Duration::from_secs(1), "{stop}");
+                let _ = release.send(());
+            });
+        }
+    }
+
+    /// Tells when a new token is stored, and then waits for `go`.
+    struct Storing {
+        mem: Mem,
+        stored: std::sync::mpsc::Sender<()>,
+        go: Mutex<std::sync::mpsc::Receiver<()>>,
+        /// Run by the next token read, before it reads.
+        reading: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+    impl SecretStore for Storing {
+        fn get(&self, id: &str) -> Option<String> {
+            let first = lock(&self.reading).take();
+            if let Some(f) = first {
+                f();
+            }
+            self.mem.get(id)
+        }
+        fn set(&self, id: &str, t: &str) -> Result<(), String> {
+            self.mem.set(id, t)?;
+            if t == "new" {
+                let _ = self.stored.send(());
+                let _ = lock(&self.go).recv_timeout(Duration::from_secs(5));
+            }
+            Ok(())
+        }
+        fn delete(&self, id: &str) {
+            self.mem.delete(id);
+        }
+    }
+
+    type Channel = std::sync::mpsc::Receiver<()>;
+
+    /// A connected remote, what says a new token is stored, and what lets the
+    /// edit go on from there.
+    fn storing() -> (
+        tempfile::TempDir,
+        Arc<Storing>,
+        Arc<Remotes>,
+        String,
+        Channel,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let d = tempfile::tempdir().unwrap();
+        let (stored, was_stored) = std::sync::mpsc::channel();
+        let (go, gone) = std::sync::mpsc::channel();
+        let secrets = Arc::new(Storing {
+            mem: Mem::default(),
+            stored,
+            go: Mutex::new(gone),
+            reading: Mutex::default(),
+        });
+        let spawn: Spawn = Arc::new(|_| Ok(Box::new(Idle) as Box<dyn Proc>));
+        let r = loaded(d.path(), secrets.clone(), spawn, Arc::new(|_| true));
+        let id = r.add(&input("Box", "box"), "old").unwrap().id;
+        r.connect(&id).unwrap();
+        (d, secrets, r, id, was_stored, go)
+    }
+
+    /// A connect already under way must not pair the old tunnel with a token
+    /// stored meanwhile.
+    #[test]
+    fn a_connect_under_way_does_not_send_a_new_token_to_the_old_address() {
+        let (_d, secrets, r, id, was_stored, go) = storing();
+        let (reading, is_reading) = std::sync::mpsc::channel();
+        *lock(&secrets.reading) = Some(Box::new(move || {
+            let _ = reading.send(());
+            was_stored.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        std::thread::scope(|s| {
+            let connect = s.spawn(|| r.connect(&id));
+            is_reading.recv_timeout(Duration::from_secs(5)).unwrap();
+            let edit = s.spawn(|| r.update(&id, &input("Box", "box2"), Some("new")));
+            let got = connect.join().unwrap();
+            let _ = go.send(());
+            edit.join().unwrap().unwrap();
+            assert!(got.is_err(), "{got:?}");
+        });
+    }
+
+    /// The edit shows only once the old tunnel is out of the map: a connect
+    /// reading it cannot find that tunnel.
+    #[test]
+    fn an_edit_takes_the_old_tunnel_out_before_it_lets_the_list_go() {
+        let (_d, _secrets, r, id, was_stored, go) = storing();
+        std::thread::scope(|s| {
+            let tunnels = lock(&r.tunnels);
+            let edit = s.spawn(|| r.update(&id, &input("Box", "box2"), Some("new")));
+            was_stored.recv_timeout(Duration::from_secs(5)).unwrap();
+            go.send(()).unwrap();
+            // Time to let the list go, if it would.
+            std::thread::sleep(Duration::from_millis(200));
+            let held = r.list.try_lock().is_err();
+            drop(tunnels);
+            edit.join().unwrap().unwrap();
+            assert!(held);
+        });
+        assert_eq!(r.status(&id), None);
+    }
+
     #[test]
     fn a_failed_save_leaves_the_edit_undone() {
         let (d, mem, r) = fx();
@@ -496,5 +906,81 @@ mod tests {
         assert!(!e.is_empty());
         assert_eq!(r.list()[0].name, "Box", "list unchanged");
         assert_eq!(mem.get(&a.id).as_deref(), Some("old"), "token unchanged");
+    }
+
+    #[test]
+    fn claude_here_defaults_off_for_saved_remotes() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("remotes.json");
+        std::fs::write(
+            &path,
+            r#"[{"id":"r1","name":"Box","sshHost":"box","daemonPort":7777}]"#,
+        )
+        .unwrap();
+        let spawn: Spawn = Arc::new(|_| Ok(Box::new(Idle) as Box<dyn Proc>));
+        let r = Remotes::load(path, Arc::new(Mem::default()), spawn, Arc::new(|_| true));
+        assert!(!r.list()[0].claude_here);
+        let mut edit = input("Box", "box");
+        assert_eq!(edit.claude_here, None);
+        edit.claude_here = Some(true);
+        assert!(r.update("r1", &edit, None).unwrap().remote.claude_here);
+        // A form that does not say keeps what was saved.
+        edit.claude_here = None;
+        assert!(r.update("r1", &edit, None).unwrap().remote.claude_here);
+        edit.claude_here = Some(false);
+        assert!(!r.update("r1", &edit, None).unwrap().remote.claude_here);
+        assert!(!r.add(&input("New", "new"), "t").unwrap().claude_here);
+        edit = input("Here", "here");
+        edit.claude_here = Some(true);
+        assert!(r.add(&edit, "t").unwrap().claude_here);
+    }
+
+    #[test]
+    fn ssh_config_hosts_skips_patterns_and_saved_remotes() {
+        let (d, _mem, r) = fx();
+        r.add(&input("Mine", "saved"), "t").unwrap();
+        let config = d.path().join("config");
+        std::fs::write(d.path().join("extra"), "Host included\n").unwrap();
+        std::fs::write(
+            &config,
+            "# Host commented\nHost *\n  User x\nHost a b # c\nhost=d\n  HOST \"e\"\n\
+             Host !x y? z* saved a\nHostName not-a-host\nMatch host m\nInclude extra\n",
+        )
+        .unwrap();
+        assert_eq!(r.ssh_config_hosts(&config), ["a", "b", "d", "e"]);
+        assert!(r.ssh_config_hosts(&d.path().join("missing")).is_empty());
+        assert!(r.ssh_config_hosts(d.path()).is_empty(), "not a file");
+    }
+
+    #[test]
+    fn a_tunnel_whose_ssh_exits_is_told_and_one_we_stop_is_not() {
+        struct Dies(Arc<std::sync::atomic::AtomicBool>);
+        impl Proc for Dies {
+            fn exited(&mut self) -> bool {
+                self.0.load(std::sync::atomic::Ordering::SeqCst)
+            }
+            fn kill(&mut self) {}
+        }
+        let d = tempfile::tempdir().unwrap();
+        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = gone.clone();
+        let spawn: Spawn = Arc::new(move |_| Ok(Box::new(Dies(flag.clone())) as Box<dyn Proc>));
+        let r = Remotes::load(
+            d.path().join("remotes.json"),
+            Arc::new(Mem::default()),
+            spawn,
+            Arc::new(|_| true),
+        );
+        let (tx, lost) = std::sync::mpsc::channel();
+        r.on_lost(move |id| {
+            let _ = tx.send(id.to_string());
+        });
+        let a = r.add(&input("Box", "box"), "t").unwrap();
+        r.connect(&a.id).unwrap();
+        r.disconnect(&a.id);
+        assert!(lost.try_recv().is_err(), "a stop of ours is not a loss");
+        r.connect(&a.id).unwrap();
+        gone.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(lost.recv_timeout(Duration::from_secs(5)).unwrap(), a.id);
     }
 }

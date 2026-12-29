@@ -1,8 +1,9 @@
 # Running hmux on a server
 
 `hmux-daemon` runs the hmux runtime without a window, so agents keep working
-24/7 on a server. The desktop app connects to it as a **Remote** and shows its
-workspaces, tabs and terminals next to your local ones.
+24/7 on a server. Claude tabs set to run on [This Mac](#run-claude-on-this-mac), as
+new remotes are, stop when it is away. The desktop app connects to it as a **Remote**
+and shows its workspaces, tabs and terminals next to your local ones.
 
 With the lid open, the desktop app keeps a Mac awake while its local agents work.
 Closing the lid still puts it to sleep: for that, run them on a server.
@@ -58,6 +59,73 @@ Requirements: `tmux` (agents run in it), `git`, and the agent CLIs you use.
 SSH must work without a prompt (a key, ssh-agent or a config alias): the tunnel
 runs in the background and cannot ask for a password.
 
+## Run Claude on this Mac
+
+**Settings → Remotes → the remote → Run Claude on** picks whose Claude a Claude
+chat tab on that remote uses. It is also in the **Add remote** dialog, where a new
+remote starts on **This Mac**. Remotes saved by an older hmux stay on the remote.
+
+| | **This Mac** | **the remote** |
+|---|---|---|
+| Claude account | the one signed in on this Mac | the one signed in on the remote |
+| Claude runs | on this Mac | on the remote |
+| Files, commands, builds | on the remote | on the remote |
+| Without this Mac | the agent stops | the agent keeps working |
+
+With **This Mac**, the tab, its history, approval cards, subagents and teammates
+are kept by the remote's hmux, but only this Mac shows them and alerts for them: a
+hmux window open on the remote itself leaves these tabs out. This Mac runs the Claude process, and reaches the
+project through ssh, with file and command tools that run on the remote. Your Claude
+login is not sent to the remote; changing the account here reloads these tabs.
+This Mac needs Claude Code, signed in; the remote
+needs neither Claude Code nor the adapter for these tabs. Both machines need a
+version of hmux that has this setting: an older remote shows it switched off.
+
+**Alerts** for a tab go to one Mac, whichever account it uses: the one you last
+opened, messaged or answered it from. A tab nobody has used yet alerts where hmux was
+last in front. If that Mac is not connected, the remote's own app alerts.
+
+**Changing it** affects new tabs: a tab keeps the choice it was made with. Turning
+it off also stops the Claudes running on this Mac for that remote, and the tabs
+made while it was on cannot run until it is on again. A tab's Claude runs only on
+the Mac that made the tab.
+
+**Sleep, disconnect and quit.** When this Mac disconnects the remote or quits hmux,
+its Claudes stop, the commands they were running on the remote are ended, and each
+tab says it is waiting for this Mac. The next message carries the conversation on.
+Messages Claude never got stay in the queue for you to send.
+
+A Mac that sleeps or loses its network closes nothing, so it also sends a small
+beat every 15 seconds while a Claude runs. A remote that hears nothing for 45
+seconds does the same as on a disconnect: it ends the commands, and the tab waits.
+A command that prints nothing for a long time is not affected.
+
+**Limits**
+
+- Only Claude chat tabs, and their subagents and teammates. Claude Code terminal
+  tabs, Codex, Grok Build and terminals run on the remote.
+- Ticket agents, reviewers and planners always run on the remote, with its account,
+  so that the board works with no app connected. So do schedules.
+- At most 32 at once on this Mac for each remote.
+- Claude gets six tools on the remote: Read, Write, Edit, Grep, Glob and Bash. A
+  command runs for up to 10 minutes; there are no background commands.
+- A process a command leaves behind with its output redirected (`cmd >log &`)
+  outlives a disconnect.
+- No skills, plugins, hooks or MCP servers of yours load, from either machine. The
+  project's `CLAUDE.md` does, in a trusted workspace.
+- `/clear` is not available: open a new tab instead.
+- Claude Code commands are limited to `/compact` and `/context`, and `@` does not
+  attach a file.
+- **Don't ask again** on a card is remembered by hmux on the remote: for that one tab
+  and that one tool (Edit, Write or Bash, any file or command). It lasts through a
+  disconnect, never applies in plan mode, and is forgotten when the permission mode
+  changes, the tab closes or the remote's daemon restarts.
+- A new tab starts in the same permission mode as a local one. With **Use default
+  settings** on, that is the mode Claude Code starts in on this Mac, which may not
+  ask before it acts.
+- Claude knows your account's email address, so whoever controls the remote could
+  ask it for it. Only use **This Mac** with a remote you trust that far.
+
 ## Workspaces: repo or folder
 
 A workspace is a folder, local or on a remote. A git repo gets the board and the git
@@ -94,6 +162,8 @@ down makes one ticket when it is back.
 
 ## Signing in to Claude and Cursor on the server
 
+Tickets, schedules, and Claude tabs set to run on the remote use the server's own
+sign-in (tabs set to [This Mac](#run-claude-on-this-mac) do not).
 Sign in once, on the server, as the user the daemon runs as: run `claude` in a
 terminal there and follow its sign-in; the same for the Cursor agent. The daemon
 uses that user's credentials, so every agent it starts is signed in.

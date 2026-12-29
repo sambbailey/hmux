@@ -33,7 +33,9 @@ pub mod notes;
 mod own_turn;
 mod queue;
 mod reconnect;
+mod remote_names;
 mod restart_wait;
+mod run_on;
 mod session_config;
 pub mod subagents;
 pub mod teams;
@@ -67,6 +69,7 @@ pub use elicit::{FieldKind, QuestionField, QuestionOption};
 pub use launch::LaunchError;
 pub use notes::Origin;
 use notes::TurnKind;
+pub use run_on::{Bridge, HereFailed, Wanted};
 pub(crate) use subagents::random_token;
 pub use subagents::SpawnOpts;
 pub use types::*;
@@ -144,6 +147,13 @@ struct Conn {
     host_pid: u32,
     /// What Claude last said about the plan's limit.
     plan: limit_wait::PlanLimit,
+    /// Permission requests hmux answers itself, by JSON-RPC id with the option to
+    /// pick, that came while nothing could be sent (see [`remote_names`]).
+    held: Vec<(Value, String)>,
+    /// The answers hmux gave itself this turn that the host has not been seen to
+    /// get: one written to a connection that just dropped is lost, and is given
+    /// again on the next (see [`AcpRuntime::answer_held`]).
+    given: Vec<(Value, String)>,
 }
 
 #[derive(Default)]
@@ -257,9 +267,15 @@ struct Tab {
     reattaching: bool,
     /// Recent reconnects after dropped connections (see [`MAX_REATTACHES`]).
     reattaches: u32,
+    /// The generation of the latest bridge launch or reconnect of a `run_on` tab.
+    bridge_run: u64,
+    /// The bridge was lost before anything on the app's Mac answered it.
+    never_joined: bool,
     last_reattach: Option<std::time::Instant>,
     /// When the adapter last said something, or was last prompted.
     heard: Option<std::time::Instant>,
+    /// The remote's tools the owner said not to ask about again.
+    allowed: remote_names::Allowed,
     /// Where the current turn starts in `conv`.
     turn_from: usize,
     /// When its adapter last went down with the tmux server.
@@ -366,6 +382,10 @@ struct Inner {
     home: Option<PathBuf>,
     attacher: Mutex<Option<Attacher>>,
     killer: Mutex<Option<Killer>>,
+    /// What starts a `run_on` tab's bridge; none without a tmux host.
+    bridge: Mutex<Option<Bridge>>,
+    /// One `claude_here_reload` at a time.
+    here_reload: Mutex<()>,
     /// Whether the tmux server the adapters run in just died.
     server_died: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     tabs: Mutex<HashMap<String, Tab>>,
@@ -488,6 +508,8 @@ impl AcpRuntime {
             home,
             attacher: Mutex::new(None),
             killer: Mutex::new(None),
+            bridge: Mutex::new(None),
+            here_reload: Mutex::default(),
             server_died: Mutex::new(None),
             tabs: Mutex::new(HashMap::new()),
             next_gen: Mutex::new(0),
@@ -825,7 +847,7 @@ impl AcpRuntime {
                     | AcpTabState::Question { .. }
             ) {
                 // Stopped, crashed or starting over: nothing of before is waited for.
-                tab.after = Default::default();
+                tab.after.reset();
                 self.end_restart_wait(agent_id, tab);
             }
             // A replayed card is not news (`on_live` reports one still open).

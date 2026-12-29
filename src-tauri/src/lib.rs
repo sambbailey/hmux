@@ -102,13 +102,20 @@ fn app_notifier(app: &AppHandle) -> Box<dyn notify::Notifier> {
     platform_notifier(on_click, log)
 }
 
-fn load_remotes(data_dir: &std::path::Path) -> Arc<remotes::Remotes> {
-    Arc::new(remotes::Remotes::load(
+/// The saved remotes, and the Claudes run here for them.
+fn manage_remotes(app: &App, data_dir: &std::path::Path) {
+    let remotes = Arc::new(remotes::Remotes::load(
         data_dir.join("remotes.json"),
         remotes::default_secrets(),
         ssh_tunnel::ssh_spawn(),
         ssh_tunnel::tcp_probe(),
-    ))
+    ));
+    app.manage(remote_cmds::claude_here(
+        app.handle(),
+        remotes.clone(),
+        data_dir,
+    ));
+    app.manage(remotes);
 }
 
 /// Tell the server the owner opened hmux. Not on the link's thread, which
@@ -154,7 +161,7 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
     window_theme::apply(app.handle(), &at_start);
     let notifier: ClientNotifier = app_notifier(app.handle()).into();
     app.manage(notifier.clone());
-    app.manage(load_remotes(&data_dir));
+    manage_remotes(app, &data_dir);
     app.manage(voice::VoiceState::new());
 
     let exe = std::env::current_exe()?;
@@ -331,7 +338,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         }
     };
     core.start_usage_history();
-    app.manage(load_remotes(&core.paths.data_dir));
+    manage_remotes(app, &core.paths.data_dir);
     app.manage(AppState::new(core.clone(), tmux));
     app.manage(voice::VoiceState::new());
     let _ = app
@@ -500,6 +507,10 @@ pub fn run() {
             remote_cmds::remote_connect,
             remote_cmds::remote_disconnect,
             remote_cmds::remote_status,
+            remote_cmds::app_install_id,
+            remote_cmds::remote_claude_start,
+            remote_cmds::remote_claude_stop,
+            remote_cmds::ssh_config_hosts,
             ticket_cmds::board_state,
             ticket_cmds::ticket_create,
             ticket_cmds::ticket_update,
@@ -564,6 +575,9 @@ pub fn run() {
             commands::acp_set_start_pick,
             commands::acp_resume,
             commands::acp_reload,
+            commands::claude_wanted,
+            commands::claude_here_failed,
+            commands::claude_here_reload,
             commands::acp_restart_when_done,
             commands::acp_cancel_restart,
             commands::acp_restart_waits,

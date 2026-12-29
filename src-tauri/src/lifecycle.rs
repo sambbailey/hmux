@@ -698,6 +698,10 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
     match event {
         RunEvent::Exit => {
             crate::window_state::save(app);
+            // No Claude run for a remote is left behind.
+            if let Some(here) = app.try_state::<std::sync::Arc<crate::remote_cmds::ClaudeHere>>() {
+                here.quit();
+            }
             // No ssh -L is left running after the app quits.
             if let Some(remotes) = app.try_state::<std::sync::Arc<crate::remotes::Remotes>>() {
                 remotes.shutdown();

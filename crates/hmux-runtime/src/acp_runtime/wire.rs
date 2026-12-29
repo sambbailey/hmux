@@ -66,7 +66,8 @@ impl AcpRuntime {
                 Resume::Replay { seen } => seen,
             };
             let mut replaying = true;
-            let mut exited = false;
+            // The adapter's exit code, when its host says it ended.
+            let mut exited = None;
             loop {
                 raw.clear();
                 match r.read_until(b'\n', &mut raw) {
@@ -100,7 +101,12 @@ impl AcpRuntime {
                         let handled = match resume {
                             Resume::Fresh => false,
                             // A live tab's own lines: it sent them.
-                            Resume::Live { .. } => true,
+                            Resume::Live { .. } => {
+                                if !json(&l[1..]).is_none_or(|m| rt.answer_seen(&id, gen, &m)) {
+                                    return;
+                                }
+                                true
+                            }
                             Resume::Replay { seen: s } => seen.log <= s.log,
                         };
                         handled || json(&l[1..]).is_none_or(|m| rt.on_sent(&id, gen, &m))
@@ -127,7 +133,7 @@ impl AcpRuntime {
                         }
                         Some(m) if m.get("jsonrpc").is_none() && m.get("exited").is_some() => {
                             eventlog::log(format!("acp {id} host reports exit {}", m["exited"]));
-                            exited = true;
+                            exited = Some(m["exited"].as_i64().unwrap_or(-1));
                             break;
                         }
                         Some(m) => rt.on_message(&id, gen, &m),
@@ -234,7 +240,11 @@ impl AcpRuntime {
                         }
                         None => return true,
                     },
-                    // session/cancel, and anything else: nothing to rebuild.
+                    "session/cancel" => {
+                        tab.after.stopped = true;
+                        return true;
+                    }
+                    // Anything else: nothing to rebuild.
                     _ => return true,
                 };
                 if matches!(kind, Pending::New | Pending::Load) && tab.quiet {
@@ -260,6 +270,7 @@ impl AcpRuntime {
                     }
                 }
                 if kind == Pending::Prompt {
+                    tab.after.stopped = false;
                     let text: Vec<&str> = msg
                         .pointer("/params/prompt")
                         .and_then(Value::as_array)
@@ -300,6 +311,10 @@ impl AcpRuntime {
             None => {
                 // Our answer to one of the adapter's requests: a permission card was settled.
                 let Some(rpc) = id else { return true };
+                if let Some(conn) = tab.conn.as_mut() {
+                    conn.held.retain(|(asked, _)| asked != rpc);
+                    conn.given.retain(|(asked, _)| asked != rpc);
+                }
                 let before = tab.permissions.len();
                 tab.permissions.retain(|c| &c.rpc != rpc);
                 if tab.permissions.len() != before {
@@ -332,6 +347,7 @@ impl AcpRuntime {
             }
             tab.quiet = false;
             tab.reattaching = false;
+            Self::answer_held(tab);
             if tab.turn_origin.is_none() {
                 // The replay did not find the saved turn's prompt still running (it ended in
                 // the log, or never got there): nothing is left to wait for.
@@ -397,6 +413,7 @@ impl AcpRuntime {
                 return false;
             };
             tab.reattaching = false;
+            Self::answer_held(tab);
             self.send_held_input(agent_id, tab);
         }
         eventlog::log(format!("acp {agent_id} live again gen {gen}"));

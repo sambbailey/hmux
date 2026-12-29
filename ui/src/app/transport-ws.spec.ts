@@ -69,6 +69,20 @@ describe('WsTransport', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it('says whether the window is in front, only while the link is up', async () => {
+    const t = make();
+    t.connect();
+    t.setActive(true);
+    sock().open();
+    sock().text(welcome);
+    t.setActive(true);
+    t.setActive(false);
+    expect(sock().frames().filter((f) => f.type === 'app_active')).toEqual([
+      { type: 'app_active', active: true },
+      { type: 'app_active', active: false },
+    ]);
+  });
+
   it('says hello with the protocol and token, and holds calls until welcome', async () => {
     const t = make();
     t.connect();
@@ -120,6 +134,21 @@ describe('WsTransport', () => {
     sock().text({ type: 'event', event: 'acp-blocks', data: { n: 2 } });
     expect(a.mock.calls).toEqual([[{ n: 1 }]]);
     expect(b.mock.calls).toEqual([[{ n: 1 }], [{ n: 2 }]]);
+  });
+
+  it('a listener that throws does not keep the event from the others', async () => {
+    const t = make();
+    await ready(t);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const after = vi.fn();
+    await t.on('acp-state', () => {
+      throw new Error('bad payload');
+    });
+    await t.on('acp-state', after);
+    expect(() => sock().text({ type: 'event', event: 'acp-state', data: { n: 1 } })).not.toThrow();
+    expect(after).toHaveBeenCalledWith({ n: 1 });
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
   });
 
   it('reconnects with growing backoff, re-subscribes and signals a resync', async () => {

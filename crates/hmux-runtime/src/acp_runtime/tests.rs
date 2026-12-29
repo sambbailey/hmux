@@ -15,6 +15,9 @@ use super::*;
 use crate::app_state::{lock, CoreState};
 use crate::notify::{Banner, Notifier};
 
+mod remote_names;
+mod run_on;
+
 /// How the fake adapter behaves.
 #[derive(Clone, Default)]
 struct Script {
@@ -92,6 +95,8 @@ struct Script {
     fold_after_ms: Option<u64>,
     /// The prompt asks this question (`elicitation/create` params, sent with id 950).
     question: Option<Value>,
+    /// The adapter's output ends right after it asks for permission.
+    lose_after_permission: bool,
 }
 
 #[derive(Default)]
@@ -397,6 +402,9 @@ fn fake_adapter(
                             "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
                                         {"optionId": "reject", "name": "No", "kind": "reject_once"}]}}),
                         );
+                        if script.lose_after_permission {
+                            break;
+                        }
                     } else if !script.hang {
                         if script.reply_delay_ms > 0 {
                             std::thread::sleep(Duration::from_millis(script.reply_delay_ms));
@@ -565,6 +573,10 @@ struct RecSink {
     /// `turn_ended` / `permission_*` / `tab_exited` calls, as short strings.
     ticket_events: Mutex<Vec<String>>,
     toasts: Mutex<Vec<crate::hooks_runtime::AgentToastEvent>>,
+    /// App and agent of every `claude_wanted`.
+    wanted: Mutex<Vec<(String, String)>>,
+    /// Runs on every `claude_wanted` (as the app's own request does).
+    wanted_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     plan_usage: Mutex<Vec<hmux_core::usage::Usage>>,
     /// What the real window would report on a refresh; `None` leaves the view alone.
     window_active: Mutex<Option<bool>>,
@@ -573,6 +585,13 @@ struct RecSink {
 }
 
 impl AcpSink for RecSink {
+    fn claude_wanted(&self, app_id: &str, agent_id: &str) {
+        lock(&self.wanted).push((app_id.into(), agent_id.into()));
+        let probe = lock(&self.wanted_probe).clone();
+        if let Some(p) = probe {
+            p();
+        }
+    }
     fn plan_usage(&self, usage: hmux_core::usage::Usage) {
         lock(&self.plan_usage).push(usage);
     }
@@ -2426,6 +2445,52 @@ fn credits_in_use_do_not_hold() {
     assert_eq!(f.core.limited_until(now), Some(reset));
 }
 
+/// Make the tab's Claude another Mac's, which signs in with its own account.
+fn on_another_mac(f: &Fx) {
+    run_on::set_run_on(
+        f,
+        &f.id,
+        hmux_core::store::RunOn {
+            app_id: "mac-2".into(),
+            name: "Other".into(),
+        },
+    );
+}
+
+/// Another account's limit and credits say nothing of this machine's.
+#[test]
+fn a_run_on_tab_keeps_its_limit_to_itself() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let f = silent_turn();
+    on_another_mac(&f);
+    let mine = now_ms() / 1000 + 300;
+    f.core.refused_until.store(mine, Relaxed);
+    let theirs = now_ms() / 1000 + 600;
+    rate_limit(
+        &f,
+        json!({"status": "rejected", "resetsAt": theirs, "rateLimitType": "five_hour",
+            "isUsingOverage": false, "unifiedWindows": {
+                "five_hour": {"utilization": 1.0, "resetsAt": theirs, "status": "rejected"}}}),
+    );
+    assert_eq!(f.core.refused_until.load(Relaxed), mine);
+    assert!(lock(&f.sink.plan_usage).is_empty());
+    f.rt.limit_poll(Duration::from_secs(60));
+    assert_eq!(waits_until(&f), Some(theirs), "its own refusal shows");
+    rate_limit(&f, json!({"status": "allowed", "isUsingOverage": true}));
+    says(&f, "paid for");
+    assert_eq!(f.core.credits_ms.load(Relaxed), 0);
+    assert_eq!(f.core.refused_until.load(Relaxed), mine);
+}
+
+#[test]
+fn a_silent_run_on_tab_does_not_wait_for_this_machines_limit() {
+    let f = silent_turn();
+    on_another_mac(&f);
+    hit_limit(&f);
+    f.rt.limit_poll(Duration::ZERO);
+    assert_eq!(waits_until(&f), None);
+}
+
 #[test]
 fn usage_update_uses_the_window_a_terminal_tab_reported_for_its_model() {
     let f = fx(Script {
@@ -2583,7 +2648,7 @@ fn reload_flag_does_not_survive_a_crash() {
         .unwrap()
         .gen;
     assert!(lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn);
-    f.rt.on_exit(&f.id, gen, false, super::Seen::default());
+    f.rt.on_exit(&f.id, gen, None, super::Seen::default());
     assert!(matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
     assert!(
         !lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn,
@@ -5269,6 +5334,37 @@ fn send_now_on_a_blocked_lead_releases_instead_of_cancelling_the_subagent() {
         Err(AcpError::Released)
     );
     assert_eq!(f.rt.state(&s.id), AcpTabState::Running, "not cancelled");
+}
+
+/// The wait's result goes down with the turn "send now" stops.
+#[test]
+fn send_now_on_a_blocked_lead_keeps_the_notes_it_was_owed() {
+    let f = fx(Script {
+        lead_hang: true,
+        sub_hang: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "work").unwrap();
+    wait_for("lead running", || f.rt.state(&f.id) == AcpTabState::Running);
+    spawn(&f, "tests", "go");
+    // Its own prompt must not come after the one looked at below.
+    wait_for("the subagent's prompt", || prompt_count(&f) == 2);
+    let tok = f.rt.current_token(&f.id);
+    let req = mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests"}));
+    // Typed first, so that it is "send now" that ends the wait.
+    f.rt.prompt(&f.id, "now please").unwrap();
+    let rt = f.rt.clone();
+    let rx = in_thread(move || super::mcp::handle(&rt, &req).unwrap());
+    wait_for("foreground", || f.rt.foreground_waits(&f.id) == 1);
+    let owed = NoteKind::OwnerRemoved { sub: "old".into() };
+    set_pending(&f, vec![owed], vec![]);
+    f.rt.send_now(&f.id, f.rt.queue(&f.id)[0].id).unwrap();
+    let answer = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(!mcp_text(&answer).contains("removed subagent"));
+    wait_for("the message carries the note", || {
+        let sent = last_prompt_text(&f);
+        sent.contains("now please") && sent.contains(r#"[The user removed subagent "old".]"#)
+    });
 }
 
 #[test]
@@ -10295,6 +10391,10 @@ fn epic_tools_route_only_for_an_epic_lead_and_feature_is_listed() {
     // A teammate never gets them.
     let tm = spawn_tm(&f, "alpha");
     lock(&tools.leads).push(tm.id.clone());
+    // Its start builds its server list too, which would outdate the token.
+    wait_for("the teammate is up", || {
+        !matches!(f.rt.state(&tm.id), AcpTabState::Starting)
+    });
     let ttok = f.rt.issue_token(&tm.id);
     let r = super::mcp::handle(&f.rt, &mcp_req(&tm.id, "epic_status", &ttok, json!({}))).unwrap();
     assert_eq!(r.error.unwrap().code, "unsupported");

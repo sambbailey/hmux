@@ -53,7 +53,7 @@ describe('AgentsSettingsComponent', () => {
     ['ready', { state: 'ready', added: true }, 'Ready', null, ''],
   ])('%s: its line and its button', async (_name, codex, line, label, method) => {
     const t = await setup({ codex });
-    expect(text(t.row('codex').querySelector('.st'))).toBe(line);
+    expect(text(t.row('codex').querySelector('.hmx-set-st'))).toBe(line);
     expect(t.act('codex')?.textContent?.trim() ?? null).toBe(label);
     if (!label) return;
     expect(t.act('codex')!.getAttribute('aria-label')).toBe(`${label} Codex`);
@@ -65,7 +65,7 @@ describe('AgentsSettingsComponent', () => {
 
   it('puts the added ones first, whatever their state, and the rest under Available', async () => {
     const { el } = await setup({ claude: { state: 'found' }, codex: { added: true, state: 'signed_out' }, grok: { added: true, state: 'ready' } });
-    const groups = Array.from(el.querySelectorAll('.group')).map((g) => Array.from(g.querySelectorAll('[data-agent]')).map((r) => r.getAttribute('data-agent')));
+    const groups = Array.from(el.querySelectorAll('.hmx-set-group')).map((g) => Array.from(g.querySelectorAll('[data-agent]')).map((r) => r.getAttribute('data-agent')));
     expect(groups).toEqual([['codex', 'grok'], ['claude']]);
     expect(text(el.querySelector('h3'))).toBe('Available');
   });
@@ -83,9 +83,9 @@ describe('AgentsSettingsComponent', () => {
 
   it('opens the page of an added agent, also when it needs a sign-in', async () => {
     const { row, opened, act } = await setup({ codex: { added: true, state: 'signed_out' } });
-    row('codex').querySelector<HTMLButtonElement>('button.open')!.click();
+    row('codex').querySelector<HTMLButtonElement>('button.hmx-set-open')!.click();
     expect(opened).toEqual(['codex']);
-    expect(row('claude').querySelector('button.open')).toBeNull();
+    expect(row('claude').querySelector('button.hmx-set-open')).toBeNull();
     expect(act('codex')!.textContent!.trim()).toBe('Sign in');
   });
 
@@ -123,10 +123,10 @@ describe('AgentsSettingsComponent', () => {
     f.componentRef.setInput('added', ['claude']);
     f.detectChanges();
     const el: HTMLElement = f.nativeElement;
-    expect(Array.from(el.querySelectorAll('.st')).map(text)).toEqual(['', '', ''])
+    expect(Array.from(el.querySelectorAll('.hmx-set-st')).map(text)).toEqual(['', '', ''])
     expect(el.querySelector('.hmx-spin')).toBeNull();
     expect(el.querySelector('.act')).toBeNull();
-    expect(el.querySelectorAll('button.open').length).toBe(1);
+    expect(el.querySelectorAll('button.hmx-set-open').length).toBe(1);
   });
 });
 
@@ -152,9 +152,9 @@ describe('AgentPageComponent', () => {
   it('has the name, the state and a way back', async () => {
     const { el, click, backs } = await page('grok');
     expect(text(el.querySelector('h2'))).toBe('Grok Build');
-    expect(text(el.querySelector('.st'))).toBe('Ready');
-    expect(text(el.querySelector('.back'))).toBe('Agents');
-    await click('.back');
+    expect(text(el.querySelector('.hmx-set-st'))).toBe('Ready');
+    expect(text(el.querySelector('.hmx-back'))).toBe('Agents');
+    await click('.hmx-back');
     expect(backs()).toBe(1);
   });
 

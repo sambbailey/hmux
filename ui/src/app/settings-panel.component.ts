@@ -31,6 +31,9 @@ import { SelectComponent, SelectOption } from './select.component';
 import { BoardSettingsComponent } from './board/board-settings.component';
 import { SimSettingsComponent } from './sim/sim-settings.component';
 import { RemotesPanelComponent } from './remotes-panel.component';
+import { RemotePageComponent } from './remote-page.component';
+import { SERVER_ICON } from './server-icon.component';
+import { Toasts } from './toasts.service';
 import { AboutYouSettingsComponent } from './about-you-settings.component';
 import { AgentPageComponent, AgentsSettingsComponent } from './agents-settings.component';
 import { AgentSetupService, addedAgents } from './agent-setup.service';
@@ -71,7 +74,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
  */
 @Component({
   selector: 'hmx-settings-panel',
-  imports: [PhoneAlertsGroupComponent, NgTemplateOutlet, SelectComponent, BoardSettingsComponent, SimSettingsComponent, RemotesPanelComponent, ThemePickerComponent, AboutYouSettingsComponent, AgentPageComponent, AgentsSettingsComponent],
+  imports: [PhoneAlertsGroupComponent, NgTemplateOutlet, SelectComponent, BoardSettingsComponent, SimSettingsComponent, RemotesPanelComponent, RemotePageComponent, ThemePickerComponent, AboutYouSettingsComponent, AgentPageComponent, AgentsSettingsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
@@ -118,6 +121,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             class="nav-item"
             [class.active]="section() === s.id"
             [attr.aria-current]="section() === s.id ? 'page' : null"
+            [title]="s.label"
             (click)="go(s.id)"
           >
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -126,7 +130,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 @case ('agents') { <rect x="2.5" y="5" width="11" height="8.25" rx="2.5"/><path d="M8 5V2.5M6 8.4v1.4M10 8.4v1.4M1 8.5v1.5M15 8.5v1.5"/> }
                 @case ('board') { <rect x="2" y="2.75" width="3.5" height="10.5" rx="1"/><rect x="6.25" y="2.75" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.75" width="3.5" height="9" rx="1"/> }
                 @case ('simulators') { <rect x="4" y="1.75" width="8" height="12.5" rx="1.75"/><path d="M7.2 12h1.6"/> }
-                @case ('remotes') { <rect x="2" y="2.75" width="12" height="4.25" rx="1.2"/><rect x="2" y="9" width="12" height="4.25" rx="1.2"/><path d="M4.5 4.9v.1M4.5 11.1v.1"/> }
+                @case ('remotes') { <path [attr.d]="serverIcon"/> }
                 @case ('notifications') { <path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 14h3"/> }
                 @case ('appearance') { <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M4.5 6.5L6.5 8l-2 1.5M8 10h3"/> }
                 @case ('about') { <circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.9v.1"/> }
@@ -498,7 +502,12 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
           }
           @case ('remotes') {
           <section>
-            <hmx-remotes-panel />
+          @if (!remote()) {
+            <h2>Remotes</h2>
+            <hmx-remotes-panel (open)="openRemote($event)" />
+          } @else {
+            <hmx-remote-page [id]="remote()!" [failedLate]="remoteFailed" (back)="backToRemotes()" />
+          }
           </section>
           }
           @case ('about') {
@@ -631,6 +640,14 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
       .nav-item, .close { transition: none; }
       .switch, .switch span, input, .reinstall { transition: none; }
     }
+    /* A narrow window: the nav is its icons; their names stay for screen readers. */
+    @media (max-width: 760px) {
+      :host { padding: 12px; }
+      .nav { width: 52px; padding: 12px 8px; }
+      .title, .nav-item span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      .head { padding-left: 14px; }
+      .body { padding: 0 14px 28px; }
+    }
   `,
 })
 export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy {
@@ -758,11 +775,15 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   private readonly injector = inject(Injector);
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly dialog = viewChild.required<ElementRef<HTMLElement>>('dialog');
+  private readonly toasts = inject(Toasts);
   protected readonly sections = SETTINGS_SECTIONS;
+  protected readonly serverIcon = SERVER_ICON;
   /** The section shown on the right. */
   readonly section = signal<SettingsSection>('general');
   /** Agents: whose page shows; null is the list. */
   protected readonly agent = signal<AgentId | null>(null);
+  /** Remotes: whose page shows; null is the list. */
+  protected readonly remote = signal<string | null>(null);
   protected readonly added = computed(() => addedAgents(this.settings()));
   /** Board section scope: '' is the global defaults, else a workspace id. */
   protected readonly boardScope = signal('');
@@ -845,6 +866,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     this.flushArgs();
     if (boardWorkspace) this.boardScope.set(boardWorkspace);
     this.section.set(id);
+    this.remote.set(null);
     this.showAgent(agent);
   }
 
@@ -855,7 +877,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
 
   protected openAgent(id: AgentId): void {
     this.showAgent(id);
-    this.focusNext('hmx-agent-page .back');
+    this.focusNext('hmx-agent-page .hmx-back');
   }
 
   /** From an agent's page to the list, on that agent's row. */
@@ -865,6 +887,25 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     this.showAgent(null);
     this.focusNext(`[data-agent="${id}"] button`);
   }
+
+  protected openRemote(id: string): void {
+    this.remote.set(id);
+    this.focusNext('hmx-remote-page .hmx-back');
+  }
+
+  /** From a remote's page to the list, on its row (gone if it was removed: then the dialog). */
+  protected backToRemotes(): void {
+    const id = this.remote();
+    this.remote.set(null);
+    this.focusNext(`[data-remote="${id}"] button`);
+  }
+
+  /** A remote's page was left while it saved: say it failed in the header, or in a toast once Settings is closed. */
+  protected readonly remoteFailed = (text: string): void => {
+    if (this.destroyed) return this.toasts.show(`Could not save ${text}`);
+    clearTimeout(this.savedTimer);
+    this.save.set({ kind: 'error', text });
+  };
 
   /** The last press was the mouse's: WebKit would ring a button focused from code. */
   protected byMouse = false;

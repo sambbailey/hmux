@@ -1,6 +1,7 @@
 import { isClaudeTab } from './harness';
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, input, signal, viewChild } from '@angular/core';
 import { AgentDto, AuthStatus, HmuxApi } from './api.service';
+import { ClaudeHere } from './claude-here.service';
 import { PaneActions } from './pane-actions.service';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import type { PickerCategory } from './picker-cycle';
@@ -48,7 +49,7 @@ function cap(s: string | null | undefined): string | undefined {
     </button>
     @if (open()) {
       <div #pop class="hmx-pop pm" role="menu" aria-label="Agent actions" (keydown)="onKey($event)">
-        @if (account()) {
+        @if (card()) {
           <div class="acct">
             <span class="av" aria-hidden="true">{{ initial() }}</span>
             <span class="who">
@@ -60,7 +61,7 @@ function cap(s: string | null | undefined): string | undefined {
           </div>
         }
         @for (g of groups(); track $index; let first = $first) {
-          @if (!first || account()) {
+          @if (!first || card()) {
             <div class="sep" role="separator"></div>
           }
           @for (r of g; track r.id) {
@@ -140,21 +141,28 @@ export class PaneMenuComponent {
   private readonly chat = computed(() => isClaudeTab(this.agent()));
   /** Claude Code in a terminal tab. */
   private readonly code = computed(() => this.agent().kind !== 'acp' && showsModel(this.agent()));
+  private readonly claudeHere = inject(ClaudeHere);
+  /** The other Mac the tab's Claude runs on: its account is not ours to change. */
+  private readonly elsewhere = computed(() => this.claudeHere.elsewhere(this.agent()));
+  protected readonly card = computed(() => this.chat() || this.code());
   /** The Claude account rows: Claude chats and Claude Code tabs share one login. */
-  protected readonly account = computed(() => this.chat() || this.code());
+  private readonly account = computed(() => this.card() && !this.elsewhere());
 
   protected readonly acctName = computed(() => {
+    if (this.elsewhere()) return `Runs on ${this.elsewhere()}`;
     const a = this.auth();
     if (!a) return 'Checking account…';
     if (!a.loggedIn) return 'Not logged in';
     return a.email ?? 'Logged in';
   });
   protected readonly acctOrg = computed(() => {
+    if (this.elsewhere()) return "Uses that Mac's Claude account";
     const a = this.auth();
     return a?.loggedIn ? [a.orgName, a.plan].filter((p): p is string => !!p).join(' · ') || null : null;
   });
   protected readonly initial = computed(() => {
     const a = this.auth();
+    if (this.elsewhere()) return this.elsewhere()!.charAt(0).toUpperCase();
     return a?.loggedIn && a.email ? a.email.charAt(0).toUpperCase() : '?';
   });
 

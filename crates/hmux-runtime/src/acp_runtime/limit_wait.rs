@@ -4,6 +4,9 @@
 //! `launch::adapter_spec`). The adapter passes the refusal on, with its reset,
 //! except for a session's first request: a turn that is silent with no tool
 //! running, while the limit is known to be hit, is taken as waiting too.
+//!
+//! A `run_on` tab is signed in with another Mac's account: what it says of
+//! limits stays with its connection, and this machine's say nothing of it.
 
 use std::time::{Duration, Instant};
 
@@ -25,8 +28,13 @@ pub(super) struct PlanLimit {
 
 impl AcpRuntime {
     /// Learn from session update `u` whether the plan's limit stops this tab.
-    /// Returns how much of the plan is used, if `u` says.
-    pub(super) fn note_plan_limit(&self, tab: &mut Tab, u: &Value) -> Option<Usage> {
+    /// Returns how much of this machine's plan is used, if `u` says.
+    pub(super) fn note_plan_limit(
+        &self,
+        agent_id: &str,
+        tab: &mut Tab,
+        u: &Value,
+    ) -> Option<Usage> {
         use std::sync::atomic::Ordering::Relaxed;
         // A replay tells of the past.
         if tab.quiet {
@@ -34,6 +42,8 @@ impl AcpRuntime {
         }
         let conn = tab.conn.as_mut()?;
         let (plan, core) = (&mut conn.plan, &self.0.core);
+        // None when the account is not this machine's.
+        let shared = self.run_on(agent_id).is_none().then_some(core);
         match u["sessionUpdate"].as_str() {
             Some("usage_update") => {
                 let info = u.pointer("/_meta/_claude~1rateLimit")?;
@@ -41,6 +51,7 @@ impl AcpRuntime {
                 plan.refused = info["resetsAt"]
                     .as_u64()
                     .filter(|_| info["status"] == "rejected" && !plan.on_credits);
+                let core = shared?;
                 core.credits_ms
                     .store(if plan.on_credits { now_ms() } else { 0 }, Relaxed);
                 // A per-model limit leaves the other models running.
@@ -58,7 +69,7 @@ impl AcpRuntime {
             // Claude answered.
             Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call") => {
                 plan.refused = None;
-                if plan.on_credits {
+                if let Some(core) = shared.filter(|_| plan.on_credits) {
                     core.credits_ms.store(now_ms(), Relaxed);
                 }
             }
@@ -84,7 +95,10 @@ impl AcpRuntime {
                     if let Some(at) = refused.filter(|&at| at > now / 1000) {
                         return Some((id.clone(), at));
                     }
-                    if tab.heard.is_none_or(|at: Instant| at.elapsed() < quiet) {
+                    // Only this machine's limit can explain a silence.
+                    if self.run_on(id).is_some()
+                        || tab.heard.is_none_or(|at: Instant| at.elapsed() < quiet)
+                    {
                         return None;
                     }
                     let began = waits.get(id).copied().filter(|&at| at > now / 1000);

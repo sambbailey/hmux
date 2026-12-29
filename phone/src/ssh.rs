@@ -549,6 +549,7 @@ mod tests {
             ssh_host: host.into(),
             ssh_user: Some(user.into()),
             daemon_port: port,
+            claude_here: None,
         };
         let id = remotes.add(&input, "tok").unwrap().id;
         let start = Instant::now();

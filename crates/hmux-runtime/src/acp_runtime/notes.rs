@@ -209,6 +209,22 @@ pub fn route_finish(origin: Origin, lead_blocked: bool) -> Delivery {
     }
 }
 
+/// `why` a subagent was lost, with the lead's messages it never got.
+pub fn with_undelivered(why: &str, messages: &[String]) -> String {
+    if messages.is_empty() {
+        return why.to_string();
+    }
+    let list: Vec<String> = messages
+        .iter()
+        .map(|m| format!("\"{}\"", peer_clip(m)))
+        .collect();
+    format!(
+        "{}. It never got these messages from you: {}",
+        why.trim_end_matches('.'),
+        list.join(", ")
+    )
+}
+
 /// A rollover brief with the notes the lead hasn't seen added as plain text.
 pub fn rollover_brief(brief: &str, pending: &[NoteKind]) -> String {
     if pending.is_empty() {

@@ -22,6 +22,7 @@ import { NgTemplateOutlet } from '@angular/common';
 import { BoardService } from './board/board.service';
 import { OverviewViewService } from './overview/overview-view.service';
 import { claimPaneFocus, isRemount, releasePaneFocus, typingOutsidePanes } from './pane-focus';
+import { ClaudeHere } from './claude-here.service';
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, FoundFileDto, HmuxApi, OpenAskDto, PermissionOption, QuestionContent } from './api.service';
 import { QuestionCardComponent, typedAnswerKey } from './question-card.component';
 import { BoardConfirmCardComponent } from './board/board-confirm-card.component';
@@ -36,7 +37,7 @@ import { WorkspaceStore } from './workspace-store';
 import { ago } from './notifications.service';
 import { limitWaitMs, tabStatusLabel } from './status';
 import { atQuery, baseName, chipNames, withoutAt } from './at-mention';
-import { ClaudeActionId, lockAccountRows, slashMenu } from './claude-actions';
+import { ClaudeActionId, lockAccountRows, lockSignIn, slashMenu } from './claude-actions';
 import { ChatFooterComponent } from './chat-footer.component';
 import { PickerCategory } from './picker-cycle';
 import { PickerShortcuts } from './picker-shortcuts.service';
@@ -321,9 +322,11 @@ function cannotRun(type: AcpTabState['type']): boolean {
                     } @else {
                     <span class="q-text" [title]="queuedText(m)">{{ queuedText(m) }}</span>
                     <span class="q-actions">
-                      <button type="button" class="q-icon q-now" aria-label="Send now" title="Interrupt Claude and send this now" (click)="sendNow(m)">
-                        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 9.75v-7.5M2.75 5.25 6 2l3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                      </button>
+                      @if (!agent().runOn || m.text.trim() !== '/clear') {
+                        <button type="button" class="q-icon q-now" aria-label="Send now" title="Interrupt Claude and send this now" (click)="sendNow(m)">
+                          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 9.75v-7.5M2.75 5.25 6 2l3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </button>
+                      }
                       @if (!m.sent) {
                         <button type="button" class="q-icon q-edit" aria-label="Edit queued message" title="Edit" (click)="editQueued(m)">
                           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.6 2.1 9.9 4.4 4.3 10H2v-2.3zM6.6 3.1l2.3 2.3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
@@ -466,7 +469,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
       flex: none; display: flex; align-items: center; gap: 12px; margin-bottom: 8px; padding: 10px 8px 10px 14px;
       border-radius: 10px; background: var(--surface); border: 1px solid var(--border); animation: fade-in 160ms var(--ease);
     }
-    .notice[data-kind='crashed'] { border-color: var(--danger-line); }
+    .notice[data-kind='crashed'], .notice[data-kind='failed'] { border-color: var(--danger-line); }
     .n-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; }
     .n-title { font-weight: 600; color: var(--text); }
     .n-text { color: var(--text-2); }
@@ -749,7 +752,13 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly who = computed(() => this.harness()?.label ?? 'Claude');
   /** Whether `/compact` means something to the tab's agent. */
   protected readonly canCompact = computed(() => !this.harness() || this.adapterCommands().some((c) => c.name === 'compact'));
-  protected readonly slashSections = computed(() => (this.harness() ? [] : lockAccountRows(slashMenu(this.slashQuery() ?? '', this.auth(), this.adapterCommands()), this.acting() !== null)));
+  protected readonly slashSections = computed(() => {
+    if (this.harness()) return [];
+    // hmux doesn't send `/clear` to a Claude on another Mac.
+    const commands = this.adapterCommands().filter((c) => !this.agent().runOn || c.name !== 'clear');
+    const sections = lockAccountRows(slashMenu(this.slashQuery() ?? '', this.auth(), commands), this.acting() !== null);
+    return this.elsewhere() ? lockSignIn(sections) : sections;
+  });
   protected readonly menu = viewChild<CommandMenuComponent>('menu');
   /** The `@…` the caret is in, and the folder Tab last opened (its name may have spaces). */
   private readonly atInside = signal('');
@@ -786,7 +795,32 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** What agents did last: asked for only while the `@` list is open. */
   private readonly calls = signal<ServerCalls | null>(null);
   private readonly footer = viewChild(ChatFooterComponent);
-  protected readonly notice = computed<{ kind: 'login' | 'install' | 'crashed' | 'action'; title: string; text: string; detail?: string } | null>(() => {
+  private readonly claudeHere = inject(ClaudeHere);
+  /** The other Mac this tab's Claude runs on: its account is not ours to sign in. */
+  private readonly elsewhere = computed(() => this.claudeHere.elsewhere(this.agent()));
+  /** Why Claude isn't running here for this tab. The remote may still show it waiting. */
+  private readonly hereNotice = computed<Notice | null>(() => {
+    const failure = this.claudeHere.failures()[this.agent().id];
+    const { type } = this.state();
+    if (!failure || !this.claudeHere.mine(this.agent()) || ['ready', 'running', 'permission', 'question'].includes(type)) return null;
+    switch (failure.reason) {
+      case 'crashed': {
+        // Restart is for a tab the remote calls crashed; a waiting one starts with the next message.
+        const crashed = type === 'crashed';
+        return { kind: crashed ? 'crashed' : 'failed', title: 'Claude stopped.', text: crashed ? 'Restart to continue this conversation.' : 'Send a message to carry on.', detail: failure.detail?.trim() || undefined };
+      }
+      case 'not_installed':
+        return { kind: 'install', title: "Claude Code isn't installed on this Mac.", text: 'Install Claude Code, then send your message again.' };
+      case 'start':
+        return { kind: 'failed', title: "Claude couldn't start on this Mac.", text: 'Send a message to try again.', detail: failure.detail };
+      case 'link_lost':
+        // Only until the tab says more: that it waits, or needs a sign-in.
+        return type !== 'starting' && type !== 'not_started' ? null : { kind: 'waiting', title: 'This Mac lost its connection to the remote.', text: 'Send a message to try again.' };
+    }
+  });
+  protected readonly notice = computed<Notice | null>(() => {
+    const here = this.hereNotice();
+    if (here) return here;
     const s = this.state();
     const h = this.harness();
     const note = this.actionNote();
@@ -803,11 +837,16 @@ export class ChatPaneComponent implements OnInit, Findable {
               : `Run \`${h.login}\` (the button opens it in a Terminal tab), then send your message again.`,
           };
         }
+        if (this.elsewhere()) {
+          return { kind: 'action', title: `Claude isn't logged in on ${this.elsewhere()}.`, text: 'Log in there, then send your message again.' };
+        }
         return {
           kind: 'login',
-          title: "Claude isn't logged in.",
+          title: this.agent().runOn ? "Claude isn't logged in on this Mac." : "Claude isn't logged in.",
           text: this.acting() === 'login' ? 'Finish logging in in your browser…' : 'Log in with Claude Code, then send your message again.',
         };
+      case 'waiting_for_app':
+        return { kind: 'waiting', title: `Waiting for ${s.name}`, text: `Claude runs on ${s.name}. Send a message to carry on once it is connected.` };
       case 'codex_not_installed':
         return { kind: 'install', ...HARNESSES.codex.missing };
       case 'grok_not_installed':
@@ -1058,8 +1097,11 @@ export class ChatPaneComponent implements OnInit, Findable {
         if (e.type === 'drop' && e.paths.length) this.attach(e.paths);
       }),
       this.api.onAcpState((e) => {
-        if (e.agentId !== this.agent().id) return;
+        // A remote's event is not trusted to be in shape.
+        if (e?.agentId !== this.agent().id || !e.state?.type) return;
         this.state.set(e.state);
+        // The runtime holds the message in its queue until the owner sends it.
+        if (e.state.type === 'waiting_for_app') this.pending.set([]);
         this.clearFailure();
         this.onHandoffState(e.state.type);
         if (e.state.type !== 'starting') this.resuming.set(false);
@@ -1337,6 +1379,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** Send, with no wait unless an agent's chat has to be copied first. */
   private prompt(text: string, files: string[]): Promise<void> {
     const id = this.agent().id;
+    this.claudeHere.retry(id);
     const mentions = files.flatMap((f) => chipAgent(f)?.id ?? []);
     if (!mentions.length) return this.api.acpPrompt(id, text, files);
     return this.withCopies(files).then((real) => this.api.acpPrompt(id, text, real, mentions));
@@ -1403,7 +1446,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** Run a Claude account/agent action from the `/` menu. */
   protected async runAction(id: ClaudeActionId): Promise<void> {
     const verb = { login: 'log in', logout: 'log out', reload: 'reload' }[id];
-    if (this.acting() !== null) return;
+    if (this.acting() !== null || (id !== 'reload' && this.elsewhere())) return;
     this.acting.set(id);
     this.actionNote.set(id === 'login' ? 'Finish logging in in your browser…' : null);
     try {
@@ -1828,7 +1871,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     if (this.handoff() !== 'writing') return;
     if (['running', 'permission', 'question'].includes(type)) {
       this.briefTurnSeen = true;
-    } else if (cannotRun(type)) {
+    } else if (cannotRun(type) || type === 'waiting_for_app') {
       this.abortHandoff(BRIEF_FAILED);
     } else if (this.briefTurnSeen && type === 'ready') {
       // A queued message goes out the moment the brief turn ends: its text would race the brief.
@@ -1960,6 +2003,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   }
 
   protected restart(): void {
+    this.claudeHere.retry(this.agent().id);
     void this.api.restartAgent(this.agent().id).then(() => this.state.set({ type: 'not_started' }));
   }
 
@@ -1993,6 +2037,14 @@ function readBase64(file: Blob): Promise<string> {
     r.onerror = () => reject(r.error);
     r.readAsDataURL(file);
   });
+}
+
+/** The banner above the message box. */
+interface Notice {
+  kind: 'login' | 'install' | 'crashed' | 'failed' | 'waiting' | 'action';
+  title: string;
+  text: string;
+  detail?: string;
 }
 
 /** A prompt on its way to the agent. */

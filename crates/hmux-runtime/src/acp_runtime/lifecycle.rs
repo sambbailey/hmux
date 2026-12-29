@@ -78,7 +78,14 @@ impl AcpRuntime {
             .agent(&AgentId(agent_id.to_string()))
             .and_then(|a| a.acp.as_ref().map(|i| i.agent.clone()))
             .unwrap_or_else(|| "claude".to_string());
-        let launched = (self.0.launcher)(agent_id, cwd, &acp_agent);
+        let run_on = self.run_on(agent_id).is_some();
+        let launched = if run_on {
+            // A fresh token for the Mac that joins this bridge.
+            self.issue_token(agent_id);
+            self.launch_bridge(agent_id, cwd)
+        } else {
+            (self.0.launcher)(agent_id, cwd, &acp_agent)
+        };
         let mut tabs = self.tabs();
         let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.launching == Some(gen)) else {
             // Nobody wants this adapter any more. The lock above keeps any newer
@@ -107,6 +114,8 @@ impl AcpRuntime {
                     persistent: sp.persistent,
                     host_pid: sp.host_pid,
                     plan: Default::default(),
+                    held: Vec::new(),
+                    given: Vec::new(),
                 };
                 Self::request(
                     &mut conn,
@@ -119,6 +128,11 @@ impl AcpRuntime {
                     }),
                 );
                 tab.conn = Some(conn);
+                tab.never_joined = false;
+                tab.bridge_run = gen;
+                if run_on {
+                    self.watch_for_join(agent_id, gen);
+                }
                 eventlog::log(format!("acp {agent_id} start gen {gen}"));
                 self.spawn_readers(agent_id, gen, sp.stdout, sp.stderr, Resume::Fresh);
             }
@@ -187,16 +201,22 @@ impl AcpRuntime {
     /// Start the tab over: end the adapter, clear the conversation and load
     /// the stored session again (no stored session leaves it not started).
     pub fn reload(&self, agent_id: &str) {
-        self.reload_inner(agent_id, false);
+        self.reload_when(agent_id, |_| true);
     }
 
     /// Reload only if the tab is idle right now (checked under the lock), so a
     /// prompt that slipped in since the caller decided isn't killed.
     pub(super) fn reload_if_idle(&self, agent_id: &str) {
-        self.reload_inner(agent_id, true);
+        self.reload_when(agent_id, |tab| {
+            matches!(
+                tab.state(),
+                AcpTabState::Ready | AcpTabState::NotStarted | AcpTabState::NotLoggedIn
+            )
+        });
     }
 
-    pub(super) fn reload_inner(&self, agent_id: &str, only_if_idle: bool) {
+    /// Reload the tab if `due` says so, asked under the lock that ends the adapter.
+    fn reload_when(&self, agent_id: &str, due: impl FnOnce(&mut Tab) -> bool) {
         {
             let mut tabs = self.tabs();
             let Some(tab) = tabs.get_mut(agent_id) else {
@@ -204,12 +224,7 @@ impl AcpRuntime {
                 self.release_foreground(agent_id);
                 return;
             };
-            if only_if_idle
-                && !matches!(
-                    tab.state(),
-                    AcpTabState::Ready | AcpTabState::NotStarted | AcpTabState::NotLoggedIn
-                )
-            {
+            if !due(tab) {
                 return;
             }
             let was_at_work = restart_wait::at_work(tab);
@@ -233,32 +248,62 @@ impl AcpRuntime {
         self.resume(agent_id);
     }
 
-    /// After an account change: reload every live tab. A tab mid-turn is
-    /// reloaded when its turn ends, not killed under the user.
+    /// After an account change here: reload every live tab that uses this
+    /// machine's account. A tab mid-turn is reloaded when its turn ends, not
+    /// killed under the user.
     pub fn reload_all(&self) {
+        self.reload_account_tabs(None);
+    }
+
+    /// The same after an account change on the Mac of the app `app_id`, for the
+    /// tabs whose Claude runs there. Every window of the app asks, so asking
+    /// again changes nothing.
+    pub fn claude_here_reload(&self, app_id: &str) {
+        // Held until the new bridges are up, so two requests cannot both reload a tab.
+        let _one_at_a_time = self.held(&self.0.here_reload);
+        self.reload_account_tabs(Some(app_id));
+    }
+
+    /// Reload the tabs that use one account: this machine's (`None`), or that
+    /// of the app whose Mac runs their Claude.
+    fn reload_account_tabs(&self, app_id: Option<&str>) {
         let mut now = Vec::new();
-        {
-            let mut tabs = self.tabs();
-            for (id, tab) in tabs.iter_mut() {
-                let busy = matches!(
-                    tab.state(),
-                    AcpTabState::Starting
-                        | AcpTabState::Running
-                        | AcpTabState::Permission { .. }
-                        | AcpTabState::Question { .. }
-                );
-                if (tab.conn.is_some() || tab.launching.is_some()) && busy {
-                    tab.reload_after_turn = true;
-                } else if tab.conn.is_some() || tab.state() == AcpTabState::NotLoggedIn {
-                    now.push(id.clone());
-                }
+        for (id, tab) in self.tabs().iter_mut() {
+            if self.account_reload_due(id, tab, app_id) {
+                now.push(id.clone());
             }
         }
-        // Codex and Grok tabs have their own login: a Claude account change leaves them be.
-        now.retain(|id| self.is_claude(id));
         for id in now {
-            self.reload(&id);
+            // Asked again: the reloads before it took a while, and it may be at work by now.
+            self.reload_when(&id, |tab| self.account_reload_due(&id, tab, app_id));
         }
+    }
+
+    /// Whether a tab is to reload now for a change of the account `app_id`
+    /// stands for (see [`Self::reload_account_tabs`]). One at work is marked to
+    /// reload when its turn ends.
+    fn account_reload_due(&self, id: &str, tab: &mut Tab, app_id: Option<&str>) -> bool {
+        // Codex and Grok tabs have their own login: a Claude account change leaves them be.
+        if !self.is_claude(id) || self.run_on(id).as_ref().map(|r| r.app_id.as_str()) != app_id {
+            return false;
+        }
+        // A bridge nobody has joined has no Claude yet: the one that comes has
+        // the new account.
+        if app_id.is_some() && (tab.launching.is_some() || self.awaiting_join(id, tab).is_some()) {
+            return false;
+        }
+        let busy = matches!(
+            tab.state(),
+            AcpTabState::Starting
+                | AcpTabState::Running
+                | AcpTabState::Permission { .. }
+                | AcpTabState::Question { .. }
+        );
+        if (tab.conn.is_some() || tab.launching.is_some()) && busy {
+            tab.reload_after_turn = true;
+            return false;
+        }
+        tab.conn.is_some() || tab.state() == AcpTabState::NotLoggedIn
     }
 
     /// End every adapter (tmux hosts too).

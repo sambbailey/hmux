@@ -1006,6 +1006,7 @@ pub fn create_agent(
     name: Option<String>,
     kind: Option<AgentKind>,
     acp_agent: Option<String>,
+    run_on: Option<hmux_core::store::RunOn>,
 ) -> CmdResult<AgentDto> {
     api::create_agent(
         &TauriHost(app),
@@ -1014,6 +1015,7 @@ pub fn create_agent(
             name,
             kind,
             acp_agent,
+            run_on,
         },
     )
 }
@@ -1556,6 +1558,31 @@ pub fn acp_team_tasks(app: AppHandle, agent_id: String) -> CmdResult<Vec<TeamTas
 #[tauri::command(async)]
 pub fn acp_state(app: AppHandle, agent_id: String) -> CmdResult<crate::acp_runtime::AcpTabState> {
     api::acp_state(&TauriHost(app), api::AgentIdArgs { agent_id })
+}
+
+/// The tabs whose bridge waits for an app to join it.
+#[tauri::command(async)]
+pub fn claude_wanted(app: AppHandle, app_id: String) -> CmdResult<Vec<crate::acp_runtime::Wanted>> {
+    api::claude_wanted(&TauriHost(app), api::ClaudeWantedArgs { app_id })
+}
+
+/// The account changed on an app's Mac: reload the tabs whose Claude runs there.
+#[tauri::command(async)]
+pub fn claude_here_reload(app: AppHandle, app_id: String) -> CmdResult<()> {
+    api::claude_here_reload(&TauriHost(app), api::ClaudeWantedArgs { app_id })
+}
+
+/// The app could not run a tab's Claude on its Mac.
+#[tauri::command(async)]
+pub fn claude_here_failed(
+    app: AppHandle,
+    agent_id: String,
+    reason: crate::acp_runtime::HereFailed,
+) -> CmdResult<()> {
+    api::claude_here_failed(
+        &TauriHost(app),
+        api::ClaudeHereFailedArgs { agent_id, reason },
+    )
 }
 
 /// Start a Claude tab over: end its adapter and load the stored session again.

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp_runtime::{
     bg_tasks::BgTask, AcpCommand, AcpConfigOption, AcpQueued, AcpRuntime, AcpTabState, ChatBlock,
-    QuestionAnswer,
+    HereFailed, QuestionAnswer, Wanted,
 };
 use crate::app_state::{lock, AppState};
 use crate::dto::{AcpSubagentDto, AgentDto, TeamTaskDto};
@@ -357,6 +357,37 @@ pub fn acp_set_start_pick<H: Host>(host: &H, a: StartPickArgs) -> Result<(), Str
     acp(host.state())?
         .set_start_pick(&a.agent_id, &a.category, &a.value)
         .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeWantedArgs {
+    pub app_id: String,
+}
+
+/// The tabs whose bridge waits for this app, for one that connects after
+/// `claude-wanted` went out.
+pub fn claude_wanted<H: Host>(host: &H, a: ClaudeWantedArgs) -> Result<Vec<Wanted>, String> {
+    Ok(acp(host.state())?.claude_wanted(&a.app_id))
+}
+
+/// The account changed on this app's Mac: reload the tabs whose Claude runs there.
+pub fn claude_here_reload<H: Host>(host: &H, a: ClaudeWantedArgs) -> Result<(), String> {
+    acp(host.state())?.claude_here_reload(&a.app_id);
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeHereFailedArgs {
+    pub agent_id: String,
+    pub reason: HereFailed,
+}
+
+/// The app could not run a tab's Claude on its Mac.
+pub fn claude_here_failed<H: Host>(host: &H, a: ClaudeHereFailedArgs) -> Result<(), String> {
+    acp(host.state())?.claude_here_failed(&a.agent_id, a.reason);
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]

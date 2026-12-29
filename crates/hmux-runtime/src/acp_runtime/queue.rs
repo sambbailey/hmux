@@ -42,6 +42,11 @@ impl AcpRuntime {
         if self.0.core.quiet() {
             return Err(AcpError::Stopped);
         }
+        let no_clear = self.cannot_clear(agent_id, text);
+        if no_clear && origin != Origin::Owner {
+            // Whoever sent it would wait for a turn that never runs.
+            return Err(AcpError::NoClear);
+        }
         self.0.core.release_agent(agent_id);
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
@@ -49,6 +54,7 @@ impl AcpRuntime {
         // (nothing is cancelled); its short turn then ends and this message goes out.
         if tab.parent.is_none()
             && origin == Origin::Owner
+            && !no_clear
             && matches!(
                 tab.state(),
                 AcpTabState::Running
@@ -75,7 +81,7 @@ impl AcpRuntime {
                 self.0.sink.subagents_changed(&lead);
             }
         }
-        if let (Some(lead), Origin::Owner) = (tab.parent.clone(), origin) {
+        if let (Some(lead), Origin::Owner, false) = (tab.parent.clone(), origin, no_clear) {
             // The lead always knows what the owner told its subagent.
             self.note_owner_message(agent_id, &lead, text);
         }
@@ -96,7 +102,7 @@ impl AcpRuntime {
             AcpTabState::Running
             | AcpTabState::Permission { .. }
             | AcpTabState::Question { .. }
-                if origin == Origin::Owner && Self::can_queue_ahead(tab) =>
+                if origin == Origin::Owner && !no_clear && Self::can_queue_ahead(tab) =>
             {
                 // As in Claude Code: it waits in Claude Code's own queue, and Claude takes
                 // it in at its next step without stopping what it's doing.
@@ -124,6 +130,10 @@ impl AcpRuntime {
                     sent: false,
                 });
                 self.announce_queue(agent_id, tab);
+                return Ok(());
+            }
+            _ if no_clear => {
+                self.answer_clear(agent_id, tab, text);
                 return Ok(());
             }
             AcpTabState::Ready if tab.conn.is_some() => {
@@ -227,6 +237,9 @@ impl AcpRuntime {
                 tab.queue.push_front(q);
                 self.announce_queue(agent_id, tab);
                 tab.hold_queue = false;
+                // Before the wait returns: its result goes down with the turn, so the
+                // notes it would carry stay owed (see `mcp::text`).
+                tab.after.stopped = true;
                 drop(tabs);
                 self.release_waits(agent_id);
                 self.cancel_turn(agent_id, false);
@@ -237,6 +250,16 @@ impl AcpRuntime {
                 .iter()
                 .position(|q| q.id == id)
                 .ok_or(AcpError::NotQueued)?;
+            let running = matches!(
+                tab.state(),
+                AcpTabState::Running
+                    | AcpTabState::Permission { .. }
+                    | AcpTabState::Question { .. }
+            );
+            if running && self.cannot_clear(agent_id, &tab.queue[at].text) {
+                // Not worth stopping the turn for: it is answered when the turn ends.
+                return Err(AcpError::NoClear);
+            }
             // The owner's click starts an agent stopped with all others.
             self.0.core.release_agent(agent_id);
             let q = tab.queue.remove(at).expect("found above");
@@ -261,7 +284,10 @@ impl AcpRuntime {
             } {
                 AcpTabState::Running
                 | AcpTabState::Permission { .. }
-                | AcpTabState::Question { .. } => true,
+                | AcpTabState::Question { .. } => {
+                    tab.after.stopped = true;
+                    true
+                }
                 AcpTabState::Starting => return Ok(()),
                 AcpTabState::Ready if tab.conn.is_some() => {
                     self.send_next(agent_id, tab);
@@ -325,7 +351,7 @@ impl AcpRuntime {
             return self.announce_queue(agent_id, tab);
         };
         let id = conn.next_id + 1;
-        if titles::is_clear(&q.text) {
+        if self.clears(agent_id, &q.text) {
             tab.clear_sent = Some(std::time::SystemTime::now());
         }
         // Told once Claude takes it in (see `take_in_next`): until then it can come back.
@@ -352,10 +378,11 @@ impl AcpRuntime {
             return;
         }
         let held = &tab.held;
-        let (owner, rest): (Vec<_>, Vec<_>) = tab
-            .queue
-            .drain(..)
-            .partition(|q| q.origin == Origin::Owner && !held.contains(&q.id));
+        let (owner, rest): (Vec<_>, Vec<_>) = tab.queue.drain(..).partition(|q| {
+            q.origin == Origin::Owner
+                && !held.contains(&q.id)
+                && !self.cannot_clear(agent_id, &q.text)
+        });
         tab.queue.extend(rest);
         for q in owner {
             self.send_ahead(agent_id, tab, q);
@@ -371,7 +398,7 @@ impl AcpRuntime {
         if let Some(conn) = tab.conn.as_mut() {
             conn.pending.insert(id, Pending::Prompt);
         }
-        if titles::is_clear(&q.text) {
+        if self.clears(agent_id, &q.text) {
             self.conversation_cleared(agent_id, tab);
         }
         let at = tab.conv.len();
@@ -449,6 +476,8 @@ impl AcpRuntime {
         }
         eventlog::log(format!("acp {agent_id} host log has a gap"));
         tab.permissions.clear();
+        // A Stop may be among the lost lines: ask until a prompt says otherwise.
+        tab.after.stopped = true;
         while let Some((_, q)) = tab.waiting.pop_front() {
             tab.hold(q);
         }
@@ -544,18 +573,21 @@ impl AcpRuntime {
             // Stopped with all others: it goes once the owner writes to the agent.
             return false;
         }
-        let Some(at) = tab.next_in_queue() else {
-            return false;
-        };
-        if tab.editing == Some(tab.queue[at].id) {
-            // First in line is being edited: the queue waits for the edit (see `end_edit`).
-            return false;
+        while let Some(at) = tab.next_in_queue() {
+            if tab.editing == Some(tab.queue[at].id) {
+                // First in line is being edited: the queue waits for the edit (see `end_edit`).
+                return false;
+            }
+            let q = tab.queue.remove(at).expect("found above");
+            self.announce_queue(agent_id, tab);
+            if self.answer_clear(agent_id, tab, &q.text) {
+                continue;
+            }
+            tab.next_origin = Some(q.origin);
+            self.send_prompt(agent_id, tab, q.text, q.files);
+            return true;
         }
-        let q = tab.queue.remove(at).expect("found above");
-        self.announce_queue(agent_id, tab);
-        tab.next_origin = Some(q.origin);
-        self.send_prompt(agent_id, tab, q.text, q.files);
-        true
+        false
     }
 
     pub(super) fn send_prompt(
@@ -571,7 +603,7 @@ impl AcpRuntime {
         if tab.conn.is_none() {
             return;
         }
-        if titles::is_clear(&text) {
+        if self.clears(agent_id, &text) {
             tab.clear_sent = Some(std::time::SystemTime::now());
             self.conversation_cleared(agent_id, tab);
         }
@@ -630,19 +662,27 @@ impl AcpRuntime {
         self.0.sink.blocks_changed(agent_id, at);
     }
 
+    /// Send the prompt that waited for the tab to be ready; true if one went.
+    pub(super) fn send_queued(&self, agent_id: &str, tab: &mut Tab) -> bool {
+        let Some((text, files)) = tab.queued.take() else {
+            return false;
+        };
+        let origin = std::mem::take(&mut tab.queued_origin);
+        if self.answer_clear(agent_id, tab, &text) {
+            return false;
+        }
+        tab.next_origin = Some(origin);
+        self.send_prompt(agent_id, tab, text, files);
+        true
+    }
+
     /// Input that arrived while the tab replayed or reconnected (typed, or a lead's
     /// wake) goes out now, as `start_ready` would send it; true if a prompt went.
     pub(super) fn send_held_input(&self, agent_id: &str, tab: &mut Tab) -> bool {
         let sent = tab.state() == AcpTabState::Ready
             && !self.0.core.quiet()
-            && match tab.queued.take() {
-                Some((text, files)) => {
-                    tab.next_origin = Some(std::mem::take(&mut tab.queued_origin));
-                    self.send_prompt(agent_id, tab, text, files);
-                    true
-                }
-                None => !tab.hold_queue && self.send_next(agent_id, tab),
-            };
+            && (self.send_queued(agent_id, tab)
+                || !tab.hold_queue && self.send_next(agent_id, tab));
         if !matches!(tab.state(), AcpTabState::Ready | AcpTabState::Starting) {
             // Live mid-turn (or with a card open): the prompt held for start-up waits
             // in the queue instead, shown there, and goes when the turn ends.

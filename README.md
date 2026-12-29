@@ -11,6 +11,7 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 ### Workspaces and tabs
 
 - A **workspace** is a folder. The workspace dropdown in the title bar switches between workspaces, and a **Home** workspace (`~`) is always pinned at the top.
+- A workspace can also be on a server you reach over ssh, where agents keep working while your Mac is off ([Running hmux on a server](docs/remote-daemon.md)). A Claude tab there can instead [run Claude on your Mac](docs/remote-daemon.md#run-claude-on-this-mac), with your Mac's account, while files and commands stay on the server.
 - Each workspace has any number of **tabs**. The main kinds (from the `+` menu or the shortcuts below):
   - **Claude**: a chat view driven directly over the [Agent Client Protocol](https://agentclientprotocol.com) through the `claude-agent-acp` adapter, using your existing Claude login. It shows the conversation, tool calls and permission cards, has a `/` command menu and a `⋯` actions menu, and lets hmux own subagents and teammates.
   - **Terminal**: a plain shell in the workspace folder (dev server, tests, logs, ssh). Run `claude` in one to use the Claude Code CLI.

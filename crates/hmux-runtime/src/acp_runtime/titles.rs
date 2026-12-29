@@ -20,7 +20,35 @@ pub(super) fn is_clear(text: &str) -> bool {
     text.trim() == "/clear"
 }
 
+/// The answer to `/clear` in a `run_on` tab. Claude Code goes on in a new session
+/// after it, which the app's Mac doesn't let a remote's tab do.
+pub(super) const NO_CLEAR: &str =
+    "/clear isn't available when Claude runs on another Mac. Open a new tab instead.";
+
 impl AcpRuntime {
+    /// Whether `text` is a `/clear` this tab can't have.
+    pub(super) fn cannot_clear(&self, agent_id: &str, text: &str) -> bool {
+        is_clear(text) && self.run_on(agent_id).is_some()
+    }
+
+    /// Whether `text`, sent to Claude, starts the conversation over.
+    pub(super) fn clears(&self, agent_id: &str, text: &str) -> bool {
+        is_clear(text) && self.run_on(agent_id).is_none()
+    }
+
+    /// Answer a `/clear` this tab can't have in the chat; false for any other message.
+    /// Not while a turn runs: what Claude says next would join the answer.
+    pub(super) fn answer_clear(&self, agent_id: &str, tab: &mut Tab, text: &str) -> bool {
+        if !self.cannot_clear(agent_id, text) {
+            return false;
+        }
+        let at = tab.conv.len();
+        tab.conv.push_prompt(text.trim());
+        tab.conv.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": NO_CLEAR}}));
+        self.0.sink.blocks_changed(agent_id, at);
+        true
+    }
+
     pub(super) fn title_changed(&self, agent_id: &str, tab: &Tab, title: &str) {
         if tab.cleared.is_none() {
             self.auto_name(agent_id, title);

@@ -1,7 +1,7 @@
 //! Acting on a turn in progress: cancel, answer a permission or question
 //! card, and roll a conversation over into a fresh session.
 
-use super::cards::{option_result, question_result};
+use super::cards::question_result;
 use super::*;
 
 impl AcpRuntime {
@@ -66,7 +66,7 @@ impl AcpRuntime {
         if !open {
             return Err(AcpError::NoSuchPermission);
         }
-        self.settle_card(agent_id, tab, option_result(option_id))
+        self.answer_option(agent_id, tab, option_id)
     }
 
     /// Answer the open question card (the oldest open card, like a permission).

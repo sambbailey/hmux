@@ -51,6 +51,71 @@ function setup() {
 }
 
 describe('RoutingTransport', () => {
+  it('tells a machine when its tab is no longer on screen, or is covered', async () => {
+    const { r, local, box } = setup();
+    await r.call('get_state');
+    local.calls = [];
+    box.calls = [];
+    await r.call('set_focused_agent', { agentId: 'ar' });
+    await r.call('set_overlay_open', { open: true });
+    await r.call('set_focused_agent', { agentId: null });
+    await r.call('set_overlay_open', { open: false });
+    expect(box.calls).toEqual([
+      ['set_overlay_open', { open: false }],
+      ['set_focused_agent', { agentId: 'ar' }],
+      ['set_overlay_open', { open: true }],
+      ['set_focused_agent', { agentId: null }],
+      ['set_overlay_open', { open: false }],
+    ]);
+    box.calls = [];
+    await r.call('set_focused_agent', { agentId: 'al' });
+    await r.call('set_overlay_open', { open: true });
+    expect(box.calls).toEqual([['set_focused_agent', { agentId: null }]]);
+    expect(local.calls.filter(([m]) => m === 'set_focused_agent')).toEqual([
+      ['set_focused_agent', { agentId: null }],
+      ['set_focused_agent', { agentId: 'al' }],
+    ]);
+  });
+
+  describe("a tab here whose Claude runs on another Mac", () => {
+    const leaf = (agentId: string) => ({ type: 'leaf', agentId });
+    const pair = (id: string, a: string, b: string) => ({ id, tree: { type: 'split', dir: 'row', ratio: 0.5, a: leaf(a), b: leaf(b) } });
+    const far = (id: string) => ({ id, runOn: { appId: 'app-1', name: 'Studio' } });
+    const groups = [pair('g1', 'a1', 'a2'), pair('g2', 'f1', 'f2')];
+    function withFar() {
+      const s = setup();
+      const w = { ...ws('wl', ['a1', 'a2', 'a3']), groups };
+      s.local.results.set('get_state', { workspaces: [{ ...w, agents: [...w.agents, far('f1'), far('f2')] }], selectedWorkspaceId: 'wl' });
+      s.box.results.set('get_state', { workspaces: [{ ...ws('wr', []), agents: [far('fr')] }] });
+      return s;
+    }
+
+    it('is not listed, while the Mac that runs it lists it', async () => {
+      const { r } = withFar();
+      const s = await r.call<{ workspaces: { agents: { id: string }[]; groups: { id: string }[] }[] }>('get_state');
+      expect(s.workspaces.map((w) => w.agents.map((a) => a.id))).toEqual([['a1', 'a2', 'a3'], ['fr']]);
+      expect(s.workspaces[0].groups.map((g) => g.id)).toEqual(['g1']);
+    });
+
+    it('keeps its splits when the splits here are saved', async () => {
+      const { r, local } = withFar();
+      await r.call('get_state');
+      const mine = pair('g3', 'a1', 'a3');
+      await r.call('set_groups', { workspaceId: 'wl', groups: [mine] });
+      expect(local.calls.at(-1)).toEqual(['set_groups', { workspaceId: 'wl', groups: [mine, groups[1]] }]);
+    });
+
+    it('raises no toast here, even before it was ever read', async () => {
+      const { r, local, box } = withFar();
+      const seen: unknown[] = [];
+      await r.on('agent-toast', (d) => seen.push((d as { agentId?: string }).agentId));
+      for (const agentId of ['f1', 'a1', undefined]) local.emit('agent-toast', { agentId });
+      box.emit('agent-toast', { agentId: 'fr' });
+      await vi.waitFor(() => expect(seen).toHaveLength(3));
+      expect(new Set(seen)).toEqual(new Set(['a1', undefined, 'fr']));
+    });
+  });
+
   it('merges every connection\'s workspaces and tags the remote ones', async () => {
     const { r } = setup();
     const s = await r.call<{ workspaces: { id: string; connectionId?: string }[]; selectedWorkspaceId: string }>('get_state');
@@ -266,6 +331,17 @@ describe('RoutingTransport', () => {
       const last = cb.mock.calls.at(-1)![0] as { confirms: { agentId: string }[] };
       expect(last.confirms.map((c) => c.agentId)).toEqual(['al', 'ar']);
       local.emit('board-confirms', { confirms: [] });
+      expect((cb.mock.calls.at(-1)![0] as { confirms: unknown[] }).confirms.length).toBe(1);
+    });
+
+    it('a remote\'s malformed event is ignored', async () => {
+      const { local, box, r } = setup();
+      const cb = vi.fn();
+      await r.on('board-confirms', cb);
+      for (const bad of [null, {}, { confirms: 'x' }, { confirms: [null] }]) {
+        expect(() => box.emit('board-confirms', bad)).not.toThrow();
+      }
+      local.emit('board-confirms', { confirms: [confirm(1, 'al')] });
       expect((cb.mock.calls.at(-1)![0] as { confirms: unknown[] }).confirms.length).toBe(1);
     });
 

@@ -45,6 +45,7 @@ fn add(remotes: &Remotes) -> Option<()> {
         ssh_host: host.into(),
         ssh_user: Some(user.into()),
         daemon_port: port.parse().ok()?,
+        claude_here: None,
     };
     remotes.add(&input, &token).ok().map(|_| ())
 }

@@ -46,6 +46,12 @@ pub trait Server: Send + Sync {
     /// To every connected client. `alert_id`: the app shows an id once.
     /// Must not take a core lock: whoever raises a banner may hold one.
     fn send(&self, banner: &Banner, alert_id: Option<&str>);
+    /// Another machine alerts for this agent now.
+    fn elsewhere(&self, _agent_id: &str) -> bool {
+        false
+    }
+    /// The app shows this one by itself. As for `send`: no core lock.
+    fn shown_in_app(&self, _banner: &Banner) {}
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +174,9 @@ impl Attention {
     /// `b` needs the owner and only the app shows it. Kept if the app is gone
     /// by now, or goes within [`UNSEEN`].
     pub fn in_app(&self, b: Banner) {
+        if let Some(s) = self.server.get() {
+            s.shown_in_app(&b);
+        }
         let Some(about) = b.needs_owner.clone() else {
             return;
         };
@@ -238,7 +247,7 @@ impl Attention {
         };
         let over: HashSet<String> = kept
             .into_iter()
-            .filter(|k| !server.still_needed(&k.about))
+            .filter(|k| !server.still_needed(&k.about) || server.elsewhere(&k.banner.agent_id))
             .map(|k| k.id)
             .collect();
         let (send, open) = {

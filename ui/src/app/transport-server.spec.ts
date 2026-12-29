@@ -112,10 +112,10 @@ describe('ServerTransport', () => {
     const app = new Fake();
     const server = new Fake();
     const t = new ServerTransport(app, server);
-    const events = ['focus-agent', 'open-ticket', 'update-available', 'voice:event', 'agent-status', 'usage-changed'];
+    const events = ['focus-agent', 'open-ticket', 'update-available', 'voice:event', 'remote-claude-ended', 'agent-status', 'usage-changed'];
     for (const e of events) await t.on(e, () => {});
-    expect([...APP_EVENTS]).toEqual(events.slice(0, 4));
-    expect(app.log).toEqual(events.slice(0, 4).map((e) => `on ${e}`));
+    expect([...APP_EVENTS]).toEqual(events.slice(0, 5));
+    expect(app.log).toEqual(events.slice(0, 5).map((e) => `on ${e}`));
     expect(server.log).toEqual(['on agent-status', 'on usage-changed']);
   });
 
