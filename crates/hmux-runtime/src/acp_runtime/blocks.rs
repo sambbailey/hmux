@@ -382,7 +382,7 @@ impl Conversation {
             // prompt: note blocks. Split before clipping, or a late one is lost.
             let (clean, mut notes) = if call.name.starts_with("mcp__hmux__") {
                 let (clean, notes) = crate::acp_runtime::notes::split_notes(unfence(&raw));
-                (Some(clean).filter(|_| !notes.is_empty()), notes)
+                ((!notes.is_empty()).then_some(clean), notes)
             } else {
                 (None, Vec::new())
             };

@@ -41,14 +41,14 @@ export function partyShown(members: readonly PartyMember[]): { shown: PartyMembe
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [MateIconComponent, NgTemplateOutlet],
   template: `
-    <ng-template #face let-m>
+    <ng-template #who let-m>
       <hmx-mate-icon [job]="m.job" [dot]="m.dot" />
       <span class="nm">{{ m.name }}</span>
       @if (m.dot === 'needs_you') { <span class="bang" aria-hidden="true">!</span> }
     </ng-template>
     @for (m of split().shown; track m.id) {
       <button type="button" class="mate" [class.ask]="m.dot === 'needs_you'" [attr.aria-label]="label(m)" [title]="label(m)" (click)="opened.emit(m.id)">
-        <ng-container *ngTemplateOutlet="face; context: { $implicit: m }" />
+        <ng-container *ngTemplateOutlet="who; context: { $implicit: m }" />
       </button>
     }
     @if (split().more.length) {
@@ -57,7 +57,7 @@ export function partyShown(members: readonly PartyMember[]): { shown: PartyMembe
     @if (open() && split().more.length) {
       <div class="hmx-pop up pop">
         @for (m of split().more; track m.id) {
-          <button type="button" [attr.aria-label]="label(m)" (click)="pick(m.id)"><ng-container *ngTemplateOutlet="face; context: { $implicit: m }" /></button>
+          <button type="button" [attr.aria-label]="label(m)" (click)="pick(m.id)"><ng-container *ngTemplateOutlet="who; context: { $implicit: m }" /></button>
         }
       </div>
     }

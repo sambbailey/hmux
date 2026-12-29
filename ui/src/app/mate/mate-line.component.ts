@@ -42,12 +42,11 @@ import { MateIconComponent } from './mate-icon.component';
   styles: `
     :host { display: block; padding: 6px 0; }
     .mate-line {
-      display: flex; align-items: center; justify-content: center; gap: 6px; width: fit-content; max-width: 100%; margin: 0 auto; padding: 4px 8px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; width: fit-content; max-width: 100%; margin: 0 auto; padding: 4px 8px;
       border: 0; border-radius: 6px; background: transparent; color: var(--text-3); cursor: default;
       font: calc(12px * var(--text-scale, 1)) / 1.5 var(--font-sans); white-space: nowrap; transition: color 120ms var(--ease);
     }
     button.mate-line:hover, .mate-line[aria-expanded='true'] { color: var(--text); }
-    .wrap { flex-wrap: wrap; }
     .all { display: inline-flex; align-items: center; gap: 14px; min-width: 0; }
     .wrap .all { flex-wrap: wrap; justify-content: center; row-gap: 6px; }
     .who { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; color: var(--text-2); }
