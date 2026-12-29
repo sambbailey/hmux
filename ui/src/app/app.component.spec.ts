@@ -7,7 +7,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Component, input, output, signal } from '@angular/core';
 import { AppComponent, tildePath } from './app.component';
-import { AgentKind, HmuxApi, StateDto } from './api.service';
+import { AgentKind, HmuxApi, SettingsDto, StateDto } from './api.service';
 import { DEFAULT_SETTINGS } from './settings';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { ChatPaneComponent } from './chat-pane.component';
@@ -62,6 +62,8 @@ class StubPane {
 
 @Component({ selector: 'hmx-board', template: '' })
 class StubBoard {
+  claude = input(true);
+  addClaude = output<void>();
   workspaceId = input.required<string>();
   workspaceName = input<string>('');
   agentSince = input<Record<string, number>>({});
@@ -2360,7 +2362,9 @@ describe('AppComponent', () => {
       await settle(f);
       expect(ev.defaultPrevented).toBe(true);
       expect(panel(f)).toBeTruthy();
-      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Claude'))!.click();
+      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Agents'))!.click();
+      await settle(f);
+      el(f).querySelector<HTMLButtonElement>('[data-agent="claude"] button.open')!.click();
       await settle(f);
       const flags = el(f).querySelector<HTMLInputElement>('input.flags')!;
       flags.focus();
@@ -2375,7 +2379,9 @@ describe('AppComponent', () => {
       const f = await render();
       gear(f).click();
       await settle(f);
-      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Claude'))!.click();
+      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Agents'))!.click();
+      await settle(f);
+      el(f).querySelector<HTMLButtonElement>('[data-agent="claude"] button.open')!.click();
       await settle(f);
       const flags = el(f).querySelector<HTMLInputElement>('input.flags')!;
       flags.focus();
@@ -2883,6 +2889,84 @@ describe('AppComponent', () => {
       press({ code: 'KeyT', metaKey: true, shiftKey: true });
       await settle(f);
       expect(createAgent).toHaveBeenLastCalledWith('w1', undefined, 'shell');
+      f.destroy();
+    });
+
+    it('shortcuts of an agent that is not added open Settings › Agents instead of a tab', async () => {
+      const createAgent = vi.fn(async (_w: string, _n?: string, _kind: AgentKind = 'claude') => created('shell'));
+      setup(mixed, { createAgent });
+      const f = await render();
+      const c = f.componentInstance;
+      for (const [added, keys, opens] of [
+        [['claude', 'codex'], { code: 'KeyG', altKey: true }, null],
+        [['claude', 'grok'], { code: 'KeyC', altKey: true }, null],
+        [['codex', 'grok'], { code: 'KeyT' }, null],
+        [['codex', 'grok'], { code: 'KeyT', altKey: true }, null],
+        [['grok'], { code: 'KeyG', altKey: true }, 'grok'],
+        [[], { code: 'KeyT', shiftKey: true }, 'shell'],
+      ] as const) {
+        createAgent.mockClear();
+        c.settingsOpen.set(false);
+        c.settings.update((s) => ({ ...s, agents: [...added] }));
+        press({ ...keys, metaKey: true });
+        await settle(f);
+        if (opens) expect(createAgent).toHaveBeenCalledExactlyOnceWith('w1', undefined, opens);
+        else {
+          expect(createAgent).not.toHaveBeenCalled();
+          expect((f.nativeElement as HTMLElement).querySelector('hmx-settings-panel h2')!.textContent).toBe('Agents');
+        }
+        expect(c.settingsOpen()).toBe(!opens);
+      }
+      f.destroy();
+    });
+
+    it('a remote workspace offers every agent: what is added is about this Mac', async () => {
+      const createAgent = vi.fn(async (_w: string, _n?: string, _kind: AgentKind = 'claude') => created('shell'));
+      setup({ ...mixed, workspaces: [{ ...mixed.workspaces[0], connectionId: 'r1' }] }, { createAgent });
+      const f = await render();
+      const c = f.componentInstance as unknown as { offered(): string[]; paletteTicketRows(): unknown; settingsOpen(): boolean; settings: { update(fn: (s: SettingsDto) => SettingsDto): void } };
+      c.settings.update((s) => ({ ...s, agents: [] }));
+      await settle(f);
+      expect(c.offered()).toEqual(['claude', 'codex', 'grok']);
+      expect(c.paletteTicketRows()).not.toBeNull();
+      (f.nativeElement as HTMLElement).querySelector<HTMLElement>('hmx-new-agent-menu .new')!.click();
+      await settle(f);
+      expect([...document.querySelectorAll('hmx-agent-kind-list .label')].map((x) => x.textContent)).toContain('Codex');
+      document.querySelector<HTMLElement>('hmx-new-agent-menu .new')!.click();
+      await settle(f);
+      press({ code: 'KeyT', metaKey: true });
+      await settle(f);
+      expect(createAgent).toHaveBeenCalledExactlyOnceWith('w1', undefined, 'acp');
+      expect(c.settingsOpen()).toBe(false);
+      f.destroy();
+    });
+
+    it('a shortcut of an agent that is not added goes to Agents with Settings already open elsewhere', async () => {
+      setup(mixed);
+      const f = await render();
+      const c = f.componentInstance;
+      c.settings.update((s) => ({ ...s, agents: ['codex'] }));
+      const title = () => (f.nativeElement as HTMLElement).querySelector('hmx-settings-panel h2')!.textContent;
+      for (let i = 0; i < 2; i++) {
+        if (!c.settingsOpen()) c.toggleSettings();
+        await settle(f);
+        [...(f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('hmx-settings-panel .nav-item')].find((b) => b.textContent!.includes('General'))!.click();
+        await settle(f);
+        expect(title()).toBe('General');
+        press({ code: 'KeyT', metaKey: true });
+        await settle(f);
+        expect(title()).toBe('Agents');
+      }
+      f.destroy();
+    });
+
+    it('without Claude ⌘K has no rows that make a ticket', async () => {
+      setup(mixed);
+      const f = await render();
+      const c = f.componentInstance as unknown as { paletteTicketRows(): unknown; settings: { update(fn: (s: SettingsDto) => SettingsDto): void } };
+      expect(c.paletteTicketRows()).not.toBeNull();
+      c.settings.update((s) => ({ ...s, agents: ['codex'] }));
+      expect(c.paletteTicketRows()).toBeNull();
       f.destroy();
     });
 
@@ -6905,7 +6989,9 @@ describe('sidebar groups', () => {
     f.componentInstance.toggleSettings();
     await settle();
     const root = f.nativeElement as HTMLElement;
-    Array.from(root.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === 'Claude')!.click();
+    Array.from(root.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === 'Agents')!.click();
+    await settle();
+    root.querySelector<HTMLButtonElement>('[data-agent="claude"] button.open')!.click();
     await settle();
     root.querySelector<HTMLButtonElement>('hmx-about-you-settings [aria-label=Edit]')!.click();
     await settle();
@@ -6979,6 +7065,19 @@ describe('sidebar groups', () => {
       expect(api.acpPrompt).not.toHaveBeenCalled();
       expect(c.workspace()!.agents).toEqual([]);
       expect(c.error()).toBe('No project notes to read yet.');
+      f.destroy();
+    });
+
+    it('signing in from Settings opens the login on this Mac, also with a remote workspace open', async () => {
+      const acpLogin = vi.fn(async () => ({ ...agent, id: 'l1', kind: 'shell' as const }));
+      const { f, c } = await open({ acpLogin, aboutYouFind: vi.fn(async () => Promise.reject('no')) }, 'w2', [remote, local]);
+      c.switchWorkspace('w2');
+      c.toggleSettings();
+      await c.signInAgent('grok');
+      expect(acpLogin).toHaveBeenCalledExactlyOnceWith('w1', 'grok');
+      expect(c.settingsOpen()).toBe(false);
+      expect(c.workspace()!.id).toBe('w1');
+      expect(c.selectedId()).toBe('l1');
       f.destroy();
     });
   });

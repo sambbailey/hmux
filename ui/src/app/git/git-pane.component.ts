@@ -82,7 +82,7 @@ export function initials(name: string): string {
       <hmx-git-strip />
     }
     @if (tab() === 'changes') {
-      <hmx-git-changes [workspaceId]="workspaceId()" grouping="tracked" [selected]="openPath()" (open)="openFile.emit($event)" (changed)="onChanged()" (openTicket)="openTicket.emit($event)" />
+      <hmx-git-changes [workspaceId]="workspaceId()" [claude]="claude()" grouping="tracked" [selected]="openPath()" (open)="openFile.emit($event)" (changed)="onChanged()" (openTicket)="openTicket.emit($event)" />
     } @else {
       <div class="log" role="list">
         @if (logError(); as e) {
@@ -152,6 +152,8 @@ export function initials(name: string): string {
 })
 export class GitPaneComponent implements OnDestroy {
   readonly workspaceId = input.required<string>();
+  /** Claude is added. */
+  readonly claude = input(true);
   /** Open the full Git view (a commit hash when one was clicked). */
   readonly openGit = output<string | null>();
   readonly openTicket = output<number>();

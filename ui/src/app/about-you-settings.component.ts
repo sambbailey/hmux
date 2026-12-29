@@ -5,7 +5,7 @@ import { AboutYouService } from './about-you.service';
 const SWITCH = '\n';
 
 /**
- * Settings › Claude › About you: whether agents may suggest rules, and the
+ * Settings › Agents › Claude › About you: whether agents may suggest rules, and the
  * rules saved so far. Nothing renders on a machine without the feature.
  */
 @Component({

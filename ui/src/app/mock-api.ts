@@ -6,6 +6,7 @@
 import { applyDrop, removeFromGroups } from './group-layout';
 import { baseName } from './at-mention';
 import { HARNESSES } from './harness';
+import { AGENT_IDS, addedAgents } from './agent-setup.service';
 import { NEVER, of } from 'rxjs';
 import type { ServerStatus } from './server-state';
 import type { StartError } from './transport-server';
@@ -55,6 +56,8 @@ import type {
   AcpTabState,
   ChatBlock,
   AgentDto,
+  AgentId,
+  AgentSetupDto,
   AgentIdEvent,
   AgentKind,
   NewAgentKind,
@@ -674,6 +677,7 @@ export class MockHmuxApi implements Api {
       if (a) Object.assign(a, { status: 'running', limitedUntil: MOCK_LIMIT_S });
     }
     this.git = mockGitStatus(gitKind);
+    if (this.agentsKind) this.settings.agents = this.agentsKind === 'none' ? [] : ['claude'];
   }
 
   private git: GitStatusDto | null;
@@ -1382,10 +1386,59 @@ export class MockHmuxApi implements Api {
     return this.acpTab(agentId).state;
   }
   async acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok'): Promise<AgentDto> {
+    // The mock signs in by itself.
+    if (acpAgent && acpAgent !== 'cursor' && this.agentStates[acpAgent] === 'signed_out') this.setAgent(acpAgent, 'ready', true);
     return this.createAgent(workspaceId, `${acpAgent && acpAgent !== 'claude' ? HARNESSES[acpAgent].label : 'Claude'} login`, 'shell');
   }
   async harnessAuthStatus(): Promise<boolean> {
     return true;
+  }
+
+  /** `?agents=`: `some` (only Claude added), `none`, or `broken` (installs fail, Codex is too old). Without it all three are added. */
+  private readonly agentsKind = new URLSearchParams(window.location.search).get('agents');
+  private agentStates: Record<AgentId, AgentSetupDto['state']> = {
+    claude: this.agentsKind === 'none' ? 'found' : 'ready',
+    codex: !this.agentsKind ? 'ready' : this.agentsKind === 'broken' ? 'too_old' : 'found',
+    grok: this.agentsKind ? 'not_found' : 'ready',
+  };
+  private agentInstalls = new Map<AgentId, ReturnType<typeof setTimeout>>();
+  private agentList(): AgentSetupDto[] {
+    const about: Partial<Record<AgentSetupDto['state'], Partial<AgentSetupDto>>> = {
+      too_old: { path: '/opt/homebrew/bin/codex' },
+      failed: { message: 'The installer stopped with an error.', output: '==> Downloading\ncurl: (6) Could not resolve host: releases.example.com' },
+    };
+    return AGENT_IDS.map((id) => ({ id, added: addedAgents(this.settings).includes(id), state: this.agentStates[id], ...about[this.agentStates[id]] }));
+  }
+  private setAgent(id: AgentId, state: AgentSetupDto['state'], added = addedAgents(this.settings).includes(id)): AgentSetupDto[] {
+    this.agentStates[id] = state;
+    const before = addedAgents(this.settings);
+    const agents = AGENT_IDS.filter((x) => (x === id ? added : before.includes(x)));
+    if (agents.join() !== before.join()) {
+      this.settings = { ...this.settings, agents };
+      this.emit('settings-changed', { ...this.settings });
+    }
+    return this.agentList();
+  }
+  async agentsSetup(): Promise<AgentSetupDto[]> {
+    return this.agentList();
+  }
+  async agentAdd(id: AgentId): Promise<AgentSetupDto[]> {
+    return this.setAgent(id, 'ready', true);
+  }
+  async agentInstall(id: AgentId): Promise<void> {
+    this.emit('agents-setup-changed', this.setAgent(id, 'installing'));
+    const end = this.agentsKind === 'broken' ? 'failed' : 'signed_out';
+    this.agentInstalls.set(id, setTimeout(() => this.emit('agents-setup-changed', this.setAgent(id, end)), 2000));
+  }
+  async agentInstallCancel(id: AgentId): Promise<void> {
+    clearTimeout(this.agentInstalls.get(id));
+    this.emit('agents-setup-changed', this.setAgent(id, 'not_found'));
+  }
+  async agentRemove(id: AgentId): Promise<AgentSetupDto[]> {
+    return this.setAgent(id, 'found', false);
+  }
+  onAgentsSetup(cb: (e: AgentSetupDto[]) => void): Promise<Unlisten> {
+    return this.on('agents-setup-changed', cb);
   }
   async claudeModels(): Promise<ClaudeModelDto[]> {
     return MOCK_CLAUDE_MODELS;
@@ -1900,7 +1953,7 @@ export class MockHmuxApi implements Api {
   async updateSettings(settings: SettingsDto): Promise<SettingsDto> {
     const err = validateSettings(settings);
     if (err) throw err;
-    this.settings = { ...settings };
+    this.settings = { ...settings, agents: this.settings.agents };
     this.emit('settings-changed', { ...this.settings });
     return { ...this.settings };
   }

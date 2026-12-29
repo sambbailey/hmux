@@ -365,6 +365,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     hmux_runtime::heat::start(TauriHost(app.handle().clone()));
     boot::start_session_watch(TauriHost(app.handle().clone()));
     hmux_runtime::keep_awake::hold::start(TauriHost(app.handle().clone()));
+    hmux_runtime::agent_setup::fill_at_start(&TauriHost(app.handle().clone()));
 
     autotest_step(app.handle());
 
@@ -570,6 +571,11 @@ pub fn run() {
             commands::cursor_auth_status,
             commands::cursor_models,
             commands::codex_auth_status,
+            commands::agents_setup,
+            commands::agent_add,
+            commands::agent_install,
+            commands::agent_install_cancel,
+            commands::agent_remove,
             commands::codex_models,
             commands::grok_auth_status,
             commands::grok_models,

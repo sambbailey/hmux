@@ -132,6 +132,25 @@ describe('BoardComponent', () => {
     input.dispatchEvent(new Event('input'));
   };
 
+  it('without Claude it asks for it in place of New ticket; the tickets still open', async () => {
+    const { el, fixture } = await setup(board([ticket(1, 'backlog')]));
+    fixture.componentRef.setInput('claude', false);
+    fixture.detectChanges();
+    expect(el.querySelector('.new-btn')).toBeNull();
+    expect(el.querySelector('.col .add-btn')).toBeNull();
+    const needs = el.querySelector('.head hmx-needs-claude')!;
+    expect(needs.textContent).toContain('Tickets run on Claude.');
+    let adds = 0;
+    const opened: number[] = [];
+    fixture.componentInstance.addClaude.subscribe(() => adds++);
+    fixture.componentInstance.openTicketTab.subscribe((id) => opened.push(id));
+    needs.querySelector('button')!.click();
+    expect(adds).toBe(1);
+    el.querySelector<HTMLElement>('hmx-ticket-card[data-id="1"]')!.click();
+    fixture.detectChanges();
+    expect(opened.length + el.querySelectorAll('hmx-ticket-drawer').length).toBeGreaterThan(0);
+  });
+
   it('plus_opens_new_ticket_box', async () => {
     const { el, fixture } = await setup(board([ticket(1, 'backlog')]));
     let asked = 0;

@@ -69,7 +69,7 @@
       }
       <hmx-machine-meter />
       @if (settings().usageMeter) {
-        <hmx-usage-meter [usage]="usage()" [limits]="accountLimits()" [agent]="overview.visible() ? null : meterAgent()" [every]="accountAgents()" [remote]="remoteUp()" [status]="usageStatus()" (history)="openUsageHistory()" />
+        <hmx-usage-meter [added]="added()" [usage]="usage()" [limits]="accountLimits()" [agent]="overview.visible() ? null : meterAgent()" [every]="accountAgents()" [remote]="remoteUp()" [status]="usageStatus()" (history)="openUsageHistory()" />
       }
       <button
         type="button"
@@ -281,7 +281,7 @@
           @if (top(workspace()!.agents).length === 0) {
             <h2>No open agents</h2>
             <p>Start an agent in {{ workspace()!.name }}.</p>
-            <hmx-agent-kind-list class="start-list" (pick)="newAgent($event)" />
+            <hmx-agent-kind-list class="start-list" [agents]="offered()" (addAgent)="openSettingsAt('agents')" (pick)="newAgent($event)" />
           } @else {
             <h2>No agent selected</h2>
             <p>Choose an agent tab.</p>
@@ -292,14 +292,14 @@
     @if (boardOpen() && boardAvailable()) {
       @for (k of [workspace()!.id]; track k) {
         @defer (on immediate) {
-          <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [agentLimits]="agentLimits()" [attr.inert]="overview.visible() || settingsOpen() || usageHistoryOpen() || fullViewOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (newTicket)="newTicket()" />
+          <hmx-board [workspaceId]="k" [claude]="offered().includes('claude')" (addClaude)="openSettingsAt('agents')" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [agentLimits]="agentLimits()" [attr.inert]="overview.visible() || settingsOpen() || usageHistoryOpen() || fullViewOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (newTicket)="newTicket()" />
         }
       }
     }
     @if (gitOpen() && gitAvailable() && workspace(); as gw) {
       @for (k of [gw.id]; track k) {
         @defer (on immediate) {
-          <hmx-git-view [workspaceId]="k" [refresh]="gitTick()" [attr.inert]="overview.visible() || settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeGit()" (changed)="gitTick.set(gitTick() + 1)" (openTicket)="openTicket(k, $event)" />
+          <hmx-git-view [workspaceId]="k" [claude]="offered().includes('claude')" [refresh]="gitTick()" [attr.inert]="overview.visible() || settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeGit()" (changed)="gitTick.set(gitTick() + 1)" (openTicket)="openTicket(k, $event)" />
         }
       }
     }
@@ -325,6 +325,9 @@
           [workspaces]="workspaces()"
           [now]="now()"
           [host]="overviewHost"
+          [agents]="added()"
+          (addAgent)="openSettingsAt('agents')"
+          (menuOpened)="agentSetup.refreshIfPending()"
           [simulators]="sims.available()"
           [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null"
           (openWorkspace)="pickWorkspace($event)"
@@ -361,10 +364,13 @@
     @if (settingsOpen()) {
       @defer (on immediate) {
         <hmx-settings-panel
+          #settingsPanel
           [settings]="settings()"
           [version]="version()"
           [workspaces]="workspaces()"
           [initialSection]="settingsSection()"
+          [initialAgent]="settingsAgent()"
+          (signIn)="signInAgent($event)"
           [initialBoardWorkspace]="workspace()!.id"
           (saved)="settings.set($event); themePreview.set(null)"
           (themePreview)="themePreview.set($event)"
@@ -381,14 +387,16 @@
   </main>
   @if (gitPaneShown() && workspace(); as pw) {
     @for (k of [pw.id]; track k) {
-      <hmx-git-pane [workspaceId]="k" [openPath]="paneDiffShown()" [openHash]="paneCommitShown()?.hash ?? null" (openFile)="paneCommit.set(null); paneDiff.set({ ws: k, path: $event })" (openCommit)="paneDiff.set(null); paneCommit.set({ ws: k, commit: $event })" (openGit)="openGit()" (changed)="gitTick.set(gitTick() + 1)" (openTicket)="openTicket(k, $event)" />
+      <hmx-git-pane [workspaceId]="k" [claude]="offered().includes('claude')" [openPath]="paneDiffShown()" [openHash]="paneCommitShown()?.hash ?? null" (openFile)="paneCommit.set(null); paneDiff.set({ ws: k, path: $event })" (openCommit)="paneDiff.set(null); paneCommit.set({ ws: k, commit: $event })" (openGit)="openGit()" (changed)="gitTick.set(gitTick() + 1)" (openTicket)="openTicket(k, $event)" />
     }
   }
   </div>
   @if (paletteOpen()) {
     <hmx-command-palette [items]="paletteItems()" [capture]="paletteCapture()" [ticketRows]="paletteTicketRows()" (close)="closePalette()">
       @if (paletteCapture() && addingCommand() && workspace(); as w) {
-        <hmx-add-command [workspaceId]="w.id" [projectName]="w.name" (close)="closePalette()" />
+        @defer (on immediate) {
+          <hmx-add-command [workspaceId]="w.id" [projectName]="w.name" (close)="closePalette()" />
+        }
       }
     </hmx-command-palette>
   }
@@ -681,12 +689,12 @@
           @if (sideTabs()) {
             @let groups = sideGroups(w.agents);
             @if (!sideRail()) {
-              <div class="side-head"><span>Agents</span><hmx-new-agent-menu floating [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" /></div>
+              <div class="side-head"><span>Agents</span><hmx-new-agent-menu floating [agents]="offered()" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" /></div>
             }
             <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.agents }" />
             <ng-container *ngTemplateOutlet="ticketTabsTpl" />
             @if (sideRail()) {
-              <hmx-new-agent-menu floating [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" />
+              <hmx-new-agent-menu floating [agents]="offered()" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" />
             }
             @if (groups.terminals.length) {
               <div class="side-terms" role="group" aria-label="Terminals">
@@ -745,7 +753,7 @@
         </div>
       }
       @if (!sideTabs()) {
-        <hmx-new-agent-menu [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" />
+        <hmx-new-agent-menu [agents]="offered()" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" />
       }
   }
 </ng-template>

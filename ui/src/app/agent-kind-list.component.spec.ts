@@ -1,18 +1,22 @@
 import { TestBed } from '@angular/core/testing';
-import { Component } from '@angular/core';
+import { Component, signal } from '@angular/core';
 import { AgentKindListComponent } from './agent-kind-list.component';
-import { NewAgentKind } from './api.service';
+import { AgentId, NewAgentKind } from './api.service';
 
 @Component({
   imports: [AgentKindListComponent],
-  template: `<hmx-agent-kind-list (pick)="picked.push($event)" />`,
+  template: `<hmx-agent-kind-list [agents]="agents()" [simulators]="simulators()" (pick)="picked.push($event)" (simulator)="picked.push('sim')" (addAgent)="picked.push('add')" />`,
 })
 class Host {
-  picked: NewAgentKind[] = [];
+  picked: (NewAgentKind | 'sim' | 'add')[] = [];
+  agents = signal<AgentId[]>(['claude', 'codex', 'grok']);
+  simulators = signal(false);
 }
 
-async function setup() {
+async function setup(agents: AgentId[] = ['claude', 'codex', 'grok'], simulators = false) {
   const f = TestBed.createComponent(Host);
+  f.componentInstance.agents.set(agents);
+  f.componentInstance.simulators.set(simulators);
   f.detectChanges();
   await f.whenStable();
   const el: HTMLElement = f.nativeElement;
@@ -34,6 +38,38 @@ describe('AgentKindListComponent', () => {
     const { rows } = await setup();
     expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude', 'Claude Code', 'Codex', 'Grok Build', 'Terminal']);
     expect(rows().map((r) => r.querySelector('.sub')!.textContent)).toEqual(['Chat view', 'In a terminal', 'Agent CLI', 'Agent CLI', 'Plain shell']);
+  });
+
+  it.each<[AgentId[], boolean, string[], string[]]>([
+    [['codex'], false, ['Codex', 'Terminal', 'Add agent…'], ['codex', 'shell', 'add']],
+    [['codex'], true, ['Codex', 'Terminal', 'Simulator', 'Add agent…'], ['codex', 'shell', 'sim', 'add']],
+    [['claude', 'grok'], false, ['Claude', 'Claude Code', 'Grok Build', 'Terminal', 'Add agent…'], ['acp', 'claude', 'grok', 'shell', 'add']],
+    [['claude', 'codex', 'grok'], true, ['Claude', 'Claude Code', 'Codex', 'Grok Build', 'Terminal', 'Simulator'], ['acp', 'claude', 'codex', 'grok', 'shell', 'sim']],
+    [[], false, ['Terminal', 'Add agent…'], ['shell', 'add']],
+  ])('with %j added (simulators: %s) offers those, by mouse and by keyboard', async (agents, sims, labels, picks) => {
+    const { rows, key, host, settle } = await setup(agents, sims);
+    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(labels);
+    expect(rows().map((r) => r.classList.contains('active'))).toEqual(labels.map((_, i) => i === 0));
+    for (const _ of labels) {
+      await key('Enter');
+      await key('ArrowDown');
+    }
+    expect(host.picked).toEqual(picks);
+    expect(rows()[0].classList).toContain('active');
+    host.picked = [];
+    for (const r of rows()) r.click();
+    await settle();
+    expect(host.picked).toEqual(picks);
+  });
+
+  it('a row that goes away leaves a row selected', async () => {
+    const { f, key, rows, settle, host } = await setup(['claude', 'codex']);
+    await key('ArrowUp');
+    f.componentInstance.agents.set(['codex']);
+    await settle();
+    expect(rows().filter((r) => r.classList.contains('active')).length).toBe(1);
+    await key('Enter');
+    expect(host.picked).toEqual(['add']);
   });
 
   it('has Claude active by default', async () => {

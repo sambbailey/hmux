@@ -12,7 +12,8 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { HmuxApi, type AgentLimitsDto, type UsageDto, type UsageHistoryDto, type UsageStatusDto } from './api.service';
+import { AGENT_IDS } from './agent-setup.service';
+import { HmuxApi, type AgentId, type AgentLimitsDto, type UsageDto, type UsageHistoryDto, type UsageStatusDto } from './api.service';
 import { BRAND_ICONS } from './brand-icons';
 import { GaugeRingComponent } from './gauge-ring.component';
 import { HARNESSES, type HarnessId } from './harness';
@@ -260,6 +261,8 @@ const LEAVE_MS = 160;
 })
 export class UsageMeterComponent implements OnDestroy {
   readonly usage = input<UsageDto | null>(null);
+  /** The added agents: the only ones listed beside the open tab's. */
+  readonly added = input<readonly AgentId[]>(AGENT_IDS);
   /** The Codex and Grok Build accounts, as far as known. */
   readonly limits = input<AgentLimitsDto[]>([]);
   /** Whose tab is open; null is Claude, and any tab without limits of its own to show. */
@@ -326,7 +329,7 @@ export class UsageMeterComponent implements OnDestroy {
   });
   /** The open tab's. */
   readonly shown = computed(() => this.plans().find((p) => p.id === (this.agent() ?? 'claude')) ?? null);
-  readonly others = computed(() => (this.every() ? [] : this.plans().filter((p) => p !== this.shown())));
+  readonly others = computed(() => (this.every() ? [] : this.plans().filter((p) => p !== this.shown() && this.added().some((id) => id === p.id))));
   /** What the card describes: the open tab's, or on Overview Claude's and each other one in use here. */
   protected readonly accounts = computed<Plan[]>(() => {
     const every = this.every();

@@ -2,7 +2,7 @@ import { THEMES } from './theme';
 import { vi } from 'vitest';
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
+import { AgentId, HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { SettingsPanelComponent, SettingsSection } from './settings-panel.component';
 import { DEFAULT_SETTINGS } from './settings';
 import { MODELS } from './model';
@@ -19,6 +19,8 @@ import { RemotesService } from './remotes.service';
     (themePreview)="previews.push($event)"
     [workspaces]="workspaces"
     [initialSection]="initialSection"
+    [initialAgent]="initialAgent"
+    (signIn)="signIns.push($event)"
     [initialBoardWorkspace]="initialBoardWorkspace"
   />`,
 })
@@ -30,7 +32,9 @@ class Host {
   previews: (string | null)[] = [];
   workspaces = [{ id: 'w1', name: 'alpha' }, { id: 'w2', name: 'beta' }];
   /** Most tests are about the Claude page; the app opens on General. */
-  initialSection: SettingsSection | undefined = 'claude';
+  initialSection: SettingsSection | undefined = 'agents';
+  initialAgent: AgentId | undefined = 'claude';
+  signIns: AgentId[] = [];
   initialBoardWorkspace: string | undefined = undefined;
   onSaved(s: SettingsDto) {
     this.saves.push(s);
@@ -45,6 +49,8 @@ function setup(over: Partial<Record<string, unknown>> = {}, hostInit: Partial<Ho
     reinstallHooks: vi.fn(async (): Promise<HooksStatus> => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
     getUsage: vi.fn(async (): Promise<unknown> => null),
     previewAlertSound: vi.fn(async () => undefined as void),
+    agentsSetup: vi.fn(async () => (['claude', 'codex', 'grok'] as const).map((id) => ({ id, added: true, state: 'ready' }))),
+    onAgentsSetup: vi.fn(async () => () => {}),
     ...over,
   };
   const remotes = { remotes: signal([]), status: signal({}) };
@@ -71,6 +77,13 @@ async function nav(f: any, label: string) {
   await settle(f);
 }
 
+/** Open an agent's page from the Agents list. */
+async function openAgent(f: any, id: AgentId) {
+  await nav(f, 'Agents');
+  (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(`[data-agent="${id}"] button.open`)!.click();
+  await settle(f);
+}
+
 async function settle(f: { detectChanges(): void; whenStable(): Promise<unknown> }) {
   await new Promise((r) => setTimeout(r));
   f.detectChanges();
@@ -84,8 +97,8 @@ describe('SettingsPanelComponent', () => {
   it('About you sits at the end of the Claude section', async () => {
     const about = { available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [] };
     const { f, el } = setup({ aboutYou: vi.fn(async () => about), onAboutYouChanged: vi.fn(async () => () => {}) });
-    await nav(f, 'Claude');
-    const section = el.querySelector('.body section')!;
+    await openAgent(f, 'claude');
+    const section = el.querySelector('.body section .settings')!;
     expect(section.lastElementChild!.tagName.toLowerCase()).toBe('hmx-about-you-settings');
     expect(section.textContent).toContain('Learn from my corrections');
   });
@@ -180,10 +193,10 @@ describe('SettingsPanelComponent', () => {
     expect(el.querySelector('button.back')).toBeNull();
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
-    expect(items).toEqual(['General', 'Claude', 'Codex', 'Grok Build', 'Board', 'Simulators', 'Remotes', 'Notifications', 'Appearance', 'About']);
+    expect(items).toEqual(['General', 'Agents', 'Board', 'Simulators', 'Remotes', 'Notifications', 'Appearance', 'About']);
     expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('General');
     expect(el.querySelector('h2')!.textContent).toBe('General');
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     expect(el.querySelector('h2')!.textContent).toBe('Claude');
     expect(el.textContent).toContain('Claude Code');
     expect(el.querySelector('.version')).toBeNull();
@@ -238,7 +251,7 @@ describe('SettingsPanelComponent', () => {
 
   it('Claude page holds a Claude Code sub-section with the flags, model and hooks settings', async () => {
     const { f, el } = await setup();
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     expect(el.querySelector('h3.sub')!.textContent).toBe('Claude Code');
     expect(el.querySelector('#flags')).not.toBeNull();
     expect(el.querySelector('.hooks-state')).not.toBeNull();
@@ -515,7 +528,7 @@ describe('SettingsPanelComponent', () => {
       hooksStatus: vi.fn(async () => ({ installed: false, settingsPath: null })),
     });
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     expect(q('.hooks-state').textContent).toContain('Not installed');
     q<HTMLButtonElement>('button.reinstall').click();
     await settle(f);
@@ -529,7 +542,7 @@ describe('SettingsPanelComponent', () => {
       hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json', devBuild: true })),
     });
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     expect(q('.dev-hooks').textContent).toContain('Dev build: uses the hooks installed by hmux');
     const btn = q<HTMLButtonElement>('button.reinstall');
     expect(btn.disabled).toBe(true);
@@ -541,7 +554,7 @@ describe('SettingsPanelComponent', () => {
   it('prod build: no dev note, reinstall enabled', async () => {
     const { f, el, q } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     expect(el.querySelector('.dev-hooks')).toBeNull();
     expect(q<HTMLButtonElement>('button.reinstall').disabled).toBe(false);
   });
@@ -549,7 +562,7 @@ describe('SettingsPanelComponent', () => {
   it('skill toggle saves hmuxSkill and is off for dev builds', async () => {
     const { f, q, api } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Teach Claude about hmux terminals"]');
     expect(sw().getAttribute('aria-checked')).toBe('false');
     expect(q('.skill').textContent).toContain('hmux term');
@@ -565,7 +578,7 @@ describe('SettingsPanelComponent', () => {
   it('statusline toggle saves hmuxStatusline on and off', async () => {
     const { f, q, api, host } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Use hmux statusline"]');
     expect(sw().getAttribute('aria-checked')).toBe('false');
     expect(sw().disabled).toBe(false);
@@ -584,7 +597,7 @@ describe('SettingsPanelComponent', () => {
   it('usage meter toggle saves usageMeter on and off', async () => {
     const { f, q, api } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Show usage in the title bar"]');
     expect(sw().getAttribute('aria-checked')).toBe('true');
     sw().click();
@@ -599,7 +612,7 @@ describe('SettingsPanelComponent', () => {
   it('agent teams switch saves agentTeams and lives in the Claude Code sub-section', async () => {
     const { f, q, api } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Agent teams"]');
     expect(sw().getAttribute('aria-checked')).toBe('false');
     sw().click();
@@ -611,7 +624,7 @@ describe('SettingsPanelComponent', () => {
   it('the Use default settings switch is on by default and patches useDefaultSettings', async () => {
     const { f, q, api, el } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Use default settings"]');
     expect(sw().getAttribute('aria-checked')).toBe('true');
     expect(el.textContent!.replace(/\s+/g, ' ')).toContain('Claude tabs load your Claude Code settings, plugins, skills, hooks and CLAUDE.md, and start with your default model, effort and permission mode. Applies to new and restarted tabs.');
@@ -624,7 +637,7 @@ describe('SettingsPanelComponent', () => {
   it('Agent teams label and note, and the Agent folders select saves agentFolders', async () => {
     const { f, q, api, el } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     expect(q<HTMLButtonElement>('button[role=switch][aria-label="Agent teams"]')).not.toBeNull();
     const text = el.textContent!.replace(/\s+/g, ' ');
     expect(text).toContain('Claude Code tabs show each teammate as its own tab. In Claude tabs the lead can start teammates that stay around, message each other and share a task list. Applies to new and restarted agents.');
@@ -641,7 +654,7 @@ describe('SettingsPanelComponent', () => {
   it('Claude tab defaults: effort and mode selects save claudeEffort and claudeMode; the model is the one Default model', async () => {
     const { f, q, api, el } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     const pick = async (aria: string, label: string) => {
       q<HTMLButtonElement>(`hmx-select button[aria-label="${aria}"]`).click();
       await settle(f);
@@ -664,7 +677,7 @@ describe('SettingsPanelComponent', () => {
   it('Claude tab effort and mode are disabled while Use default settings is on', async () => {
     const { f, q, el } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     expect(q<HTMLButtonElement>('hmx-select button[aria-label="Claude tab effort"]').disabled).toBe(true);
     expect(q<HTMLButtonElement>('hmx-select button[aria-label="Claude tab mode"]').disabled).toBe(true);
     expect(el.textContent!.replace(/\s+/g, ' ')).toContain('Follows your Claude Code settings');
@@ -673,7 +686,7 @@ describe('SettingsPanelComponent', () => {
   it('auto-compact: the switch saves autoCompact and the stepper moves the threshold by 5 within 50-95', async () => {
     const { f, q, api } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Auto-compact long conversations"]');
     expect(sw().getAttribute('aria-checked')).toBe('true');
     expect(q<HTMLElement>('.compact-value').textContent).toContain('90%');
@@ -691,7 +704,7 @@ describe('SettingsPanelComponent', () => {
     const getContextWindows = vi.fn(async () => ({ 'claude-opus-5-5': 400_000 }));
     const { f, el, api } = setup({ getContextWindows });
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     const seg = el.querySelector('.hmx-seg[aria-label="Context window"]')!;
     const opts = () => Array.from(seg.querySelectorAll<HTMLButtonElement>('button'));
     expect(opts().map((b) => b.textContent!.trim())).toEqual(['Auto', '200k', '400k', '1M']);
@@ -709,7 +722,7 @@ describe('SettingsPanelComponent', () => {
   it('context window note without any report', async () => {
     const { f, el } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     const row = el.querySelector('.hmx-seg[aria-label="Context window"]')!.closest('.row')!;
     expect(row.textContent).toContain('Auto: what Claude Code reports.');
   });
@@ -717,7 +730,7 @@ describe('SettingsPanelComponent', () => {
   it('auto-compact threshold stepper stops at 95 and 50', async () => {
     const { f, q } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     expect(q<HTMLButtonElement>('button[aria-label="Raise the auto-compact threshold"]').disabled).toBe(false);
     for (let i = 0; i < 1; i++) q<HTMLButtonElement>('button[aria-label="Raise the auto-compact threshold"]').click();
     await settle(f);
@@ -728,7 +741,7 @@ describe('SettingsPanelComponent', () => {
   it('usage polling: background toggle and interval select save the settings', async () => {
     const { f, q, api, el } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Check usage in the background"]');
     expect(sw().getAttribute('aria-checked')).toBe('true');
     sw().click();
@@ -750,7 +763,7 @@ describe('SettingsPanelComponent', () => {
       }),
     });
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     q<HTMLButtonElement>('button[role=switch][aria-label="Use hmux statusline"]').click();
     await settle(f);
     expect(q('.save-state').textContent).toContain('not valid JSON');
@@ -761,7 +774,7 @@ describe('SettingsPanelComponent', () => {
   it('usage hint: shown with no usage and the statusline off, hidden otherwise', async () => {
     const { f, el, q, host } = setup();
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     expect(q('.usage-hint').textContent).toContain('hmux-hook usage');
     host.settings.set({ ...DEFAULT_SETTINGS, hmuxStatusline: true });
     await settle(f);
@@ -771,7 +784,7 @@ describe('SettingsPanelComponent', () => {
       getUsage: vi.fn(async () => ({ fiveHour: { pct: 4, resetsAt: null }, sevenDay: null, observedMs: 1 })),
     });
     await settle(seen.f);
-    await nav(seen.f, 'Claude');
+    await openAgent(seen.f, 'claude');
     expect(seen.el.querySelector('.usage-hint')).toBeNull();
   });
 
@@ -780,7 +793,7 @@ describe('SettingsPanelComponent', () => {
       hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json', devBuild: true })),
     });
     await settle(f);
-    await nav(f, 'Claude');
+    await openAgent(f, 'claude');
     const sw = q<HTMLButtonElement>('button[role=switch][aria-label="Use hmux statusline"]');
     expect(sw.disabled).toBe(true);
     expect(q('.dev-statusline').textContent).toContain('Dev build');
@@ -815,19 +828,68 @@ describe('SettingsPanelComponent', () => {
       return labels;
     };
 
-    it('nav_lists_claude_and_grok_not_agents', async () => {
-      const { el } = setup({ harnessModels: vi.fn(async () => MODELS) });
-      const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
-      expect(items).toContain('Claude');
-      expect(items).toContain('Grok Build');
-      expect(items).not.toContain('Agents');
-      expect(el.querySelectorAll('.nav-item svg.brand').length).toBe(3);
+    it('Agents lists them; one opens its page, and the way back puts the focus on its row', async () => {
+      const { f, el } = setup({ harnessModels: vi.fn(async () => MODELS) }, { initialAgent: undefined });
+      await settle(f);
+      expect(el.querySelector('h2')!.textContent).toBe('Agents');
+      expect(el.querySelectorAll('[data-agent]').length).toBe(3);
+      el.querySelector<HTMLButtonElement>('[data-agent="codex"] button.open')!.click();
+      await settle(f);
+      expect(el.querySelector('h2')!.textContent).toBe('Codex');
+      expect(document.activeElement).toBe(el.querySelector('.back'));
+      expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Agents');
+      el.querySelector<HTMLButtonElement>('.back')!.click();
+      await settle(f);
+      expect(el.querySelector('h2')!.textContent).toBe('Agents');
+      expect(document.activeElement).toBe(el.querySelector('[data-agent="codex"] button.open'));
+    });
+
+    it('Agents in the nav goes back to the list, and a pending flags edit is saved', async () => {
+      const { f, el, q, api } = setup();
+      await settle(f);
+      const input = q<HTMLInputElement>('input.flags');
+      input.value = '--verbose';
+      input.dispatchEvent(new Event('input'));
+      await nav(f, 'Agents');
+      expect(el.querySelector('h2')!.textContent).toBe('Agents');
+      expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, claudeArgs: '--verbose' });
+    });
+
+    it('looks for the agents only while Agents is on screen', async () => {
+      const { f, api } = setup({}, { initialSection: 'general' });
+      await settle(f);
+      window.dispatchEvent(new Event('focus'));
+      expect(api.agentsSetup).not.toHaveBeenCalled();
+      await nav(f, 'Agents');
+      expect(api.agentsSetup).toHaveBeenCalledTimes(1);
+      window.dispatchEvent(new Event('focus'));
+      expect(api.agentsSetup).toHaveBeenCalledTimes(2);
+      await nav(f, 'About');
+      window.dispatchEvent(new Event('focus'));
+      expect(api.agentsSetup).toHaveBeenCalledTimes(2);
+    });
+
+    it('Find rules is only on the page of an added Claude', async () => {
+      const about = { available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [] };
+      const agentsSetup = vi.fn(async () => [{ id: 'claude', added: false, state: 'found' }]);
+      const { f, el } = setup({ agentsSetup, aboutYou: vi.fn(async () => about), onAboutYouChanged: vi.fn(async () => () => {}) }, { initialAgent: undefined });
+      await settle(f);
+      expect(el.querySelector('hmx-about-you-settings')).toBeNull();
+      expect(el.querySelector('[data-agent="claude"] button.open')).toBeNull();
+    });
+
+    it('passes a sign-in on', async () => {
+      const agentsSetup = vi.fn(async () => [{ id: 'grok', added: false, state: 'signed_out' }]);
+      const { f, el, host } = setup({ agentsSetup }, { initialAgent: undefined });
+      await settle(f);
+      el.querySelector<HTMLButtonElement>('[data-agent="grok"] .act')!.click();
+      expect(host.signIns).toEqual(['grok']);
     });
 
     it('claude_page_has_claude_settings_and_grok_page_has_none_of_them', async () => {
       const { f, el } = setup({ harnessModels: vi.fn(async () => MODELS) });
       expect(el.querySelector('#flags')).not.toBeNull();
-      await nav(f, 'Grok Build');
+      await openAgent(f, 'grok');
       expect(el.querySelector('h2')!.textContent).toBe('Grok Build');
       for (const sel of ['#flags', '.hooks-state', '.statusline', '.use-default-settings']) expect(el.querySelector(sel)).toBeNull();
       const text = el.textContent!;
@@ -839,18 +901,18 @@ describe('SettingsPanelComponent', () => {
     it('grok_page_model_options_come_from_grok_models_with_auto_first', async () => {
       const grokModels = vi.fn(async () => MODELS);
       const { f, el } = setup({ harnessModels: grokModels });
-      await nav(f, 'Grok Build');
+      await openAgent(f, 'grok');
       expect(grokModels).toHaveBeenCalledTimes(1);
       expect(await options(f, el, 'Grok Build default model')).toEqual(['Auto', 'composer-2.5', 'gpt-5.2']);
       expect(await options(f, el, 'Grok Build default mode')).toEqual(['Ask first', 'Auto review', 'Always approve']);
       await nav(f, 'Appearance');
-      await nav(f, 'Grok Build');
+      await openAgent(f, 'grok');
       expect(grokModels).toHaveBeenCalledTimes(1);
     });
 
     it('grok_page_picking_saves_grok_model_and_mode', async () => {
       const { f, el, api } = setup({ harnessModels: vi.fn(async () => MODELS) });
-      await nav(f, 'Grok Build');
+      await openAgent(f, 'grok');
       await pickIn(f, el, 'Grok Build default model', 'gpt-5.2');
       expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, grokModel: 'gpt-5.2[x=1]' });
       await pickIn(f, el, 'Grok Build default mode', 'Auto review');
@@ -864,7 +926,7 @@ describe('SettingsPanelComponent', () => {
     it('grok_not_installed_shows_message_and_keeps_saved_value', async () => {
       const { f, el, host } = setup({ harnessModels: vi.fn(async () => { throw 'not_installed'; }) });
       host.settings.set({ ...DEFAULT_SETTINGS, grokModel: 'gpt-5.2[x=1]' });
-      await nav(f, 'Grok Build');
+      await openAgent(f, 'grok');
       expect(el.querySelector('.harness-models-note')!.textContent).toContain("Grok Build isn't installed");
       expect(el.querySelector('hmx-select button[aria-label="Grok Build default model"]')!.textContent).toContain('gpt-5.2[x=1]');
       expect(await options(f, el, 'Grok Build default model')).toEqual(['Auto', 'gpt-5.2[x=1]']);
@@ -874,7 +936,7 @@ describe('SettingsPanelComponent', () => {
     it('codex_page_has_codex_models_and_modes_and_saves_them_apart_from_groks', async () => {
       const harnessModels = vi.fn(async () => [{ id: 'gpt-6-luna', name: '6 Luna' }]);
       const { f, el, api } = setup({ harnessModels });
-      await nav(f, 'Codex');
+      await openAgent(f, 'codex');
       expect(harnessModels).toHaveBeenCalledExactlyOnceWith('codex');
       expect(el.querySelector('h2')!.textContent).toBe('Codex');
       expect(await options(f, el, 'Codex default model')).toEqual(['Auto', '6 Luna']);
@@ -887,7 +949,7 @@ describe('SettingsPanelComponent', () => {
     it('grok_page_saves_its_own_model_and_mode', async () => {
       const harnessModels = vi.fn(async () => [{ id: 'grok-4.7', name: 'Grok 4.7' }]);
       const { f, el, api } = setup({ harnessModels });
-      await nav(f, 'Grok Build');
+      await openAgent(f, 'grok');
       expect(harnessModels).toHaveBeenCalledExactlyOnceWith('grok');
       expect(await options(f, el, 'Grok Build default mode')).toEqual(['Ask first', 'Auto review', 'Always approve']);
       await pickIn(f, el, 'Grok Build default model', 'Grok 4.7');
@@ -897,21 +959,21 @@ describe('SettingsPanelComponent', () => {
 
     it('grok_not_logged_in_shows_login_hint', async () => {
       const { f, el } = setup({ harnessModels: vi.fn(async () => { throw 'not_logged_in'; }) });
-      await nav(f, 'Grok Build');
+      await openAgent(f, 'grok');
       expect(el.querySelector('.harness-models-note')!.textContent).toContain('grok login');
     });
 
     it('saved_model_missing_from_list_is_still_shown', async () => {
       const { f, el, host } = setup({ harnessModels: vi.fn(async () => MODELS) });
       host.settings.set({ ...DEFAULT_SETTINGS, grokModel: 'retired[]' });
-      await nav(f, 'Grok Build');
+      await openAgent(f, 'grok');
       expect(el.querySelector('hmx-select button[aria-label="Grok Build default model"]')!.textContent).toContain('retired[]');
       expect(await options(f, el, 'Grok Build default model')).toEqual(['Auto', 'composer-2.5', 'gpt-5.2', 'retired[]']);
     });
 
     it('opens_straight_on_the_grok_page_and_loads_models', async () => {
       const grokModels = vi.fn(async () => MODELS);
-      const { el } = setup({ harnessModels: grokModels }, { initialSection: 'grok' });
+      const { el } = setup({ harnessModels: grokModels }, { initialAgent: 'grok' });
       expect(el.querySelector('h2')!.textContent).toBe('Grok Build');
       expect(grokModels).toHaveBeenCalledTimes(1);
     });

@@ -136,6 +136,8 @@ pub struct CoreState {
     /// Rules about the user (see `about_you`). Unset: this machine does not
     /// have the feature (the remote daemon never sets it).
     pub about_you: std::sync::OnceLock<crate::about_you::AboutYou>,
+    /// Settings › Agents: how agents are found, and their installs.
+    pub agent_setup: crate::agent_setup::AgentSetup,
     /// Whether this machine can have simulators now. Unset: agents never get
     /// them (a remote server never sets it).
     pub sim_probe: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
@@ -183,6 +185,7 @@ impl CoreState {
             is_ticket_tab: Mutex::new(None),
             system_dark: std::sync::atomic::AtomicBool::new(true),
             about_you: std::sync::OnceLock::new(),
+            agent_setup: Default::default(),
             sim_probe: std::sync::OnceLock::new(),
             context_windows: Mutex::new(Default::default()),
             recovery: Mutex::new(Default::default()),
@@ -465,8 +468,10 @@ impl CoreState {
         new: Settings,
         mut statusline: impl FnMut(bool) -> anyhow::Result<()>,
     ) -> anyhow::Result<Settings> {
-        let new = new.normalized()?;
+        let mut new = new.normalized()?;
         let mut cur = lock(&self.settings);
+        // The sender's copy may be older than an install that just finished.
+        new.agents = cur.agents.clone();
         let toggled = cur.hmux_statusline != new.hmux_statusline;
         if toggled {
             statusline(new.hmux_statusline)?;
@@ -481,6 +486,37 @@ impl CoreState {
         crate::notify::set_alert_sound(&new.alert_sound);
         *cur = new.clone();
         Ok(new)
+    }
+
+    /// Add an agent to (or remove it from) the ones offered for new tabs.
+    pub fn set_agent_added(&self, id: &str, added: bool) -> anyhow::Result<Settings> {
+        let mut cur = lock(&self.settings);
+        let mut new = cur.clone();
+        new.set_agent_added(id, added)?;
+        if new != *cur {
+            new.save(&self.paths.settings)?;
+            eventlog::log(format!("agents {:?}", new.agents));
+            *cur = new.clone();
+        }
+        Ok(new)
+    }
+
+    /// The first choice of agents, `found` on this Mac. `None` when the user
+    /// already has a list.
+    pub fn fill_agents(&self, found: &[&str]) -> anyhow::Result<Option<Settings>> {
+        let mut cur = lock(&self.settings);
+        if cur.agents.is_some() {
+            return Ok(None);
+        }
+        let mut new = cur.clone();
+        new.agents = Some(vec![]);
+        for id in found {
+            new.set_agent_added(id, true)?;
+        }
+        new.save(&self.paths.settings)?;
+        eventlog::log(format!("agents filled {:?}", new.agents));
+        *cur = new.clone();
+        Ok(Some(new))
     }
 
     /// The command a new Claude agent runs: `claude` plus the configured
@@ -1787,6 +1823,26 @@ pub fn session_path(login: &str, bin_dir: Option<&Path>) -> String {
     }
 }
 
+/// `path` with the home folders [`find_claude`] also looks in at the end, so
+/// a tab's `exec claude` finds a Claude whose installer left `PATH` alone.
+///
+/// [`find_claude`]: crate::acp_runtime::launch::find_claude
+fn with_claude_dirs(path: &str, home: Option<&Path>) -> String {
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(path)
+        .filter(|d| !d.as_os_str().is_empty())
+        .collect();
+    for dir in [".local/bin", ".claude/local"] {
+        let Some(dir) = home.map(|h| h.join(dir)) else {
+            break;
+        };
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs)
+        .map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
+}
+
 /// Env injected into every agent session.
 pub fn agent_env(paths: &Paths, id: &AgentId) -> Vec<(String, String)> {
     vec![
@@ -1805,7 +1861,7 @@ pub fn agent_env(paths: &Paths, id: &AgentId) -> Vec<(String, String)> {
         (
             "PATH".into(),
             session_path(
-                &login_path(),
+                &with_claude_dirs(&login_path(), dirs::home_dir().as_deref()),
                 Some(&crate::cli_link::bin_dir(&paths.data_dir)),
             ),
         ),
@@ -1933,6 +1989,33 @@ mod tests {
         assert_eq!(q[3], "'/a/it'\\''s/claude'; exec '/bin/sh' -l");
     }
 
+    /// Claude's installer puts it in `~/.local/bin` and leaves `PATH` alone:
+    /// `exec claude` must find what Settings › Agents calls Ready.
+    #[test]
+    fn session_path_reaches_a_claude_that_is_only_in_the_home_folder() {
+        let home = Some(Path::new("/Users/x"));
+        assert_eq!(
+            with_claude_dirs("/usr/bin:/bin", home),
+            "/usr/bin:/bin:/Users/x/.local/bin:/Users/x/.claude/local"
+        );
+        assert_eq!(
+            with_claude_dirs("/Users/x/.local/bin:/bin", home),
+            "/Users/x/.local/bin:/bin:/Users/x/.claude/local"
+        );
+        assert_eq!(with_claude_dirs("/bin", None), "/bin");
+    }
+
+    /// The same folders, in the environment a tab really gets.
+    #[test]
+    fn a_tabs_path_has_the_folders_find_claude_looks_in() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::at(d.path());
+        let env = agent_env(&paths, &AgentId("a1".into()));
+        let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
+        let local = dirs::home_dir().unwrap().join(".local/bin");
+        assert!(std::env::split_paths(path).any(|p| p == local), "{path}");
+    }
+
     #[test]
     fn session_path_no_duplicate() {
         assert_eq!(
@@ -2051,6 +2134,46 @@ mod tests {
                 core.default_agent_command().last().unwrap(),
                 "exec claude --verbose --settings '{\"theme\":\"dark\"}'"
             );
+        }
+
+        fn agents_of(s: &Settings) -> Vec<&str> {
+            s.agents.iter().flatten().map(String::as_str).collect()
+        }
+
+        #[test]
+        fn saving_settings_keeps_the_added_agents() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            core.set_agent_added("codex", true).unwrap();
+            let s = core.update_settings(Settings::default()).unwrap();
+            assert_eq!(agents_of(&s), ["codex"], "a stale copy changes nothing");
+            assert_eq!(agents_of(&Settings::load(&core.paths.settings)), ["codex"]);
+        }
+
+        #[test]
+        fn adding_and_removing_agents() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            core.set_agent_added("grok", true).unwrap();
+            core.set_agent_added("claude", true).unwrap();
+            let s = core.set_agent_added("claude", true).unwrap();
+            assert_eq!(agents_of(&s), ["claude", "grok"]);
+            core.set_agent_added("claude", false).unwrap();
+            let s = core.set_agent_added("grok", false).unwrap();
+            assert_eq!(s.agents, Some(vec![]), "none added is a choice");
+            assert_eq!(Settings::load(&core.paths.settings).agents, Some(vec![]));
+            assert!(core.set_agent_added("cursor", true).is_err());
+        }
+
+        #[test]
+        fn agents_are_filled_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            let s = core.fill_agents(&["codex"]).unwrap().unwrap();
+            assert_eq!(agents_of(&s), ["codex"]);
+            assert_eq!(agents_of(&Settings::load(&core.paths.settings)), ["codex"]);
+            assert_eq!(core.fill_agents(&["claude"]).unwrap(), None);
+            assert_eq!(agents_of(&core.settings()), ["codex"]);
         }
 
         #[test]

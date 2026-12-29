@@ -72,6 +72,22 @@ describe('OverviewComponent', () => {
     expect(box('hmux').textContent).toContain('Needs permission: Bash');
   });
 
+  it("a remote box offers every agent, this Mac's only the added ones", () => {
+    const { f, box } = render();
+    f.componentRef.setInput('agents', ['codex']);
+    const kinds = (name: string) => {
+      const button = box(name).querySelector<HTMLElement>('hmx-new-agent-menu .new')!;
+      button.click();
+      f.detectChanges();
+      const labels = [...document.querySelectorAll('hmx-agent-kind-list .label')].map((x) => x.textContent);
+      button.click();
+      f.detectChanges();
+      return labels;
+    };
+    expect(kinds('hmux')).not.toContain('Grok Build');
+    expect(kinds('store')).toContain('Grok Build');
+  });
+
   describe('the panel’s width', () => {
     const was = window.innerWidth;
     const size = (w: number) => ((window.innerWidth = w), window.dispatchEvent(new Event('resize')));
@@ -176,6 +192,20 @@ describe('OverviewComponent', () => {
     f.detectChanges();
     [...el.querySelectorAll<HTMLElement>('hmx-agent-kind-list button, hmx-agent-kind-list [role=menuitem]')].find((b) => b.textContent!.includes('Terminal'))!.click();
     expect(opened).toEqual(['ws store', 'agent Tickets', 'shell in store']);
+  });
+
+  it('offers the added agents, and to add one', () => {
+    const { f, el, box } = render();
+    f.componentRef.setInput('agents', ['codex']);
+    f.detectChanges();
+    let adds = 0;
+    f.componentInstance.addAgent.subscribe(() => adds++);
+    box('hmux').querySelector<HTMLElement>('hmx-new-agent-menu .new')!.click();
+    f.detectChanges();
+    const rows = [...el.querySelectorAll<HTMLElement>('hmx-agent-kind-list .row')];
+    expect(rows.map((r) => r.querySelector('.label')!.textContent)).toEqual(['Codex', 'Terminal', 'Add agent…']);
+    rows[2].click();
+    expect(adds).toBe(1);
   });
 
   it('a double click opens the row it began on, though the wall has moved under it', () => {

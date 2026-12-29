@@ -11,10 +11,11 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { NewAgentKind } from './api.service';
+import { AGENT_IDS } from './agent-setup.service';
+import { AgentId, NewAgentKind } from './api.service';
 
 /**
- * Title-bar "+" button: opens a panel listing Claude, Claude Code, Codex, Grok Build and Terminal,
+ * Title-bar "+" button: opens a panel listing the added agents and Terminal,
  * each with a caption saying what it opens, and hmux's own icons (a native menu would get macOS's).
  * Arrows + Enter pick, Esc closes, a click outside closes.
  */
@@ -29,7 +30,7 @@ import { NewAgentKind } from './api.service';
       type="button"
       class="new"
       [class.open]="open()"
-      title="New Claude tab (⌘T) or terminal (⇧⌘T)"
+      [title]="agents().includes('claude') ? 'New Claude tab (⌘T) or terminal (⇧⌘T)' : 'New tab, or terminal (⇧⌘T)'"
       aria-label="New agent"
       aria-haspopup="menu"
       [attr.aria-expanded]="open()"
@@ -39,7 +40,7 @@ import { NewAgentKind } from './api.service';
     </button>
     @if (open()) {
       <div #panel class="panel" [style.position]="floating() ? 'fixed' : null" (keydown)="onKeydown($event)">
-        <hmx-agent-kind-list #list aria-label="Agents" [simulators]="simulators()" (pick)="choose($event)" (simulator)="close(); simulator.emit()" />
+        <hmx-agent-kind-list #list aria-label="Agents" [agents]="agents()" [simulators]="simulators()" (addAgent)="close(); addAgent.emit()" (pick)="choose($event)" (simulator)="close(); simulator.emit()" />
       </div>
     }
   `,
@@ -66,6 +67,11 @@ import { NewAgentKind } from './api.service';
 })
 export class NewAgentMenuComponent {
   readonly pick = output<NewAgentKind>();
+  /** The added agents. */
+  readonly agents = input<readonly AgentId[]>(AGENT_IDS);
+  readonly addAgent = output<void>();
+  /** The panel opened. */
+  readonly opened = output<void>();
   /** Simulators can be opened here. */
   readonly simulators = input(false);
   readonly simulator = output<void>();
@@ -106,6 +112,7 @@ export class NewAgentMenuComponent {
     if (this.open()) this.close();
     else {
       this.open.set(true);
+      this.opened.emit();
     }
   }
 
