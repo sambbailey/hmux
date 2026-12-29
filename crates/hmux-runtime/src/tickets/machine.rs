@@ -172,6 +172,8 @@ pub enum Input {
     /// The merger settled it.
     MergerDone {
         with: ConflictWith,
+        /// What the owner did, when it was the owner (Accept).
+        owner: Option<String>,
     },
     /// The merger's result is for the owner to apply.
     MergerHeld {
@@ -180,6 +182,9 @@ pub enum Input {
     /// The attempt ended without a result; `alert` once none are left.
     MergerFailed {
         alert: Option<String>,
+        /// What the owner did, when it was the owner (Send back, or Accept
+        /// of a result the files outran).
+        owner: Option<String>,
     },
     SendBack {
         notes: String,
@@ -1013,7 +1018,7 @@ fn apply(
             }
             Ok("")
         }
-        Input::MergerDone { with } => {
+        Input::MergerDone { with, .. } => {
             let resolving = matches!(t.sub_status.as_deref(), Some(SUB_RESOLVING | SUB_APPLY));
             if !in_review || !resolving {
                 return Ok("");
@@ -1052,7 +1057,7 @@ fn apply(
             }
             Ok("")
         }
-        Input::MergerFailed { alert } => {
+        Input::MergerFailed { alert, .. } => {
             let resolving = matches!(t.sub_status.as_deref(), Some(SUB_RESOLVING | SUB_APPLY));
             if in_review && resolving {
                 // Back to the merge: it starts the merger again, or waits.

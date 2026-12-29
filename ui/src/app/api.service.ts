@@ -1090,7 +1090,8 @@ export type StopKind =
   | 'review_rounds'
   | 'reviewer_failed'
   | 'merge_waiting'
-  | 'merge_failed';
+  | 'merge_failed'
+  | 'merger_result';
 /** A merger agent's result on a ticket's conflict. */
 export interface MergeViewDto {
   id: number;

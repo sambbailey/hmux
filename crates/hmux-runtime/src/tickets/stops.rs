@@ -12,7 +12,7 @@ use super::db::Db;
 use super::engine::TicketEngine;
 use super::machine::{
     block_kind, Input, BLOCK_ASK, BLOCK_CHECKS, BLOCK_ERROR, BLOCK_MERGE, BLOCK_PERMISSION,
-    BLOCK_STOPPED, SUB_MERGE_WAIT, SUB_MERGING, SUB_REVIEWING,
+    BLOCK_STOPPED, SUB_APPLY, SUB_MERGE_WAIT, SUB_MERGING, SUB_REVIEWING,
 };
 use super::{Ticket, TicketState};
 
@@ -32,6 +32,8 @@ pub enum StopKind {
     ReviewerFailed,
     MergeWaiting,
     MergeFailed,
+    /// The merger's result waits for the owner to apply it.
+    MergerResult,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +45,7 @@ pub enum EndedBy {
 }
 
 impl StopKind {
-    const ALL: [StopKind; 9] = [
+    const ALL: [StopKind; 10] = [
         StopKind::Question,
         StopKind::Permission,
         StopKind::Stopped,
@@ -53,6 +55,7 @@ impl StopKind {
         StopKind::ReviewerFailed,
         StopKind::MergeWaiting,
         StopKind::MergeFailed,
+        StopKind::MergerResult,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -66,6 +69,7 @@ impl StopKind {
             StopKind::ReviewerFailed => "reviewer_failed",
             StopKind::MergeWaiting => "merge_waiting",
             StopKind::MergeFailed => "merge_failed",
+            StopKind::MergerResult => "merger_result",
         }
     }
 
@@ -103,6 +107,7 @@ impl StopKind {
             StopKind::MergeWaiting => review && merging,
             StopKind::MergeFailed => blocked(BLOCK_MERGE) || (review && !merging),
             StopKind::ReviewRounds | StopKind::ReviewerFailed => waits_in_review,
+            StopKind::MergerResult => review && sub == Some(SUB_APPLY),
         }
     }
 }
@@ -179,6 +184,9 @@ pub(super) fn ender(input: &Input) -> (EndedBy, String) {
         Input::NothingToDo { .. } => agent("nothing to do"),
         Input::LeadMerge => agent("merged by the lead"),
         Input::MergeOk => hmux("merged"),
+        Input::MergerDone { owner: Some(o), .. } | Input::MergerFailed { owner: Some(o), .. } => {
+            owner(o)
+        }
         _ => hmux("carried on"),
     }
 }
@@ -225,6 +233,7 @@ pub(super) fn settle(db: &mut Db, c: Change) -> Result<()> {
             }
             "merge_waiting" => new(StopKind::MergeWaiting, None, text("error")),
             "merge_error" => new(StopKind::MergeFailed, None, text("error")),
+            "merger_held" => new(StopKind::MergerResult, None, text("why")),
             "review_gave_up" => new(StopKind::ReviewRounds, None, text("notes")),
             "reviewer_failed" => new(StopKind::ReviewerFailed, None, text("error")),
             "recovered" => {

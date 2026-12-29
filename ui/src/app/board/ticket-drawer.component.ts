@@ -61,6 +61,7 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'checks_skipped': return { label: 'Checks skipped', detail: '' };
     case 'approve': return { label: 'Approved', detail: '' };
     case 'merge_error': return { label: 'Merge failed', detail: str(p, 'error') };
+    case 'branch_changed': return { label: 'Branch changed after review: reviewing again', detail: str(p, 'error') };
     case 'merge_waiting': return { label: 'Waiting for main checkout', detail: str(p, 'error') };
     case 'merge_conflict': return { label: 'Merge conflict', detail: str(p, 'error') };
     case 'behind_base': return { label: 'Behind base branch', detail: '' };

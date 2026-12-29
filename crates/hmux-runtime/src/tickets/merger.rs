@@ -420,7 +420,7 @@ impl TicketEngine {
             ConflictWith::Base => {
                 match git::merge_into_worktree(&m.work.dir, &run.branch, &base, &message)? {
                     // Clean after all: nothing for an agent to do.
-                    WorktreeMerge::Merged(_) => return self.merger_done(project, id, m, 1),
+                    WorktreeMerge::Merged(_) => return self.merger_done(project, id, m, 1, None),
                     WorktreeMerge::Conflicts(c) => m.paths = c,
                     WorktreeMerge::Dirty(_) => {
                         return Err(anyhow!("{} has uncommitted changes", run.branch))
@@ -736,11 +736,19 @@ impl TicketEngine {
                 .map_err(|e| e.to_string())?;
             return Ok("Recorded. The owner will look at it. You are done.".into());
         }
-        self.merger_done(&project, id, m, level).map_err(say)?;
+        self.merger_done(&project, id, m, level, None)
+            .map_err(say)?;
         Ok("Recorded. hmux takes it from here. You are done.".into())
     }
 
-    fn merger_done(&self, project: &str, id: u32, mut m: MergeRow, level: u32) -> Result<()> {
+    fn merger_done(
+        &self,
+        project: &str,
+        id: u32,
+        mut m: MergeRow,
+        level: u32,
+        owner: Option<String>,
+    ) -> Result<()> {
         m.status = APPLIED.into();
         m.level = Some(level);
         m.ended_ms = Some(self.host().now_ms());
@@ -751,7 +759,7 @@ impl TicketEngine {
             let tip = git::rev(&m.work.dir, "HEAD")?;
             self.with_db(|db| db.set_submitted_sha(m.run_id, &tip))?;
         }
-        self.input(project, id, Input::MergerDone { with })?;
+        self.input(project, id, Input::MergerDone { with, owner })?;
         Ok(())
     }
 
@@ -800,7 +808,8 @@ impl TicketEngine {
                     alert = Some(format!("The merger could not settle it.\n{report}"));
                 }
             }
-            self.input(project, id, Input::MergerFailed { alert })?;
+            let owner = None;
+            self.input(project, id, Input::MergerFailed { alert, owner })?;
             Ok(())
         })();
         if let Err(e) = done {
@@ -877,11 +886,14 @@ impl TicketEngine {
             m.status = SUPERSEDED.into();
             m.ended_ms = Some(self.host().now_ms());
             self.with_db(|db| db.save_merge(&m))?;
-            self.input(project, id, Input::MergerFailed { alert: None })?;
+            self.remove_merger_dirs(project, &m);
+            let owner = Some("applied it after the files changed: settling it again".into());
+            self.input(project, id, Input::MergerFailed { alert: None, owner })?;
             return Ok(());
         }
         let level = m.level.unwrap_or(10);
-        self.merger_done(project, id, m, level)
+        let owner = Some("applied the merger's result".into());
+        self.merger_done(project, id, m, level, owner)
     }
 
     /// Refuse the result; the next merger gets `notes`. Counts as an attempt.
@@ -901,6 +913,7 @@ impl TicketEngine {
         m.report = format!("{}\n\nThe owner sent it back: {}", m.report, notes.trim());
         m.ended_ms = Some(self.host().now_ms());
         self.with_db(|db| db.save_merge(&m))?;
+        self.remove_merger_dirs(project, &m);
         let run = self
             .with_db(|db| db.active_run(project, id))?
             .ok_or_else(|| anyhow!("T-{id} has no run"))?;
@@ -909,7 +922,8 @@ impl TicketEngine {
         let rows = self.with_db(|db| db.merges(project, id))?;
         let alert = spent(&rows, run.id, &cfg)
             .then(|| "The merger has no attempts left. Settle it yourself.".to_string());
-        self.input(project, id, Input::MergerFailed { alert })?;
+        let owner = Some(format!("sent back: {}", notes.trim()));
+        self.input(project, id, Input::MergerFailed { alert, owner })?;
         Ok(())
     }
 

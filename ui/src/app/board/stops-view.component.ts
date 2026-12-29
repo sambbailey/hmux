@@ -13,6 +13,7 @@ const KIND_LABEL: Record<StopKind, string> = {
   reviewer_failed: 'Reviewer',
   merge_waiting: 'Merge waiting',
   merge_failed: 'Merge',
+  merger_result: 'Merger result',
 };
 
 const SEEN_KEY = 'hmux.board.stopsSeen.';

@@ -5316,3 +5316,51 @@ fn unattended_commits_after_review_land_only_after_a_new_review() {
     assert_eq!(state(&e, 1).state, TicketState::Done);
     assert!(e.repo_path.join("late.txt").exists());
 }
+
+fn merger_stop(e: &Env) -> Stop {
+    stops(e)
+        .into_iter()
+        .find(|s| s.kind == StopKind::MergerResult)
+        .expect("a stop for the held result")
+}
+
+#[test]
+fn a_held_merger_result_is_a_stop_the_owner_ends_by_accepting() {
+    let Some((e, _)) = held(json!({})) else {
+        return;
+    };
+    let s = merger_stop(&e);
+    assert_eq!((s.closed_ms, s.ended_by), (None, None));
+    assert!(!s.reason.is_empty());
+    e.eng.merge_accept(P, 1).unwrap();
+    e.eng.idle();
+    let s = merger_stop(&e);
+    assert!(s.closed_ms.is_some());
+    assert_eq!(s.ended_by, Some(EndedBy::Owner));
+    assert_eq!(s.outcome.as_deref(), Some("applied the merger's result"));
+}
+
+#[test]
+fn a_held_merger_result_sent_back_is_ended_by_the_owner_and_its_worktree_goes() {
+    let Some((e, cwd)) = held(json!({})) else {
+        return;
+    };
+    assert!(cwd.exists());
+    e.eng.merge_send_back(P, 1, "keep my first line").unwrap();
+    let s = merger_stop(&e);
+    assert!(s.closed_ms.is_some());
+    assert_eq!(s.ended_by, Some(EndedBy::Owner));
+    assert_eq!(s.outcome.as_deref(), Some("sent back: keep my first line"));
+    assert!(!cwd.exists(), "the merger's worktree is removed");
+}
+
+#[test]
+fn accepting_a_result_the_files_outran_removes_its_worktree() {
+    let Some((e, cwd)) = held(json!({})) else {
+        return;
+    };
+    std::fs::write(e.repo_path.join("c.txt"), "OWNER 2\n2\n3\n4\n5\nsix\n").unwrap();
+    e.eng.merge_accept(P, 1).unwrap();
+    assert!(!cwd.exists(), "the merger's worktree is removed");
+    assert_eq!(merger_stop(&e).ended_by, Some(EndedBy::Owner));
+}
