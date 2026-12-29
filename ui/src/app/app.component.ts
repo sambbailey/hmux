@@ -1463,10 +1463,10 @@ export class AppComponent implements OnInit, OnDestroy {
     if (fresh.length) {
       this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, agents: [...w.agents, ...fresh] } : w)));
     }
-    // The lead or the owner may have changed a teammate's job.
+    // The lead or the owner may have changed a teammate's job or character.
     for (const s of subs) {
       const a = ws.agents.find((x) => x.id === s.id);
-      if (a && (a.job !== s.agent.job || !!a.teammate !== !!s.agent.teammate)) this.store.patchAgent(s.id, { job: s.agent.job, teammate: s.agent.teammate });
+      if (a && (a.job !== s.agent.job || a.look !== s.agent.look || !!a.teammate !== !!s.agent.teammate)) this.store.patchAgent(s.id, { job: s.agent.job, look: s.agent.look, teammate: s.agent.teammate });
     }
     // Only teammates are tabs; plain subagents are names in the lead's chat (SubagentNames).
     const toOpen = subs.filter((s) => isTeammateTab(s) && !this.seenSubs.has(s.id)).map((s) => s.id);
@@ -2324,6 +2324,7 @@ export class AppComponent implements OnInit, OnDestroy {
         (choice) => void this.switchModel(agent, choice),
         close,
         (job) => void this.setJob(agent, job),
+        () => void this.newLook(agent),
       )
       .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
   }
@@ -2347,7 +2348,17 @@ export class AppComponent implements OnInit, OnDestroy {
     this.focusPane();
   }
 
-  /** Tab menu → Character ▸. */
+  /** Tab menu → Character ▸ New Character. */
+  private async newLook(agent: AgentDto): Promise<void> {
+    try {
+      const saved = await this.api.newAgentLook(agent.id);
+      this.store.patchAgent(saved.id, { look: saved.look });
+    } catch (e) {
+      this.error.set(`Could not change the character: ${errText(e)}`);
+    }
+  }
+
+  /** Tab menu → Character ▸, a job. */
   private async setJob(agent: AgentDto, job: Job): Promise<void> {
     try {
       const saved = await this.api.setAgentJob(agent.id, job);

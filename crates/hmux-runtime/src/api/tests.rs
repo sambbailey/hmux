@@ -4096,3 +4096,34 @@ fn set_agent_job_is_the_owners_choice_over_the_leads() {
         .owner_job
         .is_none());
 }
+
+#[test]
+fn new_agent_look_is_one_nobody_on_the_team_has() {
+    let h = host();
+    let (lead, mate) = {
+        let mut store = lock(&h.state.store);
+        let ws = store.workspaces[0].id.clone();
+        let lead = store.add_acp_agent(&ws, None, "claude").unwrap();
+        // The team has every character but the last.
+        let mut last = None;
+        let looks = hmux_core::look::LOOKS;
+        for look in &looks[..looks.len() - 1] {
+            let id = store.add_acp_subagent(&ws, &lead, "alpha").unwrap();
+            let info = store.agent_mut(&id).unwrap().acp.as_mut().unwrap();
+            info.teammate = true;
+            info.look = Some(look.to_string());
+            last = Some(id);
+        }
+        (lead.0, last.unwrap().0)
+    };
+    let new = |id: &str| dispatch(&h, "new_agent_look", json!({"agentId": id}));
+    let look = new(&mate).unwrap()["look"].clone();
+    assert_eq!(look, *hmux_core::look::LOOKS.last().unwrap());
+    assert_eq!(emitted(&h, "acp-subagents"), 1);
+    let saved = lock(&h.state.store)
+        .agent(&hmux_core::ids::AgentId(mate))
+        .and_then(|a| a.acp.as_ref())
+        .and_then(|i| i.look.clone());
+    assert_eq!(saved.as_deref(), look.as_str());
+    assert!(new(&lead).is_err(), "not a teammate");
+}

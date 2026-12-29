@@ -56,7 +56,7 @@ export function partyMost(members: readonly PartyMember[], bang: number, room: n
   imports: [MateIconComponent, NgTemplateOutlet],
   template: `
     <ng-template #who let-m>
-      <hmx-mate-icon [job]="m.job" [dot]="m.dot" />
+      <hmx-mate-icon [job]="m.job" [look]="m.look" [dot]="m.dot" />
       <span class="nm">{{ m.name }}</span>
       @if (m.dot === 'needs_you') { <span class="bang" aria-hidden="true">!</span> }
     </ng-template>

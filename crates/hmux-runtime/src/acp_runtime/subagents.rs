@@ -1619,11 +1619,15 @@ impl AcpRuntime {
                 .agent(&lead_id)
                 .and_then(|a| a.acp.as_ref())
                 .and_then(|i| i.run_on.clone());
+            let look = opts
+                .teammate
+                .then(|| hmux_core::look::pick(&store.team_looks(&lead_id.0)));
             if let Some(info) = store.agent_mut(&id).and_then(|a| a.acp.as_mut()) {
                 info.run_on = run_on;
                 info.worktree = wt.clone();
                 info.teammate = opts.teammate;
                 info.job = opts.job.filter(|_| opts.teammate);
+                info.look = look;
             }
             if let Err(e) = store.save() {
                 eventlog::log(format!("store save failed: {e:#}"));

@@ -1,4 +1,5 @@
 import { jobOf } from './mate/job';
+import { lookOf } from './mate/looks';
 import { MateIconComponent } from './mate/mate-icon.component';
 import { PartyComponent } from './mate/party.component';
 import { HARNESSES, harnessOf } from './harness';
@@ -183,7 +184,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
       <hmx-tasks-toggle [agentId]="agent().id" />
     }
     @if (agent().parentId) {
-      <div class="sub-head">@if (agent().teammate) { <hmx-mate-icon [job]="mateJob()" style="vertical-align: middle; margin-right: 6px" /> }From {{ leadName() ?? 'Claude' }} · {{ agent().name }}</div>
+      <div class="sub-head">@if (agent().teammate) { <hmx-mate-icon [job]="mateJob()" [look]="mateLook()" style="vertical-align: middle; margin-right: 6px" /> }From {{ leadName() ?? 'Claude' }} · {{ agent().name }}</div>
     }
     <!-- Styled inline: this component's CSS is at its size budget. -->
     <div class="view" style="position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column" [style.display]="chatShown() ? 'flex' : 'none'">
@@ -694,6 +695,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly party = computed(() => (this.agent().parentId ? [] : this.subs.party(this.agent().id)));
   protected readonly noHint = signal(false);
   protected readonly mateJob = computed(() => jobOf(this.agent()));
+  protected readonly mateLook = computed(() => lookOf(this.agent()));
   protected readonly permission = computed(() => {
     const s = this.state();
     return s.type === 'permission' ? s : null;

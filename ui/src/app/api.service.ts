@@ -97,6 +97,8 @@ export interface AgentDto {
   teammate?: boolean;
   /** The job the lead or the owner gave it; else its name tells. */
   job?: Job;
+  /** The teammate's character (`mate/looks.ts`); without one its name tells. */
+  look?: string;
 }
 /** A background subagent, shown as a quiet chip in its lead's tray. */
 export interface SubagentDto {
@@ -1390,6 +1392,10 @@ export class HmuxApi {
   /** The owner's choice of a teammate's job; `null` clears it. */
   setAgentJob(agentId: string, job: Job | null): Promise<AgentDto> {
     return this.t.call<AgentDto>('set_agent_job', { agentId, job });
+  }
+  /** Another random character for a teammate. */
+  newAgentLook(agentId: string): Promise<AgentDto> {
+    return this.t.call<AgentDto>('new_agent_look', { agentId });
   }
   renameAgent(agentId: string, name: string): Promise<AgentDto> {
     return this.t.call<AgentDto>('rename_agent', { agentId, name });

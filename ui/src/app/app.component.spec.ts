@@ -98,6 +98,7 @@ let menu: {
   pickSim?: (a: 'close' | 'shutdown') => void;
   pickModel?: (c: ModelChoice) => void;
   pickJob?: (j: Job) => void;
+  pickLook?: () => void;
 };
 
 let wsMenu: {
@@ -114,7 +115,8 @@ function setup(
 ) {
   const handlers: Record<string, (e: any) => void> = {};
   menu = {
-    show: vi.fn(async (_agent: unknown, onAction: (a: AgentMenuAction) => void, onModel?: (c: ModelChoice) => void, _close?: unknown, onJob?: (j: Job) => void) => {
+    show: vi.fn(async (_agent: unknown, onAction: (a: AgentMenuAction) => void, onModel?: (c: ModelChoice) => void, _close?: unknown, onJob?: (j: Job) => void, onLook?: () => void) => {
+      menu.pickLook = onLook;
       menu.pickJob = onJob;
       menu.pick = onAction;
       menu.pickModel = onModel;
@@ -153,6 +155,7 @@ function setup(
     restartAgent: vi.fn(async () => {}),
     listCommands: vi.fn(async () => ({ commands: [], errors: [] })),
     stopAgent: vi.fn(async () => {}),
+    newAgentLook: vi.fn(async (id: string) => ({ id, name: 'tests', status: 'running', kind: 'acp', parentId: 'c1', teammate: true, look: 'fox' })),
     setAgentJob: vi.fn(async (id: string, job: string | null) => ({ id, name: 'tests', status: 'running', kind: 'acp', parentId: 'c1', teammate: true, ...(job ? { job } : {}) })),
     closeTeammate: vi.fn(async () => {}),
     getState: async () => state,
@@ -6275,6 +6278,27 @@ describe('Claude tab subagents', () => {
       const chip = (f.nativeElement as HTMLElement).querySelector('.sub-chip')!;
       expect(chip.querySelector('hmx-mate-icon')!.getAttribute('data-job')).toBe('tests');
       expect(chip.querySelector('.dot, .chip-dot')).toBeNull();
+    });
+
+    it('New Character in its menu gives it another; a later listing may change it', async () => {
+      const over = { id: 's1', name: 'tests', status: 'running', kind: 'acp', parentId: 'c1', teammate: true, look: 'cat' };
+      const subs: unknown[] = [mate({ agent: over })];
+      const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+      stubChat();
+      const f = await render();
+      await settle(f);
+      const look = () => rows(f)[1].querySelector('hmx-mate-icon')!.getAttribute('data-look');
+      expect(look()).toBe('cat');
+      rows(f)[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      menu.pickLook!();
+      await settle(f);
+      expect(h.api.newAgentLook).toHaveBeenCalledWith('s1');
+      expect(look()).toBe('fox');
+      subs[0] = mate({ agent: { ...over, look: 'owl' } });
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(look()).toBe('owl');
     });
 
     it('a job picked from its menu is saved and shown; a later listing may change it', async () => {

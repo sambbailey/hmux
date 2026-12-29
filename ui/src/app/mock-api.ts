@@ -1,5 +1,6 @@
 export { MOCK_LINK_REMOTE, MOCK_LINK_SCENES } from './link/mock-link';
 import type { Job } from './mate/job';
+import { LOOKS } from './mate/looks';
 import { MOCK_LINK, MOCK_LINK_CHANGES, MOCK_LINK_TICKETS, MockLinkScene, mockLinkState } from './link/mock-link';
 import type { LinkState } from './link/link.service';
 /*
@@ -347,10 +348,10 @@ function teamState(): StateDto {
 }
 
 /** Name, job (none: a plain character), what it was asked and how it stands. */
-const MOCK_TEAM: [string, AgentDto['job'], string, 'running' | 'done' | 'needs_you'][] = [
-  ['ui', 'frontend', 'Build the settings and profile screens.', 'running'],
-  ['api', 'backend', 'Add the profile endpoints.', 'done'],
-  ['tester', 'tests', 'Cover sign-in and profile editing.', 'needs_you'],
+const MOCK_TEAM: [string, AgentDto['job'], string, 'running' | 'done' | 'needs_you', string?][] = [
+  ['ui', 'frontend', 'Build the settings and profile screens.', 'running', 'fox'],
+  ['api', 'backend', 'Add the profile endpoints.', 'done', 'unicorn'],
+  ['tester', 'tests', 'Cover sign-in and profile editing.', 'needs_you', 'onigiri'],
   ['helper', undefined, 'Keep the changelog up to date.', 'running'],
 ];
 
@@ -781,14 +782,14 @@ export class MockHmuxApi implements Api {
       blocks.push({ kind: 'tool_use', id, name: `mcp__hmux__${name}`, arg, ts_ms: now });
       blocks.push({ kind: 'tool_result', tool_use_id: id, is_error: false, summary: text, text, ts_ms: now });
     };
-    const subs = MOCK_TEAM.map(([name, job, prompt, status], i): AgentDto => {
+    const subs = MOCK_TEAM.map(([name, job, prompt, status, look], i): AgentDto => {
       const id = `${lead}-sub${i + 1}`;
       call(`spawn${i + 1}`, 'spawn_agent', `teammate\n${name}\n${job ?? ''}\n${prompt}`, `Started teammate "${name}" (id ${id})`);
       const state: AcpTabState = status === 'needs_you'
         ? { type: 'permission', request_id: 'team-ask', title: 'npm test -- account', options: [{ id: 'allow-once', label: 'Yes', kind: 'allow_once' }, { id: 'reject', label: 'No', kind: 'reject_once' }] }
         : { type: status === 'running' ? 'running' : 'ready' };
       this.acp.set(id, { blocks: [{ kind: 'prompt', text: prompt }], state });
-      return { id, name, job, teammate: true, status, kind: 'acp', parentId: lead, statusChangedMs: now };
+      return { id, name, job, look, teammate: true, status, kind: 'acp', parentId: lead, statusChangedMs: now };
     });
     call('tell1', 'message_agent', 'ui\nThe profile endpoint returns `avatarUrl`, not `avatar`.', 'Sent.');
     blocks.push({ kind: 'note', text: '[Teammate "api" says: The endpoints are in. `GET /profile` and `PATCH /profile` pass their tests.]' });
@@ -1252,6 +1253,14 @@ export class MockHmuxApi implements Api {
     const a = this.agent(agentId);
     if (!a?.teammate) throw new Error(`${agentId} is not a teammate`);
     a.job = job ?? undefined;
+    this.emit('acp-subagents', { agentId: a.parentId });
+    return { ...a };
+  }
+  async newAgentLook(agentId: string): Promise<AgentDto> {
+    const a = this.agent(agentId);
+    if (!a?.teammate) throw new Error(`${agentId} is not a teammate`);
+    const free = LOOKS.filter((l) => l !== a.look);
+    a.look = free[Math.floor(Math.random() * free.length)];
     this.emit('acp-subagents', { agentId: a.parentId });
     return { ...a };
   }

@@ -92,6 +92,9 @@ pub struct AgentDto {
     /// Its job, when the lead or the owner gave one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job: Option<hmux_core::job::Job>,
+    /// Its character's name; none for a teammate from before they were picked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -166,6 +169,7 @@ impl From<&Agent> for AgentDto {
             limited_until: None,
             teammate: a.acp.as_ref().is_some_and(|i| i.teammate),
             job: a.acp.as_ref().and_then(|i| i.shown_job()),
+            look: a.acp.as_ref().and_then(|i| i.look.clone()),
         }
     }
 }

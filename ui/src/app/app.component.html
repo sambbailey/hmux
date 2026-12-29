@@ -532,7 +532,7 @@
               }
               @for (c of subChips(a); track c.id) {
                 <button type="button" class="chip sub-chip" (click)="reopenSubTab(c.id)" (contextmenu)="openSubChipMenu($event, c.id)" [title]="c.name + (c.needsYou ? ' — needs you' : '')" [attr.aria-label]="'Open ' + c.name">
-                  <hmx-mate-icon [job]="c.job" />
+                  <hmx-mate-icon [job]="c.job" [look]="c.look" />
                   <span class="name">{{ c.name }}</span>
                   @if (c.needsYou) {
                     <span class="meta pill" aria-hidden="true">!</span>

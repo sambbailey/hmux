@@ -1138,6 +1138,12 @@ pub fn set_agent_job(app: AppHandle, agent_id: String, job: Option<Job>) -> CmdR
     api::set_agent_job(&TauriHost(app), api::AgentJobArgs { agent_id, job })
 }
 
+/// Another random character for a teammate.
+#[tauri::command(async)]
+pub fn new_agent_look(app: AppHandle, agent_id: String) -> CmdResult<AgentDto> {
+    api::new_agent_look(&TauriHost(app), api::AgentLookArgs { agent_id })
+}
+
 /// Record the user's model choice for the agent (the UI calls this as it
 /// types `/model <choice>`; `null` or `"default"` = Claude Code's default).
 /// Persists and emits `agent-model` with the new `modelChoice`.

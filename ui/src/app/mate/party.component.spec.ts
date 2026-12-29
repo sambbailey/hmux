@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import type { PartyMember } from '../subagent-names.service';
 import { PartyComponent, partyFit, partyMost, partyShown } from './party.component';
 
-const member = (i: number, dot: PartyMember['dot'] = 'idle'): PartyMember => ({ id: `${i}`, name: `m${i}`, job: 'plain', dot });
+const member = (i: number, dot: PartyMember['dot'] = 'idle'): PartyMember => ({ id: `${i}`, name: `m${i}`, job: 'plain', look: 'cat', dot });
 const team = (n: number, needs: number[] = []) => Array.from({ length: n }, (_, i) => member(i + 1, needs.includes(i + 1) ? 'needs_you' : 'idle'));
 const ids = (l: PartyMember[]) => l.map((m) => Number(m.id));
 
@@ -63,7 +63,7 @@ describe('hmx-party', () => {
   }
 
   it('has a button per member, saying its name and state; only one that needs you wears the !', () => {
-    const { el, opened } = render([{ id: 'a', name: 'Tests', job: 'tests', dot: 'needs_you' }, { id: 'b', name: 'ui', job: 'frontend', dot: 'running' }]);
+    const { el, opened } = render([{ id: 'a', name: 'Tests', job: 'tests', look: 'owl', dot: 'needs_you' }, { id: 'b', name: 'ui', job: 'frontend', look: 'fox', dot: 'running' }]);
     const buttons = [...el.querySelectorAll<HTMLButtonElement>('button')];
     expect(buttons.map((b) => [b.getAttribute('aria-label'), b.title])).toEqual([['Tests, needs you', 'Tests, needs you'], ['ui, working', 'ui, working']]);
     expect(buttons.map((b) => b.querySelector('.bang')?.textContent ?? null)).toEqual(['!', null]);

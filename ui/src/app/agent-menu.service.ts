@@ -101,7 +101,7 @@ export class AgentMenuService {
   /**
    * Pop up the native menu for `agent` at the cursor; `onAction` gets the
    * choice. With `onModel`, a Claude tab also gets a Model ▸ submenu; with
-   * `onJob`, a teammate gets Character ▸.
+   * `onJob`, a teammate gets Character ▸; with `onLook`, that also has New Character.
    */
   async show(
     agent: AgentDto,
@@ -109,6 +109,7 @@ export class AgentMenuService {
     onModel?: (c: ModelChoice) => void,
     close?: CloseAvail,
     onJob?: (j: Job) => void,
+    onLook?: () => void,
   ): Promise<void> {
     const items: AnyItem[] = await Promise.all(
       agentMenuEntries(agent, close).map((e) =>
@@ -154,6 +155,10 @@ export class AgentMenuService {
           jobs.map((j) => CheckMenuItem.new({ id: `job-${j.job}`, text: j.label, enabled: true, checked: j.checked, action: () => onJob(j.job) })),
         )),
       );
+      if (onLook) {
+        jobItems.push(await PredefinedMenuItem.new({ item: 'Separator' }));
+        jobItems.push(await MenuItem.new({ id: 'new-look', text: 'New Character', enabled: true, action: () => onLook() }));
+      }
       // Beside Model, after it.
       items.splice(models ? 3 : 2, 0, await Submenu.new({ id: 'character', text: 'Character', items: jobItems }));
     }

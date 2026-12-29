@@ -10,6 +10,7 @@ import type { Burner } from './burners';
 import { ClaudeMarkComponent } from './claude-mark.component';
 import { HeatService } from './heat.service';
 import { jobFromName, jobOf, mateDot } from './mate/job';
+import { lookOf } from './mate/looks';
 import { MateIconComponent } from './mate/mate-icon.component';
 import { PaneLoading } from './pane-loading.service';
 import { SimIconComponent } from './sim/sim-icon.component';
@@ -65,7 +66,7 @@ export function labelledTab(e: Event): HTMLElement | null {
   },
   template: `
     @if (character(); as c) {
-      <hmx-mate-icon [job]="c.job" [dot]="c.dot" />
+      <hmx-mate-icon [job]="c.job" [look]="c.look" [dot]="c.dot" />
     } @else if (under()) {
       <span class="mate-dot" [attr.data-status]="agent()?.status" aria-hidden="true"></span>
     } @else if (agent(); as a) {
@@ -234,8 +235,8 @@ export class SideTabComponent {
   /** A teammate's pixel character: a Claude tab's (under its lead, and no review) or a terminal team's. */
   protected readonly character = computed(() => {
     const [a, m] = [this.agent(), this.mate()];
-    if (m) return { job: jobFromName(m.name), dot: m.done ? ('idle' as const) : mateDot(m.status) };
-    return a && this.under() && !a.reviewOf ? { job: jobOf(a), dot: mateDot(a.status) } : null;
+    if (m) return { job: jobFromName(m.name), look: lookOf({ name: m.name }), dot: m.done ? ('idle' as const) : mateDot(m.status) };
+    return a && this.under() && !a.reviewOf ? { job: jobOf(a), look: lookOf(a), dot: mateDot(a.status) } : null;
   });
 
   protected readonly time = computed<{ kind: 'until' | 'quiet' | 'run' | 'off'; text: string } | null>(() => {

@@ -5,6 +5,7 @@ import { commandState, effectiveKind, limitWaitMs } from './status';
 import { BRAND_ICONS } from './brand-icons';
 import { harnessOf } from './harness';
 import { jobOf, mateDot } from './mate/job';
+import { lookOf } from './mate/looks';
 import { MateIconComponent } from './mate/mate-icon.component';
 import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
 
@@ -26,7 +27,7 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
   imports: [MateIconComponent],
   template: `
     @if (agent().teammate) {
-    <span class="kind mate"><hmx-mate-icon [job]="job()" [dot]="still() ? null : teamDot()" /></span>
+    <span class="kind mate"><hmx-mate-icon [job]="job()" [look]="look()" [dot]="still() ? null : teamDot()" /></span>
     } @else {
     <span class="kind" [class.shell]="kind() === 'shell'" [class.harness]="harness()">
       @if (kind() === 'shell') {
@@ -104,6 +105,7 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
 })
 export class AgentIconComponent {
   protected readonly job = computed(() => jobOf(this.agent()));
+  protected readonly look = computed(() => lookOf(this.agent()));
   protected readonly teamDot = computed(() => mateDot(this.agent().status));
   protected readonly claudePath = BRAND_ICONS.claude.path;
   protected readonly terminalPath = TERMINAL_ICON;

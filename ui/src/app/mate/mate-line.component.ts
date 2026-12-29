@@ -4,6 +4,7 @@ import { AgentDto } from '../api.service';
 import { MarkdownDirective } from '../markdown.directive';
 import { MateItem } from '../transcript-view';
 import { jobFromName, jobOf } from './job';
+import { lookOf } from './looks';
 import { MateIconComponent } from './mate-icon.component';
 
 /** Teammates in the lead's chat: "Messaged ⟨⟩ Frontend" in the middle; a click opens the text. */
@@ -18,7 +19,7 @@ import { MateIconComponent } from './mate-icon.component';
       <span class="all">
         @for (m of members(); track $index) {
           <!-- One box, so a long name is cut and the words around it are not. -->
-          <span class="who"><hmx-mate-icon [job]="m.job" /><span class="name">{{ m.name }}</span></span>&ngsp;
+          <span class="who"><hmx-mate-icon [job]="m.job" [look]="m.look" /><span class="name">{{ m.name }}</span></span>&ngsp;
         }
       </span>
       @if (item().how === 'failed') { <span>did not finish</span> }
@@ -67,11 +68,11 @@ export class MateLineComponent {
   readonly key = input('');
   readonly toggled = output<void>();
 
-  /** As they are now: a live agent's name and job over what the conversation said. */
+  /** As they are now: a live agent's name, job and character over what the conversation said. */
   protected readonly members = computed(() =>
     this.item().members.map((m) => {
       const live = this.agents().find((a) => a.id === m.id) ?? this.agents().find((a) => a.teammate && a.name === m.name);
-      return live ? { name: live.name, job: jobOf(live) } : { name: m.name, job: m.job ?? jobFromName(m.name) };
+      return live ? { name: live.name, job: jobOf(live), look: lookOf(live) } : { name: m.name, job: m.job ?? jobFromName(m.name), look: lookOf(m) };
     }),
   );
 }
