@@ -445,8 +445,9 @@ fn suggest_rule_tool() -> Value {
 fn sim_open_tool() -> Value {
     json!({
         "name": "sim_open",
-        "description": "Open an iOS simulator in a pane beside your tab, so the user can see it, and start it if it is off. One that is open beside another tab moves to yours, unless another agent is using it. Use it when the user asks to see an iPhone or iPad app or a simulator beside this chat, or after you change an iOS app and want them to see the result. It shows the device; it does not build, install or launch an app: do that in your shell with xcodebuild and simctl. It returns before the device has finished starting. Then use sim_look to see it, and sim_tap, sim_swipe, sim_type and sim_press to use it.",
+        "description": "Open an iOS simulator in a pane beside your tab, so the user can see it, and start it if it is off. One that is open beside another tab moves to yours, unless another agent is using it. Use it when the user asks to see an iPhone or iPad app or a simulator beside this chat, or after you change an iOS app and want them to see the result. It shows the device; it does not build, install or launch an app: do that in your shell with xcodebuild and simctl. It returns before the device has finished starting, unless you pass wait. Then use sim_look to see it, and sim_tap, sim_swipe, sim_type and sim_press to use it.",
         "inputSchema": {"type": "object", "properties": {
+            "wait": {"type": "boolean", "description": "Default false. true returns once the device has started, after 90 seconds at most. Use it when you are about to install an app or use the device."},
             "name": {"type": "string", "description": "The simulator's name, such as \"iPhone 17\" (optional; default is the one that opens first in this workspace)."}
         }}
     })
@@ -481,7 +482,7 @@ fn sim_tools() -> Vec<Value> {
         sim_close_tool(),
         tool(
             "sim_look",
-            "See the screen of the simulator open beside your tab, as a picture. Use it after you change an iOS app and have launched it, to check the result. It waits until the screen stands still, for at most 2 seconds; look again if something is still loading.",
+            "See the screen of the simulator open beside your tab, as a picture. Use it after you change an iOS app and have launched it, to check the result. It waits until the screen stands still, for at most 2 seconds, or 4 while it is blank; look again if something is still loading.",
             json!({}),
             &[],
         ),
@@ -902,8 +903,9 @@ mod tests {
         let tools = listed("tab", "board,rules,sims");
         let tool = tools.iter().find(|t| t["name"] == "sim_open").unwrap();
         let schema = &tool["inputSchema"];
-        assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 2);
         assert_eq!(schema["properties"]["name"]["type"], "string");
+        assert_eq!(schema["properties"]["wait"]["type"], "boolean");
         assert!(schema.get("required").is_none());
     }
 
