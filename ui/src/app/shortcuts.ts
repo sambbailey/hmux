@@ -14,6 +14,7 @@ export type Shortcut =
   | { kind: 'restart' }
   | { kind: 'close' }
   | { kind: 'jump' }
+  | { kind: 'openInWorkspace' }
   | { kind: 'teammate'; dir: 1 | -1 }
   | { kind: 'new'; agent: NewAgentKind };
 
@@ -21,7 +22,7 @@ type KeyLike = Pick<KeyboardEvent, 'code' | 'metaKey' | 'altKey' | 'ctrlKey' | '
 
 /**
  * ⌘1-9 -> tab N-1 as drawn (agent or ticket) in the current workspace; ⌥⌘1-9 -> workspace N-1; ⌥⌘0 -> Overview; ⌘, -> settings;
- * ⌘K -> command palette; ⌘J -> the agent or ticket of the newest alert; ⌘B -> ticket board; ⌘G -> Git view; ⌘E -> Files view; ⌘F -> find in the focused pane; ⌘\ -> collapse/expand the agent sidebar; ⇧⌘G -> Git side pane; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude (chat) tab; ⌥⌘C -> new Codex tab; ⌥⌘G -> new Grok Build tab; ⌘W -> close (remove) the selected agent; ⇧⌘T -> new Terminal; anything else null.
+ * ⌘K -> command palette; ⌘J -> the agent or ticket of the newest alert; ⌘B -> ticket board; ⌘G -> Git view; ⌘E -> Files view; ⌘F -> find in the focused pane; ⌘\ -> collapse/expand the agent sidebar; ⇧⌘G -> Git side pane; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude (chat) tab; ⌥⌘C -> new Codex tab; ⌥⌘G -> new Grok Build tab; ⌘W -> close (remove) the selected agent; ⌘O -> from Overview to the open agent's workspace; ⇧⌘T -> new Terminal; anything else null.
  */
 export function matchShortcut(e: KeyLike): Shortcut | null {
   if (!e.metaKey || e.ctrlKey) return null;
@@ -37,6 +38,7 @@ export function matchShortcut(e: KeyLike): Shortcut | null {
   if (e.code === 'KeyR') return e.altKey ? null : { kind: 'restart' };
   if (e.code === 'Comma') return e.altKey ? null : { kind: 'settings' };
   if (e.code === 'KeyK') return e.altKey ? null : { kind: 'palette' };
+  if (e.code === 'KeyO') return e.altKey ? null : { kind: 'openInWorkspace' };
   if (e.code === 'KeyJ') return e.altKey ? null : { kind: 'jump' };
   if (e.code === 'KeyB') return e.altKey ? null : { kind: 'board' };
   if (e.code === 'KeyG') return { kind: 'git' };

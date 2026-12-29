@@ -1,3 +1,4 @@
+import { By } from '@angular/platform-browser';
 import { Component, input, output, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
@@ -7,6 +8,7 @@ import { OpenQuestionsService } from './open-questions.service';
 import { OpenTicket, OpenTicketsService, TicketAt } from './open-tickets.service';
 import { OverviewPanelComponent } from './overview-panel.component';
 import { OverviewViewService } from './overview-view.service';
+import { tabHost } from '../side-tab.testing';
 import { OverviewComponent, OverviewHost } from './overview.component';
 import { Asked } from './questions';
 import { openTicket } from './testing';
@@ -26,7 +28,13 @@ const LIST = [
 class PanelStub {
   readonly agent = input.required<AgentDto>();
   readonly where = input('');
-  readonly machine = input<string | null>(null);
+  readonly path = input('');
+  readonly paneKey = input('');
+  readonly fontSize = input(13);
+  readonly theme = input('dark');
+  readonly elapsed = input<string | null>(null);
+  readonly waitingOnBg = input(false);
+  readonly runAgain = output<void>();
   readonly leadName = input<string | null>(null);
   readonly hasTeammates = input(false);
   readonly head = input(false);
@@ -34,6 +42,10 @@ class PanelStub {
   readonly jump = output<void>();
   readonly login = output<void>();
   readonly messageLead = output<unknown>();
+  focused = 0;
+  focus(): void {
+    this.focused++;
+  }
   back(): boolean {
     return false;
   }
@@ -80,8 +92,8 @@ describe('OverviewComponent', () => {
   function render(list = LIST, over: Partial<OverviewHost> = {}) {
     const f = TestBed.createComponent(OverviewComponent);
     const host: OverviewHost = {
-      elapsed: () => '3:05', reason: () => 'Needs permission: Bash', tabOpen: () => false, burners: () => [], finished: () => 0,
-      machine: (w) => (w.connectionId ? 'build-box' : null), sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null, leadName: () => null, hasTeammates: () => false, ...over,
+      ...tabHost, elapsed: () => '3:05', reason: () => 'Needs permission: Bash', tabOpen: () => false, machine: (w) => (w.connectionId ? 'build-box' : null),
+      sims: () => [], ticketTabs: () => [], paneKey: (a) => a.id, fontSize: () => 13, theme: () => 'dark', waitingOnBg: () => false, leadName: () => null, hasTeammates: () => false, ...over,
     };
     const set = (l: WorkspaceDto[]) => (f.componentRef.setInput('workspaces', l), f.detectChanges());
     f.componentRef.setInput('now', NOW);
@@ -95,7 +107,7 @@ describe('OverviewComponent', () => {
     const buttons = (e: HTMLElement) => [...e.querySelectorAll<HTMLButtonElement>('.btns button')];
     const press = (e: HTMLElement, label: string) => (buttons(e).find((b) => b.textContent!.trim() === label)!.click(), f.detectChanges());
     const settle = async (ms = 0) => (f.detectChanges(), await vi.advanceTimersByTimeAsync(ms), f.detectChanges());
-    const rows = (name: string) => [...el.querySelectorAll(`[data-ws="${name}"] .row .nm`)].map((x) => x.textContent!.trim());
+    const rows = (name: string) => [...el.querySelectorAll(`[data-ws="${name}"] .tab .name`)].map((x) => x.textContent!.trim());
     const pick = (id: string) => (el.querySelector<HTMLElement>(`[data-agent="${id}"]`)!.click(), f.detectChanges());
     const panel = () => el.querySelector('hmx-overview-panel')?.textContent ?? null;
     const dialog = () => el.querySelector<HTMLElement>('hmx-confirm-dialog');
@@ -317,6 +329,18 @@ describe('OverviewComponent', () => {
   });
 
   describe('the agent beside it', () => {
+    it('opens on the agent the workspace was on, unfolded, with the keyboard in it', async () => {
+      const view = TestBed.inject(OverviewViewService);
+      view.setFold('hmux', true);
+      view.visible.set(false);
+      view.open('Panes');
+      const { f, el, settle } = render();
+      await settle(1);
+      expect(view.panel()).toBe('Panes');
+      expect(el.querySelector('hmx-side-tab.selected .name')!.textContent).toBe('Panes');
+      expect((f.debugElement.query(By.directive(PanelStub)).componentInstance as PanelStub).focused).toBe(1);
+    });
+
     it('opens on whoever has waited longest', () => {
       open.set([inStore('k2', 'Cart')]);
       expect(render().panel()).toBe('Cart');
@@ -375,11 +399,11 @@ describe('OverviewComponent', () => {
       expect(rows('store')).toEqual(['Cart', 'Pay']);
     });
 
-    it('removed otherwise, the next one is picked', () => {
+    it('removed, the next one in its workspace is picked', () => {
       const { set, pick, panel } = render();
       pick('Panes');
       set(LIST.map((w) => ({ ...w, agents: w.agents.filter((a) => a.id !== 'Panes') })));
-      expect(panel()).toBe('Tickets');
+      expect(panel()).toBe('Old');
     });
 
     it('in a narrow window nothing opens by itself, and an opened one covers the list', () => {
@@ -413,6 +437,73 @@ describe('OverviewComponent', () => {
     });
   });
 
+  it('a click on an agent, open already or not, puts the keyboard in its chat', async () => {
+    const { f, pick, settle } = render();
+    await settle();
+    const stub = () => f.debugElement.query(By.directive(PanelStub)).componentInstance as PanelStub;
+    const before = stub().focused;
+    pick('Panes');
+    await settle();
+    expect(stub().focused).toBe(before + 1);
+    pick('Panes');
+    await settle();
+    expect(stub().focused).toBe(before + 2);
+  });
+
+  describe('closing and ⌘ numbers', () => {
+    const many = () => [ws('hmux', [agent('A'), agent('B'), agent('C'), agent('sh', { kind: 'shell' })]), ws('store', [agent('Cart'), agent('Pay')]), ws('empty', [])];
+
+    it('a closed one gives way to the next in its workspace, the last one to the one before', () => {
+      const { set, pick, panel } = render(many());
+      const without = (...ids: string[]) => many().map((w) => ({ ...w, agents: w.agents.filter((a) => !ids.includes(a.id)) }));
+      pick('Cart');
+      set(without('Cart'));
+      expect(panel()).toBe('Pay');
+      pick('B');
+      set(without('Cart', 'B'));
+      expect(panel()).toBe('C');
+      pick('sh');
+      set(without('Cart', 'B', 'sh'));
+      expect(panel()).toBe('C');
+    });
+
+    it('⌘W closes the open one', () => {
+      const { f, pick } = render(many());
+      const closed: string[] = [];
+      f.componentInstance.closeTab.subscribe((r) => closed.push(r.key));
+      pick('Cart');
+      f.componentInstance.closeOpen();
+      expect(closed).toEqual([expect.stringContaining('Cart')]);
+    });
+
+    it('⌘N counts the tabs of the open one’s workspace, and unfolds it', () => {
+      const { f, pick, panel, rows, view } = render(many());
+      pick('Cart');
+      view.setFold('store', true);
+      f.componentInstance.pickTab(1);
+      f.detectChanges();
+      expect(panel()).toBe('Pay');
+      expect(rows('store')).toEqual(['Cart', 'Pay']);
+      f.componentInstance.pickTab(7);
+      f.detectChanges();
+      expect(panel()).toBe('Pay');
+    });
+
+    it('⌥⌘N goes to that workspace’s last looked at, else its first; an empty one is opened', () => {
+      const { f, pick, panel } = render(many());
+      const opened: string[] = [];
+      f.componentInstance.openWorkspace.subscribe((id) => opened.push(id));
+      const go = (n: number) => (f.componentInstance.pickGroup(n), f.detectChanges());
+      pick('B');
+      go(1);
+      expect(panel()).toBe('Cart');
+      go(0);
+      expect(panel()).toBe('B');
+      go(2);
+      expect(opened).toEqual(['empty']);
+    });
+  });
+
   it('no agent anywhere: offers a new one', () => {
     expect(render([ws('hmux', [])]).el.querySelector('hmx-overview-empty h2')!.textContent).toBe('No agents yet');
   });
@@ -425,7 +516,7 @@ describe('OverviewComponent', () => {
     const { f, el } = render(LIST, { ticketTabs: (w) => (w.id === 'hmux' ? [{ id: 5, name: 'Mine' }] : []) });
     const out: unknown[] = [];
     f.componentInstance.openTab.subscribe((r) => out.push([r.ws.id, r.ticketTab]));
-    [...el.querySelectorAll<HTMLElement>('.row')].find((r) => r.textContent!.includes('T-5 Mine'))!.click();
+    [...el.querySelectorAll<HTMLElement>('.tab')].find((r) => r.textContent!.includes('T-5Mine'))!.click();
     expect(out).toEqual([['hmux', 5]]);
   });
 

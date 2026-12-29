@@ -46,7 +46,7 @@ import { DragTarget, TabDrag } from './tab-drag';
 import { claudeLike, commandState, limitWaitMs, statusLabel, tabStatusLabel } from './status';
 import { formatWhen } from './usage';
 import { FileDropEvent, shellPaths } from './drop';
-import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
+import { AgentMenuAction, AgentMenuService, CloseAvail } from './agent-menu.service';
 import { PaneAction, PaneActions } from './pane-actions.service';
 import { borrowPaneFocus, repeatPaneFocus } from './pane-focus';
 import { closeTargets, rangeIds, toggled } from './tab-select';
@@ -55,12 +55,12 @@ import { applyOrder, movable, movedBy } from './workspace-order';
 import { ProjectMenuComponent } from './project-menu.component';
 import { AgentKindListComponent } from './agent-kind-list.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
-import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
+import { isCollapsed, nextTarget, setCollapsed, trayState } from './team-tray';
 import { RailLabelComponent, type RailLabel } from './rail-label.component';
 import { ClaudeMarkComponent } from './claude-mark.component';
 import { BurnerListComponent } from './burner-list.component';
-import { BurnerAnchorDirective, BurnerPopup } from './burner-popup';
-import { BurnerRowComponent } from './burner-row.component';
+import { BurnerPopup } from './burner-popup';
+import { labelledTab, MAX_NAME, SideTabComponent, type TabHost } from './side-tab.component';
 import { Burner, burnersOf } from './burners';
 import { atWork } from './subagent-chips';
 import { chipsFor, isTeammateTab, landing, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
@@ -104,7 +104,6 @@ import { AddCommandComponent } from './add-command.component';
 import { dropRect, groupsAfterDrop, isTerminalItem, stripItems, type StripItem } from './strip';
 
 /** Match the backend limits (hmux-core `MAX_AGENT_NAME`, `MAX_WORKSPACE_NAME`). */
-const MAX_NAME = 80;
 const MAX_WS_NAME = 40;
 
 /** macOS gets an overlay title bar (see tauri.conf.json): the tabs clear its traffic lights. */
@@ -155,7 +154,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, BurnerRowComponent, BurnerListComponent, RailLabelComponent, BurnerAnchorDirective, AgentIconComponent, SimIconComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, AgentIconComponent, SimIconComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -194,16 +193,10 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly maxWsName = MAX_WS_NAME;
   /** Agent whose name is being edited inline. */
   readonly editingId = signal<string | null>(null);
-  /** Its name when editing began: a title arriving meanwhile must not replace what is typed. */
-  protected readonly editingName = computed(() => {
-    const id = this.editingId();
-    return untracked(() => this.store.agentById(id)?.name ?? '');
-  });
   /** Workspace whose name is being edited inline (pane header). */
   readonly editingWsId = signal<string | null>(null);
   /** Bumped per agent on restart so its pane remounts and re-attaches. */
   private readonly paneGen = signal<Record<string, number>>({});
-  private readonly renameRef = viewChild<ElementRef<HTMLInputElement>>('rename');
   private readonly wsRenameRef = viewChild<ElementRef<HTMLInputElement>>('wsRename');
   private readonly stripRef = viewChild<ElementRef<HTMLElement>>('strip');
   /** The mounted terminal pane: focus goes back to it when settings closes. */
@@ -708,7 +701,7 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     // Focus and select an inline rename field when it appears.
     effect(() => {
-      const el = this.renameRef()?.nativeElement ?? this.wsRenameRef()?.nativeElement;
+      const el = this.wsRenameRef()?.nativeElement;
       if (el) {
         el.focus();
         el.select();
@@ -976,11 +969,6 @@ export class AppComponent implements OnInit, OnDestroy {
     return tabStatusLabel(agent);
   }
 
-  /** A command tab whose command has ended: its ⟳ stays in view. */
-  protected commandEnded(a: AgentDto): boolean {
-    return !!a.runName && a.status === 'stopped';
-  }
-
   /** When the usage limit a waiting tab waits for lifts ("16:10"), or null. */
   protected limitResets(a: AgentDto): string | null {
     const at = limitWaitMs(a);
@@ -1128,15 +1116,9 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Tab under the pointer or keyboard focus: an agent's id, or a ticket's number. */
   protected readonly hovered = signal<{ tab: HTMLElement; id: string | number } | null>(null);
 
-  /** Not over its burners: those open their own list. */
   protected hoverTab(e: Event, id: string | number): void {
-    const burners = (e.target as Element).closest('hmx-burner-row');
-    this.hovered.set(burners ? null : { tab: e.currentTarget as HTMLElement, id });
-  }
-
-  /** Keyboard focus only: a click focuses the tab too. */
-  protected focusTab(e: Event, id: string | number): void {
-    if ((e.target as Element).matches(':focus-visible')) this.hoverTab(e, id);
+    const tab = labelledTab(e);
+    if (tab || e.type !== 'focusin') this.hovered.set(tab && { tab, id });
   }
 
   /** The label moves with its tab, until that is scrolled out of view. */
@@ -1160,8 +1142,7 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     const a = this.shownTabs(this.workspace()?.agents ?? []).find((t) => t.id === h.id);
     if (!a) return null;
-    if (isSim(a)) return { tab: h.tab, name: a.name, state: this.simUse(a) || this.simState(a), stopped: false, hint: this.tabHints(a).join(' · ') };
-    return { tab: h.tab, name: a.name, state: this.statusText(a), stopped: a.status === 'stopped' && commandState(a) !== 'done', hint: this.tabHints(a).join(' · ') };
+    return { tab: h.tab, name: a.name, ...this.tabHost.railState(a), hint: this.tabHints(a).join(' · ') };
   });
 
   /** How a simulator tab's device stands, in words; nothing while it runs. */
@@ -1220,7 +1201,6 @@ export class AppComponent implements OnInit, OnDestroy {
   protected tray(a: AgentDto) {
     return trayState(a, this.isCol(a.id));
   }
-  protected readonly mateColor = mateColor;
   protected isCol(leadId: string): boolean {
     return this.collapsedLeads()[leadId] ?? isCollapsed(leadId);
   }
@@ -1333,21 +1313,11 @@ export class AppComponent implements OnInit, OnDestroy {
     return [...this.matesOf(agents, lead).filter((s) => open.has(s.id)), ...reviewsOf(agents, lead.id)];
   }
 
-  /** This tab's dots in the sidebar: its working subagents. */
-  protected burners(a: AgentDto): Burner[] {
-    return this.workingSubs(a);
-  }
-
   protected workingSubs(a: AgentDto): Burner[] {
     return burnersOf(a, a.kind === 'acp' ? this.subNames.names(a.id) : [], (id, sub) => this.heats.heat(id, sub), (id) => {
       const s = this.store.agentById(id);
       return !!s && limitWaitMs(s) !== null;
     });
-  }
-
-  /** Finished subagents of a terminal tab that the sidebar still leads to (a Claude tab's chat lists its own). */
-  protected finishedSubs(a: AgentDto): number {
-    return this.finishedList(a).length;
   }
 
   protected finishedList(a: AgentDto): SubagentDto[] {
@@ -1432,7 +1402,12 @@ export class AppComponent implements OnInit, OnDestroy {
       return n;
     });
     void this.api.stopAgent(s.id).catch(() => {});
-    if (this.selectedId() === s.id && s.parentId) this.pickAgent(s.parentId);
+    if (!s.parentId) return;
+    if (this.overview.visible()) {
+      // Overview stays: `pickAgent` would leave it.
+      if (this.overview.panel() === s.id) this.overview.show(s.parentId);
+      if (this.selectedId() === s.id) this.select(s.parentId);
+    } else if (this.selectedId() === s.id) this.pickAgent(s.parentId);
   }
 
   protected reopenSubTab(id: string): void {
@@ -1535,6 +1510,19 @@ export class AppComponent implements OnInit, OnDestroy {
     else if (ticketTab !== null) this.showTicketTab(ticketTab);
   }
 
+  /** × and ⌘W in Overview, which stays: as in the tab's own workspace. */
+  protected closeOverviewTab({ ws, agent, sim, ticketTab }: WorkRow): void {
+    if (sim) void this.closeSim(sim);
+    else if (ticketTab !== null) this.closeTicketTab(ticketTab, ws.id);
+    else if (agent?.parentId) this.closeSubTab(agent);
+    else if (agent) void this.closeTab(agent);
+  }
+
+  protected openOverviewMenu(ev: MouseEvent, { agent, sim }: WorkRow): void {
+    if (sim) this.openSimMenu(ev, sim);
+    else if (agent) this.showAgentMenu(agent, ev);
+  }
+
   /** ⌘B: Tabs ⇄ Board (from Settings it goes to the Board). */
   toggleBoard(): void {
     this.setView(this.settingsOpen() || this.overview.visible() ? true : !this.boardOpen());
@@ -1593,7 +1581,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.paletteOpen.set(false);
     this.settingsOpen.set(false);
     this.usageHistoryOpen.set(false);
-    this.overview.open();
+    this.overview.open(this.selectedAgent()?.id);
   }
 
   toggleOverview(): void {
@@ -2050,8 +2038,9 @@ export class AppComponent implements OnInit, OnDestroy {
    * its own drops; an open subagent panel takes none.
    */
   private onFileDrop(e: FileDropEvent): void {
-    const a = this.selectedAgent();
-    if (this.paneCovered() || e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
+    const id = this.overviewInFront() ? this.panelAgent() : null;
+    const a = id ? this.store.agentById(id) : this.selectedAgent();
+    if ((id ? this.overview.sub() : this.paneCovered()) || e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || (!id && this.openSubFor(a))) return;
     // Dictation must not go on to erase what is about to be typed.
     if (this.voice.ownerId() === a.id) this.voice.detach();
     void this.api.writePane(a.id, shellPaths(e.paths)).catch((err: unknown) => this.error.set(`Could not drop files: ${errText(err)}`));
@@ -2079,21 +2068,37 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly paneKeyFn = (id: string) => this.paneKey(id);
   protected readonly leadNameFn = (a: AgentDto) => this.leadNameOf(a);
   protected readonly hasTeammatesFn = (a: AgentDto) => this.hasTeammates(a);
-  protected readonly overviewHost: OverviewHost = {
+  /** What a tab shows, wherever it is listed. */
+  protected readonly tabHost: TabHost = {
+    statusText: (a) => this.tabStatusText(a),
     elapsed: (a) => (this.isClaude(a) && (a.status === 'running' || this.waitingOnBg(a)) ? this.elapsed(a) : null),
-    reason: (a) => this.needsReason(a),
-    tabOpen: (a) => this.openSubTabIds().has(a.id),
+    quiet: (a) => this.heats.tabQuiet(a, this.now()),
+    limitResets: (a) => this.limitResets(a),
     burners: (a) => this.workingSubs(a),
     finished: (a) => this.finishedList(a).length,
-    leadName: (a) => this.leadNameOf(a),
-    hasTeammates: (a) => this.hasTeammates(a),
-    sims: (ws) => this.sims.tabs(ws),
-    simTablet: (s) => this.simTablet(s),
-    ticketTabs: (ws) => this.ticketTabs.tabs(ws.id).map((id) => ({ id, name: (ws.id === this.workspace()?.id && this.ticketTitle(id)) || null })),
     mateColor: (a) => {
       const lead = a.parentId ? this.store.agentById(a.parentId) : null;
       return lead ? this.subColor(lead, a) : null;
     },
+    renaming: (a) => this.editingId() === a.id,
+    rename: (a, name) => (name === null ? this.cancelRename() : void this.commitRename(a, name)),
+    simState: (s) => this.simState(s),
+    simTablet: (s) => this.simTablet(s),
+    railState: (t) => (isSim(t) ? { state: this.simUse(t) || this.simState(t), stopped: false } : { state: this.statusText(t), stopped: t.status === 'stopped' && commandState(t) !== 'done' }),
+  };
+
+  protected readonly overviewHost: OverviewHost = {
+    ...this.tabHost,
+    reason: (a) => this.needsReason(a),
+    tabOpen: (a) => this.openSubTabIds().has(a.id),
+    leadName: (a) => this.leadNameOf(a),
+    hasTeammates: (a) => this.hasTeammates(a),
+    sims: (ws) => this.sims.tabs(ws),
+    ticketTabs: (ws) => this.ticketTabs.tabs(ws.id).map((id) => ({ id, name: (ws.id === this.workspace()?.id && this.ticketTitle(id)) || null })),
+    paneKey: (a) => this.paneKey(a.id),
+    fontSize: () => this.settings().fontSize,
+    theme: () => this.resolvedTheme(),
+    waitingOnBg: (a) => this.waitingOnBg(a),
     machine: (ws) => (ws.connectionId ? (this.remotes.remotes().find((r) => r.id === ws.connectionId)?.name ?? null) : null),
   };
   protected readonly elapsedFn = (a: AgentDto) => this.elapsed(a);
@@ -2261,6 +2266,11 @@ export class AppComponent implements OnInit, OnDestroy {
           agents: this.agentTabIds().length > 0,
         }
       : undefined;
+    this.showAgentMenu(agent, ev, close);
+  }
+
+  private showAgentMenu(agent: AgentDto, ev: MouseEvent, close?: CloseAvail): void {
+    ev.preventDefault();
     this.menu
       .show(
         this.models.withChoice(agent),
@@ -2298,6 +2308,8 @@ export class AppComponent implements OnInit, OnDestroy {
   async onMenuAction(action: AgentMenuAction, agent: AgentDto): Promise<void> {
     switch (action) {
       case 'rename':
+        // Overview's collapsed list has no names to write in.
+        if (this.overview.visible() && this.overview.rail() && !this.overview.narrow()) this.overview.toggleRail();
         this.editingId.set(agent.id);
         return;
       case 'restart':
@@ -2351,9 +2363,8 @@ export class AppComponent implements OnInit, OnDestroy {
   async commitRename(agent: AgentDto, value: string): Promise<void> {
     // Enter then blur (or Esc then blur) must act only once.
     if (this.editingId() !== agent.id) return;
-    const before = this.editingName();
     this.editingId.set(null);
-    if (!value.trim() || value.trim() === before) return;
+    if (!value.trim()) return;
     await this.run('rename', async () => {
       const a = await this.api.renameAgent(agent.id, value);
       this.store.patchAgent(agent.id, { name: a.name });
@@ -2390,6 +2401,8 @@ export class AppComponent implements OnInit, OnDestroy {
     if (e.key === 'Escape' && this.overview.visible() && !this.paletteOpen() && !this.settingsOpen() && !this.usageHistoryOpen()) {
       // In the panel the chat has its own uses for it first; the panel goes back on what it leaves.
       if (active?.closest('hmx-overview-panel')) return;
+      // A name being edited takes the first Esc.
+      if (active?.matches('hmx-overview-sidebar .rename')) return;
       // The workspace menu and other fields of the title bar, and a typed filter, take the first Esc; so does the subagents' list.
       if (typingInField(active) && (!active?.closest('hmx-overview') || (active as HTMLInputElement).value)) return;
       if (this.burnerPopup.shown() || active?.closest('hmx-new-agent-menu, hmx-group-menu, hmx-confirm-dialog')) return;
@@ -2443,6 +2456,8 @@ export class AppComponent implements OnInit, OnDestroy {
       e.preventDefault();
       return;
     }
+    // What these open is about the agent on screen: Overview's, not the workspace underneath.
+    if (['git', 'files', 'gitPane', 'board', 'new'].includes(s.kind) && !(s.kind === 'new' && typingInField(active))) this.toShownWorkspace();
     if (s.kind === 'git') {
       e.preventDefault();
       this.toggleGit();
@@ -2458,7 +2473,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (s.kind === 'find') {
       if (this.overview.visible() && !this.paletteOpen() && !this.settingsOpen() && !this.usageHistoryOpen()) {
         e.preventDefault();
-        this.overviewRef()?.find();
+        this.overviewRef()?.find(active);
         return;
       }
       // Under another screen there is no pane to search; Files' editor has its own ⌘F.
@@ -2480,6 +2495,13 @@ export class AppComponent implements OnInit, OnDestroy {
     if (s.kind === 'jump') {
       e.preventDefault();
       if (!e.repeat) this.jumpToLatest();
+      return;
+    }
+    if (s.kind === 'openInWorkspace') {
+      const id = this.overviewInFront() ? this.panelAgent() : null;
+      if (!id) return;
+      e.preventDefault();
+      this.focusAgent(id);
       return;
     }
     if (s.kind === 'overview') {
@@ -2508,18 +2530,23 @@ export class AppComponent implements OnInit, OnDestroy {
       const agent = agentOfKind(s.agent);
       if (agent && !this.offered().includes(agent)) this.openSettingsAt('agents');
       else void this.newAgent(s.agent);
-    } else if (this.overview.visible() && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {
-      // They are about the tab underneath, which nobody sees.
-    } else if ((this.filesOpen() || this.ticketTabOpen() !== null) && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {
+    } else if (this.overview.visible() && !this.overviewInFront() && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {
+      // Something lies over Overview: not about an agent nobody sees.
+    } else if (s.kind === 'close' && this.overviewInFront()) {
+      if (!e.repeat) this.overviewRef()?.closeOpen();
+    } else if ((s.kind === 'agent' || s.kind === 'workspace') && this.overviewInFront()) {
+      if (s.kind === 'agent') this.overviewRef()?.pickTab(s.index);
+      else this.overviewRef()?.pickGroup(s.index);
+    } else if (!this.overview.visible() && (this.filesOpen() || this.ticketTabOpen() !== null) && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {
       // Files or a ticket tab is in front: ⌘W closes its file or the ticket tab; agent-only shortcuts do nothing.
       if (s.kind === 'close') this.filesOpen() ? this.filesView.closeActive?.() : this.closeTicketTab(this.ticketTabOpen()!);
     } else if (s.kind === 'teammate') {
-      const agent = this.selectedAgent();
+      const agent = this.shownAgentTab();
       if (agent?.teammates?.length) {
         this.showPane(agent.id, nextTarget(agent, this.focusedPane()[agent.id] ?? null, s.dir), true);
       }
     } else if (s.kind === 'restart') {
-      const agent = this.selectedAgent();
+      const agent = this.shownAgentTab();
       if (agent) void this.onMenuAction('restart', agent);
     } else if (s.kind === 'close') {
       const agent = this.selectedAgent();
@@ -2535,6 +2562,22 @@ export class AppComponent implements OnInit, OnDestroy {
       else if (tab) this.pickAgent(tab);
     }
   };
+
+  /** The agent on screen: Overview's, else the selected tab's. */
+  private shownAgentTab(): AgentDto | null {
+    const id = this.panelAgent();
+    return (this.overview.visible() ? id && this.store.agentById(id) : this.selectedAgent()) || null;
+  }
+
+  private toShownWorkspace(): void {
+    const ws = this.overviewInFront() ? this.store.workspaceOf(this.panelAgent() ?? '') : null;
+    if (ws) this.switchWorkspace(ws.id);
+  }
+
+  /** Overview is on screen with nothing over it. */
+  private overviewInFront(): boolean {
+    return this.overview.visible() && !this.settingsOpen() && !this.usageHistoryOpen() && !this.paletteOpen();
+  }
 
   /**
    * Ticket toast, banner or notification: switch to the ticket's project and
@@ -2597,12 +2640,13 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** Save what's typed, then close; a tab that can't be saved stays, and is shown. */
-  protected closeTicketTab(id: number): void {
-    const ws = this.workspace()?.id;
+  protected closeTicketTab(id: number, ws = this.workspace()?.id): void {
     if (!ws) return;
     const closing = id === NEW_TICKET ? this.ticketEditor.closeBlank(ws, ...this.takeMessage(ws)) : this.ticketEditor.close(ws, id);
     void closing.then((closed) => {
-      if (!closed && this.workspace()?.id === ws) this.showTicketTab(this.ticketEditor.session(ws, id).id() ?? NEW_TICKET);
+      if (closed) return;
+      if (this.overview.visible()) this.pickWorkspace(ws);
+      if (this.workspace()?.id === ws) this.showTicketTab(this.ticketEditor.session(ws, id).id() ?? NEW_TICKET);
     });
   }
 

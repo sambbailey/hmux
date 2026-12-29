@@ -30,7 +30,7 @@ export function segments(items: readonly Item[], src: SegmentSource): Segment[] 
   items.forEach((it, i) => {
     const at = { item: i };
     if (it.type === 'prompt') out.push({ key: `i${i}`, text: it.text, at });
-    else if (it.type === 'text' || it.type === 'thinking') out.push({ key: `i${i}`, text: src.plain(it.text), at });
+    else if (it.type === 'text' || it.type === 'thinking' || it.type === 'agent') out.push({ key: `i${i}`, text: src.plain(it.text), at });
     else if (it.type === 'orphan_result') out.push({ key: `i${i}`, text: it.summary, at });
     else if (it.type === 'group') {
       const group = it.calls[0].id;

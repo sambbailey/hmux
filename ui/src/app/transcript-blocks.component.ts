@@ -1,7 +1,8 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterRenderEffect, computed, inject, input, output, signal } from '@angular/core';
 import { CallView, GroupItem, Item, groupSummary } from './transcript-view';
 import { DiffRow, lineDiff } from './diff';
-import { BgTaskDto, HmuxApi } from './api.service';
+import { AgentLineComponent } from './agent-line.component';
+import { AgentDto, BgTaskDto, HmuxApi } from './api.service';
 import { BgTaskRowComponent } from './bg-task-row.component';
 import { clickedLink, renderMarkdown } from './markdown';
 import { MarkdownDirective } from './markdown.directive';
@@ -18,7 +19,7 @@ const PROMPT_LINES = 6;
 @Component({
   selector: 'hmx-transcript-blocks',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [BgTaskRowComponent, MarkdownDirective],
+  imports: [AgentLineComponent, BgTaskRowComponent, MarkdownDirective],
   host: { '(click)': 'onLinkClick($event)' },
   template: `
     @for (it of items(); track $index) {
@@ -39,6 +40,8 @@ const PROMPT_LINES = 6;
           <summary>Thinking</summary>
           <div class="thinking-text md" [attr.data-f]="'i' + $index" [hmxMarkdown]="md(it.text)"></div>
         </details>
+      } @else if (it.type === 'agent') {
+        <hmx-agent-line [item]="it" [agents]="agents()" [open]="isAgentOpen($index)" [html]="isAgentOpen($index) ? md(it.text) : ''" [key]="'i' + $index" (toggled)="toggle(agentOpen, $index)" />
       } @else if (it.type === 'bg_end') {
         @if (bgById().get(it.taskId); as t) {
           <hmx-bg-task-row [task]="t" mode="end" [now]="now()" (opened)="bgOpen.emit(t.id)" />
@@ -132,6 +135,8 @@ export class TranscriptBlocksComponent {
   readonly running = input(true);
   /** Background tasks of a Claude tab: start rows under their Bash call, end rows in place. */
   readonly bg = input<readonly BgTaskDto[]>([]);
+  /** The workspace's agents, for the icons of messages between them. */
+  readonly agents = input<readonly AgentDto[]>([]);
   /** Clock for the background tasks' elapsed times. */
   readonly now = input(0);
   readonly bgOpen = output<string>();
@@ -144,6 +149,7 @@ export class TranscriptBlocksComponent {
   /** Items (by index) the user, or a find that ended there, opened. */
   protected readonly promptOpen = signal<ReadonlySet<number>>(new Set());
   protected readonly thinkingOpen = signal<ReadonlySet<number>>(new Set());
+  protected readonly agentOpen = signal<ReadonlySet<number>>(new Set());
   protected readonly openGroups = signal<ReadonlySet<string>>(new Set());
   protected readonly callOpen = signal<ReadonlySet<string>>(new Set());
   protected readonly moreOpen = signal<ReadonlySet<string>>(new Set());
@@ -260,6 +266,7 @@ export class TranscriptBlocksComponent {
       this.callOpen();
       this.moreOpen();
       this.promptOpen();
+      this.agentOpen();
       this.running();
       const jump = this.jump();
       const range = this.painter.paint(this.el.nativeElement, matches, index);
@@ -289,6 +296,7 @@ export class TranscriptBlocksComponent {
       const add = <K>(s: { (): ReadonlySet<K>; set(v: ReadonlySet<K>): void }, key: K) => s.set(new Set(s()).add(key));
       if (it.type === 'prompt' && this.longPrompt(it.text)) add(this.promptOpen, item);
       if (it.type === 'thinking') add(this.thinkingOpen, item);
+      if (it.type === 'agent') add(this.agentOpen, item);
       if (it.type === 'group' && group && !this.openByUser(it)) this.toggle(this.openGroups, group);
       if (call) add(this.callOpen, call);
       if (call && m.end > PREVIEW) add(this.moreOpen, call);
@@ -307,6 +315,9 @@ export class TranscriptBlocksComponent {
   }
   protected isThinkingOpen(i: number): boolean {
     return this.thinkingOpen().has(i) || this.shownBy()?.at.item === i;
+  }
+  protected isAgentOpen(i: number): boolean {
+    return this.agentOpen().has(i) || this.shownBy()?.at.item === i;
   }
   protected isCallOpen(id: string): boolean {
     return this.callOpen().has(id) || this.shownBy()?.at.call === id;

@@ -12,6 +12,7 @@
 pub mod agent_auth;
 pub mod agent_models;
 pub mod app;
+mod asks;
 pub mod auth;
 pub mod bg_tasks;
 pub mod blocks;
@@ -271,6 +272,8 @@ struct Tab {
     heard: Option<std::time::Instant>,
     /// Where the current turn starts in `conv`.
     turn_from: usize,
+    /// When its adapter last went down with the tmux server.
+    server_lost: Option<std::time::Instant>,
 }
 
 impl Tab {
@@ -530,6 +533,14 @@ impl AcpRuntime {
                     rt.settle_after_bg(own_turn::WAKE_GRACE);
                     rt.restart_due();
                     rt.limit_poll(limit_wait::QUIET);
+                    if rt
+                        .0
+                        .subs
+                        .asks_swept
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        rt.sweep_asks(asks::ASK_GRACE_MS);
+                    }
                 }
                 None => break,
             }
@@ -810,7 +821,7 @@ impl AcpRuntime {
         }
     }
 
-    fn session_id(&self, agent_id: &str) -> Option<String> {
+    pub(crate) fn session_id(&self, agent_id: &str) -> Option<String> {
         lock(&self.0.core.store)
             .agent(&AgentId(agent_id.to_string()))
             .and_then(|a| a.acp.as_ref())

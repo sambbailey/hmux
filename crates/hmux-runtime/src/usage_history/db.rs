@@ -23,6 +23,7 @@ fn source_name(s: UsageSource) -> &'static str {
     match s {
         UsageSource::Statusline => "statusline",
         UsageSource::ClaudeCode => "claude_code",
+        UsageSource::ClaudeTab => "claude_tab",
         UsageSource::Desktop => "desktop",
     }
 }
@@ -30,6 +31,7 @@ fn source_name(s: UsageSource) -> &'static str {
 fn source_from(s: &str) -> UsageSource {
     match s {
         "claude_code" => UsageSource::ClaudeCode,
+        "claude_tab" => UsageSource::ClaudeTab,
         "desktop" => UsageSource::Desktop,
         _ => UsageSource::Statusline,
     }

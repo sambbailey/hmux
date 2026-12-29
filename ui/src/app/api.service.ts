@@ -618,7 +618,7 @@ export interface UsageWindowDto {
   resetsAt: number | null;
 }
 /** Where a usage observation came from. */
-export type UsageSource = 'statusline' | 'claude_code' | 'desktop';
+export type UsageSource = 'statusline' | 'claude_code' | 'claude_tab' | 'desktop';
 /** Usage poll state for the card (`get_usage_status`, `usage-status`). */
 export interface UsageStatusDto {
   /** Unix ms of the next check if nothing changes. */
@@ -1375,9 +1375,10 @@ export class HmuxApi {
   prefillLead(agentId: string, text: string): Promise<void> {
     return this.t.call('prefill_lead', { agentId, text });
   }
-  /** Send a prompt to a Claude (ACP) tab, starting its adapter if needed. */
-  acpPrompt(agentId: string, text: string, files: string[] = []): Promise<void> {
-    return this.t.call('acp_prompt', { agentId, text, files });
+  /** Send a prompt to a Claude (ACP) tab, starting its adapter if needed.
+      `mentions`: agents named with `@`, which a Claude tab may then message. */
+  acpPrompt(agentId: string, text: string, files: string[] = [], mentions: string[] = []): Promise<void> {
+    return this.t.call('acp_prompt', { agentId, text, files, ...(mentions.length ? { mentions } : {}) });
   }
   /** Cancel a Claude tab's running turn (answers an open permission card as cancelled). */
   /** Stops the turn; queued messages stay queued. */

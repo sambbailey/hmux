@@ -627,6 +627,14 @@ pub fn tools_for(role: &str, features: &str) -> Value {
                 "agent": {"type": "string", "description": "The subagent's name or id."}
             }, "required": ["agent"]}
         }),
+        json!({
+            "name": "ask_agent",
+            "description": "Message an agent the user mentioned with @ (by name or id). It works in its own tab and you are told when it replies, so don't wait or check. You get 3 messages per mention, and each costs that agent's usage: ask one complete question, point to files and branches instead of pasting them. If this is refused, tell the user why.",
+            "inputSchema": {"type": "object", "properties": {
+                "agent": {"type": "string", "description": "The mentioned agent's name or id."},
+                "text": {"type": "string", "description": "The question or task, complete on its own."}
+            }, "required": ["agent", "text"]}
+        }),
     ];
     if teams {
         tools.extend(team_tools());
@@ -1584,6 +1592,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_lead_may_ask_a_mentioned_agent() {
+        for (role, features, has) in [
+            ("lead", "", true),
+            ("lead", "tickets,board", true),
+            ("lead", "plan", false),
+            ("lead", "review", false),
+            ("teammate", "teams", false),
+            (TAB_ROLE, "board", false),
+        ] {
+            let got = names(&listed(role, features)).contains(&"ask_agent");
+            assert_eq!(got, has, "{role} {features}");
+        }
+    }
+
+    #[test]
     fn mcp_lists_the_subagent_tools() {
         let r = run_lines(
             &[json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})],
@@ -1603,7 +1626,8 @@ mod tests {
                 "wait_agent",
                 "list_agents",
                 "stop_agent",
-                "close_agent"
+                "close_agent",
+                "ask_agent"
             ]
         );
         for t in r[0]["result"]["tools"].as_array().unwrap() {

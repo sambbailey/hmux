@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { AgentDto, WorkspaceDto } from '../api.service';
+import { tabHost } from '../side-tab.testing';
 import type { OverviewHost } from './overview.component';
 import { OverviewSidebarComponent } from './overview-sidebar.component';
 import { OverviewViewService } from './overview-view.service';
@@ -16,9 +17,8 @@ const group = (w: WorkspaceDto, rows: WorkRow[] = []): Group => {
   return { ws: w, rows: rows.map((r) => ({ ...r, ws: w })), counts: { quiet: n('quiet'), working: n('working'), done: n('done') } };
 };
 const host: OverviewHost = {
-  elapsed: () => null, reason: () => null, tabOpen: () => false, burners: () => [], finished: () => 0,
-  machine: (w) => (w.connectionId ? 'studio' : null), leadName: () => null, hasTeammates: () => false,
-  sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null,
+  ...tabHost, reason: () => null, tabOpen: () => false, machine: (w) => (w.connectionId ? 'studio' : null), leadName: () => null, hasTeammates: () => false,
+  sims: () => [], ticketTabs: () => [], paneKey: (a) => a.id, fontSize: () => 13, theme: () => 'dark', waitingOnBg: () => false,
 };
 
 describe('OverviewSidebarComponent', () => {
@@ -33,7 +33,7 @@ describe('OverviewSidebarComponent', () => {
     document.body.appendChild(el);
     const section = (name: string) => el.querySelector<HTMLElement>(`[data-ws="${name}"]`)!;
     const fold = (name: string) => section(name).querySelector<HTMLButtonElement>('button.fold')!;
-    const titles = (name: string) => [...section(name).querySelectorAll('.row .nm')].map((x) => x.textContent!.trim());
+    const titles = (name: string) => [...section(name).querySelectorAll('.tab .name')].map((x) => x.textContent!.trim());
     const set = (m: SidebarModel) => (f.componentRef.setInput('model', m), f.detectChanges());
     const click = (e: HTMLElement) => (e.click(), f.detectChanges());
     const type = (t: string) => {
@@ -75,6 +75,36 @@ describe('OverviewSidebarComponent', () => {
     expect(TestBed.inject(OverviewViewService).folds()).toEqual({ hmux: true });
   });
 
+  it('× and right-click act on their row without opening it', () => {
+    const { f, section, click } = render(two());
+    const [opened, closed, menus] = [[], [], []] as string[][];
+    f.componentInstance.open.subscribe((r) => opened.push(r.key));
+    f.componentInstance.closeTab.subscribe((r) => closed.push(r.key));
+    f.componentInstance.tabMenu.subscribe((x) => menus.push(x.row.key));
+    click(section('hmux').querySelector<HTMLElement>('[aria-label="Remove Find"]')!);
+    section('hmux').querySelector('.tab')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    expect([opened, closed, menus]).toEqual([[], ['a:Find'], ['a:Panes']]);
+  });
+
+  it('a reviewer has no ×, as in its workspace', () => {
+    const { el } = render({ needs: [], groups: [group(HMUX, [row('R', { agent: agent('R', { reviewOf: 'x' }), under: 'x' })])] });
+    expect(el.querySelector('.tab .close')).toBeNull();
+  });
+
+  it('a row is renamed in place', () => {
+    const { f, el } = render(two());
+    const renamed: (string | null)[] = [];
+    f.componentRef.setInput('host', { ...host, renaming: (a: AgentDto) => a.id === 'Find', rename: (_: AgentDto, v: string | null) => renamed.push(v) });
+    f.detectChanges();
+    const box = el.querySelector<HTMLInputElement>('.tab input')!;
+    expect(box.value).toBe('Find');
+    expect(document.activeElement).toBe(box);
+    box.value = 'Look';
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(renamed).toEqual(['Look', null]);
+  });
+
   it('+ and “open” are beside the heading and do not fold it', () => {
     const { f, section, fold, click } = render(two());
     expect(fold('hmux').querySelector('button, hmx-new-agent-menu')).toBeNull();
@@ -105,11 +135,11 @@ describe('OverviewSidebarComponent', () => {
     const sim = { id: 's', udid: 'u', name: 'iPhone', kind: 'simulator' as const };
     const { f, el } = render({ needs: [], groups: [group(HMUX, [row('Lead'), row('Mate', { under: 'Lead' }), row('T-5', { agent: null, ticketTab: 5 }), row('iPhone', { agent: null, sim })])] });
     const icon = (r: Element) => r.firstElementChild!.tagName.toLowerCase();
-    expect([...el.querySelectorAll('.row')].map(icon)).toEqual(['hmx-agent-icon', 'span', 'hmx-ticket-tab-icon', 'hmx-sim-icon']);
+    expect([...el.querySelectorAll('.tab')].map(icon)).toEqual(['hmx-agent-icon', 'span', 'hmx-ticket-tab-icon', 'hmx-sim-icon']);
     const out: string[] = [];
     f.componentInstance.open.subscribe((r) => out.push(r.key));
     f.componentInstance.jump.subscribe((r) => out.push(`jump ${r}`));
-    const last = [...el.querySelectorAll<HTMLElement>('.row')].at(-1)!;
+    const last = [...el.querySelectorAll<HTMLElement>('.tab')].at(-1)!;
     last.click();
     last.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     expect(out).toEqual(['a:iPhone']);
@@ -117,8 +147,7 @@ describe('OverviewSidebarComponent', () => {
 
   it('who needs you wears the mark its tab wears', () => {
     const { el } = render({ needs: [], groups: [group(HMUX, [row('A', { agent: agent('A', { status: 'needs_you' }) })])] });
-    expect(el.querySelector('.row.asks .ask')!.textContent).toBe('!');
-    expect(el.querySelector('.row .time')).toBeNull();
+    expect(el.querySelector('.tab[data-status=needs_you] .pill')!.textContent).toBe('!');
   });
 
   it('search looks into folded workspaces and leaves the folds alone', () => {
@@ -165,10 +194,10 @@ describe('OverviewSidebarComponent', () => {
 
   it('a row’s subagents are dots before its time', () => {
     const { f, el } = render(two());
-    f.componentRef.setInput('host', { ...host, burners: (x: AgentDto) => (x.id === 'Panes' ? [{ id: 's', name: 's', state: 'active' }] : []) });
+    f.componentRef.setInput('host', { ...host, elapsed: () => '3:05', burners: (x: AgentDto) => (x.id === 'Panes' ? [{ id: 's', name: 's', state: 'active' }] : []) });
     f.detectChanges();
     expect(el.querySelectorAll('hmx-burner-row').length).toBe(1);
-    expect(el.querySelector('.row hmx-burner-row + .time')).toBeTruthy();
+    expect(el.querySelector('.tab hmx-burner-row + .elapsed')).toBeTruthy();
   });
 
   it('while the pointer or the keyboard is in it no card changes places', () => {
@@ -194,7 +223,7 @@ describe('OverviewSidebarComponent', () => {
 
   it('a long title is cut and does not widen it', () => {
     const { el } = render({ needs: [], groups: [group(HMUX, [row('x'.repeat(80))])] });
-    const css = getComputedStyle(el.querySelector('.row .nm')!);
+    const css = getComputedStyle(el.querySelector('.tab .name')!);
     expect([css.overflow, css.textOverflow, css.whiteSpace]).toEqual(['hidden', 'ellipsis', 'nowrap']);
     expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth);
   });

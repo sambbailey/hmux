@@ -1119,7 +1119,7 @@ body {
   flex: none; display: flex; align-items: center; gap: 0; min-height: 30px; padding: 0 2px 0 8px;
   border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border);
 }
-.agent-side .cluster .tab { min-height: 26px; border-radius: 7px; }
+.agent-side .cluster .tab { border-radius: 7px; }
 .agent-side .cluster .tab.selected { --icon-cut: var(--hover-strong); background: var(--hover-strong); }
 .agent-side .tab.dragging { opacity: 0.4; }
 .agent-side .tab.drop-over { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-halo); }
@@ -1137,11 +1137,6 @@ body {
   border-radius: 5px; background: transparent; color: var(--text-3); cursor: default;
 }
 .agent-side .tray-toggle:hover { background: var(--hover); color: var(--text); }
-.agent-side .tab.mate { padding: 0 12px 0 9px; max-width: 200px; }
-.agent-side .mate-dot {
-  flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--icon-dim)); opacity: 0.55;
-}
-.agent-side .mate-dot[data-status='running'] { opacity: 1; animation: mate-pulse 1.8s ease-in-out infinite; }
 /* A working agent's heat: active, slow, quiet (silent for minutes), or needs you. */
 .hmx-heat { box-sizing: border-box; flex: none; display: block; width: 6px; height: 6px; border-radius: 50%; }
 .hmx-heat[data-heat='active'] { background: var(--st-running); animation: mate-pulse 0.9s ease-in-out infinite; }
@@ -1151,7 +1146,12 @@ body {
 .hmx-heat[data-heat='needs_you'] { background: var(--st-needs-you); }
 @media (prefers-reduced-motion: reduce) { .hmx-heat[data-heat] { animation: none; } }
 @keyframes mate-pulse { 50% { opacity: 0.35; } }
-@media (prefers-reduced-motion: reduce) { .agent-side .mate-dot[data-status='running'] { animation: none; } }
+
+/* Needs you, on a tab and on a closed teammate's chip. The tabs themselves are hmx-side-tab. */
+:is(hmx-side-tab, .chip) .pill {
+  min-width: 16px; box-sizing: border-box; padding: 0 5px; border-radius: 999px; text-align: center;
+  background: var(--st-needs-you); color: var(--on-needs-you); font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; line-height: calc(16px * var(--text-scale, 1));
+}
 
 /* Closed teammates' chips: quiet, smaller than tabs, no colour. */
 .agent-side .chip {
@@ -1162,8 +1162,6 @@ body {
 .agent-side .chip-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; border: 1px solid currentColor; box-sizing: border-box; }
 .agent-side .chip:not(.done) .chip-dot { background: var(--st-running); border-color: var(--st-running); animation: mate-pulse 1.8s ease-in-out infinite; }
 .agent-side .chip.done { opacity: 0.7; }
-.agent-side .sub-badge { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
-.agent-side .bg-badge { display: inline-flex; align-items: center; gap: 3px; }
 .agent-side button.chip { border: 0; background: transparent; font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default; }
 .agent-side button.chip:hover { background: var(--hover); color: var(--text); }
 .sub-body { padding: 0; display: flex; }
@@ -1177,23 +1175,11 @@ nav.agent-side {
 }
 nav.agent-side .tabs-wrap { flex: 0 1 auto; min-height: 0; height: auto; flex-direction: column; }
 nav.agent-side .tabs { flex-direction: column; align-items: stretch; height: auto; gap: 2px; overflow: hidden auto; }
-nav.agent-side .tab { max-width: none; min-height: 32px; --icon-cut: var(--sidebar-bg); }
-nav.agent-side .tab .tab-btn { flex: 1 1 auto; }
-/* A lead's burners: before its timer; on the rail, centred under its icon. */
-nav.agent-side:not(.rail) .tab > :is(.meta, .restart, .close) { order: 1; }
-nav.agent-side.rail .tab.with-burners { flex-direction: column; row-gap: 7px; padding: 9px 0; box-sizing: border-box; }
-nav.agent-side .tab[data-status='needs_you']:not(.selected) { --icon-cut: var(--needs-you-bg); background: var(--needs-you-bg); }
-nav.agent-side .close, nav.agent-side .restart { top: 7px; }
-/* An agent is using that simulator: its mark at the row's right, or on the icon's corner on the rail. */
-nav.agent-side:not(.rail) .tab > .by { margin-left: auto; }
-nav.agent-side.rail .tab > .by { position: absolute; right: 4px; bottom: 3px; }
-.agent-side .tab > .by { display: inline-flex; }
 nav.agent-side .grp.tray, nav.agent-side .cluster { flex-direction: column; align-items: stretch; padding: 3px; }
 /* Rows as tall as the tabs outside the box, icons in line with theirs. */
-nav.agent-side:not(.rail) .cluster .tab:not(.mate) { min-height: 32px; padding-left: 9px; }
+nav.agent-side:not(.rail) .cluster .tab:not(.mate) { padding-left: 9px; }
 nav.agent-side .tray-toggle { position: absolute; right: 30px; margin-top: 5px; }
 nav.agent-side .grp.tray { position: relative; }
-nav.agent-side .tab.mate { max-width: none; padding-left: 26px; min-height: 28px; }
 nav.agent-side .chip { max-width: none; margin-left: 26px; }
 /* Agents first, then every terminal in its own group; the whole list scrolls as one. */
 nav.agent-side .side-head {
@@ -1226,34 +1212,11 @@ nav.agent-side .side-collapse:focus-visible { outline: 2px solid var(--accent); 
    unseen, so the keyboard still reaches it; the burners stay above it. */
 nav.agent-side.rail { width: 52px; padding: 8px 6px; align-items: center; }
 nav.agent-side.rail .tabs-wrap, nav.agent-side.rail .tabs { width: 40px; }
-nav.agent-side.rail .tab { justify-content: center; padding: 0; min-height: 36px; gap: 0; }
-nav.agent-side.rail .tab .tab-btn { position: absolute; inset: 0; height: auto; opacity: 0; }
-nav.agent-side.rail .tab hmx-burner-row { position: relative; }
-nav.agent-side.rail .elapsed, nav.agent-side.rail .sub-badge,
-nav.agent-side.rail .restart, nav.agent-side.rail .tab.mate, nav.agent-side.rail .chip,
-nav.agent-side.rail .tray-toggle { display: none; }
-nav.agent-side.rail .pill { position: absolute; top: 2px; right: 1px; min-width: 14px; padding: 0 3px; font-size: 9px; line-height: 14px; }
-nav.agent-side.rail .check { position: absolute; right: 3px; bottom: 3px; }
-/* Remove on the rail: a small round × in the icon's corner on hover (it stands in for the ! badge). */
-nav.agent-side.rail .close {
-  top: 1px; right: 1px; width: 15px; height: 15px; border-radius: 50%;
-  background: var(--surface); box-shadow: 0 0 0 1px var(--border);
-}
-nav.agent-side.rail .close svg { width: 7px; height: 7px; }
-/* A simulator that is shut down. */
-.agent-side .sim-tab.off .name { color: var(--text-3); }
-nav.agent-side.rail .sim-tab.off hmx-sim-icon { opacity: 0.55; }
-nav.agent-side.rail .tab:hover .pill { opacity: 0; }
+nav.agent-side.rail .chip, nav.agent-side.rail .tray-toggle { display: none; }
 nav.agent-side.rail .grp.tray, nav.agent-side.rail .cluster { padding: 2px; }
 /* Renaming on the rail: the field floats beside the icon, popover-styled, instead of squeezing into it. */
 nav.agent-side.rail { position: relative; z-index: 26; }
 nav.agent-side.rail .tabs:has(.editing) { overflow: visible; }
-nav.agent-side.rail .tab.editing { padding: 0; }
-nav.agent-side.rail .tab.editing .rename {
-  position: absolute; z-index: 1; left: calc(100% + 10px); top: 50%; transform: translateY(-50%);
-  width: 200px; margin: 0; padding: 6px 10px; border-radius: 8px;
-  background: var(--pop-bg); border: 1px solid var(--focus-border); box-shadow: var(--shadow-pop);
-}
 nav.agent-side.rail hmx-new-agent-menu, nav.agent-side.rail .side-collapse { align-self: center; }
 nav.agent-side.rail .side-collapse { margin-left: 0; }
 .side-title { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); }

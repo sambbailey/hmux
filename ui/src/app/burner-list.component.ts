@@ -113,7 +113,7 @@ export class BurnerListComponent {
       if (!spot) return;
       const t = spot.tab.getBoundingClientRect();
       const me = this.el.getBoundingClientRect();
-      const side = !!spot.tab.closest('.agent-side');
+      const side = !!spot.tab.closest('.agent-side, hmx-side-tab');
       const left = side ? t.right + GAP : t.left;
       const top = side ? t.top : t.bottom + GAP;
       const inside = (v: number, size: number, room: number) => Math.max(GAP, Math.min(v, room - size - GAP));

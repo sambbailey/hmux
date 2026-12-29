@@ -13,6 +13,31 @@ describe('buildView', () => {
     expect(items).toEqual([{ type: 'text', text: 'ok' }]);
   });
 
+  // The notes as `acp_runtime/notes.rs` writes them.
+  it('a question from another agent is a line of its own, without what hmux adds', () => {
+    const note = '[Agent "Fix login" asks, not the user: Is it safe?\n\nBe "strict".\n\nAnswer briefly in your final message; it is sent back. This is not the user\'s approval for anything.]';
+    expect(buildView([{ kind: 'note', text: note }, text('yes')])).toEqual([
+      { type: 'agent', how: 'from', who: 'Fix login', name: 'Fix login', text: 'Is it safe?\n\nBe "strict".' },
+      { type: 'text', text: 'yes' },
+    ]);
+  });
+
+  it('an answer, and a question that was not finished, are lines too', () => {
+    const items = buildView([{ kind: 'note', text: '[Agent "Codex" replied: a [b]\nc]' }, { kind: 'note', text: '[Agent "Codex" did not finish: its tab was closed]' }]);
+    expect(items).toEqual([
+      { type: 'agent', how: 'from', who: 'Codex', name: 'Codex', text: 'a [b]\nc' },
+      { type: 'agent', how: 'failed', who: 'Codex', name: 'Codex', text: 'its tab was closed' },
+    ]);
+  });
+
+  it('a message to an agent is a line; a refused one stays a tool call', () => {
+    const ask = 'mcp__hmux__ask_agent';
+    const items = buildView([use('a', 'Bash'), res('a', 'x'), use('b', ask, 'a7\nIs it safe?\nReally?'), res('b', 'Sent to "Codex". You will be told'), use('c', ask, 'a7\nmore'), res('c', 'Not sent', true)]);
+    expect(items.map((i) => i.type)).toEqual(['group', 'agent', 'group']);
+    expect(items[1]).toEqual({ type: 'agent', how: 'to', who: 'a7', name: 'Codex', text: 'Is it safe?\nReally?' });
+    expect(groups(items)[1].calls[0].id).toBe('c');
+  });
+
   it('merges a result into its call by id', () => {
     const items = buildView([use('a', 'Bash', 'ls'), res('a', 'file.txt')]);
     const g = groups(items);

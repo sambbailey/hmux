@@ -1,17 +1,19 @@
 import { ChangeDetectionStrategy, Component, computed, ElementRef, inject, input, output, viewChild } from '@angular/core';
+import { AgentCellComponent } from '../agent-cell.component';
 import { AgentIconComponent } from '../agent-icon.component';
 import { AgentDto, SubagentDto } from '../api.service';
 import { ChatPaneComponent } from '../chat-pane.component';
 import { HeatService } from '../heat.service';
+import { tildePath } from '../paths';
 import { SubagentPanelComponent } from '../subagent-panel.component';
+import type { ResolvedTheme } from '../theme';
 import { OverviewViewService } from './overview-view.service';
-import { TerminalTextComponent } from './terminal-text.component';
 
-/** One agent beside the sidebar: its chat, or its terminal's output, or a subagent's work. */
+/** One agent beside the sidebar: its chat, or its terminal, or a subagent's work. */
 @Component({
   selector: 'hmx-overview-panel',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentIconComponent, ChatPaneComponent, SubagentPanelComponent, TerminalTextComponent],
+  imports: [AgentCellComponent, AgentIconComponent, ChatPaneComponent, SubagentPanelComponent],
   host: { role: 'complementary', '[attr.aria-label]': 'agent().name', '(keydown.escape)': 'onEscape($event)' },
   template: `
     @if (head() || sub()) {
@@ -43,8 +45,9 @@ import { TerminalTextComponent } from './terminal-text.component';
         <hmx-chat-pane #chat [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="false" [peek]="true" (login)="login.emit()" />
       }
     } @else {
-      <hmx-terminal-text [agentId]="agent().id" [machine]="machine()" />
-      <p class="note">Read-only here. Open the workspace to type in it.</p>
+      <hmx-agent-cell #cell [agent]="agent()" [peek]="true" [active]="false" [paneKey]="paneKey()" [fontSize]="fontSize()" [theme]="theme()" [elapsed]="elapsed()" [waitingOnBg]="waitingOnBg()" (login)="login.emit()" (runAgain)="runAgain.emit()">
+        <span class="path mono" [title]="path()">{{ tilde(path()) }}</span>
+      </hmx-agent-cell>
     }
   `,
   styles: `
@@ -59,14 +62,21 @@ import { TerminalTextComponent } from './terminal-text.component';
     .ib:hover { background: var(--button-hover); color: var(--text); }
     :is(.ib, .jump):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     hmx-chat-pane { flex: 1 1 0; min-height: 0; padding: 2px 16px 12px; }
-    .note { margin: 0; padding: 10px 16px 14px; border-top: 1px solid var(--hairline); font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    hmx-agent-cell { flex: 1 1 0; min-height: 0; }
+    .path { overflow: hidden; text-overflow: ellipsis; font-size: calc(11px * var(--text-scale, 1)); }
   `,
 })
 export class OverviewPanelComponent {
   readonly agent = input.required<AgentDto>();
   /** Its workspace, and the machine when that is not this Mac. */
   readonly where = input.required<string>();
-  readonly machine = input<string | null>(null);
+  /** For a terminal: what its pane needs in its workspace too. */
+  readonly path = input('');
+  readonly paneKey = input('');
+  readonly fontSize = input(13);
+  readonly theme = input<ResolvedTheme>('dark');
+  readonly elapsed = input<string | null>(null);
+  readonly waitingOnBg = input(false);
   readonly leadName = input<string | null>(null);
   readonly hasTeammates = input(false);
   /** Say whose it is up here: there is no title bar for it, and a way back to the list. */
@@ -76,14 +86,30 @@ export class OverviewPanelComponent {
   /** Open it in its workspace. */
   readonly jump = output<void>();
   readonly login = output<void>();
+  /** Run again on a finished command. */
+  readonly runAgain = output<void>();
+  protected readonly tilde = tildePath;
   readonly messageLead = output<SubagentDto>();
 
   protected readonly view = inject(OverviewViewService);
   protected readonly heats = inject(HeatService);
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly chat = viewChild<ChatPaneComponent>('chat');
+  private readonly cell = viewChild<AgentCellComponent>('cell');
   /** A terminal tab's subagent; a chat shows its own. */
   protected readonly sub = computed(() => this.agent().subagents?.find((s) => s.id === this.view.sub()) ?? null);
+
+  /** The keyboard to its chat or terminal, as a click on its tab in the workspace does. */
+  focus(): void {
+    (this.chat() ?? this.cell())?.focus();
+  }
+
+  /** ⌘F with the keyboard in its terminal. False when it is elsewhere. */
+  find(from: Element | null): boolean {
+    const cell = from?.closest('hmx-agent-cell') ? this.cell() : undefined;
+    cell?.openFind();
+    return !!cell;
+  }
 
   /** One step back, from a subagent to its lead. False when it shows the agent itself. */
   back(): boolean {
@@ -95,6 +121,8 @@ export class OverviewPanelComponent {
 
   /** Whatever has the keyboard in here comes first: a menu, the message box's own uses of Esc. */
   protected onEscape(e: Event): void {
+    // In a terminal it is the program's.
+    if ((e.target as Element).closest('hmx-terminal-pane')) return;
     if (e.defaultPrevented || (e as KeyboardEvent).isComposing || this.el.querySelector('[aria-haspopup][aria-expanded="true"]')) return;
     e.preventDefault();
     if (!this.back()) this.leave.emit();

@@ -1,0 +1,87 @@
+import { TestBed } from '@angular/core/testing';
+import type { AgentDto } from './api.service';
+import { SideTabComponent, type TabHost } from './side-tab.component';
+import { tabHost } from './side-tab.testing';
+
+const agent = (over: Partial<AgentDto> = {}): AgentDto => ({ id: 'a', name: 'Fix login', status: 'running', kind: 'acp', ...over });
+
+describe('SideTabComponent', () => {
+  function render(inputs: Record<string, unknown>, over: Partial<TabHost> = {}) {
+    const f = TestBed.createComponent(SideTabComponent);
+    document.body.appendChild(f.nativeElement);
+    for (const [k, v] of Object.entries({ name: 'Fix login', host: { ...tabHost, ...over }, ...inputs })) f.componentRef.setInput(k, v);
+    f.detectChanges();
+    const el = f.nativeElement as HTMLElement;
+    return { f, el, time: () => el.querySelector('.elapsed')?.textContent!.trim() ?? null };
+  }
+  afterEach(() => document.body.querySelectorAll('[ng-version]').forEach((e) => e.remove()));
+  const burners: TabHost['burners'] = () => [{ id: 's', name: 's', state: 'active' }];
+
+  it('shows a lead’s working subagents open and collapsed', () => {
+    for (const rail of [false, true]) {
+      const { el } = render({ agent: agent(), rail }, { burners });
+      expect(el.querySelectorAll('hmx-burner-row .hmx-heat').length).toBe(1);
+      expect(el.classList).toContain('with-burners');
+    }
+  });
+
+  it('one under another has a dot, and no subagents of its own', () => {
+    const { el } = render({ agent: agent(), under: true }, { burners });
+    expect(el.querySelector('.mate-dot')).toBeTruthy();
+    expect(el.querySelector('hmx-agent-icon, hmx-burner-row')).toBeNull();
+  });
+
+  it('its time: until a limit lifts, else how long it is quiet, else how long it works', () => {
+    const all = { limitResets: () => '16:10', quiet: () => '9m', elapsed: () => '3:05' };
+    expect(render({ agent: agent() }, all).time()).toBe('16:10');
+    expect(render({ agent: agent() }, { ...all, limitResets: () => null }).time()).toBe('quiet 9m');
+    expect(render({ agent: agent() }, { elapsed: () => '3:05' }).time()).toBe('3:05');
+    expect(render({ agent: agent(), under: true }, all).time()).toBeNull();
+    expect(render({ agent: agent({ reviewOf: 'x' }), under: true }, all).time()).toBe('3:05');
+    expect(render({ agent: agent({ kind: 'shell' }) }, all).time()).toBeNull();
+  });
+
+  it('who needs you wears the !, not a time', () => {
+    const { el, time } = render({ agent: agent({ status: 'needs_you' }) }, { elapsed: () => '3:05' });
+    expect(el.querySelector('.pill')!.textContent).toBe('!');
+    expect(time()).toBeNull();
+  });
+
+  it('× and ⟳ do not open it', () => {
+    const { f, el } = render({ agent: agent({ kind: 'shell', runName: 'dev', status: 'stopped' }) });
+    const did: string[] = [];
+    f.componentInstance.remove.subscribe(() => did.push('remove'));
+    f.componentInstance.restart.subscribe(() => did.push('restart'));
+    el.addEventListener('click', () => did.push('open'));
+    el.querySelector<HTMLElement>('[aria-label="Run again: Fix login"]')!.click();
+    el.querySelector<HTMLElement>('[aria-label="Remove Fix login"]')!.click();
+    expect(did).toEqual(['restart', 'remove']);
+  });
+
+  it('a reviewer has no ×', () => {
+    expect(render({ agent: agent({ reviewOf: 'x' }), under: true }).el.querySelector('.close')).toBeNull();
+  });
+
+  it('is renamed in place', () => {
+    const renamed: (string | null)[] = [];
+    const { el } = render({ agent: agent() }, { renaming: () => true, rename: (_, v) => renamed.push(v) });
+    const box = el.querySelector('input')!;
+    expect([box.value, document.activeElement]).toEqual(['Fix login', box]);
+    box.value = 'Look';
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(renamed).toEqual(['Look', null]);
+  });
+
+  it('a ticket shows its number apart from its title', () => {
+    const { el } = render({ ticket: 5, name: 'T-5 Mine' });
+    expect([el.querySelector('.tid')!.textContent, el.querySelector('.name')!.textContent]).toEqual(['T-5', 'Mine']);
+    expect(el.querySelector('[aria-label="Close T-5"]')).toBeTruthy();
+  });
+
+  it('a simulator that is shut down says so', () => {
+    const { el, time } = render({ sim: { id: 's', udid: 'u', name: 'iPhone', kind: 'simulator' }, name: 'iPhone' }, { simState: () => 'off' });
+    expect(time()).toBe('off');
+    expect(el.classList).toContain('off');
+  });
+});

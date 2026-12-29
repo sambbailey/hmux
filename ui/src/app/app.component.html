@@ -71,7 +71,7 @@
       @if (overview.visible()) {
         @if (overviewTitle(); as t) {
           @if (t.ticket; as x) { <button type="button" class="hmx-gbtn ov-go" (click)="openTicket(t.ws.id, x.t.id)">Open ticket</button> }
-          @if (t.agent; as a) { <button type="button" class="hmx-gbtn ov-go ov-jump" (click)="focusAgent(a.id)" aria-label="Open in workspace" title="Open in workspace"><span>Open in workspace</span><svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11 11.5 4.5M6 4.5h5.5V10"/></svg></button> }
+          @if (t.agent; as a) { <button type="button" class="hmx-gbtn ov-go ov-jump" (click)="focusAgent(a.id)" aria-label="Open in workspace" title="Open in workspace (⌘O)"><span>Open in workspace</span><svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11 11.5 4.5M6 4.5h5.5V10"/></svg></button> }
         }
       }
       @if (!overview.visible() && workspace(); as gw) {
@@ -350,6 +350,9 @@
           [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null"
           (openWorkspace)="pickWorkspace($event)"
           (openTab)="openOverviewTab($event)"
+          (closeTab)="closeOverviewTab($event)"
+          (runAgain)="onMenuAction('restart', $event)"
+          (tabMenu)="openOverviewMenu($event.ev, $event.row)"
           (openAgent)="focusAgent($event)"
           (openTicket)="openTicket($event.workspaceId, $event.ticketId)"
           (login)="focusAgent($event.id); agentLogin($event)"
@@ -464,95 +467,19 @@
         >
           <ng-template #tabTpl let-a let-i="i">
             <div class="grp" [class.tray]="a.teammates?.length || hasSubTabs(w.agents, a)">
-            @let bs = burners(a);
-            <div
-              class="tab"
-              role="presentation"
-              [class.with-burners]="bs.length"
+            <hmx-side-tab
+              [agent]="a" [name]="a.name" [host]="tabHost" [rail]="onRail()"
+              [selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && a.id === selectedId() && !focusedPane()[a.id]"
               [attr.data-tab]="a.id"
               [class.marked]="marks().has(a.id)"
               [class.dragging]="drag.state()?.agentId === a.id"
               [class.drop-over]="drag.state() && dropTabId() === a.id"
-              (pointerdown)="hovered.set(null); onTabDown($event, a)"
-              [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && a.id === selectedId() && !focusedPane()[a.id]"
-              [class.editing]="editingId() === a.id"
-              [attr.data-status]="a.status"
               [attr.title]="onRail() ? null : tabTitle(a, i)"
-              (pointerover)="hoverTab($event, a.id)"
-              (pointerleave)="hovered.set(null)"
-              (focusin)="focusTab($event, a.id)"
-              (focusout)="hovered.set(null)"
-              (click)="onTabClick($event, a)"
-              (dblclick)="editingId.set(a.id)"
-              (contextmenu)="openMenu($event, a)"
-            >
-              <hmx-agent-icon [agent]="a" [connecting]="paneLoading.ids().has(a.id)" [heat]="heats.tabHeat(a)" />
-              @if (editingId() === a.id) {
-                <input
-                  #rename
-                  class="rename"
-                  aria-label="Agent name"
-                  [value]="editingName()"
-                  [attr.maxlength]="maxName"
-                  (click)="$event.stopPropagation()"
-                  (dblclick)="$event.stopPropagation()"
-                  (keydown.enter)="commitRename(a, rename.value)"
-                  (keydown.escape)="cancelRename()"
-                  (blur)="commitRename(a, rename.value)"
-                />
-              } @else {
-                <button
-                  type="button"
-                  class="tab-btn"
-                  role="tab"
-                  [attr.aria-selected]="a.id === selectedId()"
-                >
-                  <span class="name">{{ a.name }}</span>
-                  <span class="sr">{{ tabStatusText(a) }}</span>
-                </button>
-                @if (isClaude(a)) {
-                  @if (bg.running(a.id); as n) {
-                    <span class="meta sub-badge bg-badge mono" [title]="n + ' background ' + (n === 1 ? 'task' : 'tasks') + ' running'" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 4.5l3.5 3.5L3 11.5M8.5 12H13"/></svg>{{ n }}</span>
-                  }
-                  @switch (a.status) {
-                    @case ('running') {
-                      @if (limitResets(a); as t) {
-                        <span class="meta elapsed until mono" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>{{ t }}</span>
-                      } @else if (heats.tabQuiet(a, now()); as t) {
-                        <span class="meta elapsed quiet mono" aria-hidden="true">quiet {{ t }}</span>
-                      } @else if (elapsed(a); as t) {
-                        <span class="meta elapsed mono" aria-hidden="true">{{ t }}</span>
-                      }
-                    }
-                    @case ('needs_you') {
-                      <span class="meta pill" aria-hidden="true">!</span>
-                    }
-                  }
-                  @if (a.status !== 'running' && waitingOnBg(a) && elapsed(a); as t) {
-                    <span class="meta elapsed mono" aria-hidden="true">{{ t }}</span>
-                  }
-                }
-                @if (a.runName) {
-                  <button type="button" class="restart" [class.ended]="commandEnded(a)" tabindex="-1" [attr.aria-label]="(commandEnded(a) ? 'Run again: ' : 'Restart ') + a.name" [title]="commandEnded(a) ? 'Run again' : 'Restart'" (click)="$event.stopPropagation(); onMenuAction('restart', a)" (dblclick)="$event.stopPropagation()">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"></path><path d="M20 4v5h-5"></path></svg>
-                  </button>
-                }
-                <button
-                  type="button"
-                  class="close"
-                  tabindex="-1"
-                  [attr.aria-label]="'Remove ' + a.name"
-                  title="Remove agent"
-                  (click)="$event.stopPropagation(); closeTab(a)"
-                  (dblclick)="$event.stopPropagation()"
-                >
-                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                </button>
-              }
-              @if (bs.length || finishedSubs(a)) {
-                <hmx-burner-row [burners]="bs" [rail]="sideRail()" [finished]="finishedSubs(a)" [hmxBurnerAnchor]="a.id" />
-              }
-            </div>
+              (pointerdown)="hovered.set(null); onTabDown($event, a)" (pointerover)="hoverTab($event, a.id)" (pointerleave)="hovered.set(null)"
+              (focusin)="hoverTab($event, a.id)" (focusout)="hovered.set(null)"
+              (click)="onTabClick($event, a)" (dblclick)="editingId.set(a.id)" (contextmenu)="openMenu($event, a)"
+              (restart)="onMenuAction('restart', a)" (remove)="closeTab(a)"
+            />
 
               @let ts = tray(a);
               @if (ts.team) {
@@ -566,51 +493,21 @@
                   <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path [attr.d]="isCol(a.id) ? 'M2.5 1.5L5.5 4l-3 2.5' : 'M1.5 2.5L4 5.5l2.5-3'" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
                 @for (t of ts.visible; track t.paneId) {
-                  <div
-                    class="tab mate"
-                    role="presentation"
-                    [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && a.id === selectedId() && focusedPane()[a.id] === t.paneId"
-                    [attr.data-status]="t.status"
+                  <hmx-side-tab
+                    [mate]="t" [name]="t.name" [host]="tabHost" [rail]="onRail()"
+                    [selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && a.id === selectedId() && focusedPane()[a.id] === t.paneId"
                     [title]="t.name + ' — ' + (t.done ? 'finished' : t.status)"
                     (click)="pickTeammate(a, t.paneId)"
-                  >
-                    <span class="mate-dot" [attr.data-status]="t.status" [style.--c]="mateColor(t.color)" aria-hidden="true"></span>
-                    <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="a.id === selectedId() && focusedPane()[a.id] === t.paneId">
-                      <span class="name">{{ t.name }}</span>
-                      <span class="sr">{{ t.done ? 'finished' : t.status }}</span>
-                    </button>
-                    @if (t.done) {
-                      <svg class="meta check" aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
-                    }
-                  </div>
+                  />
                 }
               }
               @for (s of openSubTabs(w.agents, a); track s.id) {
-                <div
-                  class="tab mate sub"
-                  role="presentation"
-                  [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && s.id === selectedId()"
-                  [attr.data-status]="s.status"
+                <hmx-side-tab
+                  [agent]="s" [under]="true" [name]="s.name" [host]="tabHost" [rail]="onRail()"
+                  [selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && s.id === selectedId()"
                   [title]="subTitle(a, s)"
-                  (click)="pickAgent(s.id)"
-                  (contextmenu)="openMenu($event, s)"
-                >
-                  <span class="mate-dot" [attr.data-status]="s.status" [style.--c]="subColor(a, s)" aria-hidden="true"></span>
-                  <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="s.id === selectedId()">
-                    <span class="name">{{ s.name }}</span>
-                    <span class="sr">{{ statusText(s) }}</span>
-                  </button>
-                  @if (s.status === 'needs_you') {
-                    <span class="meta pill" aria-hidden="true">!</span>
-                  } @else if (s.reviewOf && s.status === 'running' && elapsed(s); as t) {
-                    <span class="meta elapsed mono review-elapsed" aria-hidden="true">{{ t }}</span>
-                  }
-                  @if (!s.reviewOf) {
-                    <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close ' + s.name" title="Close tab (the teammate keeps its conversation)" (click)="$event.stopPropagation(); closeSubTab(s)">
-                      <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                    </button>
-                  }
-                </div>
+                  (click)="pickAgent(s.id)" (contextmenu)="openMenu($event, s)" (remove)="closeSubTab(s)"
+                />
               }
               @for (c of subChips(a); track c.id) {
                 <button type="button" class="chip sub-chip" [class.done]="!c.running" (click)="reopenSubTab(c.id)" (contextmenu)="openSubChipMenu($event, c.id)" [title]="c.name + (c.needsYou ? ' — needs you' : '')" [attr.aria-label]="'Open ' + c.name">
@@ -624,25 +521,18 @@
             </div>
           </ng-template>
           <ng-template #simTpl let-s>
-            @let state = simState(s);
             <div class="grp">
-              <div class="tab sim-tab" role="presentation" [attr.data-tab]="s.id" [class.off]="state === 'off'"
+              <hmx-side-tab
+                [sim]="s" [name]="s.name" [host]="tabHost" [rail]="onRail()"
+                [selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && s.id === selectedId()"
+                [attr.data-tab]="s.id"
                 [class.dragging]="drag.state()?.agentId === s.id"
                 [class.drop-over]="drag.state() && dropTabId() === s.id"
-                [class.selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && s.id === selectedId()"
                 [attr.title]="onRail() ? null : simTitle(s)"
                 (pointerdown)="hovered.set(null); onTabDown($event, s)" (pointerover)="hoverTab($event, s.id)" (pointerleave)="hovered.set(null)"
-                (focusin)="focusTab($event, s.id)" (focusout)="hovered.set(null)"
-                (click)="pickAgent(s.id)" (contextmenu)="openSimMenu($event, s)">
-                <hmx-sim-icon [tablet]="simTablet(s)" />
-                @let agent = sims.agentOn(s.udid);
-                <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="s.id === selectedId()"><span class="name">{{ s.name }}</span>@if (agent) { <span class="sr">{{ agent }} is using it</span> }</button>
-                @if (state === 'off') { <span class="meta elapsed mono">off</span> }
-                @if (agent) { <span class="meta by" aria-hidden="true"><hmx-claude-mark [size]="onRail() ? 9 : 12" /></span> }
-                <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close ' + s.name" title="Close tab (the simulator keeps running)" (click)="$event.stopPropagation(); closeSim(s)">
-                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                </button>
-              </div>
+                (focusin)="hoverTab($event, s.id)" (focusout)="hovered.set(null)"
+                (click)="pickAgent(s.id)" (contextmenu)="openSimMenu($event, s)" (remove)="closeSim(s)"
+              />
             </div>
           </ng-template>
           <ng-template #itemsTpl let-items>
@@ -661,15 +551,13 @@
           <ng-template #ticketTabsTpl>
             @for (row of ticketTabRows(); track row.key) {
               @let tid = row.id;
-              <div class="tab ticket-tab" role="presentation" [attr.data-ticket]="tid" [class.selected]="ticketTabOpen() === tid && !settingsOpen()" [attr.title]="onRail() ? null : ticketTabName(tid)" (pointerover)="hoverTab($event, tid)" (pointerleave)="hovered.set(null)" (pointerdown)="hovered.set(null)" (focusin)="focusTab($event, tid)" (focusout)="hovered.set(null)" (click)="showTicketTab(tid)" (auxclick)="$event.button === 1 && closeTicketTab(tid)">
-                <hmx-ticket-tab-icon [ticket]="ticketOf(tid)" [planner]="plannerFor(tid)" />
-                <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="ticketTabOpen() === tid">
-                  @if (tid === newTicketId) { <span class="name">New ticket</span> } @else { <span class="tid mono">T-{{ tid }}</span><span class="name">{{ ticketTitle(tid) }}</span> }
-                </button>
-                <button type="button" class="close" tabindex="-1" [attr.aria-label]="tid === newTicketId ? 'Close new ticket' : 'Close T-' + tid" title="Close tab" (click)="$event.stopPropagation(); closeTicketTab(tid)">
-                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                </button>
-              </div>
+              <hmx-side-tab
+                [ticket]="tid" [name]="ticketTabName(tid)" [ticketDto]="ticketOf(tid)" [planner]="plannerFor(tid)" [host]="tabHost" [rail]="onRail()"
+                [selected]="ticketTabOpen() === tid && !settingsOpen()"
+                [attr.data-ticket]="tid" [attr.title]="onRail() ? null : ticketTabName(tid)"
+                (pointerdown)="hovered.set(null)" (pointerover)="hoverTab($event, tid)" (pointerleave)="hovered.set(null)" (focusin)="hoverTab($event, tid)" (focusout)="hovered.set(null)"
+                (click)="showTicketTab(tid)" (auxclick)="$event.button === 1 && closeTicketTab(tid)" (remove)="closeTicketTab(tid)"
+              />
             }
           </ng-template>
           @let groups = sideGroups(w.agents);

@@ -84,6 +84,9 @@ pub struct AcpAgentInfo {
     /// its lead the way it would have without the restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<PersistedTurn>,
+    /// The agents this Claude tab may message (see `ask_agent`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<AskGrant>,
     /// The owner typed to this subagent: hmux never closes it on its own. Kept so
     /// that still holds after an hmux restart.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -132,11 +135,28 @@ impl AcpAgentInfo {
     }
 }
 
+/// The owner mentioned `agent` with @ in this Claude tab, which may now message it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskGrant {
+    pub agent: String,
+    /// Its name when it was mentioned, for when its tab is gone.
+    pub name: String,
+    /// Messages left until the owner mentions it again.
+    pub left: u8,
+    /// Claude has not been told of this mention yet. Not a pending note: an
+    /// older hmux can't read a store with a note kind it doesn't know.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untold: bool,
+    /// The number of the question it has not answered yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<u64>,
+}
+
 /// A subagent turn in progress, as saved: who started it and the JSON-RPC id
 /// of its `session/prompt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedTurn {
-    /// `"lead"`, `"owner"` or `"peer"`.
+    /// `"lead"`, `"owner"`, `"peer"` or `"agent:<question number>"`.
     pub origin: String,
     pub prompt_id: u64,
 }

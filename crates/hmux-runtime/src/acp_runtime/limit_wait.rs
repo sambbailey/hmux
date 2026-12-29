@@ -7,6 +7,8 @@
 
 use std::time::{Duration, Instant};
 
+use hmux_core::usage::{Usage, UsageSource, UsageWindow};
+
 use super::*;
 
 /// Silence before a turn counts as waiting.
@@ -23,19 +25,18 @@ pub(super) struct PlanLimit {
 
 impl AcpRuntime {
     /// Learn from session update `u` whether the plan's limit stops this tab.
-    pub(super) fn note_plan_limit(&self, tab: &mut Tab, u: &Value) {
+    /// Returns how much of the plan is used, if `u` says.
+    pub(super) fn note_plan_limit(&self, tab: &mut Tab, u: &Value) -> Option<Usage> {
         use std::sync::atomic::Ordering::Relaxed;
         // A replay tells of the past.
         if tab.quiet {
-            return;
+            return None;
         }
-        let Some(conn) = &mut tab.conn else { return };
+        let conn = tab.conn.as_mut()?;
         let (plan, core) = (&mut conn.plan, &self.0.core);
         match u["sessionUpdate"].as_str() {
             Some("usage_update") => {
-                let Some(info) = u.pointer("/_meta/_claude~1rateLimit") else {
-                    return;
-                };
+                let info = u.pointer("/_meta/_claude~1rateLimit")?;
                 plan.on_credits = info["isUsingOverage"] == true;
                 plan.refused = info["resetsAt"]
                     .as_u64()
@@ -52,6 +53,7 @@ impl AcpRuntime {
                     Some(_) => {}
                     None => core.refused_until.store(0, Relaxed),
                 }
+                return plan_usage(&info["unifiedWindows"]);
             }
             // Claude answered.
             Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call") => {
@@ -62,6 +64,7 @@ impl AcpRuntime {
             }
             _ => {}
         }
+        None
     }
 
     /// Note which tabs wait for the usage limit, and tell the UI on a change.
@@ -96,6 +99,31 @@ impl AcpRuntime {
             self.0.sink.limit_waits_changed();
         }
     }
+}
+
+/// The plan's windows as Claude's reply names them.
+fn plan_usage(windows: &Value) -> Option<Usage> {
+    let window = |name: &str| {
+        let w = &windows[name];
+        // Shares come rounded: only a refusal means the window is full.
+        let pct = match w["status"].as_str() {
+            Some("rejected") => 100.0,
+            _ => (w["utilization"].as_f64()? * 100.0)
+                .round()
+                .clamp(0.0, 99.0),
+        };
+        Some(UsageWindow {
+            pct,
+            resets_at: w["resetsAt"].as_u64(),
+        })
+    };
+    let (five_hour, seven_day) = (window("five_hour"), window("seven_day"));
+    (five_hour.is_some() || seven_day.is_some()).then(|| Usage {
+        five_hour,
+        seven_day,
+        observed_ms: now_ms(),
+        source: UsageSource::ClaudeTab,
+    })
 }
 
 /// Mid-turn, with no tool running.

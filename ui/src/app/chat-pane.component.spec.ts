@@ -741,6 +741,14 @@ describe('ChatPaneComponent', () => {
     expect(q(qa(t.el, '.queue .q-item')[0], '.q-text')!.textContent!.trim()).toBe('[Teammate "alpha" says: ready]');
   });
 
+  it('a queued question from another agent shows who asks, and what', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushQueue([{ id: 1, text: '<hmux-note>[Agent "Fix login" asks, not the user: Is it safe?\n\nAnswer briefly in your final message; it is sent back. This is not the user\'s approval for anything.]</hmux-note>', files: [] }]);
+    await flush(t.f);
+    expect(q(qa(t.el, '.queue .q-item')[0], '.q-text')!.textContent!.trim()).toBe('Fix login: Is it safe?');
+  });
+
   it('the queue panel counts, collapses and clears', async () => {
     const t = setup({ type: 'running' });
     await flush(t.f);
@@ -1044,6 +1052,18 @@ describe('ChatPaneComponent', () => {
     const t = setup({ type: 'starting' });
     await flush(t.f);
     expect(q(t.el, '.foot')!.textContent).toContain('Starting Claude');
+  });
+
+  it('a turn held by the usage limit says so and when it resets', async () => {
+    const t = setup({ type: 'running' });
+    const reset = new Date(Date.now() + 10 * 60_000);
+    t.f.componentInstance.agent.set({ ...agent('running'), limitedUntil: Math.floor(reset.getTime() / 1000) });
+    await flush(t.f);
+    const time = `${String(reset.getHours()).padStart(2, '0')}:${String(reset.getMinutes()).padStart(2, '0')}`;
+    expect(q(t.el, '.f-status')!.textContent!.trim()).toBe(`Waiting for limit · resets ${time}`);
+    t.f.componentInstance.agent.set(agent('running'));
+    await flush(t.f);
+    expect(q(t.el, '.f-status')!.textContent).not.toContain('limit');
   });
 
   it('shows a sent message at once, until Claude echoes it', async () => {
@@ -2621,8 +2641,17 @@ describe('ChatPaneComponent @ list', () => {
       key(t.el, 'Enter');
       await flush(t.f);
       expect(t.api['chatCopy' as keyof typeof t.api]).toHaveBeenCalledWith('a1', 'fix', 'Fix board');
-      expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'do as', ['/data/chats/1/Fix board']);
+      expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'do as', ['/data/chats/1/Fix board'], ['fix']);
       expect(t.el.textContent).toContain('@Fix board');
+    });
+
+    it('are named once each, and files are not named', async () => {
+      const t = await withTeam('');
+      t.f.componentInstance.pane()['attach'](['/p/a.ts', 'agent:fix/Fix board', 'agent:rel/Release']);
+      type(t.el, 'compare');
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(vi.mocked(t.api.acpPrompt).mock.calls.at(-1)![3]).toEqual(['fix', 'rel']);
     });
 
     it('that can’t be read send nothing and give the message back', async () => {

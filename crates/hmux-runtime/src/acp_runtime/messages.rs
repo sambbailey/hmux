@@ -33,6 +33,7 @@ impl AcpRuntime {
     pub(super) fn on_message(&self, agent_id: &str, gen: u64, msg: &Value) -> bool {
         let mut hooks = Vec::new();
         let mut reload = false;
+        let mut plan_usage = None;
         let quiet;
         {
             let mut tabs = self.tabs();
@@ -61,7 +62,7 @@ impl AcpRuntime {
                     if let Some(u) = msg.pointer("/params/update") {
                         self.note_remote_call(agent_id, tab, u, remote);
                         self.note_own_turn(agent_id, tab, u);
-                        self.note_plan_limit(tab, u);
+                        plan_usage = self.note_plan_limit(tab, u);
                         if u["sessionUpdate"] == "available_commands_update" {
                             tab.commands = u["availableCommands"]
                                 .as_array()
@@ -257,6 +258,9 @@ impl AcpRuntime {
         if quiet {
             // Replaying the host's log: no status alerts, wakes or tidy for the past.
             return true;
+        }
+        if let Some(usage) = plan_usage {
+            self.0.sink.plan_usage(usage);
         }
         for h in hooks {
             self.hook(agent_id, h);

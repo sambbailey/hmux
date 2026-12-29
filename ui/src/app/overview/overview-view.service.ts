@@ -54,7 +54,9 @@ export class OverviewViewService {
     write('rail', this.rail() || null);
   }
 
-  open(): void {
+  /** On the agent just worked with; in a narrow window that would cover the list. */
+  open(agentId: string | null = null): void {
+    if (agentId && !this.visible() && !this.narrow()) this.show(agentId);
     this.visible.set(true);
   }
 

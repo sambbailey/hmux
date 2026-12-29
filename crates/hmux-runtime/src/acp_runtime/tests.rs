@@ -577,6 +577,7 @@ struct RecSink {
     wanted: Mutex<Vec<(String, String)>>,
     /// Runs on every `claude_wanted` (as the app's own request does).
     wanted_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    plan_usage: Mutex<Vec<hmux_core::usage::Usage>>,
     /// What the real window would report on a refresh; `None` leaves the view alone.
     window_active: Mutex<Option<bool>>,
     /// Runs on every view refresh (as the app's hop to the main thread does).
@@ -590,6 +591,9 @@ impl AcpSink for RecSink {
         if let Some(p) = probe {
             p();
         }
+    }
+    fn plan_usage(&self, usage: hmux_core::usage::Usage) {
+        lock(&self.plan_usage).push(usage);
     }
     fn refresh_view(&self, core: &CoreState) {
         let probe = lock(&self.refresh_probe).clone();
@@ -2312,6 +2316,35 @@ fn refused_plan_limit_holds_tickets_until_allowed() {
     assert_eq!(f.core.limited_until(reset * 1000), None);
     rate_limit(&f, json!({"status": "allowed", "isUsingOverage": false}));
     assert_eq!(f.core.limited_until(now_ms()), None);
+}
+
+/// `get_usage` can lag by many minutes: the meter takes the numbers of Claude's
+/// own replies, and only a refusal makes a window full.
+#[test]
+fn claudes_replies_feed_the_usage_meter() {
+    let f = silent_turn();
+    let reset = now_ms() / 1000 + 600;
+    let windows = |status: &str, used: f64| {
+        json!({"status": status, "resetsAt": reset, "rateLimitType": "five_hour",
+            "isUsingOverage": false, "unifiedWindows": {
+                "five_hour": {"utilization": used, "resetsAt": reset, "status": status},
+                "seven_day": {"utilization": 0.47, "resetsAt": reset + 9_000, "status": "allowed"}}})
+    };
+    rate_limit(&f, windows("allowed_warning", 0.97));
+    // Rounded up, but not refused.
+    rate_limit(&f, windows("allowed_warning", 1.0));
+    rate_limit(&f, windows("rejected", 1.0));
+    // No windows named: nothing to show.
+    refused(&f, "five_hour", reset);
+    let seen = lock(&f.sink.plan_usage);
+    let five: Vec<_> = seen
+        .iter()
+        .map(|u| u.five_hour.as_ref().unwrap().pct)
+        .collect();
+    assert_eq!(five, [97.0, 99.0, 100.0]);
+    let week = seen[2].seven_day.as_ref().unwrap();
+    assert_eq!((week.pct, week.resets_at), (47.0, Some(reset + 9_000)));
+    assert_eq!(seen[2].limited_until(now_ms()), Some(reset));
 }
 
 /// A lead whose subagent waits: its Agent call stays open and reports progress.
@@ -11469,3 +11502,6 @@ fn ticket_named(title: &str) -> NewTicket {
         parent_id: None,
     }
 }
+
+#[path = "asks_tests.rs"]
+mod asks;

@@ -5,6 +5,7 @@ import { AgentCellComponent } from './agent-cell.component';
 import { AgentDto, HmuxApi } from './api.service';
 import type { FindState } from './find';
 import { HeatService } from './heat.service';
+import { OverviewViewService } from './overview/overview-view.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { ChatPaneComponent } from './chat-pane.component';
 
@@ -48,6 +49,26 @@ function render(agent: Record<string, unknown>) {
 }
 
 describe('AgentCellComponent', () => {
+  it('lets go of its terminal while Overview shows it, and takes it back', () => {
+    const f = render({ kind: 'shell' });
+    const pane = () => (f.nativeElement as HTMLElement).querySelector('hmx-terminal-pane');
+    const view = TestBed.inject(OverviewViewService);
+    view.open();
+    view.show('other');
+    f.detectChanges();
+    expect(pane()).toBeTruthy();
+    view.show('a1');
+    f.detectChanges();
+    expect(pane()).toBeNull();
+    f.componentRef.setInput('peek', true); // the one in Overview itself
+    f.detectChanges();
+    expect(pane()).toBeTruthy();
+    f.componentRef.setInput('peek', false);
+    view.close();
+    f.detectChanges();
+    expect(pane()).toBeTruthy();
+  });
+
   it('renders a terminal pane for a shell agent', () => {
     const el = render({ kind: 'shell' }).nativeElement as HTMLElement;
     expect(el.querySelector('hmx-terminal-pane')).toBeTruthy();

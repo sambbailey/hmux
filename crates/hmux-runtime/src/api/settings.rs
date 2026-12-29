@@ -45,7 +45,7 @@ pub fn refresh_usage<H: Host>(host: &H, _: NoArgs) -> Result<(), String> {
 
 /// What the Codex and Grok Build accounts have left, as far as known.
 pub fn get_agent_limits<H: Host>(host: &H, _: NoArgs) -> Result<Vec<AgentLimitsDto>, String> {
-    Ok(host.poller().limits.current())
+    Ok(host.state().agent_limits.current())
 }
 
 /// How busy this machine is and which tab makes it so; `null` where it
@@ -64,7 +64,9 @@ pub struct AgentLimitsArgs {
 
 /// ↻ Refresh in a Codex or Grok Build tab.
 pub fn refresh_agent_limits<H: Host>(host: &H, a: AgentLimitsArgs) -> Result<(), String> {
-    host.poller().limits.request_refresh(&a.agent, now_ms())
+    host.state()
+        .agent_limits
+        .request_refresh(&a.agent, now_ms())
 }
 
 #[derive(Debug, Deserialize)]

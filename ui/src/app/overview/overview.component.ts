@@ -3,7 +3,6 @@ import { AGENT_IDS } from '../agent-setup.service';
 import { AgentDto, SimTabDto, AgentId, HmuxApi, NewAgentKind, SubagentDto, WorkspaceDto } from '../api.service';
 import { Burner } from '../burners';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
-import { HeatService } from '../heat.service';
 import type { Reply } from '../open-question';
 import { LOCAL } from '../transport-routing';
 import { OpenQuestionsService } from './open-questions.service';
@@ -11,21 +10,21 @@ import { OpenTicketsService, TicketAt } from './open-tickets.service';
 import { OverviewEmptyComponent } from './overview-empty.component';
 import { OverviewPanelComponent } from './overview-panel.component';
 import { OverviewRailComponent } from './overview-rail.component';
+import type { TabHost } from '../side-tab.component';
 import { OverviewSidebarComponent } from './overview-sidebar.component';
+import type { ResolvedTheme } from '../theme';
 import { OverviewViewService } from './overview-view.service';
-import { buildSidebar, NeedCard, SidebarContext, SidebarModel, WorkRow } from './sidebar-model';
+import { buildSidebar, NeedCard, numbered, SidebarContext, SidebarModel, WorkRow } from './sidebar-model';
 
 /** What the app knows of an agent that its state does not say. */
-export interface OverviewHost extends Pick<SidebarContext, 'elapsed' | 'reason' | 'tabOpen' | 'sims' | 'ticketTabs'> {
-  /** A teammate's own colour. */
-  mateColor(a: AgentDto): string | null;
-  simTablet(s: SimTabDto): boolean;
-  /** Its working subagents that have no tab. */
-  burners(a: AgentDto): Burner[];
-  /** Its finished ones that are still listed. */
-  finished(a: AgentDto): number;
+export interface OverviewHost extends TabHost, Pick<SidebarContext, 'reason' | 'tabOpen' | 'sims' | 'ticketTabs'> {
   /** The machine a workspace is on; null for this Mac. */
   machine(ws: WorkspaceDto): string | null;
+  /** Changes when its terminal has to attach afresh. */
+  paneKey(a: AgentDto): string;
+  fontSize(): number;
+  theme(): ResolvedTheme;
+  waitingOnBg(a: AgentDto): boolean;
   leadName(a: AgentDto): string | null;
   hasTeammates(a: AgentDto): boolean;
 }
@@ -54,6 +53,15 @@ const SETTLE_MS = 400;
 /** How long to wait for the lists before an agent is picked without them. */
 const READY_MS = 600;
 
+/** What to show once `gone` is closed: the next agent in its workspace, else the one before. */
+function nextTo(gone: string, before: WorkRow[], rows: WorkRow[]): string | null {
+  const i = before.findIndex((r) => r.agent?.id === gone);
+  if (i < 0) return null;
+  const left = new Set(rows.flatMap((r) => (r.agent?.id ? [r.agent.id] : [])));
+  const ids = (l: WorkRow[]) => l.filter((r) => r.ws.id === before[i].ws.id && r.agent && left.has(r.agent.id)).map((r) => r.agent!.id);
+  return ids(before.slice(i + 1))[0] ?? ids(before.slice(0, i)).at(-1) ?? null;
+}
+
 const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.workspaceId === b.t.workspaceId && a.t.id === b.t.id;
 
 /** Every agent in a sidebar, and one of them beside it (docs/design/overview-mock.html). */
@@ -68,15 +76,16 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
         [style.display]="covered() || (view.narrow() && open()) ? 'none' : null"
         [model]="model()" [host]="host()" [now]="now()" [agents]="agents()" [simulators]="simulators()"
         [held]="held() > 0" [busy]="busy()" [notes]="noteTexts()"
-        (open)="show($event)" (jump)="openAgent.emit($event)" (reply)="answer($event.card, $event.reply)" (approve)="confirming.set($event)" (openTicket)="toTicket($event)"
+        (open)="show($event)" (jump)="openAgent.emit($event)" (reply)="answer($event.card, $event.reply)" (approve)="confirming.set($event)" (openTicket)="toTicket($event)" (closeTab)="closeTab.emit($event)" (restart)="runAgain.emit($event)" (tabMenu)="tabMenu.emit($event)"
         (openWorkspace)="openWorkspace.emit($event)" (create)="create.emit($event)" (createSim)="createSim.emit($event)" (addAgent)="addAgent.emit()" (menuOpened)="menuOpened.emit()"
       />
     } @else {
-      <hmx-overview-rail [model]="model()" (open)="show($event)" />
+      <hmx-overview-rail [model]="model()" [host]="host()" (open)="show($event)" (jump)="openAgent.emit($event)" (closeTab)="closeTab.emit($event)" (restart)="runAgain.emit($event)" (tabMenu)="tabMenu.emit($event)" />
     }
     @if (open(); as o) {
       <hmx-overview-panel
-        [agent]="o.agent" [where]="o.where" [machine]="o.machine" [head]="view.narrow()"
+        [agent]="o.agent" [where]="o.where" [path]="o.ws.path" [head]="view.narrow()"
+        [paneKey]="host().paneKey(o.agent)" [fontSize]="host().fontSize()" [theme]="host().theme()" [elapsed]="host().elapsed(o.agent)" [waitingOnBg]="host().waitingOnBg(o.agent)" (runAgain)="runAgain.emit(o.agent)"
         [leadName]="host().leadName(o.agent)" [hasTeammates]="host().hasTeammates(o.agent)"
         (leave)="leave()" (jump)="openAgent.emit(o.agent.id)" (login)="login.emit(o.agent)" (messageLead)="messageLead.emit({ lead: o.agent, sub: $event })"
       />
@@ -94,7 +103,7 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
   `,
 })
 export class OverviewComponent {
-  readonly workspaces = input.required<WorkspaceDto[]>();
+  readonly workspaces = input<WorkspaceDto[]>([]);
   readonly now = input.required<number>();
   readonly host = input.required<OverviewHost>();
   /** The workspace underneath. */
@@ -111,18 +120,20 @@ export class OverviewComponent {
   readonly openWorkspace = output<string>();
   /** A ticket's or a simulator's tab: only its workspace shows it. */
   readonly openTab = output<WorkRow>();
+  readonly closeTab = output<WorkRow>();
+  readonly tabMenu = output<{ ev: MouseEvent; row: WorkRow }>();
   readonly openAgent = output<string>();
   readonly openTicket = output<{ workspaceId: string; ticketId: number }>();
   readonly create = output<{ workspaceId: string; kind: NewAgentKind }>();
   readonly createSim = output<string>();
   readonly login = output<AgentDto>();
+  readonly runAgain = output<AgentDto>();
   readonly messageLead = output<{ lead: AgentDto; sub: SubagentDto }>();
   /** Esc in the agent's chat: Overview is done with. */
   readonly closed = output<void>();
 
   protected readonly view = inject(OverviewViewService);
   private readonly api = inject(HmuxApi);
-  private readonly heats = inject(HeatService);
   private readonly questions = inject(OpenQuestionsService);
   private readonly tickets = inject(OpenTicketsService);
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
@@ -141,8 +152,8 @@ export class OverviewComponent {
 
   protected readonly model = computed<SidebarModel>(() => {
     const now = this.now();
-    const { elapsed, reason, tabOpen, sims, ticketTabs } = this.host();
-    const m = buildSidebar(this.workspaces(), this.tickets.tickets(), this.questions.open(), { now, elapsed, reason, tabOpen, sims, ticketTabs, quiet: (a) => this.heats.tabQuiet(a, now) });
+    const { elapsed, quiet, reason, tabOpen, sims, ticketTabs } = this.host();
+    const m = buildSidebar(this.workspaces(), this.tickets.tickets(), this.questions.open(), { now, elapsed, reason, tabOpen, sims, ticketTabs, quiet });
     const gone = this.notes().flatMap((n) => (n.gone && !m.needs.some((c) => c.key === n.key) ? [n.gone] : []));
     return gone.length ? { ...m, needs: [...gone, ...m.needs].sort((a, b) => (a.sinceMs ?? Infinity) - (b.sinceMs ?? Infinity) || 0) } : m;
   });
@@ -153,7 +164,7 @@ export class OverviewComponent {
       const agent = ws.agents.find((a) => a.id === id);
       if (!agent) continue;
       const machine = this.host().machine(ws);
-      return { ws, agent, machine, where: machine ? `${ws.name} · ${machine}` : ws.name };
+      return { ws, agent, where: machine ? `${ws.name} · ${machine}` : ws.name };
     }
     return null;
   });
@@ -171,6 +182,9 @@ export class OverviewComponent {
     return null;
   });
 
+  /** The agent looked at last in each workspace, since Overview opened. */
+  private readonly lastIn = new Map<string, string>();
+
   /** The merge that is asked about once more. */
   protected readonly confirming = signal<NeedCard | null>(null);
 
@@ -181,15 +195,37 @@ export class OverviewComponent {
     destroy.onDestroy(() => this.timers.forEach(clearTimeout));
     this.later(READY_MS, () => this.waited.set(true));
 
+    // Opened on the agent the workspace was on: its row is in view and it has the keyboard, as there.
+    let start = this.view.panel();
+    effect(() => {
+      const row = start && this.rows().find((r) => r.agent?.id === start);
+      if (!row) return;
+      start = null;
+      untracked(() => this.go(row));
+    });
+
     // Never without an agent beside it, except in a narrow window.
+    let before: WorkRow[] = [];
     effect(() => {
       const gone = this.view.panel();
-      if (this.open() || !this.ready()) return;
       const [rows, needs, narrow] = [this.rows(), this.model().needs, this.view.narrow()];
+      if (this.open() || !this.ready()) {
+        before = rows;
+        return;
+      }
+      const beside = gone && !narrow ? nextTo(gone, before, rows) : null;
       untracked(() => {
-        if (gone) this.view.panel.set(null);
+        if (beside) {
+          this.view.show(beside);
+          this.later(0, () => document.activeElement === document.body && this.panel()?.focus());
+        } else if (gone) this.view.panel.set(null);
         else if (!narrow) this.pickFirst(needs, rows);
       });
+    });
+
+    effect(() => {
+      const o = this.open();
+      if (o) this.lastIn.set(o.ws.id, o.agent.id);
     });
 
     // Cards came or went: what is under the pointer now may be another one.
@@ -222,6 +258,40 @@ export class OverviewComponent {
     });
   }
 
+  /** ⌘W. */
+  closeOpen(): void {
+    const id = this.open()?.agent.id;
+    const row = this.confirming() ? null : this.rows().find((r) => r.agent?.id === id);
+    if (id && row) this.closeTab.emit(row);
+  }
+
+  /** ⌘N: a tab of the workspace whose agent is open, counted as in that workspace. */
+  pickTab(index: number): void {
+    const ws = this.open()?.ws.id ?? this.selected();
+    const row = numbered(this.model().groups.find((g) => g.ws.id === ws)?.rows ?? [])[index];
+    if (row) this.go(row);
+  }
+
+  /** ⌥⌘N: the agent looked at last in that workspace, else its first. */
+  pickGroup(index: number): void {
+    const g = this.model().groups[index];
+    if (!g || this.confirming()) return;
+    const agents = g.rows.filter((r) => r.agent);
+    const row = agents.find((r) => r.agent!.id === this.lastIn.get(g.ws.id)) ?? agents[0];
+    if (row) this.go(row);
+    else this.openWorkspace.emit(g.ws.id);
+  }
+
+  /** By keyboard: its row comes into view, and the keyboard goes to its message box. */
+  private go(row: WorkRow): void {
+    if (this.confirming()) return;
+    if (this.view.isFolded(row.ws.id)) this.view.setFold(row.ws.id, false);
+    this.show(row);
+    const id = row.agent?.id;
+    if (!id) return;
+    this.later(0, () => this.el.querySelector(`hmx-side-tab [data-agent="${id}"]`)?.scrollIntoView?.({ block: 'nearest' }));
+  }
+
   private pickFirst(needs: NeedCard[], rows: WorkRow[]): void {
     const asks = needs.find((c) => c.agent)?.agent;
     if (asks) return this.view.show(asks.id);
@@ -232,14 +302,16 @@ export class OverviewComponent {
   }
 
   protected show(r: WorkRow | NeedCard): void {
-    if (r.agent) this.view.show(r.agent.id);
-    else if ('ask' in r) this.toTicket(r);
+    if (r.agent) {
+      this.view.show(r.agent.id);
+      this.later(0, () => this.panel()?.focus());
+    } else if ('ask' in r) this.toTicket(r);
     else this.openTab.emit(r);
   }
 
-  /** ⌘F. */
-  find(): void {
-    if (this.confirming()) return;
+  /** ⌘F: in the terminal that has the keyboard, else among the agents. */
+  find(from: Element | null = null): void {
+    if (this.confirming() || this.panel()?.find(from)) return;
     if (this.view.rail() && !this.view.narrow()) this.view.toggleRail();
     this.later(0, () => this.sidebar()?.find());
   }

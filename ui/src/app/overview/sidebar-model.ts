@@ -189,3 +189,8 @@ export interface Shown {
 export function hold(shown: Shown, next: Shown): Shown {
   return { needs: keepOrder(shown.needs, next.needs), groups: next.groups };
 }
+
+/** The tabs ⌘1–9 count: as in the workspace itself, not those under another. */
+export function numbered(rows: WorkRow[]): WorkRow[] {
+  return rows.filter((r) => !r.under);
+}

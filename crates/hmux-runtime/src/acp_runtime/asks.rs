@@ -1,0 +1,391 @@
+//! `ask_agent`: a Claude tab messages an agent the owner mentioned with @, in
+//! that agent's own tab, and is woken by its answer. The mention is the
+//! permission and allows [`ASKS_PER_MENTION`] messages. Text is never logged.
+
+use std::sync::atomic::Ordering::SeqCst;
+use std::time::Duration;
+
+use hmux_core::ids::AgentId;
+use hmux_core::store::{Agent, AskGrant, Store};
+
+use super::notes::{self, render_note, NoteKind, Origin};
+use super::subagents::CallerRole;
+use super::{AcpRuntime, AcpTabState, Block, ChatBlock, Tab};
+use crate::app_state::{lock, now_ms};
+use crate::ask_usage::{self, AskUsage};
+use crate::eventlog;
+
+/// Messages one mention allows.
+pub const ASKS_PER_MENTION: u8 = 3;
+/// A question this young may still be on its way into the other tab.
+pub(super) const ASK_GRACE_MS: u64 = 5_000;
+/// A dead tmux server is noticed, and its agents' revival begun, well within this.
+const REVIVAL_STARTS_WITHIN: Duration = Duration::from_secs(10);
+
+fn asks_mut<'a>(store: &'a mut Store, asker: &str) -> Option<&'a mut Vec<AskGrant>> {
+    let a = store.agent_mut(&AgentId(asker.to_string()))?;
+    Some(&mut a.acp.as_mut()?.asks)
+}
+
+fn save(store: &Store) {
+    if let Err(e) = store.save() {
+        eventlog::log(format!("store save failed: {e:#}"));
+    }
+}
+
+impl AcpRuntime {
+    /// A chat tab of its own: no terminal, subagent, or ticket planner or reviewer.
+    fn is_plain_chat(&self, a: &Agent) -> bool {
+        a.acp
+            .as_ref()
+            .is_some_and(|i| i.parent_id.is_none() && i.review_of.is_none() && i.plan_of.is_none())
+            && !self
+                .ticket_tools()
+                .is_some_and(|t| t.is_planner_agent(&a.id.0) || t.is_reviewer_agent(&a.id.0))
+    }
+
+    /// The owner mentioned `targets` in a message to `asker`: a Claude tab may
+    /// message those that are chat tabs of its workspace.
+    pub fn grant_asks(&self, asker: &str, targets: &[String]) {
+        if !self.is_claude(asker) || self.caller_role(asker) != Some(CallerRole::Lead) {
+            return;
+        }
+        // Copies: the ticket engine is asked about them, never under the store lock.
+        let (me, found) = {
+            let store = lock(&self.0.core.store);
+            let get = |id: &str| store.agent(&AgentId(id.to_string())).cloned();
+            let found: Vec<Agent> = targets
+                .iter()
+                .filter(|t| *t != asker)
+                .filter_map(|t| get(t))
+                .collect();
+            (get(asker), found)
+        };
+        let Some(me) = me.filter(|a| self.is_plain_chat(a)) else {
+            return;
+        };
+        let named: Vec<(String, String)> = found
+            .into_iter()
+            .filter(|a| a.workspace_id == me.workspace_id && self.is_plain_chat(a))
+            .map(|a| (a.id.0, a.name))
+            .collect();
+        if named.is_empty() {
+            return;
+        }
+        let mut store = lock(&self.0.core.store);
+        let Some(info) = store
+            .agent_mut(&AgentId(asker.to_string()))
+            .and_then(|a| a.acp.as_mut())
+        else {
+            return;
+        };
+        for (id, name) in named {
+            match info.asks.iter_mut().find(|g| g.agent == id) {
+                Some(g) => {
+                    g.left = ASKS_PER_MENTION;
+                    g.name = name;
+                    g.untold = true;
+                }
+                None => info.asks.push(AskGrant {
+                    agent: id,
+                    name,
+                    left: ASKS_PER_MENTION,
+                    untold: true,
+                    waiting: None,
+                }),
+            }
+        }
+        save(&store);
+    }
+
+    /// Who this Claude tab may message, for the mentions it was not told of yet.
+    pub(super) fn mention_notes(&self, asker: &str) -> Option<String> {
+        let store = lock(&self.0.core.store);
+        let info = store.agent(&AgentId(asker.to_string()))?.acp.as_ref()?;
+        let notes: Vec<String> = info
+            .asks
+            .iter()
+            .filter(|g| g.untold)
+            .map(|g| {
+                render_note(&NoteKind::MayAsk {
+                    agent: g.name.clone(),
+                    id: g.agent.clone(),
+                })
+            })
+            .collect();
+        (!notes.is_empty()).then(|| notes.join("\n"))
+    }
+
+    /// Claude has [`Self::mention_notes`] now.
+    pub(super) fn mentions_told(&self, asker: &str) {
+        let mut store = lock(&self.0.core.store);
+        let mut any = false;
+        for g in asks_mut(&mut store, asker).into_iter().flatten() {
+            any |= std::mem::take(&mut g.untold);
+        }
+        if any {
+            save(&store);
+        }
+    }
+
+    /// The mentioned agent `who` (id or name) means.
+    fn resolve_ask(&self, asker: &str, who: &str) -> Result<AskGrant, String> {
+        let store = lock(&self.0.core.store);
+        let asks = store
+            .agent(&AgentId(asker.to_string()))
+            .and_then(|a| a.acp.as_ref())
+            .map(|i| i.asks.clone())
+            .unwrap_or_default();
+        if let Some(g) = asks.iter().find(|g| g.agent == who) {
+            return Ok(g.clone());
+        }
+        let name = |g: &AskGrant| {
+            store
+                .agent(&AgentId(g.agent.clone()))
+                .map_or_else(|| g.name.clone(), |a| a.name.clone())
+        };
+        let mut named = asks
+            .iter()
+            .filter(|g| name(g).eq_ignore_ascii_case(who) || g.name.eq_ignore_ascii_case(who));
+        match (named.next(), named.next()) {
+            (Some(g), None) => Ok(g.clone()),
+            (Some(a), Some(b)) => {
+                let ids: Vec<&str> = [a, b]
+                    .into_iter()
+                    .chain(named)
+                    .map(|g| g.agent.as_str())
+                    .collect();
+                Err(format!(
+                    "The user mentioned more than one agent named \"{who}\": use its id ({}).",
+                    ids.join(" or ")
+                ))
+            }
+            _ => Err(format!(
+                "The user has not mentioned an agent \"{who}\" in this chat. Ask them to type @ and pick it."
+            )),
+        }
+    }
+
+    /// `asker` messages the mentioned agent `who`. The result, or why nothing
+    /// was sent, is told to Claude as it is.
+    pub fn ask_agent(&self, asker: &str, who: &str, text: &str) -> Result<String, String> {
+        if text.chars().count() > notes::CLIP {
+            return Err(format!(
+                "Not sent: a message can be {} characters at most. Point to files instead of pasting them.",
+                notes::CLIP
+            ));
+        }
+        let grant = self.resolve_ask(asker, who)?;
+        let to = grant.agent.as_str();
+        let (me, target) = {
+            let store = lock(&self.0.core.store);
+            let get = |id: &str| store.agent(&AgentId(id.to_string())).cloned();
+            (get(asker), get(to))
+        };
+        let me = me.ok_or("This tab is gone.")?;
+        let target = target.ok_or_else(|| format!("Agent \"{}\" was closed.", grant.name))?;
+        if target.workspace_id != me.workspace_id || !self.is_plain_chat(&target) {
+            return Err(format!("Agent \"{}\" can't be messaged.", target.name));
+        }
+        let (from, name) = (me.name, target.name);
+        let agent = target.acp.map(|i| i.agent).unwrap_or_default();
+        if grant.waiting.is_some() {
+            return Err(format!(
+                "Agent \"{name}\" has not answered your last message yet. You will be told when it does."
+            ));
+        }
+        if grant.left == 0 {
+            return Err(format!(
+                "You have used the {ASKS_PER_MENTION} messages this mention allowed. Tell the user where things stand; they can mention \"{name}\" again for more."
+            ));
+        }
+        if self.0.core.holds_agent(to) || self.tabs().get(to).is_some_and(|t| t.owner_stopped) {
+            return Err(format!(
+                "The user stopped agent \"{name}\". Ask them to start it again first."
+            ));
+        }
+        let usage = match ask_usage::check(&self.0.core, &agent, now_ms()) {
+            AskUsage::Ok(s) => format!("{s}."),
+            AskUsage::Unknown => "Its usage is unknown.".to_string(),
+            AskUsage::Stop(why) => {
+                return Err(format!(
+                    "Not sent: {why}. Tell the user; they can still write to \"{name}\" themselves."
+                ))
+            }
+        };
+        // Saved before it goes out, so an answer always finds who asked.
+        let n = {
+            let mut store = lock(&self.0.core.store);
+            let last = store
+                .workspaces
+                .iter()
+                .flat_map(|w| &w.agents)
+                .filter_map(|a| a.acp.as_ref())
+                .flat_map(|i| &i.asks)
+                .filter_map(|g| g.waiting)
+                .max()
+                .unwrap_or(0);
+            // A time, so that [`Self::sweep_asks`] knows its age; and never one in use.
+            let n = now_ms().max(last + 1);
+            let g = asks_mut(&mut store, asker)
+                .and_then(|l| l.iter_mut().find(|g| g.agent == to))
+                .filter(|g| g.waiting.is_none() && g.left > 0)
+                .ok_or("Another message to it is already on its way.")?;
+            g.left -= 1;
+            g.waiting = Some(n);
+            save(&store);
+            n
+        };
+        let note = render_note(&NoteKind::AgentAsked {
+            from,
+            text: text.to_string(),
+        });
+        if let Err(e) = self.prompt_from(to, &note, &[], Origin::Agent(n)) {
+            let mut store = lock(&self.0.core.store);
+            if let Some(g) = asks_mut(&mut store, asker)
+                .and_then(|l| l.iter_mut().find(|g| g.waiting == Some(n)))
+            {
+                g.left += 1;
+                g.waiting = None;
+            }
+            save(&store);
+            return Err(format!("Not sent to \"{name}\": {e}"));
+        }
+        eventlog::log(format!("acp {asker} asked {to}"));
+        Ok(format!(
+            "Sent to \"{name}\". You will be told when it answers; don't wait or check. {usage} {} left for this mention.",
+            match grant.left - 1 {
+                1 => "1 message".to_string(),
+                n => format!("{n} messages"),
+            }
+        ))
+    }
+
+    /// Question `n` is over: whoever asked is told once, and woken when idle.
+    /// Runs under the tabs lock; the caller's [`Self::deliver_due`] wakes it.
+    pub(super) fn answer_ask(&self, target: &str, n: u64, text: &str, failed: bool) {
+        let mut store = lock(&self.0.core.store);
+        let now = store
+            .agent(&AgentId(target.to_string()))
+            .map(|a| a.name.clone());
+        if let Some(i) = store
+            .agent_mut(&AgentId(target.to_string()))
+            .and_then(|a| a.acp.as_mut())
+        {
+            let this = Origin::Agent(n).saved();
+            if i.turn.as_ref().is_some_and(|t| t.origin == this) {
+                i.turn = None;
+            }
+        }
+        let asker = store
+            .workspaces
+            .iter_mut()
+            .flat_map(|w| &mut w.agents)
+            .find_map(|a| {
+                let i = a.acp.as_mut()?;
+                let g = i.asks.iter_mut().find(|g| g.waiting == Some(n))?;
+                g.waiting = None;
+                let note = NoteKind::AgentReplied {
+                    agent: now.clone().unwrap_or_else(|| g.name.clone()),
+                    text: text.to_string(),
+                    failed,
+                };
+                i.pending_wakes.push(render_note(&note));
+                Some(a.id.0.clone())
+            });
+        save(&store);
+        drop(store);
+        if let Some(asker) = asker {
+            self.mark_due(&asker);
+        }
+    }
+
+    /// Report questions that no longer stand anywhere: removed from the queue,
+    /// or their tab stopped, crashed, was closed or was lost in a restart.
+    pub(super) fn sweep_asks(&self, grace_ms: u64) {
+        let old = now_ms().saturating_sub(grace_ms);
+        let open: Vec<(String, u64)> = lock(&self.0.core.store)
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.agents)
+            .filter_map(|a| a.acp.as_ref())
+            .flat_map(|i| &i.asks)
+            .filter_map(|g| Some((g.agent.clone(), g.waiting.filter(|n| *n <= old)?)))
+            .collect();
+        if open.is_empty() || self.0.core.recovering() {
+            return;
+        }
+        for (to, n) in open {
+            let mut tabs = self.tabs();
+            if self.0.subs.detached.load(SeqCst) {
+                // hmux is quitting and let go of the tabs: they go on without it.
+                return;
+            }
+            let saved = lock(&self.0.core.store)
+                .agent(&AgentId(to.clone()))
+                .map(|a| a.acp.as_ref().and_then(|i| i.turn.clone()));
+            if let (Some(tab), Some(turn)) = (tabs.get_mut(&to), &saved) {
+                let running = turn
+                    .as_ref()
+                    .is_some_and(|t| t.origin == Origin::Agent(n).saved());
+                // The tmux server died with it: it is about to be brought back.
+                let reviving = tab
+                    .server_lost
+                    .is_some_and(|t| t.elapsed() < REVIVAL_STARTS_WITHIN);
+                if reviving || stands(tab, n) || running && (tab.quiet || tab.reattaching) {
+                    continue;
+                }
+                // It must not run later, for an answer nobody waits for.
+                let this = Origin::Agent(n);
+                if tab.queued_origin == this && tab.queued.take().is_some() {
+                    tab.queued_origin = Origin::default();
+                }
+                let before = tab.queue.len();
+                tab.queue.retain(|q| q.origin != this);
+                if tab.queue.len() != before {
+                    self.announce_queue(&to, tab);
+                }
+            }
+            let why = if saved.is_none() {
+                "its tab was closed"
+            } else {
+                "your message was removed, or the agent stopped, before it answered"
+            };
+            self.answer_ask(&to, n, why, true);
+        }
+        self.deliver_due();
+    }
+}
+
+/// A question's answer: the turn's final message, which is what the agent wrote
+/// after its last tool call (or else the last thing it wrote).
+pub(super) fn final_message(turn: &[ChatBlock]) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for b in turn.iter().rev().filter(|b| b.parent.is_none()) {
+        match &b.block {
+            Block::Text { text } if !text.trim().is_empty() => parts.push(text.trim()),
+            Block::Text { .. } | Block::Thinking { .. } => {}
+            _ if parts.is_empty() => {}
+            _ => break,
+        }
+    }
+    parts.reverse();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+/// Question `n` runs in this tab, or will.
+fn stands(tab: &Tab, n: u64) -> bool {
+    let this = Origin::Agent(n);
+    let alive = matches!(
+        tab.state(),
+        AcpTabState::Starting
+            | AcpTabState::Ready
+            | AcpTabState::Running
+            | AcpTabState::Permission { .. }
+            | AcpTabState::Question { .. }
+    );
+    alive
+        && (tab.turn_origin == Some(this)
+            || tab.queued.is_some() && tab.queued_origin == this
+            || tab.queue.iter().any(|q| q.origin == this))
+}

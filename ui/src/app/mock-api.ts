@@ -725,6 +725,7 @@ export class MockHmuxApi implements Api {
     if (this.limited) {
       const a = this.state.workspaces.flatMap((w) => w.agents).find((x) => x.id === 'a13');
       if (a) Object.assign(a, { status: 'running', limitedUntil: MOCK_LIMIT_S });
+      this.acp.set('a13', { blocks: MOCK_CHAT, state: { type: 'running' } });
     }
     this.git = mockGitStatus(gitKind);
     if (this.agentsKind) this.settings.agents = this.agentsKind === 'none' ? [] : ['claude'];
@@ -2274,17 +2275,6 @@ export function mockServerStatus(which: string | null): ServerStatus | null {
   };
 }
 
-const MOCK_TERMINAL = `$ npm test
-
- RUN  v4 ui
- ✓ src/app/sync/backoff.spec.ts (14 tests)
- ✓ src/app/sync/queue.spec.ts (31 tests)
-
- Test Files  2 passed (2)
-      Tests  45 passed (45)
-
-$ `;
-
 /** One of each kind, for the `crowd` scenario. */
 function mockQuestions(): OpenQuestion[] {
   const base = (key: string, min: number, agentId: string) => ({ key, agentId, askedMs: Date.now() - min * 60_000, workspaceId: 'w1', workspaceName: 'hmux', from: key });
@@ -2325,7 +2315,6 @@ export class MockTransport implements Transport {
         { agentId: 'c1', action: 'Edit session.rs' },
         { agentId: 'a13', action: 'Bash cargo test -p sync backoff' },
       ],
-      terminal_text: MOCK_TERMINAL,
       open_tickets: this.tickets,
       open_questions: this.questions,
     };

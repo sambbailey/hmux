@@ -6,6 +6,7 @@ import { isVoiceEligible } from './voice';
 import { claudeLike, commandState, limitWaitMs, tabStatusLabel } from './status';
 import { CommandEndComponent } from './command-end.component';
 import { HeatService } from './heat.service';
+import { OverviewViewService } from './overview/overview-view.service';
 import { formatWhen } from './usage';
 import { showsModel } from './model';
 import { showsEffort } from './effort';
@@ -92,7 +93,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
       </div>
     } @else {
       <div class="pane-body" [class.footed]="hasModel()">
-        @for (k of [paneKey()]; track k) {
+        @for (k of beneath() ? [] : [paneKey()]; track k) {
           <hmx-terminal-pane #pane [agentId]="agent().id" [fontSize]="fontSize()" [theme]="theme()" [active]="active()" [voice]="voiceOk()" [endNote]="!agent().runName" />
         }
       </div>
@@ -183,6 +184,11 @@ export class AgentCellComponent {
   /** Whether its terminal may take keyboard focus (only the focused cell of a group). */
   readonly active = input(true);
   readonly paneKey = input('');
+  /** The one in Overview. */
+  readonly peek = input(false);
+  private readonly overview = inject(OverviewViewService);
+  /** Overview shows this agent: a terminal has one pane at a time, and that one has it. */
+  protected readonly beneath = computed(() => !this.peek() && this.overview.visible() && this.overview.panel() === this.agent().id);
   readonly leadName = input<string | null>(null);
   readonly hasTeammates = input(false);
   readonly fontSize = input(13);

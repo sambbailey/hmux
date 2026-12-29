@@ -199,6 +199,7 @@ export function staleFooter(u: Pick<UsageDto, 'observedMs'>, nowMs: number): str
 const SOURCE_LABEL: Record<UsageDto['source'], string> = {
   statusline: 'statusline',
   claude_code: 'Claude Code',
+  claude_tab: 'Claude tab',
   desktop: 'desktop app',
 };
 
