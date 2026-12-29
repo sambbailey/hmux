@@ -2334,6 +2334,8 @@ export class MockTransport implements Transport {
       ],
       open_tickets: this.tickets,
       open_questions: this.questions,
+      // This Mac's part of the router's merged state: the page's own comes from MockHmuxApi.
+      get_state: { workspaces: [] },
     };
     if (!(method in answers)) throw { code: 'not_found', message: `no such method: ${method}` };
     return answers[method] as T;
@@ -2390,5 +2392,19 @@ export class MockTransport implements Transport {
   }
   openSim(): SimHandle {
     throw new Error('no simulator in the mock');
+  }
+}
+
+/** The mock's devbox, as the router reaches it: its own workspace and the three tickets running there. */
+export class MockRemoteTransport extends MockTransport {
+  override async call<T>(method: string, args?: object): Promise<T> {
+    const theirs: Record<string, unknown> = {
+      get_state: { workspaces: [{ id: MOCK_LINK.remoteWorkspaceId, name: 'tallycsv', path: MOCK_LINK.remotePath, agents: [], groups: [], isRepo: true, connectionId: MOCK_LINK.remoteId }] },
+      open_tickets: [1, 2, 3].map(() => ({ workspaceId: MOCK_LINK.remoteWorkspaceId, state: 'in_progress' })),
+      open_questions: [],
+      last_actions: [],
+      board_confirms: [],
+    };
+    return method in theirs ? (theirs[method] as T) : super.call<T>(method, args);
   }
 }

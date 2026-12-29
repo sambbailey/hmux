@@ -5549,7 +5549,7 @@ describe('AppComponent', () => {
         expect(more).toBeTruthy();
         more.click();
         await flush(f);
-        const items = [...el(f).querySelectorAll<HTMLButtonElement>('.tb-menu.more .tb-mi')];
+        const items = [...el(f).querySelectorAll<HTMLButtonElement>('.tb-menu.more .tb-mi:not(.tb-linked)')];
         expect(items.map((i) => i.querySelector('.tb-mn')!.textContent)).toEqual(['Search', 'Settings']);
         items[1].click();
         await flush(f);
@@ -7570,6 +7570,20 @@ describe('simulator tabs', () => {
     await settle(f);
     expect(JSON.stringify(h.api.setGroups.mock.calls[0])).toContain('sim-1');
     f.destroy();
+  });
+
+  it('the ⋯ menu lists what a narrow bar with a linked workspace hides', async () => {
+    setup(twoAgents);
+    const f = TestBed.createComponent(AppComponent);
+    f.detectChanges();
+    await settle(f);
+    const el = f.nativeElement as HTMLElement;
+    el.querySelector<HTMLButtonElement>('.more-btn')!.click();
+    await settle(f);
+    expect(el.querySelector('.tb-files')?.textContent).toContain('Files');
+    el.querySelector<HTMLButtonElement>('.tb-files')!.click();
+    await settle(f);
+    expect(el.querySelector('.files-btn')?.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('linked workspaces are looked after even with a remote workspace on screen', async () => {

@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, ElementRef, inject, input, OnDestroy, output, signal } from '@angular/core';
+import { afterRenderEffect, ChangeDetectionStrategy, Component, computed, ElementRef, inject, input, OnDestroy, output, signal, viewChild } from '@angular/core';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { RemotesService } from '../remotes.service';
 import { GitViewService } from '../git/git-view.service';
@@ -7,6 +7,8 @@ import { LinkAction, linkView, pushWarning } from './link-view';
 import { LinkService } from './link.service';
 
 /** "Last seen 12 minutes ago" moves on while the card shows. */
+/** The card's smallest distance from the window's edge. */
+const EDGE = 8;
 const TICK_MS = 30_000;
 
 /**
@@ -21,15 +23,16 @@ const TICK_MS = 30_000;
     '[class.hidden]': '!view()',
     '(document:pointerdown)': 'onDocPointer($event)',
     '(document:keydown.escape)': 'close()',
+    '(window:resize)': 'place()',
   },
   template: `
     @if (view(); as v) {
-      <button type="button" class="hmx-pill pill" [class.open]="open()" aria-haspopup="dialog" [attr.aria-expanded]="open()" (click)="toggle()">
+      <button type="button" class="hmx-pill pill" [class.open]="open()" aria-haspopup="dialog" [attr.aria-expanded]="open()" [attr.aria-label]="v.pill" [title]="v.pill" (click)="toggle()">
         <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10" /></svg>
-        <span>{{ v.pill }}</span>
+        <span class="label">{{ v.pill }}</span>
       </button>
       @if (open()) {
-        <div class="hmx-pop card" role="dialog" [attr.aria-label]="v.title">
+        <div #card class="hmx-pop card" role="dialog" [attr.aria-label]="v.title">
           <div class="ph">
             @if (v.kind === 'working') {
               <span class="hmx-spin" aria-hidden="true"></span>
@@ -49,7 +52,7 @@ const TICK_MS = 30_000;
                 <div class="li">
                   <span class="id mono">{{ t.label }}</span>
                   <span class="name" [title]="t.title">{{ t.title }}</span>
-                  <span class="stat mono"><span class="add">+{{ t.additions }}</span> <span class="del">−{{ t.deletions }}</span></span>
+                  <span class="stat mono"><span class="add">+{{ t.additions }}</span>&ngsp;<span class="del">−{{ t.deletions }}</span></span>
                 </div>
               }
               @for (f of v.files; track f) {
@@ -81,6 +84,7 @@ const TICK_MS = 30_000;
     :host { position: relative; display: flex; flex: none; align-items: center; height: 100%; }
     :host(.hidden) { display: none; }
     .pill { gap: 7px; color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    @container chrome (max-width: 760px) { .label { display: none; } }
     .card { position: absolute; top: calc(100% - 6px); right: 0; width: 360px; max-width: calc(100vw - 24px); padding: 12px; }
     .ph { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; font-weight: 600; }
     .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; }
@@ -116,6 +120,7 @@ export class LinkPillComponent implements OnDestroy {
 
   protected readonly open = signal(false);
   protected readonly confirming = signal(false);
+  private readonly card = viewChild<ElementRef<HTMLElement>>('card');
   private readonly now = signal(Date.now());
   private readonly timer = setInterval(() => this.now.set(Date.now()), TICK_MS);
 
@@ -129,6 +134,19 @@ export class LinkPillComponent implements OnDestroy {
   });
   protected readonly base = computed(() => this.state()?.base ?? 'master');
   protected readonly warning = computed(() => pushWarning(this.base(), this.state()?.aheadOfOrigin ?? null));
+
+  constructor() {
+    afterRenderEffect(() => this.place());
+  }
+
+  /** The card hangs from the pill's right edge: push it back in when the pill is near the window's left. */
+  protected place(): void {
+    const card = this.card()?.nativeElement;
+    if (!card) return;
+    card.style.right = '0px';
+    const over = EDGE - card.getBoundingClientRect().left;
+    if (over > 0) card.style.right = `${-over}px`;
+  }
 
   protected toggle(): void {
     this.open.set(!this.open());

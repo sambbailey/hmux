@@ -72,15 +72,18 @@ export function createHmuxApi(win: Window, router?: RoutingTransport): HmuxApi {
   const usage = usageKinds.find((k) => k === params.get('usage')) ?? 'normal';
   const git = mock.MOCK_GIT_KINDS.find((k) => k === params.get('git')) ?? 'dirty-ahead';
   const api = new mock.MockHmuxApi(pick, params.get('still') === '1', usage, git);
-  if (params.has('link')) api.linkWorkspace();
+  // `&link=unlinked` seeds the remote only, for Settings before a link.
+  if (params.has('link') && params.get('link') !== 'unlinked') api.linkWorkspace();
   return api as unknown as HmuxApi;
 }
 
 /** The mock's devbox: connected, or gone a moment after it was (`&link=offline`). */
-function seedMockRemote(win: Window, remotes: RemotesService): void {
+export function seedMockRemote(win: Window, remotes: RemotesService, router: RoutingTransport): void {
   const scene = new URLSearchParams(win.location.search).get('link');
   if (scene === null) return;
   const id = mock.MOCK_LINK_REMOTE.id;
+  // Before the status: a connected remote is asked at once.
+  router.addRemote(id, new mock.MockRemoteTransport(null, mock.MOCK_LINK_SCENES.find((k) => k === scene)));
   remotes.remotes.set([mock.MOCK_LINK_REMOTE]);
   remotes.status.set({ [id]: { state: 'connected' } });
   if (scene === 'offline') setTimeout(() => remotes.status.set({ [id]: { state: 'offline' } }), 1500);
@@ -118,7 +121,7 @@ export function provideHmuxApi(): Provider[] {
       provide: ENVIRONMENT_INITIALIZER,
       multi: true,
       useValue: () => {
-        if (useMockApi(window)) seedMockRemote(window, inject(RemotesService));
+        if (useMockApi(window)) seedMockRemote(window, inject(RemotesService), inject(RoutingTransport));
       },
     },
   ];

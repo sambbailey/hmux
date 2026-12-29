@@ -175,4 +175,20 @@ describe('LinkPillComponent', () => {
     await r.openCard();
     expect(r.el.textContent).toContain('Commit or stash these on devbox first');
   });
+
+  it('keeps the card inside a narrow window', async () => {
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { left: this.classList.contains('card') ? -14 : 0 } as DOMRect;
+    });
+    const r = await render(mockLinkState('done'));
+    await r.openCard();
+    expect(r.el.querySelector<HTMLElement>('.card')!.style.right).toBe('-22px');
+    rect.mockRestore();
+  });
+
+  it('spaces the added and removed counts', async () => {
+    const r = await render(mockLinkState('ready'));
+    await r.openCard();
+    expect(r.el.querySelector('.stat')!.textContent).toBe('+212 −18');
+  });
 });

@@ -14,7 +14,7 @@ import { LinkService } from './link.service';
     <header>
       <span class="title">Changes on {{ name() }}</span>
       <span class="hmx-pop-muted">Not on this Mac yet</span>
-      <button type="button" class="hmx-gbtn" (click)="gitView.compare.set(null)">Back to history</button>
+      <button type="button" class="hmx-gbtn" (click)="gitView.compare.set(null)">Back<span class="long">&ngsp;to history</span></button>
     </header>
     <div class="body">
       @if (error()) {
@@ -32,9 +32,13 @@ import { LinkService } from './link.service';
   `,
   styles: `
     :host { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-    header { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--hairline); }
+    header { container-type: inline-size; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--hairline); }
     .title { font-weight: 600; }
-    header button { margin-left: auto; }
+    header button { margin-left: auto; flex: none; }
+    .title, header button { white-space: nowrap; }
+    .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    @container (max-width: 320px) { .long, header .hmx-pop-muted { display: none; } }
+    header .hmx-pop-muted { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .body { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
     .note { color: var(--text-3); }
   `,
