@@ -123,6 +123,38 @@ describe('OpenQuestionsService', () => {
     expect(keys()).toEqual(['local l']);
   });
 
+  it('one look at a time per machine, and one more after it', async () => {
+    let land: (l: OpenQuestion[]) => void = () => {};
+    lists['box'] = () => new Promise((r) => (land = r));
+    asked.length = 0;
+    for (let i = 0; i < 4; i++) {
+      events['acp-state']();
+      await settle();
+    }
+    expect(asked.filter((m) => m === 'box').length).toBe(1);
+    land([q('c', 10)]);
+    await settle();
+    expect(keys()).toContain('box c');
+    expect(asked.filter((m) => m === 'box').length).toBe(2);
+    land([q('d', 10)]);
+    await settle();
+    expect(keys()).toContain('box d');
+    expect(asked.filter((m) => m === 'box').length).toBe(2);
+  });
+
+  it('a machine that dropped mid-look is asked when it is back', async () => {
+    lists['box'] = () => new Promise(() => {});
+    events['acp-state']();
+    await settle();
+    status.set({ box: { state: 'reconnecting' } });
+    TestBed.tick();
+    lists['box'] = async () => [q('e', 10)];
+    status.set({ box: { state: 'connected' } });
+    TestBed.tick();
+    await settle();
+    expect(keys()).toContain('box e');
+  });
+
   it('a failed answer is not sent again: it says so and asks for the list', async () => {
     reply = () => Promise.reject('connection lost');
     asked.length = 0;

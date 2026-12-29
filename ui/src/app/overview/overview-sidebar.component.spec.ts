@@ -136,6 +136,27 @@ describe('OverviewSidebarComponent', () => {
     expect(el.textContent).not.toContain('Nothing needs you');
   });
 
+  it('a card that comes in does not push the row under the pointer away', () => {
+    const { el, set } = render(two());
+    const list = el.querySelector<HTMLElement>('.list')!;
+    const groups = el.querySelector<HTMLElement>('.groups')!;
+    let top = 40;
+    Object.defineProperty(groups, 'offsetTop', { get: () => top });
+    const card = (id: string) => ({ key: `open:${id}`, ws: HMUX, agent: agent(id), ticket: null, title: id, sinceMs: 1, ask: { kind: 'open' as const, line: '?' } });
+    set({ ...two() });
+    top = 140;
+    set({ ...two(), needs: [card('A')] });
+    expect(list.scrollTop).toBe(0); // nobody points at a row
+    groups.dispatchEvent(new Event('pointerenter'));
+    top = 240;
+    set({ ...two(), needs: [card('A'), card('B')] });
+    expect(list.scrollTop).toBe(100);
+    groups.dispatchEvent(new Event('pointerleave'));
+    top = 40;
+    set(two());
+    expect(list.scrollTop).toBe(100);
+  });
+
   it('while the pointer is in it nothing changes places', () => {
     const { f, el, titles, set } = render({ needs: [], groups: [group(HMUX, [row('A'), row('B')])] });
     const list = el.querySelector<HTMLElement>('.list')!;

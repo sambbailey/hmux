@@ -60,7 +60,7 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
   selector: 'hmx-overview',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ConfirmDialogComponent, MergedSummaryComponent, OverviewEmptyComponent, OverviewPanelComponent, OverviewRailComponent, OverviewSidebarComponent],
-  host: { '[style.padding-left.px]': 'view.barStart()' },
+  host: { '[style.padding-left.px]': 'view.barStart()', '[class.asking]': '!!confirming()' },
   template: `
     @if (view.narrow() || !view.rail()) {
       <hmx-overview-sidebar
@@ -96,6 +96,8 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
   `,
   styles: `
     :host { position: absolute; inset: 0; z-index: 22; box-sizing: border-box; display: flex; background: var(--pane-bg); outline: none; user-select: none; -webkit-user-select: none; }
+    /* Its question lies over the title bar too. */
+    :host(.asking) { z-index: 31; }
     .merged { flex: 1; min-width: 0; display: flex; flex-direction: column; }
     .merged > button { align-self: flex-start; margin: 12px; }
   `,
@@ -184,7 +186,7 @@ export class OverviewComponent {
   });
   private readonly rows = computed(() => this.model().groups.flatMap((g) => g.rows));
 
-  protected readonly nobody = computed(() => this.ready() && !this.rows().length && !this.model().needs.length);
+  protected readonly nobody = computed(() => this.ready() && !this.rows().length && !this.model().needs.some((c) => c.agent));
 
   readonly title = computed<OverviewTitle | null>(() => {
     const o = this.open();
@@ -223,13 +225,13 @@ export class OverviewComponent {
       });
     });
 
-    // A card went: what is under the pointer now is another one.
-    let cards: string[] = [];
+    // Cards came or went: what is under the pointer now may be another one.
+    let cards: string | null = null;
     effect(() => {
-      const now = this.live().needs.map((c) => c.key);
-      const went = cards.some((k) => !now.includes(k));
+      const now = this.model().needs.map((c) => c.key).join('\n');
+      const moved = cards !== null && cards !== now;
       cards = now;
-      if (went) untracked(() => this.hold());
+      if (moved) untracked(() => this.hold());
     });
 
     effect(() => {
@@ -264,6 +266,7 @@ export class OverviewComponent {
 
   protected show(r: WorkRow | NeedCard): void {
     if (r.agent) this.view.show(r.agent.id);
+    else if ('ask' in r) this.toTicket(r);
     else this.view.showMerged(r.key);
   }
 
@@ -278,6 +281,7 @@ export class OverviewComponent {
 
   /** ⌘F. */
   find(): void {
+    if (this.confirming()) return;
     if (this.view.rail() && !this.view.narrow()) this.view.toggleRail();
     this.later(0, () => this.sidebar()?.find());
   }
@@ -322,12 +326,13 @@ export class OverviewComponent {
     await this.send(c, async () => {
       await this.api.ticketApprove(c.ws.id, c.ticket!.t.id);
       this.tickets.refresh();
-    });
+    }, true);
   }
 
-  private async send(card: NeedCard, run: () => Promise<void>): Promise<void> {
+  /** `sure`: confirmed in a dialog, which no card moves under. */
+  private async send(card: NeedCard, run: () => Promise<void>, sure = false): Promise<void> {
     const { key } = card;
-    if (this.held() || this.busy().has(key)) return;
+    if ((this.held() && !sure) || this.busy().has(key)) return;
     this.hold();
     this.busy.update((b) => new Set(b).add(key));
     this.notes.update((l) => l.filter((n) => n.key !== key));

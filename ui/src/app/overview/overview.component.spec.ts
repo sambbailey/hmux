@@ -168,6 +168,29 @@ describe('OverviewComponent', () => {
       expect(answer).toHaveBeenCalledTimes(1);
     });
 
+    it('a card that comes in waits a moment before it takes an answer', async () => {
+      const { cards, buttons, settle } = render();
+      open.set([permission('k1', 'Panes')]);
+      await settle();
+      expect(buttons(cards()[0]).every((b) => b.disabled)).toBe(true);
+      await settle(400);
+      expect(buttons(cards()[0]).some((b) => b.disabled)).toBe(false);
+    });
+
+    it('so does the card that moves up when an already answered one goes', async () => {
+      answer.mockResolvedValue('gone');
+      open.set([permission('k1', 'Panes'), permission('k2', 'Panes')]);
+      const { cards, buttons, press, settle } = render();
+      press(cards()[0], 'Allow');
+      open.set([permission('k2', 'Panes')]);
+      await settle(3990);
+      expect(cards().length).toBe(2);
+      expect(buttons(cards()[1]).some((b) => b.disabled)).toBe(false);
+      await settle(20);
+      expect(cards().length).toBe(1);
+      expect(buttons(cards()[0]).every((b) => b.disabled)).toBe(true);
+    });
+
     it('says when it was already answered, for 4 s', async () => {
       answer.mockImplementation(async () => (open.set([]), 'gone'));
       open.set([permission('k1', 'Panes')]);
@@ -228,6 +251,31 @@ describe('OverviewComponent', () => {
       expect(refresh).toHaveBeenCalled();
     });
 
+    it('Merge counts also right after another card went', async () => {
+      tickets.set([waiting()]);
+      open.set([permission('k1', 'Panes')]);
+      const { card, press, settle, say } = render();
+      press(card('T-95'), 'Approve');
+      open.set([]);
+      await settle();
+      say('Merge');
+      await settle();
+      expect(ticketApprove).toHaveBeenCalledWith('hmux', 95);
+    });
+
+    it('lies over the title bar too, and ⌘F stays out of it', async () => {
+      tickets.set([waiting()]);
+      const { f, el, card, press, settle, say } = render();
+      expect(el.classList.contains('asking')).toBe(false);
+      press(card('T-95'), 'Approve');
+      expect(el.classList.contains('asking')).toBe(true);
+      f.componentInstance.find();
+      await settle(10);
+      expect(document.activeElement?.closest('.find')).toBeFalsy();
+      say('Cancel');
+      expect(el.classList.contains('asking')).toBe(false);
+    });
+
     it('a ticket that moved on meanwhile is not merged, and says so', async () => {
       tickets.set([waiting()]);
       const { card, press, dialog, settle } = render();
@@ -278,6 +326,26 @@ describe('OverviewComponent', () => {
     it('opens on whoever has waited longest', () => {
       open.set([inStore('k2', 'Cart')]);
       expect(render().panel()).toBe('Cart');
+    });
+
+    it('a card without an agent and nobody at work: not an empty half', () => {
+      tickets.set([waiting({ agentId: undefined })]);
+      const { el, cards, panel } = render([ws('hmux', [agent('Old')])]);
+      expect(cards().length).toBe(1);
+      expect(panel()).toBeNull();
+      expect(el.querySelector('hmx-overview-empty')).toBeTruthy();
+    });
+
+    it('collapsed, a card without an agent opens its ticket', () => {
+      tickets.set([waiting({ agentId: undefined })]);
+      const { f, el, view } = render();
+      view.toggleRail();
+      f.detectChanges();
+      const to: unknown[] = [];
+      f.componentInstance.openTicket.subscribe((t) => to.push(t));
+      el.querySelector<HTMLElement>('hmx-overview-rail [data-card]')!.click();
+      expect(to).toEqual([{ workspaceId: 'hmux', ticketId: 95 }]);
+      expect(view.merged()).toBeNull();
     });
 
     it('else on the last one looked at, else on the first row', () => {

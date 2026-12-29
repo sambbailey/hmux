@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, linkedSignal, output, signal, viewChild } from '@angular/core';
+import { afterRenderEffect, ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, linkedSignal, output, signal, viewChild } from '@angular/core';
 import { AgentIconComponent } from '../agent-icon.component';
 import { AGENT_IDS } from '../agent-setup.service';
 import { AgentId, NewAgentKind } from '../api.service';
@@ -27,7 +27,7 @@ import { Group, hold, NeedCard, search, Shown, ShownGroup, SidebarModel, WorkRow
         <input #box type="text" aria-label="Search agents" title="Search agents (⌘F)" placeholder="Search agents…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" [value]="text()" (input)="text.set(box.value)" (keydown.escape)="clear($event)" />
       </label>
     </div>
-    <div class="list" (pointerenter)="pointer.set(true)" (pointerleave)="pointer.set(false)" (focusin)="keyboard.set(byKeyboard($event))" (focusout)="keyboard.set(false)">
+    <div #list class="list" (pointerenter)="pointer.set(true)" (pointerleave)="pointer.set(false)" (focusin)="keyboard.set(byKeyboard($event))" (focusout)="keyboard.set(false)">
       @let s = shown();
       @if (s.needs.length) {
         <section class="needs" aria-label="Needs you">
@@ -40,7 +40,7 @@ import { Group, hold, NeedCard, search, Shown, ShownGroup, SidebarModel, WorkRow
       } @else if (!searching()) {
         <p class="calm-line">Nothing needs you</p>
       }
-      <section class="groups" aria-label="Workspaces">
+      <section #groups class="groups" aria-label="Workspaces" (pointerenter)="onRows = true" (pointerleave)="onRows = false">
         @for (g of s.groups; track g.ws.id) {
           <div class="group" [attr.data-ws]="g.ws.id" [class.calm]="!g.counts.quiet && !g.counts.working && !g.counts.done">
             <div class="gh" [class.menu]="plus.open() || more.open()">
@@ -220,8 +220,22 @@ export class OverviewSidebarComponent {
     computation: (s, prev) => (s.held && prev && prev.source.text === s.text && prev.source.cleared === s.cleared ? hold(prev.value, s.next, s.text.trim() ? {} : s.folds) : s.next),
   });
 
+  private readonly list = viewChild.required<ElementRef<HTMLElement>>('list');
+  private readonly groups = viewChild.required<ElementRef<HTMLElement>>('groups');
+  /** The pointer is on the workspaces. */
+  protected onRows = false;
+
   constructor() {
     inject(DestroyRef).onDestroy(() => this.stopDrag?.());
+    // Cards come and go above the rows: the one under the pointer stays there.
+    let top: number | null = null;
+    afterRenderEffect(() => {
+      this.shown();
+      this.notes();
+      const now = this.groups().nativeElement.offsetTop;
+      if (this.onRows && top !== null && now !== top) this.list().nativeElement.scrollTop += now - top;
+      top = now;
+    });
   }
 
   /** ⌘F. */
