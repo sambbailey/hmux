@@ -71,6 +71,7 @@ struct Journal {
 pub(super) enum Point {
     Saved,
     Wrote(usize),
+    Index(usize),
     Indexed,
     Moved,
 }
@@ -86,6 +87,10 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, MergeError> {
         return Ok(o.stdout);
     }
     let said = String::from_utf8_lossy(&o.stderr).trim().to_string();
+    // Another git process holds a lock: the merge waits for it, as elsewhere.
+    if let Some(lock) = super::git::lock_in(&said) {
+        return Err(MergeError::Locked(lock));
+    }
     Err(MergeError::Other(format!("git {}: {said}", args[0])))
 }
 
@@ -396,43 +401,52 @@ pub(super) fn land_until(
     }
 
     // Take back what was written; a file saved over since stays as saved.
+    // `false` when something could not be taken back (a lock, say).
     let undo = |upto: usize, indexed: bool| {
+        let mut whole = true;
         for f in &files[..upto] {
             let at = root.join(&f.path);
             if fs::read(&at).ok().as_ref() == Some(&f.result) {
-                let _ = replace(&at, &f.local);
+                whole &= replace(&at, &f.local).is_ok();
             }
             if indexed {
-                let _ = index_at(checkout, old, &f.path);
+                whole &= index_at(checkout, old, &f.path).is_ok();
             }
+        }
+        whole
+    };
+    // Undone: drop the journal. Not wholly: keep it, unfinished, so
+    // `recover` (run before the next merge here) finishes the job.
+    let back_out = |upto: usize, indexed: bool, e: MergeError| {
+        if undo(upto, indexed) {
+            give_up(e)
+        } else {
+            Err(e)
         }
     };
     for (n, f) in files.iter().enumerate() {
         let at = root.join(&f.path);
         // Read again right before writing: the narrowest window there is.
         if fs::read(&at).ok().as_ref() != Some(&f.local) {
-            undo(n, false);
-            return give_up(MergeError::Changed);
+            return back_out(n, false, MergeError::Changed);
         }
         if let Err(e) = replace(&at, &f.result) {
-            undo(n, false);
-            return give_up(io(e));
+            return back_out(n, false, io(e));
         }
         halted(Point::Wrote(n))?;
     }
     // With the index already at the new version, the fast-forward leaves
     // these working files alone.
-    for f in files {
+    for (n, f) in files.iter().enumerate() {
         if let Err(e) = index_at(checkout, new, &f.path) {
-            undo(files.len(), true);
-            return give_up(e);
+            return back_out(files.len(), true, e);
         }
+        halted(Point::Index(n))?;
     }
     halted(Point::Indexed)?;
     if let Err(e) = git(checkout, &["merge", "--ff-only", "--quiet", new]) {
         if line(checkout, &["rev-parse", "HEAD"])? != new {
-            undo(files.len(), true);
-            return give_up(e);
+            return back_out(files.len(), true, e);
         }
     }
     halted(Point::Moved)?;

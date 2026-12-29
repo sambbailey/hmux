@@ -366,3 +366,55 @@ fn old_done_journals_are_removed_and_unfinished_ones_kept() {
     assert!(!can_undo(p, &done));
     assert_eq!(unfinished(), 1);
 }
+
+/// Another git process takes `index.lock` partway through `land`.
+fn locked_at(point: Point) -> (tempfile::TempDir, String, Vec<Combined>, MergeError) {
+    let (d, old, new, files) = planned();
+    let p = d.path();
+    let lock = p.join(".git/index.lock");
+    let take = |at| {
+        if at == point {
+            fs::write(&lock, "").unwrap();
+        }
+        false
+    };
+    let err = land_until(p, &old, &new, &files, "t", &take).unwrap_err();
+    (d, old, files, err)
+}
+
+#[test]
+fn a_lock_taken_midway_keeps_the_journal_until_recovered() {
+    for point in [Point::Wrote(1), Point::Index(0)] {
+        let (d, old, files, err) = locked_at(point);
+        let p = d.path();
+        assert!(
+            matches!(&err, MergeError::Locked(l) if l.ends_with("index.lock")),
+            "{point:?}: {err:?}"
+        );
+        let kept = fs::read_dir(p.join(".git").join(DIR)).unwrap().count();
+        assert_eq!(
+            kept, 1,
+            "{point:?}: the journal stays while undo was blocked"
+        );
+        fs::remove_file(p.join(".git/index.lock")).unwrap();
+        recover(p).unwrap();
+        assert_eq!(out(p, &["rev-parse", "HEAD"]).trim(), old, "{point:?}");
+        for f in &files {
+            assert_eq!(&fs::read(p.join(&f.path)).unwrap(), &f.local, "{point:?}");
+        }
+        let staged = out(p, &["diff", "--cached", "--name-only"]);
+        assert_eq!(staged, "", "{point:?}");
+    }
+}
+
+#[test]
+fn the_next_merge_puts_a_blocked_combine_right_first() {
+    let (d, _, _, _) = locked_at(Point::Index(0));
+    let p = d.path();
+    fs::remove_file(p.join(".git/index.lock")).unwrap();
+    merge(p).unwrap();
+    assert_eq!(read(p, "a.txt"), lines(&[(2, "theirs"), (9, "mine")]));
+    assert_eq!(read(p, "b.txt"), lines(&[(2, "theirs"), (9, "mine too")]));
+    assert_eq!(out(p, &["diff", "--cached", "--name-only"]), "");
+    assert_uncommitted(p, "a.txt", &lines(&[(2, "theirs")]));
+}

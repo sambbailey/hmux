@@ -407,7 +407,7 @@ fn held_lock(dir: &Path, branch: &str) -> Option<PathBuf> {
 }
 
 /// The lock file a failed git command named, if that is why it failed.
-fn lock_in(message: &str) -> Option<PathBuf> {
+pub(super) fn lock_in(message: &str) -> Option<PathBuf> {
     let (_, rest) = message.split_once("Unable to create '")?;
     let (path, _) = rest.split_once("': File exists")?;
     path.ends_with(".lock").then(|| PathBuf::from(path))
@@ -608,6 +608,10 @@ fn merge_once(
     };
     if let Some(lock) = lock {
         return Err(MergeError::Locked(lock));
+    }
+    // A combine a lock or a kill left half undone is put right first.
+    if let Some(p) = &checkout {
+        combine::recover(p)?;
     }
     match checkout {
         // Untracked files count too: a real merge would stop on one it would
