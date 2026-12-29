@@ -1,3 +1,4 @@
+import { OverviewViewService } from './overview/overview-view.service';
 import { SimStore } from './sim/sim-store';
 import { BurnerPopup } from './burner-popup';
 import { SubagentNames } from './subagent-names.service';
@@ -1623,6 +1624,16 @@ describe('AppComponent', () => {
         expect(ov(f)).toBeNull();
         expect(h.api.setOverlayOpen).toHaveBeenLastCalledWith(false);
         expect(rows(f).length).toBe(2);
+      });
+
+      it('open when hmux quit, it is up again after a relaunch, on the same agent', async () => {
+        localStorage.setItem('hmux.overview.open', 'true');
+        localStorage.setItem('hmux.overview.last', '"a2"');
+        setup(twoAgents);
+        const f = await render();
+        await settle(f);
+        expect(ov(f)).toBeTruthy();
+        expect(TestBed.inject(OverviewViewService).panel()).toBe('a2');
       });
 
       it('counts this Mac’s agents per account, only while it is open', async () => {

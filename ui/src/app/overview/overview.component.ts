@@ -180,6 +180,8 @@ export class OverviewComponent {
     return null;
   });
 
+  /** The agent it was opened on, until its row is there. */
+  private start: string | null = null;
   /** The agent looked at last in each workspace, since Overview opened. */
   private readonly lastIn = new Map<string, string>();
 
@@ -194,12 +196,13 @@ export class OverviewComponent {
     this.later(READY_MS, () => this.waited.set(true));
 
     // Opened on the agent the workspace was on: its row is in view and it has the keyboard, as there.
-    let start = this.view.panel();
+    // After a relaunch it may be on a remote that is not up yet: then only if nothing else was picked or typed in meanwhile.
+    this.start = this.view.panel();
     effect(() => {
-      const row = start && this.rows().find((r) => r.agent?.id === start);
+      const row = this.rows().find((r) => r.agent && r.agent.id === this.start);
       if (!row) return;
-      start = null;
-      untracked(() => this.go(row));
+      this.start = null;
+      if (!document.activeElement?.closest('hmx-overview-panel')) untracked(() => this.go(row));
     });
 
     // Never without an agent beside it, except in a narrow window.
@@ -300,6 +303,7 @@ export class OverviewComponent {
   }
 
   protected show(r: WorkRow | NeedCard): void {
+    this.start = null;
     if (r.agent) {
       this.view.show(r.agent.id);
       this.later(0, () => this.panel()?.focus());
