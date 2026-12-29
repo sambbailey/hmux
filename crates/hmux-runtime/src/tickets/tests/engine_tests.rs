@@ -1347,10 +1347,8 @@ fn a_lasting_lock_waits_alerts_once_and_merges_when_it_goes() {
     e.host.set_now(e.host.now_ms() + 15 * 60 * 1000);
     wait_until("the alert", || !alerts(&e).is_empty());
     e.host.set_now(e.host.now_ms() + 60 * 60 * 1000);
-    let waits = || {
-        let events = e.eng.detail(P, 1).unwrap().events;
-        events.iter().filter(|v| v.kind == "merge_waiting").count()
-    };
+    // A merge that keeps waiting is one stop that counts its tries.
+    let waits = || merge_waits(&e);
     let seen = waits();
     wait_until("another try", || waits() > seen);
     let said = alerts(&e);
@@ -1399,10 +1397,8 @@ fn a_new_lock_is_not_blamed_for_an_earlier_wait() {
     let worktree = git::git_path(&run.worktree_path, "index.lock").unwrap();
     std::fs::write(&worktree, "").unwrap();
     let main = hold_lock(&e, "index.lock");
-    let waits = || {
-        let events = e.eng.detail(P, 1).unwrap().events;
-        events.iter().filter(|v| v.kind == "merge_waiting").count()
-    };
+    // A merge that keeps waiting is one stop that counts its tries.
+    let waits = || merge_waits(&e);
     e.eng.approve(P, 1).unwrap();
     wait_until("the worktree wait", || waits() > 0);
     std::fs::remove_file(&worktree).unwrap();
@@ -1414,6 +1410,15 @@ fn a_new_lock_is_not_blamed_for_an_earlier_wait() {
     std::fs::remove_file(&main).unwrap();
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+/// How many times ticket 1's merge has waited.
+fn merge_waits(e: &Env) -> u32 {
+    stops(e)
+        .iter()
+        .filter(|s| s.ticket_id == 1 && s.kind == StopKind::MergeWaiting)
+        .map(|s| s.tries)
+        .sum()
 }
 
 /// Wait (bounded) until ticket 1 has logged a `merge_waiting` event.

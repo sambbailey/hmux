@@ -310,8 +310,12 @@ fn failed_auto_merge_alerts_once_and_shows_why_the_next_run_waits() {
     tick_at(&e, utc(27, 16));
     to_review(&e, 1, "b.txt", "b\n");
     assert_eq!(state(&e, 1).sub_status.as_deref(), Some("reviewing"));
-    // A lock left in the base checkout: the merge fails there.
-    std::fs::write(e.repo_path.join(".git/index.lock"), "").unwrap();
+    // The base branch can't be written: the merge fails there. (A lock
+    // file would only make it wait.)
+    use std::os::unix::fs::PermissionsExt;
+    let heads = e.repo_path.join(".git/refs/heads");
+    let mode = |m| std::fs::set_permissions(&heads, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
     let pass = Input::ReviewPass {
         summary: "good".into(),
     };
@@ -319,6 +323,7 @@ fn failed_auto_merge_alerts_once_and_shows_why_the_next_run_waits() {
     e.eng.idle();
     let t = state(&e, 1);
     assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    mode(0o755);
     assert!(has_event(&e, 1, "merge_error"));
     tick_at(&e, utc(27, 22));
     assert_eq!(tickets(&e).len(), 1);
