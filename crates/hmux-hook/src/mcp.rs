@@ -135,15 +135,27 @@ fn ticket_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ticket_ask",
-            "description": "Raise a question the ticket does not settle. Rate it with level and say in decision what you would do: up to the owner's limit you are told to go with your decision; above it, the owner is asked and you wait. The question is ONE short line the user reads at a glance on the board card; put everything else in detail. Use approval for a yes/no sign-off (the user gets Approve and Request changes buttons). If no answer comes in time, end your turn; the answer arrives later as a message.",
+            "description": "Raise a question the ticket does not settle. Rate it with level and say in decision what you would do: up to the owner's limit you are told to go with your decision; above it, the owner is asked and you wait. The question is ONE short line the user reads at a glance on the board card; put everything else in detail. Use approval for a yes/no sign-off (the user gets Approve and Request changes buttons). If you ask the user to pick a design, they must see the designs in the question: give options, each with a picture and one line on how it differs from the others. Ask one thing per question. If the user types in your tab while it is open and that may not be the answer, the question stays open: reply, and call ticket_answer once they have answered it. If no answer comes in time, end your turn; the answer arrives later as a message.",
             "inputSchema": {"type": "object", "properties": {
                 "question": {"type": "string", "description": "One short line, e.g. \"Approve the tab-strip mock?\". No background here."},
                 "detail": {"type": "string", "description": "Optional background, shown folded away under Details."},
                 "level": level_prop(),
                 "decision": {"type": "string", "description": "What you would do if it were yours to decide, and why, in one or two sentences. Needed unless the level is 10."},
                 "file": {"type": "string", "description": "Optional path to a file the question is about (a mock, a doc); the user gets an Open button."},
-                "approval": {"type": "boolean", "description": "True when the user is approving something: shows Approve / Request changes instead of a text box."}
+                "approval": {"type": "boolean", "description": "True when the user is approving something: shows Approve / Request changes instead of a text box."},
+                "options": {"type": "array", "minItems": 2, "maxItems": 6, "description": "The designs to pick from. The user sees each picture with a Pick button; picking sends its name as the answer.", "items": {"type": "object", "properties": {
+                    "name": {"type": "string", "description": "A short name."},
+                    "line": {"type": "string", "description": "One line on how it differs."},
+                    "picture": {"type": "string", "description": "A png, jpg, gif or webp of it, inside your worktree."}
+                }, "required": ["name", "line", "picture"]}}
             }, "required": ["question", "level"]}
+        }),
+        json!({
+            "name": "ticket_answer",
+            "description": "Close your open ticket_ask, only when a message the user typed in your tab answered it. Never answer for them.",
+            "inputSchema": {"type": "object", "properties": {
+                "answer": {"type": "string", "description": "What the user answered, in their words."}
+            }, "required": ["answer"]}
         }),
         json!({
             "name": "ticket_submit_for_review",
@@ -1159,6 +1171,7 @@ mod tests {
             "ticket_get",
             "ticket_progress",
             "ticket_ask",
+            "ticket_answer",
             "ticket_create",
         ] {
             assert!(names(&with).contains(&n), "{n}");

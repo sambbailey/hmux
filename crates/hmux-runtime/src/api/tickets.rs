@@ -245,6 +245,10 @@ pub fn ticket_file_path<H: Host>(
     c::ticket_file_path(engine(host)?, &a.workspace_id, a.id, &a.file).map_err(msg)
 }
 
+pub fn ticket_ask_picture<H: Host>(host: &H, a: TicketFileArgs) -> Result<String, String> {
+    c::ticket_ask_picture(engine(host)?, &a.workspace_id, a.id, &a.file).map_err(msg)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketMockArgs {

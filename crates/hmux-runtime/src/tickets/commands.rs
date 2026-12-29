@@ -970,6 +970,16 @@ pub(super) fn plain_answer(ask: &OwnerAsk, text: &str) -> Option<String> {
         .map(|(o, _)| o.name.clone())
 }
 
+/// A question's picture, as a data URL the app can show.
+pub fn ticket_ask_picture(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    file: &str,
+) -> Result<String> {
+    crate::api::misc::preview_data_url(&ticket_file_path(eng, project, id, file)?)
+}
+
 /// The ticket's saved mock, if its file is still there.
 pub fn existing_mock(eng: &TicketEngine, project: &str, id: u32) -> Option<PathBuf> {
     let p = super::plan::mock_path(&eng.host().mocks_root(), project, id);

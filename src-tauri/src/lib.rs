@@ -524,6 +524,7 @@ pub fn run() {
             ticket_cmds::ticket_move,
             ticket_cmds::ticket_answer,
             ticket_cmds::ticket_open_ask,
+            ticket_cmds::ticket_ask_picture,
             ticket_cmds::ticket_open_file,
             ticket_cmds::ticket_open_mock,
             ticket_cmds::ticket_plan_change_approve,
