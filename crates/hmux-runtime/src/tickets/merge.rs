@@ -50,6 +50,8 @@ const CATCH_UP_TRIES: u32 = 3;
 const DIRTY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(test)]
 const DIRTY_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+/// A merge waiting this long alerts the owner.
+const WAIT_ALERT_MS: u64 = 15 * 60 * 1000;
 
 /// Result of one catch-up attempt in `merge_run`.
 enum CatchUpStep {
@@ -149,6 +151,7 @@ impl TicketEngine {
         // Passes so far (a pass after the first only re-checks changed code)
         // and catch-ups lost to a moving base.
         let (mut pass, mut catch_ups) = (0u32, 0u32);
+        let mut alerted = false;
         while catch_ups < CATCH_UP_TRIES {
             let attempt = pass;
             pass += 1;
@@ -235,16 +238,22 @@ impl TicketEngine {
                 Err(e @ (MergeError::Clash(..) | MergeError::Changed))
                     if ticket.parent_id.is_none() =>
                 {
-                    // A save that raced the merge (`Changed`) is not worth an
-                    // alert: the next try settles it.
-                    let alert = matches!(e, MergeError::Clash(..))
-                        && !self.with_db(|db| {
-                            Ok::<_, anyhow::Error>(
-                                db.open_stops(project, id)?
-                                    .iter()
-                                    .any(|s| s.kind == StopKind::MergeWaiting),
-                            )
-                        })?;
+                    // Once, and only when the wait has gone on a while: the
+                    // owner usually commits or discards soon. A save that raced
+                    // the merge (`Changed`) is never worth it.
+                    let now = self.host().now_ms();
+                    let since = self.with_db(|db| {
+                        Ok::<_, anyhow::Error>(
+                            db.open_stops(project, id)?
+                                .iter()
+                                .find(|s| s.kind == StopKind::MergeWaiting)
+                                .map(|s| s.opened_ms),
+                        )
+                    })?;
+                    let alert = !alerted
+                        && matches!(e, MergeError::Clash(..))
+                        && since.is_some_and(|t| now.saturating_sub(t) >= WAIT_ALERT_MS);
+                    alerted |= alert;
                     let error = e.to_string();
                     self.apply(project, id, Input::MergeWaiting { error, alert })?;
                     drop(_merging);

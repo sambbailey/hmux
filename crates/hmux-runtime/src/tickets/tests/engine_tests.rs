@@ -1442,6 +1442,9 @@ fn a_clash_with_the_merger_off_waits_and_alerts_once() {
     std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
     e.eng.approve(P, 1).unwrap();
     wait_for_merge_waiting(&e);
+    // Not worth an alert yet: the owner usually commits soon.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(waiting_alerts(&e).is_empty());
     e.host.set_now(e.host.now_ms() + 15 * 60 * 1000);
     // Far more retries than the old limit of 30 (one every 20 ms here).
     std::thread::sleep(std::time::Duration::from_millis(1500));
