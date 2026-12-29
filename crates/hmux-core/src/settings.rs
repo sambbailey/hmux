@@ -152,6 +152,9 @@ pub const DEFAULT_THEME_LIGHT: &str = "light";
 pub fn theme_info(id: &str) -> Option<&'static ThemeInfo> {
     THEMES.iter().find(|t| t.id == id)
 }
+/// The agents Settings › Agents lists, in the order they are shown. `claude`
+/// covers the Claude and Claude Code tabs.
+pub const AGENT_IDS: [&str; 3] = ["claude", "codex", "grok"];
 /// Max length (in characters) of a remembered model/effort value.
 pub const MAX_PICK_LEN: usize = 100;
 
@@ -254,6 +257,31 @@ pub struct Settings {
     /// Claude may open them too (its `sim_open` tool). Needs `show_simulators`.
     #[serde(skip_serializing_if = "is_true")]
     pub agent_simulators: bool,
+    /// The agents offered for new tabs, from [`AGENT_IDS`]; `None` = never
+    /// chosen (filled at the first start with the ones found on this Mac).
+    /// Changed only through `CoreState::set_agent_added` and `fill_agents`.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_agents"
+    )]
+    pub agents: Option<Vec<String>>,
+}
+
+/// The agent list from any JSON: unknown ids are dropped, and anything but a
+/// list of names counts as never chosen.
+fn known_agents<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    let names: Option<Vec<String>> = serde_json::from_value(v).unwrap_or_default();
+    Ok(names.map(|n| in_order(|id| n.iter().any(|x| x == id))))
+}
+
+/// The [`AGENT_IDS`] that `keep` accepts, in their order.
+fn in_order(keep: impl Fn(&str) -> bool) -> Vec<String> {
+    AGENT_IDS
+        .into_iter()
+        .filter(|id| keep(id))
+        .map(String::from)
+        .collect()
 }
 
 fn is_true(b: &bool) -> bool {
@@ -297,6 +325,7 @@ impl Default for Settings {
             agent_tabs: "top".into(),
             show_simulators: true,
             agent_simulators: true,
+            agents: None,
         }
     }
 }
@@ -453,6 +482,20 @@ impl Settings {
             "system" => &self.theme_light,
             t => t,
         }
+    }
+
+    /// Add or remove one agent. `Err` for an id that isn't in [`AGENT_IDS`].
+    pub fn set_agent_added(&mut self, id: &str, added: bool) -> anyhow::Result<()> {
+        anyhow::ensure!(AGENT_IDS.contains(&id), "unknown agent {id:?}");
+        let cur = self.agents.take().unwrap_or_default();
+        self.agents = Some(in_order(|x| {
+            if x == id {
+                added
+            } else {
+                cur.iter().any(|c| c == x)
+            }
+        }));
+        Ok(())
     }
 
     /// Reject (never clamp) invalid values.
@@ -1186,6 +1229,7 @@ mod tests {
             agent_tabs: "side".into(),
             show_simulators: false,
             agent_simulators: false,
+            agents: Some(vec!["claude".into()]),
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);
@@ -1420,5 +1464,35 @@ mod tests {
         );
         std::fs::write(&p, r#"{"contextWindow": 400000}"#).unwrap();
         assert_eq!(Settings::load(&p).context_window, Some(400_000));
+    }
+
+    fn load_text(text: &str) -> Settings {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, text).unwrap();
+        Settings::load(&p)
+    }
+
+    #[test]
+    fn agents_default_to_not_chosen() {
+        assert_eq!(Settings::default().agents, None);
+        let v = serde_json::to_value(Settings::default()).unwrap();
+        assert!(v.get("agents").is_none());
+    }
+
+    #[test]
+    fn load_keeps_known_agents_once_in_order() {
+        let s = load_text(r#"{"agents":["grok","nope","claude","grok"]}"#);
+        assert_eq!(s.agents, Some(vec!["claude".into(), "grok".into()]));
+        assert_eq!(load_text(r#"{"agents":[]}"#).agents, Some(vec![]));
+    }
+
+    #[test]
+    fn a_wrongly_typed_agents_list_resets_alone() {
+        for bad in [r#""x""#, "3", r#"[1,2]"#, "null"] {
+            let s = load_text(&format!(r#"{{"agents":{bad},"sound":false}}"#));
+            assert_eq!(s.agents, None, "{bad}");
+            assert!(!s.sound, "{bad}: the other settings stay");
+        }
     }
 }

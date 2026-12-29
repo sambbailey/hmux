@@ -465,8 +465,10 @@ impl CoreState {
         new: Settings,
         mut statusline: impl FnMut(bool) -> anyhow::Result<()>,
     ) -> anyhow::Result<Settings> {
-        let new = new.normalized()?;
+        let mut new = new.normalized()?;
         let mut cur = lock(&self.settings);
+        // The sender's copy may be older than an install that just finished.
+        new.agents = cur.agents.clone();
         let toggled = cur.hmux_statusline != new.hmux_statusline;
         if toggled {
             statusline(new.hmux_statusline)?;
@@ -481,6 +483,37 @@ impl CoreState {
         crate::notify::set_alert_sound(&new.alert_sound);
         *cur = new.clone();
         Ok(new)
+    }
+
+    /// Add an agent to (or remove it from) the ones offered for new tabs.
+    pub fn set_agent_added(&self, id: &str, added: bool) -> anyhow::Result<Settings> {
+        let mut cur = lock(&self.settings);
+        let mut new = cur.clone();
+        new.set_agent_added(id, added)?;
+        if new != *cur {
+            new.save(&self.paths.settings)?;
+            eventlog::log(format!("agents {:?}", new.agents));
+            *cur = new.clone();
+        }
+        Ok(new)
+    }
+
+    /// The first choice of agents, `found` on this Mac. `None` when the user
+    /// already has a list.
+    pub fn fill_agents(&self, found: &[&str]) -> anyhow::Result<Option<Settings>> {
+        let mut cur = lock(&self.settings);
+        if cur.agents.is_some() {
+            return Ok(None);
+        }
+        let mut new = cur.clone();
+        new.agents = Some(vec![]);
+        for id in found {
+            new.set_agent_added(id, true)?;
+        }
+        new.save(&self.paths.settings)?;
+        eventlog::log(format!("agents filled {:?}", new.agents));
+        *cur = new.clone();
+        Ok(Some(new))
     }
 
     /// The command a new Claude agent runs: `claude` plus the configured
@@ -2050,6 +2083,46 @@ mod tests {
                 core.default_agent_command().last().unwrap(),
                 "exec claude --verbose --settings '{\"theme\":\"dark\"}'"
             );
+        }
+
+        fn agents_of(s: &Settings) -> Vec<&str> {
+            s.agents.iter().flatten().map(String::as_str).collect()
+        }
+
+        #[test]
+        fn saving_settings_keeps_the_added_agents() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            core.set_agent_added("codex", true).unwrap();
+            let s = core.update_settings(Settings::default()).unwrap();
+            assert_eq!(agents_of(&s), ["codex"], "a stale copy changes nothing");
+            assert_eq!(agents_of(&Settings::load(&core.paths.settings)), ["codex"]);
+        }
+
+        #[test]
+        fn adding_and_removing_agents() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            core.set_agent_added("grok", true).unwrap();
+            core.set_agent_added("claude", true).unwrap();
+            let s = core.set_agent_added("claude", true).unwrap();
+            assert_eq!(agents_of(&s), ["claude", "grok"]);
+            core.set_agent_added("claude", false).unwrap();
+            let s = core.set_agent_added("grok", false).unwrap();
+            assert_eq!(s.agents, Some(vec![]), "none added is a choice");
+            assert_eq!(Settings::load(&core.paths.settings).agents, Some(vec![]));
+            assert!(core.set_agent_added("cursor", true).is_err());
+        }
+
+        #[test]
+        fn agents_are_filled_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            let s = core.fill_agents(&["codex"]).unwrap().unwrap();
+            assert_eq!(agents_of(&s), ["codex"]);
+            assert_eq!(agents_of(&Settings::load(&core.paths.settings)), ["codex"]);
+            assert_eq!(core.fill_agents(&["claude"]).unwrap(), None);
+            assert_eq!(agents_of(&core.settings()), ["codex"]);
         }
 
         #[test]
