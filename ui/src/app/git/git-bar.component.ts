@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, effect, inject, input, ou
 import { HmuxApi, type GitLogDto, type GitStatusDto, type GraphDto } from '../api.service';
 import { pushConfirmText, pushLabel } from '../git-panel';
 import { ago } from '../notifications.service';
+import { GitMoreComponent } from './git-more.component';
 import { GitSwitcherComponent } from './git-switcher.component';
 import { GitViewService } from './git-view.service';
 
@@ -16,12 +17,13 @@ function errText(e: unknown): string {
 /**
  * The Git screen's top bar: branch, ↑ahead ↓behind, upstream, when it last
  * fetched, Fetch, Pull (only when behind) and Push / Publish behind a confirm
- * card listing what goes out. Esc cancels the confirm.
+ * card listing what goes out. Esc cancels the confirm. In a narrow bar Undo,
+ * Redo and Branch are behind ⋯.
  */
 @Component({
   selector: 'hmx-git-bar',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GitSwitcherComponent],
+  imports: [GitMoreComponent, GitSwitcherComponent],
   host: { '(keydown.escape)': 'onEscape($event)' },
   template: `
     <div class="bar">
@@ -43,13 +45,16 @@ function errText(e: unknown): string {
       }
       <span class="sp"></span>
       @if (status(); as s) {
-        <button type="button" class="hmx-gbtn" [disabled]="!undoable() || !!svc.busy()" [title]="undoTitle()" (click)="doUndo()">↶ Undo</button>
-        <button type="button" class="hmx-gbtn" [disabled]="!svc.undone() || !!svc.busy()" [title]="svc.undone() ? 'Take ' + svc.undone()!.short + ' again' : 'Nothing to redo'" (click)="doRedo()">↷ Redo</button>
-        <span class="hr"></span>
-        <button type="button" class="hmx-gbtn" [disabled]="!!svc.busy()" title="New branch from HEAD" (click)="svc.askNewBranch(null, $any($event.currentTarget))">Branch</button>
-        <span class="hr"></span>
-        <button type="button" class="hmx-gbtn" [disabled]="svc.fetching() || !!svc.busy()" [title]="fetchedText() || 'Fetch'" (click)="doFetch()">
-          <svg class="fi" [class.spin]="svc.fetching()" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg> Fetch
+        <span class="wide">
+          <button type="button" class="hmx-gbtn" [disabled]="!undoable() || !!svc.busy()" [title]="undoTitle()" (click)="doUndo()">↶ Undo</button>
+          <button type="button" class="hmx-gbtn" [disabled]="!svc.undone() || !!svc.busy()" [title]="redoTitle()" (click)="doRedo()">↷ Redo</button>
+          <span class="hr"></span>
+          <button type="button" class="hmx-gbtn" [disabled]="!!svc.busy()" title="New branch from HEAD" (click)="svc.askNewBranch(null, $any($event.currentTarget))">Branch</button>
+          <span class="hr"></span>
+        </span>
+        <hmx-git-more [canUndo]="undoable() && !svc.busy()" [undoTitle]="undoTitle()" [canRedo]="!!svc.undone() && !svc.busy()" [redoTitle]="redoTitle()" [busy]="!!svc.busy()" (undo)="doUndo()" (redo)="doRedo()" (branch)="svc.askNewBranch(null, $event)" />
+        <button type="button" class="hmx-gbtn" [disabled]="svc.fetching() || !!svc.busy()" aria-label="Fetch" [title]="fetchedText() || 'Fetch'" (click)="doFetch()">
+          <svg class="fi" [class.spin]="svc.fetching()" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg><span class="fl"> Fetch</span>
         </button>
         @if (s.upstream && s.behind) {
           <button type="button" class="hmx-gbtn" [disabled]="!!svc.busy()" (click)="doPull()">Pull ↓{{ s.behind }}</button>
@@ -87,13 +92,16 @@ function errText(e: unknown): string {
   `,
   styles: `
     :host { flex: none; display: flex; flex-direction: column; grid-column: 1 / -1; border-bottom: 1px solid var(--hairline); }
-    .bar { position: relative; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px 0 16px; }
+    .bar { container: gitbar / inline-size; position: relative; z-index: 20; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px 0 16px; }
     .bwrap { position: relative; display: inline-flex; min-width: 0; }
     .bname { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 320px; height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-weight: 600; }
     .bname:hover, .bname[aria-expanded='true'] { background: var(--hover-strong); }
-    .car { flex: none; color: var(--text-3); }
+    .bname svg { flex: none; }
+    .car { color: var(--text-3); }
     .bn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .counts { color: var(--text-2); }
+    .counts { flex: none; white-space: nowrap; color: var(--text-2); }
+    .wide { display: contents; }
+    hmx-git-more { display: none; flex: none; }
     .up { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .sp { flex: 1; }
     .hr { flex: none; width: 1px; height: 16px; background: var(--hairline); }
@@ -119,6 +127,12 @@ function errText(e: unknown): string {
     .x:hover { background: var(--hover-strong); color: var(--text); }
     :is(button):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .mono { font-family: var(--font-mono); }
+    /* The whole row needs about 640px. */
+    @container gitbar (max-width: 640px) {
+      .wide, .up { display: none; }
+      hmx-git-more { display: inline-flex; }
+    }
+    @container gitbar (max-width: 520px) { .fl { display: none; } }
   `,
 })
 export class GitBarComponent {
@@ -154,6 +168,10 @@ export class GitBarComponent {
     if (!l) return 'No commit yet';
     if (l.undoable) return `Take ${l.short} back; its changes stay in your files`;
     return l.pushed ? 'Already pushed' : l.merge ? 'The last commit is a merge' : 'This commit can’t be undone';
+  });
+  protected readonly redoTitle = computed(() => {
+    const u = this.svc.undone();
+    return u ? `Take ${u.short} again` : 'Nothing to redo';
   });
   protected readonly confirmCommits = computed(() => this.log().commits.slice(0, CONFIRM_SUBJECTS));
   protected readonly confirmText = computed(() => {
