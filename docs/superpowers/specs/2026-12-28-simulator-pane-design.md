@@ -132,7 +132,7 @@ Tools for agents that lead a tab: Claude chats, Claude Code tabs, and ticket age
 
 | Tool | Does |
 |---|---|
-| `sim_open` | Opens a device beside the agent's tab, booting it if needed. No name: the one that opens first in the workspace. Lists the devices if none fits. |
+| `sim_open` | Opens a device beside the agent's tab, booting it if needed. One that is open elsewhere in the workspace moves there, unless another agent is using it or the agent's split is full. No name: the one that opens first in the workspace. Lists the devices if none fits. |
 | `sim_look` | Returns the current screen as a picture. |
 | `sim_tap`, `sim_swipe` | Take positions in that picture's pixels, and return the screen once it has settled. |
 | `sim_type`, `sim_press` | Text; Home, Return or Delete. |
