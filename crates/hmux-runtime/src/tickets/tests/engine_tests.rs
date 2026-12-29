@@ -1449,8 +1449,14 @@ fn a_clash_with_the_merger_off_waits_and_alerts_once() {
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(waiting_alerts(&e).is_empty());
     e.host.set_now(e.host.now_ms() + 15 * 60 * 1000);
-    // Far more retries than the old limit of 30 (one every 20 ms here).
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    wait_until("the waiting alert", || !waiting_alerts(&e).is_empty());
+    // Far more tries than the old limit of 30, and still no second alert.
+    // Each try runs git several times: give a loaded machine time.
+    let end = Instant::now() + Duration::from_secs(90);
+    while stop_of(&e, 1).tries <= 31 {
+        assert!(Instant::now() < end, "only {} tries", stop_of(&e, 1).tries);
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(state(&e, 1).state, TicketState::Review);
     let alerts = waiting_alerts(&e);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
@@ -4761,6 +4767,7 @@ fn ask(question: &str, level: Option<u32>) -> Input {
         file: None,
         approval: false,
         level,
+        options: Vec::new(),
     }
 }
 
