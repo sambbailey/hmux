@@ -123,9 +123,12 @@ impl TicketEngine {
                 }
             }
         };
-        let mut cfg = snapshot(&run)
-            .or_else(|| self.with_db(|db| config::load(db, project)).ok())
-            .unwrap_or_default();
+        let live = self.with_db(|db| config::load(db, project)).ok();
+        let mut cfg = snapshot(&run).or_else(|| live.clone()).unwrap_or_default();
+        if let Some(live) = &live {
+            cfg.take_live_merger(live);
+        }
+        let mut cfg = cfg.resolved();
         if self.host().recovering() {
             // `on_restart` is about hmux restarting. When tmux died (a reboot, say)
             // every agent is brought back, and its ticket always goes on.

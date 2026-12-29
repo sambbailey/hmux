@@ -132,6 +132,10 @@ pub struct BoardConfig {
     /// Uncommitted edits in the checkout to a file the merge changes are
     /// combined with it; off, the merge waits for them.
     pub combine_local_edits: bool,
+    /// Tickets run and merge with nobody stepping in: agents decide up to 9,
+    /// the reviewer is on and merges, and a restart resumes. Read live; what
+    /// is saved keeps its own values (see `resolved`).
+    pub unattended: bool,
     /// The merger agent settles clashes hmux can't combine. Every `merger_`
     /// key is read live, not from the run's snapshot.
     pub merger_for: MergerFor,
@@ -234,6 +238,7 @@ impl Default for BoardConfig {
             rerun_checks_before_merge: RerunChecks::WhenBaseMoved,
             auto_rebase_on_behind: true,
             combine_local_edits: true,
+            unattended: false,
             merger_for: MergerFor::All,
             merger_model: None,
             merger_effort: None,
@@ -292,9 +297,27 @@ impl BoardConfig {
         }
     }
 
-    /// Every merger key is read live: a change reaches tickets already running.
+    /// The settings in force: with `unattended` on, it lays over what is saved.
+    pub fn resolved(mut self) -> BoardConfig {
+        if self.unattended {
+            self.agents_decide_up_to = 9;
+            self.reviewer_enabled = true;
+            self.reviewer_auto_merge = true;
+            self.on_restart = OnRestart::AutoResume;
+        }
+        self
+    }
+
+    /// The highest level the merger settles itself.
+    pub fn merger_limit(&self) -> u32 {
+        self.merger_decides_up_to
+            .unwrap_or(self.agents_decide_up_to)
+    }
+
+    /// Every merger key (and `unattended`) is read live: a change reaches tickets already running.
     pub(super) fn take_live_merger(&mut self, live: &BoardConfig) {
         let l = live.clone();
+        self.unattended = l.unattended;
         self.combine_local_edits = l.combine_local_edits;
         self.merger_for = l.merger_for;
         self.merger_model = l.merger_model;
@@ -388,6 +411,12 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
         bad(
             "agents_decide_up_to",
             "must be 0 to 9; level 10 always asks you",
+        );
+    }
+    if c.unattended && c.check_command.trim().is_empty() {
+        bad(
+            "unattended",
+            "Set a check command first. Nothing would test a merge.",
         );
     }
     if c.ask_timeout_secs < 1 {
@@ -570,6 +599,60 @@ mod tests {
         let own = format!("{old}mine");
         let c = effective(Some(&json!({ "epic_prompt": own })), None).unwrap();
         assert_eq!(c.epic_prompt, own);
+    }
+
+    #[test]
+    fn unattended_lays_over_the_settings() {
+        let saved = BoardConfig {
+            unattended: true,
+            check_command: "make test".into(),
+            ..BoardConfig::default()
+        };
+        let r = saved.clone().resolved();
+        assert_eq!(r.agents_decide_up_to, 9);
+        assert!(r.reviewer_enabled && r.reviewer_auto_merge);
+        assert_eq!(r.on_restart, OnRestart::AutoResume);
+        // What is saved keeps its own values.
+        assert_eq!(saved.agents_decide_up_to, 6);
+        assert!(!saved.reviewer_enabled);
+        // Off changes nothing.
+        let off = BoardConfig::default();
+        assert_eq!(off.clone().resolved(), off);
+    }
+
+    #[test]
+    fn a_hand_set_merger_level_wins() {
+        let on = |m: Option<u32>| {
+            BoardConfig {
+                unattended: true,
+                check_command: "t".into(),
+                merger_decides_up_to: m,
+                ..BoardConfig::default()
+            }
+            .resolved()
+        };
+        assert_eq!(on(None).merger_limit(), 9);
+        assert_eq!(on(Some(4)).merger_limit(), 4);
+    }
+
+    #[test]
+    fn it_needs_a_check_command() {
+        let c = effective(Some(&json!({"unattended": true})), None).unwrap();
+        let errs = validate(&c).unwrap_err();
+        assert_eq!(errs[0].0, "unattended");
+        assert_eq!(
+            errs[0].1,
+            "Set a check command first. Nothing would test a merge."
+        );
+        let mut db = Db::open_in_memory().unwrap();
+        save_override(
+            &mut db,
+            None,
+            &json!({"check_command": "t", "unattended": true}),
+        )
+        .unwrap();
+        let err = save_override(&mut db, None, &json!({"check_command": ""})).unwrap_err();
+        assert!(err.to_string().contains("unattended"), "{err}");
     }
 
     #[test]

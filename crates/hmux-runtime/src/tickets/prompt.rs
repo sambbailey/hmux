@@ -43,6 +43,9 @@ pub const EXECUTE_PLAN_PROMPT: &str = include_str!("prompts/execute_plan.md");
 /// The merger agent's instructions.
 pub const DEFAULT_MERGER: &str = include_str!("prompts/merger.md");
 
+/// What level 10 means, in the level description and the plan prompt.
+pub const LEVEL_10: &str = "Level 10 is only for: pushing, releasing or publishing; spending money; deleting data outside your own worktree; accepting a security or privacy risk. Picking between mocks is at most 9.";
+
 /// Opens the plan section of a planned ticket's reviewer prompt.
 pub const REVIEW_PLAN_PROMPT: &str = include_str!("prompts/review_plan.md");
 
@@ -238,7 +241,7 @@ pub fn review_decisions_block(
     }
     let mut out = String::new();
     if !alone.is_empty() {
-        out.push_str(&format!("\nThe agent settled these without asking the owner, rating each from 1 (routine) to 10 (the owner's call). Accept sound ones. Send back any that changes what the owner approved, or could lose data, spend money or publish something, and was rated too low.\n{alone}"));
+        out.push_str(&format!("\nThe agent settled these without asking the owner, rating each from 1 (routine) to 10 (the owner's call). Accept sound ones. Send back any that changes what the owner approved, or could lose data, spend money or publish something, and was rated too low. Send the ticket back if any of these should have been a 10.\n{alone}"));
     }
     if !answered.is_empty() {
         out.push_str(&format!("\nThe agent asked these and was answered. The owner's answers override the ticket and the plan where they differ.\n{answered}"));
@@ -821,8 +824,10 @@ mod tests {
 
     #[test]
     fn executor_and_reviewer_prompts_name_their_tools() {
+        // The level-10 sentence names the agent's own worktree on purpose.
+        let execute = EXECUTE_PLAN_PROMPT.replace(LEVEL_10, "");
         for banned in ["superpowers", "subagent", "human partner", "worktree"] {
-            assert!(!EXECUTE_PLAN_PROMPT.contains(banned), "{banned}");
+            assert!(!execute.contains(banned), "{banned}");
             assert!(!REVIEW_PLAN_PROMPT.contains(banned), "{banned}");
         }
         assert!(EXECUTE_PLAN_PROMPT.contains("ticket_step_done"));
@@ -882,6 +887,31 @@ mod tests {
         assert!(out.contains("Agent's note: used a helper"), "{out}");
         assert!(out.contains("Not marked done"), "{out}");
         assert!(!render(DEFAULT_REVIEWER, &vars()).contains("step by step"));
+    }
+
+    #[test]
+    fn the_reviewer_is_told_to_check_levels() {
+        let ev = EventRow {
+            id: 1,
+            ticket_id: 1,
+            run_id: Some(1),
+            ms: 0,
+            kind: "decided".into(),
+            payload: serde_json::json!({"question": "q", "decision": "d", "level": 3}),
+        };
+        let out = review_decisions_block(&[ev], 1, None, false).unwrap();
+        assert!(
+            out.contains("Send the ticket back if any of these should have been a 10."),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn the_level_text_defines_10() {
+        assert!(
+            EXECUTE_PLAN_PROMPT.contains(LEVEL_10),
+            "{EXECUTE_PLAN_PROMPT}"
+        );
     }
 
     #[test]

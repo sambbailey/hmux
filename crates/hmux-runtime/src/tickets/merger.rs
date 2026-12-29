@@ -718,7 +718,7 @@ impl TicketEngine {
             .ok_or("This ticket is no longer being merged.")?;
         let mut cfg = snapshot(&run).unwrap_or_default();
         cfg.take_live_merger(&self.with_db(|db| config::load(db, &project)).map_err(say)?);
-        let limit = cfg.merger_decides_up_to.unwrap_or(cfg.agents_decide_up_to);
+        let limit = cfg.clone().resolved().merger_limit();
         let show = cfg.merger_show_first && m.with == ConflictWith::LocalEdits;
         if level > limit || level >= 10 || show {
             m.status = WAITING_OWNER.into();

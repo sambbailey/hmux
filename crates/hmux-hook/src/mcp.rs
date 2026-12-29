@@ -75,7 +75,7 @@ fn team_tools() -> Vec<Value> {
 /// How far a question or plan change is the owner's to settle. The owner sets
 /// the level up to which agents decide for themselves.
 fn level_prop() -> Value {
-    json!({"type": "integer", "minimum": 1, "maximum": 10, "description": "How much this is the owner's call. 1-3: routine detail. 4-6: choosing between approaches with the same result, or how to check the work. 7-8: a small visible behaviour change, or unclear acceptance criteria. 9: changes the approved mock, scope or acceptance criteria. 10: could lose data, spends money, publishes something, or needs a password or secret. Rate it honestly; the reviewer sees it. If unsure between two, pick the higher."})
+    json!({"type": "integer", "minimum": 1, "maximum": 10, "description": "How much this is the owner's call. 1-3: routine detail. 4-6: choosing between approaches with the same result, or how to check the work. 7-8: a small visible behaviour change, or unclear acceptance criteria. 9: changes the approved mock, scope or acceptance criteria. 10: could lose data, spends money, publishes something, or needs a password or secret. Level 10 is only for: pushing, releasing or publishing; spending money; deleting data outside your own worktree; accepting a security or privacy risk. Picking between mocks is at most 9. Rate it honestly; the reviewer sees it. If unsure between two, pick the higher."})
 }
 
 /// The tools an agent building from an approved plan gets (feature `planned`).
@@ -135,7 +135,7 @@ fn ticket_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ticket_ask",
-            "description": "Raise a question the ticket does not settle. Rate it with level and say in decision what you would do: up to the owner's limit you are told to go with your decision; above it, the owner is asked and you wait. The question is ONE short line the user reads at a glance on the board card; put everything else in detail. Use approval for a yes/no sign-off (the user gets Approve and Request changes buttons). If you ask the user to pick a design, they must see the designs in the question: give options, each with a picture and one line on how it differs from the others. Ask one thing per question. If the user types in your tab while it is open and that may not be the answer, the question stays open: reply, and call ticket_answer once they have answered it. If no answer comes in time, end your turn; the answer arrives later as a message.",
+            "description": "Raise a question the ticket does not settle. Call it for any choice you would have asked the owner about, even one you may decide yourself: it is recorded for the reviewer. Rate it with level and say in decision what you would do: up to the owner's limit you are told to go with your decision; above it, the owner is asked and you wait. The question is ONE short line the user reads at a glance on the board card; put everything else in detail. Use approval for a yes/no sign-off (the user gets Approve and Request changes buttons). If you ask the user to pick a design, they must see the designs in the question: give options, each with a picture and one line on how it differs from the others. Ask one thing per question. If the user types in your tab while it is open and that may not be the answer, the question stays open: reply, and call ticket_answer once they have answered it. If no answer comes in time, end your turn; the answer arrives later as a message.",
             "inputSchema": {"type": "object", "properties": {
                 "question": {"type": "string", "description": "One short line, e.g. \"Approve the tab-strip mock?\". No background here."},
                 "detail": {"type": "string", "description": "Optional background, shown folded away under Details."},
@@ -1685,6 +1685,27 @@ mod tests {
             let got = names(&listed(role, features)).contains(&"ask_agent");
             assert_eq!(got, has, "{role} {features}");
         }
+    }
+
+    #[test]
+    fn the_level_text_defines_10() {
+        let text = "Level 10 is only for: pushing, releasing or publishing; spending money; deleting data outside your own worktree; accepting a security or privacy risk. Picking between mocks is at most 9.";
+        let t = listed("lead", "tickets,planned");
+        for name in ["ticket_ask", "ticket_plan_change"] {
+            let schema = &t.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+            let level = schema["properties"]["level"]["description"]
+                .as_str()
+                .unwrap();
+            assert!(level.contains(text), "{name}: {level}");
+        }
+    }
+
+    #[test]
+    fn agents_are_told_to_record_choices() {
+        let t = listed("lead", "tickets");
+        let ask = t.iter().find(|t| t["name"] == "ticket_ask").unwrap();
+        let d = ask["description"].as_str().unwrap();
+        assert!(d.contains("Call it for any choice you would have asked the owner about, even one you may decide yourself"), "{d}");
     }
 
     #[test]

@@ -59,6 +59,7 @@ const GROUPS: Group[] = [
   {
     title: 'Running',
     fields: [
+      { key: 'unattended', label: 'Unattended', note: 'Agents decide up to level 9, the reviewer checks and merges, and a restart carries on. Level 10 still comes to you.', kind: 'bool' },
       { key: 'auto_start', label: 'Start tickets automatically', note: 'Move waiting tickets into progress as slots free up.', kind: 'bool' },
       { key: 'max_concurrent', label: 'Run at once', note: 'Tickets running in parallel.', kind: 'int' },
       { key: 'on_restart', label: 'After an app restart', note: 'What running tickets do when hmux starts again.', kind: 'select', options: opt([['block', 'Block for me'], ['auto_resume', 'Resume automatically']]) },
@@ -211,6 +212,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                   <div class="label">{{ f.label }}</div>
                   @if (f.kind === 'level') { <div class="note">{{ levelNote(f.key) }}</div> }
                   @if (f.note) { <div class="note">{{ f.note }}</div> }
+                  @if (f.key === 'unattended' && stillWaits(); as w) { <div class="note">{{ w }}</div> }
                 </div>
                 @switch (f.kind) {
                   @case ('bool') {
@@ -397,6 +399,15 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
     for (const k of [...this.timers.keys()]) this.flush(this.fields.get(k)!);
     this.destroyed = true;
   }
+
+  /** With Unattended on, why a conflict can still wait for the owner. */
+  protected readonly stillWaits = computed(() => {
+    const c = this.cfg();
+    if (!c?.['unattended']) return '';
+    if (c['merger_for'] === 'off') return 'Conflicts can still wait for you: the merger is off.';
+    if (c['merger_show_first']) return 'Conflicts can still wait for you: you see merger results first.';
+    return '';
+  });
 
   protected isOverridden(key: string): boolean {
     return this.data()?.overridden.includes(key) ?? false;

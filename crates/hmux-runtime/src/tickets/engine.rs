@@ -606,6 +606,7 @@ impl TicketEngine {
                 None => config::load(&db, project)?,
             };
             cfg.take_live_merger(&config::load(&db, project)?);
+            let cfg = cfg.resolved();
             // An epic never merges to base past sub-tasks that are not Done.
             let open_children = if prev.kind == TicketKind::Epic
                 && matches!(

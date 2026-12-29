@@ -2370,6 +2370,32 @@ fn ask_within_the_limit_goes_with_the_agents_decision() {
 }
 
 #[test]
+fn switching_it_off_reaches_a_running_ticket() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1, "check_command": "true", "unattended": true}))
+    else {
+        return;
+    };
+    let ask = json!({"question": "q?", "decision": "a", "level": 7});
+    let out = call(&e, "ticket_ask", ask.clone()).unwrap();
+    assert!(out.starts_with("This one is yours to decide"), "{out}");
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &json!({"unattended": false})))
+        .unwrap();
+    call(&e, "ticket_ask", ask).ok();
+    assert!(event_kinds(&e).contains(&"ask".to_string()));
+}
+
+#[test]
+fn level_10_still_asks() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1, "check_command": "true", "unattended": true}))
+    else {
+        return;
+    };
+    call(&e, "ticket_ask", json!({"question": "push?", "level": 10})).ok();
+    assert!(event_kinds(&e).contains(&"ask".to_string()));
+}
+
+#[test]
 fn ask_within_the_limit_needs_a_decision() {
     let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
         return;

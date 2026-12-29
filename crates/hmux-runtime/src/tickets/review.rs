@@ -56,7 +56,9 @@ impl TicketEngine {
         // After a stop of everything, a review of work from before it waits too.
         let held = self.host().holds_project(project).is_some();
         self.with_db(|db| {
-            let cap = config::load(db, project)?.reviewer_max_concurrent as usize;
+            let cap = config::load(db, project)?
+                .resolved()
+                .reviewer_max_concurrent as usize;
             let runs = db.reviewing_runs(project)?;
             let live = runs.iter().filter(|r| r.review_agent_id.is_some()).count();
             let free = cap.saturating_sub(live);

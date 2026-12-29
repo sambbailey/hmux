@@ -14,7 +14,7 @@ const EFFECTIVE: Record<string, unknown> = {
   columns: ['Backlog', 'In Progress', 'Review', 'Done'], prompt_template: 'Do {{title}}', nudge_prompt: 'n',
   checks_failed_prompt: 'c', rebase_prompt: 'r', send_back_prompt: 's',
   planner_model: 'claude-opus-5-5', planner_effort: null, reviewer_enabled: false, reviewer_model: null, reviewer_effort: null, reviewer_permission_mode: 'default', reviewer_auto_merge: false, reviewer_max_rounds: 3, reviewer_max_raised: 3, reviewer_max_concurrent: 1, reviewer_prompt: 'rv',
-  combine_local_edits: true, merger_for: 'all', merger_model: null, merger_effort: null, merger_decides_up_to: null, merger_show_first: false, merger_quiet_mins: 2, merger_max_attempts: 2, merger_undo_days: 7, merger_prompt: 'mp',
+  unattended: false, combine_local_edits: true, merger_for: 'all', merger_model: null, merger_effort: null, merger_decides_up_to: null, merger_show_first: false, merger_quiet_mins: 2, merger_max_attempts: 2, merger_undo_days: 7, merger_prompt: 'mp',
   epic_max_concurrent: 1, epic_max_conflict_attempts: 3, epic_questions_to: 'lead', epic_prompt: 'ep', epic_ready_prompt: 'er', epic_conflict_prompt: 'ec', epic_question_prompt: 'eq', epic_integrate_prompt: 'ei',
 };
 
@@ -49,6 +49,24 @@ describe('BoardSettingsComponent', () => {
     const { el } = await setup(undefined);
     const keys = [...el.querySelectorAll('[data-key]')].map((n) => n.getAttribute('data-key')).sort();
     expect(keys).toEqual(Object.keys(EFFECTIVE).sort());
+  });
+
+  it('the unattended switch says when conflicts can still wait, and shows a refusal', async () => {
+    const off = await setup(undefined, [], { ...EFFECTIVE, unattended: true, merger_for: 'off' });
+    expect(row(off.el, 'unattended').textContent).toContain('Conflicts can still wait for you: the merger is off.');
+    TestBed.resetTestingModule();
+    const shown = await setup(undefined, [], { ...EFFECTIVE, unattended: true, merger_show_first: true });
+    expect(row(shown.el, 'unattended').textContent).toContain('Conflicts can still wait for you: you see merger results first.');
+    TestBed.resetTestingModule();
+    const quiet = await setup(undefined, [], { ...EFFECTIVE, unattended: false, merger_for: 'off' });
+    expect(row(quiet.el, 'unattended').textContent).not.toContain('can still wait');
+    TestBed.resetTestingModule();
+    const { el, f } = await setup(undefined, [], EFFECTIVE, async () => {
+      throw { errors: [{ key: 'unattended', message: 'Set a check command first. Nothing would test a merge.' }] };
+    });
+    row(el, 'unattended').querySelector<HTMLButtonElement>('[role="switch"]')!.click();
+    await settle(f);
+    expect(row(el, 'unattended').textContent).toContain('Set a check command first. Nothing would test a merge.');
   });
 
   it('has a Merger section after Reviewer', async () => {

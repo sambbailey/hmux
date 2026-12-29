@@ -1678,7 +1678,7 @@ pub fn trigger_list(eng: &TicketEngine, project: &str) -> Result<TriggersDto> {
         tz.iana_name().map(String::from)
     };
     eng.with_db(|db| {
-        let cfg = config::load(db, project)?;
+        let cfg = config::load(db, project)?.resolved();
         let triggers = db
             .triggers(project)?
             .into_iter()

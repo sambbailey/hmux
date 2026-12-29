@@ -833,6 +833,7 @@ impl TicketEngine {
         let limit = self
             .with_db(|db| config::load(db, project))
             .map_err(|e| e.to_string())?
+            .resolved()
             .agents_decide_up_to;
         Ok((level < 10 && level <= limit).then_some(level))
     }
