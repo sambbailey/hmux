@@ -328,7 +328,18 @@ pub fn log_range(repo: &Path, from: &str, to: &str, limit: usize) -> Result<Vec<
 /// `(files, insertions, deletions)` of tracked changes (staged + unstaged)
 /// in `dir` versus `HEAD`.
 pub fn uncommitted_stat(dir: &Path) -> Result<(u32, u32, u32)> {
-    let s = git(dir, &["diff", "--numstat", "-M", "HEAD", "--"])?;
+    // Reading must not rewrite the index. Only here: with the setting off,
+    // `--name-only` also lists files whose content is unchanged.
+    let args = [
+        "-c",
+        "diff.autoRefreshIndex=false",
+        "diff",
+        "--numstat",
+        "-M",
+        "HEAD",
+        "--",
+    ];
+    let s = git(dir, &args)?;
     let (mut files, mut add, mut del) = (0, 0, 0);
     for line in s.lines() {
         let mut f = line.split('\t');
@@ -1527,6 +1538,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn uncommitted_stat_leaves_the_index_alone() {
+        let Some(d) = init() else { return };
+        let d = d.path();
+        // Same content, new mtime: what makes `git diff` rewrite the index.
+        let earlier = std::time::SystemTime::now() - Duration::from_secs(100);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(d.join("a.txt"))
+            .unwrap();
+        file.set_modified(earlier).unwrap();
+        let index = d.join(".git/index");
+        let stamp = || std::fs::metadata(&index).unwrap().modified().unwrap();
+        let before = stamp();
+        assert_eq!(uncommitted_stat(d).unwrap(), (0, 0, 0));
+        assert_eq!(stamp(), before);
     }
 
     #[test]

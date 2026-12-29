@@ -1383,6 +1383,36 @@ fn catch_up_waits_for_a_locked_worktree() {
     assert!(!has_event(&e, 1, "merge_error"));
 }
 
+#[test]
+fn a_new_lock_is_not_blamed_for_an_earlier_wait() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    std::fs::write(e.repo_path.join("c.txt"), "c\n").unwrap();
+    run_git(&e.repo_path, &["add", "."]);
+    run_git(&e.repo_path, &["commit", "-q", "-m", "moved"]);
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    let worktree = git::git_path(&run.worktree_path, "index.lock").unwrap();
+    std::fs::write(&worktree, "").unwrap();
+    let main = hold_lock(&e, "index.lock");
+    let waits = || {
+        let events = e.eng.detail(P, 1).unwrap().events;
+        events.iter().filter(|v| v.kind == "merge_waiting").count()
+    };
+    e.eng.approve(P, 1).unwrap();
+    wait_until("the worktree wait", || waits() > 0);
+    std::fs::remove_file(&worktree).unwrap();
+    // 15 minutes pass before the merge first meets the main checkout's lock.
+    e.host.set_now(e.host.now_ms() + 15 * 60 * 1000);
+    let seen = waits();
+    wait_until("the merge to wait", || waits() > seen + 1);
+    assert!(alerts(&e).is_empty(), "{:?}", alerts(&e));
+    std::fs::remove_file(&main).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
 /// Wait (bounded) until ticket 1 has logged a `merge_waiting` event.
 fn wait_for_merge_waiting(e: &Env) {
     for _ in 0..2000 {

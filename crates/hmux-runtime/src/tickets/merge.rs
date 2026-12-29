@@ -54,11 +54,21 @@ const DIRTY_TRIES: u32 = 30;
 /// A merge kept waiting by a git lock file this long alerts the owner.
 const LOCK_ALERT_MS: u64 = 15 * 60 * 1000;
 
-/// How long a merge worker has been kept out by a lock, and whether it said so.
+/// Since when a merge worker has been kept out by a lock, and whether it said
+/// so. A catch-up (the branch's worktree) and the merge (the base's checkout)
+/// are timed apart: one getting through ends only its own wait.
 #[derive(Default)]
 struct LockWait {
-    since_ms: Option<u64>,
+    catch_up_since_ms: Option<u64>,
+    merge_since_ms: Option<u64>,
     alerted: bool,
+}
+
+/// Which of the two met the lock.
+#[derive(Clone, Copy)]
+enum LockedAt {
+    CatchUp,
+    Merge,
 }
 
 /// Result of one catch-up attempt in `merge_run`.
@@ -172,14 +182,18 @@ impl TicketEngine {
                 CatchUpStep::Locked(lock) => {
                     // Nothing was checked: this pass does not count.
                     pass = attempt;
-                    if !self.wait_on_lock(&ticket, &run, &lock, &mut locks, my_approve)? {
+                    let at = LockedAt::CatchUp;
+                    if !self.wait_on_lock(&ticket, &run, &lock, at, &mut locks, my_approve)? {
                         return Ok(());
                     }
                     continue;
                 }
             };
+            locks.catch_up_since_ms = None;
             caught_up |= merged_now;
             if merged_now {
+                // The base moved: an earlier lock on its checkout is over.
+                locks.merge_since_ms = None;
                 let now = git::rev(&repo, &branch_ref)?;
                 let base_ref = format!("refs/heads/{base}");
                 if !git::is_catch_up_of(&repo, &now, &tip, &base_ref) {
@@ -248,7 +262,8 @@ impl TicketEngine {
                 Err(MergeError::Locked(lock)) => {
                     drop(_merging);
                     drop(repo_guard);
-                    if !self.wait_on_lock(&ticket, &run, &lock, &mut locks, my_approve)? {
+                    let at = LockedAt::Merge;
+                    if !self.wait_on_lock(&ticket, &run, &lock, at, &mut locks, my_approve)? {
                         return Ok(());
                     }
                     continue;
@@ -256,7 +271,7 @@ impl TicketEngine {
                 Err(e @ MergeError::Dirty(..))
                     if ticket.parent_id.is_none() && dirty_waits < DIRTY_TRIES =>
                 {
-                    locks.since_ms = None;
+                    locks.merge_since_ms = None;
                     let error = e.to_string();
                     self.apply(project, id, Input::MergeWaiting { error })?;
                     drop(_merging);
@@ -296,12 +311,17 @@ impl TicketEngine {
         ticket: &Ticket,
         run: &Run,
         lock: &Path,
+        at: LockedAt,
         wait: &mut LockWait,
         my_approve: Option<i64>,
     ) -> Result<bool> {
         let (project, id) = (ticket.project_id.as_str(), ticket.id);
         let now = self.host().now_ms();
-        let since = *wait.since_ms.get_or_insert(now);
+        let since = match at {
+            LockedAt::CatchUp => &mut wait.catch_up_since_ms,
+            LockedAt::Merge => &mut wait.merge_since_ms,
+        };
+        let since = *since.get_or_insert(now);
         if !wait.alerted && now.saturating_sub(since) >= LOCK_ALERT_MS && !self.host().quiet() {
             wait.alerted = true;
             let body = format!(
@@ -419,7 +439,8 @@ impl TicketEngine {
             let Ok(WorktreeMerge::Locked(held)) = tried else {
                 break tried;
             };
-            if !self.wait_on_lock(ticket, run, &held, &mut locks, my_approve)? {
+            let at = LockedAt::Merge;
+            if !self.wait_on_lock(ticket, run, &held, at, &mut locks, my_approve)? {
                 return Ok(());
             }
         };

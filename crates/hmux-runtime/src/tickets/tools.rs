@@ -13,8 +13,8 @@ use super::config::{self, AgentTicketMode};
 use super::engine::{lock, snapshot, AskSlot, TicketEngine};
 use super::git;
 use super::machine::{
-    self, block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_CONFLICT, SUB_MERGING, SUB_READY,
-    SUB_REVIEWING, SUB_RUNNING_CHECKS,
+    self, block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_CONFLICT, SUB_MERGE_WAIT,
+    SUB_MERGING, SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
 use super::plan::{ground_steps, StepInput};
 use super::{
@@ -413,8 +413,9 @@ impl TicketEngine {
                 .with_db(|db| db.ticket(project, n))
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("no ticket T-{n}"))?;
-            let merging =
-                t.state == TicketState::Review && t.sub_status.as_deref() == Some(SUB_MERGING);
+            // A merge waiting on a git lock has not ended either.
+            let merging = t.state == TicketState::Review
+                && matches!(t.sub_status.as_deref(), Some(SUB_MERGING | SUB_MERGE_WAIT));
             if !merging {
                 break t;
             }
