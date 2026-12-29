@@ -225,6 +225,24 @@ describe('Settings › Agents › Local', () => {
     expect(t.api.agentsSetup.mock.calls.length).toBeGreaterThan(looks);
   });
 
+  it('looks again until the opened Ollama answers', async () => {
+    const t = await setup({ local: { state: 'ollama_stopped' } });
+    vi.useFakeTimers();
+    try {
+      t.act('local')!.click();
+      await vi.advanceTimersByTimeAsync(1500);
+      t.api.agentsSetup.mockResolvedValue(list({ local: { state: 'found' } }));
+      await vi.advanceTimersByTimeAsync(1500);
+      const looks = t.api.agentsSetup.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(t.api.agentsSetup.mock.calls.length).toBe(looks);
+    } finally {
+      vi.useRealTimers();
+    }
+    await t.settle();
+    expect(line(t.row('local'))).toBe('Already on this Mac');
+  });
+
   it('a short context is a hint, not a block', async () => {
     const t = await setup({ local: { state: 'ready', added: true, lowContext: 32768 } });
     expect(line(t.row('local'))).toBe('Works, but Ollama’s context is set low');

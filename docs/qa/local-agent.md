@@ -37,4 +37,4 @@ Needs: a QA build of branch `hmux/t-9-local-chat-privately-with-an-ollama-mode`,
 ## Seen along the way
 
 - After a tab restarts (mode change), the `@pasted-….png` line of a sent image no longer shows in the history.
-- Settings › Agents keeps "Ollama isn't running" after Open Ollama until the window gets focus again. Opening Ollama normally takes focus, so coming back refreshes it.
+- Settings › Agents kept "Ollama isn't running" after Open Ollama until the window got focus again. Fixed after this run (it now looks until Ollama answers, up to ten times); not rechecked in the real app.

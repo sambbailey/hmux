@@ -776,7 +776,9 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     const l = this.harnessLists()[h.id];
     if (l.state === 'loading') return `Loading ${h.label} models…`;
     if (l.state !== 'error') return '';
+    // Local's list comes from Ollama: these say nothing about OpenCode.
     if (h.id === 'local' && l.kind === 'not_running') return 'Ollama isn’t running, so the model list isn’t available.';
+    if (h.id === 'local' && l.kind === 'not_installed') return "Ollama isn't installed, so the model list isn't available.";
     if (l.kind === 'not_installed') return `${h.missing.title.slice(0, -1)}, so the model list isn't available.`;
     if (l.kind === 'not_logged_in') return `Log in with \`${h.login}\` to see ${h.label} models.`;
     return `Couldn't load ${h.label} models.`;

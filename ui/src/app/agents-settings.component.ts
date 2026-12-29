@@ -32,6 +32,9 @@ const LOCAL_STATES: Partial<typeof STATES> = {
   too_old: { line: 'Needs OpenCode 2 or newer', dot: 'warn', act: 'Update' },
 };
 
+/** How many times Settings looks for an Ollama it has just opened. */
+const OLLAMA_LOOKS = 10;
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -136,13 +139,23 @@ export class AgentRowComponent {
       if (state === 'found') await this.setup.add(id);
       else if (state === 'installing') await this.setup.cancel(id);
       else if (state === 'needs_ollama') await this.api.openUrl('https://ollama.com/download');
-      else if (state === 'ollama_stopped') await this.api.openOllama().then(() => this.setup.refresh());
+      else if (state === 'ollama_stopped') await this.openOllama();
       else if (state === 'no_model') await this.setup.refresh();
       else await this.setup.install(id);
     } catch (e) {
       this.error.set(errText(e));
     } finally {
       this.busy.set(false);
+    }
+  }
+
+  /** It answers a few seconds after it opens, so look until it does. */
+  private async openOllama(): Promise<void> {
+    await this.api.openOllama();
+    for (let look = 1; look <= OLLAMA_LOOKS; look++) {
+      await this.setup.refresh();
+      if (this.setup.agents().find((a) => a.id === 'local')?.state !== 'ollama_stopped') return;
+      if (look < OLLAMA_LOOKS) await new Promise((done) => setTimeout(done, 1000));
     }
   }
 }
