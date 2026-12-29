@@ -704,3 +704,112 @@ fn a_request_waiting_when_the_turn_was_stopped_is_cancelled() {
     assert!(h.written().contains(r#""outcome":"cancelled""#));
     assert_eq!(answers(&h), [(900, String::new())]);
 }
+
+/// A live `run_on` tab in `acceptEdits` whose turn is one Claude started itself.
+fn own_turn() -> (Fx, Attached) {
+    let (f, mut h) = live("acceptEdits", true);
+    h.send(&out(
+        json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}),
+    ));
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    feed(&f, &mut h, chunk("a command ended"));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+    assert!(f.rt.in_turn(&f.id), "Claude's own turn");
+    (f, h)
+}
+
+fn cards_open(f: &Fx) -> usize {
+    lock(&f.rt.0.tabs)[&f.id].permissions.len()
+}
+
+#[test]
+fn after_stop_in_claudes_own_turn_it_is_asked() {
+    let (f, mut h) = own_turn();
+    f.rt.cancel(&f.id);
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Read", options("Read")),
+    );
+    feed(
+        &f,
+        &mut h,
+        request(901, "t2", "remote: Edit", options("Edit")),
+    );
+    assert_eq!(answers(&h), []);
+    assert_eq!(cards_open(&f), 2);
+}
+
+#[test]
+fn a_turn_claude_starts_after_a_stop_still_asks_until_the_next_prompt() {
+    let (f, mut h) = own_turn();
+    f.rt.cancel(&f.id);
+    feed(&f, &mut h, chunk("another one ended"));
+    assert!(f.rt.in_turn(&f.id), "a new turn of Claude's own");
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Read", options("Read")),
+    );
+    assert_eq!(answers(&h), []);
+    assert_eq!(card(&f).0, "Read");
+    let card = one_card(&f);
+    f.rt.answer_card(&f.id, &card.card_id, CardReply::Option("reject".into()))
+        .unwrap();
+    feed(
+        &f,
+        &mut h,
+        update(
+            "sess-1",
+            json!({"sessionUpdate": "usage_update", "used": 1, "size": 2,
+                "_meta": {"_claude/origin": "task"}}),
+        ),
+    );
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.prompt(&f.id, "go on").unwrap();
+    feed(
+        &f,
+        &mut h,
+        request(901, "t2", "remote: Read", options("Read")),
+    );
+    assert_eq!(
+        answers(&h),
+        [(900, "reject".to_string()), (901, "allow-once".to_string())]
+    );
+}
+
+#[test]
+fn a_stop_in_claudes_own_turn_counts_after_a_restart() {
+    let f = fx(Script::default());
+    set_run_on(
+        &f,
+        &f.id,
+        RunOn {
+            app_id: "app-1".into(),
+            name: "Studio".into(),
+        },
+    );
+    let mut lines = log("acceptEdits");
+    lines.push(out(
+        json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}),
+    ));
+    lines.push(out(chunk("a command ended")));
+    lines.push(sent(
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-1"}}),
+    ));
+    lines.push(out(request(900, "t1", "remote: Read", options("Read"))));
+    lines.push(out(request(901, "t2", "remote: Edit", options("Edit"))));
+    lines.push(LIVE.into());
+    let mut h = attach(&f, vec![(f.id.clone(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("cards", || !f.rt.open_cards().is_empty());
+    let mut h = h.remove(&f.id).unwrap();
+    // One that arrives live, after the replay.
+    feed(
+        &f,
+        &mut h,
+        request(902, "t3", "remote: Read", options("Read")),
+    );
+    assert_eq!(answers(&h), []);
+    assert_eq!(cards_open(&f), 3);
+}

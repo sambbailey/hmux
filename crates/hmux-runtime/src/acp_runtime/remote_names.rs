@@ -232,7 +232,7 @@ pub(super) fn asked(
         .find(|o| o.category.as_deref() == Some("mode"))
         .map_or("", |o| o.current.as_str());
     let auto = requested
-        .filter(|tool| clear && !own_turn::stopping(tab) && auto_answer(mode, tool))
+        .filter(|tool| clear && !tab.after.stopped && auto_answer(mode, tool))
         .and_then(|_| options.iter().find(|o| o.kind == "allow_once"))
         .map(|o| o.id.clone());
     Asked {
@@ -333,12 +333,12 @@ impl AcpRuntime {
     /// Answer the requests that waited for the connection. The log's own answers
     /// have taken theirs out by now.
     pub(super) fn answer_held(tab: &mut Tab) {
-        let stopping = own_turn::stopping(tab);
+        let stopped = tab.after.stopped;
         let Some(conn) = tab.conn.as_mut() else {
             return;
         };
         for (rpc, option) in std::mem::take(&mut conn.held) {
-            let result = if stopping {
+            let result = if stopped {
                 json!({"outcome": {"outcome": "cancelled"}})
             } else {
                 cards::option_result(&option)

@@ -28,17 +28,18 @@ pub(super) struct After {
     quiet_since: Option<Instant>,
     /// When the owner last stopped a turn.
     cancelled: Option<Instant>,
-    /// The owner stopped the turn of the last prompt.
+    /// The owner pressed Stop and no prompt has gone to the tab since.
     pub(super) stopped: bool,
 }
 
-/// The owner stopped a prompt's turn, and the adapter has not ended it yet.
-pub(super) fn stopping(tab: &Tab) -> bool {
-    tab.after.stopped
-        && tab
-            .conn
-            .as_ref()
-            .is_some_and(|c| c.pending.values().any(|k| *k == Pending::Prompt))
+impl After {
+    /// Nothing of before is waited for. A Stop holds until the next prompt.
+    pub(super) fn reset(&mut self) {
+        *self = After {
+            stopped: self.stopped,
+            ..After::default()
+        };
+    }
 }
 
 /// The tab is live and none of hmux's prompts is out.
@@ -167,7 +168,7 @@ impl AcpRuntime {
 
     /// Nothing is left to wait for: the one Finished.
     fn finished(&self, agent_id: &str, tab: &mut Tab) {
-        tab.after = After::default();
+        tab.after.reset();
         let last_message = last_text(tab);
         if self.defer_stop(agent_id, last_message.clone()) {
             self.reeval_roll(agent_id);

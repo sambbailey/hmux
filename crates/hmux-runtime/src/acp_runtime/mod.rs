@@ -823,7 +823,7 @@ impl AcpRuntime {
                     | AcpTabState::Question { .. }
             ) {
                 // Stopped, crashed or starting over: nothing of before is waited for.
-                tab.after = Default::default();
+                tab.after.reset();
             }
             // A replayed card is not news (`on_live` reports one still open).
             if was_card != is_card && tab.parent.is_none() && !tab.quiet {
