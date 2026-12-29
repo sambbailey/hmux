@@ -377,4 +377,65 @@ describe('OverviewComponent', () => {
       expect([c.ws.name, c.branch, c.name, c.ticket]).toEqual(['store', null, 'Cart', null]);
     });
   });
+
+  describe('clearing', () => {
+    const clear = (r: ReturnType<typeof render>, name: string) => {
+      r.el.querySelector<HTMLElement>(`[data-ws="${name}"] hmx-group-menu button`)!.click();
+      r.f.detectChanges();
+      const item = [...r.el.querySelectorAll<HTMLButtonElement>('hmx-group-menu [role=menuitem]')].find((b) => b.textContent!.includes('Clear'))!;
+      const off = item.disabled;
+      item.click();
+      r.f.detectChanges();
+      return off;
+    };
+
+    it('takes that workspace’s finished work off the list, and only that', () => {
+      tickets.set([merged(), at({ id: 3, workspaceId: 'store', state: 'done' }, 'r1')]);
+      const r = render();
+      expect(clear(r, 'store')).toBe(false);
+      expect(markViewed.mock.calls).toEqual([[[{ connection: 'r1', id: 'Cart' }, { connection: 'r1', id: 'Pay' }]]]);
+      // Also when that machine is too old to be told.
+      expect(r.rows('store')).toEqual([]);
+      expect(r.rows('hmux')).toContain('Log it');
+      expect([...r.view.cleared()]).toEqual([`r1:store:3:${NOW - 60_000}`]);
+    });
+
+    it('the open one goes too, and one that finishes again is listed again', () => {
+      const r = render();
+      r.pick('Cart');
+      clear(r, 'store');
+      r.view.setFold('store', false);
+      r.f.detectChanges();
+      expect(r.rows('store')).toEqual([]);
+      r.set(LIST.map((w) => ({ ...w, agents: w.agents.map((a) => (a.id === 'Pay' ? { ...a, statusChangedMs: NOW } : a)) })));
+      expect(r.rows('store')).toEqual(['Pay']);
+    });
+
+    it('is off when nothing is finished', () => {
+      expect(clear(render(), 'hmux')).toBe(true);
+      expect(markViewed).not.toHaveBeenCalled();
+    });
+  });
+
+  it('nothing runs: offers a new agent, and an idle one can still be opened', () => {
+    const { f, el, panel, pick } = render([ws('hmux', [agent('Old')])]);
+    expect(el.querySelector('hmx-overview-empty h2')!.textContent).toBe('No agents running');
+    el.querySelector<HTMLElement>('button.fold')!.click();
+    f.detectChanges();
+    el.querySelector<HTMLElement>('.idle')!.click();
+    f.detectChanges();
+    pick('Old');
+    expect(panel()).toBe('Old');
+    expect(el.querySelector('hmx-overview-empty')).toBeNull();
+  });
+
+  it('collapsed, the rail stands in for the sidebar', () => {
+    const { f, el, view } = render();
+    view.toggleRail();
+    f.detectChanges();
+    expect(el.querySelector('hmx-overview-sidebar')).toBeNull();
+    el.querySelector<HTMLElement>('hmx-overview-rail [data-agent="Panes"]')!.click();
+    f.detectChanges();
+    expect(view.panel()).toBe('Panes');
+  });
 });

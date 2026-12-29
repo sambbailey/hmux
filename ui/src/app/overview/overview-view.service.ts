@@ -1,6 +1,6 @@
 import { computed, Injectable, signal } from '@angular/core';
 import type { TicketAt } from './open-tickets.service';
-import { clearedKey, Group } from './sidebar-model';
+import { clearedKey, Group, WorkRow } from './sidebar-model';
 
 const KEY = 'hmux.overview.';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -91,6 +91,12 @@ export class OverviewViewService {
     this.panel.set(null);
     this.sub.set(null);
     this.merged.set(row);
+  }
+
+  /** It is the one open beside the sidebar. */
+  shows({ agent, ticket, key }: Pick<WorkRow, 'agent' | 'ticket' | 'key'>): boolean {
+    const open = this.panel();
+    return open ? agent?.id === open || ticket?.t.reviewerId === open : this.merged() === key;
   }
 
   close(): void {

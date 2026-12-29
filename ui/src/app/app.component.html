@@ -341,6 +341,7 @@
           [workspaces]="workspaces()"
           [now]="now()"
           [host]="overviewHost"
+          [selected]="workspace()?.id ?? null"
           [covered]="settingsOpen() || usageHistoryOpen()"
           (closed)="overview.close()"
           [agents]="added()"

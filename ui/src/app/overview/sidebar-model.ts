@@ -229,6 +229,22 @@ export function keepFinished(m: SidebarModel, was: WorkRow | null, now: number):
   };
 }
 
+export const finishKey = (r: WorkRow): string => `${r.key}:${r.sinceMs}`;
+
+/** Finished work the owner has done with, by `finishKey`: it joins the idle ones. */
+export function takeOff(m: SidebarModel, off: ReadonlySet<string>): SidebarModel {
+  if (!off.size) return m;
+  const gone = (r: WorkRow) => r.state === 'done' && off.has(finishKey(r));
+  return {
+    ...m,
+    groups: m.groups.map((g) => {
+      const n = g.rows.filter(gone);
+      if (!n.length) return g;
+      return { ...g, rows: g.rows.filter((r) => !gone(r)), idle: [...n.filter((r) => r.agent).map((r) => ({ ...r, state: 'idle' as const })), ...g.idle], counts: { ...g.counts, done: g.counts.done - n.length } };
+    }),
+  };
+}
+
 /** Folded or idle, everything can be found. A workspace's name finds all it has. */
 export function search(m: SidebarModel, text: string): SidebarModel {
   const q = text.trim().toLowerCase();

@@ -9,11 +9,13 @@ import { LOCAL } from '../transport-routing';
 import { MergedSummaryComponent } from './merged-summary.component';
 import { OpenQuestionsService } from './open-questions.service';
 import { OpenTicketsService, TicketAt } from './open-tickets.service';
+import { OverviewEmptyComponent } from './overview-empty.component';
 import { OverviewPanelComponent } from './overview-panel.component';
+import { OverviewRailComponent } from './overview-rail.component';
 import { OverviewSidebarComponent } from './overview-sidebar.component';
 import { OverviewViewService } from './overview-view.service';
 import { ServerCalls } from './server-calls.service';
-import { buildSidebar, keepFinished, NeedCard, SidebarContext, SidebarModel, WorkRow } from './sidebar-model';
+import { buildSidebar, finishKey, Group, keepFinished, NeedCard, SidebarContext, SidebarModel, takeOff, WorkRow } from './sidebar-model';
 
 /** What the app knows of an agent that its state does not say. */
 export interface OverviewHost extends Pick<SidebarContext, 'elapsed' | 'reason' | 'tabOpen'> {
@@ -57,7 +59,7 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
 @Component({
   selector: 'hmx-overview',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ConfirmDialogComponent, MergedSummaryComponent, OverviewPanelComponent, OverviewSidebarComponent],
+  imports: [ConfirmDialogComponent, MergedSummaryComponent, OverviewEmptyComponent, OverviewPanelComponent, OverviewRailComponent, OverviewSidebarComponent],
   host: { '[style.padding-left.px]': 'view.barStart()' },
   template: `
     @if (view.narrow() || !view.rail()) {
@@ -66,8 +68,10 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
         [model]="model()" [host]="host()" [now]="now()" [agents]="agents()" [simulators]="simulators()"
         [held]="held() > 0" [busy]="busy()" [notes]="noteTexts()"
         (open)="show($event)" (jump)="openAgent.emit($event)" (reply)="answer($event.card, $event.reply)" (approve)="confirming.set($event)" (openTicket)="toTicket($event)"
-        (openWorkspace)="openWorkspace.emit($event)" (create)="create.emit($event)" (createSim)="createSim.emit($event)" (addAgent)="addAgent.emit()" (menuOpened)="menuOpened.emit()"
+        (openWorkspace)="openWorkspace.emit($event)" (create)="create.emit($event)" (createSim)="createSim.emit($event)" (addAgent)="addAgent.emit()" (menuOpened)="menuOpened.emit()" (clearDone)="clearDone($event)"
       />
+    } @else {
+      <hmx-overview-rail [model]="model()" (open)="show($event)" />
     }
     @if (open(); as o) {
       <hmx-overview-panel
@@ -83,6 +87,9 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
         <hmx-merged-summary [ticket]="r.ticket!" [now]="now()" (openTicket)="toTicket(r)" />
       </div>
     }
+    @else if (!view.narrow() && nobody()) {
+      <hmx-overview-empty [workspaces]="workspaces()" [selected]="selected()" [agents]="agents()" (create)="create.emit($event)" />
+    }
     @if (confirming(); as c) {
       <hmx-confirm-dialog [title]="mergeTitle(c)" [body]="c.title" confirmLabel="Merge" (confirmed)="merge(c)" (cancelled)="confirming.set(null)" />
     }
@@ -97,6 +104,8 @@ export class OverviewComponent {
   readonly workspaces = input.required<WorkspaceDto[]>();
   readonly now = input.required<number>();
   readonly host = input.required<OverviewHost>();
+  /** The workspace underneath. */
+  readonly selected = input<string | null>(null);
   /** Settings or the usage history lies over it. */
   readonly covered = input(false);
   /** The added agents. */
@@ -151,8 +160,10 @@ export class OverviewComponent {
       return row ?? (prev?.value?.agent?.id === id ? prev.value : null);
     },
   });
+  /** Cleared in this window: an older remote cannot be told. */
+  private readonly off = signal<ReadonlySet<string>>(new Set());
   protected readonly model = computed<SidebarModel>(() => {
-    const m = keepFinished(this.live(), this.listed(), this.now());
+    const m = takeOff(keepFinished(this.live(), this.listed(), this.now()), this.off());
     const gone = this.notes().flatMap((n) => (n.gone && !m.needs.some((c) => c.key === n.key) ? [n.gone] : []));
     return gone.length ? { ...m, needs: [...gone, ...m.needs].sort((a, b) => (a.sinceMs ?? Infinity) - (b.sinceMs ?? Infinity) || 0) } : m;
   });
@@ -172,6 +183,8 @@ export class OverviewComponent {
     return key ? (this.rows().find((r) => r.key === key && r.ticket) ?? null) : null;
   });
   private readonly rows = computed(() => this.model().groups.flatMap((g) => g.rows));
+
+  protected readonly nobody = computed(() => this.ready() && !this.rows().length && !this.model().needs.length);
 
   readonly title = computed<OverviewTitle | null>(() => {
     const o = this.open();
@@ -252,6 +265,15 @@ export class OverviewComponent {
   protected show(r: WorkRow | NeedCard): void {
     if (r.agent) this.view.show(r.agent.id);
     else this.view.showMerged(r.key);
+  }
+
+  protected clearDone({ ws, rows }: Group): void {
+    const done = rows.filter((r) => r.state === 'done');
+    const connection = ws.connectionId ?? LOCAL;
+    const agents = done.flatMap((r) => (r.agent?.status === 'done' ? [{ connection, id: r.agent.id }] : []));
+    if (agents.length) void this.tickets.markViewed(agents);
+    this.view.clear(done.flatMap((r) => (r.ticket ? [r.ticket] : [])));
+    this.off.update((o) => new Set([...o, ...done.map(finishKey)]));
   }
 
   /** ⌘F. */

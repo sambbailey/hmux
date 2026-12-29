@@ -58,7 +58,7 @@ import { Group, hold, NeedCard, search, Shown, ShownGroup, SidebarModel, WorkRow
               </button>
               <span class="acts">
                 <hmx-new-agent-menu #plus floating [agents]="g.ws.connectionId ? every : agents()" [simulators]="simulators()" (addAgent)="addAgent.emit()" (opened)="menuOpened.emit()" (pick)="create.emit({ workspaceId: g.ws.id, kind: $event })" (simulator)="createSim.emit(g.ws.id)" />
-                <hmx-group-menu #more [name]="g.ws.name" [canClear]="g.counts.done > 0" (openWorkspace)="openWorkspace.emit(g.ws.id)" (clear)="clearDone.emit(g)" />
+                <hmx-group-menu #more [name]="g.ws.name" [canClear]="g.counts.done > 0" (openWorkspace)="openWorkspace.emit(g.ws.id)" (clear)="clearDone.emit(g); cleared.update(plus1)" />
               </span>
             </div>
             @if (!g.folded) {
@@ -206,15 +206,18 @@ export class OverviewSidebarComponent {
   protected readonly keyboard = signal(false);
   protected readonly idleOpen = signal<ReadonlySet<string>>(new Set());
   protected readonly dragging = signal(false);
+  /** Cleared by hand: those rows go at once, also under the pointer. */
+  protected readonly cleared = signal(0);
+  protected readonly plus1 = (n: number) => n + 1;
 
   /** As it is, except under the pointer or the keyboard: there it stays as it was. */
-  protected readonly shown = linkedSignal<{ next: Shown; text: string; held: boolean; folds: Readonly<Record<string, boolean>> }, Shown>({
+  protected readonly shown = linkedSignal<{ next: Shown; text: string; held: boolean; cleared: number; folds: Readonly<Record<string, boolean>> }, Shown>({
     source: () => {
       const m = search(this.model(), this.text());
       const all = this.searching();
-      return { next: { needs: m.needs, groups: m.groups.map((g) => ({ ...g, folded: !all && this.view.isFolded(g) })) }, text: this.text(), held: this.pointer() || this.keyboard(), folds: this.view.folds() };
+      return { next: { needs: m.needs, groups: m.groups.map((g) => ({ ...g, folded: !all && this.view.isFolded(g) })) }, text: this.text(), held: this.pointer() || this.keyboard(), cleared: this.cleared(), folds: this.view.folds() };
     },
-    computation: (s, prev) => (s.held && prev && prev.source.text === s.text ? hold(prev.value, s.next, s.text.trim() ? {} : s.folds) : s.next),
+    computation: (s, prev) => (s.held && prev && prev.source.text === s.text && prev.source.cleared === s.cleared ? hold(prev.value, s.next, s.text.trim() ? {} : s.folds) : s.next),
   });
 
   constructor() {
@@ -252,9 +255,7 @@ export class OverviewSidebarComponent {
   }
 
   protected isOn(r: WorkRow): boolean {
-    const open = this.view.panel();
-    if (open) return r.agent?.id === open || r.ticket?.t.reviewerId === open;
-    return this.view.merged() === r.key;
+    return this.view.shows(r);
   }
 
   protected startResize(e: PointerEvent): void {
