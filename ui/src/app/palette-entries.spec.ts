@@ -79,7 +79,7 @@ describe('paletteEntries', () => {
 
   it('lists_the_current_projects_agents_first_then_projects_then_actions', () => {
     const ids = paletteEntries(state(), actions()).map((e) => e.id);
-    expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'overview', 'side-tabs', 'settings']);
+    expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:codex', 'new:grok', 'new:shell', 'add', 'edit-commands', 'add-command', 'overview', 'side-tabs', 'settings']);
   });
 
   it('active_tabs_from_every_project_come_first_most_urgent_then_newest', () => {
@@ -155,7 +155,7 @@ describe('paletteEntries', () => {
   it('offers new tabs of the added agents only, and to add one while any is missing', () => {
     const run = actions();
     const ids = (agents: PaletteState['agents']) => paletteEntries(state({ agents }), run).map((e) => e.id).filter((id) => /^new:|^add-agent$/.test(id));
-    expect(ids(['claude', 'codex', 'grok'])).toEqual(['new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell']);
+    expect(ids(['claude', 'codex', 'grok'])).toEqual(['new:acp', 'new:codex', 'new:grok', 'new:shell']);
     expect(ids(undefined)).toEqual(ids(['claude', 'codex', 'grok']));
     expect(ids(['codex'])).toEqual(['new:codex', 'new:shell', 'add-agent']);
     expect(ids([])).toEqual(['new:shell', 'add-agent']);

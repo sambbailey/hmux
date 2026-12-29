@@ -2459,7 +2459,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * ⌘1-9 -> tab N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T / ⌥⌘C / ⌥⌘G -> new Claude tab / terminal / Claude Code agent / Codex tab / Grok Build tab, ⌘W -> close the selected tab
+   * ⌘1-9 -> tab N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘C / ⌥⌘G -> new Claude tab / terminal / Codex tab / Grok Build tab, ⌘W -> close the selected tab
    * (not while typing in a field);
    * ⌘, toggles settings, ⌘K the palette and ⌘J opens the newest alert anywhere; Esc closes settings unless a tab
    * rename field has it.

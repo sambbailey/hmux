@@ -21,12 +21,11 @@ type KeyLike = Pick<KeyboardEvent, 'code' | 'metaKey' | 'altKey' | 'ctrlKey' | '
 
 /**
  * ⌘1-9 -> tab N-1 as drawn (agent or ticket) in the current workspace; ⌥⌘1-9 -> workspace N-1; ⌥⌘0 -> Overview; ⌘, -> settings;
- * ⌘K -> command palette; ⌘J -> the agent or ticket of the newest alert; ⌘B -> ticket board; ⌘G -> Git view; ⌘E -> Files view; ⌘F -> find in the focused pane; ⌘\ -> collapse/expand the agent sidebar; ⇧⌘G -> Git side pane; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude (chat) tab; ⌥⌘T -> new Claude Code agent; ⌥⌘C -> new Codex tab; ⌥⌘G -> new Grok Build tab; ⌘W -> close (remove) the selected agent; ⇧⌘T -> new Terminal; anything else null.
+ * ⌘K -> command palette; ⌘J -> the agent or ticket of the newest alert; ⌘B -> ticket board; ⌘G -> Git view; ⌘E -> Files view; ⌘F -> find in the focused pane; ⌘\ -> collapse/expand the agent sidebar; ⇧⌘G -> Git side pane; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude (chat) tab; ⌥⌘C -> new Codex tab; ⌥⌘G -> new Grok Build tab; ⌘W -> close (remove) the selected agent; ⇧⌘T -> new Terminal; anything else null.
  */
 export function matchShortcut(e: KeyLike): Shortcut | null {
   if (!e.metaKey || e.ctrlKey) return null;
   if (e.code === 'KeyT' && !e.altKey) return { kind: 'new', agent: e.shiftKey ? 'shell' : 'acp' };
-  if (e.code === 'KeyT' && e.altKey && !e.shiftKey) return { kind: 'new', agent: 'claude' };
   if (e.code === 'KeyC' && e.altKey && !e.shiftKey) return { kind: 'new', agent: 'codex' };
   if (e.code === 'KeyG' && e.altKey && !e.shiftKey) return { kind: 'new', agent: 'grok' };
   if (e.code === 'KeyG' && e.shiftKey && !e.altKey) return { kind: 'gitPane' };

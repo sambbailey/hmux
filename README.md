@@ -11,10 +11,9 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 ### Workspaces and tabs
 
 - A **workspace** is a folder. The workspace dropdown in the title bar switches between workspaces, and a **Home** workspace (`~`) is always pinned at the top.
-- Each workspace has any number of **tabs**. There are three kinds (from the `+` menu or the shortcuts below):
-  - **Claude Code**: runs the `claude` CLI in a tmux session and shows it as a terminal.
+- Each workspace has any number of **tabs**. The main kinds (from the `+` menu or the shortcuts below):
   - **Claude**: a chat view driven directly over the [Agent Client Protocol](https://agentclientprotocol.com) through the `claude-agent-acp` adapter, using your existing Claude login. It shows the conversation, tool calls and permission cards, has a `/` command menu and a `⋯` actions menu, and lets hmux own subagents and teammates.
-  - **Terminal**: a plain shell in the workspace folder (dev server, tests, logs, ssh).
+  - **Terminal**: a plain shell in the workspace folder (dev server, tests, logs, ssh). Run `claude` in one to use the Claude Code CLI.
 - With Xcode installed, an **iOS simulator** opens as a tab too (`+` menu or `⌘K`), beside a terminal or chat: watch it, tap, scroll and type. Settings › Simulators picks the ones each workspace uses.
 - Tabs, history and Claude sessions are restored when you reopen the app.
 
@@ -69,7 +68,7 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 | --- | --- |
 | `⌘K` | Command palette |
 | `⌘,` | Settings |
-| `⌘T` / `⇧⌘T` / `⌥⌘T` | New Claude tab / Terminal / Claude Code agent |
+| `⌘T` / `⇧⌘T` | New Claude tab / Terminal |
 | `⌥⌘C` / `⌥⌘G` | New Codex / Grok Build tab |
 | `⌘1`–`⌘9` | Switch to tab N in the current workspace |
 | `⌥⌘1`–`⌥⌘9` | Switch to workspace N |

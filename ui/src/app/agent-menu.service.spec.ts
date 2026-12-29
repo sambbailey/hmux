@@ -138,21 +138,6 @@ describe('AgentMenuService', () => {
     expect(ask).toHaveBeenCalledWith('Remove zsh? Its shell will be closed.', expect.anything());
   });
 
-  it('showNew offers Claude Code and Terminal with their shortcuts, then closes', async () => {
-    const picked: string[] = [];
-    await new AgentMenuService().showNew((k) => picked.push(k));
-    expect(menu.items.map((i) => [i.text, i.accelerator])).toEqual([
-      ['Claude Code', 'CmdOrCtrl+Alt+T'],
-      ['Terminal', 'CmdOrCtrl+Shift+T'],
-    ]);
-    expect(menu.popup).toHaveBeenCalledTimes(1);
-    menu.items[1].action();
-    menu.items[0].action();
-    expect(picked).toEqual(['shell', 'claude']);
-    expect(menu.close).toHaveBeenCalledTimes(1);
-    for (const i of menu.items) expect(i.close).toHaveBeenCalledTimes(1);
-  });
-
   it('with a model handler, a Claude tab gets Model ▸ after Restart; picking calls back', async () => {
     const picked: string[] = [];
     const idle = { ...agent, status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5', modelChoice: 'claude-opus-5-5' };
