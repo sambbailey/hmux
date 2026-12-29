@@ -84,7 +84,7 @@ function errText(e: unknown): string {
                   <div class="cards">
                     @for (t of visible(i); track t.id) {
                       <hmx-ticket-card
-                        [attr.data-id]="t.id" [ticket]="t" [planning]="planningIds().has(t.id)" [now]="now()" [maxRetries]="maxRetries()"
+                        [attr.data-id]="t.id" [ticket]="t" [waitsFor]="waitsFor(t)" [planning]="planningIds().has(t.id)" [now]="now()" [maxRetries]="maxRetries()"
                         [agentSinceMs]="t.agentId ? (agentSince()[t.agentId] ?? null) : null"
                         [agentLimitMs]="t.agentId ? (agentLimits()[t.agentId] ?? null) : null"
                         [class.lifted]="dragged()?.id === t.id" [class.insert-before]="overCard() === t.id"
@@ -280,6 +280,10 @@ export class BoardComponent implements OnInit {
     cols[3].sort((a, b) => b.updatedMs - a.updatedMs);
     return cols;
   });
+  private readonly byId = computed(() => new Map((this.board()?.tickets ?? []).map((t) => [t.id, t])));
+  protected waitsFor(t: TicketDto): TicketDto | null {
+    return t.startsAfter != null ? (this.byId().get(t.startsAfter) ?? null) : null;
+  }
   protected readonly hasEpics = computed(() => (this.board()?.tickets ?? []).some((t) => t.kind === 'epic'));
   /** Epics whose compact sub-task list is open. */
   protected readonly expandedEpics = signal<ReadonlySet<number>>(new Set());

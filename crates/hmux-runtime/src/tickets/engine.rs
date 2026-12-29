@@ -14,6 +14,7 @@ use anyhow::{anyhow, bail, Result};
 use jiff::tz::TimeZone;
 use serde_json::json;
 
+use super::board_tools::Order;
 use super::commands::{open_ask, plain_answer};
 use super::config::{self, AgentTicketMode, BoardConfig, PermissionMode};
 use super::confirm::Confirms;
@@ -207,6 +208,17 @@ impl TicketEngine {
     }
 
     pub fn create(&self, project: &str, t: NewTicket) -> Result<Ticket> {
+        self.create_ordered(project, t, None)
+    }
+
+    /// `create`, with `order` (if any) deciding `starts_after` in the same
+    /// step, so the ticket is never schedulable before it is set.
+    pub(super) fn create_ordered(
+        &self,
+        project: &str,
+        mut t: NewTicket,
+        order: Option<&Order>,
+    ) -> Result<Ticket> {
         let now = self.host().now_ms();
         let ticket = self.with_db(|db| {
             // One level only: a sub-task's parent is an open (not Done) epic
@@ -221,6 +233,9 @@ impl TicketEngine {
                 if !open_epic {
                     bail!("sub-tasks need an open epic as parent");
                 }
+            }
+            if let Some(order) = order {
+                t.starts_after = order.resolve(db, project, t.parent_id)?;
             }
             db.create_ticket(project, t, now)
         })?;

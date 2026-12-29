@@ -1240,14 +1240,39 @@ mod plan_edits {
     fn plan_subtask_turns_task_into_epic() {
         let (eng, _wt) = engine(None);
         let id = backlog(&eng, "Parent");
-        let (sub, ev) =
-            plan_add_subtask(&eng, P, id, "Child".into(), "d".into(), "- x".into()).unwrap();
+        let (sub, ev) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "Child".into(),
+            "d".into(),
+            "- x".into(),
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(get(&eng, id).kind, TicketKind::Epic);
         let s = get(&eng, sub);
         assert_eq!((s.parent_id, s.title.as_str()), (Some(id), "Child"));
         let e = event(&eng, id, ev);
         assert_eq!(e.kind, "plan_subtask");
         assert_eq!(e.payload["id"], sub);
+    }
+
+    #[test]
+    fn planned_sub_tasks_chain_and_a_bad_after_changes_nothing() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "Parent");
+        let order = |v| crate::tickets::board_tools::Order::from_args(&v).unwrap();
+        let add = |o| plan_add_subtask(&eng, P, id, "c".into(), "".into(), "".into(), &o);
+        let err = add(order(serde_json::json!({"after": "T-9"}))).unwrap_err();
+        assert_eq!(err.to_string(), "There is no T-9 on this board.");
+        assert_eq!(get(&eng, id).kind, TicketKind::Task);
+        let (a, _) = add(Default::default()).unwrap();
+        let (b, _) = add(Default::default()).unwrap();
+        let (c, _) = add(order(serde_json::json!({"parallel": true}))).unwrap();
+        let (d, _) = add(order(serde_json::json!({"after": a}))).unwrap();
+        let after: Vec<_> = [a, b, c, d].map(|n| get(&eng, n).starts_after).into();
+        assert_eq!(after, [None, Some(a), None, Some(a)]);
     }
 
     #[test]
@@ -1296,8 +1321,16 @@ mod plan_edits {
     fn undo_subtask_deletes_it() {
         let (eng, _wt) = engine(None);
         let id = backlog(&eng, "Parent");
-        let (sub, ev) =
-            plan_add_subtask(&eng, P, id, "Child".into(), String::new(), String::new()).unwrap();
+        let (sub, ev) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "Child".into(),
+            String::new(),
+            String::new(),
+            &Default::default(),
+        )
+        .unwrap();
         ticket_plan_undo(&eng, P, id, ev).unwrap();
         assert!(eng.with_db(|db| db.ticket(P, sub)).unwrap().is_none());
     }
@@ -1306,8 +1339,16 @@ mod plan_edits {
     fn undo_of_the_only_subtask_turns_the_epic_back_into_a_task() {
         let (eng, _wt) = engine(None);
         let id = backlog(&eng, "Parent");
-        let (_, ev) =
-            plan_add_subtask(&eng, P, id, "Child".into(), String::new(), String::new()).unwrap();
+        let (_, ev) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "Child".into(),
+            String::new(),
+            String::new(),
+            &Default::default(),
+        )
+        .unwrap();
         ticket_plan_undo(&eng, P, id, ev).unwrap();
         assert_eq!(get(&eng, id).kind, TicketKind::Task);
     }
@@ -1316,8 +1357,16 @@ mod plan_edits {
     fn undo_subtask_refuses_after_hand_edit() {
         let (eng, _wt) = engine(None);
         let id = backlog(&eng, "Parent");
-        let (sub, ev) =
-            plan_add_subtask(&eng, P, id, "Child".into(), String::new(), String::new()).unwrap();
+        let (sub, ev) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "Child".into(),
+            String::new(),
+            String::new(),
+            &Default::default(),
+        )
+        .unwrap();
         ticket_update(&eng, P, sub, None, Some("mine".into()), None).unwrap();
         let err = ticket_plan_undo(&eng, P, id, ev).unwrap_err();
         assert_eq!(
@@ -1887,7 +1936,16 @@ mod plan_steps {
     fn approve_epic_copies_steps_to_subtasks() {
         use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
         let (eng, _wt, _d, id) = setup();
-        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        let (sub, _) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "s".into(),
+            "".into(),
+            "".into(),
+            &Default::default(),
+        )
+        .unwrap();
         plan_save_design(&eng, P, id, "d".into()).unwrap();
         let mut own = step("own", &["src/a.rs"], &[]);
         own.sub = Some(sub);
@@ -1906,7 +1964,16 @@ mod plan_steps {
     fn approve_refuses_step_for_missing_subtask() {
         use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
         let (eng, _wt, _d, id) = setup();
-        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        let (sub, _) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "s".into(),
+            "".into(),
+            "".into(),
+            &Default::default(),
+        )
+        .unwrap();
         plan_save_design(&eng, P, id, "d".into()).unwrap();
         let mut own = step("own", &["src/a.rs"], &[]);
         own.sub = Some(sub);
@@ -2206,7 +2273,16 @@ mod plan_steps {
         assert!(get(&eng, id).plan_approved_ms.is_none());
         assert_eq!(approvals(&eng, id), 0);
         // Still planning: add the sub-task and its step, then approve.
-        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        let (sub, _) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "s".into(),
+            "".into(),
+            "".into(),
+            &Default::default(),
+        )
+        .unwrap();
         let mut own = step("own", &["src/a.rs"], &[]);
         own.sub = Some(sub);
         plan_save_steps(&eng, P, id, vec![own]).unwrap();
@@ -2259,7 +2335,16 @@ mod plan_steps {
     fn approve_retry_rechecks_subtasks() {
         use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
         let (eng, _fake, _wt, _d, id) = setup_fake(json!({}));
-        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        let (sub, _) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "s".into(),
+            "".into(),
+            "".into(),
+            &Default::default(),
+        )
+        .unwrap();
         plan_save_design(&eng, P, id, "d".into()).unwrap();
         let mut own = step("own", &["src/a.rs"], &[]);
         own.sub = Some(sub);
@@ -2284,7 +2369,16 @@ mod plan_steps {
     fn approve_retry_refuses_a_deleted_subtask() {
         use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
         let (eng, _fake, _wt, _d, id) = setup_fake(json!({}));
-        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        let (sub, _) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "s".into(),
+            "".into(),
+            "".into(),
+            &Default::default(),
+        )
+        .unwrap();
         plan_save_design(&eng, P, id, "d".into()).unwrap();
         let mut own = step("own", &["src/a.rs"], &[]);
         own.sub = Some(sub);
@@ -2428,7 +2522,16 @@ mod plan_steps {
         let id = ticket_create(&eng, P, "Idea", "", "", &[], true, "task", None)
             .unwrap()
             .id;
-        let (a, _) = plan_add_subtask(&eng, P, id, "a".into(), "".into(), "".into()).unwrap();
+        let (a, _) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "a".into(),
+            "".into(),
+            "".into(),
+            &Default::default(),
+        )
+        .unwrap();
         plan_save_design(&eng, P, id, "d".into()).unwrap();
         let mut own = step("own", &["src/a.rs"], &[]);
         own.sub = Some(a);
@@ -2445,8 +2548,26 @@ mod plan_steps {
     fn approve_refuses_an_epic_with_a_subtask_that_has_no_steps() {
         use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
         let (eng, _wt, _d, id) = setup();
-        let (a, _) = plan_add_subtask(&eng, P, id, "a".into(), "".into(), "".into()).unwrap();
-        let (b, _) = plan_add_subtask(&eng, P, id, "b".into(), "".into(), "".into()).unwrap();
+        let (a, _) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "a".into(),
+            "".into(),
+            "".into(),
+            &Default::default(),
+        )
+        .unwrap();
+        let (b, _) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "b".into(),
+            "".into(),
+            "".into(),
+            &Default::default(),
+        )
+        .unwrap();
         plan_save_design(&eng, P, id, "d".into()).unwrap();
         let mut own = step("own", &["src/a.rs"], &[]);
         own.sub = Some(a);
@@ -2497,7 +2618,16 @@ mod plan_steps {
     fn reset_epic_clears_its_subtasks_approval_too() {
         use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
         let (eng, _fake, _wt, _d, id) = setup_fake(json!({"max_concurrent": 1}));
-        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        let (sub, _) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "s".into(),
+            "".into(),
+            "".into(),
+            &Default::default(),
+        )
+        .unwrap();
         plan_save_design(&eng, P, id, "d".into()).unwrap();
         let mut own = step("own", &["src/a.rs"], &[]);
         own.sub = Some(sub);
