@@ -13,7 +13,7 @@
 .more-wrap { position: relative; display: flex; align-items: center; flex: none; height: 100%; }
 .more-wrap { display: none; }
 /* Clear of the traffic lights (x 20 + ~52pt of buttons, plus a 24px gap). */
-:host(.mac) .chrome { padding-left: 96px; }
+:host(.mac) .chrome:not(.beside) { padding-left: 96px; }
 button { font: inherit; color: inherit; cursor: default; }
 .divider { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--divider); }
 .spacer { flex: 1 1 0; min-width: 12px; align-self: stretch; }

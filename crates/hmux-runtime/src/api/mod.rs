@@ -149,6 +149,7 @@ rpc_commands! {
     home_commands_file(WorkspaceIdArgs) => home_commands_file;
     create_agent(CreateAgentArgs) => create_agent;
     set_focused_agent(FocusedAgentArgs) => set_focused_agent;
+    mark_agents_viewed(AgentsViewedArgs) => mark_agents_viewed;
     set_overlay_open(OverlayArgs) => set_overlay_open;
     stop_agent(AgentIdArgs) => stop_agent;
     remove_agent(AgentIdArgs) => remove_agent;
@@ -203,6 +204,7 @@ rpc_commands! {
     acp_set_start_pick(StartPickArgs) => acp_set_start_pick;
     acp_login(LoginArgs) => acp_login;
     board_state(ProjectArgs) => board_state;
+    open_tickets(NoArgs) => open_tickets;
     board_git_init(ProjectArgs) => board_git_init;
     ticket_create(TicketCreateArgs) => ticket_create;
     ticket_ready(TicketArgs) => ticket_ready;

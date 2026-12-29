@@ -2,7 +2,7 @@ import { AGENT_IDS, agentOfKind } from './agent-setup.service';
 import { AgentDto, AgentId, CommandsDto, NewAgentKind, SimDeviceDto, WorkspaceDto } from './api.service';
 import { PaletteEntry } from './command-palette.component';
 import { tildePath } from './paths';
-import { initials, isBusy, isRunning, tileColour } from './rail';
+import { isBusy, isRunning } from './rail';
 
 /** What the palette lists, as the window has it now. */
 export interface PaletteState {
@@ -95,7 +95,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     label: w.name,
     detail: tildePath(w.path),
     hint: i < 9 ? `⌥⌘${i + 1}` : undefined,
-    ...(w.isHome ? { icon: 'home' as const } : { tile: { initials: initials(w.name), colour: tileColour(w.id) } }),
+    ...(w.isHome ? { icon: 'home' as const } : { tile: { id: w.id, name: w.name } }),
     run: () => run.pickWorkspace(w.id),
   }));
   const commands: PaletteEntry[] = cur

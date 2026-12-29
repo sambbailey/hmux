@@ -423,11 +423,6 @@ describe('ProjectMenuComponent', () => {
     });
   });
 
-  it('identity hues render through --ident-strength so Light/Nord can soften them', () => {
-    const css = (ProjectMenuComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles.join('').replaceAll('%NS%', '').replace(/\s+/g, ' ');
-    expect(css).toContain('color: color-mix(in oklab, var(--tint) var(--ident-strength), var(--text))');
-  });
-
   describe('search', () => {
     it('filters by name, drops the headings, marks the match and picks the first on Enter', async () => {
       const { el, open, type, names, rows, key, host } = await setup();

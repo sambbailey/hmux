@@ -7,29 +7,33 @@ import { SubagentPanelComponent } from '../subagent-panel.component';
 import { OverviewViewService } from './overview-view.service';
 import { TerminalTextComponent } from './terminal-text.component';
 
-/** One agent beside the wall: its chat, or its terminal's output, or a subagent's work. */
+/** One agent beside the sidebar: its chat, or its terminal's output, or a subagent's work. */
 @Component({
   selector: 'hmx-overview-panel',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [AgentIconComponent, ChatPaneComponent, SubagentPanelComponent, TerminalTextComponent],
   host: { role: 'complementary', '[attr.aria-label]': 'agent().name', '(keydown.escape)': 'onEscape($event)' },
   template: `
+    @if (head() || sub()) {
     <header>
       @if (sub()) {
         <button type="button" class="ib back" aria-label="Back to lead" title="Back to lead (Esc)" (click)="view.sub.set(null)">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
         </button>
       }
+      @else {
+        <button type="button" class="ib back" aria-label="Back to all agents" title="Back (Esc)" (click)="view.panel.set(null)">
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
+      }
       <hmx-agent-icon [agent]="agent()" [connecting]="false" [heat]="heats.tabHeat(agent())" />
       <span class="txt">
-        <h2 [title]="agent().name">{{ agent().name }}</h2>
+        <h2 [title]="name() ?? agent().name">{{ name() ?? agent().name }}</h2>
         <span class="where">{{ where() }}</span>
       </span>
-      <button type="button" class="hmx-gbtn jump" (click)="jump.emit()">Open in workspace</button>
-      <button type="button" class="ib x" aria-label="Close" title="Close (Esc)" (click)="view.panel.set(null)">
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-      </button>
+      @if (head()) { <button type="button" class="hmx-gbtn jump" (click)="jump.emit()">Open in workspace</button> }
     </header>
+    }
     @if (sub(); as s) {
       @for (k of [s.id]; track k) {
         <hmx-subagent-panel [agentId]="agent().id" [sub]="s" [closable]="false" (messageLead)="messageLead.emit(s)" />
@@ -44,7 +48,7 @@ import { TerminalTextComponent } from './terminal-text.component';
     }
   `,
   styles: `
-    :host { flex: 0 0 auto; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; background: var(--pane-bg); border-left: 1px solid var(--hairline); }
+    :host { flex: 1 1 0; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; background: var(--pane-bg); }
     header { flex: none; display: flex; align-items: center; gap: 10px; min-height: 52px; box-sizing: border-box; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--hairline); }
     .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
     h2 { margin: 0; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; }
@@ -56,7 +60,6 @@ import { TerminalTextComponent } from './terminal-text.component';
     :is(.ib, .jump):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     hmx-chat-pane { flex: 1 1 0; min-height: 0; padding: 2px 16px 12px; }
     .note { margin: 0; padding: 10px 16px 14px; border-top: 1px solid var(--hairline); font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
-    @media (max-width: 899px) { :host { position: absolute; inset: 0; z-index: 4; border-left: 0; } }
   `,
 })
 export class OverviewPanelComponent {
@@ -66,6 +69,12 @@ export class OverviewPanelComponent {
   readonly machine = input<string | null>(null);
   readonly leadName = input<string | null>(null);
   readonly hasTeammates = input(false);
+  /** Say whose it is up here: there is no title bar for it, and a way back to the list. */
+  readonly head = input(false);
+  /** Its ticket's title. */
+  readonly name = input<string | null>(null);
+  /** Esc, with nothing left in here to go back from. */
+  readonly leave = output<void>();
   /** Open it in its workspace. */
   readonly jump = output<void>();
   readonly login = output<void>();
@@ -78,17 +87,18 @@ export class OverviewPanelComponent {
   /** A terminal tab's subagent; a chat shows its own. */
   protected readonly sub = computed(() => this.agent().subagents?.find((s) => s.id === this.view.sub()) ?? null);
 
-  /** One step back: from a subagent to its lead, then out of the panel. */
-  back(): void {
-    if (this.chat()?.leaveSubagent()) return;
-    if (this.sub()) this.view.sub.set(null);
-    else this.view.panel.set(null);
+  /** One step back, from a subagent to its lead. False when it shows the agent itself. */
+  back(): boolean {
+    if (this.chat()?.leaveSubagent()) return true;
+    if (!this.sub()) return false;
+    this.view.sub.set(null);
+    return true;
   }
 
   /** Whatever has the keyboard in here comes first: a menu, the message box's own uses of Esc. */
   protected onEscape(e: Event): void {
     if (e.defaultPrevented || (e as KeyboardEvent).isComposing || this.el.querySelector('[aria-haspopup][aria-expanded="true"]')) return;
     e.preventDefault();
-    this.back();
+    if (!this.back()) this.leave.emit();
   }
 }

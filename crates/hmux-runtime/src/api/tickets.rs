@@ -4,6 +4,8 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::app_state::{lock, now_ms};
+use crate::eventlog;
 use crate::host::Host;
 use crate::tickets::commands as c;
 use crate::tickets::commands::{
@@ -11,6 +13,7 @@ use crate::tickets::commands::{
     TicketDto, TriggerDto, TriggersDto, ValidationErrors,
 };
 use crate::tickets::engine::{StartOutcome, TicketEngine};
+use crate::tickets::open_tickets::{self, OpenTicket};
 use crate::tickets::trigger::{Schedule, TriggerInput};
 
 use super::NoArgs;
@@ -39,6 +42,28 @@ pub struct TicketArgs {
 
 pub fn board_state<H: Host>(host: &H, a: ProjectArgs) -> Result<BoardDto, String> {
     c::board_state(engine(host)?, &a.workspace_id).map_err(msg)
+}
+
+/// The tickets at work, waiting or just merged, of every workspace. One whose
+/// tickets cannot be read is left out: it must not hide the others.
+pub fn open_tickets<H: Host>(host: &H, _: NoArgs) -> Result<Vec<OpenTicket>, String> {
+    let Some(eng) = host.ticket_engine() else {
+        return Ok(vec![]);
+    };
+    let ids: Vec<String> = lock(&host.state().core.store)
+        .workspaces
+        .iter()
+        .map(|w| w.id.0.clone())
+        .collect();
+    let now = now_ms();
+    let mut out = vec![];
+    for id in ids {
+        match open_tickets::open_tickets(eng, &id, now) {
+            Ok(list) => out.extend(list),
+            Err(e) => eventlog::log(format!("open tickets of {id} failed: {e:#}")),
+        }
+    }
+    Ok(out)
 }
 
 pub fn board_git_init<H: Host>(host: &H, a: ProjectArgs) -> Result<(), String> {
