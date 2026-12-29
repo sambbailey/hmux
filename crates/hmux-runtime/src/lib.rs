@@ -21,6 +21,7 @@ pub mod account_watch;
 pub mod acp_runtime;
 pub mod agent_limits;
 pub mod agent_model;
+pub mod agent_setup;
 pub mod api;
 pub mod app_state;
 pub mod boot;

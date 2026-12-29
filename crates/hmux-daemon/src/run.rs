@@ -282,6 +282,7 @@ pub fn start(o: &Options) -> Result<Running> {
         keep_awake::hold::start(host.clone());
         hmux_runtime::simulators::start(host.clone());
         phone_alerts::presence::start(host.clone());
+        hmux_runtime::agent_setup::fill_at_start(&host);
     }
 
     let host = match attention {

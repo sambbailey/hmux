@@ -136,6 +136,8 @@ pub struct CoreState {
     /// Rules about the user (see `about_you`). Unset: this machine does not
     /// have the feature (the remote daemon never sets it).
     pub about_you: std::sync::OnceLock<crate::about_you::AboutYou>,
+    /// Settings › Agents: how agents are found, and their installs.
+    pub agent_setup: crate::agent_setup::AgentSetup,
     /// Whether this machine can have simulators now. Unset: agents never get
     /// them (a remote server never sets it).
     pub sim_probe: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
@@ -183,6 +185,7 @@ impl CoreState {
             is_ticket_tab: Mutex::new(None),
             system_dark: std::sync::atomic::AtomicBool::new(true),
             about_you: std::sync::OnceLock::new(),
+            agent_setup: Default::default(),
             sim_probe: std::sync::OnceLock::new(),
             context_windows: Mutex::new(Default::default()),
             recovery: Mutex::new(Default::default()),

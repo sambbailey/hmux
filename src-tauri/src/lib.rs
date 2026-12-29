@@ -365,6 +365,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     hmux_runtime::heat::start(TauriHost(app.handle().clone()));
     boot::start_session_watch(TauriHost(app.handle().clone()));
     hmux_runtime::keep_awake::hold::start(TauriHost(app.handle().clone()));
+    hmux_runtime::agent_setup::fill_at_start(&TauriHost(app.handle().clone()));
 
     autotest_step(app.handle());
 
