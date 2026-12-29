@@ -79,8 +79,15 @@ const KNOWN_DARK_EXCEPTIONS = new Set([
   'dark: --on-badge on --st-needs-you', // white count on the amber notification pill
 ]);
 /** Tokens that are identical in every theme, so a theme block need not repeat them. */
-const SAME_EVERYWHERE = new Set(['--img-chip-bg', '--img-chip-fg']);
+const JOB_HUES = ['frontend', 'backend', 'tests', 'docs', 'security', 'devops', 'design', 'data'].map((j) => `--job-${j}`);
+const SAME_EVERYWHERE = new Set(['--img-chip-bg', '--img-chip-fg', ...JOB_HUES]);
 const isHex = (v) => /^#[0-9a-fA-F]{6}$/.test(v ?? '');
+
+/** `color-mix(in srgb, a pct%, b)` of two #rrggbb colours. */
+function mix(a, b, pct) {
+  const channel = (i) => Math.round((parseInt(a.slice(i, i + 2), 16) * pct + parseInt(b.slice(i, i + 2), 16) * (100 - pct)) / 100);
+  return '#' + [1, 3, 5].map((i) => channel(i).toString(16).padStart(2, '0')).join('');
+}
 
 export function checkPalettes(css) {
   const blocks = parseBlocks(css);
@@ -115,6 +122,15 @@ export function checkPalettes(css) {
     test('--text', '--needs-you-bg', 4.5);
     test('--switch-knob', '--accent-fill', 3);
     if (theme !== 'dark') test('--field-border', '--pane-bg', 3);
+    // Teammate characters are drawn in their job's hue toned towards the text.
+    const strength = parseFloat(v('--ident-strength') ?? '100');
+    for (const hue of JOB_HUES.filter((k) => v(k))) {
+      const drawn = mix(v(hue), v('--text'), strength);
+      for (const bg of ['--sidebar-bg', '--pane-bg']) {
+        const r = ratio(drawn, v(bg));
+        if (r < 3) errors.push(`${theme}: ${hue} mixed on ${bg} = ${r.toFixed(2)} (< 3)`);
+      }
+    }
   }
   return errors;
 }

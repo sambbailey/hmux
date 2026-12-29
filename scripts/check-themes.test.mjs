@@ -61,3 +61,10 @@ test('the stylesheet is not deferred, so main.ts can load the terminal font it d
     assert.equal(production.optimization?.styles?.inlineCritical, false, name);
   }
 });
+
+test("a teammate hue under 3:1 once mixed is reported with its theme", () => {
+  const bad = css.replace(/(\[data-theme='light'\]\s*\{)/, "$1\n  --job-docs: #ffffff;");
+  assert.notEqual(bad, css);
+  const errs = checkPalettes(bad);
+  assert.ok(errs.some((e) => e.startsWith('light: --job-docs mixed on --sidebar-bg')), errs.join('\n'));
+});

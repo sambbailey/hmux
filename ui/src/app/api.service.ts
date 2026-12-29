@@ -1,3 +1,4 @@
+import type { Job } from './mate/job';
 import type { VoiceEvent } from './voice';
 import { Injectable } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
@@ -89,6 +90,10 @@ export interface AgentDto {
   planOf?: string;
   /** Mid-turn, waiting for the plan's usage limit to lift then (Unix seconds). */
   limitedUntil?: number;
+  /** An agent-team teammate of a Claude tab. */
+  teammate?: boolean;
+  /** The job the lead or the owner gave it; else its name tells. */
+  job?: Job;
 }
 /** A background subagent, shown as a quiet chip in its lead's tray. */
 export interface SubagentDto {

@@ -80,6 +80,15 @@
   --ident-home: #a9b1d6;
   /* How much of a project/teammate identity hue shows (rest mixes toward --text). */
   --ident-strength: 100%;
+  /* Teammate characters' hues, the same in every theme; `--ident-strength` tones them down. */
+  --job-frontend: #5b9dff;
+  --job-backend: #a78bfa;
+  --job-tests: #3fbf9b;
+  --job-docs: #d9a441;
+  --job-security: #e0709a;
+  --job-devops: #e8824f;
+  --job-design: #c77ae0;
+  --job-data: #58b8d8;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
   --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
@@ -884,6 +893,9 @@
   --syn-type: #955f13;
   --ident-home: #4c4f69;
   --ident-strength: 60%;
+  /* Darker than elsewhere: 3:1 on the sidebar. */
+  --job-docs: #cf9a3a;
+  --job-data: #4cadcc;
   --shadow-pop: 0 16px 48px rgba(15, 15, 25, 0.14), 0 2px 8px rgba(15, 15, 25, 0.08);
 }
 [data-theme='solarized-light'] {
