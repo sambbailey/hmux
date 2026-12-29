@@ -1,4 +1,5 @@
 import { afterRenderEffect, ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, linkedSignal, output, signal, viewChild } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { AGENT_IDS } from '../agent-setup.service';
 import { AgentDto, AgentId, NewAgentKind } from '../api.service';
 import { NewAgentMenuComponent } from '../new-agent-menu.component';
@@ -8,13 +9,14 @@ import { WorkspaceTileComponent } from '../workspace-tile.component';
 import { NeedCardComponent } from './need-card.component';
 import type { OverviewHost } from './overview.component';
 import { OverviewViewService, WIDTH } from './overview-view.service';
-import { hold, NeedCard, numbered, search, Shown, ShownGroup, SidebarModel, WorkRow } from './sidebar-model';
+import { TabDrag } from '../tab-drag';
+import { clusters, draggable, hold, NeedCard, numbered, search, Shown, ShownGroup, SidebarModel, WorkRow } from './sidebar-model';
 
 /** Every agent, by workspace; what needs the owner on top (docs/design/overview-mock.html). */
 @Component({
   selector: 'hmx-overview-sidebar',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [NeedCardComponent, NewAgentMenuComponent, SideTabComponent, WorkspaceTileComponent],
+  imports: [NgTemplateOutlet, NeedCardComponent, NewAgentMenuComponent, SideTabComponent, WorkspaceTileComponent],
   host: { role: 'navigation', 'aria-label': 'All agents', '[class.narrow]': 'view.narrow()', '[style.width.px]': 'view.narrow() ? null : view.sideWidth()' },
   template: `
     <div class="head" data-tauri-drag-region>
@@ -36,7 +38,7 @@ import { hold, NeedCard, numbered, search, Shown, ShownGroup, SidebarModel, Work
       } @else if (!searching()) {
         <p class="calm-line">Nothing needs you</p>
       }
-      <section #groups class="groups" aria-label="Workspaces" (pointerenter)="onRows = true" (pointerleave)="onRows = false">
+      <section #groups class="groups" data-strip aria-label="Workspaces" (pointerenter)="onRows = true" (pointerleave)="onRows = false">
         @for (g of s.groups; track g.ws.id) {
           <div class="group" [attr.data-ws]="g.ws.id">
             <div class="gh" [class.menu]="plus.open()">
@@ -61,11 +63,20 @@ import { hold, NeedCard, numbered, search, Shown, ShownGroup, SidebarModel, Work
             </div>
             @if (!g.folded && g.rows.length) {
               <div class="rows" role="tablist" [attr.aria-label]="g.ws.name">
-                @for (r of g.rows; track r.key) {
-                  <hmx-side-tab [tight]="true"
+                <ng-template #rowTpl let-r>
+                  <hmx-side-tab [tight]="true" [attr.data-tab]="draggable(r)" [class.dragging]="!!drag.state() && drag.state()!.agentId === draggable(r)" [class.drop-over]="overTab() !== null && overTab() === draggable(r)" (pointerdown)="draggable(r) && tabDown.emit({ ev: $event, row: r })"
                     [agent]="r.agent" [sim]="r.sim" [ticket]="r.ticketTab" [under]="!!r.under" [name]="r.title" [host]="host()" [selected]="isOn(r)" [attr.title]="r.title + hint(g, r)"
                     (click)="open.emit(r)" (dblclick)="r.agent && jump.emit(r.agent.id)" (contextmenu)="tabMenu.emit({ ev: $event, row: r })" (remove)="closeTab.emit(r)" (restart)="restart.emit(r.agent!)"
                   />
+                </ng-template>
+                @for (c of clusters(g.rows); track c.key) {
+                  @if (c.size > 1) {
+                    <div class="cluster" role="group" [attr.aria-label]="'Split group of ' + c.size" [title]="'Split: ' + c.size + ' tabs side by side'">
+                      @for (r of c.rows; track r.key) { <ng-container *ngTemplateOutlet="rowTpl; context: { $implicit: r }" /> }
+                    </div>
+                  } @else {
+                    @for (r of c.rows; track r.key) { <ng-container *ngTemplateOutlet="rowTpl; context: { $implicit: r }" /> }
+                  }
                 }
               </div>
             }
@@ -125,6 +136,7 @@ import { hold, NeedCard, numbered, search, Shown, ShownGroup, SidebarModel, Work
     .gh:is(:hover, .menu) .count, .gh:has(.acts :focus-visible) .count { visibility: hidden; }
     /* Icon and name stand under the workspace's. */
     .rows { --tab-in: 16px; --tab-gap: 10px; padding: 2px 0 6px; display: flex; flex-direction: column; gap: 2px; }
+    .rows .cluster { --tab-in: 0px; margin-left: 16px; }
     .ib:hover { background: var(--button-hover); color: var(--text); }
     .foot { flex: none; display: flex; justify-content: flex-end; padding: 0 10px 12px; }
     .ib { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
@@ -138,6 +150,16 @@ import { hold, NeedCard, numbered, search, Shown, ShownGroup, SidebarModel, Work
 export class OverviewSidebarComponent {
   readonly model = input.required<SidebarModel>();
   readonly host = input.required<OverviewHost>();
+  /** Pressed on a tab that can go into a split. */
+  readonly tabDown = output<{ ev: PointerEvent; row: WorkRow }>();
+  protected readonly drag = inject(TabDrag);
+  protected readonly draggable = draggable;
+  protected readonly clusters = clusters;
+  /** The tab a dragged one would join. */
+  protected readonly overTab = computed(() => {
+    const o = this.drag.over();
+    return this.drag.state() && o.kind === 'tab' ? o.agentId : null;
+  });
   readonly now = input(0);
   /** The added agents. */
   readonly agents = input<readonly AgentId[]>(AGENT_IDS);

@@ -1087,7 +1087,9 @@ export class ChatPaneComponent implements OnInit, Findable {
         if (e.agentId === this.agent().id) this.actionNote.set(e.message);
       }),
       this.api.onFileDrop((e) => {
-        if (this.beneath() || (this.board.visible() && !this.peek())) {
+        // In a split, the focused chat takes it, not each of them.
+        const focused = this.peek() ? this.overview.panel() === this.agent().id && !this.overview.sim() : this.active();
+        if (this.beneath() || !focused || (this.board.visible() && !this.peek())) {
           this.dropping.set(false);
           return;
         }
@@ -1222,6 +1224,13 @@ export class ChatPaneComponent implements OnInit, Findable {
       offFinal();
       offCancel();
     });
+  }
+
+  /** The box was emptied into a message: dictation carries on into the next one. */
+  private cutVoice(): void {
+    if (!this.mineVoice()) return;
+    this.voice.cut();
+    this.voicing = false;
   }
 
   private applyVoice(text: string): void {
@@ -1551,6 +1560,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     const named = this.files().filter(chipAgent).map((f) => `@${baseName(f)}`);
     const out = { text: [this.draft().trim(), named.join(' ')].filter(Boolean).join('\n\n'), files: this.files().filter((f) => !chipAgent(f)) };
     this.setFiles([]);
+    this.cutVoice();
     this.setDraft('');
     return out;
   }
@@ -1567,6 +1577,7 @@ export class ChatPaneComponent implements OnInit, Findable {
       return;
     }
     this.sent.emit();
+    this.cutVoice();
     const asked = this.dock() ? this.question() : null;
     const key = this.typedKey();
     if (asked && key) {

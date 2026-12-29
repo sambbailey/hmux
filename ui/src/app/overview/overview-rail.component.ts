@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, linkedSignal, output, signal } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import type { AgentDto } from '../api.service';
 import { BurnerPopup } from '../burner-popup';
 import { labelledTab, SideTabComponent } from '../side-tab.component';
@@ -8,19 +9,20 @@ import { HeatService } from '../heat.service';
 import { RailLabel, RailLabelComponent } from '../rail-label.component';
 import { WorkspaceTileComponent } from '../workspace-tile.component';
 import { OverviewViewService } from './overview-view.service';
-import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-model';
+import { TabDrag } from '../tab-drag';
+import { clusters, draggable, Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-model';
 
 /** Overview's sidebar collapsed to icons: who needs you, then each workspace's tile and, unfolded, its agents. */
 @Component({
   selector: 'hmx-overview-rail',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentIconComponent, RailLabelComponent, SideTabComponent, WorkspaceTileComponent],
+  imports: [NgTemplateOutlet, AgentIconComponent, RailLabelComponent, SideTabComponent, WorkspaceTileComponent],
   host: {
     role: 'navigation', 'aria-label': 'All agents',
     '(pointerenter)': 'pointer.set(true)', '(pointerleave)': 'pointer.set(false); label.set(null)', '(focusout)': 'label.set(null)', '(pointerdown)': 'label.set(null)',
   },
   template: `
-    <div class="list" (scroll)="label.set(null)">
+    <div class="list" data-strip (scroll)="label.set(null)">
       @for (c of shown().needs; track c.key) {
         <button type="button" class="it" [class.on]="isOn(c)" [attr.data-card]="c.key" [attr.aria-label]="c.title + ', needs you'" (click)="open.emit(c)" (pointerover)="tip($event, c.title, 'needs you')" (focusin)="tip($event, c.title, 'needs you')">
           @if (c.agent; as a) { <hmx-agent-icon [agent]="a" [connecting]="false" [heat]="heats.tabHeat(a)" /> }
@@ -38,13 +40,22 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
           </button>
           @if (!g.folded) {
             <div class="tabs" role="tablist" [attr.aria-label]="g.ws.name">
-              @for (r of g.rows; track r.key) {
+              <ng-template #rowTpl let-r>
                 @if (!r.under) {
-                  <hmx-side-tab
+                  <hmx-side-tab [attr.data-tab]="draggable(r)" [class.dragging]="!!drag.state() && drag.state()!.agentId === draggable(r)" [class.drop-over]="overTab() !== null && overTab() === draggable(r)" (pointerdown)="draggable(r) && tabDown.emit({ ev: $event, row: r })"
                     [rail]="true" [agent]="r.agent" [sim]="r.sim" [ticket]="r.ticketTab" [name]="r.title" [host]="host()" [selected]="isOn(r)"
                     (click)="open.emit(r)" (dblclick)="r.agent && jump.emit(r.agent.id)" (contextmenu)="tabMenu.emit({ ev: $event, row: r })" (remove)="closeTab.emit(r)" (restart)="restart.emit(r.agent!)"
                     (pointerover)="tipTab($event, r)" (focusin)="tipTab($event, r)"
                   />
+                }
+              </ng-template>
+              @for (c of clusters(g.rows); track c.key) {
+                @if (c.size > 1) {
+                  <div class="cluster" role="group" [attr.aria-label]="'Split group of ' + c.size">
+                    @for (r of c.rows; track r.key) { <ng-container *ngTemplateOutlet="rowTpl; context: { $implicit: r }" /> }
+                  </div>
+                } @else {
+                  @for (r of c.rows; track r.key) { <ng-container *ngTemplateOutlet="rowTpl; context: { $implicit: r }" /> }
                 }
               }
             </div>
@@ -84,6 +95,16 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
 export class OverviewRailComponent {
   readonly model = input.required<SidebarModel>();
   readonly host = input.required<OverviewHost>();
+  /** Pressed on a tab that can go into a split. */
+  readonly tabDown = output<{ ev: PointerEvent; row: WorkRow }>();
+  protected readonly drag = inject(TabDrag);
+  protected readonly draggable = draggable;
+  protected readonly clusters = clusters;
+  /** The tab a dragged one would join. */
+  protected readonly overTab = computed(() => {
+    const o = this.drag.over();
+    return this.drag.state() && o.kind === 'tab' ? o.agentId : null;
+  });
   readonly jump = output<string>();
   readonly closeTab = output<WorkRow>();
   readonly restart = output<AgentDto>();

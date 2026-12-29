@@ -101,7 +101,7 @@ import { OverviewComponent, type OverviewHost } from './overview/overview.compon
 import type { WorkRow } from './overview/sidebar-model';
 import { paletteEntries, type PaletteActions, ticketRows } from './palette-entries';
 import { AddCommandComponent } from './add-command.component';
-import { dropRect, groupsAfterDrop, isTerminalItem, stripItems, type StripItem } from './strip';
+import { cellOf, dropRect, groupsAfterDrop, isTerminalItem, splitOf, stripItems, type StripItem } from './strip';
 
 /** Match the backend limits (hmux-core `MAX_AGENT_NAME`, `MAX_WORKSPACE_NAME`). */
 const MAX_WS_NAME = 40;
@@ -398,24 +398,14 @@ export class AppComponent implements OnInit, OnDestroy {
    * more of its members still exist. A non-member shows full-screen and leaves
    * every group untouched.
    */
-  readonly activeGroup = computed(() => {
-    const ws = this.workspace();
-    const id = this.cellIdOf(this.selectedId());
-    const g = ws && id ? groupOf(ws.groups ?? [], id) : null;
-    if (!g || !ws) return null;
-    const live = new Set([...ws.agents, ...this.simTabs()].map((a) => a.id));
-    return leaves(g.tree).filter((l) => live.has(l)).length >= 2 ? g : null;
-  });
+  readonly activeGroup = computed(() => splitOf(this.workspace(), this.selectedId(), this.simTabs())?.group ?? null);
   /**
    * The cell a tab lives in: a subagent or reviewer tab shows inside its
    * lead's cell (so a group never changes shape), anything else is its own.
    */
   protected cellIdOf(id: string | null): string | null {
     if (!id) return null;
-    const agents = this.workspace()?.agents ?? [];
-    const a = agents.find((x) => x.id === id);
-    const lead = a?.parentId ?? a?.reviewOf;
-    return lead && agents.some((x) => x.id === lead) ? lead : id;
+    return cellOf(this.workspace()?.agents ?? [], id);
   }
   /** The selected subagent/reviewer tab and the lead cell it fills, if any. */
   protected readonly shownChild = computed(() => {
@@ -431,7 +421,7 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly selectedSim = computed(() => (this.sims.available() ? this.store.selectedSim() : null));
   protected readonly isSim = isSim;
   /** Something hides the panes: a simulator there needs no pictures. Settings leaves them in view. */
-  protected readonly simCovered = computed(() => this.boardOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null || !!this.paneDiffShown() || !!this.paneCommitShown());
+  protected readonly simCovered = computed(() => this.overview.visible() || this.boardOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null || !!this.paneDiffShown() || !!this.paneCommitShown());
   /** String keys, so status events and refetches (new objects, same ids) don't re-run effects reading them. */
   private readonly workspaceKey = computed(() => this.workspace()?.id ?? null);
   private readonly selectedAgentKey = computed(() => this.selectedAgent()?.id ?? null);
@@ -607,6 +597,8 @@ export class AppComponent implements OnInit, OnDestroy {
 
   constructor() {
     this.drag.onDrop = (id, target) => this.dropTab(id, target);
+    // A split belongs to one workspace; Overview lists them all.
+    this.drag.accepts = (id, target) => !('agentId' in target) || this.store.workspaceOf(id) === this.store.workspaceOf(target.agentId);
     this.watchServer();
     inject(PaneActions).handle((action, agent, err) => void this.onPaneAction(action, agent, err));
     // Appearance > Font size scales all UI text (CSS calc against --text-scale; see uiTextScale).
@@ -2151,7 +2143,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   protected dragName(id: string): string {
-    return [...(this.workspace()?.agents ?? []), ...this.simTabs()].find((a) => a.id === id)?.name ?? '';
+    const ws = this.store.workspaceOf(id);
+    return [...(ws?.agents ?? []), ...(ws?.sims ?? [])].find((a) => a.id === id)?.name ?? '';
   }
 
   /** The tab under the pointer while dragging, for its drop highlight. */
@@ -2164,7 +2157,7 @@ export class AppComponent implements OnInit, OnDestroy {
   protected dropHighlight(): { left: number; top: number; width: number; height: number } | null {
     const o = this.drag.over();
     if (o.kind !== 'cell') return null;
-    const el = document.querySelector<HTMLElement>(`[data-cell="${CSS.escape(o.agentId)}"]`);
+    const el = document.querySelector<HTMLElement>(`${this.overview.visible() ? 'hmx-overview ' : ''}[data-cell="${CSS.escape(o.agentId)}"]`);
     if (!el) return null;
     return dropRect(el.getBoundingClientRect(), o.zone);
   }
@@ -2179,9 +2172,9 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** A tab was released over `target`: regroup, apply locally, save. Anything refused changes nothing. */
   private dropTab(dragId: string, target: DragTarget): void {
-    const ws = this.workspace();
+    const ws = this.store.workspaceOf(dragId);
     if (!ws) return;
-    const next = groupsAfterDrop([...this.top(ws.agents), ...this.simTabs()], ws.groups ?? [], dragId, target);
+    const next = groupsAfterDrop([...this.top(ws.agents), ...this.sims.tabs(ws)], ws.groups ?? [], dragId, target);
     if (!next) return;
     this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, groups: next } : w)));
     this.saveGroups(ws.id, next);
@@ -2207,8 +2200,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** A divider drag ended: apply the ratio locally, then save the groups. */
-  protected onRatioChange(g: GroupDto, e: { path: ('a' | 'b')[]; ratio: number }): void {
-    const ws = this.workspace();
+  protected onRatioChange(wsId: string, g: GroupDto, e: { path: ('a' | 'b')[]; ratio: number }): void {
+    const ws = this.workspaces().find((w) => w.id === wsId);
     if (!ws) return;
     const groups = ws.groups.map((x) => (x.id === g.id ? { ...x, tree: setRatio(x.tree, e.path, e.ratio) } : x));
     this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, groups } : w)));
@@ -2584,7 +2577,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The agent on screen: Overview's, else the selected tab's. */
   private shownAgentTab(): AgentDto | null {
     const id = this.panelAgent();
-    return (this.overview.visible() ? id && this.store.agentById(id) : this.selectedAgent()) || null;
+    return (this.overview.visible() ? !this.overview.sim() && id && this.store.agentById(id) : this.selectedAgent()) || null;
   }
 
   private toShownWorkspace(): void {
@@ -2864,6 +2857,11 @@ export class AppComponent implements OnInit, OnDestroy {
     const tree = groupOf(ws.groups ?? [], agentId)?.tree;
     const mate = tree ? neighbour(tree, agentId) : null;
     const focusNext = mate && [...ws.agents, ...this.sims.tabs(ws)].some((a) => a.id === mate) ? mate : (next?.id ?? null);
+    // Overview too stays on what is left of the split.
+    if (mate && this.overview.panel() === agentId && ws.agents.some((a) => a.id === mate)) {
+      this.overview.show(mate);
+      setTimeout(() => document.activeElement === document.body && this.focusMain());
+    }
     this.workspaces.update((l) =>
       l.map((w) =>
         w.id === ws.id

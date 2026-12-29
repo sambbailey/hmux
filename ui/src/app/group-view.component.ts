@@ -37,7 +37,8 @@ interface Drag {
               [attr.data-cell]="node.agentId"
               [agent]="a"
               [focused]="node.agentId === focusedId()"
-              [active]="node.agentId === focusedId()"
+              [active]="!peek() && node.agentId === focusedId()"
+              [peek]="peek()"
               [paneKey]="paneKey()(a.id)"
               [leadName]="leadName()(a)"
               [hasTeammates]="hasTeammates()(a)"
@@ -48,6 +49,7 @@ interface Drag {
               [openSub]="openSub()(a)"
               (focusCell)="focusCell.emit(node.agentId)"
               (login)="login.emit(a)"
+              (runAgain)="runAgain.emit(a)"
               (closeSub)="closeSub.emit()"
               (messageLead)="messageLead.emit({ agent: a, sub: $event })"
             >
@@ -122,6 +124,8 @@ export class GroupViewComponent implements OnDestroy {
   readonly sims = input<SimTabDto[]>([]);
   /** Another screen lies over the panes. */
   readonly covered = input(false);
+  /** The one in Overview. */
+  readonly peek = input(false);
   readonly paneKey = input.required<(id: string) => string>();
 
   /** Per-cell lookups the host app owns (all keyed by the cell's agent). */
@@ -139,6 +143,8 @@ export class GroupViewComponent implements OnDestroy {
   readonly focusCell = output<string>();
   readonly ratioChange = output<{ path: ('a' | 'b')[]; ratio: number }>();
   readonly login = output<AgentDto>();
+  /** Run again on a finished command. */
+  readonly runAgain = output<AgentDto>();
   readonly closeSub = output<void>();
   readonly messageLead = output<{ agent: AgentDto; sub: SubagentDto }>();
 
@@ -159,7 +165,7 @@ export class GroupViewComponent implements OnDestroy {
     this.focusedCell()?.openFind();
   }
 
-  private focusedCell(): AgentCellComponent | undefined {
+  focusedCell(): AgentCellComponent | undefined {
     return this.cells().find((c) => c.agent().id === this.focusedId() || c.agent().id === this.shownChild()?.agent.id);
   }
 
