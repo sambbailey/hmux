@@ -3,6 +3,7 @@
 
 pub mod board_tools;
 pub mod checks;
+pub mod combine;
 pub mod commands;
 pub mod config;
 pub mod confirm;

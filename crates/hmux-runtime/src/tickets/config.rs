@@ -120,6 +120,9 @@ pub struct BoardConfig {
     pub merge_message_template: String,
     pub rerun_checks_before_merge: RerunChecks,
     pub auto_rebase_on_behind: bool,
+    /// Uncommitted edits in the checkout to a file the merge changes are
+    /// combined with it; off, the merge waits for them.
+    pub combine_local_edits: bool,
     /// Seconds a base-moved rebase message may wait for the agent to go idle
     /// before it is steered into the running turn.
     pub rebase_steer_after_secs: u64,
@@ -204,6 +207,7 @@ impl Default for BoardConfig {
             merge_message_template: "{{label}}: {{title}}".to_string(),
             rerun_checks_before_merge: RerunChecks::WhenBaseMoved,
             auto_rebase_on_behind: true,
+            combine_local_edits: true,
             rebase_steer_after_secs: 300,
             delete_branch_on_merge: true,
             archive_tab_on_done: true,

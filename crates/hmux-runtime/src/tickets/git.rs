@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 
+use super::combine::{self, Clash, ClashWhy};
 use super::config::MergeStyle;
 
 use std::process::{Command, Output};
@@ -343,29 +344,36 @@ pub fn checked_out_at(repo: &Path, branch: &str) -> Option<PathBuf> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeError {
-    /// Base is checked out here with uncommitted changes to these paths,
-    /// which the merge would also change.
-    Dirty(PathBuf, Vec<String>),
+    /// Base is checked out here with uncommitted changes to these files, which
+    /// the merge would also change and hmux can't combine.
+    Clash(PathBuf, Vec<Clash>),
     Conflict(Vec<String>),
+    /// The checkout changed while merging into it: nothing was lost, try again.
+    Changed,
     Other(String),
 }
 
 impl fmt::Display for MergeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            MergeError::Dirty(p, paths) => write!(
+            MergeError::Clash(p, clashes) => write!(
                 f,
                 "commit or stash your changes to {} in {} first",
-                paths.join(", "),
+                clash_paths(clashes).join(", "),
                 p.display()
             ),
             MergeError::Conflict(paths) => write!(f, "merge conflict in {}", paths.join(", ")),
+            MergeError::Changed => write!(f, "the checkout changed while merging"),
             MergeError::Other(m) => write!(f, "{m}"),
         }
     }
 }
 
 impl std::error::Error for MergeError {}
+
+pub fn clash_paths(clashes: &[Clash]) -> Vec<String> {
+    clashes.iter().map(|c| c.path.clone()).collect()
+}
 
 /// Merge `branch` into `base` and return the new `base` sha. Never leaves a
 /// half-finished merge behind and never loses or commits uncommitted changes
@@ -377,6 +385,29 @@ pub fn merge(
     style: MergeStyle,
     message: &str,
 ) -> Result<String, MergeError> {
+    merge_as(repo, base, tip, style, message, false)
+}
+
+/// As [`merge`], and uncommitted edits to the files it changes are combined
+/// with it (see `combine`) instead of clashing.
+pub fn merge_combining(
+    repo: &Path,
+    base: &str,
+    tip: &str,
+    style: MergeStyle,
+    message: &str,
+) -> Result<String, MergeError> {
+    merge_as(repo, base, tip, style, message, true)
+}
+
+fn merge_as(
+    repo: &Path,
+    base: &str,
+    tip: &str,
+    style: MergeStyle,
+    message: &str,
+    combine: bool,
+) -> Result<String, MergeError> {
     let other = |e: anyhow::Error| MergeError::Other(e.to_string());
     let base_ref = format!("refs/heads/{base}");
     let old = rev(repo, &base_ref).map_err(other)?;
@@ -387,7 +418,9 @@ pub fn merge(
     match checked_out_at(repo, base) {
         // Untracked files count too: a real merge would stop on one it would
         // overwrite and then roll back; the fast-forward path names them.
-        Some(p) if is_dirty(&p) => merge_around_local_changes(&p, base, &old, &tip, style, message),
+        Some(p) if is_dirty(&p) => {
+            merge_around_local_changes(&p, base, &old, &tip, style, message, combine)
+        }
         Some(p) => merge_in_checkout(&p, &tip, style, message),
         None => merge_ref_only(repo, base, &old, &tip, style, message),
     }
@@ -679,8 +712,7 @@ fn diff_names(dir: &Path, args: &[&str]) -> Result<Vec<String>, MergeError> {
 /// real merge there would sweep staged edits into a squash and could roll them
 /// back on failure, so build the merge commit in the object store and
 /// fast-forward the checkout to it. A fast-forward keeps local changes to
-/// files it does not touch and refuses (changing nothing) otherwise, so this
-/// never needs a rollback.
+/// files it does not touch; files it does touch are combined first.
 fn merge_around_local_changes(
     p: &Path,
     base: &str,
@@ -688,6 +720,7 @@ fn merge_around_local_changes(
     tip: &str,
     style: MergeStyle,
     message: &str,
+    combine: bool,
 ) -> Result<String, MergeError> {
     let moved = || MergeError::Other(format!("{base} moved while merging; rebase needed"));
     let new = build_merge_commit(p, base, old, tip, style, message)?;
@@ -706,7 +739,19 @@ fn merge_around_local_changes(
     overlap.sort();
     overlap.dedup();
     if !overlap.is_empty() {
-        return Err(MergeError::Dirty(p.to_path_buf(), overlap));
+        let clash = |c| MergeError::Clash(p.to_path_buf(), c);
+        if !combine {
+            let why = ClashWhy::Overlap;
+            return Err(clash(
+                overlap
+                    .into_iter()
+                    .map(|path| Clash { path, why })
+                    .collect(),
+            ));
+        }
+        let files = combine::plan(p, old, &new, &overlap).map_err(clash)?;
+        combine::land(p, old, &new, &files, message)?;
+        return rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string()));
     }
     // The fast-forward only lands where `new` was built for.
     if !rev(p, "HEAD").is_ok_and(|h| h == old) {
@@ -766,10 +811,13 @@ fn merge_in_checkout(
         Ok(()) => rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string())),
         Err(e) => {
             // Back to where this merge started: no MERGE_HEAD, no staged squash.
-            // The checkout was clean when we began, so this loses nothing.
+            // `reset --merge` keeps a file saved since the merge began.
             let _ = raw(p, &["merge", "--abort"]);
             if rev(p, "HEAD").is_ok_and(|h| h == before) {
-                let _ = git(p, &["reset", "--hard", &before]);
+                let _ = git(p, &["reset", "--merge", &before]);
+            }
+            if matches!(e, MergeError::Other(_)) && is_dirty(p) {
+                return Err(MergeError::Changed);
             }
             Err(e)
         }
@@ -1101,6 +1149,22 @@ mod tests {
     }
 
     #[test]
+    fn a_save_that_lands_during_a_clean_checkout_merge_survives() {
+        for style in STYLES {
+            let Some(d) = init() else { return };
+            let d = d.path();
+            topic_touching(d, "a.txt", style);
+            // Saved after the checkout was seen to be clean.
+            dirty_a(d, false);
+            let saved = std::fs::read(d.join("a.txt")).unwrap();
+            let tip = rev(d, "topic").unwrap();
+            let r = merge_in_checkout(d, &tip, style, "m");
+            assert_eq!(r, Err(MergeError::Changed), "{style:?}");
+            assert_eq!(std::fs::read(d.join("a.txt")).unwrap(), saved, "{style:?}");
+        }
+    }
+
+    #[test]
     fn merge_refuses_overlapping_local_changes() {
         for style in STYLES {
             for staged in [false, true] {
@@ -1111,8 +1175,8 @@ mod tests {
                 dirty_a(d, staged);
                 let old = rev(d, "main").unwrap();
                 match merge(d, "main", "topic", style, "m") {
-                    Err(e @ MergeError::Dirty(..)) => {
-                        let MergeError::Dirty(p, paths) = &e else {
+                    Err(e @ MergeError::Clash(..)) => {
+                        let MergeError::Clash(p, clashes) = &e else {
                             unreachable!()
                         };
                         assert_eq!(
@@ -1120,10 +1184,10 @@ mod tests {
                             d.canonicalize().unwrap(),
                             "{ctx}"
                         );
-                        assert_eq!(paths, &vec!["a.txt".to_string()], "{ctx}");
+                        assert_eq!(clash_paths(clashes), vec!["a.txt".to_string()], "{ctx}");
                         assert!(e.to_string().contains("a.txt"), "{ctx}: {e}");
                     }
-                    other => panic!("{ctx}: expected Dirty, got {other:?}"),
+                    other => panic!("{ctx}: expected a clash, got {other:?}"),
                 }
                 assert_eq!(rev(d, "main").unwrap(), old, "{ctx}");
                 assert_eq!(rev(d, "HEAD").unwrap(), old, "{ctx}");
@@ -1147,10 +1211,10 @@ mod tests {
                 }
                 let old = rev(d, "main").unwrap();
                 match merge(d, "main", "topic", style, "m") {
-                    Err(MergeError::Dirty(_, paths)) => {
-                        assert_eq!(paths, vec!["b.txt".to_string()], "{ctx}")
+                    Err(MergeError::Clash(_, clashes)) => {
+                        assert_eq!(clash_paths(&clashes), vec!["b.txt".to_string()], "{ctx}")
                     }
-                    other => panic!("{ctx}: expected Dirty, got {other:?}"),
+                    other => panic!("{ctx}: expected a clash, got {other:?}"),
                 }
                 assert_eq!(rev(d, "main").unwrap(), old, "{ctx}");
                 assert_eq!(
@@ -1174,7 +1238,7 @@ mod tests {
         let tip = rev(d, "topic").unwrap();
         dirty_a(d, false);
         let head = rev(d, "HEAD").unwrap();
-        let r = merge_around_local_changes(d, "main", &stale, &tip, MergeStyle::NoFf, "m");
+        let r = merge_around_local_changes(d, "main", &stale, &tip, MergeStyle::NoFf, "m", false);
         match r {
             Err(MergeError::Other(m)) => assert!(m.contains("main moved"), "{m}"),
             other => panic!("expected base moved, got {other:?}"),

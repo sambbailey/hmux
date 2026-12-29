@@ -221,12 +221,17 @@ impl TicketEngine {
             // merge (see `git::merge`). The owner usually commits or discards
             // them soon, so a top-level merge waits and retries, and fails
             // only when the checkout stays dirty.
-            let input = match git::merge(&repo, &base, &tip, cfg.merge_style, &msg) {
+            let merge = if cfg.combine_local_edits {
+                git::merge_combining
+            } else {
+                git::merge
+            };
+            let input = match merge(&repo, &base, &tip, cfg.merge_style, &msg) {
                 Ok(sha) => {
                     self.with_db(|db| db.set_merge_sha(project, id, &sha))?;
                     Input::MergeOk
                 }
-                Err(e @ MergeError::Dirty(..))
+                Err(e @ (MergeError::Clash(..) | MergeError::Changed))
                     if ticket.parent_id.is_none() && dirty_waits < DIRTY_TRIES =>
                 {
                     let error = e.to_string();
@@ -256,7 +261,7 @@ impl TicketEngine {
                     }
                     continue;
                 }
-                Err(e @ MergeError::Dirty(..)) => Input::MergeFailed {
+                Err(e @ (MergeError::Clash(..) | MergeError::Changed)) => Input::MergeFailed {
                     error: e.to_string(),
                     conflict: false,
                 },

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use hmux_core::store::AgentWorktree;
 use serde_json::json;
 
+use super::combine;
 use super::config::{self, BoardConfig, OnRestart};
 use super::engine::settle_direct;
 use super::engine::{lock, snapshot, TicketEngine};
@@ -33,6 +34,7 @@ impl TicketEngine {
             }
         };
         for project in projects {
+            self.recover_combines(&project);
             match self.with_db(|db| db.tickets(&project)) {
                 Ok(tickets) => {
                     for t in tickets.iter().filter(|t| {
@@ -48,6 +50,19 @@ impl TicketEngine {
             }
             self.sweep_orphans(&project);
             self.after(&project);
+        }
+    }
+
+    /// Finish or take back what a kill cut off in the project's checkout.
+    fn recover_combines(&self, project: &str) {
+        let Some(dir) = self.host().project_dir(project) else {
+            return;
+        };
+        if worktree::repo_root(&dir).is_none() {
+            return;
+        }
+        if let Err(e) = combine::recover(&dir) {
+            eventlog::log(format!("reconcile {project}: combine not recovered: {e}"));
         }
     }
 

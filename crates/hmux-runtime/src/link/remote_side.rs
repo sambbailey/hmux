@@ -98,7 +98,10 @@ pub fn receive(repo: &Path, base: &str, sha: &str) -> Result<Received, String> {
     ) {
         Ok(tip) => Ok(Received::Merged { tip }),
         Err(MergeError::Conflict(paths)) => Ok(Received::Clash { paths }),
-        Err(MergeError::Dirty(_, paths)) => Ok(Received::Dirty { paths }),
+        Err(MergeError::Clash(_, c)) => Ok(Received::Dirty {
+            paths: git::clash_paths(&c),
+        }),
+        Err(e @ MergeError::Changed) => Err(e.to_string()),
         Err(MergeError::Other(m)) => Err(m),
     }
 }
