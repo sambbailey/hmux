@@ -3711,7 +3711,7 @@ mod agent_setup {
         let all = agents_setup(&h, NoArgs {}).unwrap();
         assert_eq!(
             all.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
-            ["claude", "codex", "grok"]
+            ["claude", "codex", "grok", "local"]
         );
         assert_eq!(of(&all, "claude"), (true, AgentState::NotFound));
         assert_eq!(of(&all, "codex"), (false, AgentState::Found));

@@ -163,7 +163,8 @@ pub fn state_of(
 pub fn agents_to_fill(found: &[&str], open_tabs: &[&str]) -> Vec<&'static str> {
     AGENT_IDS
         .into_iter()
-        .filter(|id| found.contains(id) || open_tabs.contains(id))
+        // Local is only ever added by its owner; an open tab still counts.
+        .filter(|id| (found.contains(id) && *id != "local") || open_tabs.contains(id))
         .collect()
 }
 
@@ -385,6 +386,12 @@ mod tests {
         assert_eq!(agents_to_fill(&["codex"], &["claude"]), ["claude", "codex"]);
         assert_eq!(agents_to_fill(&["grok"], &["cursor", "grok"]), ["grok"]);
         assert!(agents_to_fill(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn local_is_never_filled_by_itself() {
+        assert_eq!(agents_to_fill(&["claude", "local"], &[]), ["claude"]);
+        assert_eq!(agents_to_fill(&[], &["local"]), ["local"], "a tab is open");
     }
 
     #[test]

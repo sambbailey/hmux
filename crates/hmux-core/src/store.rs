@@ -30,7 +30,7 @@ pub struct RunOn {
 /// What an [`AgentKind::Acp`] agent runs, and the ACP session to resume.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpAgentInfo {
-    /// Which ACP agent (`"claude"`, `"codex"` or `"grok"`).
+    /// Which ACP agent (`"claude"`, `"codex"`, `"grok"` or `"local"`).
     pub agent: String,
     /// The app whose Mac runs this tab's Claude; absent, it runs here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1003,8 +1003,8 @@ impl Store {
         Ok(id)
     }
 
-    /// Add an ACP agent (`agent`: `"claude"`, `"codex"` or `"grok"`) named
-    /// `name`, or "Claude" / "Codex" / "Grok Build" by default. It has no tmux session.
+    /// Add an ACP agent (`agent`: `"claude"`, `"codex"`, `"grok"` or `"local"`)
+    /// named `name`, or "Claude" / "Codex" / "Grok Build" / "Local" by default. It has no tmux session.
     pub fn add_acp_agent(
         &mut self,
         ws: &WorkspaceId,
@@ -1014,6 +1014,7 @@ impl Store {
         let default_name = match agent {
             "codex" => "Codex",
             "grok" => "Grok Build",
+            "local" => "Local",
             _ => "Claude",
         };
         let id = self.add_agent(ws, Some(name.unwrap_or(default_name)), AgentKind::Acp)?;
@@ -1754,6 +1755,17 @@ mod tests {
         let a = s.add_acp_agent(&ws, None, "grok").unwrap();
         let ag = s.agent(&a).unwrap();
         assert_eq!(ag.name, "Grok Build");
+        assert!(!ag.acp.as_ref().unwrap().is_claude());
+    }
+
+    #[test]
+    fn add_acp_agent_local_is_named_local_and_is_not_claude() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_acp_agent(&ws, None, "local").unwrap();
+        let ag = s.agent(&a).unwrap();
+        assert_eq!(ag.name, "Local");
         assert!(!ag.acp.as_ref().unwrap().is_claude());
     }
 
