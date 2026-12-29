@@ -49,7 +49,7 @@ export function wallBoxes(workspaces: WorkspaceDto[], ctx: WallContext): WallBox
 
 /** As the sidebar lists them: agents, each followed by its team, then terminals. A planning chat only while it needs you. */
 function rowsOf(ws: WorkspaceDto, ctx: WallContext): WallRow[] {
-  const tops = stripItems(topLevel(ws.agents), ws.groups ?? [], true).flatMap((i) => i.members.map((m) => m.a as AgentDto));
+  const tops = stripItems(topLevel(ws.agents), ws.groups ?? []).flatMap((i) => i.members.map((m) => m.a as AgentDto));
   const tabs = tops.flatMap((a) => [
     rowOf(a, null, ctx),
     ...subsOf(ws.agents, a.id).filter((s) => ctx.tabOpen(s)).map((s) => rowOf(s, a.id, ctx)),

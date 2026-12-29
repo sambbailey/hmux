@@ -536,8 +536,6 @@ export interface SettingsDto {
   sound: boolean;
   /** Which sound alerts play: hmux's own Pop or Knock, or the macOS ones. Absent (an older remote): Pop. */
   alertSound?: AlertSound;
-  /** Agent tabs in the title bar (`top`) or a left sidebar (`side`). Absent (an older build): top. */
-  agentTabs?: 'top' | 'side';
   fontSize: number;
   /** hmux's own Claude Code statusline is installed (prod only; off by default). */
   hmuxStatusline: boolean;

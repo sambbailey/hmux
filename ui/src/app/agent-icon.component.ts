@@ -21,7 +21,7 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
   selector: 'hmx-agent-icon',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <span class="kind" [class.shell]="kind() === 'shell'" [class.harness]="harness()" [class.wide]="shownCount() > 9">
+    <span class="kind" [class.shell]="kind() === 'shell'" [class.harness]="harness()">
       @if (kind() === 'shell') {
         <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           @if (agent().runName) {
@@ -47,21 +47,11 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
       } @else if (dot(); as d) {
         <span class="dot" [attr.data-dot]="d" [attr.data-cmd]="isCommand() ? '' : null" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || connecting()"></span>
       }
-      @if (shownCount() > 0) {
-        <span class="count" aria-hidden="true">
-          <!-- Tracked by value: a new number is a new element, so it rolls in. -->
-          @for (n of [shownCount()]; track n) {
-            <span class="n">{{ n }}</span>
-          }
-        </span>
-      }
     </span>
   `,
   styles: `
     :host { display: contents; }
     .kind { position: relative; flex: none; display: grid; place-items: center; width: 14px; height: 14px; color: var(--brand-claude); }
-    /* Two digits reach past the icon: keep them off the name. */
-    .kind.wide { margin-right: 5px; }
     .kind.shell { color: var(--icon-dim); }
     .kind.harness { color: var(--text-2); }
     .kind svg { display: block; }
@@ -96,17 +86,9 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
     .dot[data-dot='stopped'] { background: var(--st-stopped); }
     .dot[data-dot='shell'] { background: var(--icon-cut, var(--pane-bg)); border: 1px solid var(--focus-border); }
     .dot[data-dot='limited'] { width: 7px; height: 7px; background: var(--icon-cut, var(--pane-bg)); border: 1.5px solid var(--text-3); }
-    /* How many subagents work for this tab; the tab's own ! takes its place. */
-    .count {
-      position: absolute; left: 8px; top: -7px; min-width: 7px; padding: 0 2px; overflow: hidden; border-radius: 4px;
-      background: var(--icon-cut, var(--pane-bg)); color: var(--text); font-family: var(--font-mono);
-      font-size: calc(11px * var(--text-scale, 1)); line-height: 13px; text-align: center; font-variant-numeric: tabular-nums;
-    }
-    .n { display: block; animation: count-in 200ms var(--ease); }
-    @keyframes count-in { from { transform: translateY(100%); } }
     .pulse { animation: pulse 1.8s ease-in-out infinite; }
     @keyframes pulse { 50% { opacity: 0.3; } }
-    @media (prefers-reduced-motion: reduce) { .pulse, .n, .dot.throb[data-dot='running'] { animation: none; } }
+    @media (prefers-reduced-motion: reduce) { .pulse, .dot.throb[data-dot='running'] { animation: none; } }
   `,
 })
 export class AgentIconComponent {
@@ -116,9 +98,6 @@ export class AgentIconComponent {
   readonly agent = input.required<AgentDto>();
   /** The agent's pane is still connecting: the dot flashes whatever its status. */
   readonly connecting = input(false);
-  /** Its subagents working right now. */
-  readonly count = input(0);
-  protected readonly shownCount = computed(() => (this.agent().status === 'needs_you' ? 0 : this.count()));
   /** Whether it is active, slow or quiet; null: unknown, a plain running dot. */
   readonly heat = input<Heat | null>(null);
   protected readonly shownHeat = computed(() => (this.dot() === 'running' && !this.connecting() ? this.heat() : null));

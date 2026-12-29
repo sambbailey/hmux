@@ -47,7 +47,6 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   theme: 'dark',
   themeDark: 'dark',
   themeLight: 'light',
-  agentTabs: 'top',
 };
 
 /** Why the settings would be rejected, or null when they are valid. Never clamps. */

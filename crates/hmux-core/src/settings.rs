@@ -30,8 +30,6 @@ pub const DEFAULT_CLAUDE_MODE: &str = "default";
 /// Alert sounds: hmux's own Pop and Knock, or the macOS ones (`system`).
 pub const ALERT_SOUNDS: &[&str] = &["pop", "knock", "system"];
 pub const DEFAULT_ALERT_SOUND: &str = "pop";
-/// Where the agent tabs sit: the title bar or a left sidebar.
-pub const AGENT_TABS: &[&str] = &["top", "side"];
 /// Cursor tab modes (the cursor-agent ACP `session/set_mode` ids).
 pub const CURSOR_MODES: [&str; 3] = ["agent", "plan", "ask"];
 pub const DEFAULT_CURSOR_MODE: &str = "agent";
@@ -249,8 +247,6 @@ pub struct Settings {
     pub theme_dark: String,
     /// The light theme `system` uses when the OS is light.
     pub theme_light: String,
-    /// Agent tabs in the title bar (`top`) or a left sidebar (`side`): one of [`AGENT_TABS`].
-    pub agent_tabs: String,
     /// iOS simulators as tabs. Off: no way to open one, and theirs are hidden.
     #[serde(skip_serializing_if = "is_true")]
     pub show_simulators: bool,
@@ -322,7 +318,6 @@ impl Default for Settings {
             theme: DEFAULT_THEME.into(),
             theme_dark: DEFAULT_THEME_DARK.into(),
             theme_light: DEFAULT_THEME_LIGHT.into(),
-            agent_tabs: "top".into(),
             show_simulators: true,
             agent_simulators: true,
             agents: None,
@@ -361,13 +356,6 @@ fn check_usage_poll_mins(m: u8) -> anyhow::Result<()> {
 fn check_alert_sound(s: &str) -> anyhow::Result<()> {
     if !ALERT_SOUNDS.contains(&s) {
         return Err(anyhow!("unknown alert sound {s}"));
-    }
-    Ok(())
-}
-
-fn check_agent_tabs(s: &str) -> anyhow::Result<()> {
-    if !AGENT_TABS.contains(&s) {
-        return Err(anyhow!("agent tabs must be top or side"));
     }
     Ok(())
 }
@@ -505,7 +493,6 @@ impl Settings {
         check_usage_poll_mins(self.usage_poll_mins)?;
         check_claude_mode(&self.claude_mode)?;
         check_alert_sound(&self.alert_sound)?;
-        check_agent_tabs(&self.agent_tabs)?;
         check_cursor_mode(&self.cursor_mode)?;
         check_agent_model("Cursor", self.cursor_model.as_deref())?;
         check_codex_mode(&self.codex_mode)?;
@@ -572,9 +559,6 @@ impl Settings {
         }
         if check_alert_sound(&s.alert_sound).is_err() {
             s.alert_sound = d.alert_sound;
-        }
-        if check_agent_tabs(&s.agent_tabs).is_err() {
-            s.agent_tabs = d.agent_tabs.clone();
         }
         s.cursor_model = s
             .cursor_model
@@ -655,19 +639,15 @@ mod tests {
         assert!(!Settings::load(&p).use_default_settings);
     }
 
+    /// Tabs are always in the sidebar now; files from before still say where.
     #[test]
-    fn agent_tabs_default_to_top_and_reject_other_places() {
-        assert_eq!(Settings::default().agent_tabs, "top");
-        let side = Settings {
-            agent_tabs: "side".into(),
-            ..Settings::default()
-        };
-        assert!(side.validate().is_ok());
-        let bad = Settings {
-            agent_tabs: "bottom".into(),
-            ..Settings::default()
-        };
-        assert!(bad.validate().is_err());
+    fn an_old_agent_tabs_setting_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"agentTabs":"top","sound":false}"#).unwrap();
+        let s = Settings::load(&p);
+        assert!(!s.sound);
+        assert!(!serde_json::to_string(&s).unwrap().contains("agentTabs"));
     }
 
     #[test]
@@ -1043,7 +1023,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "codexMode": "agent", "grokMode": "manual", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light", "agentTabs": "top"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "codexMode": "agent", "grokMode": "manual", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
         );
     }
 
@@ -1226,7 +1206,6 @@ mod tests {
             theme: "nord".into(),
             theme_dark: "gruvbox".into(),
             theme_light: "latte".into(),
-            agent_tabs: "side".into(),
             show_simulators: false,
             agent_simulators: false,
             agents: Some(vec!["claude".into()]),

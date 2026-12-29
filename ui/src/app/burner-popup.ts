@@ -7,7 +7,7 @@ const CLOSE_MS = 200;
 
 export interface PopupSpot {
   leadId: string;
-  /** The lead's tab: the list opens beside it (sidebar) or under it (title bar). */
+  /** The lead's tab: the list opens beside it. */
   tab: HTMLElement;
   /** Opened from the keyboard: focus moves into the list. */
   keyboard: boolean;
@@ -94,7 +94,7 @@ export class BurnerPopup {
   quiet = false;
 }
 
-/** On a lead's burners (or its number in the title bar): opens the list of its subagents. Null: nothing to list. */
+/** On a lead's burners: opens the list of its subagents. Null: nothing to list. */
 @Directive({
   selector: '[hmxBurnerAnchor]',
   host: {
