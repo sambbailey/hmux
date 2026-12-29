@@ -6,6 +6,8 @@ use std::time::Instant;
 mod real;
 
 const PATIENCE: Duration = Duration::from_secs(10);
+/// The number the tests give a start.
+const RUN: u64 = 7;
 
 /// A stand-in for ssh: it notes its arguments and runs the remote command here.
 const SSH: &str = r#"#!/bin/sh
@@ -77,6 +79,9 @@ while :; do
 done
 "#;
 
+/// Says nothing.
+const SILENT: &str = "#!/bin/sh\nexec sleep 100\n";
+
 /// Stops listening, then dies a little later.
 const DEAF_THEN_DEAD: &str = r#"#!/bin/sh
 read -r line
@@ -123,7 +128,7 @@ fn alive(pid: i32) -> bool {
 struct Rig {
     tmp: tempfile::TempDir,
     runner: Runner,
-    ends: mpsc::Receiver<(String, String, End)>,
+    ends: mpsc::Receiver<(String, String, u64, End)>,
 }
 
 impl Rig {
@@ -135,15 +140,16 @@ impl Rig {
         script(&d.join("adapter"), ADAPTER);
         script(&d.join("stubborn"), STUBBORN);
         script(&d.join("streamer"), STREAMER);
+        script(&d.join("silent"), SILENT);
         script(&d.join("deaf-then-dead"), DEAF_THEN_DEAD);
         let (runner, ends) = Rig::runner(d);
         Rig { tmp, runner, ends }
     }
 
-    fn runner(d: &Path) -> (Runner, mpsc::Receiver<(String, String, End)>) {
+    fn runner(d: &Path) -> (Runner, mpsc::Receiver<(String, String, u64, End)>) {
         let (tx, ends) = mpsc::channel();
-        let on_end: OnEnd = Arc::new(move |remote, agent, end| {
-            let _ = tx.send((remote.to_string(), agent.to_string(), end));
+        let on_end: OnEnd = Arc::new(move |remote, agent, run, end| {
+            let _ = tx.send((remote.to_string(), agent.to_string(), run, end));
         });
         let runner =
             Runner::new(d.join("data"), "/opt/hmux-hook".into(), on_end).with_ssh(d.join("ssh"));
@@ -188,17 +194,22 @@ impl Rig {
     }
 
     fn start(&self, w: Wanted, adapter: Command) -> Result<(), String> {
-        let target = Target {
-            host: "box".into(),
-            user: Some("sam".into()),
-            daemon_port: 7777,
-        };
-        self.runner.start("r1", target, w, adapter)
+        start_on(&self.runner, w, adapter)
     }
 
     fn tab(&self) -> PathBuf {
         self.path("data/remote-claude/r1/agent-1")
     }
+}
+
+/// A start as [`Rig::start`] makes it, for use from another thread.
+fn start_on(runner: &Runner, w: Wanted, adapter: Command) -> Result<(), String> {
+    let target = Target {
+        host: "box".into(),
+        user: Some("sam".into()),
+        daemon_port: 7777,
+    };
+    runner.start("r1", target, w, RUN, adapter)
 }
 
 /// A line from the remote's hmux.
@@ -302,8 +313,9 @@ fn a_join_that_never_works_gives_up_without_starting_the_adapter() {
     fs::write(dir.join("refuse"), "1000").unwrap();
     let started = Instant::now();
     rig.start(rig.wanted(&dir), rig.adapter("mac")).unwrap();
-    let (remote, agent, end) = rig.ends.recv_timeout(PATIENCE).unwrap();
+    let (remote, agent, run, end) = rig.ends.recv_timeout(PATIENCE).unwrap();
     assert_eq!((remote.as_str(), agent.as_str()), ("r1", "agent-1"));
+    assert_eq!(run, RUN);
     assert!(matches!(end, End::LinkLost));
     assert!(started.elapsed() >= JOIN_FOR - JOIN_PAUSE);
     assert!(!rig.path("mac/adapter.pid").exists());
@@ -318,7 +330,7 @@ fn losing_ssh_ends_the_adapter_group() {
     let child = pid(&rig.path("mac/child.pid"));
     // SAFETY: the fake ssh this test's runner started.
     unsafe { libc::kill(pid(&rig.path("ssh.pid")), libc::SIGKILL) };
-    let (_, _, end) = rig.ends.recv_timeout(PATIENCE).unwrap();
+    let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
     assert!(matches!(end, End::LinkLost));
     until("the group to end", || {
         (!alive(adapter) && !alive(child)).then_some(())
@@ -334,7 +346,7 @@ fn an_adapter_that_dies_reports_its_last_words() {
         &dir,
         r#"{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s-1","prompt":[{"type":"text","text":"die"}]}}"#,
     );
-    let (_, _, end) = rig.ends.recv_timeout(PATIENCE).unwrap();
+    let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
     let End::Crashed { detail } = end else {
         panic!("not a crash");
     };
@@ -350,7 +362,7 @@ fn an_adapter_that_cannot_start_is_a_crash() {
     rig.start(rig.wanted(&dir), Command::new(rig.path("nothing")))
         .unwrap();
     say(&dir, INITIALIZE);
-    let (_, _, end) = rig.ends.recv_timeout(PATIENCE).unwrap();
+    let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
     assert!(matches!(end, End::Crashed { .. }));
 }
 
@@ -359,7 +371,7 @@ fn a_line_over_the_cap_cuts_the_link() {
     let rig = Rig::new();
     let dir = open(&rig, "far", "mac");
     say(&dir, &"a".repeat(MAX_LINE + 1));
-    let (_, _, end) = rig.ends.recv_timeout(PATIENCE).unwrap();
+    let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
     assert!(matches!(end, End::LinkLost));
 }
 
@@ -464,7 +476,7 @@ fn a_bad_agent_id_is_refused() {
         };
         let remote = rig
             .runner
-            .start(bad, target, rig.wanted(&dir), rig.adapter("mac"));
+            .start(bad, target, rig.wanted(&dir), RUN, rig.adapter("mac"));
         assert!(remote.is_err(), "remote {bad:?}");
     }
     let target = Target {
@@ -474,7 +486,7 @@ fn a_bad_agent_id_is_refused() {
     };
     assert!(rig
         .runner
-        .start("r1", target, rig.wanted(&dir), rig.adapter("mac"))
+        .start("r1", target, rig.wanted(&dir), RUN, rig.adapter("mac"))
         .is_err());
     assert!(!rig.path("data/remote-claude/r1").exists());
     assert!(!rig.path("ssh.args").exists());
@@ -514,7 +526,7 @@ fn known_sessions_survive_a_restart() {
         daemon_port: 1,
     };
     runner
-        .start("r1", target, rig.wanted(&dir), rig.adapter("mac2"))
+        .start("r1", target, rig.wanted(&dir), RUN, rig.adapter("mac2"))
         .unwrap();
     say(&dir, INITIALIZE);
     say(
@@ -598,7 +610,7 @@ fn a_remote_that_stops_listening_is_a_lost_link() {
     rig.start(rig.wanted(&dir), rig.adapter_of("streamer", "mac"))
         .unwrap();
     say(&dir, INITIALIZE);
-    let (_, _, end) = rig.ends.recv_timeout(PATIENCE).unwrap();
+    let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
     assert_eq!(end, End::LinkLost);
 }
 
@@ -620,7 +632,7 @@ fn an_adapter_that_stops_listening_and_dies_is_not_a_lost_link() {
             ),
         );
     }
-    let (_, _, end) = rig.ends.recv_timeout(PATIENCE).unwrap();
+    let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
     assert!(matches!(end, End::Crashed { .. }), "{end:?}");
 }
 
@@ -649,4 +661,122 @@ fn stopping_several_stubborn_adapters_takes_as_long_as_one() {
     let took = started.elapsed();
     assert!(adapters.iter().all(|a| !alive(*a)));
     assert!(took < GRACE * 2, "{took:?}");
+}
+
+/// A stubborn tab running, and the pid of its adapter.
+fn stubborn(rig: &Rig) -> i32 {
+    open_with(rig, "stubborn", "agent-1", "far", "mac");
+    pid(&rig.path("mac/adapter.pid"))
+}
+
+fn asked_to_leave(rig: &Rig) {
+    until("the adapter to be asked to leave", || {
+        rig.path("mac/term").exists().then_some(())
+    });
+}
+
+#[test]
+fn a_start_during_a_stop_waits_for_the_old_adapter() {
+    let rig = Rig::new();
+    let first = stubborn(&rig);
+    let dir = rig.remote("far2");
+    let (w, adapter) = (rig.wanted(&dir), rig.adapter("mac2"));
+    std::thread::scope(|s| {
+        let runner = &rig.runner;
+        s.spawn(move || runner.stop("r1", "agent-1"));
+        asked_to_leave(&rig);
+        start_on(&rig.runner, w, adapter).unwrap();
+        assert!(!alive(first), "start returned with the old adapter running");
+    });
+}
+
+#[test]
+fn two_overlapping_starts_leave_one_adapter() {
+    let rig = Rig::new();
+    let first = stubborn(&rig);
+    let (far2, far3) = (rig.remote("far2"), rig.remote("far3"));
+    say(&far2, INITIALIZE);
+    say(&far3, INITIALIZE);
+    let (w, adapter) = (rig.wanted(&far2), rig.adapter_of("stubborn", "mac2"));
+    std::thread::scope(|s| {
+        let runner = &rig.runner;
+        s.spawn(move || start_on(runner, w, adapter).unwrap());
+        asked_to_leave(&rig);
+        rig.start(rig.wanted(&far3), rig.adapter_of("stubborn", "mac3"))
+            .unwrap();
+        assert!(!alive(first), "start returned with the old adapter running");
+    });
+    line_with(&far3.join("out"), r#""protocolVersion":1"#);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(alive(pid(&rig.path("mac3/adapter.pid"))));
+    assert!(!rig.path("mac2/adapter.pid").exists(), "both were started");
+}
+
+#[test]
+fn stop_all_during_a_stop_waits_for_the_adapter() {
+    let rig = Rig::new();
+    let first = stubborn(&rig);
+    std::thread::scope(|s| {
+        let runner = &rig.runner;
+        s.spawn(move || runner.stop("r1", "agent-1"));
+        asked_to_leave(&rig);
+        rig.runner.stop_all();
+        assert!(!alive(first), "stop_all returned with it running");
+    });
+}
+
+#[test]
+fn stop_all_waits_for_a_stop_of_a_run_that_is_ending_itself() {
+    let rig = Rig::new();
+    ending(&rig);
+    let first = pid(&rig.path("mac/adapter.pid"));
+    std::thread::scope(|s| {
+        let runner = &rig.runner;
+        s.spawn(move || runner.stop("r1", "agent-1"));
+        std::thread::sleep(GRACE / 5);
+        rig.runner.stop_all();
+        assert!(!alive(first), "stop_all returned with it running");
+    });
+    assert!(rig.ends.recv_timeout(Duration::from_secs(1)).is_err());
+}
+
+#[test]
+fn on_end_may_stop_the_runner() {
+    let rig = Rig::new();
+    let (tx, done) = mpsc::channel();
+    let own: Arc<std::sync::OnceLock<std::sync::Weak<Runner>>> = Arc::default();
+    let inside = own.clone();
+    let on_end: OnEnd = Arc::new(move |remote, agent, _, _| {
+        let runner = inside.get().unwrap().upgrade().unwrap();
+        runner.stop(remote, agent);
+        runner.stop_all();
+        let _ = tx.send(());
+    });
+    let runner = Runner::new(rig.path("data"), "/opt/hmux-hook".into(), on_end);
+    let runner = Arc::new(runner.with_ssh(rig.path("ssh")));
+    own.set(Arc::downgrade(&runner)).unwrap();
+    let dir = rig.remote("far");
+    start_on(&runner, rig.wanted(&dir), Command::new(rig.path("nothing"))).unwrap();
+    say(&dir, INITIALIZE);
+    done.recv_timeout(PATIENCE).expect("on_end did not return");
+}
+
+#[test]
+fn a_refusal_that_cannot_be_sent_is_a_lost_link() {
+    let rig = Rig::new();
+    let dir = rig.remote("far");
+    fs::write(dir.join("deaf"), "").unwrap();
+    // Silent, so only the refusals are sent.
+    rig.start(rig.wanted(&dir), rig.adapter_of("silent", "mac"))
+        .unwrap();
+    say(&dir, INITIALIZE);
+    // More than the queue to the remote holds.
+    for n in 0..QUEUED + 5 {
+        say(
+            &dir,
+            &format!(r#"{{"jsonrpc":"2.0","id":{},"method":"fs/read"}}"#, n + 5),
+        );
+    }
+    let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(end, End::LinkLost);
 }

@@ -62,12 +62,49 @@ pub enum End {
     Crashed { detail: String },
 }
 
-/// Told the remote's id, the agent's id and why.
-pub type OnEnd = Arc<dyn Fn(&str, &str, End) + Send + Sync>;
+/// Told the remote's id, the agent's id, the number given to
+/// [`Runner::start`] and why.
+pub type OnEnd = Arc<dyn Fn(&str, &str, u64, End) + Send + Sync>;
 
 /// Remote id and agent id.
 type Key = (String, String);
-type Runs = Arc<Mutex<HashMap<Key, Arc<Run>>>>;
+type Runs = Arc<Mutex<Table>>;
+
+#[derive(Default)]
+struct Table {
+    /// The run each tab has.
+    runs: HashMap<Key, Arc<Run>>,
+    /// Runs taken from their tab whose processes may still be there.
+    ending: Vec<(Key, Arc<Run>)>,
+}
+
+impl Table {
+    /// Take and claim the runs of the tabs `which` matches. The claims also
+    /// cover what others are still ending for those tabs, so that [`finish`]
+    /// returns only when all of it is gone.
+    fn take(&mut self, which: impl Fn(&Key) -> bool) -> Vec<Claim> {
+        self.ending.retain(|(_, run)| !run.gone());
+        let theirs = self.ending.iter().filter(|(key, _)| which(key));
+        let mut claims: Vec<Claim> = theirs
+            .map(|(_, run)| Claim {
+                run: run.clone(),
+                children: None,
+            })
+            .collect();
+        let taken: Vec<Key> = self.runs.keys().filter(|k| which(k)).cloned().collect();
+        for key in taken {
+            if let Some(run) = self.runs.remove(&key) {
+                claims.push(Run::claim(run.clone()));
+                self.ending.push((key, run));
+            }
+        }
+        claims
+    }
+
+    fn is_current(&self, key: &Key, run: &Arc<Run>) -> bool {
+        self.runs.get(key).is_some_and(|r| Arc::ptr_eq(r, run))
+    }
+}
 
 pub struct Runner {
     /// Holds a folder per remote and tab.
@@ -164,12 +201,14 @@ impl Runner {
     }
 
     /// Start `adapter` for the tab, in place of one already running for it. It
-    /// returns at once; `on_end` tells of a join or an adapter that failed.
+    /// returns at once; `on_end` tells of a join or an adapter that failed, with
+    /// `number`, so the caller can tell one start's end from another's.
     pub fn start(
         &self,
         remote_id: &str,
         target: Target,
         w: Wanted,
+        number: u64,
         mut adapter: Command,
     ) -> Result<(), String> {
         if !plain(remote_id) {
@@ -182,22 +221,22 @@ impl Runner {
 
         let key = (remote_id.to_string(), w.agent_id.clone());
         // Held until the new run is in, so two cannot both run for one tab.
-        let mut runs = lock(&self.runs);
+        let mut table = lock(&self.runs);
         // Claimed before the new header files are written: ending a run
         // removes its own.
-        let old = runs.remove(&key).map(Run::claim);
+        let old = table.take(|k| *k == key);
         let prepared = self.prepare(remote_id, &target, &w).map(|(join, config)| {
             let run = Arc::new(Run {
                 tab: self.base.join(remote_id).join(&w.agent_id),
                 state: Mutex::default(),
                 gone: Condvar::new(),
             });
-            runs.insert(key.clone(), run.clone());
+            table.runs.insert(key.clone(), run.clone());
             (join, config, run)
         });
-        drop(runs);
+        drop(table);
         // Gone before the new one starts: both may hold one conversation.
-        finish(old.into_iter().collect());
+        finish(old);
         let (join, config, run) =
             prepared.map_err(|e| format!("could not prepare the tab's folder: {e}"))?;
         adapter
@@ -224,18 +263,22 @@ impl Runner {
                 finish(vec![claim]);
                 // Ending took a while: only a run that is still the tab's
                 // tells of its end.
-                let mut runs = lock(&runs_of);
-                if !runs.get(&key).is_some_and(|r| Arc::ptr_eq(r, &run)) {
+                let mut table = lock(&runs_of);
+                if !table.is_current(&key, &run) {
                     return;
                 }
-                runs.remove(&key);
-                drop(runs);
-                on_end(&key.0, &key.1, why);
+                table.runs.remove(&key);
+                drop(table);
+                on_end(&key.0, &key.1, number, why);
             });
         if let Err(e) = supervisor {
             let (run, key) = failed;
-            lock(&self.runs).remove(&key);
-            finish(vec![Run::claim(run)]);
+            let mut table = lock(&self.runs);
+            // Not a newer start's run.
+            let mine = table.is_current(&key, &run);
+            let claims = mine.then(|| table.take(|k| *k == key));
+            drop(table);
+            finish(claims.unwrap_or_default());
             return Err(e.to_string());
         }
         Ok(())
@@ -309,14 +352,7 @@ impl Runner {
     }
 
     fn stop_where(&self, which: impl Fn(&Key) -> bool) {
-        let mut claims = Vec::new();
-        lock(&self.runs).retain(|key, run| {
-            let stop = which(key);
-            if stop {
-                claims.push(Run::claim(run.clone()));
-            }
-            !stop
-        });
+        let claims = lock(&self.runs).take(which);
         finish(claims);
     }
 
@@ -388,6 +424,10 @@ impl Run {
         Claim { run, children }
     }
 
+    fn gone(&self) -> bool {
+        lock(&self.state).gone
+    }
+
     fn ended(&self) -> bool {
         lock(&self.state).ended
     }
@@ -444,16 +484,20 @@ fn finish(mut claims: Vec<Claim>) {
     while !children().all(exited) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    for claim in &mut claims {
-        if let Some(children) = claim.children.take() {
-            children.into_iter().for_each(kill_group);
-            lock(&claim.run.state).gone = true;
-            claim.run.gone.notify_all();
-        } else {
-            let state = lock(&claim.run.state);
-            let waited = claim.run.gone.wait_while(state, |s| !s.gone);
-            drop(waited);
-        }
+    // All of ours first: two callers may each be waiting for the other's.
+    let mut theirs = Vec::new();
+    for claim in claims.drain(..) {
+        let Some(children) = claim.children else {
+            theirs.push(claim.run);
+            continue;
+        };
+        children.into_iter().for_each(kill_group);
+        lock(&claim.run.state).gone = true;
+        claim.run.gone.notify_all();
+    }
+    for run in theirs {
+        let state = lock(&run.state);
+        drop(run.gone.wait_while(state, |s| !s.gone));
     }
 }
 
@@ -696,14 +740,19 @@ fn remote_to_adapter(
         for line in std::iter::once(Some(first)).chain(lines) {
             let Some(line) = line else { break };
             let out = lock(&guard).to_adapter(&line);
-            let sent = match out {
-                ToAdapter::Pass(line) => to_adapter.send(line),
-                ToAdapter::Refuse(line) => to_remote.send(line),
-                ToAdapter::Drop => Ok(()),
-            };
-            if sent.is_err() {
-                // To the adapter: its end is the other thread's to report.
-                return;
+            match out {
+                ToAdapter::Pass(line) => {
+                    // The adapter's end is the other thread's to report.
+                    if to_adapter.send(line).is_err() {
+                        return;
+                    }
+                }
+                ToAdapter::Refuse(line) => {
+                    if to_remote.send(line).is_err() {
+                        break;
+                    }
+                }
+                ToAdapter::Drop => {}
             }
         }
         let _ = broke.send(Broken::Link);

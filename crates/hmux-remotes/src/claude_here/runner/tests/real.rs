@@ -141,7 +141,7 @@ fn real_adapter_works_on_the_remote() {
     fs::write(project.join("notes.txt"), "alpha\n").unwrap();
 
     let (tx, ends) = mpsc::channel();
-    let on_end: OnEnd = Arc::new(move |_, _, end| {
+    let on_end: OnEnd = Arc::new(move |_, _, _, end| {
         let _ = tx.send(end);
     });
     let runner = Runner::new(d.join("data"), hook.clone(), on_end).with_ssh(d.join("ssh"));
@@ -167,7 +167,7 @@ fn real_adapter_works_on_the_remote() {
         mcp_env: [("HMUX_MCP_ROLE".to_string(), "lead".to_string())].into(),
         project_rules: String::new(),
     };
-    runner.start("r1", target, wanted, command).unwrap();
+    runner.start("r1", target, wanted, 1, command).unwrap();
     hmux.request("initialize", json!({"protocolVersion": 1}));
 
     let first = hmux.session();
