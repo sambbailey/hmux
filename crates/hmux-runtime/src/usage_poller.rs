@@ -17,7 +17,7 @@ use hmux_core::usage_probe::{run_probe_logged, ProbeConfig, ProbeOutcome};
 use serde::Serialize;
 
 use crate::account_watch::{self, AccountWatch};
-use crate::agent_limits::{self, AgentLimits};
+use crate::agent_limits;
 use crate::api::misc::account_seen;
 use crate::app_state::{lock, now_ms, CoreState};
 use crate::eventlog;
@@ -50,8 +50,6 @@ pub struct Poller {
     st: Mutex<PollerState>,
     /// Claude Desktop's `plan-usage-history.json`, the fallback when a probe fails.
     desktop_path: Option<PathBuf>,
-    /// The Codex and Grok Build accounts.
-    pub limits: AgentLimits,
     /// Floor between automatic checks (dev and QA builds; 0: none).
     min_interval_ms: u64,
 }
@@ -65,7 +63,6 @@ impl Poller {
             core,
             st: Mutex::new(PollerState::default()),
             desktop_path: None,
-            limits: AgentLimits::default(),
             min_interval_ms: 0,
         }
     }
@@ -251,8 +248,7 @@ fn start_agent_limits<H: Host>(app: H, poller: Arc<Poller>) {
         let active = lock(&core.view).app_active;
         let wanted = |agent: &str| card_open || active && core.has_acp_agent(agent);
         let sink = &mut AppSink(app.clone());
-        poller
-            .limits
+        core.agent_limits
             .tick(now_ms(), wanted, &agent_limits::probe, sink);
     });
 }
