@@ -7,12 +7,13 @@
 
 use std::time::Duration;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 
 use super::commands::{self, TicketDto};
 use super::config::{self, AgentTicketMode};
 use super::confirm::{ConfirmAction, ConfirmRequest, Decision};
+use super::db::Db;
 use super::engine::{StartOutcome, TicketEngine};
 use super::machine::{block_kind, BLOCK_ASK};
 use super::{CreatedBy, NewTicket, Ticket, TicketKind, TicketState};
@@ -75,6 +76,67 @@ pub(crate) fn parse_ref(v: Option<&Value>) -> Result<TicketRef, String> {
         }
     }
     parse_id(v).map(TicketRef::Id)
+}
+
+/// What a ticket from `board_create` or `plan_add_subtask` waits for. A
+/// sub-task takes the previous sibling unless told otherwise.
+#[derive(Debug, Default)]
+pub(crate) struct Order {
+    after: Option<TicketRef>,
+    parallel: bool,
+}
+
+impl Order {
+    pub(crate) fn from_args(args: &Value) -> Result<Self, String> {
+        let after = match args.get("after") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s.trim().is_empty() => None,
+            v => Some(parse_ref(v)?),
+        };
+        let parallel = args
+            .get("parallel")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if parallel && after.is_some() {
+            return Err("give after or parallel, not both".into());
+        }
+        Ok(Self { after, parallel })
+    }
+
+    /// The `starts_after` of a new ticket under `parent` (None: top level).
+    pub(crate) fn resolve(
+        &self,
+        db: &Db,
+        project: &str,
+        parent: Option<u32>,
+    ) -> Result<Option<u32>> {
+        let Some(r) = &self.after else {
+            return Ok(match parent {
+                Some(epic) if !self.parallel => db
+                    .children(project, epic)?
+                    .into_iter()
+                    .rev()
+                    // A reviewer's parked follow-up may never be started.
+                    .find(|c| !(c.proposed && matches!(c.created_by, CreatedBy::Reviewer(_))))
+                    .map(|c| c.id),
+                _ => None,
+            });
+        };
+        let (found, name) = match *r {
+            TicketRef::Id(n) => (db.ticket(project, n)?, format!("T-{n}")),
+            TicketRef::Sub(p, n) => (db.subtask(project, p, n)?, format!("T-{p}.{n}")),
+        };
+        let found = found.ok_or_else(|| anyhow!("There is no {name} on this board."))?;
+        if let Some(epic) = parent {
+            if found.parent_id != Some(epic) {
+                bail!(
+                    "{} is not a sub-task of T-{epic}; a sub-task can only wait for a sibling.",
+                    found.label()
+                );
+            }
+        }
+        Ok(Some(found.id))
+    }
 }
 
 fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
@@ -454,6 +516,7 @@ impl TicketEngine {
             None | Some(Value::Null) => None,
             v => Some(parse_id(v)?),
         };
+        let order = Order::from_args(args)?;
         let cfg = self
             .with_db(|db| config::load(db, project))
             .unwrap_or_default();
@@ -466,6 +529,7 @@ impl TicketEngine {
                 cfg.agent_ticket_mode == AgentTicketMode::Hold,
                 kind,
                 parent_id,
+                &order,
             )
             .map_err(err)?;
         let backlog = column_name(&cfg.columns, TicketState::Backlog);
@@ -474,6 +538,10 @@ impl TicketEngine {
         } else {
             format!("Created {} in {backlog}. It starts on its own when a slot is free (auto-start); no board_start needed.", t.label())
         };
+        if let Some(note) = self.waits_note(project, &t) {
+            out.push(' ');
+            out.push_str(&note);
+        }
         if kind == TicketKind::Epic && cfg.check_command.trim().is_empty() {
             out.push(' ');
             out.push_str(NO_CHECK_NOTE);
@@ -491,8 +559,9 @@ impl TicketEngine {
         proposed: bool,
         kind: TicketKind,
         parent_id: Option<u32>,
+        order: &Order,
     ) -> Result<Ticket> {
-        self.create(
+        self.create_ordered(
             project,
             NewTicket {
                 title: title.to_string(),
@@ -505,7 +574,21 @@ impl TicketEngine {
                 kind,
                 parent_id,
             },
+            Some(order),
         )
+    }
+
+    /// "T-20.2 starts after T-20.1.", if `t` has something to wait for.
+    pub(crate) fn waits_note(&self, project: &str, t: &Ticket) -> Option<String> {
+        let after = t.starts_after?;
+        let all = self.tickets(project).ok()?;
+        super::is_waiting(t, &all).then(|| {
+            format!(
+                "{} starts after {}.",
+                t.label(),
+                self.label_of(project, after)
+            )
+        })
     }
 
     fn board_reorder(&self, project: &str, args: &Value) -> Result<String, String> {
