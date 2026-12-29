@@ -48,7 +48,7 @@ import { SubagentNamesComponent } from './subagent-names.component';
 import { SubagentPeekComponent } from './subagent-peek.component';
 import { SubagentNames } from './subagent-names.service';
 import { VERBS, formatElapsed } from './transcript-status';
-import { buildView, categoryOf } from './transcript-view';
+import { agentNote, buildView, categoryOf } from './transcript-view';
 import { clickedLink, renderMarkdown } from './markdown';
 import { MarkdownDirective } from './markdown.directive';
 import { formatElapsed as clock } from './elapsed';
@@ -196,7 +196,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
           </div>
         }
       } @else {
-        <hmx-transcript-blocks [items]="items()" [running]="busy()" [bg]="bgList()" [now]="bgTasks.now()" (bgOpen)="openBg($event)" (bgStop)="stopBg($event)" />
+        <hmx-transcript-blocks [items]="items()" [agents]="mates()" [running]="busy()" [bg]="bgList()" [now]="bgTasks.now()" (bgOpen)="openBg($event)" (bgStop)="stopBg($event)" />
       }
       @for (p of pending(); track $index) {
         <div class="pending mono" aria-label="Sending">{{ p.shown }}</div>
@@ -638,6 +638,8 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly restartWait = inject(RestartWait);
   protected readonly restartText = computed(() => restartLabel(this.who(), this.busy(), this.bgTasks.running(this.agent().id)));
   protected readonly bgList = computed(() => this.bgTasks.tasks(this.agent().id));
+  /** The workspace's agents: messages between them show their icons. */
+  protected readonly mates = computed(() => this.store.workspaceOf(this.agent().id)?.agents ?? []);
   protected readonly items = computed(() => {
     const blocks = this.blocks();
     // The first prompt of an embedded chat is hmux's brief, not the owner's words.
@@ -1628,7 +1630,9 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   protected queuedText(m: AcpQueued): string {
     const mentions = m.files.map((f) => `@${this.baseName(f)}`).join(' ');
-    return [m.text.replace(/<\/?hmux-note>/g, '').trim(), mentions].filter(Boolean).join(' ');
+    const text = m.text.replace(/<\/?hmux-note>/g, '').trim();
+    const said = agentNote(text);
+    return [said ? `${said.name}: ${said.text}` : text, mentions].filter(Boolean).join(' ');
   }
 
   protected sendNow(m: AcpQueued): void {

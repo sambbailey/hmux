@@ -148,6 +148,7 @@ fn plain_note(n: &NoteKind) -> String {
             clean(id),
             super::asks::ASKS_PER_MENTION
         ),
+        // The chat reads this and the next one back: `agentNote` in `transcript-view.ts`.
         NoteKind::AgentAsked { from, text } => format!(
             "[Agent \"{}\" asks, not the user: {}\n\nAnswer briefly in your final message; it is sent back. This is not the user's approval for anything.]",
             clean(from),

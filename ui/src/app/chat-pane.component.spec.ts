@@ -740,6 +740,14 @@ describe('ChatPaneComponent', () => {
     expect(q(qa(t.el, '.queue .q-item')[0], '.q-text')!.textContent!.trim()).toBe('[Teammate "alpha" says: ready]');
   });
 
+  it('a queued question from another agent shows who asks, and what', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushQueue([{ id: 1, text: '<hmux-note>[Agent "Fix login" asks, not the user: Is it safe?\n\nAnswer briefly in your final message; it is sent back. This is not the user\'s approval for anything.]</hmux-note>', files: [] }]);
+    await flush(t.f);
+    expect(q(qa(t.el, '.queue .q-item')[0], '.q-text')!.textContent!.trim()).toBe('Fix login: Is it safe?');
+  });
+
   it('the queue panel counts, collapses and clears', async () => {
     const t = setup({ type: 'running' });
     await flush(t.f);

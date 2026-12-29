@@ -42,7 +42,9 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
       } @else if (kind() === 'claude') {
         <span class="ic-term" aria-hidden="true"><svg width="6" height="6" viewBox="0 0 6 6"><path d="M1 1.2 2.6 3 1 4.8M3.4 5h1.8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       }
-      @if (working()) {
+      @if (still()) {
+        <!-- The icon alone. -->
+      } @else if (working()) {
         <span class="dot throb" data-dot="running" [attr.data-heat]="shownHeat()"></span>
       } @else if (dot(); as d) {
         <span class="dot" [attr.data-dot]="d" [attr.data-cmd]="isCommand() ? '' : null" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || connecting()"></span>
@@ -100,6 +102,8 @@ export class AgentIconComponent {
   readonly connecting = input(false);
   /** Whether it is active, slow or quiet; null: unknown, a plain running dot. */
   readonly heat = input<Heat | null>(null);
+  /** Names an agent in the past (a line in a chat): no dot, as its status is not what the line is about. */
+  readonly still = input(false);
   protected readonly shownHeat = computed(() => (this.dot() === 'running' && !this.connecting() ? this.heat() : null));
 
   /** A working agent's dot throbs orange; a command, a quiet agent or a connecting pane keeps its dot. */

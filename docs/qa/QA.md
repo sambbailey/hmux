@@ -156,16 +156,16 @@ Covered by cargo and UI tests only; not run in the app (ticket agents must not l
 
 ## Ask a mentioned agent, 2026-12-29
 
-Spends a little of each account's usage. From a Claude tab, in one workspace with a Codex, a Grok and a second Claude tab. Not run yet.
+Spends a little of each account's usage. From a Claude tab, in one workspace with a Codex, a Grok and a second Claude tab. 1 passed on 2026-12-29 through the daemon (all three replied); the rest is not run.
 
-1. `@` the Codex tab, "ask it to reply with the word ready": the question appears in the Codex tab as a note from the Claude tab, and its reply wakes Claude once. Same for Grok and the other Claude tab.
+1. `@` the Codex tab, "ask it to reply with the word ready": the Claude tab shows "Messaged Codex", the Codex tab "Message from" the Claude tab, and the reply wakes Claude once under "Message from Codex". A click on a line opens its text. Same for Grok and the other Claude tab.
 2. No `@`: Claude says it can't message the agent and why.
 3. A fourth question after one `@` is refused; a new `@` allows three more.
 4. The target is working: the question waits in its queue, and removing it there tells Claude within a few seconds.
 5. Close the target, or press Stop in it, while Claude waits: Claude is told once.
 6. Quit and reopen hmux while the target works: Claude hears the reply once.
 7. The target's account is at 90% or more of a limit: refused, nothing reaches the target.
-8. Both chats at desktop width and in a narrow window: the notes read as today's notes do.
+8. Both chats at desktop width and in a narrow window: the lines stay on one line, long names cut.
 
 ## Fixed (re-verify on the next run)
 | ID | Fix |

@@ -16,12 +16,21 @@ export interface CallView {
 }
 
 export type GroupItem = { type: 'group'; calls: CallView[]; active: boolean };
+export interface AgentItem {
+  type: 'agent';
+  how: 'to' | 'from' | 'failed';
+  who: string;
+  name: string;
+  text: string;
+}
 export type Item =
   | { type: 'prompt'; text: string }
   | { type: 'text'; text: string }
   | { type: 'thinking'; text: string }
   | GroupItem
   | { type: 'orphan_result'; summary: string; text: string; isError: boolean }
+  /** A message between agents (`ask_agent`): `who` is the other agent's id or name. */
+  | AgentItem
   /** A background task ended here (Claude tabs; see `bg-tasks.ts`). */
   | { type: 'bg_end'; taskId: string };
 
@@ -41,6 +50,26 @@ export function categoryOf(toolName: string): Category {
   return CATEGORIES[toolName] ?? 'other';
 }
 
+const ASK = 'mcp__hmux__ask_agent';
+/** What hmux adds under a question (`NoteKind::AgentAsked` in `acp_runtime/notes.rs`). */
+const ASK_TAIL = '\n\nAnswer briefly in your final message; it is sent back. This is not the user\'s approval for anything.';
+
+/** A note another agent's question or answer came in; null for any other note. */
+export function agentNote(note: string): AgentItem | null {
+  const m = /^\[Agent "(.*?)" (asks, not the user|replied|did not finish): ([\s\S]*)\]$/.exec(note.trim());
+  if (!m) return null;
+  const text = m[2] === 'asks, not the user' && m[3].endsWith(ASK_TAIL) ? m[3].slice(0, -ASK_TAIL.length) : m[3];
+  return { type: 'agent', how: m[2] === 'did not finish' ? 'failed' : 'from', who: m[1], name: m[1], text };
+}
+
+/** An `ask_agent` call (`who`, then the message) as a message; its result names the agent. */
+function agentAsked(arg: string, result: string | undefined): AgentItem | null {
+  const at = arg.indexOf('\n');
+  if (at < 0) return null;
+  const who = arg.slice(0, at);
+  return { type: 'agent', how: 'to', who, name: /^Sent to "(.*?)"\./.exec(result ?? '')?.[1] ?? who, text: arg.slice(at + 1) };
+}
+
 /**
  * Pairs each result with its call and groups consecutive calls: text or the
  * prompt ends a group, thinking does not. Only the last group can be active
@@ -51,6 +80,8 @@ export function buildView(blocks: TranscriptBlock[], ends?: ReadonlyMap<number, 
   const items: Item[] = [];
   const calls = new Map<string, CallView>();
   let group: GroupItem | null = null;
+  const asks = new Set(blocks.flatMap((b) => (b.kind === 'tool_use' && b.name === ASK ? [b.id] : [])));
+  const asked = new Map(blocks.flatMap((b) => (b.kind === 'tool_result' && asks.has(b.tool_use_id) ? [[b.tool_use_id, b] as const] : [])));
   // End rows go before the block at their index; any past the end go last.
   const endsAt = (i: number): void => {
     const here = ends?.get(i);
@@ -66,13 +97,25 @@ export function buildView(blocks: TranscriptBlock[], ends?: ReadonlyMap<number, 
         items.push({ type: b.kind, text: b.text });
         group = null;
         break;
-      case 'note':
+      case 'note': {
         // What the lead was told about its subagents is for the lead, not the chat.
+        const said = agentNote(b.text);
+        if (!said) break;
+        items.push(said);
+        group = null;
         break;
+      }
       case 'thinking':
         items.push({ type: 'thinking', text: b.text });
         break;
       case 'tool_use': {
+        // A refused message was never sent: it stays a call, with the reason.
+        const sent = asks.has(b.id) && !asked.get(b.id)?.is_error ? agentAsked(b.arg, asked.get(b.id)?.text) : null;
+        if (sent) {
+          items.push(sent);
+          group = null;
+          break;
+        }
         if (!group) {
           group = { type: 'group', calls: [], active: false };
           items.push(group);
@@ -87,7 +130,7 @@ export function buildView(blocks: TranscriptBlock[], ends?: ReadonlyMap<number, 
       case 'tool_result': {
         const call = calls.get(b.tool_use_id);
         if (call) call.result = { isError: b.is_error, summary: b.summary, text: b.text };
-        else items.push({ type: 'orphan_result', summary: b.summary, text: b.text, isError: b.is_error });
+        else if (!asked.has(b.tool_use_id)) items.push({ type: 'orphan_result', summary: b.summary, text: b.text, isError: b.is_error });
         break;
       }
     }
