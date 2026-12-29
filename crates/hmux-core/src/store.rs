@@ -66,6 +66,12 @@ pub struct AcpAgentInfo {
     /// A teammate: a subagent that talks to its peers and the shared task list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub teammate: bool,
+    /// The teammate's job as the lead gave it at its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<crate::job::Job>,
+    /// The owner's choice of job, over the lead's and the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_job: Option<crate::job::Job>,
     /// The subagent was removed (or its adapter ended) but its tab is kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
@@ -95,6 +101,13 @@ pub struct AcpAgentInfo {
     /// once that prompt is in the adapter's log, and owed again if it never got there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub in_flight: Vec<InFlight>,
+}
+
+impl AcpAgentInfo {
+    /// The job to show: the owner's choice, else the lead's.
+    pub fn shown_job(&self) -> Option<crate::job::Job> {
+        self.owner_job.or(self.job)
+    }
 }
 
 /// Wakes and notes carried by one prompt to a lead (or teammate), by the JSON-RPC id
@@ -1593,6 +1606,21 @@ mod tests {
             serde_json::from_str(r#"{"agent":"claude","session_id":"s1"}"#).unwrap();
         assert_eq!(info.parent_id, None);
         assert!(info.pending_notes.is_empty() && info.pending_wakes.is_empty());
+    }
+
+    #[test]
+    fn teammate_job_loads_absent_and_the_owner_choice_wins() {
+        use crate::job::Job;
+        let mut info: AcpAgentInfo =
+            serde_json::from_str(r#"{"agent":"claude","session_id":"s1"}"#).unwrap();
+        assert_eq!((info.job, info.owner_job), (None, None));
+        let v = serde_json::to_value(&info).unwrap();
+        assert!(v.get("job").is_none() && v.get("owner_job").is_none());
+        assert_eq!(info.shown_job(), None);
+        info.job = Some(Job::Tests);
+        assert_eq!(info.shown_job(), Some(Job::Tests));
+        info.owner_job = Some(Job::Plain);
+        assert_eq!(info.shown_job(), Some(Job::Plain));
     }
 
     #[test]

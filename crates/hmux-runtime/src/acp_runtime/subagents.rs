@@ -66,6 +66,8 @@ pub struct SpawnOpts<'a> {
     pub name: Option<&'a str>,
     pub model: Option<&'a str>,
     pub teammate: bool,
+    /// A teammate's job; ignored for a plain subagent.
+    pub job: Option<hmux_core::job::Job>,
     /// The lead's ask for its own folder (honoured when `agent_folders` is "lead").
     pub worktree: Option<bool>,
 }
@@ -1528,6 +1530,7 @@ impl AcpRuntime {
                 name,
                 model,
                 teammate: false,
+                job: None,
                 worktree: None,
             },
         )
@@ -1619,6 +1622,7 @@ impl AcpRuntime {
                 info.run_on = run_on;
                 info.worktree = wt.clone();
                 info.teammate = opts.teammate;
+                info.job = opts.job.filter(|_| opts.teammate);
             }
             if let Err(e) = store.save() {
                 eventlog::log(format!("store save failed: {e:#}"));

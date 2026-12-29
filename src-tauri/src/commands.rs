@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use hmux_core::job::Job;
 use hmux_core::store::{AgentKind, Group, SimChoice, SimTab};
 use hmux_runtime::simulators::SimListDto;
 use serde_json::{json, Value};
@@ -1124,6 +1125,12 @@ pub fn remove_agent(app: AppHandle, agent_id: String) -> CmdResult<()> {
 #[tauri::command]
 pub fn rename_agent(app: AppHandle, agent_id: String, name: String) -> CmdResult<AgentDto> {
     api::rename_agent(&TauriHost(app), api::RenameAgentArgs { agent_id, name })
+}
+
+/// The owner's choice of a teammate's job (`null` clears it).
+#[tauri::command(async)]
+pub fn set_agent_job(app: AppHandle, agent_id: String, job: Option<Job>) -> CmdResult<AgentDto> {
+    api::set_agent_job(&TauriHost(app), api::AgentJobArgs { agent_id, job })
 }
 
 /// Record the user's model choice for the agent (the UI calls this as it

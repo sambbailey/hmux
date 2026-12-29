@@ -4038,3 +4038,41 @@ fn an_account_change_here_is_told_to_the_clients() {
     assert!(crate::api::account_seen(&h, &who));
     assert_eq!(emitted(&h, "claude-account-changed"), 1);
 }
+
+#[test]
+fn set_agent_job_is_the_owners_choice_over_the_leads() {
+    use hmux_core::job::Job;
+    let h = host();
+    let (lead, mate) = {
+        let mut store = lock(&h.state.store);
+        let ws = store.workspaces[0].id.clone();
+        let lead = store.add_acp_agent(&ws, None, "claude").unwrap();
+        let mate = store.add_acp_subagent(&ws, &lead, "alpha").unwrap();
+        let info = store.agent_mut(&mate).unwrap().acp.as_mut().unwrap();
+        info.teammate = true;
+        info.job = Some(Job::Backend);
+        (lead.0, mate.0)
+    };
+    let set =
+        |id: &str, job: Value| dispatch(&h, "set_agent_job", json!({"agentId": id, "job": job}));
+    let dto = set(&mate, json!("docs")).unwrap();
+    assert_eq!(dto["job"], "docs");
+    assert_eq!(dto["teammate"], true);
+    let events = h.events.lock().unwrap().clone();
+    assert!(events
+        .iter()
+        .any(|(e, v)| e == "agent-updated" && v["agentId"] == mate));
+    assert!(events
+        .iter()
+        .any(|(e, v)| e == "acp-subagents" && v["agentId"] == lead));
+    assert_eq!(set(&mate, Value::Null).unwrap()["job"], "backend");
+    assert!(set(&lead, json!("docs")).is_err(), "not a teammate");
+    assert!(lock(&h.state.store)
+        .agent(&hmux_core::ids::AgentId(lead.clone()))
+        .unwrap()
+        .acp
+        .as_ref()
+        .unwrap()
+        .owner_job
+        .is_none());
+}

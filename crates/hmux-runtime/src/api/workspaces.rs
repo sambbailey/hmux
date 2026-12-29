@@ -3,13 +3,14 @@
 use std::path::{Path, PathBuf};
 
 use hmux_core::ids::{AgentId, WorkspaceId};
+use hmux_core::job::Job;
 use hmux_core::store::RunOn;
 use hmux_core::store::{AgentKind, Group};
 use serde::Deserialize;
 
 use crate::app_state::lock;
 use crate::dto::{restart_agent_for, workspace_dto, AgentDto, WorkspaceDto};
-use crate::hooks_runtime::AppSink;
+use crate::hooks_runtime::{AppSink, EventSink};
 use crate::host::Host;
 use crate::tickets::engine::AgentEvent;
 
@@ -308,6 +309,41 @@ pub fn rename_agent<H: Host>(host: &H, a: RenameAgentArgs) -> Result<AgentDto, S
         .agent(&AgentId(a.agent_id.clone()))
         .map(AgentDto::from)
         .ok_or_else(|| format!("unknown agent {}", a.agent_id))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentJobArgs {
+    pub agent_id: String,
+    pub job: Option<Job>,
+}
+
+/// Record the owner's choice of a teammate's job (`null` clears it); emits
+/// `agent-updated` and the lead's subagents-changed. Returns the agent.
+pub fn set_agent_job<H: Host>(host: &H, a: AgentJobArgs) -> Result<AgentDto, String> {
+    let state = host.state();
+    let (dto, lead) = {
+        let mut store = lock(&state.store);
+        let id = AgentId(a.agent_id.clone());
+        let info = store
+            .agent_mut(&id)
+            .and_then(|x| x.acp.as_mut())
+            .filter(|i| i.teammate)
+            .ok_or_else(|| format!("{} is not a teammate", a.agent_id))?;
+        info.owner_job = a.job;
+        let lead = info.parent_id.clone();
+        store.save().map_err(msg)?;
+        let dto = store
+            .agent(&id)
+            .map(AgentDto::from)
+            .ok_or_else(|| format!("unknown agent {}", a.agent_id))?;
+        (dto, lead)
+    };
+    AppSink(host.clone()).agent_renamed(&dto.id, &dto.name);
+    if let Some(lead) = lead {
+        host.emit("acp-subagents", serde_json::json!({"agentId": lead}));
+    }
+    Ok(dto)
 }
 
 #[derive(Debug, Deserialize)]

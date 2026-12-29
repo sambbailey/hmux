@@ -6002,6 +6002,7 @@ fn opts(worktree: Option<bool>) -> SpawnOpts<'static> {
         name: Some("builder"),
         model: None,
         teammate: false,
+        job: None,
         worktree,
     }
 }
@@ -6252,6 +6253,7 @@ fn tm_opts(name: &'static str) -> SpawnOpts<'static> {
         name: Some(name),
         model: None,
         teammate: true,
+        job: None,
         worktree: None,
     }
 }
@@ -11618,3 +11620,21 @@ fn ticket_named(title: &str) -> NewTicket {
 
 #[path = "asks_tests.rs"]
 mod asks;
+
+#[test]
+fn spawn_keeps_a_teammates_job_and_no_other() {
+    use hmux_core::job::Job;
+    let f = fx(Script::default());
+    teams_on(&f);
+    let tok = f.rt.issue_token(&f.id);
+    let spawn = |args: Value| {
+        let req = mcp_req(&f.id, "spawn_agent", &tok, args);
+        assert!(super::mcp::handle(&f.rt, &req).unwrap().ok);
+        let id = f.rt.subagents(&f.id).pop().unwrap().id;
+        sub_info(&f, &id).job
+    };
+    let tm = |job: &str| json!({"prompt": "go", "teammate": true, "job": job});
+    assert_eq!(spawn(tm("tests")), Some(Job::Tests));
+    assert_eq!(spawn(tm("wizard")), None);
+    assert_eq!(spawn(json!({"prompt": "go", "job": "tests"})), None);
+}

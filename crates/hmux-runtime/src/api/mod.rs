@@ -173,6 +173,7 @@ rpc_commands! {
     remove_agent(AgentIdArgs) => remove_agent;
     rename_agent(RenameAgentArgs) => rename_agent;
     set_model_choice(ModelChoiceArgs) => set_model_choice;
+    set_agent_job(AgentJobArgs) => set_agent_job;
     restart_agent(AgentIdArgs) => restart_agent;
     list_commands(WorkspaceIdArgs) => list_commands;
     run_command(RunCommandArgs) => run_command;

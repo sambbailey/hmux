@@ -81,6 +81,12 @@ pub struct AgentDto {
     /// Filled from `CoreState.limit_waits`, not the store.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limited_until: Option<u64>,
+    /// An agent-team teammate of a Claude tab.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub teammate: bool,
+    /// Its job, when the lead or the owner gave one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job: Option<hmux_core::job::Job>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -151,6 +157,8 @@ impl From<&Agent> for AgentDto {
             run_name: a.run.as_ref().map(|r| r.name.clone()),
             run_end: a.run.as_ref().and_then(|r| r.ended),
             limited_until: None,
+            teammate: a.acp.as_ref().is_some_and(|i| i.teammate),
+            job: a.acp.as_ref().and_then(|i| i.shown_job()),
         }
     }
 }
