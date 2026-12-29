@@ -46,6 +46,7 @@ import { buildView, categoryOf } from './transcript-view';
 import { clickedLink, renderMarkdown } from './markdown';
 import { MarkdownDirective } from './markdown.directive';
 import { formatElapsed as clock } from './elapsed';
+import { FileIconComponent } from './file-icon.component';
 import { ClaudeMarkComponent } from './claude-mark.component';
 import { VoicePillComponent } from './voice-pill.component';
 import { BgTasks, bgEnds } from './bg-tasks';
@@ -144,7 +145,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[attr.data-layout]': "dock() ? 'dock' : null", '(window:focus)': 'checkHarnessLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [ClaudeMarkComponent, MarkdownDirective, NgTemplateOutlet, VoicePillComponent, TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
+  imports: [ClaudeMarkComponent, FileIconComponent, MarkdownDirective, NgTemplateOutlet, VoicePillComponent, TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
   template: `
     <ng-template #ask>
       @if (permission(); as p) {
@@ -334,12 +335,8 @@ function cannotRun(type: AcpTabState['type']): boolean {
                 @if (previews()[f]; as src) {
                   <!-- Styled inline: the component's CSS is at its size budget. -->
                   <img class="f-thumb f-icon" [src]="src" alt="" height="40" style="max-width: 64px; margin: 3px 0 3px -4px; border-radius: 3px; object-fit: cover" />
-                } @else if (isImage(f)) {
-                  <svg class="f-icon" data-kind="image" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.25" y="1.75" width="9.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="4.2" cy="4.6" r="0.9" fill="currentColor"/><path d="M1.6 9.2 4.6 6.6l2 1.7 1.6-1.3 2.3 2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
-                } @else if (f.endsWith('/')) {
-                  <svg class="f-icon" data-kind="folder" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 9.5v-7h3l1.2 1.5h4.8v5.5z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
                 } @else {
-                  <svg class="f-icon" data-kind="file" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.25h4l2.5 2.5v7H3z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/><path d="M7 1.25v2.5h2.5M4.6 6h3M4.6 8h3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>
+                  <hmx-file-icon class="f-icon" [attr.data-kind]="f.endsWith('/') ? 'folder' : 'file'" [name]="f" [dir]="f.endsWith('/')" [size]="14" />
                 }
                 <span class="f-name">{{ chips()[f] }}</span>
                 <button type="button" class="f-remove" [attr.aria-label]="'Remove ' + chips()[f]" (click)="removeFile(f)">
@@ -493,7 +490,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
       border-radius: 4px; background: var(--wash-5); border: 1px solid var(--border); color: var(--text);
       font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); animation: fade-in 120ms var(--ease);
     }
-    .f-icon { flex: none; color: var(--text-3); }
+    .f-icon { flex: none; }
     .f-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .f-remove {
       flex: none; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px;
@@ -1697,9 +1694,6 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   protected readonly baseName = baseName;
 
-  protected isImage(path: string): boolean {
-    return /\.(png|jpe?g|gif|webp|heic|bmp|tiff?|svg)$/i.test(path);
-  }
 
   protected toggleExpanded(): void {
     this.expanded.update((v) => !v);

@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, input, output, signal, untracked, inject } from '@angular/core';
+import { FileIconComponent } from './file-icon.component';
 import { PICKER_STYLES } from './picker-styles';
 
 export interface MenuRow {
@@ -30,6 +31,7 @@ export interface MenuSection {
 @Component({
   selector: 'hmx-command-menu',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [FileIconComponent],
   template: `
     <div class="wrap" [class.plain]="!hasDetails()">
     <div
@@ -67,7 +69,7 @@ export interface MenuSection {
               (click)="r.enabled && picked.emit(r.id)"
             >
               @if (r.icon) {
-                <svg class="ic" [attr.data-kind]="r.icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path [attr.d]="r.icon === 'folder' ? 'M2 12.5v-9h4l1.5 2H14v7z' : 'M4 2h5l3 3v9H4zM9 2v3h3'" /></svg>
+                <hmx-file-icon [attr.data-kind]="r.icon" [name]="r.label" [dir]="r.icon === 'folder'" />
                 @let p = parts(r);
                 <span class="name">{{ p[0] }}<b>{{ p[1] }}</b>{{ p[2] }}</span>
                 @if (r.path) { <span class="path">{{ r.path }}</span> }
@@ -113,7 +115,6 @@ export interface MenuSection {
     .note { padding: 2px 10px 4px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
     .row { gap: 10px; }
     .label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .ic { flex: none; color: var(--text-3); }
     .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
     .name b { font-weight: 600; }
     .active .name { color: var(--text); }

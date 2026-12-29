@@ -1,3 +1,4 @@
+import { loadFileIcons } from './file-icon.component';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ChatFooterComponent } from './chat-footer.component';
@@ -1248,6 +1249,7 @@ describe('ChatPaneComponent', () => {
     t.drop('over');
     await flush(t.f);
     expect(q(t.el, '.box')!.classList).toContain('dropping');
+    await loadFileIcons();
     t.drop('drop', ['/a/My File.txt', '/b/shot.png', '/a/My File.txt']);
     await flush(t.f);
     expect(q(t.el, '.box')!.classList).not.toContain('dropping');
@@ -1255,6 +1257,7 @@ describe('ChatPaneComponent', () => {
     expect(chips.map((c) => q(c, '.f-name')!.textContent)).toEqual(['My File.txt', 'shot.png']);
     expect(chips[0].getAttribute('title')).toBe('/a/My File.txt');
     expect(q(chips[0], '.f-icon')!.dataset['kind']).toBe('file');
+    expect(q(chips[0], '.f-icon img')!.getAttribute('src')).toBe('file-icons/file_type_text.svg');
     expect(q(chips[1], 'img.f-thumb')!.getAttribute('src')).toBe('data:image/png;base64,11');
     expect(t.api.imagePreview).toHaveBeenCalledTimes(1);
     expect(input(t.el).value).toBe('look at');
