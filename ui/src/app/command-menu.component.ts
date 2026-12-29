@@ -1,4 +1,7 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, input, output, signal, untracked, inject } from '@angular/core';
+import { AgentIconComponent } from './agent-icon.component';
+import { AgentDto } from './api.service';
+import { FileIconComponent } from './file-icon.component';
 import { PICKER_STYLES } from './picker-styles';
 
 export interface MenuRow {
@@ -12,6 +15,9 @@ export interface MenuRow {
   icon?: 'folder' | 'file';
   path?: string;
   match?: string;
+  /** An agent (the `@` list): its icon, with `path` in words, not mono, and how long it has been in its state. */
+  agent?: AgentDto;
+  time?: string;
 }
 
 export interface MenuSection {
@@ -30,6 +36,7 @@ export interface MenuSection {
 @Component({
   selector: 'hmx-command-menu',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [AgentIconComponent, FileIconComponent],
   template: `
     <div class="wrap" [class.plain]="!hasDetails()">
     <div
@@ -66,11 +73,16 @@ export interface MenuSection {
               (mousedown)="$event.preventDefault()"
               (click)="r.enabled && picked.emit(r.id)"
             >
-              @if (r.icon) {
-                <svg class="ic" [attr.data-kind]="r.icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path [attr.d]="r.icon === 'folder' ? 'M2 12.5v-9h4l1.5 2H14v7z' : 'M4 2h5l3 3v9H4zM9 2v3h3'" /></svg>
+              @if (r.icon || r.agent) {
+                @if (r.agent) {
+                  <hmx-agent-icon [agent]="r.agent" />
+                } @else {
+                  <hmx-file-icon [attr.data-kind]="r.icon" [name]="r.label" [dir]="r.icon === 'folder'" />
+                }
                 @let p = parts(r);
                 <span class="name">{{ p[0] }}<b>{{ p[1] }}</b>{{ p[2] }}</span>
-                @if (r.path) { <span class="path">{{ r.path }}</span> }
+                @if (r.path) { <span class="path" [class.words]="r.agent">{{ r.path }}</span> }
+                @if (r.time) { <span class="time">{{ r.time }}</span> }
               } @else {
                 <span class="label" [class.mono]="r.mono">{{ r.label }}</span>
               }
@@ -113,11 +125,14 @@ export interface MenuSection {
     .note { padding: 2px 10px 4px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
     .row { gap: 10px; }
     .label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .ic { flex: none; color: var(--text-3); }
     .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
     .name b { font-weight: 600; }
     .active .name { color: var(--text); }
     .path { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
+    .path.words { font-family: inherit; }
+    .time { flex: none; margin-left: auto; padding-left: 10px; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
+    .row { --icon-cut: var(--pop-bg); }
+    .row.active { --icon-cut: var(--row-active); }
     .empty { padding: 7px 10px; color: var(--text-3); overflow-wrap: anywhere; }
     .hints { position: sticky; bottom: -4px; display: flex; gap: 14px; margin: 4px 0 -4px; padding: 7px 10px; border-top: 1px solid var(--hairline); background: var(--pop-bg); font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; }
     .hints i { margin-right: 4px; font-family: var(--font-mono); font-style: normal; color: var(--text-2); }
@@ -168,9 +183,9 @@ export class CommandMenuComponent {
   );
 
   constructor() {
-    // New sections: back to the first enabled row.
+    // Other rows: back to the first enabled one. The same rows with a new time or status keep the highlight.
     effect(() => {
-      this.sections();
+      this.shape();
       untracked(() => this.reset());
     });
     // Keep the active row visible.
@@ -188,6 +203,8 @@ export class CommandMenuComponent {
     const end = i + r.match!.length;
     return [r.label.slice(0, i), r.label.slice(i, end), r.label.slice(end)];
   }
+
+  private readonly shape = computed(() => JSON.stringify(this.sections().map((s) => s.rows.map((r) => [r.id, r.label, r.path && !r.agent ? r.path : '', r.enabled]))));
 
   private enabledIds(): string[] {
     return this.sections().flatMap((s) => s.rows.filter((r) => r.enabled).map((r) => r.id));

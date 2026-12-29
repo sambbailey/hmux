@@ -14,6 +14,7 @@ use crate::host::Host;
 
 mod about_you;
 mod acp;
+mod chat_copy;
 pub(crate) mod files;
 mod files_search;
 mod git;
@@ -28,6 +29,7 @@ mod tickets;
 mod workspaces;
 pub use about_you::*;
 pub use acp::*;
+pub use chat_copy::*;
 pub use files::*;
 pub use files_search::*;
 pub use git::*;
@@ -295,6 +297,7 @@ rpc_commands! {
     fs_list(FsListArgs) => fs_list;
     files_list(FilesListArgs) => files_list;
     files_search(FilesSearchArgs) => files_search;
+    chat_copy(ChatCopyArgs) => chat_copy;
     file_read(FileArgs) => file_read;
     file_version(FileArgs) => file_version;
     file_write(FileWriteArgs) => file_write;

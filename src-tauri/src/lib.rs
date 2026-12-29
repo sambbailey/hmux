@@ -664,6 +664,7 @@ pub fn run() {
             commands::git_file_diff,
             commands::files_list,
             commands::files_search,
+            commands::chat_copy,
             commands::file_read,
             commands::file_version,
             commands::file_write,

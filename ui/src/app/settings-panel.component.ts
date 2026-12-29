@@ -511,6 +511,10 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 <div class="label">hmux</div>
                 <span class="version">{{ version() ? 'v' + version() : '—' }}</span>
               </div>
+              <div class="row">
+                <div class="label">File icons</div>
+                <span class="credit">vscode-icons team, CC BY-SA 4.0</span>
+              </div>
             </div>
           </section>
           }
@@ -622,7 +626,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
     }
     .reinstall:hover:not(:disabled) { background: var(--button-hover); }
     .reinstall:disabled { color: var(--text-3); }
-    .version { color: var(--text-2); }
+    .version, .credit { color: var(--text-2); }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     @media (prefers-reduced-motion: reduce) {
       :host, .dialog { animation: none; }

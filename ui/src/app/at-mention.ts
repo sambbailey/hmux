@@ -1,3 +1,5 @@
+import { chipAgent } from './at-agents';
+
 /** The `@…` being typed: where it is in the draft, and what follows the `@` up to the caret. */
 export interface AtQuery {
   start: number;
@@ -31,7 +33,7 @@ export function withoutAt(draft: string, at: AtQuery): string {
   return before + (/(^|\s)$/.test(before) && after.startsWith(' ') ? after.slice(1) : after);
 }
 
-/** The last part of a path; a folder picked with `@` ends in `/` and keeps it. */
+/** The last part of a path (or an agent chip's name); a folder picked with `@` ends in `/` and keeps it. */
 export function baseName(path: string): string {
   const name = path.split('/').filter(Boolean).pop();
   return name ? name + (path.endsWith('/') ? '/' : '') : path;
@@ -43,6 +45,7 @@ export function chipNames(paths: string[]): Record<string, string> {
   for (const p of paths) count.set(baseName(p), (count.get(baseName(p)) ?? 0) + 1);
   return Object.fromEntries(
     paths.map((p) => {
+      if (chipAgent(p)) return [p, baseName(p)];
       const parent = p.split('/').filter(Boolean).at(-2);
       return [p, count.get(baseName(p))! > 1 && parent ? `${parent}/${baseName(p)}` : baseName(p)];
     }),

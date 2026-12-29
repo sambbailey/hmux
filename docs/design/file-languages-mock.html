@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en" data-theme="dragon"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>hmux: file colours and language tools</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:ital,wght@0,400;0,600;1,400&display=swap">
+<style>
+/* Tokens from ui/src/styles.css (Kanagawa Dragon, Dark, Light). --syn-* are the proposed new ones. */
+[data-theme=dragon] { --pane-bg:#181616; --sidebar-bg:#12120f; --surface:#1d1c19; --pop-bg:#1c1b1a; --hairline:#232220; --border:#282727; --divider:#393836; --field-border:#67635f; --hover:#232220; --selected:#2d2c2b; --hover-strong:#393836; --text:#c5c9c5; --text-2:#a6a69c; --text-3:#8f8f86; --primary-bg:#c5c9c5; --primary-fg:#181616; --danger:#e46876; --st-done:#87a987; --diff-add-fg:#a5c0a5; --tool-run:#e6c384; --ident-home:#a6a69c;
+  --syn-prop:#c4b28a; --syn-str:#a5c0a5; --syn-num:#c79bb0; --syn-kw:#a3a9c9; --syn-fn:#8fb3c4; --syn-type:#8fb5b0; }
+[data-theme=dark] { --pane-bg:#0a0a0b; --sidebar-bg:#0f0f11; --surface:#141417; --pop-bg:#111113; --hairline:#1c1c20; --border:#232328; --divider:#26262b; --field-border:#3a3a40; --hover:#141417; --selected:#1a1a1e; --hover-strong:#26262b; --text:#ededef; --text-2:#a1a1a8; --text-3:#7c7c85; --primary-bg:#ededef; --primary-fg:#0a0a0b; --danger:#ef6a6f; --st-done:#45c46e; --diff-add-fg:#b9ecc8; --tool-run:#c8a86b; --ident-home:#a9b1d6;
+  --syn-prop:#a9bfe8; --syn-str:#b9ecc8; --syn-num:#d9b978; --syn-kw:#c9aef0; --syn-fn:#8fbcf5; --syn-type:#84cfc6; }
+[data-theme=light] { --pane-bg:#fff; --sidebar-bg:#f7f7f8; --surface:#fff; --pop-bg:#fff; --hairline:#ececef; --border:#e2e2e6; --divider:#dcdce0; --field-border:#8e8e96; --hover:#f2f2f4; --selected:#ececef; --hover-strong:#dcdce0; --text:#1b1b1f; --text-2:#4d4d55; --text-3:#66666e; --primary-bg:#1b1b1f; --primary-fg:#fff; --danger:#c0303a; --st-done:#177a40; --diff-add-fg:#14532d; --tool-run:#8a5a00; --ident-home:#4a5280;
+  --syn-prop:#3a4f94; --syn-str:#14532d; --syn-num:#8a5a00; --syn-kw:#7136a8; --syn-fn:#1f5fa8; --syn-type:#0f6a66; }
+* { box-sizing:border-box; }
+body { margin:0 auto; padding:28px 32px 48px; max-width:1240px; background:var(--pane-bg); color:var(--text); font:13px/1.45 Geist,sans-serif; }
+h1,h2 { font-size:15px; font-weight:600; margin:0; } h2 { margin:44px 0 4px; }
+header { display:flex; align-items:center; gap:6px; flex-wrap:wrap; } header h1 { margin-right:auto; }
+button { font:12px Geist,sans-serif; color:var(--text-2); cursor:default; }
+header button { height:30px; padding:0 12px; border:1px solid var(--border); border-radius:8px; background:none; } header button[aria-pressed=true] { background:var(--selected); color:var(--text); }
+.lead { color:var(--text-2); margin:4px 0 0; max-width:760px; }
+.cap { margin:24px 0 8px; font-size:12px; color:var(--text-2); } .cap b { color:var(--text); font-weight:600; margin-right:6px; }
+.three { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+.three > div + div { border-left:1px solid var(--hairline); }
+.fn { height:32px; display:flex; align-items:center; padding:0 14px; color:var(--text-3); font:11.5px "Geist Mono",monospace; border-bottom:1px solid var(--hairline); }
+pre { margin:0; padding:10px 14px 12px; overflow-x:auto; font:12.5px/1.6 "Geist Mono",monospace; color:var(--text-2); }
+/* Today: what cm.ts does now. */
+.today .kw,.today .fnc { color:var(--text); } .today .str { color:var(--diff-add-fg); } .today .num { color:var(--tool-run); } .today .type { color:var(--ident-home); }
+pre .com { color:var(--text-3); font-style:italic; }
+.o1 .prop,.o1 .kw,.o1 .fnc { color:var(--text); } .o1 .str { color:var(--diff-add-fg); } .o1 .num { color:var(--tool-run); } .o1 .type { color:var(--text-2); } .o1 .pun { color:var(--text-3); }
+.o2 .prop { color:var(--syn-prop); } .o2 .str { color:var(--syn-str); } .o2 .num { color:var(--syn-num); } .o2 .kw { color:var(--syn-kw); } .o2 .fnc,.o2 .type,.o2 .id { color:var(--text); } .o2 .pun { color:var(--text-3); }
+.o3 .prop { color:var(--syn-prop); } .o3 .str { color:var(--syn-str); } .o3 .num { color:var(--syn-num); } .o3 .kw { color:var(--syn-kw); } .o3 .fnc { color:var(--syn-fn); } .o3 .type { color:var(--syn-type); } .o3 .id { color:var(--text); } .o3 .pun { color:var(--text-2); }
+.two { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 24px; }
+.win { position:relative; border:1px solid var(--border); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; height:350px; }
+.win pre { flex:1; min-height:0; overflow:hidden; }
+.tabs { flex:none; height:36px; display:flex; align-items:center; padding:0 8px; border-bottom:1px solid var(--hairline); } .tabs span { height:28px; display:flex; align-items:center; padding:0 10px; border-radius:6px; background:var(--selected); font:12px "Geist Mono",monospace; }
+.line { flex:none; min-height:38px; display:flex; align-items:center; gap:4px 10px; flex-wrap:wrap; padding:6px 8px 6px 16px; border-bottom:1px solid var(--hairline); font-size:12px; color:var(--text-2); }
+.line .t { flex:1 1 200px; min-width:0; } .line b { color:var(--text); font-weight:500; }
+.b { height:26px; padding:0 10px; border:0; border-radius:6px; background:none; white-space:nowrap; } .b:hover { background:var(--hover-strong); color:var(--text); } .b.p { background:var(--primary-bg); color:var(--primary-fg); font-weight:500; }
+.foot { flex:none; height:28px; display:flex; align-items:center; gap:16px; padding:0 16px; border-top:1px solid var(--hairline); color:var(--text-3); font:11px "Geist Mono",monospace; white-space:nowrap; } .foot .path { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.foot .lk { color:var(--text); background:var(--hover-strong); border-radius:4px; padding:2px 6px; margin:0 -6px; }
+.pop { position:absolute; right:12px; bottom:34px; width:290px; max-width:calc(100% - 24px); padding:12px; background:var(--pop-bg); border:1px solid var(--border); border-radius:10px; box-shadow:0 12px 32px rgba(0,0,0,.35); font-size:12px; color:var(--text-2); }
+.pop b { display:block; color:var(--text); font-size:12.5px; font-weight:600; margin-bottom:4px; } .pop div { display:flex; justify-content:flex-end; gap:6px; margin-top:12px; }
+.states { border:1px solid var(--border); border-radius:10px; overflow:hidden; } .states .line:last-child { border:0; }
+.bar { flex:0 1 120px; height:4px; border-radius:2px; background:var(--divider); overflow:hidden; } .bar i { display:block; width:45%; height:100%; background:var(--text-2); }
+.m { font:11.5px "Geist Mono",monospace; color:var(--text-3); }
+@media (max-width:820px) { body { padding:20px 16px 40px; } .three,.two { grid-template-columns:minmax(0,1fr); } .three > div + div { border-left:0; border-top:1px solid var(--hairline); } }
+</style></head><body>
+<header><h1>File colours and language tools</h1><button data-t="dragon">Kanagawa Dragon</button><button data-t="dark">Dark</button><button data-t="light">Light</button></header>
+
+<h2>1. Colours</h2>
+<p class="lead">Automatic for every language, no prompt. One set of colours for all of them, taken from the theme.</p>
+<div id="colours"></div>
+
+<h2>2. Install prompt</h2>
+<p class="lead">Only for language tools (errors, autocomplete, formatting). Shown the first time you open that kind of file. The file opens and has its colours either way.</p>
+<div class="two">
+  <div><p class="cap"><b>A: Line above the file (my pick)</b>Seen once, answered once, then gone.</p>
+    <div class="win"><div class="tabs"><span>pty.rs</span></div>
+      <div class="line"><span class="t"><b>Rust tools</b> add errors, autocomplete and formatting. Downloads rust-analyzer, which can use a lot of memory.</span><button class="b">Don’t ask again</button><button class="b p">Install</button></div>
+      <pre class="pick" data-l="rust"></pre><div class="foot"><span class="path">crates/hmux-core/src/pty.rs</span><span>Ln 1, Col 1</span><span>Rust</span><span>Saved</span></div></div></div>
+  <div><p class="cap"><b>B: In the bottom line</b>Nothing moves, but easy to miss. Shown open, after a click.</p>
+    <div class="win"><div class="tabs"><span>pty.rs</span></div>
+      <pre class="pick" data-l="rust"></pre>
+      <div class="pop"><b>Rust tools</b>Errors, autocomplete and formatting. Downloads rust-analyzer, which can use a lot of memory in big projects.<div><button class="b">Don’t ask again</button><button class="b p">Install</button></div></div>
+      <div class="foot"><span class="path">crates/hmux-core/src/pty.rs</span><span>Ln 1, Col 1</span><span class="lk">Rust · Get tools</span><span>Saved</span></div></div></div>
+</div>
+<p class="cap"><b>After Install (A)</b>The same line shows progress, then goes away.</p>
+<div class="states">
+  <div class="line"><span class="t">Installing <b>Rust tools</b></span><span class="bar"><i></i></span><button class="b">Cancel</button></div>
+  <div class="line"><span class="t"><span style="color:var(--danger)">Couldn’t install Rust tools.</span> The download didn’t finish.</span><button class="b">Dismiss</button><button class="b p">Try again</button></div>
+</div>
+<p class="cap"><b>Settings › Files</b>Everything installed, in one place.</p>
+<div class="states">
+  <div class="line"><span class="t"><b>Rust</b> &nbsp;<span class="m">rust-analyzer</span></span><span>Installed by hmux</span><button class="b">Remove</button></div>
+  <div class="line"><span class="t"><b>TypeScript</b> &nbsp;<span class="m">typescript-language-server</span></span><span>From this project</span><button class="b">Turn off</button></div>
+  <div class="line"><span class="t"><b>Python</b> &nbsp;<span class="m">pyright</span></span><span>Not installed</span><button class="b">Install</button></div>
+</div>
+<script>
+const S = {
+ json:['config.json',`{
+  "detector": {
+    "enabled": true,
+    "maxFiles": 250,
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "files": ["ui/src/styles.css"],
+        "expires": null
+      }
+    ]
+  }
+}`],
+ ts:['session.ts',`import { signal } from '@angular/core';
+
+// Tabs kept while the app runs.
+export interface OpenFile {
+  path: string;
+  dirty: boolean;
+}
+
+export function restore(id: string) {
+  const files = signal<OpenFile[]>([]);
+  if (!id) return files;
+  files.set(load(id, { limit: 20 }));
+  return files;
+}`],
+ rust:['pty.rs',`use std::time::Duration;
+
+/// One terminal and its size.
+pub struct Pty {
+    rows: u16,
+    title: String,
+}
+
+impl Pty {
+    pub fn resize(&mut self, rows: u16) {
+        self.rows = rows.max(1);
+        self.wait(Duration::from_millis(50));
+    }
+}`]};
+const KW=/^(import|from|export|interface|function|const|if|return|use|pub|struct|impl|fn|mut|self|let)$/, esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+function paint(l){ const src=S[l][1]; let out='',m; const re=/(\/\/.*)|("[^"]*"|'[^']*')|(\b\d+\b)|([A-Za-z_]\w*)|(\s+)|(.)/g;
+  while((m=re.exec(src))){ const rest=src.slice(re.lastIndex), before=src.slice(0,m.index); let c;
+    if(m[1])c='com'; else if(m[2])c=l==='json'&&/^\s*:/.test(rest)?'prop':'str'; else if(m[3])c='num';
+    else if(m[4]){const w=m[4]; c=/^(true|false|null)$/.test(w)?'num':KW.test(w)?'kw':/^(string|boolean|u16)$/.test(w)||/^[A-Z]/.test(w)?'type':/^(<[^>]*>+)?\(/.test(rest)?'fnc':/^:(?!:)/.test(rest)&&!/\([^)]*$/.test(before.split('\n').pop().replace(/\{.*$/,''))||/\.$/.test(before)||w==='limit'?'prop':'id';}
+    else if(m[5]){out+=m[5];continue;} else c='pun';
+    out+=`<span class="${c}">${esc(m[0])}</span>`; } return out; }
+const O=[['today','Today','JSON keys, types and punctuation share one grey.'],['o1','1: Quiet','No new hues. Keys and names are bright, punctuation steps back.'],['o2','2: Balanced (my pick)','Keys and keywords get their own colour. Function and type names stay neutral.'],['o3','3: Full','Every kind has a colour, close to VS Code and Zed.']];
+document.getElementById('colours').innerHTML=O.map(([c,n,d])=>`<p class="cap"><b>${n}</b>${d}</p><div class="three ${c}">${Object.keys(S).map(l=>`<div><div class="fn">${S[l][0]}</div><pre>${paint(l)}</pre></div>`).join('')}</div>`).join('');
+document.querySelectorAll('.pick').forEach(p=>{p.classList.add('o2');p.parentNode.classList.add('o2');p.innerHTML=paint(p.dataset.l)});
+const set=t=>{document.documentElement.dataset.theme=t;document.querySelectorAll('[data-t]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t))};
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>set(b.dataset.t)); set(new URLSearchParams(location.search).get('t')||'dragon');
+</script></body></html>

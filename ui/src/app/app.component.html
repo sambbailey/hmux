@@ -349,12 +349,14 @@
       />
     }
     @if (folderBrowser(); as fb) {
-      <hmx-remote-folder-dialog
-        [connectionId]="fb.id"
-        [remoteName]="fb.name"
-        (chosen)="addRemoteWorkspace(fb.id, $event)"
-        (cancelled)="folderBrowser.set(null)"
-      />
+      @defer (on immediate) {
+        <hmx-remote-folder-dialog
+          [connectionId]="fb.id"
+          [remoteName]="fb.name"
+          (chosen)="addRemoteWorkspace(fb.id, $event)"
+          (cancelled)="folderBrowser.set(null)"
+        />
+      }
     }
     @if (settingsOpen()) {
       @defer (on immediate) {

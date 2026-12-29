@@ -1,3 +1,5 @@
+import { signal } from '@angular/core';
+
 /** What the UI actually renders: `<html data-theme>`, terminals, CSS. Never `system`. */
 export type ResolvedTheme =
   | 'dark' | 'light' | 'nord' | 'tokyo-night' | 'mocha' | 'gruvbox' | 'rose-pine'
@@ -108,9 +110,14 @@ export function watchSystemDark(cb: (dark: boolean) => void): () => void {
   }
 }
 
+const light = signal(false);
+/** A light theme is showing (for pictures that come in two versions; CSS uses the tokens). */
+export const lightTheme = light.asReadonly();
+
 /** Set `<html data-theme>` to a resolved theme. */
 export function applyTheme(resolved: ResolvedTheme, root: HTMLElement = document.documentElement): void {
   root.dataset['theme'] = resolved;
+  light.set(isThemeOfKind(resolved, 'light'));
 }
 
 /** Mirror the saved setting (including `system`) for the next launch. Errors are ignored. */
