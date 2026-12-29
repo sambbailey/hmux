@@ -62,6 +62,19 @@ describe('AgentCellComponent', () => {
     expect([chat.peek(), chat.focus.mock.calls.length]).toEqual([true, 1]);
   });
 
+  it('lets go of its chat too while Overview shows it', () => {
+    const f = render({ kind: 'acp' });
+    const chat = () => (f.nativeElement as HTMLElement).querySelector('hmx-chat-pane');
+    const view = TestBed.inject(OverviewViewService);
+    view.open();
+    view.show('a1');
+    f.detectChanges();
+    expect(chat()).toBeNull();
+    view.close();
+    f.detectChanges();
+    expect(chat()).toBeTruthy();
+  });
+
   it('lets go of its terminal while Overview shows it, and takes it back', () => {
     const f = render({ kind: 'shell' });
     const pane = () => (f.nativeElement as HTMLElement).querySelector('hmx-terminal-pane');

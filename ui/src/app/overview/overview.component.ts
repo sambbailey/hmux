@@ -205,6 +205,18 @@ export class OverviewComponent {
       if (!document.activeElement?.closest('hmx-overview-panel')) untracked(() => this.go(row));
     });
 
+    // A new tab, or an agent asked for from elsewhere (a notification, ⌘K).
+    effect(() => {
+      const id = this.view.wanted();
+      const row = id && this.rows().find((r) => r.agent?.id === id);
+      if (!row) return;
+      untracked(() => {
+        this.view.wanted.set(null);
+        this.confirming.set(null);
+        this.go(row);
+      });
+    });
+
     // Never without an agent beside it, except in a narrow window.
     let before: WorkRow[] = [];
     effect(() => {
@@ -281,6 +293,11 @@ export class OverviewComponent {
     const row = agents.find((r) => r.agent!.id === this.lastIn.get(g.ws.id)) ?? agents[0];
     if (row) this.go(row);
     else this.openWorkspace.emit(g.ws.id);
+  }
+
+  /** The keyboard to the agent shown. */
+  focusPanel(): void {
+    this.panel()?.focus();
   }
 
   /** By keyboard: its row comes into view, and the keyboard goes to its message box. */

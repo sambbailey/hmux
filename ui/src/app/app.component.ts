@@ -707,10 +707,16 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     // Settings or the palette closing hands the keyboard back to the terminal.
     let wasOpen = false;
+    let wasOver = false;
     afterRenderEffect(() => {
-      const open = this.settingsOpen() || this.paletteOpen() || this.boardOpen() || this.fullViewOpen() || this.overview.visible() || this.covering();
+      const over = this.settingsOpen() || this.paletteOpen();
+      const inOverview = this.overview.visible();
+      const open = over || this.boardOpen() || this.fullViewOpen() || inOverview || this.covering();
       if (wasOpen && !open) this.focusMain();
+      // Overview has its own way in; here only what lay over it is gone.
+      else if (wasOver && !over && inOverview) this.focusMain();
       wasOpen = open;
+      wasOver = over;
     });
     // Keep the selected tab in view when the sidebar overflows (⌘N, banners).
     afterRenderEffect(() => {
@@ -1026,6 +1032,8 @@ export class AppComponent implements OnInit, OnDestroy {
     this.usageHistoryOpen.set(false);
     this.paletteCapture.set(false);
     this.addingCommand.set(false);
+    // Its commands and views are about the agent on screen.
+    if (!this.paletteOpen()) this.toShownWorkspace();
     this.paletteOpen.update((o) => !o);
     if (!this.paletteOpen()) return;
     void this.loadPaletteCommands();
@@ -1490,7 +1498,8 @@ export class AppComponent implements OnInit, OnDestroy {
     this.api
       .prefillLead(a.id, `Tell the "${label}" agent: `)
       .catch((e: unknown) => this.error.set(`Could not type into the lead: ${errText(e)}`));
-    this.closeSub();
+    if (this.overview.visible()) this.overview.sub.set(null);
+    else this.closeSub();
     setTimeout(() => this.focusPane());
   }
 
@@ -1921,8 +1930,8 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingWsId.set(null);
   }
 
-  async newAgent(kind: NewAgentKind = 'claude'): Promise<void> {
-    const ws = this.workspace();
+  async newAgent(kind: NewAgentKind = 'claude', wsId = this.workspace()?.id): Promise<void> {
+    const ws = this.workspaces().find((w) => w.id === wsId);
     if (!ws) return;
     let agent: AgentDto;
     try {
@@ -2008,7 +2017,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** A Claude tab isn't logged in: open a Terminal tab running Claude Code, where the user logs in. */
   async agentLogin(agent: AgentDto): Promise<void> {
-    const ws = this.workspace();
+    const ws = this.store.workspaceOf(agent.id) ?? this.workspace();
     if (!ws) return;
     const harness = harnessOf(agent);
     try {
@@ -2018,10 +2027,16 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
+  /** A new tab, shown where the owner is: in Overview it opens there, and is its workspace's selected tab too. */
   private addAndSelect(wsId: string, agent: AgentDto): void {
     this.error.set(null);
-    this.overview.close();
     this.settingsOpen.set(false);
+    if (this.overview.visible()) {
+      this.usageHistoryOpen.set(false);
+      this.workspaces.update((l) => l.map((w) => (w.id === wsId ? { ...w, agents: [...w.agents, agent] } : w)));
+      this.showInOverview(agent.id);
+      return;
+    }
     this.boardOpen.set(false);
     this.gitView.hide();
     this.filesView.hide();
@@ -2052,6 +2067,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Hand the keyboard back to the focused cell's terminal. */
   private focusMain(): void {
+    if (this.overview.visible()) return this.overviewRef()?.focusPanel();
     if (this.ticketTabOpen() !== null) {
       // The terminal is behind the ticket: back to where the caret was on it.
       if (this.beforePalette?.isConnected) this.beforePalette.focus({ preventScroll: true });
@@ -2288,7 +2304,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Tab menu → Model ▸: show that agent (its pane must be attached), then type `/model`. */
   async switchModel(agent: AgentDto, choice: ModelChoice): Promise<void> {
-    if (this.selectedAgent()?.id !== agent.id) this.focusAgent(agent.id);
+    if ((this.overview.visible() ? this.panelAgent() : this.selectedAgent()?.id) !== agent.id) this.focusAgent(agent.id);
     try {
       await this.models.choose(agent, choice);
     } catch (e) {
@@ -2498,7 +2514,7 @@ export class AppComponent implements OnInit, OnDestroy {
       const id = this.overviewInFront() ? this.panelAgent() : null;
       if (!id) return;
       e.preventDefault();
-      this.focusAgent(id);
+      this.openInWorkspace(id);
       return;
     }
     if (s.kind === 'overview') {
@@ -2567,8 +2583,24 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private toShownWorkspace(): void {
-    const ws = this.overviewInFront() ? this.store.workspaceOf(this.panelAgent() ?? '') : null;
-    if (ws) this.switchWorkspace(ws.id);
+    const id = this.overviewInFront() ? this.panelAgent() : null;
+    if (id) this.selectBeneath(id);
+  }
+
+  /** The workspace under Overview goes to this agent's tab too. */
+  private selectBeneath(id: string): void {
+    const ws = this.store.workspaceOf(id);
+    if (!ws) return;
+    this.switchWorkspace(ws.id);
+    if (this.selectedId() !== id) this.select(this.landOn(id));
+  }
+
+  /** An agent or terminal, for an owner who is in Overview: it stays, and shows it. */
+  private showInOverview(id: string): void {
+    // A teammate whose tab was closed.
+    if (this.store.agentById(id)?.parentId) this.openSubTabIds.update((s) => new Set(s).add(id));
+    this.selectBeneath(id);
+    this.overview.wanted.set(id);
   }
 
   /** Overview is on screen with nothing over it. */
@@ -2593,7 +2625,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** Banner click or tray: show the agent, switching workspace if needed. */
-  focusAgent(target: string): void {
+  focusAgent(target: string, inWorkspace = false): void {
     const agentId = this.landOn(target);
     const ws = this.store.workspaceOf(agentId);
     if (!ws) {
@@ -2607,6 +2639,12 @@ export class AppComponent implements OnInit, OnDestroy {
       this.openTicket(ws.id, ticket);
       return;
     }
+    if (!inWorkspace && this.overview.visible() && this.store.agentById(agentId)) {
+      this.settingsOpen.set(false);
+      this.usageHistoryOpen.set(false);
+      this.showInOverview(agentId);
+      return;
+    }
     const selected = this.selectedAgentKey() === agentId;
     this.overview.close();
     this.settingsOpen.set(false);
@@ -2618,6 +2656,11 @@ export class AppComponent implements OnInit, OnDestroy {
     this.select(agentId);
     // Already selected: nothing changes, so the effect won't read it.
     if (selected) this.readOnScreen();
+  }
+
+  /** ⌘O in Overview, its arrow, or a double-click on a tab there. */
+  protected openInWorkspace(id: string): void {
+    this.focusAgent(id, true);
   }
 
   /** Open a ticket in its own tab (or show the tab it already has). */
