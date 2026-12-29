@@ -12,24 +12,19 @@ const lead = (teammates: TeammateDto[], status = 'running'): AgentDto => ({ id: 
 
 describe('trayState', () => {
   it('is empty for an agent without teammates', () => {
-    expect(trayState(lead([]), false)).toEqual({ team: false, visible: [], dots: [], badge: null });
+    expect(trayState(lead([]), false)).toEqual({ team: false, visible: [], badge: null });
     expect(trayState({ id: 'a', name: 'x', status: 'idle' }, true).team).toBe(false);
   });
 
-  it('open: every teammate is a tab, no mini dots', () => {
+  it('open: every teammate is a tab', () => {
     const s = trayState(lead([tm('%1', 'a'), tm('%2', 'b')]), false);
     expect(s.team).toBe(true);
     expect(s.visible.map((t) => t.name)).toEqual(['a', 'b']);
-    expect(s.dots).toEqual([]);
   });
 
-  it('collapsed: no teammate tabs, one dot per teammate carrying colour and status', () => {
+  it('collapsed: no teammate tabs', () => {
     const s = trayState(lead([tm('%1', 'a', 'running', 'blue'), tm('%2', 'b', 'idle', 'green')]), true);
     expect(s.visible).toEqual([]);
-    expect(s.dots).toEqual([
-      { color: 'blue', status: 'running' },
-      { color: 'green', status: 'idle' },
-    ]);
   });
 
   it('badge shows the lead needing you, collapsed or not', () => {

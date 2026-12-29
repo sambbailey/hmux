@@ -257,9 +257,9 @@ const twoProjects: StateDto = {
   selectedWorkspaceId: 'w1',
 };
 
-/** Agent tabs in the title bar, in order. */
+/** The sidebar's tabs, in order. */
 function rows(f: { nativeElement: HTMLElement }): HTMLElement[] {
-  return Array.from(f.nativeElement.querySelectorAll('.chrome .tab'));
+  return Array.from(f.nativeElement.querySelectorAll('.agent-side .tab'));
 }
 
 function renameInput(f: { nativeElement: HTMLElement }): HTMLInputElement {
@@ -443,7 +443,7 @@ describe('AppComponent', () => {
       resolve(twoAgents);
       await settle(f);
       expect(create(f)).toBeNull();
-      expect((f.nativeElement as HTMLElement).querySelectorAll('.chrome .tab').length).toBe(2);
+      expect((f.nativeElement as HTMLElement).querySelectorAll('.agent-side .tab').length).toBe(2);
       f.destroy();
     });
 
@@ -525,7 +525,7 @@ describe('AppComponent', () => {
       (h as unknown as Record<string, (e: unknown) => void>)['wsChanged'](null);
       await settle(f);
       expect(el.querySelector('.chrome .reconnecting')?.textContent?.trim()).toBe('Reconnecting…');
-      expect(el.querySelectorAll('.chrome .tab').length).toBe(2);
+      expect(el.querySelectorAll('.agent-side .tab').length).toBe(2);
       expect(el.textContent).not.toContain('Could not load workspaces');
       expect(server.giveUp).not.toHaveBeenCalled();
       server.phase.next('error');
@@ -538,7 +538,7 @@ describe('AppComponent', () => {
       // The work stays mounted under the card, out of reach.
       expect(el.querySelector('.chrome')!.closest('[inert]')).not.toBeNull();
       expect(el.querySelector('hmx-start-screen')!.closest('[inert]')).toBeNull();
-      expect(el.querySelectorAll('.chrome .tab').length).toBe(2);
+      expect(el.querySelectorAll('.agent-side .tab').length).toBe(2);
       el.querySelector<HTMLButtonElement>('hmx-start-screen .btns button')!.click();
       expect(server.retry).toHaveBeenCalled();
       server.phase.next('ok');
@@ -1337,8 +1337,8 @@ describe('AppComponent', () => {
         document.body.dispatchEvent(new KeyboardEvent('keydown', { code: `Digit${n}`, metaKey: true, bubbles: true, cancelable: true }));
         await settle(f);
       };
-      const withTickets = async (side: boolean) => {
-        setup(withTerm, side ? { getSettings: vi.fn(async () => ({ ...DEFAULT_SETTINGS, agentTabs: 'side' })) } : {});
+      const withTickets = async () => {
+        setup(withTerm);
         const f = await render();
         await settle(f);
         f.componentInstance.openTicketTab(7);
@@ -1349,18 +1349,8 @@ describe('AppComponent', () => {
       };
       const title = (f: any, id: string) => el(f).querySelector(`.tab[data-tab="${id}"]`)!.getAttribute('title')!;
 
-      it('tabs on top: ticket tabs follow the agent tabs', async () => {
-        const f = await withTickets(false);
-        await key(f, 4);
-        expect(f.componentInstance.ticketTabOpen()).toBe(7);
-        await key(f, 5);
-        expect(f.componentInstance.ticketTabOpen()).toBe(9);
-        await key(f, 5);
-        expect(f.componentInstance.ticketTabOpen()).toBe(9);
-      });
-
-      it('tabs at the side: agents, ticket tabs, then terminals, and the hint says the same', async () => {
-        const f = await withTickets(true);
+      it('agents, ticket tabs, then terminals, and the hint says the same', async () => {
+        const f = await withTickets();
         await key(f, 3);
         expect(f.componentInstance.ticketTabOpen()).toBe(7);
         await key(f, 5);
@@ -1371,17 +1361,17 @@ describe('AppComponent', () => {
       });
 
       it('goes from a ticket tab back to an agent', async () => {
-        const f = await withTickets(false);
-        await key(f, 4);
-        expect(f.componentInstance.ticketTabOpen()).toBe(7);
+        const f = await withTickets();
         await key(f, 3);
+        expect(f.componentInstance.ticketTabOpen()).toBe(7);
+        await key(f, 2);
         expect(f.componentInstance.ticketTabOpen()).toBeNull();
         expect(f.componentInstance.selectedId()).toBe('a2');
       });
 
       it('a number past the last tab does nothing', async () => {
-        const f = await withTickets(false);
-        await key(f, 4);
+        const f = await withTickets();
+        await key(f, 3);
         await key(f, 6);
         expect(f.componentInstance.ticketTabOpen()).toBe(7);
         expect(f.componentInstance.selectedId()).toBe('a1');
@@ -1823,7 +1813,7 @@ describe('AppComponent', () => {
       });
 
       it('hides the sidebar', async () => {
-        setup(twoAgents, { getSettings: vi.fn(async () => ({ ...DEFAULT_SETTINGS, agentTabs: 'side' })) });
+        setup(twoAgents);
         const f = await render();
         await settle(f);
         expect(el(f).querySelector('.agent-side')).toBeTruthy();
@@ -2624,7 +2614,7 @@ describe('AppComponent', () => {
     const el = f.nativeElement as HTMLElement;
     const tabs = rows(f);
     expect(tabs.length).toBe(2);
-    expect(el.querySelector('.chrome [role="tablist"]')).toBeTruthy();
+    expect(el.querySelector('.agent-side [role="tablist"]')).toBeTruthy();
     expect(tabs[0].textContent).toContain('Running');
     expect(tabs[1].textContent).toContain('Needs you');
     expect(tabs[0].title).toBe('agent 1 — Running · ⌘1');
@@ -2866,10 +2856,10 @@ describe('AppComponent', () => {
       const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created(kind));
       setup(mixed, { createAgent });
       const f = await render();
-      (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
+      (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.agent-side button.new')!.click();
       await settle(f);
       // Rows: Claude, Codex, Grok Build, Terminal.
-      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[3].click();
+      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.agent-side .panel .row')[3].click();
       await settle(f);
       expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
       expect(rows(f).length).toBe(4);
@@ -3078,103 +3068,6 @@ describe('AppComponent', () => {
     });
   });
 
-  it('overflowing_tab_strip_shows_a_scroll_indicator', async () => {
-    setup(twoAgents);
-    const f = await render();
-    const el = f.nativeElement as HTMLElement;
-    expect(el.querySelector('.scroll-ind')).toBeNull();
-    const strip = el.querySelector<HTMLElement>('.tabs')!;
-    Object.defineProperty(strip, 'scrollWidth', { value: 1000, configurable: true });
-    Object.defineProperty(strip, 'clientWidth', { value: 250, configurable: true });
-    strip.scrollLeft = 0;
-    strip.dispatchEvent(new Event('scroll'));
-    await settle(f);
-    const thumb = el.querySelector<HTMLElement>('.scroll-ind .thumb')!;
-    expect(thumb.style.width).toBe('25%');
-    expect(strip.classList).toContain('fade-r');
-    expect(strip.classList).not.toContain('fade-l');
-  });
-
-  it('the scroll indicator follows the tabs content, not just the strip (timers and chips change its width)', async () => {
-    const observed: Element[] = [];
-    let fire: () => void = () => {};
-    class FakeRO {
-      constructor(cb: () => void) {
-        fire = cb;
-      }
-      observe(e: Element) {
-        observed.push(e);
-      }
-      disconnect() {
-        observed.length = 0;
-      }
-      unobserve() {}
-    }
-    vi.stubGlobal('ResizeObserver', FakeRO);
-    try {
-      setup(twoAgents);
-      const f = await render();
-      const el = f.nativeElement as HTMLElement;
-      const strip = el.querySelector<HTMLElement>('.tabs')!;
-      expect(observed).toContain(strip);
-      for (const g of Array.from(el.querySelectorAll('.tabs .grp'))) expect(observed).toContain(g);
-      // Content grows (a timer gains a digit): a resize of a group re-measures.
-      Object.defineProperty(strip, 'scrollWidth', { value: 600, configurable: true });
-      Object.defineProperty(strip, 'clientWidth', { value: 300, configurable: true });
-      strip.scrollLeft = 300; // scrolled to the end
-      fire();
-      await settle(f);
-      expect(el.querySelector<HTMLElement>('.scroll-ind .thumb')!.style.width).toBe('50%');
-      expect(strip.classList).not.toContain('fade-r');
-      expect(strip.classList).toContain('fade-l');
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('a strip scrolled to the end stays at the end while its content grows; one mid-way stays put', async () => {
-    let fire: () => void = () => {};
-    class FakeRO {
-      constructor(cb: () => void) {
-        fire = cb;
-      }
-      observe() {}
-      disconnect() {}
-      unobserve() {}
-    }
-    vi.stubGlobal('ResizeObserver', FakeRO);
-    try {
-      setup(twoAgents);
-      const f = await render();
-      const el = f.nativeElement as HTMLElement;
-      const strip = el.querySelector<HTMLElement>('.tabs')!;
-      const dims = (sw: number) => {
-        Object.defineProperty(strip, 'scrollWidth', { value: sw, configurable: true });
-        Object.defineProperty(strip, 'clientWidth', { value: 300, configurable: true });
-      };
-      dims(600);
-      strip.scrollLeft = 300; // the user scrolled to the end
-      strip.dispatchEvent(new Event('scroll'));
-      await settle(f);
-      expect(strip.classList).not.toContain('fade-r');
-      dims(650); // a timer gained a digit / a chip appeared
-      fire();
-      await settle(f);
-      expect(strip.scrollLeft).toBe(350);
-      expect(strip.classList).not.toContain('fade-r');
-      // Mid-way: growth leaves the position alone.
-      strip.scrollLeft = 100;
-      strip.dispatchEvent(new Event('scroll'));
-      dims(700);
-      fire();
-      await settle(f);
-      expect(strip.scrollLeft).toBe(100);
-      expect(strip.classList).toContain('fade-r');
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
   it('scrolling the strip away from the selected tab is not undone (no snap back)', async () => {
     const siv = vi.fn();
     const proto = Element.prototype as unknown as { scrollIntoView?: () => void };
@@ -3208,9 +3101,9 @@ describe('AppComponent', () => {
     const createAgent = vi.fn(async () => ({ id: 'a9', name: 'Grok Build', status: 'idle', kind: 'shell' as const }));
     setup(twoAgents, { createAgent });
     const f = await render();
-    (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
+    (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.agent-side button.new')!.click();
     await settle(f);
-    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[2].click();
+    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.agent-side .panel .row')[2].click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'grok');
   });
@@ -3219,10 +3112,10 @@ describe('AppComponent', () => {
     const createAgent = vi.fn(async () => ({ id: 'a9', name: 'agent 9', status: 'idle' }));
     setup(twoAgents, { createAgent });
     const f = await render();
-    (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
+    (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.agent-side button.new')!.click();
     await settle(f);
     // Rows: Claude, Codex, Grok Build, Terminal.
-    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[1].click();
+    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.agent-side .panel .row')[1].click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'codex');
     expect(rows(f).length).toBe(3);
@@ -3622,29 +3515,28 @@ describe('AppComponent', () => {
       return ev;
     };
     const mateTabs = (f: { nativeElement: HTMLElement }) =>
-      Array.from(f.nativeElement.querySelectorAll<HTMLElement>('.chrome .tab.mate'));
+      Array.from(f.nativeElement.querySelectorAll<HTMLElement>('.agent-side .tab.mate'));
     beforeEach(() => localStorage.removeItem('hmux.teamCollapsed'));
 
     it('a lead with teammates is a tray: lead tab then one tab per teammate', async () => {
       setup(teamState);
       const f = await render();
       const el: HTMLElement = f.nativeElement;
-      expect(el.querySelectorAll('.chrome .tray').length).toBe(1);
+      expect(el.querySelectorAll('.agent-side .tray').length).toBe(1);
       expect(mateTabs(f).map((t) => t.querySelector('.name')!.textContent)).toEqual(['alpha', 'beta']);
       expect(rows(f).length).toBe(4);
       expect(el.querySelector('.tray')!.contains(rows(f)[0])).toBe(true);
     });
 
-    it('collapse hides the teammate tabs, shows a mini dot each, and is remembered', async () => {
+    it('collapse hides the teammate tabs, and is remembered', async () => {
       setup(teamState);
       const f = await render();
       const el: HTMLElement = f.nativeElement;
-      el.querySelector<HTMLButtonElement>('.chrome .tray-toggle')!.click();
+      el.querySelector<HTMLButtonElement>('.agent-side .tray-toggle')!.click();
       await settle(f);
       expect(mateTabs(f).length).toBe(0);
-      expect(el.querySelectorAll('.chrome .mini-dot').length).toBe(2);
       expect(JSON.parse(localStorage.getItem('hmux.teamCollapsed')!)).toEqual(['a1']);
-      el.querySelector<HTMLButtonElement>('.chrome .tray-toggle')!.click();
+      el.querySelector<HTMLButtonElement>('.agent-side .tray-toggle')!.click();
       await settle(f);
       expect(mateTabs(f).length).toBe(2);
     });
@@ -3702,8 +3594,13 @@ describe('AppComponent', () => {
         ],
         selectedWorkspaceId: 'w1',
       });
-      const chips = (f: { nativeElement: HTMLElement }) =>
-        Array.from(f.nativeElement.querySelectorAll<HTMLElement>('.chrome .chip'));
+      /** Open subagent `s<i>`'s work from the lead's burners. */
+      const openWork = async (f: any, i: number) => {
+        rows(f)[0].querySelector<HTMLButtonElement>('hmx-burner-row button')!.click();
+        await settle(f);
+        (f.nativeElement as HTMLElement).querySelector<HTMLElement>(`hmx-burner-list [data-sub="s${i}"]`)!.click();
+        await settle(f);
+      };
 
       describe('burners in the sidebar', () => {
         const side = (f: { nativeElement: HTMLElement }) => Array.from(f.nativeElement.querySelectorAll<HTMLElement>('nav.agent-side .tab:not(.mate)'));
@@ -3711,18 +3608,15 @@ describe('AppComponent', () => {
         const open = async (state: StateDto) => {
           const h = setup(state);
           const f = await render();
-          f.componentInstance.toggleSideTabs();
-          await settle(f);
           return { f, h };
         };
 
-        it('a lead has one per working subagent, instead of the number and the chips', async () => {
+        it('a lead has one per working subagent', async () => {
           const state = withSubs(3, 2, { status: 'running' });
           state.heats = [{ agentId: 'a1', sub: 's1', heat: 'quiet', silentMs: 6 * 60_000 }];
           const { f, h } = await open(state);
           const [lead, solo] = side(f);
           expect(heats(lead)).toEqual(['active', 'quiet']);
-          expect(lead.querySelector('hmx-agent-icon .count')).toBeNull();
           expect(f.nativeElement.querySelector('.chip, .grp.tray')).toBeNull();
           expect(lead.querySelector('.sr')!.textContent).toBe('Running, 2 agents working, 1 quiet');
           expect(solo.querySelector('hmx-burner-row')).toBeNull();
@@ -3754,29 +3648,10 @@ describe('AppComponent', () => {
           expect(TestBed.inject(BurnerPopup).shown()).toBeNull();
         });
 
-        it('resting on the number of a title-bar tab opens the same list', async () => {
-          setup(withSubs(2));
-          const f = await render();
-          TestBed.inject(BurnerPopup).open({ leadId: 'a2', tab: rows(f)[1], keyboard: false });
-          await settle(f);
-          expect(f.nativeElement.querySelector('hmx-burner-list')).toBeNull();
-          rows(f)[0].querySelector('hmx-agent-icon')!.dispatchEvent(new Event('pointerenter'));
-          await new Promise((r) => setTimeout(r, 150));
-          await settle(f);
-          expect(f.nativeElement.querySelectorAll('hmx-burner-list .nm').length).toBe(2);
-        });
-
         it('finished ones leave the row, but can still be reached', async () => {
           const { f } = await open(withSubs(2, 0));
           expect(heats(side(f)[0])).toEqual([]);
           expect(side(f)[0].querySelector('hmx-burner-row .fin')!.textContent!.trim()).toBe('✓ 2');
-        });
-
-        it('tabs in the title bar keep the number and have no row', async () => {
-          setup(withSubs(2));
-          const f = await render();
-          expect(rows(f)[0].querySelector('hmx-agent-icon .count')!.textContent!.trim()).toBe('2');
-          expect(f.nativeElement.querySelector('hmx-burner-row')).toBeNull();
         });
       });
 
@@ -3785,48 +3660,13 @@ describe('AppComponent', () => {
         Object.assign(state.workspaces[0].agents[0].subagents![1], { silent: true });
         setup(state);
         const f = await render();
-        expect(chips(f)[1].classList).not.toContain('done');
-        expect(rows(f)[0].querySelector('hmx-agent-icon .count')!.textContent!.trim()).toBe('2');
+        expect(rows(f)[0].querySelector('.sr')!.textContent).toContain('2 agents working');
       });
 
-      it('two running subagents are two quiet chips and a 2 on the icon while the lead stays idle', async () => {
-        setup(withSubs(2));
-        const f = await render();
-        expect(chips(f).map((c) => c.querySelector('.name')!.textContent)).toEqual(['task 0', 'task 1']);
-        expect(chips(f)[0].title).toContain('Bash');
-        expect(rows(f)[0].getAttribute('data-status')).toBe('idle');
-        expect(rows(f)[0].querySelector('hmx-agent-icon .count')!.textContent!.trim()).toBe('2');
-        expect(f.nativeElement.querySelector('.chrome .tray')).not.toBeNull();
-      });
-
-      it('no badge when nothing is running, but finished chips stay', async () => {
-        setup(withSubs(2, 0));
-        const f = await render();
-        expect(chips(f).length).toBe(2);
-        expect(rows(f)[0].querySelector('hmx-agent-icon .count')).toBeNull();
-        expect(chips(f)[0].classList).toContain('done');
-      });
-
-      it('seven subagents show five chips and a +2 overflow that lists the rest', async () => {
-        setup(withSubs(7));
-        const f = await render();
-        expect(chips(f).length).toBe(5);
-        const el: HTMLElement = f.nativeElement;
-        const more = el.querySelector<HTMLButtonElement>('.chrome .chip-more')!;
-        expect(more.textContent!.trim()).toBe('+2');
-        more.click();
-        await settle(f);
-        expect(Array.from(el.querySelectorAll('.chrome .chip-pop li')).map((l) => l.textContent!.trim())).toEqual([
-          expect.stringContaining('task 5'),
-          expect.stringContaining('task 6'),
-        ]);
-      });
-
-      it('clicking a chip opens the read-only panel in place of the terminal; the lead tab closes it', async () => {
+      it('picking a subagent opens the read-only panel in place of the terminal; the lead tab closes it', async () => {
         const h = setup(withSubs(2));
         const f = await render();
-        chips(f)[0].click();
-        await settle(f);
+        await openWork(f, 0);
         const el: HTMLElement = f.nativeElement;
         expect(el.querySelector('hmx-subagent-panel')).not.toBeNull();
         expect(el.querySelector('hmx-terminal-pane')).toBeNull();
@@ -3836,65 +3676,19 @@ describe('AppComponent', () => {
         expect(el.querySelector('hmx-subagent-panel')).toBeNull();
       });
 
-      it('switching from one chip to another restarts the transcript from the start', async () => {
+      it('switching from one subagent to another restarts the transcript from the start', async () => {
         const h = setup(withSubs(2));
         const f = await render();
-        chips(f)[0].click();
-        await settle(f);
-        // Back to the lead, then the other chip: a fresh panel for s1 reads from offset 0.
-        chips(f)[1].click();
-        await settle(f);
+        await openWork(f, 0);
+        // A fresh panel for s1 reads from offset 0.
+        await openWork(f, 1);
         expect(h.api.subagentTranscript).toHaveBeenLastCalledWith('a1', 's1', 0);
-      });
-
-      it('chip timers keep ticking while the lead is idle', async () => {
-        vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
-        vi.setSystemTime(1_000 + 5_000);
-        try {
-          setup(withSubs(1));
-          const f = await render();
-          expect(chips(f)[0].querySelector('.chip-time')!.textContent).toBe('0:05');
-          vi.advanceTimersByTime(3_000);
-          await settle(f);
-          expect(chips(f)[0].querySelector('.chip-time')!.textContent).toBe('0:08');
-        } finally {
-          vi.useRealTimers();
-        }
-      });
-
-      it('the open subagent chip is marked active and the lead tab is not, until the panel closes', async () => {
-        setup(withSubs(2));
-        const f = await render();
-        expect(rows(f)[0].classList).toContain('selected');
-        chips(f)[1].click();
-        await settle(f);
-        expect(chips(f)[1].classList).toContain('selected');
-        expect(chips(f)[1].getAttribute('aria-pressed')).toBe('true');
-        expect(chips(f)[0].classList).not.toContain('selected');
-        expect(rows(f)[0].classList).not.toContain('selected');
-        rows(f)[0].click();
-        await settle(f);
-        expect(chips(f)[1].classList).not.toContain('selected');
-        expect(rows(f)[0].classList).toContain('selected');
-      });
-
-      it('subagents behind +N can be opened from the overflow list', async () => {
-        setup(withSubs(7));
-        const f = await render();
-        const el: HTMLElement = f.nativeElement;
-        el.querySelector<HTMLButtonElement>('.chrome .chip-more')!.click();
-        await settle(f);
-        el.querySelectorAll<HTMLElement>('.chrome .chip-pop li')[0].click();
-        await settle(f);
-        expect(el.querySelector('hmx-subagent-panel')).not.toBeNull();
-        expect(el.querySelector('.chrome .chip-pop')).toBeNull();
       });
 
       it('Message via lead types a prefix into the lead prompt without Enter and returns to the lead', async () => {
         const h = setup(withSubs(2));
         const f = await render();
-        chips(f)[1].click();
-        await settle(f);
+        await openWork(f, 1);
         const el: HTMLElement = f.nativeElement;
         el.querySelector<HTMLButtonElement>('button.msg-lead')!.click();
         await settle(f);
@@ -3908,29 +3702,15 @@ describe('AppComponent', () => {
         h.api.prefillLead.mockRejectedValueOnce('tmux gone');
         const f = await render();
         const el: HTMLElement = f.nativeElement;
-        chips(f)[1].click();
-        await settle(f);
+        await openWork(f, 1);
         el.querySelector<HTMLButtonElement>('button.msg-lead')!.click();
         await settle(f);
         expect(el.querySelector('.error')?.textContent).toContain('Could not type into the lead');
-        chips(f)[1].click();
-        await settle(f);
+        await openWork(f, 1);
         el.querySelector<HTMLButtonElement>('button.msg-lead')!.click();
         await settle(f);
         expect(h.api.prefillLead).toHaveBeenCalledTimes(2);
         expect(el.querySelector('.error')).toBeNull();
-      });
-
-      it('a subagents-changed event updates and clears the chips', async () => {
-        const h = setup(withSubs(2));
-        const f = await render();
-        h['subagents']({ agentId: 'a1', subagents: subs(3) });
-        await settle(f);
-        expect(chips(f).length).toBe(3);
-        h['subagents']({ agentId: 'a1', subagents: [] });
-        await settle(f);
-        expect(chips(f).length).toBe(0);
-        expect(f.nativeElement.querySelector('.chrome .tray')).toBeNull();
       });
     });
 
@@ -4132,7 +3912,7 @@ describe('AppComponent', () => {
     // The title bar still names the project; the + tab button is there.
     expect(el.querySelector('hmx-project-menu .current')?.textContent).toBe('Scran');
     expect(el.querySelector('.status-line .st')).toBeNull();
-    expect(el.querySelector('.chrome button.new')).toBeTruthy();
+    expect(el.querySelector('.agent-side button.new')).toBeTruthy();
     expect(rows(f).length).toBe(0);
     (empty!.querySelectorAll('hmx-agent-kind-list .row')[1] as HTMLElement).click();
     await settle(f);
@@ -4746,28 +4526,10 @@ describe('AppComponent', () => {
       let land!: (s: ReturnType<typeof settings>) => void;
       getSettings.mockImplementationOnce(() => new Promise((r) => (land = r)));
       h['resync']({});
-      c.toggleSideTabs();
+      c.settings.update((s) => ({ ...s, fontSize: 18 }));
       land(settings());
       await settle(f);
-      expect(c.settings().agentTabs).toBe('side');
-    });
-
-    it('a_toggle_reads_settings_first_when_they_never_loaded', async () => {
-      const getSettings = vi.fn(async () => settings()).mockImplementationOnce(down);
-      const h = setup(three, { getSettings });
-      const f = await render();
-      f.componentInstance.toggleSideTabs();
-      await settle(f);
-      expect(h.api.updateSettings).toHaveBeenCalledWith(settings({ agentTabs: 'side' }));
-    });
-
-    it('a_toggle_saves_nothing_while_settings_cannot_be_read', async () => {
-      const h = setup(three, { getSettings: down });
-      const f = await render();
-      f.componentInstance.toggleSideTabs();
-      await settle(f);
-      expect(h.api.updateSettings).not.toHaveBeenCalled();
-      expect(f.componentInstance.error()).toBe('Could not save settings: no server');
+      expect(c.settings().fontSize).toBe(18);
     });
 
     it('a_resync_repeats_what_is_on_screen', async () => {
@@ -5013,7 +4775,7 @@ describe('AppComponent', () => {
       expect(ids).toEqual([
         // Active tabs from every project first: needs you, done, running.
         'agent:b1', 'agent:b2', 'agent:a2', 'agent:a1', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:codex', 'new:grok', 'new:shell', 'add', 'edit-commands', 'add-command', 'overview', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
+        'new:acp', 'new:codex', 'new:grok', 'new:shell', 'add', 'edit-commands', 'add-command', 'overview', 'board', 'new:ticket', 'usage-history', 'settings', 'files',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);
@@ -5384,26 +5146,16 @@ describe('AppComponent', () => {
         expect(el(f).querySelector('hmx-files-view')).toBeNull();
       });
 
-      it('agents_move_to_a_sidebar_and_cmd_backslash_collapses_it_to_a_rail', async () => {
+      it('cmd_backslash_collapses_the_sidebar_to_a_rail', async () => {
         localStorage.removeItem('hmux.sideRail');
         setup(multi, gitApi(repoStatus));
         const f = await render();
         await flush(f);
-        expect(el(f).querySelector('.chrome .tabs [data-tab]')).toBeTruthy();
-        expect(el(f).querySelector('nav.agent-side')).toBeNull();
-        f.componentInstance.paletteItems().find((i) => i.id === 'side-tabs')!.run();
-        await flush(f);
         expect(el(f).querySelector('.chrome .tabs')).toBeNull();
-        expect(el(f).querySelector('nav.agent-side .tabs [data-tab]')).toBeTruthy();
-        expect(f.componentInstance.settings().agentTabs).toBe('side');
+        expect(el(f).querySelector('nav.agent-side:not(.rail) .tabs [data-tab]')).toBeTruthy();
         document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Backslash', key: '\\', metaKey: true, bubbles: true }));
         await flush(f);
         expect(el(f).querySelector('nav.agent-side.rail')).toBeTruthy();
-        f.componentInstance.toggleSideTabs();
-        f.componentInstance.toggleSideRail();
-        await flush(f);
-        expect(el(f).querySelector('.chrome .tabs [data-tab]')).toBeTruthy();
-        expect(f.componentInstance.settings().agentTabs).toBe('top');
         localStorage.removeItem('hmux.sideRail');
       });
 
@@ -5533,25 +5285,6 @@ describe('AppComponent', () => {
         await flush(f);
         expect(el(f).querySelector('.tb-menu.more')).toBeNull();
         expect(f.componentInstance.settingsOpen()).toBe(true);
-      });
-
-      it('tab_list_shows_when_tabs_overflow_and_picks_a_tab', async () => {
-        setup(multi, gitApi(repoStatus));
-        const f = await render();
-        await flush(f);
-        expect(el(f).querySelector('.tlist-btn')).toBeNull();
-        f.componentInstance.stripScroll.set({ left: 0, width: 50, atStart: true, atEnd: false });
-        await flush(f);
-        el(f).querySelector<HTMLButtonElement>('.tlist-btn')!.click();
-        await flush(f);
-        const items = [...el(f).querySelectorAll<HTMLButtonElement>('.tb-menu.tlist .tb-mi')];
-        expect(items.length).toBeGreaterThan(1);
-        const target = items.find((i) => !i.classList.contains('on'))!;
-        const name = target.querySelector('.tb-mn')!.textContent;
-        target.click();
-        await flush(f);
-        expect(el(f).querySelector('.tb-menu.tlist')).toBeNull();
-        expect(el(f).querySelector('.tab.selected .name')!.textContent).toBe(name);
       });
 
       it('entry_points_absent_when_not_a_repo', async () => {
@@ -5819,8 +5552,6 @@ describe('Claude tab subagents', () => {
       two.workspaces[0].agents.push({ id: 'm1', name: 'mate', status: 'running', kind: 'acp', parentId: 'c1' });
       const { f } = await open(two, [sub('s1', 'tests'), member('m1', 'mate')]);
       const nav = () => (f.nativeElement as HTMLElement).querySelector('nav.agent-side')!;
-      f.componentInstance.toggleSideTabs();
-      await settle(f);
       expect(nav().querySelectorAll('hmx-burner-row .hmx-heat').length).toBe(1);
       expect(nav().querySelector('.tab.mate .name')!.textContent).toBe('mate');
       expect(nav().querySelector('.tab.mate hmx-burner-row')).toBeNull();
@@ -5851,24 +5582,20 @@ describe('Claude tab subagents', () => {
       }
     });
 
-    it('is counted on its lead\'s icon while it works, and said to a screen reader', async () => {
+    it('is counted for a screen reader while it works', async () => {
       const subs: unknown[] = [sub('s1', 'tests'), sub('s2', 'docs'), sub('m1', 'mate', { teammate: true, ended: false })];
       const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
       stubChat();
       const f = await render();
       await settle(f);
-      const count = () => rows(f)[0].querySelector('hmx-agent-icon .count')?.textContent?.trim() ?? null;
-      expect(count()).toBe('2');
       expect(rows(f)[0].querySelector('.sr')!.textContent).toMatch(/, 2 agents working$/);
       subs.shift();
       h['acpSubs']({ agentId: 'c1' });
       await settle(f);
-      expect(count()).toBe('1');
       expect(rows(f)[0].querySelector('.sr')!.textContent).toMatch(/, 1 agent working$/);
       subs[0] = sub('s2', 'docs', { running: false, state: { type: 'ready' } });
       h['acpSubs']({ agentId: 'c1' });
       await settle(f);
-      expect(count()).toBeNull();
       expect(rows(f)[0].querySelector('.sr')!.textContent).not.toContain('working');
     });
 
@@ -6525,13 +6252,7 @@ describe('split groups', () => {
       expect(el.querySelectorAll('.cluster').length).toBe(1);
       expect(el.querySelectorAll('.cluster [data-tab]').length).toBe(2);
       expect(el.querySelectorAll('.tabs[data-strip]').length).toBe(1);
-      // The glyph draws one block per pane; only a showing group fills its focused one.
-      expect(el.querySelectorAll('.cluster hmx-group-glyph rect.cell').length).toBe(2);
       expect(el.querySelector('.cluster')?.getAttribute('aria-label')).toBe('Split group of 2');
-      // a1 is selected, so its block (the first) is the filled one.
-      const on = el.querySelectorAll('.cluster hmx-group-glyph rect.cell.on');
-      expect(on.length).toBe(1);
-      expect(on[0]).toBe(el.querySelectorAll('.cluster hmx-group-glyph rect.cell')[0]);
       f.destroy();
     });
 
@@ -6727,11 +6448,6 @@ describe('sidebar groups', () => {
     await settle(f);
     digit(1);
     await settle(f);
-    expect(f.componentInstance.selectedId()).toBe('t1');
-    f.componentInstance.toggleSideTabs();
-    await settle(f);
-    digit(1);
-    await settle(f);
     expect(f.componentInstance.selectedId()).toBe('a');
     digit(2);
     await settle(f);
@@ -6747,7 +6463,6 @@ describe('sidebar groups', () => {
   async function sidebar(state: StateDto, o: { rail?: boolean; over?: Record<string, unknown> } = {}) {
     const h = setup(state, o.over);
     const f = await render();
-    f.componentInstance.toggleSideTabs();
     if (o.rail) f.componentInstance.toggleSideRail();
     await settle(f);
     return { f, h, nav: (f.nativeElement as HTMLElement).querySelector<HTMLElement>('nav.agent-side')! };
@@ -6796,12 +6511,11 @@ describe('sidebar groups', () => {
     f.destroy();
   });
 
-  it('title_bar_is_unchanged', async () => {
+  it('title_bar_has_no_tabs', async () => {
     setup(mixed);
     const f = await render();
     const bar = (f.nativeElement as HTMLElement).querySelector('.chrome')!;
-    expect(bar.querySelector('.side-terms, .side-head, .new-term')).toBeNull();
-    expect(tabIds(bar)).toEqual(['t1', 'a']);
+    expect(bar.querySelector('.tab, .side-terms, .side-head, hmx-new-agent-menu')).toBeNull();
     f.destroy();
   });
 
@@ -6812,18 +6526,14 @@ describe('sidebar groups', () => {
       { id: 't1', name: 't1', status: 'idle', kind: 'shell' },
       { id: 'a2', name: 'a2', status: 'idle', kind: 'claude' },
     ];
-    for (const side of [true, false]) {
-      TestBed.resetTestingModule();
-      const h = setup(structuredClone(s));
-      const f = await render();
-      if (side) f.componentInstance.toggleSideTabs();
-      f.componentInstance.select('a1');
-      await settle(f);
-      h['removed']({ agentId: 'a1' });
-      await settle(f);
-      expect(f.componentInstance.selectedId()).toBe(side ? 'a2' : 't1');
-      f.destroy();
-    }
+    const h = setup(s);
+    const f = await render();
+    f.componentInstance.select('a1');
+    await settle(f);
+    h['removed']({ agentId: 'a1' });
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a2');
+    f.destroy();
   });
 
   describe('name label on the rail', () => {
@@ -6971,13 +6681,6 @@ describe('sidebar groups', () => {
       await settle(f);
       expect(title(nav)).toBe('cargo test — Stopped · ⌘2');
       over(nav.querySelector('[data-tab="t1"]')!);
-      f.detectChanges();
-      expect(label(f)).toBeNull();
-      f.componentInstance.toggleSideRail();
-      f.componentInstance.toggleSideTabs();
-      await settle(f);
-      expect(title(f.nativeElement.querySelector('.chrome')!)).toBe('cargo test — Stopped · ⌘1');
-      over(f.nativeElement.querySelector('[data-tab="t1"]')!);
       f.detectChanges();
       expect(label(f)).toBeNull();
       f.destroy();
@@ -7440,7 +7143,6 @@ describe('simulator tabs', () => {
   it('command_n_counts_it_and_the_rail_names_it', async () => {
     localStorage.removeItem('hmux.sideRail');
     const { f, el, tab } = await start({ devices: [device({ state: 'off' })] });
-    f.componentInstance.toggleSideTabs();
     f.componentInstance.toggleSideRail();
     await settle(f);
     press({ code: 'Digit3', key: '3', metaKey: true });
@@ -7470,8 +7172,6 @@ describe('simulator tabs', () => {
       else expect(tab()!.title).toContain('Fix login is using it');
       expect(tab()!.querySelector('.tab-btn')!.textContent).toContain('Fix login is using it');
     };
-    await marked();
-    f.componentInstance.toggleSideTabs();
     await marked();
     f.componentInstance.toggleSideRail();
     await marked(true);
