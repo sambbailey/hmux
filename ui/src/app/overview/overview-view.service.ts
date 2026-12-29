@@ -70,6 +70,9 @@ export class OverviewViewService {
     write('last', agentId);
   }
 
+  /** Open an agent beside the sidebar once its row is there, with the keyboard in it. */
+  readonly wanted = signal<string | null>(null);
+
   /** The agent looked at last, also before a restart. */
   last(): string | null {
     const id = read('last');
@@ -84,6 +87,7 @@ export class OverviewViewService {
 
   close(): void {
     this.panel.set(null);
+    this.wanted.set(null);
     this.visible.set(false);
     write('open', null);
   }

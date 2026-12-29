@@ -1688,7 +1688,22 @@ describe('AppComponent', () => {
         [...box('Other').querySelectorAll<HTMLElement>('hmx-agent-kind-list *')].find((b) => b.textContent!.trim() === 'Terminal')!.click();
         await settle(f);
         expect(createAgent).toHaveBeenCalledWith('w2', undefined, 'shell');
-        expect(ov(f)).toBeNull();
+        // It opens here, and is its workspace's tab too.
+        expect(ov(f)).toBeTruthy();
+        expect([c.overview.panel(), c.workspace().id, c.selectedId()]).toEqual(['n', 'w2', 'n']);
+      });
+
+      it('an agent asked for from elsewhere opens here; its workspace follows', async () => {
+        setup(twoProjects);
+        const f = await render();
+        await settle(f);
+        const c = f.componentInstance as any;
+        toggle();
+        await settle(f);
+        c.focusAgent('b1');
+        await settle(f);
+        expect(ov(f)).toBeTruthy();
+        expect([c.overview.panel(), c.workspace().id, c.selectedId()]).toEqual(['b1', 'w2', 'b1']);
       });
 
       describe('side panel', () => {
@@ -1894,6 +1909,7 @@ describe('AppComponent', () => {
           press({ code: 'KeyT', key: 't', metaKey: true, shiftKey: true });
           await settle(f);
           expect(createAgent).toHaveBeenCalledWith('w2', undefined, 'shell');
+          expect(panel(f)!.getAttribute('aria-label')).toBe('zsh');
         });
 
         it('collapsed, a tab is the workspace’s own, with its subagents’ dots and their list', async () => {
@@ -2093,7 +2109,7 @@ describe('AppComponent', () => {
         await settle(f);
         const c = f.componentInstance as any;
         const ways: [string, () => void][] = [
-          ['agent', () => c.focusAgent('b1')],
+          ['agent, by ⌘O', () => c.openInWorkspace('b1')],
           ['tab', () => c.pickAgent('a1')],
           ['workspace', () => c.pickWorkspace('w1')],
           ['board', () => c.toggleBoard()],

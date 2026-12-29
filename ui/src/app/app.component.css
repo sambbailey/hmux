@@ -109,6 +109,9 @@ input:focus { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--foc
 .icon-btn:focus-visible, .primary:focus-visible,
 .palette-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .error { flex: none; color: var(--danger); white-space: pre-wrap; padding: 8px 24px; font-size: calc(12px * var(--text-scale, 1)); border-bottom: 1px solid var(--hairline); }
+/* Overview lies over the panes, not over what went wrong. */
+main:has(> hmx-overview) > .error { box-sizing: border-box; height: 34px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main:has(> .error) > hmx-overview { top: 34px; }
 .create .error { border: none; padding: 0; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }

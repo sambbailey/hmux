@@ -87,7 +87,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
       </div>
     } @else if (agent().kind === 'acp') {
       <div class="pane-body sub-body">
-        @for (k of [agent().id]; track k) {
+        @for (k of beneath() ? [] : [agent().id]; track k) {
           <hmx-chat-pane #chat [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [peek]="peek()" (login)="login.emit()" />
         }
       </div>
@@ -187,7 +187,7 @@ export class AgentCellComponent {
   /** The one in Overview. */
   readonly peek = input(false);
   private readonly overview = inject(OverviewViewService);
-  /** Overview shows this agent: a terminal has one pane at a time, and that one has it. */
+  /** Overview shows this agent: its chat or terminal is up there, and only there. */
   protected readonly beneath = computed(() => !this.peek() && this.overview.visible() && this.overview.panel() === this.agent().id);
   readonly leadName = input<string | null>(null);
   readonly hasTeammates = input(false);
