@@ -336,9 +336,9 @@ fn read_line(r: &mut impl Read) -> Option<String> {
 }
 
 /// Starts the bundled adapter (or the Dev/QA override) in a tmux host.
-pub fn host_launcher(host: Arc<Host>, flavor: Flavor) -> Launcher {
+pub fn host_launcher(host: Arc<Host>, flavor: Flavor, data_dir: PathBuf) -> Launcher {
     host_launcher_with(host, move |cwd, acp_agent| {
-        super::app::spec_for(flavor, cwd, acp_agent)
+        super::app::spec_for(flavor, &data_dir, cwd, acp_agent)
     })
 }
 

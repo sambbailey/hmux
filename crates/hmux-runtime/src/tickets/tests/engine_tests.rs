@@ -5224,7 +5224,7 @@ fn a_queued_check_says_so() {
     let Some(e) = running(json!({"check_command": "true"}), 1) else {
         return;
     };
-    let slot = crate::tickets::checks::slot(|| true);
+    let slot = crate::tickets::checks::slot("a test", || true);
     e.eng.input(P, 1, submit()).unwrap();
     wait_until("queued", || e.eng.checks_queued(P, 1));
     drop(slot);
@@ -5238,7 +5238,7 @@ fn the_timeout_starts_when_the_check_does() {
     let Some(e) = running(json!({"check_command": "true", "check_timeout_secs": 1}), 1) else {
         return;
     };
-    let slot = crate::tickets::checks::slot(|| true);
+    let slot = crate::tickets::checks::slot("a test", || true);
     e.eng.input(P, 1, submit()).unwrap();
     wait_until("queued", || e.eng.checks_queued(P, 1));
     std::thread::sleep(Duration::from_millis(1_300));
@@ -5252,7 +5252,7 @@ fn a_stopped_ticket_leaves_the_check_queue() {
     let Some(e) = running(json!({"check_command": "true"}), 1) else {
         return;
     };
-    let slot = crate::tickets::checks::slot(|| true);
+    let slot = crate::tickets::checks::slot("a test", || true);
     e.eng.input(P, 1, submit()).unwrap();
     wait_until("queued", || e.eng.checks_queued(P, 1));
     e.eng.block_all_stopped();

@@ -3,6 +3,12 @@
 # priority, stopping at the first failure. Runs in any worktree of the repo.
 set -eu
 
+# One full run on the machine at a time.
+if [ -z "${HMUX_CHECKS_QUEUED:-}" ]; then
+  export HMUX_CHECKS_QUEUED=1
+  exec "$(dirname "$0")/full-run.sh" "$0" "$@"
+fi
+
 # Low priority, nice 15 at most: a caller already niced adds to it, and close
 # to 20 zsh can't lower a background job further and says so in its output
 # (two hmux-hook tests read that output).

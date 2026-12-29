@@ -10,6 +10,10 @@ Before writing or changing any UI (Angular components, CSS) or drawing a mock or
 - Reuse `.hmx-pill`, `.hmx-pop`, `.hmx-tag`, `.mono` before writing new CSS; shared CSS goes in `ui/src/styles.css` (component styles have a ~7 kB budget).
 - Mocks use Geist and these tokens, not system-ui.
 
+## Tests
+
+Only one full test run on this machine at a time: start a whole suite as `hmux full-run -- <command>`. `npm test`, `scripts/ticket-checks.sh` and `scripts/ci-local.sh` queue by themselves. Targeted tests don't need it.
+
 ## Worktrees
 
 After merging a branch into master, remove its worktree and branch without asking. A git hook does it on `git merge`; when it says it kept one, or after a merge with conflicts, deal with the reason and run `scripts/clean-worktrees.sh`. Set the hook up in a new clone with `scripts/clean-worktrees.sh --install`.
