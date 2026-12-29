@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- The Claude tab's adapter (claude-agent-acp) and the Codex
-	     tab's (codex-acp) are Bun executables: their
+	<!-- The Claude and Codex tabs' adapters (hmux-acp) are a Bun
+	     executable: its
 	     JavaScript engine JIT-compiles, which the hardened runtime blocks
 	     without these. Tauri signs the bundled sidecars with this file. -->
 	<!-- Dictation (hmux-voice sidecar) records from the microphone. -->

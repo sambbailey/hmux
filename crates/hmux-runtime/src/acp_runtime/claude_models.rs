@@ -247,7 +247,7 @@ mod tests {
     }
 
     /// Against the real adapter and the user's own Claude Code:
-    /// `HMUX_ACP_ADAPTER=/Applications/hmux.app/Contents/MacOS/claude-agent-acp
+    /// `HMUX_ACP_ADAPTER=/Applications/hmux.app/Contents/MacOS/hmux-acp
     /// cargo test -p hmux-runtime live_claude_models -- --ignored --nocapture`
     #[test]
     #[ignore = "needs the adapter and a logged-in Claude Code"]

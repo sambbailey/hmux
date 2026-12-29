@@ -168,13 +168,11 @@ Sign in once, on the server, as the user the daemon runs as: run `claude` in a
 terminal there and follow its sign-in; the same for the Cursor agent. The daemon
 uses that user's credentials, so every agent it starts is signed in.
 
-Claude (chat) tabs need the `claude-agent-acp` adapter next to the daemon. The
-installer fetches the pinned build for the server's platform (macOS or Linux,
-x64 or arm64) with `scripts/fetch-acp-adapter.sh`, which checks its SHA-256, so
-the server needs `curl`.
-The adapter drives the `claude` you installed on the server. Codex tabs work the
-same way: `codex-acp`, built by `scripts/fetch-codex-adapter.sh`, drives the
-`codex` on the server.
+Claude (chat) and Codex tabs need `hmux-acp`, which holds both adapters, next to
+the daemon. On Linux (x64 or arm64) the installer builds it with
+`scripts/build-acp-adapters.sh` from pinned downloads whose hashes it checks, so
+the server needs `curl` and `unzip`. The adapters drive the `claude` and `codex`
+you installed on the server.
 
 ## Known limits
 
