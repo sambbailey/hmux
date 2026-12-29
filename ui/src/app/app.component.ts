@@ -1,5 +1,5 @@
 import { type HarnessId, harnessOf, isClaudeTab } from './harness';
-import { AGENT_NAMES, AgentSetupService, addedAgents, agentOfKind } from './agent-setup.service';
+import { AGENT_IDS, AGENT_NAMES, AgentSetupService, addedAgents, agentOfKind } from './agent-setup.service';
 import {
   Component,
   ElementRef,
@@ -204,6 +204,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly stripRef = viewChild<ElementRef<HTMLElement>>('strip');
   /** The mounted terminal pane: focus goes back to it when settings closes. */
   private readonly paneRef = viewChild<AgentCellComponent>('cell');
+  private readonly settingsPanel = viewChild<SettingsPanelComponent>('settingsPanel');
   private readonly simPaneRef = viewChild<SimPaneComponent>('simPane');
   /** By its name, not its class: that would put it in the main bundle. */
   private readonly overviewRef = viewChild<OverviewComponent>('overviewRef');
@@ -243,6 +244,8 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly settingsSection = signal<SettingsSection | undefined>(undefined);
   /** The agents offered for new tabs. */
   protected readonly added = computed(() => addedAgents(this.settings()));
+  /** The agents the open workspace offers: all of them on a remote, since `added` is about this Mac. */
+  protected readonly offered = computed<readonly AgentId[]>(() => (this.workspace()?.connectionId ? AGENT_IDS : this.added()));
   protected readonly agentSetup = inject(AgentSetupService);
   protected readonly settingsAgent = signal<AgentId | undefined>(undefined);
   /** The Git view (history graph and the main checkout's changes) replaces the tab area while open, like the board. */
@@ -494,7 +497,7 @@ export class AppComponent implements OnInit, OnDestroy {
       {
         current: this.workspace(),
         workspaces: this.workspaces(),
-        agents: this.added(),
+        agents: this.offered(),
         now: this.now(),
         status: (a) => this.paletteStatus(a),
         reason: (a) => this.needsReason(a),
@@ -512,7 +515,7 @@ export class AppComponent implements OnInit, OnDestroy {
     ),
   );
   /** ⌘K's rows that make a ticket out of the typed text; none without a board. */
-  protected readonly paletteTicketRows = computed(() => (this.boardAvailable() && this.added().includes('claude') ? (text: string) => ticketRows(text, (t) => this.newTicket(t)) : null));
+  protected readonly paletteTicketRows = computed(() => (this.boardAvailable() && this.offered().includes('claude') ? (text: string) => ticketRows(text, (t) => this.newTicket(t)) : null));
   /** Whether each workspace was on its board (not its tabs) when you left it. */
   private boardWas: Record<string, boolean> = {};
   /** A focus-agent event that arrived before the state did. */
@@ -1780,6 +1783,8 @@ export class AppComponent implements OnInit, OnDestroy {
     this.paletteOpen.set(false);
     this.settingsSection.set(section);
     this.settingsAgent.set(agent);
+    // Already open: it reads where to start only once.
+    if (section) this.settingsPanel()?.go(section, agent);
     this.usageHistoryOpen.set(false);
     this.settingsOpen.set(true);
   }
@@ -2580,7 +2585,7 @@ export class AppComponent implements OnInit, OnDestroy {
     e.preventDefault();
     if (s.kind === 'new') {
       const agent = agentOfKind(s.agent);
-      if (agent && !this.added().includes(agent)) this.openSettingsAt('agents');
+      if (agent && !this.offered().includes(agent)) this.openSettingsAt('agents');
       else void this.newAgent(s.agent);
     } else if (this.overview.visible() && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {
       // They are about the tab underneath, which nobody sees.

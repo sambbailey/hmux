@@ -85,7 +85,7 @@ const FILTERS: [WallFilter, string][] = [
                   <button type="button" class="ws" [title]="'Open ' + b.ws.name" (click)="openWorkspace.emit(b.ws.id)">{{ b.ws.name }}</button>
                   @if (host().machine(b.ws); as m) { <span class="mach mono">{{ m }}</span> }
                   <span class="sp"></span>
-                  <hmx-new-agent-menu floating [agents]="agents()" (addAgent)="addAgent.emit()" (opened)="menuOpened.emit()" [simulators]="simulators()" (pick)="create.emit({ workspaceId: b.ws.id, kind: $event })" (simulator)="createSim.emit(b.ws.id)" />
+                  <hmx-new-agent-menu floating [agents]="b.ws.connectionId ? every : agents()" (addAgent)="addAgent.emit()" (opened)="menuOpened.emit()" [simulators]="simulators()" (pick)="create.emit({ workspaceId: b.ws.id, kind: $event })" (simulator)="createSim.emit(b.ws.id)" />
                 </header>
                 @for (t of b.tickets; track t.q.key) {
                   <div class="row ticket ask">
@@ -193,6 +193,8 @@ export class OverviewComponent {
   readonly host = input.required<OverviewHost>();
   /** The added agents. */
   readonly agents = input<readonly AgentId[]>(AGENT_IDS);
+  /** A remote box offers them all: `agents` is about this Mac. */
+  protected readonly every = AGENT_IDS;
   readonly addAgent = output<void>();
   /** A + menu opened. */
   readonly menuOpened = output<void>();

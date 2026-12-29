@@ -843,10 +843,10 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   }
 
   /** Show a section (a pending flags edit saves first: its field is going away). */
-  go(id: SettingsSection): void {
+  go(id: SettingsSection, agent: AgentId | null = null): void {
     this.flushArgs();
     this.section.set(id);
-    this.showAgent(null);
+    this.showAgent(agent);
   }
 
   private showAgent(id: AgentId | null): void {

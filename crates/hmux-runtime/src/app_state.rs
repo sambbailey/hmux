@@ -1822,6 +1822,26 @@ pub fn session_path(login: &str, bin_dir: Option<&Path>) -> String {
     }
 }
 
+/// `path` with the home folders [`find_claude`] also looks in at the end, so
+/// a tab's `exec claude` finds a Claude whose installer left `PATH` alone.
+///
+/// [`find_claude`]: crate::acp_runtime::launch::find_claude
+fn with_claude_dirs(path: &str, home: Option<&Path>) -> String {
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(path)
+        .filter(|d| !d.as_os_str().is_empty())
+        .collect();
+    for dir in [".local/bin", ".claude/local"] {
+        let Some(dir) = home.map(|h| h.join(dir)) else {
+            break;
+        };
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs)
+        .map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
+}
+
 /// Env injected into every agent session.
 pub fn agent_env(paths: &Paths, id: &AgentId) -> Vec<(String, String)> {
     vec![
@@ -1840,7 +1860,7 @@ pub fn agent_env(paths: &Paths, id: &AgentId) -> Vec<(String, String)> {
         (
             "PATH".into(),
             session_path(
-                &login_path(),
+                &with_claude_dirs(&login_path(), dirs::home_dir().as_deref()),
                 Some(&crate::cli_link::bin_dir(&paths.data_dir)),
             ),
         ),
@@ -1966,6 +1986,33 @@ mod tests {
         assert_eq!(c[3], "'/Users/x/my apps/claude'; exec '/bin/zsh' -l");
         let q = claude_login_command("/bin/sh", std::path::Path::new("/a/it's/claude"));
         assert_eq!(q[3], "'/a/it'\\''s/claude'; exec '/bin/sh' -l");
+    }
+
+    /// Claude's installer puts it in `~/.local/bin` and leaves `PATH` alone:
+    /// `exec claude` must find what Settings › Agents calls Ready.
+    #[test]
+    fn session_path_reaches_a_claude_that_is_only_in_the_home_folder() {
+        let home = Some(Path::new("/Users/x"));
+        assert_eq!(
+            with_claude_dirs("/usr/bin:/bin", home),
+            "/usr/bin:/bin:/Users/x/.local/bin:/Users/x/.claude/local"
+        );
+        assert_eq!(
+            with_claude_dirs("/Users/x/.local/bin:/bin", home),
+            "/Users/x/.local/bin:/bin:/Users/x/.claude/local"
+        );
+        assert_eq!(with_claude_dirs("/bin", None), "/bin");
+    }
+
+    /// The same folders, in the environment a tab really gets.
+    #[test]
+    fn a_tabs_path_has_the_folders_find_claude_looks_in() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::at(d.path());
+        let env = agent_env(&paths, &AgentId("a1".into()));
+        let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
+        let local = dirs::home_dir().unwrap().join(".local/bin");
+        assert!(std::env::split_paths(path).any(|p| p == local), "{path}");
     }
 
     #[test]

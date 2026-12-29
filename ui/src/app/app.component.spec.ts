@@ -2927,6 +2927,46 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
+    it('a remote workspace offers every agent: what is added is about this Mac', async () => {
+      const createAgent = vi.fn(async (_w: string, _n?: string, _kind: AgentKind = 'claude') => created('shell'));
+      setup({ ...mixed, workspaces: [{ ...mixed.workspaces[0], connectionId: 'r1' }] }, { createAgent });
+      const f = await render();
+      const c = f.componentInstance as unknown as { offered(): string[]; paletteTicketRows(): unknown; settingsOpen(): boolean; settings: { update(fn: (s: SettingsDto) => SettingsDto): void } };
+      c.settings.update((s) => ({ ...s, agents: [] }));
+      await settle(f);
+      expect(c.offered()).toEqual(['claude', 'codex', 'grok']);
+      expect(c.paletteTicketRows()).not.toBeNull();
+      (f.nativeElement as HTMLElement).querySelector<HTMLElement>('hmx-new-agent-menu .new')!.click();
+      await settle(f);
+      expect([...document.querySelectorAll('hmx-agent-kind-list .label')].map((x) => x.textContent)).toContain('Codex');
+      document.querySelector<HTMLElement>('hmx-new-agent-menu .new')!.click();
+      await settle(f);
+      press({ code: 'KeyT', metaKey: true });
+      await settle(f);
+      expect(createAgent).toHaveBeenCalledExactlyOnceWith('w1', undefined, 'acp');
+      expect(c.settingsOpen()).toBe(false);
+      f.destroy();
+    });
+
+    it('a shortcut of an agent that is not added goes to Agents with Settings already open elsewhere', async () => {
+      setup(mixed);
+      const f = await render();
+      const c = f.componentInstance;
+      c.settings.update((s) => ({ ...s, agents: ['codex'] }));
+      const title = () => (f.nativeElement as HTMLElement).querySelector('hmx-settings-panel h2')!.textContent;
+      for (let i = 0; i < 2; i++) {
+        if (!c.settingsOpen()) c.toggleSettings();
+        await settle(f);
+        [...(f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('hmx-settings-panel .nav-item')].find((b) => b.textContent!.includes('General'))!.click();
+        await settle(f);
+        expect(title()).toBe('General');
+        press({ code: 'KeyT', metaKey: true });
+        await settle(f);
+        expect(title()).toBe('Agents');
+      }
+      f.destroy();
+    });
+
     it('without Claude ⌘K has no rows that make a ticket', async () => {
       setup(mixed);
       const f = await render();
