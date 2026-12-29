@@ -69,6 +69,20 @@ describe('WsTransport', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it('says whether the window is in front, only while the link is up', async () => {
+    const t = make();
+    t.connect();
+    t.setActive(true);
+    sock().open();
+    sock().text(welcome);
+    t.setActive(true);
+    t.setActive(false);
+    expect(sock().frames().filter((f) => f.type === 'app_active')).toEqual([
+      { type: 'app_active', active: true },
+      { type: 'app_active', active: false },
+    ]);
+  });
+
   it('says hello with the protocol and token, and holds calls until welcome', async () => {
     const t = make();
     t.connect();

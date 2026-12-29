@@ -33,6 +33,11 @@ pub struct AlertRoute {
     used: HashMap<String, Side>,
     /// Where hmux was last in front, for a tab nobody has used yet.
     front: Side,
+    /// The connections whose app says its window is in front.
+    active: HashSet<u64>,
+    /// The tab a connection opened before it said whose it is, and where that
+    /// tab was used until then.
+    early: HashMap<u64, (String, Option<Side>)>,
     tabs: HashMap<String, Tab>,
 }
 
@@ -41,8 +46,23 @@ impl AlertRoute {
         self.apps.get(&conn).cloned()
     }
 
-    pub fn is_app(&mut self, conn: u64, app_id: &str) {
-        self.apps.insert(conn, app_id.to_string());
+    /// Whether that is news.
+    pub fn is_app(&mut self, conn: u64, app_id: &str) -> bool {
+        if self.apps.insert(conn, app_id.to_string()).is_some() {
+            return false;
+        }
+        // What it did before counted as done on this machine.
+        if self.active.contains(&conn) {
+            self.in_front(conn);
+        }
+        if let Some((agent_id, before)) = self.early.remove(&conn) {
+            match before {
+                Some(side) => self.used.insert(agent_id.clone(), side),
+                None => self.used.remove(&agent_id),
+            };
+            self.opened(conn, &agent_id);
+        }
+        true
     }
 
     pub fn link_up(&mut self, conn: u64) {
@@ -52,17 +72,50 @@ impl AlertRoute {
     /// Whether `conn` was another Mac's.
     pub fn ended(&mut self, conn: u64) -> bool {
         self.links.remove(&conn);
+        self.active.remove(&conn);
+        self.early.remove(&conn);
         self.apps.remove(&conn).is_some()
     }
 
-    pub fn in_front(&mut self, conn: u64) {
+    /// Whether `app_id` still has a connection.
+    pub fn is_here(&self, app_id: &str) -> bool {
+        self.apps.values().any(|a| a == app_id)
+    }
+
+    /// The app of `conn` says whether its window is in front.
+    pub fn active(&mut self, conn: u64, active: bool) {
+        if active {
+            self.active.insert(conn);
+            self.in_front(conn);
+        } else {
+            self.active.remove(&conn);
+        }
+    }
+
+    fn in_front(&mut self, conn: u64) {
         self.front = self.side(conn);
     }
 
-    pub fn used(&mut self, conn: u64, agent_id: &str) {
+    /// Whether the tab was another machine's until now.
+    pub fn used(&mut self, conn: u64, agent_id: &str) -> bool {
         self.in_front(conn);
         let side = self.side(conn);
-        self.used.insert(agent_id.to_string(), side);
+        let before = self.used.insert(agent_id.to_string(), side.clone());
+        !self.apps.is_empty() && before != Some(side)
+    }
+
+    /// The tab is on screen over `conn`. That is using it only where hmux is
+    /// in front: a window also says it by itself, when it loads or reconnects.
+    /// The connection that said it is in front, and whether the tab moved.
+    pub fn opened(&mut self, conn: u64, agent_id: &str) -> Option<(u64, bool)> {
+        let side = self.side(conn);
+        if side.is_none() {
+            let before = self.used.get(agent_id).cloned();
+            self.early.insert(conn, (agent_id.to_string(), before));
+        }
+        let front = self.active.iter().copied();
+        let by = front.filter(|c| self.side(*c) == side).max()?;
+        Some((by, self.used(conn, agent_id)))
     }
 
     /// Typed into a terminal. A terminal also answers its program by itself,
@@ -96,7 +149,7 @@ impl AlertRoute {
             _ => used,
         };
         match side {
-            Some(app) if self.apps.values().any(|a| a == app) => To::Only(side.clone()),
+            Some(app) if self.is_here(app) => To::Only(side.clone()),
             // That Mac is away, or it is this one, which may have no app.
             _ if !self.links.is_empty() => To::Only(None),
             _ => To::Everyone,
@@ -152,7 +205,7 @@ mod tests {
     fn a_tab_nobody_used_goes_to_the_mac_last_in_front() {
         let mut r = both();
         assert_eq!(r.to("b"), To::Only(None));
-        r.in_front(FAR);
+        r.active(FAR, true);
         assert_eq!((r.to("b"), r.to("")), (far(), far()));
     }
 
@@ -185,8 +238,42 @@ mod tests {
         r.used(FAR, "a");
         r.typed(HERE, "a");
         assert_eq!(r.to("a"), far());
-        r.in_front(HERE);
+        r.active(LINK, true);
         r.typed(HERE, "a");
         assert_eq!(r.to("a"), To::Only(None));
+    }
+
+    #[test]
+    fn opening_a_tab_counts_only_where_hmux_is_in_front() {
+        let mut r = both();
+        r.used(HERE, "a");
+        assert_eq!(r.opened(FAR, "a"), None);
+        assert_eq!(r.to("a"), To::Only(None));
+        r.active(FAR, true);
+        assert_eq!(r.opened(FAR, "a"), Some((FAR, true)));
+        assert_eq!(r.opened(FAR, "a"), Some((FAR, false)));
+        assert_eq!(r.to("a"), far());
+        // The window here is not the connection that says it is in front.
+        r.active(LINK, true);
+        assert_eq!(r.opened(HERE, "a"), Some((LINK, true)));
+        assert_eq!(r.to("a"), To::Only(None));
+    }
+
+    #[test]
+    fn what_a_mac_did_before_it_said_who_it_is_counts_as_its_own() {
+        let mut r = both();
+        r.active(LINK, true);
+        r.used(HERE, "b");
+        // Back in the background: the tab stays where it was used.
+        r.used(FAR, "a");
+        r.opened(9, "a");
+        r.is_app(9, "far");
+        assert_eq!(r.to("a"), far());
+        // Back in front: the tab on its screen is its own.
+        r.active(10, true);
+        r.opened(10, "b");
+        assert!(r.is_app(10, "far"));
+        assert!(!r.is_app(10, "far"));
+        assert_eq!((r.to("b"), r.to("")), (far(), far()));
     }
 }

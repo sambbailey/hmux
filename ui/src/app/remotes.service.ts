@@ -44,6 +44,8 @@ export interface RemoteStatus {
 interface Link extends Transport {
   connect(): void;
   close(): void;
+  /** Tell the remote whether this window is in front: a tab on screen in it is then seen. */
+  setActive(active: boolean): void;
   readonly failure: string | null;
 }
 /** Makes the WebSocket transport for a tunnel's local port (replaced in tests). */
@@ -110,6 +112,8 @@ export class RemotesService {
 
   /** Load the list and bring every remote up. A failure shows on its chip only. */
   async init(): Promise<void> {
+    window.addEventListener('focus', () => this.sayActive(true));
+    window.addEventListener('blur', () => this.sayActive(false));
     // Before any remote connects: what waits there is asked for by this id.
     try {
       this.here.install.set((await invoke<Install>('app_install_id')) ?? null);
@@ -187,6 +191,12 @@ export class RemotesService {
     this.supportsClaudeHere.update(({ [id]: _gone, ...rest }) => rest);
   }
 
+  /** Not said by a phone, which has no install id: it is no window that a tab stays open in. */
+  private sayActive(active: boolean, only?: Link): void {
+    if (!this.here.install()) return;
+    for (const link of only ? [only] : this.links.values()) link.setActive(active);
+  }
+
   private set(id: string, s: RemoteStatus): void {
     this.status.update((m) => ({ ...m, [id]: s }));
   }
@@ -224,6 +234,8 @@ export class RemotesService {
       this.set(id, link.failure ? { state, error: link.failure } : { state });
       // Once the link has subscribed too, so a tab that starts waiting meanwhile is heard.
       if (state === 'connected') {
+        // Only a yes: a no would take back what the remote's own window says.
+        if (document.hasFocus()) this.sayActive(true, link);
         // The reload first: it replaces bridges, and a Claude started before it could be for one it ends.
         queueMicrotask(() => void this.reloadOwed(id, link).then(() => this.startWaiting(id, link)));
       }

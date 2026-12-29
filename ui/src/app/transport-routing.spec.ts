@@ -51,6 +51,32 @@ function setup() {
 }
 
 describe('RoutingTransport', () => {
+  it('tells a machine when its tab is no longer on screen, or is covered', async () => {
+    const { r, local, box } = setup();
+    await r.call('get_state');
+    local.calls = [];
+    box.calls = [];
+    await r.call('set_focused_agent', { agentId: 'ar' });
+    await r.call('set_overlay_open', { open: true });
+    await r.call('set_focused_agent', { agentId: null });
+    await r.call('set_overlay_open', { open: false });
+    expect(box.calls).toEqual([
+      ['set_overlay_open', { open: false }],
+      ['set_focused_agent', { agentId: 'ar' }],
+      ['set_overlay_open', { open: true }],
+      ['set_focused_agent', { agentId: null }],
+      ['set_overlay_open', { open: false }],
+    ]);
+    box.calls = [];
+    await r.call('set_focused_agent', { agentId: 'al' });
+    await r.call('set_overlay_open', { open: true });
+    expect(box.calls).toEqual([['set_focused_agent', { agentId: null }]]);
+    expect(local.calls.filter(([m]) => m === 'set_focused_agent')).toEqual([
+      ['set_focused_agent', { agentId: null }],
+      ['set_focused_agent', { agentId: 'al' }],
+    ]);
+  });
+
   describe("a tab here whose Claude runs on another Mac", () => {
     const leaf = (agentId: string) => ({ type: 'leaf', agentId });
     const pair = (id: string, a: string, b: string) => ({ id, tree: { type: 'split', dir: 'row', ratio: 0.5, a: leaf(a), b: leaf(b) } });

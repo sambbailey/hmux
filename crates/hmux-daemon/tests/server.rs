@@ -1303,12 +1303,16 @@ struct Attended {
 
 impl Attended {
     fn new() -> Attended {
+        Attended::with(|h| h)
+    }
+
+    fn with(set: impl FnOnce(DaemonHost) -> DaemonHost) -> Attended {
         let opens = Opens::default();
         let clock = Arc::new(HandClock(Instant::now(), Mutex::default()));
         let attention = Arc::new(Attention::new(Box::new(opens.clone()), clock.clone()));
         let f = fx_with(
             |_| Box::new(AttentionNotifier::new(attention.clone())),
-            |h| h.with_attention(attention.clone()),
+            |h| set(h).with_attention(attention.clone()),
         );
         Attended {
             f,
@@ -1392,6 +1396,67 @@ fn a_new_link_is_sent_what_is_kept_until_it_says_shown() {
     let mut next = t.client("hmux-app-link");
     t.attention.tick();
     assert_eq!(alerts(&mut next), []);
+}
+
+/// The other Mac sleeps behind a tunnel that stays open: what it was sent and
+/// never took is this machine's again.
+#[test]
+fn a_mac_that_goes_silent_loses_its_alerts_to_this_one() {
+    let t = Attended::with(|h| h.with_ping_every(Duration::from_millis(100)));
+    let agent = running_agent(&t.f);
+    let mut far = t.client("hmux-app");
+    far.call(1, "claude_wanted", json!({ "appId": "far-1" }));
+    far.call(2, "acp_prompt", json!({ "agentId": agent, "text": "hi" }));
+    let tool_name = "Bash".into();
+    hook(&t.f, &agent, HookEvent::ToolFinished);
+    hook(&t.f, &agent, HookEvent::PermissionRequested { tool_name });
+    // From here on `far` reads nothing, so it answers no ping.
+    eventually("the silent Mac was not given up on", || t.opens());
+    let mut link = t.client("hmux-app-link");
+    t.attention.tick();
+    assert_eq!(alerts(&mut link).len(), 1);
+}
+
+#[test]
+fn an_alert_another_mac_was_sent_does_not_open_this_one() {
+    let t = Attended::new();
+    let mut far = t.client("hmux-app");
+    far.call(1, "claude_wanted", json!({ "appId": "far-1" }));
+    far.send(ClientFrame::AppActive { active: true });
+    events(&mut far);
+    t.raise("asks", About::Everyone);
+    assert_eq!(alerts(&mut far).len(), 1);
+    assert!(!t.opens());
+}
+
+/// Reading a tab on another Mac marks it read, and moves its alerts there.
+#[test]
+fn a_tab_opened_on_another_mac_is_seen_and_alerts_there() {
+    let t = Attended::new();
+    let agent = running_agent(&t.f);
+    let (_link, mut page) = watching(&t.f, "");
+    let mut far = t.client("hmux-app");
+    far.call(1, "claude_wanted", json!({ "appId": "far-1" }));
+    let done = |f: &Fx| {
+        let mut store = f.host.state().store.lock().unwrap();
+        store.agent_mut(&AgentId(agent.clone())).unwrap().status = Status::Done;
+    };
+    done(&t.f);
+    far.send(ClientFrame::AppActive { active: true });
+    far.call(2, "set_focused_agent", json!({ "agentId": agent }));
+    assert_eq!(status(&t.f, &agent), Status::Idle);
+    // It goes to the back: news of the tab is news again.
+    far.send(ClientFrame::AppActive { active: false });
+    events(&mut far);
+    let tool_name = "Bash".into();
+    hook(&t.f, &agent, HookEvent::ToolFinished);
+    hook(&t.f, &agent, HookEvent::PermissionRequested { tool_name });
+    assert_eq!(alerted(&mut far).len(), 2);
+    assert_eq!(alerted(&mut page), Vec::<String>::new());
+    // Back at this machine, whose window was in front all along.
+    done(&t.f);
+    page.call(3, "set_focused_agent", json!({ "agentId": agent }));
+    assert_eq!(status(&t.f, &agent), Status::Idle);
 }
 
 /// The app was killed: its socket ends without a goodbye.

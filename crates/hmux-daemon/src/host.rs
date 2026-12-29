@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use hmux_core::ids::AgentId;
 use hmux_core::status::Status;
@@ -20,6 +21,10 @@ use crate::alert_route::{AlertRoute, Tab, To};
 use crate::attention::{Attention, Server};
 use crate::hub::Hub;
 use crate::sim::SimHub;
+
+/// How often another Mac's app is asked for a sign of life. A tunnel to a Mac
+/// that sleeps stays open, so its socket alone does not tell.
+const PING_EVERY: Duration = Duration::from_secs(10);
 
 /// Which connection last told us what the user sees: only its end takes that
 /// back. Held while a report is applied; nothing that holds a core lock may
@@ -45,6 +50,10 @@ pub struct DaemonHost {
     /// The connections that are an app's own link.
     links: Arc<Mutex<HashSet<u64>>>,
     route: Arc<Mutex<AlertRoute>>,
+    /// Sent to an app on another Mac, by its id, and nothing heard from it
+    /// since: it may be asleep or cut off.
+    unheard: Arc<Mutex<Vec<(String, Banner)>>>,
+    ping_every: Duration,
     /// None where there can be no simulators.
     sims: Option<SimHub>,
 }
@@ -65,6 +74,8 @@ impl DaemonHost {
             attention: None,
             links: Arc::default(),
             route: Arc::default(),
+            unheard: Arc::default(),
+            ping_every: PING_EVERY,
             sims: None,
         }
     }
@@ -74,6 +85,15 @@ impl DaemonHost {
         self.state().sims.set_driver(Arc::new(sims.clone()));
         self.sims = Some(sims);
         self
+    }
+
+    pub fn with_ping_every(mut self, every: Duration) -> DaemonHost {
+        self.ping_every = every;
+        self
+    }
+
+    pub fn ping_every(&self) -> Duration {
+        self.ping_every
     }
 
     pub fn sims(&self) -> Option<&SimHub> {
@@ -94,12 +114,57 @@ impl DaemonHost {
 
     /// `conn` is the app `app_id` on another Mac.
     pub fn is_app(&self, conn: u64, app_id: &str) {
-        lock(&self.route).is_app(conn, app_id);
+        let news = lock(&self.route).is_app(conn, app_id);
+        self.moved(news);
+    }
+
+    pub fn is_another_macs(&self, conn: u64) -> bool {
+        lock(&self.route).side(conn).is_some()
+    }
+
+    /// Something came from `conn`: what it was sent has arrived.
+    pub fn heard(&self, conn: u64) {
+        let mut unheard = lock(&self.unheard);
+        if unheard.is_empty() {
+            return;
+        }
+        if let Some(app) = lock(&self.route).side(conn) {
+            unheard.retain(|(a, _)| *a != app);
+        }
+    }
+
+    /// Keep `b` until the Mac it goes to is heard from, if that is another.
+    fn await_word(&self, b: &Banner) {
+        if let To::Only(Some(app)) = self.alerts_to(&b.agent_id) {
+            lock(&self.unheard).push((app, b.clone()));
+        }
+    }
+
+    /// Tabs alert on another machine than before: the apps count them anew.
+    fn moved(&self, moved: bool) {
+        if moved {
+            self.hub
+                .publish("workspaces-changed", serde_json::json!({}));
+        }
     }
 
     /// The owner opened, wrote to or answered the tab over `conn`.
     pub fn tab_used(&self, conn: u64, agent_id: &str) {
-        lock(&self.route).used(conn, agent_id);
+        let moved = lock(&self.route).used(conn, agent_id);
+        self.moved(moved);
+    }
+
+    /// The tab is on screen over `conn`. Where hmux is in front there, that
+    /// counts again even if another machine spoke last.
+    pub fn tab_opened(&self, conn: u64, agent_id: &str) {
+        let opened = lock(&self.route).opened(conn, agent_id);
+        let Some((by, moved)) = opened else { return };
+        self.moved(moved);
+        let mut r = self.reporters();
+        if r.active != Some(by) {
+            r.active = Some(by);
+            self.state.set_app_active(true, &mut AppSink(self.clone()));
+        }
     }
 
     /// The owner may have typed into the terminal over `conn`.
@@ -191,9 +256,7 @@ impl DaemonHost {
     pub fn report_active(&self, conn: u64, active: bool) {
         let mut r = self.reporters();
         r.active = Some(conn);
-        if active {
-            lock(&self.route).in_front(conn);
-        }
+        lock(&self.route).active(conn, active);
         self.state
             .set_app_active(active, &mut AppSink(self.clone()));
     }
@@ -252,13 +315,29 @@ impl DaemonHost {
             self.clear_view();
         }
         drop(r);
-        if lock(&self.route).ended(conn) {
-            // What it alerted for is this one's again.
-            self.hub
-                .publish("workspaces-changed", serde_json::json!({}));
-        }
-        // Last: from here on an ask is a banner, up to here one the app showed.
+        let lost = {
+            let mut unheard = lock(&self.unheard);
+            let mut route = lock(&self.route);
+            let app = route.side(conn);
+            route.ended(conn);
+            let gone = app.filter(|app| !route.is_here(app));
+            gone.map(|app| {
+                let (lost, rest) = std::mem::take(&mut *unheard)
+                    .into_iter()
+                    .partition::<Vec<_>, _>(|(a, _)| *a == app);
+                *unheard = rest;
+                lost
+            })
+        };
+        // What it alerted for is this one's again.
+        self.moved(lost.is_some());
+        // From here on an ask is a banner, up to here one the app showed.
         self.app_link_down(conn);
+        if let Some(a) = &self.attention {
+            for (_, banner) in lost.into_iter().flatten() {
+                a.raised(banner);
+            }
+        }
     }
 }
 
@@ -322,7 +401,16 @@ impl Server for DaemonHost {
     }
 
     fn send(&self, banner: &Banner, alert_id: Option<&str>) {
+        self.await_word(banner);
         self.publish_alert(REMOTE_BANNER_EVENT, banner_payload(banner, alert_id));
+    }
+
+    fn elsewhere(&self, agent_id: &str) -> bool {
+        matches!(self.alerts_to(agent_id), To::Only(Some(_)))
+    }
+
+    fn shown_in_app(&self, banner: &Banner) {
+        self.await_word(banner);
     }
 }
 

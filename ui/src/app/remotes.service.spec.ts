@@ -34,6 +34,10 @@ class FakeLink {
   close() {
     this.closed = true;
   }
+  active: boolean[] = [];
+  setActive(active: boolean) {
+    this.active.push(active);
+  }
   calls: [string, unknown][] = [];
   answer: (method: string) => unknown = () => undefined;
   listeners = new Map<string, (d: unknown) => void>();
@@ -103,6 +107,25 @@ describe('RemotesService', () => {
     links[0].state.next('reconnecting');
     links[0].state.next('connected');
     expect(resync).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells a remote when this window comes to the front or leaves it', async () => {
+    const front = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const { svc, links, here } = setup();
+    await svc.init();
+    here.install.set({ id: 'mac-1', name: 'Mac' });
+    links[0].state.next('connected');
+    expect(links[0].active).toEqual([]); // the remote's own window may be in front
+    front.mockReturnValue(true);
+    links[0].state.next('reconnecting');
+    links[0].state.next('connected');
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+    expect(links[0].active).toEqual([true, false, true]);
+    here.install.set(null); // a phone
+    window.dispatchEvent(new Event('blur'));
+    expect(links[0].active.length).toBe(3);
+    front.mockRestore();
   });
 
   it('a failed tunnel or missing token shows on that remote only', async () => {

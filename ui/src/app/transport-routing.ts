@@ -57,6 +57,9 @@ export class RoutingTransport implements Transport {
   private readonly resync = new Subject<void>();
   private resyncSubs = new Map<string, { unsubscribe(): void }>();
   private selected: string | null = null;
+  /** Whose tab was last said to be on screen, and whether something covers it. */
+  private watched = LOCAL;
+  private overlay = false;
   /** Each remote's slot in the confirm id range (never reused). */
   private readonly slot = new Map<string, number>();
   private nextSlot = 1;
@@ -107,6 +110,7 @@ export class RoutingTransport implements Transport {
 
   removeRemote(id: string): void {
     this.remotes.delete(id);
+    if (this.watched === id) this.watched = LOCAL;
     this.resyncSubs.get(id)?.unsubscribe();
     this.resyncSubs.delete(id);
     for (const [k, v] of this.owner) if (v === id) this.owner.delete(k);
@@ -144,6 +148,15 @@ export class RoutingTransport implements Transport {
       const reordered = method === 'reorder_workspaces' ? (a['ids'] as string[])[0] : undefined;
       connection = this.connectionOf((a['workspaceId'] ?? a['agentId'] ?? a['leadId'] ?? reordered) as string | undefined);
     }
+    if (method === 'set_focused_agent') {
+      // No tab: the machine that had it on screen is the one to tell.
+      if (a['agentId'] == null) connection = this.watched;
+      else this.watch(connection);
+    }
+    if (method === 'set_overlay_open') {
+      this.overlay = a['open'] === true;
+      if (this.watched !== LOCAL) this.tell(this.watched, method, a);
+    }
     const claudeChat = method === 'create_agent' && a['kind'] === 'acp' && (a['acpAgent'] ?? 'claude') === 'claude';
     const runOn = claudeChat && connection !== LOCAL ? await this.runOn(connection) : undefined;
     if (runOn) sent = { ...sent, runOn };
@@ -151,6 +164,21 @@ export class RoutingTransport implements Transport {
     const result = await this.transport(connection).call<T>(method, sent);
     this.learn(method, connection, a, result);
     return result;
+  }
+
+  /** The tab on screen is `connection`'s now: the one before must not take its own for watched. */
+  private watch(connection: string): void {
+    const before = this.watched;
+    if (before === connection) return;
+    this.watched = connection;
+    this.tell(before, 'set_focused_agent', { agentId: null });
+    if (connection !== LOCAL) this.tell(connection, 'set_overlay_open', { open: this.overlay });
+  }
+
+  /** What is on screen, to a machine that may be away. */
+  private tell(connection: string, method: string, args: object): void {
+    const t = connection === LOCAL ? this.local : this.remotes.get(connection);
+    t?.call(method, args).catch(() => {});
   }
 
   private learn(method: string, connection: string, args: Record<string, unknown>, result: unknown): void {

@@ -359,6 +359,11 @@ export class WsTransport implements Transport {
     for (const w of this.prompts.splice(0)) w.p.reject(why);
   }
 
+  /** Whether this app's window is in front. Lost while the link is down: said again once it is up. */
+  setActive(active: boolean): void {
+    if (this.ready) this.sendRaw({ type: 'app_active', active });
+  }
+
   private sendRaw(frame: object): void {
     if (this.ws && this.ws.readyState === OPEN) this.ws.send(JSON.stringify(frame));
   }
