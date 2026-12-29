@@ -21,7 +21,7 @@ use hmux_core::pty::{self, PtySession};
 use hmux_core::settings::Settings;
 use hmux_core::status::{on_viewed, Status};
 use hmux_core::store::{
-    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, Store, WorkspaceLink,
+    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, RunOn, Store, WorkspaceLink,
     MAX_WORKSPACE_NAME,
 };
 use hmux_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
@@ -1709,6 +1709,17 @@ impl AppState {
         name: Option<&str>,
         acp_agent: &str,
     ) -> anyhow::Result<AgentId> {
+        self.spawn_acp_agent_on(ws, name, acp_agent, None)
+    }
+
+    /// [`AppState::spawn_acp_agent`], its Claude on the app's Mac when `run_on` says so.
+    pub fn spawn_acp_agent_on(
+        &self,
+        ws: &WorkspaceId,
+        name: Option<&str>,
+        acp_agent: &str,
+        run_on: Option<RunOn>,
+    ) -> anyhow::Result<AgentId> {
         anyhow::ensure!(
             matches!(acp_agent, "claude" | "codex" | "grok"),
             "unknown ACP agent {acp_agent}"
@@ -1716,6 +1727,9 @@ impl AppState {
         let mut store = lock(&self.store);
         self.may_start()?;
         let id = store.add_acp_agent(ws, name, acp_agent)?;
+        if let Some(info) = store.agent_mut(&id).and_then(|a| a.acp.as_mut()) {
+            info.run_on = run_on;
+        }
         store.save()?;
         eventlog::log(format!("agent created {id} (acp {acp_agent})"));
         Ok(id)

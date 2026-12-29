@@ -5,6 +5,9 @@
 //! A turn Claude starts itself is never answered like a prompt. It shows as
 //! output while no prompt is out, and ends with a `usage_update` that names
 //! what started it (`_claude/origin`). Known only for the adapter hmux ships.
+//!
+//! The adapter also compacts a tab left idle for long with a big context. That
+//! is no turn: it has no end marker, and the tab stays at rest through it.
 
 use std::time::{Duration, Instant};
 
@@ -28,6 +31,18 @@ pub(super) struct After {
     quiet_since: Option<Instant>,
     /// When the owner last stopped a turn.
     cancelled: Option<Instant>,
+    /// The owner pressed Stop and no prompt has gone to the tab since.
+    pub(super) stopped: bool,
+}
+
+impl After {
+    /// Nothing of before is waited for. A Stop holds until the next prompt.
+    pub(super) fn reset(&mut self) {
+        *self = After {
+            stopped: self.stopped,
+            ..After::default()
+        };
+    }
 }
 
 impl After {
@@ -48,6 +63,14 @@ fn no_prompt_out(tab: &Tab) -> bool {
         })
 }
 
+/// A compaction's own tool call, as the adapter reports it.
+fn is_compaction(u: &Value) -> bool {
+    u["sessionUpdate"] == "tool_call"
+        && u.pointer("/_meta/claudeCode/toolName")
+            .and_then(Value::as_str)
+            == Some("compact")
+}
+
 /// The last thing Claude said, for the Finished alert.
 pub(super) fn last_text(tab: &Tab) -> Option<String> {
     tab.conv
@@ -55,7 +78,8 @@ pub(super) fn last_text(tab: &Tab) -> Option<String> {
         .iter()
         .rev()
         .find_map(|b| match &b.block {
-            Block::Text { text } => Some(text.clone()),
+            // hmux's own words, not Claude's.
+            Block::Text { text } if text != titles::NO_CLEAR => Some(text.clone()),
             _ => None,
         })
 }
@@ -109,9 +133,41 @@ impl AcpRuntime {
     }
 
     /// The owner stopped the turn. One Claude started itself ends here: nothing answers it.
+    /// Whether the tab's turn was stopped and no prompt has gone out since.
+    pub(super) fn stopped(&self, agent_id: &str) -> bool {
+        self.tabs().get(agent_id).is_some_and(|t| t.after.stopped)
+    }
+
     pub(super) fn own_turn_cancelled(&self, agent_id: &str, tab: &mut Tab) {
         tab.after.cancelled = Some(Instant::now());
+        tab.after.stopped = true;
         if tab.after.own_turn && no_prompt_out(tab) {
+            self.own_turn_over(agent_id, tab);
+        } else {
+            self.end_if_nothing_out(agent_id, tab);
+        }
+    }
+
+    /// The last card of a tab is settled. With no prompt out and no turn of Claude's
+    /// own (a request can come late, after Stop), nothing else would ever end Running.
+    pub(super) fn end_if_nothing_out(&self, agent_id: &str, tab: &mut Tab) {
+        // A card can also come while the session is still starting; that sets Ready itself.
+        let starting = |c: &Conn| {
+            c.pending.values().any(|k| {
+                matches!(
+                    k,
+                    Pending::Initialize
+                        | Pending::Authenticate
+                        | Pending::New
+                        | Pending::ApplyConfig
+                )
+            })
+        };
+        if tab.state() == AcpTabState::Running
+            && !tab.after.own_turn
+            && no_prompt_out(tab)
+            && !tab.conn.as_ref().is_some_and(starting)
+        {
             self.own_turn_over(agent_id, tab);
         }
     }
@@ -128,7 +184,9 @@ impl AcpRuntime {
                 }
             }
             Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call")
-                if !tab.after.own_turn && tab.state() == AcpTabState::Ready =>
+                if !tab.after.own_turn
+                    && tab.state() == AcpTabState::Ready
+                    && !is_compaction(u) =>
             {
                 if tab
                     .after
@@ -162,7 +220,7 @@ impl AcpRuntime {
 
     /// Nothing is left to wait for: the one Finished.
     fn finished(&self, agent_id: &str, tab: &mut Tab) {
-        tab.after = After::default();
+        tab.after.reset();
         let last_message = last_text(tab);
         if self.defer_stop(agent_id, last_message.clone()) {
             self.reeval_roll(agent_id);

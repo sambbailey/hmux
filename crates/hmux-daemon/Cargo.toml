@@ -34,3 +34,5 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+# The app's side of running a tab's Claude, for tests/claude_here.rs.
+hmux-remotes.workspace = true

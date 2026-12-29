@@ -53,6 +53,10 @@ pub enum AcpTabState {
     ClaudeNotInstalled,
     CodexNotInstalled,
     GrokNotInstalled,
+    /// Claude runs on the app's Mac, which isn't there: the next message asks again.
+    WaitingForApp {
+        name: String,
+    },
     Crashed {
         stderr_tail: String,
     },
@@ -74,6 +78,8 @@ pub enum AcpError {
     AmbiguousSubagent,
     /// The subagent's adapter died before its turn ended.
     SubagentCrashed,
+    /// The connection to the Mac that runs the subagent was lost (the Mac's name).
+    MacLost(String),
     /// The wait was cancelled with the lead's turn.
     Cancelled,
     /// The subagent was stopped (its tab closed, its adapter restarted) mid-turn.
@@ -94,6 +100,8 @@ pub enum AcpError {
     ModelUnavailable(String),
     /// Everything was stopped and hmux not opened since (see `stop_all`).
     Stopped,
+    /// `/clear` in a tab whose Claude runs on the app's Mac, which can't take it.
+    NoClear,
     Io(String),
 }
 
@@ -112,6 +120,7 @@ impl std::fmt::Display for AcpError {
                 write!(f, "more than one subagent has that name; use its id")
             }
             AcpError::SubagentCrashed => write!(f, "the subagent's adapter stopped"),
+            AcpError::MacLost(name) => write!(f, "the connection to {name} was lost"),
             AcpError::Cancelled => write!(f, "cancelled"),
             AcpError::SubagentStopped => write!(f, "the subagent was stopped before it finished"),
             AcpError::WaitTimedOut => write!(f, "the subagent is still working"),
@@ -124,6 +133,7 @@ impl std::fmt::Display for AcpError {
                 write!(f, "the model {m} is not available for this tab")
             }
             AcpError::Stopped => write!(f, "{}", crate::stop_all::Stopped),
+            AcpError::NoClear => write!(f, "{}", titles::NO_CLEAR),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -274,6 +284,9 @@ impl AcpConfigOption {
 pub trait AcpSink: Send + Sync {
     /// Blocks from index `from` on were added or changed.
     fn blocks_changed(&self, agent_id: &str, from: usize);
+    /// A tab's bridge waits for the app `app_id` to join it (as `claude-wanted`).
+    /// Every client hears this, so the token is not in it: the app asks for that.
+    fn claude_wanted(&self, _app_id: &str, _agent_id: &str) {}
     fn state_changed(&self, agent_id: &str, state: &AcpTabState);
     /// The adapter advertised a new list of slash commands.
     fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]);

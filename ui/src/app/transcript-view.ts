@@ -1,7 +1,7 @@
 import { TranscriptBlock, FileDiffDto } from './api.service';
 
 /** What a tool call is for; groups are summarised by it. */
-export type Category = 'search' | 'read' | 'shell' | 'edit' | 'web' | 'other';
+export type Category = 'search' | 'read' | 'shell' | 'edit' | 'web' | 'compact' | 'other';
 
 export interface CallView {
   id: string;
@@ -44,6 +44,7 @@ const CATEGORIES: Record<string, Category> = {
   NotebookEdit: 'edit',
   WebSearch: 'web',
   WebFetch: 'web',
+  compact: 'compact',
 };
 
 export function categoryOf(toolName: string): Category {
@@ -141,7 +142,7 @@ export function buildView(blocks: TranscriptBlock[], ends?: ReadonlyMap<number, 
   return items;
 }
 
-const ORDER: Category[] = ['search', 'read', 'shell', 'edit', 'web', 'other'];
+const ORDER: Category[] = ['search', 'read', 'shell', 'edit', 'web', 'compact', 'other'];
 
 function phrase(category: Category, n: number): string {
   const s = n === 1 ? '' : 's';
@@ -156,6 +157,8 @@ function phrase(category: Category, n: number): string {
       return `edited ${n} file${s}`;
     case 'web':
       return n === 1 ? 'searched the web' : `searched the web ${n} times`;
+    case 'compact':
+      return n === 1 ? 'compacted the conversation' : `compacted the conversation ${n} times`;
     case 'other':
       return `used ${n} other tool${s}`;
   }

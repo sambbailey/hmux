@@ -5,6 +5,7 @@ import { AgentDto, AuthStatus, HmuxApi } from './api.service';
 import { PaneActions } from './pane-actions.service';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { PaneMenuComponent } from './pane-menu.component';
+import { ClaudeHere } from './claude-here.service';
 
 const chat: AgentDto = { id: 'c1', name: 'Claude', status: 'idle', kind: 'acp', acpAgent: 'claude', model: 'Opus 5.5', effort: 'high' };
 const code: AgentDto = { id: 'k1', name: 'Claude Code', status: 'idle', kind: 'claude', model: 'Opus 5.5', effort: 'high' };
@@ -52,6 +53,25 @@ async function setup(agent: AgentDto, auth: Partial<AuthStatus> = me, apiOver: R
 }
 
 describe('PaneMenuComponent', () => {
+  it("a tab that runs on another Mac says so and offers no account actions", async () => {
+    const t = await setup({ ...chat, runOn: { appId: 'app-2', name: 'Laptop' } });
+    TestBed.inject(ClaudeHere).install.set({ id: 'app-1', name: 'Studio' });
+    await t.open();
+    expect(t.el.querySelector('.em')!.textContent).toBe('Runs on Laptop');
+    expect(t.el.querySelector('.org')!.textContent).toBe("Uses that Mac's Claude account");
+    expect(t.labels()).not.toContain('Log Out');
+    expect(t.labels()).not.toContain('Switch Account…');
+    expect(t.api.authStatus).not.toHaveBeenCalled();
+  });
+
+  it("a tab that runs on this Mac has this Mac's account", async () => {
+    const t = await setup({ ...chat, runOn: { appId: 'app-1', name: 'Studio' } });
+    TestBed.inject(ClaudeHere).install.set({ id: 'app-1', name: 'Studio' });
+    await t.open();
+    expect(t.el.querySelector('.em')!.textContent).toBe('sam@example.com');
+    expect(t.labels()).toContain('Switch Account…');
+  });
+
   it('Claude chat: account card, model rows, agent rows, Remove', async () => {
     const t = await setup(chat);
     expect(t.btn().getAttribute('aria-expanded')).toBe('false');

@@ -13,11 +13,24 @@
 //! `hmux-hook statusline` is hmux's own statusLine command: it forwards the
 //! usage the same way, then prints one status line to stdout (see
 //! [`statusline`]).
+//!
+//! `hmux-hook remote-tools` runs on a remote machine and serves its file and
+//! command tools over stdio (see [`remote_tools`]).
+//!
+//! `hmux-hook remote-mcp` runs on the user's Mac and reaches such a server on
+//! the remote over ssh (see [`remote_mcp`]).
+//!
+//! `hmux-hook acp-bridge` and `acp-join` carry a chat's adapter to the user's
+//! Mac and back (see [`acp_bridge`]).
 
+mod acp_bridge;
 mod acp_host;
+mod beat;
 mod mcp;
 mod origin;
 mod relaunch;
+mod remote_mcp;
+mod remote_tools;
 mod statusline;
 mod usage;
 
@@ -49,9 +62,19 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(acp_host::ARG) {
         std::process::exit(acp_host::run());
     }
+    if let Some(name @ (acp_bridge::BRIDGE_ARG | acp_bridge::JOIN_ARG)) =
+        std::env::args().nth(1).as_deref()
+    {
+        std::process::exit(acp_bridge::run(name));
+    }
     if std::env::args().nth(1).as_deref() == Some(mcp::ARG) {
-        mcp::run();
-        std::process::exit(0);
+        std::process::exit(mcp::run());
+    }
+    if std::env::args().nth(1).as_deref() == Some(remote_mcp::ARG) {
+        std::process::exit(remote_mcp::run());
+    }
+    if std::env::args().nth(1).as_deref() == Some(remote_tools::ARG) {
+        std::process::exit(remote_tools::run());
     }
     if std::env::args().nth(1).as_deref() == Some(usage::ARG) {
         usage::run();

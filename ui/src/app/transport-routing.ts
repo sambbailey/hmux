@@ -1,17 +1,27 @@
 import { Observable, Subject } from 'rxjs';
+import type { LayoutNode, RunOn } from './api.service';
+import { leaves } from './group-layout';
 import { SimMsg } from './sim/sim-wire';
 import { ConnState, PtyHandle, SimHandle, Transport } from './transport';
 
 export const LOCAL = 'local';
 
+interface AgentLike {
+  id: string;
+  runOn?: unknown;
+}
+interface GroupLike {
+  id: string;
+  tree: LayoutNode;
+}
 interface StateLike {
-  workspaces: { id: string; connectionId?: string; agents?: { id: string }[] }[];
+  workspaces: { id: string; connectionId?: string; agents?: AgentLike[]; groups?: GroupLike[] }[];
   selectedWorkspaceId?: string | null;
   heats?: unknown[];
 }
 
-/** Events about this machine (its agents' accounts, its settings, its installed agents, its mic, its simulators): a remote's are not ours. */
-const LOCAL_ONLY_EVENTS = new Set(['usage-changed', 'usage-status', 'agent-limits-changed', 'settings-changed', 'voice:event', 'about-you-changed', 'simulators-changed', 'agents-setup-changed', 'owner_here', 'owner_left']);
+/** Events about this machine (its agents' accounts, its settings, its installed agents, its mic, its simulators, the Claude it runs for remotes): a remote's are not ours. */
+const LOCAL_ONLY_EVENTS = new Set(['usage-changed', 'usage-status', 'agent-limits-changed', 'settings-changed', 'voice:event', 'about-you-changed', 'simulators-changed', 'agents-setup-changed', 'owner_here', 'owner_left', 'remote-claude-ended', 'claude-account-changed']);
 /** Confirm ids are per runtime, so a remote's are shifted into their own range. */
 const CONFIRM_RANGE = 1_000_000_000;
 
@@ -28,6 +38,11 @@ interface Listener {
   dead: boolean;
 }
 
+/** A remote is not trusted to send its list in shape. */
+function isConfirms(v: unknown): v is ConfirmLike[] {
+  return Array.isArray(v) && v.every((c) => !!c && typeof c === 'object');
+}
+
 /**
  * One `Transport` over this app's own runtime plus any number of remotes.
  * Commands go to the connection that owns the workspace or agent they name;
@@ -42,10 +57,27 @@ export class RoutingTransport implements Transport {
   private readonly resync = new Subject<void>();
   private resyncSubs = new Map<string, { unsubscribe(): void }>();
   private selected: string | null = null;
+  /** Whose tab was last said to be on screen, and whether something covers it. */
+  private watched = LOCAL;
+  private overlay = false;
   /** Each remote's slot in the confirm id range (never reused). */
   private readonly slot = new Map<string, number>();
   private nextSlot = 1;
   private readonly confirmLists = new Map<string, ConfirmLike[]>();
+  /**
+   * This machine's tabs whose Claude runs on another Mac. That Mac shows them and
+   * alerts for them; here they would only double it.
+   */
+  private readonly elsewhere = new Set<string>();
+  /** This machine's other tabs, as last read. */
+  private readonly shown = new Set<string>();
+  /** Splits with such a tab in them, by workspace: saving the splits here must not lose them. */
+  private readonly keptGroups = new Map<string, GroupLike[]>();
+  /**
+   * The Mac that runs Claude for a remote's new Claude chats (set by `RemotesService`);
+   * undefined for the remote itself. It throws when that can't be told: the chat is not made.
+   */
+  runOn: (connection: string) => Promise<RunOn | undefined> = async () => undefined;
 
   constructor(private readonly local: Transport) {
     this.local.resync$.subscribe(() => this.resync.next());
@@ -78,6 +110,7 @@ export class RoutingTransport implements Transport {
 
   removeRemote(id: string): void {
     this.remotes.delete(id);
+    if (this.watched === id) this.watched = LOCAL;
     this.resyncSubs.get(id)?.unsubscribe();
     this.resyncSubs.delete(id);
     for (const [k, v] of this.owner) if (v === id) this.owner.delete(k);
@@ -115,9 +148,37 @@ export class RoutingTransport implements Transport {
       const reordered = method === 'reorder_workspaces' ? (a['ids'] as string[])[0] : undefined;
       connection = this.connectionOf((a['workspaceId'] ?? a['agentId'] ?? a['leadId'] ?? reordered) as string | undefined);
     }
+    if (method === 'set_focused_agent') {
+      // No tab: the machine that had it on screen is the one to tell.
+      if (a['agentId'] == null) connection = this.watched;
+      else this.watch(connection);
+    }
+    if (method === 'set_overlay_open') {
+      this.overlay = a['open'] === true;
+      if (this.watched !== LOCAL) this.tell(this.watched, method, a);
+    }
+    const claudeChat = method === 'create_agent' && a['kind'] === 'acp' && (a['acpAgent'] ?? 'claude') === 'claude';
+    const runOn = claudeChat && connection !== LOCAL ? await this.runOn(connection) : undefined;
+    if (runOn) sent = { ...sent, runOn };
+    if (method === 'set_groups' && connection === LOCAL) sent = this.withKeptGroups(a);
     const result = await this.transport(connection).call<T>(method, sent);
     this.learn(method, connection, a, result);
     return result;
+  }
+
+  /** The tab on screen is `connection`'s now: the one before must not take its own for watched. */
+  private watch(connection: string): void {
+    const before = this.watched;
+    if (before === connection) return;
+    this.watched = connection;
+    this.tell(before, 'set_focused_agent', { agentId: null });
+    if (connection !== LOCAL) this.tell(connection, 'set_overlay_open', { open: this.overlay });
+  }
+
+  /** What is on screen, to a machine that may be away. */
+  private tell(connection: string, method: string, args: object): void {
+    const t = connection === LOCAL ? this.local : this.remotes.get(connection);
+    t?.call(method, args).catch(() => {});
   }
 
   private learn(method: string, connection: string, args: Record<string, unknown>, result: unknown): void {
@@ -132,6 +193,41 @@ export class RoutingTransport implements Transport {
     }
   }
 
+  /** This machine's state without the tabs that another Mac shows. */
+  private withoutElsewhere(state: StateLike): StateLike {
+    this.elsewhere.clear();
+    this.shown.clear();
+    this.keptGroups.clear();
+    const workspaces = state.workspaces.map((w) => {
+      for (const a of w.agents ?? []) (a.runOn ? this.elsewhere : this.shown).add(a.id);
+      const kept = (w.groups ?? []).filter((g) => leaves(g.tree).some((id) => this.elsewhere.has(id)));
+      if (kept.length) this.keptGroups.set(w.id, kept);
+      return {
+        ...w,
+        ...(w.agents ? { agents: w.agents.filter((a) => !a.runOn) } : {}),
+        ...(w.groups ? { groups: w.groups.filter((g) => !kept.includes(g)) } : {}),
+      };
+    });
+    return { ...state, workspaces };
+  }
+
+  /** A kept split goes when a tab of it was put in another here. */
+  private withKeptGroups(args: Record<string, unknown>): object {
+    const groups = args['groups'] as GroupLike[];
+    const placed = new Set(groups.flatMap((g) => leaves(g.tree)));
+    const kept = this.keptGroups.get(args['workspaceId'] as string) ?? [];
+    return { ...args, groups: [...groups, ...kept.filter((g) => !leaves(g.tree).some((id) => placed.has(id)))] };
+  }
+
+  /** Whether this machine's alert is another Mac's to show. A tab made since the last read is looked up. */
+  private async isElsewhere(agentId: string): Promise<boolean> {
+    if (!this.elsewhere.has(agentId) && !this.shown.has(agentId)) {
+      const state = await this.local.call<StateLike>('get_state').catch(() => null);
+      if (state) this.withoutElsewhere(state);
+    }
+    return this.elsewhere.has(agentId);
+  }
+
   private async mergedState(): Promise<StateLike> {
     const ids = [...this.remotes.keys()];
     const [local, ...rest] = await Promise.allSettled([
@@ -139,7 +235,8 @@ export class RoutingTransport implements Transport {
       ...ids.map((id) => this.remotes.get(id)!.call<StateLike>('get_state')),
     ]);
     if (local.status === 'rejected') throw local.reason;
-    const workspaces = [...local.value.workspaces];
+    const here = this.withoutElsewhere(local.value);
+    const workspaces = [...here.workspaces];
     const heats = [...(local.value.heats ?? [])];
     ids.forEach((id, i) => {
       const r = rest[i];
@@ -162,8 +259,19 @@ export class RoutingTransport implements Transport {
     const l: Listener = { event, cb: cb as (d: unknown) => void, offs: new Map(), dead: false };
     if (event === 'board-confirms') {
       l.wrap = (connection) => (d) => {
-        this.confirmLists.set(connection, (d as { confirms: ConfirmLike[] }).confirms);
+        const confirms = (d as { confirms?: unknown } | null)?.confirms;
+        if (!isConfirms(confirms)) return;
+        this.confirmLists.set(connection, confirms);
         this.emitConfirms(l);
+      };
+    }
+    if (event === 'agent-toast') {
+      l.wrap = (connection) => (d) => {
+        const id = (d as { agentId?: unknown } | null)?.agentId;
+        if (connection !== LOCAL || typeof id !== 'string' || this.shown.has(id)) return l.cb(d);
+        void this.isElsewhere(id).then((skip) => {
+          if (!skip && !l.dead) l.cb(d);
+        });
       };
     }
     this.listeners.add(l);
@@ -206,7 +314,7 @@ export class RoutingTransport implements Transport {
     const results = await Promise.allSettled(conns.map(([, t]) => t.call<ConfirmLike[]>('board_confirms')));
     conns.forEach(([id], i) => {
       const r = results[i];
-      if (r.status === 'fulfilled') this.confirmLists.set(id, r.value);
+      if (r.status === 'fulfilled' && isConfirms(r.value)) this.confirmLists.set(id, r.value);
       else if (id !== LOCAL) this.confirmLists.delete(id); // down: its confirms drop out
     });
     if (results[0].status === 'rejected') throw results[0].reason;

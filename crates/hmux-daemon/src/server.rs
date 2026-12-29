@@ -36,6 +36,8 @@ const QUEUE: usize = 4096;
 /// How long a connection waits for its client or for output before it looks
 /// around (a slow client, a shutdown). Either ends the wait at once.
 const READ_WAIT: Duration = Duration::from_millis(30);
+/// Pings in a row without a word from the other side.
+const MAX_UNANSWERED: u32 = 2;
 /// How long a connection may take to send an accepted `hello`.
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 /// The largest message accepted from an authenticated client (a pasted image is base64 in a call).
@@ -276,6 +278,8 @@ fn run(
     let mut slot = Some(slot);
     let mut app_link = false;
     let mut sims: HashMap<u32, SimView> = HashMap::new();
+    let mut pinged = Instant::now();
+    let mut unanswered = 0;
     loop {
         // Everything queued for this client goes out first.
         loop {
@@ -311,7 +315,24 @@ fn run(
             let _ = ws.close(None);
             return Ok(());
         }
-        match ws.read() {
+        if pinged.elapsed() >= host.ping_every() {
+            pinged = Instant::now();
+            if host.is_another_macs(conn) {
+                // Asleep or cut off, behind a tunnel that is still open.
+                if unanswered >= MAX_UNANSWERED {
+                    eventlog::log("another Mac's app went silent: its link is closed");
+                    return Ok(());
+                }
+                unanswered += 1;
+                ws.send(Message::Ping(Vec::new().into()))?;
+            }
+        }
+        let read = ws.read();
+        if read.is_ok() {
+            unanswered = 0;
+            host.heard(conn);
+        }
+        match read {
             Ok(Message::Text(t)) => {
                 let frame = match serde_json::from_str::<ClientFrame>(&t) {
                     Ok(f) => f,
@@ -367,7 +388,7 @@ fn run(
                     }
                     Outcome::Proceed(f) => {
                         let subscribed = matches!(f, ClientFrame::Subscribe);
-                        act(f, host, out, ptys, &mut sims, conn, gone);
+                        act(f, host, out, ptys, &mut sims, conn, app_link, gone);
                         // Not before: it would miss what is sent to a new link.
                         if subscribed && app_link {
                             host.app_link_up(conn);
@@ -458,6 +479,27 @@ fn session_key(host: &DaemonHost, agent_id: &str) -> Option<String> {
         .ok()
 }
 
+/// Calls that show the owner is using the tab they name.
+const USES: [&str; 6] = [
+    "acp_prompt",
+    "acp_permission",
+    "acp_answer_question",
+    "acp_send_now",
+    "acp_resume",
+    "restart_agent",
+];
+
+/// What a call says of who is calling, and from where a tab is used.
+fn note_use(host: &DaemonHost, conn: u64, method: &str, args: &serde_json::Value) {
+    // Every app that has this machine as a remote asks this first.
+    if let ("claude_wanted", Some(app)) = (method, args["appId"].as_str()) {
+        host.is_app(conn, app);
+    }
+    if let (true, Some(agent)) = (USES.contains(&method), args["agentId"].as_str()) {
+        host.tab_used(conn, agent);
+    }
+}
+
 /// Carry out one authenticated frame.
 /// The stream id → (pane key, attach generation) of one connection. The key
 /// is unique per connection and stream, so another client opening the same
@@ -466,6 +508,7 @@ fn pane_key(agent_id: &str, conn: u64, stream: u32) -> String {
     format!("{agent_id}#{conn}.{stream}")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn act(
     f: ClientFrame,
     host: &DaemonHost,
@@ -473,14 +516,21 @@ fn act(
     ptys: &mut HashMap<u32, (String, u64)>,
     sims: &mut HashMap<u32, SimView>,
     conn: u64,
+    app_link: bool,
     gone: &Arc<AtomicBool>,
 ) {
     match f {
         ClientFrame::Hello { .. } | ClientFrame::Control { .. } => {}
         // What is on screen is taken in the order it was said, on this thread.
         ClientFrame::Call { id, method, args } if is_view_report(&method, &args) => {
+            let opened = (method == "set_focused_agent")
+                .then(|| args["agentId"].as_str().map(String::from))
+                .flatten();
             let frame =
                 host.report_view(conn, || guarded(id, || api::dispatch(host, &method, args)));
+            if let Some(agent) = opened {
+                host.tab_opened(conn, &agent);
+            }
             out.push(Out::Frame(frame));
         }
         ClientFrame::AppActive { active } => host.report_active(conn, active),
@@ -497,14 +547,25 @@ fn act(
                 out.push(Out::Frame(guarded(id, || alert_shown(a, args))));
                 return;
             }
+            note_use(host, conn, &method, &args);
             let (host, out) = (host.clone(), out.clone());
             // A call may take long (git, a login): never hold up the socket.
             std::thread::spawn(move || {
-                let frame = guarded(id, || api::dispatch(&host, &method, args));
+                let frame = guarded(id, || {
+                    let mut answer = api::dispatch(&host, &method, args)?;
+                    match method.as_str() {
+                        "create_agent" => {
+                            host.tab_used(conn, answer["id"].as_str().unwrap_or(""));
+                        }
+                        "get_state" if app_link => host.mark_elsewhere(&mut answer),
+                        _ => {}
+                    }
+                    Ok(answer)
+                });
                 out.push(Out::Frame(frame));
             });
         }
-        ClientFrame::Subscribe => host.hub().subscribe(out.clone()),
+        ClientFrame::Subscribe => host.hub().subscribe(conn, out.clone()),
         ClientFrame::PtyOpen {
             id,
             agent_id,
@@ -546,6 +607,7 @@ fn act(
         }
         ClientFrame::PtyInput { id, data, binary } => match ptys.get(&id) {
             Some((agent_id, _)) => {
+                host.tab_typed(conn, agent_id.split('#').next().unwrap_or(""));
                 if let Err(m) = api::write_pane(
                     host,
                     api::WritePaneArgs {

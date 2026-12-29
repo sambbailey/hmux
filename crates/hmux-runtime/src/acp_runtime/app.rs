@@ -63,7 +63,14 @@ pub struct AcpConfigEvent {
     pub options: Vec<AcpConfigOption>,
 }
 
-/// Emits `acp-blocks`, `acp-state`, `acp-commands`, `acp-config` and `agent-status`.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeWantedEvent {
+    pub app_id: String,
+    pub agent_id: String,
+}
+
+/// Emits `claude-wanted`, `acp-blocks`, `acp-state`, `acp-commands`, `acp-config` and `agent-status`.
 pub struct AppAcpSink<H: Host>(pub H);
 
 impl<H: Host> AppAcpSink<H> {
@@ -96,6 +103,15 @@ impl<H: Host> AcpSink for AppAcpSink<H> {
             AcpBlocksEvent {
                 agent_id: agent_id.into(),
                 from,
+            },
+        );
+    }
+    fn claude_wanted(&self, app_id: &str, agent_id: &str) {
+        self.emit(
+            "claude-wanted",
+            ClaudeWantedEvent {
+                app_id: app_id.into(),
+                agent_id: agent_id.into(),
             },
         );
     }

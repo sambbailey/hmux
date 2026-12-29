@@ -221,6 +221,9 @@ rpc_commands! {
     acp_set_config(SetConfigArgs) => acp_set_config;
     acp_set_start_pick(StartPickArgs) => acp_set_start_pick;
     acp_login(LoginArgs) => acp_login;
+    claude_wanted(ClaudeWantedArgs) => claude_wanted;
+    claude_here_failed(ClaudeHereFailedArgs) => claude_here_failed;
+    claude_here_reload(ClaudeWantedArgs) => claude_here_reload;
     board_state(ProjectArgs) => board_state;
     open_tickets(NoArgs) => open_tickets;
     board_git_init(ProjectArgs) => board_git_init;

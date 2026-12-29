@@ -213,7 +213,7 @@ fn parse_args(args: &[String]) -> Option<(PathBuf, Command)> {
     Some((dir, cmd))
 }
 
-fn ident(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn ident(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     std::fs::symlink_metadata(path)
         .ok()
@@ -221,7 +221,7 @@ fn ident(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// Unlink `path` only if it is still the socket this process bound.
-fn unlink_if_mine(path: &Path, mine: (u64, u64)) {
+pub(crate) fn unlink_if_mine(path: &Path, mine: (u64, u64)) {
     if ident(path) == Some(mine) {
         let _ = std::fs::remove_file(path);
     }

@@ -130,6 +130,11 @@ describe('groupSummary', () => {
     expect(groupSummary([call('Foo'), call('Bar')])).toBe('Used 2 other tools');
   });
 
+  it('names a compaction', () => {
+    expect(groupSummary([call('compact')])).toBe('Compacted the conversation');
+    expect(groupSummary([call('Bash'), call('compact')])).toBe('Ran 1 shell command, compacted the conversation');
+  });
+
   it('is empty for no calls', () => {
     expect(groupSummary([])).toBe('');
   });

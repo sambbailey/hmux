@@ -11,27 +11,59 @@ pub(super) struct Card {
     /// Made here and never used again: the adapter's ids start over with it.
     id: String,
     opened_ms: u64,
+    /// See [`OpenCard::lasting_id`].
+    lasting: String,
+    /// How often its text has changed.
+    changes: u32,
+    /// The remote's call it is about, by id, and the tool the request named.
+    pub(super) about: Option<(String, &'static str)>,
+    /// Nothing contradicts that it is about that tool.
+    pub(super) sure: bool,
 }
 
 impl Card {
     pub(super) fn new(rpc: Value, card: AcpTabState) -> Card {
         Card {
+            lasting: lasting_id(&rpc, &card),
             rpc,
             card,
             id: subagents::random_token(),
             opened_ms: now_ms(),
+            changes: 0,
+            about: None,
+            sure: false,
         }
     }
 
-    fn lasting_id(&self) -> String {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut h = DefaultHasher::new();
-        self.rpc.to_string().hash(&mut h);
-        serde_json::to_string(&self.card)
-            .unwrap_or_default()
-            .hash(&mut h);
-        format!("{:016x}", h.finish())
+    /// Show `title` on a permission. An answer given to the old text must not
+    /// count for the new one, so both ids it is answered by change; it stays the
+    /// request alerts told of. False when it already says that.
+    pub(super) fn retitle(&mut self, title: &str) -> bool {
+        let AcpTabState::Permission {
+            request_id,
+            title: old,
+            ..
+        } = &mut self.card
+        else {
+            return false;
+        };
+        if old == title {
+            return false;
+        }
+        *old = title.to_string();
+        self.changes += 1;
+        *request_id = format!("{}~{}", self.rpc, self.changes);
+        self.id = subagents::random_token();
+        true
     }
+}
+
+fn lasting_id(rpc: &Value, card: &AcpTabState) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    rpc.to_string().hash(&mut h);
+    serde_json::to_string(card).unwrap_or_default().hash(&mut h);
+    format!("{:016x}", h.finish())
 }
 
 /// The card a tab shows, for a list of all of them.
@@ -39,7 +71,8 @@ impl Card {
 pub struct OpenCard {
     pub agent_id: String,
     pub card_id: String,
-    /// The same after a restart, when the card comes back with a new `card_id`.
+    /// The same after a restart or a change of its text, when the card comes back
+    /// with a new `card_id`.
     /// Not to answer by: the adapter's ids start over with it.
     pub lasting_id: String,
     pub opened_ms: u64,
@@ -68,7 +101,7 @@ impl AcpRuntime {
                 Some(OpenCard {
                     agent_id: agent.clone(),
                     card_id: c.id.clone(),
-                    lasting_id: c.lasting_id(),
+                    lasting_id: c.lasting.clone(),
                     opened_ms: c.opened_ms,
                     card: c.card.clone(),
                 })
@@ -98,7 +131,8 @@ impl AcpRuntime {
             (AcpTabState::Permission { options, .. }, CardReply::Option(id))
                 if options.iter().any(|o| o.id == id) =>
             {
-                option_result(&id)
+                self.answer_option(agent_id, tab, &id)?;
+                return Ok(true);
             }
             (AcpTabState::Question { fields, .. }, CardReply::Fields(content)) => {
                 question_result(fields, QuestionAnswer::Accept(content))?
@@ -110,6 +144,23 @@ impl AcpRuntime {
         };
         self.settle_card(agent_id, tab, result)?;
         Ok(true)
+    }
+
+    /// Answer the shown permission with the owner's pick, and remember a "don't ask
+    /// again" that Claude Code can't (see [`remote_names::Allowed`]).
+    pub(super) fn answer_option(
+        &self,
+        agent_id: &str,
+        tab: &mut Tab,
+        option: &str,
+    ) -> Result<(), AcpError> {
+        let again = remote_names::not_again(tab, option);
+        let sent = again.as_ref().map_or(option, |a| &a.once);
+        self.settle_card(agent_id, tab, option_result(sent))?;
+        if let Some(a) = again {
+            tab.allowed.add(a.mode, a.tool);
+        }
+        Ok(())
     }
 
     /// Send `result` as the answer to the shown card, and show the next one.
@@ -141,6 +192,7 @@ impl AcpRuntime {
             &json!({"jsonrpc": "2.0", "id": rpc, "result": result}),
         );
         self.set_state(agent_id, tab, next.unwrap_or(AcpTabState::Running));
+        self.end_if_nothing_out(agent_id, tab);
         Ok(())
     }
 }

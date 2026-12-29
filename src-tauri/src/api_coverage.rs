@@ -46,6 +46,11 @@ mod tests {
         "remote_connect",
         "remote_disconnect",
         "remote_status",
+        // Claude run on this machine for a remote's tab, and what that needs.
+        "app_install_id",
+        "remote_claude_start",
+        "remote_claude_stop",
+        "ssh_config_hosts",
         // Streams bytes: the daemon serves it over its pty frames.
         "attach_pane",
     ];
@@ -206,6 +211,7 @@ mod tests {
         "open-ticket",
         "update-available",
         "voice:event",
+        "remote-claude-ended",
     ];
 
     fn rust_sources(dir: &std::path::Path, out: &mut String) {

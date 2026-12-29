@@ -278,6 +278,19 @@ pub fn teammate_preamble(name: &str, lead: &str, roster: &[String]) -> String {
     )
 }
 
+/// The lead's own words in a first prompt, without hmux's introduction.
+pub(super) fn without_preamble(prompt: &str) -> &str {
+    match prompt.split_once(" Your job:\n\n") {
+        Some((intro, job))
+            if intro.starts_with("You are a subagent started by")
+                || intro.starts_with("You are teammate \"") =>
+        {
+            job
+        }
+        _ => prompt,
+    }
+}
+
 impl AcpRuntime {
     /// `_meta` for the agent's `session/new` / `session/load`: isolation, plus
     /// the disabled subagent tools for a subagent.
@@ -382,10 +395,25 @@ impl AcpRuntime {
         }
     }
 
+    /// The token the agent's MCP server presents now, or a new one if none.
+    pub(super) fn current_token(&self, agent_id: &str) -> String {
+        let current = lock(&self.0.subs.tokens).get(agent_id).cloned();
+        current.unwrap_or_else(|| self.issue_token(agent_id))
+    }
+
+    pub(super) fn keep_token(&self, agent_id: &str, token: &str) {
+        lock(&self.0.subs.tokens).insert(agent_id.to_string(), token.to_string());
+    }
+
     /// A new token for the lead's next session; the previous one stops working.
     pub fn issue_token(&self, lead: &str) -> String {
         let t = random_token();
         lock(&self.0.subs.tokens).insert(lead.to_string(), t.clone());
+        if self.run_on(lead).is_some() {
+            self.with_info(lead, |i| {
+                i.run_token_hash = Some(super::run_on::token_hash(&t))
+            });
+        }
         t
     }
 
@@ -460,21 +488,46 @@ impl AcpRuntime {
     }
 
     pub(crate) fn token_ok(&self, lead: &str, token: &str) -> bool {
-        !token.is_empty()
-            && lock(&self.0.subs.tokens)
-                .get(lead)
-                .is_some_and(|t| t == token)
+        if token.is_empty() {
+            return false;
+        }
+        if let Some(t) = lock(&self.0.subs.tokens).get(lead) {
+            return t == token;
+        }
+        self.run_token_known(lead, token)
     }
 
     /// `mcpServers` for the agent's `session/new` / `session/load`: hmux's
     /// server for a lead when enabled, nothing otherwise (and for subagents).
     pub(super) fn mcp_servers(&self, agent_id: &str) -> Value {
-        if !self.is_claude(agent_id) {
+        // A `run_on` tab's servers are written by the Mac that runs it, from
+        // [`Self::mcp_env`]: here the token would only end up in the relay's log.
+        if !self.is_claude(agent_id) || self.run_on(agent_id).is_some() {
             return json!([]);
         }
-        let Some((socket, hook)) = lock(&self.0.subs.mcp).clone() else {
+        let Some(hook) = lock(&self.0.subs.mcp).as_ref().map(|m| m.1.clone()) else {
             return json!([]);
         };
+        let Some(env) = self.mcp_env(agent_id, || self.issue_token(agent_id)) else {
+            return json!([]);
+        };
+        let env: Vec<Value> = env
+            .into_iter()
+            .map(|(name, value)| json!({"name": name, "value": value}))
+            .collect();
+        json!([{"name": "hmux", "command": hook, "args": ["mcp"], "env": env}])
+    }
+
+    /// The environment of the agent's hmux MCP server; `None` when it gets none.
+    pub(super) fn mcp_env(
+        &self,
+        agent_id: &str,
+        token: impl FnOnce() -> String,
+    ) -> Option<Vec<(&'static str, String)>> {
+        if !self.is_claude(agent_id) {
+            return None;
+        }
+        let (socket, _) = lock(&self.0.subs.mcp).clone()?;
         let (role, features) = if self.parent_of(agent_id).is_none() {
             let st = self.0.core.settings();
             let mut f = Vec::new();
@@ -521,21 +574,15 @@ impl AcpRuntime {
         } else if self.is_teammate(agent_id) {
             ("teammate", "teams".to_string())
         } else {
-            return json!([]);
+            return None;
         };
-        let token = self.issue_token(agent_id);
-        json!([{
-            "name": "hmux",
-            "command": hook,
-            "args": ["mcp"],
-            "env": [
-                {"name": "HMUX_SOCKET", "value": socket},
-                {"name": "HMUX_AGENT_ID", "value": agent_id},
-                {"name": "HMUX_MCP_TOKEN", "value": token},
-                {"name": "HMUX_MCP_ROLE", "value": role},
-                {"name": "HMUX_MCP_FEATURES", "value": features},
-            ],
-        }])
+        Some(vec![
+            ("HMUX_SOCKET", socket),
+            ("HMUX_AGENT_ID", agent_id.to_string()),
+            ("HMUX_MCP_TOKEN", token()),
+            ("HMUX_MCP_ROLE", role.to_string()),
+            ("HMUX_MCP_FEATURES", features),
+        ])
     }
 
     /// The role a request's caller acts in, from the store alone: a lead has no parent,
@@ -682,7 +729,14 @@ impl AcpRuntime {
     /// Tell the lead what a subagent turn ended with, by who started it. The subagent's
     /// saved turn is forgotten in the same store save that keeps the report: a crash
     /// leaves either the turn to handle again or the report owed, never neither (nor both).
-    fn route_to_lead(&self, sub: &str, lead: &str, origin: Origin, msg: String, failed: bool) {
+    pub(super) fn route_to_lead(
+        &self,
+        sub: &str,
+        lead: &str,
+        origin: Origin,
+        msg: String,
+        failed: bool,
+    ) {
         let blocked = lock(&self.0.subs.foreground)
             .get(lead)
             .is_some_and(|l| l.iter().any(|s| s == sub));
@@ -727,18 +781,17 @@ impl AcpRuntime {
     /// The adapter died: a subagent turn it was running is over, and the lead
     /// hears of it unless it is waiting on the call (that returns the error).
     pub(super) fn report_crash(&self, agent_id: &str, tab: &mut Tab) {
+        self.report_lost_turn(agent_id, tab, "its adapter stopped");
+    }
+
+    /// The tab's turn will never end: its lead hears `why`.
+    pub(super) fn report_lost_turn(&self, agent_id: &str, tab: &mut Tab, why: &str) {
         let Some(origin) = tab.turn_origin.take() else {
             return;
         };
         self.0.subs.cv.notify_all();
         match tab.parent.clone() {
-            Some(lead) => self.route_to_lead(
-                agent_id,
-                &lead,
-                origin,
-                "its adapter stopped".to_string(),
-                true,
-            ),
+            Some(lead) => self.route_to_lead(agent_id, &lead, origin, why.to_string(), true),
             None => self.save_turn(agent_id, None),
         }
     }
@@ -836,6 +889,18 @@ impl AcpRuntime {
     /// the subagents it was blocked on finish as ordinary background work.
     pub(super) fn release_foreground(&self, lead: &str) {
         lock(&self.0.subs.foreground).remove(lead);
+    }
+
+    /// [`Self::release_foreground`] for one of the subagents the lead is blocked on.
+    pub(super) fn release_foreground_sub(&self, lead: &str, sub: &str) {
+        if let Some(list) = lock(&self.0.subs.foreground).get_mut(lead) {
+            list.retain(|s| s != sub);
+        }
+    }
+
+    /// Which launch of the tab's adapter runs now; a tool call made by another is dead.
+    pub(super) fn running_launch(&self, agent_id: &str) -> Option<u64> {
+        self.tabs().get(agent_id)?.conn.as_ref().map(|c| c.gen)
     }
 
     /// Change the agent's ACP info under the store lock and save; `None` for
@@ -1546,7 +1611,12 @@ impl AcpRuntime {
                     return Err(e);
                 }
             };
+            let run_on = store
+                .agent(&lead_id)
+                .and_then(|a| a.acp.as_ref())
+                .and_then(|i| i.run_on.clone());
             if let Some(info) = store.agent_mut(&id).and_then(|a| a.acp.as_mut()) {
+                info.run_on = run_on;
                 info.worktree = wt.clone();
                 info.teammate = opts.teammate;
             }
@@ -1617,7 +1687,8 @@ impl AcpRuntime {
 
     /// Block until the subagent's current turn ends and return its final
     /// message (clipped); at once when it is idle. Ends early with
-    /// [`AcpError::SubagentCrashed`] or, when the lead's turn is cancelled,
+    /// [`AcpError::SubagentCrashed`] ([`AcpError::MacLost`] when the Mac that runs it
+    /// is gone) or, when the lead's turn is cancelled,
     /// [`AcpError::Cancelled`].
     pub fn wait_subagent(&self, lead: &str, who: &str) -> Result<String, AcpError> {
         self.wait_subagent_for(lead, who, None)
@@ -1644,9 +1715,7 @@ impl AcpRuntime {
             .or_default()
             .push(sub.clone());
         let result = self.wait_loop(lead, &sub, seq0, deadline);
-        if let Some(list) = lock(&self.0.subs.foreground).get_mut(lead) {
-            list.retain(|s| s != &sub);
-        }
+        self.release_foreground_sub(lead, &sub);
         lock(&self.0.subs.cancelled).remove(&sub);
         result
     }
@@ -1674,10 +1743,10 @@ impl AcpRuntime {
             if lock(&self.0.subs.stopped).remove(sub) {
                 return Err(AcpError::SubagentStopped);
             }
-            let (idle, dead) = {
+            let (idle, dead, lost) = {
                 let tabs = self.tabs();
                 match tabs.get(sub) {
-                    None => (true, false),
+                    None => (true, false, None),
                     Some(t) => (
                         t.turn_origin.is_none()
                             && t.queued.is_none()
@@ -1690,12 +1759,19 @@ impl AcpRuntime {
                                 | AcpTabState::CodexNotInstalled
                                 | AcpTabState::GrokNotInstalled
                         ),
+                        match t.state() {
+                            AcpTabState::WaitingForApp { name } => Some(name),
+                            _ => None,
+                        },
                     ),
                 }
             };
             let turns = lock(&self.0.subs.turns);
             if let Some(t) = turns.get(sub).filter(|t| t.seq > seq0 || idle) {
                 return Ok(t.final_msg.clone());
+            }
+            if let Some(mac) = lost {
+                return Err(AcpError::MacLost(mac));
             }
             if dead {
                 return Err(AcpError::SubagentCrashed);
@@ -1710,9 +1786,7 @@ impl AcpRuntime {
                     drop(turns);
                     // Stop counting as waited-on first, so a finish from here on is a wake-up;
                     // then take a result that arrived in the meantime.
-                    if let Some(list) = lock(&self.0.subs.foreground).get_mut(lead) {
-                        list.retain(|s| s != sub);
-                    }
+                    self.release_foreground_sub(lead, sub);
                     return match lock(&self.0.subs.turns).get(sub).filter(|t| t.seq > seq0) {
                         Some(t) => Ok(t.final_msg.clone()),
                         None => Err(AcpError::WaitTimedOut),

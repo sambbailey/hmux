@@ -1,5 +1,6 @@
 import { OverviewViewService } from './overview/overview-view.service';
 import { SimStore } from './sim/sim-store';
+import { ClaudeHere } from './claude-here.service';
 import { BurnerPopup } from './burner-popup';
 import { SubagentNames } from './subagent-names.service';
 import { PhoneAlertsService } from './phone-alerts.service';
@@ -2647,7 +2648,7 @@ describe('AppComponent', () => {
       expect(panel(f)).toBeTruthy();
       Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Agents'))!.click();
       await settle(f);
-      el(f).querySelector<HTMLButtonElement>('[data-agent="claude"] button.open')!.click();
+      el(f).querySelector<HTMLButtonElement>('[data-agent="claude"] button.hmx-set-open')!.click();
       await settle(f);
       const flags = el(f).querySelector<HTMLInputElement>('input.flags')!;
       flags.focus();
@@ -2664,7 +2665,7 @@ describe('AppComponent', () => {
       await settle(f);
       Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Agents'))!.click();
       await settle(f);
-      el(f).querySelector<HTMLButtonElement>('[data-agent="claude"] button.open')!.click();
+      el(f).querySelector<HTMLButtonElement>('[data-agent="claude"] button.hmx-set-open')!.click();
       await settle(f);
       const flags = el(f).querySelector<HTMLInputElement>('input.flags')!;
       flags.focus();
@@ -5838,6 +5839,24 @@ describe('Claude tab subagents', () => {
     const unread = () => TestBed.inject(NotificationCenter).items().filter((n) => !n.read);
     beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
 
+    it('a tab read or answered on another Mac is read in the bell here too', async () => {
+      const { h } = await open();
+      const say = (status: string) => h['status']({ agentId: 'a2', status, claudeActive: true });
+      const alert = () => TestBed.inject(NotificationCenter).add({ kind: 'done', title: 'agent 2', body: 'Finished', agentId: 'a2' });
+      say('running');
+      say('done');
+      alert();
+      say('running');
+      expect(unread().length).toBe(1); // started again by itself: not seen
+      say('done');
+      say('idle');
+      expect(unread()).toEqual([]);
+      say('needs_you');
+      alert();
+      say('running');
+      expect(unread()).toEqual([]);
+    });
+
     it('is a burner under its lead in the sidebar; a teammate is not', async () => {
       const two: StateDto = structuredClone(withSub);
       two.workspaces[0].agents.push({ id: 'm1', name: 'mate', status: 'running', kind: 'acp', parentId: 'c1' });
@@ -6997,7 +7016,7 @@ describe('sidebar groups', () => {
     const root = f.nativeElement as HTMLElement;
     Array.from(root.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === 'Agents')!.click();
     await settle();
-    root.querySelector<HTMLButtonElement>('[data-agent="claude"] button.open')!.click();
+    root.querySelector<HTMLButtonElement>('[data-agent="claude"] button.hmx-set-open')!.click();
     await settle();
     root.querySelector<HTMLButtonElement>('hmx-about-you-settings [aria-label=Edit]')!.click();
     await settle();
@@ -7071,6 +7090,17 @@ describe('sidebar groups', () => {
       expect(api.acpPrompt).not.toHaveBeenCalled();
       expect(c.workspace()!.agents).toEqual([]);
       expect(c.error()).toBe('No project notes to read yet.');
+      f.destroy();
+    });
+
+    it("a tab whose Claude runs here opens its login on this Mac, though its workspace is a remote's", async () => {
+      const acpLogin = vi.fn(async () => ({ ...agent, id: 'l1', kind: 'shell' as const }));
+      const { f, c } = await open({ acpLogin, aboutYouFind: vi.fn(async () => Promise.reject('no')) }, 'w2', [remote, local]);
+      TestBed.inject(ClaudeHere).install.set({ id: 'app-1', name: 'Studio' });
+      c.switchWorkspace('w2');
+      await c.agentLogin({ ...agent, id: 'c1', kind: 'acp', runOn: { appId: 'app-1', name: 'Studio' } });
+      expect(acpLogin).toHaveBeenCalledExactlyOnceWith('w1', undefined);
+      expect(c.workspace()!.id).toBe('w1');
       f.destroy();
     });
 

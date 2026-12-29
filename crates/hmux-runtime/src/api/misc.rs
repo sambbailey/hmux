@@ -286,10 +286,12 @@ fn acp_runtime<H: Host>(host: &H) -> Result<&crate::acp_runtime::AcpRuntime, Str
 }
 
 /// Another account from here on: its limits are its own, and every Claude tab
-/// reloads to use it.
+/// reloads to use it. `claude-account-changed` tells the app, which passes it on
+/// for the tabs it runs for remotes.
 fn account_changed<H: Host>(host: &H) -> Result<(), String> {
     host.state().core.forget_account(crate::app_state::now_ms());
     host.poller().account_changed();
+    host.emit("claude-account-changed", serde_json::Value::Null);
     acp_runtime(host)?.reload_all();
     Ok(())
 }

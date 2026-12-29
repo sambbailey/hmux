@@ -18,6 +18,7 @@ import {
 } from '@angular/core';
 import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
+import { ClaudeHere } from './claude-here.service';
 import { Phase, SERVER_STATUS } from './server-state';
 import { StartError } from './transport-server';
 import { StartScreenComponent } from './start-screen.component';
@@ -165,6 +166,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly voice = inject(VoiceService);
   private readonly pickerShortcuts = inject(PickerShortcuts);
   private readonly remotes = inject(RemotesService);
+  private readonly claudeHere = inject(ClaudeHere);
   private readonly phoneAlerts = inject(PhoneAlertsService);
   /** Set where the runtime may be a server (see `server-state.ts`). */
   protected readonly server = inject(SERVER_STATUS, { optional: true });
@@ -787,7 +789,14 @@ export class AppComponent implements OnInit, OnDestroy {
     void this.remotes.init();
     this.phoneAlerts.start();
     const subs = await Promise.all([
-      this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive, e.runEnd)),
+      this.api.onAgentStatus((e) => {
+        const before = this.store.workspaceOf(e.agentId)?.agents.find((a) => a.id === e.agentId)?.status;
+        this.store.setStatus(e.agentId, e.status, e.claudeActive, e.runEnd);
+        // Read or answered, maybe on another Mac: the bell here has nothing new to say of it.
+        // Done and working again, or an ask that lapsed, is neither.
+        const seen = (before === 'done' && e.status === 'idle') || (before === 'needs_you' && e.status === 'running');
+        if (seen) this.notifications.markAgentRead(e.agentId);
+      }),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
       this.api.onPaneRestarted((e) => this.remountPane(e.agentId)),
       this.api.onAgentToast((e) => this.onAgentToast(e)),
@@ -2017,7 +2026,10 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** A Claude tab isn't logged in: open a Terminal tab running Claude Code, where the user logs in. */
   async agentLogin(agent: AgentDto): Promise<void> {
-    const ws = this.store.workspaceOf(agent.id) ?? this.workspace();
+    // A remote's tab whose Claude runs here signs in here.
+    const ws = this.claudeHere.mine(agent)
+      ? this.toLocalWorkspace()
+      : (this.store.workspaceOf(agent.id) ?? this.workspace());
     if (!ws) return;
     const harness = harnessOf(agent);
     try {

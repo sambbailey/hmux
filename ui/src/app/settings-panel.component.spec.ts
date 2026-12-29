@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS } from './settings';
 import { MODELS } from './model';
 import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
+import { Toasts } from './toasts.service';
 
 @Component({
   imports: [SettingsPanelComponent],
@@ -53,7 +54,7 @@ function setup(over: Partial<Record<string, unknown>> = {}, hostInit: Partial<Ho
     onAgentsSetup: vi.fn(async () => () => {}),
     ...over,
   };
-  const remotes = { remotes: signal([]), status: signal({}) };
+  const remotes = { remotes: signal<unknown[]>([]), status: signal({}), supportsClaudeHere: signal({}), claudeHere: () => false, sshHosts: async () => [] };
   TestBed.configureTestingModule({
     providers: [
       { provide: HmuxApi, useValue: api },
@@ -80,7 +81,7 @@ async function nav(f: any, label: string) {
 /** Open an agent's page from the Agents list. */
 async function openAgent(f: any, id: AgentId) {
   await nav(f, 'Agents');
-  (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(`[data-agent="${id}"] button.open`)!.click();
+  (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(`[data-agent="${id}"] button.hmx-set-open`)!.click();
   await settle(f);
 }
 
@@ -178,10 +179,69 @@ describe('SettingsPanelComponent', () => {
     expect(el.querySelector('hmx-remotes-panel .empty')!.textContent).toContain('hmux-daemon serve');
   });
 
+  it('opens a remote\'s page and comes back to its row, with focus', async () => {
+    const { f, el } = setup({}, { initialSection: 'remotes' });
+    const svc = TestBed.inject(RemotesService) as unknown as { remotes: ReturnType<typeof signal<unknown[]>> };
+    svc.remotes.set([{ id: 'r1', name: 'Box', sshHost: 'box', daemonPort: 7777 }]);
+    await settle(f);
+    document.body.appendChild(el);
+    expect(el.querySelector('h2')!.textContent).toBe('Remotes');
+    el.querySelector<HTMLButtonElement>('button[aria-label="Box settings"]')!.click();
+    await settle(f);
+    expect(el.querySelector('hmx-remotes-panel')).toBeNull();
+    const back = el.querySelector<HTMLButtonElement>('hmx-remote-page .hmx-back')!;
+    expect(document.activeElement).toBe(back);
+    back.click();
+    await settle(f);
+    expect(el.querySelector('hmx-remote-page')).toBeNull();
+    expect(document.activeElement).toBe(el.querySelector('button[aria-label="Box settings"]'));
+    el.remove();
+  });
+
+  describe('a remote whose save fails after its page is left', () => {
+    async function failing(leave: (f: ReturnType<typeof setup>['f'], el: HTMLElement) => Promise<void>) {
+      const { f, el } = setup({}, { initialSection: 'remotes' });
+      const svc = TestBed.inject(RemotesService) as unknown as { remotes: ReturnType<typeof signal<unknown[]>>; setClaudeHere: unknown };
+      let fail!: (e: unknown) => void;
+      svc.setClaudeHere = () => new Promise((_, no) => (fail = no));
+      svc.remotes.set([{ id: 'r1', name: 'Box', sshHost: 'box', daemonPort: 7777 }]);
+      await settle(f);
+      el.querySelector<HTMLButtonElement>('button[aria-label="Box settings"]')!.click();
+      await settle(f);
+      el.querySelector<HTMLButtonElement>('hmx-remote-page [role="radio"]')!.click();
+      await settle(f);
+      await leave(f, el);
+      fail('disk is full');
+      await new Promise((r) => setTimeout(r));
+      return { f, el };
+    }
+
+    it('says so in the header while Settings is open', async () => {
+      const { f, el } = await failing((f) => nav(f, 'General'));
+      await settle(f);
+      expect(el.querySelector('.save-state')!.textContent!.trim()).toBe('Could not save: Box: disk is full');
+      expect(TestBed.inject(Toasts).notice()).toBeNull();
+    });
+
+    it('says so in a toast once Settings is closed', async () => {
+      await failing(async (f) => f.destroy());
+      expect(TestBed.inject(Toasts).notice()).toBe('Could not save Box: disk is full');
+      TestBed.inject(Toasts).clear();
+    });
+  });
+
   it('sizes the dialog responsively: grows with the viewport, never exceeds the available space', () => {
     const css = (SettingsPanelComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles.join('\n');
     expect(css).toContain('width: min(max(1000px, 82vw), 1400px, 100%)');
     expect(css).toContain('height: min(max(720px, 84vh), 1000px, 100%)');
+  });
+
+  it('narrows the nav to its icons in a narrow window, keeping their names', async () => {
+    const css = (SettingsPanelComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles.join('\n');
+    expect(css).toMatch(/max-width: 760px/);
+    const { f, el } = setup();
+    await settle(f);
+    expect(el.querySelector('.nav-item')!.getAttribute('title')).toBe('General');
   });
 
   it('is a modal dialog with a section nav, showing one section at a time', async () => {
@@ -190,7 +250,7 @@ describe('SettingsPanelComponent', () => {
     const dialog = el.querySelector('[role=dialog]')!;
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(el.querySelector('[role=region]')).toBeNull();
-    expect(el.querySelector('button.back')).toBeNull();
+    expect(el.querySelector('button.hmx-back')).toBeNull();
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
     expect(items).toEqual(['General', 'Agents', 'Board', 'Simulators', 'Remotes', 'Notifications', 'Appearance', 'About']);
@@ -818,15 +878,15 @@ describe('SettingsPanelComponent', () => {
       await settle(f);
       expect(el.querySelector('h2')!.textContent).toBe('Agents');
       expect(el.querySelectorAll('[data-agent]').length).toBe(3);
-      el.querySelector<HTMLButtonElement>('[data-agent="codex"] button.open')!.click();
+      el.querySelector<HTMLButtonElement>('[data-agent="codex"] button.hmx-set-open')!.click();
       await settle(f);
       expect(el.querySelector('h2')!.textContent).toBe('Codex');
-      expect(document.activeElement).toBe(el.querySelector('.back'));
+      expect(document.activeElement).toBe(el.querySelector('.hmx-back'));
       expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Agents');
-      el.querySelector<HTMLButtonElement>('.back')!.click();
+      el.querySelector<HTMLButtonElement>('.hmx-back')!.click();
       await settle(f);
       expect(el.querySelector('h2')!.textContent).toBe('Agents');
-      expect(document.activeElement).toBe(el.querySelector('[data-agent="codex"] button.open'));
+      expect(document.activeElement).toBe(el.querySelector('[data-agent="codex"] button.hmx-set-open'));
     });
 
     it('opened or left with the mouse, no button gets the focus ring; the keyboard still gets it', async () => {
@@ -840,12 +900,12 @@ describe('SettingsPanelComponent', () => {
       };
       const mouse = () => new Event('pointerdown', { bubbles: true });
       const dialog = el.querySelector('[role=dialog]');
-      await press('[data-agent="codex"] button.open', mouse());
+      await press('[data-agent="codex"] button.hmx-set-open', mouse());
       expect(document.activeElement).toBe(dialog);
-      await press('.back', mouse());
+      await press('.hmx-back', mouse());
       expect(document.activeElement).toBe(dialog);
-      await press('[data-agent="codex"] button.open', new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      expect(document.activeElement).toBe(el.querySelector('.back'));
+      await press('[data-agent="codex"] button.hmx-set-open', new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(document.activeElement).toBe(el.querySelector('.hmx-back'));
     });
 
     it('Agents in the nav goes back to the list, and a pending flags edit is saved', async () => {
@@ -879,7 +939,7 @@ describe('SettingsPanelComponent', () => {
       const { f, el } = setup({ agentsSetup, aboutYou: vi.fn(async () => about), onAboutYouChanged: vi.fn(async () => () => {}) }, { initialAgent: undefined });
       await settle(f);
       expect(el.querySelector('hmx-about-you-settings')).toBeNull();
-      expect(el.querySelector('[data-agent="claude"] button.open')).toBeNull();
+      expect(el.querySelector('[data-agent="claude"] button.hmx-set-open')).toBeNull();
     });
 
     it('passes a sign-in on', async () => {
