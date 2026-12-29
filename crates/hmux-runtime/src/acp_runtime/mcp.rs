@@ -59,7 +59,7 @@ fn fail(e: AcpError) -> Response {
     let code = match e {
         AcpError::UnknownAgent => "unknown_agent",
         AcpError::AmbiguousSubagent => "ambiguous",
-        AcpError::SubagentCrashed => "crashed",
+        AcpError::SubagentCrashed | AcpError::MacLost(_) => "crashed",
         AcpError::Cancelled => "cancelled",
         AcpError::TeamsOff => "teams_off",
         AcpError::NotSupported => "not_supported",

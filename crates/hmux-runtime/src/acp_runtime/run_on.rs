@@ -165,8 +165,8 @@ impl AcpRuntime {
                 }
             };
             if ready {
-                if let (Some(run_on), Some(wanted)) = (rt.run_on(&id), rt.wanted(&id)) {
-                    rt.0.sink.claude_wanted(&run_on.app_id, &wanted);
+                if let Some(run_on) = rt.run_on(&id) {
+                    rt.0.sink.claude_wanted(&run_on.app_id, &id);
                 }
                 return;
             }
@@ -251,10 +251,15 @@ impl AcpRuntime {
     }
 
     /// The bridge is gone because the app is: the next message starts it again.
+    /// A tab that asks for a sign-in goes on asking, as after a crash.
     pub(super) fn wait_for_app(&self, agent_id: &str, tab: &mut Tab, name: String) {
         tab.never_joined = unanswered(tab);
         let why = format!("the connection to {name} was lost");
-        self.end_bridge(agent_id, tab, AcpTabState::WaitingForApp { name }, &why);
+        let state = match tab.state() {
+            AcpTabState::NotLoggedIn => AcpTabState::NotLoggedIn,
+            _ => AcpTabState::WaitingForApp { name },
+        };
+        self.end_bridge(agent_id, tab, state, &why);
         eventlog::log(format!("acp {agent_id} waiting for app"));
     }
 
@@ -264,6 +269,8 @@ impl AcpRuntime {
     fn end_bridge(&self, agent_id: &str, tab: &mut Tab, state: AcpTabState, why: &str) {
         Self::kill(agent_id, tab);
         tab.launching = None;
+        // What it was blocked on reaches it later, as background work does.
+        self.release_foreground(agent_id);
         // A subagent's first task may still be waiting to go out.
         if tab.parent.is_some() && tab.queued.is_some() && tab.queued_origin == Origin::Lead {
             tab.queued = None;
@@ -273,6 +280,7 @@ impl AcpRuntime {
             self.report_lost_turn(agent_id, tab, why);
         } else {
             tab.turn_origin = None;
+            self.save_turn(agent_id, None);
         }
         self.hold_unsent(agent_id, tab);
         tab.permissions.clear();
@@ -281,7 +289,8 @@ impl AcpRuntime {
         self.set_state(agent_id, tab, state);
     }
 
-    /// What was typed and never reached Claude waits in the queue, for the owner.
+    /// What was typed and never reached Claude waits in the queue, for the owner,
+    /// in the order it was typed.
     fn hold_unsent(&self, agent_id: &str, tab: &mut Tab) {
         let mut unsent: Vec<AcpQueued> = Vec::new();
         if let Some((text, files)) = tab.queued.take() {
@@ -302,12 +311,20 @@ impl AcpRuntime {
                 });
             }
         }
-        unsent.extend(tab.waiting.drain(..).map(|(_, q)| q));
-        unsent.extend(tab.steers.drain().map(|(_, (mut q, _))| {
+        // Handed to the bridge already, so older than what still waits here.
+        let mut handed: Vec<(u64, AcpQueued)> = tab.waiting.drain(..).collect();
+        for (request, (mut q, _)) in tab.steers.drain() {
             tab.next_queued_id += 1;
             q.id = tab.next_queued_id;
-            q
-        }));
+            handed.push((request, q));
+        }
+        handed.sort_by_key(|(request, _)| *request);
+        unsent.extend(handed.into_iter().map(|(_, q)| q));
+
+        // What is held from before is older still.
+        let kept = tab.queue.iter().take_while(|q| tab.held.contains(&q.id));
+        let later = tab.queue.split_off(kept.count());
+        unsent.extend(later);
         if unsent.is_empty() {
             return;
         }

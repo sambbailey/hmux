@@ -571,7 +571,10 @@ struct RecSink {
     /// `turn_ended` / `permission_*` / `tab_exited` calls, as short strings.
     ticket_events: Mutex<Vec<String>>,
     toasts: Mutex<Vec<crate::hooks_runtime::AgentToastEvent>>,
-    wanted: Mutex<Vec<(String, Wanted)>>,
+    /// App and agent of every `claude_wanted`.
+    wanted: Mutex<Vec<(String, String)>>,
+    /// Runs on every `claude_wanted` (as the app's own request does).
+    wanted_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// What the real window would report on a refresh; `None` leaves the view alone.
     window_active: Mutex<Option<bool>>,
     /// Runs on every view refresh (as the app's hop to the main thread does).
@@ -579,8 +582,12 @@ struct RecSink {
 }
 
 impl AcpSink for RecSink {
-    fn claude_wanted(&self, app_id: &str, wanted: &Wanted) {
-        lock(&self.wanted).push((app_id.into(), wanted.clone()));
+    fn claude_wanted(&self, app_id: &str, agent_id: &str) {
+        lock(&self.wanted).push((app_id.into(), agent_id.into()));
+        let probe = lock(&self.wanted_probe).clone();
+        if let Some(p) = probe {
+            p();
+        }
     }
     fn refresh_view(&self, core: &CoreState) {
         let probe = lock(&self.refresh_probe).clone();

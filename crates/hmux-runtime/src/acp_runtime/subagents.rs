@@ -1622,7 +1622,8 @@ impl AcpRuntime {
 
     /// Block until the subagent's current turn ends and return its final
     /// message (clipped); at once when it is idle. Ends early with
-    /// [`AcpError::SubagentCrashed`] or, when the lead's turn is cancelled,
+    /// [`AcpError::SubagentCrashed`] ([`AcpError::MacLost`] when the Mac that runs it
+    /// is gone) or, when the lead's turn is cancelled,
     /// [`AcpError::Cancelled`].
     pub fn wait_subagent(&self, lead: &str, who: &str) -> Result<String, AcpError> {
         self.wait_subagent_for(lead, who, None)
@@ -1679,10 +1680,10 @@ impl AcpRuntime {
             if lock(&self.0.subs.stopped).remove(sub) {
                 return Err(AcpError::SubagentStopped);
             }
-            let (idle, dead) = {
+            let (idle, dead, lost) = {
                 let tabs = self.tabs();
                 match tabs.get(sub) {
-                    None => (true, false),
+                    None => (true, false, None),
                     Some(t) => (
                         t.turn_origin.is_none()
                             && t.queued.is_none()
@@ -1690,19 +1691,25 @@ impl AcpRuntime {
                         matches!(
                             t.state(),
                             AcpTabState::Crashed { .. }
-                                | AcpTabState::WaitingForApp { .. }
                                 | AcpTabState::NotLoggedIn
                                 | AcpTabState::ClaudeNotInstalled
                                 | AcpTabState::CursorNotInstalled
                                 | AcpTabState::CodexNotInstalled
                                 | AcpTabState::GrokNotInstalled
                         ),
+                        match t.state() {
+                            AcpTabState::WaitingForApp { name } => Some(name),
+                            _ => None,
+                        },
                     ),
                 }
             };
             let turns = lock(&self.0.subs.turns);
             if let Some(t) = turns.get(sub).filter(|t| t.seq > seq0 || idle) {
                 return Ok(t.final_msg.clone());
+            }
+            if let Some(mac) = lost {
+                return Err(AcpError::MacLost(mac));
             }
             if dead {
                 return Err(AcpError::SubagentCrashed);

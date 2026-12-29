@@ -89,6 +89,16 @@ impl Piped {
         })
     }
 
+    /// The adapter behind the bridge answers request `id` with `body` (its `result` or `error`).
+    fn answer(&self, id: u64, body: Value) {
+        let mut line = json!({"jsonrpc": "2.0", "id": id});
+        line.as_object_mut()
+            .unwrap()
+            .extend(body.as_object().unwrap().clone());
+        let mut out = lock(&self.out);
+        writeln!(out.last_mut().expect("a bridge was launched"), "{line}").unwrap();
+    }
+
     /// The bridge exits with `code`.
     fn exit(&self, code: i32) {
         let mut w = lock(&self.out).pop().expect("a bridge was launched");
@@ -103,6 +113,55 @@ fn unjoined() -> (Fx, Arc<Piped>) {
     let piped = Arc::new(Piped::default());
     use_bridge(&f, piped.launcher());
     (f, piped)
+}
+
+/// A `run_on` tab whose first bridge the test plays, and any later one a scripted adapter.
+fn then_scripted() -> (Fx, Arc<Piped>, Fake) {
+    let (f, piped) = unjoined();
+    let (first, (later, fake)) = (piped.launcher(), launcher(Script::default()));
+    let n = AtomicUsize::new(0);
+    use_bridge(
+        &f,
+        Arc::new(
+            move |a: &str, c: &Path, g: &str| match n.fetch_add(1, Ordering::SeqCst) {
+                0 => first(a, c, g),
+                _ => later(a, c, g),
+            },
+        ),
+    );
+    (f, piped, fake)
+}
+
+/// The lead's bridge is `lead`, its subagents' `sub`.
+fn use_bridges(f: &Fx, lead: Launcher, sub: Launcher) {
+    let lead_id = f.id.clone();
+    use_bridge(
+        f,
+        Arc::new(move |a: &str, c: &Path, g: &str| {
+            if a == lead_id {
+                lead(a, c, g)
+            } else {
+                sub(a, c, g)
+            }
+        }),
+    );
+}
+
+fn wakes(f: &Fx) -> Vec<String> {
+    let store = lock(&f.core.store);
+    let lead = store.agent(&AgentId(f.id.clone())).unwrap();
+    lead.acp.as_ref().unwrap().pending_wakes.clone()
+}
+
+/// The next message goes alone: what is `kept` waits for the owner.
+fn next_goes_alone(f: &Fx, fake: &Fake, kept: &[&str]) {
+    assert_eq!(queued(f), kept);
+    say(f, "next");
+    wait_for("reply", || texts(f).contains(&"hello".to_string()));
+    wait_state(f, &f.id, AcpTabState::Ready);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(lock(&fake.seen).prompt_texts, ["next"]);
+    assert_eq!(queued(f), kept);
 }
 
 fn waiting() -> AcpTabState {
@@ -165,8 +224,8 @@ fn claude_wanted_waits_for_the_bridge_socket() {
 
     listen(&f, &f.id);
     wait_for("claude-wanted", || !lock(&f.sink.wanted).is_empty());
-    let (app, w) = lock(&f.sink.wanted)[0].clone();
-    assert_eq!(app, "app-1");
+    assert_eq!(lock(&f.sink.wanted)[0], ("app-1".to_string(), f.id.clone()));
+    let w = f.rt.claude_wanted("app-1").remove(0);
     let root = f._dir.path().canonicalize().unwrap();
     assert_eq!(w.agent_id, f.id);
     assert_eq!(Path::new(&w.root).canonicalize().unwrap(), root);
@@ -184,6 +243,38 @@ fn claude_wanted_waits_for_the_bridge_socket() {
     // Joined: nobody else is wanted.
     std::fs::write(bridge_dir(&f, &f.id).join("joined"), "").unwrap();
     assert!(f.rt.claude_wanted("app-1").is_empty());
+}
+
+#[test]
+fn the_claude_wanted_event_names_the_tab_and_no_token() {
+    let event = super::super::app::ClaudeWantedEvent {
+        app_id: "app-1".into(),
+        agent_id: "a1".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(event).unwrap(),
+        json!({"appId": "app-1", "agentId": "a1"})
+    );
+}
+
+#[test]
+fn claude_wanted_lists_the_tab_when_its_event_goes_out() {
+    let (f, _piped) = unjoined();
+    let listed = Arc::new(Mutex::new(None));
+    let (rt, seen) = (f.rt.clone(), listed.clone());
+    *lock(&f.sink.wanted_probe) = Some(Arc::new(move || {
+        let ids: Vec<String> = rt
+            .claude_wanted("app-1")
+            .into_iter()
+            .map(|w| w.agent_id)
+            .collect();
+        *lock(&seen) = Some(ids);
+    }));
+    say(&f, "hi");
+    listen(&f, &f.id);
+    wait_for("claude-wanted", || lock(&listed).is_some());
+    assert_eq!(*lock(&listed), Some(vec![f.id.clone()]));
+    *lock(&f.sink.wanted_probe) = None;
 }
 
 #[test]
@@ -482,4 +573,149 @@ fn a_run_on_tab_with_its_relay_gone_starts_the_bridge_again() {
     assert!(f.rt.resume(&f.id));
     wait_state(&f, &f.id, AcpTabState::Ready);
     assert_eq!(bridge.launches.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn messages_typed_while_starting_are_kept_in_order() {
+    let (f, piped, fake) = then_scripted();
+    say(&f, "one");
+    say(&f, "two");
+    piped.exit(75);
+    wait_state(&f, &f.id, waiting());
+    next_goes_alone(&f, &fake, &["one", "two"]);
+}
+
+#[test]
+fn messages_kept_from_an_earlier_wait_stay_first() {
+    let (f, piped) = unjoined();
+    for (n, text) in ["one", "two"].into_iter().enumerate() {
+        say(&f, text);
+        wait_for("bridge", || piped.launches.load(Ordering::SeqCst) == n + 1);
+        piped.exit(75);
+        wait_state(&f, &f.id, waiting());
+    }
+    assert_eq!(queued(&f), ["one", "two"]);
+}
+
+#[test]
+fn messages_typed_mid_turn_are_kept_in_order() {
+    // In hmux's queue, and in Claude Code's own.
+    for queueing in [false, true] {
+        let (f, piped, fake) = then_scripted();
+        say(&f, "one");
+        piped.answer(
+            1,
+            json!({"result": {"protocolVersion": 1, "agentCapabilities":
+                {"_meta": {"claudeCode": {"promptQueueing": queueing}}}}}),
+        );
+        piped.answer(2, json!({"result": {"sessionId": "sess-1"}}));
+        // The tab's mode is set before the first prompt.
+        piped.answer(3, json!({"result": {}}));
+        wait_state(&f, &f.id, AcpTabState::Running);
+        say(&f, "two");
+        say(&f, "three");
+        piped.exit(0);
+        wait_state(&f, &f.id, waiting());
+        next_goes_alone(&f, &fake, &["two", "three"]);
+    }
+}
+
+#[test]
+fn claude_here_failed_keeps_messages_in_order() {
+    let (f, _piped, fake) = then_scripted();
+    say(&f, "one");
+    say(&f, "two");
+    f.rt.claude_here_failed(&f.id, HereFailed::Crashed);
+    next_goes_alone(&f, &fake, &["one", "two"]);
+}
+
+#[test]
+fn a_lead_waiting_for_its_mac_still_gets_a_reply_it_was_blocked_on() {
+    let (f, lead) = unjoined();
+    let (sub, _fake) = launcher(Script {
+        sub_delay_ms: 500,
+        ..Script::default()
+    });
+    use_bridges(&f, lead.launcher(), sub);
+    say(&f, "hi");
+    spawn(&f, "tests", "go");
+    let (rt, id) = (f.rt.clone(), f.id.clone());
+    let _rx = in_thread(move || rt.wait_subagent(&id, "tests"));
+    wait_for("foreground", || f.rt.foreground_waits(&f.id) == 1);
+    lead.exit(75);
+    wait_state(&f, &f.id, waiting());
+    wait_for("the reply is owed", || {
+        wakes(&f).iter().any(|w| w.contains("replied: hello"))
+    });
+}
+
+#[test]
+fn a_lead_lost_before_its_subagent_hears_of_the_lost_turn() {
+    let (f, lead) = unjoined();
+    let sub = Arc::new(Piped::default());
+    use_bridges(&f, lead.launcher(), sub.launcher());
+    say(&f, "hi");
+    let s = spawn(&f, "tests", "go");
+    let (rt, id) = (f.rt.clone(), f.id.clone());
+    let _rx = in_thread(move || rt.wait_subagent(&id, "tests"));
+    wait_for("foreground", || f.rt.foreground_waits(&f.id) == 1);
+    lead.exit(0);
+    wait_state(&f, &f.id, waiting());
+    sub.exit(0);
+    wait_state(&f, &s.id, waiting());
+    wait_for("the lost turn is owed", || {
+        wakes(&f)
+            .iter()
+            .any(|w| w.contains("the connection to Studio was lost"))
+    });
+}
+
+#[test]
+fn a_blocked_lead_hears_which_mac_was_lost() {
+    let (f, piped) = unjoined();
+    spawn(&f, "tests", "go");
+    let (rt, id) = (f.rt.clone(), f.id.clone());
+    let rx = in_thread(move || rt.wait_subagent(&id, "tests"));
+    wait_for("foreground", || f.rt.foreground_waits(&f.id) == 1);
+    piped.exit(75);
+    let e = rx
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e, AcpError::MacLost("Studio".into()));
+    assert_eq!(e.to_string(), "the connection to Studio was lost");
+}
+
+#[test]
+fn waiting_for_app_forgets_a_top_level_tabs_stored_turn() {
+    let (f, piped) = unjoined();
+    say(&f, "hi");
+    f.rt.save_turn(&f.id, Some((Origin::Owner, 3)));
+    piped.exit(75);
+    wait_state(&f, &f.id, waiting());
+    let store = lock(&f.core.store);
+    let agent = store.agent(&AgentId(f.id.clone())).unwrap();
+    assert_eq!(agent.acp.as_ref().unwrap().turn, None);
+}
+
+#[test]
+fn a_lost_bridge_keeps_the_sign_in_prompt() {
+    let (f, piped, fake) = then_scripted();
+    say(&f, "one");
+    piped.answer(1, json!({"result": {"protocolVersion": 1}}));
+    piped.answer(
+        2,
+        json!({"error": {"code": -32000, "message": "Authentication required"}}),
+    );
+    wait_state(&f, &f.id, AcpTabState::NotLoggedIn);
+    piped.exit(0);
+    wait_for("the bridge is reaped", || {
+        piped.killed.load(Ordering::SeqCst)
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotLoggedIn);
+    // The next message starts the bridge again.
+    say(&f, "next");
+    wait_for("reply", || texts(&f).contains(&"hello".to_string()));
+    assert_eq!(fake.launches.load(Ordering::SeqCst), 1);
 }
