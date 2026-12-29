@@ -12,6 +12,7 @@ Rate what you did from 1 to 10:
 - Keeping both sides' behaviour is 1 to 7.
 - Dropping or changing what one side does is at least 8.
 - Losing work that can't be undone is 10.
+- Changing a file outside the clashing ones, or renaming or changing the signature of something one side wrote, is at least 8, even if behaviour stays: the owner should see it.
 
 When both can't be kept, don't give up: make the choice you would defend, rate it 8 or more, and say in the report what was dropped. The owner sees a result rated above their limit before it is used, and can send it back. Give up only when you can't produce code that works.
 
