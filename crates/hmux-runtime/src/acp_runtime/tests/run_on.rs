@@ -17,7 +17,7 @@ fn studio() -> RunOn {
     }
 }
 
-fn set_run_on(f: &Fx, id: &str, run_on: RunOn) {
+pub(super) fn set_run_on(f: &Fx, id: &str, run_on: RunOn) {
     let mut store = lock(&f.core.store);
     let info = store.agent_mut(&AgentId(id.into())).unwrap();
     info.acp.as_mut().unwrap().run_on = Some(run_on);

@@ -11,6 +11,10 @@ pub(super) struct Card {
     /// Made here and never used again: the adapter's ids start over with it.
     id: String,
     opened_ms: u64,
+    /// The tool call a permission is about.
+    pub(super) tool_call: Option<String>,
+    /// The option hmux picks itself, once it can send it.
+    pub(super) auto: Option<String>,
 }
 
 impl Card {
@@ -20,6 +24,8 @@ impl Card {
             card,
             id: subagents::random_token(),
             opened_ms: now_ms(),
+            tool_call: None,
+            auto: None,
         }
     }
 

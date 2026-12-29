@@ -330,6 +330,7 @@ impl AcpRuntime {
             }
             tab.quiet = false;
             tab.reattaching = false;
+            self.answer_auto(agent_id, tab);
             if tab.parent.is_some() && tab.turn_origin.is_none() {
                 // The replay did not find the saved turn's prompt still running (it ended in
                 // the log, or never got there): nothing is left to wait for.
@@ -395,6 +396,7 @@ impl AcpRuntime {
                 return false;
             };
             tab.reattaching = false;
+            self.answer_auto(agent_id, tab);
             self.send_held_input(agent_id, tab);
         }
         eventlog::log(format!("acp {agent_id} live again gen {gen}"));

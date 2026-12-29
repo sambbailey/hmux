@@ -1,0 +1,449 @@
+//! The `remote` MCP server's tools in a `run_on` tab, through the messages the
+//! guard lets through.
+
+use hmux_core::store::RunOn;
+
+use super::run_on::set_run_on;
+use super::*;
+use crate::acp_runtime::blocks::FileDiff;
+
+fn config(mode: &str) -> Value {
+    json!([{"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": mode,
+        "options": [{"value": mode, "name": mode}]}])
+}
+
+/// A tab's log up to now: a session in `mode` with a turn under way.
+fn log(mode: &str) -> Vec<String> {
+    vec![
+        sent(json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {}})),
+        out(
+            json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1", "configOptions": config(mode)}}),
+        ),
+        sent(prompt_req(3, "work")),
+    ]
+}
+
+/// A live `run_on` tab (or a local one) mid-turn.
+fn live(mode: &str, run_on: bool) -> (Fx, Attached) {
+    let f = fx(Script::default());
+    if run_on {
+        set_run_on(
+            &f,
+            &f.id,
+            RunOn {
+                app_id: "app-1".into(),
+                name: "Studio".into(),
+            },
+        );
+    }
+    let mut lines = log(mode);
+    lines.push(LIVE.into());
+    let mut h = attach(&f, vec![(f.id.clone(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    let h = h.remove(&f.id).unwrap();
+    (f, h)
+}
+
+fn call(kind: &str, id: &str, tool: &str, extra: Value) -> Value {
+    let mut u = json!({"sessionUpdate": kind, "toolCallId": id,
+        "_meta": {"claudeCode": {"toolName": tool}}});
+    u.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    update("sess-1", u)
+}
+
+/// As the adapter announces a call: named, with no input yet, then with it.
+fn announce(h: &mut Attached, id: &str, tool: &str, title: &str, input: Value) {
+    h.send(&out(call(
+        "tool_call",
+        id,
+        tool,
+        json!({"name": tool, "title": title, "rawInput": {}, "status": "pending", "content": []}),
+    )));
+    h.send(&out(call(
+        "tool_call_update",
+        id,
+        tool,
+        json!({"rawInput": input}),
+    )));
+}
+
+fn options(tool: &str) -> Value {
+    json!([
+        {"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
+        {"optionId": "allow-with-updates", "name": format!("Yes, and don't ask again for remote - {tool} (MCP) commands"), "kind": "allow_always"},
+        {"optionId": "reject", "name": "No", "kind": "reject_once"}])
+}
+
+/// A request as the guard passes it: of the call, only its id and title.
+fn request(rpc: u64, id: &str, title: &str, options: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": rpc, "method": "session/request_permission", "params": {
+        "sessionId": "sess-1", "toolCall": {"toolCallId": id, "title": title}, "options": options}})
+}
+
+/// Feed `msg` and wait until it has been handled.
+fn feed(f: &Fx, h: &mut Attached, msg: Value) {
+    static MARK: AtomicUsize = AtomicUsize::new(0);
+    let mark = format!("mark-{}", MARK.fetch_add(1, Ordering::SeqCst));
+    h.send(&out(msg));
+    h.send(&out(chunk(&mark)));
+    wait_for(&mark, || texts(f).iter().any(|t| t.contains(&mark)));
+}
+
+fn card(f: &Fx) -> (String, Vec<PermissionOption>) {
+    match f.rt.state(&f.id) {
+        AcpTabState::Permission { title, options, .. } => (title, options),
+        s => panic!("no card: {s:?}"),
+    }
+}
+
+fn answers(h: &Attached) -> Vec<(u64, String)> {
+    h.written()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|m| m.get("method").is_none())
+        .map(|m| {
+            (
+                m["id"].as_u64().unwrap(),
+                m["result"]["outcome"]["optionId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The first call's name, arg and diff.
+fn shown(f: &Fx) -> (String, String, Option<FileDiff>) {
+    f.rt.blocks(&f.id, 0)
+        .into_iter()
+        .find_map(|b| match b.block {
+            Block::ToolUse { name, arg, .. } => Some((name, arg, b.diff)),
+            _ => None,
+        })
+        .expect("a tool call")
+}
+
+#[test]
+fn a_remote_edit_shows_as_a_diff() {
+    let (f, mut h) = live("default", true);
+    let root = f._dir.path().canonicalize().unwrap();
+    let path = root.join("src/a.rs").to_string_lossy().into_owned();
+    let input = json!({"file_path": path, "old_string": "one", "new_string": "two"});
+    announce(&mut h, "t1", "mcp__remote__Edit", "remote: Edit", input);
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Edit", options("Edit")),
+    );
+    let diff = Some(FileDiff {
+        path: path.clone(),
+        old_text: Some("one".into()),
+        new_text: "two".into(),
+    });
+    assert_eq!(shown(&f), ("Edit".into(), path.clone(), diff.clone()));
+    assert_eq!(card(&f).0, "Edit src/a.rs");
+    // Neither a bare update nor the result takes it away.
+    h.send(&out(call(
+        "tool_call_update",
+        "t1",
+        "mcp__remote__Edit",
+        json!({"title": "remote: Edit"}),
+    )));
+    feed(
+        &f,
+        &mut h,
+        call(
+            "tool_call_update",
+            "t1",
+            "mcp__remote__Edit",
+            json!({"status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "edited"}}]}),
+        ),
+    );
+    assert_eq!(shown(&f), ("Edit".into(), path, diff));
+    assert_eq!(card(&f).0, "Edit src/a.rs");
+}
+
+#[test]
+fn a_remote_bash_shows_its_command() {
+    let (f, mut h) = live("acceptEdits", true);
+    // Longer than a block's arg keeps: the card shows all of it.
+    let command = format!("echo {} && rm -rf build", "x".repeat(500));
+    announce(
+        &mut h,
+        "t1",
+        "mcp__remote__Bash",
+        "remote: Bash",
+        json!({"command": command}),
+    );
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Bash", options("Bash")),
+    );
+    let (name, arg, diff) = shown(&f);
+    assert_eq!((name.as_str(), diff), ("Bash", None));
+    assert!(command.starts_with(arg.trim_end_matches('…')), "{arg}");
+    assert_eq!(card(&f).0, command);
+    assert_eq!(answers(&h), []);
+    assert!(wait_banner(&f).contains("Bash"));
+}
+
+fn wait_banner(f: &Fx) -> String {
+    wait_for("banner", || !lock(&f.banners.0).is_empty());
+    lock(&f.banners.0)[0].clone()
+}
+
+#[test]
+fn allow_always_covers_the_tool_as_named() {
+    let (f, mut h) = live("default", true);
+    announce(
+        &mut h,
+        "t1",
+        "mcp__remote__Bash",
+        "remote: Bash",
+        json!({"command": "ls"}),
+    );
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Bash", options("Bash")),
+    );
+    let (_, shown) = card(&f);
+    assert_eq!(shown[1].label, "Yes, and don't ask again for Bash commands");
+    assert_eq!(shown[1].id, "allow-with-updates");
+    let card = one_card(&f);
+    f.rt.answer_card(&f.id, &card.card_id, CardReply::Option(shown[1].id.clone()))
+        .unwrap();
+    wait_for("answer", || !answers(&h).is_empty());
+    assert_eq!(answers(&h), [(900, "allow-with-updates".to_string())]);
+}
+
+#[test]
+fn reads_are_answered_for_the_user() {
+    let (f, mut h) = live("default", true);
+    for (n, tool) in ["Read", "Grep", "Glob"].into_iter().enumerate() {
+        let id = format!("t{n}");
+        let name = format!("mcp__remote__{tool}");
+        let title = format!("remote: {tool}");
+        announce(
+            &mut h,
+            &id,
+            &name,
+            &title,
+            json!({"file_path": "a", "pattern": "b"}),
+        );
+        feed(
+            &f,
+            &mut h,
+            request(900 + n as u64, &id, &title, options(tool)),
+        );
+    }
+    let want: Vec<_> = (900..903).map(|n| (n, "allow-once".to_string())).collect();
+    assert_eq!(answers(&h), want);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    assert_eq!(status(&f), Status::Running);
+    assert!(f.rt.open_cards().is_empty());
+    assert!(lock(&f.banners.0).is_empty());
+}
+
+#[test]
+fn edits_are_answered_only_while_the_mode_accepts_them() {
+    let (f, mut h) = live("acceptEdits", true);
+    let input = json!({"file_path": "a", "content": "x"});
+    announce(
+        &mut h,
+        "t1",
+        "mcp__remote__Write",
+        "remote: Write",
+        input.clone(),
+    );
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Write", options("Write")),
+    );
+    assert_eq!(answers(&h), [(900, "allow-once".to_string())]);
+    feed(
+        &f,
+        &mut h,
+        update(
+            "sess-1",
+            json!({"sessionUpdate": "config_option_update", "configOptions": config("plan")}),
+        ),
+    );
+    announce(&mut h, "t2", "mcp__remote__Write", "remote: Write", input);
+    feed(
+        &f,
+        &mut h,
+        request(901, "t2", "remote: Write", options("Write")),
+    );
+    assert_eq!(answers(&h).len(), 1);
+    assert_eq!(card(&f).0, "Write a");
+}
+
+#[test]
+fn with_no_allow_once_option_the_user_is_asked() {
+    let (f, mut h) = live("default", true);
+    announce(
+        &mut h,
+        "t1",
+        "mcp__remote__Read",
+        "remote: Read",
+        json!({"file_path": "a"}),
+    );
+    let only = json!([{"optionId": "always", "name": "Always", "kind": "allow_always"}]);
+    feed(&f, &mut h, request(900, "t1", "remote: Read", only));
+    assert_eq!(answers(&h), []);
+    assert_eq!(card(&f).0, "Read a");
+}
+
+#[test]
+fn a_request_that_comes_before_its_call_ends_up_right() {
+    let (f, mut h) = live("default", true);
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Bash", options("Bash")),
+    );
+    assert_eq!(card(&f).0, "Bash");
+    assert!(wait_banner(&f).contains("Bash"));
+    announce(
+        &mut h,
+        "t1",
+        "mcp__remote__Bash",
+        "remote: Bash",
+        json!({"command": "make"}),
+    );
+    feed(&f, &mut h, chunk("."));
+    assert_eq!(card(&f).0, "make");
+    assert_eq!(one_card(&f).card, f.rt.state(&f.id));
+    feed(
+        &f,
+        &mut h,
+        request(901, "t2", "remote: Read", options("Read")),
+    );
+    assert_eq!(answers(&h), [(901, "allow-once".to_string())]);
+}
+
+#[test]
+fn other_mcp_tools_are_untouched() {
+    let (f, mut h) = live("acceptEdits", true);
+    for (n, (name, title)) in [
+        ("mcp__remote__Delete", "remote: Delete"),
+        ("mcp__db__Read", "db: Read"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("t{n}");
+        announce(&mut h, &id, name, title, json!({"file_path": "a"}));
+        feed(
+            &f,
+            &mut h,
+            request(900 + n as u64, &id, title, options("Read")),
+        );
+    }
+    assert_eq!(shown(&f).0, "mcp__remote__Delete");
+    let (title, shown) = card(&f);
+    assert_eq!(title, "remote: Delete");
+    assert!(shown[1].label.contains("remote - Read (MCP)"));
+    assert_eq!(answers(&h), []);
+}
+
+#[test]
+fn a_local_tabs_own_remote_server_is_left_alone() {
+    let (f, mut h) = live("acceptEdits", false);
+    let input = json!({"file_path": "a", "old_string": "x", "new_string": "y"});
+    announce(&mut h, "t1", "mcp__remote__Edit", "remote: Edit", input);
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Edit", options("Edit")),
+    );
+    assert_eq!(shown(&f), ("mcp__remote__Edit".into(), "a".into(), None));
+    let (title, shown) = card(&f);
+    assert_eq!(title, "remote: Edit");
+    assert!(shown[1].label.contains("remote - Edit (MCP)"));
+    assert_eq!(answers(&h), []);
+}
+
+/// What a restart replays: a Read asked about, then `rest`.
+fn restart(rest: Vec<String>) -> (Fx, Attached) {
+    let f = fx(Script::default());
+    set_run_on(
+        &f,
+        &f.id,
+        RunOn {
+            app_id: "app-1".into(),
+            name: "Studio".into(),
+        },
+    );
+    let mut lines = log("default");
+    lines.push(out(call(
+        "tool_call",
+        "t1",
+        "mcp__remote__Read",
+        json!({"title": "remote: Read", "rawInput": {"file_path": "a"}}),
+    )));
+    lines.push(out(request(900, "t1", "remote: Read", options("Read"))));
+    lines.extend(rest);
+    lines.push(LIVE.into());
+    let mut h = attach(&f, vec![(f.id.clone(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    let h = h.remove(&f.id).unwrap();
+    (f, h)
+}
+
+#[test]
+fn an_answered_request_is_not_answered_again_after_a_restart() {
+    let answer = sent(
+        json!({"jsonrpc": "2.0", "id": 900, "result": {"outcome": {"outcome": "selected", "optionId": "allow-once"}}}),
+    );
+    let (f, h) = restart(vec![answer]);
+    settle();
+    assert_eq!(h.written(), "");
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+}
+
+#[test]
+fn a_request_still_open_after_a_restart_is_answered_once() {
+    let (f, h) = restart(Vec::new());
+    wait_for("answer", || !answers(&h).is_empty());
+    settle();
+    assert_eq!(answers(&h), [(900, "allow-once".to_string())]);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+}
+
+#[test]
+fn a_request_missed_by_a_dropped_connection_is_answered_on_the_new_one() {
+    let f = fx(Script::default());
+    set_run_on(
+        &f,
+        &f.id,
+        RunOn {
+            app_id: "app-1".into(),
+            name: "Studio".into(),
+        },
+    );
+    let mut first = log("default");
+    first.push(LIVE.into());
+    let mut second = log("default");
+    second.push(out(request(900, "t1", "remote: Read", options("Read"))));
+    second.push(LIVE.into());
+    let (mut h, calls) = attach_seq(&f, &f.id, vec![(first, false), (second, false)]);
+    lock(&f.core.store).set_acp_session_id(&AgentId(f.id.clone()), Some("sess-1"));
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    h[0].live = None;
+    wait_for("reconnected", || calls.load(Ordering::SeqCst) == 2);
+    wait_for("answer", || !answers(&h[1]).is_empty());
+    settle();
+    assert_eq!(answers(&h[1]), [(900, "allow-once".to_string())]);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+}

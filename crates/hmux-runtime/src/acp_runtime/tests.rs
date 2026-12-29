@@ -15,6 +15,7 @@ use super::*;
 use crate::app_state::{lock, CoreState};
 use crate::notify::{Banner, Notifier};
 
+mod remote_names;
 mod run_on;
 
 /// How the fake adapter behaves.

@@ -34,6 +34,8 @@ impl AcpRuntime {
         let mut hooks = Vec::new();
         let mut reload = false;
         let quiet;
+        let (msg, remote) = self.plain_names(agent_id, msg);
+        let msg: &Value = &msg;
         {
             let mut tabs = self.tabs();
             let Some(tab) = tabs
@@ -57,6 +59,9 @@ impl AcpRuntime {
                         self.own_context(agent_id, tab);
                     }
                     if let Some(u) = msg.pointer("/params/update") {
+                        if remote.is_some() {
+                            self.note_remote_call(agent_id, tab, u);
+                        }
                         self.note_own_turn(agent_id, tab, u);
                         self.note_plan_limit(tab, u);
                         if u["sessionUpdate"] == "available_commands_update" {
@@ -122,7 +127,7 @@ impl AcpRuntime {
                 }
                 (Some("session/request_permission"), Some(rpc)) => {
                     let p = &msg["params"];
-                    let options = p["options"]
+                    let options: Vec<PermissionOption> = p["options"]
                         .as_array()
                         .into_iter()
                         .flatten()
@@ -132,44 +137,57 @@ impl AcpRuntime {
                             kind: o["kind"].as_str().unwrap_or_default().to_string(),
                         })
                         .collect();
-                    let title = p
-                        .pointer("/toolCall/title")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Use a tool")
-                        .to_string();
-                    let tool = tab
+                    let call = p.pointer("/toolCall/toolCallId").and_then(Value::as_str);
+                    let named = tab
                         .conv
                         .blocks_from(0)
                         .iter()
                         .rev()
                         .find_map(|b| match &b.block {
-                            Block::ToolUse { id, name, .. }
-                                if Some(id.as_str())
-                                    == p.pointer("/toolCall/toolCallId")
-                                        .and_then(Value::as_str) =>
-                            {
+                            Block::ToolUse { id, name, .. } if Some(id.as_str()) == call => {
                                 Some(name.clone())
                             }
                             _ => None,
-                        })
-                        // Never the title: for Bash it is the command, and the
-                        // tool name reaches banners and the event log.
+                        });
+                    let asked = remote_names::asked(tab, call, named.as_deref(), remote, &options);
+                    let title = asked
+                        .title
+                        .or_else(|| p.pointer("/toolCall/title")?.as_str().map(str::to_string))
+                        .or_else(|| asked.tool.map(str::to_string))
+                        .unwrap_or_else(|| "Use a tool".to_string());
+                    let auto = asked.auto;
+                    // Never the title: for Bash it is the command, and the tool name
+                    // reaches banners and the event log.
+                    let tool = named
+                        .or_else(|| asked.tool.map(str::to_string))
                         .unwrap_or_else(|| "a tool".to_string());
                     let request_id = match rpc {
                         Value::String(s) => s.clone(),
                         other => other.to_string(),
                     };
-                    let card = AcpTabState::Permission {
-                        request_id,
-                        title,
-                        options,
-                    };
-                    let first = tab.permissions.is_empty();
-                    tab.permissions
-                        .push_back(Card::new(rpc.clone(), card.clone()));
-                    if first {
-                        self.set_state(agent_id, tab, card);
-                        hooks.push(HookEvent::PermissionRequested { tool_name: tool });
+                    // A replayed request may have its answer further down the log, and one
+                    // written while reattaching would be lost: both wait as cards.
+                    let now = !tab.quiet && !tab.reattaching;
+                    if let (Some(option), Some(conn), true) = (&auto, tab.conn.as_mut(), now) {
+                        Self::write(
+                            conn,
+                            &json!({"jsonrpc": "2.0", "id": rpc, "result": cards::option_result(option)}),
+                        );
+                    } else {
+                        let card = AcpTabState::Permission {
+                            request_id,
+                            title,
+                            options,
+                        };
+                        let first = tab.permissions.is_empty();
+                        let mut open = Card::new(rpc.clone(), card.clone());
+                        open.tool_call = call.map(str::to_string);
+                        open.auto = auto;
+                        tab.permissions.push_back(open);
+                        if first {
+                            self.set_state(agent_id, tab, card);
+                            hooks.push(HookEvent::PermissionRequested { tool_name: tool });
+                        }
                     }
                 }
                 (Some("elicitation/create"), Some(rpc)) => match elicit::parse_form(&msg["params"])

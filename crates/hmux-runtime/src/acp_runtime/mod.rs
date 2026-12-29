@@ -32,6 +32,7 @@ pub mod notes;
 mod own_turn;
 mod queue;
 mod reconnect;
+mod remote_names;
 mod run_on;
 mod session_config;
 pub mod subagents;
@@ -160,6 +161,9 @@ struct Tab {
     /// Open cards, oldest first.
     /// The view shows the first; parallel tool calls can ask at once.
     permissions: VecDeque<Card>,
+    /// The `remote` server's calls under way in a `run_on` tab, by id, with the
+    /// title once their input is known.
+    remote_calls: HashMap<String, Option<String>>,
     stderr: VecDeque<u8>,
     /// Slash commands the adapter advertised; kept across stop/restart.
     commands: Vec<AcpCommand>,
