@@ -9,6 +9,8 @@
 //! a Claude tab gets the same Running / Needs you / Done rules, banners and
 //! focus handling as a Claude Code tab. Conversation text is never logged.
 
+pub mod agent_auth;
+pub mod agent_models;
 pub mod app;
 pub mod auth;
 pub mod bg_tasks;
@@ -17,8 +19,6 @@ pub mod cards;
 pub mod claude_models;
 pub mod codex;
 mod content;
-pub mod cursor_auth;
-pub mod cursor_models;
 mod elicit;
 pub mod grok;
 pub mod host;
@@ -202,7 +202,7 @@ struct Tab {
     /// Which remembered picks the current session start already tried.
     apply_model_tried: bool,
     apply_effort_tried: bool,
-    /// This Cursor or Codex session is brand new (not `session/load`ed): the
+    /// This Codex or Grok session is brand new (not `session/load`ed): the
     /// saved model for that agent may be applied to it.
     fresh_defaults: bool,
     /// The adapter reported a ChatGPT login (Codex), so only the models that
@@ -850,7 +850,7 @@ impl AcpRuntime {
         self.effect(Effect::Hook(msg));
     }
 
-    /// A Claude tab (not Cursor or Codex); unknown agents count as Claude.
+    /// A Claude tab (not Codex or Grok); unknown agents count as Claude.
     pub(super) fn is_claude(&self, agent_id: &str) -> bool {
         lock(&self.0.core.store)
             .agent(&AgentId(agent_id.to_string()))

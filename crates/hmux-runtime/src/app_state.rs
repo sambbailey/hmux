@@ -1630,8 +1630,8 @@ impl AppState {
         )
     }
 
-    /// Open a Terminal tab named `name` running `<bin> login`, for a Cursor,
-    /// Codex or Grok tab that isn't logged in. hmux never sees the login.
+    /// Open a Terminal tab named `name` running `<bin> login`, for a Codex
+    /// or Grok tab that isn't logged in. hmux never sees the login.
     pub fn open_agent_login(
         &self,
         ws: &WorkspaceId,
@@ -1675,7 +1675,7 @@ impl AppState {
         self.spawn_agent_full(ws, name, kind, command, None, None, vec![])
     }
 
-    /// Add an ACP chat tab running `acp_agent` (`"claude"`, `"cursor"`, `"codex"` or `"grok"`).
+    /// Add an ACP chat tab running `acp_agent` (`"claude"`, `"codex"` or `"grok"`).
     /// No tmux session: the adapter starts lazily (AcpRuntime).
     pub fn spawn_acp_agent(
         &self,
@@ -1684,7 +1684,7 @@ impl AppState {
         acp_agent: &str,
     ) -> anyhow::Result<AgentId> {
         anyhow::ensure!(
-            matches!(acp_agent, "claude" | "cursor" | "codex" | "grok"),
+            matches!(acp_agent, "claude" | "codex" | "grok"),
             "unknown ACP agent {acp_agent}"
         );
         let mut store = lock(&self.store);
@@ -1942,7 +1942,7 @@ pub fn claude_login_command(shell: &str, claude: &Path) -> Vec<String> {
     vec![shell.into(), "-l".into(), "-c".into(), line]
 }
 
-/// A Terminal tab that runs `cursor-agent login`, then stays open as a login
+/// A Terminal tab that runs `<bin> login`, then stays open as a login
 /// shell.
 pub fn agent_login_command(shell: &str, bin: &Path) -> Vec<String> {
     let line = format!(
@@ -1993,12 +1993,12 @@ mod tests {
     fn agent_login_command_runs_login_then_a_shell() {
         let c = agent_login_command(
             "/bin/zsh",
-            std::path::Path::new("/Users/x/.local/bin/cursor-agent"),
+            std::path::Path::new("/Users/x/.local/bin/codex"),
         );
         assert_eq!(c[..3], ["/bin/zsh", "-l", "-c"]);
         assert_eq!(
             c[3],
-            "'/Users/x/.local/bin/cursor-agent' login; exec '/bin/zsh' -l"
+            "'/Users/x/.local/bin/codex' login; exec '/bin/zsh' -l"
         );
     }
 
@@ -3267,23 +3267,23 @@ mod tests {
         }
 
         #[test]
-        fn create_agent_cursor_kind_makes_acp_cursor() {
+        fn create_agent_codex_kind_makes_acp_codex() {
             let f = fx();
-            let id = f.state.spawn_acp_agent(&f.ws, None, "cursor").unwrap();
+            let id = f.state.spawn_acp_agent(&f.ws, None, "codex").unwrap();
             {
                 let st = lock(&f.state.store);
                 let ag = st.agent(&id).unwrap();
                 assert_eq!(ag.kind, AgentKind::Acp);
-                assert_eq!(ag.acp.as_ref().unwrap().agent, "cursor");
-                assert_eq!(ag.name, "Cursor");
+                assert_eq!(ag.acp.as_ref().unwrap().agent, "codex");
+                assert_eq!(ag.name, "Codex");
                 assert!(ag.session.is_empty(), "no tmux session");
             }
             let back = reload(&f);
             assert_eq!(
                 back.agent(&id).unwrap().acp.as_ref().unwrap().agent,
-                "cursor"
+                "codex"
             );
-            assert!(f.state.spawn_acp_agent(&f.ws, None, "gemini").is_err());
+            assert!(f.state.spawn_acp_agent(&f.ws, None, "cursor").is_err());
             let c = spawn_acp(&f);
             assert_eq!(
                 lock(&f.state.store)

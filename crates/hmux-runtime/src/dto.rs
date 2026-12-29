@@ -59,7 +59,7 @@ pub struct AgentDto {
     /// The ticket this tab is the planning chat of (`T-12`); the strip leaves it out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_of: Option<String>,
-    /// Which ACP agent a chat tab runs (`"claude"`, `"cursor"`, `"codex"` or `"grok"`); absent for
+    /// Which ACP agent a chat tab runs (`"claude"`, `"codex"` or `"grok"`); absent for
     /// terminal tabs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acp_agent: Option<String>,

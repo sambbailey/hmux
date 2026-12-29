@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::acp_runtime::cursor_auth::AuthStatus;
+use crate::acp_runtime::agent_auth::AuthStatus;
 use crate::acp_runtime::model_probe::{converse, ModelsError};
 use crate::acp_runtime::{codex, grok, launch};
 use crate::app_state::lock;

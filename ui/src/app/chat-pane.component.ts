@@ -742,7 +742,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     return d.slice(1, caret);
   });
   protected readonly menuShown = computed(() => this.slashQuery() !== null && !this.slashDismissed() && this.slashSections().length > 0);
-  /** A Cursor, Codex or Grok tab: no Claude account actions, slash commands or subagent controls. */
+  /** A Codex or Grok tab: no Claude account actions, slash commands or subagent controls. */
   protected readonly harness = computed(() => harnessOf(this.agent()));
   protected readonly who = computed(() => this.harness()?.label ?? 'Claude');
   /** Whether `/compact` means something to the tab's agent. */
@@ -806,8 +806,6 @@ export class ChatPaneComponent implements OnInit, Findable {
           title: "Claude isn't logged in.",
           text: this.acting() === 'login' ? 'Finish logging in in your browser…' : 'Log in with Claude Code, then send your message again.',
         };
-      case 'cursor_not_installed':
-        return { kind: 'install', ...HARNESSES.cursor.missing };
       case 'codex_not_installed':
         return { kind: 'install', ...HARNESSES.codex.missing };
       case 'grok_not_installed':
@@ -923,7 +921,7 @@ export class ChatPaneComponent implements OnInit, Findable {
       }
       else if (!now && !this.peek()) releasePaneFocus(this.api, id);
     });
-    // A Cursor, Codex or Grok tab that isn't logged in: notice when the login happens elsewhere.
+    // A Codex or Grok tab that isn't logged in: notice when the login happens elsewhere.
     effect(() => {
       this.state();
       untracked(() => {

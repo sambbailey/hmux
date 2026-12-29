@@ -143,15 +143,4 @@ describe('AgentIconComponent', () => {
     expect(el.querySelector('svg.ic-codex')).not.toBeNull();
     expect(el.querySelector('svg.ic-claude')).toBeNull();
   });
-
-  it('cursor_tab_wears_the_cursor_icon_not_the_claude_logo', () => {
-    const f = TestBed.createComponent(Host);
-    f.componentInstance.agent = { id: 'c', name: 'Cursor', status: 'idle', kind: 'acp', acpAgent: 'cursor' };
-    f.detectChanges();
-    const el = f.nativeElement as HTMLElement;
-    expect(el.querySelector('svg.ic-cursor')).not.toBeNull();
-    expect(el.querySelector('svg.ic-claude')).toBeNull();
-    expect(el.querySelector('.ic-term')).toBeNull();
-    expect(el.querySelector('.dot')).not.toBeNull();
-  });
 });

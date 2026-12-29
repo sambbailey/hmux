@@ -26,8 +26,8 @@ describe('nextChoice', () => {
     expect(nextChoice('mode', c('default', 'bypassPermissions'), 'default')).toBeNull();
   });
 
-  it('mode: a Cursor tab with other mode ids does nothing', () => {
-    expect(nextChoice('mode', c('agent', 'ask'), 'agent')).toBeNull();
+  it('mode: a Codex tab with other mode ids does nothing', () => {
+    expect(nextChoice('mode', c('agent', 'read-only'), 'agent')).toBeNull();
   });
 
   it('effort: steps up in offered order and wraps to the lowest', () => {

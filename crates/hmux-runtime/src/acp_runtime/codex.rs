@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::cursor_auth::{parse_status, AuthStatus};
-use super::cursor_models::{parse, CursorModel};
+use super::agent_auth::{parse_status, AuthStatus};
+use super::agent_models::{parse, AgentModel};
 use super::launch::{is_executable, scrub_env, LaunchError, LaunchSpec};
 use super::model_probe::{self, ModelsError};
 use crate::agent_setup::Presence;
@@ -198,7 +198,7 @@ pub fn models(
     exe_dir: &Path,
     path_env: Option<&OsStr>,
     home: Option<&Path>,
-) -> Result<Vec<CursorModel>, ModelsError> {
+) -> Result<Vec<AgentModel>, ModelsError> {
     let spec = spec(
         exe_dir,
         &std::env::temp_dir(),

@@ -288,8 +288,6 @@ rpc_commands! {
     terminal_text(TerminalTextArgs) => terminal_text;
     save_pasted_image(SavePastedImageArgs) => save_pasted_image;
     image_preview(ImagePreviewArgs) => image_preview;
-    cursor_auth_status(NoArgs) => cursor_auth_status;
-    cursor_models(NoArgs) => cursor_models;
     codex_auth_status(NoArgs) => codex_auth_status;
     agents_setup(NoArgs) => agents_setup;
     agent_add(AgentSetupArgs) => agent_add;

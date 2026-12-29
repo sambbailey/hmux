@@ -106,7 +106,7 @@ export class AgentIconComponent {
   protected readonly working = computed(() =>
     this.dot() === 'running' && !this.isCommand() && !this.connecting() && this.shownHeat() !== 'quiet');
 
-  /** A Cursor, Codex or Grok tab wears that agent's mark instead of the Claude logo. */
+  /** A Codex or Grok tab wears that agent's mark instead of the Claude logo. */
   protected readonly harness = computed(() => harnessOf(this.agent()));
 
   /** Presented kind: a Terminal running Claude shows the Claude icon. */

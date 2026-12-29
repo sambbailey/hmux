@@ -13,8 +13,8 @@ use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 
-use super::cursor_auth::AuthStatus;
-use super::cursor_models::{parse, CursorModel};
+use super::agent_auth::AuthStatus;
+use super::agent_models::{parse, AgentModel};
 use super::launch::{cli_spec, is_executable, LaunchError, LaunchSpec};
 use super::model_probe::{self, ModelsError};
 
@@ -103,7 +103,7 @@ pub fn auth_status(path_env: Option<&OsStr>, home: Option<&Path>) -> Result<Auth
 pub fn models(
     path_env: Option<&OsStr>,
     home: Option<&Path>,
-) -> Result<Vec<CursorModel>, ModelsError> {
+) -> Result<Vec<AgentModel>, ModelsError> {
     let spec = spec(
         &std::env::temp_dir(),
         std::env::vars_os().collect(),

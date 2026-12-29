@@ -374,7 +374,6 @@ impl AcpRuntime {
                 tab.state(),
                 AcpTabState::NotLoggedIn
                     | AcpTabState::ClaudeNotInstalled
-                    | AcpTabState::CursorNotInstalled
                     | AcpTabState::CodexNotInstalled
                     | AcpTabState::GrokNotInstalled
             ) {

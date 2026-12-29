@@ -3,9 +3,8 @@ import { BRAND_ICONS } from './brand-icons';
 
 /**
  * The agents, besides Claude, that a chat tab can run on their own install and login.
- * Cursor became Grok Build: no new Cursor tabs are offered, but the ones people have still run.
  */
-export type HarnessId = 'cursor' | 'codex' | 'grok';
+export type HarnessId = 'codex' | 'grok';
 
 export interface Harness {
   id: HarnessId;
@@ -21,8 +20,8 @@ export interface Harness {
   /** The modes its tabs offer (its adapter's values). */
   modes: { value: string; label: string }[];
   defaultMode: string;
-  modelKey: 'cursorModel' | 'codexModel' | 'grokModel';
-  modeKey: 'cursorMode' | 'codexMode' | 'grokMode';
+  modelKey: 'codexModel' | 'grokModel';
+  modeKey: 'codexMode' | 'grokMode';
   /** The settings page's note under Default model. */
   autoNote: string;
   /** The one under Default mode. */
@@ -30,27 +29,6 @@ export interface Harness {
 }
 
 export const HARNESSES: Record<HarnessId, Harness> = {
-  cursor: {
-    id: 'cursor',
-    label: 'Cursor',
-    icon: BRAND_ICONS.cursor.path,
-    login: 'cursor-agent login',
-    missing: {
-      title: "cursor-agent isn't installed.",
-      text: 'The Cursor tab runs on your own cursor-agent install and login. Install cursor-agent (cursor.com/cli), then send your message again.',
-    },
-    welcome: 'Ask Cursor to work in this workspace. It asks before it runs a tool or changes a file.',
-    modes: [
-      { value: 'agent', label: 'Agent' },
-      { value: 'plan', label: 'Plan' },
-      { value: 'ask', label: 'Ask' },
-    ],
-    defaultMode: 'agent',
-    modelKey: 'cursorModel',
-    modeKey: 'cursorMode',
-    autoNote: 'For new Cursor tabs. Auto lets Cursor choose.',
-    modeNote: 'New Cursor tabs start in this mode.',
-  },
   codex: {
     id: 'codex',
     label: 'Codex',

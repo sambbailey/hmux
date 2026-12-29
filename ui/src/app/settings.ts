@@ -38,7 +38,6 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   agentTeams: false,
   agentFolders: 'same',
   claudeMode: 'default',
-  cursorMode: 'agent',
   codexMode: 'agent',
   grokMode: 'manual',
   autoCompact: true,
