@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from '@tauri-apps/api/menu';
 import { ask } from '@tauri-apps/plugin-dialog';
-import { AgentDto, AgentKind } from './api.service';
+import { AgentDto } from './api.service';
 import { BUSY_HINT, MENU_MODEL_COUNT, MODELS, ModelChoice, canSwitchModel, chosenValue, showsModel } from './model';
 
 export type AgentMenuAction = 'rename' | 'restart' | 'stop' | 'remove' | 'close-left' | 'close-right' | 'close-others' | 'close-agents';
@@ -81,12 +81,6 @@ async function popup(items: AnyItem[], extra: { close(): Promise<void> }[] = [])
   }
 }
 
-/** The + menu's entries (the accelerators are handled by the app's keydown). */
-export const NEW_AGENT_ENTRIES: { kind: AgentKind; text: string; accelerator: string }[] = [
-  { kind: 'claude', text: 'Claude Code', accelerator: 'CmdOrCtrl+Alt+T' },
-  { kind: 'shell', text: 'Terminal', accelerator: 'CmdOrCtrl+Shift+T' },
-];
-
 export function removeAgentMessage(agent: AgentDto): string {
   return agent.kind === 'shell'
     ? `Remove ${agent.name}? Its shell will be closed.`
@@ -161,16 +155,6 @@ export class AgentMenuService {
       MenuItem.new({ id: 'close', text: 'Close Tab', enabled: true, action: () => onAction('close') }),
       MenuItem.new({ id: 'shutdown', text: 'Shut Down', enabled: canShutDown, action: () => onAction('shutdown') }),
     ]);
-    await popup(items);
-  }
-
-  /** The + menu: pick what kind of agent to start. */
-  async showNew(onPick: (kind: AgentKind) => void): Promise<void> {
-    const items = await Promise.all(
-      NEW_AGENT_ENTRIES.map((e) =>
-        MenuItem.new({ id: `new-${e.kind}`, text: e.text, accelerator: e.accelerator, action: () => onPick(e.kind) }),
-      ),
-    );
     await popup(items);
   }
 

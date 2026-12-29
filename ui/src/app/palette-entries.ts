@@ -141,7 +141,6 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     ...tab('acp', 'New Claude tab', 'claude', '⌘T'),
     ...tab('codex', 'New Codex tab', 'plus', '⌥⌘C'),
     ...tab('grok', 'New Grok Build tab', 'plus', '⌥⌘G'),
-    ...tab('claude', 'New Claude Code agent', 'claude', '⌥⌘T'),
     ...tab('shell', 'New Terminal', 'terminal', '⇧⌘T'),
     ...(AGENT_IDS.some((id) => !added.includes(id)) ? [{ id: 'add-agent', group: 'Actions' as const, label: 'Add agent…', icon: 'plus' as const, run: () => run.addAgent() }] : []),
     ...simulators,
