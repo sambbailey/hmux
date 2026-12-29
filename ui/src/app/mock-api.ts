@@ -4,6 +4,7 @@
  * never active inside Tauri.
  */
 import { applyDrop, removeFromGroups } from './group-layout';
+import { baseName } from './at-mention';
 import { HARNESSES } from './harness';
 import { NEVER, of } from 'rxjs';
 import type { ServerStatus } from './server-state';
@@ -900,6 +901,9 @@ export class MockHmuxApi implements Api {
     const part = query.slice(cut).toLowerCase();
     return all.filter((f) => (part ? `${f.detail}/`.startsWith(inside) && f.name.toLowerCase().includes(part) : f.detail === inside));
   }
+  async chatCopy(_agentId: string, of: string, name: string): Promise<string> {
+    return `/tmp/hmux-mock/chats/${of}/${name}`;
+  }
   async fileRead(_workspaceId: string, path: string): Promise<FileTextDto> {
     const f = this.mockFiles.get(path);
     if (!f) throw path + ': not found';
@@ -1230,7 +1234,7 @@ export class MockHmuxApi implements Api {
       this.emit('acp-queue', { agentId, queue: [...this.queueOf(agentId)] } satisfies AcpQueueEvent);
       return;
     }
-    if (files.length) text = [text, files.map((f) => `@${f.split('/').pop()}`).join(' ')].filter(Boolean).join('\n\n');
+    if (files.length) text = [text, files.map((f) => `@${baseName(f)}`).join(' ')].filter(Boolean).join('\n\n');
     const fresh = t.state.type === 'not_started';
     this.acpSet(agentId, { type: fresh ? 'starting' : 'running' });
     setTimeout(() => {
