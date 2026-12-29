@@ -7,55 +7,58 @@ import { EditorView, basicSetup } from 'codemirror';
 import { EditorState, type Extension } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
-import { HighlightStyle, syntaxHighlighting, type LanguageSupport } from '@codemirror/language';
-import { tags as t } from '@lezer/highlight';
-import { javascript } from '@codemirror/lang-javascript';
-import { css } from '@codemirror/lang-css';
-import { html } from '@codemirror/lang-html';
-import { json } from '@codemirror/lang-json';
+import {
+  HighlightStyle,
+  LanguageDescription,
+  syntaxHighlighting,
+  type LanguageSupport,
+} from '@codemirror/language';
+import { languages } from '@codemirror/language-data';
 import { markdown } from '@codemirror/lang-markdown';
-import { rust } from '@codemirror/lang-rust';
-import { python } from '@codemirror/lang-python';
-import { yaml } from '@codemirror/lang-yaml';
+import { tags as t } from '@lezer/highlight';
 
 export { EditorView, EditorState };
 
-/** Language support and a display name for a file path. */
-export function languageFor(path: string): { name: string; support: LanguageSupport | null } {
-  const ext = path.toLowerCase().split('.').pop() ?? '';
-  switch (ext) {
-    case 'ts':
-    case 'mts':
-    case 'cts':
-      return { name: 'TypeScript', support: javascript({ typescript: true }) };
-    case 'tsx':
-      return { name: 'TypeScript JSX', support: javascript({ typescript: true, jsx: true }) };
-    case 'js':
-    case 'mjs':
-    case 'cjs':
-      return { name: 'JavaScript', support: javascript() };
-    case 'jsx':
-      return { name: 'JavaScript JSX', support: javascript({ jsx: true }) };
-    case 'css':
-    case 'scss':
-      return { name: 'CSS', support: css() };
-    case 'html':
-    case 'htm':
-      return { name: 'HTML', support: html() };
-    case 'json':
-      return { name: 'JSON', support: json() };
-    case 'md':
-    case 'markdown':
-      return { name: 'Markdown', support: markdown() };
-    case 'rs':
-      return { name: 'Rust', support: rust() };
-    case 'py':
-      return { name: 'Python', support: python() };
-    case 'yml':
-    case 'yaml':
-      return { name: 'YAML', support: yaml() };
-    default:
-      return { name: 'Plain text', support: null };
+/** Files CodeMirror's own list misses: name pattern (lower case) -> language name in that list. */
+const EXTRA: [RegExp, string][] = [
+  [/\.(jsonc|json5|jsonl|ndjson|webmanifest|code-workspace)$/, 'JSON'],
+  [/^\.(prettierrc|babelrc|eslintrc|swcrc|stylelintrc)$/, 'JSON'],
+  [/^(cargo|uv|poetry)\.lock$/, 'TOML'],
+  [/\.(zsh|fish|command)$|^\.(zshrc|zshenv|zprofile|bashrc|bash_profile|profile)$/, 'Shell'],
+  [/^\.env(\..+)?$|^\.(editorconfig|npmrc|gitconfig|gitmodules)$/, 'Properties files'],
+  [/^dockerfile\..+$|\.dockerfile$/, 'Dockerfile'],
+  [/\.(plist|entitlements|storyboard|xib)$/, 'XML'],
+  [/^(gemfile|rakefile|podfile|fastfile)$|\.(podspec|gemspec)$/, 'Ruby'],
+  [/\.mdx$/, 'Markdown'],
+  [/\.(svelte|astro)$/, 'HTML'],
+];
+
+function describe(path: string): LanguageDescription | null {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  const lower = name.toLowerCase();
+  const extra = EXTRA.find(([re]) => re.test(lower))?.[1];
+  if (extra) return languages.find((l) => l.name === extra) ?? null;
+  return (
+    LanguageDescription.matchFilename(languages, name) ??
+    LanguageDescription.matchFilename(languages, lower)
+  );
+}
+
+/** A display name for a file's language. */
+export function languageFor(path: string): { name: string } {
+  return { name: describe(path)?.name ?? 'Plain text' };
+}
+
+/** A file's language, fetched on first use; null for plain text or when it can't be loaded. */
+export async function loadLanguage(path: string): Promise<LanguageSupport | null> {
+  const lang = describe(path);
+  if (!lang) return null;
+  // Ours, so that code blocks inside Markdown are coloured too.
+  if (lang.name === 'Markdown') return markdown({ codeLanguages: languages });
+  try {
+    return await lang.load();
+  } catch {
+    return null;
   }
 }
 
@@ -108,35 +111,41 @@ const theme = EditorView.theme({
   },
 });
 
-/** Neutral first: keywords bright, strings and numbers in the theme's quiet tints, comments muted. */
+/** One colour per kind of word, the same in every language: the theme's --syn-* tokens. */
 const highlight = HighlightStyle.define([
+  { tag: [t.keyword, t.modifier, t.tagName], color: 'var(--syn-kw)' },
+  { tag: [t.string, t.regexp, t.monospace], color: 'var(--syn-str)' },
+  { tag: [t.number, t.bool, t.null, t.atom, t.escape, t.unit, t.color], color: 'var(--syn-num)' },
+  { tag: [t.propertyName, t.attributeName], color: 'var(--syn-prop)' },
   {
-    tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword, t.definitionKeyword],
-    color: 'var(--text)',
+    tag: [
+      t.function(t.variableName),
+      t.function(t.propertyName),
+      t.standard(t.variableName),
+      t.macroName,
+    ],
+    color: 'var(--syn-fn)',
   },
-  { tag: [t.string, t.special(t.string), t.regexp], color: 'var(--diff-add-fg)' },
-  { tag: [t.number, t.bool, t.null, t.atom], color: 'var(--tool-run)' },
-  {
-    tag: [t.comment, t.lineComment, t.blockComment, t.docComment],
-    color: 'var(--text-3)',
-    fontStyle: 'italic',
-  },
-  { tag: [t.typeName, t.className, t.namespace], color: 'var(--ident-home)' },
-  { tag: [t.function(t.variableName), t.function(t.propertyName)], color: 'var(--text)' },
-  { tag: [t.heading], color: 'var(--text)', fontWeight: '600' },
+  { tag: [t.typeName, t.className, t.namespace], color: 'var(--syn-type)' },
+  { tag: t.variableName, color: 'var(--text)' },
+  { tag: t.comment, color: 'var(--text-3)', fontStyle: 'italic' },
+  { tag: t.processingInstruction, color: 'var(--text-3)' },
+  { tag: t.heading, color: 'var(--text)', fontWeight: '600' },
+  { tag: t.strong, color: 'var(--text)', fontWeight: '600' },
+  { tag: t.emphasis, fontStyle: 'italic' },
   { tag: [t.link, t.url], color: 'var(--text)', textDecoration: 'underline' },
-  { tag: [t.tagName, t.attributeName], color: 'var(--ident-home)' },
+  { tag: t.inserted, color: 'var(--diff-add-fg)' },
+  { tag: t.deleted, color: 'var(--diff-del-fg)' },
   { tag: t.invalid, color: 'var(--danger)' },
 ]);
 
 /** A fresh editor state for a file's text. `onSave` runs on ⌘S; `onChange` on every edit. */
 export function makeState(
   text: string,
-  path: string,
+  language: LanguageSupport | null,
   onSave: () => void,
   onChange: () => void,
 ): EditorState {
-  const lang = languageFor(path).support;
   const ext: Extension[] = [
     basicSetup,
     keymap.of([{ key: 'Mod-s', preventDefault: true, run: () => (onSave(), true) }, indentWithTab]),
@@ -146,6 +155,6 @@ export function makeState(
       if (u.docChanged || u.selectionSet) onChange();
     }),
   ];
-  if (lang) ext.push(lang);
+  if (language) ext.push(language);
   return EditorState.create({ doc: text, extensions: ext });
 }
