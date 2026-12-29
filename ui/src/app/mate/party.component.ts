@@ -15,6 +15,8 @@ const ICON_W = 20;
 /** Between a member's character, name and "!". */
 const PART_GAP = 6;
 const MORE_W = 24;
+/** What the subagent names are left when the line is short: their "+N". */
+const SUB_MORE_W = 34;
 /** Between the parts of the bottom line (chat-pane's `.foot`), and between subagent names. */
 const LINE_GAP = 12;
 const SUB_GAP = 14;
@@ -25,16 +27,28 @@ export function partyFit(widths: number[], room: number): boolean {
   return widths.reduce((a, b) => a + b, GAP * Math.max(0, widths.length - 1)) <= room;
 }
 
-/** The first eight, in order; one that needs you is never left behind "+N". */
-export function partyShown(members: readonly PartyMember[]): { shown: PartyMember[]; more: PartyMember[] } {
+/** The first `most`, in order; one that needs you is never left behind "+N". */
+export function partyShown(members: readonly PartyMember[], most = MOST): { shown: PartyMember[]; more: PartyMember[] } {
   const keep = new Set(members.filter((m) => m.dot === 'needs_you'));
-  for (const m of members) if (keep.size < MOST) keep.add(m);
+  for (const m of members) if (keep.size < most) keep.add(m);
   return { shown: members.filter((m) => keep.has(m)), more: members.filter((m) => !keep.has(m)) };
+}
+
+/** How many characters, names gone, leave "+N" inside `room`; `bang` is the width of a "!". */
+export function partyMost(members: readonly PartyMember[], bang: number, room: number): number {
+  for (let most = MOST; most > 0; most--) {
+    const { shown, more } = partyShown(members, most);
+    const widths = shown.map((m) => ICON_W + (m.dot === 'needs_you' ? PART_GAP + bang : 0));
+    if (more.length) widths.push(MORE_W);
+    if (partyFit(widths, room)) return most;
+  }
+  return 0;
 }
 
 /**
  * The team under the lead's message box: each teammate's character with its status dot
- * and name. Too narrow, the names go, all at once. A click opens the teammate.
+ * and name. Too narrow, the names go, all at once, then the line's key hint, then
+ * characters, behind "+N". A click opens the teammate.
  */
 @Component({
   selector: 'hmx-party',
@@ -46,8 +60,9 @@ export function partyShown(members: readonly PartyMember[]): { shown: PartyMembe
       <span class="nm">{{ m.name }}</span>
       @if (m.dot === 'needs_you') { <span class="bang" aria-hidden="true">!</span> }
     </ng-template>
-    @for (m of split().shown; track m.id) {
-      <button type="button" class="mate" [class.ask]="m.dot === 'needs_you'" [attr.aria-label]="label(m)" [title]="label(m)" (click)="opened.emit(m.id)">
+    <!-- Those behind "+N" stay laid out, unseen, so they can be measured. -->
+    @for (m of first().shown; track m.id) {
+      <button type="button" class="mate" [class.out]="hidden().has(m.id)" [class.ask]="m.dot === 'needs_you'" [attr.aria-label]="label(m)" [title]="label(m)" (click)="opened.emit(m.id)">
         <ng-container *ngTemplateOutlet="who; context: { $implicit: m }" />
       </button>
     }
@@ -69,7 +84,7 @@ export function partyShown(members: readonly PartyMember[]): { shown: PartyMembe
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
     .nm { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     /* Left out of the line, but still laid out so it can be measured. */
-    :host(.bare) > button .nm { position: absolute; visibility: hidden; }
+    :host(.bare) > button .nm, :host > .out { position: absolute; left: 0; top: 0; visibility: hidden; }
     .bang { font-weight: 700; color: var(--st-needs-you); }
     .more { color: var(--text-3); }
     .pop { position: absolute; bottom: calc(100% + 6px); left: 0; min-width: 160px; max-height: 240px; overflow: auto; padding: 4px; display: flex; flex-direction: column; }
@@ -85,8 +100,13 @@ export class PartyComponent {
   /** Changes when those parts do, to measure again. */
   readonly watch = input('');
   readonly opened = output<string>();
+  /** The line is too short for its key hint. */
+  readonly crowded = output<boolean>();
 
-  protected readonly split = computed(() => partyShown(this.members()));
+  private readonly most = signal(MOST);
+  protected readonly first = computed(() => partyShown(this.members()));
+  protected readonly split = computed(() => partyShown(this.members(), this.most()));
+  protected readonly hidden = computed(() => new Set(this.split().more.map((m) => m.id)));
   protected readonly bare = signal(false);
   protected readonly open = signal(false);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
@@ -94,7 +114,7 @@ export class PartyComponent {
 
   constructor() {
     afterRenderEffect(() => {
-      this.split();
+      this.first();
       this.watch();
       this.resized();
       this.measure();
@@ -142,21 +162,43 @@ export class PartyComponent {
     const line = this.line();
     // Not laid out (a hidden pane): keep what was there.
     if (!line?.clientWidth) return;
-    const widths = [...this.host.querySelectorAll<HTMLElement>(':scope > .mate')].map((b) => {
+    // All of the first eight, also those now behind "+N": `most` does not change what is measured.
+    const buttons = [...this.host.querySelectorAll<HTMLElement>(':scope > .mate')];
+    const widths = buttons.map((b) => {
       const name = Math.min(NAME_W, b.querySelector('.nm')!.scrollWidth);
       const bang = b.querySelector<HTMLElement>('.bang')?.offsetWidth;
       return ICON_W + PART_GAP + name + (bang ? PART_GAP + bang : 0);
     });
-    if (this.split().more.length) widths.push(MORE_W);
+    const members = this.members();
+    if (members.length > buttons.length) widths.push(MORE_W);
     const style = getComputedStyle(line);
     let room = line.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+    let subs = 0;
+    let hint = 0;
     for (const part of [...line.children] as HTMLElement[]) {
       if (part === this.host) continue;
-      // Subagent names take what is left: count what they want, not what they have.
-      const names = [...part.querySelectorAll<HTMLElement>('.sn')];
-      const width = part.tagName === 'HMX-SUBAGENT-NAMES' ? names.reduce((sum, n) => sum + naturalWidth(n) + SUB_GAP, -SUB_GAP) : part.offsetWidth;
-      if (width > 0) room -= width + LINE_GAP;
+      if (part.tagName === 'HMX-SUBAGENT-NAMES') {
+        // Subagent names take what is left: count what they want, not what they have.
+        subs = [...part.querySelectorAll<HTMLElement>('.sn')].reduce((sum, n) => sum + naturalWidth(n) + SUB_GAP, -SUB_GAP);
+      } else if (part.classList.contains('f-hint')) {
+        hint = part.offsetWidth;
+      } else if (part.offsetWidth > 0) {
+        room -= part.offsetWidth + LINE_GAP;
+      }
     }
-    this.bare.set(!partyFit(widths, room));
+    const taken = (width: number) => (width > 0 ? width + LINE_GAP : 0);
+    // Teammate names go first, then the key hint, then characters.
+    const named = partyFit(widths, room - taken(subs) - taken(hint));
+    let most = MOST;
+    let crowded = false;
+    if (!named) {
+      room -= taken(Math.min(subs, SUB_MORE_W));
+      const bang = this.host.querySelector<HTMLElement>('.bang')?.offsetWidth ?? 0;
+      crowded = hint > 0 && partyMost(members, bang, room - taken(hint)) < Math.min(MOST, members.length);
+      most = partyMost(members, bang, crowded ? room : room - taken(hint));
+    }
+    this.bare.set(!named);
+    this.most.set(most);
+    this.crowded.emit(crowded);
   }
 }

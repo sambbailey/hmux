@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import type { PartyMember } from '../subagent-names.service';
-import { PartyComponent, partyFit, partyShown } from './party.component';
+import { PartyComponent, partyFit, partyMost, partyShown } from './party.component';
 
 const member = (i: number, dot: PartyMember['dot'] = 'idle'): PartyMember => ({ id: `${i}`, name: `m${i}`, job: 'plain', dot });
 const team = (n: number, needs: number[] = []) => Array.from({ length: n }, (_, i) => member(i + 1, needs.includes(i + 1) ? 'needs_you' : 'idle'));
@@ -26,6 +26,29 @@ describe('partyFit', () => {
   it('shows all names or none', () => {
     expect(partyFit([50, 50], 116)).toBe(true);
     expect(partyFit([50, 50], 115)).toBe(false);
+  });
+});
+
+describe('partyMost', () => {
+  // Characters are 20 wide, 16 apart; "+N" takes 24; one that needs you adds 6 and its "!".
+  it('keeps eight while they fit', () => {
+    expect(partyMost(team(4), 4, 128)).toBe(8);
+    expect(partyMost(team(10), 4, 8 * 20 + 24 + 8 * 16)).toBe(8);
+  });
+
+  it('shows fewer until "+N" fits too', () => {
+    const room = 5 * 20 + 24 + 5 * 16;
+    expect(partyMost(team(10), 4, room)).toBe(5);
+    expect(partyMost(team(10), 4, room - 1)).toBe(4);
+    expect(partyMost(team(4), 4, 127)).toBe(2);
+  });
+
+  it('counts the one that needs you, which is always shown', () => {
+    const room = 5 * 20 + 24 + 5 * 16 + 10;
+    expect(partyMost(team(10, [10]), 4, room)).toBe(5);
+    expect(ids(partyShown(team(10, [10]), 5).shown)).toEqual([1, 2, 3, 4, 10]);
+    expect(ids(partyShown(team(10, [9, 10]), 0).shown)).toEqual([9, 10]);
+    expect(partyMost(team(10, [10]), 4, 0)).toBe(0);
   });
 });
 

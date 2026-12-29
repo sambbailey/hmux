@@ -129,7 +129,7 @@ export function labelledTab(e: Event): HTMLElement | null {
     :host(.editing) { padding-right: 12px; }
     :host(.mate) { min-height: 28px; padding: 0 12px 0 calc(26px + var(--tab-in, 0px)); }
     /* A teammate's row holds its character. A reviewer's stays as it was. */
-    :host(.mate:not(.reviewer)) { min-height: 36px; padding-left: calc(12px + var(--tab-in, 0px)); gap: 10px; }
+    :host(.mate:not(.reviewer):not(.rail)) { min-height: 36px; padding-left: calc(12px + var(--tab-in, 0px)); gap: 10px; }
     button { font: inherit; color: inherit; cursor: default; }
     .tab-btn { flex: 1 1 auto; min-width: 0; height: 100%; padding: 0; border: 0; background: none; outline: none; display: flex; align-items: center; text-align: left; }
     .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -432,12 +432,13 @@ function cannotRun(type: AcpTabState['type']): boolean {
           <span class="f-status" [class.live]="busy()">{{ footStatus() }}</span>
         }
         @if (party().length) {
-          <hmx-party [members]="party()" [line]="foot" [watch]="footStatus() + footHint() + subNames().length" (opened)="subs.openMate($event)" />
+          <hmx-party [members]="party()" [line]="foot" [watch]="footStatus() + footHint() + subNames().length" (opened)="subs.openMate($event)" (crowded)="noHint.set($event)" />
         }
         @if (subNames().length) {
           <hmx-subagent-names [names]="subNames()" [shown]="pinned()" (peek)="hovered.set($event)" (pin)="pin($event)" (stop)="stopSub($event)" />
         }
-        <span class="f-hint">{{ footHint() }}</span>
+        <!-- Unseen, not gone: the party measures it to know when it fits again. -->
+        <span class="f-hint" [style]="noHint() && party().length ? 'position: absolute; right: 0; visibility: hidden; white-space: nowrap' : null">{{ footHint() }}</span>
       </div>
       }
     </div>
@@ -677,6 +678,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly subNames = computed(() => (this.agent().parentId ? [] : this.subs.names(this.agent().id)));
   /** This Claude tab's teammates, under the message box. */
   protected readonly party = computed(() => (this.agent().parentId ? [] : this.subs.party(this.agent().id)));
+  protected readonly noHint = signal(false);
   protected readonly mateJob = computed(() => jobOf(this.agent()));
   protected readonly permission = computed(() => {
     const s = this.state();

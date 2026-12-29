@@ -118,7 +118,8 @@ export function naturalWidth(button: HTMLElement): number {
     .sn:hover, .sn:focus-visible, .sn.on { color: var(--text); }
     .sn:focus-visible, .sn-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
     /* Left out, but still laid out so it can be measured. */
-    .sn.out { position: absolute; visibility: hidden; }
+    /* Leftwards from the end: unseen names must not widen the line. */
+    .sn.out { position: absolute; right: 0; top: 0; width: max-content; visibility: hidden; }
     .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); animation: sn-pulse 1.8s ease-in-out infinite; }
     .dot.failed { background: var(--st-stopped); animation: none; }
