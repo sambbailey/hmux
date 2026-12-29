@@ -2303,7 +2303,7 @@ fn one_that_is_open_already_is_found_not_doubled() {
     let args = json!({"workspaceId": first_ws_id(&h), "udid": SIM});
     dispatch(&h, "open_simulator", args).unwrap();
     let text = sim_open(&h, &agent, &token, "iPhone 17").unwrap();
-    assert!(text.contains("is open beside your tab."), "{text}");
+    assert!(text.contains("is now beside your tab."), "{text}");
     assert!(sim_is_beside(&h, SIM, &agent));
     assert_eq!(sim_ws(&h)["sims"].as_array().unwrap().len(), 1);
 }
@@ -2327,7 +2327,10 @@ fn one_that_is_beside_another_tab_moves_to_the_agent_that_opens_it() {
     let id = sim_ws(&h)["sims"][0]["id"].clone();
 
     let text = sim_open(&h, &second, &token, "iPhone 17").unwrap();
-    assert!(text.contains("is open beside your tab."), "{text}");
+    assert!(
+        text.contains("was open elsewhere in this workspace and is now beside your tab."),
+        "{text}"
+    );
     assert!(sim_is_beside(&h, SIM, &second));
     assert!(!sim_is_beside(&h, SIM, &first));
     let w = sim_ws(&h);
@@ -2336,7 +2339,8 @@ fn one_that_is_beside_another_tab_moves_to_the_agent_that_opens_it() {
 
     // Again: it stays as it is.
     let before = w["groups"].clone();
-    sim_open(&h, &second, &token, "iPhone 17").unwrap();
+    let text = sim_open(&h, &second, &token, "iPhone 17").unwrap();
+    assert!(text.contains("is already open beside your tab."), "{text}");
     assert_eq!(sim_ws(&h)["groups"], before);
 }
 

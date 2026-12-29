@@ -193,11 +193,16 @@ fn open<H: Host>(host: &H, ws: &WorkspaceId, agent: &str, name: &str) -> Result<
     host.state().machine.note_sim_user(&device.udid, agent);
     let was_open = open_before.contains(&device.udid);
     let in_use = sim_control::other_agent_has(host, &device.udid, agent);
-    let mut beside = share_a_split(host, ws, agent, &tab);
+    let beside = share_a_split(host, ws, agent, &tab);
+    let mut moved = false;
     if was_open && !beside && !in_use {
-        beside = move_simulator(host, ws, &tab.id, &AgentId(agent.into())).map_err(fail)?;
+        moved = move_simulator(host, ws, &tab.id, &AgentId(agent.into())).map_err(fail)?;
     }
-    let place = if beside {
+    let place = if moved {
+        "was open elsewhere in this workspace and is now beside your tab"
+    } else if was_open && beside {
+        "is already open beside your tab"
+    } else if beside {
         "is open beside your tab"
     } else if was_open && in_use {
         "is already open in this workspace and stays where it is: another agent is using it"
