@@ -1,5 +1,6 @@
 import { Injectable, signal } from '@angular/core';
 import type { AcpSubagentDto, AcpTabState } from './api.service';
+import { Job, MateDot, jobOf } from './mate/job';
 
 export type SubState = 'working' | 'needs_you' | 'done' | 'failed';
 
@@ -10,6 +11,20 @@ export interface SubName {
   state: SubState;
   /** Its own tab state: carries the open permission or question. */
   tab: AcpTabState;
+}
+
+/** A teammate still on the team, as the lead's chat shows it under the message box. */
+export interface PartyMember {
+  id: string;
+  name: string;
+  job: Job;
+  dot: MateDot;
+}
+
+function dotOf(s: AcpSubagentDto): MateDot {
+  if (s.needsYou) return 'needs_you';
+  if (s.running) return 'running';
+  return FAILED.includes(s.state.type) ? 'stopped' : 'idle';
 }
 
 interface Lead {
@@ -42,10 +57,15 @@ export class SubagentNames {
   private readonly expired = signal<ReadonlySet<string>>(new Set());
   /** Per lead, the ones whose work is on screen. */
   private readonly viewed = signal<Record<string, readonly string[]>>({});
+  private readonly teams = signal<Record<string, PartyMember[]>>({});
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** The backend listed `leadId`'s subagents. */
   update(leadId: string, dtos: AcpSubagentDto[]): void {
+    const team = dtos
+      .filter((d) => d.teammate && !d.ended)
+      .map((d): PartyMember => ({ id: d.id, name: d.name, job: jobOf({ name: d.name, job: d.agent?.job }), dot: dotOf(d) }));
+    this.teams.update((all) => ({ ...all, [leadId]: team }));
     const subs = dtos.filter((d) => !d.teammate).map((d): SubName => ({ id: d.id, name: d.name, state: stateOf(d), tab: d.state }));
     const gone = (this.leads()[leadId]?.subs ?? []).filter((p) => !subs.some((s) => s.id === p.id));
     for (const s of gone) this.unexpire(s.id);
@@ -72,6 +92,23 @@ export class SubagentNames {
     if (!l) return [];
     const viewed = this.viewed()[leadId] ?? [];
     return l.subs.filter((s) => !over(s) || (!l.hidden.has(s.id) && (!this.expired().has(s.id) || viewed.includes(s.id))));
+  }
+
+  /** The teammates on `leadId`'s team, in the order they joined. */
+  party(leadId: string): PartyMember[] {
+    return this.teams()[leadId] ?? [];
+  }
+
+  /** A teammate picked in the party: the app opens its tab. */
+  private readonly mate = signal<string | null>(null);
+  readonly mateToOpen = this.mate.asReadonly();
+
+  openMate(id: string): void {
+    this.mate.set(id);
+  }
+
+  mateOpened(): void {
+    this.mate.set(null);
   }
 
   /** The chat shows the work of these: their names stay while it does. */

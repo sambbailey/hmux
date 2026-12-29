@@ -136,3 +136,33 @@ describe('SubagentNames', () => {
     });
   });
 });
+
+describe('SubagentNames party', () => {
+  let s: SubagentNames;
+  beforeEach(() => (s = TestBed.inject(SubagentNames)));
+  const mate = (id: string, over: Partial<AcpSubagentDto> = {}) => sub(id, { teammate: true, ...over });
+
+  it('is the teammates still on the team, with their characters and states', () => {
+    const quiet = { running: false, state: { type: 'ready' } as const };
+    s.update('c1', [
+      mate('ui'), sub('helper'), mate('gone', { ...quiet, ended: true }),
+      mate('qa', { running: false, needsYou: true }), mate('idle', quiet),
+      mate('a', { running: false, state: { type: 'crashed', error: 'x' } as never }),
+      mate('b', { running: false, state: { type: 'not_logged_in' } as never }),
+      mate('c', { running: false, state: { type: 'claude_not_installed' } as never }),
+      mate('d', { agent: { id: 'd', name: 'd', status: 'idle', kind: 'acp', job: 'data' } }),
+    ]);
+    expect(s.party('c1').map((m) => `${m.id} ${m.job} ${m.dot}`)).toEqual([
+      'ui frontend running', 'qa tests needs_you', 'idle plain idle', 'a plain stopped', 'b plain stopped', 'c plain stopped', 'd data running',
+    ]);
+    expect(s.names('c1').map((n) => n.id)).toEqual(['helper']);
+    expect(s.party('other')).toEqual([]);
+  });
+
+  it('holds the teammate to open until it has been', () => {
+    s.openMate('m1');
+    expect(s.mateToOpen()).toBe('m1');
+    s.mateOpened();
+    expect(s.mateToOpen()).toBeNull();
+  });
+});

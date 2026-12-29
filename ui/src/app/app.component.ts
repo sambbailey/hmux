@@ -2,22 +2,7 @@ import { MateIconComponent } from './mate/mate-icon.component';
 import type { Job } from './mate/job';
 import { type HarnessId, harnessOf, isClaudeTab } from './harness';
 import { AGENT_IDS, AGENT_NAMES, AgentSetupService, addedAgents, agentOfKind } from './agent-setup.service';
-import {
-  Component,
-  ElementRef,
-  Injector,
-  afterNextRender,
-  afterRenderEffect,
-  OnDestroy,
-  OnInit,
-  HostListener,
-  computed,
-  effect,
-  untracked,
-  inject,
-  signal,
-  viewChild,
-} from '@angular/core';
+import { Component, ElementRef, Injector, afterNextRender, afterRenderEffect, OnDestroy, OnInit, HostListener, computed, effect, untracked, inject, signal, viewChild } from '@angular/core';
 import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
 import { ClaudeHere } from './claude-here.service';
@@ -1318,6 +1303,18 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly openSubTabIds = signal<ReadonlySet<string>>(new Set());
   private readonly seenSubs = new Set<string>();
   private readonly subNames = inject(SubagentNames);
+
+  /** A teammate picked in the party opens as its tab would; Overview stays. */
+  private readonly openPickedMate = effect(() => {
+    const id = this.subNames.mateToOpen();
+    if (!id) return;
+    this.subNames.mateOpened();
+    untracked(() => {
+      if (!this.overview.visible()) return this.pickAgent(id);
+      this.openSubTabIds.update((s) => new Set(s).add(id));
+      this.overview.show(id);
+    });
+  });
   protected readonly heats = inject(HeatService);
   protected readonly top = topLevel;
 

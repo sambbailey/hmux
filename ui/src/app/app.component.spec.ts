@@ -6199,6 +6199,36 @@ describe('Claude tab subagents', () => {
       expect(names(f)).toEqual(['Claude', 'agent 2']);
     });
 
+    it('one picked in the party gets its tab selected', async () => {
+      const { f } = await open(withSub, [mate(idle)]);
+      TestBed.inject(SubagentNames).openMate('s1');
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('s1');
+      expect(TestBed.inject(SubagentNames).mateToOpen()).toBeNull();
+    });
+
+    it('one picked in the party while Overview is open is shown there', async () => {
+      // Overview draws the chat itself: it needs the conversation's calls.
+      const off = async () => () => {};
+      const h = setup(withSub, {
+        acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [mate(idle)] : [])),
+        acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, acpQueue: async () => [], acpConfig: async () => [], acpCommands: async () => [],
+        onAcpBlocks: off, onAcpState: off, onAcpCommands: off, onAcpConfig: off, onAcpConfigError: off, onAcpQueue: off, onAcpNotice: off,
+      });
+      expect(h).toBeTruthy();
+      stubChat();
+      const f = await render();
+      await settle(f);
+      const c = f.componentInstance as any;
+      c.overview.open('c1');
+      c.overview.show('c1');
+      await settle(f);
+      TestBed.inject(SubagentNames).openMate('s1');
+      await settle(f);
+      expect(c.overview.visible()).toBeTruthy();
+      expect(c.overview.panel()).toBe('s1');
+    });
+
     it('teammate restored after restart opens as a tab', async () => {
       const { f } = await open(withSub, [mate(idle)]);
       expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);

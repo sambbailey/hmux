@@ -2305,6 +2305,28 @@ describe('ChatPaneComponent subagent names', () => {
     expect(labels(el)).toEqual(['tests, working', 'docs, working']);
   });
 
+  const mates = () => [dto('m1', 'Frontend', { teammate: true }), dto('s1', 'tests')];
+
+  it('the party stands after the status and before the subagent names', async () => {
+    const { el } = await open({ type: 'running' }, mates());
+    expect([...q(el, '.foot')!.children].map((c) => c.tagName)).toEqual(['SPAN', 'HMX-PARTY', 'HMX-SUBAGENT-NAMES', 'SPAN']);
+  });
+
+  it('the party shows on an idle lead, and a click asks to open the teammate', async () => {
+    const { el, names } = await open({ type: 'ready' }, [dto('m1', 'Frontend', { teammate: true, ...done })]);
+    (q(el, 'hmx-party button') as HTMLButtonElement).click();
+    expect(names.mateToOpen()).toBe('m1');
+  });
+
+  it('a teammate’s own chat has no party, and its header starts with its character', async () => {
+    const t = setup({ type: 'ready' });
+    t.f.componentInstance.agent.set({ id: 's1', name: 'ui', status: 'idle', kind: 'acp', parentId: 'a1', teammate: true });
+    TestBed.inject(SubagentNames).update('s1', mates());
+    await flush(t.f);
+    expect(q(t.el, 'hmx-party')).toBeNull();
+    expect(q(t.el, '.sub-head')!.firstElementChild!.getAttribute('data-job')).toBe('frontend');
+  });
+
   it('with no subagents the bottom line is unchanged', async () => {
     const { el } = await open({ type: 'running' }, []);
     expect(q(el, 'hmx-subagent-names')).toBeNull();
