@@ -3400,3 +3400,170 @@ fn the_switch_and_the_roles_hold_for_all_five() {
     }
     assert!(s.acted().is_empty());
 }
+
+// ---- sim_close ----
+
+#[test]
+fn an_agent_closes_the_pane_and_the_device_keeps_running() {
+    let s = sim_beside();
+    s.call("sim_look", json!({})).unwrap();
+    assert_eq!(
+        s.text("sim_close", json!({})),
+        format!(
+            "Closed the pane of {}. The device is still on.",
+            s.label(SIM_ON)
+        )
+    );
+    let w = sim_ws(&s.h);
+    assert_eq!((&w["sims"], &w["groups"]), (&json!([]), &json!([])));
+    assert_eq!(s.h.state.sim_control.holder(SIM_ON), None, "let go");
+    let (code, _) = s.refused("sim_close", json!({}));
+    assert_eq!(code, "not_open");
+}
+
+#[test]
+fn closing_can_shut_the_device_down_too() {
+    let (h, log, agent, token) = sim_agent("");
+    let args = json!({"workspaceId": first_ws_id(&h), "udid": SIM_ON, "besideId": agent});
+    dispatch(&h, "open_simulator", args.clone()).unwrap();
+    let shut = || std::fs::read_to_string(&log).unwrap().contains("shutdown");
+    let close = || {
+        let data = sim_tool(&h, &agent, &token, "sim_close", json!({"shut_down": true}));
+        data.unwrap()["text"].as_str().unwrap().to_string()
+    };
+
+    // Not while another workspace shows it.
+    let second = h._dir.path().join("second");
+    std::fs::create_dir(&second).unwrap();
+    let second = h.state.add_workspace("Two", &second).unwrap().0;
+    let other = json!({"workspaceId": second, "udid": SIM_ON});
+    let other = dispatch(&h, "open_simulator", other).unwrap()["id"].clone();
+    let text = close();
+    assert!(
+        text.contains("still on: another workspace shows it"),
+        "{text}"
+    );
+    assert!(!shut());
+
+    dispatch(&h, "close_simulator", json!({"tabId": other})).unwrap();
+    dispatch(&h, "open_simulator", args).unwrap();
+    let text = close();
+    assert!(text.ends_with("and shut the device down."), "{text}");
+    assert!(shut());
+}
+
+#[test]
+fn an_agent_cannot_close_what_somebody_else_is_using() {
+    let s = sim_beside();
+    s.call("sim_look", json!({})).unwrap();
+    let (other, token) = sim_caller(&s.h, AgentKind::Claude);
+    let (code, _) = sim_tool(&s.h, &other, &token, "sim_close", json!({})).unwrap_err();
+    assert_eq!(code, "in_use");
+    sim_control::take_over(&s.h, SIM_ON);
+    assert_eq!(s.refused("sim_close", json!({})).0, "taken_over");
+    assert_eq!(sim_ws(&s.h)["sims"].as_array().unwrap().len(), 1);
+}
+
+// ---- sim_steps ----
+
+fn three_steps() -> Value {
+    json!({"steps": [
+        {"do": "tap", "x": 1, "y": 2},
+        {"do": "type", "text": "s3cret"},
+        {"do": "press", "key": "return"},
+    ]})
+}
+
+#[test]
+fn steps_are_done_in_order_with_one_picture() {
+    let s = sim_beside();
+    s.call("sim_look", json!({})).unwrap();
+    let data = s.call("sim_steps", three_steps()).unwrap();
+    assert_eq!(
+        data["text"],
+        format!("Did all 3 steps. This is {} now, 4 by 8.", s.label(SIM_ON))
+    );
+    assert_eq!(data["image"]["mimeType"], "image/jpeg");
+    let steps: Vec<_> = s.acted().into_iter().map(|(_, steps)| steps).collect();
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0][0], finger("down", 0.25, 0.25));
+    assert_eq!(steps[1], [send(json!({"t": "text", "s": "s3cret"}))]);
+    assert_eq!(steps[2], [key(40, true), key(40, false)]);
+    assert_eq!(s.touches().len(), 1);
+}
+
+#[test]
+fn a_bad_step_means_none_is_done() {
+    let s = sim_beside();
+    s.call("sim_look", json!({})).unwrap();
+    let press = json!({"do": "press", "key": "home"});
+    for (steps, named) in [
+        (json!([]), "1 to 8"),
+        (json!(null), "1 to 8"),
+        (json!(vec![press.clone(); 9]), "1 to 8"),
+        (json!([press, {"do": "look"}]), "Step 2"),
+        (json!([press, {"do": "tap", "x": 1}]), "Step 2: y"),
+        (json!([press, {"do": "tap", "x": 1, "y": 8}]), "4 by 8"),
+    ] {
+        let (code, msg) = s.refused("sim_steps", json!({ "steps": steps }));
+        assert_eq!(code, "invalid", "{steps}");
+        assert!(msg.contains(named), "{steps}: {msg}");
+    }
+    assert!(s.acted().is_empty() && s.touches().is_empty());
+}
+
+#[test]
+fn steps_that_point_need_a_look_by_the_agent_itself() {
+    let s = sim_beside();
+    let steps = json!({"steps": [
+        {"do": "press", "key": "home"},
+        {"do": "tap", "x": 1, "y": 2},
+    ]});
+    assert_eq!(s.refused("sim_steps", steps).0, "look_first");
+    assert!(s.acted().is_empty());
+    let press = json!({"steps": [{"do": "press", "key": "home"}]});
+    assert!(s.text("sim_steps", press).starts_with("Did the step."));
+}
+
+#[test]
+fn a_take_over_stops_the_steps_that_are_left() {
+    let s = sim_beside();
+    s.call("sim_look", json!({})).unwrap();
+    let data = s.taken_over_during("sim_steps", three_steps()).unwrap();
+    let text = data["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("Did 1 of 3 steps, then stopped: The user has taken over"),
+        "{text}"
+    );
+    assert!(data["image"].is_object());
+    let typed = |steps: &Vec<SimStep>| steps.contains(&send(json!({"t": "text", "s": "s3cret"})));
+    assert!(!s.acted().iter().any(|(_, steps)| typed(steps)));
+}
+
+#[test]
+fn steps_stop_when_the_screen_turned_or_is_not_seen() {
+    let s = sim_beside();
+    s.call("sim_look", json!({})).unwrap();
+    s.shows(picture(8, 4, 90));
+    let tap = json!({"do": "tap", "x": 1, "y": 2});
+    let text = s.text("sim_steps", json!({"steps": [tap, tap]}));
+    assert!(
+        text.starts_with("Did 1 of 2 steps, then stopped: the screen has turned"),
+        "{text}"
+    );
+    assert_eq!(s.acted().len(), 1);
+
+    *lock(&s.driver.shows) = Some(Err("the simulator showed no picture".into()));
+    let data = s.call("sim_steps", three_steps()).unwrap();
+    let text = data["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("Did 1 of 3 steps, then stopped:"),
+        "{text}"
+    );
+    assert!(
+        text.contains("showed no picture") && !text.contains("s3cret"),
+        "{text}"
+    );
+    assert!(data.get("image").is_none());
+    assert_eq!(s.acted().len(), 2);
+}

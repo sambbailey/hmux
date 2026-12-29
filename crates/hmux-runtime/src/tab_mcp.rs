@@ -36,11 +36,13 @@ pub fn allow_flag(rules: bool, sims: bool) -> Option<String> {
     if sims {
         tools.extend([
             "mcp__hmux__sim_open",
+            "mcp__hmux__sim_close",
             "mcp__hmux__sim_look",
             "mcp__hmux__sim_tap",
             "mcp__hmux__sim_swipe",
             "mcp__hmux__sim_type",
             "mcp__hmux__sim_press",
+            "mcp__hmux__sim_steps",
         ]);
     }
     (!tools.is_empty()).then(|| format!("--allowedTools={}", tools.join(",")))

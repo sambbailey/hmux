@@ -16,6 +16,7 @@ const SWIPE_STEP: Duration = Duration::from_millis(20);
 /// The finger rests before it lifts, so that the screen doesn't fling.
 const SWIPE_REST: Duration = Duration::from_millis(100);
 const MAX_TEXT: usize = 2000;
+const MAX_STEPS: usize = 8;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Point {
@@ -67,6 +68,29 @@ impl Input {
             }),
             _ => return Ok(None),
         }))
+    }
+
+    /// The `steps` of one call; all of them are good, or none is done.
+    pub fn parse_steps(args: &Value) -> Result<Vec<Input>, String> {
+        let steps = args["steps"].as_array().map_or(&[][..], Vec::as_slice);
+        if steps.is_empty() || steps.len() > MAX_STEPS {
+            return Err(format!("steps must be a list of 1 to {MAX_STEPS}."));
+        }
+        let one = |(i, step): (usize, &Value)| {
+            let tool = match step["do"].as_str() {
+                Some("tap") => "sim_tap",
+                Some("swipe") => "sim_swipe",
+                Some("type") => "sim_type",
+                Some("press") => "sim_press",
+                _ => "",
+            };
+            Input::parse(tool, step)
+                .and_then(|input| {
+                    input.ok_or_else(|| "do must be tap, swipe, type or press.".into())
+                })
+                .map_err(|why| format!("Step {}: {why}", i + 1))
+        };
+        steps.iter().enumerate().map(one).collect()
     }
 
     /// A finger on the screen: it needs a picture to point into.
