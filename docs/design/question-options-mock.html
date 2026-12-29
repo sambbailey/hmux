@@ -69,6 +69,11 @@ section > p { margin: 0 0 16px; color: var(--text-2); max-width: 90ch; }
 .full { width: 720px; padding: 16px; background: var(--pop-bg); display: flex; flex-direction: column; gap: 10px; }
 .bar { display: flex; align-items: center; gap: 10px; }
 .bar .txt { flex: 1; }
+.shot { object-fit: contain; aspect-ratio: 4 / 3; }
+.tab.wide { width: 720px; }
+.btns { display: flex; gap: 8px; }
+.shooting .page { padding: 0; }
+.shooting .ticket { padding: 16px; }
 </style>
 </head>
 <body>
@@ -119,8 +124,17 @@ const all = [
     frame('Full size', 'full', `${pic(1)}<div class="bar"><div class="txt"><div class="name">${OPTIONS[1][0]}</div><div class="line">${OPTIONS[1][1]}</div></div><span class="btn">‹</span><span class="btn">›</span><span class="btn">Close</span>${pick}</div>`) +
     '</div></section>',
 ];
+// This ticket's own question, shown the way it would look.
+const LOOKS = [['a', 'A · Cards', 'Side by side. One click picks.'], ['b', 'B · List', 'One row each. Shortest.'], ['c', 'C · One big picture', 'Thumbnails switch it.']];
+const shots = `<div class="cards">${LOOKS.map(([k, n, l]) => `<div class="card"><img class="pic shot" src="question-options/shot-${k}.png" alt="${n}"><div class="name">${n}</div><div class="line">${l}</div>${pick}</div>`).join('')}</div>`;
+const rule = `<div class="q"><div class="lbl"><i></i>Needs you</div><div class="title">OK this rule for messages typed in the agent's tab?</div><div class="line">“B” or “yes” closes the question. Anything else goes to the agent, and the question stays open until it has a real answer.</div><div class="btns"><span class="btn primary">Approve</span><span class="btn">Request changes</span></div></div>`;
+const thisOne = `<section id="this"><h1>This ticket's own question</h1><p>It asked two things at once, so it becomes two questions: first the look, then the rule.</p><div class="frames">` +
+  frame('1 · Pick the look', 'tab wide', question(shots, true, 'Which look for designs in a question?')) +
+  frame('2 · Then, after the pick', 'tab', rule) + '</div></section>';
 const only = location.hash.slice(1);
-document.getElementById('page').innerHTML = only ? all['abc'.indexOf(only[0]) >= 0 && only.length === 1 ? 'abc'.indexOf(only) : 3] : all.join('');
+const shot = only.startsWith('shot-') && only.slice(5);
+if (shot) { W = 'ticket'; document.body.className = 'shooting'; }
+document.getElementById('page').innerHTML = shot ? `<div class="ticket">${LAYOUT[shot]()}</div>` : only === 'this' ? thisOne : only ? all['abc'.indexOf(only[0]) >= 0 && only.length === 1 ? 'abc'.indexOf(only) : 3] : thisOne + all.join('');
 </script>
 </body>
 </html>
