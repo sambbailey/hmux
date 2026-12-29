@@ -11,9 +11,9 @@ use std::ffi::CString;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, Read, Write};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -30,6 +30,9 @@ const OUTPUT_CAP: usize = 30_000;
 const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const MAX_TIMEOUT_MS: u64 = 600_000;
+/// How long a finished command's output is waited for, when something it left
+/// behind still holds it.
+const LINGER: Duration = Duration::from_secs(1);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_LINES: usize = 2000;
 const GLOB_RESULTS: usize = 1000;
@@ -51,11 +54,14 @@ struct Running {
     stopped: bool,
     /// Process groups whose leader has not been reaped, so the id is theirs.
     groups: HashSet<i32>,
+    /// Commands that exited leaving something behind. Unreaped until stop_all.
+    left: Vec<Child>,
 }
 
 /// How a command ended.
 enum End {
-    Exit(ExitStatus),
+    /// The exit code; 128 plus the signal for one that was killed.
+    Exit(i32),
     TimedOut,
     Stopped,
     TooMuch,
@@ -68,6 +74,27 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn kill_group(pgid: i32) {
     // SAFETY: plain syscall; `pgid` is a group this server started.
     unsafe { libc::killpg(pgid, libc::SIGKILL) };
+}
+
+/// The exit code of `pid` if it has exited, without reaping it: its id, and so
+/// its group's, stays taken.
+fn exit_code(pid: i32) -> std::io::Result<Option<i32>> {
+    // SAFETY: an all-zero siginfo_t is valid, and waitid only writes to it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: `info` lives across the call; `pid` is a child of this process.
+    if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the fields read are those waitid fills in for a child.
+    let (found, status) = unsafe { (info.si_pid(), info.si_status()) };
+    Ok((found != 0).then(|| {
+        if info.si_code == libc::CLD_EXITED {
+            status
+        } else {
+            128 + status
+        }
+    }))
 }
 
 fn hash(bytes: &[u8]) -> u64 {
@@ -277,6 +304,11 @@ impl Tools {
         let mut running = lock(&self.running);
         running.stopped = true;
         running.groups.iter().copied().for_each(kill_group);
+        // Reaping frees the id, so it is forgotten with it.
+        for mut child in std::mem::take(&mut running.left) {
+            running.groups.remove(&(child.id() as i32));
+            let _ = child.wait();
+        }
     }
 
     fn path(&self, p: &str) -> PathBuf {
@@ -284,11 +316,13 @@ impl Tools {
     }
 
     /// Run `cmd` in the root, in a process group of its own, with both output
-    /// streams together. It is over once it has exited and nothing holds its
-    /// output open; at the deadline, or too much output, the group is killed.
+    /// streams together. At the deadline, or too much output, the group is
+    /// killed. Once the command itself has exited, what it left holding the
+    /// output keeps running until [`Tools::stop_all`].
     fn run_group(&self, mut cmd: Command, timeout: Duration) -> Result<(End, String), String> {
         let failed = |e: std::io::Error| format!("could not run the command: {e}");
-        let output = Arc::new(Mutex::new(Vec::new()));
+        // `None` once it has been answered with; later output is thrown away.
+        let output = Arc::new(Mutex::new(Some(Vec::new())));
         let full = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicBool::new(false));
         let (mut child, mut from) = {
@@ -314,50 +348,66 @@ impl Tools {
         std::thread::spawn(move || {
             let mut chunk = [0u8; 64 * 1024];
             while let Ok(n @ 1..) = from.read(&mut chunk) {
-                let mut buf = lock(&buf);
-                buf.extend_from_slice(&chunk[..n]);
-                if buf.len() > OUTPUT_LIMIT {
-                    over.store(true, Ordering::SeqCst);
-                    break;
+                if let Some(buf) = lock(&buf).as_mut() {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.len() > OUTPUT_LIMIT {
+                        over.store(true, Ordering::SeqCst);
+                        break;
+                    }
                 }
             }
             done.store(true, Ordering::SeqCst);
         });
         let deadline = Instant::now() + timeout;
+        let mut exited = None;
         let end = loop {
             {
                 let mut running = lock(&self.running);
-                let end = if running.stopped {
+                if exited.is_none() {
+                    exited = exit_code(pgid)
+                        .map_err(failed)?
+                        .map(|code| (code, Instant::now()));
+                }
+                let kill = if running.stopped {
                     Some(End::Stopped)
                 } else if full.load(Ordering::SeqCst) {
                     Some(End::TooMuch)
-                } else if Instant::now() >= deadline {
+                } else if exited.is_none() && Instant::now() >= deadline {
                     Some(End::TimedOut)
                 } else {
                     None
                 };
-                if let Some(end) = end {
+                if let Some(end) = kill {
                     kill_group(pgid);
                     running.groups.remove(&pgid);
+                    let _ = child.wait();
                     break end;
                 }
-                // Not reaped while its output is open: the group id stays ours.
-                if closed.load(Ordering::SeqCst) {
-                    if let Some(status) = child.try_wait().map_err(failed)? {
+                if let Some((code, at)) = exited {
+                    // Reaped only with the output closed: until then the group
+                    // is kept for stop_all, and its id must stay ours.
+                    if closed.load(Ordering::SeqCst) {
                         running.groups.remove(&pgid);
-                        break End::Exit(status);
+                        let _ = child.wait();
+                        break End::Exit(code);
+                    }
+                    if at.elapsed() >= LINGER {
+                        running.left.push(child);
+                        break End::Exit(code);
                     }
                 }
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        let _ = child.wait();
-        // Something that left the group may keep the output open: do not wait.
-        let grace = Instant::now() + Duration::from_millis(500);
-        while !closed.load(Ordering::SeqCst) && Instant::now() < grace {
-            std::thread::sleep(Duration::from_millis(10));
+        // After a kill the output closes at once, unless something left the
+        // group: do not wait for that.
+        if !matches!(end, End::Exit(_)) {
+            let grace = Instant::now() + Duration::from_millis(500);
+            while !closed.load(Ordering::SeqCst) && Instant::now() < grace {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
-        let bytes = std::mem::take(&mut *lock(&output));
+        let bytes = lock(&output).take().unwrap_or_default();
         let end = match end {
             End::Exit(_) if full.load(Ordering::SeqCst) => End::TooMuch,
             end => end,
@@ -387,7 +437,8 @@ impl Tools {
             check_seen(seen.get(&to), read_text(&to).ok().as_deref())?;
         }
         store(&to, content).map_err(|e| format!("{}: {e}", path.display()))?;
-        seen.insert(to, hash(content.as_bytes()));
+        // Now that it exists, a new file resolves as later calls will find it.
+        seen.insert(target(&to), hash(content.as_bytes()));
         Ok(format!("wrote {}", path.display()))
     }
 
@@ -414,8 +465,11 @@ impl Tools {
         let (end, out) = self.run_group(cmd, SEARCH_TIMEOUT)?;
         let cut = |why: &str| Ok(format!("{}\n({why}; narrow the search)", clip(&out)));
         match end {
-            End::Exit(s) if s.code() == Some(1) && out.is_empty() => Ok("no matches".into()),
-            End::Exit(s) if s.success() => Ok(clip(&out)),
+            End::Exit(1) if out.is_empty() => Ok("no matches".into()),
+            // A file that cannot be read fails grep, but not what it did find.
+            End::Exit(code) if code == 0 || out.lines().any(|l| !l.starts_with("grep: ")) => {
+                Ok(clip(&out))
+            }
             End::Exit(_) => Err(clip(&out)),
             End::TooMuch => cut("over 8 MB of matches"),
             End::TimedOut => cut("stopped after 60 s"),
@@ -512,14 +566,9 @@ impl Tools {
         let (end, out) = self.run_group(cmd, Duration::from_millis(ms))?;
         let text = clip(&out);
         let why = match end {
-            End::Exit(s) if s.success() && text.trim().is_empty() => {
-                return Ok("(no output)".into())
-            }
-            End::Exit(s) if s.success() => return Ok(text),
-            End::Exit(s) => format!(
-                "exit code {}",
-                s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
-            ),
+            End::Exit(0) if text.trim().is_empty() => return Ok("(no output)".into()),
+            End::Exit(0) => return Ok(text),
+            End::Exit(code) => format!("exit code {code}"),
             End::TimedOut => format!("stopped: it ran for more than {ms} ms"),
             End::TooMuch => "stopped: it printed more than 8 MB".into(),
             End::Stopped => "stopped: the session has ended".into(),
@@ -861,6 +910,81 @@ mod tests {
             assert!(e.contains("changed"), "{e}");
             assert_eq!(fs::read(&f).unwrap(), other);
         }
+    }
+
+    #[test]
+    fn a_new_file_counts_as_seen_through_a_linked_folder() {
+        let (dir, t) = tools_in();
+        fs::create_dir(dir.path().join("real")).unwrap();
+        symlink("real", dir.path().join("via")).unwrap();
+        for p in ["via/a", "via/new/../b"] {
+            ok(&t, "Write", json!({"file_path": p, "content": "one"}));
+            ok(
+                &t,
+                "Edit",
+                json!({"file_path": p, "old_string": "one", "new_string": "two"}),
+            );
+            ok(&t, "Write", json!({"file_path": p, "content": "three"}));
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("real/a")).unwrap(),
+            "three"
+        );
+    }
+
+    #[test]
+    fn a_background_command_does_not_hold_the_call_and_ends_with_the_input() {
+        let (dir, t) = tools_in();
+        let start = Instant::now();
+        let out = ok(
+            &t,
+            "Bash",
+            json!({"command": "sleep 60 & echo $! >> pids; echo up"}),
+        );
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert_eq!(out, "up\n");
+        let e = err(
+            &t,
+            "Bash",
+            json!({"command": "sleep 60 & echo $! >> pids; exit 3"}),
+        );
+        assert!(e.contains("exit code 3"), "{e}");
+        let e = err(
+            &t,
+            "Bash",
+            json!({"command": "sleep 60 & echo $! >> pids; kill -9 $$"}),
+        );
+        assert!(e.contains("exit code 137"), "{e}");
+        let left = pids(&dir.path().join("pids"), 3);
+        // SAFETY: signal 0 only asks whether the process is there.
+        assert!(left.iter().all(|p| unsafe { libc::kill(*p, 0) } == 0));
+        serve_tools(&t, &b""[..], &mut Vec::new());
+        gone(&left);
+    }
+
+    #[test]
+    fn a_background_command_may_go_on_printing() {
+        let (dir, t) = tools_in();
+        let command = "(sleep 2; head -c 9000000 /dev/zero; touch survived) & echo up";
+        assert_eq!(ok(&t, "Bash", json!({"command": command})), "up\n");
+        let end = Instant::now() + Duration::from_secs(10);
+        while !dir.path().join("survived").exists() {
+            assert!(Instant::now() < end, "it was cut off");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn grep_keeps_its_matches_when_a_file_cannot_be_read() {
+        let (dir, t) = tools_in();
+        fs::write(dir.path().join("open"), "needle\n").unwrap();
+        let shut = dir.path().join("shut");
+        fs::write(&shut, "needle\n").unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        let out = ok(&t, "Grep", json!({"pattern": "needle"}));
+        assert!(out.contains("open:1:needle"), "{out}");
+        err(&t, "Grep", json!({"pattern": "needle", "path": "shut"}));
+        err(&t, "Grep", json!({"pattern": "("}));
     }
 
     #[test]
