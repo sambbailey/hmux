@@ -119,6 +119,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             class="nav-item"
             [class.active]="section() === s.id"
             [attr.aria-current]="section() === s.id ? 'page' : null"
+            [title]="s.label"
             (click)="go(s.id)"
           >
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -636,6 +637,14 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
       :host, .dialog { animation: none; }
       .nav-item, .close { transition: none; }
       .switch, .switch span, input, .reinstall { transition: none; }
+    }
+    /* A narrow window: the nav is its icons; their names stay for screen readers. */
+    @media (max-width: 760px) {
+      :host { padding: 12px; }
+      .nav { width: 52px; padding: 12px 8px; }
+      .title, .nav-item span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      .head { padding-left: 14px; }
+      .body { padding: 0 14px 28px; }
     }
   `,
 })

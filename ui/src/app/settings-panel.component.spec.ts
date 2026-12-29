@@ -203,6 +203,14 @@ describe('SettingsPanelComponent', () => {
     expect(css).toContain('height: min(max(720px, 84vh), 1000px, 100%)');
   });
 
+  it('narrows the nav to its icons in a narrow window, keeping their names', async () => {
+    const css = (SettingsPanelComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles.join('\n');
+    expect(css).toMatch(/max-width: 760px/);
+    const { f, el } = setup();
+    await settle(f);
+    expect(el.querySelector('.nav-item')!.getAttribute('title')).toBe('General');
+  });
+
   it('is a modal dialog with a section nav, showing one section at a time', async () => {
     const { f, el } = setup({}, { initialSection: undefined });
     await settle(f);
