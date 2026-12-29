@@ -111,6 +111,7 @@ fn raised(title: &str, needs_owner: Option<About>) -> Banner {
         title: title.into(),
         body: "b".into(),
         sound: true,
+        tone: Default::default(),
         ticket,
         needs_owner,
     }

@@ -37,8 +37,8 @@ impl Host for TauriHost {
         Some(crate::lifecycle::window_active(&self.0))
     }
 
-    fn play_alert_sound(&self) {
-        hmux_runtime::notify::play_alert_sound();
+    fn play_alert_sound(&self, tone: hmux_runtime::notify::Tone) {
+        hmux_runtime::notify::play_alert_sound(tone);
     }
 
     #[cfg(feature = "qa")]

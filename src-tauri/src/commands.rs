@@ -39,6 +39,7 @@ pub fn show_banner(
     title: String,
     body: String,
     sound: bool,
+    tone: Option<serde_json::Value>,
     ticket: Option<hmux_runtime::notify::TicketRef>,
 ) {
     let banner = hmux_runtime::notify::Banner {
@@ -46,6 +47,7 @@ pub fn show_banner(
         title,
         body,
         sound,
+        tone: hmux_runtime::notify::Tone::read(&tone.unwrap_or_default()),
         ticket,
         needs_owner: None,
     };
@@ -1838,6 +1840,7 @@ mod tests {
             title: "t".into(),
             body: "b".into(),
             sound: false,
+            tone: Default::default(),
             ticket: None,
             needs_owner: None,
         };

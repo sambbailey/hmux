@@ -15,7 +15,7 @@ use anyhow::{bail, ensure, Context};
 use hmux_core::flavor::Flavor;
 use hmux_core::paths::{Paths, SERVER_OWNED};
 use hmux_core::settings::Settings;
-use hmux_runtime::notify::{Banner, REMOTE_BANNER_EVENT};
+use hmux_runtime::notify::{Banner, Tone, REMOTE_BANNER_EVENT};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
@@ -345,8 +345,8 @@ pub enum LinkEvent {
         needs_you: usize,
         working: usize,
     },
-    /// A toast that wants the alert sound: the server has no speakers.
-    Sound,
+    /// A toast that wants its sound: the server has no speakers.
+    Sound(Tone),
     /// The settings were saved: the window's theme and the sound follow.
     Settings(Settings),
 }
@@ -385,6 +385,7 @@ fn banner(data: &Value) -> Option<Banner> {
         title: text("title")?,
         body: text("body")?,
         sound: data["sound"].as_bool().unwrap_or(false),
+        tone: Tone::read(&data["tone"]),
         ticket: serde_json::from_value(data["ticket"].clone()).unwrap_or(None),
         needs_owner: serde_json::from_value(data["needsOwner"].clone()).unwrap_or(None),
     })
@@ -814,7 +815,7 @@ fn session(
                     )?;
                 } else if event == "agent-toast" {
                     if frame["data"]["sound"] == true {
-                        on(LinkEvent::Sound);
+                        on(LinkEvent::Sound(Tone::read(&frame["data"]["tone"])));
                     }
                 } else if event == "settings-changed" {
                     if let Ok(settings) = Settings::deserialize(&frame["data"]) {
@@ -1831,9 +1832,11 @@ mod tests {
         assert_eq!(next(&rx), up());
         s.event("agent-toast", json!({ "sound": false }));
         s.event("agent-toast", json!({ "sound": true }));
-        assert_eq!(next(&rx), LinkEvent::Sound);
+        assert_eq!(next(&rx), LinkEvent::Sound(Tone::Agent));
+        s.event("agent-toast", json!({ "sound": true, "tone": "command" }));
+        assert_eq!(next(&rx), LinkEvent::Sound(Tone::Command));
         std::thread::sleep(Duration::from_millis(300));
-        assert!(rx.try_iter().all(|e| e != LinkEvent::Sound));
+        assert!(rx.try_iter().all(|e| !matches!(e, LinkEvent::Sound(_))));
     }
 
     #[test]
@@ -1864,10 +1867,11 @@ mod tests {
         s.send(json!({ "type": "from_the_future", "x": 1 }));
         s.send(json!([1]));
         s.event("something-new", json!(null));
-        for (sound, ticket) in [
-            (true, None),
+        for (sound, tone, ticket) in [
+            (true, Tone::Command, None),
             (
                 false,
+                Tone::Agent,
                 Some(TicketRef {
                     workspace_id: "w2".into(),
                     ticket_id: 4,
@@ -1879,6 +1883,7 @@ mod tests {
                 title: "T-4 needs you".into(),
                 body: "Fix".into(),
                 sound,
+                tone,
                 ticket,
                 needs_owner: Some(About::Everyone),
             };
@@ -1917,6 +1922,7 @@ mod tests {
                 title: title.into(),
                 body: "b".into(),
                 sound: false,
+                tone: Default::default(),
                 ticket: None,
                 needs_owner: Some(About::Agent("a1".into())),
             };
