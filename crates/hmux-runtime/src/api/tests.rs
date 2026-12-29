@@ -3913,13 +3913,21 @@ fn run_on_survives_a_reload() {
     assert_eq!(new_chat(&h, json!({})).unwrap().get("runOn"), None);
 }
 
+/// The app's own New tab names no agent for Claude.
+#[test]
+fn run_on_takes_a_chat_that_names_no_agent() {
+    let h = host();
+    let agent = new_chat(&h, json!({"acpAgent": null, "runOn": studio()})).unwrap();
+    assert_eq!(agent["runOn"], studio());
+    assert_eq!(agent["acpAgent"], "claude");
+}
+
 #[test]
 fn run_on_is_refused_for_codex() {
     let h = host();
     let before = dispatch(&h, "get_state", json!({})).unwrap();
     for extra in [
         json!({"acpAgent": "codex"}),
-        json!({"acpAgent": null}),
         json!({"kind": "claude"}),
         json!({"kind": "shell", "acpAgent": null}),
     ] {

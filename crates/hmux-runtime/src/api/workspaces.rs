@@ -211,10 +211,12 @@ pub fn create_agent<H: Host>(host: &H, a: CreateAgentArgs) -> Result<AgentDto, S
     let ws = WorkspaceId(a.workspace_id);
     let kind = a.kind.unwrap_or(AgentKind::Claude);
     let run_on = a.run_on.map(checked).transpose()?;
-    if run_on.is_some() && (kind != AgentKind::Acp || a.acp_agent.as_deref() != Some("claude")) {
+    // A chat that names no agent is Claude's.
+    let acp_agent = a.acp_agent.as_deref().or(run_on.as_ref().map(|_| "claude"));
+    if run_on.is_some() && (kind, acp_agent) != (AgentKind::Acp, Some("claude")) {
         return Err("only a Claude chat can run on another Mac".into());
     }
-    let id = match (kind, a.acp_agent.as_deref()) {
+    let id = match (kind, acp_agent) {
         (AgentKind::Acp, Some(agent)) => {
             state.spawn_acp_agent_on(&ws, name.as_deref(), agent, run_on)
         }
