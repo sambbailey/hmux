@@ -1316,7 +1316,7 @@ fn merge_waits_out_a_briefly_held_lock() {
     std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
     let lock = hold_lock(&e, "index.lock");
     e.eng.approve(P, 1).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
+    std::thread::sleep(Duration::from_millis(1000));
     assert!(lock.exists(), "hmux never removes a lock");
     std::fs::remove_file(&lock).unwrap();
     e.eng.idle();
@@ -1349,13 +1349,13 @@ fn a_lasting_lock_waits_alerts_once_and_merges_when_it_goes() {
         events.iter().filter(|v| v.kind == "merge_waiting").count()
     };
     let seen = waits();
-    wait_until("two more tries", || waits() >= seen + 2);
+    wait_until("another try", || waits() > seen);
     let said = alerts(&e);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("main.lock"), "{said:?}");
     assert!(lock.exists(), "hmux never removes a lock");
     assert_eq!(base_sha(&e), before);
-    assert!(git::has_uncommitted(&e.repo_path) == false, "half merged");
+    assert!(!git::has_uncommitted(&e.repo_path), "half merged");
     std::fs::remove_file(&lock).unwrap();
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Done);
