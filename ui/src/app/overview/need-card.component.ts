@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 import { AgentIconComponent } from '../agent-icon.component';
+import { AskDesignsComponent } from '../board/ask-designs.component';
 import { HeatService } from '../heat.service';
 import { ago } from '../notifications.service';
 import { Reply, titleOf } from '../open-question';
@@ -11,7 +12,7 @@ import type { NeedCard } from './sidebar-model';
   selector: 'hmx-need-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[class.on]': 'on()' },
-  imports: [AgentIconComponent],
+  imports: [AgentIconComponent, AskDesignsComponent],
   template: `
     <button type="button" class="pick" [attr.data-card]="card().key" [attr.data-agent]="card().agent?.id" [attr.aria-pressed]="on()" (click)="head()">
       <span class="ic">
@@ -26,6 +27,9 @@ import type { NeedCard } from './sidebar-model';
       <span class="where">{{ where() }}</span>
     </button>
     <p class="q">@if (who(); as w) {<span class="who">{{ w }}: </span>}{{ text() }}</p>
+    @if (designs(); as d) {
+      <hmx-ask-designs layout="rows" [options]="d.options" [source]="d.source" [question]="text()" [busy]="busy()" (pick)="reply.emit({ type: 'text', text: $event })" />
+    }
     @if (merge(); as t) {
       @if (t.diffStat; as d) {
         <p class="diff mono">{{ d[0] }} {{ d[0] === 1 ? 'file' : 'files' }} <span class="add">+{{ d[1] }}</span>&ngsp;<span class="del">−{{ d[2] }}</span></p>
@@ -100,6 +104,11 @@ export class NeedCardComponent {
   private readonly question = computed(() => {
     const { ask } = this.card();
     return ask.kind === 'question' ? ask.asked.q : null;
+  });
+  protected readonly designs = computed(() => {
+    const q = this.question();
+    if (q?.kind !== 'ticket' || !q.options?.length || q.ticketId === undefined) return null;
+    return { options: q.options, source: { workspaceId: q.workspaceId, id: q.ticketId } };
   });
   protected readonly merge = computed(() => (this.card().ask.kind === 'merge' ? (this.card().ticket?.t ?? null) : null));
   protected readonly more = computed(() => {

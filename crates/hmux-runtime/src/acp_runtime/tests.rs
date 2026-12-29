@@ -11561,15 +11561,15 @@ fn open_questions_puts_the_longest_waiting_first() {
     f.rt.prompt(&f.id, "write").unwrap();
     let card = one_card(&f);
     // The fake board's clock is its own: only the order by time is checked.
+    let tree = eng.with_db(|db| db.active_run(&ws.0, 1)).unwrap().unwrap();
+    std::fs::create_dir_all(&tree.worktree_path).unwrap();
+    std::fs::write(tree.worktree_path.join("a.png"), b"a").unwrap();
+    let option = |name: &str| json!({"name": name, "line": "so", "picture": "a.png"});
+    let args = json!({"question": "which?", "options": [option("Cards"), option("List")]});
     let ask = {
         let eng = eng.clone();
         std::thread::spawn(move || {
-            crate::acp_runtime::TicketTools::call(
-                &eng,
-                "agent-1",
-                "ticket_ask",
-                &json!({"question": "which?"}),
-            )
+            crate::acp_runtime::TicketTools::call(&eng, "agent-1", "ticket_ask", &args)
         })
     };
     let all = || list_open(&f.core, Some(&eng), Some(&f.rt)).unwrap();
@@ -11590,6 +11590,8 @@ fn open_questions_puts_the_longest_waiting_first() {
     let wire = serde_json::to_value(t).unwrap();
     assert_eq!(wire["ticketId"], 1);
     assert_eq!(wire["ticketTitle"], "Add widget");
+    assert_eq!(wire["options"][1]["name"], "List");
+    assert_eq!(wire["options"][0]["picture"], "a.png");
     // The fake board's tab is not in the store: as one that was closed.
     assert_eq!(wire.get("agentId"), None);
     let run = eng.with_db(|db| db.last_run(&ws.0, 1)).unwrap().unwrap();

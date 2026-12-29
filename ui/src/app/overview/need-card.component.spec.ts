@@ -1,5 +1,6 @@
+import { vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
-import { AgentDto, WorkspaceDto } from '../api.service';
+import { AgentDto, HmuxApi, WorkspaceDto } from '../api.service';
 import { OpenQuestion, Reply } from '../open-question';
 import { NeedCardComponent } from './need-card.component';
 import { Asked } from './questions';
@@ -21,6 +22,20 @@ const question = (a: Asked, more = 0, over: Partial<NeedCard> = {}) => card({ ki
 const merge = (over: object = {}) => card({ kind: 'merge' }, { title: 'Keep history', ticket: { connection: 'local', t: openTicket({ id: 95, waitsForOwner: true, reviewVerdict: 'pass', baseBranch: 'master', diffStat: [7, 214, 38], ...over }) } });
 
 describe('NeedCardComponent', () => {
+  it('a question with designs shows them on the card, and Pick answers with the name', async () => {
+    const ticketAskPicture = vi.fn(async (_w: string, _id: number, f: string) => `data:image/png;base64,${f}`);
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { ticketAskPicture } }] });
+    const options = [{ name: 'Cards', line: 'Side by side', picture: 'a.png' }, { name: 'List', line: 'One per row', picture: 'b.png' }];
+    const { f, el, out } = render(question(ticketQ({ approval: false, options })));
+    await f.whenStable();
+    f.detectChanges();
+    expect(ticketAskPicture).toHaveBeenCalledWith('hmux', 87, 'b.png');
+    expect([...el.querySelectorAll('.hmx-ask-pic img')].map((i) => i.getAttribute('src'))).toEqual(['data:image/png;base64,a.png', 'data:image/png;base64,b.png']);
+    expect(el.textContent).toContain('One per row');
+    el.querySelectorAll<HTMLButtonElement>('.hmx-ask-option .pick')[1].click();
+    expect(out).toEqual([{ type: 'text', text: 'List' }]);
+  });
+
   function render(c: NeedCard, over: Record<string, unknown> = {}) {
     const f = TestBed.createComponent(NeedCardComponent);
     f.componentRef.setInput('card', c);
