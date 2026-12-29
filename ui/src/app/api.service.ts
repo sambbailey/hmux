@@ -609,7 +609,7 @@ export interface UsageWindowDto {
   resetsAt: number | null;
 }
 /** Where a usage observation came from. */
-export type UsageSource = 'statusline' | 'claude_code' | 'desktop';
+export type UsageSource = 'statusline' | 'claude_code' | 'claude_tab' | 'desktop';
 /** Usage poll state for the card (`get_usage_status`, `usage-status`). */
 export interface UsageStatusDto {
   /** Unix ms of the next check if nothing changes. */

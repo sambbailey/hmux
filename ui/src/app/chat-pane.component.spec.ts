@@ -1053,6 +1053,18 @@ describe('ChatPaneComponent', () => {
     expect(q(t.el, '.foot')!.textContent).toContain('Starting Claude');
   });
 
+  it('a turn held by the usage limit says so and when it resets', async () => {
+    const t = setup({ type: 'running' });
+    const reset = new Date(Date.now() + 10 * 60_000);
+    t.f.componentInstance.agent.set({ ...agent('running'), limitedUntil: Math.floor(reset.getTime() / 1000) });
+    await flush(t.f);
+    const time = `${String(reset.getHours()).padStart(2, '0')}:${String(reset.getMinutes()).padStart(2, '0')}`;
+    expect(q(t.el, '.f-status')!.textContent!.trim()).toBe(`Waiting for limit · resets ${time}`);
+    t.f.componentInstance.agent.set(agent('running'));
+    await flush(t.f);
+    expect(q(t.el, '.f-status')!.textContent).not.toContain('limit');
+  });
+
   it('shows a sent message at once, until Claude echoes it', async () => {
     const t = setup({ type: 'not_started' });
     await flush(t.f);

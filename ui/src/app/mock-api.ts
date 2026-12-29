@@ -725,6 +725,7 @@ export class MockHmuxApi implements Api {
     if (this.limited) {
       const a = this.state.workspaces.flatMap((w) => w.agents).find((x) => x.id === 'a13');
       if (a) Object.assign(a, { status: 'running', limitedUntil: MOCK_LIMIT_S });
+      this.acp.set('a13', { blocks: MOCK_CHAT, state: { type: 'running' } });
     }
     this.git = mockGitStatus(gitKind);
     if (this.agentsKind) this.settings.agents = this.agentsKind === 'none' ? [] : ['claude'];
