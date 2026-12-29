@@ -373,9 +373,9 @@ impl AcpRuntime {
         q.sent = true;
         q.request = Some(id);
         tab.waiting.push_back((id, q));
-        self.persist_queue(agent_id, tab);
+        let saved = self.persist_queue(agent_id, tab);
         let conn = tab.conn.as_mut().expect("checked above");
-        if !Self::request(conn, "session/prompt", Pending::Queued(id), params) {
+        if !saved || !Self::request(conn, "session/prompt", Pending::Queued(id), params) {
             conn.pending.remove(&id);
             if let Some((_, mut q)) = tab.waiting.pop_back() {
                 q.sent = false;
@@ -539,7 +539,14 @@ impl AcpRuntime {
         });
         q.request = Some(id);
         tab.steers.insert(id, (q, shown));
-        self.persist_queue(agent_id, tab);
+        if !self.persist_queue(agent_id, tab) {
+            if let Some((mut q, _)) = tab.steers.remove(&id) {
+                q.request = None;
+                tab.queue.push_front(q);
+                self.announce_queue(agent_id, tab);
+            }
+            return;
+        }
         let conn = tab.conn.as_mut().expect("checked above");
         if !Self::request(conn, "_session/steering", Pending::Steer(id), params) {
             conn.pending.remove(&id);
@@ -583,7 +590,10 @@ impl AcpRuntime {
             && !tab.hold_queue
         {
             tab.next_origin = Some(q.origin);
-            return self.send_prompt(agent_id, tab, q.text, q.files);
+            match self.send_saved(agent_id, tab, q) {
+                Ok(()) => return,
+                Err(back) => q = back,
+            }
         }
         tab.queue.push_back(q);
         self.announce_queue(agent_id, tab);
@@ -606,20 +616,34 @@ impl AcpRuntime {
                 continue;
             }
             tab.next_origin = Some(q.origin);
-            self.send_saved(agent_id, tab, q);
-            return true;
+            return match self.send_saved(agent_id, tab, q) {
+                Ok(()) => true,
+                Err(q) => {
+                    tab.queue.insert(at, q);
+                    self.announce_queue(agent_id, tab);
+                    false
+                }
+            };
         }
         false
     }
 
     /// [`Self::send_prompt`] for a message that waited: on disk as sent before it is
     /// written, so a restart in between holds it rather than losing or repeating it.
-    fn send_saved(&self, agent_id: &str, tab: &mut Tab, mut q: AcpQueued) {
+    /// Where that can't be saved (hmux is quitting), the message is handed back.
+    fn send_saved(&self, agent_id: &str, tab: &mut Tab, mut q: AcpQueued) -> Result<(), AcpQueued> {
+        let before = q.request;
         q.request = tab.conn.as_ref().map(|c| c.next_id + 1);
         tab.sending = Some(saved_queue::saved(&q, false, true));
-        self.persist_queue(agent_id, tab);
+        if !self.persist_queue(agent_id, tab) {
+            tab.sending = None;
+            tab.next_origin = None;
+            q.request = before;
+            return Err(q);
+        }
         self.send_prompt(agent_id, tab, q.text, q.files);
         tab.sending = None;
+        Ok(())
     }
 
     pub(super) fn send_prompt(
@@ -719,8 +743,14 @@ impl AcpRuntime {
             sent: false,
             request: None,
         };
-        self.send_saved(agent_id, tab, q);
-        true
+        match self.send_saved(agent_id, tab, q) {
+            Ok(()) => true,
+            Err(q) => {
+                tab.queued = Some((q.text, q.files));
+                tab.queued_origin = q.origin;
+                false
+            }
+        }
     }
 
     /// Input that arrived while the tab replayed or reconnected (typed, or a lead's

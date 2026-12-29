@@ -26,14 +26,21 @@ impl AcpRuntime {
     /// Run as the tabs lock is released.
     pub(super) fn persist_queues(&self, tabs: &mut HashMap<String, Tab>) {
         for (id, tab) in tabs {
-            self.persist_queue(id, tab);
+            // Nothing is written to an adapter here.
+            let _ = self.persist_queue(id, tab);
         }
     }
 
-    pub(super) fn persist_queue(&self, agent_id: &str, tab: &mut Tab) {
+    /// False when the file does not say what the tab holds: a waiting message must
+    /// then not be written to an adapter, or a restart would send it again.
+    #[must_use]
+    pub(super) fn persist_queue(&self, agent_id: &str, tab: &mut Tab) -> bool {
         // At quit the file stays as the owner left things (see `detach_all`).
-        if !tab.restored || self.0.subs.detached.load(SeqCst) {
-            return;
+        if self.0.subs.detached.load(SeqCst) {
+            return false;
+        }
+        if !tab.restored {
+            return true;
         }
         // Stopped or crashed: what waits now is not to go out on its own later.
         if tab.hold_queue || tab.owner_stopped || matches!(tab.state(), AcpTabState::Crashed { .. })
@@ -64,19 +71,25 @@ impl AcpRuntime {
             }))
             .collect();
         if now == tab.on_disk {
-            return;
+            return true;
         }
         let mut store = lock(&self.0.core.store);
         let Some(info) = store
             .agent_mut(&AgentId(agent_id.to_string()))
             .and_then(|a| a.acp.as_mut())
         else {
-            return;
+            return true;
         };
         info.queue.clone_from(&now);
         match store.save() {
-            Ok(()) => tab.on_disk = now,
-            Err(e) => eventlog::log(format!("store save failed: {e:#}")),
+            Ok(()) => {
+                tab.on_disk = now;
+                true
+            }
+            Err(e) => {
+                eventlog::log(format!("store save failed: {e:#}"));
+                false
+            }
         }
     }
 

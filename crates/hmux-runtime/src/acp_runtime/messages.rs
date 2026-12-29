@@ -566,6 +566,11 @@ impl AcpRuntime {
         if let Pending::Steer(id) = kind {
             // Joined the turn: show it. Otherwise the previous hmux sent or queued it itself.
             let joined = msg.pointer("/result/outcome").and_then(Value::as_str) == Some("injected");
+            if !joined {
+                // Had the previous hmux requeued it, its saved copy would name no request:
+                // one that still does was never handled, so it is restored.
+                tab.replayed.remove(&id);
+            }
             if let Some((_, shown)) = tab.steers.remove(&id).filter(|_| joined) {
                 let at = tab.conv.len();
                 tab.conv.push_prompt(&shown);

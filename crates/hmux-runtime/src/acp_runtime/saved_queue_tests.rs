@@ -263,3 +263,78 @@ fn a_message_typed_while_the_adapter_starts_goes_out_after_a_restart() {
             .is_empty()
     });
 }
+
+#[test]
+fn a_turn_ending_while_hmux_quits_does_not_send_the_queue() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let log = || vec![sent(prompt_req(3, "first"))];
+    let mut first = log();
+    first.push(LIVE.into());
+    let mut h = attach(&f, vec![(f.id.clone(), first)]);
+    start_up(&f);
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.prompt(&f.id, "later").unwrap();
+    // `detach_all` sets this before it has the tabs lock.
+    f.rt.0.subs.detached.store(true, Ordering::SeqCst);
+    h.get_mut(&f.id).unwrap().send(&end_turn(3).to_string());
+    wait_for("turn over", || f.rt.state(&f.id) == AcpTabState::Ready);
+    settle();
+    assert_eq!(h[&f.id].written(), "");
+    assert_eq!(queued(&f, &f.id), ["later"]);
+
+    let f = restart(f);
+    let mut ended = log();
+    ended.extend([out(end_turn(3)), LIVE.into()]);
+    let h = attach(&f, vec![(f.id.clone(), ended)]);
+    start_up(&f);
+    wait_for("sent", || prompt_id(&h[&f.id].written(), "later").is_some());
+    settle();
+    assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 1);
+}
+
+#[test]
+fn a_steer_the_adapter_turned_down_while_hmux_was_closed_is_kept() {
+    for outcome in ["promptRequired", "error", "injected"] {
+        let f = fx(Script::default());
+        store_sid(&f);
+        lock(&f.core.store)
+            .agent_mut(&AgentId(f.id.clone()))
+            .unwrap()
+            .acp
+            .as_mut()
+            .unwrap()
+            .queue = vec![hmux_core::store::SavedMessage {
+            text: "now".into(),
+            origin: "owner".into(),
+            sent: true,
+            request: Some(4),
+            ..Default::default()
+        }];
+        let steer = json!({"jsonrpc": "2.0", "id": 4, "method": "_session/steering",
+            "params": {"sessionId": "sess-1", "prompt": [{"type": "text", "text": "now"}]}});
+        let answer = match outcome {
+            "error" => json!({"jsonrpc": "2.0", "id": 4, "error": {"code": -1, "message": "no"}}),
+            o => json!({"jsonrpc": "2.0", "id": 4, "result": {"outcome": o}}),
+        };
+        let log = vec![
+            sent(prompt_req(3, "first")),
+            sent(steer),
+            out(answer),
+            LIVE.into(),
+        ];
+        let h = attach(&f, vec![(f.id.clone(), log)]);
+        start_up(&f);
+        wait_for("live", || f.rt.state(&f.id) == AcpTabState::Running);
+        settle();
+        let joined = outcome == "injected";
+        let kept: &[&str] = if joined { &[] } else { &["now"] };
+        assert_eq!(queued(&f, &f.id), kept, "{outcome}");
+        assert_eq!(
+            times(&prompt_texts(&f), "now"),
+            usize::from(joined),
+            "{outcome}"
+        );
+        assert_eq!(h[&f.id].written(), "", "{outcome}");
+    }
+}
