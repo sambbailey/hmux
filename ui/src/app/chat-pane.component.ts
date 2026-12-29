@@ -34,7 +34,7 @@ import { AgentIconComponent } from './agent-icon.component';
 import { ServerCalls } from './overview/server-calls.service';
 import { WorkspaceStore } from './workspace-store';
 import { ago } from './notifications.service';
-import { tabStatusLabel } from './status';
+import { limitWaitMs, tabStatusLabel } from './status';
 import { atQuery, baseName, chipNames, withoutAt } from './at-mention';
 import { ClaudeActionId, lockAccountRows, slashMenu } from './claude-actions';
 import { ChatFooterComponent } from './chat-footer.component';
@@ -48,6 +48,7 @@ import { SubagentNamesComponent } from './subagent-names.component';
 import { SubagentPeekComponent } from './subagent-peek.component';
 import { SubagentNames } from './subagent-names.service';
 import { VERBS, formatElapsed } from './transcript-status';
+import { formatWhen } from './usage';
 import { agentNote, buildView, categoryOf } from './transcript-view';
 import { clickedLink, renderMarkdown } from './markdown';
 import { MarkdownDirective } from './markdown.directive';
@@ -826,6 +827,8 @@ export class ChatPaneComponent implements OnInit, Findable {
       case 'starting':
         return `Starting ${this.who()}…`;
       case 'running': {
+        const reset = limitWaitMs(this.agent());
+        if (reset !== null) return `Waiting for limit · resets ${formatWhen(reset, this.now())}`;
         const since = this.agent().statusChangedMs;
         const verb = VERBS[Math.floor(this.now() / VERB_MS) % VERBS.length];
         return since && this.agent().status === 'running' ? `${verb}… (${formatElapsed(this.now() - since)})` : `${verb}…`;

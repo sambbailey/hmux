@@ -280,7 +280,7 @@ pub struct UsageDto {
     pub five_hour: Option<UsageWindowDto>,
     pub seven_day: Option<UsageWindowDto>,
     pub observed_ms: u64,
-    /// `"statusline" | "claude_code" | "desktop"`.
+    /// `"statusline" | "claude_code" | "claude_tab" | "desktop"`.
     pub source: hmux_core::usage::UsageSource,
 }
 

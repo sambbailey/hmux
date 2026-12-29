@@ -12,7 +12,7 @@ use serde::Serialize;
 use super::launch::{adapter_spec, dev_override_for, LaunchInputs, ADAPTER_OVERRIDE_ENV};
 use super::{AcpCommand, AcpConfigOption, AcpQueued, AcpSink, AcpTabState, Launcher, Spawned};
 use crate::eventlog;
-use crate::hooks_runtime::{AppSink, EventSink};
+use crate::hooks_runtime::{handle_usage, AppSink, EventSink};
 use crate::tickets::engine::AgentEvent;
 
 #[derive(Clone, Serialize)]
@@ -217,6 +217,10 @@ impl<H: Host> AcpSink for AppAcpSink<H> {
     }
     fn limit_waits_changed(&self) {
         self.emit("workspaces-changed", serde_json::json!({}));
+    }
+    fn plan_usage(&self, usage: hmux_core::usage::Usage) {
+        let state = self.0.state();
+        handle_usage(&state.core, usage, &mut AppSink(self.0.clone()));
     }
     fn settings_changed(&self, settings: &hmux_core::settings::Settings) {
         self.emit("settings-changed", settings);

@@ -26,6 +26,8 @@ pub enum UsageSource {
     Statusline,
     /// Polled from Claude Code's own `get_usage` control request.
     ClaudeCode,
+    /// Sent along with Claude's replies in a Claude chat tab.
+    ClaudeTab,
     /// Read from Claude Desktop's `plan-usage-history.json`.
     Desktop,
 }
