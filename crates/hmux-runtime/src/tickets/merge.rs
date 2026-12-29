@@ -51,6 +51,26 @@ const DIRTY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const DIRTY_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
 const DIRTY_TRIES: u32 = 30;
 
+/// A merge kept waiting by a git lock file this long alerts the owner.
+const LOCK_ALERT_MS: u64 = 15 * 60 * 1000;
+
+/// Since when a merge worker has been kept out by a lock, and whether it said
+/// so. A catch-up (the branch's worktree) and the merge (the base's checkout)
+/// are timed apart: one getting through ends only its own wait.
+#[derive(Default)]
+struct LockWait {
+    catch_up_since_ms: Option<u64>,
+    merge_since_ms: Option<u64>,
+    alerted: bool,
+}
+
+/// Which of the two met the lock.
+#[derive(Clone, Copy)]
+enum LockedAt {
+    CatchUp,
+    Merge,
+}
+
 /// Result of one catch-up attempt in `merge_run`.
 enum CatchUpStep {
     /// The branch already contains the base tip.
@@ -59,6 +79,8 @@ enum CatchUpStep {
     Merged,
     /// Handed back to the state machine (conflict or worktree not clean).
     Stopped,
+    /// A lock file kept the merge out of the worktree.
+    Locked(PathBuf),
 }
 
 impl TicketEngine {
@@ -149,6 +171,7 @@ impl TicketEngine {
         // Passes so far (a pass after the first only re-checks changed code),
         // catch-ups lost to a moving base, and waits on a dirty base checkout.
         let (mut pass, mut catch_ups, mut dirty_waits) = (0u32, 0u32, 0u32);
+        let mut locks = LockWait::default();
         while catch_ups < CATCH_UP_TRIES {
             let attempt = pass;
             pass += 1;
@@ -156,9 +179,21 @@ impl TicketEngine {
                 CatchUpStep::UpToDate => false,
                 CatchUpStep::Merged => true,
                 CatchUpStep::Stopped => return Ok(()),
+                CatchUpStep::Locked(lock) => {
+                    // Nothing was checked: this pass does not count.
+                    pass = attempt;
+                    let at = LockedAt::CatchUp;
+                    if !self.wait_on_lock(&ticket, &run, &lock, at, &mut locks, my_approve)? {
+                        return Ok(());
+                    }
+                    continue;
+                }
             };
+            locks.catch_up_since_ms = None;
             caught_up |= merged_now;
             if merged_now {
+                // The base moved: an earlier lock on its checkout is over.
+                locks.merge_since_ms = None;
                 let now = git::rev(&repo, &branch_ref)?;
                 let base_ref = format!("refs/heads/{base}");
                 if !git::is_catch_up_of(&repo, &now, &tip, &base_ref) {
@@ -224,32 +259,25 @@ impl TicketEngine {
                     self.with_db(|db| db.set_merge_sha(project, id, &sha))?;
                     Input::MergeOk
                 }
+                Err(MergeError::Locked(lock)) => {
+                    drop(_merging);
+                    drop(repo_guard);
+                    let at = LockedAt::Merge;
+                    if !self.wait_on_lock(&ticket, &run, &lock, at, &mut locks, my_approve)? {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 Err(e @ MergeError::Dirty(..))
                     if ticket.parent_id.is_none() && dirty_waits < DIRTY_TRIES =>
                 {
+                    locks.merge_since_ms = None;
                     let error = e.to_string();
                     self.apply(project, id, Input::MergeWaiting { error })?;
                     drop(_merging);
                     drop(repo_guard);
-                    std::thread::sleep(DIRTY_WAIT);
                     dirty_waits += 1;
-                    // The owner may have acted meanwhile. A Send back or Reset
-                    // leaves no MERGE_WAIT to resume; a newer Approve started
-                    // its own worker, which owns the merge now. Either way this
-                    // worker is done.
-                    //
-                    // The order matters. Resume first: it flips MERGE_WAIT to
-                    // merging, which is busy, so no Approve can get in after
-                    // it. Only then read the approve log: an Approve that
-                    // landed before the resume is already in it. Reading the
-                    // log first would leave a gap where an Approve starts a
-                    // second worker and this resume, a no-op, still returns a
-                    // merging ticket.
-                    let resumed = self.apply(project, id, Input::MergeResume)?;
-                    if resumed.state != TicketState::Review
-                        || resumed.sub_status.as_deref() != Some(SUB_MERGING)
-                        || self.latest_approve(project, id)? != my_approve
-                    {
+                    if !self.wait_and_resume(project, id, my_approve)? {
                         return Ok(());
                     }
                     continue;
@@ -274,6 +302,60 @@ impl TicketEngine {
             conflict: false,
         };
         self.apply(project, id, gave_up).map(|_| ())
+    }
+
+    /// Keep a merge a lock file kept out waiting, alerting the owner once when
+    /// it has gone on long. `false` when the owner acted meanwhile.
+    fn wait_on_lock(
+        &self,
+        ticket: &Ticket,
+        run: &Run,
+        lock: &Path,
+        at: LockedAt,
+        wait: &mut LockWait,
+        my_approve: Option<i64>,
+    ) -> Result<bool> {
+        let (project, id) = (ticket.project_id.as_str(), ticket.id);
+        let now = self.host().now_ms();
+        let since = match at {
+            LockedAt::CatchUp => &mut wait.catch_up_since_ms,
+            LockedAt::Merge => &mut wait.merge_since_ms,
+        };
+        let since = *since.get_or_insert(now);
+        if !wait.alerted && now.saturating_sub(since) >= LOCK_ALERT_MS && !self.host().quiet() {
+            wait.alerted = true;
+            let body = format!(
+                "Another git process has held {} for 15 minutes. The merge runs once it is gone; hmux never removes lock files.",
+                lock.display()
+            );
+            let about = crate::notify::TicketRef {
+                workspace_id: project.to_string(),
+                ticket_id: id,
+            };
+            let title = format!("{} is waiting to merge", ticket.label());
+            self.host()
+                .alert(&run.agent_id, title, body, "needs-you", Some(about));
+        }
+        let error = MergeError::Locked(lock.to_path_buf()).to_string();
+        self.apply(project, id, Input::MergeWaiting { error })?;
+        self.wait_and_resume(project, id, my_approve)
+    }
+
+    /// Sleep between two tries of a waiting merge. `false` when the owner
+    /// acted meanwhile: a Send back or Reset leaves no wait to resume, and a
+    /// newer Approve started its own worker, which owns the merge now.
+    ///
+    /// The order matters. Resume first: it flips the wait to merging, which is
+    /// busy, so no Approve can get in after it. Only then read the approve log:
+    /// an Approve that landed before the resume is already in it. Reading the
+    /// log first would leave a gap where an Approve starts a second worker and
+    /// this resume, a no-op, still returns a merging ticket.
+    fn wait_and_resume(&self, project: &str, id: u32, my_approve: Option<i64>) -> Result<bool> {
+        std::thread::sleep(DIRTY_WAIT);
+        let resumed = self.apply(project, id, Input::MergeResume)?;
+        Ok(resumed.state == TicketState::Review
+            && resumed.sub_status.as_deref() == Some(SUB_MERGING)
+            && self.latest_approve(project, id)? == my_approve)
     }
 
     /// The commit an approve may land: the branch's tip, as long as it is the
@@ -346,10 +428,21 @@ impl TicketEngine {
         let Some(tip) = self.submitted_tip(project, ticket.id, run, repo, cfg)? else {
             return Ok(());
         };
-        let merged = {
-            let repo_guard = repo_lock(repo);
-            let _merging = lock(&repo_guard);
-            git::merge_into_worktree(&epic_run.worktree_path, &epic_run.branch, &tip, &msg)
+        let my_approve = self.latest_approve(project, ticket.id)?;
+        let mut locks = LockWait::default();
+        let merged = loop {
+            let tried = {
+                let repo_guard = repo_lock(repo);
+                let _merging = lock(&repo_guard);
+                git::merge_into_worktree(&epic_run.worktree_path, &epic_run.branch, &tip, &msg)
+            };
+            let Ok(WorktreeMerge::Locked(held)) = tried else {
+                break tried;
+            };
+            let at = LockedAt::Merge;
+            if !self.wait_on_lock(ticket, run, &held, at, &mut locks, my_approve)? {
+                return Ok(());
+            }
         };
         let input = match merged {
             Ok(WorktreeMerge::Merged(_)) => Input::MergeOk,
@@ -371,6 +464,7 @@ impl TicketEngine {
                 ),
                 conflict: false,
             },
+            Ok(WorktreeMerge::Locked(_)) => unreachable!("waited for above"),
             Err(e) => Input::MergeFailed {
                 error: format!("{e:#}"),
                 conflict: false,
@@ -419,6 +513,7 @@ impl TicketEngine {
                 error
             }
             CatchUp::Refused(reason) => reason,
+            CatchUp::Locked(lock) => return Ok(CatchUpStep::Locked(lock)),
         };
         let input = Input::MergeFailed {
             error,

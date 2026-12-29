@@ -114,7 +114,8 @@ pub enum Input {
         error: String,
         conflict: bool,
     },
-    /// The base checkout's uncommitted changes block the merge; it retries.
+    /// The base checkout's uncommitted changes, or a git lock file, block the
+    /// merge; it retries.
     MergeWaiting {
         error: String,
     },
@@ -849,7 +850,7 @@ fn apply(
             Ok("merged")
         }
         Input::MergeWaiting { error } => {
-            if in_review && t.parent_id.is_none() && t.sub_status.as_deref() == Some(SUB_MERGING) {
+            if in_review && t.sub_status.as_deref() == Some(SUB_MERGING) {
                 s.sub_status = Some(SUB_MERGE_WAIT.into());
                 s.event("merge_waiting", json!({"error": error}));
             }
@@ -1895,7 +1896,7 @@ mod tests {
         assert_eq!(s.to, TicketState::Review);
         assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGE_WAIT));
         assert!(s.events.iter().any(|e| e.0 == "merge_waiting"));
-        // A sub-task's merge never waits.
+        // A sub-task's merge waits too, for a locked epic worktree.
         let mut child = t.clone();
         child.parent_id = Some(9);
         let s = step(
@@ -1907,7 +1908,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGE_WAIT));
     }
 
     #[test]

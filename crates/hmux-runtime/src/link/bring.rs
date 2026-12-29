@@ -279,6 +279,7 @@ fn advance(
             Err(_) if at(&base_ref)? != base_tip => Ok(Ok(false)),
             Err(MergeError::Dirty(_, paths)) => Ok(Err(Outcome::Dirty { paths })),
             Err(MergeError::Conflict(paths)) => Ok(Err(Outcome::Clash { paths })),
+            Err(e @ MergeError::Locked(_)) => Err(e.to_string()),
             Err(MergeError::Other(m)) => Err(m),
         }
     })
