@@ -137,8 +137,8 @@ fn the_remote_cannot_choose_programs_tools_or_settings() {
 **Interfaces:**
 - Consumes: Task 3's `Guard`, `ADAPTER_ENV`; Tasks 1 and 2's commands.
 - Produces: `struct Wanted { agent_id: String, root: String, dir: String, hook: String, mcp_env: BTreeMap<String, String>, project_rules: String }` (serde camelCase), sent by the remote. `agent_id` must be a plain name (`[A-Za-z0-9_-]`, at most 64).
-- Produces: `Runner::new(data_dir: PathBuf, hook: PathBuf, on_end: OnEnd) -> Runner`, `Runner::start(&self, remote_id: &str, target: Target, w: Wanted, adapter: std::process::Command) -> Result<(), String>`, `Runner::stop(&self, remote_id: &str, agent_id: &str)`, `Runner::stop_remote(&self, remote_id: &str)`, `Runner::stop_all(&self)`.
-- Produces: `type OnEnd = Arc<dyn Fn(&str, &str, End) + Send + Sync>`, `enum End { LinkLost, Crashed { detail: String } }`.
+- Produces: `Runner::new(data_dir: PathBuf, hook: PathBuf, on_end: OnEnd) -> Runner`, `Runner::start(&self, remote_id: &str, target: Target, w: Wanted, run: u64, adapter: std::process::Command) -> Result<(), String>`, `Runner::stop(&self, remote_id: &str, agent_id: &str)`, `Runner::stop_remote(&self, remote_id: &str)`, `Runner::stop_all(&self)`.
+- Produces: `type OnEnd = Arc<dyn Fn(&str, &str, u64, End) + Send + Sync>` (remote id, agent id, the `run` given to `start`), `enum End { LinkLost, Crashed { detail: String } }`.
 - Produces: `hmux-hook remote-mcp --header <file>`: reads the 0600 file `{"ssh": [argv], "header": {"root"?, "env"?}}`, starts ssh, sends the header line first, then copies stdio. It leaves the file: Claude starts its MCP servers again for each session. The Runner deletes the file when the adapter ends, and any left over at its own start.
 - Produces: `hmux-hook mcp --header`: takes `env` from the first stdin line in place of its environment.
 
@@ -195,7 +195,7 @@ fn the_remote_cannot_choose_programs_tools_or_settings() {
 - [ ] **Step 1: Write failing Rust tests:** `claude_here_defaults_off_for_saved_remotes`; `ssh_config_hosts_skips_patterns_and_saved_remotes` (`Host *`, `Host a b`, `!x`, `Include` not followed).
 - [ ] **Step 2: Write failing UI tests:** `create_agent for a Claude chat on a claudeHere remote sends runOn`; `Codex, Claude Code and local tabs send none`; `claude-wanted for this app starts it, for another app does not`; `a reconnect asks claude_wanted and starts what waits`; `an old remote that does not know claude_wanted is unsupported, and tabs open without runOn`.
 - [ ] **Step 3:** `cargo test -p hmux-remotes remotes` and, in `ui`, `npx ng test --watch=false --include='src/app/remotes.service.spec.ts'` (likewise `transport-routing.spec.ts`) → FAIL.
-- [ ] **Step 4: Implement.** The adapter `Command` sets `CLAUDE_CODE_EXECUTABLE`, as `launch.rs` does. One `Runner` for the app. `End::Crashed` calls `claude_here_failed` with the reason only and shows its `detail` on this Mac. For a `runOn` tab, sign-in, the account card and Switch Account act on the local connection. `waiting_for_app` shows "Waiting for *name*", then "Claude runs on *name*. Send a message to carry on once it is connected." `remote_connect` going down or the app quitting calls `Runner::stop_all` for that remote.
+- [ ] **Step 4: Implement.** The adapter `Command` sets `CLAUDE_CODE_EXECUTABLE`, as `launch.rs` does. One `Runner` for the app; it numbers each start and ignores an end whose number is not the tab's current one. `End::Crashed` calls `claude_here_failed` with the reason only and shows its `detail` on this Mac. For a `runOn` tab, sign-in, the account card and Switch Account act on the local connection. `waiting_for_app` shows "Waiting for *name*", then "Claude runs on *name*. Send a message to carry on once it is connected." `remote_connect` going down or the app quitting calls `Runner::stop_all` for that remote.
 - [ ] **Step 5:** Same commands → PASS.
 - [ ] **Step 6: Commit** `feat(remotes): start Claude here when a remote's tab needs it`.
 
