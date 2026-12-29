@@ -150,6 +150,11 @@ pub trait TicketHost: Send + Sync {
             self.alert(agent_id, title, why.to_string(), "needs-you", Some(tref));
         }
     }
+    /// Refuse `agent_id`'s open permission prompt, telling it `why`. False when
+    /// none was open.
+    fn deny_permission(&self, _agent_id: &str, _why: &str) -> bool {
+        false
+    }
     /// Alert the owner about `agent_id`'s tab: a banner or a toast as
     /// Settings and the view allow, always recorded in the notification
     /// center. `ticket` makes a click open that ticket instead of the tab.
@@ -433,11 +438,16 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
 
     fn note_agent(&self, agent_id: &str, text: &str) {
         if let Ok(rt) = self.rt() {
-            let note = hmux_core::notes_model::NoteKind::FilesMerged {
+            let note = hmux_core::notes_model::NoteKind::FromHmux {
                 text: text.to_string(),
             };
             rt.queue_note(agent_id, note);
         }
+    }
+
+    fn deny_permission(&self, agent_id: &str, why: &str) -> bool {
+        self.rt()
+            .is_ok_and(|rt| rt.deny_open_permission(agent_id, why))
     }
 
     fn allow_asks(&self, asker: &str, targets: &[String]) {

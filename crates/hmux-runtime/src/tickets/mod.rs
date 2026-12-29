@@ -20,6 +20,7 @@ pub mod overview;
 pub mod plan;
 pub mod prompt;
 pub mod reconcile;
+pub mod recover;
 pub mod review;
 pub mod screenshots;
 pub mod stops;
@@ -336,6 +337,9 @@ pub struct Run {
     /// hmux recorded it.
     #[serde(default)]
     pub submitted_sha: Option<String>,
+    /// Retries used in this run while unattended.
+    #[serde(default)]
+    pub recoveries: recover::Recoveries,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

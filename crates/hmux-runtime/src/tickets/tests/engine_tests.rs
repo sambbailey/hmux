@@ -2120,6 +2120,7 @@ fn reconcile_skips_ticket_started_concurrently() {
         review_raised: 0,
         conflict_attempts: 0,
         submitted_sha: None,
+        recoveries: Default::default(),
     };
     e.eng.with_db(|db| db.insert_run(&run)).unwrap();
     drop(guard);
@@ -5131,4 +5132,32 @@ fn a_stopped_ticket_leaves_the_check_queue() {
     drop(slot);
     assert!(e.eng.detail(P, 1).unwrap().checks.is_empty());
     assert_eq!(state(&e, 1).state, TicketState::Blocked);
+}
+
+#[test]
+fn an_unattended_retry_is_a_stop_hmux_settled_then_one_alert() {
+    let cfg = json!({"unattended": true, "check_command": "true", "max_nudges": 0});
+    let Some(e) = running(cfg, 1) else { return };
+    e.eng.input(P, 1, Input::TurnEnded).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    let s = stop_of(&e, 1);
+    assert_eq!(
+        (s.kind, s.tries, s.ended_by),
+        (StopKind::Stopped, 1, Some(EndedBy::Hmux))
+    );
+    let run = e.eng.with_db(|db| db.active_run(P, 1)).unwrap().unwrap();
+    assert_eq!(run.recoveries.stopped, 1);
+    let notified = |e: &Env| {
+        e.host
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c, HostCall::Notify { .. }))
+            .count()
+    };
+    let before = notified(&e);
+    e.eng.input(P, 1, Input::TurnEnded).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    assert_eq!(notified(&e), before + 1);
 }

@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 
 use super::commands::AskOption;
 use super::config::{BoardConfig, EpicQuestionsTo, MergerFor};
+use super::recover::{Recoveries, NOBODY_HERE};
+use super::stops::StopKind;
 use super::{
     CreatedBy, PlanStep, Run, Ticket, TicketKind, TicketState, REBASE_QUEUED, REBASE_SENT,
 };
@@ -23,6 +25,9 @@ pub const SUB_MERGING: &str = "merging";
 /// A top-level merge is blocked by uncommitted changes in the base checkout and
 /// retries. Not busy: the owner may still Approve, Send back or Reset.
 pub const SUB_MERGE_WAIT: &str = "waiting for main checkout";
+/// Seconds between unattended merge retries.
+pub const MERGE_RETRY_SECS: u64 = 300;
+
 /// The merger agent is settling a conflict.
 pub const SUB_RESOLVING: &str = "resolving conflict";
 /// The merger's result waits for the owner. Not busy: they may send it back.
@@ -277,6 +282,10 @@ pub enum Effect {
     StartReviewer,
     /// Stop and archive the ticket's reviewer tab (no-op without one).
     StopReviewer,
+    /// Unattended: refuse the agent's open permission prompt.
+    DenyPermission,
+    /// Unattended: run the merge again after `MERGE_RETRY_SECS`.
+    MergeLater,
     /// Start the merger agent's tab on a conflict.
     StartMerger {
         with: ConflictWith,
@@ -332,6 +341,8 @@ pub struct RunDelta {
     pub conflict_attempts: Option<u32>,
     /// Run outcome to record when the run ends.
     pub ended: Option<String>,
+    /// Retries used, when this step used one.
+    pub recoveries: Option<Recoveries>,
 }
 
 /// Full new ticket status after an input (not a diff): `to`, `sub_status`,
@@ -460,6 +471,28 @@ impl Step {
             to,
             reason: reason.to_string(),
         });
+    }
+
+    /// Unattended: use a retry of `kind` instead of stopping, if one is left.
+    /// Records it as a stop hmux settled.
+    fn recover(&mut self, run: Option<&Run>, cfg: &BoardConfig, kind: StopKind, why: &str) -> bool {
+        if !cfg.unattended {
+            return false;
+        }
+        let mut used = self
+            .run_delta
+            .recoveries
+            .or_else(|| run.map(|r| r.recoveries))
+            .unwrap_or_default();
+        let Some(n) = used.take(kind) else {
+            return false;
+        };
+        self.run_delta.recoveries = Some(used);
+        self.event(
+            "recovered",
+            json!({"kind": kind.as_str(), "try": n, "reason": why}),
+        );
+        true
     }
 
     fn prompt(&mut self, key: &str, extra: Option<&str>) {
@@ -611,6 +644,16 @@ fn turn_ended(
         s.run_delta.nudges = Some(nudges + 1);
         s.event("nudge", json!({"nudges": nudges + 1}));
         ""
+    } else if s.recover(
+        run,
+        cfg,
+        StopKind::Stopped,
+        "agent stopped without finishing",
+    ) {
+        s.run_delta.nudges = Some(0);
+        s.escalate(cfg, "stopped without finishing");
+        s.prompt(prompt_key, None);
+        ""
     } else {
         s.block(BLOCK_STOPPED, "agent stopped without finishing");
         "agent stopped without finishing"
@@ -718,6 +761,11 @@ fn apply(
             if !in_progress || busy(t) {
                 return Ok("");
             }
+            if cfg.unattended {
+                s.event("permission_refused", json!({"reason": NOBODY_HERE}));
+                s.effects.push(Effect::DenyPermission);
+                return Ok("");
+            }
             s.block(BLOCK_PERMISSION, "agent is waiting on a permission prompt");
             Ok("permission pending")
         }
@@ -733,7 +781,15 @@ fn apply(
             if !in_progress {
                 return Ok("");
             }
-            s.block(BLOCK_ERROR, error.as_deref().unwrap_or("agent tab exited"));
+            let why = error.as_deref().unwrap_or("agent tab exited");
+            if s.recover(run, cfg, StopKind::TabExited, why) {
+                s.prompt(
+                    "nudge_prompt",
+                    Some("Your tab exited and was started again."),
+                );
+                return Ok("");
+            }
+            s.block(BLOCK_ERROR, why);
             Ok("agent tab exited")
         }
         Input::Ask {
@@ -889,6 +945,17 @@ fn apply(
                 }
                 s.prompt("checks_failed_prompt", Some(output_tail));
                 Ok("")
+            } else if s.recover(
+                run,
+                cfg,
+                StopKind::Checks,
+                &format!("checks failed {failures} times"),
+            ) {
+                s.sub_status = None;
+                s.run_delta.check_failures = Some(0);
+                s.escalate(cfg, &format!("checks failed {failures} times"));
+                s.prompt("checks_failed_prompt", Some(output_tail));
+                Ok("")
             } else {
                 let detail = format!("checks failed {failures} times");
                 s.block(BLOCK_CHECKS, &detail);
@@ -1017,6 +1084,14 @@ fn apply(
                     ],
                 );
                 Ok("")
+            } else if !conflict && s.recover(run, cfg, StopKind::MergeFailed, error) {
+                // Stays merging: tried again a while later.
+                s.event(
+                    "merge_retry",
+                    json!({"error": error, "after_secs": MERGE_RETRY_SECS}),
+                );
+                s.effects.push(Effect::MergeLater);
+                Ok("")
             } else if !conflict {
                 // The state stays Review, so nothing below alerts: the owner
                 // was not told either while it was reviewing and merging.
@@ -1109,7 +1184,9 @@ fn apply(
                 return Ok("");
             }
             let rounds = run.map_or(0, |r| r.review_rounds);
-            if rounds >= cfg.reviewer_max_rounds {
+            let over = rounds >= cfg.reviewer_max_rounds;
+            let why = format!("{rounds} send-backs");
+            if over && !s.recover(run, cfg, StopKind::ReviewRounds, &why) {
                 s.event(
                     "review_gave_up",
                     json!({"notes": notes, "rounds": rounds, "max_rounds": cfg.reviewer_max_rounds}),
@@ -1129,6 +1206,12 @@ fn apply(
         }
         Input::ReviewerFailed { error } => {
             if !in_review || t.sub_status.as_deref() != Some(SUB_REVIEWING) {
+                return Ok("");
+            }
+            if s.recover(run, cfg, StopKind::ReviewerFailed, error) {
+                // A new reviewer in its place.
+                s.effects.push(Effect::StopReviewer);
+                s.effects.push(Effect::StartReviewer);
                 return Ok("");
             }
             s.event("reviewer_failed", json!({"error": error}));
@@ -1348,6 +1431,7 @@ mod tests {
             review_raised: 0,
             conflict_attempts: 0,
             submitted_sha: None,
+            recoveries: Default::default(),
         }
     }
 
@@ -1356,6 +1440,248 @@ mod tests {
         BoardConfig {
             merger_for: MergerFor::Off,
             ..BoardConfig::default()
+        }
+    }
+
+    mod unattended {
+        use super::*;
+        use crate::tickets::recover::{Recoveries, NOBODY_HERE};
+
+        fn on() -> BoardConfig {
+            BoardConfig {
+                unattended: true,
+                check_command: "make test".into(),
+                ..cfg()
+            }
+        }
+
+        fn used(r: Recoveries) -> Run {
+            Run {
+                recoveries: r,
+                ..run(9, 9)
+            }
+        }
+
+        fn retried(s: &Step) -> Option<(String, u64)> {
+            s.events.iter().find(|e| e.0 == "recovered").map(|e| {
+                (
+                    e.1["kind"].as_str().unwrap().to_string(),
+                    e.1["try"].as_u64().unwrap(),
+                )
+            })
+        }
+
+        /// `input` on `t` with no retries used, then with them all used.
+        fn twice(t: &Ticket, input: Input, spent: Recoveries) -> (Step, Step) {
+            let first = step(t, Some(&used(Recoveries::default())), &on(), input.clone()).unwrap();
+            let last = step(t, Some(&used(spent)), &on(), input).unwrap();
+            (first, last)
+        }
+
+        #[test]
+        fn a_stopped_agent_is_resumed_once() {
+            let t = ticket(TicketState::InProgress);
+            let spent = Recoveries {
+                stopped: 1,
+                ..Default::default()
+            };
+            let (first, last) = twice(&t, Input::TurnEnded, spent);
+            assert_eq!(first.to, TicketState::InProgress);
+            assert_eq!(first.run_delta.nudges, Some(0));
+            assert_eq!(retried(&first), Some(("stopped".into(), 1)));
+            assert_eq!(first.run_delta.recoveries.unwrap().stopped, 1);
+            assert_eq!(last.to, TicketState::Blocked);
+            assert!(retried(&last).is_none());
+        }
+
+        #[test]
+        fn a_dead_tab_is_restarted_twice() {
+            let t = ticket(TicketState::InProgress);
+            let exited = Input::TabExited { error: None };
+            let once = Recoveries {
+                tab: 1,
+                ..Default::default()
+            };
+            let s = step(&t, Some(&used(once)), &on(), exited.clone()).unwrap();
+            assert_eq!(s.to, TicketState::InProgress);
+            assert_eq!(retried(&s), Some(("tab_exited".into(), 2)));
+            let spent = Recoveries {
+                tab: 2,
+                ..Default::default()
+            };
+            let (_, last) = twice(&t, exited, spent);
+            assert_eq!(last.to, TicketState::Blocked);
+        }
+
+        #[test]
+        fn failing_checks_get_one_more_set_of_tries() {
+            let t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+            let failed = Input::ChecksFailed {
+                output_tail: "x".into(),
+            };
+            let spent = Recoveries {
+                checks: 1,
+                ..Default::default()
+            };
+            let (first, last) = twice(&t, failed, spent);
+            assert_eq!(first.to, TicketState::InProgress);
+            assert_eq!(first.run_delta.check_failures, Some(0));
+            assert_eq!(retried(&first), Some(("checks".into(), 1)));
+            assert_eq!(last.to, TicketState::Blocked);
+        }
+
+        #[test]
+        fn used_up_reviews_get_one_more_round() {
+            let t = sub(TicketState::Review, SUB_REVIEWING);
+            let back = Input::ReviewSendBack { notes: "n".into() };
+            let at_max = |r: Recoveries| Run {
+                review_rounds: 3,
+                ..used(r)
+            };
+            let s = step(
+                &t,
+                Some(&at_max(Recoveries::default())),
+                &on(),
+                back.clone(),
+            )
+            .unwrap();
+            assert_eq!(s.to, TicketState::InProgress);
+            assert_eq!(retried(&s), Some(("review_rounds".into(), 1)));
+            let spent = Recoveries {
+                review: 1,
+                ..Default::default()
+            };
+            let s = step(&t, Some(&at_max(spent)), &on(), back).unwrap();
+            assert_eq!(s.to, TicketState::Review);
+            assert!(s.events.iter().any(|e| e.0 == "review_gave_up"));
+        }
+
+        #[test]
+        fn a_failed_reviewer_is_replaced_once() {
+            let t = sub(TicketState::Review, SUB_REVIEWING);
+            let failed = Input::ReviewerFailed { error: "e".into() };
+            let spent = Recoveries {
+                reviewer: 1,
+                ..Default::default()
+            };
+            let (first, last) = twice(&t, failed, spent);
+            assert_eq!(first.sub_status.as_deref(), Some(SUB_REVIEWING));
+            assert_eq!(
+                first.effects,
+                vec![Effect::StopReviewer, Effect::StartReviewer]
+            );
+            assert_eq!(last.sub_status, None);
+            assert!(last.effects.contains(&Effect::Notify(TicketState::Review)));
+        }
+
+        #[test]
+        fn a_failed_merge_is_retried_three_times_five_minutes_apart() {
+            let t = sub(TicketState::Review, SUB_MERGING);
+            let failed = Input::MergeFailed {
+                error: "locked".into(),
+                conflict: false,
+            };
+            let two = Recoveries {
+                merge: 2,
+                ..Default::default()
+            };
+            let s = step(&t, Some(&used(two)), &on(), failed.clone()).unwrap();
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+            assert_eq!(s.effects, vec![Effect::MergeLater]);
+            assert_eq!(retried(&s), Some(("merge_failed".into(), 3)));
+            let retry = s.events.iter().find(|e| e.0 == "merge_retry").unwrap();
+            assert_eq!(retry.1["after_secs"], 300);
+            let spent = Recoveries {
+                merge: 3,
+                ..Default::default()
+            };
+            let (_, last) = twice(&t, failed, spent);
+            assert_eq!(last.sub_status, None);
+            assert!(last.events.iter().any(|e| e.0 == "merge_error"));
+        }
+
+        #[test]
+        fn a_permission_prompt_is_refused() {
+            let t = ticket(TicketState::InProgress);
+            let s = step(
+                &t,
+                Some(&used(Recoveries::default())),
+                &on(),
+                Input::PermissionStale,
+            )
+            .unwrap();
+            assert_eq!(s.to, TicketState::InProgress);
+            assert_eq!(s.effects, vec![Effect::DenyPermission]);
+            let ev = s
+                .events
+                .iter()
+                .find(|e| e.0 == "permission_refused")
+                .unwrap();
+            assert_eq!(ev.1["reason"], NOBODY_HERE);
+            assert_eq!(
+                NOBODY_HERE,
+                "Nobody is here to allow this. Find another way, or call ticket_ask with a level."
+            );
+        }
+
+        #[test]
+        fn an_owner_stop_is_never_retried() {
+            let t = ticket(TicketState::InProgress);
+            let s = step(
+                &t,
+                Some(&used(Recoveries::default())),
+                &on(),
+                Input::OwnerStopped,
+            )
+            .unwrap();
+            assert_eq!(s.to, TicketState::Blocked);
+            assert!(retried(&s).is_none());
+        }
+
+        #[test]
+        fn off_means_off() {
+            let fresh = used(Recoveries::default());
+            for (t, input) in [
+                (ticket(TicketState::InProgress), Input::TurnEnded),
+                (
+                    ticket(TicketState::InProgress),
+                    Input::TabExited { error: None },
+                ),
+                (ticket(TicketState::InProgress), Input::PermissionStale),
+                (
+                    sub(TicketState::InProgress, SUB_RUNNING_CHECKS),
+                    Input::ChecksFailed {
+                        output_tail: "x".into(),
+                    },
+                ),
+                (
+                    sub(TicketState::Review, SUB_REVIEWING),
+                    Input::ReviewerFailed { error: "e".into() },
+                ),
+                (
+                    sub(TicketState::Review, SUB_MERGING),
+                    Input::MergeFailed {
+                        error: "e".into(),
+                        conflict: false,
+                    },
+                ),
+            ] {
+                let s = step(&t, Some(&fresh), &cfg(), input).unwrap();
+                assert!(retried(&s).is_none(), "{:?}", s.events);
+                assert!(s.run_delta.recoveries.is_none());
+            }
+        }
+
+        #[test]
+        fn a_new_run_starts_with_no_recoveries_used() {
+            let r: Run = serde_json::from_value(serde_json::json!({
+                "id": 1, "ticket_id": 1, "project_id": "p", "agent_id": "a", "branch": "b",
+                "worktree_path": "/w", "base_sha": "s", "config_json": "{}", "started_ms": 0,
+                "ended_ms": null, "outcome": null, "nudges": 0, "check_failures": 0, "created_count": 0,
+                "reviewed_sha": null
+            }))
+            .unwrap();
+            assert_eq!(r.recoveries, Recoveries::default());
         }
     }
 

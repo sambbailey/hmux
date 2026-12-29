@@ -203,6 +203,7 @@ CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
         ended_ms INTEGER
     );
     CREATE INDEX ticket_merges_ticket ON ticket_merges (project_id, ticket_id);",
+    "ALTER TABLE ticket_runs ADD COLUMN recoveries TEXT NOT NULL DEFAULT '{}';",
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -214,7 +215,7 @@ const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
-     reviewed_sha, review_rounds, review_agent_id, review_raised, conflict_attempts, submitted_sha";
+     reviewed_sha, review_rounds, review_agent_id, review_raised, conflict_attempts, submitted_sha, recoveries";
 
 const TRIGGER_COLS: &str = "id, project_id, name, spec, description, acceptance, enabled, \
      next_run_ms, last_ticket_id, last_ms, skipped_ms";
@@ -300,6 +301,7 @@ fn row_run(r: &Row) -> rusqlite::Result<Run> {
         review_raised: r.get(17)?,
         conflict_attempts: r.get(18)?,
         submitted_sha: r.get(19)?,
+        recoveries: serde_json::from_str(&r.get::<_, String>(20)?).unwrap_or_default(),
     })
 }
 
@@ -309,7 +311,7 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
          base_sha = ?5, config_json = ?6, started_ms = ?7, ended_ms = ?8, outcome = ?9, \
          nudges = ?10, check_failures = ?11, created_count = ?12, reviewed_sha = ?13, \
          review_rounds = ?14, review_agent_id = ?15, review_raised = ?16, \
-         conflict_attempts = ?17, submitted_sha = ?18 \
+         conflict_attempts = ?17, submitted_sha = ?18, recoveries = ?19 \
          WHERE id = ?1",
         params![
             run.id,
@@ -329,7 +331,8 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
             run.review_agent_id,
             run.review_raised,
             run.conflict_attempts,
-            run.submitted_sha
+            run.submitted_sha,
+            serde_json::to_string(&run.recoveries)?
         ],
     )?;
     if n == 0 {
@@ -856,8 +859,8 @@ impl Db {
             "INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, worktree_path, \
              base_sha, config_json, started_ms, ended_ms, outcome, nudges, check_failures, \
              created_count, reviewed_sha, review_rounds, review_agent_id, review_raised, \
-             conflict_attempts, submitted_sha) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+             conflict_attempts, submitted_sha, recoveries) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
                 run.project_id,
                 run.ticket_id,
@@ -877,7 +880,8 @@ impl Db {
                 run.review_agent_id,
                 run.review_raised,
                 run.conflict_attempts,
-                run.submitted_sha
+                run.submitted_sha,
+                serde_json::to_string(&run.recoveries)?
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -1625,6 +1629,7 @@ mod tests {
             review_raised: 0,
             conflict_attempts: 0,
             submitted_sha: None,
+            recoveries: Default::default(),
         };
         run.id = db.insert_run(&run).unwrap();
         let mut bumped = run.clone();
@@ -1917,6 +1922,7 @@ mod tests {
             review_raised: 0,
             conflict_attempts: 0,
             submitted_sha: None,
+            recoveries: Default::default(),
         }
     }
 
@@ -2083,6 +2089,7 @@ mod tests {
             review_raised: 0,
             conflict_attempts: 0,
             submitted_sha: None,
+            recoveries: Default::default(),
         };
         run.id = db.insert_run(&run).unwrap();
         assert_eq!(db.active_run("A", 1).unwrap().unwrap(), run);

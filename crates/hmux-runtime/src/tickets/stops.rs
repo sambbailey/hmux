@@ -227,6 +227,16 @@ pub(super) fn settle(db: &mut Db, c: Change) -> Result<()> {
             "merge_error" => new(StopKind::MergeFailed, None, text("error")),
             "review_gave_up" => new(StopKind::ReviewRounds, None, text("notes")),
             "reviewer_failed" => new(StopKind::ReviewerFailed, None, text("error")),
+            "recovered" => {
+                // Settled by hmux at once: a closed stop with its try number.
+                let Some(kind) = StopKind::parse(text("kind")) else {
+                    continue;
+                };
+                let sid = db.open_stop(new(kind, None, text("reason")))?;
+                db.set_stop_tries(sid, p["try"].as_u64().unwrap_or(1) as u32)?;
+                db.close_stop(sid, EndedBy::Hmux, "retried", c.now_ms)?;
+                continue;
+            }
             _ => continue,
         };
         db.open_stop(stop)?;
@@ -311,6 +321,14 @@ impl Db {
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    fn set_stop_tries(&mut self, id: i64, tries: u32) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ticket_stops SET tries = ?2 WHERE id = ?1",
+            params![id, tries],
+        )?;
+        Ok(())
     }
 
     fn close_stop(&mut self, id: i64, by: EndedBy, outcome: &str, now: u64) -> Result<()> {

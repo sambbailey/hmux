@@ -693,6 +693,9 @@ impl TicketEngine {
                 if let Some(n) = d.check_failures {
                     r2.check_failures = n;
                 }
+                if let Some(n) = d.recoveries {
+                    r2.recoveries = n;
+                }
                 if let Some(outcome) = &d.ended {
                     r2.ended_ms = Some(now);
                     r2.outcome = Some(outcome.clone());

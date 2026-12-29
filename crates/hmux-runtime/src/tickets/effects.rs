@@ -2,6 +2,13 @@
 //! (worktree + setup + tab, checks) on worker threads that feed results back
 //! through `TicketEngine::apply`.
 
+/// The wait before an unattended merge is tried again (short in tests).
+#[cfg(not(test))]
+const MERGE_RETRY: std::time::Duration =
+    std::time::Duration::from_secs(super::machine::MERGE_RETRY_SECS);
+#[cfg(test)]
+const MERGE_RETRY: std::time::Duration = std::time::Duration::from_millis(20);
+
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -170,6 +177,26 @@ impl TicketEngine {
                     })?;
                 }
                 Effect::StopMerger => self.stop_merger(project, ticket.id),
+                Effect::DenyPermission => {
+                    let refused = run.is_some_and(|r| {
+                        self.host()
+                            .deny_permission(&r.agent_id, super::recover::NOBODY_HERE)
+                    });
+                    if !refused {
+                        let reason = format!(
+                            "{}: agent is waiting on a permission prompt",
+                            super::machine::BLOCK_PERMISSION
+                        );
+                        self.block_directly(project, ticket.id, &reason, "permission pending");
+                    }
+                }
+                Effect::MergeLater => {
+                    let (p, id) = (project.to_string(), ticket.id);
+                    self.spawn_worker(project, ticket.id, move |eng| {
+                        std::thread::sleep(MERGE_RETRY);
+                        eng.merge_run(&p, id)
+                    })?;
+                }
                 Effect::FlagBehindBaseOthers => {
                     let base = run
                         .and_then(snapshot)
@@ -645,6 +672,7 @@ impl TicketEngine {
             review_raised: 0,
             conflict_attempts: 0,
             submitted_sha: None,
+            recoveries: Default::default(),
         };
         // The ticket may have been reset (or otherwise moved) while we were
         // busy. Check and insert under one lock so a reset either sees the run
