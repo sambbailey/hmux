@@ -12,6 +12,7 @@ import { OverviewEmptyComponent } from './overview-empty.component';
 import { OverviewPanelComponent } from './overview-panel.component';
 import { OverviewRailComponent } from './overview-rail.component';
 import { OverviewSidebarComponent } from './overview-sidebar.component';
+import type { ResolvedTheme } from '../theme';
 import { OverviewViewService } from './overview-view.service';
 import { buildSidebar, NeedCard, numbered, SidebarContext, SidebarModel, WorkRow } from './sidebar-model';
 
@@ -29,6 +30,11 @@ export interface OverviewHost extends Pick<SidebarContext, 'elapsed' | 'reason' 
   finished(a: AgentDto): number;
   /** The machine a workspace is on; null for this Mac. */
   machine(ws: WorkspaceDto): string | null;
+  /** Changes when its terminal has to attach afresh. */
+  paneKey(a: AgentDto): string;
+  fontSize(): number;
+  theme(): ResolvedTheme;
+  waitingOnBg(a: AgentDto): boolean;
   leadName(a: AgentDto): string | null;
   hasTeammates(a: AgentDto): boolean;
 }
@@ -88,7 +94,8 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
     }
     @if (open(); as o) {
       <hmx-overview-panel
-        [agent]="o.agent" [where]="o.where" [machine]="o.machine" [head]="view.narrow()"
+        [agent]="o.agent" [where]="o.where" [path]="o.ws.path" [head]="view.narrow()"
+        [paneKey]="host().paneKey(o.agent)" [fontSize]="host().fontSize()" [theme]="host().theme()" [elapsed]="host().elapsed(o.agent)" [waitingOnBg]="host().waitingOnBg(o.agent)" (runAgain)="runAgain.emit(o.agent)"
         [leadName]="host().leadName(o.agent)" [hasTeammates]="host().hasTeammates(o.agent)"
         (leave)="leave()" (jump)="openAgent.emit(o.agent.id)" (login)="login.emit(o.agent)" (messageLead)="messageLead.emit({ lead: o.agent, sub: $event })"
       />
@@ -130,6 +137,7 @@ export class OverviewComponent {
   readonly create = output<{ workspaceId: string; kind: NewAgentKind }>();
   readonly createSim = output<string>();
   readonly login = output<AgentDto>();
+  readonly runAgain = output<AgentDto>();
   readonly messageLead = output<{ lead: AgentDto; sub: SubagentDto }>();
   /** Esc in the agent's chat: Overview is done with. */
   readonly closed = output<void>();
@@ -167,7 +175,7 @@ export class OverviewComponent {
       const agent = ws.agents.find((a) => a.id === id);
       if (!agent) continue;
       const machine = this.host().machine(ws);
-      return { ws, agent, machine, where: machine ? `${ws.name} · ${machine}` : ws.name };
+      return { ws, agent, where: machine ? `${ws.name} · ${machine}` : ws.name };
     }
     return null;
   });
@@ -211,7 +219,7 @@ export class OverviewComponent {
       untracked(() => {
         if (beside) {
           this.view.show(beside);
-          this.later(0, () => document.activeElement === document.body && this.toMessageBox());
+          this.later(0, () => document.activeElement === document.body && this.panel()?.focus());
         } else if (gone) this.view.panel.set(null);
         else if (!narrow) this.pickFirst(needs, rows);
       });
@@ -283,14 +291,7 @@ export class OverviewComponent {
     this.show(row);
     const id = row.agent?.id;
     if (!id) return;
-    this.later(0, () => {
-      this.el.querySelector(`.pick[data-agent="${id}"], .it[data-agent="${id}"]`)?.scrollIntoView?.({ block: 'nearest' });
-      this.toMessageBox();
-    });
-  }
-
-  private toMessageBox(): void {
-    this.el.querySelector<HTMLElement>('hmx-overview-panel textarea')?.focus();
+    this.later(0, () => this.el.querySelector(`.pick[data-agent="${id}"], .it[data-agent="${id}"]`)?.scrollIntoView?.({ block: 'nearest' }));
   }
 
   private pickFirst(needs: NeedCard[], rows: WorkRow[]): void {
@@ -303,8 +304,10 @@ export class OverviewComponent {
   }
 
   protected show(r: WorkRow | NeedCard): void {
-    if (r.agent) this.view.show(r.agent.id);
-    else if ('ask' in r) this.toTicket(r);
+    if (r.agent) {
+      this.view.show(r.agent.id);
+      this.later(0, () => this.panel()?.focus());
+    } else if ('ask' in r) this.toTicket(r);
     else this.openTab.emit(r);
   }
 

@@ -218,7 +218,7 @@ function setup(
       { provide: HmuxApi, useValue: api },
       { provide: OpenQuestionsService, useValue: { open: signal([]), loaded: signal(new Set(['local'])), watch: () => () => {} } },
       { provide: OpenTicketsService, useValue: { tickets: signal([]), up: signal(['local']), loaded: signal(new Set(['local'])), watch: () => () => {}, refresh: () => {} } },
-      { provide: ServerCalls, useValue: { lastActions: signal(new Map()), watchActions: () => () => {}, terminalText: async () => '$ ls' } },
+      { provide: ServerCalls, useValue: { lastActions: signal(new Map()), watchActions: () => () => {} } },
       { provide: RemotesService, useValue: remotesStub },
       { provide: PhoneAlertsService, useValue: { on: signal(true), phones: signal([]), start: () => {} } },
       { provide: AgentMenuService, useValue: menu },
@@ -1807,12 +1807,34 @@ describe('AppComponent', () => {
           expect(ov(f)).toBeNull();
         });
 
-        it('a file dropped on it is not typed into the terminal underneath', async () => {
+        it('a file dropped on it is typed into its own terminal, not the one underneath', async () => {
           const { h, f } = await open();
-          const write = vi.spyOn(h.api as any, 'writePane');
+          await pick(f, 'agent b');
           (h as any)['drop']({ type: 'drop', paths: ['/x/a.png'] });
           await settle(f);
-          expect(write).not.toHaveBeenCalled();
+          expect(h.api.writePane.mock.calls.map((c: unknown[]) => c[0])).toEqual(['b1']);
+        });
+
+        it('one terminal at a time: the pane underneath lets go of the one shown here', async () => {
+          const { f } = await open();
+          await pick(f, 'agent 1');
+          expect(el(f).querySelectorAll('hmx-terminal-pane').length).toBe(1);
+          expect(panel(f)!.querySelector('hmx-terminal-pane')).toBeTruthy();
+          toggle();
+          await settle(f);
+          expect(el(f).querySelectorAll('hmx-terminal-pane').length).toBe(1);
+        });
+
+        it('⌘O opens it in its workspace; elsewhere it is nobody’s', async () => {
+          const { f } = await open();
+          await pick(f, 'agent b');
+          press({ code: 'KeyO', key: 'o', metaKey: true });
+          await settle(f);
+          expect(ov(f)).toBeNull();
+          expect((f.componentInstance as any).selectedId()).toBe('b1');
+          press({ code: 'KeyO', key: 'o', metaKey: true });
+          await settle(f);
+          expect((f.componentInstance as any).selectedId()).toBe('b1');
         });
 
       });
