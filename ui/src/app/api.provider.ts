@@ -1,4 +1,5 @@
-import { inject, InjectionToken, Provider } from '@angular/core';
+import { ENVIRONMENT_INITIALIZER, inject, InjectionToken, Provider } from '@angular/core';
+import { RemotesService } from './remotes.service';
 import { invoke } from '@tauri-apps/api/core';
 import { HmuxApi } from './api.service';
 import { SERVER_STATUS, ServerStatus, serverStatus } from './server-state';
@@ -33,7 +34,11 @@ async function serverConnection(): Promise<ServerAddress | null> {
 
 /** This machine's runtime: the app's own, or the server hmux QA is a client of. */
 export function createLocalTransport(win: Window): Transport {
-  if (useMockApi(win)) return new mock.MockTransport(new URLSearchParams(win.location.search).get('scenario'));
+  if (useMockApi(win)) {
+    const params = new URLSearchParams(win.location.search);
+    const link = mock.MOCK_LINK_SCENES.find((k) => k === params.get('link'));
+    return new mock.MockTransport(params.get('scenario'), link);
+  }
   const app = new TauriTransport();
   if (!('__TAURI_INTERNALS__' in win)) return app;
   return new LocalTransport(
@@ -66,7 +71,19 @@ export function createHmuxApi(win: Window, router?: RoutingTransport): HmuxApi {
   const usageKinds: MockUsage[] = ['normal', 'hot', 'fast', 'stale', 'none'];
   const usage = usageKinds.find((k) => k === params.get('usage')) ?? 'normal';
   const git = mock.MOCK_GIT_KINDS.find((k) => k === params.get('git')) ?? 'dirty-ahead';
-  return new mock.MockHmuxApi(pick, params.get('still') === '1', usage, git) as unknown as HmuxApi;
+  const api = new mock.MockHmuxApi(pick, params.get('still') === '1', usage, git);
+  if (params.has('link')) api.linkWorkspace();
+  return api as unknown as HmuxApi;
+}
+
+/** The mock's devbox: connected, or gone a moment after it was (`&link=offline`). */
+function seedMockRemote(win: Window, remotes: RemotesService): void {
+  const scene = new URLSearchParams(win.location.search).get('link');
+  if (scene === null) return;
+  const id = mock.MOCK_LINK_REMOTE.id;
+  remotes.remotes.set([mock.MOCK_LINK_REMOTE]);
+  remotes.status.set({ [id]: { state: 'connected' } });
+  if (scene === 'offline') setTimeout(() => remotes.status.set({ [id]: { state: 'offline' } }), 1500);
 }
 
 export function createAgentMenu(win: Window): AgentMenuService {
@@ -97,5 +114,12 @@ export function provideHmuxApi(): Provider[] {
     { provide: HmuxApi, useFactory: () => createHmuxApi(window, inject(RoutingTransport)) },
     { provide: AgentMenuService, useFactory: () => createAgentMenu(window) },
     { provide: WorkspaceMenuService, useFactory: () => createWorkspaceMenu(window) },
+    {
+      provide: ENVIRONMENT_INITIALIZER,
+      multi: true,
+      useValue: () => {
+        if (useMockApi(window)) seedMockRemote(window, inject(RemotesService));
+      },
+    },
   ];
 }

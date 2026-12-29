@@ -1,3 +1,6 @@
+export { MOCK_LINK_REMOTE, MOCK_LINK_SCENES } from './link/mock-link';
+import { MOCK_LINK, MOCK_LINK_CHANGES, MOCK_LINK_TICKETS, MockLinkScene, mockLinkState } from './link/mock-link';
+import type { LinkState } from './link/link.service';
 /*
  * Dev-only stand-in for HmuxApi so the UI can run in a plain browser with
  * canned data (`ng serve`, then open `/?mock=1`). Selected by api.provider.ts;
@@ -699,6 +702,12 @@ const TICK_MS = 4000;
 const LINE_MS = 35;
 
 export class MockHmuxApi implements Api {
+  /** `?link=…`: the first project is linked to devbox. */
+  linkWorkspace(): void {
+    const w = this.state.workspaces.find((x) => x.id === 'w1');
+    if (w) w.link = { ...MOCK_LINK };
+  }
+
   private state: StateDto;
   private listeners = new Map<string, Set<(e: unknown) => void>>();
   private streams = new Map<string, ReturnType<typeof setTimeout>[]>();
@@ -2297,7 +2306,14 @@ export class MockTransport implements Transport {
   private questions: OpenQuestion[];
   private tickets: OpenTicket[];
 
-  constructor(scenario: string | null = null) {
+  private readonly handlers = new Map<string, Set<(d: unknown) => void>>();
+  private link: LinkState;
+
+  constructor(
+    scenario: string | null = null,
+    private readonly linkScene: MockLinkScene = 'ready',
+  ) {
+    this.link = mockLinkState(linkScene);
     const scene = scenario === 'overview' || scenario === 'overview-many';
     this.questions = scene ? overviewQuestions() : scenario === 'overview-idle' ? [] : mockQuestions();
     this.tickets = scene ? mockTickets() : [];
@@ -2310,6 +2326,7 @@ export class MockTransport implements Transport {
       this.questions = this.questions.filter((q) => q.key !== key);
       return { answered: true } as T;
     }
+    if (method.startsWith('link_')) return this.linkCall(method) as T;
     const answers: Record<string, unknown> = {
       last_actions: [
         { agentId: 'c1', action: 'Edit session.rs' },
@@ -2321,8 +2338,52 @@ export class MockTransport implements Transport {
     if (!(method in answers)) throw { code: 'not_found', message: `no such method: ${method}` };
     return answers[method] as T;
   }
-  async on(): Promise<() => void> {
-    return () => {};
+  async on(event: string, cb: (d: never) => void): Promise<() => void> {
+    const set = this.handlers.get(event) ?? new Set();
+    this.handlers.set(event, set);
+    set.add(cb as (d: unknown) => void);
+    return () => void set.delete(cb as (d: unknown) => void);
+  }
+
+  /** The linked workspace's calls, both machines' at once. */
+  private linkCall(method: string): unknown {
+    const changed = (next: LinkState) => {
+      this.link = next;
+      for (const cb of this.handlers.get('link-changed') ?? []) cb({ workspaceId: 'w1' });
+    };
+    const done = mockLinkState('done');
+    switch (method) {
+      case 'link_info':
+        return { path: MOCK_LINK.remotePath, base: 'master', isRepo: true, trusted: true };
+      case 'link_tickets':
+        return MOCK_LINK_TICKETS;
+      case 'link_state':
+        return this.link;
+      case 'link_changes':
+        return MOCK_LINK_CHANGES;
+      case 'link_send':
+        return { sha: 'abc' };
+      case 'link_receive':
+        return { kind: 'upToDate' };
+      case 'link_bring_in':
+        changed({ ...this.link, phase: 'bringingIn', outcome: null });
+        setTimeout(() => changed(done), 1200);
+        return null;
+      case 'link_push':
+        changed({ ...this.link, phase: 'pushing' });
+        setTimeout(() => changed(mockLinkState('pushed')), 1200);
+        return null;
+      case 'link_undo':
+        changed(mockLinkState('ready'));
+        return null;
+      case 'link_dismiss':
+        changed({ ...this.link, outcome: null, undo: null });
+        return null;
+      case 'link_fix':
+        return { ticketId: 49 };
+      default:
+        return null;
+    }
   }
   openPty(): Promise<PtyHandle> {
     return Promise.reject('no terminal in the mock');
