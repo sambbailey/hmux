@@ -42,7 +42,7 @@ interface Row {
   needs: number;
   /** Status in words for an active project ("2 need you", "Done · 2m ago", "Running"); null when quiet. */
   words: string | null;
-  /** Tabs still running behind a needs-you or done status, said on a second line; 0 when `words` covers it. */
+  /** Tabs still running behind a needs-you or done status, said after it; 0 when `words` covers it. */
   alsoRunning: number;
   path: string;
   /** The remote it lives on; null for this machine. */
@@ -172,6 +172,7 @@ function split(name: string, term: string): [string, string, string] {
             [attr.aria-selected]="r.ws.id === selectedId()"
             [attr.aria-label]="r.label"
             [attr.data-state]="r.state"
+            [title]="r.words ? r.path : ''"
             (pointermove)="active.set(i)"
             (click)="pick(r.ws.id)"
             (contextmenu)="onContext($event, r.ws)"
@@ -186,55 +187,59 @@ function split(name: string, term: string): [string, string, string] {
                 <span class="name">{{ r.parts[0] }}@if (r.parts[1]) {<mark>{{ r.parts[1] }}</mark>}{{ r.parts[2] }}</span>
                 @if (r.ws.id === selectedId()) { <span class="cur">current</span> }
               </span>
-              <span class="path">
-                @if (r.named) { <span class="on">{{ r.machine }}</span> }
-                <span class="ptext mono">{{ r.path }}</span>
-                @if (r.repo !== null) {
-                  <svg class="kind" role="img" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"
-                    [attr.aria-label]="r.repo ? 'Git repo: board and git panel' : 'Plain folder: agents and terminals'">
-                    <title>{{ r.repo ? 'Git repo: board and git panel' : 'Plain folder: agents and terminals' }}</title>
-                    @if (r.repo) { <circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M11.5 7.5c0 2.5-3 2-7 3.5"/> }
-                    @else { <path d="M1.75 4.5a1 1 0 0 1 1-1h3l1.5 1.75h6a1 1 0 0 1 1 1V11.5a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/> }
-                  </svg>
-                }
-              </span>
-            </span>
-            @if (r.words) {
-              <span class="status" aria-hidden="true">
-                <span class="part first" [class.needs]="r.state === 'needs_you'">
-                  @switch (r.state) {
-                    @case ('done') { <span class="sdot done"></span> }
-                    @case ('working') { <span class="sdot working pulse"></span> }
-                  }
-                  {{ r.words }}
+              @if (r.words) {
+                <span class="status" aria-hidden="true">
+                  @if (r.named) { <span class="on">{{ r.machine }}</span> }
+                  <span class="part first" [class.needs]="r.state === 'needs_you'">
+                    @switch (r.state) {
+                      @case ('done') { <span class="sdot done"></span> }
+                      @case ('working') { <span class="sdot working pulse"></span> }
+                    }
+                    {{ r.words }}
+                  </span>
+                  @if (r.alsoRunning) { <span class="part"><span class="sdot working pulse"></span>{{ r.alsoRunning }} running</span> }
                 </span>
-                @if (r.alsoRunning) { <span class="part"><span class="sdot working pulse"></span>{{ r.alsoRunning }} running</span> }
-              </span>
-            }
-            <button
-              type="button"
-              class="star"
-              tabindex="-1"
-              [attr.aria-pressed]="!!r.ws.favorite"
-              [attr.aria-label]="'Favorite ' + r.ws.name"
-              [title]="r.ws.favorite ? 'Remove from favorites' : 'Add to favorites'"
-              (click)="$event.stopPropagation(); favorite.emit(r.ws)"
-            >
-              <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" [attr.fill]="r.ws.favorite ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg>
-            </button>
-            @if (r.hint) {
-              <span class="hint mono" aria-hidden="true">{{ r.hint }}</span>
-            }
-            <button
-              type="button"
-              class="more"
-              tabindex="-1"
-              [attr.aria-label]="'More actions for ' + r.ws.name"
-              [title]="r.home ? 'Reveal, favorite' : 'Rename, reveal, remove'"
-              (click)="$event.stopPropagation(); onContext($event, r.ws)"
-            >
-              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
-            </button>
+              } @else {
+                <span class="path">
+                  @if (r.named) { <span class="on">{{ r.machine }}</span> }
+                  <span class="ptext mono">{{ r.path }}</span>
+                  @if (r.repo !== null) {
+                    <svg class="kind" role="img" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"
+                      [attr.aria-label]="r.repo ? 'Git repo: board and git panel' : 'Plain folder: agents and terminals'">
+                      <title>{{ r.repo ? 'Git repo: board and git panel' : 'Plain folder: agents and terminals' }}</title>
+                      @if (r.repo) { <circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M11.5 7.5c0 2.5-3 2-7 3.5"/> }
+                      @else { <path d="M1.75 4.5a1 1 0 0 1 1-1h3l1.5 1.75h6a1 1 0 0 1 1 1V11.5a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/> }
+                    </svg>
+                  }
+                </span>
+              }
+            </span>
+            <span class="end">
+              @if (r.hint) {
+                <span class="hint mono" aria-hidden="true">{{ r.hint }}</span>
+              }
+              <button
+                type="button"
+                class="star"
+                tabindex="-1"
+                [attr.aria-pressed]="!!r.ws.favorite"
+                [attr.aria-label]="'Favorite ' + r.ws.name"
+                [title]="r.ws.favorite ? 'Remove from favorites' : 'Add to favorites'"
+                (click)="$event.stopPropagation(); favorite.emit(r.ws)"
+              >
+                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" [attr.fill]="r.ws.favorite ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg>
+              </button>
+              <button
+                type="button"
+                class="more"
+                tabindex="-1"
+                [attr.aria-label]="'More actions for ' + r.ws.name"
+                [title]="r.home ? 'Reveal, favorite' : 'Rename, reveal, remove'"
+                (click)="$event.stopPropagation(); onContext($event, r.ws)"
+              >
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+              </button>
+            </span>
           </div>
           @if (r.home && !terms().length && !grouped() && i < rows().length - 1 && !rows()[i + 1].group) {
             <div class="sep home-sep" role="presentation"></div>
@@ -332,25 +337,28 @@ function split(name: string, term: string): [string, string, string] {
     .ghead { padding: 10px 10px 4px; }
     .reorder { margin: -2px -6px -2px auto; padding: 2px 6px; border-radius: 6px; color: var(--text-2); }
     .reorder:hover { background: var(--button-hover); color: var(--text); }
-    .status { flex: none; display: flex; flex-direction: column; gap: 1px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; }
-    .part { display: flex; align-items: center; gap: 6px; }
+    .status { display: flex; align-items: center; gap: 12px; min-width: 0; overflow: hidden; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; }
+    .status .on { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .part { flex: none; display: flex; align-items: center; gap: 6px; }
     .part.needs { color: var(--st-needs-you); }
     .sdot { width: 6px; height: 6px; border-radius: 50%; }
     .done { background: var(--st-done); }
     .working { background: var(--st-running); }
     .pulse { animation: pulse 1.8s ease-in-out infinite; }
     @keyframes pulse { 50% { opacity: 0.3; } }
-    .hint { flex: none; width: 22px; text-align: right; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
+    .end { position: relative; flex: none; display: flex; justify-content: flex-end; width: 48px; }
+    .end .hint { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
+    .row.active .end .hint { opacity: 0; }
+    .hint { flex: none; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
     .more, .star {
       flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--text-3);
       opacity: 0; transition: opacity 120ms var(--ease);
     }
-    .star { margin: 0 -8px 0 -6px; }
     .row.active .more, .row.active .star { opacity: 1; }
     .more:hover, .star:hover { background: var(--button-hover); color: var(--text); }
     .sep { height: 1px; margin: 6px 4px; background: var(--hairline); }
     .row.add, .overview { min-height: 36px; }
-    .overview .hint { width: auto; margin-right: 4px; }
+    .overview .hint { margin-right: 4px; }
     @media (prefers-reduced-motion: reduce) { .pulse, .panel { animation: none; } .trigger svg { transition: none; } }
   `,
 })
