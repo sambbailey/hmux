@@ -15,8 +15,8 @@ use serde_json::{json, Map, Value};
 use super::auth::run_auth;
 use super::launch::{cli_spec, is_executable, LaunchError, LaunchSpec};
 use super::{lock, AcpError, AcpRuntime};
-use hmux_core::ids::AgentId;
 use crate::ollama;
+use hmux_core::ids::AgentId;
 
 /// How OpenCode names Ollama's models.
 pub(super) const PROVIDER: &str = "ollama/";

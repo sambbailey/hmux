@@ -3868,6 +3868,17 @@ fn chat_copy_is_for_agents_of_the_same_workspace() {
     assert!(ask(&other, "x").contains("no messages to read"));
 }
 
+#[test]
+fn a_local_chat_is_never_copied() {
+    let (h, ..) = sim_agent("");
+    let (ws, _) = repo_workspace(&h);
+    let ws = hmux_core::ids::WorkspaceId(ws);
+    let spawn = |agent| h.state.spawn_acp_agent(&ws, None, agent).unwrap().0;
+    let args = json!({"agentId": spawn("claude"), "of": spawn("local"), "name": "x"});
+    let e = dispatch(&h, "chat_copy", args).unwrap_err().message;
+    assert!(e.contains("stays on this Mac"), "{e}");
+}
+
 /// [`host`] with a Claude runtime whose adapters never answer.
 fn host_with_chats() -> TestHost {
     let h = host();

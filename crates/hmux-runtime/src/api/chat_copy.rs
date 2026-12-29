@@ -37,6 +37,10 @@ pub fn chat_copy<H: Host>(host: &H, a: ChatCopyArgs) -> Result<String, String> {
         let asks = store
             .agent(&AgentId(a.agent_id.clone()))
             .ok_or("this tab is gone")?;
+        // A copy would hand a private chat to whoever reads the message.
+        if of.acp.as_ref().is_some_and(|i| i.agent == "local") {
+            return Err("a Local chat stays on this Mac".into());
+        }
         if of.workspace_id != asks.workspace_id {
             return Err("it is in another workspace".into());
         }
