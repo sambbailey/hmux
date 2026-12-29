@@ -98,6 +98,15 @@
         ],
         "createdAt": "2026-12-21T15:58:19.641Z",
         "reason": "design system: DESIGN.md type scale sets 11/11.5/12/12.5/13px for meta/control/menu/body; menu mock follows it (same exception as planning-tab mock, bc586bc)"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "docs/design/question-options-mock.html"
+        ],
+        "createdAt": "2026-12-29T20:02:55.636Z",
+        "reason": "agent: mock copies the app's type scale from docs/design/DESIGN.md (11-20px)"
       }
     ]
   }
