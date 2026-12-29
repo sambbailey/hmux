@@ -14,6 +14,7 @@ use anyhow::{anyhow, bail, Result};
 use jiff::tz::TimeZone;
 use serde_json::json;
 
+use super::commands::{open_ask, plain_answer};
 use super::config::{self, AgentTicketMode, BoardConfig, PermissionMode};
 use super::confirm::Confirms;
 use super::db::Db;
@@ -50,6 +51,9 @@ pub(super) enum AskSlot {
     /// `answer` is applying the transition; the waiter must keep waiting.
     Answering,
     Answered(String),
+    /// The owner typed something that may not be the answer: the waiter
+    /// returns, so the agent can read it.
+    Typed,
 }
 
 /// Shared state for tool calls that block on a ticket.
@@ -1027,11 +1031,27 @@ impl TicketEngine {
             }
         };
         let (project, id) = (run.project_id.clone(), run.ticket_id);
+        let ask = match self.with_db(|db| open_ask(db, &project, id)) {
+            Ok(a) => a,
+            Err(e) => {
+                eventlog::log(format!("owner message on {project}/T-{id} failed: {e:#}"));
+                return;
+            }
+        };
+        let answer = ask.as_ref().and_then(|a| plain_answer(a, text));
+        let unsure = ask.is_some() && answer.is_none();
         let input = Input::OwnerReply {
             text: text.to_string(),
+            answer,
         };
         if let Err(e) = self.input(&project, id, input) {
             eventlog::log(format!("owner message on {project}/T-{id} failed: {e:#}"));
+        } else if unsure {
+            let (m, cv) = &self.inner.signal;
+            if let Some(slot @ AskSlot::Open) = lock(m).asks.get_mut(&run.id) {
+                *slot = AskSlot::Typed;
+                cv.notify_all();
+            }
         }
     }
 

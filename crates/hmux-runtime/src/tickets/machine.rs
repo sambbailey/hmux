@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 
+use super::commands::AskOption;
 use super::config::{BoardConfig, EpicQuestionsTo};
 use super::{
     CreatedBy, PlanStep, Run, Ticket, TicketKind, TicketState, REBASE_QUEUED, REBASE_SENT,
@@ -81,6 +82,7 @@ pub enum Input {
         /// The agent's rating, 1 to 10. A rated question that gets here is
         /// above what agents may decide, so only the owner answers it.
         level: Option<u32>,
+        options: Vec<AskOption>,
     },
     /// The agent settled something itself: log it (`event`, `payload`), and
     /// put the changed plan step in place if there is one.
@@ -142,6 +144,8 @@ pub enum Input {
     /// counts as answered).
     OwnerReply {
         text: String,
+        /// What `text` answers an open question with, when it can only be that.
+        answer: Option<String>,
     },
     /// The owner stopped the ticket's tab.
     OwnerStopped,
@@ -670,6 +674,7 @@ fn apply(
             file,
             approval,
             level,
+            options,
         } => {
             if busy(t) {
                 return Ok("");
@@ -681,7 +686,7 @@ fn apply(
             s.block(BLOCK_ASK, question);
             s.event(
                 "ask",
-                json!({"question": question, "detail": detail, "file": file, "approval": approval, "level": level, "lead": lead}),
+                json!({"question": question, "detail": detail, "file": file, "approval": approval, "level": level, "lead": lead, "options": options}),
             );
             if lead {
                 s.tell_lead(
@@ -1054,13 +1059,17 @@ fn apply(
             s.block(BLOCK_STOPPED, "stopped by you; resume or reset");
             Ok("stopped by owner")
         }
-        Input::OwnerReply { text } => {
+        Input::OwnerReply { text, answer } => {
             if t.state != Blocked {
                 return Ok("");
             }
             if reason_kind == Some(BLOCK_ASK) {
+                let Some(answer) = answer else {
+                    s.event("owner_message", json!({"text": text}));
+                    return Ok("owner wrote in the tab; question still open");
+                };
                 s.go(InProgress);
-                s.event("answer", json!({"answer": text}));
+                s.event("answer", json!({"answer": answer}));
                 Ok("question answered in the tab")
             } else {
                 s.resume_agent();
@@ -1453,6 +1462,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                options: vec![],
             };
             let s = step(&b, None, &cfg(), ask).unwrap();
             assert_eq!(s.to, TicketState::Blocked);
@@ -1499,6 +1509,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                options: vec![],
             },
         )
         .unwrap();
@@ -1542,6 +1553,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                options: vec![],
             }
         )));
     }
@@ -1750,6 +1762,7 @@ mod tests {
             file: None,
             approval: false,
             level: None,
+            options: vec![],
         };
         let s = step(&t, None, &advisor_cfg(), ask()).unwrap();
         assert!(escalated(&s));
@@ -1782,6 +1795,7 @@ mod tests {
                     file: None,
                     approval: false,
                     level: None,
+                    options: vec![],
                 }
             )
             .unwrap()
@@ -2354,6 +2368,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                options: vec![],
             },
         )
         .unwrap();
@@ -2481,6 +2496,7 @@ mod tests {
                 &cfg(),
                 Input::OwnerReply {
                     text: "carry on".into(),
+                    answer: (kind == BLOCK_ASK).then(|| "carry on".into()),
                 },
             )
             .unwrap();
@@ -2508,7 +2524,16 @@ mod tests {
             TicketState::Done,
         ] {
             let t = ticket(st);
-            let s = step(&t, None, &cfg(), Input::OwnerReply { text: "hi".into() }).unwrap();
+            let s = step(
+                &t,
+                None,
+                &cfg(),
+                Input::OwnerReply {
+                    text: "hi".into(),
+                    answer: None,
+                },
+            )
+            .unwrap();
             assert_eq!(s.to, st);
             assert!(s.effects.is_empty() && s.events.is_empty(), "{st:?}");
         }
@@ -2994,6 +3019,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                options: vec![],
             },
         )
         .unwrap();
@@ -3019,6 +3045,7 @@ mod tests {
                 file: Some("docs/m.html".into()),
                 approval: true,
                 level: None,
+                options: vec![],
             },
         )
         .unwrap();
@@ -3044,6 +3071,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                options: vec![],
             },
         )
         .unwrap();
@@ -3060,6 +3088,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                options: vec![],
             },
         )
         .unwrap();

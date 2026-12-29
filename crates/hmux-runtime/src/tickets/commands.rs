@@ -19,7 +19,7 @@ use super::{
 };
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Serialize)]
@@ -892,6 +892,17 @@ pub fn ticket_answer(eng: &TicketEngine, project: &str, id: u32, text: &str) -> 
     eng.answer(project, id, text)
 }
 
+/// One design a question offers: the owner picks it by name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AskOption {
+    pub name: String,
+    /// How it differs from the others, in one line.
+    #[serde(default)]
+    pub line: String,
+    /// An image, as a path inside the ticket's worktree.
+    pub picture: String,
+}
+
 /// The `ticket_ask` an agent is waiting on, for its own tab.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -902,6 +913,7 @@ pub struct OpenAskDto {
     pub detail: Option<String>,
     pub file: Option<String>,
     pub approval: bool,
+    pub options: Vec<AskOption>,
 }
 
 /// The file an agent's question points at, as an absolute path inside the
@@ -919,6 +931,43 @@ pub fn ticket_file_path(eng: &TicketEngine, project: &str, id: u32, file: &str) 
         bail!("{file} is outside the ticket's worktree");
     }
     Ok(path)
+}
+
+/// A typed message that can only be `ask`'s answer: an option's name or letter,
+/// or a yes to an approval. Anything else is for the agent to judge.
+pub(super) fn plain_answer(ask: &OwnerAsk, text: &str) -> Option<String> {
+    let said = text
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_lowercase()
+        .replace(',', "");
+    if ask.approval {
+        const YES: [&str; 11] = [
+            "yes",
+            "yes ok",
+            "yes please",
+            "ok",
+            "okay",
+            "approve",
+            "approved",
+            "yes approved",
+            "go ahead",
+            "lgtm",
+            "looks good",
+        ];
+        return YES
+            .contains(&said.as_str())
+            .then(|| text.trim().to_string());
+    }
+    let said = ["pick ", "option ", "go with "]
+        .iter()
+        .find_map(|p| said.strip_prefix(p))
+        .unwrap_or(&said);
+    ask.options
+        .iter()
+        .zip('a'..)
+        .find(|(o, letter)| said == o.name.to_lowercase() || said == letter.to_string())
+        .map(|(o, _)| o.name.clone())
 }
 
 /// The ticket's saved mock, if its file is still there.
@@ -962,6 +1011,7 @@ pub struct OwnerAsk {
     pub approval: bool,
     /// Approving it also changes the plan.
     pub plan_change: bool,
+    pub options: Vec<AskOption>,
 }
 
 /// What the owner answers an [`OwnerAsk`] with.
@@ -1011,6 +1061,9 @@ fn ask_of(db: &Db, project: &str, t: &Ticket) -> Result<Option<(OwnerAsk, bool)>
         file: text("file"),
         approval: flag("approval") || t.plan_change.is_some(),
         plan_change: t.plan_change.is_some(),
+        options: (e.payload.get("options"))
+            .and_then(|o| serde_json::from_value(o.clone()).ok())
+            .unwrap_or_default(),
     };
     Ok(Some((ask, flag("lead"))))
 }
@@ -1097,6 +1150,7 @@ pub fn ticket_open_ask(eng: &TicketEngine, agent_id: &str) -> Result<Option<Open
                 question: a.question,
                 detail: a.detail,
                 file: a.file,
+                options: a.options,
                 // A plan change has its own card there.
                 approval: a.approval && !a.plan_change,
             }),
