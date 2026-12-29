@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><title>hmux: one workspace on two machines (options)</title>
+<link rel="stylesheet" href="../../ui/src/styles.css">
+<style>
+/* Tokens, pills, popovers and buttons come from ui/src/styles.css. */
+@font-face { font-family:'Geist Sans'; font-weight:400; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2'); }
+@font-face { font-family:'Geist Sans'; font-weight:500; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-500-normal.woff2'); }
+@font-face { font-family:'Geist Sans'; font-weight:600; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-600-normal.woff2'); }
+@font-face { font-family:'Geist Mono'; font-weight:400; src:url('../../ui/node_modules/@fontsource/geist-mono/files/geist-mono-latin-400-normal.woff2'); }
+* { box-sizing:border-box; }
+html, body { height:auto; overflow:auto; }
+body { margin:0 auto; padding:28px 32px 64px; width:1304px; background:var(--pane-bg); color:var(--text); font:13px/1.45 'Geist Sans',sans-serif; user-select:text; }
+.mono { font-family:'Geist Mono',monospace; font-variant-numeric:tabular-nums; }
+.top { display:flex; align-items:center; } h1 { margin:0; font-size:20px; font-weight:600; } .top button { margin-left:auto; }
+h2 { margin:44px 0 4px; font-size:15px; font-weight:600; } h3 { margin:24px 0 2px; font-size:13px; font-weight:600; }
+.cap { margin:0 0 12px; max-width:105ch; font-size:12px; color:var(--text-3); }
+.win { position:relative; width:1240px; height:470px; display:flex; flex-direction:column; overflow:hidden; border:1px solid var(--border); border-radius:12px; background:var(--pane-bg); }
+.bar { flex:none; display:flex; align-items:center; gap:8px; height:46px; padding:0 14px; border-bottom:1px solid var(--hairline); }
+.lights { display:flex; gap:8px; margin-right:12px; } .lights i { width:12px; height:12px; border-radius:50%; background:var(--field-border); }
+.ws { font-size:13px; font-weight:600; } .sp { flex:1; } .chev { color:var(--text-3); font-size:10px; }
+.ib { display:grid; place-items:center; width:30px; height:30px; border-radius:8px; color:var(--text-3); } .ib.on { background:var(--selected); color:var(--text); }
+.body { flex:1; min-height:0; display:flex; }
+.side { flex:none; width:240px; display:flex; flex-direction:column; padding:8px; background:var(--sidebar-bg); border-right:1px solid var(--hairline); }
+.sh { height:28px; padding:0 8px; display:flex; align-items:center; font-size:12px; color:var(--text-3); }
+.tab { display:flex; align-items:center; gap:8px; height:30px; padding:0 8px; border-radius:8px; font-size:12.5px; color:var(--text-2); } .tab .end { margin-left:auto; font-size:11px; color:var(--text-3); }
+.line { height:1px; margin:8px 4px; background:var(--divider); }
+.main { flex:1; min-width:0; display:flex; flex-direction:column; padding:14px 18px; }
+.bh { display:flex; align-items:center; gap:10px; margin-bottom:12px; } .bh b { font-size:15px; font-weight:600; } .bh span { font-size:12px; color:var(--text-3); }
+.cols { flex:1; min-height:0; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.col { padding:8px; border:1px solid var(--hairline); border-radius:10px; background:var(--sidebar-bg); }
+.ct { display:flex; padding:2px 6px 8px; font-size:12px; font-weight:500; color:var(--text-2); } .ct span { margin-left:auto; font-weight:400; color:var(--text-3); }
+.card { margin-bottom:6px; padding:9px 11px; border:1px solid var(--border); border-radius:8px; background:var(--surface); }
+.card b { display:block; margin-bottom:4px; font-size:12.5px; font-weight:600; line-height:1.35; }
+.r { display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--text-3); white-space:nowrap; } .r .end { margin-left:auto; }
+.dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--st-running); } .g { background:var(--st-done); } .a { background:var(--st-needs-you); }
+.ok, .add { color:var(--st-done); } .del { color:var(--danger); } .t2 { color:var(--text-2); } .t1 { color:var(--text); }
+.hmx-pop { animation:none; user-select:text; }
+.pop { width:360px; padding:12px; }
+.ph { display:flex; align-items:center; gap:8px; margin-bottom:2px; font-weight:600; }
+.li { display:flex; gap:8px; align-items:center; height:28px; font-size:12.5px; color:var(--text-2); } .li .id { width:36px; font-size:11.5px; color:var(--text-3); } .li .n { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .li .end { font-size:11px; color:var(--text-3); }
+.list { margin:8px 0; padding:4px 0; border:solid var(--hairline); border-width:1px 0; }
+.acts { display:flex; justify-content:flex-end; gap:8px; margin-top:10px; }
+.strip { display:flex; align-items:center; gap:10px; height:42px; margin-bottom:12px; padding:0 8px 0 12px; border:1px solid var(--border); border-radius:8px; background:var(--surface); font-size:12.5px; }
+.sbox { margin-top:auto; padding:10px; border:1px solid var(--border); border-radius:8px; background:var(--surface); font-size:12.5px; } .sbox .acts { justify-content:flex-start; margin-top:8px; }
+.row4 { display:grid; grid-template-columns:repeat(3,360px); gap:24px; align-items:start; } .row2 { display:grid; grid-template-columns:340px 340px 1fr; gap:28px; align-items:start; }
+.lab { margin:0 0 8px; font-size:12px; color:var(--text-2); }
+.menu { width:340px; padding:6px; background:var(--sidebar-bg); }
+.mh { padding:8px 10px 4px; display:flex; align-items:center; gap:6px; font-size:11px; font-weight:500; color:var(--text-3); }
+.mr { display:flex; align-items:center; gap:10px; min-height:46px; padding:0 8px; border-radius:8px; } .mr.on { background:var(--selected); }
+.tile { flex:none; display:grid; place-items:center; width:26px; height:26px; border-radius:7px; background:var(--wash-5); color:var(--text-2); font-size:11px; font-weight:600; }
+.mt { min-width:0; } .mt b { display:block; font-size:13px; font-weight:500; } .mt small { display:flex; gap:6px; align-items:center; font-size:11px; color:var(--text-3); }
+.group { border:1px solid var(--hairline); border-radius:8px; background:var(--surface); } .sr { display:flex; align-items:center; gap:16px; padding:10px 12px; } .sr + .sr { border-top:1px solid var(--hairline); } .sr > div:first-child { flex:1; }
+.note { margin-top:2px; font-size:12px; color:var(--text-3); }
+.sel { height:28px; padding:0 10px; display:flex; align-items:center; gap:8px; border:1px solid var(--field-border); border-radius:6px; font-size:12px; white-space:nowrap; }
+.sw { flex:none; position:relative; width:32px; height:18px; border-radius:9px; background:var(--switch-off); } .sw::after { content:''; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:var(--switch-knob); }
+.new { padding:16px; }
+.seg button { min-width:0 !important; }
+</style></head><body>
+<div class="top"><h1>One workspace, two machines</h1><button class="hmx-gbtn" id="theme">Light / dark</button></div>
+
+<h2>1. Where finished devbox work shows</h2>
+<p class="cap">Pick one. Same moment in each: you open your Mac and the devbox has merged five tickets into its own master.</p>
+<div id="opts"></div>
+
+<h2>2. What happens next</h2>
+<p class="cap">The same card in its other states, whichever option you pick.</p>
+<div class="row4" id="states"></div>
+
+<h2>3. How the workspace looks</h2>
+<p class="cap">Today the Mac and devbox folders are two workspaces. Linked, they become one row, one sidebar and one board.</p>
+<div class="row2">
+  <div><p class="lab">Today</p><div id="m0"></div></div>
+  <div><p class="lab">Linked</p><div id="m1"></div></div>
+  <div><p class="lab">Choosing where a ticket runs</p><div class="group new" id="tk"></div></div>
+</div>
+
+<h2>4. Settings for one workspace</h2>
+<p class="cap">Settings › Board already has a “Settings for” picker with overrides per workspace. This adds a “Machines” group there, shown only when one workspace is picked.</p>
+<div id="set" style="width:720px"></div>
+
+<script>
+document.getElementById('theme').onclick = () => { const h = document.documentElement; h.dataset.theme = h.dataset.theme === 'light' ? 'dark' : 'light'; };
+const el = (id, html) => { document.getElementById(id).innerHTML = html; };
+const box = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/><path d="M4.5 4.75h.01M4.5 11.25h.01"/></svg>';
+const down = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/></svg>';
+const boardIcon = '<svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="3.5" height="11" rx="1"/><rect x="6.5" y="2.5" width="3.5" height="7" rx="1"/><rect x="11" y="2.5" width="3" height="9" rx="1"/></svg>';
+const done = [['T-41', 'Export totals by month', 212, 18], ['T-42', 'Skip blank rows on import', 38, 6], ['T-43', 'Date formats per column', 164, 40], ['T-44', 'Faster parse for big files', 97, 71], ['T-46', 'Error list you can copy', 55, 9]];
+const list = `<div class="list">${done.map(([i, n, a, d]) => `<div class="li"><span class="id mono">${i}</span><span class="n">${n}</span><span class="end mono"><span class="add">+${a}</span> <span class="del">−${d}</span></span></div>`).join('')}</div>`;
+const btns = (...b) => `<div class="acts">${b.map((t, i) => `<button class="hmx-gbtn${i === b.length - 1 ? ' primary' : ''}">${t}</button>`).join('')}</div>`;
+const pop = (title, sub, mid, acts) => `<div class="hmx-pop pop"><div class="ph">${title}</div><div class="hmx-pop-muted">${sub}</div>${mid}${acts}</div>`;
+const ready = pop('devbox finished 5 tickets', 'Reviewed and merged there. Not on this Mac yet.', list, btns('See changes', 'Bring in'));
+
+const card = (t, id, st, dot, on) => `<div class="card"><b>${t}</b><div class="r"><span class="t2">Claude</span>${on ? `<span>· ${on}</span>` : ''}<span class="end mono">${id}</span></div>${st ? `<div class="r" style="margin-top:3px">${dot}<span>${st}</span></div>` : ''}</div>`;
+const D = (c = '') => `<span class="dot ${c}"></span>`;
+const col = (n, c, x) => `<div class="col"><div class="ct">${n}<span>${c}</span></div>${x}</div>`;
+const board = `<div class="cols">${col('Backlog', 1, card('Import from Google Sheets', 'T-49', '', ''))}${col('In Progress', 2, card('Undo for bulk edits', 'T-47', 'Running tests', D(), 'devbox') + card('New empty state', 'T-48', 'Editing 3 files', D(), 'This Mac'))}${col('Review', 0, '')}${col('Done', 5, done.slice(0, 3).map(([i, n]) => card(n, i, 'Merged on devbox', D('g'), 'devbox')).join(''))}</div>`;
+const win = (o) => `<div class="win"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="ws">tallycsv</span><span class="chev">⌄</span><span class="sp"></span>${o.pill ? `<span class="hmx-pill open t1" style="gap:7px">${down}5 from devbox</span>` : ''}<span class="hmx-pill">⎇ <span class="t2">master</span></span><span class="hmx-pill">⌘K</span><span class="ib on">${boardIcon}</span></div>
+<div class="body"><div class="side"><div class="sh">Agents</div><div class="tab">${D()}New empty state<span class="end mono">4:12</span></div><div class="tab">${D()}Undo for bulk edits<span class="end">devbox</span></div><div class="line"></div><div class="sh">Terminals</div><div class="tab">${D('g')}zsh</div>${o.side ? `<div class="sbox"><div class="t1">devbox finished 5 tickets</div><div class="hmx-pop-muted">Not on this Mac yet</div><div class="acts"><button class="hmx-gbtn primary">Bring in</button><button class="hmx-gbtn">See changes</button></div></div>` : ''}</div>
+<div class="main"><div class="bh"><b>tallycsv</b><span>2 of 4 running</span></div>${o.strip ? `<div class="strip"><span class="t2" style="display:flex">${down}</span><span>devbox finished 5 tickets</span><span class="mono" style="font-size:11.5px"><span class="add">+566</span> <span class="del">−144</span></span><span class="sp"></span><button class="hmx-gbtn">See changes</button><button class="hmx-gbtn primary">Bring in</button></div>` : ''}${board}</div></div>
+${o.pill ? `<div style="position:absolute;top:44px;right:150px">${ready}</div>` : ''}</div>`;
+el('opts', [
+  ['A. Pill in the title bar (picked)', 'Next to the branch, because that is what it changes. You see it from any tab, and it goes once the work is in. A click opens the list.', { pill: 1 }],
+  ['B. Line on the board', 'Both buttons in view with no extra click, but you only see it with the board open.', { strip: 1 }],
+  ['C. Card at the bottom of the sidebar', 'Always in view with both buttons. Takes space from your tabs, and needs a separate version for the collapsed sidebar.', { side: 1 }],
+].map(([t, c, o]) => `<h3>${t}</h3><p class="cap">${c}</p>${win(o)}`).join(''));
+
+el('states', [
+  ['Brought in, push off', pop(`${D('g')}5 tickets are in your master`, 'Nothing was pushed. Your master is 5 tickets ahead of GitHub.', '', btns('Undo', 'Push…'))],
+  ['You both changed the same code', pop(`${D('a')}2 files need sorting out`, 'Your master has not changed. T-43 and your own commits both edit:', '<div class="list"><div class="li mono" style="font-size:11.5px">src/parse/dates.ts</div><div class="li mono" style="font-size:11.5px">src/parse/columns.ts</div></div>', btns('See changes', 'Let Claude fix it'))],
+  ['devbox is offline', pop('<span class="hmx-conn-dot"></span>Can’t reach devbox', 'It had 3 tickets running when last seen, 12 minutes ago. Its work stays there until it is back.', '', btns('Try again'))],
+].map(([t, h]) => `<div><p class="lab">${t}</p>${h}</div>`).join(''));
+
+const mr = (n, sub, on) => `<div class="mr${on ? ' on' : ''}"><span class="tile">${n.slice(0, 2).replace(/^./, (c) => c.toUpperCase())}</span><span class="mt"><b>${n}</b><small>${sub}</small></span></div>`;
+const conn = '<span class="hmx-conn-dot" data-state="connected"></span>';
+const path = (p) => `<span class="mono">${p}</span>`;
+el('m0', `<div class="hmx-pop menu"><div class="mh">This computer</div>${mr('tallycsv', path('~/Development/tallycsv'), 1)}${mr('popkin', path('~/Development/popkin'))}<div class="mh">${conn}devbox</div>${mr('tallycsv', path('~/code/tallycsv'))}${mr('ops', path('/srv/ops'))}</div>`);
+el('m1', `<div class="hmx-pop menu"><div class="mh">This computer</div>${mr('tallycsv', `This Mac + ${conn} devbox · 5 to bring in`, 1)}${mr('popkin', path('~/Development/popkin'))}<div class="mh">${conn}devbox</div>${mr('ops', path('/srv/ops'))}</div>`);
+el('tk', `<div style="font-size:15px;font-weight:600">Import from Google Sheets</div><p class="note" style="margin:6px 0 16px">Let people paste a sheet link and pick the tab to import.</p><div class="sr" style="padding:0"><div class="t2">Runs on</div><div class="hmx-seg seg"><button aria-pressed="false">This Mac</button><button aria-pressed="true">devbox</button></div></div><p class="note" style="margin-top:12px">Keeps going when your Mac is closed. Uses your last commit; 2 uncommitted files stay here.</p>`);
+
+const sr = (l, n, c) => `<div class="sr"><div><div>${l}</div><div class="note">${n}</div></div>${c}</div>`;
+el('set', `<div class="group">${sr('Settings for', 'This workspace’s overrides.', '<div class="sel">tallycsv <span class="chev">⌄</span></div>')}</div><h3 style="margin:20px 0 8px 2px">Machines</h3><div class="group">
+${sr('Also runs on', `${path('~/code/tallycsv')} on devbox`, '<button class="hmx-gbtn">Unlink</button>')}
+${sr('New tickets run on', 'You can change it on each ticket.', '<div class="hmx-seg seg"><button aria-pressed="true">This Mac</button><button aria-pressed="false">devbox</button></div>')}
+${sr('Bring in finished work by itself', 'When your Mac connects and nothing conflicts. Off: you click Bring in.', '<span class="sw"></span>')}
+${sr('Push master after bringing work in', 'Off: nothing reaches GitHub until you push.', '<span class="sw"></span>')}</div>`);
+</script></body></html>

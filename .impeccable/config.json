@@ -107,6 +107,18 @@
         ],
         "createdAt": "2026-12-29T20:02:55.636Z",
         "reason": "agent: mock copies the app's type scale from docs/design/DESIGN.md (11-20px)"
+      },
+      {
+        "rule": "overused-font",
+        "value": "geist sans",
+        "createdAt": "2026-12-29T14:40:32.412Z",
+        "reason": "project rule: CLAUDE.md and docs/design/DESIGN.md require Geist in the app and in mocks"
+      },
+      {
+        "rule": "overused-font",
+        "value": "geist mono",
+        "createdAt": "2026-12-29T14:40:32.486Z",
+        "reason": "project rule: CLAUDE.md and docs/design/DESIGN.md require Geist in the app and in mocks"
       }
     ]
   }

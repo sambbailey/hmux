@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><title>hmux: a busy workspace on two machines</title>
+<link rel="stylesheet" href="../../ui/src/styles.css">
+<style>
+/* Tokens and shared classes come from ui/src/styles.css. */
+@font-face { font-family:'Geist Sans'; font-weight:400; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2'); }
+@font-face { font-family:'Geist Sans'; font-weight:500; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-500-normal.woff2'); }
+@font-face { font-family:'Geist Sans'; font-weight:600; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-600-normal.woff2'); }
+@font-face { font-family:'Geist Mono'; font-weight:400; src:url('../../ui/node_modules/@fontsource/geist-mono/files/geist-mono-latin-400-normal.woff2'); }
+* { box-sizing:border-box; }
+html, body { height:auto; overflow:auto; }
+body { margin:0 auto; padding:28px 32px 48px; width:1300px; background:var(--pane-bg); color:var(--text); font:13px/1.45 'Geist Sans',sans-serif; user-select:text; }
+.mono { font-family:'Geist Mono',monospace; font-variant-numeric:tabular-nums; }
+.top { display:flex; align-items:center; margin-bottom:20px; } h1 { margin:0; font-size:20px; font-weight:600; } .top button { margin-left:auto; }
+h2 { margin:0 0 4px; font-size:13px; font-weight:600; } .cap { min-height:76px; margin:0 0 12px; font-size:12px; color:var(--text-3); }
+.opts { display:grid; grid-template-columns:repeat(3,360px); gap:48px; } .pair { display:flex; gap:16px; align-items:flex-start; }
+.side { width:240px; height:440px; padding:8px; border:1px solid var(--border); border-radius:10px; background:var(--sidebar-bg); }
+.rail { width:52px; padding:8px 7px; }
+.sh { display:flex; align-items:center; gap:7px; height:28px; padding:0 6px 0 8px; font-size:12px; color:var(--text-3); } .sh .plus { margin-left:auto; }
+.plus { display:grid; place-items:center; width:20px; height:20px; font-size:15px; color:var(--text-3); }
+.tab { display:flex; align-items:center; gap:9px; height:30px; padding:0 8px; border-radius:8px; font-size:12.5px; color:var(--text-2); white-space:nowrap; } .tab.on { background:var(--selected); color:var(--text); }
+.tab .n { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; } .tab .t { font-size:11px; color:var(--text-3); } .srv { display:flex; color:var(--text-3); }
+.ic { position:relative; flex:none; display:grid; place-items:center; width:16px; height:16px; color:var(--text-3); } .ic i { position:absolute; right:-3px; bottom:-3px; width:7px; height:7px; border-radius:50%; background:var(--st-running); box-shadow:0 0 0 1.5px var(--sidebar-bg); } .ic i.g { background:var(--st-done); } .ic i.z { background:var(--st-idle); }
+.rail .tab { height:36px; padding:0; justify-content:center; } .rail .plus { width:36px; height:28px; } .rail .mk { display:grid; place-items:center; height:28px; color:var(--text-3); }
+.ic .srv { position:absolute; left:-7px; top:-5px; }
+.line { height:1px; margin:8px 4px; background:var(--divider); } .off .tab { opacity:.45; }
+.low { display:grid; grid-template-columns:240px 300px 1fr; gap:48px; margin-top:40px; } .low .side { height:auto; } .lab { margin:0 0 8px; font-size:12px; color:var(--text-2); }
+.hmx-pop { animation:none; width:240px; padding:6px; } .mi { display:flex; align-items:center; gap:9px; height:28px; padding:0 8px; border-radius:6px; font-size:12.5px; } .mi .ic { width:15px; }
+
+.blk { display:flex; gap:28px; align-items:flex-start; margin-bottom:44px; } .blk > div { flex:none; } h2.big { margin:0 0 4px; font-size:15px; } .cap { min-height:0; max-width:105ch; margin-bottom:16px; }
+.side { height:auto; } .ov { width:320px; padding:10px; } .rail { width:52px; padding:8px 0; display:flex; flex-direction:column; align-items:center; gap:4px; } .rail .tab { width:36px; border-radius:8px; }
+.fold { position:relative; display:flex; align-items:center; gap:8px; height:32px; padding:0 10px 0 6px; border-radius:8px; font-size:13px; font-weight:600; } .fold.hov { background:var(--hover); }
+.fold .chev { flex:none; color:var(--text-3); } .fold.shut .chev { transform:rotate(-90deg); } .fold .sp { flex:1; }
+.tile { flex:none; display:grid; place-items:center; width:18px; height:18px; border-radius:5px; background:color-mix(in srgb,var(--tint) 13%,var(--sidebar-bg)); color:color-mix(in oklab,var(--tint) var(--ident-strength),var(--text)); font-size:9px; font-weight:600; } .tile.l { width:24px; height:24px; border-radius:6px; font-size:10.5px; } .tile.m { --tint:var(--text-3); } .tile .srv { color:var(--text-2); }
+.count { display:flex; align-items:center; gap:5px; font-size:11.5px; font-weight:400; color:var(--text-2); } .count.d { color:var(--text-2); gap:3px; } .hmx-mark { animation:none !important; }
+.sub { margin-left:16px; font-size:12.5px; font-weight:500; color:var(--text-2); } .rows { padding:2px 0 6px; } .ov .rows .tab { padding-left:16px; } .ov .rows.in .tab { padding-left:36px; }
+.ov .line { margin:6px 0; } .tray { display:flex; flex-direction:column; align-items:center; gap:2px; padding:2px; border-radius:10px; background:color-mix(in srgb,var(--wash) 3.5%,transparent); box-shadow:inset 0 0 0 1px var(--hairline); }
+.it { position:relative; display:grid; place-items:center; width:36px; height:36px; } .it .hmx-mark { position:absolute; right:3px; bottom:3px; box-shadow:0 0 0 2px var(--sidebar-bg); }
+.rail .line { width:24px; margin:6px 0; } .calm { min-height:28px; padding-left:6px; font-size:12.5px; color:var(--text-3); }
+
+.blk { gap:24px; } .side.h { height:800px; overflow:hidden; position:relative; } .side.h::after { content:''; position:absolute; inset:auto 0 0 0; height:28px; background:linear-gradient(transparent,var(--sidebar-bg)); }
+.cluster { display:flex; flex-direction:column; gap:2px; margin:2px 0; padding:3px; border-radius:10px; background:var(--surface); box-shadow:inset 0 0 0 1px var(--border); } .cluster .tab { padding:0 5px; } .cluster .tab.on { background:var(--hover-strong); } .ov .rows .cluster { margin-left:11px; } .ov .rows .cluster .tab { padding-left:2px; } .ov .rows.in .cluster { margin-left:31px; }
+.rail .line, .rail .plus, .rail .tray, .rail .it { flex:none; } .rail .cluster { flex:none; margin:0; padding:2px; } .rail .cluster .tab { padding:0; } .rail .tab { position:relative; flex:none; }
+.bn { display:flex; align-items:center; gap:3px; } .bn i { width:5px; height:5px; border-radius:50%; background:var(--st-running); } .bn i.n { background:var(--st-needs-you); } .bn b { font:11px 'Geist Mono',monospace; color:var(--text-3); }
+.rail .tab.w { height:44px; flex-direction:column; gap:6px; } .rail .bn i { width:4px; height:4px; } .rail .bn b { font-size:9px; line-height:6px; }
+.ic i.n { background:var(--st-needs-you); } .tab.ask { background:var(--needs-you-bg); color:var(--text); } .tab.zz { color:var(--text-3); } .rail .tab.zz { opacity:.6; }
+.need { padding:10px 12px; margin:4px 0 12px; border:1px solid var(--needs-you-line); border-radius:8px; background:var(--needs-you-bg); font-size:13px; } .need small { display:block; margin:1px 0 8px; font-size:11.5px; color:var(--text-3); } .need .hmx-gbtn { height:26px; margin-right:6px; }
+.nh { padding-left:6px; font-size:13px; font-weight:600; } .nh span { margin-left:6px; font-size:11.5px; font-weight:400; color:var(--st-needs-you); }
+/* Collapsed: a split has room round its tabs, and inside a workspace's tray it is a fill with no second outline. */
+.rail .cluster { width:40px; padding:4px; gap:4px; margin:4px 0; border-radius:10px; } .rail .cluster .tab { width:32px; height:32px; border-radius:6px; } .rail .cluster .tab.w { height:42px; }
+.rail .tray .cluster { background:color-mix(in srgb,var(--wash) 5%,transparent); box-shadow:none; }
+.rail .ic i { right:-5px; bottom:-4px; width:6px; height:6px; }
+.rail .ic i { box-shadow:none; } .rail .tray .cluster .tab.on, .rail .tray .cluster .tab.on:hover { background:color-mix(in srgb,var(--wash) 11%,transparent); }
+/* devbox's heading: its icon and name stand in the tabs' own columns, the chevron follows the name. */
+.fold.dv { gap:8px; padding-left:7px; } .fold.dv .chev { order:1; margin-left:-2px; } .fold.dv .sp { order:2; } .fold.dv :is(.count, .hp) { order:3; }
+.ov .fold.dv { margin-left:0; padding-left:15px; } .ov .rows.in { position:relative; } .ov .rows.in::before { content:''; position:absolute; left:24px; top:2px; bottom:10px; width:1px; background:var(--divider); }
+/* Collapsed. A: a box of its own, like a workspace's, named. B: a named section inside the workspace's box. */
+.rail .bx { --bxbg:color-mix(in srgb,var(--wash) 3.5%,var(--sidebar-bg)); display:flex; flex-direction:column; align-items:center; gap:2px; flex:none; } .rail .bx > div:not(.it) { display:flex; flex-direction:column; align-items:center; gap:2px; }
+.rail .bx > .it { position:sticky; top:-8px; z-index:2; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; width:40px; height:46px; border-radius:8px; background:var(--bxbg); } .rail .bx > .it:hover { background:var(--hover-strong); }
+.rail .bx .nm { max-width:38px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:9.5px; line-height:11px; color:var(--text-2); } .rail .bx .srv { color:var(--text); } .rail .bx .hmx-mark { right:6px; bottom:17px; box-shadow:0 0 0 2px var(--bxbg); }
+.rail .bx.A { width:44px; } .rail .bx.A .tile { background:var(--hover-strong); } .rail .tray + .bx.A { margin-top:2px; }
+.rail .bx.B { width:40px; } .rail .bx.B > .it { height:42px; margin-top:7px; } .rail .bx.B > .it::before { content:''; position:absolute; top:-4px; left:8px; right:8px; height:1px; background:var(--divider); } .rail .bx.B .tile { height:16px; background:none; } .rail .bx.B .hmx-mark { bottom:19px; } .rail > .bx.B { --bxbg:var(--sidebar-bg); } .rail > .bx.B > .it { margin-top:0; } .rail > .bx.B > .it::before { display:none; }
+</style></head><body>
+<div class="top"><h1>A busy workspace</h1><button class="hmx-gbtn" id="theme">Light / dark</button></div>
+<p class="cap">10 tabs on the Mac and 8 on devbox, with splits, simulators and subagents, in a window 800px tall. Lists that don’t fit scroll, as today.</p>
+<h2 class="big">1. In the workspace</h2><p class="cap">Splits keep their box. Simulators only run on the Mac, so they never appear under devbox.</p><div class="blk" id="w"></div>
+<h2 class="big">2. In Overview</h2><p class="cap">Overview lists split tabs without a box today. Here they get the workspace’s box, so a split still reads as one thing.</p><div class="blk" id="v"></div>
+<h2 class="big">3. A split across both machines</h2><p class="cap">For example a devbox agent beside a simulator on your Mac. It sits with the Mac’s tabs, and the devbox tab carries the server icon.</p><div class="blk" id="x"></div>
+<script>
+document.getElementById('theme').onclick = () => { const h = document.documentElement; h.dataset.theme = h.dataset.theme === 'light' ? 'dark' : 'light'; };
+const C = `<svg width="15" height="15" style="color:var(--brand-claude)" viewBox="0 0 24 24"><path fill="currentColor" d="m4.714 15.956l4.718-2.648l.079-.23l-.08-.128h-.23l-.79-.048l-2.695-.073l-2.337-.097l-2.265-.122l-.57-.121l-.535-.704l.055-.353l.48-.321l.685.06l1.518.104l2.277.157l1.651.098l2.447.255h.389l.054-.158l-.133-.097l-.103-.098l-2.356-1.596l-2.55-1.688l-1.336-.972l-.722-.491L2 6.223l-.158-1.008l.656-.722l.88.06l.224.061l.893.686l1.906 1.476l2.49 1.833l.364.304l.146-.104l.018-.072l-.164-.274l-1.354-2.446l-1.445-2.49l-.644-1.032l-.17-.619a3 3 0 0 1-.103-.729L6.287.133L6.7 0l.995.134l.42.364l.619 1.415L9.735 4.14l1.555 3.03l.455.898l.243.832l.09.255h.159V9.01l.127-1.706l.237-2.095l.23-2.695l.08-.76l.376-.91l.747-.492l.583.28l.48.685l-.067.444l-.286 1.851l-.558 2.903l-.365 1.942h.213l.243-.242l.983-1.306l1.652-2.064l.728-.82l.85-.904l.547-.431h1.032l.759 1.129l-.34 1.166l-1.063 1.347l-.88 1.142l-1.263 1.7l-.79 1.36l.074.11l.188-.02l2.853-.606l1.542-.28l1.84-.315l.832.388l.09.395l-.327.807l-1.967.486l-2.307.462l-3.436.813l-.043.03l.049.061l1.548.146l.662.036h1.62l3.018.225l.79.522l.473.638l-.08.485l-1.213.62l-1.64-.389l-3.825-.91l-1.31-.329h-.183v.11l1.093 1.068l2.003 1.81l2.508 2.33l.127.578l-.321.455l-.34-.049l-2.204-1.657l-.85-.747l-1.925-1.62h-.127v.17l.443.649l2.343 3.521l.122 1.08l-.17.353l-.607.213l-.668-.122l-1.372-1.924l-1.415-2.168l-1.141-1.943l-.14.08l-.674 7.254l-.316.37l-.728.28l-.607-.461l-.322-.747l.322-1.476l.388-1.924l.316-1.53l.285-1.9l.17-.632l-.012-.042l-.14.018l-1.432 1.967l-2.18 2.945l-1.724 1.845l-.413.164l-.716-.37l.066-.662l.401-.589l2.386-3.036l1.439-1.882l.929-1.086l-.006-.158h-.055L4.138 18.56l-1.13.146l-.485-.456l.06-.746l.231-.243l1.907-1.312Z"/></svg>`;
+const svg = (p, s = 15, w = 1.4) => `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+const T = svg('<path d="M3 4.5 6.5 8 3 11.5M8.5 11.5H13"/>');
+const P = svg('<path d="M5.5 1.5h5a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5h-5A1.5 1.5 0 0 1 4 13V3a1.5 1.5 0 0 1 1.5-1.5zM7.2 12.2h1.6"/>', 14, 1.6), I = svg('<path d="M4 1.8h8A1.2 1.2 0 0 1 13.2 3v10a1.2 1.2 0 0 1-1.2 1.2H4A1.2 1.2 0 0 1 2.8 13V3A1.2 1.2 0 0 1 4 1.8zM7.2 12h1.6"/>', 14, 1.6);
+const srv = (s) => `<span class="srv">${svg('<rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/>', s, 1.5)}</span>`;
+const chev = '<svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+const j = (l, f) => l.map(f).join('');
+// {n name, i icon, d dot (null = none), t time, b subagents, on, ask, r = on devbox in a mixed split}; an array is a split
+const ma = [{ n: 'New empty state', i: C, d: '', t: '4:12', b: 3, on: 1 }, [{ n: 'Fix chart colours', i: C, d: '', t: '8:40' }, { n: 'iPhone 17 Pro', i: P, d: null, t: '' }], { n: 'Tidy the settings', i: C, d: 'g', t: '' }, { n: 'Claude', i: C, d: 'z', t: '' }];
+const mt = [[{ n: 'dev server', i: T, d: '', t: '' }, { n: 'tests', i: T, d: '', t: '' }, { n: 'zsh', i: T, d: 'z', t: '' }], { n: 'git', i: T, d: 'z', t: '' }, { n: 'iPad Air', i: I, d: null, t: 'off', z: 1 }];
+const box = [{ n: 'Plan the importer', i: C, d: '', t: '48:20', b: 5 }, { n: 'Undo for bulk edits', i: C, d: '', t: '12:41' }, { n: 'Import from Sheets', i: C, d: 'n', t: '2:05', ask: 1 }, [{ n: 'Rewrite the parser', i: C, d: '', t: '21:07', b: 2 }, { n: 'server logs', i: T, d: '', t: '' }], { n: 'database', i: T, d: '', t: '' }, { n: 'Clean up old exports', i: C, d: 'g', t: '' }, { n: 'zsh', i: T, d: 'z', t: '' }];
+const bn = (b) => b ? `<span class="bn">${b > 3 ? `<i></i><b>${b}</b>` : '<i></i>'.repeat(b)}</span>` : '';
+const ic = (x, badge = '') => `<span class="ic">${x.i}${x.d === null ? '' : `<i class="${x.d}"></i>`}${badge}</span>`;
+const one = (x) => `<div class="tab${x.on ? ' on' : ''}${x.ask ? ' ask' : ''}${x.z ? ' zz' : ''}">${ic(x)}<span class="n">${x.n}</span>${x.r ? srv(12) : ''}${bn(x.b)}<span class="t mono">${x.t}</span></div>`;
+const r1 = (x) => `<div class="tab${x.on ? ' on' : ''}${x.ask ? ' ask' : ''}${x.z ? ' zz' : ''}${x.b ? ' w' : ''}" title="${x.n}">${ic(x, x.r ? srv(9) : '')}${bn(x.b)}</div>`;
+const many = (l, f) => j(l, (x) => Array.isArray(x) ? `<div class="cluster">${j(x, f)}</div>` : f(x));
+const mark = (k, n) => `<span class="count mono"><i class="hmx-mark" data-mark="${k}"></i>${n}</span>`;
+const tick = (n) => `<span class="count mono"><svg style="color:var(--st-done)" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${n}</span>`;
+const inn = '<span class="count d mono">↓5</span>', ask = '<span class="count mono" style="color:var(--st-needs-you)"><i class="hmx-mark" style="background:var(--st-needs-you)"></i>1</span>';
+const tile = (t, l = '') => `<span class="tile ${l}" style="--tint:var(--${t === 'Ta' ? 'tag-dev' : 'st-done'})">${t}</span>`, mtile = (l = '') => `<span class="tile m ${l}">${srv(l ? 14 : 11)}</span>`;
+const fold = (icon, name, end, cls = '') => `<div class="fold ${cls}">${chev}${icon}<span>${name}</span><span class="sp"></span>${end}</div>`;
+const sh = (t) => `<div class="sh">${t}<span class="plus">+</span></div>`, line = '<div class="line"></div>', plus = '<div class="plus">+</div>';
+const it = (x, m) => `<div class="it">${x}${m ? `<i class="hmx-mark" style="background:var(--${m})"></i>` : ''}</div>`;
+const bxh = (m) => it(mtile('l') + '<span class="nm">devbox</span>', m);
+const cell = (l, x) => `<div><p class="lab">${l}</p>${x}</div>`, side = (x, c = '') => `<div class="side ${c}">${x}</div>`;
+const mp = sh('Agents') + many(ma, one) + line + sh('Terminals') + many(mt, one) + line, mr = many(ma, r1) + plus + line + many(mt, r1) + plus + line;
+const dc = ask + mark('working', 5) + tick(1);
+document.getElementById('w').innerHTML = cell('Open', side(mp + fold(mtile(), 'devbox', dc, 'dv') + many(box, one), 'h')) + cell('devbox folded', side(mp + fold(mtile(), 'devbox', dc, 'dv shut'), 'h')) + cell('Collapsed', side(mr + `<div class="bx B">${bxh('')}${many(box, r1)}</div>`, 'rail h')) + cell('and folded', side(mr + `<div class="bx B">${bxh('st-needs-you')}</div>`, 'rail h'));
+const need = '<div class="nh">Needs you<span class="mono">1</span></div><div class="need">Import from Sheets<small>tallycsv · devbox · 2:05</small><div style="margin-bottom:8px;color:var(--text-2)">Run npm install googleapis?</div><button class="hmx-gbtn primary">Allow</button><button class="hmx-gbtn">Deny</button></div>';
+const ws = (c = '') => fold(tile('Ta'), 'tallycsv', inn + mark('working', 9) + tick(2), c), po = (c = '') => fold(tile('Po'), 'popkin', mark('working', 1), c);
+const od = box.map((x) => x.ask ? { ...x, ask: 0 } : x), md = mark('working', 5) + tick(1);
+const macRows = `<div class="rows">${many([...ma, ...mt], one)}</div>`;
+document.getElementById('v').innerHTML = cell('Open', side(need + ws() + macRows + fold(mtile(), 'devbox', md, 'sub dv') + `<div class="rows in">${many(od, one)}</div>`, 'ov h')) + cell('devbox folded', side(need + ws() + macRows + fold(mtile(), 'devbox', md, 'sub dv shut') + po('shut'), 'ov h'))
+ + cell('Collapsed', side(r1(box[2]) + line + `<div class="tray">${it(tile('Ta', 'l'))}${many([...ma, ...mt], r1)}<div class="bx B">${bxh('')}${many(od, r1)}</div></div>`, 'rail h')) + cell('and folded', side(r1(box[2]) + line + `<div class="tray">${it(tile('Ta', 'l'))}${many([...ma, ...mt], r1)}<div class="bx B">${bxh('brand-claude')}</div></div>${it(tile('Po', 'l'), 'brand-claude')}`, 'rail h'));
+const mix = [[{ n: 'Sheets on iPhone', i: C, d: '', t: '6:18', r: 1 }, { n: 'iPhone 17 Pro', i: P, d: null, t: '' }]];
+document.getElementById('x').innerHTML = side(sh('Agents') + many(mix, one)) + side(many(mix, r1), 'rail');
+</script></body></html>
