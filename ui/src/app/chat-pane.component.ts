@@ -1048,7 +1048,9 @@ export class ChatPaneComponent implements OnInit, Findable {
         if (e.agentId === this.agent().id) this.actionNote.set(e.message);
       }),
       this.api.onFileDrop((e) => {
-        if (this.beneath() || (this.board.visible() && !this.peek())) {
+        // In a split, the focused chat takes it, not each of them.
+        const focused = this.peek() ? this.overview.panel() === this.agent().id && !this.overview.sim() : this.active();
+        if (this.beneath() || !focused || (this.board.visible() && !this.peek())) {
           this.dropping.set(false);
           return;
         }
