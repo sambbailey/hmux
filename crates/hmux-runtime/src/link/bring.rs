@@ -224,7 +224,12 @@ fn combine<H: Host>(
         if command.trim().is_empty() {
             continue;
         }
-        let out = checks::run(
+        // Only the check is a full run; setup does not wait for a turn.
+        let turn = (command == &cfg.check_command)
+            .then(|| checks::slot("hmux checks for a Bring in", || true))
+            .flatten();
+        let out = checks::run_in(
+            turn.as_ref(),
             command,
             &cwd,
             Duration::from_secs(cfg.check_timeout_secs),

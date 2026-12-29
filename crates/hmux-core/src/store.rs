@@ -114,6 +114,29 @@ pub struct AcpAgentInfo {
     /// once that prompt is in the adapter's log, and owed again if it never got there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub in_flight: Vec<InFlight>,
+    /// Messages queued in the chat tab and not known to have arrived, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<SavedMessage>,
+}
+
+/// A queued chat message, kept across an hmux restart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedMessage {
+    pub text: String,
+    /// Attached files (absolute paths).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Who sent it, as [`PersistedTurn::origin`].
+    pub origin: String,
+    /// Only the owner sends it now.
+    #[serde(default)]
+    pub held: bool,
+    /// It may have reached the adapter.
+    #[serde(default)]
+    pub sent: bool,
+    /// The adapter request that carried it, if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<u64>,
 }
 
 impl AcpAgentInfo {

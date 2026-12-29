@@ -331,10 +331,10 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     });
     acp_runtime::claude_models::init(FLAVOR);
     let launcher = match &host {
-        Some(h) => acp_runtime::host::host_launcher(h.clone(), FLAVOR),
+        Some(h) => acp_runtime::host::host_launcher(h.clone(), FLAVOR, core.paths.data_dir.clone()),
         None => {
             eventlog::log("acp host unavailable: hmux-hook missing");
-            acp_runtime::app::real_launcher(FLAVOR)
+            acp_runtime::app::real_launcher(FLAVOR, core.paths.data_dir.clone())
         }
     };
     core.start_usage_history();

@@ -65,6 +65,11 @@ impl AcpRuntime {
         // What was in flight to the old adapter may never have reached it: owed again.
         self.restore_in_flight(agent_id);
         tab.owner_stopped = false;
+        // A new adapter: the old one's request ids mean nothing to it.
+        self.restore_queue(agent_id, tab);
+        for q in &mut tab.queue {
+            q.request = None;
+        }
         tab.reconnected = false;
         // A replay cut short (no live marker) must not leave a fresh adapter quiet.
         tab.quiet = false;
@@ -212,6 +217,8 @@ impl AcpRuntime {
         self.end_host(agent_id, tab);
         tab.launching = None;
         tab.queued = None;
+        self.restore_queue(agent_id, tab);
+        tab.parked.extend(tab.queue.iter().map(|q| q.id));
         if !tab.held_picks.is_empty() {
             // The view shows those picks dimmed: settle it back to what the adapter has.
             tab.held_picks.clear();

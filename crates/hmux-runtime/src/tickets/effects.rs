@@ -9,10 +9,10 @@ const MERGE_RETRY: std::time::Duration =
 #[cfg(test)]
 const MERGE_RETRY: std::time::Duration = std::time::Duration::from_millis(20);
 
+use hmux_core::full_run::Slot;
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::MutexGuard;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
@@ -766,6 +766,7 @@ impl TicketEngine {
         if machine::scheduled(&ticket) {
             text = format!("{}\n\n{}", text.trim_end(), prompt::SCHEDULED_NOTE);
         }
+        text = format!("{}\n\n{}", text.trim_end(), prompt::FULL_RUN_NOTE);
         // The owner's screenshots ride along as images on the first prompt.
         self.host()
             .prompt(&run.agent_id, &text, &ticket.screenshots)?;
@@ -807,10 +808,11 @@ impl TicketEngine {
     }
 
     /// This ticket's turn to run checks, waiting for one already running.
-    fn check_turn(&self, project: &str, run: &Run) -> Option<MutexGuard<'static, ()>> {
+    fn check_turn(&self, project: &str, run: &Run) -> Option<Slot> {
         let key = (project.to_string(), run.ticket_id);
         let waiting = Cell::new(false);
-        let slot = checks::slot(|| {
+        let what = format!("hmux checks for T-{} of {project}", run.ticket_id);
+        let slot = checks::slot(&what, || {
             if !waiting.replace(true) {
                 lock(&self.inner.queued).insert(key.clone());
                 self.host().board_changed(project);
@@ -833,12 +835,13 @@ impl TicketEngine {
         run: &Run,
         cfg: &BoardConfig,
     ) -> Result<Option<(bool, String)>> {
-        let Some(_slot) = self.check_turn(project, run) else {
+        let Some(turn) = self.check_turn(project, run) else {
             return Ok(None);
         };
         let cwd = self.run_cwd(project, run);
         let started_ms = self.host().now_ms();
-        let out = checks::run(
+        let out = checks::run_in(
+            Some(&turn),
             &cfg.check_command,
             &cwd,
             Duration::from_secs(cfg.check_timeout_secs),

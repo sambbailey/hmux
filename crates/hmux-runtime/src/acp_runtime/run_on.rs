@@ -340,6 +340,7 @@ impl AcpRuntime {
                     files,
                     origin,
                     sent: false,
+                    request: None,
                 });
             }
         }
