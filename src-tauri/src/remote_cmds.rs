@@ -211,9 +211,12 @@ impl ClaudeHere {
 
     /// Run the Claude a tab of a saved remote asks for. The remote is not
     /// trusted: ssh goes where this Mac saved, never where `wanted` says.
-    pub fn start(&self, remote_id: &str, wanted: Wanted) -> CmdResult<()> {
+    ///
+    /// `false` when this call ran nothing: it was overtaken by a stop, or
+    /// another is looking for the same.
+    pub fn start(&self, remote_id: &str, wanted: Wanted) -> CmdResult<bool> {
         let Some(search) = self.search(remote_id, &wanted)? else {
-            return Ok(());
+            return Ok(false);
         };
         // Outside the gate: finding it may ask the login shell.
         let adapter = (self.adapter)();
@@ -226,7 +229,7 @@ impl ClaudeHere {
         }
         // Stopped meanwhile: the tab is asked for again on the next connect.
         if gate.stopped.get(remote_id).copied().unwrap_or(0) != search.seen {
-            return Ok(());
+            return Ok(false);
         }
         let remote = self.remotes.list().into_iter().find(|r| r.id == remote_id);
         let remote = remote.ok_or("no such remote")?;
@@ -235,7 +238,7 @@ impl ClaudeHere {
         }
         // Every window asks.
         if self.runner.is_joining(remote_id, &wanted) {
-            return Ok(());
+            return Ok(true);
         }
         let agent_id = wanted.agent_id.clone();
         let key = (remote.id.clone(), agent_id.clone());
@@ -250,11 +253,12 @@ impl ClaudeHere {
                 (self.log)(&format!("hmux: a remote's Claude can't run here: {why}"));
                 self.reports
                     .say(remote_id, &agent_id, "not_installed", None);
-                return Ok(());
+                return Ok(true);
             }
         };
         self.runner
             .start(remote_id, remote.target(), wanted, gate.last, adapter)
+            .map(|()| true)
             .inspect_err(|_| {
                 let mut current = lock(&self.reports.current);
                 match before {
@@ -466,7 +470,7 @@ pub async fn remote_claude_start(
     here: State<'_, Arc<ClaudeHere>>,
     id: String,
     wanted: Wanted,
-) -> CmdResult<()> {
+) -> CmdResult<bool> {
     let here = here.inner().clone();
     blocking(move || here.start(&id, wanted)).await?
 }
@@ -619,7 +623,7 @@ exec sleep 100
             std::fs::write(self.tmp.path().join("speak"), "").unwrap();
         }
 
-        fn start(&self) -> Result<(), String> {
+        fn start(&self) -> Result<bool, String> {
             self.here.start(&self.id, wanted())
         }
     }
@@ -898,7 +902,8 @@ exec sleep 100
                     }
                 }
                 std::fs::remove_file(rig.tmp.path().join("hold")).unwrap();
-                let _ = start.join().unwrap();
+                // It says nothing ran.
+                assert_eq!(start.join().unwrap(), Ok(false), "{stop}");
             });
             assert!(rig.here.current(&rig.id, "agent-1").is_none(), "{stop}");
             assert!(rig.lines("joins").is_empty(), "{stop}");
@@ -933,7 +938,7 @@ exec sleep 100
             }
             until("32 searches", || looks() == 32);
             // Every window asks the same: one search.
-            assert_eq!(here.start(id, ask(0, "/srv/a")), Ok(()));
+            assert_eq!(here.start(id, ask(0, "/srv/a")), Ok(false));
             assert_eq!(
                 here.start(id, ask(40, "/srv/a")),
                 Err("this remote already runs 32 Claudes on this Mac: close one first".into())
@@ -945,6 +950,6 @@ exec sleep 100
             std::fs::remove_file(rig.tmp.path().join("hold")).unwrap();
         });
         // Their places are free again.
-        assert_eq!(rig.here.start(&rig.id, ask(40, "/srv/a")), Ok(()));
+        assert_eq!(rig.here.start(&rig.id, ask(40, "/srv/a")), Ok(true));
     }
 }

@@ -691,6 +691,24 @@ describe('RemotesService: bad and late answers', () => {
     expect(svc.status()['r1']).toBeUndefined();
   });
 
+  it('a start the app says ran nothing keeps why the last one failed', async () => {
+    invoke.mockImplementation(async (cmd: unknown) => {
+      if (cmd === 'remotes_list') return [box];
+      if (cmd === 'remote_connect') return { port: 5555, token: 'tok' };
+      if (cmd === 'app_install_id') return { id: 'mac-1', name: 'Mac' };
+      if (cmd === 'remote_claude_start') return false;
+      return undefined;
+    });
+    const { svc, links, here } = setup();
+    await svc.init();
+    links[0].answer = (m) => (m === 'claude_wanted' ? [{ agentId: 'a1' }] : undefined);
+    here.fail('a1', { reason: 'start', detail: 'no such remote' });
+    links[0].listeners.get('claude-wanted')!({ appId: 'mac-1', agentId: 'a1' });
+    await new Promise((r) => setTimeout(r));
+    expect(invoke).toHaveBeenCalledWith('remote_claude_start', expect.anything());
+    expect(here.failures()['a1']).toEqual({ reason: 'start', detail: 'no such remote' });
+  });
+
   it('a failed start stays said until a new start succeeds', async () => {
     let fails = true;
     invoke.mockImplementation(async (cmd: unknown) => {

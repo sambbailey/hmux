@@ -287,6 +287,12 @@ impl Remotes {
             daemon_port: i.daemon_port,
             claude_here: i.claude_here.unwrap_or(list[at].claude_here),
         };
+        let moved = token.is_some() || list[at].target() != updated.target();
+        if moved {
+            // Before the new token is stored: a connect under way must not
+            // send it where the old tunnel goes.
+            self.note_move(id);
+        }
         let mut next = list.clone();
         next[at] = updated.clone();
         self.save(&next)?;
@@ -298,15 +304,11 @@ impl Remotes {
             }
         }
         let old = std::mem::replace(&mut *list, next).swap_remove(at);
-        let moved = token.is_some() || old.target() != updated.target();
-        if moved {
-            // Before the list is let go: a connect reads this first.
-            self.note_move(id);
-        }
+        // Out of the map before the list is let go, so that no connect finds it
+        // with the new record; dropped once both locks are free.
+        let gone = moved.then(|| lock(&self.tunnels).remove(id)).flatten();
         drop(list);
-        if moved {
-            self.disconnect(id);
-        }
+        drop(gone);
         Ok(Edited {
             dropped: moved,
             stop_runs: moved || (old.claude_here && !updated.claude_here),
@@ -792,6 +794,104 @@ mod tests {
                 let _ = release.send(());
             });
         }
+    }
+
+    /// Tells when a new token is stored, and then waits for `go`.
+    struct Storing {
+        mem: Mem,
+        stored: std::sync::mpsc::Sender<()>,
+        go: Mutex<std::sync::mpsc::Receiver<()>>,
+        /// Run by the next token read, before it reads.
+        reading: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+    impl SecretStore for Storing {
+        fn get(&self, id: &str) -> Option<String> {
+            let first = lock(&self.reading).take();
+            if let Some(f) = first {
+                f();
+            }
+            self.mem.get(id)
+        }
+        fn set(&self, id: &str, t: &str) -> Result<(), String> {
+            self.mem.set(id, t)?;
+            if t == "new" {
+                let _ = self.stored.send(());
+                let _ = lock(&self.go).recv_timeout(Duration::from_secs(5));
+            }
+            Ok(())
+        }
+        fn delete(&self, id: &str) {
+            self.mem.delete(id);
+        }
+    }
+
+    type Channel = std::sync::mpsc::Receiver<()>;
+
+    /// A connected remote, what says a new token is stored, and what lets the
+    /// edit go on from there.
+    fn storing() -> (
+        tempfile::TempDir,
+        Arc<Storing>,
+        Arc<Remotes>,
+        String,
+        Channel,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let d = tempfile::tempdir().unwrap();
+        let (stored, was_stored) = std::sync::mpsc::channel();
+        let (go, gone) = std::sync::mpsc::channel();
+        let secrets = Arc::new(Storing {
+            mem: Mem::default(),
+            stored,
+            go: Mutex::new(gone),
+            reading: Mutex::default(),
+        });
+        let spawn: Spawn = Arc::new(|_| Ok(Box::new(Idle) as Box<dyn Proc>));
+        let r = loaded(d.path(), secrets.clone(), spawn, Arc::new(|_| true));
+        let id = r.add(&input("Box", "box"), "old").unwrap().id;
+        r.connect(&id).unwrap();
+        (d, secrets, r, id, was_stored, go)
+    }
+
+    /// A connect already under way must not pair the old tunnel with a token
+    /// stored meanwhile.
+    #[test]
+    fn a_connect_under_way_does_not_send_a_new_token_to_the_old_address() {
+        let (_d, secrets, r, id, was_stored, go) = storing();
+        let (reading, is_reading) = std::sync::mpsc::channel();
+        *lock(&secrets.reading) = Some(Box::new(move || {
+            let _ = reading.send(());
+            was_stored.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        std::thread::scope(|s| {
+            let connect = s.spawn(|| r.connect(&id));
+            is_reading.recv_timeout(Duration::from_secs(5)).unwrap();
+            let edit = s.spawn(|| r.update(&id, &input("Box", "box2"), Some("new")));
+            let got = connect.join().unwrap();
+            let _ = go.send(());
+            edit.join().unwrap().unwrap();
+            assert!(got.is_err(), "{got:?}");
+        });
+    }
+
+    /// The edit shows only once the old tunnel is out of the map: a connect
+    /// reading it cannot find that tunnel.
+    #[test]
+    fn an_edit_takes_the_old_tunnel_out_before_it_lets_the_list_go() {
+        let (_d, _secrets, r, id, was_stored, go) = storing();
+        std::thread::scope(|s| {
+            let tunnels = lock(&r.tunnels);
+            let edit = s.spawn(|| r.update(&id, &input("Box", "box2"), Some("new")));
+            was_stored.recv_timeout(Duration::from_secs(5)).unwrap();
+            go.send(()).unwrap();
+            // Time to let the list go, if it would.
+            std::thread::sleep(Duration::from_millis(200));
+            let held = r.list.try_lock().is_err();
+            drop(tunnels);
+            edit.join().unwrap().unwrap();
+            assert!(held);
+        });
+        assert_eq!(r.status(&id), None);
     }
 
     #[test]

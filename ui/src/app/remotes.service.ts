@@ -247,8 +247,9 @@ export class RemotesService {
     if (!wanted) return;
     this.here.retry(agentId);
     try {
-      await invoke('remote_claude_start', { id, wanted });
-      if (this.here.failures()[agentId]?.reason === 'start') this.here.clear(agentId);
+      // False: the app ran nothing, so why the last start failed still holds.
+      const ran = await invoke<boolean>('remote_claude_start', { id, wanted });
+      if (ran !== false && this.here.failures()[agentId]?.reason === 'start') this.here.clear(agentId);
     } catch (e) {
       this.here.fail(agentId, { reason: 'start', detail: String(e) });
     }
