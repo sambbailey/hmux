@@ -191,6 +191,22 @@ Not run (needs the running app). Steps:
 4. Check the Uncommitted pane's commit box, a stash, and Push still fit. Repeat in dark and light.
 5. Widen past about 1000px: three columns again, no switcher.
 
+## Mid-turn compaction (T-28), 2026-12-29
+Real run, without the app: the installed `hmux-acp claude` adapter driven over ACP with
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000`, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=80`, user settings loaded,
+on Opus 5.5, for which this Mac's settings save a 1M window. One turn reading ten files: Claude compacted
+by itself at 149k tokens (75% of 200k), 25k after, finished all ten and answered correctly. No `/compact`.
+Claude Code 2.1.358, `claude -p /autocompact`: saved setting alone "1m (from settings)"; with the variable
+"200k (from CLAUDE_CODE_AUTO_COMPACT_WINDOW)"; with a settings file's `env` naming 300000 as well, "300k",
+so a value in a settings file's `env` wins over hmux's.
+
+Not run (needs the running app). Steps:
+1. Settings › Context window 200k, Compact at 90. Start a new Claude tab and give it a long task in one turn.
+   Expect "Compact conversation" mid-turn before the ring reaches 100%, and the work going on after.
+2. Window Auto, a model with no saved window: the ring is a share of 400k.
+3. Settings: check the two changed notes (Auto-compact, Context window) at the normal and a narrow width.
+4. A terminal Claude Code tab: `/autocompact` says "from CLAUDE_CODE_AUTO_COMPACT_WINDOW".
+
 ## Run history
 | Date | Target | Scope | Result | Report |
 |---|---|---|---|---|

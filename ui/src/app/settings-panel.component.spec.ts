@@ -754,7 +754,7 @@ describe('SettingsPanelComponent', () => {
     const opts = () => Array.from(seg.querySelectorAll<HTMLButtonElement>('button'));
     expect(opts().map((b) => b.textContent!.trim())).toEqual(['Auto', '200k', '400k', '1M']);
     expect(opts()[0].getAttribute('aria-checked')).toBe('true');
-    expect(seg.closest('.row')!.textContent).toContain('Auto: what Claude Code reports (Opus 5.5: 400k).');
+    expect(seg.closest('.row')!.textContent).toContain('Auto: Claude Code’s own window, or the one you saved in it. Models report Opus 5.5: 400k.');
     opts()[2].click();
     await settle(f);
     expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, contextWindow: 400_000 });
@@ -769,7 +769,7 @@ describe('SettingsPanelComponent', () => {
     await settle(f);
     await openAgent(f, 'claude');
     const row = el.querySelector('.hmx-seg[aria-label="Context window"]')!.closest('.row')!;
-    expect(row.textContent).toContain('Auto: what Claude Code reports.');
+    expect(row.textContent).toContain('Auto: Claude Code’s own window, or the one you saved in it.');
   });
 
   it('auto-compact threshold stepper stops at 95 and 50', async () => {
