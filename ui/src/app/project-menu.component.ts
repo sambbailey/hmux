@@ -13,6 +13,7 @@ import {
 import { WorkspaceDto } from './api.service';
 import { ConnState } from './transport';
 import { initials, isBusy, isRunning, railState, tileColour } from './rail';
+import { statusAgents } from './acp-subagents';
 import { tildePath } from './paths';
 import { ago } from './notifications.service';
 import { movable } from './workspace-order';
@@ -42,7 +43,7 @@ interface Row {
   needs: number;
   /** Status in words for an active project ("2 need you", "Done · 2m ago", "Running"); null when quiet. */
   words: string | null;
-  /** Tabs still running behind a needs-you or done status, said after it; 0 when `words` covers it. */
+  /** Main agents (not subagents) still running behind a needs-you or done status, said after it; 0 when `words` covers it. */
   alsoRunning: number;
   path: string;
   /** The remote it lives on; null for this machine. */
@@ -457,10 +458,11 @@ export class ProjectMenuComponent {
     const grouped = this.grouped();
     const now = this.now();
     const all = this.workspaces().map((ws, i) => {
-      const { state, needsCount } = railState(ws.agents.filter((a) => isBusy(a, now)));
+      const agents = statusAgents(ws.agents);
+      const { state, needsCount } = railState(agents.filter((a) => isBusy(a, now)));
       const status = RANK_STATUS[state];
-      const changed = Math.max(0, ...ws.agents.filter((a) => (status === 'running' ? isRunning(a) : a.status === status)).map((a) => a.statusChangedMs ?? 0));
-      const alsoRunning = state === 'needs_you' || state === 'done' ? ws.agents.filter(isRunning).length : 0;
+      const changed = Math.max(0, ...agents.filter((a) => (status === 'running' ? isRunning(a) : a.status === status)).map((a) => a.statusChangedMs ?? 0));
+      const alsoRunning = state === 'needs_you' || state === 'done' ? agents.filter(isRunning).length : 0;
       return { ws, i, m: machine(ws), state, needsCount, changed, alsoRunning };
     });
     const favs = all.filter((x) => x.ws.favorite);
