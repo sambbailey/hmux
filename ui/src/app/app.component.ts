@@ -1336,8 +1336,12 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly heats = inject(HeatService);
   protected readonly top = topLevel;
 
-  protected hasSubTabs(agents: AgentDto[], lead: AgentDto): boolean {
-    return this.matesOf(agents, lead).length > 0 || reviewsOf(agents, lead.id).length > 0;
+  /** Something shows with this lead's tab, so a box goes round them. The rail hides chips, reviewers and the toggle. */
+  protected inTray(agents: AgentDto[], lead: AgentDto): boolean {
+    const subs = this.openSubTabs(agents, lead);
+    const team = this.tray(lead);
+    if (this.onRail()) return team.visible.length > 0 || subs.some((s) => !s.reviewOf);
+    return team.team || subs.length > 0 || this.subChips(lead).length > 0;
   }
 
   protected openSubTabs(agents: AgentDto[], lead: AgentDto): AgentDto[] {

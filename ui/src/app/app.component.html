@@ -486,7 +486,7 @@
           (scroll)="onStripScroll($event)"
         >
           <ng-template #tabTpl let-a let-i="i">
-            <div class="grp" [class.tray]="a.teammates?.length || hasSubTabs(w.agents, a)">
+            <div class="grp" [class.tray]="inTray(w.agents, a)">
             <hmx-side-tab
               [agent]="a" [name]="a.name" [host]="tabHost" [rail]="onRail()"
               [selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && a.id === selectedId() && !focusedPane()[a.id]"
