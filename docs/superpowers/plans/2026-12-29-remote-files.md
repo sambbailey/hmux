@@ -213,6 +213,21 @@ fn the_remote_cannot_choose_programs_tools_or_settings() {
 - [ ] **Step 4:** Same commands → PASS.
 - [ ] **Step 5: Commit** `feat(remotes): start Claude here when a remote's tab needs it`.
 
+### Task 6c: An account change here reaches this Mac's remote tabs
+
+**Files:**
+- Modify: `crates/hmux-runtime/src/acp_runtime/lifecycle.rs`, `crates/hmux-runtime/src/api/{acp,mod}.rs`, `src-tauri/src/{commands,lib}.rs`, `ui/src/app/remotes.service.ts`, `ui/src/app/api.service.ts`, and their tests
+
+**Interfaces:**
+- Produces: command `claude_here_reload {appId}`: for that app's `run_on` tabs, what `reload_all` does for local ones. An idle tab reloads now, a busy one when its turn ends, a waiting one is left alone. Asking twice is harmless.
+- Consumes: the local signal that this Mac's Claude account changed (Switch Account, Log Out, or a login in a Terminal).
+
+- [ ] **Step 1: Write failing tests:** `claude_here_reload_touches_only_that_apps_tabs`; `a_busy_tab_reloads_when_its_turn_ends`; `a_waiting_tab_is_left_alone`; `reload_all_still_leaves_run_on_tabs_alone`; and in the UI `an account change here reloads this Mac's tabs on every connected remote`; `an account change on a remote does not`; `a remote that does not know the command is ignored`.
+- [ ] **Step 2:** `cargo test -p hmux-runtime claude_here_reload` and the UI spec → FAIL.
+- [ ] **Step 3: Implement.** The conversation carries on after the reload, with the new account.
+- [ ] **Step 4:** Same commands → PASS.
+- [ ] **Step 5: Commit** `feat(remotes): an account change here reaches this Mac's remote tabs`.
+
 ### Task 7: Settings › Remotes as in the mock
 
 **Files:**
