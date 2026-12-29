@@ -2,7 +2,22 @@ import { MateIconComponent } from './mate/mate-icon.component';
 import type { Job } from './mate/job';
 import { type HarnessId, harnessOf, isClaudeTab } from './harness';
 import { AGENT_IDS, AGENT_NAMES, AgentSetupService, addedAgents, agentOfKind } from './agent-setup.service';
-import { Component, ElementRef, Injector, afterNextRender, afterRenderEffect, OnDestroy, OnInit, HostListener, computed, effect, untracked, inject, signal, viewChild } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  afterRenderEffect,
+  OnDestroy,
+  OnInit,
+  HostListener,
+  computed,
+  effect,
+  untracked,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
 import { ClaudeHere } from './claude-here.service';
