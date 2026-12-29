@@ -265,19 +265,25 @@ impl AcpRuntime {
 
     /// End the bridge and whatever was under way: a turn is over (a lead hears
     /// `why`), cards are closed, and messages that never reached Claude are kept
-    /// for the owner to send.
+    /// for the owner to send, or reported to the lead that sent them.
     fn end_bridge(&self, agent_id: &str, tab: &mut Tab, state: AcpTabState, why: &str) {
         Self::kill(agent_id, tab);
         tab.launching = None;
         // What it was blocked on reaches it later, as background work does.
         self.release_foreground(agent_id);
-        // A subagent's first task may still be waiting to go out.
-        if tab.parent.is_some() && tab.queued.is_some() && tab.queued_origin == Origin::Lead {
-            tab.queued = None;
-            tab.turn_origin = Some(Origin::Lead);
-        }
-        if tab.parent.is_some() {
-            self.report_lost_turn(agent_id, tab, why);
+        if let Some(lead) = tab.parent.clone() {
+            // The lead's Claude runs on the same Mac: a call it waits in is likely lost too.
+            self.release_foreground_sub(&lead, agent_id);
+            let undelivered = self.take_lead_messages(agent_id, tab);
+            let told = notes::with_undelivered(why, &undelivered);
+            if tab.turn_origin == Some(Origin::Lead) {
+                self.report_lost_turn(agent_id, tab, &told);
+            } else {
+                self.report_lost_turn(agent_id, tab, why);
+                if !undelivered.is_empty() {
+                    self.route_to_lead(agent_id, &lead, Origin::Lead, told, true);
+                }
+            }
         } else {
             tab.turn_origin = None;
             self.save_turn(agent_id, None);
@@ -287,6 +293,32 @@ impl AcpRuntime {
         tab.reload_after_turn = false;
         tab.quiet = false;
         self.set_state(agent_id, tab, state);
+    }
+
+    /// Take out what the lead sent a subagent that never reached it, oldest first.
+    fn take_lead_messages(&self, agent_id: &str, tab: &mut Tab) -> Vec<String> {
+        let mut texts = Vec::new();
+        if tab.queued_origin == Origin::Lead {
+            tab.queued_origin = Origin::default();
+            if let Some((text, _)) = tab.queued.take() {
+                texts.push(subagents::without_preamble(&text).to_string());
+            }
+        }
+        let (lead, rest): (Vec<_>, Vec<_>) =
+            tab.queue.drain(..).partition(|q| q.origin == Origin::Lead);
+        tab.queue.extend(rest);
+        if lead.is_empty() {
+            return texts;
+        }
+        for q in lead {
+            tab.held.remove(&q.id);
+            if tab.editing == Some(q.id) {
+                tab.editing = None;
+            }
+            texts.push(q.text);
+        }
+        self.announce_queue(agent_id, tab);
+        texts
     }
 
     /// What was typed and never reached Claude waits in the queue, for the owner,

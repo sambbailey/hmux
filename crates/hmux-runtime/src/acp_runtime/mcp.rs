@@ -29,8 +29,30 @@ pub fn wait_timeout(args: &Value) -> Duration {
     Duration::from_secs_f64(secs)
 }
 
-/// The tool result when a wait ends without the subagent's answer.
-fn wait_over(rt: &AcpRuntime, lead: &str, who: &str, e: AcpError) -> Response {
+/// The tool result of a wait on `who`, made while the lead's adapter was in `launch`.
+fn waited(
+    rt: &AcpRuntime,
+    lead: &str,
+    who: &str,
+    launch: Option<u64>,
+    result: Result<String, AcpError>,
+) -> Response {
+    let body = match result {
+        Ok(msg) => msg,
+        Err(e) => match wait_over(rt, lead, who, e) {
+            Ok(body) => body,
+            Err(e) => return fail(e),
+        },
+    };
+    if rt.running_launch(lead) != launch {
+        // The Claude that made the call is gone: its notes wait for the next one.
+        return Response::ok(0, json!({"text": body}));
+    }
+    text(rt, lead, body)
+}
+
+/// What a wait that ends without the subagent's answer says, or its error.
+fn wait_over(rt: &AcpRuntime, lead: &str, who: &str, e: AcpError) -> Result<String, AcpError> {
     let name = rt
         .subagents(lead)
         .into_iter()
@@ -38,9 +60,9 @@ fn wait_over(rt: &AcpRuntime, lead: &str, who: &str, e: AcpError) -> Response {
         .map(|s| s.name)
         .unwrap_or_else(|| who.to_string());
     match e {
-        AcpError::WaitTimedOut => text(rt, lead, format!("Subagent \"{name}\" is still working. You'll be told when it finishes, so don't wait again; carry on with the user.")),
-        AcpError::Released => text(rt, lead, format!("The user sent you a message. Subagent \"{name}\" keeps working in the background and you'll be told when it finishes. Answer the user now; don't wait again.")),
-        other => fail(other),
+        AcpError::WaitTimedOut => Ok(format!("Subagent \"{name}\" is still working. You'll be told when it finishes, so don't wait again; carry on with the user.")),
+        AcpError::Released => Ok(format!("The user sent you a message. Subagent \"{name}\" keeps working in the background and you'll be told when it finishes. Answer the user now; don't wait again.")),
+        other => Err(other),
     }
 }
 
@@ -300,6 +322,7 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
             req.id,
         ));
     }
+    let launch = rt.running_launch(lead);
     let r = match tool {
         "spawn_agent" => {
             let prompt = arg(args, "prompt");
@@ -325,10 +348,10 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
                     Ok(s) if args.get("background").and_then(Value::as_bool).unwrap_or(true) => {
                         text(rt, lead, format!("Started subagent \"{}\" (id {}). It works in the background; you will be told when it finishes.", s.name, s.id))
                     }
-                    Ok(s) => match rt.wait_subagent(lead, &s.id) {
-                        Ok(msg) => text(rt, lead, msg),
-                        Err(e) => wait_over(rt, lead, &s.id, e),
-                    },
+                    Ok(s) => {
+                        let result = rt.wait_subagent(lead, &s.id);
+                        waited(rt, lead, &s.id, launch, result)
+                    }
                 }
             }
         }
@@ -338,10 +361,8 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
         },
         "wait_agent" => {
             let who = arg(args, "agent");
-            match rt.wait_subagent_for(lead, who, Some(wait_timeout(args))) {
-                Ok(msg) => text(rt, lead, msg),
-                Err(e) => wait_over(rt, lead, who, e),
-            }
+            let result = rt.wait_subagent_for(lead, who, Some(wait_timeout(args)));
+            waited(rt, lead, who, launch, result)
         }
         "list_agents" => text(rt, lead, list_text(&rt.subagents(lead))),
         "stop_agent" => {

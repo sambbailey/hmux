@@ -273,6 +273,19 @@ pub fn teammate_preamble(name: &str, lead: &str, roster: &[String]) -> String {
     )
 }
 
+/// The lead's own words in a first prompt, without hmux's introduction.
+pub(super) fn without_preamble(prompt: &str) -> &str {
+    match prompt.split_once(" Your job:\n\n") {
+        Some((intro, job))
+            if intro.starts_with("You are a subagent started by")
+                || intro.starts_with("You are teammate \"") =>
+        {
+            job
+        }
+        _ => prompt,
+    }
+}
+
 impl AcpRuntime {
     /// `_meta` for the agent's `session/new` / `session/load`: isolation, plus
     /// the disabled subagent tools for a subagent.
@@ -698,7 +711,14 @@ impl AcpRuntime {
     /// Tell the lead what a subagent turn ended with, by who started it. The subagent's
     /// saved turn is forgotten in the same store save that keeps the report: a crash
     /// leaves either the turn to handle again or the report owed, never neither (nor both).
-    fn route_to_lead(&self, sub: &str, lead: &str, origin: Origin, msg: String, failed: bool) {
+    pub(super) fn route_to_lead(
+        &self,
+        sub: &str,
+        lead: &str,
+        origin: Origin,
+        msg: String,
+        failed: bool,
+    ) {
         let blocked = lock(&self.0.subs.foreground)
             .get(lead)
             .is_some_and(|l| l.iter().any(|s| s == sub));
@@ -851,6 +871,18 @@ impl AcpRuntime {
     /// the subagents it was blocked on finish as ordinary background work.
     pub(super) fn release_foreground(&self, lead: &str) {
         lock(&self.0.subs.foreground).remove(lead);
+    }
+
+    /// [`Self::release_foreground`] for one of the subagents the lead is blocked on.
+    pub(super) fn release_foreground_sub(&self, lead: &str, sub: &str) {
+        if let Some(list) = lock(&self.0.subs.foreground).get_mut(lead) {
+            list.retain(|s| s != sub);
+        }
+    }
+
+    /// Which launch of the tab's adapter runs now; a tool call made by another is dead.
+    pub(super) fn running_launch(&self, agent_id: &str) -> Option<u64> {
+        self.tabs().get(agent_id)?.conn.as_ref().map(|c| c.gen)
     }
 
     /// Change the agent's ACP info under the store lock and save; `None` for
@@ -1650,9 +1682,7 @@ impl AcpRuntime {
             .or_default()
             .push(sub.clone());
         let result = self.wait_loop(lead, &sub, seq0, deadline);
-        if let Some(list) = lock(&self.0.subs.foreground).get_mut(lead) {
-            list.retain(|s| s != &sub);
-        }
+        self.release_foreground_sub(lead, &sub);
         lock(&self.0.subs.cancelled).remove(&sub);
         result
     }
@@ -1724,9 +1754,7 @@ impl AcpRuntime {
                     drop(turns);
                     // Stop counting as waited-on first, so a finish from here on is a wake-up;
                     // then take a result that arrived in the meantime.
-                    if let Some(list) = lock(&self.0.subs.foreground).get_mut(lead) {
-                        list.retain(|s| s != sub);
-                    }
+                    self.release_foreground_sub(lead, sub);
                     return match lock(&self.0.subs.turns).get(sub).filter(|t| t.seq > seq0) {
                         Some(t) => Ok(t.final_msg.clone()),
                         None => Err(AcpError::WaitTimedOut),

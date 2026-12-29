@@ -118,18 +118,19 @@ fn unjoined() -> (Fx, Arc<Piped>) {
 /// A `run_on` tab whose first bridge the test plays, and any later one a scripted adapter.
 fn then_scripted() -> (Fx, Arc<Piped>, Fake) {
     let (f, piped) = unjoined();
-    let (first, (later, fake)) = (piped.launcher(), launcher(Script::default()));
-    let n = AtomicUsize::new(0);
-    use_bridge(
-        &f,
-        Arc::new(
-            move |a: &str, c: &Path, g: &str| match n.fetch_add(1, Ordering::SeqCst) {
-                0 => first(a, c, g),
-                _ => later(a, c, g),
-            },
-        ),
-    );
+    let (later, fake) = launcher(Script::default());
+    use_bridge(&f, first_then(piped.launcher(), later));
     (f, piped, fake)
+}
+
+fn first_then(first: Launcher, later: Launcher) -> Launcher {
+    let n = AtomicUsize::new(0);
+    Arc::new(
+        move |a: &str, c: &Path, g: &str| match n.fetch_add(1, Ordering::SeqCst) {
+            0 => first(a, c, g),
+            _ => later(a, c, g),
+        },
+    )
 }
 
 /// The lead's bridge is `lead`, its subagents' `sub`.
@@ -718,4 +719,201 @@ fn a_lost_bridge_keeps_the_sign_in_prompt() {
     say(&f, "next");
     wait_for("reply", || texts(&f).contains(&"hello".to_string()));
     assert_eq!(fake.launches.load(Ordering::SeqCst), 1);
+}
+
+/// A lead still starting, so what it is owed stays in the store, and its subagent "x",
+/// started with "go".
+fn lead_and_sub() -> (Fx, Arc<Piped>, Arc<Piped>, String) {
+    let (f, lead) = unjoined();
+    let sub = Arc::new(Piped::default());
+    use_bridges(&f, lead.launcher(), sub.launcher());
+    say(&f, "hi");
+    let id = spawn(&f, "x", "go").id;
+    (f, lead, sub, id)
+}
+
+/// The adapter behind `sub` starts and takes its first prompt (request 4).
+fn runs(f: &Fx, sub: &Piped, id: &str) {
+    sub.answer(1, json!({"result": {"protocolVersion": 1}}));
+    sub.answer(2, json!({"result": {"sessionId": "sess-1"}}));
+    sub.answer(3, json!({"result": {}}));
+    wait_state(f, id, AcpTabState::Running);
+}
+
+fn queue_of(f: &Fx, id: &str) -> Vec<String> {
+    f.rt.queue(id).into_iter().map(|q| q.text).collect()
+}
+
+#[test]
+fn a_lead_lost_after_its_subagent_hears_of_the_loss_once_it_is_back() {
+    let (f, _) = unjoined();
+    let (lead, sub) = (Arc::new(Piped::default()), Arc::new(Piped::default()));
+    let (back, fake) = launcher(Script::default());
+    use_bridges(&f, first_then(lead.launcher(), back), sub.launcher());
+    say(&f, "hi");
+    let s = spawn(&f, "tests", "go");
+    let (rt, id) = (f.rt.clone(), f.id.clone());
+    let _rx = in_thread(move || rt.wait_subagent(&id, "tests"));
+    wait_for("foreground", || f.rt.foreground_waits(&f.id) == 1);
+    sub.exit(0);
+    wait_state(&f, &s.id, waiting());
+    lead.exit(0);
+    wait_state(&f, &f.id, waiting());
+    say(&f, "next");
+    wait_for("the lead hears", || {
+        lock(&fake.seen)
+            .prompt_texts
+            .iter()
+            .any(|t| t.contains("the connection to Studio was lost"))
+    });
+}
+
+#[test]
+fn a_leads_queued_message_is_reported_with_its_lost_turn() {
+    let (f, _lead, sub, id) = lead_and_sub();
+    runs(&f, &sub, &id);
+    f.rt.message_subagent(&f.id, "x", "and the docs").unwrap();
+    f.rt.prompt(&id, "from me").unwrap();
+    sub.exit(0);
+    wait_state(&f, &id, waiting());
+    let told = wakes(&f);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("the connection to Studio was lost"));
+    assert!(told[0].contains("\"and the docs\""), "{told:?}");
+    assert!(!told[0].contains("from me"), "{told:?}");
+    assert_eq!(queue_of(&f, &id), ["from me"]);
+}
+
+#[test]
+fn a_leads_queued_message_is_reported_when_the_owners_turn_is_lost() {
+    let (f, _lead, sub, id) = lead_and_sub();
+    runs(&f, &sub, &id);
+    sub.answer(4, json!({"result": {"stopReason": "end_turn"}}));
+    wait_state(&f, &id, AcpTabState::Ready);
+    f.rt.prompt(&id, "mine").unwrap();
+    wait_state(&f, &id, AcpTabState::Running);
+    f.rt.message_subagent(&f.id, "x", "and the docs").unwrap();
+    f.rt.prompt(&id, "from me").unwrap();
+    assert!(wakes(&f).is_empty());
+    sub.exit(0);
+    wait_state(&f, &id, waiting());
+    let told = wakes(&f);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("\"and the docs\""), "{told:?}");
+    // The owner's own turn is a note, as any end of one.
+    assert!(pending_notes(&f)
+        .iter()
+        .any(|n| matches!(n, NoteKind::SubFailed { .. })));
+    assert_eq!(queue_of(&f, &id), ["from me"]);
+}
+
+#[test]
+fn claude_here_failed_reports_a_leads_undelivered_messages_once() {
+    let (f, _lead, sub, id) = lead_and_sub();
+    f.rt.message_subagent(&f.id, "x", "and the docs").unwrap();
+    f.rt.prompt(&id, "from me").unwrap();
+    sub.exit(0);
+    wait_state(&f, &id, waiting());
+    f.rt.claude_here_failed(&id, HereFailed::Crashed);
+    let told = wakes(&f);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("\"go\", \"and the docs\""), "{told:?}");
+    assert_eq!(queue_of(&f, &id), ["from me"]);
+
+    // The app's word comes first.
+    let (f, _lead, _sub, id) = lead_and_sub();
+    f.rt.message_subagent(&f.id, "x", "and the docs").unwrap();
+    f.rt.claude_here_failed(&id, HereFailed::NotInstalled);
+    let told = wakes(&f);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("Claude Code isn't installed on Studio. "));
+    assert!(told[0].contains("\"go\", \"and the docs\""), "{told:?}");
+    assert!(queue_of(&f, &id).is_empty());
+}
+
+/// A lead blocked in `wait_agent` on a subagent that replies in 500 ms, with a note owed;
+/// `lose` ends the lead's Claude. The notes still owed once the call has returned.
+fn notes_after_a_dead_wait(f: &Fx, timeout: f64, lose: impl FnOnce()) -> usize {
+    let tok = f.rt.current_token(&f.id);
+    let req = mcp_req(
+        &f.id,
+        "wait_agent",
+        &tok,
+        json!({"agent": "tests", "timeout_seconds": timeout}),
+    );
+    let rt = f.rt.clone();
+    let rx = in_thread(move || super::super::mcp::handle(&rt, &req).unwrap());
+    wait_for("foreground", || f.rt.foreground_waits(&f.id) == 1);
+    let owed = NoteKind::OwnerRemoved { sub: "old".into() };
+    set_pending(f, vec![owed.clone()], vec![]);
+    lose();
+    assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().ok);
+    pending_notes(f).iter().filter(|n| **n == owed).count()
+}
+
+#[test]
+fn a_dead_wait_leaves_the_leads_notes() {
+    // The subagent replies, or the wait times out first.
+    for timeout in [30.0, 0.3] {
+        let (f, lead) = unjoined();
+        let (sub, _fake) = launcher(Script {
+            sub_delay_ms: 500,
+            ..Script::default()
+        });
+        use_bridges(&f, lead.launcher(), sub);
+        say(&f, "hi");
+        spawn(&f, "tests", "go");
+        let left = notes_after_a_dead_wait(&f, timeout, || {
+            lead.exit(0);
+            wait_state(&f, &f.id, waiting());
+        });
+        assert_eq!(left, 1, "timeout {timeout}");
+    }
+    // A live wait still hands them over.
+    let f = fx(Script {
+        lead_hang: true,
+        sub_delay_ms: 500,
+        ..Script::default()
+    });
+    say(&f, "hi");
+    wait_state(&f, &f.id, AcpTabState::Running);
+    spawn(&f, "tests", "go");
+    assert_eq!(notes_after_a_dead_wait(&f, 30.0, || {}), 0);
+}
+
+#[test]
+fn a_local_lead_that_is_reloaded_mid_wait_keeps_its_notes() {
+    let f = fx(Script {
+        lead_hang: true,
+        sub_delay_ms: 500,
+        ..Script::default()
+    });
+    say(&f, "hi");
+    wait_state(&f, &f.id, AcpTabState::Running);
+    spawn(&f, "tests", "go");
+    // Nothing to load again: the reload leaves the lead not started.
+    lock(&f.core.store).set_acp_session_id(&AgentId(f.id.clone()), None);
+    let tok = f.rt.current_token(&f.id);
+    let req = mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests"}));
+    let rt = f.rt.clone();
+    let rx = in_thread(move || super::super::mcp::handle(&rt, &req).unwrap());
+    wait_for("foreground", || f.rt.foreground_waits(&f.id) == 1);
+    f.rt.reload(&f.id);
+    let owed = NoteKind::OwnerRemoved { sub: "old".into() };
+    set_pending(&f, vec![owed], vec![]);
+    let answer = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(!mcp_text(&answer).contains("removed subagent"));
+    wait_for("the wake-up carries the note", || {
+        last_prompt_text(&f).contains(r#"[The user removed subagent "old".]"#)
+    });
+}
+
+#[test]
+fn an_undelivered_first_task_is_quoted_without_hmuxs_introduction() {
+    use super::super::subagents::{teammate_preamble, without_preamble, SUBAGENT_PREAMBLE};
+    let mate = teammate_preamble("x", "Lead", &[]);
+    for intro in [SUBAGENT_PREAMBLE, &mate] {
+        assert_eq!(without_preamble(&format!("{intro}\n\ngo")), "go");
+    }
+    assert_eq!(without_preamble("and the docs"), "and the docs");
 }
