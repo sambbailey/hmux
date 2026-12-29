@@ -17,11 +17,15 @@ export function agentOfKind(kind: NewAgentKind): AgentId | null {
   return kind === 'acp' ? 'claude' : kind;
 }
 
+/** After launch, once the window has settled. */
+const FIRST_LOOK_MS = 3_000;
+
 /**
  * Settings › Agents: what this Mac has of Claude, Codex and Grok Build.
- * Nothing polls: it looks while Agents is open, and on window focus while an
- * agent the user asked for still waits for its sign-in (that happens in a
- * Terminal tab, with Settings closed).
+ * Nothing polls: it looks once soon after launch (so Agents opens filled in),
+ * while Agents is open, and on window focus while an agent the user asked for
+ * still waits for its sign-in (that happens in a Terminal tab, with Settings
+ * closed).
  */
 @Injectable({ providedIn: 'root' })
 export class AgentSetupService {
@@ -35,11 +39,14 @@ export class AgentSetupService {
   constructor() {
     const onFocus = () => (this.watchers ? void this.refresh() : this.refreshIfPending());
     window.addEventListener('focus', onFocus);
+    // `seq` moves with every look and every piece of news.
+    const first = setTimeout(() => !this.seq && void this.refresh(), FIRST_LOOK_MS);
     const heard = Promise.resolve()
       .then(() => this.api.onAgentsSetup((e) => this.show(e)))
       .catch(() => undefined);
     inject(DestroyRef).onDestroy(() => {
       window.removeEventListener('focus', onFocus);
+      clearTimeout(first);
       void heard.then((off) => off?.());
     });
   }
@@ -66,9 +73,9 @@ export class AgentSetupService {
     }
   }
 
-  /** Look again if someone may just have signed in. */
+  /** Look again if an agent being added may just have been signed in to. */
   refreshIfPending(): void {
-    if (this.agents().some((a) => a.state === 'signed_out')) void this.refresh();
+    if (this.agents().some((a) => !a.added && a.state === 'signed_out')) void this.refresh();
   }
 
   async add(id: AgentId): Promise<void> {

@@ -123,7 +123,8 @@ describe('AgentsSettingsComponent', () => {
     f.componentRef.setInput('added', ['claude']);
     f.detectChanges();
     const el: HTMLElement = f.nativeElement;
-    expect(Array.from(el.querySelectorAll('.st')).map(text)).toEqual(['Checking…', 'Checking…', 'Checking…']);
+    expect(Array.from(el.querySelectorAll('.st')).map(text)).toEqual(['', '', ''])
+    expect(el.querySelector('.hmx-spin')).toBeNull();
     expect(el.querySelector('.act')).toBeNull();
     expect(el.querySelectorAll('button.open').length).toBe(1);
   });

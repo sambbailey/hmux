@@ -44,6 +44,34 @@ describe('AgentSetupService', () => {
   const focus = () => window.dispatchEvent(new Event('focus'));
   const codex = (s: AgentSetupService) => s.agents().find((a) => a.id === 'codex')?.state;
 
+  describe('soon after launch', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('looks once by itself, so Agents opens filled in', async () => {
+      const { api, s } = setup();
+      expect(api.agentsSetup).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(codex(s)).toBe('found');
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(api.agentsSetup).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not look again if Agents was opened first', async () => {
+      const { api, s } = setup();
+      s.watch();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(api.agentsSetup).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('an added agent that is signed out is not asked about on every window focus', async () => {
+    const { api, s } = setup(async () => list({ added: true, state: 'signed_out' }));
+    await s.refresh();
+    focus();
+    expect(api.agentsSetup).toHaveBeenCalledTimes(1);
+  });
+
   it('looks when watched and on every window focus, until released', async () => {
     const { api, s } = setup();
     focus();
