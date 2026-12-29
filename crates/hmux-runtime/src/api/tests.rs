@@ -2297,12 +2297,59 @@ fn one_that_is_open_already_is_found_not_doubled() {
     let args = json!({"workspaceId": first_ws_id(&h), "udid": SIM});
     dispatch(&h, "open_simulator", args).unwrap();
     let text = sim_open(&h, &agent, &token, "iPhone 17").unwrap();
+    assert!(text.contains("is open beside your tab."), "{text}");
+    assert!(sim_is_beside(&h, SIM, &agent));
+    assert_eq!(sim_ws(&h)["sims"].as_array().unwrap().len(), 1);
+}
+
+/// Whether the simulator `udid` is in one split with `agent`.
+fn sim_is_beside(h: &TestHost, udid: &str, agent: &str) -> bool {
+    let store = h.state.store.lock().unwrap();
+    let w = &store.workspaces[0];
+    let tab = w.sims.iter().find(|t| t.udid == udid).unwrap();
+    w.groups.iter().any(|g| {
+        let leaves = g.tree.leaves();
+        leaves.contains(&&tab.id) && leaves.iter().any(|l| l.0 == agent)
+    })
+}
+
+#[test]
+fn one_that_is_beside_another_tab_moves_to_the_agent_that_opens_it() {
+    let (h, _, first, first_token) = sim_agent("");
+    let (second, token) = sim_caller(&h, hmux_core::store::AgentKind::Claude);
+    sim_open(&h, &first, &first_token, "iPhone 17").unwrap();
+    let id = sim_ws(&h)["sims"][0]["id"].clone();
+
+    let text = sim_open(&h, &second, &token, "iPhone 17").unwrap();
+    assert!(text.contains("is open beside your tab."), "{text}");
+    assert!(sim_is_beside(&h, SIM, &second));
+    assert!(!sim_is_beside(&h, SIM, &first));
+    let w = sim_ws(&h);
+    assert_eq!(w["sims"].as_array().unwrap().len(), 1);
+    assert_eq!(w["sims"][0]["id"], id, "the same tab");
+
+    // Again: it stays as it is.
+    let before = w["groups"].clone();
+    sim_open(&h, &second, &token, "iPhone 17").unwrap();
+    assert_eq!(sim_ws(&h)["groups"], before);
+}
+
+#[test]
+fn one_that_another_agent_is_using_stays_beside_it() {
+    let s = sim_beside();
+    s.call("sim_look", json!({})).unwrap();
+    let (other, token) = sim_caller(&s.h, AgentKind::Claude);
+    let text = sim_open(&s.h, &other, &token, SIM_ON).unwrap();
     assert!(
-        text.contains("is already open in this workspace."),
+        text.contains("stays where it is: another agent is using it"),
         "{text}"
     );
-    assert!(!text.contains("beside"), "{text}");
-    assert_eq!(sim_ws(&h)["sims"].as_array().unwrap().len(), 1);
+    assert!(sim_is_beside(&s.h, SIM_ON, &s.agent));
+
+    // Once that agent's turn is over, it can move.
+    sim_control::agent_status(&s.h, &s.agent, hmux_core::status::Status::Idle);
+    sim_open(&s.h, &other, &token, SIM_ON).unwrap();
+    assert!(sim_is_beside(&s.h, SIM_ON, &other));
 }
 
 #[test]

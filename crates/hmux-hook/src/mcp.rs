@@ -445,7 +445,7 @@ fn suggest_rule_tool() -> Value {
 fn sim_open_tool() -> Value {
     json!({
         "name": "sim_open",
-        "description": "Open an iOS simulator in a pane beside your tab, so the user can see it, and start it if it is off. Use it when the user asks to see an iPhone or iPad app or a simulator beside this chat, or after you change an iOS app and want them to see the result. It shows the device; it does not build, install or launch an app: do that in your shell with xcodebuild and simctl. It returns before the device has finished starting. Then use sim_look to see it, and sim_tap, sim_swipe, sim_type and sim_press to use it.",
+        "description": "Open an iOS simulator in a pane beside your tab, so the user can see it, and start it if it is off. One that is open beside another tab moves to yours, unless another agent is using it. Use it when the user asks to see an iPhone or iPad app or a simulator beside this chat, or after you change an iOS app and want them to see the result. It shows the device; it does not build, install or launch an app: do that in your shell with xcodebuild and simctl. It returns before the device has finished starting. Then use sim_look to see it, and sim_tap, sim_swipe, sim_type and sim_press to use it.",
         "inputSchema": {"type": "object", "properties": {
             "name": {"type": "string", "description": "The simulator's name, such as \"iPhone 17\" (optional; default is the one that opens first in this workspace)."}
         }}

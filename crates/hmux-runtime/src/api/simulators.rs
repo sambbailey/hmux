@@ -98,6 +98,16 @@ pub fn open_simulator<H: Host>(host: &H, a: OpenSimulatorArgs) -> Result<SimTab,
     Ok(tab)
 }
 
+/// Move an open simulator's tab beside `beside`, if there is room.
+pub(crate) fn move_simulator<H: Host>(
+    host: &H,
+    ws: &WorkspaceId,
+    tab: &AgentId,
+    beside: &AgentId,
+) -> Result<bool, String> {
+    change(host, |s| Ok(s.move_sim_beside(ws, tab, beside)))
+}
+
 /// Show another device in a tab, and start it if it is off.
 pub fn switch_simulator<H: Host>(host: &H, a: SwitchSimulatorArgs) -> Result<(), String> {
     let device = simulators::device(host, &a.udid)?;

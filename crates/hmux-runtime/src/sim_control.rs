@@ -432,6 +432,14 @@ pub(crate) fn takes_input<H: Host>(host: &H, udid: &str) -> bool {
     !lock(&host.state().sim_control.table).deaf.contains(udid)
 }
 
+/// Whether an agent other than `agent_id` holds it, not the owner.
+pub(crate) fn other_agent_has<H: Host>(host: &H, udid: &str, agent_id: &str) -> bool {
+    let t = lock(&host.state().sim_control.table);
+    t.holds
+        .get(udid)
+        .is_some_and(|h| !h.owner && h.agent_id != agent_id)
+}
+
 /// Makes `udid` the one this agent's calls without a name mean; takes no hold.
 pub(crate) fn set_last_used<H: Host>(host: &H, agent_id: &str, udid: &str) {
     lock(&host.state().sim_control.table)

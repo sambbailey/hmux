@@ -319,6 +319,43 @@ impl Workspace {
         let lead = a.acp.as_ref().and_then(of).map(AgentId);
         Some(lead.unwrap_or_else(|| id.clone()))
     }
+
+    /// Put simulator tab `sim` in a split at the right of `beside`, whatever
+    /// split it was in. False, and nothing changed, when `beside` isn't there
+    /// or its split is full.
+    fn put_sim_beside(&mut self, sim: &AgentId, beside: &AgentId) -> bool {
+        let Some(beside) = self.cell_of(beside).filter(|id| id != sim) else {
+            return false;
+        };
+        let holds = |g: &Group| g.tree.leaves().contains(&&beside);
+        if let Some(g) = self.groups.iter().find(|g| holds(g)) {
+            let leaves = g.tree.leaves();
+            if leaves.contains(&sim) {
+                return true;
+            }
+            if leaves.len() >= MAX_GROUP_LEAVES {
+                return false;
+            }
+        }
+        self.groups = groups_without(std::mem::take(&mut self.groups), sim);
+        let of = |id: &AgentId| LayoutNode::Leaf {
+            agent_id: id.clone(),
+        };
+        let pair = LayoutNode::Split {
+            dir: SplitDir::Row,
+            ratio: SIM_RATIO,
+            a: Box::new(of(&beside)),
+            b: Box::new(of(sim)),
+        };
+        match self.groups.iter_mut().find(|g| holds(g)) {
+            Some(g) => g.tree = g.tree.clone().with_leaf(&beside, pair),
+            None => self.groups.push(Group {
+                id: format!("grp-{sim}"),
+                tree: pair,
+            }),
+        }
+        true
+    }
 }
 
 fn trusted_before_asking() -> bool {
@@ -1166,30 +1203,18 @@ impl Store {
             name: name.into(),
         };
         w.sims.push(tab.clone());
-        let Some(beside) = beside.and_then(|id| w.cell_of(id)) else {
-            return Ok(tab);
-        };
-        let of = |id: &AgentId| LayoutNode::Leaf {
-            agent_id: id.clone(),
-        };
-        let pair = LayoutNode::Split {
-            dir: SplitDir::Row,
-            ratio: SIM_RATIO,
-            a: Box::new(of(&beside)),
-            b: Box::new(of(&tab.id)),
-        };
-        let holds = |g: &&mut Group| g.tree.leaves().contains(&&beside);
-        match w.groups.iter_mut().find(holds) {
-            Some(g) if g.tree.leaves().len() < MAX_GROUP_LEAVES => {
-                g.tree = g.tree.clone().with_leaf(&beside, pair);
-            }
-            Some(_) => {}
-            None => w.groups.push(Group {
-                id: format!("grp-{}", tab.id),
-                tree: pair,
-            }),
+        if let Some(beside) = beside {
+            w.put_sim_beside(&tab.id, beside);
         }
         Ok(tab)
+    }
+
+    /// Move simulator tab `tab` to the right of `beside`, out of the split it
+    /// is in. True when they share a split after it; when there is no such tab
+    /// or no room, nothing changes.
+    pub fn move_sim_beside(&mut self, ws: &WorkspaceId, tab: &AgentId, beside: &AgentId) -> bool {
+        self.workspace_mut(ws)
+            .is_some_and(|w| w.sims.iter().any(|t| &t.id == tab) && w.put_sim_beside(tab, beside))
     }
 
     /// Show another device in simulator tab `tab`.
@@ -2943,6 +2968,29 @@ mod tests {
         let w = s.workspace(&ws).unwrap();
         assert_eq!(w.groups.len(), 1);
         assert_eq!(w.groups[0].tree.leaves(), [&ids[0], &b.id, &t.id]);
+    }
+
+    #[test]
+    fn a_simulator_moves_beside_another_tab_unless_its_split_is_full() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 6);
+        let t = s.open_sim(&ws, SIM_A, "x", Some(&ids[0])).unwrap();
+        assert!(s.move_sim_beside(&ws, &t.id, &ids[1]));
+        let w = s.workspace(&ws).unwrap();
+        assert_eq!(w.groups.len(), 1, "the split it left is gone");
+        assert_eq!(
+            w.groups[0].tree,
+            split(SplitDir::Row, SIM_RATIO, leaf(&ids[1]), leaf(&t.id))
+        );
+
+        let mut groups = w.groups.clone();
+        groups.push(group("full", chain(&ids[2..])));
+        s.set_groups(&ws, groups.clone()).unwrap();
+        assert!(!s.move_sim_beside(&ws, &t.id, &ids[2]), "no room");
+        assert!(!s.move_sim_beside(&ws, &t.id, &AgentId("anope".into())));
+        assert!(!s.move_sim_beside(&ws, &ids[0], &ids[1]), "no simulator");
+        assert_eq!(s.workspace(&ws).unwrap().groups, groups);
     }
 
     #[test]

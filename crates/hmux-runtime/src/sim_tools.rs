@@ -12,7 +12,7 @@ use hmux_core::ipc::{Request, Response};
 use hmux_core::store::{AgentKind, SimTab};
 use serde_json::{json, Value};
 
-use crate::api::{open_simulator, OpenSimulatorArgs};
+use crate::api::{move_simulator, open_simulator, OpenSimulatorArgs};
 use crate::app_state::lock;
 use crate::eventlog;
 use crate::host::Host;
@@ -191,10 +191,18 @@ fn open<H: Host>(host: &H, ws: &WorkspaceId, agent: &str, name: &str) -> Result<
     let tab = open_simulator(host, args).map_err(fail)?;
     sim_control::set_last_used(host, agent, &device.udid);
     host.state().machine.note_sim_user(&device.udid, agent);
-    let place = if open_before.contains(&device.udid) {
-        "is already open in this workspace"
-    } else if share_a_split(host, ws, agent, &tab) {
+    let was_open = open_before.contains(&device.udid);
+    let in_use = sim_control::other_agent_has(host, &device.udid, agent);
+    let mut beside = share_a_split(host, ws, agent, &tab);
+    if was_open && !beside && !in_use {
+        beside = move_simulator(host, ws, &tab.id, &AgentId(agent.into())).map_err(fail)?;
+    }
+    let place = if beside {
         "is open beside your tab"
+    } else if was_open && in_use {
+        "is already open in this workspace and stays where it is: another agent is using it"
+    } else if was_open {
+        "is already open in this workspace and stays where it is: there is no room beside your tab"
     } else {
         "is open in a tab of its own"
     };
