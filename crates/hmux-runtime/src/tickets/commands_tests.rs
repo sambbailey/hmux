@@ -432,6 +432,8 @@ fn dto_maps_blocked_kind_and_creator() {
         plan: Vec::new(),
         plan_approved_ms: None,
         plan_change: None,
+        merge_sha: None,
+        merge_in: None,
     };
     let d = ticket_dto(&t, None, false, Some((2, 10, 3)));
     assert_eq!(d.state, "blocked");
@@ -971,6 +973,8 @@ fn ticket_dto_carries_review_round_and_cap() {
         plan: Vec::new(),
         plan_approved_ms: None,
         plan_change: None,
+        merge_sha: None,
+        merge_in: None,
     };
     let none = ticket_dto(&t, None, false, None);
     assert_eq!((none.review_round, none.review_max_rounds), (0, 0));

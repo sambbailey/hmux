@@ -841,8 +841,9 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   }
 
   /** Show a section (a pending flags edit saves first: its field is going away). */
-  go(id: SettingsSection, agent: AgentId | null = null): void {
+  go(id: SettingsSection, agent: AgentId | null = null, boardWorkspace?: string): void {
     this.flushArgs();
+    if (boardWorkspace) this.boardScope.set(boardWorkspace);
     this.section.set(id);
     this.showAgent(agent);
   }

@@ -3,6 +3,7 @@ import { SimStore } from './sim/sim-store';
 import { BurnerPopup } from './burner-popup';
 import { SubagentNames } from './subagent-names.service';
 import { PhoneAlertsService } from './phone-alerts.service';
+import { LinkService } from './link/link.service';
 import { RemotesService } from './remotes.service';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -213,6 +214,7 @@ function setup(
     onRemoteBanner: async (cb: any) => ((handlers['remoteBanner'] = cb), () => {}),
     showBanner: vi.fn(async () => {}),
   };
+  const linkStarted = vi.fn(() => ({ state: () => signal(null), online: () => signal(false), lastSeen: () => signal(null) }));
   const remotesStub = { init: async () => {}, remotes: signal<unknown[]>([]), status: signal<Record<string, unknown>>({}) };
   TestBed.configureTestingModule({
     providers: [
@@ -221,6 +223,7 @@ function setup(
       { provide: OpenTicketsService, useValue: { tickets: signal([]), up: signal(['local']), loaded: signal(new Set(['local'])), watch: () => () => {}, refresh: () => {} } },
       { provide: ServerCalls, useValue: { lastActions: signal(new Map()), watchActions: () => () => {} } },
       { provide: RemotesService, useValue: remotesStub },
+      { provide: LinkService, useFactory: linkStarted },
       { provide: PhoneAlertsService, useValue: { on: signal(true), phones: signal([]), start: () => {} } },
       { provide: AgentMenuService, useValue: menu },
       { provide: WorkspaceMenuService, useValue: wsMenu },
@@ -234,7 +237,7 @@ function setup(
     remove: { imports: [TerminalPaneComponent] },
     add: { imports: [StubPane] },
   });
-  return Object.assign(handlers, { api, remotes: remotesStub });
+  return Object.assign(handlers, { api, remotes: remotesStub, linkStarted });
 }
 
 const twoAgents: StateDto = {
@@ -5566,7 +5569,7 @@ describe('AppComponent', () => {
         expect(more).toBeTruthy();
         more.click();
         await flush(f);
-        const items = [...el(f).querySelectorAll<HTMLButtonElement>('.tb-menu.more .tb-mi')];
+        const items = [...el(f).querySelectorAll<HTMLButtonElement>('.tb-menu.more .tb-mi:not(.tb-linked)')];
         expect(items.map((i) => i.querySelector('.tb-mn')!.textContent)).toEqual(['Search', 'Settings']);
         items[1].click();
         await flush(f);
@@ -7587,5 +7590,27 @@ describe('simulator tabs', () => {
     await settle(f);
     expect(JSON.stringify(h.api.setGroups.mock.calls[0])).toContain('sim-1');
     f.destroy();
+  });
+
+  it('the ⋯ menu lists what a narrow bar with a linked workspace hides', async () => {
+    setup(twoAgents);
+    const f = TestBed.createComponent(AppComponent);
+    f.detectChanges();
+    await settle(f);
+    const el = f.nativeElement as HTMLElement;
+    el.querySelector<HTMLButtonElement>('.more-btn')!.click();
+    await settle(f);
+    expect(el.querySelector('.tb-files')?.textContent).toContain('Files');
+    el.querySelector<HTMLButtonElement>('.tb-files')!.click();
+    await settle(f);
+    expect(el.querySelector('.files-btn')?.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('linked workspaces are looked after even with a remote workspace on screen', async () => {
+    const h = setup({ workspaces: [{ ...twoAgents.workspaces[0], id: 'far', connectionId: 'r1' }] });
+    const f = TestBed.createComponent(AppComponent);
+    f.detectChanges();
+    await settle(f);
+    expect(h.linkStarted).toHaveBeenCalled();
   });
 });

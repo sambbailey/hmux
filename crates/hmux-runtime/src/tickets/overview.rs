@@ -132,6 +132,8 @@ mod tests {
             plan: Vec::new(),
             plan_approved_ms: None,
             plan_change: None,
+            merge_sha: None,
+            merge_in: None,
         }
     }
 

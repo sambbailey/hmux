@@ -124,6 +124,9 @@ impl TicketEngine {
             && matches!(interrupted.as_deref(), Some(SUB_MERGING | SUB_MERGE_WAIT));
         if merging && self.already_landed(project, &run, &cfg) {
             // The merge finished; only the bookkeeping was lost.
+            if t.parent_id.is_none() {
+                self.record_base_tip(project, id, &cfg);
+            }
             if let Err(e) = self.apply(project, id, Input::MergeOk) {
                 self.fail(project, id, &e);
             }
@@ -238,6 +241,22 @@ impl TicketEngine {
                 &format!("{BLOCK_ERROR}: hmux restarted before the run started"),
                 "no run at restart",
             );
+        }
+    }
+
+    /// A merge found after a restart: the base's tip stands for its commit.
+    fn record_base_tip(&self, project: &str, id: u32, cfg: &BoardConfig) {
+        let repo = self
+            .host()
+            .project_dir(project)
+            .and_then(|d| worktree::repo_root(&d));
+        let (Some(repo), Some(base)) = (repo, cfg.base_branch.as_deref()) else {
+            return;
+        };
+        let res = git::rev(&repo, &format!("refs/heads/{base}"))
+            .and_then(|sha| self.with_db(|db| db.set_merge_sha(project, id, &sha)));
+        if let Err(e) = res {
+            eventlog::log(format!("record merge {project}/T-{id}: {e:#}"));
         }
     }
 

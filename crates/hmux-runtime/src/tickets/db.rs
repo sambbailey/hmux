@@ -159,6 +159,12 @@ CREATE TABLE triggers (
 );
 CREATE INDEX triggers_project ON triggers (project_id);
 "#,
+    r#"
+ALTER TABLE tickets ADD COLUMN merge_sha TEXT;
+"#,
+    r#"
+ALTER TABLE tickets ADD COLUMN merge_in TEXT;
+"#,
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -166,7 +172,7 @@ const GLOBAL_CONFIG_KEY: &str = "";
 
 const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state, sub_status, \
      position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms, screenshots, \
-     base_conflicts, starts_after, rebase_status, rebase_at, kind, parent_id, sub_no, design, plan, plan_approved_ms, plan_change";
+     base_conflicts, starts_after, rebase_status, rebase_at, kind, parent_id, sub_no, design, plan, plan_approved_ms, plan_change, merge_sha, merge_in";
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
@@ -228,6 +234,8 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
         plan_change: plan_change
             .map(|c| serde_json::from_str(&c).map_err(|_| bad("plan_change", &c)))
             .transpose()?,
+        merge_sha: r.get(27)?,
+        merge_in: r.get(28)?,
     })
 }
 
@@ -524,7 +532,7 @@ impl Db {
 
     /// Test hook: break the database to provoke errors.
     #[cfg(test)]
-    pub(super) fn exec(&self, sql: &str) {
+    pub(crate) fn exec(&self, sql: &str) {
         self.conn.execute_batch(sql).unwrap();
     }
 
@@ -867,6 +875,48 @@ impl Db {
 
     pub fn update_run(&mut self, run: &Run) -> Result<()> {
         update_run_row(&self.conn, run)
+    }
+
+    /// Record the base's tip right after the ticket merged.
+    pub fn set_merge_sha(&mut self, project: &str, id: u32, sha: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tickets SET merge_sha = ?3 WHERE project_id = ?1 AND id = ?2",
+            params![project, id, sha],
+        )?;
+        Ok(())
+    }
+
+    /// Top-level Done tickets with a recorded merge (archived ones included),
+    /// newest first.
+    pub fn merged_tickets(&self, project: &str, limit: u32) -> Result<Vec<Ticket>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {TICKET_COLS} FROM tickets WHERE project_id = ?1 AND state = 'done' \
+             AND parent_id IS NULL AND merge_sha IS NOT NULL \
+             ORDER BY updated_ms DESC, id DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![project, limit], row_ticket)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn set_merge_in(&mut self, project: &str, id: u32, sha: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tickets SET merge_in = ?3 WHERE project_id = ?1 AND id = ?2",
+            params![project, id, sha],
+        )?;
+        Ok(())
+    }
+
+    /// The ticket still working on a merge-in, if any.
+    pub fn open_merge_in_ticket(&self, project: &str) -> Result<Option<u32>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM tickets WHERE project_id = ?1 AND merge_in IS NOT NULL \
+                 AND state != 'done' AND archived = 0 ORDER BY id DESC LIMIT 1",
+                [project],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// Record the commit an approve of this run may land.

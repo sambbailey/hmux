@@ -268,6 +268,8 @@ pub fn finish_acp<H: Host>(
     if let Some(engine) = start_ticket_board(host, rt) {
         on_engine(engine);
     }
+    // A check worktree a quit left part way through a Bring in.
+    crate::link::bring::clean_up(host);
     // A Claude tab saved busy whose host died while hmux was closed isn't running anything.
     rt.idle_unreconnected();
     rt.set_worktree_root(state.core.paths.data_dir.join("worktrees"));

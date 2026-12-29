@@ -28,6 +28,8 @@ import { RemoteChip } from './project-menu.component';
 import { AcpSubagentDto, AgentDto, AgentId, AgentLimitsDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SimTab, SimTabDto, SubagentDto, SettingsDto, StateDto, TabDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto, isSim } from './api.service';
 import { MachineMeterComponent } from './machine-meter.component';
 import { UsageMeterComponent } from './usage-meter.component';
+import { LinkPillComponent } from './link/link-pill.component';
+import { LinkService } from './link/link.service';
 import { GitPillComponent } from './git-pill.component';
 import { GitPaneComponent } from './git/git-pane.component';
 import { GitFileDiffComponent } from './git/git-file-diff.component';
@@ -153,7 +155,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, AgentIconComponent, SimIconComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, AgentIconComponent, SimIconComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -187,6 +189,8 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly paneLoading = inject(PaneLoading);
   private readonly menu = inject(AgentMenuService);
   private readonly wsMenu = inject(WorkspaceMenuService);
+  /** Looks after linked workspaces whatever is on screen: it fetches, brings in and answers the remote. */
+  private readonly links = inject(LinkService);
   readonly maxName = MAX_NAME;
   readonly maxWsName = MAX_WS_NAME;
   /** Agent whose name is being edited inline. */
@@ -238,6 +242,8 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly offered = computed<readonly AgentId[]>(() => (this.workspace()?.connectionId ? AGENT_IDS : this.added()));
   protected readonly agentSetup = inject(AgentSetupService);
   protected readonly settingsAgent = signal<AgentId | undefined>(undefined);
+  /** The workspace Settings › Board opens on when it is not the one on screen. */
+  protected readonly settingsBoardWorkspace = signal<string | undefined>(undefined);
   /** The Git view (history graph and the main checkout's changes) replaces the tab area while open, like the board. */
   private readonly gitView = inject(GitViewService);
   readonly gitOpen = this.gitView.visible;
@@ -1679,14 +1685,15 @@ export class AppComponent implements OnInit, OnDestroy {
     else if (this.gitAvailable()) this.openGit();
   }
 
-  protected openSettingsAt(section: SettingsSection | undefined, agent?: AgentId): void {
+  protected openSettingsAt(section: SettingsSection | undefined, agent?: AgentId, boardWorkspace?: string): void {
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
     this.settingsSection.set(section);
     this.settingsAgent.set(agent);
+    this.settingsBoardWorkspace.set(boardWorkspace);
     // Already open: it reads where to start only once.
-    if (section) this.settingsPanel()?.go(section, agent);
+    if (section) this.settingsPanel()?.go(section, agent, boardWorkspace);
     this.usageHistoryOpen.set(false);
     this.settingsOpen.set(true);
   }
@@ -1858,6 +1865,7 @@ export class AppComponent implements OnInit, OnDestroy {
             .catch((e: unknown) => this.error.set(`Could not reveal workspace: ${errText(e)}`)),
         remove: () => void this.removeWorkspace(ws.id),
         enableBoard: () => void this.enableBoard(ws),
+        link: () => this.openSettingsAt('board', undefined, ws.id),
         favorite: () => void this.toggleFavorite(ws),
         ...(movable(list, ws.id).length > 1 ? { move: { up: step(-1), down: step(1) } } : {}),
       })
