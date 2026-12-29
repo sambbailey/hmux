@@ -6,7 +6,7 @@
 
 - A saved command (⌘K, `.hmux/commands.json`, Zed tasks) that ends on its own raises an alert: a toast when hmux is in front, a macOS banner otherwise, and a notification center entry. A click opens its tab.
 - Text: the command's name, then "Finished in 4m 12s" or "Failed (exit 1) after 3s".
-- It plays "Blip up" (picked by the owner from five samples). Success and failure share it.
+- It plays "Blip up" (picked by the owner from five samples). Success and failure share it; a failure has a red mark.
 - No alert for a command the owner stopped (exit 130 or 143, or its tab closed), or whose tab is on screen.
 - Show banners, Play sound and the once-per-burst rule apply as for agents.
 

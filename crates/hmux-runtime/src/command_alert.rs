@@ -17,7 +17,7 @@ fn text(end: RunEnd) -> Option<(String, &'static str)> {
     match end.code {
         0 => Some((format!("Finished in {took}"), "done")),
         130 | 143 => None,
-        code => Some((format!("Failed (exit {code}) after {took}"), "info")),
+        code => Some((format!("Failed (exit {code}) after {took}"), "failed")),
     }
 }
 
@@ -99,7 +99,7 @@ mod tests {
         let some = |b: &str, k| Some((b.to_string(), k));
         assert_eq!(of(0, 252_900), some("Finished in 4m 12s", "done"));
         assert_eq!(of(0, 3_900_000), some("Finished in 1h 5m", "done"));
-        assert_eq!(of(1, 3_000), some("Failed (exit 1) after 3s", "info"));
+        assert_eq!(of(1, 3_000), some("Failed (exit 1) after 3s", "failed"));
         assert_eq!(of(130, 3_000), None);
         assert_eq!(of(143, 3_000), None);
     }

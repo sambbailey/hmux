@@ -39,7 +39,7 @@
 
 **Files:** `crates/hmux-runtime/src/{app_state,command_alert,tmux_recovery,lib}.rs`, `ui/src/app/{settings-panel.component,api.service}.ts`
 
-**Produces:** `note_run_ends(..) -> Vec<EndedCommand { agent_id: String, end: RunEnd }>`; `command_alert::raise(host: &impl Host, ended: &EndedCommand)`; `command_alert::text(end: RunEnd) -> Option<(String, &'static str)>` giving body and kind (`done`, or `info` for a failure).
+**Produces:** `note_run_ends(..) -> Vec<EndedCommand { agent_id: String, end: RunEnd }>`; `command_alert::raise(host: &impl Host, ended: &EndedCommand)`; `command_alert::text(end: RunEnd) -> Option<(String, &'static str)>` giving body and kind (`done` or `failed`, which has the red mark).
 
 - [ ] Tests: text for code 0, 1, 130 and 143; tick with a really ended command gives one alert with `Tone::Command`, none on the next tick, none with its tab on screen, only a notification center entry with banners off.
 - [ ] Implement. Title is "<workspace> · <tab>", as for agents. Body: "Finished in 4m 12s" or "Failed (exit 1) after 3s".

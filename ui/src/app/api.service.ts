@@ -472,8 +472,8 @@ export interface AgentToastEvent {
   agentId?: string;
   title: string;
   body: string;
-  /** `info`: a command that failed. */
-  kind: 'needs-you' | 'done' | 'info';
+  /** `failed`: a command that ended with an error. */
+  kind: 'needs-you' | 'done' | 'failed';
   /** hmux plays the alert sound with it (Settings → Play sound). */
   sound: boolean;
   /**
