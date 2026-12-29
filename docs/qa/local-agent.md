@@ -21,7 +21,7 @@ Needs: a QA build of branch `hmux/t-9-local-chat-privately-with-an-ollama-mode`,
 | Step | Result |
 |---|---|
 | 1 | Pass. Added in Settings; listed in + menu and ⌘K; tab started from ⌘K. |
-| 2 | Partly. Text and image replies work; after quit and reopen the tab remembers the image. **Wi-Fi off: not run yet.** |
+| 2 | Pass. Wi-Fi off (`curl` outside failed): text reply, image reply, quit and reopen, follow-up in the same tab still knew the image. |
 | 3 | Pass. `curl: (6) Could not resolve host`; the same curl outside returns 200. |
 | 4 | Pass. Ollama's processes were killed mid-reply (it refused an AppleScript quit). |
 | 5 | Pass, with a throwaway `ollama cp` alias instead of deleting a real model. Draft kept. |
