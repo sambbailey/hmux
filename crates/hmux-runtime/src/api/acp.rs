@@ -290,6 +290,23 @@ pub fn acp_reload<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// Restart a chat tab once its turn and background tasks are over. False when it
+/// has none: nothing is kept, and the caller restarts it right away.
+pub fn acp_restart_when_done<H: Host>(host: &H, a: AgentIdArgs) -> Result<bool, String> {
+    Ok(acp(host.state())?.restart_when_done(&a.agent_id))
+}
+
+/// Drop a restart that waits for the tab's work.
+pub fn acp_cancel_restart<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
+    acp(host.state())?.cancel_restart(&a.agent_id);
+    Ok(())
+}
+
+/// Whether a restart waits for the tab's work.
+pub fn acp_restart_waits<H: Host>(host: &H, a: AgentIdArgs) -> Result<bool, String> {
+    Ok(acp(host.state())?.restart_waits(&a.agent_id))
+}
+
 /// The slash commands a Claude tab's adapter advertised.
 pub fn acp_commands<H: Host>(host: &H, a: AgentIdArgs) -> Result<Vec<AcpCommand>, String> {
     Ok(acp(host.state())?.commands(&a.agent_id))

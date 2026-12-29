@@ -207,6 +207,14 @@ impl<H: Host> AcpSink for AppAcpSink<H> {
             },
         );
     }
+    fn restart_wait_changed(&self, agent_id: &str) {
+        self.emit(
+            "acp-restart-wait",
+            AcpSubagentsEvent {
+                agent_id: agent_id.into(),
+            },
+        );
+    }
     fn limit_waits_changed(&self) {
         self.emit("workspaces-changed", serde_json::json!({}));
     }

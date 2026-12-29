@@ -49,6 +49,8 @@ import { formatElapsed as clock } from './elapsed';
 import { ClaudeMarkComponent } from './claude-mark.component';
 import { VoicePillComponent } from './voice-pill.component';
 import { BgTasks, bgEnds } from './bg-tasks';
+import { RestartLineComponent } from './restart-line.component';
+import { RestartWait, restartLabel } from './restart-wait';
 import { BRIEF_PROMPT } from './handoff';
 import { BRAND_ICONS } from './brand-icons';
 import { Findable, NO_MATCH } from './find';
@@ -144,7 +146,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[attr.data-layout]': "dock() ? 'dock' : null", '(window:focus)': 'checkHarnessLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [ClaudeMarkComponent, MarkdownDirective, NgTemplateOutlet, VoicePillComponent, TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
+  imports: [RestartLineComponent, ClaudeMarkComponent, MarkdownDirective, NgTemplateOutlet, VoicePillComponent, TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
   template: `
     <ng-template #ask>
       @if (permission(); as p) {
@@ -281,6 +283,9 @@ function cannotRun(type: AcpTabState['type']): boolean {
           }
           <button #back type="button" class="secondary v-back" title="Back to the chat (Esc)" (click)="unpin()">Back to chat</button>
         </div>
+      }
+      @if (restartWait.waits(agent().id)) {
+        <hmx-restart-line [label]="restartText()" (now)="restartNow()" (cancelled)="cancelRestart()" />
       }
       <div class="box hmx-msgbox" [style.display]="viewing() ? 'none' : null" [class.joined]="queue().length > 0" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
         @if (dock() && question(); as qc) {
@@ -625,6 +630,8 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   /** Shell commands Claude left running in the background (rows in the chat). */
   protected readonly bgTasks = inject(BgTasks);
+  protected readonly restartWait = inject(RestartWait);
+  protected readonly restartText = computed(() => restartLabel(this.who(), this.busy(), this.bgTasks.running(this.agent().id)));
   protected readonly bgList = computed(() => this.bgTasks.tasks(this.agent().id));
   protected readonly items = computed(() => {
     const blocks = this.blocks();
@@ -988,6 +995,7 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   ngOnInit(): void {
     void this.bgTasks.refresh(this.agent().id);
+    void this.restartWait.refresh(this.agent().id);
     const id = this.agent().id;
     // Like a terminal pane taking focus: the backend remembers this tab as its
     // workspace's last one (reopened on relaunch) and marks a Done tab viewed.
@@ -1325,7 +1333,8 @@ export class ChatPaneComponent implements OnInit, Findable {
       } else if (id === 'logout') {
         await this.api.authLogout();
       } else {
-        await this.api.acpReload(this.agent().id);
+        const id = this.agent().id;
+        if (!(await this.restartWait.begin(id))) await this.api.acpReload(id);
       }
       this.actionNote.set(null);
     } catch (e) {
@@ -1867,6 +1876,15 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   protected restart(): void {
     void this.api.restartAgent(this.agent().id).then(() => this.state.set({ type: 'not_started' }));
+  }
+
+  /** The owner won't wait for the work to end. */
+  protected restartNow(): void {
+    void this.api.acpReload(this.agent().id).catch((e: unknown) => this.actionNote.set(`Couldn't restart: ${e instanceof Error ? e.message : String(e)}`));
+  }
+
+  protected cancelRestart(): void {
+    void this.api.acpCancelRestart(this.agent().id).catch((e: unknown) => this.actionNote.set(`Couldn't cancel the restart: ${e instanceof Error ? e.message : String(e)}`));
   }
 
   private resize(): void {

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en" data-theme="kanagawa-dragon"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>hmux: Restart while an agent is busy</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;600&display=swap">
+<style>
+/* Tokens from ui/src/styles.css (Dark, Light, Kanagawa Dragon). */
+:root { --pane-bg:#0a0a0b; --sidebar-bg:#0f0f11; --pop-bg:#111113; --hairline:#1c1c20; --border:#232328; --field-border:#3a3a40; --text:#ededef; --text-2:#a1a1a8; --text-3:#7c7c85; --hover:#141417; --hover-strong:#26262b; --button-hover:#232328; --primary-bg:#ededef; --primary-fg:#0a0a0b; --primary-hover:#fff; --accent:#8b8bff; --st-running:#ededef; --shade:#000; --wash:#fff; --shadow-pop:0 16px 48px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.4); }
+[data-theme=light] { --pane-bg:#fff; --sidebar-bg:#f7f7f8; --pop-bg:#fff; --hairline:#ececef; --border:#e2e2e6; --field-border:#8e8e96; --text:#1b1b1f; --text-2:#4d4d55; --text-3:#66666e; --hover:#f2f2f4; --hover-strong:#dcdce0; --button-hover:#e2e2e6; --primary-bg:#1b1b1f; --primary-fg:#fff; --primary-hover:#000; --accent:#4f4fd6; --st-running:#1b1b1f; --shade:rgba(15,15,25,.55); --wash:rgba(0,0,0,.6); --shadow-pop:0 12px 32px rgba(15,15,25,.16),0 2px 6px rgba(15,15,25,.1); }
+[data-theme=kanagawa-dragon] { --pane-bg:#181616; --sidebar-bg:#12120f; --pop-bg:#1c1b1a; --hairline:#232220; --border:#282727; --field-border:#67635f; --text:#c5c9c5; --text-2:#a6a69c; --text-3:#8f8f86; --hover:#232220; --hover-strong:#393836; --button-hover:#393836; --primary-bg:#c5c9c5; --primary-fg:#181616; --primary-hover:#d5d9d5; --accent:#8ba4b0; --st-running:#c5c9c5; }
+* { box-sizing:border-box; }
+body { margin:0 auto; padding:28px 32px 40px; max-width:1184px; background:var(--pane-bg); color:var(--text); font:13px/1.45 Geist,sans-serif; }
+button { font:inherit; cursor:default; } button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+header { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:6px; } h1 { font-size:15px; font-weight:600; margin:0 auto 0 0; }
+.lead { margin:0 0 28px; color:var(--text-2); max-width:760px; }
+section { margin-bottom:40px; } section > p { margin:0 0 12px; color:var(--text-2); font-size:12px; max-width:760px; } section b { color:var(--text); font-weight:600; margin-right:6px; }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:20px; } .cap { margin:0 0 8px; color:var(--text-3); font-size:11.5px; }
+.pane { position:relative; height:380px; display:flex; flex-direction:column; border:1px solid var(--border); border-radius:10px; overflow:hidden; background:var(--pane-bg); }
+.status { flex:none; display:flex; align-items:center; gap:12px; height:34px; padding:0 16px; color:var(--text-3); font-size:12px; white-space:nowrap; } .status .n { margin-left:auto; }
+.mono { font-family:"Geist Mono",monospace; font-size:11.5px; color:var(--text-3); }
+.chat { flex:1; min-height:0; overflow:hidden; padding:10px 20px; } .ask { padding:8px 12px; margin-bottom:12px; border-radius:6px; background:color-mix(in srgb,var(--wash) 5%,transparent); }
+.chat p { margin:0 0 10px; } .tool { display:flex; gap:8px; align-items:center; min-width:0; color:var(--text-3); font:12px "Geist Mono",monospace; white-space:nowrap; } .tool span:nth-child(2) { overflow:hidden; text-overflow:ellipsis; }
+.dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--st-running); animation:p 1.8s ease-in-out infinite; } @keyframes p { 50% { opacity:.35; } } @media (prefers-reduced-motion:reduce) { .dot { animation:none; } }
+.dock { flex:none; padding:0 16px 16px; } .box { display:flex; align-items:center; height:44px; padding:0 14px; border:1px solid var(--field-border); border-radius:8px; background:var(--pop-bg); color:var(--text-3); }
+.line { display:flex; align-items:center; gap:8px; min-height:36px; padding:0 4px; color:var(--text-2); font-size:12px; } .line .t { min-width:0; margin-right:auto; } .line svg { flex:none; color:var(--text-3); }
+.tb { flex:none; height:26px; padding:0 8px; border:0; border-radius:6px; background:transparent; color:var(--text-3); font-size:12px; } .tb.strong { color:var(--text); } .tb:hover { background:var(--hover); color:var(--text); }
+.btn { height:28px; padding:0 12px; border:1px solid var(--border); border-radius:6px; background:transparent; color:var(--text-2); font-size:12px; white-space:nowrap; } .btn:hover { background:var(--button-hover); color:var(--text); }
+.btn.primary { background:var(--primary-bg); border-color:transparent; color:var(--primary-fg); font-weight:500; } .btn.primary:hover { background:var(--primary-hover); }
+.veil { position:absolute; inset:0; display:grid; place-items:center; padding:16px; background:color-mix(in srgb,var(--shade) 55%,transparent); }
+.dlg { width:min(420px,100%); display:flex; flex-direction:column; gap:10px; padding:18px 20px; background:var(--sidebar-bg); border:1px solid var(--border); border-radius:14px; box-shadow:var(--shadow-pop); }
+h2 { margin:0; font-size:14px; font-weight:600; } .dlg p { margin:0; color:var(--text-2); font-size:12.5px; }
+.acts { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:6px; } .acts .l { margin-right:auto; }
+.card { margin-bottom:8px; padding:12px 14px; border:1px solid var(--border); border-radius:10px; background:var(--pop-bg); } .card h2 { font-size:13px; margin-bottom:2px; } .card p { margin:0 0 8px; color:var(--text-2); font-size:12.5px; } .card .tool { margin-bottom:12px; }
+@media (max-width:760px) { body { padding:20px 14px 32px; } .pair { grid-template-columns:1fr; } .line { flex-wrap:wrap; padding:6px 4px; } .line .t { flex:1 1 calc(100% - 40px); } .line .tb:first-of-type { margin-left:auto; } }
+</style></head><body>
+<header><h1>Restart while an agent is busy</h1><button class="btn" data-t="kanagawa-dragon">Kanagawa Dragon</button><button class="btn" data-t="dark">Dark</button><button class="btn" data-t="light">Light</button></header>
+<p class="lead">For ⌘R, Restart and Reload Agent. Stop still stops at once. An idle tab with nothing in the background still restarts at once, with no question.</p>
+<main></main>
+<script>
+const clock='<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="4.6"/><path d="M6 3.6V6l1.6 1"/></svg>';
+const task='<div class="tool"><i class="dot"></i><span>cargo test --workspace</span><span>3:12</span></div>';
+const pane=(above='',over='')=>`<div class="pane"><div class="status"><span>Claude is working</span><span>1 in background ⌄</span><span class="mono n">at-agents</span></div><div class="chat"><div class="ask">Run the full suite, then commit</div><p>The UI tests pass. The Rust suite is running in the background.</p>${task}</div><div class="dock">${above}<div class="box">Message Claude…</div></div>${over}</div>`;
+const waiting=`<div class="line" role="status">${clock}<span class="t">Restarts when Claude and 1 background task finish</span><button class="tb strong">Restart now</button><button class="tb">Cancel</button></div>`;
+const dlg='<div class="veil"><div class="dlg" role="alertdialog" aria-label="Restart this agent?"><h2>Restart this agent?</h2><p>Claude is still working. Restarting now ends its turn and this background task:</p>'+task+'<div class="acts"><button class="btn l">Cancel</button><button class="btn">Restart now</button><button class="btn primary">Restart when finished</button></div></div></div>';
+const card='<div class="card" role="group" aria-label="Restart this agent?"><h2>Restart this agent?</h2><p>Restarting now ends Claude’s turn and this background task:</p>'+task+'<div class="acts" style="margin:0"><button class="btn l">Cancel</button><button class="btn">Restart now</button><button class="btn primary">Restart when finished</button></div></div>';
+const S=[['A','Dialog.','The shared confirm dialog, over the whole window. Hardest to miss, but it stops you for a question every time.',['Press ⌘R',pane('',dlg)],['After “Restart when finished”',pane(waiting)]],
+['B','Card in the tab.','The same question above the message box. You can still read the chat and use other tabs while it waits for an answer.',['Press ⌘R',pane(card)],['After “Restart when finished”',pane(waiting)]],
+['C','No question (recommended).','Restart waits by itself and says so on one line. A stray ⌘R can’t lose work, and Restart now is one click away when Claude is stuck.',['Press ⌘R',pane(waiting)],['Finished: it restarts, and the line goes',pane().replace('Claude is working','Restarting…').replace('<span>1 in background ⌄</span>','').replace('is running in the background.','passes too, and the work is committed.').replace(task,'')]]];
+document.querySelector('main').innerHTML=S.map(([k,t,d,...f])=>`<section><p><b>${k} · ${t}</b>${d}</p><div class="pair">${f.map(([c,h])=>`<div><p class="cap">${c}</p>${h}</div>`).join('')}</div></section>`).join('');
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>document.documentElement.dataset.theme=b.dataset.t);
+</script></body></html>

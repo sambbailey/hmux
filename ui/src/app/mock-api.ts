@@ -1436,6 +1436,16 @@ export class MockHmuxApi implements Api {
   }
   async acpHoldAutoCompact(_agentId: string): Promise<void> {}
   async acpReload(_agentId: string): Promise<void> {}
+  async acpRestartWhenDone(_agentId: string): Promise<boolean> {
+    return false;
+  }
+  async acpCancelRestart(_agentId: string): Promise<void> {}
+  async acpRestartWaits(_agentId: string): Promise<boolean> {
+    return false;
+  }
+  async onAcpRestartWait(_cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {
+    return () => {};
+  }
   private auth: AuthStatus = { ...MOCK_AUTH };
   async authStatus(): Promise<AuthStatus> {
     return { ...this.auth };

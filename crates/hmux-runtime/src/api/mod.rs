@@ -190,6 +190,9 @@ rpc_commands! {
     acp_team_tasks(AgentIdArgs) => acp_team_tasks;
     acp_state(AgentIdArgs) => acp_state;
     acp_reload(AgentIdArgs) => acp_reload;
+    acp_restart_when_done(AgentIdArgs) => acp_restart_when_done;
+    acp_cancel_restart(AgentIdArgs) => acp_cancel_restart;
+    acp_restart_waits(AgentIdArgs) => acp_restart_waits;
     acp_commands(AgentIdArgs) => acp_commands;
     acp_config(AgentIdArgs) => acp_config;
     acp_set_config(SetConfigArgs) => acp_set_config;

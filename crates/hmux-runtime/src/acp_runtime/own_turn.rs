@@ -30,6 +30,13 @@ pub(super) struct After {
     cancelled: Option<Instant>,
 }
 
+impl After {
+    /// More is due although the last prompt was answered.
+    pub(super) fn pending(&self) -> bool {
+        self.waiting || self.own_turn
+    }
+}
+
 /// The tab is live and none of hmux's prompts is out.
 fn no_prompt_out(tab: &Tab) -> bool {
     !tab.quiet

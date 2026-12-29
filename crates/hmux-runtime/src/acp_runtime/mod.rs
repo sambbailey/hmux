@@ -32,6 +32,7 @@ pub mod notes;
 mod own_turn;
 mod queue;
 mod reconnect;
+mod restart_wait;
 mod session_config;
 pub mod subagents;
 pub mod teams;
@@ -165,6 +166,8 @@ struct Tab {
     config: Vec<AcpConfigOption>,
     /// A reload was asked for mid-turn: do it once the turn has ended.
     reload_after_turn: bool,
+    /// The owner restarted it while it was at work (see [`restart_wait`]).
+    restart_waiting: bool,
     /// A mode or effort pick (category, value, remember) awaiting the adapter's
     /// answer, oldest first (one entry per request in flight, `None` for any
     /// other option). Once accepted it becomes the tab's start pick (so a
@@ -509,6 +512,7 @@ impl AcpRuntime {
                     let rt = AcpRuntime(inner);
                     rt.bg_poll();
                     rt.settle_after_bg(own_turn::WAKE_GRACE);
+                    rt.restart_due();
                     rt.limit_poll(limit_wait::QUIET);
                 }
                 None => break,
@@ -811,6 +815,7 @@ impl AcpRuntime {
             ) {
                 // Stopped, crashed or starting over: nothing of before is waited for.
                 tab.after = Default::default();
+                self.end_restart_wait(agent_id, tab);
             }
             // A replayed card is not news (`on_live` reports one still open).
             if was_card != is_card && tab.parent.is_none() && !tab.quiet {

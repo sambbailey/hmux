@@ -561,6 +561,7 @@ struct RecSink {
     queues: Mutex<Vec<(String, Vec<AcpQueued>)>>,
     sub_events: Mutex<Vec<String>>,
     bg_events: Mutex<Vec<String>>,
+    restart_events: Mutex<Vec<String>>,
     /// `turn_ended` / `permission_*` / `tab_exited` calls, as short strings.
     ticket_events: Mutex<Vec<String>>,
     toasts: Mutex<Vec<crate::hooks_runtime::AgentToastEvent>>,
@@ -621,6 +622,9 @@ impl AcpSink for RecSink {
     }
     fn bg_tasks_changed(&self, agent_id: &str) {
         lock(&self.bg_events).push(agent_id.into());
+    }
+    fn restart_wait_changed(&self, agent_id: &str) {
+        lock(&self.restart_events).push(agent_id.into());
     }
     fn turn_ended(&self, agent_id: &str, cancelled: bool) {
         lock(&self.ticket_events).push(format!("turn_ended {agent_id} {cancelled}"));
@@ -10911,6 +10915,107 @@ fn a_background_command_that_ends_without_a_follow_up_finishes_after_the_grace()
     f.rt.bg_poll();
     f.rt.settle_after_bg(Duration::ZERO);
     assert_eq!(status(&f), Status::Done);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- a restart waits for the tab's work ----
+
+#[test]
+fn a_restart_of_an_idle_tab_does_not_wait() {
+    let f = fx(cfg_script());
+    ready(&f);
+    assert!(!f.rt.restart_when_done(&f.id));
+    assert!(!f.rt.restart_waits(&f.id));
+}
+
+#[test]
+fn a_restart_mid_turn_leaves_the_turn_alone() {
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    let gen = live_gen(&f);
+    assert!(f.rt.restart_when_done(&f.id));
+    f.rt.restart_due();
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    assert_eq!(live_gen(&f), gen, "the same adapter");
+    assert!(f.rt.restart_waits(&f.id));
+    assert_eq!(*lock(&f.sink.restart_events), vec![f.id.clone()]);
+}
+
+#[test]
+fn a_waiting_restart_runs_once_when_the_turn_ends() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    says(&f, "looking");
+    assert!(f.rt.restart_when_done(&f.id));
+    own_turn_ends(&f);
+    f.rt.restart_due();
+    wait_for("restarted", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && live_gen(&f) != gen
+    });
+    assert!(!f.rt.restart_waits(&f.id));
+    let gen = live_gen(&f);
+    f.rt.restart_due();
+    assert_eq!(live_gen(&f), gen, "only once");
+}
+
+#[test]
+fn a_cancelled_restart_never_comes() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    says(&f, "looking");
+    assert!(f.rt.restart_when_done(&f.id));
+    f.rt.cancel_restart(&f.id);
+    assert!(!f.rt.restart_waits(&f.id));
+    own_turn_ends(&f);
+    f.rt.restart_due();
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+    assert_eq!(live_gen(&f), gen);
+    assert_eq!(lock(&f.sink.restart_events).len(), 2, "the view is told");
+}
+
+#[test]
+fn stopping_a_tab_ends_its_waiting_restart() {
+    let f = fx(cfg_script());
+    ready(&f);
+    says(&f, "looking");
+    assert!(f.rt.restart_when_done(&f.id));
+    f.rt.stop(&f.id);
+    assert!(!f.rt.restart_waits(&f.id));
+    f.rt.restart_due();
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_waiting_restart_lets_background_commands_and_claudes_follow_up_end() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    let (file, dir) = bg_task(&f, "rw1");
+    own_turn_ends(&f);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+    assert!(f.rt.restart_when_done(&f.id), "the command counts as work");
+    f.rt.restart_due();
+    assert_eq!(live_gen(&f), gen, "the command still runs");
+    drop(file);
+    f.rt.bg_poll();
+    f.rt.settle_after_bg(Duration::from_secs(60));
+    f.rt.restart_due();
+    assert_eq!(live_gen(&f), gen, "Claude gets to read the result");
+    says(&f, "it built");
+    f.rt.restart_due();
+    assert_eq!(live_gen(&f), gen, "and to finish what it says");
+    own_turn_ends(&f);
+    f.rt.restart_due();
+    wait_for("restarted", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && live_gen(&f) != gen
+    });
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -66,6 +66,7 @@ import { chipsFor, isTeammateTab, landing, memberColor, reviewsOf, subsOf, topLe
 import { HeatService } from './heat.service';
 import { SubagentNames } from './subagent-names.service';
 import { BgTasks } from './bg-tasks';
+import { RestartWait } from './restart-wait';
 import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
 import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
@@ -182,6 +183,7 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly folderBrowser = signal<{ id: string; name: string } | null>(null);
   /** Background tasks of the Claude tabs (badge, status line, panel). */
   protected readonly bg = inject(BgTasks);
+  private readonly restartWait = inject(RestartWait);
   protected readonly paneLoading = inject(PaneLoading);
   private readonly menu = inject(AgentMenuService);
   private readonly wsMenu = inject(WorkspaceMenuService);
@@ -2360,6 +2362,8 @@ export class AppComponent implements OnInit, OnDestroy {
         return;
       case 'restart':
         return this.run('restart', async () => {
+          // A chat tab at work restarts by itself once that is over.
+          if (agent.kind === 'acp' && (await this.restartWait.begin(agent.id))) return;
           // Status comes from the backend's agent-status events only: a
           // local patch here could clobber a newer one.
           await this.api.restartAgent(agent.id);
@@ -2390,7 +2394,9 @@ export class AppComponent implements OnInit, OnDestroy {
   async onPaneAction(action: PaneAction, agent: AgentDto, err?: unknown): Promise<void> {
     switch (action) {
       case 'reload':
-        return this.run('reload', () => this.api.acpReload(agent.id));
+        return this.run('reload', async () => {
+          if (!(await this.restartWait.begin(agent.id))) await this.api.acpReload(agent.id);
+        });
       case 'login-terminal':
         return this.agentLogin(agent);
       case 'login-failed':

@@ -1472,6 +1472,16 @@ export class HmuxApi {
   acpReload(agentId: string): Promise<void> {
     return this.t.call<void>('acp_reload', { agentId });
   }
+  /** Restart a chat tab once its turn and background tasks are over; false when it has none (nothing happens then). */
+  acpRestartWhenDone(agentId: string): Promise<boolean> {
+    return this.t.call<boolean>('acp_restart_when_done', { agentId });
+  }
+  acpCancelRestart(agentId: string): Promise<void> {
+    return this.t.call<void>('acp_cancel_restart', { agentId });
+  }
+  acpRestartWaits(agentId: string): Promise<boolean> {
+    return this.t.call<boolean>('acp_restart_waits', { agentId });
+  }
   /** Whether Claude Code is logged in, and as whom. Rust reloads the Claude tabs if the account changed since the last call. */
   authStatus(): Promise<AuthStatus> {
     return this.t.call<AuthStatus>('acp_auth_status');
@@ -1518,6 +1528,10 @@ export class HmuxApi {
   /** A Claude tab's background tasks changed; ask again with `acpBgTasks`. */
   onAcpBgTasks(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {
     return this.on('acp-bg-tasks', cb);
+  }
+  /** A chat tab began or stopped waiting to restart; ask again with `acpRestartWaits`. */
+  onAcpRestartWait(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {
+    return this.on('acp-restart-wait', cb);
   }
   /** A Claude tab's subagents changed (spawned, removed, or changed state). */
   onAcpSubagents(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {

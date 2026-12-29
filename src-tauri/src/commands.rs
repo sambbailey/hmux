@@ -1548,6 +1548,24 @@ pub fn acp_reload(app: AppHandle, agent_id: String) -> CmdResult<()> {
     api::acp_reload(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
+/// Restart a chat tab once its work is over; false when it has none.
+#[tauri::command(async)]
+pub fn acp_restart_when_done(app: AppHandle, agent_id: String) -> CmdResult<bool> {
+    api::acp_restart_when_done(&TauriHost(app), api::AgentIdArgs { agent_id })
+}
+
+/// Drop a restart that waits for the tab's work.
+#[tauri::command(async)]
+pub fn acp_cancel_restart(app: AppHandle, agent_id: String) -> CmdResult<()> {
+    api::acp_cancel_restart(&TauriHost(app), api::AgentIdArgs { agent_id })
+}
+
+/// Whether a restart waits for the tab's work.
+#[tauri::command(async)]
+pub fn acp_restart_waits(app: AppHandle, agent_id: String) -> CmdResult<bool> {
+    api::acp_restart_waits(&TauriHost(app), api::AgentIdArgs { agent_id })
+}
+
 /// The slash commands a Claude tab's adapter advertised.
 #[tauri::command(async)]
 pub fn acp_commands(
