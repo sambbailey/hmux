@@ -641,6 +641,19 @@ pub async fn files_list(
         .await
 }
 
+/// The `@` list of a chat tab.
+#[tauri::command]
+pub async fn files_search(
+    app: AppHandle,
+    agent_id: String,
+    query: String,
+) -> CmdResult<Vec<api::FoundFile>> {
+    git_blocking(move || {
+        api::files_search(&TauriHost(app), api::FilesSearchArgs { agent_id, query })
+    })
+    .await
+}
+
 /// A project file's text and version.
 #[tauri::command]
 pub async fn file_read(

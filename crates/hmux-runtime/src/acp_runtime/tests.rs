@@ -1911,6 +1911,18 @@ fn a_replayed_inline_image_shows_by_its_file_name() {
 }
 
 #[test]
+fn a_picked_folder_goes_as_a_link_and_keeps_its_slash() {
+    let files = ["/p/board/".to_string()];
+    let content = json!(prompt_content("tidy", &files));
+    assert_eq!(
+        content[1],
+        json!({"type": "resource_link", "uri": "file:///p/board/", "name": "board/"})
+    );
+    assert_eq!(shown_prompt("tidy", &files), "tidy\n\n@board/");
+    assert_eq!(shown_content(&content), "tidy\n\n@board/");
+}
+
+#[test]
 fn attached_files_go_as_resource_links_and_show_in_the_prompt() {
     let f = fx(Script::default());
     f.rt.prompt_with_files(

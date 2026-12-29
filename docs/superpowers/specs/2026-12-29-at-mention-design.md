@@ -30,7 +30,7 @@ Pointing an agent at a folder means typing its path or dragging it in. Chat tabs
 
 ## Build notes
 
-- `files_search`: names from `git ls-files --cached --others --exclude-standard`, folders derived from the paths, so ignored files stay out. Outside git: a walk with a cap on entries, skipping `.git` and `node_modules`. Out-of-folder browsing uses the existing `fs_list`.
+- `files_search`: names from `git ls-files --cached --others --exclude-standard`, folders derived from the paths, so ignored files stay out. Outside git: a walk with a cap on entries, skipping `.git` and `node_modules`. The same call lists folders for `@~/` and `@../`, so remotes need nothing extra.
 - Picking calls the existing `attach()`; drafts, the queue and restore already carry attached paths. Folders go to the agent as the same `resource_link` files use: a path, never the contents.
 - Rows extend `hmx-command-menu` (icon, path, match in bold). Shared CSS goes in `styles.css`; the chat pane's style budget is full.
 - Late replies for older text are dropped.

@@ -875,7 +875,7 @@ impl AcpRuntime {
 
     /// Where the agent works: its own worktree when it has one that still
     /// exists, else its project folder. `None` for an unknown ACP agent.
-    fn agent_cwd(&self, agent_id: &str) -> Option<PathBuf> {
+    pub(crate) fn agent_cwd(&self, agent_id: &str) -> Option<PathBuf> {
         let store = lock(&self.0.core.store);
         let a = store
             .agent(&AgentId(agent_id.to_string()))

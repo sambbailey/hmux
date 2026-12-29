@@ -3567,3 +3567,25 @@ fn steps_stop_when_the_screen_turned_or_is_not_seen() {
     assert!(data.get("image").is_none());
     assert_eq!(s.acted().len(), 2);
 }
+
+#[test]
+fn files_search_looks_in_the_agents_folder() {
+    use crate::acp_runtime::{app::AppAcpSink, AcpRuntime, LaunchError};
+    let (h, ..) = sim_agent("");
+    let never =
+        Arc::new(|_: &str, _: &std::path::Path, _: &str| Err(LaunchError::ClaudeNotInstalled));
+    let sink = Arc::new(AppAcpSink(h.clone()));
+    let rt = AcpRuntime::new(h.state.core.clone(), sink, never);
+    assert!(h.state.acp.set(rt).is_ok());
+    let (ws, dir) = repo_workspace(&h);
+    std::fs::create_dir(dir.join("board")).unwrap();
+    std::fs::write(dir.join("board/x.rs"), "x").unwrap();
+    let args = json!({"workspaceId": ws, "kind": "acp"});
+    let a = dispatch(&h, "create_agent", args).unwrap();
+    let args = json!({"agentId": a["id"], "query": "bo"});
+    let v = dispatch(&h, "files_search", args).unwrap();
+    assert_eq!(v[0]["name"], "board/");
+    assert_eq!(v[0]["dir"], true);
+    let err = dispatch(&h, "files_search", json!({"agentId": "nope"})).unwrap_err();
+    assert!(err.message.contains("unknown agent"), "{}", err.message);
+}
