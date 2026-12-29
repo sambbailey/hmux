@@ -4,12 +4,14 @@
 pub mod install;
 
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use hmux_core::settings::AGENT_IDS;
 use hmux_core::store::AgentKind;
+use install::Outcome;
 use serde::Serialize;
 
 use crate::acp_runtime::{auth, codex, cursor_auth, grok, launch};
@@ -60,6 +62,8 @@ pub trait Probe: Send + Sync {
     fn presence(&self, id: &str) -> Presence;
     /// `Err` when the check itself failed.
     fn signed_in(&self, id: &str) -> Result<bool, String>;
+    /// Run the vendor's installer in the folder `dir`. Blocks.
+    fn install(&self, id: &str, dir: &Path, cancel: &AtomicBool) -> Outcome;
 }
 
 /// This Mac.
@@ -98,6 +102,30 @@ impl Probe for RealProbe {
         });
         rx.recv_timeout(LOGIN_TIMEOUT)
             .unwrap_or_else(|_| Err("timed out".into()))
+    }
+
+    fn install(&self, id: &str, dir: &Path, cancel: &AtomicBool) -> Outcome {
+        let Some(i) = install::installer(id) else {
+            return Outcome::Cancelled;
+        };
+        let fetch = |to: &Path| install::download(i.url, to, cancel);
+        install::run(
+            dir,
+            fetch,
+            i.shell,
+            install::TIMEOUT,
+            cancel,
+            || match self.presence(id) {
+                Presence::At(_) => Ok(()),
+                Presence::TooOld(p) => Err(format!(
+                    "It installed, but hmux still finds the old one at {}.",
+                    p.display()
+                )),
+                Presence::Missing => {
+                    Err("It installed, but hmux can't find it. Restart hmux and try again.".into())
+                }
+            },
+        )
     }
 }
 
@@ -182,6 +210,103 @@ pub fn fill_at_start<H: Host>(host: &H) {
     if let Err(e) = spawned {
         eventlog::log(format!("agents not filled: {e}"));
     }
+}
+
+/// Emitted with every agent's state when an install starts or ends.
+pub const CHANGED: &str = "agents-setup-changed";
+
+/// Look at all agents, at the same time. One the user asked for that turns out
+/// ready joins the list here.
+pub fn check<H: Host>(host: &H) -> Vec<AgentSetupDto> {
+    ensure_filled(host);
+    let core = &host.state().core;
+    let states: Vec<(&str, AgentState)> = std::thread::scope(|s| {
+        AGENT_IDS
+            .map(|id| (id, s.spawn(move || look(core, id))))
+            .into_iter()
+            .map(|(id, t)| (id, t.join().unwrap_or(AgentState::NotFound)))
+            .collect()
+    });
+    for (id, state) in &states {
+        if *state == AgentState::Ready && core.agent_setup.installs.pending(id) {
+            core.agent_setup.installs.clear(id);
+            if let Err(e) = set_added(host, id, true) {
+                eventlog::log(format!("agent {id} not added: {e}"));
+            }
+        }
+    }
+    states
+        .into_iter()
+        .map(|(id, state)| AgentSetupDto {
+            id: id.into(),
+            added: is_added(core, id),
+            state,
+        })
+        .collect()
+}
+
+fn is_added(core: &CoreState, id: &str) -> bool {
+    core.settings().agents.iter().flatten().any(|a| a == id)
+}
+
+fn look(core: &CoreState, id: &str) -> AgentState {
+    let AgentSetup { installs, probe } = &core.agent_setup;
+    let step = installs.state(id);
+    if step == Some(AgentState::Installing) {
+        return AgentState::Installing;
+    }
+    let present = probe.presence(id);
+    match (step, &present) {
+        // A failure stands until the agent turns up some other way.
+        (Some(failed), Presence::Missing | Presence::TooOld(_)) => failed,
+        _ => state_of(
+            &present,
+            || probe.signed_in(id),
+            is_added(core, id),
+            installs.pending(id),
+        ),
+    }
+}
+
+/// Change the list and tell every client, unless it is so already.
+pub fn set_added<H: Host>(host: &H, id: &str, added: bool) -> Result<(), String> {
+    let core = &host.state().core;
+    if is_added(core, id) == added {
+        return Ok(());
+    }
+    let saved = core
+        .set_agent_added(id, added)
+        .map_err(|e| format!("{e:#}"))?;
+    host.emit("settings-changed", serde_json::json!(saved));
+    Ok(())
+}
+
+/// Install `id` in the background; nothing when that is under way already.
+/// It goes on when Settings closes.
+pub fn start_install<H: Host>(host: &H, id: &str) -> Result<(), String> {
+    let Some(cancel) = host.state().core.agent_setup.installs.begin(id) else {
+        return Ok(());
+    };
+    let (thread_host, name) = (host.clone(), id.to_string());
+    let spawned = std::thread::Builder::new()
+        .name(format!("hmux-install-{id}"))
+        .spawn(move || {
+            let (host, id) = (thread_host, name);
+            // The same thread tells both, so "ended" never comes before "started".
+            host.emit(CHANGED, serde_json::json!(check(&host)));
+            let core = &host.state().core;
+            let dir = install::work_dir(&core.paths.data_dir, &id);
+            eventlog::log(format!("agent {id} installing"));
+            let outcome = core.agent_setup.probe.install(&id, &dir, &cancel);
+            eventlog::log(format!("agent {id} install: {outcome:?}"));
+            core.agent_setup.installs.finish(&id, outcome);
+            host.emit(CHANGED, serde_json::json!(check(&host)));
+        });
+    spawned.map(|_| ()).map_err(|e| {
+        let installs = &host.state().core.agent_setup.installs;
+        installs.finish(id, Outcome::Cancelled);
+        e.to_string()
+    })
 }
 
 /// What the runtime keeps for Settings › Agents.

@@ -14,6 +14,7 @@ use crate::host::Host;
 
 mod about_you;
 mod acp;
+mod agent_setup;
 pub(crate) mod files;
 mod files_search;
 mod git;
@@ -28,6 +29,7 @@ mod tickets;
 mod workspaces;
 pub use about_you::*;
 pub use acp::*;
+pub use agent_setup::*;
 pub use files::*;
 pub use files_search::*;
 pub use git::*;
@@ -282,6 +284,11 @@ rpc_commands! {
     cursor_auth_status(NoArgs) => cursor_auth_status;
     cursor_models(NoArgs) => cursor_models;
     codex_auth_status(NoArgs) => codex_auth_status;
+    agents_setup(NoArgs) => agents_setup;
+    agent_add(AgentSetupArgs) => agent_add;
+    agent_install(AgentSetupArgs) => agent_install;
+    agent_install_cancel(AgentSetupArgs) => agent_install_cancel;
+    agent_remove(AgentSetupArgs) => agent_remove;
     codex_models(NoArgs) => codex_models;
     grok_auth_status(NoArgs) => grok_auth_status;
     grok_models(NoArgs) => grok_models;

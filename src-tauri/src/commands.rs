@@ -1653,6 +1653,62 @@ pub async fn codex_auth_status(app: AppHandle) -> CmdResult<bool> {
     .map_err(|e| e.to_string())?
 }
 
+/// Settings › Agents: every agent and its state.
+#[tauri::command]
+pub async fn agents_setup(
+    app: AppHandle,
+) -> CmdResult<Vec<hmux_runtime::agent_setup::AgentSetupDto>> {
+    tauri::async_runtime::spawn_blocking(move || api::agents_setup(&TauriHost(app), api::NoArgs {}))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Offer an agent that is on this Mac, once it is signed in.
+#[tauri::command]
+pub async fn agent_add(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Vec<hmux_runtime::agent_setup::AgentSetupDto>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::agent_add(&TauriHost(app), api::AgentSetupArgs { id })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Start an agent's installer in the background.
+#[tauri::command]
+pub async fn agent_install(app: AppHandle, id: String) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::agent_install(&TauriHost(app), api::AgentSetupArgs { id })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Stop an agent's installer.
+#[tauri::command]
+pub async fn agent_install_cancel(app: AppHandle, id: String) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::agent_install_cancel(&TauriHost(app), api::AgentSetupArgs { id })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Stop offering an agent.
+#[tauri::command]
+pub async fn agent_remove(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Vec<hmux_runtime::agent_setup::AgentSetupDto>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::agent_remove(&TauriHost(app), api::AgentSetupArgs { id })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// The models a new Codex tab offers. `Err` is `not_installed`,
 /// `not_logged_in` or `failed`.
 #[tauri::command]
