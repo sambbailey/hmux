@@ -1,14 +1,296 @@
 //! Tauri commands for Remotes. They act on this machine (tunnel, keychain),
 //! so the daemon never serves them.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use tauri::State;
+use hmux_remotes::claude_here::runner::{End, OnEnd, Runner, Wanted};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::remotes::{Connection, Remote, RemoteInput, Remotes};
 use crate::ssh_tunnel::Status;
 
 type CmdResult<T> = Result<T, String>;
+
+/// A tab's Claude here ended, or could not be started.
+const EVENT_ENDED: &str = "remote-claude-ended";
+const INSTALL_ID_FILE: &str = "install-id";
+/// The longest Mac name a remote is given.
+const NAME_MAX: usize = 64;
+
+/// Makes the adapter's command; `None` when Claude or the adapter is not here.
+pub type Adapter = Arc<dyn Fn() -> Option<Command> + Send + Sync>;
+/// Sends an [`Ended`] to the windows.
+pub type Tell = Arc<dyn Fn(Ended) + Send + Sync>;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ended {
+    remote_id: String,
+    agent_id: String,
+    reason: &'static str,
+    /// The adapter's own words. For this Mac's windows only: never logged,
+    /// never sent to the remote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+/// This app, as a remote knows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Install {
+    id: String,
+    name: String,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn computer_name() -> String {
+    #[cfg(target_os = "macos")]
+    let out = Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output();
+    #[cfg(not(target_os = "macos"))]
+    let out = Command::new("hostname").output();
+    let said = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let name: String = said
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(NAME_MAX)
+        .collect();
+    match name.trim() {
+        "" => "This Mac".into(),
+        name => name.into(),
+    }
+}
+
+/// Remote id and agent id.
+type Key = (String, String);
+
+/// Passes on the end of a tab's current run, and of no other.
+struct Reports {
+    /// The number of each tab's current run.
+    current: Mutex<HashMap<Key, u64>>,
+    tell: Tell,
+}
+
+impl Reports {
+    fn ended(&self, remote_id: &str, agent_id: &str, number: u64, end: End) {
+        let key = (remote_id.to_string(), agent_id.to_string());
+        if lock(&self.current).get(&key) != Some(&number) {
+            return;
+        }
+        let (reason, detail) = match end {
+            End::LinkLost => ("link_lost", None),
+            End::Crashed { detail } => ("crashed", Some(detail)),
+        };
+        self.say(remote_id, agent_id, reason, detail);
+    }
+
+    fn say(&self, remote_id: &str, agent_id: &str, reason: &'static str, detail: Option<String>) {
+        (self.tell)(Ended {
+            remote_id: remote_id.into(),
+            agent_id: agent_id.into(),
+            reason,
+            detail,
+        });
+    }
+}
+
+#[derive(Default)]
+struct Gate {
+    quitting: bool,
+    /// The number of the last start.
+    last: u64,
+}
+
+/// The Claudes this app runs for its remotes' tabs.
+pub struct ClaudeHere {
+    runner: Runner,
+    remotes: Arc<Remotes>,
+    data_dir: PathBuf,
+    adapter: Adapter,
+    reports: Arc<Reports>,
+    /// Held to start or stop runs, so that a stop cannot miss a start under way.
+    gate: Mutex<Gate>,
+    install: Mutex<()>,
+}
+
+impl ClaudeHere {
+    pub fn new(
+        data_dir: PathBuf,
+        hook: PathBuf,
+        remotes: Arc<Remotes>,
+        adapter: Adapter,
+        tell: Tell,
+    ) -> ClaudeHere {
+        // The adapter runs elsewhere and is given paths into it.
+        let data_dir = std::path::absolute(&data_dir).unwrap_or(data_dir);
+        let reports = Arc::new(Reports {
+            current: Mutex::default(),
+            tell,
+        });
+        let theirs = reports.clone();
+        let on_end: OnEnd =
+            Arc::new(move |remote, agent, number, end| theirs.ended(remote, agent, number, end));
+        ClaudeHere {
+            runner: Runner::new(data_dir.clone(), hook, on_end),
+            remotes,
+            data_dir,
+            adapter,
+            reports,
+            gate: Mutex::default(),
+            install: Mutex::default(),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_ssh(mut self, ssh: PathBuf) -> ClaudeHere {
+        self.runner = self.runner.with_ssh(ssh);
+        self
+    }
+
+    #[cfg(test)]
+    fn current(&self, remote_id: &str, agent_id: &str) -> Option<u64> {
+        let key = (remote_id.to_string(), agent_id.to_string());
+        lock(&self.reports.current).get(&key).copied()
+    }
+
+    /// Run the Claude a tab of a saved remote asks for. The remote is not
+    /// trusted: ssh goes where this Mac saved, never where `wanted` says.
+    pub fn start(&self, remote_id: &str, wanted: Wanted) -> CmdResult<()> {
+        // Before the gate: finding it may ask the login shell.
+        let adapter = (self.adapter)();
+        let mut gate = lock(&self.gate);
+        if gate.quitting {
+            return Err("hmux is quitting".into());
+        }
+        let remote = self.remotes.list().into_iter().find(|r| r.id == remote_id);
+        let remote = remote.ok_or("no such remote")?;
+        if !remote.claude_here {
+            return Err("this remote does not run Claude on this Mac".into());
+        }
+        // Every window asks.
+        if self.runner.is_joining(remote_id, &wanted) {
+            return Ok(());
+        }
+        let agent_id = wanted.agent_id.clone();
+        let key = (remote.id.clone(), agent_id.clone());
+        gate.last += 1;
+        // Noted first: the run may end before `start` returns.
+        let before = lock(&self.reports.current).insert(key.clone(), gate.last);
+        let Some(adapter) = adapter else {
+            self.runner.stop(remote_id, &agent_id);
+            drop(gate);
+            self.reports
+                .say(remote_id, &agent_id, "not_installed", None);
+            return Ok(());
+        };
+        self.runner
+            .start(remote_id, remote.target(), wanted, gate.last, adapter)
+            .inspect_err(|_| {
+                let mut current = lock(&self.reports.current);
+                match before {
+                    Some(n) => current.insert(key, n),
+                    None => current.remove(&key),
+                };
+            })
+    }
+
+    /// Stop a remote's runs: it is gone, changed or out of reach.
+    pub fn stop_remote(&self, remote_id: &str) {
+        let _gate = lock(&self.gate);
+        lock(&self.reports.current).retain(|(r, _), _| r != remote_id);
+        self.runner.stop_remote(remote_id);
+    }
+
+    /// The app is quitting: nothing starts from now on, and nothing is left.
+    pub fn quit(&self) {
+        let mut gate = lock(&self.gate);
+        gate.quitting = true;
+        self.runner.stop_all();
+    }
+
+    /// This app's id, made once and kept, and this Mac's name.
+    pub fn install_id(&self) -> CmdResult<Install> {
+        let _one = lock(&self.install);
+        let id =
+            kept_id(&self.data_dir).map_err(|e| format!("could not keep the app's id: {e}"))?;
+        Ok(Install {
+            id,
+            name: computer_name(),
+        })
+    }
+}
+
+fn kept_id(dir: &Path) -> io::Result<String> {
+    let file = dir.join(INSTALL_ID_FILE);
+    match std::fs::read_to_string(&file) {
+        Ok(id) if plain_id(&id) => return Ok(id),
+        Err(e)
+            if !matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            return Err(e)
+        }
+        _ => {}
+    }
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
+    let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::create_dir_all(dir)?;
+    let tmp = file.with_extension("tmp");
+    std::fs::write(&tmp, &id)?;
+    std::fs::rename(&tmp, &file)?;
+    Ok(id)
+}
+
+/// The app's [`ClaudeHere`]: the adapter a local Claude tab would run, and the
+/// runs of a remote whose connection is lost stopped.
+pub fn claude_here(app: &AppHandle, remotes: Arc<Remotes>, data_dir: &Path) -> Arc<ClaudeHere> {
+    let adapter: Adapter = Arc::new(|| {
+        // The run gives it a folder of its own.
+        let spec = hmux_runtime::acp_runtime::app::build_spec(crate::FLAVOR, Path::new("/"));
+        spec.ok().map(|s| s.command())
+    });
+    let app = app.clone();
+    let tell: Tell = Arc::new(move |ended| {
+        let _ = app.emit(EVENT_ENDED, ended);
+    });
+    let hook = hmux_runtime::boot::exe_dir().join("hmux-hook");
+    let here = Arc::new(ClaudeHere::new(
+        data_dir.to_path_buf(),
+        hook,
+        remotes.clone(),
+        adapter,
+        tell,
+    ));
+    let lost = here.clone();
+    remotes.on_lost(move |id| lost.stop_remote(id));
+    here
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 pub fn remotes_list(remotes: State<'_, Arc<Remotes>>) -> Vec<Remote> {
@@ -26,18 +308,36 @@ pub fn remote_add(
 }
 
 #[tauri::command]
-pub fn remote_update(
+pub async fn remote_update(
     remotes: State<'_, Arc<Remotes>>,
+    here: State<'_, Arc<ClaudeHere>>,
     id: String,
     input: RemoteInput,
     token: Option<String>,
 ) -> CmdResult<Remote> {
-    remotes.update(&id, &input, token.as_deref())
+    let (remotes, here) = (remotes.inner().clone(), here.inner().clone());
+    blocking(move || {
+        let updated = remotes.update(&id, &input, token.as_deref())?;
+        // Its tunnel was dropped, and Claude here may be off now.
+        here.stop_remote(&id);
+        Ok(updated)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn remote_remove(remotes: State<'_, Arc<Remotes>>, id: String) -> CmdResult<()> {
-    remotes.remove(&id)
+pub async fn remote_remove(
+    remotes: State<'_, Arc<Remotes>>,
+    here: State<'_, Arc<ClaudeHere>>,
+    id: String,
+) -> CmdResult<()> {
+    let (remotes, here) = (remotes.inner().clone(), here.inner().clone());
+    blocking(move || {
+        remotes.remove(&id)?;
+        here.stop_remote(&id);
+        Ok(())
+    })
+    .await?
 }
 
 /// Bring the tunnel up and return the local port and token to connect with.
@@ -51,8 +351,17 @@ pub async fn remote_connect(remotes: State<'_, Arc<Remotes>>, id: String) -> Cmd
 }
 
 #[tauri::command]
-pub fn remote_disconnect(remotes: State<'_, Arc<Remotes>>, id: String) {
-    remotes.disconnect(&id)
+pub async fn remote_disconnect(
+    remotes: State<'_, Arc<Remotes>>,
+    here: State<'_, Arc<ClaudeHere>>,
+    id: String,
+) -> CmdResult<()> {
+    let (remotes, here) = (remotes.inner().clone(), here.inner().clone());
+    blocking(move || {
+        remotes.disconnect(&id);
+        here.stop_remote(&id);
+    })
+    .await
 }
 
 /// The tunnel's state: `connecting`, `up`, `down`, or none when not connected.
@@ -64,4 +373,289 @@ pub fn remote_status(remotes: State<'_, Arc<Remotes>>, id: String) -> Option<&'s
         Status::Down => "down",
         Status::Stopped => "stopped",
     })
+}
+
+#[tauri::command]
+pub async fn app_install_id(here: State<'_, Arc<ClaudeHere>>) -> CmdResult<Install> {
+    let here = here.inner().clone();
+    blocking(move || here.install_id()).await?
+}
+
+/// Run here the Claude that a tab of the remote `id` asks for.
+#[tauri::command]
+pub async fn remote_claude_start(
+    here: State<'_, Arc<ClaudeHere>>,
+    id: String,
+    wanted: Wanted,
+) -> CmdResult<()> {
+    let here = here.inner().clone();
+    blocking(move || here.start(&id, wanted)).await?
+}
+
+/// Stop every Claude run here for the remote `id`.
+#[tauri::command]
+pub async fn remote_claude_stop(here: State<'_, Arc<ClaudeHere>>, id: String) -> CmdResult<()> {
+    let here = here.inner().clone();
+    blocking(move || here.stop_remote(&id)).await
+}
+
+/// The hosts `~/.ssh/config` names, for the Add dialog.
+#[tauri::command]
+pub fn ssh_config_hosts(remotes: State<'_, Arc<Remotes>>) -> Vec<String> {
+    let home = dirs::home_dir();
+    home.map(|h| remotes.ssh_config_hosts(&h.join(".ssh/config")))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remotes::SecretStore;
+    use crate::ssh_tunnel::{Proc, Spawn};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// A stand-in for the join: the remote speaks once `speak` is there.
+    const SSH: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/joins"
+while [ ! -e "$dir/speak" ]; do sleep 0.02; done
+echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}'
+exec sleep 100
+"#;
+
+    const ADAPTER: &str = "#!/bin/sh\necho $$ >> \"$1/adapters\"\nexec sleep 100\n";
+
+    struct Mem;
+    impl SecretStore for Mem {
+        fn get(&self, _: &str) -> Option<String> {
+            Some("t".into())
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) {}
+    }
+
+    struct Rig {
+        tmp: tempfile::TempDir,
+        here: ClaudeHere,
+        ends: mpsc::Receiver<Ended>,
+        /// The saved remote that runs Claude here.
+        id: String,
+    }
+
+    fn input(name: &str, claude_here: bool) -> RemoteInput {
+        RemoteInput {
+            name: name.into(),
+            ssh_host: format!("{name}.example"),
+            ssh_user: None,
+            daemon_port: 7777,
+            claude_here: Some(claude_here),
+        }
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            Rig::with(true)
+        }
+
+        fn with(installed: bool) -> Rig {
+            let tmp = tempfile::tempdir().unwrap();
+            let d = tmp.path();
+            for (name, text) in [("ssh", SSH), ("adapter", ADAPTER)] {
+                std::fs::write(d.join(name), text).unwrap();
+                let mode = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(d.join(name), mode).unwrap();
+            }
+            let spawn: Spawn = Arc::new(|_| {
+                Err(std::io::Error::other("no tunnels")) as std::io::Result<Box<dyn Proc>>
+            });
+            let remotes = Arc::new(Remotes::load(
+                d.join("remotes.json"),
+                Arc::new(Mem),
+                spawn,
+                Arc::new(|_| true),
+            ));
+            let id = remotes.add(&input("box", true), "t").unwrap().id;
+            let (tx, ends) = mpsc::channel();
+            let dir = d.to_path_buf();
+            let adapter: Adapter = Arc::new(move || {
+                installed.then(|| {
+                    let mut c = Command::new(dir.join("adapter"));
+                    c.arg(&dir);
+                    c
+                })
+            });
+            let tell: Tell = Arc::new(move |e| {
+                let _ = tx.send(e);
+            });
+            let here = ClaudeHere::new(
+                d.join("data"),
+                "/opt/hmux-hook".into(),
+                remotes,
+                adapter,
+                tell,
+            )
+            .with_ssh(d.join("ssh"));
+            Rig {
+                tmp,
+                here,
+                ends,
+                id,
+            }
+        }
+
+        fn lines(&self, file: &str) -> Vec<String> {
+            let text = std::fs::read_to_string(self.tmp.path().join(file)).unwrap_or_default();
+            text.lines().map(String::from).collect()
+        }
+
+        fn speak(&self) {
+            std::fs::write(self.tmp.path().join("speak"), "").unwrap();
+        }
+
+        fn start(&self) -> Result<(), String> {
+            self.here.start(&self.id, wanted())
+        }
+    }
+
+    fn wanted() -> Wanted {
+        serde_json::from_value(serde_json::json!({
+            "agentId": "agent-1",
+            "root": "/srv/project",
+            "dir": "/srv/tab",
+            "hook": "/srv/hmux-hook",
+            "mcpEnv": {},
+            "projectRules": "",
+        }))
+        .unwrap()
+    }
+
+    fn until(what: &str, f: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !f() {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn alive(pid: &str) -> bool {
+        // SAFETY: signal 0 only asks whether the process is there.
+        unsafe { libc::kill(pid.parse().unwrap(), 0) == 0 }
+    }
+
+    #[test]
+    fn the_install_id_is_kept() {
+        let rig = Rig::new();
+        let first: Vec<Install> = std::thread::scope(|s| {
+            let asks: Vec<_> = (0..8).map(|_| s.spawn(|| rig.here.install_id())).collect();
+            asks.into_iter()
+                .map(|a| a.join().unwrap().unwrap())
+                .collect()
+        });
+        let id = &first[0].id;
+        assert!(first.iter().all(|i| &i.id == id), "one id for every window");
+        assert!(plain_id(id), "{id}");
+        let name = &first[0].name;
+        assert!(!name.is_empty() && name.chars().count() <= 64 && name == name.trim());
+        let file = rig.tmp.path().join("data/install-id");
+        assert_eq!(&std::fs::read_to_string(&file).unwrap(), id);
+        assert_eq!(&rig.here.install_id().unwrap().id, id);
+        std::fs::write(&file, "../not an id").unwrap();
+        let new = rig.here.install_id().unwrap().id;
+        assert!(plain_id(&new) && &new != id, "{new}");
+    }
+
+    #[test]
+    fn the_same_start_twice_is_one_run() {
+        let rig = Rig::new();
+        rig.start().unwrap();
+        until("the join", || rig.lines("joins").len() == 1);
+        rig.start().unwrap();
+        rig.speak();
+        until("the adapter", || rig.lines("adapters").len() == 1);
+        assert_eq!(rig.lines("joins").len(), 1);
+        // Joined: a start now replaces it.
+        rig.start().unwrap();
+        until("the new adapter", || rig.lines("adapters").len() == 2);
+        assert!(!alive(&rig.lines("adapters")[0]));
+        assert!(rig.ends.try_recv().is_err());
+        rig.here.stop_remote(&rig.id);
+        assert!(!alive(&rig.lines("adapters")[1]));
+    }
+
+    #[test]
+    fn only_a_saved_remote_that_runs_claude_here_is_joined() {
+        let rig = Rig::new();
+        let off = rig.here.remotes.add(&input("off", false), "t").unwrap().id;
+        assert!(rig.here.start(&off, wanted()).is_err());
+        assert!(rig.here.start("r00000000", wanted()).is_err());
+        assert!(rig.lines("joins").is_empty());
+        // Where ssh goes is what this Mac saved.
+        rig.start().unwrap();
+        until("the join", || rig.lines("joins").len() == 1);
+        assert!(rig.lines("joins")[0].contains(" -- box.example "));
+    }
+
+    #[test]
+    fn a_stale_end_is_ignored() {
+        let rig = Rig::new();
+        rig.start().unwrap();
+        let first = rig.here.current(&rig.id, "agent-1").unwrap();
+        rig.speak();
+        until("the adapter", || rig.lines("adapters").len() == 1);
+        rig.start().unwrap();
+        let second = rig.here.current(&rig.id, "agent-1").unwrap();
+        assert_ne!(first, second);
+        let crashed = || End::Crashed {
+            detail: "why".into(),
+        };
+        rig.here.reports.ended(&rig.id, "agent-1", first, crashed());
+        assert!(rig.ends.try_recv().is_err());
+        rig.here
+            .reports
+            .ended(&rig.id, "agent-1", second, crashed());
+        let e = rig.ends.try_recv().unwrap();
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            serde_json::json!({"remoteId": rig.id, "agentId": "agent-1", "reason": "crashed", "detail": "why"})
+        );
+        rig.here
+            .reports
+            .ended(&rig.id, "agent-1", second, End::LinkLost);
+        assert_eq!(
+            serde_json::to_value(rig.ends.try_recv().unwrap()).unwrap(),
+            serde_json::json!({"remoteId": rig.id, "agentId": "agent-1", "reason": "link_lost"})
+        );
+        rig.here.stop_remote(&rig.id);
+        rig.here
+            .reports
+            .ended(&rig.id, "agent-1", second, End::LinkLost);
+        assert!(rig.ends.try_recv().is_err(), "stopped");
+    }
+
+    #[test]
+    fn nothing_starts_once_the_app_is_quitting() {
+        let rig = Rig::new();
+        rig.speak();
+        rig.start().unwrap();
+        until("the adapter", || rig.lines("adapters").len() == 1);
+        rig.here.quit();
+        assert!(!alive(&rig.lines("adapters")[0]));
+        assert!(rig.start().is_err());
+        assert_eq!(rig.lines("joins").len(), 1);
+    }
+
+    #[test]
+    fn a_missing_claude_is_not_installed() {
+        let rig = Rig::with(false);
+        rig.start().unwrap();
+        assert_eq!(
+            serde_json::to_value(rig.ends.try_recv().unwrap()).unwrap(),
+            serde_json::json!({"remoteId": rig.id, "agentId": "agent-1", "reason": "not_installed"})
+        );
+        assert!(rig.lines("joins").is_empty());
+    }
 }

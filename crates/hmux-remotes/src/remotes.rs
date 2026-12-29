@@ -3,13 +3,13 @@
 //! never in that file.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ssh_tunnel::{self, Probe, Spawn, Status, Target, Tunnel};
+use crate::ssh_tunnel::{self, Probe, Proc, Spawn, Status, Target, Tunnel};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,10 +20,13 @@ pub struct Remote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_user: Option<String>,
     pub daemon_port: u16,
+    /// Claude tabs of this remote run their Claude on this Mac.
+    #[serde(default)]
+    pub claude_here: bool,
 }
 
 impl Remote {
-    fn target(&self) -> Target {
+    pub fn target(&self) -> Target {
         Target {
             host: self.ssh_host.clone(),
             user: self.ssh_user.clone(),
@@ -41,6 +44,9 @@ pub struct RemoteInput {
     #[serde(default)]
     pub ssh_user: Option<String>,
     pub daemon_port: u16,
+    /// Absent: off for a new remote, unchanged for a saved one.
+    #[serde(default)]
+    pub claude_here: Option<bool>,
 }
 
 /// Where tokens are kept.
@@ -108,6 +114,30 @@ pub struct Connection {
     pub token: String,
 }
 
+/// Told the id of a remote whose ssh exited by itself.
+type Lost = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// A tunnel's ssh, telling of its exit.
+struct Watched {
+    proc: Box<dyn Proc>,
+    id: String,
+    /// Emptied once told.
+    lost: Option<Lost>,
+}
+
+impl Proc for Watched {
+    fn exited(&mut self) -> bool {
+        let gone = self.proc.exited();
+        if let Some(lost) = self.lost.take_if(|_| gone) {
+            lost(&self.id);
+        }
+        gone
+    }
+    fn kill(&mut self) {
+        self.proc.kill();
+    }
+}
+
 pub struct Remotes {
     path: PathBuf,
     secrets: Arc<dyn SecretStore>,
@@ -118,6 +148,7 @@ pub struct Remotes {
     up_timeout: Duration,
     list: Mutex<Vec<Remote>>,
     tunnels: Mutex<HashMap<String, Tunnel>>,
+    lost: OnceLock<Lost>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -139,6 +170,7 @@ fn check(i: &RemoteInput) -> Result<RemoteInput, String> {
         ssh_host: i.ssh_host.trim().to_string(),
         ssh_user: user,
         daemon_port: i.daemon_port,
+        claude_here: i.claude_here,
     };
     ssh_tunnel::validate(&Target {
         host: out.ssh_host.clone(),
@@ -169,6 +201,7 @@ impl Remotes {
             up_timeout: Duration::from_secs(15),
             list: Mutex::new(list),
             tunnels: Mutex::new(HashMap::new()),
+            lost: OnceLock::new(),
         }
     }
 
@@ -202,6 +235,7 @@ impl Remotes {
             ssh_host: i.ssh_host,
             ssh_user: i.ssh_user,
             daemon_port: i.daemon_port,
+            claude_here: i.claude_here.unwrap_or(false),
         };
         list.push(r.clone());
         if let Err(e) = self.save(&list) {
@@ -236,6 +270,7 @@ impl Remotes {
             ssh_host: i.ssh_host,
             ssh_user: i.ssh_user,
             daemon_port: i.daemon_port,
+            claude_here: i.claude_here.unwrap_or(list[at].claude_here),
         };
         let mut next = list.clone();
         next[at] = updated.clone();
@@ -267,6 +302,69 @@ impl Remotes {
         Ok(())
     }
 
+    /// Call `f` with a remote's id when its tunnel's ssh exits by itself: the
+    /// connection is lost, though the tunnel is tried again. `f` runs on the
+    /// tunnel's thread, and only tunnels opened from now on are watched.
+    pub fn on_lost(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.lost.set(Arc::new(f));
+    }
+
+    fn watched(&self, id: &str) -> Spawn {
+        let Some(lost) = self.lost.get().cloned() else {
+            return self.spawn.clone();
+        };
+        let (spawn, id) = (self.spawn.clone(), id.to_string());
+        Arc::new(move |args| {
+            Ok(Box::new(Watched {
+                proc: spawn(args)?,
+                id: id.clone(),
+                lost: Some(lost.clone()),
+            }) as Box<dyn Proc>)
+        })
+    }
+
+    /// The plain host names `Host` lines of the ssh config at `config` give,
+    /// without those already saved. `Include` is not followed.
+    pub fn ssh_config_hosts(&self, config: &Path) -> Vec<String> {
+        // Not a pipe or device, which reading could wait on for ever.
+        if !std::fs::metadata(config).is_ok_and(|m| m.is_file()) {
+            return Vec::new();
+        }
+        let Ok(text) = std::fs::read(config) else {
+            return Vec::new();
+        };
+        let saved = self.list();
+        let mut hosts: Vec<String> = Vec::new();
+        for line in String::from_utf8_lossy(&text).lines() {
+            let line = line.trim();
+            let Some(end) = line.find(|c: char| c.is_whitespace() || c == '=') else {
+                continue;
+            };
+            let (word, rest) = line.split_at(end);
+            if !word.eq_ignore_ascii_case("host") {
+                continue;
+            }
+            let rest = rest.trim_start();
+            let rest = rest.strip_prefix('=').unwrap_or(rest);
+            for name in rest.split_whitespace().take_while(|n| !n.starts_with('#')) {
+                let name = name.trim_matches('"');
+                // Patterns are not names ssh could go to.
+                let target = Target {
+                    host: name.to_string(),
+                    user: None,
+                    daemon_port: 1,
+                };
+                if ssh_tunnel::validate(&target).is_ok()
+                    && !saved.iter().any(|r| r.ssh_host == name)
+                    && !hosts.iter().any(|h| h == name)
+                {
+                    hosts.push(target.host);
+                }
+            }
+        }
+        hosts
+    }
+
     /// Bring the tunnel up (once) and return what the UI needs to connect.
     pub fn connect(&self, id: &str) -> Result<Connection, String> {
         let remote = lock(&self.list)
@@ -282,7 +380,7 @@ impl Remotes {
         if !tunnels.contains_key(id) {
             let t = Tunnel::open(
                 &remote.target(),
-                self.spawn.clone(),
+                self.watched(id),
                 self.probe.clone(),
                 self.retry,
                 Duration::from_millis(50),
@@ -354,6 +452,7 @@ mod tests {
             ssh_host: host.into(),
             ssh_user: Some("sam".into()),
             daemon_port: 7777,
+            claude_here: None,
         }
     }
 
@@ -496,5 +595,81 @@ mod tests {
         assert!(!e.is_empty());
         assert_eq!(r.list()[0].name, "Box", "list unchanged");
         assert_eq!(mem.get(&a.id).as_deref(), Some("old"), "token unchanged");
+    }
+
+    #[test]
+    fn claude_here_defaults_off_for_saved_remotes() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("remotes.json");
+        std::fs::write(
+            &path,
+            r#"[{"id":"r1","name":"Box","sshHost":"box","daemonPort":7777}]"#,
+        )
+        .unwrap();
+        let spawn: Spawn = Arc::new(|_| Ok(Box::new(Idle) as Box<dyn Proc>));
+        let r = Remotes::load(path, Arc::new(Mem::default()), spawn, Arc::new(|_| true));
+        assert!(!r.list()[0].claude_here);
+        let mut edit = input("Box", "box");
+        assert_eq!(edit.claude_here, None);
+        edit.claude_here = Some(true);
+        assert!(r.update("r1", &edit, None).unwrap().claude_here);
+        // A form that does not say keeps what was saved.
+        edit.claude_here = None;
+        assert!(r.update("r1", &edit, None).unwrap().claude_here);
+        edit.claude_here = Some(false);
+        assert!(!r.update("r1", &edit, None).unwrap().claude_here);
+        assert!(!r.add(&input("New", "new"), "t").unwrap().claude_here);
+        edit = input("Here", "here");
+        edit.claude_here = Some(true);
+        assert!(r.add(&edit, "t").unwrap().claude_here);
+    }
+
+    #[test]
+    fn ssh_config_hosts_skips_patterns_and_saved_remotes() {
+        let (d, _mem, r) = fx();
+        r.add(&input("Mine", "saved"), "t").unwrap();
+        let config = d.path().join("config");
+        std::fs::write(d.path().join("extra"), "Host included\n").unwrap();
+        std::fs::write(
+            &config,
+            "# Host commented\nHost *\n  User x\nHost a b # c\nhost=d\n  HOST \"e\"\n\
+             Host !x y? z* saved a\nHostName not-a-host\nMatch host m\nInclude extra\n",
+        )
+        .unwrap();
+        assert_eq!(r.ssh_config_hosts(&config), ["a", "b", "d", "e"]);
+        assert!(r.ssh_config_hosts(&d.path().join("missing")).is_empty());
+        assert!(r.ssh_config_hosts(d.path()).is_empty(), "not a file");
+    }
+
+    #[test]
+    fn a_tunnel_whose_ssh_exits_is_told_and_one_we_stop_is_not() {
+        struct Dies(Arc<std::sync::atomic::AtomicBool>);
+        impl Proc for Dies {
+            fn exited(&mut self) -> bool {
+                self.0.load(std::sync::atomic::Ordering::SeqCst)
+            }
+            fn kill(&mut self) {}
+        }
+        let d = tempfile::tempdir().unwrap();
+        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = gone.clone();
+        let spawn: Spawn = Arc::new(move |_| Ok(Box::new(Dies(flag.clone())) as Box<dyn Proc>));
+        let r = Remotes::load(
+            d.path().join("remotes.json"),
+            Arc::new(Mem::default()),
+            spawn,
+            Arc::new(|_| true),
+        );
+        let (tx, lost) = std::sync::mpsc::channel();
+        r.on_lost(move |id| {
+            let _ = tx.send(id.to_string());
+        });
+        let a = r.add(&input("Box", "box"), "t").unwrap();
+        r.connect(&a.id).unwrap();
+        r.disconnect(&a.id);
+        assert!(lost.try_recv().is_err(), "a stop of ours is not a loss");
+        r.connect(&a.id).unwrap();
+        gone.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(lost.recv_timeout(Duration::from_secs(5)).unwrap(), a.id);
     }
 }

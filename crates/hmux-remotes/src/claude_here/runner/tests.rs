@@ -376,6 +376,25 @@ fn a_line_over_the_cap_cuts_the_link() {
 }
 
 #[test]
+fn a_run_is_joining_until_the_remote_speaks() {
+    let rig = Rig::new();
+    let dir = rig.remote("far");
+    let w = rig.wanted(&dir);
+    assert!(!rig.runner.is_joining("r1", &w), "no run yet");
+    rig.start(w.clone(), rig.adapter("mac")).unwrap();
+    assert!(rig.runner.is_joining("r1", &w));
+    assert!(!rig.runner.is_joining("r2", &w));
+    let mut other = w.clone();
+    other.dir.push('x');
+    assert!(!rig.runner.is_joining("r1", &other), "another ask");
+    say(&dir, INITIALIZE);
+    line_with(&dir.join("out"), r#""protocolVersion":1"#);
+    assert!(!rig.runner.is_joining("r1", &w), "joined");
+    rig.runner.stop_all();
+    assert!(!rig.runner.is_joining("r1", &w), "stopped");
+}
+
+#[test]
 fn starting_twice_replaces_the_first() {
     let rig = Rig::new();
     open(&rig, "far", "mac");

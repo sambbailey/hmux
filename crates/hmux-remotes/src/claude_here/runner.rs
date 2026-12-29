@@ -40,7 +40,7 @@ const HMUX_HEADER: &str = "hmux.header.json";
 const SESSIONS: &str = "sessions";
 
 /// What a remote asks for: a Claude for one of its tabs.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Wanted {
     pub agent_id: String,
@@ -194,10 +194,20 @@ impl Runner {
         }
     }
 
-    #[cfg(test)]
-    fn with_ssh(mut self, ssh: PathBuf) -> Runner {
+    /// Run `ssh` in place of the one on `PATH`, for tests.
+    pub fn with_ssh(mut self, ssh: PathBuf) -> Runner {
         self.ssh = ssh;
         self
+    }
+
+    /// Whether the tab has a run for exactly this ask that the remote has not
+    /// joined yet.
+    pub fn is_joining(&self, remote_id: &str, w: &Wanted) -> bool {
+        let key = (remote_id.to_string(), w.agent_id.clone());
+        lock(&self.runs).runs.get(&key).is_some_and(|run| {
+            let state = lock(&run.state);
+            run.wanted == *w && !state.ended && !state.joined
+        })
     }
 
     /// Start `adapter` for the tab, in place of one already running for it. It
@@ -228,6 +238,7 @@ impl Runner {
         let prepared = self.prepare(remote_id, &target, &w).map(|(join, config)| {
             let run = Arc::new(Run {
                 tab: self.base.join(remote_id).join(&w.agent_id),
+                wanted: w.clone(),
                 state: Mutex::default(),
                 gone: Condvar::new(),
             });
@@ -387,6 +398,8 @@ fn load_sessions(tab: &Path) -> BTreeSet<String> {
 /// One tab's adapter and ssh.
 struct Run {
     tab: PathBuf,
+    /// What it was started for.
+    wanted: Wanted,
     /// Never held while waiting for a process to leave.
     state: Mutex<State>,
     /// Told when an ended run's processes are gone.
@@ -397,6 +410,8 @@ struct Run {
 struct State {
     ended: bool,
     gone: bool,
+    /// The remote has spoken.
+    joined: bool,
     /// Each leads a process group, and is reaped only when the group is ended.
     ssh: Option<Child>,
     adapter: Option<Child>,
@@ -652,6 +667,7 @@ fn supervise(
         if state.ended {
             return None;
         }
+        state.joined = true;
         let failed = |e: String| {
             Some(End::Crashed {
                 detail: format!("could not start the adapter: {e}"),

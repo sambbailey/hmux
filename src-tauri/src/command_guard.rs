@@ -11,6 +11,7 @@ use crate::usage_poller::Poller;
 
 const WITHOUT_RUNTIME: &[&str] = &[
     "app_flavor",
+    "app_install_id",
     "app_version",
     "clipboard_read_text",
     "clipboard_write_text",
@@ -21,6 +22,8 @@ const WITHOUT_RUNTIME: &[&str] = &[
     "qa_result",
     "quit_app",
     "remote_add",
+    "remote_claude_start",
+    "remote_claude_stop",
     "remote_connect",
     "remote_disconnect",
     "remote_remove",
@@ -31,6 +34,7 @@ const WITHOUT_RUNTIME: &[&str] = &[
     "server_retry",
     "show_banner",
     "show_server_log",
+    "ssh_config_hosts",
     "update_available",
     "updated_to_version",
     "voice_cancel",
