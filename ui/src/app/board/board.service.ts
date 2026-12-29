@@ -1,9 +1,11 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { BoardDto, HmuxApi, TicketState } from '../api.service';
 
-/** The ⌘K New ticket text, kept per workspace so closing ⌘K loses nothing. */
+/** The blank ticket's words, kept per workspace until its ticket exists. */
 export interface BoardDraft {
+  title: string;
   description: string;
+  acceptance: string;
   /** Image paths to attach (at most `MAX_SCREENSHOTS`). */
   screenshots: string[];
 }
@@ -16,7 +18,7 @@ export function isScreenshot(path: string): boolean {
   return /\.(png|jpe?g|gif|webp)$/i.test(path);
 }
 
-const EMPTY_DRAFT: BoardDraft = { description: '', screenshots: [] };
+const EMPTY_DRAFT: BoardDraft = { title: '', description: '', acceptance: '', screenshots: [] };
 const DRAFT_KEY = 'hmux.boardDraft.';
 const SAVE_DELAY_MS = 300;
 const SHOW_SUBTASKS_KEY = 'hmux.board.showSubtasks';
@@ -28,7 +30,7 @@ function loadDraft(ws: string): BoardDraft {
     const d = JSON.parse(raw) as Partial<BoardDraft>;
     const str = (v: unknown) => (typeof v === 'string' ? v : '');
     const shots = Array.isArray(d.screenshots) ? d.screenshots.filter((p): p is string => typeof p === 'string').slice(0, MAX_SCREENSHOTS) : [];
-    return { description: str(d.description), screenshots: shots };
+    return { title: str(d.title), description: str(d.description), acceptance: str(d.acceptance), screenshots: shots };
   } catch {
     return EMPTY_DRAFT;
   }
@@ -112,7 +114,7 @@ export class BoardService {
     this.saveTimers.delete(ws);
     const d = this.drafts()[ws];
     try {
-      if (d && (d.description || d.screenshots.length)) localStorage.setItem(DRAFT_KEY + ws, JSON.stringify(d));
+      if (d && (d.title || d.description || d.acceptance || d.screenshots.length)) localStorage.setItem(DRAFT_KEY + ws, JSON.stringify(d));
       else localStorage.removeItem(DRAFT_KEY + ws);
     } catch {
       /* storage unavailable */

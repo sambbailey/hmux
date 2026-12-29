@@ -85,6 +85,10 @@ pub fn ticket_ready<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {
     c::ticket_ready(engine(host)?, &a.workspace_id, a.id).map_err(msg)
 }
 
+pub fn ticket_park<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {
+    c::ticket_park(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketUpdateArgs {
@@ -93,16 +97,19 @@ pub struct TicketUpdateArgs {
     pub title: Option<String>,
     pub description: Option<String>,
     pub acceptance: Option<String>,
+    /// The whole new list: stored paths to keep and newly picked files.
+    pub screenshots: Option<Vec<String>>,
 }
 
 pub fn ticket_update<H: Host>(host: &H, a: TicketUpdateArgs) -> Result<(), String> {
-    c::ticket_update(
+    c::ticket_edit(
         engine(host)?,
         &a.workspace_id,
         a.id,
         a.title,
         a.description,
         a.acceptance,
+        a.screenshots.as_deref(),
     )
     .map_err(msg)
 }

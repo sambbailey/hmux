@@ -25,6 +25,6 @@ NSDictionary *sim_check(void);
 - (BOOL)rotate;
 /// To `orientation`.
 - (BOOL)turnTo:(int)orientation;
-/// Lifts the finger and every key that is down.
-- (void)letGo;
+/// Lifts the finger and every key that is down. NO if none was.
+- (BOOL)letGo;
 @end

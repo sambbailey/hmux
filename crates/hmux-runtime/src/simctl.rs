@@ -90,6 +90,8 @@ impl Simctl {
         // Without it `pbcopy` takes the text for Mac Roman; a server started by
         // launchd has no language set.
         c.args(args).env("LC_ALL", "en_US.UTF-8");
+        // Set when hmux was itself started in a tab, which did not ask for this.
+        c.env_remove(crate::machine::SIM_ENV);
         let what = format!("simctl {}", args.first().unwrap_or(&""));
         let input = input.map(|s| s.as_bytes().to_vec());
         let o = output_with_input(c, input, timeout, &what).map_err(|e| format!("{e:#}"))?;

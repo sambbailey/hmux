@@ -8,6 +8,7 @@ use super::NoArgs;
 use crate::app_state::lock;
 use crate::hooks_runtime::{AppSink, EventSink};
 use crate::host::Host;
+use crate::sim_control;
 use crate::simulators::{self, SimListDto};
 
 #[derive(Debug, Deserialize)]
@@ -97,6 +98,16 @@ pub fn open_simulator<H: Host>(host: &H, a: OpenSimulatorArgs) -> Result<SimTab,
     Ok(tab)
 }
 
+/// Move an open simulator's tab beside `beside`, if there is room.
+pub(crate) fn move_simulator<H: Host>(
+    host: &H,
+    ws: &WorkspaceId,
+    tab: &AgentId,
+    beside: &AgentId,
+) -> Result<bool, String> {
+    change(host, |s| Ok(s.move_sim_beside(ws, tab, beside)))
+}
+
 /// Show another device in a tab, and start it if it is off.
 pub fn switch_simulator<H: Host>(host: &H, a: SwitchSimulatorArgs) -> Result<(), String> {
     let device = simulators::device(host, &a.udid)?;
@@ -112,6 +123,18 @@ pub fn close_simulator<H: Host>(host: &H, a: SimTabArgs) -> Result<(), String> {
         s.close_sim(&AgentId(a.tab_id));
         Ok(())
     })
+}
+
+/// Take the device from the agent that holds it.
+pub fn take_over_simulator<H: Host>(host: &H, a: SimulatorArgs) -> Result<(), String> {
+    sim_control::take_over(host, &a.udid);
+    Ok(())
+}
+
+/// Let agents use it again.
+pub fn hand_back_simulator<H: Host>(host: &H, a: SimulatorArgs) -> Result<(), String> {
+    sim_control::hand_back(host, &a.udid);
+    Ok(())
 }
 
 pub fn boot_simulator<H: Host>(host: &H, a: SimulatorArgs) -> Result<(), String> {

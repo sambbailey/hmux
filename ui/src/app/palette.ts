@@ -33,8 +33,8 @@ export function fuzzyScore(query: string, text: string): number | null {
   return score;
 }
 
-export type PaletteGroup = 'Active' | 'Commands' | 'Agents' | 'Workspaces' | 'Actions';
-export const GROUP_ORDER: PaletteGroup[] = ['Active', 'Commands', 'Agents', 'Workspaces', 'Actions'];
+export type PaletteGroup = 'Active' | 'Commands' | 'Agents' | 'Workspaces' | 'Actions' | 'New ticket';
+export const GROUP_ORDER: PaletteGroup[] = ['Active', 'Commands', 'Agents', 'Workspaces', 'Actions', 'New ticket'];
 
 export interface PaletteItem {
   id: string;
@@ -44,6 +44,8 @@ export interface PaletteItem {
   detail?: string;
   /** Right-aligned shortcut or status. */
   hint?: string;
+  /** ⌘↵ runs this row wherever the highlight is. */
+  cmdEnter?: boolean;
   run: () => void;
 }
 
@@ -58,4 +60,11 @@ export function filterPalette<T extends PaletteItem>(items: T[], query: string):
         GROUP_ORDER.indexOf(a.item.group) - GROUP_ORDER.indexOf(b.item.group) || b.s - a.s || a.i - b.i,
     )
     .map((x) => x.item);
+}
+
+/** The results, then rows made from the text itself, unless it is the start of a result's name (⌘K → "new" is not a ticket). */
+export function withTicketRows<T extends PaletteItem>(results: T[], query: string, make: (text: string) => T[]): T[] {
+  const text = query.trim();
+  const starts = text.toLowerCase();
+  return !text || results.some((r) => r.label.toLowerCase().startsWith(starts)) ? results : [...results, ...make(text)];
 }

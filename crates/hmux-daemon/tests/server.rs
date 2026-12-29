@@ -22,6 +22,7 @@ use hmux_runtime::app_state::{AppState, CoreState};
 use hmux_runtime::hooks_runtime::{handle_msg_with, AppSink};
 use hmux_runtime::host::Host;
 use hmux_runtime::notify::{About, Banner, Notifier, TicketRef};
+use hmux_runtime::sim_control::{self, Caller, Denied};
 use hmux_runtime::tickets::db::Db;
 use hmux_runtime::tickets::engine::TicketEngine;
 use hmux_runtime::tickets::host::AppTicketHost;
@@ -383,6 +384,39 @@ fn a_simulator_streams_pictures_and_takes_input() {
             .unwrap()
             .contains(r#""on":false"#)
     });
+}
+
+#[test]
+fn input_from_a_pane_takes_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let helper = dir.path().join("helper");
+    let script = "#!/bin/sh\nwhile read -r l; do :; done\n";
+    std::fs::write(&helper, script).unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hub = SimHub::new(helper, Arc::new(|_, _| Ok(())), Arc::new(|_| {}));
+    let f = fx_with(|hub| Box::new(HubNotifier::new(hub)), |h| h.with_sims(hub));
+    let udid = "4CB7547A-2115-4210-B9E6-27E6E3EEE855";
+    let tap = || {
+        let by = Caller {
+            agent_id: "a1",
+            name: "Fix login",
+        };
+        sim_control::act(&f.host, udid, by, false, |_| Ok(vec![]))
+    };
+    assert_eq!(tap(), Ok(Ok(())));
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::SimOpen {
+        id: 5,
+        udid: udid.into(),
+        max_height: 900,
+    });
+    c.send(ClientFrame::SimInput {
+        id: 5,
+        event: json!({"t": "touch", "phase": "down", "x": 0.5, "y": 0.5}),
+    });
+    eventually("the owner has it", || tap() == Err(Denied::TakenOver));
 }
 
 #[test]

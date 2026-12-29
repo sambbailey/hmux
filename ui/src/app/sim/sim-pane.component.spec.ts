@@ -51,6 +51,8 @@ describe('SimPaneComponent', () => {
   let f: ComponentFixture<SimPaneComponent>;
   let el: HTMLElement;
   let size: { w: number; h: number };
+  let touch: (t: object) => void;
+  let unlisten: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -78,7 +80,7 @@ describe('SimPaneComponent', () => {
     await vi.advanceTimersByTimeAsync(0);
     f.detectChanges();
   };
-  async function start(o: { workspace?: Partial<WorkspaceDto>; focused?: boolean } = {}) {
+  async function start(o: { workspace?: Partial<WorkspaceDto>; focused?: boolean; touches?: Promise<unknown> } = {}) {
     api = {
       openSim: vi.fn((udid: string, max: number, on: Stream['on']) => {
         const s: Stream = { udid, max, on, sent: [], sizes: [], closed: false };
@@ -93,7 +95,11 @@ describe('SimPaneComponent', () => {
       setSimulatorChoice: vi.fn(async () => {}),
       simulatorScreenshot: vi.fn(async () => '/d/x.png'),
       listSimulators: vi.fn(async () => ({ available: true, reason: null, devices })),
+      takeOverSimulator: vi.fn(async () => {}),
+      handBackSimulator: vi.fn(async () => {}),
+      onSimulatorTouch: vi.fn((cb: typeof touch) => ((touch = cb), o.touches ?? Promise.resolve(unlisten))),
     };
+    unlisten = vi.fn();
     TestBed.configureTestingModule({
       providers: [
         { provide: HmuxApi, useValue: { ...api, onSimulatorsChanged: async (cb: (l: unknown) => void) => ((list = (d) => cb({ available: true, reason: null, devices: d })), () => {}) } },
@@ -203,6 +209,50 @@ describe('SimPaneComponent', () => {
       for (const key of ['Escape', 'a']) keys().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
       keys().dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', bubbles: true }));
       expect(s().sent).toEqual([{ t: 'key', usage: 41, down: true }, { t: 'text', s: 'a' }, { t: 'key', usage: 41, down: false }]);
+    });
+
+    const keyboard = (type: 'keydown' | 'keyup', key: string, o: KeyboardEventInit = {}) => keys().dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, cancelable: true, ...o }));
+
+    it('a_release_whose_press_was_elsewhere_is_not_sent', async () => {
+      await live();
+      // Tabbing into the picture.
+      keyboard('keyup', 'Tab', { code: 'Tab' });
+      expect(s().sent).toEqual([]);
+      keyboard('keydown', 'Tab', { code: 'Tab' });
+      keyboard('keyup', 'Tab', { code: 'Tab' });
+      keyboard('keyup', 'Tab', { code: 'Tab' });
+      expect(s().sent).toEqual([{ t: 'key', usage: 43, down: true }, { t: 'key', usage: 43, down: false }]);
+    });
+
+    it('a_release_is_of_the_key_pressed_whatever_it_reads_by_then', async () => {
+      await live();
+      keyboard('keydown', 'Enter', { code: 'Enter' });
+      keyboard('keyup', 'Process', { code: 'Enter', keyCode: 229 });
+      expect(s().sent).toEqual([{ t: 'key', usage: 40, down: true }, { t: 'key', usage: 40, down: false }]);
+    });
+
+    it('letting_go_forgets_the_held_keys', async () => {
+      await live();
+      keys().focus();
+      keyboard('keydown', 'Enter', { code: 'Enter' });
+      window.dispatchEvent(new Event('blur'));
+      s().sent.length = 0;
+      keyboard('keyup', 'Enter', { code: 'Enter' });
+      expect(s().sent).toEqual([]);
+    });
+
+    it('another_device_in_the_tab_gets_no_release_of_the_old_ones_keys', async () => {
+      await live();
+      keyboard('keydown', 'Enter', { code: 'Enter' });
+      f.componentRef.setInput('tab', { id: 'sim-1', kind: 'simulator', udid: 'U3', name: 'iPad' });
+      list([devices[0], devices[1], device({ udid: 'U3', name: 'iPad', tablet: true })]);
+      await cd();
+      s().on(info());
+      s().on(picture);
+      await cd();
+      expect(s().udid).toBe('U3');
+      keyboard('keyup', 'Enter', { code: 'Enter' });
+      expect(s().sent).toEqual([]);
     });
 
     it('command_v_pastes_the_clipboard_and_other_shortcuts_pass', async () => {
@@ -363,6 +413,194 @@ describe('SimPaneComponent', () => {
       api['simulatorScreenshot'].mockRejectedValueOnce('there is no Desktop folder');
       await click('Screenshot');
       expect(text()).toContain('there is no Desktop folder');
+    });
+  });
+
+  describe('who is using it', () => {
+    const agent = { by: 'agent' as const, agentId: 'c1', name: 'Fix login' };
+    const owner = { ...agent, by: 'owner' as const };
+    const inStatus = (label: string) => Array.from(el.querySelectorAll<HTMLButtonElement>('.status-line button')).find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === label);
+    const status = () => el.querySelector('.status-line')!.textContent!.replace(/\s+/g, ' ');
+    const rows = () => Array.from(el.querySelectorAll('hmx-sim-more [role=menuitem]')).map((b) => b.textContent!.trim());
+    const all = ['Home', 'Screenshot', 'Rotate', 'Shut Down', 'Simulator settings…'];
+
+    it('an_agent_using_it_is_named_with_take_over', async () => {
+      devices = [device({ user: agent })];
+      await live();
+      expect(status()).toContain('Fix login is using it');
+      expect(status()).not.toContain('iOS 26.5');
+      for (const label of ['Home', 'Screenshot', 'Rotate']) expect(inStatus(label)).toBeUndefined();
+      glass();
+      await click('Take over');
+      expect(api['takeOverSimulator']).toHaveBeenCalledWith('U1');
+      expect(s().sent).toEqual([]);
+      await click('More actions');
+      expect(rows()).toEqual(all);
+      await click('Screenshot');
+      expect(api['simulatorScreenshot']).toHaveBeenCalledWith('U1');
+      // The pane's messages take the holder's place for a while.
+      expect(status()).toContain('Saved to Desktop');
+      await vi.advanceTimersByTimeAsync(3000);
+      f.detectChanges();
+      expect(status()).toContain('Fix login is using it');
+    });
+
+    it('the_name_is_text_and_a_failed_take_over_says_why', async () => {
+      devices = [device({ user: { ...agent, name: '<b>x</b>' } })];
+      await live();
+      expect(status()).toContain('<b>x</b> is using it');
+      expect(el.querySelector('.status-line b')).toBeNull();
+      api['takeOverSimulator'].mockRejectedValueOnce('it was closed');
+      await click('Take over');
+      expect(status()).toContain('it was closed');
+    });
+
+    it('narrow, only take over stays', async () => {
+      size = { w: 340, h: 600 };
+      devices = [device({ user: agent })];
+      await live();
+      expect(status()).not.toContain('is using it');
+      expect(inStatus('Take over')!.title).toBe('Fix login is using it');
+    });
+
+    it('narrow_and_held_the_messages_go_under_the_line', async () => {
+      size = { w: 200, h: 600 };
+      devices = [device({ user: agent })];
+      await live();
+      await click('More actions');
+      await click('Screenshot');
+      expect(el.querySelector('.status-line .said')).toBeNull();
+      expect(el.querySelector('.said.under[role=status]')!.textContent).toBe('Saved to Desktop');
+      // In the stage, so that it never covers the note and its Repair button above.
+      expect(el.querySelector('.stage > .said.under')).toBeTruthy();
+    });
+
+    it('after_a_take_over_it_says_hand_back', async () => {
+      devices = [device({ user: agent })];
+      await live();
+      const button = inStatus('Take over')!;
+      list([device({ user: owner })]);
+      await cd();
+      // The same button, so the keyboard stays on it.
+      expect(inStatus('Hand back')).toBe(button);
+      expect(status()).not.toContain('is using it');
+      expect(status()).not.toContain('iOS 26.5');
+      expect(inStatus('Home')).toBeUndefined();
+      await click('Hand back');
+      expect(api['handBackSimulator']).toHaveBeenCalledWith('U1');
+      await click('More actions');
+      expect(rows()).toEqual(all);
+    });
+
+    it('after_hand_back_nobody_holds_it_and_the_focus_goes_to_the_picture', async () => {
+      devices = [device({ user: owner })];
+      await live();
+      const button = inStatus('Hand back')!;
+      button.focus();
+      await click('Hand back');
+      const sent = [...s().sent];
+      list([device({ user: null })]);
+      await cd();
+      expect(status()).not.toMatch(/Take over|Hand back|is using it/);
+      expect(status()).toContain('iOS 26.5');
+      expect(document.activeElement).toBe(keys());
+      // Focusing is not using it.
+      expect(s().sent).toEqual(sent);
+    });
+
+    it('the_release_of_the_enter_that_handed_back_is_not_sent', async () => {
+      devices = [device({ user: { by: 'owner', agentId: 'a1', name: 'Fix login' } })];
+      await live();
+      const button = inStatus('Hand back')!;
+      button.focus();
+      await click('Hand back');
+      list([device()]);
+      await cd();
+      expect(document.activeElement).toBe(keys());
+      s().sent.length = 0;
+      keys().dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+      expect(s().sent).toEqual([]);
+    });
+
+    it('a_hold_that_ends_takes_no_focus_from_elsewhere', async () => {
+      devices = [device({ user: owner })];
+      await live();
+      const elsewhere = document.body.appendChild(document.createElement('input'));
+      elsewhere.focus();
+      list([device({ user: null })]);
+      await cd();
+      expect(document.activeElement).toBe(elsewhere);
+      elsewhere.remove();
+    });
+
+    it.each([['null', { user: null }], ['absent', {}]])('nobody: as before, user %s', async (_, o) => {
+      devices = [device(o)];
+      await live();
+      expect(status()).toContain('iOS 26.5');
+      for (const label of ['Home', 'Screenshot', 'Rotate']) expect(inStatus(label)).toBeTruthy();
+      expect(status()).not.toMatch(/Take over|Hand back|is using it/);
+    });
+
+    const dot = () => el.querySelector<HTMLElement>('.glass .tap');
+    const tapped = async (t: object) => {
+      touch({ udid: 'U1', to: null, ...t });
+      await cd();
+    };
+
+    it('a_tap_by_an_agent_shows_a_dot', async () => {
+      await live();
+      await tapped({ from: { x: 0.25, y: 0.4 } });
+      expect([dot()!.style.left, dot()!.style.top]).toEqual(['25%', '40%']);
+      expect([dot()!.style.getPropertyValue('--to-x'), dot()!.style.getPropertyValue('--to-y')]).toEqual(['25%', '40%']);
+      await vi.advanceTimersByTimeAsync(599);
+      f.detectChanges();
+      expect(dot()).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(1);
+      f.detectChanges();
+      expect(dot()).toBeNull();
+    });
+
+    it('a_swipe_moves_the_dot_and_each_touch_starts_a_new_one', async () => {
+      await live();
+      await tapped({ from: { x: 0.5, y: 0.75 }, to: { x: 0.5, y: 0.2 } });
+      const first = dot()!;
+      expect([first.style.top, first.style.getPropertyValue('--to-y')]).toEqual(['75%', '20%']);
+      await vi.advanceTimersByTimeAsync(400);
+      await tapped({ from: { x: 0.1, y: 0.1 } });
+      expect(el.querySelectorAll('.tap').length).toBe(1);
+      expect(dot()).not.toBe(first);
+      await vi.advanceTimersByTimeAsync(400);
+      f.detectChanges();
+      expect(dot()).toBeTruthy();
+    });
+
+    it('switching_device_clears_the_dot', async () => {
+      await live();
+      await tapped({ from: { x: 0.5, y: 0.5 } });
+      expect(dot()).toBeTruthy();
+      f.componentRef.setInput('tab', { id: 'sim-1', kind: 'simulator', udid: 'U2', name: 'iPhone SE' });
+      await cd();
+      expect(dot()).toBeNull();
+    });
+
+    it('a_pane_gone_before_the_listener_is_there_still_removes_it', async () => {
+      let listening: (off: unknown) => void = () => {};
+      await start({ touches: new Promise((r) => (listening = r)) });
+      f.destroy();
+      expect(unlisten).not.toHaveBeenCalled();
+      listening(unlisten);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(unlisten).toHaveBeenCalledTimes(1);
+    });
+
+    it('none_for_another_device_and_the_listener_goes_with_the_pane', async () => {
+      await live();
+      await tapped({ udid: 'U2', from: { x: 0.5, y: 0.5 } });
+      expect(dot()).toBeNull();
+      expect(unlisten).not.toHaveBeenCalled();
+      f.destroy();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(unlisten).toHaveBeenCalledTimes(1);
     });
   });
 

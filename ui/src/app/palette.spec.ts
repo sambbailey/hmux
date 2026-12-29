@@ -1,4 +1,4 @@
-import { filterPalette, fuzzyScore, PaletteItem } from './palette';
+import { filterPalette, fuzzyScore, PaletteItem, withTicketRows, PaletteItem as TicketItem } from './palette';
 
 describe('fuzzyScore', () => {
   it('matches subsequences case-insensitively', () => {
@@ -38,5 +38,22 @@ describe('filterPalette', () => {
   });
   it('orders by score within a group', () => {
     expect(filterPalette(items, 're').map((i) => i.id)).toEqual(['a2', 'a1', 'p1']);
+  });
+});
+
+describe('withTicketRows', () => {
+  const row = (id: string, label: string, detail = ''): TicketItem => ({ id, group: 'Actions', label, detail, run: () => {} });
+  const make = (text: string): TicketItem[] => [{ id: 'write', group: 'New ticket', label: text, run: () => {} }];
+  const ids = (results: TicketItem[], q: string) => withTicketRows(results, q, make).map((r) => r.id);
+
+  it('adds rows under the matches for anything that is not a name being typed', () => {
+    expect(ids([], 'snooze needs-you toast')).toEqual(['write']);
+    expect(withTicketRows([], ' snooze ', make)[0].label).toBe('snooze');
+    expect(ids([row('a', 'notes', 'snooze it')], 'snooze')).toEqual(['a', 'write']);
+  });
+
+  it('adds none while the text starts a result\'s name, or is empty', () => {
+    const r = [row('t', 'New ticket')];
+    for (const q of ['new', 'NEW T', '', '   ']) expect(ids(r, q)).toEqual(['t']);
   });
 });

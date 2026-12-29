@@ -131,6 +131,8 @@ rpc_commands! {
     open_simulator(OpenSimulatorArgs) => open_simulator;
     switch_simulator(SwitchSimulatorArgs) => switch_simulator;
     close_simulator(SimTabArgs) => close_simulator;
+    take_over_simulator(SimulatorArgs) => take_over_simulator;
+    hand_back_simulator(SimulatorArgs) => hand_back_simulator;
     boot_simulator(SimulatorArgs) => boot_simulator;
     shutdown_simulator(SimulatorArgs) => shutdown_simulator;
     repair_simulator(SimulatorArgs) => repair_simulator;
@@ -195,6 +197,7 @@ rpc_commands! {
     board_git_init(ProjectArgs) => board_git_init;
     ticket_create(TicketCreateArgs) => ticket_create;
     ticket_ready(TicketArgs) => ticket_ready;
+    ticket_park(TicketArgs) => ticket_park;
     ticket_update(TicketUpdateArgs) => ticket_update;
     ticket_plan_open(TicketArgs) => ticket_plan_open;
     ticket_plan_undo(TicketPlanUndoArgs) => ticket_plan_undo;

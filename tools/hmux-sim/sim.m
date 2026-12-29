@@ -146,9 +146,11 @@ NSDictionary *sim_check(void) {
   CGPoint p = {_x, _y};
   [self post:mouseMsg(&p, NULL, InputTarget, type, 0, (CGSize){1, 1})];
 }
-- (void)letGo {
+- (BOOL)letGo {
+  BOOL lifted = _down || _keys.count;
   [self touch:@"up" x:_x y:_y];
   [_keys.copy enumerateIndexesUsingBlock:^(NSUInteger u, BOOL *stop) { [self key:(uint32_t)u down:NO]; }];
+  return lifted;
 }
 - (void)key:(uint32_t)usage down:(BOOL)down {
   if (!_hid) return;

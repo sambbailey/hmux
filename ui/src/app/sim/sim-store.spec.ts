@@ -58,6 +58,17 @@ describe('SimStore', () => {
     expect(store.available()).toBe(false);
   });
 
+  it('names_the_agent_using_one', async () => {
+    const { store, changed } = await make();
+    const with_ = (user: object | null) => changed({ ...listed, devices: [{ ...phone, user } as never] });
+    expect(store.agentOn('U1')).toBeNull();
+    with_({ by: 'agent', agentId: 'c1', name: 'Fix login' });
+    expect(store.agentOn('U1')).toBe('Fix login');
+    expect(store.agentOn('gone')).toBeNull();
+    with_({ by: 'owner', agentId: 'c1', name: 'Fix login' });
+    expect(store.agentOn('U1')).toBeNull();
+  });
+
   it('an_older_list_never_replaces_a_newer_event', async () => {
     let answer: (l: SimListDto) => void = () => {};
     const { store, changed } = await make();

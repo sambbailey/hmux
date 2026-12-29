@@ -1,131 +1,208 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { AgentDto, HmuxApi, PlanStage, TicketDto } from '../api.service';
-import { ChatPaneComponent } from '../chat-pane.component';
-import { ClaudeMarkComponent } from '../claude-mark.component';
+import { ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { AgentDto, HmuxApi, TicketDto } from '../api.service';
+import { ChatDrafts, ChatPaneComponent } from '../chat-pane.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
-import { TicketBarComponent } from './ticket-bar.component';
 import { WorkspaceStore } from '../workspace-store';
+import { PlanBoxComponent } from './plan-box.component';
 import { plannerOf } from './planning';
-import { TicketDocComponent, TicketDocEdit } from './ticket-doc.component';
-import { TicketTabsService } from './ticket-tabs.service';
-
-const STAGE: Record<PlanStage, { i: number; word: string }> = {
-  talk: { i: 0, word: 'Talk' }, design: { i: 1, word: 'Design' }, plan: { i: 2, word: 'Plan' }, approve: { i: 2, word: 'Plan' }, approved: { i: 2, word: 'Plan' },
-};
+import { TicketBarComponent } from './ticket-bar.component';
+import { TicketEditorService, TicketField } from './ticket-editor.service';
+import { TicketFieldsComponent } from './ticket-fields.component';
+import { TicketMenuComponent } from './ticket-menu.component';
+import { NEW_TICKET, TicketTabsService } from './ticket-tabs.service';
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /**
- * An unapproved Backlog ticket in its tab (planning-tab mock 2C / 4·M1).
- * While Claude plans it: chat left, draft right. Otherwise the draft alone,
- * centred and editable. Approving moves it on, and the ticket page swaps in
- * the ticket view.
+ * A ticket until it starts, on one page (one-page ticket, frames A to A5): the
+ * ticket itself, always editable, with Claude's box under it. Blank, saved,
+ * being planned and ready to approve are the same page; only what is written
+ * grows. Starting it swaps in the ticket view.
  */
 @Component({
   selector: 'hmx-backlog-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ChatPaneComponent, TicketDocComponent, ConfirmDialogComponent, TicketBarComponent, ClaudeMarkComponent],
+  imports: [ChatPaneComponent, ConfirmDialogComponent, PlanBoxComponent, TicketBarComponent, TicketFieldsComponent, TicketMenuComponent],
   host: { '(keydown)': 'onKey($event)' },
   template: `
-    <hmx-ticket-bar [label]="'T-' + ticket().id" [title]="ticket().title" [naming]="!!ticket().naming" [state]="planMode() || ticket().proposed ? 'Draft' : 'Backlog'"
-      [dot]="planMode() ? (plannerWorking() ? 'running' : 'idle') : null" [editable]="!planMode()" (rename)="edit({ field: 'title', value: $event })" (closed)="closed.emit()">
-      @if (planMode()) {
-        <span class="dots" role="img" [attr.aria-label]="'Stage: ' + stage().word">
-          @for (n of [0, 1, 2]; track n) { <i [class.done]="n < stage().i" [class.on]="n === stage().i"></i> }
-          {{ stage().word }}
-        </span>
-      } @else {
-        @if (ticket().proposed) { <button type="button" class="hmx-gbtn" [disabled]="busy()" (click)="markReady()">Mark ready</button> }
-        <button type="button" class="hmx-gbtn" (click)="confirmDelete.set(true)">Delete</button>
-        <button type="button" class="hmx-gbtn plan" (click)="openPlanner()"><hmx-claude-mark [size]="12" />Plan with Claude</button>
-      }
+    <hmx-ticket-bar [label]="id() === null ? '' : 'T-' + id()" [state]="status()" (closed)="closed.emit()">
+      @if (id() !== null) { <hmx-ticket-menu [canQueue]="canQueue()" (queue)="queueForLater()" (remove)="confirmDelete.set(true)" /> }
+      <button type="button" class="hmx-gbtn primary" [disabled]="!canStart()" (click)="start()">{{ hasPlan() ? 'Approve and start' : 'Start' }}</button>
     </hmx-ticket-bar>
-    @if (planMode()) {
-      <div class="split">
-        <div class="chat">
+    <div class="page">
+      <div class="scroll">
+        <hmx-ticket-fields class="doc" [text]="session().text()" [screenshots]="session().screenshots()" [naming]="naming()" [ticket]="ticket()" [subtasks]="subtasks()"
+          (changed)="edit($event.field, $event.value)" (focused)="onFocus($event)" (screenshotsChange)="session().setScreenshots($event)" (openMock)="openMock()" />
+      </div>
+      <div class="hmx-dock">
+        <div class="in">
+          @if (line(); as l) {
+            <div class="hmx-dockline" [attr.role]="l.kind === 'bad' ? 'alert' : 'status'">
+              @if (l.kind) { <span class="dot" [attr.data-kind]="l.kind"></span> }
+              <span class="t" [title]="l.text">{{ l.text }}</span>
+              @if (l.retry) { <button type="button" class="hmx-tb strong" (click)="tryAgain()">Try again</button> }
+            </div>
+          }
           @if (agent(); as a) {
-            <hmx-chat-pane class="pane" [agent]="a" [active]="true" [embedded]="true" [placeholder]="asksForChange() ? 'Ask for a change…' : 'Reply…'" />
+            <hmx-chat-pane #chat layout="dock" [agent]="a" [active]="true" [embedded]="true" [placeholder]="hasPlan() ? 'Ask for a change' : 'Message Claude'" [readyLine]="readyLine()" [foldReply]="editing()"
+              (sent)="messaged()" (draftChange)="unsent.set($event)" />
+          } @else {
+            <hmx-plan-box [ownerKey]="boxKey()" [hasTitle]="hasTitle()" [busy]="opening()" (plan)="plan($event.message, $event.files)" (hasTextChange)="unsent.set($event)" />
           }
         </div>
-        <hmx-ticket-doc mode="plan" [ticket]="ticket()" [subtasks]="subtasks()" [plannerWorking]="plannerWorking()" [busy]="busy()" [queued]="queued()" [error]="error()"
-          (approve)="approve()" (openMock)="openMock()" />
       </div>
-    } @else {
-      <hmx-ticket-doc class="solo" mode="solo" [ticket]="ticket()" [busy]="busy()" [queued]="queued()" [error]="error()"
-        (start)="start()" (edit)="edit($event)" />
-    }
+    </div>
     @if (confirmDelete()) {
-      <hmx-confirm-dialog [title]="'Delete T-' + ticket().id + '?'" body="It is removed from the board." confirmLabel="Delete" [danger]="true"
+      <hmx-confirm-dialog [title]="'Delete T-' + id() + '?'" body="It is removed from the board." confirmLabel="Delete" [danger]="true"
         (confirmed)="confirmDelete.set(false); remove()" (cancelled)="confirmDelete.set(false)" />
     }
   `,
   styles: `
-    :host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-    .dots { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
-    .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--st-idle); }
-    .dots i.done { background: var(--text-2); }
-    .dots i.on { background: var(--text); }
-    .plan { display: inline-flex; align-items: center; gap: 6px; }
-    .split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-    .chat { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--hairline); }
-    .pane { flex: 1; min-height: 0; padding: 0 16px 12px; }
-    .solo { width: 100%; max-width: 720px; margin: 0 auto; box-sizing: border-box; }
+    :host { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container: ticket / inline-size; }
+    /* A size container: the reply and the chat take at most 40% of it. */
+    .page { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: size; }
+    .scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
+    .doc { box-sizing: border-box; width: 100%; max-width: 720px; margin: 0 auto; padding: 40px 20px 32px; }
+    .in { width: 100%; max-width: 720px; box-sizing: border-box; margin: 0 auto; padding: 0 6px; }
+    @container ticket (max-width: 640px) {
+      .doc { padding: 20px 16px 24px; }
+      .in { padding: 0; }
+    }
   `,
 })
 export class BacklogPageComponent {
   private readonly api = inject(HmuxApi);
   private readonly store = inject(WorkspaceStore);
   private readonly tabs = inject(TicketTabsService);
+  private readonly editor = inject(TicketEditorService);
+  private readonly drafts = inject(ChatDrafts);
 
   readonly workspaceId = input.required<string>();
-  readonly ticket = input.required<TicketDto>();
-  /** The bar's close: the ticket tab closes. */
+  /** 0 while there is no ticket yet. */
+  readonly ticketId = input.required<number>();
+  /** The ticket as the board has it; null until it does. */
+  readonly ticket = input<TicketDto | null>(null);
+  /** The bar's close. */
   readonly closed = output<void>();
 
-  protected readonly busy = signal(false);
-  protected readonly error = signal('');
-  protected readonly queued = signal('');
+  private readonly fields = viewChild.required(TicketFieldsComponent);
+  private readonly box = viewChild(PlanBoxComponent);
+  private readonly chat = viewChild<ChatPaneComponent>('chat');
+
+  protected readonly session = computed(() => {
+    const ws = this.workspaceId();
+    const id = this.ticketId();
+    return untracked(() => this.editor.session(ws, id));
+  });
+  /** The ticket's number, as soon as it has one. */
+  protected readonly id = computed(() => this.session().id());
+  protected readonly boxKey = computed(() => {
+    const ws = this.workspaceId();
+    const id = this.ticketId();
+    return untracked(() => this.tabs.keyOf(ws, id));
+  });
+
   protected readonly subtasks = signal<TicketDto[]>([]);
   protected readonly confirmDelete = signal(false);
+  protected readonly opening = signal(false);
+  /** Claude's box, whichever is there, holds something unsent. */
+  protected readonly unsent = signal(false);
+  /** The owner is in the middle of editing the ticket. */
+  protected readonly editing = signal(false);
+  private readonly acting = signal(false);
+  /** The last action's failure. */
+  private readonly error = signal('');
+  /** Planning didn't get going; Try again plans. */
+  private readonly planFailed = signal(false);
+  /** Start had to wait; what the board said. */
+  private readonly queued = signal('');
+  /** The stopgap title of a ticket Claude is about to name, before the board has it. */
+  private readonly stopgap = signal<string | null>(null);
   private readonly detailPlanner = signal<string | null>(null);
+  private readonly detailLoaded = signal(false);
   private readonly opened = signal<string | null>(null);
-  private readonly opening = signal(false);
+
+  protected readonly hasPlan = computed(() => !!this.ticket()?.plan.length);
+  protected readonly hasTitle = computed(() => !!this.session().text().title.trim());
+  protected readonly naming = computed(() => {
+    const t = this.ticket();
+    const title = this.session().text().title;
+    if (this.planFailed()) return false;
+    return t ? !!t.naming && title === t.title : this.stopgap() === title;
+  });
+  protected readonly status = computed(() => {
+    if (this.id() === null) return 'New ticket';
+    const t = this.ticket();
+    return t && !t.proposed ? 'Queued' : 'Saved draft';
+  });
+  protected readonly canQueue = computed(() => !!this.ticket()?.proposed && !this.hasPlan() && !['running', 'needs_you'].includes(this.agent()?.status ?? ''));
 
   private readonly agents = computed(() => this.store.workspaces().find((w) => w.id === this.workspaceId())?.agents ?? []);
-  private readonly plannerId = computed(() => this.opened() ?? this.detailPlanner() ?? plannerOf(this.agents(), this.ticket().id)?.id ?? null);
-  /** Planning: a planner exists, is being opened, or the tab was opened to plan. */
-  protected readonly planMode = computed(() => !!this.plannerId() || this.opening() || this.tabs.wantsPlan(this.workspaceId(), this.ticket().id));
   protected readonly agent = computed<AgentDto | null>(() => {
-    const id = this.plannerId();
+    const ticket = this.id();
+    if (ticket === null || this.opening()) return null;
+    const id = this.opened() ?? this.detailPlanner() ?? plannerOf(this.agents(), ticket)?.id;
     if (!id) return null;
-    return this.agents().find((a) => a.id === id) ?? ({ id, name: 'Planning', status: 'idle', kind: 'acp', planOf: `T-${this.ticket().id}` } as AgentDto);
+    // Just opened, and not in the workspace's list yet.
+    return this.agents().find((a) => a.id === id) ?? ({ id, name: 'Planning', status: 'running', kind: 'acp', planOf: `T-${ticket}` } as AgentDto);
   });
-  protected readonly stage = computed(() => STAGE[this.ticket().planStage] ?? STAGE.talk);
-  protected readonly plannerWorking = computed(() => this.agent()?.status === 'running');
-  protected readonly asksForChange = computed(() => ['plan', 'approve', 'approved'].includes(this.ticket().planStage));
+  protected readonly canStart = computed(() => this.hasTitle() && !this.acting() && !this.opening() && !this.queued() && this.agent()?.status !== 'running');
+
+  /** What went wrong or is under way; with a chat below, waiting for a slot reads on its own line. */
+  protected readonly line = computed<{ kind: 'run' | 'bad' | ''; text: string; retry: boolean } | null>(() => {
+    const s = this.session();
+    if (s.state() === 'failed') return { kind: 'bad', text: s.error(), retry: true };
+    if (this.opening()) return { kind: 'run', text: 'Starting Claude', retry: false };
+    if (this.planFailed()) return { kind: 'bad', text: 'Claude couldn’t start. Your ticket is saved.', retry: true };
+    if (this.error()) return { kind: 'bad', text: this.error(), retry: false };
+    return this.queued() && !this.agent() ? { kind: '', text: this.queued(), retry: false } : null;
+  });
+  protected readonly readyLine = computed(() => this.queued() || (this.hasPlan() ? 'Plan ready' : ''));
 
   constructor() {
     effect(() => {
+      const t = this.ticket();
+      const s = this.session();
+      if (t) untracked(() => s.sync(t));
+    });
+    effect(() => {
       const ws = this.workspaceId();
-      const id = this.ticket().id;
+      const id = this.id();
       untracked(() => void this.load(ws, id));
     });
-    // Opened to plan (⌘K ↵): open the planner once it's known there isn't one.
+    // Opened to plan (⌘K): plan, once it's known there is no planner yet.
     effect(() => {
-      if (this.tabs.wantsPlan(this.workspaceId(), this.ticket().id) && this.detailLoaded() && !this.plannerId() && !this.opening()) untracked(() => void this.openPlanner());
+      const ws = this.workspaceId();
+      const id = this.ticketId();
+      if (!this.tabs.wantsPlan(ws, id) || (id !== NEW_TICKET && !this.detailLoaded())) return;
+      untracked(() => {
+        this.tabs.clearPlan(ws, id);
+        if (!this.agent()) this.planFromBox();
+      });
     });
     const off = this.api.onBoardChanged((e) => {
-      if (e.workspaceId === this.workspaceId()) void this.load(this.workspaceId(), this.ticket().id);
+      if (e.workspaceId === this.workspaceId()) void this.load(this.workspaceId(), this.id());
     });
-    inject(DestroyRef).onDestroy(() => void off.then((f) => f()));
+    const injector = inject(Injector);
+    afterNextRender(() => {
+      if (this.ticketId() === NEW_TICKET && !this.opening()) this.fields().focusTitle();
+    }, { injector });
+    inject(DestroyRef).onDestroy(() => {
+      void off.then((f) => f());
+      // Off screen: nothing holds the caret, and what's typed is saved.
+      this.session().focus(null);
+    });
   }
 
-  private readonly detailLoaded = signal(false);
+  focusTitle(): void {
+    this.fields().focusTitle();
+  }
 
-  private async load(ws: string, id: number): Promise<void> {
+  private async load(ws: string, id: number | null): Promise<void> {
+    if (id === null) return;
     try {
       const d = await this.api.ticketDetail(ws, id);
-      if (id !== this.ticket().id) return;
+      if (id !== this.id()) return;
       this.detailPlanner.set(d.planAgent ?? null);
       this.detailLoaded.set(true);
       if (d.ticket.subtaskIds?.length) {
@@ -137,70 +214,139 @@ export class BacklogPageComponent {
     }
   }
 
-  /** Plan with Claude (or the ⌘K ↵ request): open the planner, once. */
-  protected async openPlanner(): Promise<void> {
-    if (this.opening() || this.opened()) return;
-    const ws = this.workspaceId();
-    const id = this.ticket().id;
-    this.opening.set(true);
+  protected edit(field: TicketField, value: string): void {
+    this.session().set(field, value);
+    this.editing.set(true);
+    this.queued.set('');
     this.error.set('');
+  }
+
+  protected onFocus(field: TicketField | null): void {
+    this.session().focus(field);
+    if (field === null) this.editing.set(false);
+  }
+
+  private planFromBox(): void {
+    const key = this.boxKey();
+    void this.plan(this.drafts.get(key).trim(), this.drafts.files(key));
+  }
+
+  /** Save the ticket, open Claude on it, then send the message, unless it became the ticket. */
+  protected async plan(message: string, files: string[]): Promise<void> {
+    const s = this.session();
+    const words = Object.values(s.text()).some((v) => v.trim());
+    if (this.opening() || (!words && !message)) return;
+    const ws = this.workspaceId();
+    const key = this.boxKey();
+    const wasBrief = s.id() === null && !words;
+    this.opening.set(true);
+    this.planFailed.set(false);
+    this.error.set('');
+    this.queued.set('');
+    // Only what went: the owner may be typing the next thing already.
+    const sent = (): void => {
+      const now = this.drafts.get(key).trim();
+      this.drafts.set(key, now.startsWith(message) ? now.slice(message.length).trimStart() : now);
+      this.drafts.setFiles(key, this.drafts.files(key).filter((f) => !files.includes(f)));
+    };
     try {
-      this.opened.set(await this.api.ticketPlanOpen(ws, id));
-    } catch (e) {
-      this.error.set(errText(e));
+      const id = await s.createForPlan(message, files);
+      if (wasBrief) {
+        this.stopgap.set(s.text().title);
+        sent();
+      }
+      const planner = await this.api.ticketPlanOpen(ws, id);
+      if (!wasBrief && (message || files.length)) {
+        await this.api.acpPrompt(planner, message, files).catch(() => {
+          // Claude is there but didn't take it: it waits in the chat box.
+          this.drafts.set(planner, message);
+          this.drafts.setFiles(planner, files);
+        });
+        sent();
+      }
+      // What was typed while Claude started goes on in the chat box, which takes over now.
+      const rest = [this.drafts.get(planner), this.drafts.get(key)].filter(Boolean).join('\n\n');
+      this.drafts.set(planner, rest);
+      this.drafts.setFiles(planner, [...this.drafts.files(planner), ...this.drafts.files(key)]);
+      this.drafts.set(key, '');
+      this.drafts.setFiles(key, []);
+      this.opened.set(planner);
+    } catch {
+      this.planFailed.set(true);
     } finally {
       this.opening.set(false);
-      this.tabs.clearPlan(ws, id);
     }
   }
 
-  private async act(fn: () => Promise<string | null | void>): Promise<void> {
-    if (this.busy()) return;
-    this.busy.set(true);
+  protected tryAgain(): void {
+    if (this.planFailed()) this.planFromBox();
+    else void this.session().flush();
+  }
+
+  /** A message is going to Claude: a queued ticket must not start in the middle of it. */
+  protected messaged(): void {
+    const id = this.id();
+    this.queued.set('');
+    if (id !== null && this.ticket()?.proposed === false) void this.api.ticketPark(this.workspaceId(), id).catch(() => {});
+  }
+
+  private async act(fn: (ws: string, id: number) => Promise<string | null | void>): Promise<void> {
+    if (this.acting()) return;
+    this.acting.set(true);
     this.error.set('');
     try {
-      const msg = await fn();
-      if (typeof msg === 'string' && msg) this.queued.set(msg);
+      const id = await this.session().flush();
+      if (id === null || this.session().state() === 'failed') return;
+      this.queued.set((await fn(this.workspaceId(), id)) || '');
     } catch (e) {
       this.error.set(errText(e));
     } finally {
-      this.busy.set(false);
+      this.acting.set(false);
     }
-  }
-
-  protected approve(): void {
-    const t = this.ticket();
-    if (!t.plan.length || this.queued() || this.plannerWorking()) return;
-    void this.act(() => this.api.ticketPlanApprove(this.workspaceId(), t.id));
   }
 
   protected start(): void {
-    void this.act(() => this.api.ticketStart(this.workspaceId(), this.ticket().id));
+    if (!this.canStart()) return;
+    this.keepUnsent();
+    void this.act((ws, id) => (this.hasPlan() ? this.api.ticketPlanApprove(ws, id) : this.api.ticketStart(ws, id)));
   }
 
-  protected edit(e: TicketDocEdit): void {
-    void this.act(() => this.api.ticketUpdate(this.workspaceId(), this.ticket().id, { [e.field]: e.value }));
+  /** The agent gets what Claude was never sent, as part of the ticket. */
+  private keepUnsent(): void {
+    const id = this.id() ?? NEW_TICKET;
+    if (!this.unsent()) return;
+    const key = this.boxKey();
+    const { text, files } = this.agent() ? this.chat()!.takeDraft() : { text: this.drafts.get(key).trim(), files: this.drafts.files(key) };
+    this.drafts.set(key, '');
+    this.drafts.setFiles(key, []);
+    this.editor.keepMessage(this.workspaceId(), id, text, files);
   }
 
-  protected markReady(): void {
-    void this.act(() => this.api.ticketReady(this.workspaceId(), this.ticket().id));
+  protected queueForLater(): void {
+    void this.act((ws, id) => this.api.ticketReady(ws, id));
   }
 
-  protected remove(): void {
-    void this.act(() => this.api.ticketDelete(this.workspaceId(), this.ticket().id));
+  protected async remove(): Promise<void> {
+    const ws = this.workspaceId();
+    const id = this.id();
+    if (id === null) return;
+    try {
+      await this.api.ticketDelete(ws, id);
+      this.editor.discard(ws, id);
+    } catch (e) {
+      this.error.set(errText(e));
+    }
   }
 
   protected openMock(): void {
-    this.api.openTicketMock(this.workspaceId(), this.ticket().id).catch((e: unknown) => this.error.set(errText(e)));
+    const id = this.id();
+    if (id !== null) this.api.openTicketMock(this.workspaceId(), id).catch((e: unknown) => this.error.set(errText(e)));
   }
 
-  /** ⌘↵ outside the chat composer: Approve while planning, else Start. */
+  /** ⌘↵ presses the primary button from anywhere on the page, but never over an unsent message. */
   protected onKey(e: KeyboardEvent): void {
-    if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.key !== 'Enter') return;
-    const target = e.target as Element | null;
-    if (target?.closest?.('hmx-chat-pane') || target?.tagName === 'TEXTAREA') return;
+    if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || this.confirmDelete()) return;
     e.preventDefault();
-    if (this.planMode()) this.approve();
-    else this.start();
+    if (!this.unsent()) this.start();
   }
 }

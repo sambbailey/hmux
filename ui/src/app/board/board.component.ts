@@ -238,7 +238,7 @@ export class BoardComponent implements OnInit {
   readonly openTab = output<string>();
   /** Open this ticket in its own tab. */
   readonly openTicketTab = output<number>();
-  /** + / New ticket: open the ⌘K New ticket box. */
+  /** + / New ticket: open the blank ticket. */
   readonly newTicket = output<void>();
   /** Agent id → its last status change (ms), so cards time like their agent's tab. */
   readonly agentSince = input<Record<string, number>>({});

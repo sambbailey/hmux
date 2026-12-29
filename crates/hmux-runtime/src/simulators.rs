@@ -3,20 +3,26 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use crate::app_state::lock;
 use crate::eventlog;
 use crate::host::Host;
+use crate::sim_control::{self, SimDriver};
 use crate::simctl::{SimDevice, SimState, Simctl, Touch};
 
 pub const CHANGED_EVENT: &str = "simulators-changed";
 /// How often they are looked at while a tab shows one: they can be started
 /// and shut down elsewhere.
 const LOOK_EVERY: Duration = Duration::from_secs(15);
+/// How long a tool waits for a device to start. The `hmux-hook mcp` bridge
+/// waits hours for a reply, but the MCP client above it may give up after 60 s,
+/// and the action and the look after it take some of that too.
+const START_WAIT: Duration = Duration::from_secs(20);
+const START_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +33,25 @@ pub struct SimDeviceDto {
     pub touch: Option<Touch>,
     /// Why the last start failed.
     pub boot_error: Option<String>,
+    /// None while nobody holds it.
+    pub user: Option<SimUserDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SimUserBy {
+    Agent,
+    Owner,
+}
+
+/// Who is in control of a device.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimUserDto {
+    pub by: SimUserBy,
+    /// The owner's: the agent it was taken from.
+    pub agent_id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -46,6 +71,10 @@ pub struct Simulators {
     inner: Mutex<Inner>,
     /// Held during a look, so that an older one never lands on a newer.
     looking: Mutex<()>,
+    /// Held from storing a list until it is sent, so that they arrive in order.
+    sending: Mutex<()>,
+    driver: OnceLock<Arc<dyn SimDriver>>,
+    start_wait: Mutex<Duration>,
 }
 
 #[derive(Default)]
@@ -64,6 +93,9 @@ impl Default for Simulators {
             find: Mutex::new(Box::new(Simctl::find)),
             inner: Mutex::default(),
             looking: Mutex::default(),
+            sending: Mutex::default(),
+            driver: OnceLock::new(),
+            start_wait: Mutex::new(START_WAIT),
         }
     }
 }
@@ -74,9 +106,43 @@ impl Simulators {
         *lock(&self.find) = Box::new(f);
     }
 
+    /// For tests: how long `wait_started` waits.
+    #[cfg(test)]
+    pub(crate) fn set_start_wait(&self, d: Duration) {
+        *lock(&self.start_wait) = d;
+    }
+
+    /// By what is known already: no `simctl`.
+    fn is_starting(&self, udid: &str) -> bool {
+        let s = lock(&self.inner);
+        let listed = s.sent.iter().flat_map(|l| &l.devices);
+        s.starting.contains(udid)
+            || listed
+                .into_iter()
+                .any(|d| d.device.udid == udid && d.device.state == SimState::Starting)
+    }
+
+    /// Blocks while the device is starting, but not for ever. Call it with no
+    /// lock held.
+    pub(crate) fn wait_started(&self, udid: &str) {
+        let end = Instant::now() + *lock(&self.start_wait);
+        while self.is_starting(udid) && Instant::now() < end {
+            std::thread::sleep(START_POLL);
+        }
+    }
+
     pub fn ctl(&self) -> Result<Simctl, String> {
         // Each time: Xcode may have been installed or chosen since.
         (lock(&self.find))()
+    }
+
+    /// Set once, by the host that has the helpers.
+    pub fn set_driver(&self, driver: Arc<dyn SimDriver>) {
+        let _ = self.driver.set(driver);
+    }
+
+    pub fn driver(&self) -> Option<Arc<dyn SimDriver>> {
+        self.driver.get().cloned()
     }
 
     fn look(&self) -> SimListDto {
@@ -113,6 +179,7 @@ impl Simulators {
                     SimDeviceDto {
                         touch: s.touch.get(&d.udid).copied().flatten(),
                         boot_error: s.boot_errors.get(&d.udid).cloned(),
+                        user: None,
                         device: d,
                     }
                 })
@@ -126,20 +193,39 @@ pub fn refresh<H: Host>(host: &H) -> SimListDto {
     let sims = &host.state().sims;
     let _one = lock(&sims.looking);
     let now = sims.look();
-    let changed = {
+    if now.reason.is_none() {
+        sim_control::drop_gone(host, Some(&now));
+    }
+    let now = send(host, Some(now)).expect("given one");
+    if now.reason.is_none() {
+        check_shown(host, &now);
+    }
+    now
+}
+
+/// Send the last list again, with who holds what now; no `simctl`.
+pub(crate) fn resend<H: Host>(host: &H) {
+    send(host, None);
+}
+
+/// Puts into `now`, or else the last list, who holds what, and tells the UI if
+/// that differs from what it has.
+fn send<H: Host>(host: &H, now: Option<SimListDto>) -> Option<SimListDto> {
+    let sims = &host.state().sims;
+    let _one = lock(&sims.sending);
+    let (now, changed) = {
         let mut s = lock(&sims.inner);
+        let mut now = now.or_else(|| s.sent.clone())?;
+        host.state().sim_control.fill(&mut now.devices);
         let changed = s.sent.as_ref() != Some(&now);
         s.sent = Some(now.clone());
-        changed
+        (now, changed)
     };
     if changed {
         let payload = serde_json::to_value(&now).expect("serialises");
         host.emit(CHANGED_EVENT, payload);
     }
-    if now.reason.is_none() {
-        check_shown(host, &now);
-    }
-    now
+    Some(now)
 }
 
 /// A running device that a tab shows may have been started by something else:

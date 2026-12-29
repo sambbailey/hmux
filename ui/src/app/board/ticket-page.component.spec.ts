@@ -1,6 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { BoardDto, HmuxApi, TicketDto, TicketState } from '../api.service';
+import { BoardService } from './board.service';
+import { TicketTabsService } from './ticket-tabs.service';
 import { TicketPageComponent } from './ticket-page.component';
 
 function ticket(id: number, state: TicketState): TicketDto {
@@ -22,6 +24,7 @@ async function setup(tickets: TicketDto[], id: number) {
     ticketFiles: vi.fn(async () => []),
     ticketDiff: vi.fn(async () => ''),
     acpState: vi.fn(async () => ({ type: 'running' })),
+    onFileDrop: vi.fn(async () => () => {}),
     imagePreview: vi.fn(async () => ''),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
@@ -54,6 +57,35 @@ describe('TicketPageComponent', () => {
     const { el } = await setup([ticket(42, 'backlog')], 42);
     expect(el.querySelector('hmx-backlog-page')).toBeTruthy();
     expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
+  });
+
+  it('the blank page needs no board', async () => {
+    const { el } = await setup([], 0);
+    expect(el.querySelector('.st')?.textContent?.trim()).toBe('New ticket');
+    expect(el.textContent).not.toContain('no longer on the board');
+  });
+
+  it('a ticket just made from the blank page stays, though the board list lacks it', async () => {
+    const { f, el } = await setup([], 0);
+    const title = el.querySelector('textarea');
+    TestBed.inject(TicketTabsService).promote('w1', 42);
+    f.componentRef.setInput('ticketId', 42);
+    f.detectChanges();
+    expect(el.querySelector('textarea')).toBe(title);
+    expect(el.textContent).not.toContain('no longer on the board');
+  });
+
+  it('once seen, a ticket that goes is gone', async () => {
+    const { f, el } = await setup([], 0);
+    const board = TestBed.inject(BoardService);
+    TestBed.inject(TicketTabsService).promote('w1', 42);
+    f.componentRef.setInput('ticketId', 42);
+    board.board.set({ ...board.board()!, tickets: [ticket(42, 'backlog')] });
+    f.detectChanges();
+    expect(el.querySelector('hmx-backlog-page')).not.toBeNull();
+    board.board.set({ ...board.board()!, tickets: [] });
+    f.detectChanges();
+    expect(el.textContent).toContain('T-42 is no longer on the board');
   });
 
   it('ticket_page_switches_to_drawer_after_approval', async () => {

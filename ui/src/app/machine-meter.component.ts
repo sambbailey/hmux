@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, inject, signal } from '@angular/core';
 import { HmuxApi, type MachineStatsDto } from './api.service';
-import { type Level, CPU_HIGH, level, loadRows, memLevel, memLine, memPct } from './machine';
+import { type Level, CPU_HIGH, level, loadGroups, memLevel, memLine, memPct } from './machine';
 
 const CLOSED_MS = 5_000;
 const OPEN_MS = 2_000;
@@ -16,7 +16,7 @@ const CPU_HOLD_MS = 30_000;
 /**
  * Title-bar CPU and memory of this Mac: a small bar and the percent for each,
  * amber when high and red when nearly full. Hover or click opens a card with
- * the totals and what each tab uses. Hidden where the machine cannot be read.
+ * the totals and what each tab uses, with the simulators it runs. Hidden where the machine cannot be read.
  */
 @Component({
   selector: 'hmx-machine-meter',
@@ -65,14 +65,17 @@ const CPU_HOLD_MS = 30_000;
             <div class="hmx-pop-muted num">{{ memLine() }}</div>
           </div>
           <table>
-            <thead>
-              <tr class="hmx-pop-muted"><th scope="col">By tab</th><th scope="col">CPU</th><th scope="col">Memory</th></tr>
-            </thead>
-            <tbody>
-              @for (r of rows(); track r.key) {
-                <tr [class.muted]="r.muted"><th scope="row" [title]="r.name">{{ r.name }}</th><td class="mono">{{ r.cpu }}</td><td class="mono">{{ r.mem }}</td></tr>
-              }
-            </tbody>
+            @for (g of groups(); track g.title; let first = $first) {
+              <tbody>
+                <tr class="sec hmx-pop-muted">
+                  <th scope="col">{{ g.title }}</th>
+                  @if (first) { <th scope="col">CPU</th><th scope="col">Memory</th> } @else { <td></td><td></td> }
+                </tr>
+                @for (r of g.rows; track r.key) {
+                  <tr [class.muted]="r.muted" [class.nested]="r.nested"><th scope="row" [title]="r.name">{{ r.name }}@if (r.kind) {<small> {{ r.kind }}</small>}</th><td class="mono">{{ r.cpu }}</td><td class="mono">{{ r.mem }}</td></tr>
+                }
+              </tbody>
+            }
           </table>
         </div>
       }
@@ -102,7 +105,7 @@ const CPU_HOLD_MS = 30_000;
     }
     .card {
       position: absolute; top: calc(100% - 6px); right: 0; width: 320px;
-      padding: 12px 14px 8px; display: flex; flex-direction: column; gap: 14px;
+      max-height: calc(100vh - 60px); overflow-y: auto; padding: 12px 14px 8px; display: flex; flex-direction: column; gap: 14px;
     }
     .total { display: flex; flex-direction: column; gap: 7px; }
     .head { display: flex; align-items: baseline; justify-content: space-between; }
@@ -112,14 +115,16 @@ const CPU_HOLD_MS = 30_000;
     .bar { height: 4px; border-radius: 2px; background: var(--divider); overflow: hidden; }
     .bar div { height: 100%; border-radius: 2px; background: var(--lvl); }
     table { width: 100%; table-layout: fixed; border-collapse: collapse; border-top: 1px solid var(--hairline); }
-    thead th { padding-top: 10px; }
     th { padding: 0; text-align: left; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     th:nth-child(2) { width: 48px; }
     th:nth-child(3) { width: 72px; }
-    thead th + th, td { text-align: right; }
-    tbody tr { height: 26px; }
+    th + th, td { text-align: right; }
+    tr { height: 26px; }
+    .sec th { padding-top: 10px; }
+    .nested th { padding-left: 14px; }
     td { padding: 0; color: var(--text-2); font-size: calc(11.5px * var(--text-scale, 1)); }
-    .muted th { color: var(--text-3); }
+    .muted th, small { color: var(--text-3); }
+    small { margin-left: 3px; font-size: calc(11.5px * var(--text-scale, 1)); }
     @media (prefers-reduced-motion: reduce) { .v i { transition: none; } }
   `,
 })
@@ -147,9 +152,9 @@ export class MachineMeterComponent implements OnDestroy {
     const s = this.stats();
     return s ? memLine(s) : '';
   });
-  readonly rows = computed(() => {
+  readonly groups = computed(() => {
     const s = this.stats();
-    return s ? loadRows(s) : [];
+    return s ? loadGroups(s) : [];
   });
   readonly ariaLabel = computed(() => {
     const cpu = this.cpu();
