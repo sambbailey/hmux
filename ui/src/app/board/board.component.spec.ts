@@ -295,6 +295,27 @@ describe('BoardComponent', () => {
     expect(api.confirmAction).not.toHaveBeenCalled();
   });
 
+  it('names a sub-task T-<epic>.<n> in the merge-failed and queued toasts and the confirms', async () => {
+    const sub = (over: Partial<TicketDto> = {}) => board([
+      ticket(1, 'in_progress', { kind: 'epic', subtaskIds: [7] }),
+      ticket(7, 'review', { parentId: 1, subtaskIndex: 2, ...over }),
+    ]);
+    const { fixture, api, notes, fire } = await setup(sub());
+    const c = fixture.componentInstance as any;
+    api.ticketStart.mockResolvedValue('Queued behind T-3' as never);
+    await c.dropAction(ticket(7, 'backlog', { parentId: 1, subtaskIndex: 2 }), 'in_progress')();
+    await c.dropAction(sub().tickets[1], 'done')();
+    expect(api.confirmAction.mock.calls.at(-1)).toContain('Approve T-1.2 and merge it into the base branch?');
+    expect(notes).toEqual(['T-1.2: Queued behind T-3']);
+    await c.dropAction(sub().tickets[1], 'backlog')();
+    expect((api.confirmAction.mock.calls.at(-1) as unknown[]).join(' ')).toContain('Reset T-1.2 to Backlog?');
+    api.boardState.mockResolvedValue(sub({ lastError: 'boom' }));
+    fire({ workspaceId: 'w1' });
+    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r));
+    expect(notes.at(-1)).toBe('T-1.2 merge failed: boom');
+  });
+
   it('toasts a merge error that newly appears on a review ticket', async () => {
     const { fixture, api, notes, fire } = await setup(board([ticket(2, 'review')]));
     api.boardState.mockResolvedValue(board([ticket(2, 'review', { lastError: 'commit or stash in /r first' })]));

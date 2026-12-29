@@ -64,6 +64,12 @@ describe('ReviewDrawerComponent', () => {
     expect((await setup(ticket())).el.querySelector('.merge-error')).toBeNull();
   });
 
+  it('names a sub-task T-<epic>.<n> in its header', async () => {
+    const { el } = await setup(ticket({ parentId: 1, subtaskIndex: 2 }));
+    expect(el.querySelector('hmx-ticket-bar')!.textContent).toContain('T-1.2');
+    expect(el.getAttribute('aria-label')).toBe('Review T-1.2');
+  });
+
   it('lists the reviewer verdicts, notes and raised tickets', async () => {
     const detail: TicketDetailDto = {
       ticket: ticket(),

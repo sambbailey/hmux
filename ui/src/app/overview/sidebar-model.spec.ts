@@ -63,6 +63,13 @@ describe('buildSidebar', () => {
     expect(titles(m)).toEqual(['a', 'T-4 Mine', 'T-5 Known', 'T-6', 'New ticket', 'zsh', 'iPhone']);
   });
 
+  it('a sub-task’s ticket tab is named T-<epic>.<n>', () => {
+    const m = build([ws('w', [])], [at(7, { label: 'T-1.2', title: 'Known' })], [], {
+      ticketTabs: () => [{ id: 7, name: null }, { id: 8, name: 'Other', label: 'T-1.3' }, { id: 9, name: null, label: 'T-1.4' }],
+    });
+    expect(titles(m)).toEqual(['T-1.2 Known', 'T-1.3 Other', 'T-1.4']);
+  });
+
   it('ticket agents follow the chats, under one line, their open pages after them', () => {
     const list = [ws('w', [agent('k', { ticketOf: 'T-4' }), agent('rev', { reviewOf: 'k' }), agent('zsh', { kind: 'shell' }), agent('a')])];
     const rows = build(list, [], [], { ticketTabs: () => [{ id: 7, name: 'Page' }] }).groups[0].rows;

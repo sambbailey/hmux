@@ -125,6 +125,11 @@ describe('BacklogPageComponent', () => {
     expect(document.activeElement).toBe(field('Title'));
   });
 
+  it('names a sub-task T-<epic>.<n> in its header', async () => {
+    const { el } = await setup({ t: ticket({ parentId: 1, subtaskIndex: 2 }) });
+    expect(el.querySelector('.tid')!.textContent).toBe('T-1.2');
+  });
+
   it('becomes T-42 without losing the field, its focus or its caret', async () => {
     const { f, el, field, write, settle, status, tabs, api, show } = await setup({ t: null });
     const title = field('Title');

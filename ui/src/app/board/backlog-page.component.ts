@@ -13,6 +13,7 @@ import { NEW_TICKET, TicketTabsService } from './ticket-tabs.service';
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+import { labelFor } from './ticket-card.component';
 /**
  * A ticket until it starts, on one page (one-page ticket, frames A to A5): the
  * ticket itself, always editable, with Claude's box under it. Blank, saved,
@@ -25,7 +26,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
   imports: [ChatPaneComponent, ConfirmDialogComponent, PlanBoxComponent, TicketBarComponent, TicketFieldsComponent, TicketMenuComponent],
   host: { '(keydown)': 'onKey($event)' },
   template: `
-    <hmx-ticket-bar [label]="id() === null ? '' : 'T-' + id()" [state]="status()" (closed)="closed.emit()">
+    <hmx-ticket-bar [label]="label()" [state]="status()" (closed)="closed.emit()">
       @if (id() !== null) { <hmx-ticket-menu [canQueue]="canQueue()" (queue)="queueForLater()" (remove)="confirmDelete.set(true)" /> }
       <button type="button" class="hmx-gbtn primary" [disabled]="!canStart()" (click)="start()">{{ hasPlan() ? 'Approve and start' : 'Start' }}</button>
     </hmx-ticket-bar>
@@ -122,6 +123,10 @@ export class BacklogPageComponent {
   private readonly detailLoaded = signal(false);
   private readonly opened = signal<string | null>(null);
 
+  protected readonly label = computed(() => {
+    const id = this.id();
+    return id === null ? '' : labelFor(id, this.ticket());
+  });
   protected readonly hasPlan = computed(() => !!this.ticket()?.plan.length);
   protected readonly hasTitle = computed(() => !!this.session().text().title.trim());
   protected readonly naming = computed(() => {

@@ -55,6 +55,8 @@ pub struct ConfirmRequest {
     pub agent_id: String,
     pub project: String,
     pub ticket_id: u32,
+    /// `T-18.1` for a sub-task.
+    pub ticket_label: String,
     pub ticket_title: String,
     pub action: ConfirmAction,
     pub expires_ms: u64,
@@ -182,6 +184,7 @@ mod tests {
             agent_id: agent.into(),
             project: "w1".into(),
             ticket_id: 4,
+            ticket_label: "T-4".into(),
             ticket_title: "Fix it".into(),
             action: ConfirmAction::Delete,
             expires_ms: 0,

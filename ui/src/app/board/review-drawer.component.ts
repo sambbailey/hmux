@@ -7,6 +7,7 @@ import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
 import { DRAWER_STYLES, checkSummary, errText, eventLine, isBusy } from './ticket-drawer.component';
+import { ticketLabel } from './ticket-card.component';
 
 const REVIEW_EVENTS = ['review_pass', 'review_send_back', 'review_gave_up', 'reviewer_failed', 'review_raised'];
 
@@ -22,9 +23,9 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
   selector: 'hmx-review-drawer',
   imports: [TicketBarComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '[attr.data-layout]': '"page"' },
+  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review " + label()', '(keydown.escape)': 'onEscape($event)', '[attr.data-layout]': '"page"' },
   template: `
-    <hmx-ticket-bar [label]="'T-' + ticket().id" [title]="ticket().title" state="Review" dot="done" (closed)="closed.emit()">
+    <hmx-ticket-bar [label]="label()" [title]="ticket().title" state="Review" dot="done" (closed)="closed.emit()">
       @if (ticket().agentId) {
         <button type="button" class="hmx-gbtn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
       }
@@ -174,6 +175,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
   `,
 })
 export class ReviewDrawerComponent {
+  protected readonly label = computed(() => ticketLabel(this.ticket()));
   private readonly api = inject(HmuxApi);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly destroyRef = inject(DestroyRef);

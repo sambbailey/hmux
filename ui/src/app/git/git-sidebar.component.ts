@@ -4,6 +4,7 @@ import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { stateLabel } from '../board/ticket-drawer.component';
 import { ago } from '../notifications.service';
 import { GitViewService } from './git-view.service';
+import { ticketLabel } from '../board/ticket-card.component';
 
 interface MenuItem {
   label: string;
@@ -79,7 +80,7 @@ type Section = 'local' | 'remote' | 'tags' | 'stashes';
               } @else {
                 <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [class.picked]="picked().has(tb.b.name)" [class.merged]="isMerged(tb.b)" [class.busy]="switching() === tb.b.name" [title]="ticketTitle(tb)" (click)="onBranchClick(tb.b, $event)" (dblclick)="onBranchOpen(tb.b.name, tb.b)" (keydown.enter)="onBranchEnter(tb.b.name, tb.b, $event)" (contextmenu)="onBranchContext(tb.b, $event)">
                   <svg class="bg" width="12" height="12" viewBox="0 0 16 16" fill="none" [attr.stroke]="branchColor(tb.b)" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.4-7 3.4"/></svg>
-                  <span class="bn">T-{{ tb.t.id }}</span>
+                  <span class="bn">{{ label(tb.t) }}</span>
                   <span class="bs">{{ state(tb.t) }}</span>
                   @if (tb.b.current) { <span class="cur">HEAD</span> }
                   <span class="bc mono">{{ counts(tb.b) }}</span>
@@ -530,6 +531,8 @@ export class GitSidebarComponent implements OnDestroy {
     this.onBranchOpen(name, b ?? undefined, remote);
   }
 
+  protected readonly label = ticketLabel;
+
   protected confirmTitle(): string {
     const n = this.pendingNames.length;
     if (this.pendingRemote) return `Delete ${this.pendingNames[0]} from the remote?`;
@@ -570,7 +573,7 @@ export class GitSidebarComponent implements OnDestroy {
   /** Warning for a ticket's branch while the ticket is still being worked. */
   private ticketNote(branch: string): string {
     const t = this.ticketByBranch().get(branch);
-    return t && t.state !== 'done' ? `T-${t.id} is still ${stateLabel(t.state).toLowerCase()}. Deleting its branch loses the work on it.` : '';
+    return t && t.state !== 'done' ? `${ticketLabel(t)} is still ${stateLabel(t.state).toLowerCase()}. Deleting its branch loses the work on it.` : '';
   }
 
   /** Remote branches the UI offers to delete: never the default branch or the remote's HEAD. */

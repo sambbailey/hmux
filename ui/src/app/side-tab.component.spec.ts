@@ -103,6 +103,12 @@ describe('SideTabComponent', () => {
     expect(renamed).toEqual(['Look', null]);
   });
 
+  it('a sub-task’s ticket tab keeps its T-<epic>.<n> number, also on close', () => {
+    const { el } = render({ ticket: 7, name: 'T-1.2 Mine' });
+    expect(el.querySelector('[aria-label="Close T-1.2"]')).toBeTruthy();
+    expect(el.textContent).toContain('T-1.2');
+  });
+
   it('a ticket shows its number apart from its title', () => {
     const { el } = render({ ticket: 5, name: 'T-5 Mine' });
     expect([el.querySelector('.tid')!.textContent, el.querySelector('.name')!.textContent]).toEqual(['T-5', 'Mine']);

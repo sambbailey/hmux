@@ -35,6 +35,12 @@ describe('BoardConfirmCardComponent', () => {
     expect(t.btn('Allow').classList).toContain('danger');
   });
 
+  it('names a sub-task by the label the backend sends', () => {
+    const t = setup(confirm({ ticketLabel: 'T-2.1' }));
+    expect(t.el.querySelector('.q-head-title')!.textContent).toBe('Claude wants to delete T-2.1');
+    expect(t.el.querySelector('.t-id')!.textContent).toBe('T-2.1');
+  });
+
   it('start_is_not_danger', () => {
     const t = setup(confirm({ action: 'start' }));
     expect(t.el.textContent).toContain('Claude wants to start T-4');

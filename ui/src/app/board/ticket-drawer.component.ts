@@ -53,7 +53,7 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'review_send_back': return { label: `Reviewer sent back (round ${num(p, 'round')}/${num(p, 'max_rounds')})`, detail: str(p, 'notes') };
     case 'review_gave_up': return { label: 'Reviewer gave up: send-back limit reached', detail: str(p, 'notes') };
     case 'reviewer_failed': return { label: 'Reviewer failed', detail: str(p, 'error') };
-    case 'review_raised': return { label: `Reviewer raised T-${num(p, 'ticket')}`, detail: '' };
+    case 'review_raised': return { label: `Reviewer raised ${str(p, 'label') || `T-${num(p, 'ticket')}`}`, detail: '' };
     case 'checks_passed': return { label: 'Checks passed', detail: '' };
     case 'checks_failed': return { label: 'Checks failed', detail: str(p, 'output_tail') };
     case 'checks_skipped': return { label: 'Checks skipped', detail: '' };

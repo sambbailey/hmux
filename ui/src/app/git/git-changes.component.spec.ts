@@ -352,6 +352,14 @@ describe('GitChangesComponent', () => {
     expect(api.gitSuggestMessage).not.toHaveBeenCalled();
   });
 
+  it('✻ names a sub-task’s ticket T-<epic>.<n> in the context', async () => {
+    const { settle, api, click } = setup();
+    api.boardState.mockResolvedValue({ tickets: [{ id: 7, title: 'Runner', branch: status().branch, parentId: 1, subtaskIndex: 2 }] } as never);
+    await settle();
+    await click('.claude');
+    expect(api.gitSuggestMessage.mock.calls[0][2]).toBe('This work is for ticket T-1.2: Runner');
+  });
+
   it('✻ Write with Claude drafts a message from the checked files', async () => {
     const { settle, q, api, click } = setup();
     await settle();
