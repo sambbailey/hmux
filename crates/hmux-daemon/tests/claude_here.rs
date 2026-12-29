@@ -15,7 +15,7 @@
 //! By hand, with the real adapter and this Mac's Claude login (model haiku):
 //!
 //! ```text
-//! HMUX_REAL_ADAPTER=<claude-agent-acp> HMUX_REAL_CLAUDE=<claude> \
+//! HMUX_REAL_ADAPTER=<hmux-acp> HMUX_REAL_CLAUDE=<claude> \
 //!   cargo test -p hmux-daemon --test claude_here real_adapter -- --ignored --nocapture
 //! ```
 #![cfg(unix)]
@@ -896,6 +896,7 @@ fn noted_of_it(v: &Value) -> Option<Value> {
 
 fn proxy(real: &Path, log: &Path) {
     let mut child = Command::new(real)
+        .arg("claude")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

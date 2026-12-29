@@ -13,15 +13,15 @@ use serde_json::Value;
 
 use super::agent_auth::{parse_status, AuthStatus};
 use super::agent_models::{parse, AgentModel};
-use super::launch::{is_executable, scrub_env, LaunchError, LaunchSpec};
+use super::launch::{is_executable, scrub_env, LaunchError, LaunchSpec, ADAPTER_NAME};
 use super::model_probe::{self, ModelsError};
 use crate::agent_setup::Presence;
 
-/// The adapter's file name next to the hmux executable.
-pub const ADAPTER_NAME: &str = "codex-acp";
+/// [`ADAPTER_NAME`]'s argument for the Codex adapter.
+const CODEX_ADAPTER: &str = "codex";
 
 /// The oldest `codex` the bundled adapter works with (`minimumCodexVersion`
-/// in its package.json; raise it with `scripts/fetch-codex-adapter.sh`).
+/// in its package.json; raise it with `scripts/build-acp-adapters.sh`).
 pub const MIN_VERSION: (u32, u32, u32) = (0, 166, 0);
 
 /// Where OpenAI's Mac apps keep their own `codex`, under an Applications folder.
@@ -111,7 +111,7 @@ pub fn find(path_env: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-/// `codex-acp` from `exe_dir` in `cwd`, running the `codex` at `bin`.
+/// The Codex adapter from `exe_dir` in `cwd`, running the `codex` at `bin`.
 fn spec_with(
     exe_dir: &Path,
     bin: &Path,
@@ -131,7 +131,7 @@ fn spec_with(
     env.push(("CODEX_PATH".into(), bin.as_os_str().to_os_string()));
     Ok(LaunchSpec {
         program,
-        args: vec![],
+        args: vec![CODEX_ADAPTER.into()],
         cwd: cwd.to_path_buf(),
         env,
     })
@@ -310,6 +310,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.program, d.path().join(ADAPTER_NAME));
+        assert_eq!(s.args, ["codex"]);
         assert_eq!(s.cwd, Path::new("/proj"));
         let want: Vec<(OsString, OsString)> = [
             ("CODEX_HOME", "/c"),
@@ -348,7 +349,7 @@ mod tests {
         );
         assert_eq!(
             e.unwrap_err(),
-            LaunchError::AdapterMissing("/nope/codex-acp".into())
+            LaunchError::AdapterMissing("/nope/hmux-acp".into())
         );
     }
 }

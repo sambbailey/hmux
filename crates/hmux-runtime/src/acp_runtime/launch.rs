@@ -1,8 +1,9 @@
 //! Where the ACP adapter is, where the user's Claude Code is, and the
 //! environment the adapter runs with.
 //!
-//! The adapter (`claude-agent-acp`, Apache-2.0) ships inside the app as a
-//! sidecar next to the hmux executable. Its own copy of `claude` is not
+//! The adapter (`claude-agent-acp`, Apache-2.0) ships inside the app in the
+//! `hmux-acp` sidecar, next to the hmux executable, which also holds the Codex
+//! one (`scripts/build-acp-adapters.sh`). Its own copy of `claude` is not
 //! shipped (Claude Code is proprietary): the adapter runs the user's
 //! installed Claude Code through `CLAUDE_CODE_EXECUTABLE`, so it also uses
 //! the user's own login. hmux never handles that login.
@@ -12,10 +13,15 @@ use std::path::{Path, PathBuf};
 
 use hmux_core::flavor::Flavor;
 
-/// The adapter's file name next to the hmux executable.
-pub const ADAPTER_NAME: &str = "claude-agent-acp";
+/// The file next to the hmux executable that holds the ACP adapters. Its first
+/// argument picks one.
+pub const ADAPTER_NAME: &str = "hmux-acp";
 
-/// Dev and QA builds only: run this adapter instead of the bundled one.
+/// [`ADAPTER_NAME`]'s argument for the Claude adapter.
+const CLAUDE_ADAPTER: &str = "claude";
+
+/// Dev and QA builds only: run this Claude adapter instead of the bundled one
+/// (another `hmux-acp`, or upstream's `claude-agent-acp`, which ignores the name).
 pub const ADAPTER_OVERRIDE_ENV: &str = "HMUX_ACP_ADAPTER";
 
 /// Why a Claude tab cannot start its adapter.
@@ -157,7 +163,7 @@ pub fn adapter_spec(i: &LaunchInputs<'_>) -> Result<LaunchSpec, LaunchError> {
     ));
     Ok(LaunchSpec {
         program,
-        args: vec![],
+        args: vec![CLAUDE_ADAPTER.into()],
         cwd: i.cwd.to_path_buf(),
         env,
     })
@@ -290,6 +296,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(spec.program, adapter);
+        assert_eq!(spec.args, ["claude"]);
         assert_eq!(spec.cwd, proj);
         assert!(!keys(&spec.env).contains(&"HMUX_AGENT_ID".to_string()));
         let get = |k: &str| {

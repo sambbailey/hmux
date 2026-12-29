@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! cargo build -p hmux-hook
-//! HMUX_REAL_ADAPTER=<claude-agent-acp> HMUX_REAL_HOOK=<target/debug/hmux-hook> \
+//! HMUX_REAL_ADAPTER=<hmux-acp> HMUX_REAL_HOOK=<target/debug/hmux-hook> \
 //! HMUX_REAL_CLAUDE=<claude> \
 //!   cargo test -p hmux-remotes real_adapter -- --ignored --nocapture
 //! ```
@@ -147,6 +147,7 @@ fn real_adapter_works_on_the_remote() {
     let runner = Runner::new(d.join("data"), hook.clone(), on_end).with_ssh(d.join("ssh"));
     let mut hmux = Hmux::start(&hook, &far);
     let mut command = Command::new(adapter);
+    command.arg("claude");
     // Run from inside Claude Code, its variables must not reach this one.
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("CLAUDE") {

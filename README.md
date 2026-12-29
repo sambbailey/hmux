@@ -85,8 +85,8 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 | Core library | `crates/hmux-core/` | Shared logic |
 | Hook and CLI binary | `crates/hmux-hook/` | The `hmux-hook` command Claude Code runs on every event, and the `hmux` CLI. It sends events to the app over a Unix socket and spools them if the app is down |
 | UI | `ui/` | Angular front end |
-| ACP adapter | `claude-agent-acp` (bundled) | Runs Claude behind the Agent SDK for Claude tabs |
-| Codex adapter | `codex-acp` (bundled) | Runs your own Codex (0.166 or newer, from the CLI, the ChatGPT app or the Codex app) for Codex tabs |
+| Claude adapter | `claude-agent-acp` (bundled, in `hmux-acp`) | Runs Claude behind the Agent SDK for Claude tabs |
+| Codex adapter | `codex-acp` (bundled, in `hmux-acp`) | Runs your own Codex (0.166 or newer, from the CLI, the ChatGPT app or the Codex app) for Codex tabs |
 | Grok Build | `grok` | Your own Grok Build install, for Grok Build tabs |
 
 Every Claude Code and Terminal tab is a tmux session on hmux's own socket (`tmux -L hmux`), so agents survive the app. hmux installs hooks into `~/.claude/settings.json` so each agent reports its status; the hook finds the app through `HMUX_SOCKET` and relaunches it if it has quit.
