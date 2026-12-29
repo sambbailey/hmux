@@ -2175,6 +2175,34 @@ describe('ChatPaneComponent dictation', () => {
     expect(sent(r).acpPrompt).not.toHaveBeenCalled();
   });
 
+  it('sending while dictating keeps the mic on and starts the next message with only new words', async () => {
+    const r = await rig();
+    const { el, f, api, voice } = r;
+    input(el).dispatchEvent(key('keydown'));
+    await Promise.resolve();
+    api.emit({ t: 'text', settled: 'fix the', volatile: 'bu' });
+    await flush(f);
+    q(el, 'button.send')!.click();
+    await flush(f);
+    expect(sent(r).acpPrompt.mock.calls[0]).toContain('fix the bu');
+    expect(voice.phase()).toBe('recording');
+    expect(input(el).value).toBe('');
+    // The engine firms up a word that has already gone.
+    api.emit({ t: 'text', settled: 'fix the bug.', volatile: '' });
+    await flush(f);
+    expect(input(el).value).toBe('');
+    api.emit({ t: 'text', settled: 'fix the bug.', volatile: 'Then test' });
+    await flush(f);
+    expect(input(el).value).toBe('Then test');
+    q(el, 'button.send')!.click();
+    await flush(f);
+    expect(sent(r).acpPrompt.mock.calls[1]).toContain('Then test');
+    api.emit({ t: 'text', settled: 'fix the bug. Then test it', volatile: '' });
+    api.emit({ t: 'ended' });
+    await flush(f);
+    expect(input(el).value).toBe('it');
+  });
+
   it('Esc while dictating cancels and restores the draft', async () => {
     const { el, f, api } = await rig('keep');
     input(el).setSelectionRange(4, 4);
