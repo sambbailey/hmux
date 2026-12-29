@@ -702,6 +702,14 @@ describe('AppComponent', () => {
         expect(stack(f)[0].hasAttribute('role')).toBe(false);
       });
 
+      it('marks_a_failed_command_apart_from_a_finished_one', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        ['done', 'failed'].forEach((kind, n) => h['toast'](ev(n, kind)));
+        f.detectChanges();
+        expect(stack(f).map((t) => [t.classList.contains('done'), t.classList.contains('failed')])).toEqual([[true, false], [false, true]]);
+      });
+
       it('puts_the_polite_live_region_on_the_always_rendered_stack', async () => {
         setup(twoAgents);
         const f = await render();
@@ -2626,7 +2634,7 @@ describe('AppComponent', () => {
     expect(tabs[1].textContent).toContain('Needs you');
     expect(tabs[0].title).toBe('agent 1 — Running · ⌘1');
     expect(tabs[1].title).toBe('agent 2 — Needs you · ⌘2');
-    expect(tabs[0].querySelector('.dot')?.classList).toContain('ring');
+    expect(tabs[0].querySelector('.dot')?.classList).toContain('throb');
     expect(tabs[1].querySelector('.dot')?.getAttribute('data-dot')).toBe('needs_you');
     expect(tabs[1].querySelector('.pill')?.textContent).toBe('!');
     // Tabs are not window-drag regions (clicks must reach them).

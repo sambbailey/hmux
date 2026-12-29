@@ -425,6 +425,8 @@ export interface RemoteBannerEvent {
   title: string;
   body: string;
   sound: boolean;
+  /** Which sound; absent: the one for agents. */
+  tone?: 'command';
   ticket?: { workspaceId: string; ticketId: number } | null;
 }
 export interface StateDto {
@@ -461,7 +463,7 @@ export interface AgentStatusEvent {
   /** How the tab's saved command ended, once it has. */
   runEnd?: RunEnd;
 }
-/** An in-app alert for an agent that finished or needs you (`agent-toast`). */
+/** An in-app alert for an agent that finished or needs you, or a command that ended (`agent-toast`). */
 export interface AgentToastEvent {
   /**
    * The tab it is about. Absent: nothing to open (a ticket with no agent run);
@@ -470,7 +472,8 @@ export interface AgentToastEvent {
   agentId?: string;
   title: string;
   body: string;
-  kind: 'needs-you' | 'done';
+  /** `failed`: a command that ended with an error. */
+  kind: 'needs-you' | 'done' | 'failed';
   /** hmux plays the alert sound with it (Settings → Play sound). */
   sound: boolean;
   /**
@@ -1253,7 +1256,7 @@ export class HmuxApi {
   }
   /** Show a remote's banner in this machine's notification center. */
   showBanner(e: RemoteBannerEvent): Promise<void> {
-    return invoke('show_banner', { agentId: e.agentId, title: e.title, body: e.body, sound: e.sound, ticket: e.ticket ?? null });
+    return invoke('show_banner', { agentId: e.agentId, title: e.title, body: e.body, sound: e.sound, tone: e.tone ?? null, ticket: e.ticket ?? null });
   }
   onRemoteBanner(cb: (e: RemoteBannerEvent) => void): Promise<Unlisten> {
     return this.on<RemoteBannerEvent>('remote-banner', cb);

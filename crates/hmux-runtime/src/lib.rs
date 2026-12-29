@@ -28,6 +28,7 @@ pub mod boot;
 pub mod chat_copy;
 pub mod claude_skill_setup;
 pub mod cli_link;
+mod command_alert;
 pub mod dto;
 pub mod eventlog;
 pub mod git_panel;

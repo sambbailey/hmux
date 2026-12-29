@@ -1610,8 +1610,8 @@ impl AppState {
     /// Record how each saved command that is no longer running ended. Called
     /// before its tab is marked Stopped; the store stays locked so a restart
     /// cannot swap the session in between.
-    pub fn note_run_ends(&self, live: &[String]) {
-        note_run_ends(&mut lock(&self.store), &self.tmux, live);
+    pub fn note_run_ends(&self, live: &[String]) -> Vec<EndedCommand> {
+        note_run_ends(&mut lock(&self.store), &self.tmux, live)
     }
 
     /// Open a Terminal tab named "Claude login" running `claude`, for a
@@ -1779,9 +1779,17 @@ pub fn shell_display_name(shell: &str) -> String {
         .unwrap_or_else(|| "shell".into())
 }
 
+/// A saved command whose end was just recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedCommand {
+    pub agent_id: String,
+    pub end: RunEnd,
+}
+
 /// See [`AppState::note_run_ends`]. Not saved: the caller marks the tabs Stopped
 /// and saves then.
-pub fn note_run_ends(store: &mut Store, tmux: &Tmux, live: &[String]) {
+pub fn note_run_ends(store: &mut Store, tmux: &Tmux, live: &[String]) -> Vec<EndedCommand> {
+    let mut ended = vec![];
     for a in store.workspaces.iter_mut().flat_map(|w| &mut w.agents) {
         if a.status == Status::Stopped || live.contains(&a.session) {
             continue;
@@ -1791,9 +1799,14 @@ pub fn note_run_ends(store: &mut Store, tmux: &Tmux, live: &[String]) {
         };
         match tmux.exit_status(&a.session) {
             Ok(Some((code, at))) => {
-                r.ended = Some(RunEnd {
+                let end = RunEnd {
                     code,
                     took_ms: (at * 1000).saturating_sub(r.started_ms),
+                };
+                r.ended = Some(end);
+                ended.push(EndedCommand {
+                    agent_id: a.id.0.clone(),
+                    end,
                 });
                 eventlog::log(format!("command {} in {} ended: {code}", r.name, a.id));
             }
@@ -1801,6 +1814,7 @@ pub fn note_run_ends(store: &mut Store, tmux: &Tmux, live: &[String]) {
             Err(e) => eventlog::log(format!("exit status of {}: {e:#}", a.id)),
         }
     }
+    ended
 }
 
 /// `$SHELL`, else `/bin/zsh`. Tests always get `/bin/sh`: the developer's

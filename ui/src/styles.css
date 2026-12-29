@@ -1440,6 +1440,7 @@ textarea.hmx-addcmd-in { resize: none; min-height: 64px; line-height: 1.5; }
 .toast-stack .toast-key { flex: none; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); cursor: pointer; }
 .toast-stack .toast.needs .toast-mark { background: var(--st-needs-you); }
 .toast-stack .toast.done .toast-mark { background: var(--st-done); }
+.toast-stack .toast.failed .toast-mark { background: var(--st-stopped); }
 
 /* Chat pane permission card: the same amber as the "needs you" strip.
    (Here, not in ChatPaneComponent, whose style budget is full.) */
