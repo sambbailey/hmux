@@ -50,6 +50,11 @@ pub fn chat_text(about: &About, blocks: &[ChatBlock]) -> Option<String> {
     (!parts.is_empty()).then(|| with_head(about, "conversation", &parts.join("\n")))
 }
 
+/// The copy of a chat nobody has written in yet.
+pub fn no_messages(about: &About) -> String {
+    with_head(about, "conversation", "No messages yet.\n")
+}
+
 /// A terminal tab's last lines.
 pub fn terminal_text(about: &About, screen: &str) -> Option<String> {
     (!screen.trim().is_empty()).then(|| with_head(about, "terminal output", screen))

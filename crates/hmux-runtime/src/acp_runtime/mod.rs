@@ -805,7 +805,7 @@ impl AcpRuntime {
         }
     }
 
-    fn session_id(&self, agent_id: &str) -> Option<String> {
+    pub(crate) fn session_id(&self, agent_id: &str) -> Option<String> {
         lock(&self.0.core.store)
             .agent(&AgentId(agent_id.to_string()))
             .and_then(|a| a.acp.as_ref())
