@@ -74,7 +74,16 @@ impl AlertRoute {
         self.links.remove(&conn);
         self.active.remove(&conn);
         self.early.remove(&conn);
-        self.apps.remove(&conn).is_some()
+        let was_app = self.apps.remove(&conn).is_some();
+        if self.front.as_ref().is_some_and(|app| !self.is_here(app)) {
+            self.front = None;
+        }
+        was_app
+    }
+
+    /// The machine the owner was last at.
+    pub fn front(&self) -> &Side {
+        &self.front
     }
 
     /// Whether `app_id` still has a connection.
@@ -106,16 +115,15 @@ impl AlertRoute {
 
     /// The tab is on screen over `conn`. That is using it only where hmux is
     /// in front: a window also says it by itself, when it loads or reconnects.
-    /// The connection that said it is in front, and whether the tab moved.
-    pub fn opened(&mut self, conn: u64, agent_id: &str) -> Option<(u64, bool)> {
+    /// Then: whether the tab was another machine's.
+    pub fn opened(&mut self, conn: u64, agent_id: &str) -> Option<bool> {
         let side = self.side(conn);
         if side.is_none() {
             let before = self.used.get(agent_id).cloned();
             self.early.insert(conn, (agent_id.to_string(), before));
         }
-        let front = self.active.iter().copied();
-        let by = front.filter(|c| self.side(*c) == side).max()?;
-        Some((by, self.used(conn, agent_id)))
+        let in_front = self.active.iter().any(|c| self.side(*c) == side);
+        in_front.then(|| self.used(conn, agent_id))
     }
 
     /// Typed into a terminal. A terminal also answers its program by itself,
@@ -250,12 +258,12 @@ mod tests {
         assert_eq!(r.opened(FAR, "a"), None);
         assert_eq!(r.to("a"), To::Only(None));
         r.active(FAR, true);
-        assert_eq!(r.opened(FAR, "a"), Some((FAR, true)));
-        assert_eq!(r.opened(FAR, "a"), Some((FAR, false)));
+        assert_eq!(r.opened(FAR, "a"), Some(true));
+        assert_eq!(r.opened(FAR, "a"), Some(false));
         assert_eq!(r.to("a"), far());
         // The window here is not the connection that says it is in front.
         r.active(LINK, true);
-        assert_eq!(r.opened(HERE, "a"), Some((LINK, true)));
+        assert_eq!(r.opened(HERE, "a"), Some(true));
         assert_eq!(r.to("a"), To::Only(None));
     }
 

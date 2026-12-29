@@ -1,6 +1,6 @@
 //! The daemon's [`Host`]: no window, events go to the connected clients.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -17,7 +17,7 @@ use hmux_runtime::tickets::TicketState;
 use hmux_runtime::usage_poller::Poller;
 use serde_json::Value;
 
-use crate::alert_route::{AlertRoute, Tab, To};
+use crate::alert_route::{AlertRoute, Side, Tab, To};
 use crate::attention::{Attention, Server};
 use crate::hub::Hub;
 use crate::sim::SimHub;
@@ -26,15 +26,48 @@ use crate::sim::SimHub;
 /// that sleeps stays open, so its socket alone does not tell.
 const PING_EVERY: Duration = Duration::from_secs(10);
 
-/// Which connection last told us what the user sees: only its end takes that
-/// back. Held while a report is applied; nothing that holds a core lock may
-/// take it.
+/// What one connection says is on its screen.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Shown {
+    agent: Option<String>,
+    overlay: bool,
+    card: bool,
+}
+
+/// What each connection last told us the user sees, with the order it was said
+/// in. The core knows one view: that of the machine the owner is at. Each
+/// machine's last word counts, and goes with the connection that said it.
+/// Held while a report is applied; nothing that holds a core lock may take it.
 #[derive(Default)]
 struct Reporters {
-    /// Sent `app_active`.
-    active: Option<u64>,
-    /// Sent the agent in front, the overlay or the usage card.
-    view: Option<u64>,
+    said: u64,
+    /// `app_active`.
+    active: HashMap<u64, (u64, bool)>,
+    /// The agent in front, the overlay and the usage card.
+    view: HashMap<u64, (u64, Shown)>,
+    /// The machine whose view the core has.
+    front: Side,
+}
+
+/// The connection of `side` that spoke last, and what it said.
+fn latest<'a, T>(
+    said: &'a HashMap<u64, (u64, T)>,
+    route: &AlertRoute,
+    side: &Side,
+) -> Option<(u64, &'a T)> {
+    let its = said.iter().filter(|(c, _)| route.side(**c) == *side);
+    let (conn, (_, what)) = its.max_by_key(|(_, (at, _))| *at)?;
+    Some((*conn, what))
+}
+
+/// Forget `conn`. If it was the last to speak for its machine, what others of
+/// that machine said before it is out of date.
+fn forget<T>(said: &mut HashMap<u64, (u64, T)>, route: &AlertRoute, conn: u64) {
+    let side = route.side(conn);
+    if latest(said, route, &side).is_some_and(|(last, _)| last == conn) {
+        said.retain(|c, _| route.side(*c) != side);
+    }
+    said.remove(&conn);
 }
 
 #[derive(Clone)]
@@ -115,7 +148,10 @@ impl DaemonHost {
     /// `conn` is the app `app_id` on another Mac.
     pub fn is_app(&self, conn: u64, app_id: &str) {
         let news = lock(&self.route).is_app(conn, app_id);
-        self.moved(news);
+        if news {
+            self.moved(true);
+            self.show_front(&mut self.reporters());
+        }
     }
 
     pub fn is_another_macs(&self, conn: u64) -> bool {
@@ -152,19 +188,16 @@ impl DaemonHost {
     pub fn tab_used(&self, conn: u64, agent_id: &str) {
         let moved = lock(&self.route).used(conn, agent_id);
         self.moved(moved);
+        self.show_front(&mut self.reporters());
     }
 
     /// The tab is on screen over `conn`. Where hmux is in front there, that
     /// counts again even if another machine spoke last.
     pub fn tab_opened(&self, conn: u64, agent_id: &str) {
         let opened = lock(&self.route).opened(conn, agent_id);
-        let Some((by, moved)) = opened else { return };
+        let Some(moved) = opened else { return };
         self.moved(moved);
-        let mut r = self.reporters();
-        if r.active != Some(by) {
-            r.active = Some(by);
-            self.state.set_app_active(true, &mut AppSink(self.clone()));
-        }
+        self.show_front(&mut self.reporters());
     }
 
     /// The owner may have typed into the terminal over `conn`.
@@ -255,17 +288,16 @@ impl DaemonHost {
     /// Connection `conn` says whether the app's window is active.
     pub fn report_active(&self, conn: u64, active: bool) {
         let mut r = self.reporters();
-        r.active = Some(conn);
+        r.said += 1;
+        let at = r.said;
+        r.active.insert(conn, (at, active));
         lock(&self.route).active(conn, active);
-        self.state
-            .set_app_active(active, &mut AppSink(self.clone()));
+        self.show_front(&mut r);
     }
 
     /// Run `f`, which applies what `conn` says is on screen.
     pub fn report_view<R>(&self, conn: u64, f: impl FnOnce() -> R) -> R {
-        let mut r = self.reporters();
-        self.take_view(&mut r, conn);
-        f()
+        self.apply_view(&mut self.reporters(), conn, f)
     }
 
     /// As [`DaemonHost::report_view`], for a call that took its time: `f` is
@@ -282,39 +314,98 @@ impl DaemonHost {
         if gone.load(Ordering::SeqCst) {
             return None;
         }
-        self.take_view(&mut r, conn);
-        Some(f())
+        Some(self.apply_view(&mut r, conn, f))
     }
 
-    /// Make `conn` the one saying what is on screen. What another said goes:
-    /// its end will no longer take it back.
-    fn take_view(&self, r: &mut Reporters, conn: u64) {
-        if r.view.is_some_and(|other| other != conn) {
-            self.clear_view();
+    /// `f` changes the view the core has, so that is `conn`'s while it runs.
+    /// Of a machine the owner is not at, only the outcome is kept.
+    fn apply_view<R>(&self, r: &mut Reporters, conn: u64, f: impl FnOnce() -> R) -> R {
+        self.show_front(r);
+        let (its, in_front) = {
+            let route = lock(&self.route);
+            let side = route.side(conn);
+            // Another connection's view does not become this one's.
+            let last = latest(&r.view, &route, &side).filter(|(c, _)| *c == conn);
+            let its = last.map(|(_, shown)| shown.clone()).unwrap_or_default();
+            (its, side == r.front)
+        };
+        if !in_front {
+            self.state.set_app_active(false, &mut AppSink(self.clone()));
         }
-        r.view = Some(conn);
+        self.show(&its);
+        let answer = f();
+        r.said += 1;
+        let at = r.said;
+        r.view.insert(conn, (at, self.shown()));
+        if !in_front {
+            self.show_front(r);
+        }
+        answer
     }
 
-    fn clear_view(&self) {
+    fn shown(&self) -> Shown {
+        let v = lock(&self.state.core.view);
+        Shown {
+            agent: v.focused_agent.clone(),
+            overlay: v.overlay_open,
+            card: self.poller.card_open(),
+        }
+    }
+
+    /// Make `want` the view the core has.
+    fn show(&self, want: &Shown) {
+        let have = self.shown();
         let mut sink = AppSink(self.clone());
-        // The agent first: uncovering it would mark it as looked at.
-        self.state.set_focused_agent(None, &mut sink);
-        self.state.set_overlay_open(false, &mut sink);
-        self.poller.set_card_open(false);
+        // Neither step may show an agent that is not on screen: it would count
+        // as looked at.
+        if want.overlay && !have.overlay {
+            self.state.set_overlay_open(true, &mut sink);
+        }
+        if want.agent != have.agent {
+            if !want.overlay && have.overlay {
+                self.state.set_focused_agent(None, &mut sink);
+                self.state.set_overlay_open(false, &mut sink);
+            }
+            self.state.set_focused_agent(want.agent.clone(), &mut sink);
+        } else if !want.overlay && have.overlay {
+            self.state.set_overlay_open(false, &mut sink);
+        }
+        if want.card != have.card {
+            self.poller.set_card_open(want.card);
+        }
+    }
+
+    /// Give the core what the machine the owner is at shows.
+    fn show_front(&self, r: &mut Reporters) {
+        let (active, shown) = {
+            let route = lock(&self.route);
+            r.front = route.front().clone();
+            (
+                latest(&r.active, &route, &r.front).is_some_and(|(_, a)| *a),
+                latest(&r.view, &route, &r.front)
+                    .map(|(_, s)| s.clone())
+                    .unwrap_or_default(),
+            )
+        };
+        let was = lock(&self.state.core.view).app_active;
+        let mut sink = AppSink(self.clone());
+        if was && !active {
+            self.state.set_app_active(false, &mut sink);
+        }
+        self.show(&shown);
+        if active && !was {
+            self.state.set_app_active(true, &mut sink);
+        }
     }
 
     /// Take back what `conn` was the last to report.
     pub fn connection_ended(&self, conn: u64) {
         let mut r = self.reporters();
-        if r.active == Some(conn) {
-            r.active = None;
-            self.state.set_app_active(false, &mut AppSink(self.clone()));
+        {
+            let route = lock(&self.route);
+            forget(&mut r.active, &route, conn);
+            forget(&mut r.view, &route, conn);
         }
-        if r.view == Some(conn) {
-            r.view = None;
-            self.clear_view();
-        }
-        drop(r);
         let lost = {
             let mut unheard = lock(&self.unheard);
             let mut route = lock(&self.route);
@@ -329,6 +420,9 @@ impl DaemonHost {
                 lost
             })
         };
+        // The view of the machine that is left, before anything more is raised.
+        self.show_front(&mut r);
+        drop(r);
         // What it alerted for is this one's again.
         self.moved(lost.is_some());
         // From here on an ask is a banner, up to here one the app showed.

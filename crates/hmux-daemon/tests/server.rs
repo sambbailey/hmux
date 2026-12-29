@@ -1459,6 +1459,51 @@ fn a_tab_opened_on_another_mac_is_seen_and_alerts_there() {
     assert_eq!(status(&t.f, &agent), Status::Idle);
 }
 
+/// Each Mac has its own tab on screen: what one of them shows, covers or
+/// closes says nothing about the other.
+#[test]
+fn going_back_to_a_mac_brings_back_what_it_shows() {
+    let t = Attended::new();
+    let (a, b) = (running_agent(&t.f), running_agent(&t.f));
+    let (mut link, mut page) = watching(&t.f, &a);
+    let mut far = t.client("hmux-app");
+    far.call(1, "claude_wanted", json!({ "appId": "far-1" }));
+    let front = |c: &mut Client, active| {
+        c.send(ClientFrame::AppActive { active });
+        events(c);
+    };
+    front(&mut far, true);
+    far.call(2, "set_focused_agent", json!({ "agentId": b }));
+    assert_eq!(view(&t.f), (true, Some(b.clone()), false));
+
+    // This one goes to the back: the other is still in front.
+    front(&mut link, false);
+    assert!(view(&t.f).0);
+    // The other leaves its tab, and this one comes back: its own is seen.
+    far.call(3, "set_focused_agent", json!({ "agentId": null }));
+    far.call(4, "set_overlay_open", json!({ "open": true }));
+    front(&mut far, false);
+    set_status(&t.f, &a, Status::Done);
+    set_status(&t.f, &b, Status::Done);
+    front(&mut link, true);
+    assert_eq!(view(&t.f), (true, Some(a.clone()), false));
+    assert_eq!(status(&t.f, &a), Status::Idle);
+    assert_eq!(status(&t.f, &b), Status::Done, "nobody looked at it");
+
+    // Now without its window coming to the front anew: writing is enough.
+    front(&mut far, true);
+    assert_eq!(view(&t.f), (true, None, true));
+    page.call(5, "acp_prompt", json!({ "agentId": a, "text": "hi" }));
+    assert_eq!(view(&t.f), (true, Some(a.clone()), false));
+
+    // The other Mac's end takes only its own.
+    front(&mut far, true);
+    drop(far);
+    eventually("this one's view did not come back", || {
+        view(&t.f) == (true, Some(a.clone()), false)
+    });
+}
+
 /// The app was killed: its socket ends without a goodbye.
 #[test]
 fn a_link_that_just_ends_is_noticed() {
