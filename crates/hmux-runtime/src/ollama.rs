@@ -243,12 +243,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_closed_port_is_not_running() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let base = format!("http://127.0.0.1:{port}");
+        // Port 1: a port just freed can be taken by another test's server.
+        let base = "http://127.0.0.1:1".to_string();
         assert_eq!(
             models_with(&base, true).unwrap_err(),
             OllamaError::NotRunning
