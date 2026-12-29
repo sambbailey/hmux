@@ -844,6 +844,25 @@ describe('SettingsPanelComponent', () => {
       expect(document.activeElement).toBe(el.querySelector('[data-agent="codex"] button.open'));
     });
 
+    it('opened or left with the mouse, no button gets the focus ring; the keyboard still gets it', async () => {
+      const { f, el } = setup({ harnessModels: vi.fn(async () => MODELS) }, { initialAgent: undefined });
+      await settle(f);
+      const press = (selector: string, how: Event) => {
+        const b = el.querySelector<HTMLButtonElement>(selector)!;
+        b.dispatchEvent(how);
+        b.click();
+        return settle(f);
+      };
+      const mouse = () => new Event('pointerdown', { bubbles: true });
+      const dialog = el.querySelector('[role=dialog]');
+      await press('[data-agent="codex"] button.open', mouse());
+      expect(document.activeElement).toBe(dialog);
+      await press('.back', mouse());
+      expect(document.activeElement).toBe(dialog);
+      await press('[data-agent="codex"] button.open', new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(document.activeElement).toBe(el.querySelector('.back'));
+    });
+
     it('Agents in the nav goes back to the list, and a pending flags edit is saved', async () => {
       const { f, el, q, api } = setup();
       await settle(f);
