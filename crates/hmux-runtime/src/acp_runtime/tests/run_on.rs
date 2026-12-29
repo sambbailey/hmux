@@ -1080,3 +1080,20 @@ fn reload_all_still_leaves_run_on_tabs_alone() {
     wait_state(&f, &local, AcpTabState::Ready);
     assert_eq!((launched(&bridge), launched(&f.fake)), (1, 2));
 }
+
+#[test]
+fn a_restarted_run_on_tab_shows_starting_and_never_waiting() {
+    let (f, _bridge, _later) = joined_once(Script {
+        load: true,
+        ..Script::default()
+    });
+    chat(&f, &[&f.id]);
+
+    f.rt.reload(&f.id);
+
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Starting);
+    assert!(!lock(&f.sink.states)
+        .iter()
+        .any(|(_, s)| matches!(s, AcpTabState::WaitingForApp { .. })));
+}

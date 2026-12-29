@@ -372,3 +372,105 @@ describe('RemotesService: an account change on this Mac', () => {
     expect(links.map((l) => reloads(l).length)).toEqual([1, 1]);
   });
 });
+
+describe('RemotesService: an account change while a remote is away', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    invoke.mockImplementation(async (cmd: unknown) => {
+      if (cmd === 'app_install_id') return me;
+      if (cmd === 'remotes_list') return [box];
+      if (cmd === 'remote_connect') return { port: 5555, token: 'tok' };
+      return undefined;
+    });
+  });
+
+  const tick = () => new Promise((r) => setTimeout(r));
+  const rounds = (l: FakeLink) => l.calls.map((c) => c[0]).filter((m) => m.startsWith('claude_'));
+
+  /** A connected remote; `reload` answers `claude_here_reload`. */
+  async function remote(reload: () => unknown = () => undefined) {
+    const t = setup();
+    await t.svc.init();
+    const link = t.links[0];
+    const answer = { reload };
+    link.answer = (m) => (m === 'claude_here_reload' ? answer.reload() : []);
+    const connect = async () => {
+      link.state.next('reconnecting');
+      link.state.next('connected');
+      await tick();
+      await tick();
+    };
+    await connect();
+    link.calls = [];
+    const change = async () => {
+      t.local.listeners.get('claude-account-changed')!(null);
+      await tick();
+    };
+    return { ...t, link, answer, connect, change };
+  }
+
+  it('a plain reconnect reloads nothing', async () => {
+    const { link, connect } = await remote();
+    await connect();
+    expect(rounds(link)).toEqual(['claude_wanted']);
+  });
+
+  it('a change the remote did not hear is sent on the next connect, before asking what waits', async () => {
+    const { link, answer, connect, change } = await remote(() => Promise.reject('not connected'));
+    await change();
+    answer.reload = () => undefined;
+    link.calls = [];
+    await connect();
+    expect(link.calls.filter((c) => c[0].startsWith('claude_'))).toEqual([
+      ['claude_here_reload', { appId: 'app-1' }],
+      ['claude_wanted', { appId: 'app-1' }],
+    ]);
+    link.calls = [];
+    await connect();
+    expect(rounds(link)).toEqual(['claude_wanted']);
+  });
+
+  it.each([
+    ['answered', () => undefined],
+    ['unknown to the remote', () => Promise.reject('no such method: claude_here_reload')],
+  ])('a change %s is not sent again', async (_, reload) => {
+    const { link, connect, change } = await remote(reload);
+    await change();
+    link.calls = [];
+    await connect();
+    expect(rounds(link)).toEqual(['claude_wanted']);
+  });
+
+  it('a change while the tunnel was not up yet is sent once it connects', async () => {
+    let up!: (c: unknown) => void;
+    invoke.mockImplementation(async (cmd: unknown) => {
+      if (cmd === 'app_install_id') return me;
+      if (cmd === 'remotes_list') return [box];
+      if (cmd === 'remote_connect') return new Promise((r) => (up = r));
+      return undefined;
+    });
+    const { svc, local, links } = setup();
+    const done = svc.init();
+    await tick();
+    local.listeners.get('claude-account-changed')!(null);
+    up({ port: 5555, token: 'tok' });
+    await done;
+    links[0].state.next('connected');
+    await tick();
+    expect(rounds(links[0])[0]).toBe('claude_here_reload');
+  });
+
+  it('an answer to an earlier change does not settle a later one', async () => {
+    let answerFirst!: () => void;
+    const { link, answer, connect, change } = await remote(() => new Promise<void>((r) => (answerFirst = r)));
+    await change();
+    answer.reload = () => Promise.reject('not connected');
+    await change();
+    answerFirst();
+    await tick();
+    answer.reload = () => undefined;
+    link.calls = [];
+    await connect();
+    expect(rounds(link)).toEqual(['claude_here_reload', 'claude_wanted']);
+  });
+});

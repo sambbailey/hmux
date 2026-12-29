@@ -57,6 +57,9 @@ export class RemotesService {
   private readonly makeLink = inject(REMOTE_LINK);
   private readonly links = new Map<string, Link>();
   private readonly here = inject(ClaudeHere);
+  /** Remotes still to be told of an account change here, each with the change's number. */
+  private readonly owed = new Map<string, number>();
+  private changes = 0;
 
   readonly remotes = signal<RemoteDto[]>([]);
   readonly status = signal<Record<string, RemoteStatus>>({});
@@ -81,7 +84,7 @@ export class RemotesService {
     try {
       this.here.install.set((await invoke<Install>('app_install_id')) ?? null);
       await this.router.on<Ended>('remote-claude-ended', (e) => this.ended(e));
-      await this.router.on('claude-account-changed', () => this.reloadOnRemotes());
+      await this.router.on('claude-account-changed', () => this.accountChanged());
     } catch {
       /* no app around the page: nothing runs here */
     }
@@ -155,7 +158,10 @@ export class RemotesService {
       if (this.links.get(id) !== link) return;
       this.set(id, link.failure ? { state, error: link.failure } : { state });
       // Once the link has subscribed too, so a tab that starts waiting meanwhile is heard.
-      if (state === 'connected') queueMicrotask(() => void this.startWaiting(id, link));
+      if (state === 'connected') {
+        // The reload first: it replaces bridges, and a Claude started before it could be for one it ends.
+        queueMicrotask(() => void this.reloadOwed(id, link).then(() => this.startWaiting(id, link)));
+      }
       if (state === 'connected' && !seenUp) {
         seenUp = true;
         this.router.notifyResync();
@@ -202,14 +208,30 @@ export class RemotesService {
   }
 
   /**
-   * This Mac's Claude account changed: each remote reloads the tabs run here.
-   * Every window asks; the remote reloads once. A remote that is not connected
-   * has no run here to reload, and one too old to know this has none either.
+   * This Mac's Claude account changed: each remote is to reload the tabs run
+   * here. Owed until it answers, since one that can't be reached now may still
+   * have a Claude running here. Every window asks; the remote reloads once.
    */
-  private reloadOnRemotes(): void {
+  private accountChanged(): void {
+    const change = ++this.changes;
+    for (const { id } of this.remotes()) {
+      this.owed.set(id, change);
+      const link = this.links.get(id);
+      if (link) void this.reloadOwed(id, link);
+    }
+  }
+
+  private async reloadOwed(id: string, link: Link): Promise<void> {
     const appId = this.here.install()?.id;
-    if (!appId) return;
-    for (const link of this.links.values()) void link.call('claude_here_reload', { appId }).catch(() => {});
+    const change = this.owed.get(id);
+    if (!appId || change === undefined) return;
+    try {
+      await link.call('claude_here_reload', { appId });
+    } catch (e) {
+      // One too old to know this runs nothing here; anything else is asked again.
+      if (!String(e).startsWith('no such method')) return;
+    }
+    if (this.owed.get(id) === change) this.owed.delete(id);
   }
 
   /** Every window hears it, so it may repeat. The remote gets the reason only. */

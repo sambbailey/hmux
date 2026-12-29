@@ -58,8 +58,14 @@ pub struct Wanted {
 /// Why a tab's Claude ended without being stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum End {
+    /// The remote could not be joined.
     LinkLost,
-    Crashed { detail: String },
+    /// A joined run's link ended. The remote sees that itself, and may have
+    /// ended it on purpose, to start the tab again.
+    Closed,
+    Crashed {
+        detail: String,
+    },
 }
 
 /// Told the remote's id, the agent's id, the number given to
@@ -718,7 +724,7 @@ fn supervise(
         }
     };
     let what = match why {
-        Some(Broken::Link) => return Some(End::LinkLost),
+        Some(Broken::Link) => return Some(End::Closed),
         Some(Broken::Adapter(what)) => what,
         None => "the adapter exited",
     };

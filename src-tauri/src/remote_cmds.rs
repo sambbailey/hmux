@@ -96,6 +96,8 @@ impl Reports {
         }
         let (reason, detail) = match end {
             End::LinkLost => ("link_lost", None),
+            // The tab's own state says what comes next.
+            End::Closed => return,
             End::Crashed { detail } => ("crashed", Some(detail)),
         };
         self.say(remote_id, agent_id, reason, detail);
@@ -420,6 +422,7 @@ mod tests {
     const SSH: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 printf '%s\n' "$*" >> "$dir/joins"
+echo $$ > "$dir/ssh.pid"
 while [ ! -e "$dir/speak" ]; do sleep 0.02; done
 echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}'
 exec sleep 100
@@ -597,6 +600,21 @@ exec sleep 100
         rig.start().unwrap();
         until("the join", || rig.lines("joins").len() == 1);
         assert!(rig.lines("joins")[0].contains(" -- box.example "));
+    }
+
+    /// A remote ends a joined bridge to reload or restart the tab; a window told
+    /// of a lost link would show that in place of the tab starting.
+    #[test]
+    fn a_joined_run_the_remote_ends_tells_the_windows_nothing() {
+        let rig = Rig::new();
+        rig.speak();
+        rig.start().unwrap();
+        until("the adapter", || rig.lines("adapters").len() == 1);
+        let ssh = rig.lines("ssh.pid")[0].clone();
+        // SAFETY: the fake ssh this test's runner started.
+        unsafe { libc::kill(ssh.parse().unwrap(), libc::SIGKILL) };
+        until("the adapter to end", || !alive(&rig.lines("adapters")[0]));
+        assert!(rig.ends.recv_timeout(Duration::from_secs(2)).is_err());
     }
 
     #[test]

@@ -331,7 +331,7 @@ fn losing_ssh_ends_the_adapter_group() {
     // SAFETY: the fake ssh this test's runner started.
     unsafe { libc::kill(pid(&rig.path("ssh.pid")), libc::SIGKILL) };
     let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
-    assert!(matches!(end, End::LinkLost));
+    assert!(matches!(end, End::Closed));
     until("the group to end", || {
         (!alive(adapter) && !alive(child)).then_some(())
     });
@@ -372,7 +372,7 @@ fn a_line_over_the_cap_cuts_the_link() {
     let dir = open(&rig, "far", "mac");
     say(&dir, &"a".repeat(MAX_LINE + 1));
     let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
-    assert!(matches!(end, End::LinkLost));
+    assert!(matches!(end, End::Closed));
 }
 
 #[test]
@@ -630,7 +630,7 @@ fn a_remote_that_stops_listening_is_a_lost_link() {
         .unwrap();
     say(&dir, INITIALIZE);
     let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
-    assert_eq!(end, End::LinkLost);
+    assert_eq!(end, End::Closed);
 }
 
 #[test]
@@ -797,7 +797,7 @@ fn a_refusal_that_cannot_be_sent_is_a_lost_link() {
         );
     }
     let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
-    assert_eq!(end, End::LinkLost);
+    assert_eq!(end, End::Closed);
 }
 
 /// The same literal stands in `hmux-runtime`, which writes it.
