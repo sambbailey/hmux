@@ -29,6 +29,11 @@ interface Listener {
   dead: boolean;
 }
 
+/** A remote is not trusted to send its list in shape. */
+function isConfirms(v: unknown): v is ConfirmLike[] {
+  return Array.isArray(v) && v.every((c) => !!c && typeof c === 'object');
+}
+
 /**
  * One `Transport` over this app's own runtime plus any number of remotes.
  * Commands go to the connection that owns the workspace or agent they name;
@@ -168,7 +173,9 @@ export class RoutingTransport implements Transport {
     const l: Listener = { event, cb: cb as (d: unknown) => void, offs: new Map(), dead: false };
     if (event === 'board-confirms') {
       l.wrap = (connection) => (d) => {
-        this.confirmLists.set(connection, (d as { confirms: ConfirmLike[] }).confirms);
+        const confirms = (d as { confirms?: unknown } | null)?.confirms;
+        if (!isConfirms(confirms)) return;
+        this.confirmLists.set(connection, confirms);
         this.emitConfirms(l);
       };
     }
@@ -212,7 +219,7 @@ export class RoutingTransport implements Transport {
     const results = await Promise.allSettled(conns.map(([, t]) => t.call<ConfirmLike[]>('board_confirms')));
     conns.forEach(([id], i) => {
       const r = results[i];
-      if (r.status === 'fulfilled') this.confirmLists.set(id, r.value);
+      if (r.status === 'fulfilled' && isConfirms(r.value)) this.confirmLists.set(id, r.value);
       else if (id !== LOCAL) this.confirmLists.delete(id); // down: its confirms drop out
     });
     if (results[0].status === 'rejected') throw results[0].reason;

@@ -1093,7 +1093,8 @@ export class ChatPaneComponent implements OnInit, Findable {
         if (e.type === 'drop' && e.paths.length) this.attach(e.paths);
       }),
       this.api.onAcpState((e) => {
-        if (e.agentId !== this.agent().id) return;
+        // A remote's event is not trusted to be in shape.
+        if (e?.agentId !== this.agent().id || !e.state?.type) return;
         this.state.set(e.state);
         // The runtime holds the message in its queue until the owner sends it.
         if (e.state.type === 'waiting_for_app') this.pending.set([]);
@@ -1368,7 +1369,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** Send, with no wait unless an agent's chat has to be copied first. */
   private prompt(text: string, files: string[]): Promise<void> {
     const id = this.agent().id;
-    this.claudeHere.clear(id);
+    this.claudeHere.retry(id);
     const mentions = files.flatMap((f) => chipAgent(f)?.id ?? []);
     if (!mentions.length) return this.api.acpPrompt(id, text, files);
     return this.withCopies(files).then((real) => this.api.acpPrompt(id, text, real, mentions));
@@ -1990,7 +1991,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   }
 
   protected restart(): void {
-    this.claudeHere.clear(this.agent().id);
+    this.claudeHere.retry(this.agent().id);
     void this.api.restartAgent(this.agent().id).then(() => this.state.set({ type: 'not_started' }));
   }
 

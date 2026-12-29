@@ -614,3 +614,110 @@ describe('RemotesService: editing a remote', () => {
     expect(svc.status()['r1']).toEqual({ state: 'connected' });
   });
 });
+
+describe('RemotesService: bad and late answers', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    invoke.mockImplementation(async (cmd: unknown) => {
+      if (cmd === 'remotes_list') return [box];
+      if (cmd === 'remote_connect') return { port: 5555, token: 'tok' };
+      if (cmd === 'app_install_id') return { id: 'mac-1', name: 'Mac' };
+      return undefined;
+    });
+  });
+
+  it("a remote's malformed event is ignored", async () => {
+    const { svc, links, here } = setup();
+    await svc.init();
+    here.fail('a1', { reason: 'crashed' });
+    for (const bad of [null, undefined, 'x', {}, { agentId: 'a1' }, { agentId: 'a1', state: null }]) {
+      expect(() => links[0].listeners.get('acp-state')!(bad)).not.toThrow();
+      expect(() => links[0].listeners.get('claude-wanted')!(bad)).not.toThrow();
+    }
+    expect(here.failures()['a1']).toBeDefined();
+  });
+
+  it('an edit the app says dropped the connection makes a new link, whatever this window had', async () => {
+    const { svc, links } = setup();
+    await svc.init();
+    invoke.mockImplementation(async (cmd: unknown) => {
+      if (cmd === 'remote_update') return { ...box, dropped: true };
+      if (cmd === 'remote_connect') return { port: 6666, token: 'tok' };
+      return undefined;
+    });
+    const saved = await svc.update('r1', { name: 'Box', sshHost: 'box', daemonPort: 7777 });
+    expect(saved).toEqual(box);
+    expect(svc.remotes()).toEqual([box]);
+    expect(links.length).toBe(2);
+    expect(links[0].closed).toBe(true);
+  });
+
+  it('a connect overtaken by a newer one installs nothing', async () => {
+    const answers: { resolve: (c: unknown) => void; reject: (e: unknown) => void }[] = [];
+    invoke.mockImplementation((cmd: unknown) =>
+      cmd === 'remote_connect' ? new Promise((resolve, reject) => answers.push({ resolve, reject })) : Promise.resolve(undefined),
+    );
+    const { svc, links, ports } = setup();
+    const first = svc.connect('r1');
+    const second = svc.connect('r1');
+    answers[1].resolve({ port: 2, token: 't' });
+    await second;
+    answers[0].resolve({ port: 1, token: 't' });
+    await first;
+    expect(ports).toEqual([[2, 't']]);
+    expect(links[0].closed).toBe(false);
+
+    const third = svc.connect('r1');
+    const fourth = svc.connect('r1');
+    answers[3].resolve({ port: 4, token: 't' });
+    await fourth;
+    links[1].state.next('connected');
+    answers[2].reject('this remote changed while connecting: try again');
+    await third;
+    expect(svc.status()['r1']).toEqual({ state: 'connected' });
+  });
+
+  it('a connect overtaken by a removal installs nothing', async () => {
+    let answer!: (c: unknown) => void;
+    invoke.mockImplementation((cmd: unknown) =>
+      cmd === 'remote_connect' ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(undefined),
+    );
+    const { svc, links } = setup();
+    const connecting = svc.connect('r1');
+    await svc.remove('r1');
+    answer({ port: 1, token: 't' });
+    await connecting;
+    expect(links.length).toBe(0);
+    expect(svc.status()['r1']).toBeUndefined();
+  });
+
+  it('a failed start stays said until a new start succeeds', async () => {
+    let fails = true;
+    invoke.mockImplementation(async (cmd: unknown) => {
+      if (cmd === 'remotes_list') return [box];
+      if (cmd === 'remote_connect') return { port: 5555, token: 'tok' };
+      if (cmd === 'app_install_id') return { id: 'mac-1', name: 'Mac' };
+      if (cmd === 'remote_claude_start' && fails) throw 'no such remote';
+      return undefined;
+    });
+    const { svc, links, here } = setup();
+    await svc.init();
+    links[0].answer = (m) => (m === 'claude_wanted' ? [{ agentId: 'a1' }] : undefined);
+    const wanted = () => links[0].listeners.get('claude-wanted')!({ appId: 'mac-1', agentId: 'a1' });
+    const failed = { reason: 'start', detail: 'no such remote' };
+    wanted();
+    await new Promise((r) => setTimeout(r));
+    expect(here.failures()['a1']).toEqual(failed);
+    here.retry('a1');
+    expect(here.failures()['a1']).toEqual(failed);
+    fails = false;
+    wanted();
+    expect(here.failures()['a1']).toEqual(failed);
+    await new Promise((r) => setTimeout(r));
+    expect(here.failures()['a1']).toBeUndefined();
+    // Any other failure goes as the tab is tried again.
+    here.fail('a1', { reason: 'crashed' });
+    here.retry('a1');
+    expect(here.failures()['a1']).toBeUndefined();
+  });
+});

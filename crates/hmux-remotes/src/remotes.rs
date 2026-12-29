@@ -53,6 +53,8 @@ pub struct RemoteInput {
 #[derive(Debug)]
 pub struct Edited {
     pub remote: Remote,
+    /// It is reached another way now: an open tunnel was dropped.
+    pub dropped: bool,
     /// The Claudes run here for it are to stop: it is reached another way now,
     /// or no longer runs them here.
     pub stop_runs: bool,
@@ -306,6 +308,7 @@ impl Remotes {
             self.disconnect(id);
         }
         Ok(Edited {
+            dropped: moved,
             stop_runs: moved || (old.claude_here && !updated.claude_here),
             remote: updated,
         })
@@ -710,9 +713,7 @@ mod tests {
             let id = r.add(&input("Box", "box"), "old").unwrap().id;
             let (theirs, their_id) = (r.clone(), id.clone());
             *lock(&secrets.1) = Some(Box::new(move || {
-                theirs
-                    .update(&their_id, &input("Box", to), token)
-                    .unwrap();
+                theirs.update(&their_id, &input("Box", to), token).unwrap();
             }));
             assert!(r.connect(&id).is_err(), "{to} {token:?}");
             assert_eq!(r.status(&id), None, "{to} {token:?}");
@@ -769,7 +770,12 @@ mod tests {
             let spawn: Spawn = Arc::new(move |_| {
                 Ok(Box::new(Slow(killing.clone(), released.clone())) as Box<dyn Proc>)
             });
-            let r = loaded(d.path(), Arc::new(Mem::default()), spawn, Arc::new(|_| true));
+            let r = loaded(
+                d.path(),
+                Arc::new(Mem::default()),
+                spawn,
+                Arc::new(|_| true),
+            );
             let id = r.add(&input("Box", "box"), "t").unwrap().id;
             r.connect(&id).unwrap();
             std::thread::scope(|s| {

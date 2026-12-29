@@ -65,6 +65,8 @@ export class RemotesService {
   private readonly router = inject(RoutingTransport);
   private readonly makeLink = inject(REMOTE_LINK);
   private readonly links = new Map<string, Link>();
+  /** Per remote, raised as its link is dropped: a connect still waiting then is overtaken. */
+  private readonly turns = new Map<string, number>();
   private readonly here = inject(ClaudeHere);
   /** Remotes still to be told of an account change here, each with the change's number. */
   private readonly owed = new Map<string, number>();
@@ -112,13 +114,16 @@ export class RemotesService {
     return r;
   }
 
-  /** Only a new address or token makes a new link: the app dropped the tunnel then. */
+  /**
+   * Only a new address or token makes a new link: the app dropped the tunnel then,
+   * and says so, since this window's list may be behind.
+   */
   async update(id: string, input: RemoteInput, token?: string): Promise<RemoteDto> {
-    const r = await invoke<RemoteDto>('remote_update', { id, input, token: token ?? null });
+    const { dropped, ...r } = await invoke<RemoteDto & { dropped?: boolean }>('remote_update', { id, input, token: token ?? null });
     const old = this.remotes().find((x) => x.id === id);
     this.remotes.update((l) => l.map((x) => (x.id === id ? r : x)));
     const link = this.links.get(id);
-    if (token?.trim() || !old || !sameAddress(old, r)) void this.connect(id);
+    if (dropped || token?.trim() || !old || !sameAddress(old, r)) void this.connect(id);
     // Tabs may wait since it was off.
     else if (link && r.claudeHere && !old.claudeHere) void this.startWaiting(id, link);
     return r;
@@ -151,6 +156,7 @@ export class RemotesService {
   }
 
   private drop(id: string): void {
+    this.turns.set(id, (this.turns.get(id) ?? 0) + 1);
     this.links.get(id)?.close();
     this.links.delete(id);
     this.router.removeRemote(id);
@@ -164,25 +170,29 @@ export class RemotesService {
   /** Open the tunnel, then the socket; the chip follows the socket. */
   async connect(id: string): Promise<void> {
     this.drop(id);
+    const turn = this.turns.get(id);
     this.set(id, { state: 'reconnecting' });
     let conn: { port: number; token: string };
     try {
       conn = await invoke<{ port: number; token: string }>('remote_connect', { id });
     } catch (e) {
-      this.set(id, { state: 'offline', error: String(e) });
+      if (this.turns.get(id) === turn) this.set(id, { state: 'offline', error: String(e) });
       return;
     }
+    if (this.turns.get(id) !== turn) return;
     const link = this.makeLink(conn.port, conn.token);
     this.links.set(id, link);
     this.router.addRemote(id, link);
     // Heard on the link itself, so it counts for this remote only.
     void link.on<{ appId: string; agentId: string }>('claude-wanted', (e) => {
       if (this.links.get(id) !== link || !e || e.appId !== this.here.install()?.id) return;
-      this.here.clear(e.agentId);
+      this.here.retry(e.agentId);
       void this.start(id, link, e.agentId);
     });
     void link.on<AcpStateEvent>('acp-state', (e) => {
-      if (e.state.type === 'ready' || e.state.type === 'running') this.here.clear(e.agentId);
+      // The remote is not trusted to send one in shape.
+      const type = e?.state?.type;
+      if (type === 'ready' || type === 'running') this.here.clear(e.agentId);
     });
     let seenUp = false;
     link.state$.subscribe((state) => {
@@ -230,9 +240,10 @@ export class RemotesService {
   private async start(id: string, link: Link, agentId: string): Promise<void> {
     const wanted = (await this.wanted(id, link))?.find((w) => w.agentId === agentId);
     if (!wanted) return;
-    this.here.clear(agentId);
+    this.here.retry(agentId);
     try {
       await invoke('remote_claude_start', { id, wanted });
+      if (this.here.failures()[agentId]?.reason === 'start') this.here.clear(agentId);
     } catch (e) {
       this.here.fail(agentId, { reason: 'start', detail: String(e) });
     }

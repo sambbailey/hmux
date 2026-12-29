@@ -2748,6 +2748,22 @@ describe('ChatPaneComponent: a tab whose Claude runs on a Mac', () => {
     expect(q(t.el, '.n-detail pre')!.textContent).toBe('no such remote');
   });
 
+  it('a message after a failed start keeps why it failed', async () => {
+    const t = await open({ type: 'waiting_for_app', name: 'Studio' });
+    t.here.fail('a1', { reason: 'start', detail: 'no such remote' });
+    await t.send('again');
+    t.pushState({ type: 'waiting_for_app', name: 'Studio' });
+    await flush(t.f);
+    expect(q(t.el, '.n-title')!.textContent).toBe("Claude couldn't start on this Mac.");
+  });
+
+  it('ignores a state a remote sends malformed', async () => {
+    const t = await open({ type: 'waiting_for_app', name: 'Studio' });
+    for (const bad of [undefined, null, {}]) expect(() => t.pushState(bad as never)).not.toThrow();
+    await flush(t.f);
+    expect(q(t.el, '.n-title')!.textContent).toBe('Waiting for Studio');
+  });
+
   it('says when Claude Code is missing here', async () => {
     const t = await open({ type: 'crashed', stderr_tail: "Claude Code isn't installed on Studio." });
     t.here.fail('a1', { reason: 'not_installed' });

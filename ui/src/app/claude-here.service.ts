@@ -34,6 +34,11 @@ export class ClaudeHere {
     this.failures.update((m) => ({ ...m, [agentId]: failure }));
   }
 
+  /** The tab is being tried again. Why a start failed stays said until one succeeds. */
+  retry(agentId: string): void {
+    if (this.failures()[agentId]?.reason !== 'start') this.clear(agentId);
+  }
+
   clear(agentId: string): void {
     if (this.failures()[agentId]) this.failures.update(({ [agentId]: _gone, ...rest }) => rest);
   }

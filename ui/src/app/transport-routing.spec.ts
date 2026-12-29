@@ -269,6 +269,17 @@ describe('RoutingTransport', () => {
       expect((cb.mock.calls.at(-1)![0] as { confirms: unknown[] }).confirms.length).toBe(1);
     });
 
+    it('a remote\'s malformed event is ignored', async () => {
+      const { local, box, r } = setup();
+      const cb = vi.fn();
+      await r.on('board-confirms', cb);
+      for (const bad of [null, {}, { confirms: 'x' }, { confirms: [null] }]) {
+        expect(() => box.emit('board-confirms', bad)).not.toThrow();
+      }
+      local.emit('board-confirms', { confirms: [confirm(1, 'al')] });
+      expect((cb.mock.calls.at(-1)![0] as { confirms: unknown[] }).confirms.length).toBe(1);
+    });
+
     it('a dead remote\'s confirms drop out and do not fail the list', async () => {
       const { local, box, r } = setup();
       local.results.set('board_confirms', [confirm(1, 'al')]);

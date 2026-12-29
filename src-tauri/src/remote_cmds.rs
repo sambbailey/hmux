@@ -41,6 +41,15 @@ pub struct Ended {
     detail: Option<String>,
 }
 
+/// A saved edit, as the window that made it is told.
+#[derive(Debug, Serialize)]
+pub struct Updated {
+    #[serde(flatten)]
+    remote: Remote,
+    /// The connection was dropped: a link through it is dead.
+    dropped: bool,
+}
+
 /// This app, as a remote knows it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Install {
@@ -241,12 +250,15 @@ impl ClaudeHere {
     }
 
     /// Save an edit of a remote. Its runs go on unless the edit is about them.
-    pub fn update(&self, id: &str, input: &RemoteInput, token: Option<&str>) -> CmdResult<Remote> {
+    pub fn update(&self, id: &str, input: &RemoteInput, token: Option<&str>) -> CmdResult<Updated> {
         let edited = self.remotes.update(id, input, token)?;
         if edited.stop_runs {
             self.stop_remote(id);
         }
-        Ok(edited.remote)
+        Ok(Updated {
+            remote: edited.remote,
+            dropped: edited.dropped,
+        })
     }
 
     /// Forget a remote, and stop its runs.
@@ -364,7 +376,7 @@ pub async fn remote_update(
     id: String,
     input: RemoteInput,
     token: Option<String>,
-) -> CmdResult<Remote> {
+) -> CmdResult<Updated> {
     let here = here.inner().clone();
     blocking(move || here.update(&id, &input, token.as_deref())).await?
 }
@@ -508,8 +520,7 @@ exec sleep 100
                 std::fs::set_permissions(d.join(name), mode).unwrap();
             }
             let lost = d.join("lost");
-            let spawn: Spawn =
-                Arc::new(move |_| Ok(Box::new(Link(lost.clone())) as Box<dyn Proc>));
+            let spawn: Spawn = Arc::new(move |_| Ok(Box::new(Link(lost.clone())) as Box<dyn Proc>));
             let remotes = Arc::new(Remotes::load(
                 d.join("remotes.json"),
                 Arc::new(Mem),
@@ -672,9 +683,30 @@ exec sleep 100
         let mut to = input("box", true);
         edit(&mut to);
         let saved = rig.here.update(&rig.id, &to, token).unwrap();
-        assert_eq!(saved.name, to.name);
+        assert_eq!(saved.remote.name, to.name);
         // A stop returns once the run is gone.
         alive(&rig.lines("adapters")[0])
+    }
+
+    /// The window's own list may be behind: it is told whether the connection went.
+    #[test]
+    fn an_edit_says_whether_the_connection_was_dropped() {
+        let rig = Rig::new();
+        let said = |to: &RemoteInput| {
+            let saved = rig.here.update(&rig.id, to, None).unwrap();
+            serde_json::to_value(saved).unwrap()
+        };
+        let same = said(&input("box", true));
+        assert_eq!(
+            (&same["dropped"], &same["sshHost"]),
+            (&false.into(), &"box.example".into())
+        );
+        let mut moved = input("box", true);
+        moved.daemon_port = 7778;
+        assert_eq!(said(&moved)["dropped"], true);
+        // Claude turned off stops the runs, and the connection stays.
+        moved.claude_here = Some(false);
+        assert_eq!(said(&moved)["dropped"], false);
     }
 
     #[test]
