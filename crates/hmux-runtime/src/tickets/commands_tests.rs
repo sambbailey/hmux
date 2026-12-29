@@ -95,6 +95,91 @@ fn create_with_screenshots_copies_them_and_delete_removes_them() {
     assert!(Path::new(&shot).exists(), "the original is untouched");
 }
 
+/// An image outside hmux's folder, as the owner picks it.
+fn image(dir: &Path, name: &str) -> String {
+    let p = dir.join(name);
+    std::fs::write(&p, name.as_bytes()).unwrap();
+    p.to_string_lossy().into_owned()
+}
+
+fn ticket_with_shots(eng: &TicketEngine, shots: &[String]) -> TicketDto {
+    ticket_create(eng, P, "t", "", "", shots, true, "task", None).unwrap()
+}
+
+fn shots_of(eng: &TicketEngine, id: u32) -> Vec<String> {
+    eng.with_db(|db| db.ticket(P, id))
+        .unwrap()
+        .unwrap()
+        .screenshots
+}
+
+#[test]
+fn set_screenshots_keeps_stored_and_copies_new() {
+    let (eng, wt) = engine(None);
+    let src = tempfile::tempdir().unwrap();
+    let t = ticket_with_shots(&eng, &[image(src.path(), "a.png")]);
+    let kept = t.screenshots[0].clone();
+    let new = image(src.path(), "b.png");
+    ticket_set_screenshots(&eng, P, t.id, &[kept.clone(), new]).unwrap();
+    let got = shots_of(&eng, t.id);
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0], kept);
+    let root = wt.path().join(".screenshots");
+    assert!(got.iter().all(|p| Path::new(p).starts_with(&root)));
+    assert_eq!(std::fs::read(&got[0]).unwrap(), b"a.png");
+    assert_eq!(std::fs::read(&got[1]).unwrap(), b"b.png");
+}
+
+#[test]
+fn set_screenshots_removes_dropped_files() {
+    let (eng, _wt) = engine(None);
+    let src = tempfile::tempdir().unwrap();
+    let t = ticket_with_shots(
+        &eng,
+        &[image(src.path(), "a.png"), image(src.path(), "b.png")],
+    );
+    let (a, b) = (t.screenshots[0].clone(), t.screenshots[1].clone());
+    ticket_set_screenshots(&eng, P, t.id, std::slice::from_ref(&b)).unwrap();
+    assert_eq!(shots_of(&eng, t.id), vec![b.clone()]);
+    assert!(!Path::new(&a).exists());
+    assert!(Path::new(&b).is_file(), "its neighbour stays");
+    ticket_set_screenshots(&eng, P, t.id, &[]).unwrap();
+    assert!(shots_of(&eng, t.id).is_empty());
+    assert!(!Path::new(&b).exists());
+}
+
+#[test]
+fn set_screenshots_refuses_six_and_changes_nothing() {
+    let (eng, _wt) = engine(None);
+    let src = tempfile::tempdir().unwrap();
+    let t = ticket_with_shots(&eng, &[image(src.path(), "a.png")]);
+    let mut six = t.screenshots.clone();
+    six.extend((0..5).map(|i| image(src.path(), &format!("{i}.png"))));
+    let err = ticket_set_screenshots(&eng, P, t.id, &six).unwrap_err();
+    assert!(err.to_string().contains("at most 5"), "{err}");
+    assert_eq!(shots_of(&eng, t.id), t.screenshots);
+    assert!(Path::new(&t.screenshots[0]).is_file());
+}
+
+#[test]
+fn set_screenshots_refused_outside_backlog() {
+    let (eng, wt) = engine(None);
+    let src = tempfile::tempdir().unwrap();
+    let t = ticket_with_shots(&eng, &[image(src.path(), "a.png")]);
+    eng.with_db(|db| {
+        db.transition(P, t.id, |t| {
+            t.state = TicketState::InProgress;
+            Ok(vec![])
+        })
+    })
+    .unwrap();
+    let new = image(src.path(), "b.png");
+    assert!(ticket_set_screenshots(&eng, P, t.id, &[new]).is_err());
+    assert_eq!(shots_of(&eng, t.id), t.screenshots);
+    let folders = std::fs::read_dir(wt.path().join(".screenshots").join(P)).unwrap();
+    assert_eq!(folders.count(), 1, "the refused copy is cleaned up");
+}
+
 #[test]
 fn create_rejects_six_screenshots_and_creates_nothing() {
     let (eng, _wt) = engine(None);
@@ -1258,6 +1343,8 @@ mod plan_edits {
         let other = backlog(&eng, "Other");
         eng.with_db(|db| db.set_plan_agent(P, mine, "planner"))
             .unwrap();
+        eng.plan_call("planner", "plan_ticket_get", &json!({}))
+            .unwrap();
         let out = eng
             .plan_call(
                 "planner",
@@ -1273,6 +1360,89 @@ mod plan_edits {
             .unwrap();
         assert!(got.contains("Hijack"), "{got}");
         assert!(eng.is_planner_agent("planner"));
+    }
+
+    /// A Backlog ticket with a planner that calls plan tools as "planner".
+    fn planned(eng: &TicketEngine, title: &str) -> u32 {
+        let id = backlog(eng, title);
+        eng.with_db(|db| db.set_plan_agent(P, id, "planner"))
+            .unwrap();
+        id
+    }
+
+    fn call(eng: &TicketEngine, tool: &str, args: serde_json::Value) -> Result<String, String> {
+        use crate::acp_runtime::TicketTools;
+        eng.plan_call("planner", tool, &args)
+    }
+
+    #[test]
+    fn planner_edit_refused_after_owner_edit() {
+        let (eng, _wt) = engine(None);
+        let id = planned(&eng, "Snooze");
+        call(&eng, "plan_ticket_get", json!({})).unwrap();
+        ticket_update(&eng, P, id, None, Some("mine".into()), None).unwrap();
+        let args = json!({"description": "theirs"});
+        let err = call(&eng, "plan_ticket_update", args.clone()).unwrap_err();
+        assert!(err.contains("The owner changed the description"), "{err}");
+        assert!(err.contains("mine"), "{err}");
+        assert_eq!(get(&eng, id).description, "mine");
+        // It has seen the owner's words now.
+        call(&eng, "plan_ticket_update", args).unwrap();
+        assert_eq!(get(&eng, id).description, "theirs");
+    }
+
+    #[test]
+    fn planner_edit_of_other_field_allowed() {
+        let (eng, _wt) = engine(None);
+        let id = planned(&eng, "Snooze");
+        call(&eng, "plan_ticket_get", json!({})).unwrap();
+        ticket_update(&eng, P, id, None, Some("mine".into()), None).unwrap();
+        call(&eng, "plan_ticket_update", json!({"acceptance": "- a"})).unwrap();
+        let t = get(&eng, id);
+        assert_eq!(
+            (t.description.as_str(), t.acceptance.as_str()),
+            ("mine", "- a")
+        );
+        // That edit did not show it the owner's description.
+        let err = call(&eng, "plan_ticket_update", json!({"description": "x"})).unwrap_err();
+        assert!(err.contains("mine"), "{err}");
+    }
+
+    #[test]
+    fn planner_edit_without_a_read_is_refused_once() {
+        let (eng, _wt) = engine(None);
+        let id = planned(&eng, "Snooze a toast");
+        let args = json!({"title": "New"});
+        let err = call(&eng, "plan_ticket_update", args.clone()).unwrap_err();
+        assert!(err.contains("Snooze a toast"), "{err}");
+        call(&eng, "plan_ticket_update", args).unwrap();
+        assert_eq!(get(&eng, id).title, "New");
+    }
+
+    #[test]
+    fn planner_may_edit_its_own_text_twice() {
+        let (eng, _wt) = engine(None);
+        let id = planned(&eng, "Snooze");
+        call(&eng, "plan_ticket_get", json!({})).unwrap();
+        for text in ["one", "two"] {
+            call(&eng, "plan_ticket_update", json!({"description": text})).unwrap();
+        }
+        assert_eq!(get(&eng, id).description, "two");
+    }
+
+    #[test]
+    fn ticket_get_says_who_titled_it() {
+        let (eng, _wt) = engine(None);
+        let id = planned(&eng, "First line");
+        mark_naming(&eng, P, id).unwrap();
+        let got = call(&eng, "plan_ticket_get", json!({})).unwrap();
+        assert!(got.contains("Title: stopgap, replace it"), "{got}");
+        ticket_update(&eng, P, id, Some("Owner name".into()), None, None).unwrap();
+        let got = call(&eng, "plan_ticket_get", json!({})).unwrap();
+        assert!(
+            got.contains("Title: the owner's, keep it unless they ask"),
+            "{got}"
+        );
     }
 
     #[test]
@@ -2241,6 +2411,30 @@ mod plan_steps {
         let t = get(&eng, id);
         assert_eq!(t.state, TicketState::InProgress);
         assert!(!t.proposed, "approve un-parks the ticket");
+    }
+
+    #[test]
+    fn a_subtask_edited_before_its_epic_starts_still_starts_with_it() {
+        use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
+        let (eng, _wt, d, _id) = setup();
+        run_git(d.path(), &["init", "-q", "-b", "main"]);
+        run_git(d.path(), &["add", "."]);
+        run_git(d.path(), &["commit", "-q", "-m", "init"]);
+        auto_start(&eng);
+        let id = ticket_create(&eng, P, "Idea", "", "", &[], true, "task", None)
+            .unwrap()
+            .id;
+        let (a, _) = plan_add_subtask(&eng, P, id, "a".into(), "".into(), "".into()).unwrap();
+        plan_save_design(&eng, P, id, "d".into()).unwrap();
+        let mut own = step("own", &["src/a.rs"], &[]);
+        own.sub = Some(a);
+        plan_save_steps(&eng, P, id, vec![own]).unwrap();
+        // What the page does when the owner edits it.
+        ticket_park(&eng, P, a).unwrap();
+        ticket_update(&eng, P, a, Some("better".into()), None, None).unwrap();
+        ticket_plan_approve(&eng, P, id).unwrap();
+        eng.idle();
+        assert_eq!(get(&eng, a).state, TicketState::InProgress);
     }
 
     #[test]

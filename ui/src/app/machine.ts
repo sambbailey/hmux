@@ -1,4 +1,4 @@
-import type { MachineLoadDto, MachineStatsDto } from './api.service';
+import type { MachineLoadDto, MachineSimDto, MachineStatsDto } from './api.service';
 
 /** Tabs named in the card; the rest share one line. */
 const MAX_TABS = 5;
@@ -10,6 +10,16 @@ export interface LoadRow {
   mem: string;
   /** Not one of the user's tabs. */
   muted: boolean;
+  /** Part of the row above. */
+  nested?: boolean;
+  /** What it is, after the name. */
+  kind?: string;
+}
+
+/** Rows under a heading of their own. */
+export interface LoadGroup {
+  title: string;
+  rows: LoadRow[];
 }
 
 /** "18.5 GB", "640 MB": as Activity Monitor writes them (1 GB = 1024 MB). */
@@ -49,19 +59,25 @@ export function memLine(s: MachineStatsDto): string {
 
 const cpuText = (pct: number | null) => (pct === null ? '–' : `${Math.round(pct)}%`);
 
-export function loadRows(s: MachineStatsDto): LoadRow[] {
-  const row = (key: string, name: string, l: MachineLoadDto, muted: boolean): LoadRow => ({ key, name, cpu: cpuText(l.cpuPct), mem: memText(l.memBytes), muted });
+export function loadGroups(s: MachineStatsDto): LoadGroup[] {
+  const row = (key: string, name: string, l: MachineLoadDto, muted: boolean, more: Partial<LoadRow> = {}): LoadRow => ({ key, name, cpu: cpuText(l.cpuPct), mem: memText(l.memBytes), muted, ...more });
+  const nested = (sims: MachineSimDto[] = []) => sims.map((d) => row(d.udid, d.name, d, true, { nested: true }));
   // One tab too many takes the line that would say "1 more tab".
   const shown = s.tabs.length <= MAX_TABS + 1 ? s.tabs : s.tabs.slice(0, MAX_TABS);
   const rest = s.tabs.slice(shown.length);
-  const rows = shown.map((t) => row(t.agentId, t.name, t, false));
+  const tabs = shown.flatMap((t) => [row(t.agentId, t.name, t, false), ...nested(t.sims)]);
   if (rest.length) {
     const sum: MachineLoadDto = {
       cpuPct: rest.some((t) => t.cpuPct === null) ? null : rest.reduce((n, t) => n + t.cpuPct!, 0),
       memBytes: rest.reduce((n, t) => n + t.memBytes, 0),
     };
-    rows.push(row('+rest', `${rest.length} more tabs`, sum, true));
+    tabs.push(row('+rest', `${rest.length} more tabs`, sum, true));
   }
-  rows.push(row('+hmux', 'hmux', s.hmux, true), row('+other', 'Everything else', s.other, true));
-  return rows;
+  const own = s.sims ?? [];
+  const others = own.map((d) => row(d.udid, d.name, d, false, { kind: 'simulator' }));
+  if (s.simRendering) others.push(row('+rendering', 'Simulator rendering', s.simRendering, true));
+  others.push(row('+hmux', 'hmux', s.hmux, true), row('+other', 'Everything else', s.other, true));
+  others.push(...(s.top ?? []).map((t) => row(`+top ${t.name}`, t.name, t, true, { nested: true })));
+  const title = s.tabs.some((t) => t.sims?.length) ? 'By tab, with its simulators' : 'By tab';
+  return own.length ? [{ title, rows: tabs }, { title: 'Not from a tab', rows: others }] : [{ title, rows: [...tabs, ...others] }];
 }

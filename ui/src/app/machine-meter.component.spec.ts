@@ -123,7 +123,7 @@ describe('MachineMeterComponent', () => {
     const t = await setup(async () => sample());
     t.btn()!.click();
     await t.pass(0);
-    expect(Array.from(t.card()!.querySelectorAll('tbody th')).map((e) => e.textContent)).toEqual(['Fix usage limit', 'hmux', 'Everything else']);
+    expect(Array.from(t.card()!.querySelectorAll('tbody th[scope=row]')).map((e) => e.textContent)).toEqual(['Fix usage limit', 'hmux', 'Everything else']);
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     await t.pass(0);
     expect(t.card()).toBeNull();

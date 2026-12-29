@@ -489,6 +489,39 @@ fn ticket_create_update_delete_through_dispatch() {
 }
 
 #[test]
+fn ticket_park_and_screenshots_through_dispatch() {
+    let h = host_with_board();
+    let eng = h.engine.as_ref().unwrap();
+    eng.with_db(|db| {
+        crate::tickets::config::save_override(db, Some("p"), &json!({"auto_start": false}))
+    })
+    .unwrap();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "Fix it", "description": "", "acceptance": "", "draft": true}),
+    )
+    .unwrap();
+    let args = json!({"workspaceId": "p", "id": t["id"]});
+    dispatch(&h, "ticket_ready", args.clone()).unwrap();
+    dispatch(&h, "ticket_park", args).unwrap();
+    let ticket =
+        || dispatch(&h, "board_state", json!({"workspaceId": "p"})).unwrap()["tickets"][0].clone();
+    assert_eq!(ticket()["proposed"], true);
+    let err = dispatch(
+        &h,
+        "ticket_update",
+        json!({"workspaceId": "p", "id": t["id"], "title": "New", "screenshots": ["/nope.txt"]}),
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("nope.txt is not a PNG"),
+        "{err:?}"
+    );
+    assert_eq!(ticket()["title"], "Fix it", "all or nothing");
+}
+
+#[test]
 fn trigger_create_list_delete_through_dispatch() {
     let h = host_with_board();
     let input = json!({

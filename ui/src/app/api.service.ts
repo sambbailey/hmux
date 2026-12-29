@@ -606,7 +606,12 @@ export interface MachineLoadDto {
   cpuPct: number | null;
   memBytes: number;
 }
-/** How busy this machine is (`machine_stats`). */
+/** A running simulator with all that runs in it. */
+export interface MachineSimDto extends MachineLoadDto {
+  udid: string;
+  name: string;
+}
+/** How busy this machine is (`machine_stats`). Optional: an older server does not send it. */
 export interface MachineStatsDto {
   cpuPct: number | null;
   cores: number;
@@ -614,10 +619,18 @@ export interface MachineStatsDto {
   memTotalBytes: number;
   /** What macOS says about memory; high use alone is normal. */
   pressure: 'normal' | 'warn' | 'critical';
-  /** Most memory first. */
-  tabs: (MachineLoadDto & { agentId: string; name: string })[];
+  /** The lists are by CPU, busiest first, instead of by memory. */
+  byCpu?: boolean;
+  /** Each with its simulators counted in. */
+  tabs: (MachineLoadDto & { agentId: string; name: string; sims?: MachineSimDto[] })[];
+  /** Simulators no tab is known to run. */
+  sims?: MachineSimDto[];
+  /** What draws the simulators' screens, for all of them. */
+  simRendering?: MachineLoadDto | null;
   hmux: MachineLoadDto;
   other: MachineLoadDto;
+  /** The biggest programs in `other`. */
+  top?: (MachineLoadDto & { name: string })[];
 }
 /** A newer hmux ready to install (`update_available`, `update-available`). */
 export interface UpdateDto {
@@ -1834,7 +1847,12 @@ export class HmuxApi {
   ticketReady(workspaceId: string, id: number): Promise<void> {
     return this.t.call<void>('ticket_ready', { workspaceId, id });
   }
-  ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string }): Promise<void> {
+  /** Take a queued ticket out of the queue; it waits until marked ready or started. */
+  ticketPark(workspaceId: string, id: number): Promise<void> {
+    return this.t.call<void>('ticket_park', { workspaceId, id });
+  }
+  /** `screenshots` is the whole new list: stored paths to keep plus newly picked files. */
+  ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string; screenshots?: string[] }): Promise<void> {
     return this.t.call<void>('ticket_update', { workspaceId, id, ...fields });
   }
   /** Open (or reuse) a Backlog ticket's planning chat; resolves to its agent id. */

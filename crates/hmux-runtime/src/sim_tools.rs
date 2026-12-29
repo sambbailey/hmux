@@ -190,6 +190,7 @@ fn open<H: Host>(host: &H, ws: &WorkspaceId, agent: &str, name: &str) -> Result<
     };
     let tab = open_simulator(host, args).map_err(fail)?;
     sim_control::set_last_used(host, agent, &device.udid);
+    host.state().machine.note_sim_user(&device.udid, agent);
     let place = if open_before.contains(&device.udid) {
         "is already open in this workspace"
     } else if share_a_split(host, ws, agent, &tab) {

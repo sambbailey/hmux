@@ -82,6 +82,10 @@ pub(super) struct Inner {
     pub(super) trigger_zone: Mutex<Option<TimeZone>>,
     /// Serialises `ticket_plan_open`, so two callers never create two planners.
     pub(super) plan_open: Mutex<()>,
+    /// What each ticket's planner last read of its text, so it never writes
+    /// over words of the owner's it has not seen. Lost on restart: the planner
+    /// is then shown the text again before its next edit.
+    pub(super) plan_seen: Mutex<HashMap<(String, u32), super::plan::TicketText>>,
     /// Epics whose reset cascade is running. Their sub-tasks do not start
     /// meanwhile, so the cascade needs no lock held across host calls.
     pub(super) resetting: Mutex<HashSet<(String, u32)>>,
@@ -112,7 +116,7 @@ pub struct TicketEngine {
 
 /// A sub-task can start once its epic is In Progress or Blocked and its lead
 /// has a run (the sub-task's worktree is cut from the lead's branch).
-fn parent_ready(db: &Db, project: &str, parent: u32) -> Result<bool> {
+pub(super) fn parent_ready(db: &Db, project: &str, parent: u32) -> Result<bool> {
     let open = db
         .ticket(project, parent)?
         .is_some_and(|p| matches!(p.state, TicketState::InProgress | TicketState::Blocked));
@@ -170,6 +174,7 @@ impl TicketEngine {
                 limit_seen: AtomicBool::new(false),
                 trigger_zone: Mutex::new(None),
                 plan_open: Mutex::new(()),
+                plan_seen: Mutex::new(HashMap::new()),
                 resetting: Mutex::new(HashSet::new()),
                 rsched: Mutex::new(()),
                 confirms: Confirms::default(),
@@ -842,8 +847,14 @@ impl TicketEngine {
         // were always held is released too. Other parked tickets (owner
         // drafts, reviewer follow-ups, `hold`-mode tickets) stay parked.
         let release_chat = cfg.agent_ticket_mode == AgentTicketMode::Auto;
+        // Except one the owner took out of the queue themselves.
+        let owner_parked = |id: u32| {
+            self.with_db(|db| db.events(project, id))
+                .is_ok_and(|evs| evs.iter().any(|e| e.kind == super::commands::PARKED_EVENT))
+        };
         for t in tickets.iter().filter(|t| {
-            let parked = t.proposed && !(release_chat && t.created_by == CreatedBy::Chat);
+            let parked = t.proposed
+                && !(release_chat && t.created_by == CreatedBy::Chat && !owner_parked(t.id));
             // A plan the owner has not approved is not the scheduler's to start.
             let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
             t.state == TicketState::Backlog
@@ -1118,6 +1129,7 @@ impl TicketEngine {
                 self.host().archive_tab(&p);
             }
             eventlog::log(format!("ticket {project}/T-{tid} deleted"));
+            lock(&self.inner.plan_seen).remove(&(project.to_string(), tid));
             super::screenshots::remove(&self.host().screenshots_root(), &ticket.screenshots);
             if let Some(r) = &run {
                 lock(&self.inner.perms).1.remove(&r.agent_id);

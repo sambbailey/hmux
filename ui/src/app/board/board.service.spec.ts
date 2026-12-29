@@ -25,6 +25,27 @@ describe('BoardService', () => {
     localStorage.setItem('hmux.boardDraft.wOld', JSON.stringify({ open: true, title: 'T', description: 'd', planTicket: 4, mode: 'manual', screenshots: ['/a.png'] }));
     TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: {} }] });
     const svc = TestBed.inject(BoardService);
-    expect(svc.draft('wOld')).toEqual({ description: 'd', screenshots: ['/a.png'] });
+    expect(svc.draft('wOld')).toEqual({ title: 'T', description: 'd', acceptance: '', screenshots: ['/a.png'] });
+  });
+
+  it('a draft from the old ⌘K box loads with the missing fields empty', () => {
+    localStorage.setItem('hmux.boardDraft.wBox', JSON.stringify({ description: 'd' }));
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: {} }] });
+    expect(TestBed.inject(BoardService).draft('wBox')).toEqual({ title: '', description: 'd', acceptance: '', screenshots: [] });
+  });
+
+  it('a draft holding only a title or done-when text is kept in storage', () => {
+    vi.useFakeTimers();
+    try {
+      TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: {} }] });
+      const svc = TestBed.inject(BoardService);
+      svc.patchDraft('wT', { title: 'T' });
+      svc.patchDraft('wA', { acceptance: 'a' });
+      vi.advanceTimersByTime(1000);
+      expect(JSON.parse(localStorage.getItem('hmux.boardDraft.wT')!).title).toBe('T');
+      expect(JSON.parse(localStorage.getItem('hmux.boardDraft.wA')!).acceptance).toBe('a');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
