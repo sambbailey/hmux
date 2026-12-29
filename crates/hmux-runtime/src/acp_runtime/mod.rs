@@ -12,6 +12,7 @@
 pub mod agent_auth;
 pub mod agent_models;
 pub mod app;
+mod asks;
 pub mod auth;
 pub mod bg_tasks;
 pub mod blocks;
@@ -514,6 +515,14 @@ impl AcpRuntime {
                     rt.settle_after_bg(own_turn::WAKE_GRACE);
                     rt.restart_due();
                     rt.limit_poll(limit_wait::QUIET);
+                    if rt
+                        .0
+                        .subs
+                        .asks_swept
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        rt.sweep_asks(asks::ASK_GRACE_MS);
+                    }
                 }
                 None => break,
             }

@@ -280,6 +280,10 @@ impl AcpRuntime {
         let Some(q) = self.unqueue(agent_id, id) else {
             return Ok(());
         };
+        if matches!(q.origin, Origin::Agent(_)) {
+            // Another agent still waits for the answer.
+            return self.prompt_from(agent_id, &q.text, &q.files, q.origin);
+        }
         self.prompt_with_files(agent_id, &q.text, &q.files)
     }
 
@@ -585,8 +589,8 @@ impl AcpRuntime {
             // got written leaves them owed; a crash before this leaves them in flight).
             self.prompt_written(agent_id, prompt_id, written);
         }
-        if tab.parent.is_some() {
-            // Saved so the turn still reaches the lead the same way if hmux restarts before it ends.
+        if tab.parent.is_some() || matches!(tab.turn_origin, Some(Origin::Agent(_))) {
+            // Saved so the turn still reaches the lead (or who asked) the same way if hmux restarts before it ends.
             let prompt_id = conn.next_id;
             self.save_turn(agent_id, tab.turn_origin.map(|o| (o, prompt_id)));
         }

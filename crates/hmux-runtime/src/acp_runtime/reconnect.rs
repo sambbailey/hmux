@@ -195,6 +195,11 @@ impl AcpRuntime {
     /// App exit: adapters that outlive hmux (tmux hosts) are let go, still running;
     /// plain child adapters end. Nothing hmux is not connected to is touched.
     pub fn detach_all(&self) {
+        // Questions between agents go on without hmux too.
+        self.0
+            .subs
+            .asks_swept
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let plain: Vec<String> = {
             let mut tabs = self.tabs();
             // App exit: no lead may be woken (started) by a subagent stopping before it.

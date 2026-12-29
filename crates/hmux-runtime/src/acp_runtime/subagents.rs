@@ -186,6 +186,9 @@ pub struct Shared {
     keep_chips: std::sync::atomic::AtomicBool,
     /// Auto-tidy is on unless this is set (only tests switch it off).
     no_tidy: std::sync::atomic::AtomicBool,
+    /// Questions between agents are swept (see `asks`): from when the tabs that
+    /// outlived the last hmux are back, until this one quits.
+    pub(super) asks_swept: std::sync::atomic::AtomicBool,
     /// `reconnect_all` calls in progress: a subagent not reached yet may still be running.
     pub(super) reconnecting: std::sync::atomic::AtomicUsize,
     /// Where the hmux request socket and `hmux-hook` are, once the app has
@@ -421,7 +424,7 @@ impl AcpRuntime {
     /// of, so it survives an hmux restart (see `PersistedTurn`).
     pub(super) fn save_turn(&self, agent_id: &str, turn: Option<(Origin, u64)>) {
         let turn = turn.map(|(o, prompt_id)| PersistedTurn {
-            origin: o.as_str().to_string(),
+            origin: o.saved(),
             prompt_id,
         });
         let mut store = lock(&self.0.core.store);
@@ -603,6 +606,18 @@ impl AcpRuntime {
     pub(super) fn finish_turn(&self, agent_id: &str, tab: &mut Tab, end: TurnEnd) {
         let origin = tab.turn_origin.take();
         let Some(lead) = tab.parent.clone() else {
+            if let Some(Origin::Agent(n)) = origin {
+                let msg = reply_since_last_prompt(tab.conv.blocks_from(0)).unwrap_or_default();
+                match end {
+                    TurnEnd::Cancelled => {
+                        self.answer_ask(agent_id, n, "it was stopped before it finished", true)
+                    }
+                    _ if msg.is_empty() => {
+                        self.answer_ask(agent_id, n, "it ended without a message", true)
+                    }
+                    _ => self.answer_ask(agent_id, n, &msg, end == TurnEnd::Failed),
+                }
+            }
             return;
         };
         // In a replay, a turn with an origin is the one the previous hmux saved and never
@@ -971,6 +986,10 @@ impl AcpRuntime {
     /// Send each lead its queued wake-ups (as one prompt) when it is idle.
     /// Called after every adapter message and at startup.
     pub fn deliver_pending_all(&self) {
+        self.0
+            .subs
+            .asks_swept
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         if self.0.core.quiet() {
             return;
         }

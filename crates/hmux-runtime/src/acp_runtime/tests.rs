@@ -11450,3 +11450,6 @@ fn ticket_named(title: &str) -> NewTicket {
         parent_id: None,
     }
 }
+
+#[path = "asks_tests.rs"]
+mod asks;

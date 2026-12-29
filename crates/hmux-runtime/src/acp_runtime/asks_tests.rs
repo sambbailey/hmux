@@ -1,0 +1,502 @@
+//! `ask_agent`: a Claude tab messages an agent the owner mentioned with @.
+
+use super::*;
+use hmux_core::store::AskGrant;
+use hmux_core::usage::{Usage, UsageWindow};
+
+fn add(f: &Fx, agent: &str, name: Option<&str>) -> String {
+    let mut store = lock(&f.core.store);
+    let ws = store.workspaces[0].id.clone();
+    store.add_acp_agent(&ws, name, agent).unwrap().0
+}
+
+fn grants(f: &Fx) -> Vec<AskGrant> {
+    lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_ref()
+        .unwrap()
+        .asks
+        .clone()
+}
+
+fn left(f: &Fx) -> u8 {
+    grants(f)[0].left
+}
+
+fn idle_grant(f: &Fx) -> bool {
+    grants(f).iter().all(|g| g.waiting.is_none())
+}
+
+/// A Claude tab that mentioned one other tab.
+fn mentioned(script: Script, agent: &str) -> (Fx, String) {
+    let f = fx(script);
+    let to = add(&f, agent, None);
+    f.rt.grant_asks(&f.id, &[to.clone()]);
+    (f, to)
+}
+
+/// Every prompt that reached an adapter, notes included.
+fn sent_prompts(f: &Fx) -> Vec<String> {
+    lock(&f.fake.seen).prompt_texts.clone()
+}
+
+fn told(f: &Fx) -> String {
+    sent_prompts(f).join("\n")
+}
+
+fn blocks_text(f: &Fx, id: &str) -> String {
+    serde_json::to_string(&f.rt.blocks(id, 0)).unwrap()
+}
+
+fn claude_usage(f: &Fx, pct: f64) {
+    let now = crate::app_state::now_ms();
+    *lock(&f.core.usage) = Some(Usage {
+        five_hour: Some(UsageWindow {
+            pct,
+            resets_at: Some(now / 1000 + 3600),
+        }),
+        seven_day: None,
+        observed_ms: now,
+        source: Default::default(),
+    });
+}
+
+#[test]
+fn ask_without_a_mention_is_refused() {
+    let f = fx(Script::default());
+    let to = add(&f, "codex", None);
+    let e = f.rt.ask_agent(&f.id, &to, "hi").unwrap_err();
+    assert!(e.contains("has not mentioned"), "{e}");
+    assert_eq!(f.rt.state(&to), AcpTabState::NotStarted);
+}
+
+#[test]
+fn a_mention_allows_three_asks_and_a_new_one_resets_to_three() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    for n in (0..3).rev() {
+        f.rt.ask_agent(&f.id, &to, "check it").unwrap();
+        assert_eq!(left(&f), n);
+        wait_for("answered", || idle_grant(&f));
+    }
+    let e = f.rt.ask_agent(&f.id, &to, "again").unwrap_err();
+    assert!(e.contains("3 messages"), "{e}");
+    f.rt.grant_asks(&f.id, &[to.clone()]);
+    f.rt.grant_asks(&f.id, &[to]);
+    assert_eq!(left(&f), 3, "never more than three");
+    assert_eq!(grants(&f).len(), 1);
+}
+
+#[test]
+fn a_mention_tells_claude_once_that_it_may_ask() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    f.rt.grant_asks(&f.id, &[to.clone()]);
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("sent", || !sent_prompts(&f).is_empty());
+    let sent = sent_prompts(&f).remove(0);
+    assert_eq!(sent.matches("ask_agent").count(), 1, "{sent}");
+    assert!(sent.contains(&to), "{sent}");
+}
+
+#[test]
+fn only_other_chat_tabs_of_the_workspace_can_be_asked() {
+    let f = fx(Script::default());
+    let (elsewhere, term, sub, planner, reviewer) = {
+        let mut s = lock(&f.core.store);
+        let ws = s.workspaces[0].id.clone();
+        let dir = f._dir.path().join("other");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws2 = s.add_workspace("other", &dir).unwrap().0;
+        let lead = AgentId(f.id.clone());
+        (
+            s.add_acp_agent(&ws2, None, "codex").unwrap().0,
+            s.add_agent(&ws, None, hmux_core::store::AgentKind::Shell)
+                .unwrap()
+                .0,
+            s.add_acp_subagent(&ws, &lead, "tests").unwrap().0,
+            s.add_acp_agent(&ws, None, "claude").unwrap().0,
+            s.add_acp_agent(&ws, None, "claude").unwrap().0,
+        )
+    };
+    let tools = ticket_tools_for(&f, &[]);
+    lock(&tools.planners).push(planner.clone());
+    lock(&tools.reviewers).push(reviewer.clone());
+    let all = [
+        f.id.clone(),
+        elsewhere,
+        term,
+        sub,
+        planner.clone(),
+        reviewer,
+        "gone".into(),
+    ];
+    f.rt.grant_asks(&f.id, &all);
+    assert!(grants(&f).is_empty(), "{:?}", grants(&f));
+    // Nor may a planner, or a Codex tab, ask anyone.
+    let codex = add(&f, "codex", None);
+    for asker in [&planner, &codex] {
+        f.rt.grant_asks(asker, &[f.id.clone()]);
+        assert!(f.rt.ask_agent(asker, &f.id, "hi").is_err());
+    }
+}
+
+#[test]
+fn ask_reaches_a_codex_tab_as_an_agents_message() {
+    let (f, to) = mentioned(
+        Script {
+            sub_hang: true,
+            ..Script::default()
+        },
+        "codex",
+    );
+    let said = f.rt.ask_agent(&f.id, "codex", "is a.rs right?").unwrap();
+    assert!(said.contains("usage is unknown"), "{said}");
+    assert!(said.contains("2 messages left"), "{said}");
+    wait_for("sent", || !sent_prompts(&f).is_empty());
+    let sent = sent_prompts(&f).remove(0);
+    assert!(
+        sent.contains("asks, not the user: is a.rs right?"),
+        "{sent}"
+    );
+    assert!(sent.contains("not the user's approval"), "{sent}");
+    let g = grants(&f).remove(0);
+    assert_eq!((g.agent, g.left, g.waiting.is_some()), (to, 2, true));
+}
+
+#[test]
+fn ask_near_the_limit_is_refused_and_keeps_the_message() {
+    let (f, to) = mentioned(Script::default(), "claude");
+    claude_usage(&f, 90.0);
+    let e = f.rt.ask_agent(&f.id, &to, "hi").unwrap_err();
+    assert!(e.contains("90%"), "{e}");
+    assert_eq!(left(&f), 3);
+    assert_eq!(f.rt.state(&to), AcpTabState::NotStarted);
+    claude_usage(&f, 41.0);
+    let said = f.rt.ask_agent(&f.id, &to, "hi").unwrap();
+    assert!(said.contains("session 41% used"), "{said}");
+}
+
+#[test]
+fn a_second_ask_waits_for_the_first() {
+    let (f, to) = mentioned(
+        Script {
+            sub_hang: true,
+            ..Script::default()
+        },
+        "codex",
+    );
+    f.rt.ask_agent(&f.id, &to, "one").unwrap();
+    let e = f.rt.ask_agent(&f.id, &to, "two").unwrap_err();
+    assert!(e.contains("not answered"), "{e}");
+    assert_eq!(left(&f), 2);
+}
+
+#[test]
+fn ask_to_a_busy_target_is_queued() {
+    let (f, to) = mentioned(
+        Script {
+            sub_hang: true,
+            ..Script::default()
+        },
+        "codex",
+    );
+    f.rt.prompt(&to, "the owner's work").unwrap();
+    wait_for("busy", || f.rt.state(&to) == AcpTabState::Running);
+    f.rt.ask_agent(&f.id, &to, "a question").unwrap();
+    assert_eq!(f.rt.queue(&to).len(), 1);
+    f.rt.sweep_asks(0);
+    assert!(!idle_grant(&f), "queued: still open");
+}
+
+#[test]
+fn a_stopped_target_is_not_started() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    f.rt.prompt(&to, "hi").unwrap();
+    wait_for("ready", || f.rt.state(&to) == AcpTabState::Ready);
+    f.rt.stop(&to);
+    let e = f.rt.ask_agent(&f.id, &to, "hi").unwrap_err();
+    assert!(e.contains("stopped"), "{e}");
+    assert_eq!(left(&f), 3);
+}
+
+#[test]
+fn two_tabs_with_one_name_need_the_id() {
+    let f = fx(Script::default());
+    let (a, b) = (add(&f, "codex", Some("Fix")), add(&f, "codex", Some("Fix")));
+    f.rt.grant_asks(&f.id, &[a, b.clone()]);
+    let e = f.rt.ask_agent(&f.id, "Fix", "hi").unwrap_err();
+    assert!(e.contains("id"), "{e}");
+    f.rt.ask_agent(&f.id, &b, "hi").unwrap();
+}
+
+#[test]
+fn the_reply_wakes_the_asker_once() {
+    let (f, to) = mentioned(
+        Script {
+            reply: Some("looks right".into()),
+            ..Script::default()
+        },
+        "codex",
+    );
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    wait_for("told", || told(&f).contains("looks right"));
+    wait_for("asker done", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && idle_grant(&f)
+    });
+    f.rt.sweep_asks(0);
+    f.rt.deliver_due();
+    settle();
+    let wakes = sent_prompts(&f)
+        .iter()
+        .filter(|t| t.contains("replied: looks right"))
+        .count();
+    assert_eq!(wakes, 1);
+}
+
+#[test]
+fn a_reply_to_a_busy_asker_waits_for_its_turn_to_end() {
+    let (f, to) = mentioned(
+        Script {
+            lead_hang: true,
+            ..Script::default()
+        },
+        "codex",
+    );
+    f.rt.prompt(&f.id, "work").unwrap();
+    wait_for("busy", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    wait_for("answered", || idle_grant(&f));
+    settle();
+    let woken = |f: &Fx| sent_prompts(f).iter().any(|t| t.contains("replied"));
+    assert!(!woken(&f));
+    f.rt.cancel(&f.id);
+    wait_for("woken", || woken(&f));
+}
+
+#[test]
+fn the_owners_own_turn_in_the_target_is_not_reported() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    f.rt.prompt(&to, "just me").unwrap();
+    wait_for("ready", || f.rt.state(&to) == AcpTabState::Ready);
+    settle();
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
+}
+
+#[test]
+fn a_cancelled_question_is_reported_as_not_finished() {
+    let (f, to) = mentioned(
+        Script {
+            sub_hang: true,
+            ..Script::default()
+        },
+        "codex",
+    );
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    wait_for("running", || f.rt.state(&to) == AcpTabState::Running);
+    f.rt.cancel(&to);
+    wait_for("told", || told(&f).contains("did not finish"));
+}
+
+/// Every way a question can vanish ends in one report.
+fn lost(how: impl Fn(&Fx, &str), busy: bool) {
+    let (f, to) = mentioned(
+        Script {
+            sub_hang: true,
+            ..Script::default()
+        },
+        "codex",
+    );
+    if busy {
+        f.rt.prompt(&to, "the owner's work").unwrap();
+        wait_for("busy", || f.rt.state(&to) == AcpTabState::Running);
+    }
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    wait_for("running", || f.rt.state(&to) == AcpTabState::Running);
+    f.rt.sweep_asks(0);
+    assert!(!idle_grant(&f), "still open");
+    how(&f, &to);
+    f.rt.sweep_asks(0);
+    f.rt.sweep_asks(0);
+    wait_for("told", || told(&f).contains("did not finish"));
+    settle();
+    let n = sent_prompts(&f)
+        .iter()
+        .filter(|t| t.contains("did not finish"))
+        .count();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn a_stopped_question_is_reported() {
+    lost(|f, to| f.rt.stop(to), false);
+}
+
+#[test]
+fn a_question_removed_from_the_queue_is_reported() {
+    lost(
+        |f, to| {
+            let id = f.rt.queue(to)[0].id;
+            f.rt.unqueue(to, id).unwrap();
+        },
+        true,
+    );
+}
+
+#[test]
+fn a_question_queued_in_a_stopped_tab_is_reported_and_leaves_the_queue() {
+    lost(|f, to| f.rt.stop(to), true);
+    let (f, to) = mentioned(
+        Script {
+            sub_hang: true,
+            ..Script::default()
+        },
+        "codex",
+    );
+    f.rt.prompt(&to, "work").unwrap();
+    wait_for("busy", || f.rt.state(&to) == AcpTabState::Running);
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    f.rt.stop(&to);
+    f.rt.sweep_asks(0);
+    assert!(
+        f.rt.queue(&to).is_empty(),
+        "it must not run later for nobody"
+    );
+}
+
+#[test]
+fn a_closed_target_is_reported() {
+    lost(
+        |f, to| {
+            f.rt.stop(to);
+            lock(&f.core.store).remove_agent(&AgentId(to.into()));
+        },
+        false,
+    );
+}
+
+#[test]
+fn a_crashed_target_is_reported() {
+    let (f, to) = mentioned(
+        Script {
+            crash_with: Some("boom".into()),
+            ..Script::default()
+        },
+        "codex",
+    );
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    wait_for("crashed", || {
+        matches!(f.rt.state(&to), AcpTabState::Crashed { .. })
+    });
+    f.rt.sweep_asks(0);
+    assert!(idle_grant(&f));
+}
+
+#[test]
+fn sending_a_queued_question_now_still_reports_back() {
+    let (f, to) = mentioned(
+        Script {
+            sub_delay_ms: 300,
+            ..Script::default()
+        },
+        "codex",
+    );
+    f.rt.prompt(&to, "work").unwrap();
+    wait_for("busy", || f.rt.state(&to) == AcpTabState::Running);
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    f.rt.stop(&to);
+    // Stopped with the question still queued: the owner sends it by hand.
+    let id = f.rt.queue(&to)[0].id;
+    f.rt.send_now(&to, id).unwrap();
+    wait_for("told", || told(&f).contains("replied: hello"));
+}
+
+#[test]
+fn a_reply_to_a_closed_asker_is_dropped() {
+    let (f, to) = mentioned(
+        Script {
+            sub_delay_ms: 200,
+            ..Script::default()
+        },
+        "codex",
+    );
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    lock(&f.core.store).remove_agent(&AgentId(f.id.clone()));
+    wait_for("answered", || blocks_text(&f, &to).contains("hello"));
+    wait_for("ready", || f.rt.state(&to) == AcpTabState::Ready);
+}
+
+/// As the store looks after hmux quit while `to` worked on question 7.
+fn asked_before_restart(f: &Fx, to: &str, saved_turn: bool) {
+    let mut s = lock(&f.core.store);
+    let g = s.agent_mut(&AgentId(f.id.clone())).unwrap();
+    g.acp.as_mut().unwrap().asks[0].waiting = Some(7);
+    if saved_turn {
+        let t = s.agent_mut(&AgentId(to.into())).unwrap();
+        t.acp.as_mut().unwrap().turn = Some(hmux_core::store::PersistedTurn {
+            origin: "agent:7".into(),
+            prompt_id: 3,
+        });
+    }
+}
+
+#[test]
+fn a_running_question_survives_a_restart_and_is_answered_once() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    asked_before_restart(&f, &to, true);
+    let mut h = attach(
+        &f,
+        vec![(to.clone(), vec![sent(prompt_req(3, "check")), LIVE.into()])],
+    );
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || f.rt.state(&to) == AcpTabState::Running);
+    f.rt.sweep_asks(0);
+    assert!(!idle_grant(&f), "still open");
+    let t = h.get_mut(&to).unwrap();
+    t.send(&chunk("fine").to_string());
+    t.send(&end_turn(3).to_string());
+    wait_for("told", || told(&f).contains("replied: fine"));
+    assert!(idle_grant(&f));
+}
+
+#[test]
+fn a_question_answered_while_hmux_was_closed_is_reported() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    asked_before_restart(&f, &to, true);
+    let _h = attach(
+        &f,
+        vec![(
+            to.clone(),
+            vec![
+                sent(prompt_req(3, "check")),
+                out(chunk("fine")),
+                out(end_turn(3)),
+                LIVE.into(),
+            ],
+        )],
+    );
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("answered", || idle_grant(&f));
+    f.rt.deliver_pending_all();
+    wait_for("told", || told(&f).contains("replied: fine"));
+}
+
+#[test]
+fn a_queued_question_lost_in_a_restart_is_reported() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    asked_before_restart(&f, &to, false);
+    f.rt.sweep_asks(0);
+    wait_for("told", || told(&f).contains("did not finish"));
+}
+
+#[test]
+fn ask_agent_over_the_socket_returns_the_usage_line() {
+    let (f, to) = mentioned(Script::default(), "claude");
+    claude_usage(&f, 12.0);
+    let tok = f.rt.issue_token(&f.id);
+    let call = |args| super::super::mcp::handle(&f.rt, &mcp_req(&f.id, "ask_agent", &tok, args));
+    let empty = call(json!({"agent": to, "text": " "})).unwrap();
+    assert!(!empty.ok);
+    let r = call(json!({"agent": to, "text": "hi"})).unwrap();
+    assert!(mcp_text(&r).contains("session 12% used"));
+}
