@@ -100,6 +100,8 @@ pub struct FakeHost {
     pub tmux_died: std::sync::atomic::AtomicBool,
     /// When the usage limit lifts, while it is hit.
     pub limited_until: Mutex<Option<u64>>,
+    /// When everything was stopped, while the project is held.
+    pub held_since: Mutex<Option<u64>>,
     busy: Mutex<HashSet<String>>,
     pub fail_prompts: AtomicBool,
     pub fail_set_model: AtomicBool,
@@ -133,6 +135,7 @@ impl FakeHost {
             texts: Default::default(),
             tmux_died: Default::default(),
             limited_until: Mutex::new(None),
+            held_since: Mutex::new(None),
             busy: Mutex::new(HashSet::new()),
             fail_prompts: AtomicBool::new(false),
             fail_set_model: AtomicBool::new(false),
@@ -375,6 +378,14 @@ impl TicketHost for FakeHost {
 
     fn resume(&self, agent_id: &str) -> bool {
         self.dead.lock().unwrap().remove(agent_id)
+    }
+
+    fn holds_project(&self, _project: &str) -> Option<u64> {
+        *self.held_since.lock().unwrap()
+    }
+
+    fn release_project(&self, _project: &str) {
+        *self.held_since.lock().unwrap() = None;
     }
 
     fn limited_until(&self) -> Option<u64> {

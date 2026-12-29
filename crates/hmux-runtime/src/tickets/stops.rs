@@ -12,7 +12,7 @@ use super::db::Db;
 use super::engine::TicketEngine;
 use super::machine::{
     block_kind, Input, BLOCK_ASK, BLOCK_CHECKS, BLOCK_ERROR, BLOCK_MERGE, BLOCK_PERMISSION,
-    BLOCK_STOPPED, SUB_APPLY, SUB_MERGE_WAIT, SUB_MERGING, SUB_REVIEWING,
+    BLOCK_STOPPED, SUB_APPLY, SUB_MERGE_WAIT, SUB_MERGING, SUB_REVIEWING, SUB_WAITING_SLOT,
 };
 use super::{Ticket, TicketState};
 
@@ -97,7 +97,9 @@ impl StopKind {
         let sub = t.sub_status.as_deref();
         let review = t.state == TicketState::Review;
         let merging = matches!(sub, Some(SUB_MERGING | SUB_MERGE_WAIT));
-        let waits_in_review = review && !merging && sub != Some(SUB_REVIEWING);
+        // Sent back and waiting for a slot: nothing for the owner to do.
+        let back = sub == Some(SUB_WAITING_SLOT);
+        let waits_in_review = review && !merging && !back && sub != Some(SUB_REVIEWING);
         match self {
             StopKind::Question => blocked(BLOCK_ASK),
             StopKind::Permission => blocked(BLOCK_PERMISSION),
@@ -105,7 +107,7 @@ impl StopKind {
             StopKind::TabExited => blocked(BLOCK_ERROR),
             StopKind::Checks => blocked(BLOCK_CHECKS),
             StopKind::MergeWaiting => review && merging,
-            StopKind::MergeFailed => blocked(BLOCK_MERGE) || (review && !merging),
+            StopKind::MergeFailed => blocked(BLOCK_MERGE) || (review && !merging && !back),
             StopKind::ReviewRounds | StopKind::ReviewerFailed => waits_in_review,
             StopKind::MergerResult => review && sub == Some(SUB_APPLY),
         }

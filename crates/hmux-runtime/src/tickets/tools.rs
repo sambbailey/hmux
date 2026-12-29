@@ -623,7 +623,9 @@ impl TicketEngine {
                         },
                     )
                     .map_err(|e| e.to_string())?;
-                Ok(if t.state == TicketState::InProgress {
+                Ok(if super::machine::waiting_for_slot(&t) {
+                    "Verdict recorded: sent back with your notes. The agent gets them when a slot frees. You are done."
+                } else if t.state == TicketState::InProgress {
                     "Verdict recorded: sent back to the agent with your notes. You are done."
                 } else {
                     "Verdict recorded. The send-back limit for this ticket is reached, so it waits for the owner. You are done."
