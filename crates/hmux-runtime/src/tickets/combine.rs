@@ -129,9 +129,31 @@ fn binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8000).any(|b| *b == 0)
 }
 
-fn git_dir(checkout: &Path) -> Result<PathBuf, MergeError> {
-    let dir = line(checkout, &["rev-parse", "--git-common-dir"])?;
-    Ok(checkout.join(dir))
+/// Where `checkout`'s journals live: its own git folder, not the one all
+/// worktrees share, so one checkout never touches another's.
+fn journals(checkout: &Path) -> Result<PathBuf, MergeError> {
+    let dir = line(checkout, &["rev-parse", "--absolute-git-dir"])?;
+    Ok(PathBuf::from(dir).join(DIR))
+}
+
+/// Every checkout of the repo `any` is in (its worktrees included).
+fn checkouts(any: &Path) -> Vec<PathBuf> {
+    let Ok(list) = line(any, &["worktree", "list", "--porcelain"]) else {
+        return Vec::new();
+    };
+    list.lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
+/// The checkout of `any`'s repo holding the journal `land`, and the journal.
+fn find_land(any: &Path, land: &str) -> Option<(PathBuf, PathBuf)> {
+    checkouts(any).into_iter().find_map(|c| {
+        let dir = journals(&c).ok()?.join(land);
+        dir.is_dir().then_some((c, dir))
+    })
 }
 
 fn top(checkout: &Path) -> Result<PathBuf, MergeError> {
@@ -171,7 +193,7 @@ pub fn plan(
         return Err(all_clash(ClashWhy::Overlap));
     };
     // The three versions `git merge-file` reads, private like the repo.
-    let Ok(scratch) = git_dir(checkout).map(|d| d.join(DIR).join(unique("plan"))) else {
+    let Ok(scratch) = journals(checkout).map(|d| d.join(unique("plan"))) else {
         return Err(all_clash(ClashWhy::Overlap));
     };
     if fs::create_dir_all(&scratch).is_err() {
@@ -363,11 +385,12 @@ pub(super) fn land_until(
         }
     };
     let root = top(checkout)?;
+    let checkout = root.as_path();
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
     let id = unique(&now_ms.to_string());
-    let dir = git_dir(checkout)?.join(DIR).join(&id);
+    let dir = journals(checkout)?.join(&id);
     fs::create_dir_all(&dir).map_err(io)?;
     let mut journal = Journal {
         old: old.to_string(),
@@ -458,11 +481,12 @@ pub(super) fn land_until(
 /// Finish or take back the combines a kill cut off: every file ends as the
 /// owner's old version while the base has not moved, else the combined one.
 pub fn recover(checkout: &Path) -> Result<(), MergeError> {
-    let journals = git_dir(checkout)?.join(DIR);
-    let Ok(read) = fs::read_dir(&journals) else {
+    // Paths in a journal are from the top: so are all git calls here.
+    let root = top(checkout)?;
+    let checkout = root.as_path();
+    let Ok(read) = fs::read_dir(journals(checkout)?) else {
         return Ok(());
     };
-    let root = top(checkout)?;
     for dir in read.flatten().map(|e| e.path()) {
         let journal = fs::read(dir.join("journal.json"))
             .ok()
@@ -516,24 +540,42 @@ fn journal(dir: &Path) -> Option<Journal> {
     serde_json::from_slice(&fs::read(dir.join("journal.json")).ok()?).ok()
 }
 
-/// True while the versions from before the combine `land` are still kept.
-pub fn can_undo(checkout: &Path, land: &str) -> bool {
-    git_dir(checkout)
-        .ok()
-        .and_then(|d| journal(&d.join(DIR).join(land)))
+/// `recover` every checkout of `any`'s repo.
+pub fn recover_all(any: &Path) -> Result<(), MergeError> {
+    let mut first = Ok(());
+    for c in checkouts(any) {
+        if let (Err(e), true) = (recover(&c), first.is_ok()) {
+            first = Err(e);
+        }
+    }
+    first
+}
+
+/// True while the versions from before the combine `land` (in any checkout of
+/// `any`'s repo) are still kept.
+pub fn can_undo(any: &Path, land: &str) -> bool {
+    find_land(any, land)
+        .and_then(|(_, dir)| journal(&dir))
         .is_some_and(|j| j.state == State::Done)
 }
 
 /// Put back the versions the combine `land` replaced, leaving the commit
 /// alone. All or nothing: a file saved over since means nothing is written.
-pub fn undo(checkout: &Path, land: &str) -> Result<(), MergeError> {
-    let dir = git_dir(checkout)?.join(DIR).join(land);
-    let Some(j) = journal(&dir).filter(|j| j.state == State::Done) else {
+pub fn undo(any: &Path, land: &str) -> Result<(), MergeError> {
+    let (checkout, dir) = find_land(any, land).unzip();
+    let Some(j) = dir
+        .as_deref()
+        .and_then(journal)
+        .filter(|j| j.state == State::Done)
+    else {
         return Err(MergeError::Other(
             "the versions from before are no longer kept".into(),
         ));
     };
-    let root = top(checkout)?;
+    let (Some(checkout), Some(dir)) = (checkout, dir) else {
+        unreachable!("a journal was read from it");
+    };
+    let root = top(&checkout)?;
     let kept = |n: usize, kind: &str| dir.join(format!("{n}.{kind}"));
     for (n, path) in j.paths.iter().enumerate() {
         if fs::read(root.join(path)).ok() != fs::read(kept(n, "result")).ok() {
@@ -552,12 +594,12 @@ pub fn undo(checkout: &Path, land: &str) -> Result<(), MergeError> {
 
 /// Drop finished combines older than `days`; an unfinished one is never
 /// dropped, `recover` puts it right.
-pub fn sweep(checkout: &Path, now_ms: u64, days: u32) {
-    let Ok(read) = git_dir(checkout).and_then(|d| fs::read_dir(d.join(DIR)).map_err(io)) else {
-        return;
-    };
+pub fn sweep(any: &Path, now_ms: u64, days: u32) {
     let keep_ms = u64::from(days) * 24 * 60 * 60 * 1000;
-    for dir in read.flatten().map(|e| e.path()) {
+    let all = checkouts(any)
+        .into_iter()
+        .filter_map(|c| fs::read_dir(journals(&c).ok()?).ok());
+    for dir in all.flatten().flatten().map(|e| e.path()) {
         let old = journal(&dir)
             .is_some_and(|j| j.state == State::Done && now_ms > j.created_ms + keep_ms);
         if old {

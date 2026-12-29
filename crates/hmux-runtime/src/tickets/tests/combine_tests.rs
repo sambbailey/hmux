@@ -418,3 +418,48 @@ fn the_next_merge_puts_a_blocked_combine_right_first() {
     assert_eq!(out(p, &["diff", "--cached", "--name-only"]), "");
     assert_uncommitted(p, "a.txt", &lines(&[(2, "theirs")]));
 }
+
+/// Nothing staged, and every combined file back to the owner's version.
+fn put_right(p: &Path, old: &str, files: &[Combined], ctx: &str) {
+    assert_eq!(out(p, &["rev-parse", "HEAD"]).trim(), old, "{ctx}");
+    for f in files {
+        assert_eq!(&fs::read(p.join(&f.path)).unwrap(), &f.local, "{ctx}");
+    }
+    assert_eq!(out(p, &["diff", "--cached", "--name-only"]), "", "{ctx}");
+}
+
+#[test]
+fn recovery_from_a_subfolder_of_the_checkout_repairs_the_index() {
+    let (d, old, new, files) = planned();
+    let p = d.path();
+    assert!(land_until(p, &old, &new, &files, "t", &|at| at == Point::Indexed).is_err());
+    let sub = p.join("sub");
+    fs::create_dir(&sub).unwrap();
+    recover(&sub).unwrap();
+    put_right(p, &old, &files, "recovered from sub");
+}
+
+#[test]
+fn a_journal_kept_in_one_worktree_survives_recovery_of_another() {
+    let (d, old, files, _) = locked_at(Point::Index(0));
+    let p = d.path();
+    fs::remove_file(p.join(".git/index.lock")).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let b = other.path().join("b");
+    run(
+        p,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "elsewhere",
+            b.to_str().unwrap(),
+        ],
+    );
+    recover(&b).unwrap();
+    let staged = out(p, &["diff", "--cached", "--name-only"]);
+    assert!(!staged.is_empty(), "A is left for A's own recovery");
+    recover(p).unwrap();
+    put_right(p, &old, &files, "recovered in A");
+}

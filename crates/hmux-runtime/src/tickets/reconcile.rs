@@ -61,7 +61,7 @@ impl TicketEngine {
         if worktree::repo_root(&dir).is_none() {
             return;
         }
-        if let Err(e) = combine::recover(&dir) {
+        if let Err(e) = combine::recover_all(&dir) {
             eventlog::log(format!("reconcile {project}: combine not recovered: {e}"));
         }
         self.sweep_merges(project);
