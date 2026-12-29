@@ -5,7 +5,7 @@ import { ago } from '../notifications.service';
 import { isRunning } from '../rail';
 import { commandState, limitWaitMs, tabStatusLabel } from '../status';
 import { stripItems } from '../strip';
-import type { Asked } from './wall-questions';
+import type { Asked } from './questions';
 
 export type WallFilter = 'all' | 'needs_you' | 'quiet' | 'working' | 'done';
 

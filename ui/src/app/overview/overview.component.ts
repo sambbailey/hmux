@@ -16,7 +16,7 @@ import { LOCAL } from '../transport-routing';
 import { OpenQuestionsService } from './open-questions.service';
 import { columnsFor, deal, matches, ticketMatches, wallBoxes, WallContext, wallCounts, WallFilter, WallRow } from './wall';
 import { WallAskComponent } from './wall-ask.component';
-import { Asked, atWorkOnTickets, withQuestions } from './wall-questions';
+import { Asked, atWorkOnTickets, withQuestions } from './questions';
 
 /** What the app knows of an agent that its state does not say. */
 export interface OverviewHost extends Pick<WallContext, 'elapsed' | 'reason' | 'tabOpen'> {

@@ -1,6 +1,6 @@
 import { AgentDto, QuestionField, WorkspaceDto } from '../api.service';
 import { OpenQuestion } from '../open-question';
-import { offerFor, placeQuestions } from './wall-questions';
+import { offerFor, placeQuestions } from './questions';
 import { wallBoxes } from './wall';
 
 const base = { askedMs: 1, workspaceId: 'w', workspaceName: 'hmux', from: 'x' };

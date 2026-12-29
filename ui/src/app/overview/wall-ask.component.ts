@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
 import { Reply, titleOf } from '../open-question';
-import { Asked, offerFor } from './wall-questions';
+import { Asked, offerFor } from './questions';
 
 /** What a row waits on the owner for, and what can be done about it there. */
 @Component({

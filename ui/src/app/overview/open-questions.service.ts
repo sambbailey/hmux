@@ -1,7 +1,7 @@
 import { computed, Injectable } from '@angular/core';
 import { OpenQuestion, Reply } from '../open-question';
 import { MachineLists } from './machine-lists';
-import { Asked } from './wall-questions';
+import { Asked } from './questions';
 
 /** How long an answer may take. */
 const REPLY_MS = 15_000;

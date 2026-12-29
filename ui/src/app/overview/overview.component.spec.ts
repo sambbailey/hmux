@@ -8,7 +8,7 @@ import { OpenQuestion } from '../open-question';
 import { OpenQuestionsService } from './open-questions.service';
 import { OverviewViewService } from './overview-view.service';
 import { OverviewComponent, OverviewHost } from './overview.component';
-import { Asked } from './wall-questions';
+import { Asked } from './questions';
 import { ServerCalls } from './server-calls.service';
 
 const NOW = 10_000_000;
