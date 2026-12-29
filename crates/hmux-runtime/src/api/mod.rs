@@ -149,6 +149,7 @@ rpc_commands! {
     home_commands_file(WorkspaceIdArgs) => home_commands_file;
     create_agent(CreateAgentArgs) => create_agent;
     set_focused_agent(FocusedAgentArgs) => set_focused_agent;
+    mark_agents_viewed(AgentsViewedArgs) => mark_agents_viewed;
     set_overlay_open(OverlayArgs) => set_overlay_open;
     stop_agent(AgentIdArgs) => stop_agent;
     remove_agent(AgentIdArgs) => remove_agent;
@@ -194,6 +195,9 @@ rpc_commands! {
     acp_team_tasks(AgentIdArgs) => acp_team_tasks;
     acp_state(AgentIdArgs) => acp_state;
     acp_reload(AgentIdArgs) => acp_reload;
+    acp_restart_when_done(AgentIdArgs) => acp_restart_when_done;
+    acp_cancel_restart(AgentIdArgs) => acp_cancel_restart;
+    acp_restart_waits(AgentIdArgs) => acp_restart_waits;
     acp_commands(AgentIdArgs) => acp_commands;
     acp_config(AgentIdArgs) => acp_config;
     acp_set_config(SetConfigArgs) => acp_set_config;
@@ -202,6 +206,7 @@ rpc_commands! {
     claude_wanted(ClaudeWantedArgs) => claude_wanted;
     claude_here_failed(ClaudeHereFailedArgs) => claude_here_failed;
     board_state(ProjectArgs) => board_state;
+    open_tickets(NoArgs) => open_tickets;
     board_git_init(ProjectArgs) => board_git_init;
     ticket_create(TicketCreateArgs) => ticket_create;
     ticket_ready(TicketArgs) => ticket_ready;
@@ -285,8 +290,6 @@ rpc_commands! {
     terminal_text(TerminalTextArgs) => terminal_text;
     save_pasted_image(SavePastedImageArgs) => save_pasted_image;
     image_preview(ImagePreviewArgs) => image_preview;
-    cursor_auth_status(NoArgs) => cursor_auth_status;
-    cursor_models(NoArgs) => cursor_models;
     codex_auth_status(NoArgs) => codex_auth_status;
     agents_setup(NoArgs) => agents_setup;
     agent_add(AgentSetupArgs) => agent_add;

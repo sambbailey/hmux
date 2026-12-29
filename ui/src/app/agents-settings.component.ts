@@ -5,8 +5,8 @@ import { BRAND_ICONS } from './brand-icons';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
 import { HARNESSES } from './harness';
 
-/** `checking`: not looked at yet. */
-type Row = Omit<AgentSetupDto, 'state'> & { state: AgentSetupDto['state'] | 'checking' };
+/** `unknown`: not looked at yet, so it says nothing. */
+type Row = Omit<AgentSetupDto, 'state'> & { state: AgentSetupDto['state'] | 'unknown' };
 
 const ICONS: Record<AgentId, string> = { claude: BRAND_ICONS.claude.path, codex: HARNESSES.codex.icon, grok: HARNESSES.grok.icon };
 /** Where the backend gets each installer (`agent_setup/install.rs`). */
@@ -14,7 +14,7 @@ const SITES: Record<AgentId, string> = { claude: 'claude.ai', codex: 'chatgpt.co
 
 /** What a state says, its dot (or spinner) and its button. */
 const STATES: Record<Row['state'], { line: string; dot?: 'ok' | 'warn' | 'err' | 'busy'; act?: string }> = {
-  checking: { line: 'Checking…', dot: 'busy' },
+  unknown: { line: '\u00a0' },
   found: { line: 'Already on this Mac', act: 'Add' },
   not_found: { line: 'Not on this Mac yet', act: 'Install' },
   installing: { line: 'Installing…', dot: 'busy', act: 'Cancel' },
@@ -182,7 +182,7 @@ export class AgentsSettingsComponent {
   private readonly setup = inject(AgentSetupService);
   private readonly rows = computed<Row[]>(() => {
     const known = this.setup.agents();
-    return known.length ? known : AGENT_IDS.map((id) => ({ id, added: this.added().includes(id), state: 'checking' }));
+    return known.length ? known : AGENT_IDS.map((id) => ({ id, added: this.added().includes(id), state: 'unknown' }));
   });
   protected readonly mine = computed(() => this.rows().filter((a) => a.added));
   protected readonly others = computed(() => this.rows().filter((a) => !a.added));
@@ -215,9 +215,10 @@ export class AgentsSettingsComponent {
   `,
   styles: `
     :host { display: block; }
-    .back { display: inline-flex; align-items: center; gap: 4px; height: 28px; margin: -8px 0 8px -4px; padding: 0 8px 0 2px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default; }
+    .back { display: inline-flex; align-items: center; gap: 4px; height: 24px; margin: 0 0 6px -4px; padding: 0 8px 0 2px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default; }
     .back:hover { background: var(--hover); color: var(--text); }
-    .back:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    /* Inside: the scrolling body cuts off anything above it. */
+    .back:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .settings { margin-top: 16px; }
     .group { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
     .t { min-width: 0; color: var(--text); }
@@ -235,7 +236,7 @@ export class AgentPageComponent {
 
   private readonly setup = inject(AgentSetupService);
   protected readonly name = computed(() => AGENT_NAMES[this.id()]);
-  protected readonly row = computed<Row>(() => this.setup.agents().find((a) => a.id === this.id()) ?? { id: this.id(), added: true, state: 'checking' });
+  protected readonly row = computed<Row>(() => this.setup.agents().find((a) => a.id === this.id()) ?? { id: this.id(), added: true, state: 'unknown' });
   protected readonly body = computed(
     () =>
       `It leaves the new-tab menu. ${this.name()}, its login and your settings stay on this Mac, so you can add it back. Open tabs keep running.` +

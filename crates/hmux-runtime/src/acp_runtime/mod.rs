@@ -9,6 +9,8 @@
 //! a Claude tab gets the same Running / Needs you / Done rules, banners and
 //! focus handling as a Claude Code tab. Conversation text is never logged.
 
+pub mod agent_auth;
+pub mod agent_models;
 pub mod app;
 pub mod auth;
 pub mod bg_tasks;
@@ -17,8 +19,6 @@ pub mod cards;
 pub mod claude_models;
 pub mod codex;
 mod content;
-pub mod cursor_auth;
-pub mod cursor_models;
 mod elicit;
 pub mod grok;
 pub mod host;
@@ -33,6 +33,7 @@ mod own_turn;
 mod queue;
 mod reconnect;
 mod remote_names;
+mod restart_wait;
 mod run_on;
 mod session_config;
 pub mod subagents;
@@ -171,6 +172,8 @@ struct Tab {
     config: Vec<AcpConfigOption>,
     /// A reload was asked for mid-turn: do it once the turn has ended.
     reload_after_turn: bool,
+    /// The owner restarted it while it was at work (see [`restart_wait`]).
+    restart_waiting: bool,
     /// A mode or effort pick (category, value, remember) awaiting the adapter's
     /// answer, oldest first (one entry per request in flight, `None` for any
     /// other option). Once accepted it becomes the tab's start pick (so a
@@ -205,7 +208,7 @@ struct Tab {
     /// Which remembered picks the current session start already tried.
     apply_model_tried: bool,
     apply_effort_tried: bool,
-    /// This Cursor or Codex session is brand new (not `session/load`ed): the
+    /// This Codex or Grok session is brand new (not `session/load`ed): the
     /// saved model for that agent may be applied to it.
     fresh_defaults: bool,
     /// The adapter reported a ChatGPT login (Codex), so only the models that
@@ -522,6 +525,7 @@ impl AcpRuntime {
                     let rt = AcpRuntime(inner);
                     rt.bg_poll();
                     rt.settle_after_bg(own_turn::WAKE_GRACE);
+                    rt.restart_due();
                     rt.limit_poll(limit_wait::QUIET);
                 }
                 None => break,
@@ -824,6 +828,7 @@ impl AcpRuntime {
             ) {
                 // Stopped, crashed or starting over: nothing of before is waited for.
                 tab.after.reset();
+                self.end_restart_wait(agent_id, tab);
             }
             // A replayed card is not news (`on_live` reports one still open).
             if was_card != is_card && tab.parent.is_none() && !tab.quiet {
@@ -858,7 +863,7 @@ impl AcpRuntime {
         self.effect(Effect::Hook(msg));
     }
 
-    /// A Claude tab (not Cursor or Codex); unknown agents count as Claude.
+    /// A Claude tab (not Codex or Grok); unknown agents count as Claude.
     pub(super) fn is_claude(&self, agent_id: &str) -> bool {
         lock(&self.0.core.store)
             .agent(&AgentId(agent_id.to_string()))

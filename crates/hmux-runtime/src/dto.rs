@@ -62,7 +62,7 @@ pub struct AgentDto {
     /// The app a chat tab's Claude runs on; absent when it runs here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_on: Option<hmux_core::store::RunOn>,
-    /// Which ACP agent a chat tab runs (`"claude"`, `"cursor"`, `"codex"` or `"grok"`); absent for
+    /// Which ACP agent a chat tab runs (`"claude"`, `"codex"` or `"grok"`); absent for
     /// terminal tabs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acp_agent: Option<String>,

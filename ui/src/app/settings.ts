@@ -38,7 +38,6 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   agentTeams: false,
   agentFolders: 'same',
   claudeMode: 'default',
-  cursorMode: 'agent',
   codexMode: 'agent',
   grokMode: 'manual',
   autoCompact: true,
@@ -47,7 +46,6 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   theme: 'dark',
   themeDark: 'dark',
   themeLight: 'light',
-  agentTabs: 'top',
 };
 
 /** Why the settings would be rejected, or null when they are valid. Never clamps. */

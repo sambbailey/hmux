@@ -10,38 +10,18 @@
   /* The title bar gives way in steps as it narrows (its own width, so side panels count). */
   container: chrome / inline-size;
 }
-.more-wrap, .tlist-wrap { position: relative; display: flex; align-items: center; flex: none; height: 100%; }
+.more-wrap { position: relative; display: flex; align-items: center; flex: none; height: 100%; }
 .more-wrap { display: none; }
 /* Clear of the traffic lights (x 20 + ~52pt of buttons, plus a 24px gap). */
-:host(.mac) .chrome { padding-left: 96px; }
+:host(.mac) .chrome:not(.beside) { padding-left: 96px; }
 button { font: inherit; color: inherit; cursor: default; }
 .divider { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--divider); }
 .spacer { flex: 1 1 0; min-width: 12px; align-self: stretch; }
 .ws-rename { width: 180px; min-height: 28px; box-sizing: border-box; font-weight: 600; }
 
-/* Agent tabs: they keep their size and the strip scrolls instead. The
-   native scrollbar is an auto-hiding overlay on macOS, so a drawn
-   indicator (and edge fades) show that more tabs exist. */
-.tabs-wrap { position: relative; flex: 0 1 auto; min-width: 0; height: 100%; display: flex; }
-.tabs {
-  flex: 1; min-width: 0; height: 100%; box-sizing: border-box;
-  display: flex; align-items: center; gap: 2px;
-  overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none;
-  --fl: #000; --fr: #000; /* theme-ok: alpha mask, not a colour */
-  mask-image: linear-gradient(to right, var(--fl), #000 24px, #000 calc(100% - 24px), var(--fr)); /* theme-ok */
-}
+.tabs-wrap { position: relative; min-width: 0; display: flex; }
+.tabs { flex: 1; min-width: 0; box-sizing: border-box; display: flex; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
-.tabs.fade-l { --fl: transparent; }
-.tabs.fade-r { --fr: transparent; }
-.scroll-ind {
-  position: absolute; left: 4px; right: 4px; bottom: 4px; height: 2px; border-radius: 1px;
-  pointer-events: none;
-}
-.thumb {
-  position: absolute; top: 0; height: 100%; border-radius: 1px;
-  background: color-mix(in srgb, var(--wash) 12%, transparent); transition: background-color 120ms var(--ease);
-}
-.tabs-wrap:hover .thumb { background: color-mix(in srgb, var(--wash) 24%, transparent); }
 .tab {
   --icon-cut: var(--pane-bg);
   position: relative; flex: none; box-sizing: border-box;

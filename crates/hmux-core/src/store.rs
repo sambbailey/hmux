@@ -30,7 +30,7 @@ pub struct RunOn {
 /// What an [`AgentKind::Acp`] agent runs, and the ACP session to resume.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpAgentInfo {
-    /// Which ACP agent (`"claude"`, `"cursor"`, `"codex"` or `"grok"`).
+    /// Which ACP agent (`"claude"`, `"codex"` or `"grok"`).
     pub agent: String,
     /// The app whose Mac runs this tab's Claude; absent, it runs here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,10 +106,10 @@ pub struct InFlight {
 }
 
 impl AcpAgentInfo {
-    /// A Claude chat tab (the default); Cursor, Codex and Grok tabs lack subagents,
+    /// A Claude chat tab (the default); Codex and Grok tabs lack subagents,
     /// teams, background-task tracking and Claude's `_meta` options.
     pub fn is_claude(&self) -> bool {
-        !matches!(self.agent.as_str(), "cursor" | "codex" | "grok")
+        matches!(self.agent.as_str(), "claude" | "")
     }
 
     /// Put the in-flight wakes and notes back in front of the owed ones (their prompt
@@ -923,8 +923,8 @@ impl Store {
         Ok(id)
     }
 
-    /// Add an ACP agent (`agent`: `"claude"`, `"cursor"` or `"codex"`) named
-    /// `name`, or "Claude" / "Cursor" / "Codex" / "Grok Build" by default. It has no tmux session.
+    /// Add an ACP agent (`agent`: `"claude"`, `"codex"` or `"grok"`) named
+    /// `name`, or "Claude" / "Codex" / "Grok Build" by default. It has no tmux session.
     pub fn add_acp_agent(
         &mut self,
         ws: &WorkspaceId,
@@ -932,7 +932,6 @@ impl Store {
         agent: &str,
     ) -> anyhow::Result<AgentId> {
         let default_name = match agent {
-            "cursor" => "Cursor",
             "codex" => "Codex",
             "grok" => "Grok Build",
             _ => "Claude",
@@ -1664,28 +1663,28 @@ mod tests {
     }
 
     #[test]
-    fn add_acp_agent_cursor_defaults_name_cursor() {
+    fn add_acp_agent_codex_defaults_name_codex() {
         let d = tempfile::tempdir().unwrap();
         let mut s = store_in(&d);
         let ws = s.add_workspace("proj", d.path()).unwrap().0;
-        let a = s.add_acp_agent(&ws, None, "cursor").unwrap();
+        let a = s.add_acp_agent(&ws, None, "codex").unwrap();
         let c = s.add_acp_agent(&ws, None, "claude").unwrap();
-        assert_eq!(s.agent(&a).unwrap().name, "Cursor");
+        assert_eq!(s.agent(&a).unwrap().name, "Codex");
         assert_eq!(s.agent(&c).unwrap().name, "Claude");
     }
 
     #[test]
-    fn cursor_agent_roundtrips_through_save_and_load() {
+    fn codex_agent_roundtrips_through_save_and_load() {
         let d = tempfile::tempdir().unwrap();
         let mut s = store_in(&d);
         let ws = s.add_workspace("proj", d.path()).unwrap().0;
-        let a = s.add_acp_agent(&ws, None, "cursor").unwrap();
+        let a = s.add_acp_agent(&ws, None, "codex").unwrap();
         let c = s.add_acp_agent(&ws, None, "claude").unwrap();
         s.save().unwrap();
         let back = Store::load(&d.path().join("store.json")).unwrap();
         let ag = back.agent(&a).unwrap();
         assert_eq!(ag.kind, AgentKind::Acp);
-        assert_eq!(ag.acp.as_ref().unwrap().agent, "cursor");
+        assert_eq!(ag.acp.as_ref().unwrap().agent, "codex");
         assert_eq!(
             back.agent(&c).unwrap().acp.as_ref().unwrap().agent,
             "claude"
@@ -1923,7 +1922,7 @@ mod tests {
         let ids = [
             s.add_acp_agent(&ws, Some("mine"), "claude").unwrap(),
             s.add_agent(&ws, Some("mine"), AgentKind::Claude).unwrap(),
-            s.add_acp_agent(&ws, None, "cursor").unwrap(),
+            s.add_acp_agent(&ws, None, "codex").unwrap(),
             s.add_agent(&ws, None, AgentKind::Shell).unwrap(),
             s.add_acp_subagent(&ws, &lead, "tests").unwrap(),
         ];
@@ -1945,7 +1944,7 @@ mod tests {
         let named = s
             .add_agent(&ws, Some("builder"), AgentKind::Claude)
             .unwrap();
-        let cursor = s.add_acp_agent(&ws, None, "cursor").unwrap();
+        let codex = s.add_acp_agent(&ws, None, "codex").unwrap();
         let review = s.add_acp_agent(&ws, None, "claude").unwrap();
         s.agent_mut(&review)
             .unwrap()
@@ -1953,7 +1952,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .review_of = Some("a1".into());
-        for id in [&chat, &term, &named, &cursor, &review] {
+        for id in [&chat, &term, &named, &codex, &review] {
             s.agent_mut(id).unwrap().default_name = None;
         }
         s.save().unwrap();
@@ -1965,7 +1964,7 @@ mod tests {
         let default = |id| s.agent(id).unwrap().default_name.as_deref();
         assert_eq!(default(&chat), Some("Claude"));
         assert_eq!(default(&term), Some("agent 2"));
-        for id in [&named, &cursor, &review] {
+        for id in [&named, &codex, &review] {
             assert_eq!(default(id), None);
         }
     }

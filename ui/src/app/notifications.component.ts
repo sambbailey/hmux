@@ -106,6 +106,7 @@ import { AppNotification, NotificationCenter, ago } from './notifications.servic
     .mark { flex: none; width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; background: transparent; }
     .item.unread[data-kind='needs-you'] .mark { background: var(--st-needs-you); }
     .item.unread[data-kind='done'] .mark { background: var(--st-done); }
+    .item.unread[data-kind='failed'] .mark { background: var(--st-stopped); }
     .item.unread[data-kind='info'] .mark { background: var(--text-3); }
     .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
     .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

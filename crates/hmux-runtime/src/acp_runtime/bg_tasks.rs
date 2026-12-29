@@ -59,6 +59,9 @@ pub struct BgTask {
     /// (a task from an earlier run is dropped without an end row).
     #[serde(skip)]
     pub unconfirmed: bool,
+    /// The Claude that ran it was ended, which ends it too.
+    #[serde(skip)]
+    pub cut: bool,
 }
 
 /// A Bash call's input, kept until its result comes.
@@ -192,6 +195,7 @@ impl BgTasks {
             end_at: None,
             stopping: false,
             unconfirmed: replay,
+            cut: false,
         });
         self.trim();
         !replay
@@ -244,7 +248,7 @@ impl BgTasks {
                 return false;
             }
             t.exit_code = exits.get(&t.id).copied();
-            t.state = match (t.stopping, t.exit_code) {
+            t.state = match (t.stopping || t.cut, t.exit_code) {
                 (true, _) => BgState::Stopped,
                 (false, Some(c)) if c != 0 => BgState::Failed,
                 _ => BgState::Done,
@@ -255,6 +259,17 @@ impl BgTasks {
             true
         });
         changed
+    }
+
+    /// The Claude running them is being ended: they did not finish by themselves.
+    pub fn cut_off(&mut self) {
+        for t in self
+            .tasks
+            .iter_mut()
+            .filter(|t| t.state == BgState::Running)
+        {
+            t.cut = true;
+        }
     }
 
     /// Mark a running task as being stopped; its output path, or None.

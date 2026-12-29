@@ -420,7 +420,7 @@ impl AcpRuntime {
                         "mode" => start.mode = Some(value.clone()),
                         _ => start.effort = Some(value.clone()),
                     }
-                    // A subagent's picks are its own, and Cursor's or Codex's are not
+                    // A subagent's picks are its own, and Codex's or Grok's are not
                     // Claude's: neither becomes the saved Claude default.
                     if remember && tab.parent.is_none() && self.is_claude(agent_id) {
                         self.save_pick(&category, &value);

@@ -2,7 +2,7 @@ import { AGENT_IDS, agentOfKind } from './agent-setup.service';
 import { AgentDto, AgentId, CommandsDto, NewAgentKind, SimDeviceDto, WorkspaceDto } from './api.service';
 import { PaletteEntry } from './command-palette.component';
 import { tildePath } from './paths';
-import { initials, isBusy, isRunning, tileColour } from './rail';
+import { isBusy, isRunning } from './rail';
 
 /** What the palette lists, as the window has it now. */
 export interface PaletteState {
@@ -27,7 +27,6 @@ export interface PaletteState {
   usageHistory: boolean;
   git: boolean;
   /** Agent tabs are in the sidebar now (the entry offers the other place). */
-  sideTabs?: boolean;
   /** The current project's saved commands, once fetched. */
   commands: CommandsDto | null;
   /** This Mac's simulators; none where they cannot be opened. */
@@ -49,7 +48,6 @@ export interface PaletteActions {
   openSettings(): void;
   openGit(): void;
   openFiles(): void;
-  toggleSideTabs(): void;
   toggleGitPane(): void;
   runCommand(name: string): void;
   editCommands(): void;
@@ -97,7 +95,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     label: w.name,
     detail: tildePath(w.path),
     hint: i < 9 ? `⌥⌘${i + 1}` : undefined,
-    ...(w.isHome ? { icon: 'home' as const } : { tile: { initials: initials(w.name), colour: tileColour(w.id) } }),
+    ...(w.isHome ? { icon: 'home' as const } : { tile: { id: w.id, name: w.name } }),
     run: () => run.pickWorkspace(w.id),
   }));
   const commands: PaletteEntry[] = cur
@@ -141,7 +139,6 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     ...tab('acp', 'New Claude tab', 'claude', '⌘T'),
     ...tab('codex', 'New Codex tab', 'plus', '⌥⌘C'),
     ...tab('grok', 'New Grok Build tab', 'plus', '⌥⌘G'),
-    ...tab('claude', 'New Claude Code agent', 'claude', '⌥⌘T'),
     ...tab('shell', 'New Terminal', 'terminal', '⇧⌘T'),
     ...(AGENT_IDS.some((id) => !added.includes(id)) ? [{ id: 'add-agent', group: 'Actions' as const, label: 'Add agent…', icon: 'plus' as const, run: () => run.addAgent() }] : []),
     ...simulators,
@@ -155,7 +152,6 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     // A ticket runs on Claude.
     ...(s.board && cur && added.includes('claude') ? [{ id: 'new:ticket', group: 'Actions' as const, label: 'New ticket', icon: 'ticket' as const, run: () => run.newTicket() }] : []),
     ...(s.usageHistory ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => run.openUsageHistory() }] : []),
-    { id: 'side-tabs', group: 'Actions', label: s.sideTabs ? 'Agents in title bar' : 'Agents in sidebar', run: () => run.toggleSideTabs() },
     { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => run.openSettings() },
     ...((s.files ?? s.board) && cur ? [{ id: 'files', group: 'Actions' as const, label: 'Files', hint: '⌘E', run: () => run.openFiles() }] : []),
     ...(s.git && cur

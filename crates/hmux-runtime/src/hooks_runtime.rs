@@ -75,6 +75,8 @@ pub struct AgentToastEvent {
     pub kind: String,
     /// Play the alert sound with it (Settings → Play sound).
     pub sound: bool,
+    #[serde(skip_serializing_if = "crate::notify::Tone::is_agent")]
+    pub tone: crate::notify::Tone,
     /// Show it as an in-app toast. false: only record it in the UI's
     /// notification center (a macOS banner showed instead, or banners are off).
     pub toast: bool,
@@ -152,7 +154,7 @@ impl<H: Host> AppSink<H> {
 impl<H: Host> EventSink for AppSink<H> {
     fn agent_toast(&mut self, event: AgentToastEvent) {
         if event.sound {
-            self.0.play_alert_sound();
+            self.0.play_alert_sound(event.tone);
         }
         self.emit("agent-toast", event);
     }
@@ -602,6 +604,7 @@ pub fn handle_msg_with(
             body: body.clone(),
             kind: kind.to_string(),
             sound,
+            tone: Default::default(),
             toast,
             ticket: None,
         };
@@ -620,6 +623,7 @@ pub fn handle_msg_with(
                 title: title.clone(),
                 body: body.clone(),
                 sound,
+                tone: Default::default(),
                 ticket: None,
                 needs_owner: matches!(alert, Alert::NeedsYou { .. })
                     .then(|| About::Agent(msg.agent_id.clone())),
@@ -728,6 +732,7 @@ fn deliver_usage_alert(state: &CoreState, title: String, body: String, sink: &mu
             title: title.clone(),
             body: body.clone(),
             sound,
+            tone: Default::default(),
             ticket: None,
             needs_owner: None,
         });
@@ -738,6 +743,7 @@ fn deliver_usage_alert(state: &CoreState, title: String, body: String, sink: &mu
         body,
         kind: "needs-you".into(),
         sound: false,
+        tone: Default::default(),
         toast: false,
         ticket: None,
     });
@@ -1014,6 +1020,7 @@ mod tests {
             body: "Fix it".into(),
             kind: "needs-you".into(),
             sound: false,
+            tone: Default::default(),
             toast: false,
             ticket: None,
         };
@@ -1032,6 +1039,7 @@ mod tests {
             body: "Fix it".into(),
             kind: "needs-you".into(),
             sound: false,
+            tone: Default::default(),
             toast: true,
             ticket,
         };

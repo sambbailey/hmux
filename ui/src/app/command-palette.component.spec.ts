@@ -24,7 +24,7 @@ class Host {
   items = signal<PaletteEntry[]>([
     this.mk('agent:a1', 'Agents', 'sync-retry', { detail: 'Remux', hint: 'Running', agent: { id: 'a1', name: 'sync-retry', status: 'running' } }),
     this.mk('agent:b1', 'Agents', 'pantry import', { detail: 'Scran', hint: 'Needs you', agent: { id: 'b1', name: 'pantry import', status: 'needs_you' } }),
-    this.mk('ws:w1', 'Workspaces', 'Remux', { detail: '~/dev/remux', hint: '⌥⌘1', tile: { initials: 'Re', colour: '#7aa2f7' } }),
+    this.mk('ws:w1', 'Workspaces', 'Remux', { detail: '~/dev/remux', hint: '⌥⌘1', tile: { id: 'w1', name: 'Remux' } }),
     this.mk('new:shell', 'Actions', 'New Terminal', { icon: 'terminal', hint: '⇧⌘T' }),
     this.mk('settings', 'Actions', 'Settings', { icon: 'gear', hint: '⌘,' }),
   ]);
@@ -66,7 +66,7 @@ describe('CommandPaletteComponent', () => {
     expect(labels()).toEqual(['sync-retry', 'pantry import', 'Remux', 'New Terminal', 'Settings']);
     expect(Array.from(el.querySelectorAll('.group')).map((g) => g.textContent)).toEqual(['Agents', 'Workspaces', 'Actions']);
     expect(items()[0].querySelector('hmx-agent-icon .ic-claude')).toBeTruthy();
-    expect(items()[2].querySelector('.tile')!.textContent).toBe('Re');
+    expect(items()[2].querySelector('.tile')!.textContent!.trim()).toBe('Re');
     expect(items()[3].querySelector('.hint')!.classList).toContain('mono');
     expect(items()[1].querySelector('.hint')!.classList).not.toContain('mono');
     expect(items()[0].classList).toContain('active');

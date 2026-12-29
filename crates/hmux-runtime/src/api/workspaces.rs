@@ -239,6 +239,19 @@ pub fn set_focused_agent<H: Host>(host: &H, a: FocusedAgentArgs) -> Result<(), S
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsViewedArgs {
+    pub agent_ids: Vec<String>,
+}
+
+/// Overview's "Clear completed".
+pub fn mark_agents_viewed<H: Host>(host: &H, a: AgentsViewedArgs) -> Result<(), String> {
+    host.state()
+        .mark_agents_viewed(&a.agent_ids, &mut AppSink(host.clone()));
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
 pub struct OverlayArgs {
     pub open: bool,
 }

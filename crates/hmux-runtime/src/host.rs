@@ -16,8 +16,8 @@ pub trait Host: Clone + Send + Sync + 'static {
     fn poller(&self) -> &std::sync::Arc<crate::usage_poller::Poller>;
     /// Whether the main window is visible and focused; `None` when there is no window.
     fn window_active(&self) -> Option<bool>;
-    /// Play the alert sound on the machine the user is sitting at.
-    fn play_alert_sound(&self) {}
+    /// Play the sound of `tone` on the machine the user is sitting at.
+    fn play_alert_sound(&self, _tone: crate::notify::Tone) {}
     /// The QA build's `qa.*` requests; `None` when not one of them.
     #[cfg(feature = "qa")]
     fn qa_request(&self, _req: &hmux_core::ipc::Request) -> Option<hmux_core::ipc::Response> {

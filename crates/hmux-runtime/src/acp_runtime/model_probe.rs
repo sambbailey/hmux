@@ -1,5 +1,5 @@
 //! Read the models an ACP adapter offers: start it, `initialize`, open one
-//! throwaway `session/new`, take the result, kill it. Used for Cursor's
+//! throwaway `session/new`, take the result, kill it. Used for Codex's
 //! settings page and for the Claude model list. Nothing the adapter prints
 //! is logged.
 
@@ -119,4 +119,43 @@ pub fn new_session(cmd: Command) -> Result<Value, ModelsError> {
         }
         Ok(new["result"].clone())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stand-in adapter that answers `initialize` and `session/new`.
+    fn fake(dir: &std::path::Path, new_reply: &str) -> Command {
+        let p = dir.join("adapter.sh");
+        let script = format!(
+            "while read -r line; do\n id=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n case \"$line\" in\n  *'\"initialize\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{}}}}\\n' \"$id\" ;;\n  *'\"session/new\"'*) printf '%s\\n' '{new_reply}' | sed \"s/__ID__/$id/\" ;;\n esac\ndone\n"
+        );
+        std::fs::write(&p, script).unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg(p);
+        cmd
+    }
+
+    #[test]
+    fn new_session_returns_the_result() {
+        let d = tempfile::tempdir().unwrap();
+        let cmd = fake(
+            d.path(),
+            r#"{"jsonrpc":"2.0","id":__ID__,"result":{"sessionId":"s"}}"#,
+        );
+        assert_eq!(new_session(cmd), Ok(json!({"sessionId": "s"})));
+    }
+
+    #[test]
+    fn auth_required_is_not_logged_in() {
+        let d = tempfile::tempdir().unwrap();
+        let cmd = fake(
+            d.path(),
+            r#"{"jsonrpc":"2.0","id":__ID__,"error":{"code":-32000,"message":"Authentication required"}}"#,
+        );
+        assert_eq!(new_session(cmd), Err(ModelsError::NotLoggedIn));
+        assert_eq!(ModelsError::NotInstalled.kind(), "not_installed");
+        assert_eq!(ModelsError::NotLoggedIn.kind(), "not_logged_in");
+    }
 }

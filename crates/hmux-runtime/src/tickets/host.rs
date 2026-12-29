@@ -417,6 +417,7 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 body: ticket.title.clone(),
                 kind: kind.to_string(),
                 sound: false,
+                tone: Default::default(),
                 toast: false,
                 ticket: Some(tref),
             });
@@ -444,6 +445,7 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
             body: body.clone(),
             kind: kind.to_string(),
             sound,
+            tone: Default::default(),
             toast,
             ticket: ticket.clone(),
         };
@@ -466,6 +468,7 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
             title: title.clone(),
             body: body.clone(),
             sound,
+            tone: Default::default(),
             ticket: ticket.clone(),
             needs_owner: needs_owner(kind, agent_id, ticket.as_ref()),
         };

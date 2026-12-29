@@ -51,7 +51,6 @@ pub enum AcpTabState {
     },
     NotLoggedIn,
     ClaudeNotInstalled,
-    CursorNotInstalled,
     CodexNotInstalled,
     GrokNotInstalled,
     /// Claude runs on the app's Mac, which isn't there: the next message asks again.
@@ -91,7 +90,7 @@ pub enum AcpError {
     Released,
     /// A teammate was asked for while Agent teams are off in Settings.
     TeamsOff,
-    /// The tab's agent (Cursor, Codex) has no subagents or teams.
+    /// The tab's agent (Codex, Grok) has no subagents or teams.
     NotSupported,
     /// The teammate is stopped: only the lead (or the owner) starts it again.
     MemberStopped(String),
@@ -308,6 +307,8 @@ pub trait AcpSink: Send + Sync {
     fn subagents_changed(&self, lead_id: &str);
     /// A tab's background tasks changed (started, ended, stopping).
     fn bg_tasks_changed(&self, _agent_id: &str) {}
+    /// A tab began or stopped waiting to restart (the view asks again).
+    fn restart_wait_changed(&self, _agent_id: &str) {}
     /// A tab began or ended waiting for the usage limit (as `workspaces-changed`).
     fn limit_waits_changed(&self) {}
     /// An alert should show as an in-app toast (as `agent-toast`).
@@ -341,7 +342,7 @@ pub struct Spawned {
 }
 
 /// Starts the adapter for an agent in a folder.
-/// The third argument is the tab's ACP agent (`"claude"`, `"cursor"`, `"codex"` or `"grok"`).
+/// The third argument is the tab's ACP agent (`"claude"`, `"codex"` or `"grok"`).
 pub type Launcher = Arc<dyn Fn(&str, &Path, &str) -> Result<Spawned, LaunchError> + Send + Sync>;
 
 /// Reconnects to an agent's still-running adapter (a tmux host); `None` when

@@ -134,6 +134,17 @@ fn last_actions_is_dispatchable() {
 }
 
 #[test]
+fn overviews_calls_are_dispatchable() {
+    let h = host();
+    assert_eq!(dispatch(&h, "open_tickets", json!({})).unwrap(), json!([]));
+    let gone = json!({"agentIds": ["nope"]});
+    assert_eq!(
+        dispatch(&h, "mark_agents_viewed", gone).unwrap(),
+        json!(null)
+    );
+}
+
+#[test]
 fn dispatch_get_state_matches_the_direct_call() {
     let h = host();
     let via_rpc = dispatch(&h, "get_state", json!({})).unwrap();
@@ -394,6 +405,9 @@ fn acp_commands_say_not_ready_without_a_runtime() {
         ("acp_resume", json!({"agentId": "x"})),
         ("acp_subagents", json!({"agentId": "x"})),
         ("acp_bg_tasks", json!({"agentId": "x"})),
+        ("acp_restart_when_done", json!({"agentId": "x"})),
+        ("acp_cancel_restart", json!({"agentId": "x"})),
+        ("acp_restart_waits", json!({"agentId": "x"})),
         ("acp_cancel", json!({"agentId": "x"})),
         ("acp_commands", json!({"agentId": "x"})),
         ("acp_config", json!({"agentId": "x"})),

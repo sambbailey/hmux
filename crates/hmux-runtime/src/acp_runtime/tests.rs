@@ -569,6 +569,7 @@ struct RecSink {
     queues: Mutex<Vec<(String, Vec<AcpQueued>)>>,
     sub_events: Mutex<Vec<String>>,
     bg_events: Mutex<Vec<String>>,
+    restart_events: Mutex<Vec<String>>,
     /// `turn_ended` / `permission_*` / `tab_exited` calls, as short strings.
     ticket_events: Mutex<Vec<String>>,
     toasts: Mutex<Vec<crate::hooks_runtime::AgentToastEvent>>,
@@ -640,6 +641,9 @@ impl AcpSink for RecSink {
     }
     fn bg_tasks_changed(&self, agent_id: &str) {
         lock(&self.bg_events).push(agent_id.into());
+    }
+    fn restart_wait_changed(&self, agent_id: &str) {
+        lock(&self.restart_events).push(agent_id.into());
     }
     fn turn_ended(&self, agent_id: &str, cancelled: bool) {
         lock(&self.ticket_events).push(format!("turn_ended {agent_id} {cancelled}"));
@@ -1143,18 +1147,13 @@ fn auth_required_sets_not_logged_in_without_alert() {
     assert!(banners.is_empty(), "{banners:?}");
 }
 
-/// A fixture whose only tab is a Cursor tab.
-fn fx_cursor(script: Script) -> Fx {
-    fx_agent("cursor", script)
-}
-
 #[test]
-fn cursor_tab_launches_cursor_spec_not_claude_adapter() {
-    let f = fx_cursor(Script::default());
+fn codex_tab_launches_codex_spec_not_claude_adapter() {
+    let f = fx_codex(Script::default());
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     let seen = lock(&f.fake.seen);
-    assert_eq!(seen.launch_agents, ["cursor"]);
+    assert_eq!(seen.launch_agents, ["codex"]);
     // No Claude `_meta`, no hmux MCP server, no Claude mode id.
     let p = seen.session_params.as_ref().unwrap();
     assert_eq!(p["_meta"], json!({}));
@@ -1273,13 +1272,13 @@ fn claude_tab_dispatch_unchanged() {
 }
 
 #[test]
-fn missing_cursor_agent_sets_cursor_not_installed_state() {
+fn missing_codex_sets_codex_not_installed_state() {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::at(dir.path());
     paths.ensure().unwrap();
     let mut store = Store::load(&paths.store).unwrap();
     let ws = store.add_workspace("p", dir.path()).unwrap().0;
-    let id = store.add_acp_agent(&ws, None, "cursor").unwrap().0;
+    let id = store.add_acp_agent(&ws, None, "codex").unwrap().0;
     let core = Arc::new(CoreState::new(
         store,
         paths,
@@ -1293,15 +1292,15 @@ fn missing_cursor_agent_sets_cursor_not_installed_state() {
     let installed = Arc::new(AtomicBool::new(false));
     let inst = installed.clone();
     let l: Launcher = Arc::new(move |agent: &str, cwd: &Path, a: &str| {
-        assert_eq!(a, "cursor");
+        assert_eq!(a, "codex");
         if !inst.load(Ordering::SeqCst) {
-            return Err(LaunchError::CursorNotInstalled);
+            return Err(LaunchError::CodexNotInstalled);
         }
         fake_l(agent, cwd, a)
     });
     let rt = AcpRuntime::new(core, Arc::new(RecSink::default()), l);
     rt.prompt(&id, "hi").unwrap();
-    assert_eq!(rt.state(&id), AcpTabState::CursorNotInstalled);
+    assert_eq!(rt.state(&id), AcpTabState::CodexNotInstalled);
     // Installing it later recovers on the next message, no restart of hmux.
     installed.store(true, Ordering::SeqCst);
     rt.prompt(&id, "again").unwrap();
@@ -1310,8 +1309,8 @@ fn missing_cursor_agent_sets_cursor_not_installed_state() {
 }
 
 #[test]
-fn cursor_logged_out_is_not_logged_in_state() {
-    let f = fx_cursor(Script {
+fn codex_logged_out_is_not_logged_in_state() {
+    let f = fx_codex(Script {
         logged_out: true,
         ..Script::default()
     });
@@ -1322,8 +1321,8 @@ fn cursor_logged_out_is_not_logged_in_state() {
 }
 
 #[test]
-fn cursor_lead_rejects_subagent_spawn() {
-    let f = fx_cursor(Script::default());
+fn codex_lead_rejects_subagent_spawn() {
+    let f = fx_codex(Script::default());
     assert_eq!(
         f.rt.spawn_subagent(&f.id, Some("x"), "go", None)
             .unwrap_err(),
@@ -1338,8 +1337,8 @@ fn cursor_lead_rejects_subagent_spawn() {
 }
 
 #[test]
-fn cursor_tab_without_steering_capability_queues_midturn_message() {
-    let f = fx_cursor(Script {
+fn codex_tab_without_steering_capability_queues_midturn_message() {
+    let f = fx_codex(Script {
         hang: true,
         ..Script::default()
     });
@@ -1351,8 +1350,8 @@ fn cursor_tab_without_steering_capability_queues_midturn_message() {
 }
 
 #[test]
-fn claude_account_change_leaves_cursor_tabs_alone() {
-    let f = fx_cursor(Script::default());
+fn claude_account_change_leaves_codex_tabs_alone() {
+    let f = fx_codex(Script::default());
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     let n = lock(&f.fake.seen).launch_agents.len();
@@ -1500,22 +1499,22 @@ fn resume_without_a_stored_session_does_nothing() {
     assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
 }
 
-// Zed lists Cursor's models the moment a thread opens: a fresh Cursor tab starts its
+// Like Zed, which lists models the moment a thread opens: a fresh Codex tab starts its
 // adapter on open (no prompt sent), so its model picker has options before a message.
 #[test]
-fn fresh_cursor_tab_starts_on_open_and_reports_its_models_without_a_prompt() {
-    let f = fx_cursor(Script {
+fn fresh_codex_tab_starts_on_open_and_reports_its_models_without_a_prompt() {
+    let f = fx_codex(Script {
         config: vec![
             json!({"id": "model", "name": "Model", "category": "model", "type": "select",
             "currentValue": "composer-2.5", "options": [{"value": "composer-2.5", "name": "Composer 2.5"}]}),
         ],
         ..Script::default()
     });
-    assert!(f.rt.resume(&f.id), "a new Cursor tab warms up on open");
+    assert!(f.rt.resume(&f.id), "a new Codex tab warms up on open");
     wait_for("models", || !f.rt.config(&f.id).is_empty());
     assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
     let seen = lock(&f.fake.seen);
-    assert_eq!(seen.launch_agents, ["cursor"]);
+    assert_eq!(seen.launch_agents, ["codex"]);
     assert!(
         !seen.methods.iter().any(|m| m == "session/prompt"),
         "nothing sent to the model: {:?}",
@@ -3549,8 +3548,8 @@ fn auto_compact_sends_compact_when_context_reaches_the_threshold() {
 }
 
 #[test]
-fn cursor_tab_is_never_auto_compacted() {
-    let f = fx_cursor(high(95));
+fn codex_tab_is_never_auto_compacted() {
+    let f = fx_codex(high(95));
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     wait_for("context seen", || {
@@ -10477,14 +10476,14 @@ fn send_now_on_a_prompt_claude_code_holds_stops_the_turn_and_sends_it_first() {
         .any(|m| m == "session/cancel"));
 }
 
-// ---- Cursor defaults (T-76) ----
+// ---- Codex and Grok defaults (T-76) ----
 
-/// What a real `cursor-agent acp` reports: a mode option and a model option with bracketed ids.
-fn cursor_cfg() -> Script {
+/// What an adapter may report: a mode option and a model option with bracketed ids.
+fn bracket_cfg() -> Script {
     Script {
         config: vec![
             json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "agent",
-                   "options": [{"value": "agent", "name": "Agent"}, {"value": "plan", "name": "Plan"}, {"value": "ask", "name": "Ask"}]}),
+                   "options": [{"value": "agent", "name": "Agent"}, {"value": "read-only", "name": "Read-only"}]}),
             json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "composer-2.5[fast=true]",
                    "options": [{"value": "composer-2.5[fast=true]", "name": "composer-2.5"}, {"value": "gpt-5.2[reasoning=medium]", "name": "gpt-5.2"}]}),
         ],
@@ -10492,25 +10491,25 @@ fn cursor_cfg() -> Script {
     }
 }
 
-fn save_cursor_defaults(f: &Fx, model: Option<&str>, mode: &str) {
+fn save_codex_defaults(f: &Fx, model: Option<&str>, mode: &str) {
     f.core
         .update_settings(hmux_core::settings::Settings {
-            cursor_model: model.map(String::from),
-            cursor_mode: mode.into(),
+            codex_model: model.map(String::from),
+            codex_mode: mode.into(),
             ..f.core.settings()
         })
         .unwrap();
 }
 
 #[test]
-fn new_cursor_session_gets_saved_mode_then_model() {
-    let f = fx_cursor(cursor_cfg());
-    save_cursor_defaults(&f, Some("gpt-5.2[reasoning=medium]"), "plan");
+fn new_codex_session_gets_saved_mode_then_model() {
+    let f = fx_codex(bracket_cfg());
+    save_codex_defaults(&f, Some("gpt-5.2[reasoning=medium]"), "read-only");
     ready(&f);
     let seen = lock(&f.fake.seen);
     assert_eq!(
         seen.set_mode,
-        Some(json!({"sessionId": "sess-1", "modeId": "plan"}))
+        Some(json!({"sessionId": "sess-1", "modeId": "read-only"}))
     );
     assert_eq!(
         seen.set_configs,
@@ -10522,9 +10521,9 @@ fn new_cursor_session_gets_saved_mode_then_model() {
 }
 
 #[test]
-fn saved_cursor_model_not_offered_is_skipped_quietly() {
-    let f = fx_cursor(cursor_cfg());
-    save_cursor_defaults(&f, Some("retired-model[x=1]"), "agent");
+fn saved_codex_model_not_offered_is_skipped_quietly() {
+    let f = fx_codex(bracket_cfg());
+    save_codex_defaults(&f, Some("retired-model[x=1]"), "agent");
     ready(&f);
     assert!(lock(&f.fake.seen).set_configs.is_empty());
     assert_eq!(f.rt.config(&f.id)[1].current, "composer-2.5[fast=true]");
@@ -10532,9 +10531,9 @@ fn saved_cursor_model_not_offered_is_skipped_quietly() {
 }
 
 #[test]
-fn cursor_mode_already_current_sends_nothing() {
-    let f = fx_cursor(cursor_cfg());
-    save_cursor_defaults(&f, None, "agent");
+fn codex_mode_already_current_sends_nothing() {
+    let f = fx_codex(bracket_cfg());
+    save_codex_defaults(&f, None, "agent");
     ready(&f);
     let seen = lock(&f.fake.seen);
     assert!(seen.set_mode.is_none());
@@ -10542,22 +10541,22 @@ fn cursor_mode_already_current_sends_nothing() {
 }
 
 #[test]
-fn cursor_mode_the_adapter_does_not_offer_is_skipped() {
-    let f = fx_cursor(Script::default());
-    save_cursor_defaults(&f, None, "plan");
+fn codex_mode_the_adapter_does_not_offer_is_skipped() {
+    let f = fx_codex(Script::default());
+    save_codex_defaults(&f, None, "read-only");
     ready(&f);
     assert!(lock(&f.fake.seen).set_mode.is_none());
 }
 
 #[test]
-fn resumed_cursor_session_keeps_its_own_model_and_mode() {
+fn resumed_codex_session_keeps_its_own_model_and_mode() {
     let script = Script {
         load: true,
-        ..cursor_cfg()
+        ..bracket_cfg()
     };
-    let f = fx_cursor(script.clone());
+    let f = fx_codex(script.clone());
     ready(&f);
-    save_cursor_defaults(&f, Some("gpt-5.2[reasoning=medium]"), "plan");
+    save_codex_defaults(&f, Some("gpt-5.2[reasoning=medium]"), "read-only");
     // A relaunch over the same store: the stored session is loaded, not created.
     let (l, fake) = launcher(script);
     let rt = AcpRuntime::new(f.core.clone(), f.sink.clone(), l);
@@ -10619,7 +10618,6 @@ fn new_codex_session_gets_codex_defaults_and_nothing_of_claudes() {
         .update_settings(hmux_core::settings::Settings {
             codex_model: Some("gpt-6-luna".into()),
             codex_mode: "read-only".into(),
-            cursor_mode: "plan".into(),
             ..f.core.settings()
         })
         .unwrap();
@@ -10683,12 +10681,12 @@ fn a_codex_tabs_effort_pick_is_not_saved_as_claudes() {
 }
 
 #[test]
-fn claude_tab_ignores_cursor_defaults() {
+fn claude_tab_ignores_codex_defaults() {
     let f = fx(Script {
-        config: cursor_cfg().config,
+        config: bracket_cfg().config,
         ..Script::default()
     });
-    save_cursor_defaults(&f, Some("gpt-5.2[reasoning=medium]"), "plan");
+    save_codex_defaults(&f, Some("gpt-5.2[reasoning=medium]"), "read-only");
     ready(&f);
     let seen = lock(&f.fake.seen);
     assert_eq!(
@@ -10700,8 +10698,8 @@ fn claude_tab_ignores_cursor_defaults() {
 }
 
 #[test]
-fn cursor_tab_ignores_claude_default_model() {
-    let f = fx_cursor(Script {
+fn codex_tab_ignores_claude_default_model() {
+    let f = fx_codex(Script {
         config: vec![
             json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "default",
                    "options": [{"value": "default", "name": "Default"}, {"value": "sonnet", "name": "Sonnet"}, {"value": "claude-sonnet-5-5", "name": "Sonnet 5.5"}]}),
@@ -10931,6 +10929,144 @@ fn a_background_command_that_ends_without_a_follow_up_finishes_after_the_grace()
     f.rt.settle_after_bg(Duration::ZERO);
     assert_eq!(status(&f), Status::Done);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- a restart waits for the tab's work ----
+
+#[test]
+fn a_restart_of_an_idle_tab_does_not_wait() {
+    let f = fx(cfg_script());
+    ready(&f);
+    assert!(!f.rt.restart_when_done(&f.id));
+    assert!(!f.rt.restart_waits(&f.id));
+}
+
+#[test]
+fn a_restart_mid_turn_leaves_the_turn_alone() {
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    let gen = live_gen(&f);
+    assert!(f.rt.restart_when_done(&f.id));
+    f.rt.restart_due();
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    assert_eq!(live_gen(&f), gen, "the same adapter");
+    assert!(f.rt.restart_waits(&f.id));
+    assert_eq!(*lock(&f.sink.restart_events), vec![f.id.clone()]);
+}
+
+#[test]
+fn a_waiting_restart_runs_once_when_the_turn_ends() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    says(&f, "looking");
+    assert!(f.rt.restart_when_done(&f.id));
+    own_turn_ends(&f);
+    f.rt.restart_due();
+    wait_for("restarted", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && live_gen(&f) != gen
+    });
+    assert!(!f.rt.restart_waits(&f.id));
+    let gen = live_gen(&f);
+    f.rt.restart_due();
+    assert_eq!(live_gen(&f), gen, "only once");
+}
+
+#[test]
+fn a_cancelled_restart_never_comes() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    says(&f, "looking");
+    assert!(f.rt.restart_when_done(&f.id));
+    f.rt.cancel_restart(&f.id);
+    assert!(!f.rt.restart_waits(&f.id));
+    own_turn_ends(&f);
+    f.rt.restart_due();
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+    assert_eq!(live_gen(&f), gen);
+    assert_eq!(lock(&f.sink.restart_events).len(), 2, "the view is told");
+}
+
+#[test]
+fn stopping_a_tab_ends_its_waiting_restart() {
+    let f = fx(cfg_script());
+    ready(&f);
+    says(&f, "looking");
+    assert!(f.rt.restart_when_done(&f.id));
+    f.rt.stop(&f.id);
+    assert!(!f.rt.restart_waits(&f.id));
+    f.rt.restart_due();
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_waiting_restart_lets_background_commands_and_claudes_follow_up_end() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    let (file, dir) = bg_task(&f, "rw1");
+    own_turn_ends(&f);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+    assert!(f.rt.restart_when_done(&f.id), "the command counts as work");
+    f.rt.restart_due();
+    assert_eq!(live_gen(&f), gen, "the command still runs");
+    drop(file);
+    f.rt.bg_poll();
+    f.rt.settle_after_bg(Duration::from_secs(60));
+    f.rt.restart_due();
+    assert_eq!(live_gen(&f), gen, "Claude gets to read the result");
+    says(&f, "it built");
+    f.rt.restart_due();
+    assert_eq!(live_gen(&f), gen, "and to finish what it says");
+    own_turn_ends(&f);
+    f.rt.restart_due();
+    wait_for("restarted", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && live_gen(&f) != gen
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn restarting_over_a_background_command_leaves_the_tab_idle_and_the_command_stopped() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    let (file, dir) = bg_task(&f, "rw2");
+    own_turn_ends(&f);
+    assert_eq!(status(&f), Status::Running);
+    f.rt.reload(&f.id);
+    drop(file);
+    wait_for("restarted", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && live_gen(&f) != gen
+    });
+    assert_eq!(status(&f), Status::Idle, "nothing runs any more");
+    f.rt.bg_poll();
+    f.rt.settle_after_bg(Duration::ZERO);
+    let states: Vec<_> = f.rt.bg_tasks(&f.id).iter().map(|t| t.state).collect();
+    assert_eq!(states, vec![super::bg_tasks::BgState::Stopped]);
+    assert_eq!(status(&f), Status::Idle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn restarting_mid_turn_leaves_the_tab_idle() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    says(&f, "looking");
+    assert_eq!(status(&f), Status::Running);
+    f.rt.reload(&f.id);
+    wait_for("restarted", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && live_gen(&f) != gen
+    });
+    assert_eq!(status(&f), Status::Idle);
 }
 
 // ---- rule suggestions ----

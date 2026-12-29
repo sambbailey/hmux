@@ -1109,55 +1109,39 @@ body {
 
 /* Agent teams: a lead's tab and its teammates sit in one rounded tray.
    (Here, not in AppComponent, whose style budget is nearly full.) */
-:is(.chrome, .agent-side) .grp { display: contents; }
-:is(.chrome, .agent-side) .grp.tray {
+.agent-side .grp { display: contents; }
+.agent-side .grp.tray {
   display: flex; flex: none; align-items: center; gap: 2px; min-height: 34px; padding: 0 3px;
   border-radius: 11px; background: color-mix(in srgb, var(--wash) 3.5%, transparent); box-shadow: inset 0 0 0 1px var(--hairline);
 }
-/* Split groups: members fused into one quiet pill, a hairline between them,
-   led by a glyph of the split's shape (focused pane filled). No accent at rest. */
-:is(.chrome, .agent-side) .cluster {
+/* Split groups: members stacked in one quiet box. No accent at rest. */
+.agent-side .cluster {
   flex: none; display: flex; align-items: center; gap: 0; min-height: 30px; padding: 0 2px 0 8px;
   border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border);
 }
-:is(.chrome, .agent-side) .cluster-glyph { margin-right: 4px; }
-:is(.chrome, .agent-side) .cluster .tab { min-height: 26px; border-radius: 7px; }
-:is(.chrome, .agent-side) .cluster .tab.selected { --icon-cut: var(--hover-strong); background: var(--hover-strong); }
-:is(.chrome, .agent-side) .cluster .grp + .grp > .tab::before {
-  content: ''; position: absolute; left: -0.5px; top: 8px; bottom: 8px; width: 1px; background: var(--border);
-}
-:is(.chrome, .agent-side) .cluster .grp:has(> .tab:is(.selected, :hover)) + .grp > .tab::before,
-:is(.chrome, .agent-side) .cluster .grp > .tab:is(.selected, :hover)::before { background: transparent; }
-:is(.chrome, .agent-side) .tab.dragging { opacity: 0.4; }
-:is(.chrome, .agent-side) .tab.drop-over { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-halo); }
+.agent-side .cluster .tab { min-height: 26px; border-radius: 7px; }
+.agent-side .cluster .tab.selected { --icon-cut: var(--hover-strong); background: var(--hover-strong); }
+.agent-side .tab.dragging { opacity: 0.4; }
+.agent-side .tab.drop-over { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-halo); }
 .drag-ghost {
   position: fixed; z-index: 1000; pointer-events: none; padding: 4px 10px; border-radius: 8px;
   background: var(--surface); color: var(--text); border: 1px solid var(--accent);
   font-size: 12px; box-shadow: 0 6px 18px color-mix(in srgb, var(--shade) 35%, transparent);
 }
-.strip-drop {
-  position: fixed; z-index: 999; pointer-events: none; width: 2px; margin-left: -1px; border-radius: 1px;
-  background: var(--accent); box-shadow: 0 0 0 3px var(--accent-halo);
-}
 .drop-hl {
   position: fixed; z-index: 999; pointer-events: none; box-sizing: border-box;
   border: 2px solid var(--accent); background: var(--accent-halo); border-radius: 4px;
 }
-:is(.chrome, .agent-side) .tray-toggle {
+.agent-side .tray-toggle {
   flex: none; display: grid; place-items: center; width: 16px; height: 22px; padding: 0; border: 0;
   border-radius: 5px; background: transparent; color: var(--text-3); cursor: default;
 }
-:is(.chrome, .agent-side) .tray-toggle:hover { background: var(--hover); color: var(--text); }
-:is(.chrome, .agent-side) .mini-dot {
-  flex: none; width: 7px; height: 7px; margin: 0 2px; border-radius: 50%; background: var(--c, var(--icon-dim));
-  opacity: 0.55;
-}
-:is(.chrome, .agent-side) .mini-dot[data-status='running'] { opacity: 1; }
-:is(.chrome, .agent-side) .tab.mate { padding: 0 12px 0 9px; max-width: 200px; }
-:is(.chrome, .agent-side) .mate-dot {
+.agent-side .tray-toggle:hover { background: var(--hover); color: var(--text); }
+.agent-side .tab.mate { padding: 0 12px 0 9px; max-width: 200px; }
+.agent-side .mate-dot {
   flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--icon-dim)); opacity: 0.55;
 }
-:is(.chrome, .agent-side) .mate-dot[data-status='running'] { opacity: 1; animation: mate-pulse 1.8s ease-in-out infinite; }
+.agent-side .mate-dot[data-status='running'] { opacity: 1; animation: mate-pulse 1.8s ease-in-out infinite; }
 /* A working agent's heat: active, slow, quiet (silent for minutes), or needs you. */
 .hmx-heat { box-sizing: border-box; flex: none; display: block; width: 6px; height: 6px; border-radius: 50%; }
 .hmx-heat[data-heat='active'] { background: var(--st-running); animation: mate-pulse 0.9s ease-in-out infinite; }
@@ -1167,41 +1151,24 @@ body {
 .hmx-heat[data-heat='needs_you'] { background: var(--st-needs-you); }
 @media (prefers-reduced-motion: reduce) { .hmx-heat[data-heat] { animation: none; } }
 @keyframes mate-pulse { 50% { opacity: 0.35; } }
-@media (prefers-reduced-motion: reduce) { :is(.chrome, .agent-side) .mate-dot[data-status='running'] { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .agent-side .mate-dot[data-status='running'] { animation: none; } }
 
-/* Subagent chips: quiet, smaller than tabs, no colour. */
-:is(.chrome, .agent-side) .chip {
+/* Closed teammates' chips: quiet, smaller than tabs, no colour. */
+.agent-side .chip {
   flex: none; display: flex; align-items: center; gap: 6px; min-height: 22px; max-width: 170px; padding: 0 8px;
   border-radius: 6px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3);
 }
-:is(.chrome, .agent-side) .chip .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:is(.chrome, .agent-side) .chip-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; border: 1px solid currentColor; box-sizing: border-box; }
-:is(.chrome, .agent-side) .chip:not(.done) .chip-dot { background: var(--st-running); border-color: var(--st-running); animation: mate-pulse 1.8s ease-in-out infinite; }
-:is(.chrome, .agent-side) .chip.done { opacity: 0.7; }
-:is(.chrome, .agent-side) .chip-time { flex: none; font-size: calc(10.5px * var(--text-scale, 1)); }
-:is(.chrome, .agent-side) .chip-check { flex: none; color: var(--st-done); }
-:is(.chrome, .agent-side) .sub-badge { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
-:is(.chrome, .agent-side) .bg-badge { display: inline-flex; align-items: center; gap: 3px; }
-:is(.chrome, .agent-side) .chip-more-wrap { position: relative; flex: none; }
-:is(.chrome, .agent-side) .chip-more {
-  min-height: 22px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3);
-  font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default;
-}
-:is(.chrome, .agent-side) .chip-more:hover { background: var(--hover); color: var(--text); }
-:is(.chrome, .agent-side) .chip-pop {
-  position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; margin: 0; padding: 6px; list-style: none; min-width: 180px;
-}
-:is(.chrome, .agent-side) .chip-pop li { display: flex; justify-content: space-between; gap: 12px; padding: 5px 8px; border-radius: 6px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
-.chrome button.chip { border: 0; background: transparent; font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default; }
-.chrome button.chip:hover { background: var(--hover); color: var(--text); }
+.agent-side .chip .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-side .chip-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; border: 1px solid currentColor; box-sizing: border-box; }
+.agent-side .chip:not(.done) .chip-dot { background: var(--st-running); border-color: var(--st-running); animation: mate-pulse 1.8s ease-in-out infinite; }
+.agent-side .chip.done { opacity: 0.7; }
+.agent-side .sub-badge { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
+.agent-side .bg-badge { display: inline-flex; align-items: center; gap: 3px; }
+.agent-side button.chip { border: 0; background: transparent; font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default; }
+.agent-side button.chip:hover { background: var(--hover); color: var(--text); }
 .sub-body { padding: 0; display: flex; }
 
-.chrome button.chip.selected { background: var(--selected); color: var(--text); }
-:is(.chrome, .agent-side) .chip-pop li { cursor: default; }
-:is(.chrome, .agent-side) .chip-pop li:hover { background: var(--hover); color: var(--text); }
-
-
-/* Agent tabs in a left sidebar (⌘K › Agents in sidebar): the same strip, stacked.
+/* The tabs, stacked in a left sidebar.
    nav.agent-side outranks AppComponent's own .tab rules. ⌘\ collapses it to a rail. */
 nav.agent-side {
   flex: none; width: 240px; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px;
@@ -1209,8 +1176,7 @@ nav.agent-side {
   user-select: none; -webkit-user-select: none; white-space: nowrap;
 }
 nav.agent-side .tabs-wrap { flex: 0 1 auto; min-height: 0; height: auto; flex-direction: column; }
-nav.agent-side .tabs { flex-direction: column; align-items: stretch; height: auto; gap: 2px; overflow: hidden auto; mask-image: none; }
-nav.agent-side .scroll-ind, nav.agent-side .tlist-wrap { display: none; }
+nav.agent-side .tabs { flex-direction: column; align-items: stretch; height: auto; gap: 2px; overflow: hidden auto; }
 nav.agent-side .tab { max-width: none; min-height: 32px; --icon-cut: var(--sidebar-bg); }
 nav.agent-side .tab .tab-btn { flex: 1 1 auto; }
 /* A lead's burners: before its timer; on the rail, centred under its icon. */
@@ -1221,19 +1187,14 @@ nav.agent-side .close, nav.agent-side .restart { top: 7px; }
 /* An agent is using that simulator: its mark at the row's right, or on the icon's corner on the rail. */
 nav.agent-side:not(.rail) .tab > .by { margin-left: auto; }
 nav.agent-side.rail .tab > .by { position: absolute; right: 4px; bottom: 3px; }
-:is(.chrome, .agent-side) .tab > .by { display: inline-flex; }
+.agent-side .tab > .by { display: inline-flex; }
 nav.agent-side .grp.tray, nav.agent-side .cluster { flex-direction: column; align-items: stretch; padding: 3px; }
-/* The sidebar's split group is the box alone; the split's drawing is for the title bar. */
-nav.agent-side .cluster-glyph { display: none; }
 /* Rows as tall as the tabs outside the box, icons in line with theirs. */
 nav.agent-side:not(.rail) .cluster .tab:not(.mate) { min-height: 32px; padding-left: 9px; }
-nav.agent-side .cluster .grp + .grp > .tab::before { display: none; }
 nav.agent-side .tray-toggle { position: absolute; right: 30px; margin-top: 5px; }
 nav.agent-side .grp.tray { position: relative; }
-nav.agent-side .mini-dot { display: none; }
 nav.agent-side .tab.mate { max-width: none; padding-left: 26px; min-height: 28px; }
-nav.agent-side .chip, nav.agent-side .chip-more-wrap { max-width: none; margin-left: 26px; }
-nav.agent-side .chip-pop { top: 0; left: calc(100% + 6px); right: auto; }
+nav.agent-side .chip { max-width: none; margin-left: 26px; }
 /* Agents first, then every terminal in its own group; the whole list scrolls as one. */
 nav.agent-side .side-head {
   flex: none; display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 2px 0 12px;
@@ -1269,7 +1230,7 @@ nav.agent-side.rail .tab { justify-content: center; padding: 0; min-height: 36px
 nav.agent-side.rail .tab .tab-btn { position: absolute; inset: 0; height: auto; opacity: 0; }
 nav.agent-side.rail .tab hmx-burner-row { position: relative; }
 nav.agent-side.rail .elapsed, nav.agent-side.rail .sub-badge,
-nav.agent-side.rail .restart, nav.agent-side.rail .tab.mate, nav.agent-side.rail .chip, nav.agent-side.rail .chip-more-wrap,
+nav.agent-side.rail .restart, nav.agent-side.rail .tab.mate, nav.agent-side.rail .chip,
 nav.agent-side.rail .tray-toggle { display: none; }
 nav.agent-side.rail .pill { position: absolute; top: 2px; right: 1px; min-width: 14px; padding: 0 3px; font-size: 9px; line-height: 14px; }
 nav.agent-side.rail .check { position: absolute; right: 3px; bottom: 3px; }
@@ -1280,11 +1241,9 @@ nav.agent-side.rail .close {
 }
 nav.agent-side.rail .close svg { width: 7px; height: 7px; }
 /* A simulator that is shut down. */
-:is(.chrome, .agent-side) .sim-tab.off .name { color: var(--text-3); }
+.agent-side .sim-tab.off .name { color: var(--text-3); }
 nav.agent-side.rail .sim-tab.off hmx-sim-icon { opacity: 0.55; }
-/* No name beside it: the number stands clear of the icon. */
-nav.agent-side.rail hmx-agent-icon .count { left: 11px; top: -9px; }
-nav.agent-side.rail .tab:hover :is(.pill, hmx-agent-icon .count) { opacity: 0; }
+nav.agent-side.rail .tab:hover .pill { opacity: 0; }
 nav.agent-side.rail .grp.tray, nav.agent-side.rail .cluster { padding: 2px; }
 /* Renaming on the rail: the field floats beside the icon, popover-styled, instead of squeezing into it. */
 nav.agent-side.rail { position: relative; z-index: 26; }
@@ -1440,6 +1399,7 @@ textarea.hmx-addcmd-in { resize: none; min-height: 64px; line-height: 1.5; }
 .toast-stack .toast-key { flex: none; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); cursor: pointer; }
 .toast-stack .toast.needs .toast-mark { background: var(--st-needs-you); }
 .toast-stack .toast.done .toast-mark { background: var(--st-done); }
+.toast-stack .toast.failed .toast-mark { background: var(--st-stopped); }
 
 /* Chat pane permission card: the same amber as the "needs you" strip.
    (Here, not in ChatPaneComponent, whose style budget is full.) */
@@ -1487,26 +1447,17 @@ hmx-chat-pane button.f-status:focus-visible { outline: 2px solid var(--accent); 
    subagent's work laid over it: otherwise the column moved by the scrollbar's width once it appeared. */
 hmx-chat-pane .body { scrollbar-gutter: stable; overflow-x: hidden; }
 
-/* Title-bar overflow menus (app chrome, narrow windows). */
-.tlist-btn {
-  display: flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 8px; margin-left: 4px;
-  border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--text-2);
-  font-size: calc(11.5px * var(--text-scale, 1));
-}
-.tlist-btn:hover, .tlist-btn[aria-expanded='true'] { border-color: var(--field-border); color: var(--text); }
+/* The title bar's ⋯ menu (narrow windows). */
 .tb-menu { position: absolute; top: calc(100% - 6px); z-index: 40; min-width: 220px; padding: 5px; display: flex; flex-direction: column; white-space: normal; }
-.tb-menu.tlist { left: 0; max-height: 60vh; overflow: auto; }
 .tb-menu.more { right: 0; }
 .tb-mi {
   display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 10px; border: 0; border-radius: 6px;
   background: transparent; color: var(--text-2); text-align: left; font-size: calc(12.5px * var(--text-scale, 1));
 }
 .tb-mi:hover, .tb-mi:focus-visible { background: var(--hover); color: var(--text); outline: none; }
-.tb-mi.on { background: var(--selected); color: var(--text); }
 .tb-mi svg { flex: none; }
 .tb-mn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tb-kh { margin-left: auto; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
-.tb-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); }
 
 /* Plan steps (hmx-plan-steps): numbered steps, progress, and the building agent's plan-change card. */
 .hmx-plan { display: flex; flex-direction: column; gap: 12px; }
@@ -1637,3 +1588,23 @@ hmx-chat-pane[data-layout='dock'] .q.joined .q-tabs { margin-left: 0; margin-rig
   .hmx-dock { padding: 0 12px 14px; }
   .hmx-dock .q-rd { display: none; }
 }
+
+/* A state beside a count or on a tile's corner, as the dot on an agent's icon. */
+.hmx-mark { flex: none; box-sizing: border-box; width: 6px; height: 6px; border-radius: 50%; }
+.hmx-mark[data-mark='quiet'] { width: 7px; height: 7px; border: 1.5px solid var(--st-needs-you); }
+.hmx-mark[data-mark='working'] { background: var(--brand-claude); animation: hmx-throb 1.6s ease-in-out infinite; }
+.hmx-mark[data-mark='done'] { background: var(--st-done); }
+@keyframes hmx-throb { 50% { opacity: 0.4; transform: scale(0.7); } }
+@media (prefers-reduced-motion: reduce) { .hmx-mark { animation: none !important; } }
+
+/* The title bar on Overview: whose agent is open. */
+.ov-branch { display: flex; align-items: center; gap: 6px; flex: 0 1000 auto; min-width: 0; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
+.ov-branch svg { flex: none; }
+.ov-branch span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ov-slash { flex: none; margin: 0 4px; color: var(--text-3); }
+.ov-id { flex: none; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
+.hmx-gbtn.ov-go { flex: none; color: var(--text); }
+.ov-jump svg { display: none; }
+@container chrome (max-width: 1000px) { .ov-branch { display: none; } }
+@container chrome (max-width: 760px) { .ov-go:not(.ov-jump) { display: none; } }
+@container chrome (max-width: 620px) { .ov-id, .ov-jump span { display: none; } .ov-jump svg { display: block; } }

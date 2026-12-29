@@ -941,6 +941,14 @@ impl CoreState {
         Ok(())
     }
 
+    /// The owner has done with these: as if each had been looked at. Nothing is
+    /// focused, and one at work or waiting stays as it is.
+    pub fn mark_agents_viewed(&self, ids: &[String], sink: &mut impl EventSink) {
+        for id in ids {
+            self.mark_viewed(id, sink);
+        }
+    }
+
     /// Done → Idle for a viewed agent; persists and emits on change.
     fn mark_viewed(&self, agent_id: &str, sink: &mut impl EventSink) {
         let mut store = lock(&self.store);
@@ -1602,8 +1610,8 @@ impl AppState {
     /// Record how each saved command that is no longer running ended. Called
     /// before its tab is marked Stopped; the store stays locked so a restart
     /// cannot swap the session in between.
-    pub fn note_run_ends(&self, live: &[String]) {
-        note_run_ends(&mut lock(&self.store), &self.tmux, live);
+    pub fn note_run_ends(&self, live: &[String]) -> Vec<EndedCommand> {
+        note_run_ends(&mut lock(&self.store), &self.tmux, live)
     }
 
     /// Open a Terminal tab named "Claude login" running `claude`, for a
@@ -1622,8 +1630,8 @@ impl AppState {
         )
     }
 
-    /// Open a Terminal tab named `name` running `<bin> login`, for a Cursor,
-    /// Codex or Grok tab that isn't logged in. hmux never sees the login.
+    /// Open a Terminal tab named `name` running `<bin> login`, for a Codex
+    /// or Grok tab that isn't logged in. hmux never sees the login.
     pub fn open_agent_login(
         &self,
         ws: &WorkspaceId,
@@ -1667,7 +1675,7 @@ impl AppState {
         self.spawn_agent_full(ws, name, kind, command, None, None, vec![])
     }
 
-    /// Add an ACP chat tab running `acp_agent` (`"claude"`, `"cursor"`, `"codex"` or `"grok"`).
+    /// Add an ACP chat tab running `acp_agent` (`"claude"`, `"codex"` or `"grok"`).
     /// No tmux session: the adapter starts lazily (AcpRuntime).
     pub fn spawn_acp_agent(
         &self,
@@ -1687,7 +1695,7 @@ impl AppState {
         run_on: Option<RunOn>,
     ) -> anyhow::Result<AgentId> {
         anyhow::ensure!(
-            matches!(acp_agent, "claude" | "cursor" | "codex" | "grok"),
+            matches!(acp_agent, "claude" | "codex" | "grok"),
             "unknown ACP agent {acp_agent}"
         );
         let mut store = lock(&self.store);
@@ -1785,9 +1793,17 @@ pub fn shell_display_name(shell: &str) -> String {
         .unwrap_or_else(|| "shell".into())
 }
 
+/// A saved command whose end was just recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedCommand {
+    pub agent_id: String,
+    pub end: RunEnd,
+}
+
 /// See [`AppState::note_run_ends`]. Not saved: the caller marks the tabs Stopped
 /// and saves then.
-pub fn note_run_ends(store: &mut Store, tmux: &Tmux, live: &[String]) {
+pub fn note_run_ends(store: &mut Store, tmux: &Tmux, live: &[String]) -> Vec<EndedCommand> {
+    let mut ended = vec![];
     for a in store.workspaces.iter_mut().flat_map(|w| &mut w.agents) {
         if a.status == Status::Stopped || live.contains(&a.session) {
             continue;
@@ -1797,9 +1813,14 @@ pub fn note_run_ends(store: &mut Store, tmux: &Tmux, live: &[String]) {
         };
         match tmux.exit_status(&a.session) {
             Ok(Some((code, at))) => {
-                r.ended = Some(RunEnd {
+                let end = RunEnd {
                     code,
                     took_ms: (at * 1000).saturating_sub(r.started_ms),
+                };
+                r.ended = Some(end);
+                ended.push(EndedCommand {
+                    agent_id: a.id.0.clone(),
+                    end,
                 });
                 eventlog::log(format!("command {} in {} ended: {code}", r.name, a.id));
             }
@@ -1807,6 +1828,7 @@ pub fn note_run_ends(store: &mut Store, tmux: &Tmux, live: &[String]) {
             Err(e) => eventlog::log(format!("exit status of {}: {e:#}", a.id)),
         }
     }
+    ended
 }
 
 /// `$SHELL`, else `/bin/zsh`. Tests always get `/bin/sh`: the developer's
@@ -1934,7 +1956,7 @@ pub fn claude_login_command(shell: &str, claude: &Path) -> Vec<String> {
     vec![shell.into(), "-l".into(), "-c".into(), line]
 }
 
-/// A Terminal tab that runs `cursor-agent login`, then stays open as a login
+/// A Terminal tab that runs `<bin> login`, then stays open as a login
 /// shell.
 pub fn agent_login_command(shell: &str, bin: &Path) -> Vec<String> {
     let line = format!(
@@ -1985,12 +2007,12 @@ mod tests {
     fn agent_login_command_runs_login_then_a_shell() {
         let c = agent_login_command(
             "/bin/zsh",
-            std::path::Path::new("/Users/x/.local/bin/cursor-agent"),
+            std::path::Path::new("/Users/x/.local/bin/codex"),
         );
         assert_eq!(c[..3], ["/bin/zsh", "-l", "-c"]);
         assert_eq!(
             c[3],
-            "'/Users/x/.local/bin/cursor-agent' login; exec '/bin/zsh' -l"
+            "'/Users/x/.local/bin/codex' login; exec '/bin/zsh' -l"
         );
     }
 
@@ -3259,23 +3281,23 @@ mod tests {
         }
 
         #[test]
-        fn create_agent_cursor_kind_makes_acp_cursor() {
+        fn create_agent_codex_kind_makes_acp_codex() {
             let f = fx();
-            let id = f.state.spawn_acp_agent(&f.ws, None, "cursor").unwrap();
+            let id = f.state.spawn_acp_agent(&f.ws, None, "codex").unwrap();
             {
                 let st = lock(&f.state.store);
                 let ag = st.agent(&id).unwrap();
                 assert_eq!(ag.kind, AgentKind::Acp);
-                assert_eq!(ag.acp.as_ref().unwrap().agent, "cursor");
-                assert_eq!(ag.name, "Cursor");
+                assert_eq!(ag.acp.as_ref().unwrap().agent, "codex");
+                assert_eq!(ag.name, "Codex");
                 assert!(ag.session.is_empty(), "no tmux session");
             }
             let back = reload(&f);
             assert_eq!(
                 back.agent(&id).unwrap().acp.as_ref().unwrap().agent,
-                "cursor"
+                "codex"
             );
-            assert!(f.state.spawn_acp_agent(&f.ws, None, "gemini").is_err());
+            assert!(f.state.spawn_acp_agent(&f.ws, None, "cursor").is_err());
             let c = spawn_acp(&f);
             assert_eq!(
                 lock(&f.state.store)
@@ -3665,6 +3687,26 @@ mod tests {
                 .select_workspace("wnope00", &mut RecSink::default())
                 .is_err());
             assert_eq!(reload(&f).selected_workspace_id, Some(f.ws.clone()));
+        }
+
+        #[test]
+        fn mark_agents_viewed_settles_only_done_ones() {
+            let f = fx();
+            let w2 = add_ws(&f, "two");
+            let done = add_agent_with(&f, &w2, Status::Done);
+            let busy = add_agent_with(&f, &w2, Status::Running);
+            let asks = add_agent_with(&f, &w2, Status::NeedsYou);
+            lock(&f.state.store).set_last_agent(&w2, Some(&busy));
+            let mut sink = RecSink::default();
+            let ids = [&done.0, &busy.0, &asks.0, &"nope".to_string()].map(String::clone);
+            f.state.mark_agents_viewed(&ids, &mut sink);
+            assert_eq!(sink.0, vec![Ev::Status(done.0.clone(), Status::Idle)]);
+            let r = reload(&f);
+            assert_eq!(r.agent(&done).unwrap().status, Status::Idle);
+            assert_eq!(r.agent(&busy).unwrap().status, Status::Running);
+            assert_eq!(r.agent(&asks).unwrap().status, Status::NeedsYou);
+            assert_eq!(r.workspace(&w2).unwrap().last_agent_id, Some(busy));
+            assert_eq!(lock(&f.state.view).focused_agent, None);
         }
 
         #[test]

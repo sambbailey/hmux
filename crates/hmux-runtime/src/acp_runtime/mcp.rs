@@ -109,7 +109,6 @@ fn list_text(subs: &[super::subagents::SubagentInfo]) -> String {
                 S::Crashed { .. } => "stopped (its adapter crashed)",
                 S::NotLoggedIn => "not logged in",
                 S::ClaudeNotInstalled => "Claude Code is not installed",
-                S::CursorNotInstalled => "cursor-agent is not installed",
                 S::CodexNotInstalled => "Codex is not installed",
                 S::GrokNotInstalled => "Grok Build is not installed",
                 S::WaitingForApp { .. } => "waiting for the Mac that runs it",

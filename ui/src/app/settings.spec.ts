@@ -63,17 +63,10 @@ describe('validateSettings', () => {
     expect(DEFAULT_SETTINGS.codexMode).toBe('agent');
     for (const m of ['read-only', 'workspace-write', 'agent', 'agent-full-access']) expect(validateSettings({ ...ok, codexMode: m })).toBeNull();
     expect(validateSettings({ ...ok, codexMode: 'plan' })).toMatch(/codex mode/i);
-    expect(validateSettings({ ...ok, codexModel: 'a b' })).toMatch(/codex model/i);
-  });
-
-  it('cursor_mode_and_model_validate', () => {
-    expect(DEFAULT_SETTINGS.cursorMode).toBe('agent');
-    expect(DEFAULT_SETTINGS.cursorModel ?? null).toBeNull();
-    for (const m of ['agent', 'plan', 'ask']) expect(validateSettings({ ...ok, cursorMode: m })).toBeNull();
-    expect(validateSettings({ ...ok, cursorMode: 'yolo' })).toMatch(/cursor mode/i);
-    expect(validateSettings({ ...ok, cursorModel: 'gpt-5[reasoning=high]' })).toBeNull();
-    expect(validateSettings({ ...ok, cursorModel: null })).toBeNull();
-    for (const bad of ['a b', 'a\nb', 'x'.repeat(101), '']) expect(validateSettings({ ...ok, cursorModel: bad })).toMatch(/cursor model/i);
+    expect(DEFAULT_SETTINGS.codexModel ?? null).toBeNull();
+    expect(validateSettings({ ...ok, codexModel: 'gpt-5[reasoning=high]' })).toBeNull();
+    expect(validateSettings({ ...ok, codexModel: null })).toBeNull();
+    for (const bad of ['a b', 'a\nb', 'x'.repeat(101), '']) expect(validateSettings({ ...ok, codexModel: bad })).toMatch(/codex model/i);
   });
 });
 

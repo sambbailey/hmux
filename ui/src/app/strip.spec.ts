@@ -32,28 +32,24 @@ describe('stripItems', () => {
   });
 });
 
-describe('stripItems with terminals last', () => {
+describe('stripItems terminals', () => {
   const t = (id: string) => agent(id, { kind: 'shell' });
 
   it('terminals_go_last_and_are_numbered_as_shown', () => {
-    const items = stripItems([t('t1'), agent('a'), t('t2'), agent('b')], [], true);
+    const items = stripItems([t('t1'), agent('a'), t('t2'), agent('b')], []);
     expect(items.map((i) => [i.key, i.members[0].i])).toEqual([['a', 0], ['b', 1], ['t1', 2], ['t2', 3]]);
-  });
-
-  it('without_the_option_the_order_is_unchanged', () => {
-    expect(stripItems([t('t1'), agent('a')], []).map((i) => i.key)).toEqual(['t1', 'a']);
   });
 
   it('a_mixed_split_goes_with_the_agents_and_an_all_terminal_one_with_the_terminals', () => {
     const tops = [t('t1'), t('t2'), t('t3'), agent('a')];
-    const items = stripItems(tops, [pair('tt', 't1', 't2'), pair('mix', 't3', 'a')], true);
+    const items = stripItems(tops, [pair('tt', 't1', 't2'), pair('mix', 't3', 'a')]);
     expect(items.map((i) => [i.key, isTerminalItem(i)])).toEqual([['mix', false], ['tt', true]]);
     expect(items.flatMap((i) => i.members.map((m) => m.i))).toEqual([0, 1, 2, 3]);
   });
 
   it('claude_in_a_terminal_stays_with_the_terminals', () => {
     const claude = agent('t1', { kind: 'shell', claudeActive: true });
-    expect(stripItems([claude, agent('a')], [], true).map((i) => i.key)).toEqual(['a', 't1']);
+    expect(stripItems([claude, agent('a')], []).map((i) => i.key)).toEqual(['a', 't1']);
   });
 });
 
@@ -99,7 +95,7 @@ describe('simulator tabs', () => {
 
   it('alone_or_with_a_terminal_it_goes_with_the_terminals_and_with_an_agent_with_the_agents', () => {
     const tabs = [t('t1'), agent('a'), agent('b'), sim('s1'), sim('s2'), sim('s3')];
-    const items = stripItems(tabs, [pair('ts', 't1', 's1'), pair('as', 'a', 's2')], true);
+    const items = stripItems(tabs, [pair('ts', 't1', 's1'), pair('as', 'a', 's2')]);
     expect(items.map((i) => [i.key, isTerminalItem(i)])).toEqual([['as', false], ['b', false], ['ts', true], ['s3', true]]);
     expect(items.flatMap((i) => i.members.map((m) => [m.a.id, m.i]))).toEqual([['a', 0], ['s2', 1], ['b', 2], ['t1', 3], ['s1', 4], ['s3', 5]]);
   });

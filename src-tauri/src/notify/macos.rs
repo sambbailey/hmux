@@ -209,11 +209,11 @@ impl Notifier for MacNotifier {
         content.setBody(&NSString::from_str(&b.body));
         content.setThreadIdentifier(&NSString::from_str(&b.agent_id));
         if b.sound {
-            // hmux's own Pop or Knock: the banner stays silent and hmux plays the
+            // hmux's own sounds: the banner stays silent and hmux plays the
             // file itself (macOS falls back to its default sound when it can't
             // find a named one). The macOS choice keeps the system sound.
-            match hmux_runtime::notify::current_alert_sound_file() {
-                Some(_) => hmux_runtime::notify::play_alert_sound(),
+            match hmux_runtime::notify::sound_file(b.tone) {
+                Some(_) => hmux_runtime::notify::play_alert_sound(b.tone),
                 None => content.setSound(Some(&UNNotificationSound::defaultSound())),
             }
         }
@@ -267,6 +267,7 @@ mod tests {
             title: "t".into(),
             body: "b".into(),
             sound: true,
+            tone: Default::default(),
             ticket: None,
             needs_owner: None,
         });

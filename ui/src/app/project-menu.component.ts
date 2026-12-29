@@ -12,7 +12,9 @@ import {
 } from '@angular/core';
 import { WorkspaceDto } from './api.service';
 import { ConnState } from './transport';
-import { initials, isBusy, isRunning, railState, tileColour } from './rail';
+import { isBusy, isRunning, railState } from './rail';
+import { WorkspaceTileComponent } from './workspace-tile.component';
+import { statusAgents } from './acp-subagents';
 import { tildePath } from './paths';
 import { ago } from './notifications.service';
 import { movable } from './workspace-order';
@@ -36,13 +38,11 @@ interface Row {
   home: boolean;
   /** Section header this row opens (Favorites, Active, Workspaces or a machine); null otherwise. */
   group: { name: string; state: ConnState | null } | null;
-  initials: string;
-  colour: string;
   state: ReturnType<typeof railState>['state'];
   needs: number;
   /** Status in words for an active project ("2 need you", "Done · 2m ago", "Running"); null when quiet. */
   words: string | null;
-  /** Tabs still running behind a needs-you or done status, said on a second line; 0 when `words` covers it. */
+  /** Main agents (not subagents) still running behind a needs-you or done status, said after it; 0 when `words` covers it. */
   alsoRunning: number;
   path: string;
   /** The remote it lives on; null for this machine. */
@@ -74,7 +74,7 @@ function split(name: string, term: string): [string, string, string] {
 @Component({
   selector: 'hmx-project-menu',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [WorkspaceOrderComponent],
+  imports: [WorkspaceOrderComponent, WorkspaceTileComponent],
   host: { '(document:pointerdown)': 'onDocPointer($event)' },
   template: `
     <button
@@ -91,7 +91,7 @@ function split(name: string, term: string): [string, string, string] {
       (contextmenu)="onContext($event, current())"
     >
       @if (currentRemote(); as r) { <span class="hmx-conn-dot" [attr.data-state]="r.state" aria-hidden="true"></span> }
-      <span class="current">{{ overviewOpen() ? 'Overview' : (current()?.name ?? 'No workspace') }}</span>
+      <span class="current">{{ overviewOpen() ? (overviewOn()?.name ?? 'Overview') : (current()?.name ?? 'No workspace') }}</span>
       @if (currentRemote(); as r) { <span class="machine">{{ r.name }}</span> }
       @if (othersNeedYou()) {
         <span class="attn" aria-hidden="true"></span>
@@ -172,69 +172,70 @@ function split(name: string, term: string): [string, string, string] {
             [attr.aria-selected]="r.ws.id === selectedId()"
             [attr.aria-label]="r.label"
             [attr.data-state]="r.state"
+            [title]="r.words ? r.path : ''"
             (pointermove)="active.set(i)"
             (click)="pick(r.ws.id)"
             (contextmenu)="onContext($event, r.ws)"
           >
-            @if (r.home) {
-              <span class="tile home" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg></span>
-            } @else {
-              <span class="tile" [style.--tint]="r.colour" aria-hidden="true">{{ r.initials }}</span>
-            }
+            <hmx-workspace-tile [ws]="r.ws" [size]="26" />
             <span class="text">
               <span class="title">
                 <span class="name">{{ r.parts[0] }}@if (r.parts[1]) {<mark>{{ r.parts[1] }}</mark>}{{ r.parts[2] }}</span>
                 @if (r.ws.id === selectedId()) { <span class="cur">current</span> }
               </span>
-              <span class="path">
-                @if (r.named) { <span class="on">{{ r.machine }}</span> }
-                <span class="ptext mono">{{ r.path }}</span>
-                @if (r.repo !== null) {
-                  <svg class="kind" role="img" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"
-                    [attr.aria-label]="r.repo ? 'Git repo: board and git panel' : 'Plain folder: agents and terminals'">
-                    <title>{{ r.repo ? 'Git repo: board and git panel' : 'Plain folder: agents and terminals' }}</title>
-                    @if (r.repo) { <circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M11.5 7.5c0 2.5-3 2-7 3.5"/> }
-                    @else { <path d="M1.75 4.5a1 1 0 0 1 1-1h3l1.5 1.75h6a1 1 0 0 1 1 1V11.5a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/> }
-                  </svg>
-                }
-              </span>
-            </span>
-            @if (r.words) {
-              <span class="status" aria-hidden="true">
-                <span class="part first" [class.needs]="r.state === 'needs_you'">
-                  @switch (r.state) {
-                    @case ('done') { <span class="sdot done"></span> }
-                    @case ('working') { <span class="sdot working pulse"></span> }
-                  }
-                  {{ r.words }}
+              @if (r.words) {
+                <span class="status" aria-hidden="true">
+                  @if (r.named) { <span class="on">{{ r.machine }}</span> }
+                  <span class="part first" [class.needs]="r.state === 'needs_you'">
+                    @switch (r.state) {
+                      @case ('done') { <span class="sdot done"></span> }
+                      @case ('working') { <span class="sdot working pulse"></span> }
+                    }
+                    {{ r.words }}
+                  </span>
+                  @if (r.alsoRunning) { <span class="part"><span class="sdot working pulse"></span>{{ r.alsoRunning }} running</span> }
                 </span>
-                @if (r.alsoRunning) { <span class="part"><span class="sdot working pulse"></span>{{ r.alsoRunning }} running</span> }
-              </span>
-            }
-            <button
-              type="button"
-              class="star"
-              tabindex="-1"
-              [attr.aria-pressed]="!!r.ws.favorite"
-              [attr.aria-label]="'Favorite ' + r.ws.name"
-              [title]="r.ws.favorite ? 'Remove from favorites' : 'Add to favorites'"
-              (click)="$event.stopPropagation(); favorite.emit(r.ws)"
-            >
-              <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" [attr.fill]="r.ws.favorite ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg>
-            </button>
-            @if (r.hint) {
-              <span class="hint mono" aria-hidden="true">{{ r.hint }}</span>
-            }
-            <button
-              type="button"
-              class="more"
-              tabindex="-1"
-              [attr.aria-label]="'More actions for ' + r.ws.name"
-              [title]="r.home ? 'Reveal, favorite' : 'Rename, reveal, remove'"
-              (click)="$event.stopPropagation(); onContext($event, r.ws)"
-            >
-              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
-            </button>
+              } @else {
+                <span class="path">
+                  @if (r.named) { <span class="on">{{ r.machine }}</span> }
+                  <span class="ptext mono">{{ r.path }}</span>
+                  @if (r.repo !== null) {
+                    <svg class="kind" role="img" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"
+                      [attr.aria-label]="r.repo ? 'Git repo: board and git panel' : 'Plain folder: agents and terminals'">
+                      <title>{{ r.repo ? 'Git repo: board and git panel' : 'Plain folder: agents and terminals' }}</title>
+                      @if (r.repo) { <circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M11.5 7.5c0 2.5-3 2-7 3.5"/> }
+                      @else { <path d="M1.75 4.5a1 1 0 0 1 1-1h3l1.5 1.75h6a1 1 0 0 1 1 1V11.5a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/> }
+                    </svg>
+                  }
+                </span>
+              }
+            </span>
+            <span class="end">
+              @if (r.hint) {
+                <span class="hint mono" aria-hidden="true">{{ r.hint }}</span>
+              }
+              <button
+                type="button"
+                class="star"
+                tabindex="-1"
+                [attr.aria-pressed]="!!r.ws.favorite"
+                [attr.aria-label]="'Favorite ' + r.ws.name"
+                [title]="r.ws.favorite ? 'Remove from favorites' : 'Add to favorites'"
+                (click)="$event.stopPropagation(); favorite.emit(r.ws)"
+              >
+                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" [attr.fill]="r.ws.favorite ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg>
+              </button>
+              <button
+                type="button"
+                class="more"
+                tabindex="-1"
+                [attr.aria-label]="'More actions for ' + r.ws.name"
+                [title]="r.home ? 'Reveal, favorite' : 'Rename, reveal, remove'"
+                (click)="$event.stopPropagation(); onContext($event, r.ws)"
+              >
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+              </button>
+            </span>
           </div>
           @if (r.home && !terms().length && !grouped() && i < rows().length - 1 && !rows()[i + 1].group) {
             <div class="sep home-sep" role="presentation"></div>
@@ -313,14 +314,8 @@ function split(name: string, term: string): [string, string, string] {
     }
     .row.active, .overview.active { background: var(--selected); color: var(--text); }
     .row.current .name { color: var(--text); }
-    .tile {
-      flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px;
-      background: color-mix(in srgb, var(--tint) 13%, var(--sidebar-bg)); color: color-mix(in oklab, var(--tint) var(--ident-strength), var(--text));
-      font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; letter-spacing: 0.02em;
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 18%, transparent);
-    }
-    .tile.home { --tint: var(--ident-home); }
-    .tile.plus { --tint: var(--text-3); color: var(--text-2); background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
+    .tile { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; }
+    .tile.plus { color: var(--text-2); box-shadow: inset 0 0 0 1px var(--border); }
     .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
     .title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
     .name { min-width: 0; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -332,25 +327,28 @@ function split(name: string, term: string): [string, string, string] {
     .ghead { padding: 10px 10px 4px; }
     .reorder { margin: -2px -6px -2px auto; padding: 2px 6px; border-radius: 6px; color: var(--text-2); }
     .reorder:hover { background: var(--button-hover); color: var(--text); }
-    .status { flex: none; display: flex; flex-direction: column; gap: 1px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; }
-    .part { display: flex; align-items: center; gap: 6px; }
+    .status { display: flex; align-items: center; gap: 12px; min-width: 0; overflow: hidden; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; }
+    .status .on { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .part { flex: none; display: flex; align-items: center; gap: 6px; }
     .part.needs { color: var(--st-needs-you); }
     .sdot { width: 6px; height: 6px; border-radius: 50%; }
     .done { background: var(--st-done); }
     .working { background: var(--st-running); }
     .pulse { animation: pulse 1.8s ease-in-out infinite; }
     @keyframes pulse { 50% { opacity: 0.3; } }
-    .hint { flex: none; width: 22px; text-align: right; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
+    .end { position: relative; flex: none; display: flex; justify-content: flex-end; width: 48px; }
+    .end .hint { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
+    .row.active .end .hint { opacity: 0; }
+    .hint { flex: none; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
     .more, .star {
       flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--text-3);
       opacity: 0; transition: opacity 120ms var(--ease);
     }
-    .star { margin: 0 -8px 0 -6px; }
     .row.active .more, .row.active .star { opacity: 1; }
     .more:hover, .star:hover { background: var(--button-hover); color: var(--text); }
     .sep { height: 1px; margin: 6px 4px; background: var(--hairline); }
     .row.add, .overview { min-height: 36px; }
-    .overview .hint { width: auto; margin-right: 4px; }
+    .overview .hint { margin-right: 4px; }
     @media (prefers-reduced-motion: reduce) { .pulse, .panel { animation: none; } .trigger svg { transition: none; } }
   `,
 })
@@ -372,6 +370,8 @@ export class ProjectMenuComponent {
 
   /** Overview is on screen, not a workspace. */
   readonly overviewOpen = input(false);
+  /** The workspace of the agent that is open there. */
+  readonly overviewOn = input<Pick<WorkspaceDto, 'name'> | null>(null);
   readonly overview = output<void>();
   /** `active` for the Overview row, before the first workspace. */
   protected readonly OVERVIEW = -2;
@@ -449,10 +449,11 @@ export class ProjectMenuComponent {
     const grouped = this.grouped();
     const now = this.now();
     const all = this.workspaces().map((ws, i) => {
-      const { state, needsCount } = railState(ws.agents.filter((a) => isBusy(a, now)));
+      const agents = statusAgents(ws.agents);
+      const { state, needsCount } = railState(agents.filter((a) => isBusy(a, now)));
       const status = RANK_STATUS[state];
-      const changed = Math.max(0, ...ws.agents.filter((a) => (status === 'running' ? isRunning(a) : a.status === status)).map((a) => a.statusChangedMs ?? 0));
-      const alsoRunning = state === 'needs_you' || state === 'done' ? ws.agents.filter(isRunning).length : 0;
+      const changed = Math.max(0, ...agents.filter((a) => (status === 'running' ? isRunning(a) : a.status === status)).map((a) => a.statusChangedMs ?? 0));
+      const alsoRunning = state === 'needs_you' || state === 'done' ? agents.filter(isRunning).length : 0;
       return { ws, i, m: machine(ws), state, needsCount, changed, alsoRunning };
     });
     const favs = all.filter((x) => x.ws.favorite);
@@ -493,8 +494,6 @@ export class ProjectMenuComponent {
         repo: ws.isRepo ?? null,
         home: !!ws.isHome,
         group,
-        initials: initials(ws.name),
-        colour: tileColour(ws.id),
         state,
         needs: needsCount,
         words,

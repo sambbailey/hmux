@@ -9,17 +9,16 @@ import { HARNESSES, Harness } from './harness';
 interface Entry {
   kind: NewAgentKind;
   label: string;
-  /** What the tab opens, so the two Claude rows read apart. */
+  /** What the tab opens. */
   sub: string;
   /** Its shortcut's keys, one keycap each. */
   keys: string[];
   harness?: Harness;
 }
 
-/** The entries (the shortcuts are handled by the app's keydown). */
-const ENTRIES: Entry[] = [
+/** The entries (the shortcuts are handled by the app's keydown). Claude Code has none: run `claude` in a Terminal. */
+export const AGENT_KINDS: Entry[] = [
   { kind: 'acp', label: 'Claude', sub: 'Chat view', keys: ['⌘', 'T'] },
-  { kind: 'claude', label: 'Claude Code', sub: 'In a terminal', keys: ['⌥', '⌘', 'T'] },
   { kind: 'codex', label: 'Codex', sub: 'Agent CLI', keys: ['⌥', '⌘', 'C'], harness: HARNESSES.codex },
   { kind: 'grok', label: 'Grok Build', sub: 'Agent CLI', keys: ['⌥', '⌘', 'G'], harness: HARNESSES.grok },
   { kind: 'shell', label: 'Terminal', sub: 'Plain shell', keys: ['⇧', '⌘', 'T'] },
@@ -28,7 +27,7 @@ const ENTRIES: Entry[] = [
 let nextId = 0;
 
 /**
- * What a new tab can be: the added agents (Claude, Claude Code, Codex, Grok Build) and a terminal. Shared by the
+ * What a new tab can be: the added agents (Claude, Codex, Grok Build) and a terminal. Shared by the
  * title-bar "+" popout and the empty-workspace screen. Arrows + Enter/Space pick when it has focus; a click picks too.
  */
 @Component({
@@ -126,7 +125,7 @@ export class AgentKindListComponent {
   /** The first row is the default pick. */
   protected readonly active = signal(0);
 
-  protected readonly entries = computed(() => ENTRIES.filter((e) => {
+  protected readonly entries = computed(() => AGENT_KINDS.filter((e) => {
     const agent = agentOfKind(e.kind);
     return !agent || this.agents().includes(agent);
   }));

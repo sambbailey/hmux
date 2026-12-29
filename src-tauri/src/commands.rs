@@ -39,6 +39,7 @@ pub fn show_banner(
     title: String,
     body: String,
     sound: bool,
+    tone: Option<serde_json::Value>,
     ticket: Option<hmux_runtime::notify::TicketRef>,
 ) {
     let banner = hmux_runtime::notify::Banner {
@@ -46,6 +47,7 @@ pub fn show_banner(
         title,
         body,
         sound,
+        tone: hmux_runtime::notify::Tone::read(&tone.unwrap_or_default()),
         ticket,
         needs_owner: None,
     };
@@ -1581,6 +1583,24 @@ pub fn acp_reload(app: AppHandle, agent_id: String) -> CmdResult<()> {
     api::acp_reload(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
+/// Restart a chat tab once its work is over; false when it has none.
+#[tauri::command(async)]
+pub fn acp_restart_when_done(app: AppHandle, agent_id: String) -> CmdResult<bool> {
+    api::acp_restart_when_done(&TauriHost(app), api::AgentIdArgs { agent_id })
+}
+
+/// Drop a restart that waits for the tab's work.
+#[tauri::command(async)]
+pub fn acp_cancel_restart(app: AppHandle, agent_id: String) -> CmdResult<()> {
+    api::acp_cancel_restart(&TauriHost(app), api::AgentIdArgs { agent_id })
+}
+
+/// Whether a restart waits for the tab's work.
+#[tauri::command(async)]
+pub fn acp_restart_waits(app: AppHandle, agent_id: String) -> CmdResult<bool> {
+    api::acp_restart_waits(&TauriHost(app), api::AgentIdArgs { agent_id })
+}
+
 /// The slash commands a Claude tab's adapter advertised.
 #[tauri::command(async)]
 pub fn acp_commands(
@@ -1637,7 +1657,7 @@ pub fn acp_set_start_pick(
     )
 }
 
-/// Open a Terminal tab running the user's Claude Code (or `cursor-agent login`) so they can log in.
+/// Open a Terminal tab running the user's Claude Code (or `codex login`, `grok login`) so they can log in.
 #[tauri::command(async)]
 pub fn acp_login(
     app: AppHandle,
@@ -1651,29 +1671,6 @@ pub fn acp_login(
             acp_agent,
         },
     )
-}
-
-/// Whether `cursor-agent` is logged in. `Err` when it isn't installed.
-#[tauri::command]
-pub async fn cursor_auth_status(app: AppHandle) -> CmdResult<bool> {
-    tauri::async_runtime::spawn_blocking(move || {
-        api::cursor_auth_status(&TauriHost(app), api::NoArgs {})
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// The models `cursor-agent models` offers. `Err` is `not_installed`,
-/// `not_logged_in` or `failed`.
-#[tauri::command]
-pub async fn cursor_models(
-    app: AppHandle,
-) -> CmdResult<Vec<crate::acp_runtime::cursor_models::CursorModel>> {
-    tauri::async_runtime::spawn_blocking(move || {
-        api::cursor_models(&TauriHost(app), api::NoArgs {})
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 /// Whether `codex` is logged in. `Err` when it isn't installed.
@@ -1747,7 +1744,7 @@ pub async fn agent_remove(
 #[tauri::command]
 pub async fn codex_models(
     app: AppHandle,
-) -> CmdResult<Vec<crate::acp_runtime::cursor_models::CursorModel>> {
+) -> CmdResult<Vec<crate::acp_runtime::agent_models::AgentModel>> {
     tauri::async_runtime::spawn_blocking(move || api::codex_models(&TauriHost(app), api::NoArgs {}))
         .await
         .map_err(|e| e.to_string())?
@@ -1768,7 +1765,7 @@ pub async fn grok_auth_status(app: AppHandle) -> CmdResult<bool> {
 #[tauri::command]
 pub async fn grok_models(
     app: AppHandle,
-) -> CmdResult<Vec<crate::acp_runtime::cursor_models::CursorModel>> {
+) -> CmdResult<Vec<crate::acp_runtime::agent_models::AgentModel>> {
     tauri::async_runtime::spawn_blocking(move || api::grok_models(&TauriHost(app), api::NoArgs {}))
         .await
         .map_err(|e| e.to_string())?
@@ -1841,6 +1838,7 @@ mod tests {
             title: "t".into(),
             body: "b".into(),
             sound: false,
+            tone: Default::default(),
             ticket: None,
             needs_owner: None,
         };
@@ -2277,7 +2275,7 @@ mod tests {
         let v = serde_json::to_value(SettingsDto::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "codexMode": "agent", "grokMode": "manual", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light", "agentTabs": "top"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "alertSound": "pop", "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "codexMode": "agent", "grokMode": "manual", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark", "themeDark": "dark", "themeLight": "light"})
         );
         let d: SettingsDto =
             serde_json::from_value(serde_json::json!({"claudeArgs": "--x", "fontSize": 15}))

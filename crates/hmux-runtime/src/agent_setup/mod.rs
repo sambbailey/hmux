@@ -14,7 +14,7 @@ use hmux_core::store::AgentKind;
 use install::Outcome;
 use serde::Serialize;
 
-use crate::acp_runtime::{auth, codex, cursor_auth, grok, launch};
+use crate::acp_runtime::{agent_auth, auth, codex, grok, launch};
 use crate::app_state::CoreState;
 use crate::eventlog;
 use crate::host::Host;
@@ -93,7 +93,7 @@ impl Probe for RealProbe {
             let path = hmux_core::paths::login_path();
             let path = Some(OsStr::new(&path));
             let home = dirs::home_dir();
-            let logged_in = |s| s == cursor_auth::AuthStatus::LoggedIn;
+            let logged_in = |s| s == agent_auth::AuthStatus::LoggedIn;
             let _ = tx.send(match id.as_str() {
                 "codex" => codex::auth_status(path, home.as_deref()).map(logged_in),
                 "grok" => grok::auth_status(path, home.as_deref()).map(logged_in),

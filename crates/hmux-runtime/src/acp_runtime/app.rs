@@ -223,6 +223,14 @@ impl<H: Host> AcpSink for AppAcpSink<H> {
             },
         );
     }
+    fn restart_wait_changed(&self, agent_id: &str) {
+        self.emit(
+            "acp-restart-wait",
+            AcpSubagentsEvent {
+                agent_id: agent_id.into(),
+            },
+        );
+    }
     fn limit_waits_changed(&self) {
         self.emit("workspaces-changed", serde_json::json!({}));
     }
@@ -289,22 +297,12 @@ pub fn build_spec(
 }
 
 /// How to start the tab's agent in `cwd`: the bundled Claude adapter, the
-/// user's own `cursor-agent acp` or `grok agent stdio`, or the bundled Codex adapter.
+/// user's own `grok agent stdio`, or the bundled Codex adapter.
 pub fn spec_for(
     flavor: Flavor,
     cwd: &Path,
     acp_agent: &str,
 ) -> Result<super::launch::LaunchSpec, super::LaunchError> {
-    if acp_agent == "cursor" {
-        let path = hmux_core::paths::login_path();
-        let home = dirs::home_dir();
-        return super::launch::cursor_spec(
-            cwd,
-            std::env::vars_os().collect(),
-            Some(std::ffi::OsStr::new(&path)),
-            home.as_deref(),
-        );
-    }
     if acp_agent == "grok" {
         let path = hmux_core::paths::login_path();
         return super::grok::spec(
@@ -326,6 +324,10 @@ pub fn spec_for(
             Some(std::ffi::OsStr::new(&path)),
             home.as_deref(),
         );
+    }
+    if !matches!(acp_agent, "claude" | "") {
+        // A saved tab of an agent hmux no longer runs must not start as Claude.
+        return Err(super::LaunchError::AdapterMissing(acp_agent.into()));
     }
     build_spec(flavor, cwd)
 }
@@ -349,6 +351,14 @@ mod tests {
             .args(["-0", &pid.to_string()])
             .status()
             .is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn an_agent_hmux_no_longer_runs_does_not_start_as_claude() {
+        assert_eq!(
+            spec_for(Flavor::Prod, Path::new("/"), "cursor").unwrap_err(),
+            crate::acp_runtime::LaunchError::AdapterMissing("cursor".into())
+        );
     }
 
     /// Stop must end what the adapter started too (claude, its tools), not

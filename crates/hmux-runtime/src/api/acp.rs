@@ -290,6 +290,23 @@ pub fn acp_reload<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// Restart a chat tab once its turn and background tasks are over. False when it
+/// has none: nothing is kept, and the caller restarts it right away.
+pub fn acp_restart_when_done<H: Host>(host: &H, a: AgentIdArgs) -> Result<bool, String> {
+    Ok(acp(host.state())?.restart_when_done(&a.agent_id))
+}
+
+/// Drop a restart that waits for the tab's work.
+pub fn acp_cancel_restart<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
+    acp(host.state())?.cancel_restart(&a.agent_id);
+    Ok(())
+}
+
+/// Whether a restart waits for the tab's work.
+pub fn acp_restart_waits<H: Host>(host: &H, a: AgentIdArgs) -> Result<bool, String> {
+    Ok(acp(host.state())?.restart_waits(&a.agent_id))
+}
+
 /// The slash commands a Claude tab's adapter advertised.
 pub fn acp_commands<H: Host>(host: &H, a: AgentIdArgs) -> Result<Vec<AcpCommand>, String> {
     Ok(acp(host.state())?.commands(&a.agent_id))
@@ -370,23 +387,11 @@ pub struct LoginArgs {
     pub acp_agent: Option<String>,
 }
 
-/// Open a Terminal tab running the user's Claude Code (or `cursor-agent login`,
-/// `codex login`, `grok login`) so they can log in.
+/// Open a Terminal tab running the user's Claude Code (or `codex login`,
+/// `grok login`) so they can log in.
 pub fn acp_login<H: Host>(host: &H, a: LoginArgs) -> Result<AgentDto, String> {
     let state = host.state();
     let path = hmux_core::paths::login_path();
-    if a.acp_agent.as_deref() == Some("cursor") {
-        let bin = crate::acp_runtime::launch::find_cursor_agent(
-            Some(std::ffi::OsStr::new(&path)),
-            dirs::home_dir().as_deref(),
-        )
-        .ok_or_else(|| "cursor-agent isn't installed".to_string())?;
-        let id = state
-            .open_agent_login(&WorkspaceId(a.workspace_id), "Cursor login", &bin)
-            .map_err(|e| format!("{e:#}"))?;
-        let store = lock(&state.store);
-        return Ok(AgentDto::from(store.agent(&id).expect("just added")));
-    }
     if a.acp_agent.as_deref() == Some("codex") {
         let bin = crate::acp_runtime::codex::find(
             Some(std::ffi::OsStr::new(&path)),

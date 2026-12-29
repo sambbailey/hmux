@@ -78,7 +78,7 @@ export interface AgentDto {
   /** A remote's Claude tab whose Claude runs on the Mac of the app that made it. */
   runOn?: RunOn;
   /** Which ACP agent a chat tab runs; absent for terminal tabs. */
-  acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok';
+  acpAgent?: 'claude' | 'codex' | 'grok';
   /** A chat tab's conversation is stored, so opening it loads one; absent from an older runtime. */
   stored?: boolean;
   /** The Claude tab this agent is an hmux-owned subagent of. */
@@ -155,7 +155,6 @@ export type AcpTabState =
   | { type: 'question'; request_id: string; message: string; fields: QuestionField[] }
   | { type: 'not_logged_in' }
   | { type: 'claude_not_installed' }
-  | { type: 'cursor_not_installed' }
   | { type: 'codex_not_installed' }
   | { type: 'grok_not_installed' }
   | { type: 'crashed'; stderr_tail: string }
@@ -434,6 +433,8 @@ export interface RemoteBannerEvent {
   title: string;
   body: string;
   sound: boolean;
+  /** Which sound; absent: the one for agents. */
+  tone?: 'command';
   ticket?: { workspaceId: string; ticketId: number } | null;
 }
 export interface StateDto {
@@ -470,7 +471,7 @@ export interface AgentStatusEvent {
   /** How the tab's saved command ended, once it has. */
   runEnd?: RunEnd;
 }
-/** An in-app alert for an agent that finished or needs you (`agent-toast`). */
+/** An in-app alert for an agent that finished or needs you, or a command that ended (`agent-toast`). */
 export interface AgentToastEvent {
   /**
    * The tab it is about. Absent: nothing to open (a ticket with no agent run);
@@ -479,7 +480,8 @@ export interface AgentToastEvent {
   agentId?: string;
   title: string;
   body: string;
-  kind: 'needs-you' | 'done';
+  /** `failed`: a command that ended with an error. */
+  kind: 'needs-you' | 'done' | 'failed';
   /** hmux plays the alert sound with it (Settings → Play sound). */
   sound: boolean;
   /**
@@ -542,8 +544,6 @@ export interface SettingsDto {
   sound: boolean;
   /** Which sound alerts play: hmux's own Pop or Knock, or the macOS ones. Absent (an older remote): Pop. */
   alertSound?: AlertSound;
-  /** Agent tabs in the title bar (`top`) or a left sidebar (`side`). Absent (an older build): top. */
-  agentTabs?: 'top' | 'side';
   fontSize: number;
   /** hmux's own Claude Code statusline is installed (prod only; off by default). */
   hmuxStatusline: boolean;
@@ -563,10 +563,6 @@ export interface SettingsDto {
   agentFolders: 'same' | 'lead' | 'always';
   /** Permission mode Claude tabs start in (the last one picked in a tab's footer); `default` = Manual. */
   claudeMode?: string;
-  /** Model new Cursor tabs start on (a cursor-agent model id); absent or null = Auto. */
-  cursorModel?: string | null;
-  /** Mode new Cursor tabs start in: `agent`, `plan` or `ask`. */
-  cursorMode?: string;
   /** Model new Codex tabs start on; absent or null = Auto (what Codex's own config says). */
   codexModel?: string | null;
   /** Mode new Codex tabs start in: `read-only`, `workspace-write`, `agent` or `agent-full-access`. */
@@ -609,7 +605,7 @@ export interface ClaudeModelDto {
   name: string;
   description?: string;
 }
-/** A model a new Cursor, Codex or Grok Build tab offers. */
+/** A model a new Codex or Grok Build tab offers. */
 export interface HarnessModelDto {
   id: string;
   name: string;
@@ -1262,7 +1258,7 @@ export class HmuxApi {
   }
   /** Show a remote's banner in this machine's notification center. */
   showBanner(e: RemoteBannerEvent): Promise<void> {
-    return invoke('show_banner', { agentId: e.agentId, title: e.title, body: e.body, sound: e.sound, ticket: e.ticket ?? null });
+    return invoke('show_banner', { agentId: e.agentId, title: e.title, body: e.body, sound: e.sound, tone: e.tone ?? null, ticket: e.ticket ?? null });
   }
   onRemoteBanner(cb: (e: RemoteBannerEvent) => void): Promise<Unlisten> {
     return this.on<RemoteBannerEvent>('remote-banner', cb);
@@ -1450,7 +1446,7 @@ export class HmuxApi {
     return this.t.call<AcpTabState>('acp_state', { agentId });
   }
   /** Open a Terminal tab running the user's Claude Code, to log in. */
-  acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok'): Promise<AgentDto> {
+  acpLogin(workspaceId: string, acpAgent?: 'claude' | 'codex' | 'grok'): Promise<AgentDto> {
     return this.t.call<AgentDto>('acp_login', { workspaceId, acpAgent });
   }
   /** Claude, Codex and Grok Build: whether each is here, signed in and added. Takes a second or two. */
@@ -1476,8 +1472,8 @@ export class HmuxApi {
     return this.on<AgentSetupDto[]>('agents-setup-changed', cb);
   }
   /** Whether that agent is logged in (rejects when it isn't installed). */
-  harnessAuthStatus(id: 'cursor' | 'codex' | 'grok'): Promise<boolean> {
-    const cmd = { cursor: 'cursor_auth_status', codex: 'codex_auth_status', grok: 'grok_auth_status' }[id];
+  harnessAuthStatus(id: 'codex' | 'grok'): Promise<boolean> {
+    const cmd = { codex: 'codex_auth_status', grok: 'grok_auth_status' }[id];
     return this.t.call<boolean>(cmd);
   }
   /** The models the user's Claude Code offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
@@ -1485,8 +1481,8 @@ export class HmuxApi {
     return this.t.call<ClaudeModelDto[]>('claude_models');
   }
   /** The models a new tab of that agent offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
-  harnessModels(id: 'cursor' | 'codex' | 'grok'): Promise<HarnessModelDto[]> {
-    const cmd = { cursor: 'cursor_models', codex: 'codex_models', grok: 'grok_models' }[id];
+  harnessModels(id: 'codex' | 'grok'): Promise<HarnessModelDto[]> {
+    const cmd = { codex: 'codex_models', grok: 'grok_models' }[id];
     return this.t.call<HarnessModelDto[]>(cmd);
   }
   /** Commands Claude Code advertises for this tab (empty until its adapter starts). */
@@ -1520,6 +1516,16 @@ export class HmuxApi {
   }
   acpReload(agentId: string): Promise<void> {
     return this.t.call<void>('acp_reload', { agentId });
+  }
+  /** Restart a chat tab once its turn and background tasks are over; false when it has none (nothing happens then). */
+  acpRestartWhenDone(agentId: string): Promise<boolean> {
+    return this.t.call<boolean>('acp_restart_when_done', { agentId });
+  }
+  acpCancelRestart(agentId: string): Promise<void> {
+    return this.t.call<void>('acp_cancel_restart', { agentId });
+  }
+  acpRestartWaits(agentId: string): Promise<boolean> {
+    return this.t.call<boolean>('acp_restart_waits', { agentId });
   }
   /** Whether Claude Code is logged in, and as whom. Rust reloads the Claude tabs if the account changed since the last call. */
   authStatus(): Promise<AuthStatus> {
@@ -1567,6 +1573,10 @@ export class HmuxApi {
   /** A Claude tab's background tasks changed; ask again with `acpBgTasks`. */
   onAcpBgTasks(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {
     return this.on('acp-bg-tasks', cb);
+  }
+  /** A chat tab began or stopped waiting to restart; ask again with `acpRestartWaits`. */
+  onAcpRestartWait(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {
+    return this.on('acp-restart-wait', cb);
   }
   /** A Claude tab's subagents changed (spawned, removed, or changed state). */
   onAcpSubagents(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {

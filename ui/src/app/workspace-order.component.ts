@@ -15,7 +15,7 @@ import {
 import { NgTemplateOutlet } from '@angular/common';
 import { WorkspaceDto } from './api.service';
 import { tildePath } from './paths';
-import { initials, tileColour } from './rail';
+import { WorkspaceTileComponent } from './workspace-tile.component';
 import type { RemoteChip } from './project-menu.component';
 import { applyOrder, movable, movedBy, movedTo } from './workspace-order';
 
@@ -87,11 +87,7 @@ interface Drag {
           <svg width="12" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="4" cy="3" r="1.1"/><circle cx="8" cy="3" r="1.1"/><circle cx="4" cy="7" r="1.1"/><circle cx="8" cy="7" r="1.1"/><circle cx="4" cy="11" r="1.1"/><circle cx="8" cy="11" r="1.1"/></svg>
         }
       </span>
-      <span class="tile" [style.--tint]="r.colour" aria-hidden="true">
-        @if (r.ws.isHome) {
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg>
-        } @else { {{ r.initials }} }
-      </span>
+      <hmx-workspace-tile [ws]="r.ws" [size]="26" />
       <span class="text">
         <span class="title"><span class="name">{{ r.ws.name }}</span>@if (r.ws.id === selectedId()) { <span class="cur">current</span> }</span>
         <span class="path mono">{{ r.path }}</span>
@@ -114,12 +110,6 @@ interface Drag {
     .row.after::before { top: auto; bottom: -1px; }
     .row.lift { position: absolute; z-index: 1; left: 14px; right: -8px; background: var(--hover-strong); box-shadow: var(--shadow-pop); pointer-events: none; }
     .grip { flex: none; display: grid; place-items: center; width: 12px; margin-right: -2px; color: var(--text-3); }
-    .tile {
-      flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px;
-      background: color-mix(in srgb, var(--tint) 13%, var(--sidebar-bg)); color: color-mix(in oklab, var(--tint) var(--ident-strength), var(--text));
-      font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; letter-spacing: 0.02em;
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 18%, transparent);
-    }
     .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
     .title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
     .name, .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -128,7 +118,7 @@ interface Drag {
     .path { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
     .hint { flex: none; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
   `,
-  imports: [NgTemplateOutlet],
+  imports: [NgTemplateOutlet, WorkspaceTileComponent],
 })
 export class WorkspaceOrderComponent {
   readonly workspaces = input.required<WorkspaceDto[]>();
@@ -157,8 +147,6 @@ export class WorkspaceOrderComponent {
         ws,
         head: grouped && (i === 0 || machine(list[i - 1]) !== machine(ws)) ? machine(ws) : null,
         movable: peers.length > 1,
-        initials: initials(ws.name),
-        colour: ws.isHome ? 'var(--ident-home)' : tileColour(ws.id),
         path: tildePath(ws.path),
         hint: i < 9 ? `⌥⌘${i + 1}` : null,
         label: at < 0 ? `${ws.name}, always first` : `${ws.name}, ${at + 1} of ${peers.length}`,

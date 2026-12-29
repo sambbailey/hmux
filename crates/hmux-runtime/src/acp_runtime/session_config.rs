@@ -230,7 +230,7 @@ impl AcpRuntime {
     }
 
     /// Start the session in the saved mode: Claude's for a Claude tab; for a
-    /// Cursor or Codex tab, that agent's saved mode, on a brand-new session only (`fresh`).
+    /// Codex or Grok tab, that agent's saved mode, on a brand-new session only (`fresh`).
     pub(super) fn set_mode(&self, agent_id: &str, tab: &mut Tab, fresh: bool) {
         if !self.is_claude(agent_id) {
             tab.fresh_defaults = fresh;
@@ -262,7 +262,7 @@ impl AcpRuntime {
         }
     }
 
-    /// The saved model and mode of a Cursor or Codex tab's agent.
+    /// The saved model and mode of a Codex or Grok tab's agent.
     fn own_defaults(&self, agent_id: &str) -> (Option<String>, String) {
         let s = self.0.core.settings();
         let agent = lock(&self.0.core.store)
@@ -271,11 +271,11 @@ impl AcpRuntime {
         match agent.as_deref() {
             Some("codex") => (s.codex_model, s.codex_mode),
             Some("grok") => (s.grok_model, s.grok_mode),
-            _ => (s.cursor_model, s.cursor_mode),
+            _ => (None, String::new()),
         }
     }
 
-    /// Put a new Cursor or Codex session in its agent's saved mode when the adapter
+    /// Put a new Codex or Grok session in its agent's saved mode when the adapter
     /// offers it and the session isn't in it already; otherwise nothing is sent.
     /// Never touches a resumed session, and never reads Claude's mode.
     pub(super) fn set_own_mode(&self, agent_id: &str, tab: &mut Tab, fresh: bool) {
@@ -398,7 +398,7 @@ impl AcpRuntime {
     /// The auto-compact setting is on and the tab's context has reached its threshold.
     pub(super) fn auto_compact_due(&self, agent_id: &str) -> bool {
         let s = self.0.core.settings();
-        // `/compact` is a Claude command: never sent to Cursor or Codex.
+        // `/compact` is a Claude command: never sent to Codex or Grok.
         if !s.auto_compact || !self.is_claude(agent_id) {
             return false;
         }
@@ -459,7 +459,7 @@ impl AcpRuntime {
         found
     }
 
-    /// A new Cursor or Codex session's saved model, once: offered by the adapter and
+    /// A new Codex or Grok session's saved model, once: offered by the adapter and
     /// not already current. These tabs never read Claude's `default_model`, and a
     /// resumed session keeps its own model, unless its account can't use it.
     pub(super) fn next_own_model(saved: Option<String>, tab: &mut Tab) -> Option<(String, String)> {

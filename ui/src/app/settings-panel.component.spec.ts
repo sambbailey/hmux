@@ -330,21 +330,6 @@ describe('SettingsPanelComponent', () => {
     expect(row.textContent).toContain('toast');
   });
 
-  it('Appearance: Agent tabs switches between the title bar and the sidebar', async () => {
-    const { f, el, api } = setup();
-    await settle(f);
-    await nav(f, 'Appearance');
-    const opts = () => Array.from(el.querySelectorAll<HTMLButtonElement>('.hmx-seg[aria-label="Agent tabs"] button'));
-    expect(opts().map((b) => [b.textContent!.trim(), b.getAttribute('aria-checked')])).toEqual([
-      ['Title bar', 'true'],
-      ['Sidebar', 'false'],
-    ]);
-    opts()[1].click();
-    await settle(f);
-    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, agentTabs: 'side' });
-    expect(opts()[1].getAttribute('aria-checked')).toBe('true');
-  });
-
   it('Sound: picking Pop, Knock or macOS saves it and plays it', async () => {
     const { f, el, api } = setup();
     await settle(f);
@@ -379,12 +364,12 @@ describe('SettingsPanelComponent', () => {
     expect(seg.closest('.row')!.textContent).toContain('Turn on Play sound');
   });
 
-  it('Appearance section holds Theme, Agent tabs, then Font size', async () => {
+  it('Appearance section holds Theme, then Font size', async () => {
     const { f, q, el } = setup();
     await settle(f);
     await nav(f, 'Appearance');
     expect(q('h2').textContent!.trim()).toBe('Appearance');
-    expect(Array.from(el.querySelectorAll('.group > .row > .text > .label')).map((l) => l.textContent!.trim())).toEqual(['Theme', 'Agent tabs', 'Font size']);
+    expect(Array.from(el.querySelectorAll('.group > .row > .text > .label')).map((l) => l.textContent!.trim())).toEqual(['Theme', 'Font size']);
   });
 
   async function openTheme(f: any, el: HTMLElement) {
@@ -842,6 +827,25 @@ describe('SettingsPanelComponent', () => {
       await settle(f);
       expect(el.querySelector('h2')!.textContent).toBe('Agents');
       expect(document.activeElement).toBe(el.querySelector('[data-agent="codex"] button.open'));
+    });
+
+    it('opened or left with the mouse, no button gets the focus ring; the keyboard still gets it', async () => {
+      const { f, el } = setup({ harnessModels: vi.fn(async () => MODELS) }, { initialAgent: undefined });
+      await settle(f);
+      const press = (selector: string, how: Event) => {
+        const b = el.querySelector<HTMLButtonElement>(selector)!;
+        b.dispatchEvent(how);
+        b.click();
+        return settle(f);
+      };
+      const mouse = () => new Event('pointerdown', { bubbles: true });
+      const dialog = el.querySelector('[role=dialog]');
+      await press('[data-agent="codex"] button.open', mouse());
+      expect(document.activeElement).toBe(dialog);
+      await press('.back', mouse());
+      expect(document.activeElement).toBe(dialog);
+      await press('[data-agent="codex"] button.open', new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(document.activeElement).toBe(el.querySelector('.back'));
     });
 
     it('Agents in the nav goes back to the list, and a pending flags edit is saved', async () => {

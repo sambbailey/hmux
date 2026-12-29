@@ -1,11 +1,8 @@
-import { computed, effect, inject, Injectable, signal, untracked } from '@angular/core';
+import { computed, Injectable } from '@angular/core';
 import { OpenQuestion, Reply } from '../open-question';
-import { RemotesService } from '../remotes.service';
-import { LOCAL, RoutingTransport } from '../transport-routing';
-import { Asked } from './wall-questions';
+import { MachineLists } from './machine-lists';
+import { Asked } from './questions';
 
-/** Several changes at once are one look. */
-const BURST_MS = 100;
 /** How long an answer may take. */
 const REPLY_MS = 15_000;
 /** The answer was sent and its reply was not seen. */
@@ -14,25 +11,7 @@ export const NO_REPLY = 'No reply. If the answer did not arrive, the question st
 
 /** What agents and tickets wait on the owner for, here and on every connected remote. */
 @Injectable({ providedIn: 'root' })
-export class OpenQuestionsService {
-  private readonly router = inject(RoutingTransport);
-  private readonly remotes = inject(RemotesService);
-
-  private readonly lists = signal<Record<string, OpenQuestion[]>>({});
-  /** Per machine, the latest look: an older list that lands late is dropped. */
-  private readonly seq = new Map<string, number>();
-  private burst: ReturnType<typeof setTimeout> | null = null;
-  private watchers = 0;
-  private stop: (() => void) | null = null;
-
-  private readonly up = computed(
-    () => {
-      const status = this.remotes.status();
-      return [LOCAL, ...this.remotes.remotes().map((r) => r.id).filter((id) => status[id]?.state === 'connected')];
-    },
-    { equal: (a, b) => a.join() === b.join() },
-  );
-
+export class OpenQuestionsService extends MachineLists<OpenQuestion> {
   /** The longest-waiting first, each with the machine it came from. */
   readonly open = computed<Asked[]>(() => {
     const lists = this.lists();
@@ -47,63 +26,7 @@ export class OpenQuestionsService {
   );
 
   constructor() {
-    effect(() => {
-      const up = this.up();
-      untracked(() => {
-        // One that comes back has moved on meanwhile.
-        this.lists.update((l) => Object.fromEntries(Object.entries(l).filter(([id]) => up.includes(id))));
-        this.soon();
-      });
-    });
-  }
-
-  /** Keep `open` fresh until the returned function is called. */
-  watch(): () => void {
-    if (++this.watchers === 1) this.start();
-    let done = false;
-    return () => {
-      if (done) return;
-      done = true;
-      if (--this.watchers === 0) this.stop?.();
-    };
-  }
-
-  private start(): void {
-    const offs = ['board-changed', 'acp-state'].map((e) => this.router.on(e, () => this.soon()));
-    const resync = this.router.resync$.subscribe(() => this.soon());
-    this.stop = () => {
-      this.stop = null;
-      for (const off of offs) void off.then((f) => f());
-      resync.unsubscribe();
-      if (this.burst) clearTimeout(this.burst);
-      this.burst = null;
-    };
-    this.soon();
-  }
-
-  private soon(): void {
-    if (!this.watchers) return;
-    this.burst ??= setTimeout(() => {
-      this.burst = null;
-      for (const id of this.up()) this.look(id);
-    }, BURST_MS);
-  }
-
-  private look(id: string): void {
-    const n = this.next(id);
-    this.router.call<OpenQuestion[]>('open_questions', { connectionId: id }).then(
-      (list) => {
-        if (this.seq.get(id) === n) this.lists.update((l) => ({ ...l, [id]: list }));
-      },
-      // An older hmux does not know the call; a dropped one is asked again when it is back.
-      () => {},
-    );
-  }
-
-  private next(id: string): number {
-    const n = (this.seq.get(id) ?? 0) + 1;
-    this.seq.set(id, n);
-    return n;
+    super('open_questions', ['board-changed', 'acp-state']);
   }
 
   /** `gone`: already answered, nothing was sent. Rejects with a sentence to show; it is never sent again by itself. */

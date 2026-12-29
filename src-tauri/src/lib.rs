@@ -218,9 +218,9 @@ fn startup_client(app: &mut App, method: server_agent::Method) -> anyhow::Result
                     Err(e) => eventlog::log(format!("window-theme: {e}")),
                 }
             }
-            LinkEvent::Sound => {
+            LinkEvent::Sound(tone) => {
                 use_picked_sound();
-                notify::play_alert_sound();
+                notify::play_alert_sound(tone);
             }
         },
     );
@@ -577,12 +577,13 @@ pub fn run() {
             commands::acp_reload,
             commands::claude_wanted,
             commands::claude_here_failed,
+            commands::acp_restart_when_done,
+            commands::acp_cancel_restart,
+            commands::acp_restart_waits,
             commands::acp_last_reply,
             commands::acp_rollover,
             commands::acp_hold_auto_compact,
             commands::acp_login,
-            commands::cursor_auth_status,
-            commands::cursor_models,
             commands::codex_auth_status,
             commands::agents_setup,
             commands::agent_add,

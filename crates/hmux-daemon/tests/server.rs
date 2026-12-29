@@ -496,6 +496,7 @@ fn a_banner_on_the_daemon_reaches_subscribed_clients_as_an_event() {
         title: "Done".into(),
         body: "built it".into(),
         sound: true,
+        tone: Default::default(),
         ticket: Some(TicketRef {
             workspace_id: "w1".into(),
             ticket_id: 7,
@@ -1253,6 +1254,7 @@ impl Attended {
             title: title.into(),
             body: "b".into(),
             sound: false,
+            tone: Default::default(),
             ticket: None,
             needs_owner: Some(about),
         });

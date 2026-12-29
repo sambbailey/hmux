@@ -1723,7 +1723,6 @@ impl AcpRuntime {
                             AcpTabState::Crashed { .. }
                                 | AcpTabState::NotLoggedIn
                                 | AcpTabState::ClaudeNotInstalled
-                                | AcpTabState::CursorNotInstalled
                                 | AcpTabState::CodexNotInstalled
                                 | AcpTabState::GrokNotInstalled
                         ),

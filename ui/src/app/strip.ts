@@ -19,10 +19,9 @@ export interface StripItem {
 /**
  * Strip order: a group's members sit together (in layout order) where its
  * first member is; solo tabs stay put. A group with under two live top-level
- * members shows as plain tabs. `terminalsLast` (the sidebar) moves terminal
- * items after all others.
+ * members shows as plain tabs. Terminal items come after all others.
  */
-export function stripItems(tops: TabDto[], groups: GroupDto[], terminalsLast = false): StripItem[] {
+export function stripItems(tops: TabDto[], groups: GroupDto[]): StripItem[] {
   const out: StripItem[] = [];
   const seen = new Set<string>();
   tops.forEach((a) => {
@@ -42,7 +41,7 @@ export function stripItems(tops: TabDto[], groups: GroupDto[], terminalsLast = f
       out.push({ key: a.id, grouped: false, members: [{ a, i: -1 }] });
     }
   });
-  const items = terminalsLast ? [...out.filter((i) => !isTerminalItem(i)), ...out.filter(isTerminalItem)] : out;
+  const items = [...out.filter((i) => !isTerminalItem(i)), ...out.filter(isTerminalItem)];
   items.flatMap((i) => i.members).forEach((m, i) => (m.i = i));
   return items;
 }

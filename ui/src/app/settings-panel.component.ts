@@ -75,7 +75,8 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
-    '(keydown)': 'trapTab($event)',
+    '(keydown)': 'byMouse = false; trapTab($event)',
+    '(pointerdown)': 'byMouse = true',
   },
   template: `
     <ng-template #harnessPage let-h>
@@ -446,12 +447,12 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             <h2>Notifications</h2>
             <div class="group">
               <div class="row">
-                <div class="text"><div class="label">Show banners</div><div class="note">When an agent needs you or finishes. The Dock badge is unaffected.</div></div>
+                <div class="text"><div class="label">Show banners</div><div class="note">When an agent needs you or finishes, or a command ends. The Dock badge is unaffected.</div></div>
                 <button type="button" role="switch" class="switch" aria-label="Show banners"
                   [attr.aria-checked]="local().banners" (click)="patch({ banners: !local().banners })"><span></span></button>
               </div>
               <div class="row" [class.off]="!local().banners">
-                <div class="text"><div class="label">Play sound</div><div class="note">With each banner or in-app toast (once per burst).</div></div>
+                <div class="text"><div class="label">Play sound</div><div class="note">With each banner or in-app toast (once per burst). Commands have their own sound.</div></div>
                 <button type="button" role="switch" class="switch" aria-label="Play sound"
                   [attr.aria-checked]="local().sound" (click)="patch({ sound: !local().sound })"><span></span></button>
               </div>
@@ -481,13 +482,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                   (previewed)="themePreview.emit($event)"
                   (previewEnded)="themePreview.emit(null)"
                 />
-              </div>
-              <div class="row">
-                <div class="text"><div class="label">Agent tabs</div><div class="note">In the title bar, or in a sidebar on the left (⌘\\ collapses it to icons).</div></div>
-                <div class="hmx-seg" role="radiogroup" aria-label="Agent tabs">
-                  <button type="button" role="radio" [attr.aria-checked]="(local().agentTabs ?? 'top') === 'top'" (click)="patch({ agentTabs: 'top' })">Title bar</button>
-                  <button type="button" role="radio" [attr.aria-checked]="local().agentTabs === 'side'" (click)="patch({ agentTabs: 'side' })">Sidebar</button>
-                </div>
               </div>
               <div class="row">
                 <div class="text"><div class="label">Font size</div><div class="note">Text size across hmux, including terminals.</div></div>
@@ -720,7 +714,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly tabModeOptions: SelectOption[] = CLAUDE_TAB_MODES.map((m) => ({ value: m.value, label: m.label }));
   protected readonly harnesses = HARNESSES;
   /** Each agent page's model list: loaded when the page first shows. */
-  protected readonly harnessLists = signal<Record<HarnessId, ModelList>>({ cursor: { state: 'idle' }, codex: { state: 'idle' }, grok: { state: 'idle' } });
+  protected readonly harnessLists = signal<Record<HarnessId, ModelList>>({ codex: { state: 'idle' }, grok: { state: 'idle' } });
   protected savedModel(h: Harness): string {
     return this.local()[h.modelKey] ?? '';
   }
@@ -740,7 +734,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
       if (saved && !models.some((m) => m.id === saved)) opts.push({ value: saved, label: saved });
       return opts;
     };
-    return { cursor: of(HARNESSES.cursor), codex: of(HARNESSES.codex), grok: of(HARNESSES.grok) };
+    return { codex: of(HARNESSES.codex), grok: of(HARNESSES.grok) };
   });
   protected harnessModelOptions(h: Harness): SelectOption[] {
     return this.modelOptions()[h.id];
@@ -871,9 +865,13 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     this.focusNext(`[data-agent="${id}"] button`);
   }
 
-  /** Focus what the next render draws; the focused button is about to go. */
+  /** The last press was the mouse's: WebKit would ring a button focused from code. */
+  protected byMouse = false;
+
+  /** Focus what the next render draws (the focused button is about to go); after a mouse press, the dialog. */
   private focusNext(selector: string): void {
-    afterNextRender(() => (this.el.nativeElement.querySelector<HTMLElement>(selector) ?? this.dialog().nativeElement).focus(), { injector: this.injector });
+    const next = this.byMouse ? null : selector;
+    afterNextRender(() => ((next && this.el.nativeElement.querySelector<HTMLElement>(next)) || this.dialog().nativeElement).focus({ preventScroll: !next }), { injector: this.injector });
   }
 
   /** Ask an agent for its models (once per successful load; a failure is retried on the next visit). */
