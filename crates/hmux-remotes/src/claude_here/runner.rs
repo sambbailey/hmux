@@ -13,7 +13,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -180,15 +180,26 @@ impl Runner {
         }
         ssh_tunnel::validate(&target)?;
 
-        // Held throughout, so two starts cannot both run for one tab.
-        let mut runs = lock(&self.runs);
         let key = (remote_id.to_string(), w.agent_id.clone());
-        if let Some(old) = runs.remove(&key) {
-            old.end();
-        }
-        let (join, config) = self
-            .prepare(remote_id, &target, &w)
-            .map_err(|e| format!("could not prepare the tab's folder: {e}"))?;
+        // Held until the new run is in, so two cannot both run for one tab.
+        let mut runs = lock(&self.runs);
+        // Claimed before the new header files are written: ending a run
+        // removes its own.
+        let old = runs.remove(&key).map(Run::claim);
+        let prepared = self.prepare(remote_id, &target, &w).map(|(join, config)| {
+            let run = Arc::new(Run {
+                tab: self.base.join(remote_id).join(&w.agent_id),
+                state: Mutex::default(),
+                gone: Condvar::new(),
+            });
+            runs.insert(key.clone(), run.clone());
+            (join, config, run)
+        });
+        drop(runs);
+        // Gone before the new one starts: both may hold one conversation.
+        finish(old.into_iter().collect());
+        let (join, config, run) =
+            prepared.map_err(|e| format!("could not prepare the tab's folder: {e}"))?;
         adapter
             .envs(ADAPTER_ENV)
             .current_dir(&config.cwd)
@@ -196,33 +207,35 @@ impl Runner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        let tab = self.base.join(remote_id).join(&w.agent_id);
-        let run = Arc::new(Run {
-            tab,
-            state: Mutex::default(),
-        });
-        runs.insert(key.clone(), run.clone());
 
         let (runs_of, on_end) = (self.runs.clone(), self.on_end.clone());
+        let failed = (run.clone(), key.clone());
         let supervisor = std::thread::Builder::new()
             .name("hmux-claude-here".into())
             .spawn(move || {
-                let why = supervise(&run, join, adapter, config);
-                // `None` or an already ended run: we were stopped or replaced.
-                let Some(why) = why.filter(|_| run.end()) else {
+                // `None`: we were stopped or replaced.
+                let Some(why) = supervise(&run, join, adapter, config) else {
                     return;
                 };
-                let mut runs = lock(&runs_of);
-                if runs.get(&key).is_some_and(|r| Arc::ptr_eq(r, &run)) {
-                    runs.remove(&key);
+                let claim = Run::claim(run.clone());
+                if claim.children.is_none() {
+                    return;
                 }
+                finish(vec![claim]);
+                // Ending took a while: only a run that is still the tab's
+                // tells of its end.
+                let mut runs = lock(&runs_of);
+                if !runs.get(&key).is_some_and(|r| Arc::ptr_eq(r, &run)) {
+                    return;
+                }
+                runs.remove(&key);
                 drop(runs);
                 on_end(&key.0, &key.1, why);
             });
         if let Err(e) = supervisor {
-            if let Some(run) = runs.remove(&(remote_id.to_string(), w.agent_id)) {
-                run.end();
-            }
+            let (run, key) = failed;
+            lock(&self.runs).remove(&key);
+            finish(vec![Run::claim(run)]);
             return Err(e.to_string());
         }
         Ok(())
@@ -253,20 +266,25 @@ impl Runner {
             io::Result::Ok(path)
         };
         remove_headers(&tab);
-        let tools_header = header(
-            TOOLS_HEADER,
-            format!("{hook} remote-tools"),
-            json!({"root": w.root}),
-        )?;
-        let hmux_header = (!w.mcp_env.is_empty())
-            .then(|| {
-                header(
-                    HMUX_HEADER,
-                    format!("{hook} mcp --header"),
-                    json!({"env": w.mcp_env}),
-                )
-            })
-            .transpose()?;
+        let headers = || {
+            let tools = header(
+                TOOLS_HEADER,
+                format!("{hook} remote-tools"),
+                json!({"root": w.root}),
+            )?;
+            let hmux = (!w.mcp_env.is_empty())
+                .then(|| {
+                    header(
+                        HMUX_HEADER,
+                        format!("{hook} mcp --header"),
+                        json!({"env": w.mcp_env}),
+                    )
+                })
+                .transpose()?;
+            io::Result::Ok((tools, hmux))
+        };
+        // One may hold a token: none is left by a start that fails.
+        let (tools_header, hmux_header) = headers().inspect_err(|_| remove_headers(&tab))?;
 
         let mut join = Command::new(&self.ssh);
         let command = format!("{hook} acp-join --dir {}", shell_quote(&w.dir));
@@ -291,14 +309,15 @@ impl Runner {
     }
 
     fn stop_where(&self, which: impl Fn(&Key) -> bool) {
-        let mut runs = lock(&self.runs);
-        runs.retain(|key, run| {
+        let mut claims = Vec::new();
+        lock(&self.runs).retain(|key, run| {
             let stop = which(key);
             if stop {
-                run.end();
+                claims.push(Run::claim(run.clone()));
             }
             !stop
         });
+        finish(claims);
     }
 
     pub fn stop(&self, remote_id: &str, agent_id: &str) {
@@ -332,30 +351,41 @@ fn load_sessions(tab: &Path) -> BTreeSet<String> {
 /// One tab's adapter and ssh.
 struct Run {
     tab: PathBuf,
+    /// Never held while waiting for a process to leave.
     state: Mutex<State>,
+    /// Told when an ended run's processes are gone.
+    gone: Condvar,
 }
 
 #[derive(Default)]
 struct State {
     ended: bool,
+    gone: bool,
     /// Each leads a process group, and is reaped only when the group is ended.
     ssh: Option<Child>,
     adapter: Option<Child>,
 }
 
+/// An ended run whose processes may still be there.
+struct Claim {
+    run: Arc<Run>,
+    /// `None` when another claimed it first and is ending them.
+    children: Option<Vec<Child>>,
+}
+
 impl Run {
-    /// Stop both process groups and delete the headers. `false` if that was
-    /// already done.
-    fn end(&self) -> bool {
-        let mut state = lock(&self.state);
-        if state.ended {
-            return false;
-        }
-        state.ended = true;
-        state.adapter.take().into_iter().for_each(end_group);
-        state.ssh.take().into_iter().for_each(end_group);
-        remove_headers(&self.tab);
-        true
+    /// Mark the run ended and delete its headers, without waiting. The claim
+    /// is to be given to [`finish`].
+    fn claim(run: Arc<Run>) -> Claim {
+        let mut state = lock(&run.state);
+        let children = (!state.ended).then(|| {
+            state.ended = true;
+            remove_headers(&run.tab);
+            let both = [state.adapter.take(), state.ssh.take()];
+            both.into_iter().flatten().collect()
+        });
+        drop(state);
+        Claim { run, children }
     }
 
     fn ended(&self) -> bool {
@@ -394,18 +424,37 @@ fn exited(child: &Child) -> bool {
     unsafe { info.si_pid() != 0 }
 }
 
-/// End a child's process group, asking first, and reap the child.
-fn end_group(mut child: Child) {
-    let group = child.id() as libc::pid_t;
+fn signal_group(child: &Child, signal: libc::c_int) {
     // SAFETY: the unreaped child leads this group, so the id is still ours.
-    unsafe { libc::killpg(group, libc::SIGTERM) };
+    unsafe { libc::killpg(child.id() as libc::pid_t, signal) };
+}
+
+/// End a child's process group at once and reap the child.
+fn kill_group(mut child: Child) {
+    signal_group(&child, libc::SIGKILL);
+    let _ = child.wait();
+}
+
+/// End the claimed processes, all asked at once and waited for once, and wait
+/// for those that others are ending.
+fn finish(mut claims: Vec<Claim>) {
+    let children = || claims.iter().filter_map(|c| c.children.as_ref()).flatten();
+    children().for_each(|c| signal_group(c, libc::SIGTERM));
     let deadline = Instant::now() + GRACE;
-    while !exited(&child) && Instant::now() < deadline {
+    while !children().all(exited) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    // SAFETY: as above.
-    unsafe { libc::killpg(group, libc::SIGKILL) };
-    let _ = child.wait();
+    for claim in &mut claims {
+        if let Some(children) = claim.children.take() {
+            children.into_iter().for_each(kill_group);
+            lock(&claim.run.state).gone = true;
+            claim.run.gone.notify_all();
+        } else {
+            let state = lock(&claim.run.state);
+            let waited = claim.run.gone.wait_while(state, |s| !s.gone);
+            drop(waited);
+        }
+    }
 }
 
 /// What the threads that copy lines report.
@@ -488,7 +537,7 @@ fn join(run: &Run, ssh: &mut Command) -> Option<Result<Joined, End>> {
                 return Some(Err(End::LinkLost));
             };
             let (Some(input), Some(out)) = (child.stdin.take(), child.stdout.take()) else {
-                end_group(child);
+                kill_group(child);
                 return Some(Err(End::LinkLost));
             };
             state.ssh = Some(child);
@@ -511,7 +560,7 @@ fn join(run: &Run, ssh: &mut Command) -> Option<Result<Joined, End>> {
         }
         {
             let mut state = lock(&run.state);
-            state.ssh.take().into_iter().for_each(end_group);
+            state.ssh.take().into_iter().for_each(kill_group);
         }
         if run.ended() {
             return None;
@@ -570,7 +619,7 @@ fn supervise(
         };
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let (Some(i), Some(o), Some(e)) = pipes else {
-            end_group(child);
+            kill_group(child);
             return failed("no pipes".into());
         };
         state.adapter = Some(child);
@@ -613,13 +662,17 @@ fn supervise(
         Some(Broken::Adapter(what)) => what,
         None => "the adapter exited",
     };
-    // All it left behind must go before its stderr can end.
+    // All it left behind must go before its stderr can end. It is reaped with
+    // the rest of the run.
     {
-        let mut state = lock(&run.state);
+        let state = lock(&run.state);
         if state.ended {
             return None;
         }
-        state.adapter.take().into_iter().for_each(end_group);
+        state
+            .adapter
+            .iter()
+            .for_each(|a| signal_group(a, libc::SIGKILL));
     }
     let _ = tail_read.recv_timeout(GRACE);
     let said = String::from_utf8_lossy(&lock(&tail)).trim().to_string();
@@ -649,6 +702,7 @@ fn remote_to_adapter(
                 ToAdapter::Drop => Ok(()),
             };
             if sent.is_err() {
+                // To the adapter: its end is the other thread's to report.
                 return;
             }
         }
@@ -665,6 +719,7 @@ fn adapter_to_remote(
     broke: Sender<Broken>,
 ) {
     std::thread::spawn(move || {
+        let mut link_lost = false;
         let ended = each_line(output, |line| {
             let out = lock(&guard).from_adapter(&line);
             match out {
@@ -673,16 +728,18 @@ fn adapter_to_remote(
                     if let Some(id) = new_session {
                         run.save_session(&id);
                     }
-                    to_remote.send(line).is_ok()
+                    link_lost = to_remote.send(line).is_err();
+                    !link_lost
                 }
                 FromAdapter::Answer(line) => to_adapter.send(line).is_ok(),
                 FromAdapter::Drop => true,
             }
         });
-        let _ = broke.send(Broken::Adapter(match ended {
-            Ok(()) => "the adapter closed its output",
-            Err(()) => "the adapter sent a message over 32 MiB",
-        }));
+        let _ = broke.send(match ended {
+            _ if link_lost => Broken::Link,
+            Ok(()) => Broken::Adapter("the adapter closed its output"),
+            Err(()) => Broken::Adapter("the adapter sent a message over 32 MiB"),
+        });
     });
 }
 

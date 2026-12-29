@@ -18,11 +18,13 @@ exec sh -c "$last"
 
 /// The remote's `hmux-hook`, for `acp-join --dir D`: what is appended to
 /// `D/in` goes to the Mac, and what comes back is appended to `D/out`. While
-/// `D/refuse` holds a number, that many joins fail first.
+/// `D/refuse` holds a number, that many joins fail first. With `D/deaf` there,
+/// it stops listening to the Mac and goes on talking.
 const REMOTE_HOOK: &str = r#"#!/bin/sh
 d=$3
 echo x >> "$d/joins"
 if [ -s "$d/refuse" ] && [ "$(wc -l < "$d/joins")" -le "$(cat "$d/refuse")" ]; then exit 75; fi
+if [ -e "$d/deaf" ]; then exec tail -n +1 -f "$d/in" 0<&-; fi
 tail -n +1 -f "$d/in" &
 exec cat >> "$d/out"
 "#;
@@ -47,6 +49,41 @@ while read -r line; do
     *die*) echo 'out of cheese' >&2; exit 3 ;;
   esac
 done
+"#;
+
+/// Goes on when asked to leave, noting that it was.
+const STUBBORN: &str = r#"#!/bin/sh
+d=$1
+trap 'echo x >> "$d/term"' TERM
+echo "$$" > "$d/adapter.pid"
+while :; do
+  if read -r line; then
+    case $line in
+      *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+      *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1"}}' ;;
+    esac
+  else
+    sleep 0.05
+  fi
+done
+"#;
+
+/// Never stops talking.
+const STREAMER: &str = r#"#!/bin/sh
+read -r line
+while :; do
+  echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}}}'
+  sleep 0.02
+done
+"#;
+
+/// Stops listening, then dies a little later.
+const DEAF_THEN_DEAD: &str = r#"#!/bin/sh
+read -r line
+exec 0<&-
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+sleep 0.5
+exit 3
 "#;
 
 const INITIALIZE: &str =
@@ -96,6 +133,9 @@ impl Rig {
         script(&d.join("ssh"), SSH);
         script(&d.join("remote hook's"), REMOTE_HOOK);
         script(&d.join("adapter"), ADAPTER);
+        script(&d.join("stubborn"), STUBBORN);
+        script(&d.join("streamer"), STREAMER);
+        script(&d.join("deaf-then-dead"), DEAF_THEN_DEAD);
         let (runner, ends) = Rig::runner(d);
         Rig { tmp, runner, ends }
     }
@@ -135,9 +175,14 @@ impl Rig {
 
     /// The fake adapter, writing what it sees into `name`.
     fn adapter(&self, name: &str) -> Command {
+        self.adapter_of("adapter", name)
+    }
+
+    /// The fake adapter `script`, writing what it sees into `name`.
+    fn adapter_of(&self, script: &str, name: &str) -> Command {
         let d = self.path(name);
         fs::create_dir_all(&d).unwrap();
-        let mut c = Command::new(self.path("adapter"));
+        let mut c = Command::new(self.path(script));
         c.arg(d);
         c
     }
@@ -177,8 +222,14 @@ fn line_with(path: &Path, part: &str) -> String {
 
 /// Start a tab and open a conversation in it.
 fn open(rig: &Rig, remote: &str, mac: &str) -> PathBuf {
+    open_with(rig, "adapter", "agent-1", remote, mac)
+}
+
+fn open_with(rig: &Rig, script: &str, agent: &str, remote: &str, mac: &str) -> PathBuf {
     let dir = rig.remote(remote);
-    rig.start(rig.wanted(&dir), rig.adapter(mac)).unwrap();
+    let mut w = rig.wanted(&dir);
+    w.agent_id = agent.into();
+    rig.start(w, rig.adapter_of(script, mac)).unwrap();
     say(&dir, INITIALIZE);
     say(&dir, NEW);
     line_with(&dir.join("out"), r#""sessionId":"s-1""#);
@@ -505,4 +556,97 @@ fn header_files_go_when_the_adapter_ends() {
 fn the_remote_command_is_quoted() {
     assert_eq!(shell_quote("/a b/c"), "'/a b/c'");
     assert_eq!(shell_quote("x'; rm -rf ~; '"), r"'x'\''; rm -rf ~; '\'''");
+}
+
+/// A stubborn tab whose link has just gone, caught while it is being ended.
+fn ending(rig: &Rig) {
+    open_with(rig, "stubborn", "agent-1", "far", "mac");
+    // SAFETY: the fake ssh this test's runner started.
+    unsafe { libc::kill(pid(&rig.path("ssh.pid")), libc::SIGKILL) };
+    until("the adapter to be asked to leave", || {
+        rig.path("mac/term").exists().then_some(())
+    });
+}
+
+#[test]
+fn a_run_replaced_while_ending_does_not_report_its_end() {
+    let rig = Rig::new();
+    ending(&rig);
+    let first = pid(&rig.path("mac/adapter.pid"));
+    open(&rig, "far2", "mac2");
+    assert!(!alive(first), "the first adapter ran on");
+    assert!(rig.ends.recv_timeout(Duration::from_secs(1)).is_err());
+    assert!(alive(pid(&rig.path("mac2/adapter.pid"))));
+    assert!(rig.tab().join(TOOLS_HEADER).exists());
+}
+
+#[test]
+fn a_run_stopped_while_ending_does_not_report_its_end() {
+    let rig = Rig::new();
+    ending(&rig);
+    let first = pid(&rig.path("mac/adapter.pid"));
+    rig.runner.stop("r1", "agent-1");
+    assert!(!alive(first), "stop returned with it running");
+    assert!(rig.ends.recv_timeout(Duration::from_secs(1)).is_err());
+}
+
+#[test]
+fn a_remote_that_stops_listening_is_a_lost_link() {
+    let rig = Rig::new();
+    let dir = rig.remote("far");
+    fs::write(dir.join("deaf"), "").unwrap();
+    rig.start(rig.wanted(&dir), rig.adapter_of("streamer", "mac"))
+        .unwrap();
+    say(&dir, INITIALIZE);
+    let (_, _, end) = rig.ends.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(end, End::LinkLost);
+}
+
+#[test]
+fn an_adapter_that_stops_listening_and_dies_is_not_a_lost_link() {
+    let rig = Rig::new();
+    let dir = rig.remote("far");
+    rig.start(rig.wanted(&dir), rig.adapter_of("deaf-then-dead", "mac"))
+        .unwrap();
+    say(&dir, INITIALIZE);
+    line_with(&dir.join("out"), r#""protocolVersion":1"#);
+    // More than the queue to the adapter holds.
+    for n in 0..QUEUED + 3 {
+        say(
+            &dir,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":{},"method":"initialize"}}"#,
+                n + 5
+            ),
+        );
+    }
+    let (_, _, end) = rig.ends.recv_timeout(PATIENCE).unwrap();
+    assert!(matches!(end, End::Crashed { .. }), "{end:?}");
+}
+
+#[test]
+fn a_start_that_fails_leaves_no_header() {
+    let rig = Rig::new();
+    let dir = rig.remote("far");
+    // In the way of the second header.
+    fs::create_dir_all(rig.tab().join(HMUX_HEADER)).unwrap();
+    assert!(rig.start(rig.wanted(&dir), rig.adapter("mac")).is_err());
+    assert!(!rig.tab().join(TOOLS_HEADER).exists());
+}
+
+#[test]
+fn stopping_several_stubborn_adapters_takes_as_long_as_one() {
+    let rig = Rig::new();
+    let adapters: Vec<i32> = (0..4)
+        .map(|n| {
+            let (agent, mac) = (format!("agent-{n}"), format!("mac{n}"));
+            open_with(&rig, "stubborn", &agent, &format!("far{n}"), &mac);
+            pid(&rig.path(&mac).join("adapter.pid"))
+        })
+        .collect();
+    let started = Instant::now();
+    rig.runner.stop_all();
+    let took = started.elapsed();
+    assert!(adapters.iter().all(|a| !alive(*a)));
+    assert!(took < GRACE * 2, "{took:?}");
 }
