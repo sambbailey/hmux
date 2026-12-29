@@ -182,6 +182,14 @@ Spends a little of each account's usage. From a Claude tab, in one workspace wit
 | O-26 | task-notification wake-up prompts no longer clear done chips (`TaskNotification` hook event; real owner prompt still does) |
 | O-14 | `98257bf` `kill_server` removes the socket file; tests no longer leak |
 
+## Git view in a narrow window (T-12), 2026-12-29
+Not run (needs the running app). Steps:
+1. Open `?mock=1&link=ready` (or a real repo), sidebar open, window 700px, Git view. Expect Branches · History · Changes under the toolbar, History shown, commit subjects readable.
+2. Click a commit: Changes shows its files with whole names. Click a file: the diff takes the full width; its Changes button and Esc go back, focus on the file row.
+3. Branches: click a branch far down the history. History shows with that row scrolled into view.
+4. Check the Uncommitted pane's commit box, a stash, and Push still fit. Repeat in dark and light.
+5. Widen past about 1000px: three columns again, no switcher.
+
 ## Run history
 | Date | Target | Scope | Result | Report |
 |---|---|---|---|---|

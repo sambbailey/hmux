@@ -1,5 +1,5 @@
 import { LinkChangesComponent } from '../link/link-changes.component';
-import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, Injector, OnDestroy, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { HmuxApi, type BranchDto, type GitStatusDto, type GraphCommitDto, type GraphDto, type StashDto, type TicketDto } from '../api.service';
 import { FileView, fileRows, rowStat } from '../board/file-rows';
 import type { DiffRow } from '../diff';
@@ -26,6 +26,8 @@ const RH = 32;
 const MID = RH / 2;
 const LW = 14;
 const PAD = 10;
+/** Under this width the three columns are unreadable: one shows at a time. */
+const NARROW_PX = 760;
 /** Pseudo-commit for the main checkout's uncommitted changes. */
 const WORKING = 'working-tree';
 
@@ -77,12 +79,21 @@ function segPath(s: GraphSeg): string {
     '(document:keydown)': 'onFileKey($event)',
     '[class.filemode]': '!!openPath()',
     '[class.comparing]': 'comparing()',
+    '[class.narrow]': 'narrow()',
+    '[attr.data-pane]': 'pane()',
   },
   template: `
     <hmx-git-bar [workspaceId]="workspaceId()" [status]="status()" [graph]="graph()" [autoPush]="svc.autoPush()" (closed)="closed.emit()" (changed)="onChanged()" />
-    <hmx-git-sidebar [workspaceId]="workspaceId()" [graph]="graph()" [status]="status()" [tickets]="tickets()" [selectedBranch]="selectedBranch()" [selectedStash]="stashHash()" [colors]="branchColors()" [(mergeConflicts)]="mergeConflicts" (pickBranch)="pickBranch($event)" (pickTag)="pick($event.hash)" (pickStash)="pickStash($event)" (retarget)="onRetarget($event)" (changed)="onChanged()" />
+    <hmx-git-sidebar [workspaceId]="workspaceId()" [graph]="graph()" [status]="status()" [tickets]="tickets()" [selectedBranch]="selectedBranch()" [selectedStash]="stashHash()" [colors]="branchColors()" [(mergeConflicts)]="mergeConflicts" (pickBranch)="pickBranch($event)" (pickTag)="pickTag($event.hash)" (pickStash)="pickStash($event)" (retarget)="onRetarget($event)" (changed)="onChanged()" />
     @if (comparing()) {
       <hmx-link-changes class="compare" [workspaceId]="workspaceId()" />
+    }
+    @if (narrow() && !comparing() && !openPath()) {
+      <div class="panes hmx-seg" role="group" aria-label="Git view column">
+        @for (p of PANES; track p.id) {
+          <button type="button" [attr.aria-pressed]="pane() === p.id" (click)="showPane(p.id)">{{ p.label }}</button>
+        }
+      </div>
     }
     <section class="main" aria-label="History">
       @if (!loaded()) {
@@ -108,7 +119,7 @@ function segPath(s: GraphSeg): string {
               [class.merge]="r.c.parents.length > 1"
               [class.working]="r.working"
               [attr.aria-selected]="selected() === r.c.hash"
-              (click)="pick(r.c.hash)"
+              (click)="openCommit(r.c.hash)"
               (contextmenu)="onCommitContext(r.c, $event)"
             >
               <svg class="g" [attr.width]="graphWidth()" height="32" aria-hidden="true">
@@ -226,7 +237,7 @@ function segPath(s: GraphSeg): string {
       }
     </aside>
     @if (openPath(); as p) {
-      <hmx-git-diff class="dv" [path]="p" [rows]="openRows()" [note]="openNote()" (back)="closeFile()" />
+      <hmx-git-diff class="dv" [path]="p" [rows]="openRows()" [note]="openNote()" [backLabel]="narrow() ? 'Changes' : 'History'" (back)="closeFile()" />
     }
     <hmx-git-strip />
     <hmx-git-new-branch [workspaceId]="workspaceId()" (done)="onChanged()" />
@@ -289,6 +300,15 @@ function segPath(s: GraphSeg): string {
     :host(.filemode) .main { display: none; }
     :host(.comparing) .main, :host(.comparing) .detail { display: none; }
     .compare { grid-column: 2 / -1; grid-row: 2; }
+    :host(.narrow) { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; }
+    :host(.narrow) :is(hmx-git-sidebar, .main, .detail, .dv, .compare) { grid-column: 1; grid-row: 3; }
+    :host(.narrow) hmx-git-strip { grid-row: 4; }
+    :host(.narrow:not([data-pane='branches'])) hmx-git-sidebar, :host(.narrow:not([data-pane='history'])) .main, :host(.narrow:not([data-pane='changes'])) .detail { display: none; }
+    :host(.narrow.filemode) :is(hmx-git-sidebar, .main, .detail), :host(.narrow.comparing) :is(hmx-git-sidebar, .main, .detail) { display: none; }
+    :host(.narrow) :is(.main, .detail) { border-left: 0; }
+    :host(.narrow) .sha { display: none; }
+    :host(.narrow) .refs { max-width: 30%; }
+    .panes { grid-row: 2; justify-self: start; margin: 8px 12px; }
     .smeta { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .sname { color: var(--text-2); }
     .sact { display: flex; gap: 6px; }
@@ -310,7 +330,17 @@ export class GitViewComponent implements OnDestroy {
   private readonly api = inject(HmuxApi);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly clipboard = inject(PaneClipboard);
+  private readonly injector = inject(Injector);
 
+  protected readonly PANES = [{ id: 'branches', label: 'Branches' }, { id: 'history', label: 'History' }, { id: 'changes', label: 'Changes' }] as const;
+  /** Too narrow for three columns. */
+  protected readonly narrow = signal(false);
+  /** The column shown while narrow. */
+  protected readonly pane = signal<'branches' | 'history' | 'changes'>('history');
+  private readonly resizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(([e]) => {
+    // Zero means hidden, not narrow.
+    if (e.contentRect.width) this.narrow.set(e.contentRect.width < NARROW_PX);
+  });
   protected readonly loaded = signal(false);
   protected readonly graph = signal<GraphDto | null>(null);
   protected readonly status = signal<GitStatusDto | null>(null);
@@ -425,10 +455,14 @@ export class GitViewComponent implements OnDestroy {
   private readonly fetchTimer = setInterval(() => void this.svc.fetch(this.workspaceId(), true).catch(() => {}), FETCH_MS);
 
   constructor() {
+    this.resizes?.observe(this.host.nativeElement);
     // Undo/redo, the note, popovers and stashes belong to one workspace.
     effect(() => {
       const ws = this.workspaceId();
-      untracked(() => this.svc.enterWs(ws));
+      untracked(() => {
+        this.svc.enterWs(ws);
+        this.pane.set('history');
+      });
     });
     effect(() => {
       this.workspaceId();
@@ -485,6 +519,7 @@ export class GitViewComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     this.alive = false;
+    this.resizes?.disconnect();
     clearInterval(this.timer);
     clearInterval(this.fetchTimer);
   }
@@ -538,6 +573,19 @@ export class GitViewComponent implements OnDestroy {
     void this.reload();
   }
 
+  /** The switcher: History comes back with the picked row in view. */
+  protected showPane(id: 'branches' | 'history' | 'changes'): void {
+    this.pane.set(id);
+    const sel = this.selected();
+    if (id === 'history' && sel) this.scrollTo(sel);
+  }
+
+  /** A commit row was chosen: while narrow, on to its files. */
+  protected openCommit(hash: string): void {
+    this.pick(hash);
+    this.pane.set('changes');
+  }
+
   protected pick(hash: string): void {
     this.openPath.set(null);
     this.selectedBranch.set(null);
@@ -552,6 +600,12 @@ export class GitViewComponent implements OnDestroy {
     this.selectedBranch.set(null);
     this.selected.set(null);
     this.stashHash.set(s.hash);
+    this.pane.set('changes');
+  }
+
+  protected pickTag(hash: string): void {
+    this.pick(hash);
+    this.pane.set('history');
   }
 
   protected pickBranch(b: BranchDto): void {
@@ -559,6 +613,7 @@ export class GitViewComponent implements OnDestroy {
     this.stashHash.set(null);
     this.selected.set(b.hash);
     this.selectedBranch.set(b.name);
+    this.pane.set('history');
     this.scrollTo(b.hash);
   }
 
@@ -573,7 +628,8 @@ export class GitViewComponent implements OnDestroy {
   protected closeFile(): void {
     const p = this.openPath();
     this.openPath.set(null);
-    if (p) queueMicrotask(() => this.host.nativeElement.querySelector<HTMLElement>(`.detail [data-path="${CSS.escape(p)}"]`)?.focus());
+    // After the render: while narrow the list is hidden until then.
+    if (p) afterNextRender(() => this.host.nativeElement.querySelector<HTMLElement>(`.detail [data-path="${CSS.escape(p)}"]`)?.focus(), { injector: this.injector });
   }
 
   /**
@@ -619,6 +675,11 @@ export class GitViewComponent implements OnDestroy {
   }
 
   protected onLogKey(e: KeyboardEvent): void {
+    if (e.key === 'Enter' && this.selected() !== null) {
+      e.preventDefault();
+      this.pane.set('changes');
+      return;
+    }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
     const rows = this.rows();
@@ -801,9 +862,10 @@ export class GitViewComponent implements OnDestroy {
   }
 
   private scrollTo(hash: string): void {
-    queueMicrotask(() => {
+    // After the render: while narrow, History may be hidden until then.
+    afterNextRender(() => {
       const el = this.host.nativeElement.querySelector<HTMLElement>(`.crow[data-hash="${hash}"]`);
       el?.scrollIntoView?.({ block: 'nearest' });
-    });
+    }, { injector: this.injector });
   }
 }

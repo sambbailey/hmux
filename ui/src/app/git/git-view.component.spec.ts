@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { vi } from 'vitest';
+import { afterEach, beforeEach, vi } from 'vitest';
 import { GraphCommitDto, GraphDto, HmuxApi, TicketDto } from '../api.service';
 import { PaneClipboard } from '../clipboard';
 import { GitViewComponent } from './git-view.component';
@@ -350,5 +350,88 @@ describe('GitViewComponent', () => {
       await flush(f);
       expect(el.querySelector('.bmenu')).toBeNull();
     });
+  });
+});
+
+describe('GitViewComponent in a narrow window', () => {
+  let resize: (width: number) => void;
+
+  beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: (entries: { contentRect: { width: number } }[]) => void) {
+        resize = (width) => cb([{ contentRect: { width } }]);
+      }
+      observe() {}
+      disconnect() {}
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function narrow() {
+    const s = await setup({ dirty: true });
+    resize(460);
+    await flush(s.f);
+    const tab = (name: string) => [...s.el.querySelectorAll<HTMLButtonElement>('.panes button')].find((b) => b.textContent!.trim() === name)!;
+    const shown = () => s.el.querySelector('.panes button[aria-pressed="true"]')!.textContent!.trim();
+    const click = async (target: HTMLElement) => { target.click(); await flush(s.f); };
+    return { ...s, tab, shown, click };
+  }
+
+  it('has no switcher when wide', async () => {
+    const { f, el } = await setup();
+    resize(1000);
+    await flush(f);
+    expect(el.classList.contains('narrow')).toBe(false);
+    expect(el.querySelector('.panes')).toBeNull();
+  });
+
+  it('shows one column at a time, History first', async () => {
+    const { el, tab, shown, click } = await narrow();
+    expect(el.classList.contains('narrow')).toBe(true);
+    expect(el.getAttribute('data-pane')).toBe('history');
+    expect(shown()).toBe('History');
+    await click(tab('Branches'));
+    expect(el.getAttribute('data-pane')).toBe('branches');
+    await click(tab('Changes'));
+    expect(el.getAttribute('data-pane')).toBe('changes');
+  });
+
+  it('a click on a commit goes to Changes; arrow keys stay in History; Enter goes', async () => {
+    const { f, el, tab, shown, click } = await narrow();
+    await click(el.querySelector<HTMLElement>(`.crow[data-hash="${H(2)}"]`)!);
+    expect(shown()).toBe('Changes');
+    await click(tab('History'));
+    const log = el.querySelector('.log')!;
+    log.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await flush(f);
+    expect(shown()).toBe('History');
+    log.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flush(f);
+    expect(shown()).toBe('Changes');
+  });
+
+  it('picking a branch in Branches shows it in History', async () => {
+    const { el, tab, shown, click } = await narrow();
+    await click(tab('Branches'));
+    await click(el.querySelector<HTMLElement>('hmx-git-sidebar .br')!);
+    expect(shown()).toBe('History');
+  });
+
+  it('an open file diff goes back to Changes', async () => {
+    const { el, tab, shown, click } = await narrow();
+    await click(tab('Changes'));
+    await click(el.querySelector<HTMLElement>('.detail [data-path="a"]')!);
+    const back = el.querySelector<HTMLButtonElement>('hmx-git-diff button')!;
+    expect(back.textContent!.trim()).toBe('Changes');
+    await click(back);
+    expect(shown()).toBe('Changes');
+  });
+
+  it('a workspace switch starts at History again', async () => {
+    const { f, tab, shown, click } = await narrow();
+    await click(tab('Branches'));
+    f.componentRef.setInput('workspaceId', 'w2');
+    await flush(f);
+    expect(shown()).toBe('History');
   });
 });

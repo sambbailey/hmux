@@ -38,7 +38,7 @@ function nums(r: DiffRow): [string, string] {
     @if (header()) {
     <div class="dvh">
       <button type="button" class="back" title="Back to the history (Esc)" (click)="back.emit()">
-        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 3L4.5 6l3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>History
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 3L4.5 6l3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>{{ backLabel() }}
       </button>
       <span class="path mono" [title]="path()"><bdi>{{ dir() }}<b>{{ name() }}</b></bdi></span>
       <span class="sp"></span>
@@ -105,6 +105,8 @@ export class GitDiffComponent {
   readonly rows = input<DiffRow[] | null>(null);
   /** Shown instead of rows: Loading…, Binary file., an error. */
   readonly note = input('');
+  /** Where the back button goes. */
+  readonly backLabel = input('History');
   readonly back = output<void>();
   /** The History/path/+− header; off when the host draws its own. */
   readonly header = input(true);
