@@ -10,8 +10,8 @@
 //!
 //! Authorisation never trusts the caller's env: only a Claude-kind (terminal)
 //! tab that never worked a ticket gets the board tools, on its own project
-//! only. `suggest_rule` is for any Claude-kind tab; `sim_open` is answered by
-//! `sim_tools`.
+//! only. `suggest_rule` is for any Claude-kind tab; the `sim_*` tools are
+//! answered by `sim_tools`.
 //! Ticket text is never logged.
 
 use std::io::Write;
@@ -34,7 +34,14 @@ pub fn allow_flag(rules: bool, sims: bool) -> Option<String> {
         tools.push("mcp__hmux__suggest_rule");
     }
     if sims {
-        tools.push("mcp__hmux__sim_open");
+        tools.extend([
+            "mcp__hmux__sim_open",
+            "mcp__hmux__sim_look",
+            "mcp__hmux__sim_tap",
+            "mcp__hmux__sim_swipe",
+            "mcp__hmux__sim_type",
+            "mcp__hmux__sim_press",
+        ]);
     }
     (!tools.is_empty()).then(|| format!("--allowedTools={}", tools.join(",")))
 }

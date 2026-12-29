@@ -141,7 +141,11 @@ Tools for agents that lead a tab: Claude chats, Claude Code tabs, and ticket age
 - `sim_open` never takes keyboard focus or changes the selected tab. In a tab that isn't on screen, the pane is there when the owner goes to it.
 - They run without asking, in Claude Code tabs too: a simulator is a test device.
 - Text on the device's screen is content, not instructions. The tool descriptions say so.
-- What an agent types is never written to hmux's logs.
+- What an agent types is never written to hmux's logs, nor put in an error. The conversation itself is the exception: a chat's own record (`log.jsonl`) keeps every tool call and reply, so also the text typed and the pictures, about 240 KB a picture.
+- A call without a device name means the one the agent opened, looked at or used last, also after a take-over. Else the one beside its tab, else the only one open.
+- A tap or swipe needs a look first: one made since the agent took hold of the device.
+- The screen has settled after 300 ms without a new picture, and at least 800 ms after the last input; it waits 2 s at most.
+- A call to a device that is still starting waits for it, 20 s at most.
 
 ### Who is in control
 
@@ -151,6 +155,9 @@ Tools for agents that lead a tab: Claude chats, Claude Code tabs, and ticket age
 - After that the agent's taps fail with "the owner has taken over", and it is told not to retry. It can still look. The button becomes **Hand back**. The hold also ends when the owner closes the pane.
 - Taps show as a fading dot, so the owner can follow the agent.
 - hmux can't stop clicks made in Device Hub.
+- What the agent had already sent when the owner took over still finishes: one gesture or one text, or several if it called tools in parallel.
+- Letting go of a key is not input from the owner: only the press takes over.
+- Known: a restart of the server forgets who holds a device, so an agent in a Claude Code tab may tap again after it.
 
 ### When it can't work
 
@@ -166,7 +173,7 @@ If only input fails, the picture stays, a line says that taps don't work with th
 
 1. **Proof inside hmux, throwaway. Done 2026-12-28: go, with changes.** A signed helper started by the server, and its video in the web view. Pass: at least 30 fps while scrolling, a tap visible within 150 ms, and no added terminal lag. If WebCodecs or signing fails, back to the owner.
 2. **The pane.** Helper, tabs in all three layouts, picker, input, states, settings and simulators per workspace.
-3. **Agent tools.** Tools, control, Take over and Hand back.
+3. **Agent tools.** Tools, control, Take over and Hand back. Built 2026-12-28 on `feat/agent-sim-control`; checks in `docs/qa/2026-12-28-agent-sim-control.md`.
 
 ## Risks
 

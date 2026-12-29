@@ -834,6 +834,18 @@ pub fn repair_simulator(app: AppHandle, udid: String) -> CmdResult<()> {
     api::repair_simulator(&TauriHost(app), api::SimulatorArgs { udid })
 }
 
+/// Take a simulator from the agent that uses it.
+#[tauri::command]
+pub fn take_over_simulator(app: AppHandle, udid: String) -> CmdResult<()> {
+    api::take_over_simulator(&TauriHost(app), api::SimulatorArgs { udid })
+}
+
+/// Let agents use a simulator again.
+#[tauri::command]
+pub fn hand_back_simulator(app: AppHandle, udid: String) -> CmdResult<()> {
+    api::hand_back_simulator(&TauriHost(app), api::SimulatorArgs { udid })
+}
+
 /// Save a simulator's screen to the Desktop; answers the file's path.
 #[tauri::command(async)]
 pub fn simulator_screenshot(app: AppHandle, udid: String) -> CmdResult<String> {

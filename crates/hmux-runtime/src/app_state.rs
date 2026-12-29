@@ -200,7 +200,7 @@ impl CoreState {
     /// The `claude` flags of terminal Claude tab `id`'s next launch, before
     /// `args` (the user's flags): `--mcp-config` naming hmux's board tools
     /// server, with a fresh token, and the flag that lets `suggest_rule` and
-    /// `sim_open`, where offered, run without a permission prompt. Just `args`
+    /// the `sim_*` tools, where offered, run without a permission prompt. Just `args`
     /// when the sidecar is unknown or the config cannot be written.
     pub fn with_board_mcp(&self, id: &AgentId, args: &str) -> String {
         let Some(hook) = lock(&self.board_hook).clone() else {
@@ -995,6 +995,7 @@ pub struct AppState {
     /// CPU and memory readings for the title bar.
     pub machine: crate::machine::Sampler,
     pub sims: crate::simulators::Simulators,
+    pub sim_control: crate::sim_control::SimControl,
 }
 
 impl Deref for AppState {
@@ -1015,6 +1016,7 @@ impl AppState {
             acp: std::sync::OnceLock::new(),
             machine: Default::default(),
             sims: Default::default(),
+            sim_control: Default::default(),
         }
     }
 
@@ -2220,11 +2222,13 @@ mod tests {
                     features
                 );
             };
-            launch("mcp__hmux__sim_open", "board,sims");
+            let sims = "mcp__hmux__sim_open,mcp__hmux__sim_look,mcp__hmux__sim_tap,\
+                        mcp__hmux__sim_swipe,mcp__hmux__sim_type,mcp__hmux__sim_press";
+            launch(sims, "board,sims");
             let about = crate::about_you::AboutYou::new(dir.path(), None, Box::new(|_| {}));
             assert!(core.about_you.set(about).is_ok());
             launch(
-                "mcp__hmux__suggest_rule,mcp__hmux__sim_open",
+                &format!("mcp__hmux__suggest_rule,{sims}"),
                 "board,rules,sims",
             );
         }

@@ -1,5 +1,23 @@
+import { SimTouchDto, SimUser } from '../api.service';
 import { SimHandle } from '../transport';
 import { SimMsg } from './sim-wire';
+
+/** Both holders, to look at: an agent on the phone, and the iPad taken over from another. */
+export const MOCK_SIM_USERS: Record<string, SimUser> = {
+  'MOCK-17': { by: 'agent', agentId: 'c1', name: 'Fix login' },
+  'MOCK-PAD': { by: 'owner', agentId: 'c2', name: 'Write tests' },
+};
+
+/** The agent's taps and, every third time, a swipe, for as long as `held`. */
+export function mockTouches(held: () => boolean, cb: (t: SimTouchDto) => void): () => void {
+  let n = 0;
+  const timer = setInterval(() => {
+    if (!held()) return;
+    const swipe = ++n % 3 === 0;
+    cb({ udid: 'MOCK-17', from: { x: 0.5, y: swipe ? 0.7 : 0.42 }, to: swipe ? { x: 0.5, y: 0.3 } : null });
+  }, 1500);
+  return () => clearInterval(timer);
+}
 
 /** A made-up app on a made-up phone, for the browser mock: it scrolls, turns and shows where it is touched. */
 export function mockSim(tablet: boolean, maxHeight: number, onMsg: (m: SimMsg) => void): SimHandle {

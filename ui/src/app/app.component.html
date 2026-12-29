@@ -615,8 +615,10 @@
                 (focusin)="focusTab($event, s.id)" (focusout)="hovered.set(null)"
                 (click)="pickAgent(s.id)" (contextmenu)="openSimMenu($event, s)">
                 <hmx-sim-icon [tablet]="simTablet(s)" />
-                <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="s.id === selectedId()"><span class="name">{{ s.name }}</span></button>
+                @let agent = sims.agentOn(s.udid);
+                <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="s.id === selectedId()"><span class="name">{{ s.name }}</span>@if (agent) { <span class="sr">{{ agent }} is using it</span> }</button>
                 @if (state === 'off') { <span class="meta elapsed mono">off</span> }
+                @if (agent) { <span class="meta by" aria-hidden="true"><hmx-claude-mark [size]="onRail() ? 9 : 12" /></span> }
                 <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close ' + s.name" title="Close tab (the simulator keeps running)" (click)="$event.stopPropagation(); closeSim(s)">
                   <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
                 </button>

@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
-import { HmuxApi, SimTabDto } from '../api.service';
+import { HmuxApi, SimTabDto, SimTouchDto } from '../api.service';
+import { ClaudeMarkComponent } from '../claude-mark.component';
 import { PaneClipboard, isPasteKey } from '../clipboard';
 import { clearPaneFocus } from '../pane-focus';
 import { quietTextInput } from '../quiet-input';
@@ -16,6 +17,8 @@ const MAX_HEIGHT = 1400;
 const RESIZE_MS = 250;
 const NO_PICTURE_MS = 10_000;
 const SAVED_MS = 3000;
+/** How long an agent's tap shows. */
+const TAP_MS = 600;
 
 type Picture = 'opening' | 'live' | 'reconnecting' | { code: string; message: string };
 
@@ -30,7 +33,7 @@ interface Empty {
 /** A simulator beside the terminals and chats: its screen, and the mouse and keyboard for it. Mock: `docs/design/simulator-pane-mock.html`, A. */
 @Component({
   selector: 'hmx-sim-pane',
-  imports: [SimPickerComponent, SimMoreComponent],
+  imports: [SimPickerComponent, SimMoreComponent, ClaudeMarkComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(pointerdown)': 'focusCell.emit()',
@@ -39,15 +42,25 @@ interface Empty {
     '(window:blur)': 'letGo()',
   },
   template: `
-    <div class="status-line">
+    <div class="status-line" [class.tight]="tight()">
       <hmx-sim-picker #picker [tab]="tab()" (failed)="say($event, true)" />
       @if (said(); as m) {
-        <span class="said" [class.bad]="m.bad" role="status" [title]="m.text">{{ m.text }}</span>
-      } @else if (!narrow() && device()) {
-        <span class="mono os">{{ device()?.os }}</span>
+        @if (!tight()) {
+          <span class="said" [class.bad]="m.bad" role="status" [title]="m.text">{{ m.text }}</span>
+        }
+      } @else if (!narrow()) {
+        @if (user(); as u) {
+          @if (u.by === 'agent') {
+            <span class="who" role="status" [title]="u.name + ' is using it'"><hmx-claude-mark [size]="12" /><span>{{ u.name }} is using it</span></span>
+          }
+        } @else if (device()) {
+          <span class="mono os">{{ device()?.os }}</span>
+        }
       }
       <span class="sp"></span>
-      @if (!narrow()) {
+      @if (user(); as u) {
+        <button type="button" class="hold" [title]="u.by === 'agent' ? u.name + ' is using it' : 'Hand back to ' + u.name" (click)="swapHolder(u.by)">{{ u.by === 'agent' ? 'Take over' : 'Hand back' }}</button>
+      } @else if (!narrow()) {
         <button type="button" class="ib" title="Home" aria-label="Home" [disabled]="!live()" (click)="act('home')">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 7.5L8 2.8l5.5 4.7M4 6.5v6.7h8V6.5" /></svg>
         </button>
@@ -58,7 +71,7 @@ interface Empty {
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8.5h7.5v5.5H2zM5 5.5V2h5.5v3.5M13.5 6v3.5M12 8.2l1.5 1.5L15 8.2" /></svg>
         </button>
       }
-      <hmx-sim-more [tools]="narrow()" [live]="live()" [running]="running()" (pick)="act($event)" />
+      <hmx-sim-more [tools]="narrow() || !!user()" [live]="live()" [running]="running()" (pick)="act($event)" />
     </div>
     @if (note(); as n) {
       <div class="note" role="status">
@@ -75,9 +88,17 @@ interface Empty {
         <div class="phone" [class.off]="!live()">
           <div class="glass" (pointerdown)="down($event)" (pointermove)="move($event)" (pointerup)="up($event)" (pointercancel)="letGo()" (wheel)="wheel($event)">
             <canvas #screen [class.side]="turned()" [style.--turn]="orientation() + 'deg'" aria-hidden="true"></canvas>
+            <!-- Tracked by the touch itself, so that each one fades from the start. -->
+            @for (t of taps(); track t) {
+              <span class="tap" aria-hidden="true" [style.left]="percent(t.from.x)" [style.top]="percent(t.from.y)" [style.--to-x]="percent((t.to ?? t.from).x)" [style.--to-y]="percent((t.to ?? t.from).y)"></span>
+            }
           </div>
         </div>
       </div>
+      <!-- In here, so that it lies under the note and its button. -->
+      @if (tight() && said(); as m) {
+        <div class="said under" [class.bad]="m.bad" role="status">{{ m.text }}</div>
+      }
       @if (empty(); as e) {
         <div class="empty" role="status">
           <strong>{{ e.title }}</strong>
@@ -103,7 +124,21 @@ interface Empty {
     .os { margin-left: 6px; font-size: calc(11.5px * var(--text-scale, 1)); }
     .said { min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; }
     .said.bad { color: var(--danger); }
+    .said.under {
+      position: absolute; z-index: 1; top: 0; left: 0; right: 0; margin: 0; padding: 0 4px 4px 10px; pointer-events: none;
+      background: var(--pane-bg); color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); overflow-wrap: anywhere;
+    }
+    .said.under.bad { color: var(--danger); }
+    /* So that the device's name stays whole beside the button in a pane 200px wide. */
+    .status-line.tight { gap: 2px; padding: 0 4px 0 10px; }
+    .tight .sp { display: none; }
+    .tight .hold { margin-left: auto; padding: 0 2px; }
+    .who { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: 8px; color: var(--text-2); }
+    .who span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .sp { flex: 1; }
+    .hold { flex: none; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; }
+    .hold:hover { background: var(--hover); }
+    .hold:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
     .ib { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
     .ib:hover:not(:disabled) { background: var(--hover); color: var(--text); }
     .ib:disabled { opacity: 0.4; }
@@ -128,6 +163,14 @@ interface Empty {
     .glass { position: relative; width: calc(var(--h) * var(--r)); height: var(--h); container-type: size; overflow: hidden; border-radius: calc(var(--short) * var(--c) - var(--p)); touch-action: none; }
     canvas { position: absolute; left: 50%; top: 50%; width: 100cqw; height: 100cqh; transform: translate(-50%, -50%) rotate(var(--turn)); }
     canvas.side { width: 100cqh; height: 100cqw; }
+    /* Where an agent touched. The device looks the same in every theme, so this does too. */
+    .tap {
+      position: absolute; width: 26px; height: 26px; border-radius: 50%; translate: -50% -50%; pointer-events: none;
+      background: color-mix(in srgb, black 28%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, white 70%, transparent);
+      animation: tap 600ms ease-in forwards;
+    }
+    @keyframes tap { to { left: var(--to-x); top: var(--to-y); opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .tap { animation: none; } }
     .empty {
       position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 0 28px;
       text-align: center; text-wrap: pretty; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1));
@@ -156,6 +199,13 @@ export class SimPaneComponent {
   private readonly udid = computed(() => this.tab().udid);
   protected readonly device = computed(() => this.sims.device(this.udid()));
   protected readonly running = computed(() => this.device()?.state === 'on');
+  /** The agent using it, or the one the owner took it from. */
+  protected readonly user = computed(() => this.device()?.user ?? null);
+  /** Narrow and held: the button takes the room that messages would have. */
+  protected readonly tight = computed(() => this.narrow() && !!this.user());
+  /** An agent's latest touch, while it shows. */
+  protected readonly taps = signal<SimTouchDto[]>([]);
+  private tapTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly decodes = typeof VideoDecoder !== 'undefined';
   protected readonly seen = signal(!document.hidden);
   private readonly picture = signal<Picture>('opening');
@@ -187,6 +237,8 @@ export class SimPaneComponent {
   private handle: SimHandle | null = null;
   private video: SimVideo | null = null;
   private asked = 0;
+  /** Keys pressed here and not yet released, by the physical key: modifiers change `e.key`. */
+  private readonly pressed = new Map<string, number>();
   private waiting: ReturnType<typeof setTimeout> | undefined;
   private readonly finger = new SimTouch(
     (phase, p) => this.handle?.input({ t: 'touch', phase, ...unturned(p, untracked(this.orientation)) }),
@@ -229,6 +281,21 @@ export class SimPaneComponent {
       untracked(() => {
         this.wasLive.set(false);
         this.info.set(null);
+        this.taps.set([]);
+      });
+    });
+    const touches = this.api.onSimulatorTouch((t) => {
+      if (t.udid !== this.udid()) return;
+      this.taps.set([t]);
+      clearTimeout(this.tapTimer);
+      this.tapTimer = setTimeout(() => this.taps.set([]), TAP_MS);
+    });
+    // Nobody holds it any more: the button goes, and the keyboard would go with it.
+    effect(() => {
+      if (this.user()) return;
+      untracked(() => {
+        const at = document.activeElement;
+        if (at?.matches('.hold') && this.host.contains(at)) this.keys().nativeElement.focus({ preventScroll: true });
       });
     });
     const measured = signal(false);
@@ -266,6 +333,8 @@ export class SimPaneComponent {
       observer?.disconnect();
       clearTimeout(settle);
       clearTimeout(this.saidTimer);
+      clearTimeout(this.tapTimer);
+      void touches.then((off) => off());
       this.stop();
     });
   }
@@ -346,6 +415,7 @@ export class SimPaneComponent {
     this.handle?.close();
     this.video?.close();
     this.handle = this.video = null;
+    this.pressed.clear();
     this.picture.set('opening');
   }
 
@@ -374,6 +444,15 @@ export class SimPaneComponent {
       case 'settings':
         this.sims.settings$.next();
     }
+  }
+
+  protected swapHolder(by: 'agent' | 'owner'): void {
+    const asked = by === 'agent' ? this.api.takeOverSimulator(this.udid()) : this.api.handBackSimulator(this.udid());
+    asked.catch((e: unknown) => this.say(String(e), true));
+  }
+
+  protected percent(n: number): string {
+    return `${n * 100}%`;
   }
 
   protected repair(): void {
@@ -410,6 +489,17 @@ export class SimPaneComponent {
   }
 
   protected key(e: KeyboardEvent): void {
+    const at = e.code || e.key;
+    if (e.type === 'keyup') {
+      // A release whose press was elsewhere (Tab into the picture, Enter on Hand back) is not the device's.
+      const usage = this.pressed.get(at);
+      if (usage === undefined) return;
+      this.pressed.delete(at);
+      e.preventDefault();
+      e.stopPropagation();
+      this.handle?.input({ t: 'key', usage, down: false });
+      return;
+    }
     if (!this.live()) return;
     if (e.type === 'keydown' && isPasteKey(e)) {
       e.preventDefault();
@@ -422,7 +512,9 @@ export class SimPaneComponent {
     if (!event && !(e.repeat && !e.metaKey)) return;
     e.preventDefault();
     e.stopPropagation();
-    if (event) this.handle?.input(event);
+    if (!event) return;
+    if (event.t === 'key') this.pressed.set(at, event.usage);
+    this.handle?.input(event);
   }
 
   private pointOf(e: MouseEvent): { x: number; y: number; w: number; h: number; inside: boolean } {
@@ -463,6 +555,7 @@ export class SimPaneComponent {
   }
 
   protected letGo(): void {
+    this.pressed.clear();
     if (this.handle) this.finger.letGo();
   }
 }

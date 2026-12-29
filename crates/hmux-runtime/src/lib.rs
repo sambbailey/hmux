@@ -40,6 +40,8 @@ pub mod phone_alerts;
 pub mod project_commands;
 pub mod pty_stream;
 pub mod session_title;
+pub mod sim_control;
+mod sim_input;
 pub mod sim_tools;
 pub mod simctl;
 pub mod simulators;

@@ -27,6 +27,7 @@ use crate::protocol::{
 };
 use crate::sim::{self, SimView};
 use crate::wake::{self, WakeStream};
+use hmux_runtime::sim_control;
 
 /// Frames queued per client before it counts as too slow.
 static NEXT_CONN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -604,7 +605,10 @@ fn act(
         }
         ClientFrame::SimInput { id, event } => {
             if let Some(v) = sims.get(&id) {
-                v.input(&event);
+                // First, so that a take-over is ahead of what it lets through.
+                if sim_control::owner_input(host, v.udid(), &event) {
+                    v.input(&event);
+                }
             }
         }
         ClientFrame::SimClose { id } => {

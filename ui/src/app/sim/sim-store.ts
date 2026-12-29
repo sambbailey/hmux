@@ -31,6 +31,12 @@ export class SimStore {
     return this.devices().find((d) => d.udid === udid) ?? null;
   }
 
+  /** The name of the agent using it. */
+  agentOn(udid: string): string | null {
+    const user = this.device(udid)?.user;
+    return user?.by === 'agent' ? user.name : null;
+  }
+
   /** The workspace's simulator tabs; none while simulators are not shown there. */
   tabs(ws: WorkspaceDto | null): SimTabDto[] {
     if (!ws || ws.connectionId || !this.here()) return [];

@@ -131,6 +131,8 @@ rpc_commands! {
     open_simulator(OpenSimulatorArgs) => open_simulator;
     switch_simulator(SwitchSimulatorArgs) => switch_simulator;
     close_simulator(SimTabArgs) => close_simulator;
+    take_over_simulator(SimulatorArgs) => take_over_simulator;
+    hand_back_simulator(SimulatorArgs) => hand_back_simulator;
     boot_simulator(SimulatorArgs) => boot_simulator;
     shutdown_simulator(SimulatorArgs) => shutdown_simulator;
     repair_simulator(SimulatorArgs) => repair_simulator;
