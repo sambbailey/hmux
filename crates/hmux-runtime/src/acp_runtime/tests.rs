@@ -1603,6 +1603,7 @@ fn real_adapter_answers_a_prompt() {
             base_env: std::env::vars_os().collect(),
             path_env: Some(std::ffi::OsStr::new(&hmux_core::paths::login_path())),
             home: dirs::home_dir().as_deref(),
+            compact_env: vec![],
         })?;
         Ok(app::spawn_adapter(spec.command()).unwrap())
     });
@@ -1687,6 +1688,7 @@ fn real_agent_runs_a_command_and_resumes(agent: &'static str) {
                 base_env: env,
                 path_env: path,
                 home: home.as_deref(),
+                compact_env: vec![],
             })?,
             _ => codex::spec(&exe_dir, cwd, env, path, home.as_deref())?,
         };
@@ -2555,7 +2557,7 @@ fn usage_update_uses_the_window_a_terminal_tab_reported_for_its_model() {
     let f = fx(Script {
         usage: vec![
             json!({"used": 100000, "size": 1000000, "_meta": {"_claude/model": "claude-opus-5-5"}}),
-            json!({"used": 100000, "size": 1000000, "_meta": {"_claude/model": "claude-sonnet-5-5"}}),
+            json!({"used": 200000, "size": 1000000, "_meta": {"_claude/model": "claude-sonnet-5-5"}}),
         ],
         ..Script::default()
     });
@@ -2564,8 +2566,8 @@ fn usage_update_uses_the_window_a_terminal_tab_reported_for_its_model() {
     wait_for("both updates", || lock(&f.sink.contexts).len() == 2);
     assert_eq!(
         *lock(&f.sink.contexts),
-        vec![(f.id.clone(), Some(25)), (f.id.clone(), Some(10))],
-        "learned 400k for opus; adapter's 1M for an unlearned model"
+        vec![(f.id.clone(), Some(25)), (f.id.clone(), Some(50))],
+        "learned 400k for opus; on Auto Claude compacts a 1M model in 400k too"
     );
 }
 
@@ -2587,6 +2589,49 @@ fn usage_update_uses_the_window_picked_in_settings_first() {
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("update", || !lock(&f.sink.contexts).is_empty());
     assert_eq!(*lock(&f.sink.contexts), vec![(f.id.clone(), Some(50))]);
+}
+
+#[test]
+fn on_auto_the_percentage_is_of_the_window_the_user_saved() {
+    let f = fx(Script {
+        usage: vec![
+            json!({"used": 100000, "size": 1000000, "_meta": {"_claude/model": "claude-opus-5-5"}}),
+        ],
+        ..Script::default()
+    });
+    let claude = tempfile::tempdir().unwrap();
+    std::fs::write(
+        claude.path().join("settings.json"),
+        r#"{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":1000000}}}"#,
+    )
+    .unwrap();
+    *lock(&f.core.claude_dir) = Some(claude.path().to_path_buf());
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            use_default_settings: true,
+            ..f.core.settings()
+        })
+        .unwrap();
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("update", || !lock(&f.sink.contexts).is_empty());
+    assert_eq!(*lock(&f.sink.contexts), vec![(f.id.clone(), Some(10))]);
+}
+
+#[test]
+fn no_auto_compact_after_claude_compacted_during_the_turn() {
+    // The adapter reports the retained tokens at Claude's compaction.
+    let f = fx(Script {
+        usage: vec![
+            json!({"used": 380000, "size": 400000}),
+            json!({"used": 30000, "size": 400000}),
+        ],
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("both", || lock(&f.sink.contexts).len() == 2);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    settle();
+    assert_eq!(prompt_texts(&f), ["hi"]);
 }
 
 #[test]

@@ -68,6 +68,8 @@ pub struct LaunchInputs<'a> {
     /// The user's login-shell `PATH` (GUI apps start with a minimal one).
     pub path_env: Option<&'a OsStr>,
     pub home: Option<&'a Path>,
+    /// [`hmux_core::claude_window::launch_env`]: when Claude Code compacts.
+    pub compact_env: Vec<(String, String)>,
 }
 
 /// How to start the adapter.
@@ -161,6 +163,8 @@ pub fn adapter_spec(i: &LaunchInputs<'_>) -> Result<LaunchSpec, LaunchError> {
         "CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS".into(),
         "600000".into(),
     ));
+    // A settings file's `env` still wins: Claude Code puts it over these.
+    env.extend(i.compact_env.iter().map(|(k, v)| (k.into(), v.into())));
     Ok(LaunchSpec {
         program,
         args: vec![CLAUDE_ADAPTER.into()],
@@ -207,6 +211,8 @@ pub(crate) fn cli_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hmux_core::claude_window::{self, WINDOW_ENV};
+    use hmux_core::settings::Settings;
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
         pairs
@@ -274,6 +280,7 @@ mod tests {
             base_env: env(&[("HOME", "/nowhere")]),
             path_env: Some(OsStr::new("/nonexistent")),
             home: Some(Path::new("/nowhere")),
+            compact_env: vec![],
         });
         assert_eq!(r.unwrap_err(), LaunchError::ClaudeNotInstalled);
         let _ = adapter;
@@ -293,6 +300,7 @@ mod tests {
             base_env: env(&[("HOME", "/Users/x"), ("HMUX_AGENT_ID", "a")]),
             path_env: Some(&path),
             home: None,
+            compact_env: vec![],
         })
         .unwrap();
         assert_eq!(spec.program, adapter);
@@ -329,6 +337,7 @@ mod tests {
             base_env: vec![],
             path_env: Some(&path),
             home: None,
+            compact_env: vec![],
         })
         .unwrap_err();
         assert_eq!(
@@ -370,6 +379,7 @@ mod tests {
             base_env: vec![],
             path_env: Some(&path),
             home: None,
+            compact_env: vec![],
         })
         .unwrap();
         assert_eq!(spec.program, other);
@@ -388,6 +398,7 @@ mod tests {
             base_env: env(&[("CLAUDE_CODE_RETRY_WATCHDOG", "0")]),
             path_env: Some(&path),
             home: None,
+            compact_env: vec![],
         })
         .unwrap();
         let all = |k: &str| {
@@ -402,5 +413,37 @@ mod tests {
             all("CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS"),
             ["600000"]
         );
+    }
+
+    #[test]
+    fn adapter_env_carries_the_compaction_settings() {
+        let d = tempfile::tempdir().unwrap();
+        exe(d.path(), ADAPTER_NAME);
+        exe(&d.path().join("bin"), "claude");
+        let path = d.path().join("bin").into_os_string();
+        let spec = |settings: &Settings| {
+            adapter_spec(&LaunchInputs {
+                exe_dir: d.path(),
+                dev_override: None,
+                cwd: d.path(),
+                // Inherited (hmux started from a Claude session): never passed on.
+                base_env: env(&[(WINDOW_ENV, "123456")]),
+                path_env: Some(&path),
+                home: None,
+                compact_env: claude_window::launch_env(settings),
+            })
+            .unwrap()
+            .env
+            .into_iter()
+            .filter(|(k, _)| k == WINDOW_ENV)
+            .map(|(_, v)| v.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+        };
+        let picked = Settings {
+            context_window: Some(400_000),
+            ..Settings::default()
+        };
+        assert_eq!(spec(&picked), ["400000"]);
+        assert!(spec(&Settings::default()).is_empty(), "Auto");
     }
 }
