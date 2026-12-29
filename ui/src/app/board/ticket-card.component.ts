@@ -5,12 +5,18 @@ import { formatWhen } from '../usage';
 import { ClaudeMarkComponent } from '../claude-mark.component';
 
 /** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
+/** Sent back on a full board: it goes on when a slot frees. */
+export const SENT_BACK_LINE = 'Sent back, waiting for a slot';
+export function waitsForSlot(t: { state: string; subStatus?: string | null }): boolean {
+  return t.state === 'review' && t.subStatus === 'waiting for slot';
+}
+
 export function ticketDot(t: Pick<TicketDto, 'state'> & { subStatus?: string | null }): string {
   switch (t.state) {
     case 'in_progress': return 'running';
     case 'blocked': return 'needs_you';
     // A sub-task waiting on its lead (ready to merge, or mid-conflict) is not done.
-    case 'review': return t.subStatus === 'ready to merge' || t.subStatus === 'conflict' || t.subStatus === 'waiting for main checkout' || t.subStatus === 'resolving conflict' || t.subStatus === 'waiting for you to apply' ? 'idle' : 'done';
+    case 'review': return t.subStatus === 'waiting for slot' || t.subStatus === 'ready to merge' || t.subStatus === 'conflict' || t.subStatus === 'waiting for main checkout' || t.subStatus === 'resolving conflict' || t.subStatus === 'waiting for you to apply' ? 'idle' : 'done';
     case 'done': return 'done';
     default: return 'idle';
   }
@@ -160,6 +166,7 @@ export class TicketCardComponent {
   protected readonly status = computed<CardStatus | null>(() => {
     const t = this.ticket();
     if (t.state === 'blocked') return { text: 'Needs you', kind: 'needs' };
+    if (waitsForSlot(t)) return { text: SENT_BACK_LINE, kind: 'plain' };
     if (t.state === 'review' && t.reviewQueuePosition) return { text: `In review queue · #${t.reviewQueuePosition}`, kind: 'reviewing' };
     if (this.reviewing()) return { text: `Reviewing…${this.round() > 1 ? ` round ${this.round()}/${this.rounds()}` : ''}`, kind: 'reviewing' };
     if (t.state === 'review' && t.lastError) return { text: `Merge failed: ${t.lastError}`, kind: 'err' };

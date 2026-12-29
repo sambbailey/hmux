@@ -5369,3 +5369,224 @@ fn accepting_a_result_the_files_outran_removes_its_worktree() {
     assert!(!cwd.exists(), "the merger's worktree is removed");
     assert_eq!(merger_stop(&e).ended_by, Some(EndedBy::Owner));
 }
+
+// A ticket sent back from review on a full board waits for a slot.
+
+fn reviewer_says_no(e: &Env, id: u32) {
+    let input = Input::ReviewSendBack {
+        notes: "FIX THE THING".into(),
+    };
+    e.eng.input(P, id, input).unwrap();
+    e.eng.idle();
+}
+
+fn waits_for_slot(e: &Env, id: u32) -> bool {
+    let t = state(e, id);
+    t.state == TicketState::Review && t.sub_status.as_deref() == Some("waiting for slot")
+}
+
+fn slots_used(e: &Env) -> usize {
+    let all = e.eng.tickets(P).unwrap();
+    all.iter()
+        .filter(|t| t.state == TicketState::InProgress)
+        .count()
+}
+
+fn notes_sent(e: &Env, agent: &str) -> usize {
+    agent_prompts(e, agent)
+        .iter()
+        .filter(|p| p.contains("FIX THE THING"))
+        .count()
+}
+
+/// T-1 in review with its reviewer, T-2 and T-3 running (the limit), T-4 in
+/// Backlog. Returns T-1's agent.
+fn full_board_with_a_review(extra: Value) -> Option<(Env, String)> {
+    let mut cfg = json!({"max_concurrent": 2, "reviewer_enabled": true});
+    cfg.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let e = env(cfg)?;
+    for title in ["one", "two", "three", "four"] {
+        e.eng.create(P, nt(title, false)).unwrap();
+    }
+    e.eng.idle();
+    let agent = agent_of(&e, 1);
+    to_review(&e, 1, "one.txt", "one\n");
+    assert_eq!(slots_used(&e), 2);
+    assert_eq!(state(&e, 4).state, TicketState::Backlog);
+    Some((e, agent))
+}
+
+#[test]
+fn a_reviewer_send_back_on_a_full_board_waits_and_goes_before_the_backlog() {
+    let Some((e, a1)) = full_board_with_a_review(json!({})) else {
+        return;
+    };
+    let branch = e.eng.detail(P, 1).unwrap().run.unwrap().branch;
+    reviewer_says_no(&e, 1);
+    assert!(waits_for_slot(&e, 1), "{:?}", state(&e, 1));
+    assert_eq!(slots_used(&e), 2);
+    assert_eq!(notes_sent(&e, &a1), 0, "nothing sent while it waits");
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    assert_eq!(run.review_rounds, 1);
+    assert_eq!((run.agent_id.as_str(), run.branch), (a1.as_str(), branch));
+
+    to_review(&e, 2, "two.txt", "two\n");
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(state(&e, 4).state, TicketState::Backlog);
+    assert_eq!(slots_used(&e), 2);
+    assert_eq!(notes_sent(&e, &a1), 1);
+    e.eng.schedule(P);
+    e.eng.idle();
+    assert_eq!(notes_sent(&e, &a1), 1, "the notes go once");
+}
+
+#[test]
+fn waiting_tickets_start_oldest_wait_first() {
+    let Some((e, _)) = full_board_with_a_review(json!({"reviewer_max_concurrent": 2})) else {
+        return;
+    };
+    // T-2 goes to review, which lets T-4 start: the board is full again.
+    to_review(&e, 2, "two.txt", "two\n");
+    reviewer_says_no(&e, 2);
+    e.host.set_now(e.eng.host().now_ms() + 1000);
+    reviewer_says_no(&e, 1);
+    assert!(waits_for_slot(&e, 1) && waits_for_slot(&e, 2));
+    to_review(&e, 3, "three.txt", "three\n");
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+    assert!(waits_for_slot(&e, 1));
+}
+
+#[test]
+fn a_reviewer_send_back_with_a_free_slot_resumes_at_once() {
+    let Some(e) = env(json!({"max_concurrent": 2, "reviewer_enabled": true})) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.idle();
+    let a1 = agent_of(&e, 1);
+    to_review(&e, 1, "one.txt", "one\n");
+    reviewer_says_no(&e, 1);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(notes_sent(&e, &a1), 1);
+}
+
+#[test]
+fn a_failed_check_before_merging_on_a_full_board_waits() {
+    let Some(e) = env(json!({
+        "max_concurrent": 1,
+        "check_command": "if [ -f x.txt ] && [ -f y.txt ]; then echo COMBINED-BROKE; exit 1; fi",
+        "checks_failed_prompt": "FAILED {{output}}",
+    })) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    let a2 = agent_of(&e, 2);
+    to_review(&e, 2, "y.txt", "y\n");
+    e.eng.create(P, nt("three", false)).unwrap();
+    e.eng.create(P, nt("four", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(slots_used(&e), 1);
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    e.eng.approve(P, 2).unwrap();
+    wait_until("T-2 to wait", || waits_for_slot(&e, 2));
+    assert_eq!(slots_used(&e), 1);
+    let failed = |e: &Env| {
+        agent_prompts(e, &a2)
+            .iter()
+            .filter(|p| p.starts_with("FAILED "))
+            .count()
+    };
+    assert_eq!(failed(&e), 0);
+    to_review(&e, 3, "three.txt", "3\n");
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+    assert_eq!(state(&e, 4).state, TicketState::Backlog);
+    assert_eq!(failed(&e), 1);
+    let sent = agent_prompts(&e, &a2);
+    assert!(sent.last().unwrap().contains("COMBINED-BROKE"), "{sent:?}");
+}
+
+#[test]
+fn a_waiting_ticket_survives_a_restart() {
+    let Some((e, a1)) = full_board_with_a_review(json!({})) else {
+        return;
+    };
+    reviewer_says_no(&e, 1);
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert!(waits_for_slot(&e, 1), "{:?}", state(&e, 1));
+    assert_eq!(notes_sent(&e, &a1), 0);
+    to_review(&e, 2, "two.txt", "two\n");
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(notes_sent(&e, &a1), 1);
+}
+
+#[test]
+fn a_usage_limit_holds_a_waiting_ticket() {
+    let Some((e, _)) = full_board_with_a_review(json!({})) else {
+        return;
+    };
+    reviewer_says_no(&e, 1);
+    *e.host.limited_until.lock().unwrap() = Some(9_999_999_999);
+    to_review(&e, 2, "two.txt", "two\n");
+    assert!(waits_for_slot(&e, 1));
+    *e.host.limited_until.lock().unwrap() = None;
+    e.eng.limit_tick();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn stop_all_holds_a_waiting_ticket() {
+    let Some((e, _)) = full_board_with_a_review(json!({})) else {
+        return;
+    };
+    reviewer_says_no(&e, 1);
+    *e.host.held_since.lock().unwrap() = Some(e.eng.host().now_ms() + 1);
+    to_review(&e, 2, "two.txt", "two\n");
+    assert!(waits_for_slot(&e, 1));
+}
+
+#[test]
+fn the_owners_send_back_waits_too_but_can_start_right_away() {
+    let Some((e, a1)) = full_board_with_a_review(json!({"reviewer_enabled": false})) else {
+        return;
+    };
+    let input = Input::SendBack {
+        notes: "FIX THE THING".into(),
+    };
+    e.eng.input(P, 1, input).unwrap();
+    e.eng.idle();
+    assert!(waits_for_slot(&e, 1), "{:?}", state(&e, 1));
+    assert_eq!(notes_sent(&e, &a1), 0);
+    assert!(e.eng.approve(P, 1).is_err(), "sent back work is not merged");
+
+    let started = crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(started, crate::tickets::engine::StartOutcome::Started);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(notes_sent(&e, &a1), 1);
+}
+
+#[test]
+fn a_base_conflict_does_not_bring_a_waiting_ticket_back() {
+    let Some((e, a1)) = full_board_with_a_review(json!({"rebase_prompt": "REBASE {{notes}}"})) else {
+        return;
+    };
+    reviewer_says_no(&e, 1);
+    let moved = Input::BaseMoved {
+        conflicts: vec!["one.txt".into()],
+    };
+    e.eng.input(P, 1, moved).unwrap();
+    e.eng.idle();
+    assert!(waits_for_slot(&e, 1), "{:?}", state(&e, 1));
+    assert!(rebase_prompts(&e, &a1).is_empty());
+    to_review(&e, 2, "two.txt", "two\n");
+    wait_until("the rebase message", || !rebase_prompts(&e, &a1).is_empty());
+    assert_eq!(notes_sent(&e, &a1), 1);
+}

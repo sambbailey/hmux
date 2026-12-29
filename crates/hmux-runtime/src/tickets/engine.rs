@@ -109,6 +109,21 @@ pub(super) struct Inner {
     pub(super) submit_wait: Mutex<Option<Duration>>,
 }
 
+/// How many tickets hold a running slot.
+fn running_tasks(tickets: &[Ticket]) -> usize {
+    tickets
+        .iter()
+        .filter(|t| t.state == TicketState::InProgress && t.kind == TicketKind::Task)
+        .count()
+}
+
+struct SlotWait {
+    /// The `slot_wait` event's id: the order of the queue.
+    event: i64,
+    since_ms: u64,
+    input: Input,
+}
+
 /// Result of a start request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StartOutcome {
@@ -277,12 +292,7 @@ impl TicketEngine {
     fn slots(&self, project: &str) -> Result<(usize, usize)> {
         self.with_db(|db| {
             let max = config::load(db, project)?.max_concurrent as usize;
-            let running = db
-                .tickets(project)?
-                .iter()
-                .filter(|t| t.state == TicketState::InProgress && t.kind == TicketKind::Task)
-                .count();
-            Ok((running, max))
+            Ok((running_tasks(&db.tickets(project)?), max))
         })
     }
 
@@ -590,6 +600,12 @@ impl TicketEngine {
     }
 
     fn apply_step(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
+        // The three ways a ticket comes back from Review by taking a slot. The
+        // count and the move share the scheduler lock, let go before effects.
+        let takes_slot = matches!(
+            input,
+            Input::SendBack { .. } | Input::ReviewSendBack { .. } | Input::ChecksFailed { .. }
+        );
         // Git facts for entering Review, read before the db lock is taken.
         let is_submit = matches!(input, Input::Submit { .. });
         let is_send_back = matches!(input, Input::SendBack { .. });
@@ -655,7 +671,11 @@ impl TicketEngine {
                 },
                 other => other,
             };
-            let mut step = machine::step(&prev, run.as_ref(), &cfg, input)?;
+            let full = takes_slot && {
+                let max = config::load(&db, project)?.max_concurrent as usize;
+                running_tasks(&db.tickets(project)?) >= max
+            };
+            let mut step = machine::step_on(&prev, run.as_ref(), &cfg, input, full)?;
             if let Some(f) = &facts {
                 // The machine clears the flag on entering Review; the branch decides.
                 if step.to == TicketState::Review || (is_submit && step.behind_base) {
@@ -932,15 +952,32 @@ impl TicketEngine {
                 return 0;
             }
         };
-        if !cfg.auto_start || self.held_by_limit() {
+        if self.held_by_limit() {
             return 0;
         }
-        let mut running = tickets
-            .iter()
-            .filter(|t| t.state == TicketState::InProgress && t.kind == TicketKind::Task)
-            .count();
-        let mut open_epics = tickets.iter().filter(|t| super::is_open_epic(t)).count();
+        let mut running = running_tasks(&tickets);
         let mut started = 0;
+        // Tickets sent back go first, oldest wait first. They were started
+        // before, so `auto_start` does not govern them.
+        for (id, wait) in self.slot_waits(project, &tickets) {
+            if running >= cfg.max_concurrent as usize {
+                break;
+            }
+            if held.is_some_and(|at| wait.since_ms <= at) {
+                continue;
+            }
+            match self.apply(project, id, wait.input) {
+                Ok(_) => {
+                    running += 1;
+                    started += 1;
+                }
+                Err(e) => eventlog::log(format!("resume {project}/T-{id} failed: {e:#}")),
+            }
+        }
+        if !cfg.auto_start {
+            return started;
+        }
+        let mut open_epics = tickets.iter().filter(|t| super::is_open_epic(t)).count();
         // In `auto` mode a chat-created ticket parked back when chat tickets
         // were always held is released too. Other parked tickets (owner
         // drafts, reviewer follow-ups, `hold`-mode tickets) stay parked.
@@ -993,6 +1030,65 @@ impl TicketEngine {
             }
         }
         started
+    }
+
+    /// The tickets waiting for a slot, oldest wait first. A sub-task of an
+    /// epic being reset is left out.
+    fn slot_waits(&self, project: &str, tickets: &[Ticket]) -> Vec<(u32, SlotWait)> {
+        let mut waits: Vec<(u32, SlotWait)> = tickets
+            .iter()
+            .filter(|t| machine::waiting_for_slot(t))
+            .filter(|t| {
+                !t.parent_id
+                    .is_some_and(|pid| self.is_resetting(project, pid))
+            })
+            .filter_map(|t| match self.slot_wait(project, t.id) {
+                Ok(w) => Some((t.id, w)),
+                Err(e) => {
+                    eventlog::log(format!("{project}/T-{} cannot resume: {e:#}", t.id));
+                    None
+                }
+            })
+            .collect();
+        waits.sort_by_key(|(_, w)| w.event);
+        waits
+    }
+
+    /// What a waiting ticket was held back from.
+    fn slot_wait(&self, project: &str, id: u32) -> Result<SlotWait> {
+        let events = self.with_db(|db| db.events(project, id))?;
+        let e = events
+            .iter()
+            .rev()
+            .find(|e| e.kind == machine::SLOT_WAIT_EVENT)
+            .ok_or_else(|| anyhow!("no record of what T-{id} waits with"))?;
+        let text = |k: &str| {
+            e.payload
+                .get(k)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+        };
+        Ok(SlotWait {
+            event: e.id,
+            since_ms: e.ms,
+            input: Input::SlotFree {
+                prompt: text("prompt").into(),
+                extra: text("extra").into(),
+            },
+        })
+    }
+
+    /// The owner starts a waiting ticket now, over the limit if need be.
+    pub(super) fn start_waiting(&self, project: &str, id: u32) -> Result<()> {
+        {
+            let _g = lock(&self.inner.sched);
+            self.needs_agent()?;
+            let wait = self.slot_wait(project, id)?;
+            self.apply(project, id, wait.input)?;
+        }
+        self.host().release_project(project);
+        self.after(project);
+        Ok(())
     }
 
     /// True while the plan's usage limit is hit: nothing new starts by itself.

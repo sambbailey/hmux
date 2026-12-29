@@ -57,6 +57,19 @@ const btn = (el: HTMLElement, text: string) => [...el.querySelectorAll('button')
 const settle = flush;
 
 describe('ReviewDrawerComponent', () => {
+  it('a sent-back ticket waiting for a slot says so and offers only Start now', async () => {
+    const ticketStart = vi.fn(async () => null);
+    const { el, f, out } = await setup(ticket({ subStatus: 'waiting for slot' }), { ticketStart });
+    expect(el.textContent).toContain('Sent back, waiting for a slot');
+    expect(btn(el, 'Send back')).toBeNull();
+    expect(btn(el, 'Approve & merge')).toBeNull();
+    expect(el.querySelector('textarea')).toBeNull();
+    btn(el, 'Start now')!.click();
+    await settle(f);
+    expect(ticketStart).toHaveBeenCalledWith('w1', 4);
+    expect(out.closed).toBe(1);
+  });
+
   it('shows why the last merge failed', async () => {
     const { el } = await setup(ticket({ lastError: 'commit or stash in /r first' }));
     expect(el.querySelector('.merge-error')?.textContent).toContain('commit or stash in /r first');

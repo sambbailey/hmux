@@ -862,6 +862,12 @@ pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<StartO
             bail!("{} has a plan; approve it to start", t.label());
         }
     }
+    // A ticket waiting to go on after a send-back: the owner does not wait.
+    let waiting = eng.with_db(|db| db.ticket(project, id))?;
+    if waiting.is_some_and(|t| super::machine::waiting_for_slot(&t)) {
+        eng.start_waiting(project, id)?;
+        return Ok(StartOutcome::Started);
+    }
     let outcome = eng.start_if_free(project, id)?;
     let now = eng.host().now_ms();
     eng.with_db(|db| {
