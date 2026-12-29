@@ -1173,6 +1173,7 @@ describe('ChatPaneComponent', () => {
       const drop = async (peek: boolean) => {
         const t = setup({ type: 'ready' });
         TestBed.inject(OverviewViewService).open();
+        TestBed.inject(OverviewViewService).show('a1');
         t.f.componentInstance.peek.set(peek);
         await flush(t.f);
         t.drop('drop', ['/x/a.txt']);
