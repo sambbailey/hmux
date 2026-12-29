@@ -159,6 +159,27 @@ describe('ProjectMenuComponent', () => {
     expect(rows()[1].getAttribute('aria-label')).toBe('Mixed, done, 3 running');
   });
 
+  it('counts main agents only, but a subagent that needs you still shows', async () => {
+    const { f, open, rows, host } = await setup();
+    const sub = (id: string, parentId: string, status: string) => ({ id, name: id, status, parentId });
+    const add = (w: WorkspaceDto, ...subs: WorkspaceDto['agents']) => ({ ...w, agents: [...w.agents, ...subs] });
+    host.wss.set([
+      add(ws('a', 'Subs', ['running', 'running']), sub('s1', 'a-0', 'running'), sub('s2', 'a-0', 'done')),
+      add(ws('b', 'Mixed', ['done', 'running']), sub('s3', 'b-1', 'running')),
+      add(ws('c', 'Asks', ['running']), sub('s4', 'c-0', 'needs_you')),
+      add(ws('d', 'Orphan', ['idle']), sub('s5', 'gone', 'running')),
+      add(ws('e', 'Read', ['idle']), sub('s6', 'e-0', 'done')),
+    ].map((w) => ({ ...w, favorite: true })));
+    f.detectChanges();
+    await open();
+    const lines = (i: number) => [...rows()[i].querySelectorAll('.status .part')].map((p) => p.textContent!.trim());
+    expect(lines(0)).toEqual(['Running']);
+    expect(lines(1)).toEqual(['Done', '1 running']);
+    expect(lines(2)).toEqual(['1 needs you', '1 running']);
+    expect(lines(3)).toEqual(['Running']);
+    expect(lines(4)).toEqual([]);
+  });
+
   it('marks the current project in words and starts the keyboard on the most urgent', async () => {
     const { open, rows } = await setup();
     await open();

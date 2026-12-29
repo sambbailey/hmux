@@ -17,6 +17,15 @@ export function topLevel(agents: AgentDto[]): AgentDto[] {
   return agents.filter((a) => !a.planOf && !(a.parentId && ids.has(a.parentId)) && !(a.reviewOf && ids.has(a.reviewOf)));
 }
 
+/**
+ * The agents a workspace's status speaks for: subagents of a lead that is
+ * still here are left out (the lead runs while they do), unless one needs you.
+ */
+export function statusAgents(agents: AgentDto[]): AgentDto[] {
+  const ids = new Set(agents.map((a) => a.id));
+  return agents.filter((a) => a.status === 'needs_you' || !(a.parentId && ids.has(a.parentId)));
+}
+
 /** The ticket reviewer tabs attached to `leadId`: always open, never subagents. */
 export function reviewsOf(agents: AgentDto[], leadId: string): AgentDto[] {
   return agents.filter((a) => a.reviewOf === leadId);
