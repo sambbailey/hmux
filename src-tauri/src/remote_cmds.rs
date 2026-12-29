@@ -22,8 +22,10 @@ const INSTALL_ID_FILE: &str = "install-id";
 /// The longest Mac name a remote is given.
 const NAME_MAX: usize = 64;
 
-/// Makes the adapter's command; `None` when Claude or the adapter is not here.
-pub type Adapter = Arc<dyn Fn() -> Option<Command> + Send + Sync>;
+/// Makes the adapter's command, or says why Claude can't run here: a reason
+/// that goes to the log, so it names no account, token or output.
+pub type Adapter = Arc<dyn Fn() -> Result<Command, String> + Send + Sync>;
+type Log = Box<dyn Fn(&str) + Send + Sync>;
 /// Sends an [`Ended`] to the windows.
 pub type Tell = Arc<dyn Fn(Ended) + Send + Sync>;
 
@@ -118,6 +120,8 @@ struct Gate {
     quitting: bool,
     /// The number of the last start.
     last: u64,
+    /// Per remote, how often its runs were stopped.
+    stopped: HashMap<String, u64>,
 }
 
 /// The Claudes this app runs for its remotes' tabs.
@@ -130,6 +134,7 @@ pub struct ClaudeHere {
     /// Held to start or stop runs, so that a stop cannot miss a start under way.
     gate: Mutex<Gate>,
     install: Mutex<()>,
+    log: Log,
 }
 
 impl ClaudeHere {
@@ -157,7 +162,20 @@ impl ClaudeHere {
             reports,
             gate: Mutex::default(),
             install: Mutex::default(),
+            log: Box::new(|line| eprintln!("{line}")),
         }
+    }
+
+    #[cfg(test)]
+    fn with_log(mut self, log: impl Fn(&str) + Send + Sync + 'static) -> ClaudeHere {
+        self.log = Box::new(log);
+        self
+    }
+
+    /// Stop the runs of a remote whose connection is lost.
+    pub fn watch(self: &Arc<Self>) {
+        let here = self.clone();
+        self.remotes.on_lost(move |id| here.stop_remote(id));
     }
 
     #[cfg(test)]
@@ -175,11 +193,16 @@ impl ClaudeHere {
     /// Run the Claude a tab of a saved remote asks for. The remote is not
     /// trusted: ssh goes where this Mac saved, never where `wanted` says.
     pub fn start(&self, remote_id: &str, wanted: Wanted) -> CmdResult<()> {
-        // Before the gate: finding it may ask the login shell.
+        let seen = lock(&self.gate).stopped.get(remote_id).copied();
+        // Outside the gate: finding it may ask the login shell.
         let adapter = (self.adapter)();
         let mut gate = lock(&self.gate);
         if gate.quitting {
             return Err("hmux is quitting".into());
+        }
+        // Stopped meanwhile: the tab is asked for again on the next connect.
+        if gate.stopped.get(remote_id).copied() != seen {
+            return Ok(());
         }
         let remote = self.remotes.list().into_iter().find(|r| r.id == remote_id);
         let remote = remote.ok_or("no such remote")?;
@@ -195,12 +218,16 @@ impl ClaudeHere {
         gate.last += 1;
         // Noted first: the run may end before `start` returns.
         let before = lock(&self.reports.current).insert(key.clone(), gate.last);
-        let Some(adapter) = adapter else {
-            self.runner.stop(remote_id, &agent_id);
-            drop(gate);
-            self.reports
-                .say(remote_id, &agent_id, "not_installed", None);
-            return Ok(());
+        let adapter = match adapter {
+            Ok(adapter) => adapter,
+            Err(why) => {
+                self.runner.stop(remote_id, &agent_id);
+                drop(gate);
+                (self.log)(&format!("hmux: a remote's Claude can't run here: {why}"));
+                self.reports
+                    .say(remote_id, &agent_id, "not_installed", None);
+                return Ok(());
+            }
         };
         self.runner
             .start(remote_id, remote.target(), wanted, gate.last, adapter)
@@ -222,9 +249,23 @@ impl ClaudeHere {
         Ok(edited.remote)
     }
 
+    /// Forget a remote, and stop its runs.
+    pub fn remove(&self, id: &str) -> CmdResult<()> {
+        self.remotes.remove(id)?;
+        self.stop_remote(id);
+        Ok(())
+    }
+
+    /// Close a remote's connection, and stop its runs.
+    pub fn disconnect(&self, id: &str) {
+        self.remotes.disconnect(id);
+        self.stop_remote(id);
+    }
+
     /// Stop a remote's runs: it is gone, changed or out of reach.
     pub fn stop_remote(&self, remote_id: &str) {
-        let _gate = lock(&self.gate);
+        let mut gate = lock(&self.gate);
+        *gate.stopped.entry(remote_id.to_string()).or_default() += 1;
         lock(&self.reports.current).retain(|(r, _), _| r != remote_id);
         self.runner.stop_remote(remote_id);
     }
@@ -278,7 +319,7 @@ pub fn claude_here(app: &AppHandle, remotes: Arc<Remotes>, data_dir: &Path) -> A
     let adapter: Adapter = Arc::new(|| {
         // The run gives it a folder of its own.
         let spec = hmux_runtime::acp_runtime::app::build_spec(crate::FLAVOR, Path::new("/"));
-        spec.ok().map(|s| s.command())
+        spec.map(|s| s.command()).map_err(|e| e.to_string())
     });
     let app = app.clone();
     let tell: Tell = Arc::new(move |ended| {
@@ -288,12 +329,11 @@ pub fn claude_here(app: &AppHandle, remotes: Arc<Remotes>, data_dir: &Path) -> A
     let here = Arc::new(ClaudeHere::new(
         data_dir.to_path_buf(),
         hook,
-        remotes.clone(),
+        remotes,
         adapter,
         tell,
     ));
-    let lost = here.clone();
-    remotes.on_lost(move |id| lost.stop_remote(id));
+    here.watch();
     here
 }
 
@@ -330,18 +370,9 @@ pub async fn remote_update(
 }
 
 #[tauri::command]
-pub async fn remote_remove(
-    remotes: State<'_, Arc<Remotes>>,
-    here: State<'_, Arc<ClaudeHere>>,
-    id: String,
-) -> CmdResult<()> {
-    let (remotes, here) = (remotes.inner().clone(), here.inner().clone());
-    blocking(move || {
-        remotes.remove(&id)?;
-        here.stop_remote(&id);
-        Ok(())
-    })
-    .await?
+pub async fn remote_remove(here: State<'_, Arc<ClaudeHere>>, id: String) -> CmdResult<()> {
+    let here = here.inner().clone();
+    blocking(move || here.remove(&id)).await?
 }
 
 /// Bring the tunnel up and return the local port and token to connect with.
@@ -355,17 +386,9 @@ pub async fn remote_connect(remotes: State<'_, Arc<Remotes>>, id: String) -> Cmd
 }
 
 #[tauri::command]
-pub async fn remote_disconnect(
-    remotes: State<'_, Arc<Remotes>>,
-    here: State<'_, Arc<ClaudeHere>>,
-    id: String,
-) -> CmdResult<()> {
-    let (remotes, here) = (remotes.inner().clone(), here.inner().clone());
-    blocking(move || {
-        remotes.disconnect(&id);
-        here.stop_remote(&id);
-    })
-    .await
+pub async fn remote_disconnect(here: State<'_, Arc<ClaudeHere>>, id: String) -> CmdResult<()> {
+    let here = here.inner().clone();
+    blocking(move || here.disconnect(&id)).await
 }
 
 /// The tunnel's state: `connecting`, `up`, `down`, or none when not connected.
@@ -443,9 +466,19 @@ exec sleep 100
         fn delete(&self, _: &str) {}
     }
 
+    /// A tunnel's ssh that is up until the file is there.
+    struct Link(PathBuf);
+    impl Proc for Link {
+        fn exited(&mut self) -> bool {
+            self.0.exists()
+        }
+        fn kill(&mut self) {}
+    }
+
     struct Rig {
         tmp: tempfile::TempDir,
-        here: ClaudeHere,
+        here: Arc<ClaudeHere>,
+        logged: Arc<Mutex<Vec<String>>>,
         ends: mpsc::Receiver<Ended>,
         /// The saved remote that runs Claude here.
         id: String,
@@ -474,9 +507,9 @@ exec sleep 100
                 let mode = std::fs::Permissions::from_mode(0o755);
                 std::fs::set_permissions(d.join(name), mode).unwrap();
             }
-            let spawn: Spawn = Arc::new(|_| {
-                Err(std::io::Error::other("no tunnels")) as std::io::Result<Box<dyn Proc>>
-            });
+            let lost = d.join("lost");
+            let spawn: Spawn =
+                Arc::new(move |_| Ok(Box::new(Link(lost.clone())) as Box<dyn Proc>));
             let remotes = Arc::new(Remotes::load(
                 d.join("remotes.json"),
                 Arc::new(Mem),
@@ -487,11 +520,17 @@ exec sleep 100
             let (tx, ends) = mpsc::channel();
             let dir = d.to_path_buf();
             let adapter: Adapter = Arc::new(move || {
-                installed.then(|| {
-                    let mut c = Command::new(dir.join("adapter"));
-                    c.arg(&dir);
-                    c
-                })
+                // While `hold` is there, the adapter is still being looked for.
+                if dir.join("hold").exists() {
+                    std::fs::write(dir.join("looking"), "").unwrap();
+                    until("the hold to go", || !dir.join("hold").exists());
+                }
+                if !installed {
+                    return Err("Claude Code isn't installed".into());
+                }
+                let mut c = Command::new(dir.join("adapter"));
+                c.arg(&dir);
+                Ok(c)
             });
             let tell: Tell = Arc::new(move |e| {
                 let _ = tx.send(e);
@@ -504,8 +543,13 @@ exec sleep 100
                 tell,
             )
             .with_ssh(d.join("ssh"));
+            let logged = Arc::new(Mutex::new(Vec::new()));
+            let lines = logged.clone();
+            let here = Arc::new(here.with_log(move |line| lock(&lines).push(line.into())));
+            here.watch();
             Rig {
                 tmp,
+                logged,
                 here,
                 ends,
                 id,
@@ -712,5 +756,82 @@ exec sleep 100
             serde_json::json!({"remoteId": rig.id, "agentId": "agent-1", "reason": "not_installed"})
         );
         assert!(rig.lines("joins").is_empty());
+        // Why is kept here, naming no tab's secrets.
+        assert_eq!(
+            *lock(&rig.logged),
+            ["hmux: a remote's Claude can't run here: Claude Code isn't installed"]
+        );
+    }
+
+    /// The pid of a joined run's adapter.
+    fn joined(rig: &Rig) -> String {
+        rig.speak();
+        rig.start().unwrap();
+        until("the adapter", || rig.lines("adapters").len() == 1);
+        rig.lines("adapters")[0].clone()
+    }
+
+    #[test]
+    fn a_removal_stops_the_runs() {
+        let rig = Rig::new();
+        let pid = joined(&rig);
+        rig.here.remove(&rig.id).unwrap();
+        assert!(!alive(&pid));
+        assert!(rig.here.remotes.list().is_empty());
+        assert!(rig.here.remove(&rig.id).is_err());
+    }
+
+    #[test]
+    fn a_disconnect_stops_the_runs() {
+        let rig = Rig::new();
+        let pid = joined(&rig);
+        rig.here.remotes.connect(&rig.id).unwrap();
+        rig.here.disconnect(&rig.id);
+        assert!(!alive(&pid));
+        assert_eq!(rig.here.remotes.status(&rig.id), None);
+    }
+
+    #[test]
+    fn a_lost_tunnel_stops_the_runs() {
+        let rig = Rig::new();
+        let pid = joined(&rig);
+        rig.here.remotes.connect(&rig.id).unwrap();
+        assert!(alive(&pid));
+        std::fs::write(rig.tmp.path().join("lost"), "").unwrap();
+        until("the run to stop", || !alive(&pid));
+    }
+
+    /// A start still looking for its adapter has no run to stop.
+    #[test]
+    fn a_stop_while_the_adapter_is_looked_for_leaves_no_run() {
+        for stop in ["disconnect", "remove", "stop", "update"] {
+            let rig = Rig::new();
+            rig.speak();
+            std::fs::write(rig.tmp.path().join("hold"), "").unwrap();
+            std::thread::scope(|s| {
+                let (here, id) = (&rig.here, &rig.id);
+                let start = s.spawn(move || here.start(id, wanted()));
+                until("the search", || rig.tmp.path().join("looking").exists());
+                match stop {
+                    "disconnect" => rig.here.disconnect(&rig.id),
+                    "remove" => rig.here.remove(&rig.id).unwrap(),
+                    "stop" => rig.here.stop_remote(&rig.id),
+                    _ => {
+                        let mut to = input("box", true);
+                        to.daemon_port = 7778;
+                        rig.here.update(&rig.id, &to, None).unwrap();
+                    }
+                }
+                std::fs::remove_file(rig.tmp.path().join("hold")).unwrap();
+                let _ = start.join().unwrap();
+            });
+            assert!(rig.here.current(&rig.id, "agent-1").is_none(), "{stop}");
+            assert!(rig.lines("joins").is_empty(), "{stop}");
+            // The next one runs.
+            if stop != "remove" {
+                rig.start().unwrap();
+                until("the adapter", || rig.lines("adapters").len() == 1);
+            }
+        }
     }
 }

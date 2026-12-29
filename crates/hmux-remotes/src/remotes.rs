@@ -157,6 +157,8 @@ pub struct Remotes {
     up_timeout: Duration,
     list: Mutex<Vec<Remote>>,
     tunnels: Mutex<HashMap<String, Tunnel>>,
+    /// Per remote, how often it was removed or reached another way.
+    moves: Mutex<HashMap<String, u64>>,
     lost: OnceLock<Lost>,
 }
 
@@ -210,6 +212,7 @@ impl Remotes {
             up_timeout: Duration::from_secs(15),
             list: Mutex::new(list),
             tunnels: Mutex::new(HashMap::new()),
+            moves: Mutex::default(),
             lost: OnceLock::new(),
         }
     }
@@ -293,10 +296,14 @@ impl Remotes {
             }
         }
         let old = std::mem::replace(&mut *list, next).swap_remove(at);
-        drop(list);
         let moved = token.is_some() || old.target() != updated.target();
         if moved {
-            lock(&self.tunnels).remove(id);
+            // Before the list is let go: a connect reads this first.
+            self.note_move(id);
+        }
+        drop(list);
+        if moved {
+            self.disconnect(id);
         }
         Ok(Edited {
             stop_runs: moved || (old.claude_here && !updated.claude_here),
@@ -312,10 +319,19 @@ impl Remotes {
             return Err("no such remote".into());
         }
         self.save(&list)?;
+        self.note_move(id);
         drop(list);
-        lock(&self.tunnels).remove(id);
+        self.disconnect(id);
         self.secrets.delete(id);
         Ok(())
+    }
+
+    fn note_move(&self, id: &str) {
+        *lock(&self.moves).entry(id.to_string()).or_default() += 1;
+    }
+
+    fn moves(&self, id: &str) -> u64 {
+        lock(&self.moves).get(id).copied().unwrap_or(0)
     }
 
     /// Call `f` with a remote's id when its tunnel's ssh exits by itself: the
@@ -383,6 +399,9 @@ impl Remotes {
 
     /// Bring the tunnel up (once) and return what the UI needs to connect.
     pub fn connect(&self, id: &str) -> Result<Connection, String> {
+        // Read before the address and token: it tells whether they still hold.
+        let seen = self.moves(id);
+        let changed = || "this remote changed while connecting: try again".to_string();
         let remote = lock(&self.list)
             .iter()
             .find(|r| r.id == id)
@@ -393,6 +412,9 @@ impl Remotes {
             .get(id)
             .ok_or_else(|| "this remote's token is missing from the keychain: edit the remote and enter it again".to_string())?;
         let mut tunnels = lock(&self.tunnels);
+        if self.moves(id) != seen {
+            return Err(changed());
+        }
         if !tunnels.contains_key(id) {
             let t = Tunnel::open(
                 &remote.target(),
@@ -408,7 +430,17 @@ impl Remotes {
         // Hand the port out only once our own ssh holds it: the token goes to
         // whatever listens there.
         let end = std::time::Instant::now() + self.up_timeout;
-        while self.status(id) != Some(Status::Up) {
+        loop {
+            // Only this tunnel: a new one may go elsewhere, with another token.
+            let status = lock(&self.tunnels)
+                .get(id)
+                .filter(|t| t.local_port == port && self.moves(id) == seen)
+                .map(Tunnel::status);
+            match status {
+                Some(Status::Up) => break,
+                Some(_) => {}
+                None => return Err(changed()),
+            }
             if std::time::Instant::now() >= end {
                 return Err(format!(
                     "could not open the SSH tunnel to {}: check that `ssh {}` works without a prompt",
@@ -422,11 +454,15 @@ impl Remotes {
 
     /// Stop every tunnel (the app is quitting): no ssh is left behind.
     pub fn shutdown(&self) {
-        lock(&self.tunnels).clear();
+        // Dropped once the lock is free: stopping a tunnel waits for its ssh.
+        let all = std::mem::take(&mut *lock(&self.tunnels));
+        drop(all);
     }
 
     pub fn disconnect(&self, id: &str) {
-        lock(&self.tunnels).remove(id);
+        // As in `shutdown`.
+        let gone = lock(&self.tunnels).remove(id);
+        drop(gone);
     }
 
     pub fn status(&self, id: &str) -> Option<Status> {
@@ -629,6 +665,127 @@ mod tests {
         assert!(r.status(&a.id).is_some());
         r.shutdown();
         assert_eq!(r.status(&a.id), None);
+    }
+
+    /// Runs `f` after the next token read: an edit made while a connect is
+    /// between reading the remote and opening its tunnel.
+    #[derive(Default)]
+    struct Between(Mem, Mutex<Option<Box<dyn FnOnce() + Send>>>);
+    impl SecretStore for Between {
+        fn get(&self, id: &str) -> Option<String> {
+            let token = self.0.get(id);
+            let then = lock(&self.1).take();
+            if let Some(f) = then {
+                f();
+            }
+            token
+        }
+        fn set(&self, id: &str, t: &str) -> Result<(), String> {
+            self.0.set(id, t)
+        }
+        fn delete(&self, id: &str) {
+            self.0.delete(id);
+        }
+    }
+
+    fn loaded(d: &Path, secrets: Arc<dyn SecretStore>, spawn: Spawn, probe: Probe) -> Arc<Remotes> {
+        Arc::new(Remotes::load(d.join("remotes.json"), secrets, spawn, probe))
+    }
+
+    fn until(f: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !f() {
+            assert!(std::time::Instant::now() < end, "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn an_edit_while_connecting_leaves_no_tunnel_to_the_old_address() {
+        for (to, token) in [("box2", None), ("box", Some("new"))] {
+            let d = tempfile::tempdir().unwrap();
+            let secrets = Arc::new(Between::default());
+            let spawn: Spawn = Arc::new(|_| Ok(Box::new(Idle) as Box<dyn Proc>));
+            let r = loaded(d.path(), secrets.clone(), spawn, Arc::new(|_| true));
+            let id = r.add(&input("Box", "box"), "old").unwrap().id;
+            let (theirs, their_id) = (r.clone(), id.clone());
+            *lock(&secrets.1) = Some(Box::new(move || {
+                theirs
+                    .update(&their_id, &input("Box", to), token)
+                    .unwrap();
+            }));
+            assert!(r.connect(&id).is_err(), "{to} {token:?}");
+            assert_eq!(r.status(&id), None, "{to} {token:?}");
+            assert!(r.connect(&id).is_ok(), "the next one");
+        }
+    }
+
+    #[test]
+    fn a_connect_still_waiting_does_not_get_a_newer_tunnels_port() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let d = tempfile::tempdir().unwrap();
+        let up = Arc::new(AtomicBool::new(false));
+        let flag = up.clone();
+        let spawn: Spawn = Arc::new(|_| Ok(Box::new(Idle) as Box<dyn Proc>));
+        let r = loaded(
+            d.path(),
+            Arc::new(Mem::default()),
+            spawn,
+            Arc::new(move |_| flag.load(SeqCst)),
+        );
+        let id = r.add(&input("Box", "box"), "t").unwrap().id;
+        std::thread::scope(|s| {
+            let first = s.spawn(|| r.connect(&id));
+            until(|| r.status(&id).is_some());
+            r.update(&id, &input("Box", "box2"), None).unwrap();
+            let second = s.spawn(|| r.connect(&id));
+            until(|| r.status(&id).is_some());
+            up.store(true, SeqCst);
+            assert!(second.join().unwrap().is_ok());
+            assert!(first.join().unwrap().is_err());
+        });
+    }
+
+    /// Stopping a tunnel waits for its ssh to go: not under the lock, where the
+    /// window asking a status would wait too.
+    #[test]
+    fn a_status_is_not_held_up_by_a_tunnel_being_stopped() {
+        use std::sync::mpsc;
+        struct Slow(mpsc::Sender<()>, Arc<Mutex<mpsc::Receiver<()>>>);
+        impl Proc for Slow {
+            fn exited(&mut self) -> bool {
+                false
+            }
+            fn kill(&mut self) {
+                let _ = self.0.send(());
+                let _ = lock(&self.1).recv_timeout(Duration::from_secs(5));
+            }
+        }
+        for stop in ["disconnect", "update", "remove", "shutdown"] {
+            let d = tempfile::tempdir().unwrap();
+            let (killing, killed) = mpsc::channel();
+            let (release, released) = mpsc::channel();
+            let released = Arc::new(Mutex::new(released));
+            let spawn: Spawn = Arc::new(move |_| {
+                Ok(Box::new(Slow(killing.clone(), released.clone())) as Box<dyn Proc>)
+            });
+            let r = loaded(d.path(), Arc::new(Mem::default()), spawn, Arc::new(|_| true));
+            let id = r.add(&input("Box", "box"), "t").unwrap().id;
+            r.connect(&id).unwrap();
+            std::thread::scope(|s| {
+                s.spawn(|| match stop {
+                    "disconnect" => r.disconnect(&id),
+                    "update" => drop(r.update(&id, &input("Box", "box2"), None).unwrap()),
+                    "remove" => r.remove(&id).unwrap(),
+                    _ => r.shutdown(),
+                });
+                killed.recv_timeout(Duration::from_secs(5)).unwrap();
+                let asked = std::time::Instant::now();
+                let _ = r.status(&id);
+                assert!(asked.elapsed() < Duration::from_secs(1), "{stop}");
+                let _ = release.send(());
+            });
+        }
     }
 
     #[test]

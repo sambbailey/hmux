@@ -414,6 +414,60 @@ fn starting_twice_replaces_the_first() {
 }
 
 #[test]
+fn a_remote_has_at_most_32_runs() {
+    let rig = Rig::new();
+    let dir = rig.remote("far");
+    let tab = |n: usize| {
+        let mut w = rig.wanted(&dir);
+        w.agent_id = format!("agent-{n}");
+        w
+    };
+    let start = |n| rig.start(tab(n), rig.adapter_of("silent", "mac"));
+    for n in 0..32 {
+        start(n).unwrap();
+    }
+    assert_eq!(
+        start(32).unwrap_err(),
+        "this remote already runs 32 Claudes on this Mac: close one first"
+    );
+    // A tab's own run is replaced, not added.
+    start(0).unwrap();
+    // Another remote has its own places.
+    let target = Target {
+        host: "box".into(),
+        user: None,
+        daemon_port: 7777,
+    };
+    rig.runner
+        .start("r2", target, tab(32), RUN, rig.adapter_of("silent", "mac"))
+        .unwrap();
+    rig.runner.stop("r1", "agent-1");
+    start(32).unwrap();
+    assert!(start(33).is_err());
+}
+
+#[test]
+fn a_run_that_ends_by_itself_frees_its_place() {
+    let rig = Rig::new();
+    let dir = rig.remote("far");
+    let start = |n: usize, script: &str| {
+        let mut w = rig.wanted(&dir);
+        w.agent_id = format!("agent-{n}");
+        rig.start(w, rig.adapter_of(script, "mac"))
+    };
+    for n in 1..32 {
+        start(n, "silent").unwrap();
+    }
+    // Its folder cannot be joined: it gives up.
+    let mut gone = rig.wanted(&rig.path("nowhere"));
+    gone.agent_id = "agent-0".into();
+    rig.start(gone, rig.adapter_of("silent", "mac")).unwrap();
+    assert!(start(32, "silent").is_err());
+    assert_eq!(rig.ends.recv_timeout(PATIENCE).unwrap().1, "agent-0");
+    start(32, "silent").unwrap();
+}
+
+#[test]
 fn stop_remote_and_stop_all_end_their_tabs() {
     let rig = Rig::new();
     open(&rig, "far", "mac");

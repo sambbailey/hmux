@@ -31,6 +31,8 @@ const QUEUED: usize = 4;
 const JOIN_FOR: Duration = Duration::from_secs(5);
 const JOIN_PAUSE: Duration = Duration::from_millis(250);
 const POLL: Duration = Duration::from_millis(30);
+/// The most runs one remote may have at once.
+const MAX_RUNS: usize = 32;
 /// How long a process group has to leave after being asked to.
 const GRACE: Duration = Duration::from_millis(500);
 /// The end of the adapter's stderr that is kept.
@@ -238,6 +240,13 @@ impl Runner {
         let key = (remote_id.to_string(), w.agent_id.clone());
         // Held until the new run is in, so two cannot both run for one tab.
         let mut table = lock(&self.runs);
+        // The remote asks: it must not fill this Mac with Claudes.
+        let others = table.runs.keys().filter(|k| k.0 == key.0 && **k != key);
+        if others.count() >= MAX_RUNS {
+            return Err(format!(
+                "this remote already runs {MAX_RUNS} Claudes on this Mac: close one first"
+            ));
+        }
         // Claimed before the new header files are written: ending a run
         // removes its own.
         let old = table.take(|k| *k == key);
