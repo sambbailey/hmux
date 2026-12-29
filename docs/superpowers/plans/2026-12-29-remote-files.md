@@ -182,22 +182,36 @@ fn the_remote_cannot_choose_programs_tools_or_settings() {
 - [ ] **Step 4:** Same command → PASS.
 - [ ] **Step 5: Commit** `feat(acp): remote tools show and ask like Claude's own`.
 
-### Task 6: The app starts and stops it
+### Task 6: The app can run Claude for a remote
 
 **Files:**
-- Modify: `crates/hmux-remotes/src/remotes.rs`, `src-tauri/src/remote_cmds.rs`, `src-tauri/src/lib.rs`, `ui/src/app/remotes.service.ts`, `ui/src/app/api.service.ts`, `ui/src/app/transport-routing.ts`, `ui/src/app/chat-pane.component.ts`, the pane ⋯ menu's account card
+- Modify: `crates/hmux-remotes/src/remotes.rs`, `crates/hmux-remotes/src/claude_here/runner.rs`, `src-tauri/src/remote_cmds.rs`, `src-tauri/src/lib.rs`
 
 **Interfaces:**
 - Produces: `Remote.claude_here: bool` and `RemoteInput.claude_here: Option<bool>` (serde default false; `None` on update keeps it).
 - Produces: Tauri commands `app_install_id() -> {id, name}`, `remote_claude_start(id: String, wanted: Wanted)`, `remote_claude_stop(id: String)`, `ssh_config_hosts() -> Vec<String>`.
+- Produces: Tauri event `remote-claude-ended` `{remoteId, agentId, reason: "link_lost" | "not_installed" | "crashed", detail?}`, only for the tab's current run.
+
+- [ ] **Step 1: Write failing tests:** `claude_here_defaults_off_for_saved_remotes`; `ssh_config_hosts_skips_patterns_and_saved_remotes` (`Host *`, `Host a b`, `!x`, `Include` not followed); `the_install_id_is_kept`; `the_same_start_twice_is_one_run`; `a_stale_end_is_ignored`; `nothing_starts_once_the_app_is_quitting`; `a_missing_claude_is_not_installed`.
+- [ ] **Step 2:** `cargo test -p hmux-remotes` and `cargo test -p hmux remote_cmds` → FAIL.
+- [ ] **Step 3: Implement.** The adapter `Command` sets `CLAUDE_CODE_EXECUTABLE`, as `launch.rs` does. One `Runner` for the app; it numbers each start and ignores an end whose number is not the tab's current one. Every window hears `claude-wanted`, so a second start with the same `Wanted` is ignored while the first has not joined yet; once joined, a start replaces it. A remote's connection going down calls `Runner::stop_remote`; quitting the app refuses new starts, then calls `stop_all`. `Runner::start` can wait about half a second for an old run, so call it off the UI thread.
+- [ ] **Step 4:** Same commands → PASS.
+- [ ] **Step 5: Commit** `feat(remotes): the app can run Claude for a remote`.
+
+### Task 6b: The UI starts it when a tab needs it
+
+**Files:**
+- Modify: `ui/src/app/remotes.service.ts`, `ui/src/app/api.service.ts`, `ui/src/app/transport-routing.ts`, `ui/src/app/chat-pane.component.ts`, the pane ⋯ menu's account card, and their specs
+
+**Interfaces:**
+- Consumes: Task 6's commands and event; Task 4's `runOn`, `claude-wanted {appId, agentId}`, `claude_wanted {appId}`, `claude_here_failed {agentId, reason}` and the `waiting_for_app` state.
 - Produces: `RemotesService.claudeHere(connectionId): boolean`, `RemotesService.supportsClaudeHere: Signal<Record<string, boolean>>`.
 
-- [ ] **Step 1: Write failing Rust tests:** `claude_here_defaults_off_for_saved_remotes`; `ssh_config_hosts_skips_patterns_and_saved_remotes` (`Host *`, `Host a b`, `!x`, `Include` not followed).
-- [ ] **Step 2: Write failing UI tests:** `create_agent for a Claude chat on a claudeHere remote sends runOn`; `Codex, Claude Code and local tabs send none`; `claude-wanted for this app starts it, for another app does not`; `a reconnect asks claude_wanted and starts what waits`; `an old remote that does not know claude_wanted is unsupported, and tabs open without runOn`.
-- [ ] **Step 3:** `cargo test -p hmux-remotes remotes` and, in `ui`, `npx ng test --watch=false --include='src/app/remotes.service.spec.ts'` (likewise `transport-routing.spec.ts`) → FAIL.
-- [ ] **Step 4: Implement.** The adapter `Command` sets `CLAUDE_CODE_EXECUTABLE`, as `launch.rs` does. One `Runner` for the app; it numbers each start and ignores an end whose number is not the tab's current one. `End::Crashed` calls `claude_here_failed` with the reason only and shows its `detail` on this Mac. For a `runOn` tab, sign-in, the account card and Switch Account act on the local connection. `waiting_for_app` shows "Waiting for *name*", then "Claude runs on *name*. Send a message to carry on once it is connected." A remote's connection going down calls `Runner::stop_remote`; quitting the app refuses new starts, then calls `stop_all`. `Runner::start` can wait about half a second for an old run, so call it off the UI thread.
-- [ ] **Step 5:** Same commands → PASS.
-- [ ] **Step 6: Commit** `feat(remotes): start Claude here when a remote's tab needs it`.
+- [ ] **Step 1: Write failing tests:** `create_agent for a Claude chat on a claudeHere remote sends runOn`; `Codex, Claude Code and local tabs send none`; `claude-wanted for this app starts it, for another app does not`; `a reconnect asks claude_wanted and starts what waits`; `an old remote that does not know claude_wanted is unsupported, and tabs open without runOn`; `a crash tells the remote the reason only and shows the detail here`.
+- [ ] **Step 2:** in `ui`, `npx ng test --watch=false --include='src/app/remotes.service.spec.ts'` (likewise `transport-routing.spec.ts`) → FAIL.
+- [ ] **Step 3: Implement.** For a `runOn` tab, sign-in, the account card and Switch Account act on the local connection. `waiting_for_app` shows "Waiting for *name*", then "Claude runs on *name*. Send a message to carry on once it is connected." Messages held while waiting stay for the owner to send. A tab whose Claude crashed here shows the detail here, even while the remote shows it as waiting.
+- [ ] **Step 4:** Same commands → PASS.
+- [ ] **Step 5: Commit** `feat(remotes): start Claude here when a remote's tab needs it`.
 
 ### Task 7: Settings › Remotes as in the mock
 
