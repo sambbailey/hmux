@@ -427,6 +427,8 @@ impl AcpRuntime {
         }
         eventlog::log(format!("acp {agent_id} host log has a gap"));
         tab.permissions.clear();
+        // A Stop may be among the lost lines: ask until a prompt says otherwise.
+        tab.after.stopped = true;
         while let Some((_, q)) = tab.waiting.pop_front() {
             tab.hold(q);
         }

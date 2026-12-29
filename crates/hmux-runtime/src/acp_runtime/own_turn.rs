@@ -119,6 +119,32 @@ impl AcpRuntime {
         tab.after.stopped = true;
         if tab.after.own_turn && no_prompt_out(tab) {
             self.own_turn_over(agent_id, tab);
+        } else {
+            self.end_if_nothing_out(agent_id, tab);
+        }
+    }
+
+    /// The last card of a tab is settled. With no prompt out and no turn of Claude's
+    /// own (a request can come late, after Stop), nothing else would ever end Running.
+    pub(super) fn end_if_nothing_out(&self, agent_id: &str, tab: &mut Tab) {
+        // A card can also come while the session is still starting; that sets Ready itself.
+        let starting = |c: &Conn| {
+            c.pending.values().any(|k| {
+                matches!(
+                    k,
+                    Pending::Initialize
+                        | Pending::Authenticate
+                        | Pending::New
+                        | Pending::ApplyConfig
+                )
+            })
+        };
+        if tab.state() == AcpTabState::Running
+            && !tab.after.own_turn
+            && no_prompt_out(tab)
+            && !tab.conn.as_ref().is_some_and(starting)
+        {
+            self.own_turn_over(agent_id, tab);
         }
     }
 

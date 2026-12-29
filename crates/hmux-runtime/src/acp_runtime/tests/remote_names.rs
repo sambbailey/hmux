@@ -813,3 +813,111 @@ fn a_stop_in_claudes_own_turn_counts_after_a_restart() {
     assert_eq!(answers(&h), []);
     assert_eq!(cards_open(&f), 3);
 }
+
+/// Answer every open card with `reject`, oldest first.
+fn reject_all(f: &Fx) {
+    while cards_open(f) > 0 {
+        let card = f.rt.open_cards().remove(0);
+        assert!(f
+            .rt
+            .answer_card(&f.id, &card.card_id, CardReply::Option("reject".into()))
+            .unwrap());
+    }
+}
+
+/// The turn is over: the tab is at rest and the next message goes straight out.
+fn at_rest_and_takes_a_message(f: &Fx, h: &Attached) {
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+    wait_for("done", || status(f) == Status::Done);
+    f.rt.prompt(&f.id, "go on").unwrap();
+    wait_for("sent", || h.written().contains("go on"));
+    assert!(f.rt.queue(&f.id).is_empty());
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+}
+
+/// A live tab, Claude's own turn stopped, then a late request for each of `tools`.
+fn stopped_own_turn_then_asked(run_on: bool, tools: &[&str]) -> (Fx, Attached) {
+    let (f, mut h) = live("default", run_on);
+    h.send(&out(
+        json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}),
+    ));
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    feed(&f, &mut h, chunk("a command ended"));
+    assert!(f.rt.in_turn(&f.id), "Claude's own turn");
+    f.rt.cancel(&f.id);
+    for (n, tool) in tools.iter().enumerate() {
+        let title = format!("remote: {tool}");
+        feed(
+            &f,
+            &mut h,
+            request(900 + n as u64, &format!("t{n}"), &title, options(tool)),
+        );
+    }
+    assert_eq!(cards_open(&f), tools.len());
+    (f, h)
+}
+
+#[test]
+fn answering_cards_after_stop_leaves_the_tab_ready() {
+    let (f, h) = stopped_own_turn_then_asked(true, &["Read", "Edit"]);
+    reject_all(&f);
+    at_rest_and_takes_a_message(&f, &h);
+}
+
+#[test]
+fn answering_a_late_card_leaves_a_local_tab_ready() {
+    let (f, h) = stopped_own_turn_then_asked(false, &["Read"]);
+    reject_all(&f);
+    at_rest_and_takes_a_message(&f, &h);
+}
+
+#[test]
+fn stopping_a_late_card_leaves_the_tab_ready() {
+    let (f, h) = stopped_own_turn_then_asked(false, &["Read"]);
+    f.rt.cancel(&f.id);
+    at_rest_and_takes_a_message(&f, &h);
+}
+
+#[test]
+fn output_after_a_late_card_starts_a_new_turn_of_claudes() {
+    let (f, mut h) = stopped_own_turn_then_asked(false, &["Read"]);
+    reject_all(&f);
+    feed(&f, &mut h, chunk("carrying on"));
+    assert_eq!(status(&f), Status::Running);
+    assert!(f.rt.in_turn(&f.id));
+}
+
+#[test]
+fn a_card_answered_in_a_live_turn_leaves_it_running() {
+    let (f, mut h) = live("default", false);
+    feed(
+        &f,
+        &mut h,
+        request(900, "t1", "remote: Read", options("Read")),
+    );
+    reject_all(&f);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+}
+
+#[test]
+fn a_gap_in_the_log_may_have_lost_a_stop() {
+    let f = fx(Script::default());
+    set_run_on(
+        &f,
+        &f.id,
+        RunOn {
+            app_id: "app-1".into(),
+            name: "Studio".into(),
+        },
+    );
+    let mut lines = log("default");
+    lines.push(r#"{"gap":true}"#.into());
+    lines.push(out(request(900, "t1", "remote: Read", options("Read"))));
+    lines.push(LIVE.into());
+    let h = attach(&f, vec![(f.id.clone(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("live", || status(&f) != Status::Running);
+    settle();
+    assert_eq!(answers(&h[&f.id]), []);
+    assert_eq!(cards_open(&f), 1);
+}

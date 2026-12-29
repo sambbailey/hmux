@@ -171,6 +171,7 @@ impl AcpRuntime {
             &json!({"jsonrpc": "2.0", "id": rpc, "result": result}),
         );
         self.set_state(agent_id, tab, next.unwrap_or(AcpTabState::Running));
+        self.end_if_nothing_out(agent_id, tab);
         Ok(())
     }
 }
