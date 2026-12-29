@@ -312,10 +312,10 @@ fn supervise(
             // so a live ssh plus an answering port means the forward is ours,
             // not another local process squatting on it.
             while !stop.load(Ordering::SeqCst) && !p.exited() {
-                if *status.lock().unwrap_or_else(|e| e.into_inner()) != Status::Up
-                    && probe(port)
-                    && !p.exited()
-                {
+                // Read by itself, so that the lock is plainly free for the rest:
+                // `exited` can take other locks, whose holders may want this one.
+                let up = *status.lock().unwrap_or_else(|e| e.into_inner()) == Status::Up;
+                if !up && probe(port) && !p.exited() {
                     set(status, Status::Up);
                 }
                 nap(poll, stop);
@@ -560,5 +560,38 @@ mod tests {
         // taken again at once: only the still-held one can be checked.
         drop(a);
         assert!(LEASED.lock().unwrap().contains(&b.0));
+    }
+
+    /// `exited` can end up waiting for someone who wants the status.
+    #[test]
+    fn the_status_is_free_while_a_tunnel_is_checked() {
+        struct Asks(Arc<Mutex<Status>>);
+        impl Proc for Asks {
+            fn exited(&mut self) -> bool {
+                assert!(self.0.try_lock().is_ok(), "locked while asking the process");
+                false
+            }
+            fn kill(&mut self) {}
+        }
+        let status = Arc::new(Mutex::new(Status::Connecting));
+        let (at_spawn, at_probe) = (status.clone(), status.clone());
+        let spawn: Spawn = Arc::new(move |_| Ok(Box::new(Asks(at_spawn.clone())) as Box<dyn Proc>));
+        let probe: Probe = Arc::new(move |_| {
+            assert!(at_probe.try_lock().is_ok(), "locked while probing");
+            true
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let (st, sp) = (status.clone(), stop.clone());
+        let ms = Duration::from_millis;
+        let t =
+            std::thread::spawn(move || supervise(&[], &spawn, &probe, 1, ms(5), ms(5), &st, &sp));
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while *status.lock().unwrap() != Status::Up && !t.is_finished() {
+            assert!(std::time::Instant::now() < end, "never up");
+            std::thread::sleep(ms(5));
+        }
+        stop.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+        assert_eq!(*status.lock().unwrap(), Status::Stopped);
     }
 }

@@ -466,6 +466,53 @@ fn a_request_missed_by_a_dropped_connection_is_answered_on_the_new_one() {
     assert!(ticket_events(&f).is_empty());
 }
 
+/// Answered on a connection that dropped as well: the host may never have had it.
+#[test]
+fn an_answer_lost_with_a_second_dropped_connection_is_given_again() {
+    let answer = sent(
+        json!({"jsonrpc": "2.0", "id": 900, "result": {"outcome": {"outcome": "selected", "optionId": "allow-once"}}}),
+    );
+    // The third connection's log has the answer, or not.
+    for arrived in [false, true] {
+        let f = fx(Script::default());
+        set_run_on(
+            &f,
+            &f.id,
+            RunOn {
+                app_id: "app-1".into(),
+                name: "Studio".into(),
+            },
+        );
+        let first = [log("default"), vec![LIVE.into()]].concat();
+        let asked = out(request(900, "t1", "remote: Read", options("Read")));
+        let second = [log("default"), vec![asked.clone(), LIVE.into()]].concat();
+        let third = [
+            log("default"),
+            vec![asked],
+            arrived.then(|| answer.clone()).into_iter().collect(),
+            vec![LIVE.into()],
+        ]
+        .concat();
+        let conns = vec![(first, false), (second, false), (third, false)];
+        let (mut h, calls) = attach_seq(&f, &f.id, conns);
+        lock(&f.core.store).set_acp_session_id(&AgentId(f.id.clone()), Some("sess-1"));
+        assert_eq!(f.rt.reconnect_all(), 1);
+        wait_for("running", || status(&f) == Status::Running);
+        h[0].live = None;
+        wait_for("answer", || !answers(&h[1]).is_empty());
+        h[1].live = None;
+        wait_for("third", || calls.load(Ordering::SeqCst) == 3);
+        settle();
+        let expected = if arrived {
+            vec![]
+        } else {
+            vec![(900, "allow-once".to_string())]
+        };
+        assert_eq!(answers(&h[2]), expected, "arrived: {arrived}");
+        assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    }
+}
+
 #[test]
 fn a_card_for_the_user_behind_an_answered_one_is_still_announced() {
     let (f, _h) = dropped(vec![

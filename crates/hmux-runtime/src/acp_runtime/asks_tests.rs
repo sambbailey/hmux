@@ -177,6 +177,25 @@ fn ask_near_the_limit_is_refused_and_keeps_the_message() {
     assert!(said.contains("session 41% used"), "{said}");
 }
 
+/// Its Claude runs on another Mac, on that Mac's account.
+#[test]
+fn an_ask_to_a_run_on_tab_ignores_this_machines_limit() {
+    let (f, to) = mentioned(Script::default(), "claude");
+    super::run_on::set_run_on(
+        &f,
+        &to,
+        hmux_core::store::RunOn {
+            app_id: "app-1".into(),
+            name: "Studio".into(),
+        },
+    );
+    claude_usage(&f, 100.0);
+    assert!(f.core.limited_until(crate::app_state::now_ms()).is_some());
+    let said = f.rt.ask_agent(&f.id, &to, "hi").unwrap();
+    assert!(said.contains("Its usage is unknown."), "{said}");
+    assert_eq!(left(&f), 2);
+}
+
 #[test]
 fn a_second_ask_waits_for_the_first() {
     let (f, to) = mentioned(

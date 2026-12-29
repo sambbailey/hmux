@@ -67,7 +67,8 @@ pub(super) fn last_text(tab: &Tab) -> Option<String> {
         .iter()
         .rev()
         .find_map(|b| match &b.block {
-            Block::Text { text } => Some(text.clone()),
+            // hmux's own words, not Claude's.
+            Block::Text { text } if text != titles::NO_CLEAR => Some(text.clone()),
             _ => None,
         })
 }
@@ -121,6 +122,11 @@ impl AcpRuntime {
     }
 
     /// The owner stopped the turn. One Claude started itself ends here: nothing answers it.
+    /// Whether the tab's turn was stopped and no prompt has gone out since.
+    pub(super) fn stopped(&self, agent_id: &str) -> bool {
+        self.tabs().get(agent_id).is_some_and(|t| t.after.stopped)
+    }
+
     pub(super) fn own_turn_cancelled(&self, agent_id: &str, tab: &mut Tab) {
         tab.after.cancelled = Some(Instant::now());
         tab.after.stopped = true;

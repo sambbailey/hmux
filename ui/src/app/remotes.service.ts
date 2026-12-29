@@ -1,6 +1,6 @@
 import { Injectable, InjectionToken, inject, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
-import type { AcpStateEvent } from './api.service';
+import type { AcpStateEvent, RunOn } from './api.service';
 import { ClaudeHere, HereFailure, Install } from './claude-here.service';
 import { ConnState, Transport } from './transport';
 import { RoutingTransport } from './transport-routing';
@@ -54,6 +54,8 @@ export const REMOTE_LINK = new InjectionToken<(port: number, token: string) => L
 
 /** How long a test waits for the daemon's answer. */
 const TEST_MS = 10_000;
+/** How long a new chat waits for its remote to say whether its Claude can run here. */
+const SUPPORT_MS = 10_000;
 
 function sameAddress(a: RemoteDto, b: RemoteDto): boolean {
   return a.sshHost === b.sshHost && (a.sshUser ?? '') === (b.sshUser ?? '') && a.daemonPort === b.daemonPort;
@@ -78,10 +80,27 @@ export class RemotesService {
   readonly supportsClaudeHere = signal<Record<string, boolean>>({});
 
   constructor() {
-    this.router.runOn = (id) => {
-      const install = this.here.install();
-      return install && this.claudeHere(id) ? { appId: install.id, name: install.name } : undefined;
-    };
+    this.router.runOn = (id) => this.runOn(id);
+  }
+
+  /**
+   * Where a new Claude chat on this remote runs. A remote set to this Mac that has not
+   * said yet whether it can (it just connected) is asked: running it there by mistake
+   * would use the remote's account.
+   */
+  private async runOn(id: string): Promise<RunOn | undefined> {
+    const remote = this.remotes().find((r) => r.id === id);
+    if (!remote?.claudeHere) return undefined;
+    const link = this.links.get(id);
+    if (link && this.supportsClaudeHere()[id] === undefined) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<null>((done) => (timer = setTimeout(() => done(null), SUPPORT_MS)));
+      await Promise.race([this.wanted(id, link), late]).finally(() => clearTimeout(timer));
+    }
+    const install = this.here.install();
+    const supports = this.supportsClaudeHere()[id];
+    if (!install || supports === undefined) throw `Couldn't check whether ${remote.name} can run Claude on this Mac. Try again.`;
+    return supports ? { appId: install.id, name: install.name } : undefined;
   }
 
   /** New Claude chats on this remote run their Claude on this Mac. */

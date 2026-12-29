@@ -330,24 +330,50 @@ impl AcpRuntime {
         }
     }
 
-    /// Answer the requests that waited for the connection. The log's own answers
-    /// have taken theirs out by now.
+    /// Answer a request with `option`, or as cancelled once the owner pressed Stop,
+    /// and keep the answer until the host is seen to have it.
+    pub(super) fn give(conn: &mut Conn, rpc: Value, option: String, stopped: bool) {
+        let result = if stopped {
+            json!({"outcome": {"outcome": "cancelled"}})
+        } else {
+            cards::option_result(&option)
+        };
+        Self::write(
+            conn,
+            &json!({"jsonrpc": "2.0", "id": rpc, "result": result}),
+        );
+        conn.given.push((rpc, option));
+    }
+
+    /// Answer the requests that waited for the connection, and again those whose
+    /// answer went down with the last one. The log's own answers have taken theirs
+    /// out by now (see [`Self::answer_seen`]).
     pub(super) fn answer_held(tab: &mut Tab) {
         let stopped = tab.after.stopped;
         let Some(conn) = tab.conn.as_mut() else {
             return;
         };
-        for (rpc, option) in std::mem::take(&mut conn.held) {
-            let result = if stopped {
-                json!({"outcome": {"outcome": "cancelled"}})
-            } else {
-                cards::option_result(&option)
-            };
-            Self::write(
-                conn,
-                &json!({"jsonrpc": "2.0", "id": rpc, "result": result}),
-            );
+        let mut owed = std::mem::take(&mut conn.given);
+        owed.append(&mut conn.held);
+        for (rpc, option) in owed {
+            Self::give(conn, rpc, option, stopped);
         }
+    }
+
+    /// The host's log has this line of ours: an answer in it is not owed again.
+    pub(super) fn answer_seen(&self, agent_id: &str, gen: u64, msg: &Value) -> bool {
+        let mut tabs = self.tabs();
+        let Some(conn) = tabs
+            .get_mut(agent_id)
+            .and_then(|t| t.conn.as_mut())
+            .filter(|c| c.gen == gen)
+        else {
+            return false;
+        };
+        if let (None, Some(rpc)) = (msg.get("method"), msg.get("id")) {
+            conn.given.retain(|(asked, _)| asked != rpc);
+        }
+        true
     }
 }
 

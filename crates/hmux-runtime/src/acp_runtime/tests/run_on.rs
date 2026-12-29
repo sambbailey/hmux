@@ -1163,3 +1163,88 @@ fn a_tab_to_reload_that_turns_out_signed_out_reloads() {
     wait_state(&f, &f.id, AcpTabState::NotStarted);
     assert!(lock(&f.sink.states).contains(&(f.id.clone(), AcpTabState::NotLoggedIn)));
 }
+
+fn no_clear(f: &Fx) -> usize {
+    texts(f)
+        .iter()
+        .filter(|t| *t == super::super::titles::NO_CLEAR)
+        .count()
+}
+
+fn name_of(f: &Fx) -> String {
+    let store = lock(&f.core.store);
+    store.agent(&AgentId(f.id.clone())).unwrap().name.clone()
+}
+
+#[test]
+fn clear_in_a_run_on_tab_is_answered_and_not_sent() {
+    let (f, bridge) = remote(Script {
+        session_info: vec![json!({"title": "Fix login"})],
+        ..Script::default()
+    });
+    // Not running: nothing is started for it.
+    say(&f, "/clear");
+    assert_eq!(no_clear(&f), 1);
+    assert_eq!(bridge.launches.load(Ordering::SeqCst), 0);
+
+    say(&f, "hi");
+    wait_for("title", || name_of(&f) == "Fix login");
+    wait_state(&f, &f.id, AcpTabState::Ready);
+    say(&f, " /clear ");
+    assert_eq!(no_clear(&f), 2);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+    assert_eq!(name_of(&f), "Fix login");
+    assert_eq!(texts(&f)[0..2], ["/clear", super::super::titles::NO_CLEAR]);
+    assert!(texts(&f).contains(&"hello".to_string()), "still there");
+    assert_eq!(lock(&bridge.seen).prompt_texts, ["hi"]);
+    // Later titles are still taken.
+    assert!(f.rt.tabs().get(&f.id).unwrap().cleared.is_none());
+}
+
+#[test]
+fn a_queued_clear_in_a_run_on_tab_is_answered_when_the_turn_ends() {
+    // Also where Claude Code's own queue would take it.
+    for queueing in [false, true] {
+        let (f, bridge) = remote(Script {
+            queueing,
+            reply_delay_ms: 600,
+            ..Script::default()
+        });
+        say(&f, "hi");
+        wait_state(&f, &f.id, AcpTabState::Running);
+        say(&f, "/clear");
+        assert_eq!(queued(&f), ["/clear"]);
+        assert!(!f.rt.queue(&f.id)[0].sent);
+        let id = f.rt.queue(&f.id)[0].id;
+        assert!(matches!(f.rt.send_now(&f.id, id), Err(AcpError::NoClear)));
+        assert_eq!(f.rt.state(&f.id), AcpTabState::Running, "not stopped");
+        wait_for("answered", || no_clear(&f) == 1);
+        wait_state(&f, &f.id, AcpTabState::Ready);
+        assert!(queued(&f).is_empty());
+        // What follows it still goes.
+        say(&f, "more");
+        wait_for("sent", || lock(&bridge.seen).prompt_texts == ["hi", "more"]);
+    }
+}
+
+#[test]
+fn a_queue_goes_on_past_a_clear_in_a_run_on_tab() {
+    let (f, bridge) = remote(Script {
+        reply_delay_ms: 300,
+        ..Script::default()
+    });
+    for text in ["hi", "/clear", "more"] {
+        say(&f, text);
+    }
+    wait_for("sent", || lock(&bridge.seen).prompt_texts == ["hi", "more"]);
+    assert_eq!(no_clear(&f), 1);
+}
+
+#[test]
+fn a_lead_cannot_clear_a_run_on_subagent() {
+    let (f, _bridge) = remote(Script::default());
+    assert!(matches!(
+        f.rt.prompt_from(&f.id, "/clear", &[], Origin::Lead),
+        Err(AcpError::NoClear)
+    ));
+}

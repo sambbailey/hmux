@@ -5336,6 +5336,35 @@ fn send_now_on_a_blocked_lead_releases_instead_of_cancelling_the_subagent() {
     assert_eq!(f.rt.state(&s.id), AcpTabState::Running, "not cancelled");
 }
 
+/// The wait's result goes down with the turn "send now" stops.
+#[test]
+fn send_now_on_a_blocked_lead_keeps_the_notes_it_was_owed() {
+    let f = fx(Script {
+        lead_hang: true,
+        sub_hang: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "work").unwrap();
+    wait_for("lead running", || f.rt.state(&f.id) == AcpTabState::Running);
+    spawn(&f, "tests", "go");
+    let tok = f.rt.current_token(&f.id);
+    let req = mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests"}));
+    // Typed first, so that it is "send now" that ends the wait.
+    f.rt.prompt(&f.id, "now please").unwrap();
+    let rt = f.rt.clone();
+    let rx = in_thread(move || super::mcp::handle(&rt, &req).unwrap());
+    wait_for("foreground", || f.rt.foreground_waits(&f.id) == 1);
+    let owed = NoteKind::OwnerRemoved { sub: "old".into() };
+    set_pending(&f, vec![owed], vec![]);
+    f.rt.send_now(&f.id, f.rt.queue(&f.id)[0].id).unwrap();
+    let answer = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(!mcp_text(&answer).contains("removed subagent"));
+    wait_for("the message carries the note", || {
+        let sent = last_prompt_text(&f);
+        sent.contains("now please") && sent.contains(r#"[The user removed subagent "old".]"#)
+    });
+}
+
 #[test]
 fn a_subagent_finishing_after_a_release_wakes_the_lead_once() {
     let f = fx(Script {

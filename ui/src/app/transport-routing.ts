@@ -52,8 +52,11 @@ export class RoutingTransport implements Transport {
   private readonly slot = new Map<string, number>();
   private nextSlot = 1;
   private readonly confirmLists = new Map<string, ConfirmLike[]>();
-  /** The Mac that runs Claude for a remote's new Claude chats (set by `RemotesService`). */
-  runOn: (connection: string) => RunOn | undefined = () => undefined;
+  /**
+   * The Mac that runs Claude for a remote's new Claude chats (set by `RemotesService`);
+   * undefined for the remote itself. It throws when that can't be told: the chat is not made.
+   */
+  runOn: (connection: string) => Promise<RunOn | undefined> = async () => undefined;
 
   constructor(private readonly local: Transport) {
     this.local.resync$.subscribe(() => this.resync.next());
@@ -124,7 +127,7 @@ export class RoutingTransport implements Transport {
       connection = this.connectionOf((a['workspaceId'] ?? a['agentId'] ?? a['leadId'] ?? reordered) as string | undefined);
     }
     const claudeChat = method === 'create_agent' && a['kind'] === 'acp' && (a['acpAgent'] ?? 'claude') === 'claude';
-    const runOn = claudeChat && connection !== LOCAL ? this.runOn(connection) : undefined;
+    const runOn = claudeChat && connection !== LOCAL ? await this.runOn(connection) : undefined;
     if (runOn) sent = { ...sent, runOn };
     const result = await this.transport(connection).call<T>(method, sent);
     this.learn(method, connection, a, result);

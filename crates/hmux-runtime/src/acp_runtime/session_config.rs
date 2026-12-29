@@ -333,10 +333,7 @@ impl AcpRuntime {
             // Wake-ups held while this lead was stopped or starting are due now.
             self.mark_due(agent_id);
         }
-        if let Some((text, files)) = tab.queued.take() {
-            tab.next_origin = Some(std::mem::take(&mut tab.queued_origin));
-            self.send_prompt(agent_id, tab, text, files);
-        } else if !tab.hold_queue {
+        if !self.send_queued(agent_id, tab) && !tab.hold_queue {
             self.send_next(agent_id, tab);
         }
     }

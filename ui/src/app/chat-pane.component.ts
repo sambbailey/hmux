@@ -322,9 +322,11 @@ function cannotRun(type: AcpTabState['type']): boolean {
                     } @else {
                     <span class="q-text" [title]="queuedText(m)">{{ queuedText(m) }}</span>
                     <span class="q-actions">
-                      <button type="button" class="q-icon q-now" aria-label="Send now" title="Interrupt Claude and send this now" (click)="sendNow(m)">
-                        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 9.75v-7.5M2.75 5.25 6 2l3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                      </button>
+                      @if (!agent().runOn || m.text.trim() !== '/clear') {
+                        <button type="button" class="q-icon q-now" aria-label="Send now" title="Interrupt Claude and send this now" (click)="sendNow(m)">
+                          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 9.75v-7.5M2.75 5.25 6 2l3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </button>
+                      }
                       @if (!m.sent) {
                         <button type="button" class="q-icon q-edit" aria-label="Edit queued message" title="Edit" (click)="editQueued(m)">
                           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.6 2.1 9.9 4.4 4.3 10H2v-2.3zM6.6 3.1l2.3 2.3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
@@ -752,7 +754,9 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly canCompact = computed(() => !this.harness() || this.adapterCommands().some((c) => c.name === 'compact'));
   protected readonly slashSections = computed(() => {
     if (this.harness()) return [];
-    const sections = lockAccountRows(slashMenu(this.slashQuery() ?? '', this.auth(), this.adapterCommands()), this.acting() !== null);
+    // hmux doesn't send `/clear` to a Claude on another Mac.
+    const commands = this.adapterCommands().filter((c) => !this.agent().runOn || c.name !== 'clear');
+    const sections = lockAccountRows(slashMenu(this.slashQuery() ?? '', this.auth(), commands), this.acting() !== null);
     return this.elsewhere() ? lockSignIn(sections) : sections;
   });
   protected readonly menu = viewChild<CommandMenuComponent>('menu');

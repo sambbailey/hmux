@@ -67,6 +67,10 @@ fn wait_over(rt: &AcpRuntime, lead: &str, who: &str, e: AcpError) -> Result<Stri
 }
 
 fn text(rt: &AcpRuntime, lead: &str, body: String) -> Response {
+    if rt.stopped(lead) {
+        // The turn that made the call was stopped: the notes wait for the next prompt.
+        return Response::ok(0, json!({"text": body}));
+    }
     // Whatever the owner told a subagent rides along, so a busy lead learns it now.
     let notes = rt.take_pending_notes(lead);
     let out = if notes.is_empty() {

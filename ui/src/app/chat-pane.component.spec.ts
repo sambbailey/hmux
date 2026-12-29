@@ -2695,6 +2695,19 @@ describe('ChatPaneComponent: a tab whose Claude runs on a Mac', () => {
     expect(q(t.el, '.n-text')!.textContent).toBe('Claude runs on Studio. Send a message to carry on once it is connected.');
   });
 
+  it('does not offer /clear, which only a local tab can have', async () => {
+    const commands = ['clear', 'compact'].map((name) => ({ name, description: name }));
+    const t = await open({ type: 'ready' }, mine, { acpCommands: vi.fn().mockResolvedValue(commands) });
+    type(t.el, '/');
+    await flush(t.f);
+    const offered = () => qa(t.el, '[role=option]').map((r) => r.getAttribute('data-id'));
+    expect(offered()).toContain('cmd:compact');
+    expect(offered()).not.toContain('cmd:clear');
+    t.f.componentInstance.agent.set(agent());
+    await flush(t.f);
+    expect(offered()).toContain('cmd:clear');
+  });
+
   it('leaves a message the runtime holds out of the box', async () => {
     const t = await open({ type: 'waiting_for_app', name: 'Studio' });
     await t.send('carry on');

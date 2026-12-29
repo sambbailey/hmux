@@ -188,6 +188,8 @@ impl AcpRuntime {
             return Err(format!("Agent \"{}\" can't be messaged.", target.name));
         }
         let (from, name) = (me.name, target.name);
+        // Another Mac's account pays for a `run_on` tab: this machine's says nothing of it.
+        let elsewhere = target.acp.as_ref().is_some_and(|i| i.run_on.is_some());
         let agent = target.acp.map(|i| i.agent).unwrap_or_default();
         if grant.waiting.is_some() {
             return Err(format!(
@@ -204,7 +206,12 @@ impl AcpRuntime {
                 "The user stopped agent \"{name}\". Ask them to start it again first."
             ));
         }
-        let usage = match ask_usage::check(&self.0.core, &agent, now_ms()) {
+        let usage = if elsewhere {
+            AskUsage::Unknown
+        } else {
+            ask_usage::check(&self.0.core, &agent, now_ms())
+        };
+        let usage = match usage {
             AskUsage::Ok(s) => format!("{s}."),
             AskUsage::Unknown => "Its usage is unknown.".to_string(),
             AskUsage::Stop(why) => {

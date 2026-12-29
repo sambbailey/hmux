@@ -100,6 +100,8 @@ pub enum AcpError {
     ModelUnavailable(String),
     /// Everything was stopped and hmux not opened since (see `stop_all`).
     Stopped,
+    /// `/clear` in a tab whose Claude runs on the app's Mac, which can't take it.
+    NoClear,
     Io(String),
 }
 
@@ -131,6 +133,7 @@ impl std::fmt::Display for AcpError {
                 write!(f, "the model {m} is not available for this tab")
             }
             AcpError::Stopped => write!(f, "{}", crate::stop_all::Stopped),
+            AcpError::NoClear => write!(f, "{}", titles::NO_CLEAR),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }

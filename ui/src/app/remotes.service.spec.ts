@@ -294,6 +294,55 @@ describe('RemotesService: Claude run on this Mac', () => {
     expect(created(link)).toEqual([{ workspaceId: 'w9', kind: 'acp' }]);
   });
 
+  describe('a chat made before the remote said whether it can', () => {
+    /** Connected, with w9 known, while the first answer is still out. */
+    async function early() {
+      const waits: { ok: (v: unknown) => void; no: (e: unknown) => void }[] = [];
+      const t = await connected([], () => new Promise((ok, no) => waits.push({ ok, no })));
+      expect(t.svc.supportsClaudeHere()).toEqual({});
+      const made = t.router.call('create_agent', { workspaceId: 'w9', kind: 'acp' });
+      made.catch(() => {});
+      await tick();
+      expect(created(t.link)).toEqual([]);
+      return { ...t, made, waits };
+    }
+
+    it('waits for the answer and follows it', async () => {
+      const yes = await early();
+      yes.waits.forEach((w) => w.ok([]));
+      await yes.made;
+      expect(created(yes.link)).toEqual([{ workspaceId: 'w9', kind: 'acp', runOn: { appId: 'app-1', name: 'Studio' } }]);
+    });
+
+    it('opens on the remote when it is too old to', async () => {
+      const no = await early();
+      no.waits.forEach((w) => w.no('no such method: claude_wanted'));
+      await no.made;
+      expect(created(no.link)).toEqual([{ workspaceId: 'w9', kind: 'acp' }]);
+    });
+
+    it('is not made when that stays unknown', async () => {
+      const lost = await early();
+      lost.waits.forEach((w) => w.no('not connected'));
+      await expect(lost.made).rejects.toContain("Couldn't check whether Box can run Claude on this Mac");
+      expect(created(lost.link)).toEqual([]);
+    });
+
+    it('is not made when no answer comes in 10 seconds', async () => {
+      const t = await connected([], () => new Promise(() => {}));
+      vi.useFakeTimers();
+      try {
+        const made = t.router.call('create_agent', { workspaceId: 'w9', kind: 'acp' });
+        const refused = expect(made).rejects.toContain("Couldn't check whether Box");
+        await vi.advanceTimersByTimeAsync(10_000);
+        await refused;
+        expect(created(t.link)).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it('a network error leaves support unknown', async () => {
     const { svc } = await connected([], () => Promise.reject('not connected'));
     expect(svc.supportsClaudeHere()).toEqual({});

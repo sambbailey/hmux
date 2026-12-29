@@ -150,6 +150,10 @@ struct Conn {
     /// Permission requests hmux answers itself, by JSON-RPC id with the option to
     /// pick, that came while nothing could be sent (see [`remote_names`]).
     held: Vec<(Value, String)>,
+    /// The answers hmux gave itself this turn that the host has not been seen to
+    /// get: one written to a connection that just dropped is lost, and is given
+    /// again on the next (see [`AcpRuntime::answer_held`]).
+    given: Vec<(Value, String)>,
 }
 
 #[derive(Default)]

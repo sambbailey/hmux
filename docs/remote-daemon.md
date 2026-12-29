@@ -112,6 +112,7 @@ ClientAliveCountMax 3
   outlives a disconnect.
 - No skills, plugins, hooks or MCP servers of yours load, from either machine. The
   project's `CLAUDE.md` does, in a trusted workspace.
+- `/clear` is not available: open a new tab instead.
 - Claude Code commands are limited to `/compact` and `/context`, and `@` does not
   attach a file.
 - **Don't ask again** on a card does not hold: the next edit or command asks again.

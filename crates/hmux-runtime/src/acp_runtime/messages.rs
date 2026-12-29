@@ -164,10 +164,7 @@ impl AcpRuntime {
                             // log, and one written while reattaching would be lost.
                             conn.held.push((rpc.clone(), option));
                         } else {
-                            Self::write(
-                                conn,
-                                &json!({"jsonrpc": "2.0", "id": rpc, "result": cards::option_result(&option)}),
-                            );
+                            Self::give(conn, rpc.clone(), option, false);
                         }
                     } else {
                         let card = AcpTabState::Permission {
@@ -460,6 +457,7 @@ impl AcpRuntime {
                 tab.permissions.clear();
                 if let Some(conn) = tab.conn.as_mut() {
                     conn.held.clear();
+                    conn.given.clear();
                 }
                 // Record the turn (and queue any wake for the lead) before the tab turns Ready,
                 // so the lead's roll-up sees the wake and doesn't announce Finished early.
@@ -622,6 +620,7 @@ impl AcpRuntime {
                 tab.permissions.clear();
                 if let Some(conn) = tab.conn.as_mut() {
                     conn.held.clear();
+                    conn.given.clear();
                 }
                 let end = if result["stopReason"] == "cancelled" {
                     subagents::TurnEnd::Cancelled

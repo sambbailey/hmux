@@ -101,7 +101,12 @@ impl AcpRuntime {
                         let handled = match resume {
                             Resume::Fresh => false,
                             // A live tab's own lines: it sent them.
-                            Resume::Live { .. } => true,
+                            Resume::Live { .. } => {
+                                if !json(&l[1..]).is_none_or(|m| rt.answer_seen(&id, gen, &m)) {
+                                    return;
+                                }
+                                true
+                            }
                             Resume::Replay { seen: s } => seen.log <= s.log,
                         };
                         handled || json(&l[1..]).is_none_or(|m| rt.on_sent(&id, gen, &m))
@@ -308,6 +313,7 @@ impl AcpRuntime {
                 let Some(rpc) = id else { return true };
                 if let Some(conn) = tab.conn.as_mut() {
                     conn.held.retain(|(asked, _)| asked != rpc);
+                    conn.given.retain(|(asked, _)| asked != rpc);
                 }
                 let before = tab.permissions.len();
                 tab.permissions.retain(|c| &c.rpc != rpc);
