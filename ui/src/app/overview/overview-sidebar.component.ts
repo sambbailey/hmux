@@ -1,4 +1,4 @@
-import { afterRenderEffect, ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, linkedSignal, output, signal, viewChild } from '@angular/core';
+import { afterRenderEffect, ChangeDetectionStrategy, Component, computed, DestroyRef, effect, ElementRef, inject, input, linkedSignal, output, signal, viewChild } from '@angular/core';
 import { AgentIconComponent } from '../agent-icon.component';
 import { AGENT_IDS } from '../agent-setup.service';
 import { AgentId, NewAgentKind } from '../api.service';
@@ -13,7 +13,7 @@ import { WorkspaceTileComponent } from '../workspace-tile.component';
 import { NeedCardComponent } from './need-card.component';
 import type { OverviewHost } from './overview.component';
 import { OverviewViewService, WIDTH } from './overview-view.service';
-import { hold, NeedCard, search, Shown, ShownGroup, SidebarModel, WorkRow } from './sidebar-model';
+import { hold, NeedCard, numbered, search, Shown, ShownGroup, SidebarModel, WorkRow } from './sidebar-model';
 
 /** Every agent, by workspace; what needs the owner on top (docs/design/overview-mock.html). */
 @Component({
@@ -67,7 +67,7 @@ import { hold, NeedCard, search, Shown, ShownGroup, SidebarModel, WorkRow } from
             @if (!g.folded && g.rows.length) {
               <div class="rows">
                 @for (r of g.rows; track r.key) {
-                  <div class="row" [class.on]="isOn(r)" [class.mate]="r.under" [class.asks]="r.agent?.status === 'needs_you'" [title]="r.title" (click)="open.emit(r)" (dblclick)="r.agent && jump.emit(r.agent.id)">
+                  <div class="row" [class.on]="isOn(r)" [class.mate]="r.under" [class.asks]="r.agent?.status === 'needs_you'" [title]="r.title + hint(g, r)" (contextmenu)="tabMenu.emit({ ev: $event, row: r })" (click)="open.emit(r)" (dblclick)="r.agent && jump.emit(r.agent.id)">
                     @if (r.agent; as a) {
                       @if (r.under) { <span class="dot" [attr.data-status]="a.status" [style.--c]="host().mateColor(a)" aria-hidden="true"></span> }
                       @else { <hmx-agent-icon [agent]="a" [connecting]="false" [heat]="heats.tabHeat(a)" /> }
@@ -76,13 +76,23 @@ import { hold, NeedCard, search, Shown, ShownGroup, SidebarModel, WorkRow } from
                     } @else {
                       <hmx-ticket-tab-icon [ticket]="null" />
                     }
-                    <button type="button" class="pick" [attr.data-agent]="r.agent?.id" [attr.aria-pressed]="isOn(r)"><span class="nm">{{ r.title }}</span></button>
+                    @if (r.agent && host().renaming(r.agent)) {
+                      <input #rename class="rename" aria-label="Agent name" [attr.value]="r.title" [attr.maxlength]="maxName" (click)="$event.stopPropagation()" (dblclick)="$event.stopPropagation()"
+                        (keydown.enter)="host().rename(r.agent, rename.value)" (keydown.escape)="host().rename(r.agent, null)" (blur)="host().rename(r.agent, rename.value)" />
+                    } @else {
+                      <button type="button" class="pick" [attr.data-agent]="r.agent?.id" [attr.aria-pressed]="isOn(r)"><span class="nm">{{ r.title }}</span></button>
+                    }
                     @if (r.agent; as a) {
                       @let subs = host().burners(a);
                       @let over = host().finished(a);
                       @if (!r.under && (subs.length || over)) { <hmx-burner-row [burners]="subs" [finished]="over" [hmxBurnerAnchor]="a.id" /> }
                       @if (a.status === 'needs_you') { <span class="ask" role="img" aria-label="Needs you">!</span> }
                       @else if (r.time) { <span class="time mono" [class.warn]="r.state === 'quiet'">{{ r.time }}</span> }
+                    }
+                    @if (!r.agent?.reviewOf) {
+                      <button type="button" class="x" tabindex="-1" [attr.aria-label]="'Close ' + r.title" title="Close tab" (click)="$event.stopPropagation(); closeTab.emit(r)" (dblclick)="$event.stopPropagation()">
+                        <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                      </button>
                     }
                   </div>
                 }
@@ -144,7 +154,7 @@ import { hold, NeedCard, search, Shown, ShownGroup, SidebarModel, WorkRow } from
     .gh:is(:hover, .menu) .count, .gh:has(.acts :focus-visible) .count { visibility: hidden; }
     /* The workspace sidebar's own rows; icon and name stand under the workspace's. */
     .rows { padding: 2px 0 6px; display: flex; flex-direction: column; gap: 2px; }
-    .row { --icon-cut: var(--sidebar-bg); box-sizing: border-box; min-width: 0; min-height: 32px; padding: 0 10px 0 28px; display: flex; align-items: center; gap: 10px; border-radius: 8px; font-size: calc(13px * var(--text-scale, 1)); color: var(--text-2); }
+    .row { position: relative; --icon-cut: var(--sidebar-bg); box-sizing: border-box; min-width: 0; min-height: 32px; padding: 0 10px 0 28px; display: flex; align-items: center; gap: 10px; border-radius: 8px; font-size: calc(13px * var(--text-scale, 1)); color: var(--text-2); }
     .row.asks { background: var(--needs-you-bg); --icon-cut: var(--needs-you-bg); color: var(--text); }
     .row:hover { background: var(--hover); --icon-cut: var(--hover); color: var(--text); }
     .row.on { background: var(--selected); --icon-cut: var(--selected); color: var(--text); }
@@ -152,6 +162,12 @@ import { hold, NeedCard, search, Shown, ShownGroup, SidebarModel, WorkRow } from
     .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--icon-dim)); opacity: 0.55; }
     .dot[data-status='running'] { opacity: 1; animation: mate-pulse 1.8s ease-in-out infinite; }
     .pick { flex: 1; min-width: 0; align-self: stretch; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; outline: none; }
+    .rename { flex: 1; min-width: 0; height: 22px; box-sizing: border-box; padding: 0 5px; margin-left: -6px; border: 1px solid var(--border); border-radius: 5px; outline: 0; background: var(--pane-bg); color: var(--text); font: inherit; }
+    /* As on a workspace's tabs: over the row's right end while it is pointed at. */
+    .x { position: absolute; top: 50%; right: 6px; translate: 0 -50%; display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 5px; background: var(--icon-cut); color: var(--text-3); box-shadow: -8px 0 8px var(--icon-cut); opacity: 0; }
+    .row:hover .x { opacity: 1; }
+    .row:hover:has(> .x) > :is(.time, .ask) { visibility: hidden; }
+    .x:hover { background: var(--hover-strong); color: var(--text); }
     .time { flex: none; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); font-variant-numeric: tabular-nums; }
     .time.warn { color: var(--st-needs-you); }
     .ask { flex: none; min-width: 16px; box-sizing: border-box; padding: 0 5px; border-radius: 999px; text-align: center; background: var(--st-needs-you); color: var(--on-needs-you); font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; line-height: calc(16px * var(--text-scale, 1)); }
@@ -187,6 +203,8 @@ export class OverviewSidebarComponent {
   readonly reply = output<{ card: NeedCard; reply: Reply }>();
   readonly approve = output<NeedCard>();
   readonly openTicket = output<NeedCard>();
+  readonly closeTab = output<WorkRow>();
+  readonly tabMenu = output<{ ev: MouseEvent; row: WorkRow }>();
   readonly openWorkspace = output<string>();
   readonly create = output<{ workspaceId: string; kind: NewAgentKind }>();
   readonly createSim = output<string>();
@@ -214,11 +232,18 @@ export class OverviewSidebarComponent {
 
   private readonly list = viewChild.required<ElementRef<HTMLElement>>('list');
   private readonly groups = viewChild.required<ElementRef<HTMLElement>>('groups');
+  protected readonly maxName = 80;
+  private readonly rename = viewChild<ElementRef<HTMLInputElement>>('rename');
   /** The pointer is on the workspaces. */
   protected onRows = false;
 
   constructor() {
     inject(DestroyRef).onDestroy(() => this.stopDrag?.());
+    effect(() => {
+      const box = this.rename()?.nativeElement;
+      box?.focus();
+      box?.select();
+    });
     // Cards come and go above the rows: the one under the pointer stays there.
     let top: number | null = null;
     afterRenderEffect(() => {
@@ -250,6 +275,13 @@ export class OverviewSidebarComponent {
   /** While searching all are open. */
   protected fold(g: ShownGroup): void {
     if (!this.searching()) this.view.setFold(g.ws.id, !g.folded);
+  }
+
+  /** Its ⌘N, in the workspace of the open agent (`OverviewComponent.pickTab`). */
+  protected hint(g: ShownGroup, r: WorkRow): string {
+    if (!g.rows.some((x) => x.agent && this.view.panel() === x.agent.id)) return '';
+    const i = numbered(g.rows).indexOf(r);
+    return i >= 0 && i < 9 ? ` · ⌘${i + 1}` : '';
   }
 
   protected isOn(r: WorkRow | NeedCard): boolean {

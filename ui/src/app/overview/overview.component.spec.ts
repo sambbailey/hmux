@@ -81,7 +81,7 @@ describe('OverviewComponent', () => {
     const f = TestBed.createComponent(OverviewComponent);
     const host: OverviewHost = {
       elapsed: () => '3:05', reason: () => 'Needs permission: Bash', tabOpen: () => false, burners: () => [], finished: () => 0,
-      machine: (w) => (w.connectionId ? 'build-box' : null), sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null, leadName: () => null, hasTeammates: () => false, ...over,
+      machine: (w) => (w.connectionId ? 'build-box' : null), sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null, renaming: () => false, rename: () => {}, leadName: () => null, hasTeammates: () => false, ...over,
     };
     const set = (l: WorkspaceDto[]) => (f.componentRef.setInput('workspaces', l), f.detectChanges());
     f.componentRef.setInput('now', NOW);
@@ -375,11 +375,11 @@ describe('OverviewComponent', () => {
       expect(rows('store')).toEqual(['Cart', 'Pay']);
     });
 
-    it('removed otherwise, the next one is picked', () => {
+    it('removed, the next one in its workspace is picked', () => {
       const { set, pick, panel } = render();
       pick('Panes');
       set(LIST.map((w) => ({ ...w, agents: w.agents.filter((a) => a.id !== 'Panes') })));
-      expect(panel()).toBe('Tickets');
+      expect(panel()).toBe('Old');
     });
 
     it('in a narrow window nothing opens by itself, and an opened one covers the list', () => {
@@ -410,6 +410,60 @@ describe('OverviewComponent', () => {
       pick('Cart');
       const c = f.componentInstance.title()!;
       expect([c.ws.name, c.branch, c.name, c.ticket]).toEqual(['store', null, 'Cart', null]);
+    });
+  });
+
+  describe('closing and ⌘ numbers', () => {
+    const many = () => [ws('hmux', [agent('A'), agent('B'), agent('C'), agent('sh', { kind: 'shell' })]), ws('store', [agent('Cart'), agent('Pay')]), ws('empty', [])];
+
+    it('a closed one gives way to the next in its workspace, the last one to the one before', () => {
+      const { set, pick, panel } = render(many());
+      const without = (...ids: string[]) => many().map((w) => ({ ...w, agents: w.agents.filter((a) => !ids.includes(a.id)) }));
+      pick('Cart');
+      set(without('Cart'));
+      expect(panel()).toBe('Pay');
+      pick('B');
+      set(without('Cart', 'B'));
+      expect(panel()).toBe('C');
+      pick('sh');
+      set(without('Cart', 'B', 'sh'));
+      expect(panel()).toBe('C');
+    });
+
+    it('⌘W closes the open one', () => {
+      const { f, pick } = render(many());
+      const closed: string[] = [];
+      f.componentInstance.closeTab.subscribe((r) => closed.push(r.key));
+      pick('Cart');
+      f.componentInstance.closeOpen();
+      expect(closed).toEqual([expect.stringContaining('Cart')]);
+    });
+
+    it('⌘N counts the tabs of the open one’s workspace, and unfolds it', () => {
+      const { f, pick, panel, rows, view } = render(many());
+      pick('Cart');
+      view.setFold('store', true);
+      f.componentInstance.pickTab(1);
+      f.detectChanges();
+      expect(panel()).toBe('Pay');
+      expect(rows('store')).toEqual(['Cart', 'Pay']);
+      f.componentInstance.pickTab(7);
+      f.detectChanges();
+      expect(panel()).toBe('Pay');
+    });
+
+    it('⌥⌘N goes to that workspace’s last looked at, else its first; an empty one is opened', () => {
+      const { f, pick, panel } = render(many());
+      const opened: string[] = [];
+      f.componentInstance.openWorkspace.subscribe((id) => opened.push(id));
+      const go = (n: number) => (f.componentInstance.pickGroup(n), f.detectChanges());
+      pick('B');
+      go(1);
+      expect(panel()).toBe('Cart');
+      go(0);
+      expect(panel()).toBe('B');
+      go(2);
+      expect(opened).toEqual(['empty']);
     });
   });
 
