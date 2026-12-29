@@ -70,6 +70,8 @@ export function ratio(a, b) {
 
 const BGS = ['--pane-bg', '--sidebar-bg', '--surface', '--pop-bg'];
 const TEXT_ON_BGS = ['--text', '--text-2', '--text-3', '--danger', '--st-needs-you', '--st-done', '--accent', '--tag-dev', '--tag-qa', '--tag-beta', '--tool-ok', '--tool-run'];
+/** Code colours: only ever on the editor's ground. */
+const CODE = ['--syn-prop', '--syn-str', '--syn-num', '--syn-kw', '--syn-fn', '--syn-type'];
 /** Dark's two existing misses, recorded as exceptions rather than changed (Dark must not change). */
 const KNOWN_DARK_EXCEPTIONS = new Set([
   'dark: --text-3 on --surface',
@@ -106,6 +108,7 @@ export function checkPalettes(css) {
       }
     };
     for (const fg of TEXT_ON_BGS) for (const bg of BGS) test(fg, bg, 4.5);
+    for (const fg of CODE) test(fg, '--pane-bg', 4.5);
     test('--primary-fg', '--primary-bg', 4.5);
     test('--on-needs-you', '--st-needs-you', 4.5);
     test('--on-badge', '--st-needs-you', 4.5);
