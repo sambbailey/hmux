@@ -104,6 +104,13 @@ export class OverviewPanelComponent {
     (this.chat() ?? this.cell())?.focus();
   }
 
+  /** ⌘F with the keyboard in its terminal. False when it is elsewhere. */
+  find(from: Element | null): boolean {
+    const cell = from?.closest('hmx-agent-cell') ? this.cell() : undefined;
+    cell?.openFind();
+    return !!cell;
+  }
+
   /** One step back, from a subagent to its lead. False when it shows the agent itself. */
   back(): boolean {
     if (this.chat()?.leaveSubagent()) return true;

@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { AgentDto, WorkspaceDto } from '../api.service';
+import { tabHost } from '../side-tab.testing';
 import { OverviewRailComponent } from './overview-rail.component';
 import { OverviewViewService } from './overview-view.service';
 import { Group, NeedCard, SidebarModel, WorkRow } from './sidebar-model';
@@ -18,6 +19,7 @@ describe('OverviewRailComponent', () => {
   function render(model: SidebarModel) {
     const f = TestBed.createComponent(OverviewRailComponent);
     f.componentRef.setInput('model', model);
+    f.componentRef.setInput('host', { ...tabHost, railState: () => ({ state: 'Running', stopped: false }) });
     f.detectChanges();
     const el = f.nativeElement as HTMLElement;
     const tile = (id: string) => el.querySelector<HTMLButtonElement>(`[data-ws="${id}"] button.tile-btn`)!;
@@ -64,7 +66,7 @@ describe('OverviewRailComponent', () => {
     expect(label()).toBe('storefront 2 running, 1 done');
     el.querySelector('[data-agent="P"]')!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
     f.detectChanges();
-    expect(label()).toBe('P 3:05');
+    expect(label()).toBe('P Running');
     el.dispatchEvent(new PointerEvent('pointerleave'));
     f.detectChanges();
     expect(label()).toBeNull();

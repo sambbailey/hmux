@@ -8,6 +8,7 @@ import { OpenQuestionsService } from './open-questions.service';
 import { OpenTicket, OpenTicketsService, TicketAt } from './open-tickets.service';
 import { OverviewPanelComponent } from './overview-panel.component';
 import { OverviewViewService } from './overview-view.service';
+import { tabHost } from '../side-tab.testing';
 import { OverviewComponent, OverviewHost } from './overview.component';
 import { Asked } from './questions';
 import { openTicket } from './testing';
@@ -91,8 +92,8 @@ describe('OverviewComponent', () => {
   function render(list = LIST, over: Partial<OverviewHost> = {}) {
     const f = TestBed.createComponent(OverviewComponent);
     const host: OverviewHost = {
-      elapsed: () => '3:05', reason: () => 'Needs permission: Bash', tabOpen: () => false, burners: () => [], finished: () => 0,
-      machine: (w) => (w.connectionId ? 'build-box' : null), sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null, renaming: () => false, rename: () => {}, paneKey: (a) => a.id, fontSize: () => 13, theme: () => 'dark', waitingOnBg: () => false, leadName: () => null, hasTeammates: () => false, ...over,
+      ...tabHost, elapsed: () => '3:05', reason: () => 'Needs permission: Bash', tabOpen: () => false, machine: (w) => (w.connectionId ? 'build-box' : null),
+      sims: () => [], ticketTabs: () => [], paneKey: (a) => a.id, fontSize: () => 13, theme: () => 'dark', waitingOnBg: () => false, leadName: () => null, hasTeammates: () => false, ...over,
     };
     const set = (l: WorkspaceDto[]) => (f.componentRef.setInput('workspaces', l), f.detectChanges());
     f.componentRef.setInput('now', NOW);
@@ -106,7 +107,7 @@ describe('OverviewComponent', () => {
     const buttons = (e: HTMLElement) => [...e.querySelectorAll<HTMLButtonElement>('.btns button')];
     const press = (e: HTMLElement, label: string) => (buttons(e).find((b) => b.textContent!.trim() === label)!.click(), f.detectChanges());
     const settle = async (ms = 0) => (f.detectChanges(), await vi.advanceTimersByTimeAsync(ms), f.detectChanges());
-    const rows = (name: string) => [...el.querySelectorAll(`[data-ws="${name}"] .row .nm`)].map((x) => x.textContent!.trim());
+    const rows = (name: string) => [...el.querySelectorAll(`[data-ws="${name}"] .tab .name`)].map((x) => x.textContent!.trim());
     const pick = (id: string) => (el.querySelector<HTMLElement>(`[data-agent="${id}"]`)!.click(), f.detectChanges());
     const panel = () => el.querySelector('hmx-overview-panel')?.textContent ?? null;
     const dialog = () => el.querySelector<HTMLElement>('hmx-confirm-dialog');
@@ -328,6 +329,18 @@ describe('OverviewComponent', () => {
   });
 
   describe('the agent beside it', () => {
+    it('opens on the agent the workspace was on, unfolded, with the keyboard in it', async () => {
+      const view = TestBed.inject(OverviewViewService);
+      view.setFold('hmux', true);
+      view.visible.set(false);
+      view.open('Panes');
+      const { f, el, settle } = render();
+      await settle(1);
+      expect(view.panel()).toBe('Panes');
+      expect(el.querySelector('hmx-side-tab.selected .name')!.textContent).toBe('Panes');
+      expect((f.debugElement.query(By.directive(PanelStub)).componentInstance as PanelStub).focused).toBe(1);
+    });
+
     it('opens on whoever has waited longest', () => {
       open.set([inStore('k2', 'Cart')]);
       expect(render().panel()).toBe('Cart');
@@ -503,7 +516,7 @@ describe('OverviewComponent', () => {
     const { f, el } = render(LIST, { ticketTabs: (w) => (w.id === 'hmux' ? [{ id: 5, name: 'Mine' }] : []) });
     const out: unknown[] = [];
     f.componentInstance.openTab.subscribe((r) => out.push([r.ws.id, r.ticketTab]));
-    [...el.querySelectorAll<HTMLElement>('.row')].find((r) => r.textContent!.includes('T-5 Mine'))!.click();
+    [...el.querySelectorAll<HTMLElement>('.tab')].find((r) => r.textContent!.includes('T-5Mine'))!.click();
     expect(out).toEqual([['hmux', 5]]);
   });
 

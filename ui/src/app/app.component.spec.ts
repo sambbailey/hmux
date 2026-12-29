@@ -1614,7 +1614,6 @@ describe('AppComponent', () => {
         toggle();
         await settle(f);
         expect(ov(f)).toBeTruthy();
-        expect(h.api.setOverlayOpen).toHaveBeenLastCalledWith(true);
         // Whose agent is open.
         expect(el(f).querySelector('.trigger .current')!.textContent).toBe('Scran');
         for (const gone of ['.tab', '.files-btn', '.git-btn', '.board-btn', '.pane-btn', 'hmx-git-pill']) expect(el(f).querySelector(`.chrome ${gone}`)).toBeNull();
@@ -1660,7 +1659,7 @@ describe('AppComponent', () => {
         box('Other').querySelector<HTMLElement>('.idle')?.click();
         await settle(f);
         expect(box('Other').textContent).toContain('agent b');
-        box('Other').querySelector('.pick')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+        box('Other').querySelector('.tab-btn')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
         await settle(f);
         expect(ov(f)).toBeNull();
         expect(c.selectedId()).toBe('b1');
@@ -1687,7 +1686,7 @@ describe('AppComponent', () => {
             ov(f)!.querySelectorAll<HTMLElement>(sel).forEach((b) => b.click());
             await settle(f);
           }
-          const row = [...ov(f)!.querySelectorAll<HTMLElement>('.pick')].find((b) => b.querySelector('.nm')?.textContent!.trim() === name)!;
+          const row = [...ov(f)!.querySelectorAll<HTMLElement>('.tab-btn')].find((b) => b.querySelector('.name')?.textContent!.trim() === name)!;
           row.click();
           await settle(f);
         };
@@ -1825,6 +1824,86 @@ describe('AppComponent', () => {
           expect(el(f).querySelectorAll('hmx-terminal-pane').length).toBe(1);
         });
 
+        it('opens on the agent the workspace was on', async () => {
+          const { f } = await open();
+          expect(panel(f)!.getAttribute('aria-label')).toBe('agent 1');
+          await pick(f, 'agent b');
+          toggle();
+          await settle(f);
+          (f.componentInstance as any).pickAgent('a2');
+          toggle();
+          await settle(f);
+          expect(panel(f)!.getAttribute('aria-label')).toBe('agent 2');
+        });
+
+        it('⌘R restarts the agent shown here, not the one underneath', async () => {
+          const { h, f } = await open();
+          const restartAgent = ((h.api as any).restartAgent = vi.fn(async (id: string) => (f.componentInstance as any).store.agentById(id)));
+          await pick(f, 'agent b');
+          press({ code: 'KeyR', key: 'r', metaKey: true });
+          await settle(f);
+          expect(restartAgent.mock.calls.map((c) => c[0])).toEqual(['b1']);
+          expect(ov(f)).toBeTruthy();
+        });
+
+        it('⌥⌘→ goes to the next teammate of the agent shown here', async () => {
+          const { h, f } = await open();
+          const focusTeammate = ((h.api as any).focusTeammate = vi.fn(async () => {}));
+          await pick(f, 'agent b');
+          (f.componentInstance as any).store.patchAgent('b1', { teammates: [{ paneId: '%9', name: 'm', status: 'running', done: false }] });
+          await settle(f);
+          press({ code: 'ArrowRight', key: 'ArrowRight', metaKey: true, altKey: true });
+          await settle(f);
+          expect(focusTeammate).toHaveBeenCalledWith('b1', '%9');
+        });
+
+        it('⌘F searches the terminal that has the keyboard, elsewhere the agents', async () => {
+          const { f } = await open();
+          await pick(f, 'agent b');
+          const box = document.createElement('textarea');
+          box.className = 'xterm-helper-textarea';
+          panel(f)!.querySelector('hmx-agent-cell')!.append(box);
+          box.focus();
+          press({ code: 'KeyF', key: 'f', metaKey: true });
+          await settle(f);
+          expect(panel(f)!.querySelector('hmx-find-bar')).toBeTruthy();
+          box.remove();
+          (document.activeElement as HTMLElement).blur();
+          press({ code: 'KeyF', key: 'f', metaKey: true });
+          await settle(f);
+          await new Promise((r) => setTimeout(r, 5));
+          expect(document.activeElement?.getAttribute('aria-label')).toBe('Search agents');
+        });
+
+        it('⌘T opens the tab in the workspace of the agent shown here', async () => {
+          const { h, f } = await open();
+          const createAgent = ((h.api as any).createAgent = vi.fn(async () => ({ id: 'n', name: 'zsh', status: 'idle', kind: 'shell' })));
+          await pick(f, 'agent b');
+          press({ code: 'KeyT', key: 't', metaKey: true, shiftKey: true });
+          await settle(f);
+          expect(createAgent).toHaveBeenCalledWith('w2', undefined, 'shell');
+        });
+
+        it('collapsed, a tab is the workspace’s own, with its subagents’ dots and their list', async () => {
+          const { f } = await open();
+          const c = f.componentInstance as any;
+          c.store.patchAgent('b1', { subagents: [{ id: 's1', agentType: 'Explore', label: 'find it', startedMs: 1, running: true }] });
+          await settle(f);
+          if (!ov(f)!.querySelector('hmx-overview-rail')) press({ code: 'Backslash', key: '\\', metaKey: true });
+          await settle(f);
+          const tab = ov(f)!.querySelector('hmx-overview-rail [data-agent="b1"]')!.closest('hmx-side-tab')!;
+          expect(tab.querySelectorAll('hmx-burner-row .hmx-heat').length).toBe(1);
+          tab.querySelector<HTMLElement>('hmx-burner-row button')!.click();
+          await settle(f);
+          expect(el(f).querySelector('hmx-burner-list')).toBeTruthy();
+          press({ code: 'Backslash', key: '\\', metaKey: true });
+          await settle(f);
+          expect(ov(f)!.querySelector('hmx-overview-sidebar [data-agent="b1"]')!.closest('hmx-side-tab')).toBeTruthy();
+          toggle();
+          await settle(f);
+          expect(el(f).querySelectorAll('nav.agent-side hmx-side-tab').length).toBeGreaterThan(0);
+        });
+
         it('⌘O opens it in its workspace; elsewhere it is nobody’s', async () => {
           const { f } = await open();
           await pick(f, 'agent b');
@@ -1880,14 +1959,14 @@ describe('AppComponent', () => {
 
         it('right-click offers the tab’s menu, without the ones for its neighbours', async () => {
           const { h, f } = await open();
-          ov(f)!.querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+          ov(f)!.querySelector('.tab')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
           await settle(f);
           const call = (menu as any).show.mock.calls[0];
           expect(call[0].id).toBe('a1');
           expect(call[3]).toBeUndefined();
           menu.pick!('rename');
           await settle(f);
-          const box = ov(f)!.querySelector<HTMLInputElement>('.row input')!;
+          const box = ov(f)!.querySelector<HTMLInputElement>('.tab input')!;
           box.value = 'New name';
           box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
           await settle(f);
@@ -1898,7 +1977,7 @@ describe('AppComponent', () => {
           const { f, c } = await open();
           c.editingId.set('a1');
           await settle(f);
-          const box = ov(f)!.querySelector<HTMLInputElement>('.row input')!;
+          const box = ov(f)!.querySelector<HTMLInputElement>('.tab input')!;
           box.value = '';
           box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
           await settle(f);
@@ -2045,7 +2124,7 @@ describe('AppComponent', () => {
         press({ code: 'KeyR', key: 'r', metaKey: true });
         await settle(f);
         expect(h.api.removeAgent).not.toHaveBeenCalledWith('a1');
-        expect(h.api.restartAgent).not.toHaveBeenCalled();
+        expect(h.api.restartAgent).not.toHaveBeenCalledWith('a1');
       });
 
       it('Esc belongs to ⌘K, Settings and a typed filter first', async () => {

@@ -1,10 +1,12 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, linkedSignal, output, signal } from '@angular/core';
+import type { AgentDto } from '../api.service';
+import { BurnerPopup } from '../burner-popup';
+import { labelledTab, SideTabComponent } from '../side-tab.component';
+import type { OverviewHost } from './overview.component';
 import { AgentIconComponent } from '../agent-icon.component';
 import { HeatService } from '../heat.service';
 import { RailLabel, RailLabelComponent } from '../rail-label.component';
 import { WorkspaceTileComponent } from '../workspace-tile.component';
-import { SimIconComponent } from '../sim/sim-icon.component';
-import { TicketTabIconComponent } from '../board/ticket-tab-icon.component';
 import { OverviewViewService } from './overview-view.service';
 import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-model';
 
@@ -12,7 +14,7 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
 @Component({
   selector: 'hmx-overview-rail',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentIconComponent, RailLabelComponent, WorkspaceTileComponent, SimIconComponent, TicketTabIconComponent],
+  imports: [AgentIconComponent, RailLabelComponent, SideTabComponent, WorkspaceTileComponent],
   host: {
     role: 'navigation', 'aria-label': 'All agents',
     '(pointerenter)': 'pointer.set(true)', '(pointerleave)': 'pointer.set(false); label.set(null)', '(focusout)': 'label.set(null)', '(pointerdown)': 'label.set(null)',
@@ -35,15 +37,17 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
             </span>
           </button>
           @if (!g.folded) {
-            @for (r of g.rows; track r.key) {
-              @if (!r.under) {
-                <button type="button" class="it" [class.on]="isOn(r)" (contextmenu)="tabMenu.emit({ ev: $event, row: r })" [attr.data-agent]="r.agent?.id" [attr.aria-label]="r.title + (r.time ? ', ' + r.time : '')" (click)="open.emit(r)" (pointerover)="tip($event, r.title, r.time)" (focusin)="tip($event, r.title, r.time)">
-                  @if (r.agent; as a) { <hmx-agent-icon [agent]="a" [connecting]="false" [heat]="heats.tabHeat(a)" /> }
-                  @else if (r.sim; as x) { <hmx-sim-icon [tablet]="x.name.includes('iPad')" /> }
-                  @else { <hmx-ticket-tab-icon [ticket]="null" /> }
-                </button>
+            <div class="tabs" role="tablist" [attr.aria-label]="g.ws.name">
+              @for (r of g.rows; track r.key) {
+                @if (!r.under) {
+                  <hmx-side-tab
+                    [rail]="true" [agent]="r.agent" [sim]="r.sim" [ticket]="r.ticketTab" [name]="r.title" [host]="host()" [selected]="isOn(r)"
+                    (click)="open.emit(r)" (dblclick)="r.agent && jump.emit(r.agent.id)" (contextmenu)="tabMenu.emit({ ev: $event, row: r })" (remove)="closeTab.emit(r)" (restart)="restart.emit(r.agent!)"
+                    (pointerover)="tipTab($event, r)" (focusin)="tipTab($event, r)"
+                  />
+                }
               }
-            }
+            </div>
           }
         </div>
       }
@@ -51,7 +55,7 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
     <button type="button" class="ib" aria-label="Expand sidebar" title="Expand sidebar (⌘\\)" (click)="view.toggleRail()">
       <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11M9.5 6.5 11 8 9.5 9.5"/></svg>
     </button>
-    @if (label(); as l) { <hmx-rail-label [label]="l" /> }
+    @if (!burners.shown() && label(); as l) { <hmx-rail-label [label]="l" /> }
   `,
   styles: `
     :host { flex: none; position: relative; z-index: 1; width: 52px; box-sizing: border-box; padding-bottom: 12px; display: flex; flex-direction: column; align-items: center; gap: 8px; background: var(--sidebar-bg); border-right: 1px solid var(--hairline); --icon-cut: var(--sidebar-bg); }
@@ -59,6 +63,9 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
     .list::-webkit-scrollbar { display: none; }
     .line { flex: none; width: 24px; height: 1px; margin: 6px 0; background: var(--divider); }
     .ws { flex: none; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 0 2px; border-radius: 10px; }
+    .tabs { width: 36px; display: flex; flex-direction: column; gap: 2px; }
+    /* On the tray's own shade, as in a split group. */
+    .tabs .selected { background: var(--hover-strong); --icon-cut: var(--hover-strong); }
     .tray { padding: 2px; background: color-mix(in srgb, var(--wash) 3.5%, transparent); box-shadow: inset 0 0 0 1px var(--hairline); }
     button { padding: 0; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font: inherit; cursor: default; }
     .it { flex: none; width: 36px; height: 36px; }
@@ -76,6 +83,10 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
 })
 export class OverviewRailComponent {
   readonly model = input.required<SidebarModel>();
+  readonly host = input.required<OverviewHost>();
+  readonly jump = output<string>();
+  readonly closeTab = output<WorkRow>();
+  readonly restart = output<AgentDto>();
   readonly tabMenu = output<{ ev: MouseEvent; row: WorkRow }>();
   readonly open = output<WorkRow | NeedCard>();
 
@@ -84,6 +95,7 @@ export class OverviewRailComponent {
   protected readonly TICKET = 'M4 3h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM5 7h6M5 10h3.5';
   protected readonly label = signal<RailLabel | null>(null);
   protected readonly pointer = signal(false);
+  protected readonly burners = inject(BurnerPopup);
 
   /** Under the pointer nothing changes places. */
   protected readonly shown = linkedSignal<{ next: Shown; held: boolean }, Shown>({
@@ -107,5 +119,10 @@ export class OverviewRailComponent {
     const tab = e.currentTarget as HTMLElement;
     if (e.type === 'focusin' && !tab.matches(':focus-visible')) return;
     this.label.set({ tab, name, state, stopped: false, hint: '' });
+  }
+
+  protected tipTab(e: Event, r: WorkRow): void {
+    const [tab, at] = [labelledTab(e), r.agent ?? r.sim];
+    if (tab || e.type !== 'focusin') this.label.set(tab && { tab, name: r.title, ...(at ? this.host().railState(at) : { state: '', stopped: false }), hint: '' });
   }
 }
