@@ -71,11 +71,9 @@ mod tests {
         "owner_here",
         "owner_left",
         "last_actions",
-        "terminal_text",
         "open_questions",
         "answer_open_question",
         "open_tickets",
-        "mark_agents_viewed",
     ];
 
     /// The iPhone app's: it talks to the server without this app.

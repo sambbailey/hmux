@@ -149,7 +149,6 @@ rpc_commands! {
     home_commands_file(WorkspaceIdArgs) => home_commands_file;
     create_agent(CreateAgentArgs) => create_agent;
     set_focused_agent(FocusedAgentArgs) => set_focused_agent;
-    mark_agents_viewed(AgentsViewedArgs) => mark_agents_viewed;
     set_overlay_open(OverlayArgs) => set_overlay_open;
     stop_agent(AgentIdArgs) => stop_agent;
     remove_agent(AgentIdArgs) => remove_agent;
@@ -285,7 +284,6 @@ rpc_commands! {
     subagent_transcript(SubagentTranscriptArgs) => subagent_transcript;
     agent_activity(AgentActivityArgs) => agent_activity;
     last_actions(NoArgs) => last_actions;
-    terminal_text(TerminalTextArgs) => terminal_text;
     save_pasted_image(SavePastedImageArgs) => save_pasted_image;
     image_preview(ImagePreviewArgs) => image_preview;
     codex_auth_status(NoArgs) => codex_auth_status;

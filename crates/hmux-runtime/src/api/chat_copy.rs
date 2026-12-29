@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use hmux_core::ids::AgentId;
 use serde::Deserialize;
 
-use super::terminals::{terminal_text, TerminalTextArgs};
+use super::terminals::terminal_text;
 use crate::acp_runtime::AcpTabState;
 use crate::app_state::{lock, now_ms};
 use crate::chat_copy::{self, About};
@@ -69,11 +69,7 @@ pub fn chat_copy<H: Host>(host: &H, a: ChatCopyArgs) -> Result<String, String> {
             None => return Err("it has no messages to read".into()),
         }
     } else {
-        let args = TerminalTextArgs {
-            agent_id: a.of.clone(),
-            tail: 500,
-        };
-        chat_copy::terminal_text(&about, &terminal_text(host, args)?)
+        chat_copy::terminal_text(&about, &terminal_text(host, &a.of, 500)?)
             .ok_or("its screen is empty")?
     };
     chat_copy::save(&state.paths.data_dir, &a.name, &text)
