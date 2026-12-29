@@ -1567,10 +1567,10 @@ hmx-chat-pane[data-layout='dock'] .q.joined .q-tabs { margin-left: 0; margin-rig
 .ov-slash { flex: none; margin: 0 4px; color: var(--text-3); }
 .ov-id { flex: none; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
 .hmx-gbtn.ov-go { flex: none; color: var(--text); }
-.ov-jump svg { display: none; }
+.hmx-gbtn.ov-jump { display: grid; place-items: center; width: 28px; padding: 0; }
 @container chrome (max-width: 1000px) { .ov-branch { display: none; } }
 @container chrome (max-width: 760px) { .ov-go:not(.ov-jump) { display: none; } }
-@container chrome (max-width: 620px) { .ov-id, .ov-jump span { display: none; } .ov-jump svg { display: block; } }
+@container chrome (max-width: 620px) { .ov-id { display: none; } }
 
 /* A Settings list with a page per row (Agents, Remotes): a card of 56px lines,
    each with a mark, a name over its state, and at most one button. */

@@ -10,6 +10,10 @@ Mock: [canvas](https://claude.ai/artifact/FRXrJy8gzjYg1fbjXPwBVb), boards [one w
 > **Typing, 2026-12-29.** Opening an agent puts the keyboard in its message box or terminal. A terminal tab shows its workspace's own agent view (`hmx-agent-cell`), so it can be typed in; the "read-only terminals" and "typing in a terminal from Overview" parts below no longer hold. A window attaches a terminal once, so the pane underneath lets go of it meanwhile. Esc in a terminal is the program's; ⌥⌘0 leaves Overview, and ⌘O opens the agent in its workspace.
 >
 > **One tab, same shortcuts, 2026-12-29.** Overview draws its tabs with the workspace's own `hmx-side-tab`, so subagent dots show collapsed too. ⌘R, ⌥⌘←/→ and ⌘F in a terminal act on the agent open here; ⌘T, ⌘G, ⌘E, ⌘B and ⇧⌘G on its workspace. ⌥⌘0 opens on the agent the workspace was on, except in a narrow window, where the list comes first.
+>
+> **Same view as the workspace, 2026-12-29.** Overview shows every agent (chat, terminal, subagent) in the workspace's `hmx-agent-cell`. So its text can be selected, ⌘F finds in a chat too, a stored conversation loads when opened, and Esc stops a running Claude. Esc never closes Overview; ⌥⌘0 does. In a narrow window it still goes back to the list.
+>
+> **Tabs stay, the rest is the workspace's, 2026-12-29.** A new agent or terminal (⌘T, +, a saved command, a login) and an agent picked in ⌘K, a notification or a toast open in Overview, and become the selected tab of their workspace underneath. Files, Git, the board, tickets and simulators open in the workspace of the agent shown, on that agent. ⌘O, the arrow and a double-click on a tab leave Overview for it.
 Replaces the wall in `2026-12-28-overview-design.md`. What that spec says about safe answers and read-only terminals still holds.
 
 ## Intent
@@ -42,9 +46,9 @@ It has failed if an answer reaches the wrong question, folding hides a question,
 
 ### The view
 
-- Opened and closed as today: ⌥⌘0, the workspace menu, ⌘K. Esc closes it.
+- Opened and closed as today: ⌥⌘0, the workspace menu, ⌘K. Esc does not close it. Open when hmux quits, it is open again at the next launch, on the same agent.
 - The sidebar runs to the top of the window and holds the window buttons and "Search agents…". 320px, draggable, width remembered.
-- The bar on the right shows the open agent's workspace, its branch if it is on a ticket, name and ticket ID, then Open ticket, Open in workspace and usage per account. Update, Reconnecting and ⌘K stay there. The workspace name opens the workspace menu.
+- The bar on the right shows the open agent's workspace, its branch if it is on a ticket, name and ticket ID, then Open ticket, Open in workspace (an arrow icon, ⌘O) and usage per account. Update, Reconnecting and ⌘K stay there. The workspace name opens the workspace menu.
 - The state filters go. Search matches agent, ticket and workspace names, in folded workspaces too.
 - It opens on whoever has waited longest. If nobody waits, on the last agent viewed in Overview, else the first row.
 - Below 900px the sidebar fills the window and an opened agent covers it.

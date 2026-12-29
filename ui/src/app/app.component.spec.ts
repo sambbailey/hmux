@@ -1,3 +1,4 @@
+import { OverviewViewService } from './overview/overview-view.service';
 import { SimStore } from './sim/sim-store';
 import { ClaudeHere } from './claude-here.service';
 import { BurnerPopup } from './burner-popup';
@@ -1626,6 +1627,16 @@ describe('AppComponent', () => {
         expect(rows(f).length).toBe(2);
       });
 
+      it('open when hmux quit, it is up again after a relaunch, on the same agent', async () => {
+        localStorage.setItem('hmux.overview.open', 'true');
+        localStorage.setItem('hmux.overview.last', '"a2"');
+        setup(twoAgents);
+        const f = await render();
+        await settle(f);
+        expect(ov(f)).toBeTruthy();
+        expect(TestBed.inject(OverviewViewService).panel()).toBe('a2');
+      });
+
       it('counts this Mac’s agents per account, only while it is open', async () => {
         const a = (id: string, over: object = {}) => ({ id, name: id, status: 'idle', kind: 'acp', ...over });
         setup({
@@ -1678,7 +1689,22 @@ describe('AppComponent', () => {
         [...box('Other').querySelectorAll<HTMLElement>('hmx-agent-kind-list *')].find((b) => b.textContent!.trim() === 'Terminal')!.click();
         await settle(f);
         expect(createAgent).toHaveBeenCalledWith('w2', undefined, 'shell');
-        expect(ov(f)).toBeNull();
+        // It opens here, and is its workspace's tab too.
+        expect(ov(f)).toBeTruthy();
+        expect([c.overview.panel(), c.workspace().id, c.selectedId()]).toEqual(['n', 'w2', 'n']);
+      });
+
+      it('an agent asked for from elsewhere opens here; its workspace follows', async () => {
+        setup(twoProjects);
+        const f = await render();
+        await settle(f);
+        const c = f.componentInstance as any;
+        toggle();
+        await settle(f);
+        c.focusAgent('b1');
+        await settle(f);
+        expect(ov(f)).toBeTruthy();
+        expect([c.overview.panel(), c.workspace().id, c.selectedId()]).toEqual(['b1', 'w2', 'b1']);
       });
 
       describe('side panel', () => {
@@ -1721,14 +1747,15 @@ describe('AppComponent', () => {
           expect(calls.slice(-2)).toEqual(['focus null', 'focus b1']);
         });
 
-        it('Esc closes Overview and gives the focus back', async () => {
+        it('Esc never closes Overview', async () => {
           const { f, calls } = await open();
           await pick(f, 'agent b');
           calls.length = 0;
           esc();
+          panel(f)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
           await settle(f);
-          expect(ov(f)).toBeNull();
-          expect(calls).toEqual(['covered', 'focus a1', 'uncovered']);
+          expect(panel(f)!.getAttribute('aria-label')).toBe('agent b');
+          expect(calls).toEqual([]);
         });
 
         it('swapping agents never covers, and ends on the last one', async () => {
@@ -1781,7 +1808,7 @@ describe('AppComponent', () => {
           expect((f.componentInstance as any).selectedId()).toBe('b1');
         });
 
-        it('a subagent picked in the burners’ list opens in the panel; Esc goes list, subagent, Overview', async () => {
+        it('a subagent picked in the burners’ list opens in the panel; Esc goes list, subagent, and stays', async () => {
           const { f } = await open();
           const c = f.componentInstance as any;
           const s = { id: 's1', agentType: 'Explore', label: 'find it', startedMs: 1, running: true };
@@ -1804,7 +1831,7 @@ describe('AppComponent', () => {
           expect(panel(f)!.querySelector('hmx-subagent-panel')).toBeNull();
           esc();
           await settle(f);
-          expect(ov(f)).toBeNull();
+          expect(ov(f)).toBeTruthy();
         });
 
         it('a file dropped on it is typed into its own terminal, not the one underneath', async () => {
@@ -1883,6 +1910,7 @@ describe('AppComponent', () => {
           press({ code: 'KeyT', key: 't', metaKey: true, shiftKey: true });
           await settle(f);
           expect(createAgent).toHaveBeenCalledWith('w2', undefined, 'shell');
+          expect(panel(f)!.getAttribute('aria-label')).toBe('zsh');
         });
 
         it('collapsed, a tab is the workspace’s own, with its subagents’ dots and their list', async () => {
@@ -2067,7 +2095,7 @@ describe('AppComponent', () => {
         await settle(f);
         toggle();
         await settle(f);
-        esc();
+        toggle();
         await settle(f);
         expect(ov(f)).toBeNull();
         expect(board(f)).toBeTruthy();
@@ -2082,7 +2110,7 @@ describe('AppComponent', () => {
         await settle(f);
         const c = f.componentInstance as any;
         const ways: [string, () => void][] = [
-          ['agent', () => c.focusAgent('b1')],
+          ['agent, by ⌘O', () => c.openInWorkspace('b1')],
           ['tab', () => c.pickAgent('a1')],
           ['workspace', () => c.pickWorkspace('w1')],
           ['board', () => c.toggleBoard()],
@@ -2158,7 +2186,7 @@ describe('AppComponent', () => {
         expect(ov(f)).toBeTruthy();
         key();
         await settle(f);
-        expect(ov(f)).toBeNull();
+        expect(ov(f)).toBeTruthy();
       });
     });
 
@@ -5739,6 +5767,7 @@ describe('AppComponent', () => {
 
 @Component({ selector: 'hmx-chat-pane', template: '<i class="chat-stub"></i>' })
 class StubChat {
+  peek = input(false);
   agent = input.required<{ id: string }>();
   leadName = input<string | null>(null);
   hasTeammates = input(false);

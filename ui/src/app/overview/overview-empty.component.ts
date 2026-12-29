@@ -29,7 +29,7 @@ import { TERMINAL_ICON } from '../terminal-icon';
     }
   `,
   styles: `
-    :host { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center; }
+    :host { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center; user-select: none; -webkit-user-select: none; }
     h2 { margin: 0; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; }
     p { max-width: 420px; margin: 0; font-size: calc(13px * var(--text-scale, 1)); line-height: 1.5; color: var(--text-2); }
     .kinds { margin-top: 12px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }

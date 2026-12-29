@@ -134,14 +134,9 @@ fn last_actions_is_dispatchable() {
 }
 
 #[test]
-fn overviews_calls_are_dispatchable() {
+fn open_tickets_is_dispatchable() {
     let h = host();
     assert_eq!(dispatch(&h, "open_tickets", json!({})).unwrap(), json!([]));
-    let gone = json!({"agentIds": ["nope"]});
-    assert_eq!(
-        dispatch(&h, "mark_agents_viewed", gone).unwrap(),
-        json!(null)
-    );
 }
 
 #[test]
@@ -2502,10 +2497,9 @@ fn terminal_text_refuses_a_chat_tab() {
         json!({"workspaceId": ws, "kind": "acp"}),
     )
     .unwrap();
-    let ask = |id: &Value| dispatch(&h, "terminal_text", json!({"agentId": id, "tail": 200}));
-    let e = ask(&a["id"]).unwrap_err();
-    assert!(e.message.contains("not a terminal tab"), "{}", e.message);
-    assert!(ask(&json!("nope")).is_err());
+    let e = terminal_text(&h, a["id"].as_str().unwrap(), 200).unwrap_err();
+    assert!(e.contains("not a terminal tab"), "{e}");
+    assert!(terminal_text(&h, "nope", 200).is_err());
 }
 
 #[test]
@@ -2517,11 +2511,7 @@ fn terminal_text_caps_the_tail() {
     let session = h.state.tmux_session_of(a["id"].as_str().unwrap()).unwrap();
     h.state.tmux.send_literal(&session, "seq 1 900").unwrap();
     h.state.tmux.send_enter(&session).unwrap();
-    let text = |tail: usize| -> String {
-        let args = json!({"agentId": a["id"], "tail": tail});
-        let v = dispatch(&h, "terminal_text", args).unwrap();
-        v.as_str().unwrap().to_string()
-    };
+    let text = |tail: usize| terminal_text(&h, a["id"].as_str().unwrap(), tail).unwrap();
     let by = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while !text(20).lines().any(|l| l == "900") {
         assert!(

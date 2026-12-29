@@ -97,7 +97,7 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
     }
   `,
   styles: `
-    :host { position: absolute; inset: 0; z-index: 22; box-sizing: border-box; display: flex; background: var(--pane-bg); outline: none; user-select: none; -webkit-user-select: none; }
+    :host { position: absolute; inset: 0; z-index: 22; box-sizing: border-box; display: flex; background: var(--pane-bg); outline: none; }
     /* Its question lies over the title bar too. */
     :host(.asking) { z-index: 31; }
   `,
@@ -129,8 +129,6 @@ export class OverviewComponent {
   readonly login = output<AgentDto>();
   readonly runAgain = output<AgentDto>();
   readonly messageLead = output<{ lead: AgentDto; sub: SubagentDto }>();
-  /** Esc in the agent's chat: Overview is done with. */
-  readonly closed = output<void>();
 
   protected readonly view = inject(OverviewViewService);
   private readonly api = inject(HmuxApi);
@@ -182,6 +180,8 @@ export class OverviewComponent {
     return null;
   });
 
+  /** The agent it was opened on, until its row is there. */
+  private start: string | null = null;
   /** The agent looked at last in each workspace, since Overview opened. */
   private readonly lastIn = new Map<string, string>();
 
@@ -196,12 +196,25 @@ export class OverviewComponent {
     this.later(READY_MS, () => this.waited.set(true));
 
     // Opened on the agent the workspace was on: its row is in view and it has the keyboard, as there.
-    let start = this.view.panel();
+    // After a relaunch it may be on a remote that is not up yet: then only if nothing else was picked or typed in meanwhile.
+    this.start = this.view.panel();
     effect(() => {
-      const row = start && this.rows().find((r) => r.agent?.id === start);
+      const row = this.rows().find((r) => r.agent && r.agent.id === this.start);
       if (!row) return;
-      start = null;
-      untracked(() => this.go(row));
+      this.start = null;
+      if (!document.activeElement?.closest('hmx-overview-panel')) untracked(() => this.go(row));
+    });
+
+    // A new tab, or an agent asked for from elsewhere (a notification, ⌘K).
+    effect(() => {
+      const id = this.view.wanted();
+      const row = id && this.rows().find((r) => r.agent?.id === id);
+      if (!row) return;
+      untracked(() => {
+        this.view.wanted.set(null);
+        this.confirming.set(null);
+        this.go(row);
+      });
     });
 
     // Never without an agent beside it, except in a narrow window.
@@ -282,6 +295,11 @@ export class OverviewComponent {
     else this.openWorkspace.emit(g.ws.id);
   }
 
+  /** The keyboard to the agent shown. */
+  focusPanel(): void {
+    this.panel()?.focus();
+  }
+
   /** By keyboard: its row comes into view, and the keyboard goes to its message box. */
   private go(row: WorkRow): void {
     if (this.confirming()) return;
@@ -302,6 +320,7 @@ export class OverviewComponent {
   }
 
   protected show(r: WorkRow | NeedCard): void {
+    this.start = null;
     if (r.agent) {
       this.view.show(r.agent.id);
       this.later(0, () => this.panel()?.focus());
@@ -324,9 +343,9 @@ export class OverviewComponent {
     return true;
   }
 
+  /** Esc with nothing left to go back from: to the list in a narrow window, nowhere beside it. */
   protected leave(): void {
     if (this.view.narrow()) this.view.panel.set(null);
-    else this.closed.emit();
   }
 
   /** The answer goes to the question that was on screen. */
