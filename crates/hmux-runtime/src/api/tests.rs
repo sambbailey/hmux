@@ -134,6 +134,17 @@ fn last_actions_is_dispatchable() {
 }
 
 #[test]
+fn overviews_calls_are_dispatchable() {
+    let h = host();
+    assert_eq!(dispatch(&h, "open_tickets", json!({})).unwrap(), json!([]));
+    let gone = json!({"agentIds": ["nope"]});
+    assert_eq!(
+        dispatch(&h, "mark_agents_viewed", gone).unwrap(),
+        json!(null)
+    );
+}
+
+#[test]
 fn dispatch_get_state_matches_the_direct_call() {
     let h = host();
     let via_rpc = dispatch(&h, "get_state", json!({})).unwrap();

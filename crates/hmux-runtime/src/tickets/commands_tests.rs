@@ -2685,3 +2685,140 @@ fn trigger_preview_gives_the_next_time_or_why_not() {
     let err = trigger_preview(&eng, &Schedule::Hours { n: 0 }).unwrap_err();
     assert_eq!(err.to_string(), "hours must be between 1 and 168");
 }
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Move a ticket to `state` at `ms`, as the engine does.
+fn enter(eng: &TicketEngine, id: u32, state: TicketState, sub: Option<&str>, ms: u64) {
+    eng.with_db(|db| {
+        db.transition(P, id, |t| {
+            t.state = state;
+            t.sub_status = sub.map(String::from);
+            t.updated_ms = ms;
+            Ok(vec![("state".into(), json!({"to": state.as_str()}))])
+        })
+    })
+    .unwrap();
+}
+
+fn listed(eng: &TicketEngine, now: u64) -> Vec<crate::tickets::open_tickets::OpenTicket> {
+    crate::tickets::open_tickets::open_tickets(eng, P, now).unwrap()
+}
+
+#[test]
+fn open_tickets_leaves_out_backlog_archived_and_old() {
+    let (eng, _wt) = engine(None);
+    let ids: Vec<u32> = (0..7)
+        .map(|n| eng.create(P, new_ticket(&format!("t{n}"))).unwrap().id)
+        .collect();
+    let now = 10 * DAY_MS;
+    enter(&eng, ids[1], TicketState::InProgress, None, 1);
+    enter(&eng, ids[2], TicketState::Blocked, None, 1);
+    enter(&eng, ids[3], TicketState::Review, None, 1);
+    enter(&eng, ids[4], TicketState::Done, None, now - DAY_MS);
+    enter(&eng, ids[5], TicketState::Done, None, now - DAY_MS - 1);
+    enter(&eng, ids[6], TicketState::Done, None, now);
+    eng.with_db(|db| db.archive_ticket(P, ids[6])).unwrap();
+    let mut got: Vec<u32> = listed(&eng, now).iter().map(|t| t.id).collect();
+    got.sort_unstable();
+    assert_eq!(got, ids[1..5]);
+}
+
+#[test]
+fn only_a_settled_top_level_review_waits_for_the_owner() {
+    let (eng, _wt) = epic_dto_engine();
+    let waits = |id: u32| {
+        listed(&eng, 9)
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .waits_for_owner
+    };
+    enter(&eng, 4, TicketState::Review, None, 1);
+    assert!(waits(4));
+    for sub in ["reviewing", "merging", "waiting for main checkout"] {
+        enter(&eng, 4, TicketState::Review, Some(sub), 2);
+        assert!(!waits(4), "{sub}");
+    }
+    enter(&eng, 4, TicketState::Blocked, None, 3);
+    assert!(!waits(4));
+    enter(&eng, 2, TicketState::Review, None, 1);
+    assert!(!waits(2), "a sub-task is its lead's to merge");
+}
+
+#[test]
+fn a_ticket_since_is_its_state_change_not_its_last_update() {
+    let (eng, _wt) = engine(None);
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    enter(&eng, t.id, TicketState::Review, None, 1_000);
+    eng.with_db(|db| {
+        db.transition(P, t.id, |t| {
+            t.updated_ms = 9_000;
+            Ok(vec![("progress".into(), json!({}))])
+        })
+    })
+    .unwrap();
+    assert_eq!(listed(&eng, 9_000)[0].since_ms, 1_000);
+}
+
+#[test]
+fn a_done_ticket_keeps_the_agent_of_its_last_run() {
+    let (eng, wt) = engine(None);
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    let mut run = run_for(t.id, "feat", "s", "", wt.path());
+    run.ended_ms = Some(5);
+    run.outcome = Some("merged".into());
+    eng.with_db(|db| db.insert_run(&run)).unwrap();
+    enter(&eng, t.id, TicketState::Done, None, 5);
+    let got = &listed(&eng, 6)[0];
+    assert_eq!(got.agent_id.as_deref(), Some("a1"));
+    assert_eq!((got.diff_stat, got.nothing_to_do), (None, false));
+}
+
+#[test]
+fn nothing_to_do_is_not_a_merge() {
+    let (eng, wt) = engine(None);
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    let mut run = run_for(t.id, "feat", "s", "", wt.path());
+    run.ended_ms = Some(5);
+    run.outcome = Some("nothing_to_do".into());
+    eng.with_db(|db| db.insert_run(&run)).unwrap();
+    enter(&eng, t.id, TicketState::Done, None, 5);
+    assert!(listed(&eng, 6)[0].nothing_to_do);
+}
+
+#[test]
+fn a_ticket_waiting_for_the_owner_has_its_diff_and_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let (init, _) = repo_with_feat(dir.path());
+    let (eng, wt) = engine(Some(dir.path()));
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    let cfg = json!({"base_branch": "main"}).to_string();
+    let run = run_for(t.id, "feat", &init, &cfg, wt.path());
+    eng.with_db(|db| db.insert_run(&run)).unwrap();
+    enter(&eng, t.id, TicketState::Review, None, 5);
+    let got = &listed(&eng, 6)[0];
+    assert_eq!(got.base_branch.as_deref(), Some("main"));
+    assert_eq!(got.diff_stat.map(|d| d[0]), Some(1));
+    enter(&eng, t.id, TicketState::InProgress, None, 7);
+    assert_eq!(
+        listed(&eng, 8)[0].diff_stat,
+        None,
+        "only what waits is measured"
+    );
+}
+
+#[test]
+fn an_epic_counts_its_merged_sub_tasks() {
+    let (eng, _wt) = epic_dto_engine();
+    enter(&eng, 1, TicketState::InProgress, None, 1);
+    enter(&eng, 2, TicketState::Done, None, 1);
+    let all = listed(&eng, 9);
+    let epic = all.iter().find(|t| t.id == 1).unwrap();
+    assert_eq!(
+        (epic.kind.as_str(), epic.subtasks, epic.subtasks_merged),
+        ("epic", 2, 1)
+    );
+    let sub = all.iter().find(|t| t.id == 2).unwrap();
+    assert_eq!((sub.label.as_str(), sub.parent_id), ("T-1.1", Some(1)));
+}

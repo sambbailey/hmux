@@ -941,6 +941,14 @@ impl CoreState {
         Ok(())
     }
 
+    /// The owner has done with these: as if each had been looked at. Nothing is
+    /// focused, and one at work or waiting stays as it is.
+    pub fn mark_agents_viewed(&self, ids: &[String], sink: &mut impl EventSink) {
+        for id in ids {
+            self.mark_viewed(id, sink);
+        }
+    }
+
     /// Done → Idle for a viewed agent; persists and emits on change.
     fn mark_viewed(&self, agent_id: &str, sink: &mut impl EventSink) {
         let mut store = lock(&self.store);
@@ -3651,6 +3659,26 @@ mod tests {
                 .select_workspace("wnope00", &mut RecSink::default())
                 .is_err());
             assert_eq!(reload(&f).selected_workspace_id, Some(f.ws.clone()));
+        }
+
+        #[test]
+        fn mark_agents_viewed_settles_only_done_ones() {
+            let f = fx();
+            let w2 = add_ws(&f, "two");
+            let done = add_agent_with(&f, &w2, Status::Done);
+            let busy = add_agent_with(&f, &w2, Status::Running);
+            let asks = add_agent_with(&f, &w2, Status::NeedsYou);
+            lock(&f.state.store).set_last_agent(&w2, Some(&busy));
+            let mut sink = RecSink::default();
+            let ids = [&done.0, &busy.0, &asks.0, &"nope".to_string()].map(String::clone);
+            f.state.mark_agents_viewed(&ids, &mut sink);
+            assert_eq!(sink.0, vec![Ev::Status(done.0.clone(), Status::Idle)]);
+            let r = reload(&f);
+            assert_eq!(r.agent(&done).unwrap().status, Status::Idle);
+            assert_eq!(r.agent(&busy).unwrap().status, Status::Running);
+            assert_eq!(r.agent(&asks).unwrap().status, Status::NeedsYou);
+            assert_eq!(r.workspace(&w2).unwrap().last_agent_id, Some(busy));
+            assert_eq!(lock(&f.state.view).focused_agent, None);
         }
 
         #[test]
