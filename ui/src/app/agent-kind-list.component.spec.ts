@@ -34,17 +34,17 @@ async function setup(agents: AgentId[] = ['claude', 'codex', 'grok'], simulators
 }
 
 describe('AgentKindListComponent', () => {
-  it('renders the five kinds with captions', async () => {
+  it('renders the four kinds with captions', async () => {
     const { rows } = await setup();
-    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude', 'Claude Code', 'Codex', 'Grok Build', 'Terminal']);
-    expect(rows().map((r) => r.querySelector('.sub')!.textContent)).toEqual(['Chat view', 'In a terminal', 'Agent CLI', 'Agent CLI', 'Plain shell']);
+    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude', 'Codex', 'Grok Build', 'Terminal']);
+    expect(rows().map((r) => r.querySelector('.sub')!.textContent)).toEqual(['Chat view', 'Agent CLI', 'Agent CLI', 'Plain shell']);
   });
 
   it.each<[AgentId[], boolean, string[], string[]]>([
     [['codex'], false, ['Codex', 'Terminal', 'Add agent…'], ['codex', 'shell', 'add']],
     [['codex'], true, ['Codex', 'Terminal', 'Simulator', 'Add agent…'], ['codex', 'shell', 'sim', 'add']],
-    [['claude', 'grok'], false, ['Claude', 'Claude Code', 'Grok Build', 'Terminal', 'Add agent…'], ['acp', 'claude', 'grok', 'shell', 'add']],
-    [['claude', 'codex', 'grok'], true, ['Claude', 'Claude Code', 'Codex', 'Grok Build', 'Terminal', 'Simulator'], ['acp', 'claude', 'codex', 'grok', 'shell', 'sim']],
+    [['claude', 'grok'], false, ['Claude', 'Grok Build', 'Terminal', 'Add agent…'], ['acp', 'grok', 'shell', 'add']],
+    [['claude', 'codex', 'grok'], true, ['Claude', 'Codex', 'Grok Build', 'Terminal', 'Simulator'], ['acp', 'codex', 'grok', 'shell', 'sim']],
     [[], false, ['Terminal', 'Add agent…'], ['shell', 'add']],
   ])('with %j added (simulators: %s) offers those, by mouse and by keyboard', async (agents, sims, labels, picks) => {
     const { rows, key, host, settle } = await setup(agents, sims);
@@ -74,27 +74,27 @@ describe('AgentKindListComponent', () => {
 
   it('has Claude active by default', async () => {
     const { rows } = await setup();
-    expect(rows().map((r) => r.classList.contains('active'))).toEqual([true, false, false, false, false]);
+    expect(rows().map((r) => r.classList.contains('active'))).toEqual([true, false, false, false]);
   });
 
   it('click on Terminal emits shell', async () => {
     const { rows, settle, host } = await setup();
-    rows()[4].click();
+    rows()[3].click();
     await settle();
     expect(host.picked).toEqual(['shell']);
   });
 
-  it('ArrowDown then Enter emits claude', async () => {
+  it('ArrowDown then Enter emits codex', async () => {
     const { key, host } = await setup();
     await key('ArrowDown');
     await key('Enter');
-    expect(host.picked).toEqual(['claude']);
+    expect(host.picked).toEqual(['codex']);
   });
 
   it('ArrowUp from the first row wraps to Terminal', async () => {
     const { key, rows, host } = await setup();
     await key('ArrowUp');
-    expect(rows()[4].classList).toContain('active');
+    expect(rows()[3].classList).toContain('active');
     await key('Enter');
     expect(host.picked).toEqual(['shell']);
   });

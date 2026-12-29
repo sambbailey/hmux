@@ -84,11 +84,9 @@ class StubTicketPage {
 
 let menu: {
   show: ReturnType<typeof vi.fn>;
-  showNew: ReturnType<typeof vi.fn>;
   showMarked: ReturnType<typeof vi.fn>;
   confirmRemoveMany: ReturnType<typeof vi.fn>;
   pickMarked?: (a: AgentMenuAction) => void;
-  pickNew?: (k: AgentKind) => void;
   confirmRemove: ReturnType<typeof vi.fn>;
   pick?: (a: AgentMenuAction) => void;
   showSim: ReturnType<typeof vi.fn>;
@@ -113,9 +111,6 @@ function setup(
     show: vi.fn(async (_agent: unknown, onAction: (a: AgentMenuAction) => void, onModel?: (c: ModelChoice) => void) => {
       menu.pick = onAction;
       menu.pickModel = onModel;
-    }),
-    showNew: vi.fn(async (onPick: (k: AgentKind) => void) => {
-      menu.pickNew = onPick;
     }),
     showMarked: vi.fn(async (_n: number, _o: boolean, onAction: (a: AgentMenuAction) => void) => {
       menu.pickMarked = onAction;
@@ -2873,8 +2868,8 @@ describe('AppComponent', () => {
       const f = await render();
       (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
       await settle(f);
-      // Rows: Claude, Claude Code, Codex, Grok Build, Terminal.
-      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[4].click();
+      // Rows: Claude, Codex, Grok Build, Terminal.
+      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[3].click();
       await settle(f);
       expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
       expect(rows(f).length).toBe(4);
@@ -2909,7 +2904,6 @@ describe('AppComponent', () => {
         [['claude', 'codex'], { code: 'KeyG', altKey: true }, null],
         [['claude', 'grok'], { code: 'KeyC', altKey: true }, null],
         [['codex', 'grok'], { code: 'KeyT' }, null],
-        [['codex', 'grok'], { code: 'KeyT', altKey: true }, null],
         [['grok'], { code: 'KeyG', altKey: true }, 'grok'],
         [[], { code: 'KeyT', shiftKey: true }, 'shell'],
       ] as const) {
@@ -2999,16 +2993,6 @@ describe('AppComponent', () => {
       expect(ev.defaultPrevented).toBe(true);
       expect(menu.confirmRemove).toHaveBeenCalledWith(expect.objectContaining({ id }));
       expect(h.api.removeAgent).toHaveBeenCalledWith(id);
-      f.destroy();
-    });
-
-    it('cmd_alt_t_starts_a_claude_code_agent', async () => {
-      const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created('shell'));
-      setup(mixed, { createAgent });
-      const f = await render();
-      press({ code: 'KeyT', metaKey: true, altKey: true });
-      await settle(f);
-      expect(createAgent).toHaveBeenLastCalledWith('w1', undefined, 'claude');
       f.destroy();
     });
 
@@ -3226,7 +3210,7 @@ describe('AppComponent', () => {
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[3].click();
+    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[2].click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'grok');
   });
@@ -3237,10 +3221,10 @@ describe('AppComponent', () => {
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    // Rows: Claude, Claude Code, Codex, Grok Build, Terminal.
+    // Rows: Claude, Codex, Grok Build, Terminal.
     (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[1].click();
     await settle(f);
-    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'claude');
+    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'codex');
     expect(rows(f).length).toBe(3);
     expect(rows(f)[2].classList).toContain('selected');
     expect(f.componentInstance.selectedId()).toBe('a9');
@@ -4152,7 +4136,7 @@ describe('AppComponent', () => {
     expect(rows(f).length).toBe(0);
     (empty!.querySelectorAll('hmx-agent-kind-list .row')[1] as HTMLElement).click();
     await settle(f);
-    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'claude');
+    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'codex');
     expect(rows(f).length).toBe(1);
   });
 
@@ -5029,7 +5013,7 @@ describe('AppComponent', () => {
       expect(ids).toEqual([
         // Active tabs from every project first: needs you, done, running.
         'agent:b1', 'agent:b2', 'agent:a2', 'agent:a1', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'overview', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
+        'new:acp', 'new:codex', 'new:grok', 'new:shell', 'add', 'edit-commands', 'add-command', 'overview', 'board', 'new:ticket', 'usage-history', 'side-tabs', 'settings', 'files',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);

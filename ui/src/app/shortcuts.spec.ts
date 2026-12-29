@@ -65,7 +65,7 @@ describe('matchShortcut', () => {
 
 describe('matchShortcut: new Claude tab and close', () => {
   it.each([
-    [k('KeyT', { metaKey: true, altKey: true }), { kind: 'new', agent: 'claude' }],
+    [k('KeyT', { metaKey: true, altKey: true }), null],
     [k('KeyT', { metaKey: true, altKey: true, shiftKey: true }), null],
     [k('KeyT', { altKey: true }), null],
     [k('KeyG', { metaKey: true, shiftKey: true }), { kind: 'gitPane' }],
