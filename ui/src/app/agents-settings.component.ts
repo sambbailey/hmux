@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
-import { AgentId, AgentSetupDto } from './api.service';
+import { AgentId, AgentSetupDto, HmuxApi } from './api.service';
 import { AGENT_IDS, AGENT_NAMES, AgentSetupService } from './agent-setup.service';
 import { BRAND_ICONS } from './brand-icons';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
@@ -8,9 +8,9 @@ import { HARNESSES } from './harness';
 /** `unknown`: not looked at yet, so it says nothing. */
 type Row = Omit<AgentSetupDto, 'state'> & { state: AgentSetupDto['state'] | 'unknown' };
 
-const ICONS: Record<AgentId, string> = { claude: BRAND_ICONS.claude.path, codex: HARNESSES.codex.icon, grok: HARNESSES.grok.icon };
+const ICONS: Record<AgentId, string> = { claude: BRAND_ICONS.claude.path, codex: HARNESSES.codex.icon, grok: HARNESSES.grok.icon, local: HARNESSES.local.icon };
 /** Where the backend gets each installer (`agent_setup/install.rs`). */
-const SITES: Record<AgentId, string> = { claude: 'claude.ai', codex: 'chatgpt.com', grok: 'x.ai' };
+const SITES: Record<AgentId, string> = { claude: 'claude.ai', codex: 'chatgpt.com', grok: 'x.ai', local: 'opencode.ai' };
 
 /** What a state says, its dot (or spinner) and its button. */
 const STATES: Record<Row['state'], { line: string; dot?: 'ok' | 'warn' | 'err' | 'busy'; act?: string }> = {
@@ -22,6 +22,14 @@ const STATES: Record<Row['state'], { line: string; dot?: 'ok' | 'warn' | 'err' |
   too_old: { line: 'Too old for hmux. Needs 0.166 or newer', dot: 'warn', act: 'Update' },
   failed: { line: 'Could not install', dot: 'err', act: 'Try again' },
   ready: { line: 'Ready', dot: 'ok' },
+  needs_ollama: { line: 'Needs Ollama', act: 'Get Ollama' },
+  ollama_stopped: { line: 'Ollama isn’t running', dot: 'warn', act: 'Open Ollama' },
+  no_model: { line: 'No model yet. Get one in Ollama', dot: 'warn', act: 'Check again' },
+};
+/** Local's words where they differ: OpenCode is named only here. */
+const LOCAL_STATES: Partial<typeof STATES> = {
+  not_found: { line: 'Needs OpenCode', act: 'Install' },
+  too_old: { line: 'Needs OpenCode 2 or newer', dot: 'warn', act: 'Update' },
 };
 
 function errText(e: unknown): string {
@@ -57,6 +65,7 @@ function errText(e: unknown): string {
         <svg class="hmx-set-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
       }
     </div>
+    @if (row().lowContext && help()) { <div class="more">In the Ollama app, open Settings and move Context length to 64k or more.</div> }
     @if (error(); as e) { <div class="more err" role="alert">{{ e }}</div> }
     @if (row().state === 'failed' && row().output) {
       <div class="more">
@@ -92,11 +101,17 @@ export class AgentRowComponent {
   readonly signIn = output<void>();
 
   private readonly setup = inject(AgentSetupService);
+  private readonly api = inject(HmuxApi);
   protected readonly name = computed(() => AGENT_NAMES[this.row().id]);
   protected readonly icon = computed(() => ICONS[this.row().id]);
   /** An added agent that went missing is a problem; one never added isn't. */
   protected readonly view = computed(() => {
     const r = this.row();
+    if (r.lowContext) return { line: 'Works, but Ollama’s context is set low', dot: 'warn' as const, act: this.help() ? 'Hide' : 'How to fix' };
+    if (r.id === 'local') {
+      const v = LOCAL_STATES[r.state] ?? STATES[r.state];
+      return r.added && r.state === 'not_found' ? { ...v, dot: 'warn' as const } : v;
+    }
     const v = STATES[r.state];
     return r.added && r.state === 'not_found' ? { ...v, line: 'Not on this Mac', dot: 'warn' as const } : v;
   });
@@ -106,17 +121,23 @@ export class AgentRowComponent {
     ['not_found', 'too_old', 'failed'].includes(this.row().state) ? `Runs the installer from ${SITES[this.row().id]}` : '',
   );
   protected readonly details = signal(false);
+  /** How to give Ollama more context, shown under the line. */
+  protected readonly help = signal(false);
   protected readonly error = signal('');
   protected readonly busy = signal(false);
 
   protected async run(): Promise<void> {
     const { id, state } = this.row();
     this.error.set('');
+    if (this.row().lowContext) return this.help.set(!this.help());
     if (state === 'signed_out') return this.signIn.emit();
     this.busy.set(true);
     try {
       if (state === 'found') await this.setup.add(id);
       else if (state === 'installing') await this.setup.cancel(id);
+      else if (state === 'needs_ollama') await this.api.openUrl('https://ollama.com/download');
+      else if (state === 'ollama_stopped') await this.api.openOllama().then(() => this.setup.refresh());
+      else if (state === 'no_model') await this.setup.refresh();
       else await this.setup.install(id);
     } catch (e) {
       this.error.set(errText(e));
@@ -184,7 +205,7 @@ export class AgentsSettingsComponent {
       <div class="hmx-set-group hmx-set-row remove-card">
         <div class="hmx-set-text">
           <div>Remove {{ name() }} from hmux</div>
-          <div class="hmx-set-note">{{ name() }} and its login stay on this Mac.</div>
+          <div class="hmx-set-note">{{ row().id === 'local' ? 'OpenCode and your models stay on this Mac.' : name() + ' and its login stay on this Mac.' }}</div>
           @if (error(); as e) { <div class="hmx-set-note err" role="alert">{{ e }}</div> }
         </div>
         <button type="button" class="hmx-gbtn danger remove" (click)="asking.set(true)">Remove</button>

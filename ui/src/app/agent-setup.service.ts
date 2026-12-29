@@ -1,14 +1,16 @@
 import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { AgentId, AgentSetupDto, HmuxApi, NewAgentKind, SettingsDto } from './api.service';
 
-export const AGENT_IDS: readonly AgentId[] = ['claude', 'codex', 'grok'];
+export const AGENT_IDS: readonly AgentId[] = ['claude', 'codex', 'grok', 'local'];
+/** What a remote project offers: Local runs on this Mac only. */
+export const REMOTE_AGENTS: readonly AgentId[] = AGENT_IDS.filter((id) => id !== 'local');
 
-export const AGENT_NAMES: Record<AgentId, string> = { claude: 'Claude', codex: 'Codex', grok: 'Grok Build' };
+export const AGENT_NAMES: Record<AgentId, string> = { claude: 'Claude', codex: 'Codex', grok: 'Grok Build', local: 'Local' };
 
-/** The agents to offer. All of them while the list isn't known, so nothing goes missing. */
+/** The agents to offer. All but Local (only ever added by hand) while the list isn't known. */
 export function addedAgents(s: SettingsDto | null): AgentId[] {
   const saved = s?.agents;
-  return AGENT_IDS.filter((id) => !saved || saved.includes(id));
+  return (saved ? AGENT_IDS : REMOTE_AGENTS).filter((id) => !saved || saved.includes(id));
 }
 
 /** The agent a new tab of that kind needs; null for a terminal. */

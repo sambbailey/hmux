@@ -16,6 +16,8 @@ import { PICKER_STYLES } from './picker-styles';
 export interface OptionChoice {
   value: string;
   name: string;
+  /** A quieter word on the right: what the choice takes, its size. */
+  detail?: string;
 }
 
 /** Gap between the pill and the panel above it. */
@@ -59,7 +61,7 @@ const GAP = 6;
       </svg>
     </button>
     @if (open()) {
-      <div class="hmx-pop up panel" [style.bottom.px]="pos().bottom" [style.left.px]="pos().left">
+      <div class="hmx-pop up panel" [class.wide]="wide()" [style.bottom.px]="pos().bottom" [style.left.px]="pos().left">
         @if (keyHint()) {
           <div class="head" aria-hidden="true">
             <span class="head-label">{{ label() }}</span>
@@ -89,10 +91,14 @@ const GAP = 6;
               (click)="choose(c.value)"
             >
               <span class="label">{{ c.name }}</span>
+              @if (c.detail) { <span class="detail">{{ c.detail }}</span> }
               <span class="check" aria-hidden="true">{{ c.value === current() ? '✓' : '' }}</span>
             </button>
           }
         </div>
+        @if (action()) {
+          <button type="button" class="action" (click)="close(); actionPick.emit()">{{ action() }}</button>
+        }
       </div>
     }
   `,
@@ -107,6 +113,10 @@ const GAP = 6;
     .opt-btn.pending .name { opacity: 0.55; }
     .opt-btn:disabled { opacity: 0.55; cursor: default; }
     .panel { width: 188px; }
+    .panel.wide { width: 320px; }
+    .detail { flex: none; margin-left: auto; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+    .action { flex: none; padding: 8px 14px; border: 0; border-top: 1px solid var(--hairline); background: none; color: var(--text-2); font: inherit; text-align: left; cursor: pointer; }
+    .action:hover { background: var(--row-active); color: var(--text); }
     /* The pill's shortcut, learned each time the picker opens. */
     .head {
       flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -118,6 +128,13 @@ const GAP = 6;
   ],
 })
 export class OptionPickerComponent {
+  /** A row under the choices that does something else. */
+  readonly action = input('');
+  readonly actionPick = output<void>();
+  /** Room for a detail beside each name. */
+  readonly wide = input(false);
+  /** The panel opened: a list that changes outside hmux can be read again. */
+  readonly opened = output<void>();
   /** "Model" / "Effort": names the pill and the list for assistive tech. */
   readonly label = input.required<string>();
   readonly choices = input<OptionChoice[]>([]);
@@ -164,6 +181,7 @@ export class OptionPickerComponent {
     this.pos.set({ bottom: Math.round(window.innerHeight - r.top + GAP), left: Math.round(r.left) });
     this.active.set(Math.max(0, this.choices().findIndex((c) => c.value === this.current())));
     this.open.set(true);
+    this.opened.emit();
   }
 
   close(): void {

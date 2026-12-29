@@ -1,7 +1,7 @@
 import { BRAND_ICONS } from './brand-icons';
 import { TERMINAL_ICON } from './terminal-icon';
 import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
-import { AGENT_IDS, agentOfKind } from './agent-setup.service';
+import { AGENT_IDS, REMOTE_AGENTS, agentOfKind } from './agent-setup.service';
 import { AgentId, NewAgentKind } from './api.service';
 import { SimIconComponent } from './sim/sim-icon.component';
 import { HARNESSES, Harness } from './harness';
@@ -21,13 +21,14 @@ export const AGENT_KINDS: Entry[] = [
   { kind: 'acp', label: 'Claude', sub: 'Chat view', keys: ['⌘', 'T'] },
   { kind: 'codex', label: 'Codex', sub: 'Agent CLI', keys: ['⌥', '⌘', 'C'], harness: HARNESSES.codex },
   { kind: 'grok', label: 'Grok Build', sub: 'Agent CLI', keys: ['⌥', '⌘', 'G'], harness: HARNESSES.grok },
+  { kind: 'local', label: 'Local', sub: 'On this Mac', keys: [], harness: HARNESSES.local },
   { kind: 'shell', label: 'Terminal', sub: 'Plain shell', keys: ['⇧', '⌘', 'T'] },
 ];
 
 let nextId = 0;
 
 /**
- * What a new tab can be: the added agents (Claude, Codex, Grok Build) and a terminal. Shared by the
+ * What a new tab can be: the added agents (Claude, Codex, Grok Build, Local) and a terminal. Shared by the
  * title-bar "+" popout and the empty-workspace screen. Arrows + Enter/Space pick when it has focus; a click picks too.
  */
 @Component({
@@ -129,7 +130,7 @@ export class AgentKindListComponent {
     const agent = agentOfKind(e.kind);
     return !agent || this.agents().includes(agent);
   }));
-  protected readonly canAdd = computed(() => AGENT_IDS.some((id) => !this.agents().includes(id)));
+  protected readonly canAdd = computed(() => this.agents() !== REMOTE_AGENTS && AGENT_IDS.some((id) => !this.agents().includes(id)));
   /** Every row: the kinds, the simulator, Add agent…. */
   protected readonly count = computed(() => this.entries().length + (this.simulators() ? 1 : 0) + (this.canAdd() ? 1 : 0));
   /** The selected row, also after rows went away. */

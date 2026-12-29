@@ -32,4 +32,10 @@ describe('agent chips', () => {
     expect(agentChip({ id: 'a1', name: '..' })).toBe('agent:a1/agent');
     expect(chipAgent('/p/a.ts')).toBeNull();
   });
+
+  it('leaves Local tabs out: their chat stays on this Mac', () => {
+    const local: AgentDto = { id: 'l', name: 'Local', status: 'idle', kind: 'acp', acpAgent: 'local' };
+    expect(agentsFor([local], 'me', '')).toEqual([]);
+    expect(agentsFor([local], 'me', 'loc')).toEqual([]);
+  });
 });

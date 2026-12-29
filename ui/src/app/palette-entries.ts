@@ -1,4 +1,4 @@
-import { AGENT_IDS, agentOfKind } from './agent-setup.service';
+import { AGENT_IDS, REMOTE_AGENTS, agentOfKind } from './agent-setup.service';
 import { AgentDto, AgentId, CommandsDto, NewAgentKind, SimDeviceDto, WorkspaceDto } from './api.service';
 import { PaletteEntry } from './command-palette.component';
 import { tildePath } from './paths';
@@ -130,7 +130,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
             })),
         ]
       : [];
-  const added = s.agents ?? AGENT_IDS;
+  const added = s.agents ?? REMOTE_AGENTS;
   const tab = (kind: NewAgentKind, label: string, icon: PaletteEntry['icon'], hint: string): PaletteEntry[] => {
     const agent = agentOfKind(kind);
     return agent && !added.includes(agent) ? [] : [{ id: `new:${kind}`, group: 'Actions', label, icon, hint, run: () => run.newAgent(kind) }];
@@ -139,8 +139,9 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     ...tab('acp', 'New Claude tab', 'claude', '⌘T'),
     ...tab('codex', 'New Codex tab', 'plus', '⌥⌘C'),
     ...tab('grok', 'New Grok Build tab', 'plus', '⌥⌘G'),
+    ...tab('local', 'New Local tab', 'plus', ''),
     ...tab('shell', 'New Terminal', 'terminal', '⇧⌘T'),
-    ...(AGENT_IDS.some((id) => !added.includes(id)) ? [{ id: 'add-agent', group: 'Actions' as const, label: 'Add agent…', icon: 'plus' as const, run: () => run.addAgent() }] : []),
+    ...(added !== REMOTE_AGENTS && AGENT_IDS.some((id) => !added.includes(id)) ? [{ id: 'add-agent', group: 'Actions' as const, label: 'Add agent…', icon: 'plus' as const, run: () => run.addAgent() }] : []),
     ...simulators,
     { id: 'add', group: 'Actions', label: 'Add workspace…', icon: 'folder', run: () => run.addWorkspace() },
     ...s.pickers,

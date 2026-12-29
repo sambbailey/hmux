@@ -154,8 +154,9 @@ describe('paletteEntries', () => {
   it('offers new tabs of the added agents only, and to add one while any is missing', () => {
     const run = actions();
     const ids = (agents: PaletteState['agents']) => paletteEntries(state({ agents }), run).map((e) => e.id).filter((id) => /^new:|^add-agent$/.test(id));
-    expect(ids(['claude', 'codex', 'grok'])).toEqual(['new:acp', 'new:codex', 'new:grok', 'new:shell']);
-    expect(ids(undefined)).toEqual(ids(['claude', 'codex', 'grok']));
+    expect(ids(['claude', 'codex', 'grok', 'local'])).toEqual(['new:acp', 'new:codex', 'new:grok', 'new:local', 'new:shell']);
+    // Not known yet: everything but Local, which is only ever added by hand.
+    expect(ids(undefined)).toEqual(['new:acp', 'new:codex', 'new:grok', 'new:shell']);
     expect(ids(['codex'])).toEqual(['new:codex', 'new:shell', 'add-agent']);
     expect(ids([])).toEqual(['new:shell', 'add-agent']);
     paletteEntries(state({ agents: [] }), run).find((e) => e.id === 'add-agent')!.run();
@@ -233,5 +234,12 @@ describe('paletteEntries', () => {
     expect(e).toMatchObject({ group: 'Actions', label: 'Open Overview', hint: '⌥⌘0' });
     e.run();
     expect(run.openOverview).toHaveBeenCalledOnce();
+  });
+
+  it('offers a Local tab only when added', () => {
+    const ids = (agents: PaletteState['agents']) => paletteEntries(state({ agents }), actions()).map((e) => e.id);
+    expect(ids(['claude', 'local'])).toContain('new:local');
+    expect(ids(['claude'])).not.toContain('new:local');
+    expect(ids(undefined)).not.toContain('new:local');
   });
 });

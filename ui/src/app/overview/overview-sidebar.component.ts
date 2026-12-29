@@ -1,6 +1,6 @@
 import { afterRenderEffect, ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, linkedSignal, output, signal, viewChild } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
-import { AGENT_IDS } from '../agent-setup.service';
+import { AGENT_IDS, REMOTE_AGENTS } from '../agent-setup.service';
 import { AgentDto, AgentId, NewAgentKind } from '../api.service';
 import { NewAgentMenuComponent } from '../new-agent-menu.component';
 import type { Reply } from '../open-question';
@@ -164,7 +164,7 @@ export class OverviewSidebarComponent {
   /** The added agents. */
   readonly agents = input<readonly AgentId[]>(AGENT_IDS);
   /** A remote box offers them all: `agents` is about this Mac. */
-  protected readonly every = AGENT_IDS;
+  protected readonly every = REMOTE_AGENTS;
   readonly simulators = input(false);
   /** No answer goes anywhere just now. */
   readonly held = input(false);

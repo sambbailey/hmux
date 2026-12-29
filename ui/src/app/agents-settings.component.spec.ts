@@ -6,7 +6,7 @@ import { AgentPageComponent, AgentsSettingsComponent } from './agents-settings.c
 
 type Row = Partial<AgentSetupDto>;
 const list = (over: Partial<Record<AgentId, Row>> = {}): AgentSetupDto[] =>
-  (['claude', 'codex', 'grok'] as const).map((id) => ({ id, added: false, state: 'not_found' as const, ...over[id] }));
+  (['claude', 'codex', 'grok', 'local'] as const).map((id) => ({ id, added: false, state: 'not_found' as const, ...over[id] }));
 
 function api(agents: AgentSetupDto[]) {
   return {
@@ -15,6 +15,8 @@ function api(agents: AgentSetupDto[]) {
     agentInstall: vi.fn(async (_id: AgentId): Promise<void> => undefined),
     agentInstallCancel: vi.fn(async (_id: AgentId): Promise<void> => undefined),
     agentRemove: vi.fn(async (_id: AgentId) => agents),
+    openUrl: vi.fn(async (_url: string): Promise<void> => undefined),
+    openOllama: vi.fn(async (): Promise<void> => undefined),
     onAgentsSetup: vi.fn(async () => () => {}),
   };
 }
@@ -66,13 +68,13 @@ describe('AgentsSettingsComponent', () => {
   it('puts the added ones first, whatever their state, and the rest under Available', async () => {
     const { el } = await setup({ claude: { state: 'found' }, codex: { added: true, state: 'signed_out' }, grok: { added: true, state: 'ready' } });
     const groups = Array.from(el.querySelectorAll('.hmx-set-group')).map((g) => Array.from(g.querySelectorAll('[data-agent]')).map((r) => r.getAttribute('data-agent')));
-    expect(groups).toEqual([['codex', 'grok'], ['claude']]);
+    expect(groups).toEqual([['codex', 'grok'], ['claude', 'local']]);
     expect(text(el.querySelector('h3'))).toBe('Available');
   });
 
-  it('leaves Available out once all three are added', async () => {
+  it('leaves Available out once all four are added', async () => {
     const ready: Row = { added: true, state: 'ready' };
-    const { el } = await setup({ claude: ready, codex: ready, grok: ready });
+    const { el } = await setup({ claude: ready, codex: ready, grok: ready, local: ready });
     expect(el.querySelector('h3')).toBeNull();
   });
 
@@ -102,10 +104,11 @@ describe('AgentsSettingsComponent', () => {
 
   it('names the site the installer comes from', async () => {
     const { act } = await setup();
-    expect((['claude', 'codex', 'grok'] as const).map((id) => act(id)!.title)).toEqual([
+    expect((['claude', 'codex', 'grok', 'local'] as const).map((id) => act(id)!.title)).toEqual([
       'Runs the installer from claude.ai',
       'Runs the installer from chatgpt.com',
       'Runs the installer from x.ai',
+      'Runs the installer from opencode.ai',
     ]);
   });
 
@@ -123,7 +126,7 @@ describe('AgentsSettingsComponent', () => {
     f.componentRef.setInput('added', ['claude']);
     f.detectChanges();
     const el: HTMLElement = f.nativeElement;
-    expect(Array.from(el.querySelectorAll('.hmx-set-st')).map(text)).toEqual(['', '', ''])
+    expect(Array.from(el.querySelectorAll('.hmx-set-st')).map(text)).toEqual(['', '', '', ''])
     expect(el.querySelector('.hmx-spin')).toBeNull();
     expect(el.querySelector('.act')).toBeNull();
     expect(el.querySelectorAll('button.hmx-set-open').length).toBe(1);
@@ -188,5 +191,47 @@ describe('AgentPageComponent', () => {
     await click('hmx-confirm-dialog .btn.danger');
     expect(backs()).toBe(0);
     expect(text(el.querySelector('[role=alert]'))).toBe('Could not remove Codex: disk full');
+  });
+});
+
+describe('Settings › Agents › Local', () => {
+  const line = (row: HTMLElement) => text(row.querySelector('.hmx-set-st'));
+
+  it.each<[AgentSetupDto['state'], string, string]>([
+    ['not_found', 'Needs OpenCode', 'Install'],
+    ['needs_ollama', 'Needs Ollama', 'Get Ollama'],
+    ['ollama_stopped', 'Ollama isn’t running', 'Open Ollama'],
+    ['no_model', 'No model yet. Get one in Ollama', 'Check again'],
+    ['found', 'Already on this Mac', 'Add'],
+  ])('%s says "%s" with %s', async (state, says, button) => {
+    const t = await setup({ local: { state } });
+    expect(line(t.row('local'))).toBe(says);
+    expect(t.act('local')!.textContent!.trim()).toBe(button);
+  });
+
+  it('Get Ollama opens its site, Open Ollama starts it and looks again', async () => {
+    const t = await setup({ local: { state: 'needs_ollama' } });
+    t.act('local')!.click();
+    await t.settle();
+    expect(t.api.openUrl).toHaveBeenCalledWith('https://ollama.com/download');
+  });
+
+  it('Open Ollama', async () => {
+    const t = await setup({ local: { state: 'ollama_stopped' } });
+    const looks = t.api.agentsSetup.mock.calls.length;
+    t.act('local')!.click();
+    await t.settle();
+    expect(t.api.openOllama).toHaveBeenCalled();
+    expect(t.api.agentsSetup.mock.calls.length).toBeGreaterThan(looks);
+  });
+
+  it('a short context is a hint, not a block', async () => {
+    const t = await setup({ local: { state: 'ready', added: true, lowContext: 32768 } });
+    expect(line(t.row('local'))).toBe('Works, but Ollama’s context is set low');
+    expect(t.row('local').querySelector('.hmx-set-open')).not.toBeNull();
+    t.act('local')!.click();
+    await t.settle();
+    expect(text(t.row('local'))).toContain('In the Ollama app, open Settings and move Context length to 64k or more.');
+    expect(t.act('local')!.textContent!.trim()).toBe('Hide');
   });
 });

@@ -139,3 +139,10 @@ describe('AgentSetupService', () => {
     expect(codex(s)).toBe('found');
   });
 });
+
+describe('Local', () => {
+  it('is never offered before the saved list is known', () => {
+    expect(addedAgents(null)).toEqual(['claude', 'codex', 'grok']);
+    expect(addedAgents({ agents: ['local'] } as never)).toEqual(['local']);
+  });
+});

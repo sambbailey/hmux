@@ -88,7 +88,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
     } @else if (agent().kind === 'acp') {
       <div class="pane-body sub-body">
         @for (k of beneath() ? [] : [agent().id]; track k) {
-          <hmx-chat-pane #chat [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [peek]="peek()" (login)="login.emit()" />
+          <hmx-chat-pane #chat [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [peek]="peek()" (login)="login.emit()" (agentSettings)="agentSettings.emit()" />
         }
       </div>
     } @else {
@@ -201,6 +201,7 @@ export class AgentCellComponent {
   readonly openSub = input<SubagentDto | null>(null);
 
   readonly login = output<void>();
+  readonly agentSettings = output<void>();
   /** Run again on a finished command. */
   readonly runAgain = output<void>();
   readonly focusCell = output<void>();

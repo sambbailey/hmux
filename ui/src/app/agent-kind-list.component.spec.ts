@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
 import { AgentKindListComponent } from './agent-kind-list.component';
 import { AgentId, NewAgentKind } from './api.service';
+import { REMOTE_AGENTS } from './agent-setup.service';
 
 @Component({
   imports: [AgentKindListComponent],
@@ -9,11 +10,12 @@ import { AgentId, NewAgentKind } from './api.service';
 })
 class Host {
   picked: (NewAgentKind | 'sim' | 'add')[] = [];
-  agents = signal<AgentId[]>(['claude', 'codex', 'grok']);
+  /** Everything but Local: nothing left to add. */
+  agents = signal(REMOTE_AGENTS as AgentId[]);
   simulators = signal(false);
 }
 
-async function setup(agents: AgentId[] = ['claude', 'codex', 'grok'], simulators = false) {
+async function setup(agents = REMOTE_AGENTS as AgentId[], simulators = false) {
   const f = TestBed.createComponent(Host);
   f.componentInstance.agents.set(agents);
   f.componentInstance.simulators.set(simulators);
@@ -44,7 +46,7 @@ describe('AgentKindListComponent', () => {
     [['codex'], false, ['Codex', 'Terminal', 'Add agent…'], ['codex', 'shell', 'add']],
     [['codex'], true, ['Codex', 'Terminal', 'Simulator', 'Add agent…'], ['codex', 'shell', 'sim', 'add']],
     [['claude', 'grok'], false, ['Claude', 'Grok Build', 'Terminal', 'Add agent…'], ['acp', 'grok', 'shell', 'add']],
-    [['claude', 'codex', 'grok'], true, ['Claude', 'Codex', 'Grok Build', 'Terminal', 'Simulator'], ['acp', 'codex', 'grok', 'shell', 'sim']],
+    [REMOTE_AGENTS as AgentId[], true, ['Claude', 'Codex', 'Grok Build', 'Terminal', 'Simulator'], ['acp', 'codex', 'grok', 'shell', 'sim']],
     [[], false, ['Terminal', 'Add agent…'], ['shell', 'add']],
   ])('with %j added (simulators: %s) offers those, by mouse and by keyboard', async (agents, sims, labels, picks) => {
     const { rows, key, host, settle } = await setup(agents, sims);
@@ -97,5 +99,19 @@ describe('AgentKindListComponent', () => {
     expect(rows()[3].classList).toContain('active');
     await key('Enter');
     expect(host.picked).toEqual(['shell']);
+  });
+
+  it('offers Local once added, as On this Mac, with no shortcut', async () => {
+    const { rows } = await setup(['claude', 'codex', 'grok', 'local']);
+    const local = rows()[3];
+    expect(local.querySelector('.label')!.textContent).toBe('Local');
+    expect(local.querySelector('.sub')!.textContent).toBe('On this Mac');
+    expect(local.querySelectorAll('kbd').length).toBe(0);
+    expect(local.querySelector('svg.ic-local path')).not.toBeNull();
+  });
+
+  it('offers neither Local nor to add it in a remote project', async () => {
+    const { rows } = await setup(REMOTE_AGENTS as AgentId[]);
+    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude', 'Codex', 'Grok Build', 'Terminal']);
   });
 });

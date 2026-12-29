@@ -2,6 +2,7 @@ import { jobOf } from './mate/job';
 import { MateIconComponent } from './mate/mate-icon.component';
 import { PartyComponent } from './mate/party.component';
 import { HARNESSES, harnessOf } from './harness';
+import { modelMark } from './local-models';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -192,7 +193,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
         } @else if (loaded()) {
           <div class="welcome">
             @if (harness(); as h) {
-              <svg class="logo harness" [class]="'ic-' + h.id" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="h.icon" fill="currentColor" fill-rule="evenodd"/></svg>
+              <svg class="logo harness" [class]="'ic-' + h.id" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="h.id === 'local' ? localIcon() : h.icon" fill="currentColor" fill-rule="evenodd"/></svg>
             } @else {
               <svg class="logo claude" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="logo" fill="currentColor"/></svg>
             }
@@ -228,6 +229,12 @@ function cannotRun(type: AcpTabState['type']): boolean {
         </div>
         @if (n.kind === 'login') {
           <button type="button" class="secondary" [disabled]="acting() === 'login'" (click)="login.emit()">Log in</button>
+        } @else if (n.kind === 'ollama') {
+          <button type="button" class="secondary" (click)="openOllama()">Open Ollama</button>
+        } @else if (n.kind === 'model') {
+          <button type="button" class="secondary" (click)="openPicker('model')">Choose a model</button>
+        } @else if (n.kind === 'install' && harness()?.id === 'local') {
+          <button type="button" class="secondary" (click)="agentSettings.emit()">Open Settings</button>
         } @else if (n.kind === 'crashed') {
           <button type="button" class="secondary restart" (click)="restart()">Restart</button>
         }
@@ -622,6 +629,8 @@ export class ChatPaneComponent implements OnInit, Findable {
   readonly draftChange = output<boolean>();
   /** The tab isn't logged in and the user asked to log in. */
   readonly login = output<void>();
+  /** Open Settings › Agents (a Local tab that needs OpenCode). */
+  readonly agentSettings = output<void>();
 
   protected readonly logo = BRAND_ICONS.claude.path;
   protected readonly state = signal<AcpTabState>({ type: 'not_started' });
@@ -762,6 +771,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** A Codex or Grok tab: no Claude account actions, slash commands or subagent controls. */
   protected readonly harness = computed(() => harnessOf(this.agent()));
   protected readonly who = computed(() => this.harness()?.label ?? 'Claude');
+  protected readonly localIcon = computed(() => modelMark(this.agent().acpModel).icon);
   /** Whether `/compact` means something to the tab's agent. */
   protected readonly canCompact = computed(() => !this.harness() || this.adapterCommands().some((c) => c.name === 'compact'));
   protected readonly slashSections = computed(() => {
@@ -807,6 +817,8 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** What agents did last: asked for only while the `@` list is open. */
   private readonly calls = signal<ServerCalls | null>(null);
   private readonly footer = viewChild(ChatFooterComponent);
+  /** Why a Local tab's last message wasn't sent, when there is something to do about it. */
+  private readonly localStop = signal<(Notice & { kind: 'ollama' | 'model' }) | null>(null);
   private readonly claudeHere = inject(ClaudeHere);
   /** The other Mac this tab's Claude runs on: its account is not ours to sign in. */
   private readonly elsewhere = computed(() => this.claudeHere.elsewhere(this.agent()));
@@ -837,7 +849,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     const h = this.harness();
     const note = this.actionNote();
     // State notices (log in, install, restart) carry buttons; the action note never replaces them.
-    const fallback = note ? { kind: 'action' as const, title: '', text: note } : null;
+    const fallback = this.localStop() ?? (note ? { kind: 'action' as const, title: '', text: note } : null);
     switch (s.type) {
       case 'not_logged_in':
         if (h) {
@@ -863,6 +875,8 @@ export class ChatPaneComponent implements OnInit, Findable {
         return { kind: 'install', ...HARNESSES.codex.missing };
       case 'grok_not_installed':
         return { kind: 'install', ...HARNESSES.grok.missing };
+      case 'open_code_not_installed':
+        return { kind: 'install', ...HARNESSES.local.missing };
       case 'claude_not_installed':
         return { kind: 'install', title: "Claude Code isn't installed.", text: 'The Claude tab runs on your Claude Code install and login. Install Claude Code, then try again.' };
       case 'crashed':
@@ -1393,8 +1407,29 @@ export class ChatPaneComponent implements OnInit, Findable {
     const id = this.agent().id;
     this.claudeHere.retry(id);
     const mentions = files.flatMap((f) => chipAgent(f)?.id ?? []);
-    if (!mentions.length) return this.api.acpPrompt(id, text, files);
-    return this.withCopies(files).then((real) => this.api.acpPrompt(id, text, real, mentions));
+    this.localStop.set(null);
+    const sent = !mentions.length ? this.api.acpPrompt(id, text, files) : this.withCopies(files).then((real) => this.api.acpPrompt(id, text, real, mentions));
+    if (this.harness()?.id !== 'local') return sent;
+    return sent.catch((e: unknown) => {
+      if (this.agent().id === id) this.explainLocal(errText(e));
+      throw e;
+    });
+  }
+
+  /** Put the runtime's refusal of a Local message into words, with what to do. */
+  private explainLocal(why: string): void {
+    if (why.includes('Ollama isn\'t running')) {
+      this.localStop.set({ kind: 'ollama', title: 'Ollama isn’t running', text: 'Local needs it to reach your models. Open it, then send your message again.' });
+    } else if (why.includes('is no longer in Ollama')) {
+      const model = why.slice(0, why.indexOf(' is no longer'));
+      this.localStop.set({ kind: 'model', title: `${model} is no longer in Ollama`, text: 'Pick another model to carry on. Local never swaps one by itself.' });
+    } else {
+      this.actionNote.set(why);
+    }
+  }
+
+  protected openOllama(): void {
+    void this.api.openOllama().catch((e: unknown) => this.actionNote.set(`Couldn't open Ollama: ${errText(e)}`));
   }
 
   /** A key while the `@` list is open; true when the list took it. */
@@ -2007,7 +2042,7 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   protected checkHarnessLogin(): void {
     const h = this.harness();
-    if (!h || this.state().type !== 'not_logged_in') return;
+    if (!h || h.id === 'local' || this.state().type !== 'not_logged_in') return;
     void this.api
       .harnessAuthStatus(h.id)
       .then((ok) => this.harnessLoggedIn.set(ok))
@@ -2053,7 +2088,7 @@ function readBase64(file: Blob): Promise<string> {
 
 /** The banner above the message box. */
 interface Notice {
-  kind: 'login' | 'install' | 'crashed' | 'failed' | 'waiting' | 'action';
+  kind: 'login' | 'install' | 'crashed' | 'failed' | 'waiting' | 'action' | 'ollama' | 'model';
   title: string;
   text: string;
   detail?: string;

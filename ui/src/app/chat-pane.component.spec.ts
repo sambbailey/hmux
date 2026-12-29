@@ -54,6 +54,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
   let onAboutYou: (e: AboutYouDto) => void = () => {};
   const api = {
     aboutYou: vi.fn().mockResolvedValue({ available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [] } as AboutYouDto),
+    localModels: vi.fn().mockResolvedValue([]),
     onAboutYouChanged: vi.fn((cb: (e: AboutYouDto) => void) => ((onAboutYou = cb), Promise.resolve(() => {}))),
     aboutYouAnswer: vi.fn().mockResolvedValue(undefined),
     boardConfirms: vi.fn().mockResolvedValue([] as BoardConfirmDto[]),
@@ -886,6 +887,57 @@ describe('ChatPaneComponent', () => {
     expect(n.textContent).toContain("Claude isn't logged in");
     q(n, 'button')!.click();
     expect(t.f.componentInstance.logins).toBe(1);
+  });
+
+  describe('Local tab', () => {
+    const asLocal = (t: ReturnType<typeof setup>, acpModel = 'gemma4:26b') => t.f.componentInstance.agent.set({ ...agent(), name: 'Local', acpAgent: 'local', acpModel });
+    const refused = async (message: string) => {
+      const acpPrompt = vi.fn().mockRejectedValue(new Error(message));
+      const openOllama = vi.fn().mockResolvedValue(undefined);
+      const t = setup({ type: 'ready' }, [], { acpPrompt, openOllama });
+      asLocal(t);
+      await flush(t.f);
+      type(t.el, 'hi');
+      key(t.el, 'Enter');
+      await flush(t.f);
+      return { ...t, openOllama };
+    };
+
+    it('welcomes_as_local', async () => {
+      const t = setup();
+      asLocal(t);
+      await flush(t.f);
+      expect(q(t.el, '.welcome')!.textContent).toContain('Nothing you type leaves this Mac.');
+      expect(q(t.el, 'textarea')!.getAttribute('placeholder')).toBe('Message Local…');
+    });
+
+    it('says_when_ollama_is_not_running_and_opens_it', async () => {
+      const t = await refused('Ollama isn\'t running');
+      expect(q(t.el, '.notice')!.textContent).toContain('Local needs it to reach your models. Open it, then send your message again.');
+      q(t.el, '.notice button')!.click();
+      expect(t.openOllama).toHaveBeenCalled();
+      expect(input(t.el).value).toBe('hi');
+    });
+
+    it('asks_for_another_model_when_its_own_is_gone', async () => {
+      const t = await refused('qwen3:14b is no longer in Ollama. Pick another model.');
+      expect(q(t.el, '.notice')!.textContent).toContain('qwen3:14b is no longer in Ollama');
+      expect(q(t.el, '.notice')!.textContent).toContain('Local never swaps one by itself.');
+      expect(q(t.el, '.notice button')!.textContent!.trim()).toBe('Choose a model');
+    });
+
+    it('says_why_an_image_was_refused', async () => {
+      const t = await refused('qwen3:14b can’t see images. Remove the image or pick a model marked “images”.');
+      expect(q(t.el, '.notice')!.textContent).toContain('pick a model marked “images”');
+    });
+
+    it('says_when_opencode_is_missing', async () => {
+      const t = setup({ type: 'open_code_not_installed' });
+      asLocal(t);
+      await flush(t.f);
+      expect(q(t.el, '.notice')!.textContent).toContain('Local needs OpenCode');
+      expect(q(t.el, '.notice button')!.textContent!.trim()).toBe('Open Settings');
+    });
   });
 
   describe('Codex tab', () => {

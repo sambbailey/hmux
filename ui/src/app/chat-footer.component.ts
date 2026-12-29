@@ -1,6 +1,7 @@
-import { harnessOf } from './harness';
+import { HARNESSES, harnessOf } from './harness';
+import { modelSize } from './local-models';
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, ElementRef, inject, input, output, signal, untracked, viewChildren } from '@angular/core';
-import { AcpConfigOption, AgentDto, HmuxApi, SettingsDto } from './api.service';
+import { AcpConfigOption, AgentDto, HmuxApi, LocalModelDto, SettingsDto } from './api.service';
 import { BUSY_HINT, MODELS } from './model';
 import { EFFORTS } from './effort';
 import { OptionChoice, OptionPickerComponent } from './option-picker.component';
@@ -60,7 +61,11 @@ function loadResolved(): Partial<Record<'model' | 'effort', string>> {
           [disabledHint]="p.hint"
           [keyHint]="p.keyHint"
           [flash]="flashes()[p.category] ?? 0"
-          (pick)="p.opt ? choose(p.opt, $event) : chooseAtStart(p.category, $event)"
+          [action]="p.action"
+          [wide]="!!p.action"
+          (actionPick)="openOllama()"
+          (opened)="p.action && loadLocalModels()"
+          (pick)="p.local ? chooseLocal(p.category, $event) : p.opt ? choose(p.opt, $event) : chooseAtStart(p.category, $event)"
         />
       }
     </div>
@@ -151,7 +156,23 @@ export class ChatFooterComponent {
   protected readonly flashes = signal<Record<string, number>>({});
   private readonly pickerEls = viewChildren(OptionPickerComponent);
 
+  /** This Mac's models, for a Local tab's picker. */
+  private readonly localModels = signal<LocalModelDto[]>([]);
+  /** A Local pick the tab's row doesn't show yet. */
+  private readonly localPicks = signal<Partial<Record<'model' | 'mode', string>>>({});
+  private readonly isLocal = computed(() => this.harness()?.id === 'local');
+
   constructor() {
+    effect(() => {
+      this.agent().id;
+      if (this.isLocal()) untracked(() => this.loadLocalModels());
+    });
+    // The tab's row caught up (or moved elsewhere): it is what shows.
+    effect(() => {
+      this.agent().acpModel;
+      this.agent().acpMode;
+      this.localPicks.set({});
+    });
     const close = (e: Event) => {
       if (e instanceof KeyboardEvent ? e.key === 'Escape' : !this.host.nativeElement.contains(e.target as Node)) this.menuOpen.set(false);
     };
@@ -197,7 +218,64 @@ export class ChatFooterComponent {
     });
   }
 
+  protected loadLocalModels(): void {
+    this.api
+      .localModels()
+      .then((m) => this.localModels.set(m))
+      // The pane's notice says why when a message can't be sent.
+      .catch(() => this.localModels.set([]));
+  }
+
+  protected openOllama(): void {
+    void this.api.openOllama().catch((e: unknown) => this.failed.emit(`Couldn't open Ollama: ${e instanceof Error ? e.message : String(e)}`));
+  }
+
+  /** A Local tab's model or mode: hmux's own, not OpenCode's options. */
+  protected async chooseLocal(category: string, value: string): Promise<void> {
+    const key = category === 'mode' ? 'mode' : 'model';
+    this.localPicks.update((p) => ({ ...p, [key]: value }));
+    try {
+      await this.api.acpSetConfig(this.agent().id, key, key === 'model' ? `ollama/${value}` : value, false);
+    } catch (e) {
+      this.localPicks.update(({ [key]: _, ...rest }) => rest);
+      this.failed.emit(`Couldn't change the ${key}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  private localPickers() {
+    const agent = this.agent();
+    const settings = this.settings();
+    const picks = this.localPicks();
+    const models = this.localModels();
+    const base = { local: true, opt: undefined, disabled: this.starting(), hint: BUSY_HINT };
+    return [
+      {
+        ...base,
+        category: 'model' as const,
+        label: 'Model',
+        choices: models.map((m) => ({ value: m.id, name: m.name, detail: `${m.vision ? 'images' : 'text only'} · ${modelSize(m.size)}` })),
+        current: picks.model ?? agent.acpModel ?? settings?.localModel ?? models[0]?.id ?? '',
+        fallback: agent.acpModel ?? settings?.localModel ?? 'Model',
+        pending: picks.model !== undefined,
+        keyHint: KEY_HINTS.model,
+        action: 'Get more models in Ollama',
+      },
+      {
+        ...base,
+        category: 'mode' as const,
+        label: 'Mode',
+        choices: HARNESSES.local.modes.map((m) => ({ value: m.value, name: m.label })),
+        current: picks.mode ?? agent.acpMode ?? settings?.localMode ?? HARNESSES.local.defaultMode,
+        fallback: 'Ask first',
+        pending: picks.mode !== undefined,
+        keyHint: KEY_HINTS.mode,
+        action: '',
+      },
+    ];
+  }
+
   protected readonly pickers = computed(() => {
+    if (this.isLocal()) return this.localPickers();
     const cfg = this.config();
     const picks = this.picks();
     const atStart = this.atStart();
@@ -213,6 +291,8 @@ export class ChatFooterComponent {
       if (planned.model === 'Default' && known.model) planned.model = known.model;
       if (planned.effort === 'Default' && known.effort) planned.effort = known.effort;
       return {
+        local: false,
+        action: '',
         fallback: notStarted ? planned[key] : 'Default',
         category,
         label,
@@ -237,7 +317,8 @@ export class ChatFooterComponent {
     const next = nextChoice(category, p.choices, current);
     if (next === null) return;
     this.flashes.update((f) => ({ ...f, [category]: (f[category] ?? 0) + 1 }));
-    if (p.opt) void this.choose(p.opt, next, false);
+    if (p.local) void this.chooseLocal(category, next);
+    else if (p.opt) void this.choose(p.opt, next, false);
     else void this.chooseAtStart(category, next);
   }
   /** Open a picker's list (⌥P, ⌥M, ⌘K); does nothing while it is disabled or already open. */

@@ -36,6 +36,7 @@ describe('OverviewEmptyComponent', () => {
   it('a workspace on another machine offers every kind', () => {
     const { chips } = render([ws('far', 0, 'r1')]);
     expect(chips().map((c) => c.textContent!.trim())).toContain('Codex');
+    expect(chips().map((c) => c.textContent!.trim())).not.toContain('Local');
   });
 
   it('without a workspace there is nothing to pick', () => {

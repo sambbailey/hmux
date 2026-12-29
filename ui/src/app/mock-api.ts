@@ -85,6 +85,7 @@ import type {
   SimTab,
   ClaudeModelDto,
   HarnessModelDto,
+  LocalModelDto,
   StateDto,
   GitFileDiffDto,
   GitLogDto,
@@ -728,6 +729,11 @@ const CYCLE = ['running', 'needs_you', 'running', 'done', 'idle'];
 const TICK_MS = 4000;
 const LINE_MS = 35;
 
+const MOCK_LOCAL_MODELS: LocalModelDto[] = [
+  { id: 'gemma4:26b-a4b-it-qat', name: 'gemma4:26b-a4b-it-qat', size: 16_000_000_000, vision: true, thinking: true },
+  { id: 'qwen3:14b', name: 'qwen3:14b', size: 10_000_000_000, vision: false, thinking: false },
+];
+
 export class MockHmuxApi implements Api {
   /** `?link=…`: the first project is linked to devbox. */
   linkWorkspace(): void {
@@ -1155,11 +1161,12 @@ export class MockHmuxApi implements Api {
   /** Like the backend: a shell is named after itself (zsh). */
   async createAgent(workspaceId: string, name?: string, newKind: NewAgentKind = 'claude'): Promise<AgentDto> {
     const n = this.nextId++;
-    const harness = newKind === 'codex' || newKind === 'grok' ? newKind : null;
+    const harness = newKind === 'codex' || newKind === 'grok' || newKind === 'local' ? newKind : null;
     const kind: AgentKind = harness ? 'acp' : (newKind as AgentKind);
     const fallback = newKind === 'shell' ? 'zsh' : harness ? HARNESSES[harness].label : kind === 'acp' ? 'Claude' : `agent ${n}`;
     const agent: AgentDto = { id: `a${n}`, name: name ?? fallback, status: 'idle', kind, statusChangedMs: Date.now() };
     if (kind === 'acp') agent.acpAgent = harness ?? 'claude';
+    if (harness === 'local') Object.assign(agent, { acpModel: this.settings.localModel ?? MOCK_LOCAL_MODELS[0].id, acpMode: this.settings.localMode ?? 'ask' });
     if (kind === 'claude') Object.assign(agent, mockModelFor(this.settings.defaultModel));
     this.state.workspaces.find((w) => w.id === workspaceId)?.agents.push(agent);
     return { ...agent };
@@ -1511,6 +1518,12 @@ export class MockHmuxApi implements Api {
     if (acpAgent && this.agentStates[acpAgent] === 'signed_out') this.setAgent(acpAgent, 'ready', true);
     return this.createAgent(workspaceId, `${acpAgent && acpAgent !== 'claude' ? HARNESSES[acpAgent].label : 'Claude'} login`, 'shell');
   }
+  async localModels(): Promise<LocalModelDto[]> {
+    return MOCK_LOCAL_MODELS;
+  }
+  async openOllama(): Promise<void> {
+    if (this.agentStates.local === 'ollama_stopped') this.emit('agents-setup-changed', this.setAgent('local', 'found'));
+  }
   async harnessAuthStatus(): Promise<boolean> {
     return true;
   }
@@ -1521,6 +1534,7 @@ export class MockHmuxApi implements Api {
     claude: this.agentsKind === 'none' ? 'found' : 'ready',
     codex: !this.agentsKind ? 'ready' : this.agentsKind === 'broken' ? 'too_old' : 'found',
     grok: this.agentsKind ? 'not_found' : 'ready',
+    local: this.agentsKind === 'broken' ? 'ollama_stopped' : this.agentsKind ? 'not_found' : 'found',
   };
   private agentInstalls = new Map<AgentId, ReturnType<typeof setTimeout>>();
   private agentList(): AgentSetupDto[] {
@@ -1601,6 +1615,13 @@ export class MockHmuxApi implements Api {
     return this.cfg(agentId).map((o) => ({ ...o }));
   }
   async acpSetConfig(agentId: string, configId: string, value: string, _remember = true): Promise<void> {
+    const local = this.state.workspaces.flatMap((w) => w.agents).find((a) => a.id === agentId && a.acpAgent === 'local');
+    if (local) {
+      if (configId === 'model') local.acpModel = value.replace(/^ollama\//, '');
+      else local.acpMode = value;
+      this.emit('workspaces-changed', {});
+      return;
+    }
     const c = this.cfg(agentId).map((o) => (o.id === configId ? { ...o, current: value } : o));
     this.acpCfg.set(agentId, c);
     this.emit('acp-config', { agentId, options: c } satisfies AcpConfigEvent);

@@ -269,6 +269,7 @@
             (ratioChange)="onRatioChange(workspace()!.id, g, $event)"
             (login)="agentLogin($event)"
             (runAgain)="onMenuAction('restart', $event)"
+            (agentSettings)="openSettingsAt('agents')"
             (closeSub)="closeSub()"
             (messageLead)="messageViaLead($event.agent, $event.sub)"
           />
@@ -288,6 +289,7 @@
           [waitingOnBg]="waitingOnBg(a)"
           [openSub]="openSubFor(a)"
           (login)="agentLogin(a)"
+          (agentSettings)="openSettingsAt('agents')"
           (runAgain)="onMenuAction('restart', a)"
           (closeSub)="closeSub()"
           (messageLead)="messageViaLead(a, $event)"
@@ -373,6 +375,7 @@
           (ratioChange)="onRatioChange($event.workspaceId, $event.change.group, $event.change)"
           (openTicket)="openTicket($event.workspaceId, $event.ticketId)"
           (login)="agentLogin($event)"
+          (agentSettings)="openSettingsAt('agents')"
           (messageLead)="messageViaLead($event.lead, $event.sub)"
           (create)="newAgent($event.kind, $event.workspaceId)"
           (createSim)="pickWorkspace($event); openSimulator()"

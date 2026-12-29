@@ -34,6 +34,11 @@ const api = {
   onSettingsChanged: vi.fn((cb: (s: SettingsDto) => void) => ((fireSettings = cb), Promise.resolve(() => {}))),
   acpSetConfig: vi.fn().mockResolvedValue(undefined),
   acpSetStartPick: vi.fn().mockResolvedValue(undefined),
+  localModels: vi.fn(async () => [
+    { id: 'gemma4:26b', name: 'gemma4:26b', size: 16_000_000_000, vision: true, thinking: true },
+    { id: 'qwen3:14b', name: 'qwen3:14b', size: 10_000_000_000, vision: false, thinking: false },
+  ]),
+  openOllama: vi.fn().mockResolvedValue(undefined),
   onAcpConfigError: vi.fn((cb: (e: { agentId: string; message: string }) => void) => ((fireError = cb), Promise.resolve(() => {}))),
 };
 beforeEach(() => {
@@ -443,5 +448,51 @@ describe('ChatFooterComponent keyboard cycle and open', () => {
   it('pill titles name their keys', async () => {
     const { pills } = await withCfg(CFG);
     expect(pills().map((p) => p.getAttribute('title'))).toEqual(['Model (⌥P)', 'Effort (⌥E)', 'Mode (⇧Tab, ⌥M)']);
+  });
+});
+
+describe('a Local tab’s footer', () => {
+  async function local(over: Partial<AgentDto> = {}, config: AcpConfigOption[] = []) {
+    const f = TestBed.createComponent(Host);
+    f.componentInstance.agent.set({ id: 'a1', name: 'Local', status: 'idle', kind: 'acp', acpAgent: 'local', acpModel: 'gemma4:26b', acpMode: 'ask', ...over });
+    f.componentInstance.config.set(config);
+    const settle = async () => {
+      f.detectChanges();
+      await new Promise((r) => setTimeout(r));
+      f.detectChanges();
+    };
+    await settle();
+    const el = f.nativeElement as HTMLElement;
+    const pills = () => Array.from(el.querySelectorAll<HTMLButtonElement>('.opt-btn'));
+    const options = () => Array.from(el.querySelectorAll<HTMLElement>('[role=option]'));
+    return { f, el, settle, pills, options };
+  }
+
+  it('shows its model and mode, not OpenCode’s Build and Plan', async () => {
+    const t = await local({}, [{ id: 'mode', name: 'Session Mode', category: 'mode', current: 'build', options: [{ value: 'build', name: 'Build' }] }]);
+    expect(t.pills().map((p) => p.textContent!.trim())).toEqual(['gemma4:26b', 'Ask first']);
+  });
+
+  it('lists the models on this Mac with what each takes, and picks one', async () => {
+    const t = await local();
+    t.pills()[0].click();
+    await t.settle();
+    const part = (sel: string) => t.options().map((o) => o.querySelector(sel)!.textContent!.trim());
+    expect(part('.label')).toEqual(['gemma4:26b', 'qwen3:14b']);
+    expect(part('.detail')).toEqual(['images · 15 GB', 'text only · 9.3 GB']);
+    expect(part('.check')).toEqual(['✓', '']);
+    expect(t.el.textContent).toContain('Get more models in Ollama');
+    t.options()[1].click();
+    await t.settle();
+    expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'model', 'ollama/qwen3:14b', false);
+  });
+
+  it('picks a mode for this tab', async () => {
+    const t = await local();
+    t.pills()[1].click();
+    await t.settle();
+    t.options()[1].click();
+    await t.settle();
+    expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'mode', 'full', false);
   });
 });

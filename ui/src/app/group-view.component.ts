@@ -50,6 +50,7 @@ interface Drag {
               (focusCell)="focusCell.emit(node.agentId)"
               (login)="login.emit(a)"
               (runAgain)="runAgain.emit(a)"
+              (agentSettings)="agentSettings.emit()"
               (closeSub)="closeSub.emit()"
               (messageLead)="messageLead.emit({ agent: a, sub: $event })"
             >
@@ -143,6 +144,7 @@ export class GroupViewComponent implements OnDestroy {
   readonly focusCell = output<string>();
   readonly ratioChange = output<{ path: ('a' | 'b')[]; ratio: number }>();
   readonly login = output<AgentDto>();
+  readonly agentSettings = output<void>();
   /** Run again on a finished command. */
   readonly runAgain = output<AgentDto>();
   readonly closeSub = output<void>();

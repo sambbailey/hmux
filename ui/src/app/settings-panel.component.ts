@@ -100,8 +100,16 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
               <div class="label">Default mode</div>
               <div class="note">{{ h.modeNote }}</div>
             </div>
-            <hmx-select [ariaLabel]="h.label + ' default mode'" [options]="h.modes" [value]="savedMode(h)"
-              (changed)="saveHarness(h.modeKey, $event)" />
+            @if (h.id === 'local') {
+              <div class="hmx-seg" role="radiogroup" [attr.aria-label]="h.label + ' default mode'">
+                @for (m of h.modes; track m.value) {
+                  <button type="button" role="radio" [attr.aria-checked]="savedMode(h) === m.value" (click)="saveHarness(h.modeKey, m.value)">{{ m.label }}</button>
+                }
+              </div>
+            } @else {
+              <hmx-select [ariaLabel]="h.label + ' default mode'" [options]="h.modes" [value]="savedMode(h)"
+                (changed)="saveHarness(h.modeKey, $event)" />
+            }
           </div>
         </div>
     </ng-template>
@@ -415,6 +423,10 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
           }
           @case ('codex') { <ng-container [ngTemplateOutlet]="harnessPage" [ngTemplateOutletContext]="{ $implicit: harnesses.codex }" /> }
           @case ('grok') { <ng-container [ngTemplateOutlet]="harnessPage" [ngTemplateOutletContext]="{ $implicit: harnesses.grok }" /> }
+          @case ('local') {
+            <p class="note">Chats with a model on this Mac, through Ollama and OpenCode. Nothing you type leaves this Mac.</p>
+            <ng-container [ngTemplateOutlet]="harnessPage" [ngTemplateOutletContext]="{ $implicit: harnesses.local }" />
+          }
           }
           </hmx-agent-page>
           }
@@ -731,9 +743,12 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly tabModeOptions: SelectOption[] = CLAUDE_TAB_MODES.map((m) => ({ value: m.value, label: m.label }));
   protected readonly harnesses = HARNESSES;
   /** Each agent page's model list: loaded when the page first shows. */
-  protected readonly harnessLists = signal<Record<HarnessId, ModelList>>({ codex: { state: 'idle' }, grok: { state: 'idle' } });
+  protected readonly harnessLists = signal<Record<HarnessId, ModelList>>({ codex: { state: 'idle' }, grok: { state: 'idle' }, local: { state: 'idle' } });
   protected savedModel(h: Harness): string {
-    return this.local()[h.modelKey] ?? '';
+    // Local has no Auto: unset is the first model Ollama lists.
+    const list = this.harnessLists()[h.id];
+    const first = h.id === 'local' && list.state === 'ok' ? list.models[0]?.id : undefined;
+    return this.local()[h.modelKey] ?? first ?? '';
   }
   protected savedMode(h: Harness): string {
     return this.local()[h.modeKey] ?? h.defaultMode;
@@ -747,11 +762,12 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
       const l = this.harnessLists()[h.id];
       const models = l.state === 'ok' ? l.models : [];
       const saved = this.local()[h.modelKey];
-      const opts: SelectOption[] = [{ value: '', label: 'Auto' }, ...models.map((m) => ({ value: m.id, label: m.name }))];
+      const auto = h.id === 'local' ? [] : [{ value: '', label: 'Auto' }];
+      const opts: SelectOption[] = [...auto, ...models.map((m) => ({ value: m.id, label: m.name }))];
       if (saved && !models.some((m) => m.id === saved)) opts.push({ value: saved, label: saved });
       return opts;
     };
-    return { codex: of(HARNESSES.codex), grok: of(HARNESSES.grok) };
+    return { codex: of(HARNESSES.codex), grok: of(HARNESSES.grok), local: of(HARNESSES.local) };
   });
   protected harnessModelOptions(h: Harness): SelectOption[] {
     return this.modelOptions()[h.id];
@@ -760,6 +776,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     const l = this.harnessLists()[h.id];
     if (l.state === 'loading') return `Loading ${h.label} models…`;
     if (l.state !== 'error') return '';
+    if (h.id === 'local' && l.kind === 'not_running') return 'Ollama isn’t running, so the model list isn’t available.';
     if (l.kind === 'not_installed') return `${h.missing.title.slice(0, -1)}, so the model list isn't available.`;
     if (l.kind === 'not_logged_in') return `Log in with \`${h.login}\` to see ${h.label} models.`;
     return `Couldn't load ${h.label} models.`;
@@ -872,7 +889,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
 
   private showAgent(id: AgentId | null): void {
     this.agent.set(id);
-    if (id === 'codex' || id === 'grok') this.loadModels(id);
+    if (id && id !== 'claude') this.loadModels(id);
   }
 
   protected openAgent(id: AgentId): void {
@@ -917,12 +934,12 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   }
 
   /** Ask an agent for its models (once per successful load; a failure is retried on the next visit). */
-  private loadModels(id: 'codex' | 'grok'): void {
+  private loadModels(id: HarnessId): void {
     const st = this.harnessLists()[id].state;
     if (st === 'loading' || st === 'ok') return;
     const set = (l: ModelList) => !this.destroyed && this.harnessLists.update((all) => ({ ...all, [id]: l }));
     set({ state: 'loading' });
-    this.api.harnessModels(id).then(
+    (id === 'local' ? this.api.localModels() : this.api.harnessModels(id)).then(
       (models) => set({ state: 'ok', models }),
       (e: unknown) => set({ state: 'error', kind: errText(e) }),
     );

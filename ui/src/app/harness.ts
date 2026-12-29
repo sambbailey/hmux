@@ -4,7 +4,7 @@ import { BRAND_ICONS } from './brand-icons';
 /**
  * The agents, besides Claude, that a chat tab can run on their own install and login.
  */
-export type HarnessId = 'codex' | 'grok';
+export type HarnessId = 'codex' | 'grok' | 'local';
 
 export interface Harness {
   id: HarnessId;
@@ -20,8 +20,8 @@ export interface Harness {
   /** The modes its tabs offer (its adapter's values). */
   modes: { value: string; label: string }[];
   defaultMode: string;
-  modelKey: 'codexModel' | 'grokModel';
-  modeKey: 'codexMode' | 'grokMode';
+  modelKey: 'codexModel' | 'grokModel' | 'localModel';
+  modeKey: 'codexMode' | 'grokMode' | 'localMode';
   /** The settings page's note under Default model. */
   autoNote: string;
   /** The one under Default mode. */
@@ -72,6 +72,25 @@ export const HARNESSES: Record<HarnessId, Harness> = {
     modeKey: 'grokMode',
     autoNote: 'For new Grok Build tabs. Auto uses the model in your Grok config.',
     modeNote: 'For every Grok Build tab, from the next time it starts.',
+  },
+  local: {
+    id: 'local',
+    label: 'Local',
+    // Where the model maker isn't known (`modelMark`).
+    icon: BRAND_ICONS.ollama.path,
+    // It has no sign-in.
+    login: '',
+    missing: { title: 'Local needs OpenCode', text: 'OpenCode runs the chat on your model.' },
+    welcome: 'Chats with a model on this Mac. Nothing you type leaves this Mac.',
+    modes: [
+      { value: 'ask', label: 'Ask first' },
+      { value: 'full', label: 'Full access' },
+    ],
+    defaultMode: 'ask',
+    modelKey: 'localModel',
+    modeKey: 'localMode',
+    autoNote: 'For new Local tabs.',
+    modeNote: 'Ask first asks before edits and commands. With Full access, commands can reach other apps on this Mac, which could pass data on.',
   },
 };
 
