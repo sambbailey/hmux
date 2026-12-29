@@ -29,6 +29,7 @@ import { AcpSubagentDto, AgentDto, AgentId, AgentLimitsDto, AgentKind, AgentToas
 import { MachineMeterComponent } from './machine-meter.component';
 import { UsageMeterComponent } from './usage-meter.component';
 import { LinkPillComponent } from './link/link-pill.component';
+import { LinkService } from './link/link.service';
 import { GitPillComponent } from './git-pill.component';
 import { GitPaneComponent } from './git/git-pane.component';
 import { GitFileDiffComponent } from './git/git-file-diff.component';
@@ -188,6 +189,8 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly paneLoading = inject(PaneLoading);
   private readonly menu = inject(AgentMenuService);
   private readonly wsMenu = inject(WorkspaceMenuService);
+  /** Looks after linked workspaces whatever is on screen: it fetches, brings in and answers the remote. */
+  private readonly links = inject(LinkService);
   readonly maxName = MAX_NAME;
   readonly maxWsName = MAX_WS_NAME;
   /** Agent whose name is being edited inline. */
