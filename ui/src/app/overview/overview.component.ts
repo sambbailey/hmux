@@ -43,6 +43,9 @@ interface Note {
 const GONE_MS = 4_000;
 /** An answered row makes way for the next one: no answer goes anywhere for this long, so a double click cannot reach that. */
 const SETTLE_MS = 400;
+/** The side panel's least width, and what it leaves the wall. */
+const PANEL_MIN = 360;
+const WALL_MIN = 420;
 /** A second click this soon, this near, belongs to the first. */
 const DOUBLE_MS = 500;
 const DOUBLE_PX = 5;
@@ -132,7 +135,27 @@ const FILTERS: [WallFilter, string][] = [
       </div>
     </div>
     @if (open(); as o) {
+      @if (beside()) {
+        <div
+          class="split"
+          [class.dragging]="dragging()"
+          [style.right.px]="panelWidth() - 3"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize side panel"
+          tabindex="0"
+          [attr.aria-valuenow]="panelWidth()"
+          [attr.aria-valuemin]="PANEL_MIN"
+          [attr.aria-valuemax]="panelMax()"
+          title="Drag to resize · double-click to reset"
+          (pointerdown)="startResize($event)"
+          (dblclick)="view.setShare(null)"
+          (keydown.arrowleft)="$event.preventDefault(); resizeTo(panelWidth() + 16)"
+          (keydown.arrowright)="$event.preventDefault(); resizeTo(panelWidth() - 16)"
+        ></div>
+      }
       <hmx-overview-panel
+        [style.flex-basis.px]="panelWidth()"
         [agent]="o.agent"
         [where]="o.where"
         [machine]="o.machine"
@@ -148,6 +171,9 @@ const FILTERS: [WallFilter, string][] = [
     :host { position: absolute; inset: 0; z-index: 22; display: flex; background: var(--pane-bg); outline: none; user-select: none; -webkit-user-select: none; }
     button { font: inherit; color: inherit; cursor: default; }
     .wall { flex: 1 1 0; min-width: 0; overflow-y: auto; box-sizing: border-box; padding: 16px 20px 24px; display: flex; flex-direction: column; gap: 16px; }
+    .split { position: absolute; top: 0; bottom: 0; width: 6px; z-index: 5; cursor: col-resize; touch-action: none; outline: none; }
+    .split::after { content: ''; position: absolute; inset: 0 2.5px; transition: background 120ms var(--ease); }
+    .split:is(:hover, .dragging, :focus-visible)::after { background: var(--accent); }
     .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
     .bar .hmx-seg > button { min-width: 0; padding: 0 9px; }
     .n { margin-left: 3px; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
@@ -218,6 +244,15 @@ export class OverviewComponent {
   protected readonly filter = signal<WallFilter>('all');
   protected readonly text = signal('');
   protected readonly width = signal(window.innerWidth);
+  /** The panel is next to the wall; in a narrow window it covers it. */
+  protected readonly beside = computed(() => this.width() >= 900);
+  protected readonly PANEL_MIN = PANEL_MIN;
+  protected readonly panelMax = computed(() => this.width() - WALL_MIN);
+  protected readonly panelWidth = computed(() => {
+    const share = this.view.share();
+    return this.clamped(share === null ? Math.max(440, this.width() * 0.4) : this.width() * share);
+  });
+  protected readonly dragging = signal(false);
 
   /** A filter is on: a box says so when nothing in it matches. */
   protected readonly narrowed = computed(() => this.filter() !== 'all' || !!this.text().trim());
@@ -237,7 +272,7 @@ export class OverviewComponent {
       tickets: [...notes.flatMap((n) => (n.gone?.q.kind === 'ticket' && n.gone.q.workspaceId === b.ws.id ? [n.gone] : [])), ...(b.tickets ?? []).filter((t) => ticketMatches(t, b, filter, text))],
       shown: b.rows.filter((r) => matches(r, b, filter, text) || notes.some((n) => n.gone && n.row === r.agent.id)),
     }));
-    return deal(boxes, columnsFor(this.width()));
+    return deal(boxes, columnsFor(this.open() && this.beside() ? this.width() - this.panelWidth() : this.width()));
   });
 
   /** The agent in the side panel. */
@@ -256,6 +291,7 @@ export class OverviewComponent {
     const destroy = inject(DestroyRef);
     destroy.onDestroy(this.calls.watchActions());
     destroy.onDestroy(this.questions.watch());
+    destroy.onDestroy(() => this.stopDrag?.());
     // The panel opens on the first click and the wall moves: the second lands on whatever is there now.
     const second = (e: MouseEvent) => {
       const first = this.picked;
@@ -283,6 +319,33 @@ export class OverviewComponent {
       this.el.querySelector<HTMLElement>(`[data-agent="${from}"]`)?.focus();
     });
   }
+
+  private clamped(px: number): number {
+    return Math.round(Math.min(this.panelMax(), Math.max(PANEL_MIN, px)));
+  }
+
+  protected resizeTo(px: number): void {
+    this.view.setShare(this.clamped(px) / this.width());
+  }
+
+  protected startResize(e: PointerEvent): void {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    this.stopDrag?.();
+    const [x0, w0] = [e.clientX, this.panelWidth()];
+    const move = (ev: PointerEvent) => this.resizeTo(w0 + x0 - ev.clientX);
+    const ends = ['pointerup', 'pointercancel'];
+    this.stopDrag = () => {
+      window.removeEventListener('pointermove', move);
+      for (const end of ends) window.removeEventListener(end, this.stopDrag!);
+      this.dragging.set(false);
+      this.stopDrag = undefined;
+    };
+    this.dragging.set(true);
+    window.addEventListener('pointermove', move);
+    for (const end of ends) window.addEventListener(end, this.stopDrag);
+  }
+  private stopDrag: (() => void) | undefined;
 
   /** The last click on a row. */
   private picked: { id: string; at: number; x: number; y: number } | null = null;

@@ -70,6 +70,13 @@
   --tag-dev: #f5a524;
   --tag-qa: #a78bfa;
   --tag-beta: #d9805f;
+  /* Code in the Files editor: property, string, number, keyword, function, type. */
+  --syn-prop: #a9bfe8;
+  --syn-str: #b9ecc8;
+  --syn-num: #d9b978;
+  --syn-kw: #c9aef0;
+  --syn-fn: #8fbcf5;
+  --syn-type: #84cfc6;
   --ident-home: #a9b1d6;
   /* How much of a project/teammate identity hue shows (rest mixes toward --text). */
   --ident-strength: 100%;
@@ -136,6 +143,12 @@
   --tag-dev: #965400;
   --tag-qa: #6d4fd1;
   --tag-beta: #b0532f;
+  --syn-prop: #3a4f94;
+  --syn-str: #14532d;
+  --syn-num: #8a5a00;
+  --syn-kw: #7136a8;
+  --syn-fn: #1f5fa8;
+  --syn-type: #0f6a66;
   --ident-home: #4a5280;
   --ident-strength: 60%;
   --shadow-pop: 0 16px 48px rgba(15, 15, 25, 0.14), 0 2px 8px rgba(15, 15, 25, 0.08);
@@ -191,6 +204,12 @@
   --tag-dev: #ebcb8b;
   --tag-qa: #d0b0cc;
   --tag-beta: #e0a58c;
+  --syn-prop: #ebcb8b;
+  --syn-str: #a3be8c;
+  --syn-num: #c58fb8;
+  --syn-kw: #81a1c1;
+  --syn-fn: #88c0d0;
+  --syn-type: #8fbcbb;
   --ident-home: #b5bfe2;
   --ident-strength: 100%;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
@@ -246,6 +265,12 @@
   --tag-dev: #e0af68;
   --tag-qa: #bb9af7;
   --tag-beta: #ff9e64;
+  --syn-prop: #73daca;
+  --syn-str: #9ece6a;
+  --syn-num: #ff9e64;
+  --syn-kw: #bb9af7;
+  --syn-fn: #7aa2f7;
+  --syn-type: #2ac3de;
   --ident-home: #a9b1d6;
   --ident-strength: 100%;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
@@ -301,6 +326,12 @@
   --tag-dev: #f9e2af;
   --tag-qa: #cba6f7;
   --tag-beta: #fab387;
+  --syn-prop: #b4befe;
+  --syn-str: #a6e3a1;
+  --syn-num: #fab387;
+  --syn-kw: #cba6f7;
+  --syn-fn: #89b4fa;
+  --syn-type: #f9e2af;
   --ident-home: #b4befe;
   --ident-strength: 100%;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
@@ -356,6 +387,12 @@
   --tag-dev: #fabd2f;
   --tag-qa: #d3869b;
   --tag-beta: #fe8019;
+  --syn-prop: #83a598;
+  --syn-str: #b8bb26;
+  --syn-num: #d3869b;
+  --syn-kw: #fb5946;
+  --syn-fn: #8ec07c;
+  --syn-type: #fabd2f;
   --ident-home: #d5c4a1;
   --ident-strength: 100%;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
@@ -411,6 +448,12 @@
   --tag-dev: #f6c177;
   --tag-qa: #c4a7e7;
   --tag-beta: #ebbcba;
+  --syn-prop: #c4a7e7;
+  --syn-str: #f6c177;
+  --syn-num: #eb6f92;
+  --syn-kw: #5b9ab3;
+  --syn-fn: #ebbcba;
+  --syn-type: #9ccfd8;
   --ident-home: #c4c0dc;
   --ident-strength: 100%;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
@@ -466,6 +509,12 @@
   --tag-dev: #e6c384;
   --tag-qa: #a48fc6;
   --tag-beta: #ffa066;
+  --syn-prop: #e6c384;
+  --syn-str: #98bb6c;
+  --syn-num: #d27e99;
+  --syn-kw: #957fb8;
+  --syn-fn: #7e9cd8;
+  --syn-type: #7aa89f;
   --ident-home: #c8c093;
   --ident-strength: 100%;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
@@ -521,6 +570,12 @@
   --tag-dev: #e6c384;
   --tag-qa: #a292a3;
   --tag-beta: #d4a98c;
+  --syn-prop: #c4b28a;
+  --syn-str: #a5c0a5;
+  --syn-num: #c79bb0;
+  --syn-kw: #a3a9c9;
+  --syn-fn: #8fb3c4;
+  --syn-type: #8fb5b0;
   --ident-home: #a6a69c;
   --ident-strength: 100%;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
@@ -576,6 +631,12 @@
   --tag-dev: #dbbc7f;
   --tag-qa: #d699b6;
   --tag-beta: #e69875;
+  --syn-prop: #7fbbb3;
+  --syn-str: #83c092;
+  --syn-num: #d699b6;
+  --syn-kw: #e67e80;
+  --syn-fn: #a7c080;
+  --syn-type: #dbbc7f;
   --ident-home: #9da9a0;
   --ident-strength: 100%;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
@@ -631,6 +692,12 @@
   --tag-dev: #daaa3f;
   --tag-qa: #bc96f2;
   --tag-beta: #e0823d;
+  --syn-prop: #8ddb8c;
+  --syn-str: #96d0ff;
+  --syn-num: #6cb6ff;
+  --syn-kw: #f47067;
+  --syn-fn: #dcbdfb;
+  --syn-type: #f69d50;
   --ident-home: #909dab;
   --ident-strength: 100%;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
@@ -686,6 +753,12 @@
   --tag-dev: #d8a657;
   --tag-qa: #d3869b;
   --tag-beta: #e78a4e;
+  --syn-prop: #7daea3;
+  --syn-str: #a9b665;
+  --syn-num: #d3869b;
+  --syn-kw: #ea6962;
+  --syn-fn: #89b482;
+  --syn-type: #d8a657;
   --ident-home: #bda98a;
   --ident-strength: 100%;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
@@ -741,6 +814,12 @@
   --tag-dev: #f1bb79;
   --tag-qa: #b294bb;
   --tag-beta: #f58669;
+  --syn-prop: #f1bb79;
+  --syn-str: #bec975;
+  --syn-num: #f58669;
+  --syn-kw: #d286b7;
+  --syn-fn: #80c5de;
+  --syn-type: #42d9c5;
   --ident-home: #b0aba5;
   --ident-strength: 100%;
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
@@ -797,6 +876,12 @@
   --tag-dev: #8f5a0a;
   --tag-qa: #7a2fd6;
   --tag-beta: #a3420a;
+  --syn-prop: #13787d;
+  --syn-str: #317a21;
+  --syn-num: #b84a08;
+  --syn-kw: #8839ef;
+  --syn-fn: #1c60e6;
+  --syn-type: #955f13;
   --ident-home: #4c4f69;
   --ident-strength: 60%;
   --shadow-pop: 0 16px 48px rgba(15, 15, 25, 0.14), 0 2px 8px rgba(15, 15, 25, 0.08);
@@ -852,6 +937,12 @@
   --tag-dev: #7d5f00;
   --tag-qa: #6c4fb8;
   --tag-beta: #a8410f;
+  --syn-prop: #6267b2;
+  --syn-str: #207a74;
+  --syn-num: #c6337a;
+  --syn-kw: #657400;
+  --syn-fn: #1f72ac;
+  --syn-type: #8a6800;
   --ident-home: #073642;
   --ident-strength: 60%;
   --shadow-pop: 0 16px 48px rgba(15, 15, 25, 0.14), 0 2px 8px rgba(15, 15, 25, 0.08);
@@ -1332,7 +1423,8 @@ textarea.hmx-addcmd-in { resize: none; min-height: 64px; line-height: 1.5; }
 .md blockquote { padding-left: 10px; border-left: 3px solid var(--border); color: var(--text-2); }
 .md hr { margin: 1em 0; border: 0; border-top: 1px solid var(--border); }
 .md table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; }
-.md th, .md td { padding: 4px 10px; border: 1px solid var(--border); text-align: left; }
+/* Columns stay as wide as their longest word; the table scrolls when they do not fit. */
+.md th, .md td { padding: 4px 10px; border: 1px solid var(--border); text-align: left; overflow-wrap: break-word; }
 .md th { font-weight: 600; color: var(--text); }
 .thinking .md { color: var(--text-3); }
 .thinking .md strong { color: var(--text-2); }

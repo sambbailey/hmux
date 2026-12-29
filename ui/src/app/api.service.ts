@@ -1710,6 +1710,10 @@ export class HmuxApi {
   filesSearch(agentId: string, query: string): Promise<FoundFileDto[]> {
     return this.t.call<FoundFileDto[]>('files_search', { agentId, query });
   }
+  /** Save a copy of agent `of`'s chat as a file called `name`, for a message to `agentId`; its path. */
+  chatCopy(agentId: string, of: string, name: string): Promise<string> {
+    return this.t.call<string>('chat_copy', { agentId, of, name });
+  }
   fileRead(workspaceId: string, path: string): Promise<FileTextDto> {
     return this.t.call<FileTextDto>('file_read', { workspaceId, path });
   }

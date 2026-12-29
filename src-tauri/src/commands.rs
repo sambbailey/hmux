@@ -654,6 +654,18 @@ pub async fn files_search(
     .await
 }
 
+/// The file an `@agent` chip becomes when its message is sent.
+#[tauri::command]
+pub async fn chat_copy(
+    app: AppHandle,
+    agent_id: String,
+    of: String,
+    name: String,
+) -> CmdResult<String> {
+    git_blocking(move || api::chat_copy(&TauriHost(app), api::ChatCopyArgs { agent_id, of, name }))
+        .await
+}
+
 /// A project file's text and version.
 #[tauri::command]
 pub async fn file_read(

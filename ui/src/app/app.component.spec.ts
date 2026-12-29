@@ -1817,13 +1817,6 @@ describe('AppComponent', () => {
           expect(write).not.toHaveBeenCalled();
         });
 
-        it('the wall keeps its columns', async () => {
-          const { f } = await open();
-          const cols = () => ov(f)!.querySelectorAll('.col').length;
-          const n = cols();
-          await pick(f, 'agent b');
-          expect(cols()).toBe(n);
-        });
       });
 
       it('hides the sidebar', async () => {
@@ -4470,8 +4463,8 @@ describe('AppComponent', () => {
       h.remotes.remotes.set([{ id: 'r1', name: 'Box', sshHost: 'box', daemonPort: 7777 }]);
       const f = await render();
       await f.componentInstance.addWorkspace('r1');
-      await settle(f);
-      await settle(f); // the dialog loads on demand, then lists the folder
+      await settle(f); // the dialog loads on demand
+      await settle(f); // and then lists the folder
       const el = f.nativeElement as HTMLElement;
       expect(h.api.pickFolder).not.toHaveBeenCalled();
       expect(el.querySelector('hmx-remote-folder-dialog')).not.toBeNull();

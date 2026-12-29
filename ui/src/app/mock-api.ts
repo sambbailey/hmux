@@ -4,6 +4,7 @@
  * never active inside Tauri.
  */
 import { applyDrop, removeFromGroups } from './group-layout';
+import { baseName } from './at-mention';
 import { HARNESSES } from './harness';
 import { AGENT_IDS, addedAgents } from './agent-setup.service';
 import { NEVER, of } from 'rxjs';
@@ -878,7 +879,19 @@ export class MockHmuxApi implements Api {
   /** A small project tree for the Files view: path -> text (folders implied). */
   private readonly mockFiles = new Map<string, { text: string; v: number }>([
     ['README.md', { text: '# demo\n', v: 1 }],
-    ['src/main.ts', { text: "console.log('hmux');\n", v: 1 }],
+    // Real text in a few languages, so the editor's colours can be looked at.
+    ['src/main.ts', { text: "import { signal } from '@angular/core';\n\n// Tabs kept while the app runs.\nexport interface OpenFile {\n  path: string;\n  dirty: boolean;\n}\n\nexport function restore(id: string) {\n  const files = signal<OpenFile[]>([]);\n  if (!id) return files;\n  files.set(load(id, { limit: 20 }));\n  return files;\n}\n", v: 1 }],
+    ['settings.json', { text: '{\n  "detector": {\n    "enabled": true,\n    "maxFiles": 250,\n    "ignoreFiles": [],\n    "rule": "side-tab",\n    "expires": null\n  }\n}\n', v: 1 }],
+    ['Cargo.toml', { text: '# The workspace\n[package]\nname = "hmux"\nversion = "0.5.0"\npublish = false\n\n[dependencies]\ntokio = { version = "1", features = ["full"] }\n', v: 1 }],
+    ['crates/core/lib.rs', { text: 'use std::time::Duration;\n\n/// One terminal and its size.\n#[derive(Debug)]\npub struct Pty {\n    rows: u16,\n    title: String,\n}\n\nimpl Pty {\n    pub fn resize(&mut self, rows: u16) {\n        self.rows = rows.max(1);\n        println!("{} rows", self.rows);\n        self.wait(Duration::from_millis(50));\n    }\n}\n', v: 1 }],
+    ['phone/App.swift', { text: 'import SwiftUI\n\n@main\nstruct PhoneApp: App {\n    let limit = 3 // at most\n    var body: some Scene {\n        WindowGroup { Text("hmux") }\n    }\n}\n', v: 1 }],
+    ['scripts/build.sh', { text: '#!/bin/bash\nset -euo pipefail\n# Build it\nfor f in "$@"; do\n  echo "building $f"\n  cargo build --release\ndone\n', v: 1 }],
+    ['docs/plan.md', { text: '# Plan\n\nSome **bold** text and `code`, with a [link](https://example.com).\n\n- first\n\n```rust\nfn main() { let n = 1; }\n```\n', v: 1 }],
+    ['ui/styles.css', { text: '/* Card */\n.card:hover {\n  color: var(--text);\n  padding: 12px 1.5em;\n  background: #fff;\n}\n', v: 1 }],
+    ['ui/index.html', { text: '<!doctype html>\n<html lang="en">\n  <body class="app"><p>Hi &amp; bye</p></body>\n</html>\n', v: 1 }],
+    // One of each common kind, so the icons can be looked at.
+    ...['.github/ci.yml', 'design/board.png', 'tests/demo.spec.ts', '.gitignore', 'Cargo.lock', 'CLAUDE.md', 'hook.c', 'LICENSE', 'notes', 'package.json', 'ping.wav', 'setup.py']
+      .map((p): [string, { text: string; v: number }] => [p, { text: `${p}\n`, v: 1 }]),
   ]);
   async filesList(_workspaceId: string, dir: string): Promise<FileEntryDto[]> {
     const pre = dir ? dir + '/' : '';
@@ -903,6 +916,9 @@ export class MockHmuxApi implements Api {
     const inside = query.slice(0, cut).replace(/\/$/, '');
     const part = query.slice(cut).toLowerCase();
     return all.filter((f) => (part ? `${f.detail}/`.startsWith(inside) && f.name.toLowerCase().includes(part) : f.detail === inside));
+  }
+  async chatCopy(_agentId: string, of: string, name: string): Promise<string> {
+    return `/tmp/hmux-mock/chats/${of}/${name}`;
   }
   async fileRead(_workspaceId: string, path: string): Promise<FileTextDto> {
     const f = this.mockFiles.get(path);
@@ -1234,7 +1250,7 @@ export class MockHmuxApi implements Api {
       this.emit('acp-queue', { agentId, queue: [...this.queueOf(agentId)] } satisfies AcpQueueEvent);
       return;
     }
-    if (files.length) text = [text, files.map((f) => `@${f.split('/').pop()}`).join(' ')].filter(Boolean).join('\n\n');
+    if (files.length) text = [text, files.map((f) => `@${baseName(f)}`).join(' ')].filter(Boolean).join('\n\n');
     const fresh = t.state.type === 'not_started';
     this.acpSet(agentId, { type: fresh ? 'starting' : 'running' });
     setTimeout(() => {

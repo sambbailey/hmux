@@ -1043,6 +1043,7 @@ impl Deref for AppState {
 
 impl AppState {
     pub fn new(core: Arc<CoreState>, tmux: Tmux) -> AppState {
+        crate::chat_copy::prune(&core.paths.data_dir, std::time::SystemTime::now());
         AppState {
             core,
             tmux,
