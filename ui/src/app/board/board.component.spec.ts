@@ -23,6 +23,7 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
   const api = {
     triggerList: vi.fn(async () => triggers()),
     boardState: vi.fn(async () => b),
+    ticketStops: vi.fn(async () => [] as unknown[]),
     ticketCreate: vi.fn(async () => ticket(9, 'backlog')),
     ticketReorder: vi.fn(async () => {}),
     ticketMove: vi.fn(async () => {}),
@@ -699,5 +700,27 @@ describe('BoardComponent schedules', () => {
     const { api, fire } = await setup(board([]));
     fire({ workspaceId: 'w1' });
     expect(api.triggerList).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('BoardComponent stops', () => {
+  it('switches between the board and the stops, counting the open ones', async () => {
+    const open = {
+      id: 1, projectId: 'w1', ticketId: 4, title: 'Stuck', deleted: false, runId: 1, kind: 'question', level: 10,
+      reason: 'which way?', tries: 1, agentId: null, chatMark: null, openedMs: Date.now(), closedMs: null, endedBy: null, outcome: null,
+    };
+    const { fixture, el, api } = await setup(board([ticket(4, 'blocked')]), { ticketStops: vi.fn(async () => [open]) });
+    await new Promise((r) => setTimeout(r));
+    fixture.detectChanges();
+    const seg = [...el.querySelectorAll<HTMLButtonElement>('.view-seg button')];
+    expect(seg.map((b) => b.textContent!.trim())).toEqual(['Board', 'Stops · 1']);
+    seg[1].click();
+    fixture.detectChanges();
+    expect(el.querySelector('.cols')).toBeNull();
+    expect(el.querySelector('hmx-stops-view')!.textContent).toContain('which way?');
+    expect(api.ticketStops).toHaveBeenCalledWith('w1');
+    seg[0].click();
+    fixture.detectChanges();
+    expect(el.querySelector('.cols')).not.toBeNull();
   });
 });

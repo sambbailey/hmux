@@ -6,6 +6,7 @@ import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
+import { CopyReportComponent } from './copy-report.component';
 import { PlanStepsComponent } from './plan-steps.component';
 import { NeedsYouComponent } from './needs-you.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
@@ -162,11 +163,14 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [NeedsYouComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
+  imports: [NeedsYouComponent, CopyReportComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': '"page"' },
   template: `
     <hmx-ticket-bar [label]="labelOf(ticket())" [title]="ticket().title" [state]="label()" [dot]="dot()" (closed)="closed.emit()">
+      @if (ticket().state !== 'backlog') {
+        <hmx-copy-report [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
+      }
       @if (isBacklog() && !editing()) {
         @if (ticket().proposed) {
           <button type="button" class="hmx-gbtn" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>

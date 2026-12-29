@@ -1093,6 +1093,8 @@ export interface StopDto {
   projectId: string;
   ticketId: number;
   title: string;
+  /** The ticket was deleted; its history stays. */
+  deleted: boolean;
   runId: number | null;
   kind: StopKind;
   level: number | null;

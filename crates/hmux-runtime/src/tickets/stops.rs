@@ -130,6 +130,8 @@ pub struct Stop {
     pub project_id: String,
     pub ticket_id: u32,
     pub title: String,
+    /// The ticket is gone; its history stays.
+    pub deleted: bool,
     pub run_id: Option<i64>,
     pub kind: StopKind,
     pub level: Option<u32>,
@@ -243,7 +245,9 @@ pub(super) fn settle(db: &mut Db, c: Change) -> Result<()> {
 }
 
 const COLS: &str = "id, project_id, ticket_id, title, run_id, kind, level, reason, tries, \
-     agent_id, chat_mark, opened_ms, closed_ms, ended_by, outcome";
+     agent_id, chat_mark, opened_ms, closed_ms, ended_by, outcome, \
+     NOT EXISTS (SELECT 1 FROM tickets t WHERE t.project_id = ticket_stops.project_id \
+     AND t.id = ticket_stops.ticket_id)";
 
 fn row_stop(r: &Row) -> rusqlite::Result<Stop> {
     let kind: String = r.get(5)?;
@@ -265,6 +269,7 @@ fn row_stop(r: &Row) -> rusqlite::Result<Stop> {
         closed_ms: r.get(12)?,
         ended_by: ended_by.as_deref().and_then(EndedBy::parse),
         outcome: r.get(14)?,
+        deleted: r.get(15)?,
     })
 }
 

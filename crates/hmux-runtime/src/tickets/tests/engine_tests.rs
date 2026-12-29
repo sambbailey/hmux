@@ -4487,6 +4487,7 @@ fn deleting_a_ticket_keeps_its_history() {
     assert_eq!(s.ended_by, Some(EndedBy::Owner));
     assert_eq!(s.outcome.as_deref(), Some("deleted"));
     assert_eq!(s.title, "job 1");
+    assert!(s.deleted);
     let report = crate::tickets::stops::debug_report(&e.eng, P, 1).unwrap();
     assert!(
         report.contains("job 1") && report.contains("deleted"),

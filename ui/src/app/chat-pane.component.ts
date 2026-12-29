@@ -28,6 +28,7 @@ import { BoardService } from './board/board.service';
 import { OverviewViewService } from './overview/overview-view.service';
 import { claimPaneFocus, isRemount, releasePaneFocus, typingOutsidePanes } from './pane-focus';
 import { ClaudeHere } from './claude-here.service';
+import { ChatJump } from './chat-jump.service';
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, FoundFileDto, HmuxApi, OpenAskDto, PermissionOption, QuestionContent } from './api.service';
 import { QuestionCardComponent, typedAnswerKey } from './question-card.component';
 import { BoardConfirmCardComponent } from './board/board-confirm-card.component';
@@ -944,6 +945,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
   private readonly field = viewChild<ElementRef<HTMLTextAreaElement>>('field');
   private stick = true;
+  private readonly chatJump = inject(ChatJump);
   private readonly transcript = viewChild(TranscriptBlocksComponent);
   readonly findState = computed(() => this.transcript()?.findState() ?? NO_MATCH);
   /** Lowest block index an event asked for while a fetch ran. */
@@ -1014,6 +1016,17 @@ export class ChatPaneComponent implements OnInit, Findable {
       const el = this.scroller()?.nativeElement;
       // A match being looked at holds the view still.
       if (el && this.stick && untracked(this.findState).index < 0) el.scrollTop = el.scrollHeight;
+    });
+    // "Open chat" on a stop: show the place it happened, once the chat has it.
+    afterRenderEffect(() => {
+      const to = this.chatJump.target();
+      const transcript = this.transcript();
+      const blocks = this.blocks();
+      if (!to || to.agentId !== this.agent().id || !transcript || !blocks.length) return;
+      this.chatJump.target.set(null);
+      this.stick = false;
+      // The item holding block `mark` is the last one built from the blocks up to it.
+      transcript.reveal(buildView(blocks.slice(0, to.mark + 1)).length - 1);
     });
     // The keyboard follows the swap between the message box and the read-only line, unless it is elsewhere (find, another pane).
     let wasViewing = false;

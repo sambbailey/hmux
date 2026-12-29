@@ -6,6 +6,7 @@ import { TicketCommitsComponent } from './ticket-commits.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
+import { CopyReportComponent } from './copy-report.component';
 import { DRAWER_STYLES, checkSummary, errText, eventLine, isBusy } from './ticket-drawer.component';
 
 const REVIEW_EVENTS = ['review_pass', 'review_send_back', 'review_gave_up', 'reviewer_failed', 'review_raised'];
@@ -20,11 +21,12 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
  */
 @Component({
   selector: 'hmx-review-drawer',
-  imports: [TicketBarComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
+  imports: [CopyReportComponent, TicketBarComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '[attr.data-layout]': '"page"' },
   template: `
     <hmx-ticket-bar [label]="'T-' + ticket().id" [title]="ticket().title" state="Review" dot="done" (closed)="closed.emit()">
+      <hmx-copy-report [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
       @if (ticket().agentId) {
         <button type="button" class="hmx-gbtn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
       }

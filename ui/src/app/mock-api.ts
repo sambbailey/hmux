@@ -22,6 +22,7 @@ import type { OpenTicket } from './overview/open-tickets.service';
 import type { OpenQuestion } from './open-question';
 import type { VoiceEvent } from './voice';
 import type {
+  StopDto,
   AboutYouDto,
   QuestionField,
   AcpBlocksEvent,
@@ -1924,6 +1925,23 @@ export class MockHmuxApi implements Api {
     this.boards.set(workspaceId, rest);
     this.boardChanged(workspaceId);
     return b.length - rest.length;
+  }
+  async ticketStops(workspaceId: string): Promise<StopDto[]> {
+    const now = Date.now();
+    const stop = (id: number, ticketId: number, title: string, kind: StopDto['kind'], reason: string, over: Partial<StopDto> = {}): StopDto => ({
+      id, projectId: workspaceId, ticketId, title, deleted: false, runId: id, kind, level: null, reason, tries: 1,
+      agentId: 'h6', chatMark: null, openedMs: now - 3_600_000 * id, closedMs: now - 3_600_000 * id + 60_000,
+      endedBy: 'owner', outcome: 'resumed', ...over,
+    });
+    return [
+      stop(1, 97, 'Drag files into a chat', 'question', 'Copy the file into the worktree, or link to the original?', { level: 10, closedMs: null, endedBy: null, outcome: null }),
+      stop(2, 9, 'Local chat', 'merge_waiting', 'ui/src/styles.css has uncommitted changes', { tries: 41, closedMs: null, endedBy: null, outcome: null }),
+      stop(3, 13, 'Find bar', 'stopped', 'agent stopped without finishing', { endedBy: 'hmux', outcome: 'resumed' }),
+      stop(4, 4, 'Old spike', 'tab_exited', 'agent tab exited', { deleted: true, agentId: null, outcome: 'deleted' }),
+    ];
+  }
+  async ticketDebugReport(_workspaceId: string, id: number): Promise<string> {
+    return `T-${id} debug report (mock)`;
   }
   async ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
     return { ticket: { ...this.ticketOf(workspaceId, id) }, run: null, checks: [], events: [], planAgent: this.planners.get(`${workspaceId}:${id}`) ?? null };
