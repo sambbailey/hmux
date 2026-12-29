@@ -12,7 +12,8 @@ import {
 } from '@angular/core';
 import { WorkspaceDto } from './api.service';
 import { ConnState } from './transport';
-import { initials, isBusy, isRunning, railState, tileColour } from './rail';
+import { isBusy, isRunning, railState } from './rail';
+import { WorkspaceTileComponent } from './workspace-tile.component';
 import { statusAgents } from './acp-subagents';
 import { tildePath } from './paths';
 import { ago } from './notifications.service';
@@ -37,8 +38,6 @@ interface Row {
   home: boolean;
   /** Section header this row opens (Favorites, Active, Workspaces or a machine); null otherwise. */
   group: { name: string; state: ConnState | null } | null;
-  initials: string;
-  colour: string;
   state: ReturnType<typeof railState>['state'];
   needs: number;
   /** Status in words for an active project ("2 need you", "Done · 2m ago", "Running"); null when quiet. */
@@ -75,7 +74,7 @@ function split(name: string, term: string): [string, string, string] {
 @Component({
   selector: 'hmx-project-menu',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [WorkspaceOrderComponent],
+  imports: [WorkspaceOrderComponent, WorkspaceTileComponent],
   host: { '(document:pointerdown)': 'onDocPointer($event)' },
   template: `
     <button
@@ -178,11 +177,7 @@ function split(name: string, term: string): [string, string, string] {
             (click)="pick(r.ws.id)"
             (contextmenu)="onContext($event, r.ws)"
           >
-            @if (r.home) {
-              <span class="tile home" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg></span>
-            } @else {
-              <span class="tile" [style.--tint]="r.colour" aria-hidden="true">{{ r.initials }}</span>
-            }
+            <hmx-workspace-tile [ws]="r.ws" [size]="26" />
             <span class="text">
               <span class="title">
                 <span class="name">{{ r.parts[0] }}@if (r.parts[1]) {<mark>{{ r.parts[1] }}</mark>}{{ r.parts[2] }}</span>
@@ -319,14 +314,8 @@ function split(name: string, term: string): [string, string, string] {
     }
     .row.active, .overview.active { background: var(--selected); color: var(--text); }
     .row.current .name { color: var(--text); }
-    .tile {
-      flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px;
-      background: color-mix(in srgb, var(--tint) 13%, var(--sidebar-bg)); color: color-mix(in oklab, var(--tint) var(--ident-strength), var(--text));
-      font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; letter-spacing: 0.02em;
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 18%, transparent);
-    }
-    .tile.home { --tint: var(--ident-home); }
-    .tile.plus { --tint: var(--text-3); color: var(--text-2); background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
+    .tile { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; }
+    .tile.plus { color: var(--text-2); box-shadow: inset 0 0 0 1px var(--border); }
     .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
     .title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
     .name { min-width: 0; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -503,8 +492,6 @@ export class ProjectMenuComponent {
         repo: ws.isRepo ?? null,
         home: !!ws.isHome,
         group,
-        initials: initials(ws.name),
-        colour: tileColour(ws.id),
         state,
         needs: needsCount,
         words,

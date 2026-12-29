@@ -14,13 +14,14 @@ import { AgentDto } from './api.service';
 import { AgentIconComponent } from './agent-icon.component';
 import { BRAND_ICONS } from './brand-icons';
 import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
+import { WorkspaceTileComponent } from './workspace-tile.component';
 import { SimIconComponent } from './sim/sim-icon.component';
 import { filterPalette, PaletteItem, withTicketRows } from './palette';
 
 /** A palette row; agents carry their DTO for the kind icon, projects their tile. */
 export interface PaletteEntry extends PaletteItem {
   agent?: AgentDto;
-  tile?: { initials: string; colour: string };
+  tile?: { id: string; name: string };
   /** Leading glyph for actions. */
   icon?: 'plus' | 'ticket' | 'terminal' | 'command' | 'claude' | 'gear' | 'folder' | 'home' | 'phone' | 'tablet';
   /** `needs`: a needs-you tab; its hint (the reason) is in the needs-you colour. */
@@ -31,7 +32,7 @@ export interface PaletteEntry extends PaletteItem {
 @Component({
   selector: 'hmx-command-palette',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentIconComponent, SimIconComponent],
+  imports: [AgentIconComponent, SimIconComponent, WorkspaceTileComponent],
   template: `
     <div class="backdrop hmx-cmd-backdrop" (pointerdown)="onBackdrop($event)">
       <div class="dialog hmx-cmd" [class.capture]="capture()" role="dialog" aria-modal="true" [attr.aria-label]="capture() ? 'Add command' : 'Command palette'">
@@ -75,7 +76,7 @@ export interface PaletteEntry extends PaletteItem {
                 @if (it.agent; as a) {
                   <hmx-agent-icon [agent]="a" />
                 } @else if (it.tile; as t) {
-                  <span class="tile" [style.--tint]="t.colour">{{ t.initials }}</span>
+                  <hmx-workspace-tile [ws]="t" />
                 } @else {
                   @switch (it.icon) {
                     @case ('claude') {
@@ -134,10 +135,6 @@ export interface PaletteEntry extends PaletteItem {
     .dialog { max-height: min(460px, calc(100vh - 128px)); }
     .dialog.capture { max-height: calc(100vh - 128px); }
     .lead .ic-claude { color: var(--brand-claude); }
-    .tile {
-      display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px;
-      background: color-mix(in srgb, var(--tint) 13%, var(--sidebar-bg)); color: color-mix(in oklab, var(--tint) var(--ident-strength), var(--text)); font-size: calc(9px * var(--text-scale, 1)); font-weight: 600;
-    }
     .label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .detail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .none { padding: 18px 10px; color: var(--text-3); text-align: center; }
