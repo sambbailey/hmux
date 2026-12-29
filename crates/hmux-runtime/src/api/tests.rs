@@ -58,6 +58,11 @@ impl Host for TestHost {
 }
 
 fn host() -> TestHost {
+    host_with(|_| {})
+}
+
+/// [`host`], its core changed by `with` first.
+fn host_with(with: impl FnOnce(&mut CoreState)) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::at(dir.path());
     paths.ensure().unwrap();
@@ -74,7 +79,9 @@ fn host() -> TestHost {
     ));
     let mut store = Store::load(&paths.store).unwrap();
     store.add_workspace("Scran", dir.path()).unwrap();
-    let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
+    let mut core = CoreState::new(store, paths, Box::new(NoNotify));
+    with(&mut core);
+    let core = Arc::new(core);
     TestHost {
         engine: None,
         active: None,
@@ -3608,6 +3615,219 @@ fn files_search_looks_in_the_agents_folder() {
     assert_eq!(v[0]["dir"], true);
     let err = dispatch(&h, "files_search", json!({"agentId": "nope"})).unwrap_err();
     assert!(err.message.contains("unknown agent"), "{}", err.message);
+}
+
+mod agent_setup {
+    use super::*;
+    use crate::agent_setup::install::Outcome;
+    use crate::agent_setup::{AgentSetupDto, AgentState, Presence, Probe};
+    use hmux_core::settings::Settings;
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    /// The Mac as a test sets it up: who is installed, who is signed in, and
+    /// what an install comes to.
+    #[derive(Default)]
+    struct Mac {
+        here: Mutex<Vec<&'static str>>,
+        signed_in: Mutex<Vec<&'static str>>,
+        install: Mutex<Option<Outcome>>,
+        installs: Mutex<usize>,
+    }
+
+    struct Fake(Arc<Mac>);
+    impl Probe for Fake {
+        fn presence(&self, id: &str) -> Presence {
+            match self.0.here.lock().unwrap().contains(&id) {
+                true => Presence::At("/x".into()),
+                false => Presence::Missing,
+            }
+        }
+        fn signed_in(&self, id: &str) -> Result<bool, String> {
+            Ok(self.0.signed_in.lock().unwrap().contains(&id))
+        }
+        /// Runs until the test says how it ends, or until it is cancelled.
+        fn install(&self, _: &str, _: &Path, cancel: &AtomicBool) -> Outcome {
+            *self.0.installs.lock().unwrap() += 1;
+            loop {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Outcome::Cancelled;
+                }
+                if let Some(o) = self.0.install.lock().unwrap().take() {
+                    return o;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    fn setup(agents: Option<&[&str]>) -> (TestHost, Arc<Mac>) {
+        let mac = Arc::new(Mac::default());
+        let h = host_with(|core| {
+            core.agent_setup.probe = Box::new(Fake(mac.clone()));
+        });
+        if let Some(ids) = agents {
+            h.state.core.fill_agents(ids).unwrap();
+        }
+        (h, mac)
+    }
+
+    fn of(all: &[AgentSetupDto], id: &str) -> (bool, AgentState) {
+        let a = all.iter().find(|a| a.id == id).unwrap();
+        (a.added, a.state.clone())
+    }
+
+    fn arg(id: &str) -> AgentSetupArgs {
+        AgentSetupArgs { id: id.into() }
+    }
+
+    fn added(h: &TestHost) -> Vec<String> {
+        h.state.settings().agents.unwrap_or_default()
+    }
+
+    fn events(h: &TestHost, name: &str) -> Vec<Value> {
+        let all = h.events.lock().unwrap();
+        all.iter()
+            .filter(|(e, _)| e == name)
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+
+    fn until(what: &str, ok: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !ok() {
+            assert!(Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_ready_agent_joins_as_soon_as_it_is_added() {
+        let (h, mac) = setup(Some(&["claude"]));
+        mac.here.lock().unwrap().push("codex");
+        mac.signed_in.lock().unwrap().push("codex");
+        let all = agents_setup(&h, NoArgs {}).unwrap();
+        assert_eq!(
+            all.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["claude", "codex", "grok"]
+        );
+        assert_eq!(of(&all, "claude"), (true, AgentState::NotFound));
+        assert_eq!(of(&all, "codex"), (false, AgentState::Found));
+        let all = agent_add(&h, arg("codex")).unwrap();
+        assert_eq!(of(&all, "codex"), (true, AgentState::Ready));
+        assert_eq!(added(&h), ["claude", "codex"]);
+        agents_setup(&h, NoArgs {}).unwrap();
+        let told = events(&h, "settings-changed");
+        assert_eq!(told.len(), 1, "told once");
+        assert_eq!(told[0]["agents"], json!(["claude", "codex"]));
+    }
+
+    #[test]
+    fn a_signed_out_agent_joins_once_it_is_signed_in() {
+        let (h, mac) = setup(Some(&[]));
+        mac.here.lock().unwrap().push("grok");
+        let all = agent_add(&h, arg("grok")).unwrap();
+        assert_eq!(of(&all, "grok"), (false, AgentState::SignedOut));
+        assert!(added(&h).is_empty());
+        mac.signed_in.lock().unwrap().push("grok");
+        let all = agents_setup(&h, NoArgs {}).unwrap();
+        assert_eq!(of(&all, "grok"), (true, AgentState::Ready));
+        assert_eq!(added(&h), ["grok"]);
+    }
+
+    #[test]
+    fn adding_an_agent_before_the_first_fill_keeps_the_others() {
+        let (h, mac) = setup(None);
+        mac.here.lock().unwrap().extend(["claude", "grok"]);
+        mac.signed_in.lock().unwrap().extend(["claude", "grok"]);
+        agent_remove(&h, arg("grok")).unwrap();
+        assert_eq!(added(&h), ["claude"]);
+    }
+
+    #[test]
+    fn removing_keeps_the_agents_own_settings() {
+        let (h, mac) = setup(Some(&["codex"]));
+        mac.here.lock().unwrap().push("codex");
+        h.state
+            .update_settings(Settings {
+                codex_model: Some("gpt-6".into()),
+                ..h.state.settings()
+            })
+            .unwrap();
+        let all = agent_remove(&h, arg("codex")).unwrap();
+        assert_eq!(of(&all, "codex"), (false, AgentState::Found));
+        let s = h.state.settings();
+        assert_eq!(s.agents, Some(vec![]));
+        assert_eq!(s.codex_model.as_deref(), Some("gpt-6"));
+        assert_eq!(events(&h, "settings-changed").len(), 1);
+    }
+
+    #[test]
+    fn an_install_reports_its_start_and_its_end() {
+        let (h, mac) = setup(Some(&[]));
+        agent_install(&h, arg("codex")).unwrap();
+        agent_install(&h, arg("codex")).unwrap();
+        let states = || {
+            events(&h, "agents-setup-changed")
+                .iter()
+                .map(|v| v[1]["state"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        until("installing", || states() == ["installing"]);
+        until("one installer", || *mac.installs.lock().unwrap() == 1);
+        mac.here.lock().unwrap().push("codex");
+        *mac.install.lock().unwrap() = Some(Outcome::Done);
+        until("signed out", || states() == ["installing", "signed_out"]);
+        mac.signed_in.lock().unwrap().push("codex");
+        agents_setup(&h, NoArgs {}).unwrap();
+        assert_eq!(added(&h), ["codex"]);
+        assert_eq!(*mac.installs.lock().unwrap(), 1, "clicked twice, run once");
+    }
+
+    #[test]
+    fn a_failed_install_says_why_until_the_agent_turns_up() {
+        let (h, mac) = setup(Some(&[]));
+        *mac.install.lock().unwrap() = Some(Outcome::Failed {
+            message: "No".into(),
+            output: "why".into(),
+        });
+        agent_install(&h, arg("grok")).unwrap();
+        let failed = AgentState::Failed {
+            message: "No".into(),
+            output: "why".into(),
+        };
+        let now = || of(&agents_setup(&h, NoArgs {}).unwrap(), "grok").1;
+        until("failed", || now() == failed);
+        mac.here.lock().unwrap().push("grok");
+        assert_eq!(now(), AgentState::Found, "installed by hand since");
+    }
+
+    #[test]
+    fn cancel_and_remove_stop_an_install() {
+        for stop in [
+            (|h, a| agent_install_cancel(h, a))
+                as fn(&TestHost, AgentSetupArgs) -> Result<(), String>,
+            |h, a| agent_remove(h, a).map(|_| ()),
+        ] {
+            let (h, mac) = setup(Some(&["codex"]));
+            agent_install(&h, arg("codex")).unwrap();
+            until("running", || *mac.installs.lock().unwrap() == 1);
+            stop(&h, arg("codex")).unwrap();
+            until("stopped", || {
+                of(&agents_setup(&h, NoArgs {}).unwrap(), "codex").1 == AgentState::NotFound
+            });
+        }
+    }
+
+    #[test]
+    fn unknown_agents_are_refused() {
+        let (h, _) = setup(Some(&[]));
+        assert!(agent_add(&h, arg("cursor")).is_err());
+        assert!(agent_install(&h, arg("cursor")).is_err());
+        assert!(agent_install_cancel(&h, arg("cursor")).is_err());
+        assert!(agent_remove(&h, arg("../x")).is_err());
+    }
 }
 
 #[test]

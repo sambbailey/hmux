@@ -340,6 +340,18 @@ describe('GitChangesComponent', () => {
     expect(amend.disabled).toBe(true);
   });
 
+  it('✻ is off without Claude, and says why', async () => {
+    const { fixture, q, api, settle } = setup();
+    await settle();
+    fixture.componentRef.setInput('claude', false);
+    await settle();
+    const b = q<HTMLButtonElement>('.claude')!;
+    expect(b.disabled).toBe(true);
+    expect(b.title).toBe('Needs Claude. Add it in Settings › Agents');
+    b.click();
+    expect(api.gitSuggestMessage).not.toHaveBeenCalled();
+  });
+
   it('✻ Write with Claude drafts a message from the checked files', async () => {
     const { settle, q, api, click } = setup();
     await settle();

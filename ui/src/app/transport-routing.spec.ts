@@ -200,6 +200,15 @@ describe('RoutingTransport', () => {
     expect(cb.mock.calls.flat()).toEqual(['mine']);
   });
 
+  it('a_remotes_agents_never_replace_this_macs', async () => {
+    const { local, box, r } = setup();
+    const cb = vi.fn();
+    await r.on('agents-setup-changed', cb);
+    box.emit('agents-setup-changed', 'theirs');
+    local.emit('agents-setup-changed', 'mine');
+    expect(cb.mock.calls.flat()).toEqual(['mine']);
+  });
+
   it('a_remotes_simulators_never_replace_this_macs', async () => {
     const { local, box, r } = setup();
     const cb = vi.fn();

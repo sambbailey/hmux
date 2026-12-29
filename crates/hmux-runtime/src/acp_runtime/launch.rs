@@ -165,14 +165,20 @@ pub fn adapter_spec(i: &LaunchInputs<'_>) -> Result<LaunchSpec, LaunchError> {
 
 /// The user's installed `cursor-agent`: the first on `path_env`, then
 /// `~/.local/bin/cursor-agent`. Never `agent`: that name belongs to other
-/// tools.
+/// tools. Nor the `cursor-agent` that Grok Build's installer links to itself.
 pub fn find_cursor_agent(path_env: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
     let on_path = path_env
         .into_iter()
         .flat_map(std::env::split_paths)
         .map(|d| d.join("cursor-agent"));
     let in_home = home.into_iter().map(|h| h.join(".local/bin/cursor-agent"));
-    on_path.chain(in_home).find(|p| is_executable(p))
+    let is_grok = |p: &Path| {
+        let real = std::fs::canonicalize(p).unwrap_or_default();
+        real.components().any(|c| c.as_os_str() == ".grok")
+    };
+    on_path
+        .chain(in_home)
+        .find(|p| is_executable(p) && !is_grok(p))
 }
 
 /// An agent's own command line `program` in `cwd`, with a scrubbed environment
@@ -393,6 +399,18 @@ mod tests {
             find_cursor_agent(Some(OsStr::new("/nonexistent")), Some(&home)),
             Some(local)
         );
+    }
+
+    /// Grok Build's installer takes the name when no Cursor has it.
+    #[test]
+    fn groks_cursor_agent_is_not_cursor() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let grok = exe(&home, ".grok/bin/agent-host");
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        let link = home.join(".local/bin/cursor-agent");
+        std::os::unix::fs::symlink(grok, link).unwrap();
+        assert_eq!(find_cursor_agent(None, Some(&home)), None);
     }
 
     #[test]

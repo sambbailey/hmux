@@ -508,6 +508,22 @@ export interface AgentUpdatedEvent {
   name: string;
 }
 
+/** An agent Settings › Agents lists; `claude` covers the Claude and Claude Code tabs. */
+export type AgentId = 'claude' | 'codex' | 'grok';
+/** What Settings › Agents shows for one agent (`agents_setup`, `agents-setup-changed`). */
+export interface AgentSetupDto {
+  id: AgentId;
+  /** Offered for new tabs. */
+  added: boolean;
+  /** `found`: on this Mac but not added. */
+  state: 'not_found' | 'found' | 'too_old' | 'signed_out' | 'ready' | 'installing' | 'failed';
+  /** `too_old`: where the old one is. */
+  path?: string;
+  /** `failed`: why, and the installer's last lines. */
+  message?: string;
+  output?: string;
+}
+
 export type AlertSound = 'pop' | 'knock' | 'system';
 
 export interface SettingsDto {
@@ -550,6 +566,8 @@ export interface SettingsDto {
   grokModel?: string | null;
   /** What Grok Build tabs run without asking: `manual`, `auto` or `always-approve`. */
   grokMode?: string;
+  /** The agents offered for new tabs. Absent (an older build, or not filled yet) = all. Saving settings never changes it. */
+  agents?: string[];
   /** The effort last picked in a Claude tab. */
   claudeEffort?: string;
   /** Compact a Claude tab's conversation by itself when its context reaches the threshold. */
@@ -1425,6 +1443,28 @@ export class HmuxApi {
   /** Open a Terminal tab running the user's Claude Code, to log in. */
   acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok'): Promise<AgentDto> {
     return this.t.call<AgentDto>('acp_login', { workspaceId, acpAgent });
+  }
+  /** Claude, Codex and Grok Build: whether each is here, signed in and added. Takes a second or two. */
+  agentsSetup(): Promise<AgentSetupDto[]> {
+    return this.t.call<AgentSetupDto[]>('agents_setup');
+  }
+  /** Offer an agent that is on this Mac, as soon as it is signed in. */
+  agentAdd(id: AgentId): Promise<AgentSetupDto[]> {
+    return this.t.call<AgentSetupDto[]>('agent_add', { id });
+  }
+  /** Start the vendor's installer; `onAgentsSetup` tells how it goes. */
+  agentInstall(id: AgentId): Promise<void> {
+    return this.t.call<void>('agent_install', { id });
+  }
+  agentInstallCancel(id: AgentId): Promise<void> {
+    return this.t.call<void>('agent_install_cancel', { id });
+  }
+  /** Stop offering an agent; its program, login and settings stay. */
+  agentRemove(id: AgentId): Promise<AgentSetupDto[]> {
+    return this.t.call<AgentSetupDto[]>('agent_remove', { id });
+  }
+  onAgentsSetup(cb: (e: AgentSetupDto[]) => void): Promise<Unlisten> {
+    return this.on<AgentSetupDto[]>('agents-setup-changed', cb);
   }
   /** Whether that agent is logged in (rejects when it isn't installed). */
   harnessAuthStatus(id: 'cursor' | 'codex' | 'grok'): Promise<boolean> {

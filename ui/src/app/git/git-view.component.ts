@@ -169,7 +169,7 @@ function segPath(s: GraphSeg): string {
           }
         </div>
       } @else if (selected() === WORKING && graph()) {
-        <hmx-git-changes [workspaceId]="workspaceId()" [selected]="openPath()" (open)="openFile($event)" (changed)="onChanged()" (openTicket)="openTicket.emit($event)" />
+        <hmx-git-changes [workspaceId]="workspaceId()" [claude]="claude()" [selected]="openPath()" (open)="openFile($event)" (changed)="onChanged()" (openTicket)="openTicket.emit($event)" />
       } @else if (selectedCommit(); as c) {
         <div class="dh">
           @if (c.refs.length || c.tags.length) {
@@ -290,6 +290,8 @@ function segPath(s: GraphSeg): string {
 })
 export class GitViewComponent implements OnDestroy {
   readonly workspaceId = input.required<string>();
+  /** Claude is added. */
+  readonly claude = input(true);
   /** Bump to reload (after a commit or push elsewhere). */
   readonly refresh = input(0);
   readonly closed = output<void>();

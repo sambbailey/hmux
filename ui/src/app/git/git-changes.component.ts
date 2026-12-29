@@ -74,7 +74,7 @@ function errText(e: unknown): string {
           (keydown.meta.enter)="$event.preventDefault(); doCommit($any($event).shiftKey)"
           (keydown.control.enter)="$event.preventDefault(); doCommit($any($event).shiftKey)"
         ></textarea>
-        <button type="button" class="claude" [disabled]="!writing() && !selection().size" [attr.aria-label]="claudeLabel()" [title]="selection().size ? claudeLabel() : 'Check some files first'" (click)="writing() ? stopWriting() : writeMessage()">✻</button>
+        <button type="button" class="claude" [disabled]="!writing() && (!claude() || !selection().size)" [attr.aria-label]="claudeLabel()" [title]="claudeTitle()" (click)="writing() ? stopWriting() : writeMessage()">✻</button>
       </div>
       <div class="split">
         <button type="submit" class="hmx-gbtn primary main" [disabled]="!canCommit()">
@@ -158,6 +158,8 @@ function errText(e: unknown): string {
 })
 export class GitChangesComponent implements OnDestroy {
   readonly workspaceId = input.required<string>();
+  /** Claude is added: it writes the messages. */
+  readonly claude = input(true);
   /** A commit, amend, undo, redo or push succeeded. */
   readonly changed = output<void>();
   readonly openTicket = output<number>();
@@ -195,6 +197,9 @@ export class GitChangesComponent implements OnDestroy {
   protected readonly listFiles = computed<ListFile[]>(() => this.files().map(listFile));
   protected readonly trackedFiles = computed<ListFile[]>(() => this.files().filter((f) => f.tracked).map(listFile));
   protected readonly untrackedFiles = computed<ListFile[]>(() => this.files().filter((f) => !f.tracked).map(listFile));
+  protected readonly claudeTitle = computed(() =>
+    !this.claude() && !this.writing() ? 'Needs Claude. Add it in Settings › Agents' : this.selection().size ? this.claudeLabel() : 'Check some files first',
+  );
   protected readonly claudeLabel = computed(() => (this.writing() ? 'Writing… Esc to stop' : this.message().trim() ? 'Rewrite with Claude' : 'Write with Claude'));
   protected readonly commitText = computed(() => commitLabel(this.selection().size));
   protected readonly canCommitPlain = computed(() => !!this.message().trim() && this.selection().size > 0 && !this.svc.busy() && !this.writing());

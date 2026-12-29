@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { NeedsClaudeComponent } from '../needs-claude.component';
 import { HmuxApi, TicketDto, TicketState, TriggerDto } from '../api.service';
 import { WorkspaceStore } from '../workspace-store';
 import { isPlanning, plannerOf } from './planning';
@@ -29,7 +30,7 @@ function errText(e: unknown): string {
  */
 @Component({
   selector: 'hmx-board',
-  imports: [TicketCardComponent, SchedulesMenuComponent, ScheduleDialogComponent],
+  imports: [NeedsClaudeComponent, TicketCardComponent, SchedulesMenuComponent, ScheduleDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', '[class.modal]': 'form()' },
   template: `
@@ -50,7 +51,9 @@ function errText(e: unknown): string {
           <hmx-schedules-menu [anchor]="schedBtn" (edit)="openForm($event)" (add)="openForm(null)" (closed)="schedulesOpen.set(false); $event && schedBtn.focus()" />
         }
       }
-      @if (board()?.isGit) {
+      @if (board()?.isGit && !claude()) {
+        <hmx-needs-claude what="Tickets run on Claude." (add)="addClaude.emit()" />
+      } @else if (board()?.isGit) {
         <button type="button" class="new-btn" (click)="newTicket.emit()"><svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New ticket</button>
       }
     </header>
@@ -71,7 +74,7 @@ function errText(e: unknown): string {
               @for (name of b.columns; track $index; let i = $index) {
                 <section class="col" [class.over]="overCol() === i">
                   <h2 class="col-title"><span class="t">{{ name }}</span> <span class="n">{{ column(i).length }}</span>
-                    @if (i === 0) {
+                    @if (i === 0 && claude()) {
                       <button type="button" class="add-btn" aria-label="New ticket" title="New ticket" (click)="newTicket.emit()">+</button>
                     }
                     @if (i === 3 && column(i).length) {
@@ -238,6 +241,9 @@ export class BoardComponent implements OnInit {
   readonly openTab = output<string>();
   /** Open this ticket in its own tab. */
   readonly openTicketTab = output<number>();
+  /** Claude is added: without it no new tickets, they run on it. */
+  readonly claude = input(true);
+  readonly addClaude = output<void>();
   /** + / New ticket: open the blank ticket. */
   readonly newTicket = output<void>();
   /** Agent id → its last status change (ms), so cards time like their agent's tab. */

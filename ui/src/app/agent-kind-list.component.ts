@@ -1,7 +1,8 @@
 import { BRAND_ICONS } from './brand-icons';
 import { TERMINAL_ICON } from './terminal-icon';
-import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
-import { NewAgentKind } from './api.service';
+import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
+import { AGENT_IDS, agentOfKind } from './agent-setup.service';
+import { AgentId, NewAgentKind } from './api.service';
 import { SimIconComponent } from './sim/sim-icon.component';
 import { HARNESSES, Harness } from './harness';
 
@@ -10,29 +11,25 @@ interface Entry {
   label: string;
   /** What the tab opens, so the two Claude rows read apart. */
   sub: string;
-  hint: string;
+  /** Its shortcut's keys, one keycap each. */
+  keys: string[];
   harness?: Harness;
 }
 
 /** The entries (the shortcuts are handled by the app's keydown). */
 const ENTRIES: Entry[] = [
-  { kind: 'acp', label: 'Claude', sub: 'Chat view', hint: '⌘T' },
-  { kind: 'claude', label: 'Claude Code', sub: 'In a terminal', hint: '⌥⌘T' },
-  { kind: 'codex', label: 'Codex', sub: 'Agent CLI', hint: '⌥⌘C', harness: HARNESSES.codex },
-  { kind: 'grok', label: 'Grok Build', sub: 'Agent CLI', hint: '⌥⌘G', harness: HARNESSES.grok },
-  { kind: 'shell', label: 'Terminal', sub: 'Plain shell', hint: '⇧⌘T' },
+  { kind: 'acp', label: 'Claude', sub: 'Chat view', keys: ['⌘', 'T'] },
+  { kind: 'claude', label: 'Claude Code', sub: 'In a terminal', keys: ['⌥', '⌘', 'T'] },
+  { kind: 'codex', label: 'Codex', sub: 'Agent CLI', keys: ['⌥', '⌘', 'C'], harness: HARNESSES.codex },
+  { kind: 'grok', label: 'Grok Build', sub: 'Agent CLI', keys: ['⌥', '⌘', 'G'], harness: HARNESSES.grok },
+  { kind: 'shell', label: 'Terminal', sub: 'Plain shell', keys: ['⇧', '⌘', 'T'] },
 ];
-
-/** Each row's shortcut split into keys, one keycap each. */
-const KEYS: string[][] = ENTRIES.map((e) => [...e.hint]);
-
-const DEFAULT_INDEX = ENTRIES.findIndex((e) => e.kind === 'acp');
 
 let nextId = 0;
 
 /**
- * The list of agent kinds (Claude, Claude Code, Codex, Grok Build, Terminal) shared by the title-bar "+" popout
- * and the empty-workspace screen. Arrows + Enter/Space pick when it has focus; a click picks too.
+ * What a new tab can be: the added agents (Claude, Claude Code, Codex, Grok Build) and a terminal. Shared by the
+ * title-bar "+" popout and the empty-workspace screen. Arrows + Enter/Space pick when it has focus; a click picks too.
  */
 @Component({
   selector: 'hmx-agent-kind-list',
@@ -41,16 +38,16 @@ let nextId = 0;
   host: {
     role: 'menu',
     tabindex: '0',
-    '[attr.aria-activedescendant]': 'idPrefix + active()',
+    '[attr.aria-activedescendant]': 'idPrefix + current()',
     '(keydown)': 'onKeydown($event)',
   },
   template: `
-    @for (e of entries; track e.kind; let i = $index) {
+    @for (e of entries(); track e.kind; let i = $index) {
       <div
         class="row"
         role="menuitem"
         [id]="idPrefix + i"
-        [class.active]="active() === i"
+        [class.active]="current() === i"
         (pointerenter)="active.set(i)"
         (click)="pick.emit(e.kind)"
       >
@@ -67,16 +64,23 @@ let nextId = 0;
           <span class="label">{{ e.label }}</span>
           <span class="sub">{{ e.sub }}</span>
         </span>
-        <span class="hint" aria-hidden="true">@for (k of keys[i]; track $index) {<kbd>{{ k }}</kbd>}</span>
+        <span class="hint" aria-hidden="true">@for (k of e.keys; track $index) {<kbd>{{ k }}</kbd>}</span>
       </div>
     }
     @if (simulators()) {
-      <div class="row" role="menuitem" [id]="idPrefix + entries.length" [class.active]="active() === entries.length" (pointerenter)="active.set(entries.length)" (click)="simulator.emit()">
+      <div class="row" role="menuitem" [id]="idPrefix + entries().length" [class.active]="current() === entries().length" (pointerenter)="active.set(entries().length)" (click)="simulator.emit()">
         <hmx-sim-icon class="ic-shell" aria-hidden="true" />
         <span class="text">
           <span class="label">Simulator</span>
           <span class="sub">iPhone or iPad</span>
         </span>
+      </div>
+    }
+    @if (canAdd()) {
+      <div class="sep" role="separator"></div>
+      <div class="row add" role="menuitem" [id]="idPrefix + (count() - 1)" [class.active]="current() === count() - 1" (pointerenter)="active.set(count() - 1)" (click)="addAgent.emit()">
+        <span class="lead" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg></span>
+        <span class="label">Add agent…</span>
       </div>
     }
   `,
@@ -86,6 +90,8 @@ let nextId = 0;
       display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px 0 8px; border-radius: 6px;
       color: var(--text-2);
     }
+    .row.add { min-height: 36px; }
+    .sep { height: 1px; margin: 2px 8px; background: var(--hairline); }
     .row.active { background: var(--selected); color: var(--text); }
     .lead { flex: none; display: grid; place-items: center; width: 14px; height: 14px; }
     .lead svg { display: block; }
@@ -107,34 +113,49 @@ let nextId = 0;
 export class AgentKindListComponent {
   protected readonly claudePath = BRAND_ICONS.claude.path;
   protected readonly terminalPath = TERMINAL_ICON;
-  protected readonly entries = ENTRIES;
-  protected readonly keys = KEYS;
   protected readonly idPrefix = `akl-${nextId++}-opt-`;
 
-  /** Ends with a row that opens a simulator. */
+  /** The added agents. */
+  readonly agents = input<readonly AgentId[]>(AGENT_IDS);
+  /** The last row, while an agent is left to add. */
+  readonly addAgent = output<void>();
+  /** Has a row that opens a simulator. */
   readonly simulators = input(false);
   readonly simulator = output<void>();
   readonly pick = output<NewAgentKind>();
-  /** The ⌘T entry (Claude chat) is the default pick. */
-  readonly active = signal(DEFAULT_INDEX);
+  /** The first row is the default pick. */
+  protected readonly active = signal(0);
+
+  protected readonly entries = computed(() => ENTRIES.filter((e) => {
+    const agent = agentOfKind(e.kind);
+    return !agent || this.agents().includes(agent);
+  }));
+  protected readonly canAdd = computed(() => AGENT_IDS.some((id) => !this.agents().includes(id)));
+  /** Every row: the kinds, the simulator, Add agent…. */
+  protected readonly count = computed(() => this.entries().length + (this.simulators() ? 1 : 0) + (this.canAdd() ? 1 : 0));
+  /** The selected row, also after rows went away. */
+  protected readonly current = computed(() => Math.min(this.active(), this.count() - 1));
 
   reset(): void {
-    this.active.set(DEFAULT_INDEX);
+    this.active.set(0);
   }
 
   /** Handles arrows and Enter/Space; returns whether the key was handled. */
   onKeydown(e: KeyboardEvent): boolean {
-    const n = ENTRIES.length + (this.simulators() ? 1 : 0);
+    const n = this.count();
+    const i = this.current();
+    const kinds = this.entries();
     switch (e.key) {
       case 'ArrowDown':
-        this.active.update((i) => (i + 1) % n);
+        this.active.set((i + 1) % n);
         break;
       case 'ArrowUp':
-        this.active.update((i) => (i - 1 + n) % n);
+        this.active.set((i - 1 + n) % n);
         break;
       case 'Enter':
       case ' ':
-        if (this.active() < ENTRIES.length) this.pick.emit(ENTRIES[this.active()].kind);
+        if (i < kinds.length) this.pick.emit(kinds[i].kind);
+        else if (this.canAdd() && i === n - 1) this.addAgent.emit();
         else this.simulator.emit();
         break;
       default:

@@ -15,6 +15,7 @@ use super::cursor_auth::{parse_status, AuthStatus};
 use super::cursor_models::{parse, CursorModel};
 use super::launch::{is_executable, scrub_env, LaunchError, LaunchSpec};
 use super::model_probe::{self, ModelsError};
+use crate::agent_setup::Presence;
 
 /// The adapter's file name next to the hmux executable.
 pub const ADAPTER_NAME: &str = "codex-acp";
@@ -66,11 +67,12 @@ fn version(bin: &Path, path_env: Option<&OsStr>) -> Option<(u32, u32, u32)> {
     parse_version(&String::from_utf8_lossy(&out.stdout))
 }
 
-fn find_in(
+/// The first new enough `codex`, else the first one that is too old.
+fn presence_in(
     path_env: Option<&OsStr>,
     home: Option<&Path>,
     applications: &[PathBuf],
-) -> Option<PathBuf> {
+) -> Presence {
     let on_path = path_env
         .into_iter()
         .flat_map(std::env::split_paths)
@@ -79,19 +81,34 @@ fn find_in(
     let in_apps = applications
         .iter()
         .flat_map(|d| IN_APPS.iter().map(move |p| d.join(p)));
-    on_path
-        .chain(in_home)
-        .chain(in_apps)
-        .filter(|p| is_executable(p))
-        .find(|p| version(p, path_env).is_some_and(|v| v >= MIN_VERSION))
+    let mut old = None;
+    for p in on_path.chain(in_home).chain(in_apps) {
+        if !is_executable(&p) {
+            continue;
+        }
+        match version(&p, path_env) {
+            Some(v) if v >= MIN_VERSION => return Presence::At(p),
+            Some(_) => old = old.or(Some(p)),
+            None => {}
+        }
+    }
+    old.map_or(Presence::Missing, Presence::TooOld)
 }
 
-/// The user's `codex`: the first one new enough on `path_env`, then in
-/// `~/.local/bin`, then inside ChatGPT.app or Codex.app.
-pub fn find(path_env: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
+/// Whether this Mac has a `codex` hmux can use: the first one new enough on
+/// `path_env`, then in `~/.local/bin`, then inside ChatGPT.app or Codex.app.
+pub fn presence(path_env: Option<&OsStr>, home: Option<&Path>) -> Presence {
     let mut applications = vec![PathBuf::from("/Applications")];
     applications.extend(home.map(|h| h.join("Applications")));
-    find_in(path_env, home, &applications)
+    presence_in(path_env, home, &applications)
+}
+
+/// The `codex` of [`presence`], when it is new enough.
+pub fn find(path_env: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
+    match presence(path_env, home) {
+        Presence::At(p) => Some(p),
+        _ => None,
+    }
 }
 
 /// `codex-acp` from `exe_dir` in `cwd`, running the `codex` at `bin`.
@@ -234,7 +251,10 @@ mod tests {
         let apps = d.path().join("Applications");
         let new = apps.join(IN_APPS[0]);
         let path = d.path().join("bin").into_os_string();
-        let look = || find_in(Some(&path), None, std::slice::from_ref(&apps));
+        let look = || match presence_in(Some(&path), None, std::slice::from_ref(&apps)) {
+            Presence::At(p) => Some(p),
+            _ => None,
+        };
         assert_eq!(look(), None, "only an old one");
         exe(&new, "echo codex-cli 0.180.0-alpha.5.1");
         assert_eq!(look(), Some(new));
@@ -244,6 +264,29 @@ mod tests {
             Some(d.path().join("bin/codex")),
             "the PATH comes first"
         );
+    }
+
+    #[test]
+    fn presence_tells_a_too_old_codex_from_none() {
+        let d = tempfile::tempdir().unwrap();
+        let apps = d.path().join("Applications");
+        let path = d.path().join("bin").into_os_string();
+        let look = || presence_in(Some(&path), None, std::slice::from_ref(&apps));
+        assert_eq!(look(), Presence::Missing);
+        let old = d.path().join("bin/codex");
+        exe(&old, "echo codex-cli 0.131.0");
+        assert_eq!(look(), Presence::TooOld(old));
+        let new = apps.join(IN_APPS[0]);
+        exe(&new, "echo codex-cli 0.180.0");
+        assert_eq!(look(), Presence::At(new));
+    }
+
+    #[test]
+    fn a_codex_that_tells_no_version_is_not_too_old() {
+        let d = tempfile::tempdir().unwrap();
+        exe(&d.path().join("bin/codex"), "exit 1");
+        let path = d.path().join("bin").into_os_string();
+        assert_eq!(presence_in(Some(&path), None, &[]), Presence::Missing);
     }
 
     #[test]

@@ -23,6 +23,7 @@ function actions() {
     runCommand: vi.fn<PaletteActions['runCommand']>(),
     editCommands: vi.fn<PaletteActions['editCommands']>(),
     addCommand: vi.fn<PaletteActions['addCommand']>(),
+    addAgent: vi.fn<PaletteActions['addAgent']>(),
     openSimulator: vi.fn<PaletteActions['openSimulator']>(),
   };
 }
@@ -149,6 +150,23 @@ describe('paletteEntries', () => {
     files.run();
     expect(run.openFiles).toHaveBeenCalled();
     expect(paletteEntries(state({ board: false }), run).map((e) => e.id)).not.toContain('files');
+  });
+
+  it('offers new tabs of the added agents only, and to add one while any is missing', () => {
+    const run = actions();
+    const ids = (agents: PaletteState['agents']) => paletteEntries(state({ agents }), run).map((e) => e.id).filter((id) => /^new:|^add-agent$/.test(id));
+    expect(ids(['claude', 'codex', 'grok'])).toEqual(['new:acp', 'new:codex', 'new:grok', 'new:claude', 'new:shell']);
+    expect(ids(undefined)).toEqual(ids(['claude', 'codex', 'grok']));
+    expect(ids(['codex'])).toEqual(['new:codex', 'new:shell', 'add-agent']);
+    expect(ids([])).toEqual(['new:shell', 'add-agent']);
+    paletteEntries(state({ agents: [] }), run).find((e) => e.id === 'add-agent')!.run();
+    expect(run.addAgent).toHaveBeenCalledOnce();
+  });
+
+  it('has no New ticket without Claude', () => {
+    const ids = paletteEntries(state({ board: true, agents: ['codex'] }), actions()).map((e) => e.id);
+    expect(ids).toContain('board');
+    expect(ids).not.toContain('new:ticket');
   });
 
   it('new_ticket_row_needs_the_board_and_a_project', () => {
