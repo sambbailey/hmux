@@ -18,7 +18,7 @@ const group = (w: WorkspaceDto, rows: WorkRow[] = []): Group => {
 const host: OverviewHost = {
   elapsed: () => null, reason: () => null, tabOpen: () => false, burners: () => [], finished: () => 0,
   machine: (w) => (w.connectionId ? 'studio' : null), leadName: () => null, hasTeammates: () => false,
-  sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null,
+  sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null, renaming: () => false, rename: () => {},
 };
 
 describe('OverviewSidebarComponent', () => {
@@ -73,6 +73,36 @@ describe('OverviewSidebarComponent', () => {
     expect(titles('hmux')).toEqual(['Panes', 'Find', 'Old']);
     fold('hmux').querySelector('svg')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(TestBed.inject(OverviewViewService).folds()).toEqual({ hmux: true });
+  });
+
+  it('× and right-click act on their row without opening it', () => {
+    const { f, section, click } = render(two());
+    const [opened, closed, menus] = [[], [], []] as string[][];
+    f.componentInstance.open.subscribe((r) => opened.push(r.key));
+    f.componentInstance.closeTab.subscribe((r) => closed.push(r.key));
+    f.componentInstance.tabMenu.subscribe((x) => menus.push(x.row.key));
+    click(section('hmux').querySelector<HTMLElement>('[aria-label="Close Find"]')!);
+    section('hmux').querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    expect([opened, closed, menus]).toEqual([[], ['a:Find'], ['a:Panes']]);
+  });
+
+  it('a reviewer has no ×, as in its workspace', () => {
+    const { el } = render({ needs: [], groups: [group(HMUX, [row('R', { agent: agent('R', { reviewOf: 'x' }), under: 'x' })])] });
+    expect(el.querySelector('.row .x')).toBeNull();
+  });
+
+  it('a row is renamed in place', () => {
+    const { f, el } = render(two());
+    const renamed: (string | null)[] = [];
+    f.componentRef.setInput('host', { ...host, renaming: (a: AgentDto) => a.id === 'Find', rename: (_: AgentDto, v: string | null) => renamed.push(v) });
+    f.detectChanges();
+    const box = el.querySelector<HTMLInputElement>('.row input')!;
+    expect(box.value).toBe('Find');
+    expect(document.activeElement).toBe(box);
+    box.value = 'Look';
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(renamed).toEqual(['Look', null]);
   });
 
   it('+ and “open” are beside the heading and do not fold it', () => {

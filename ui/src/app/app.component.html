@@ -346,6 +346,8 @@
           [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null"
           (openWorkspace)="pickWorkspace($event)"
           (openTab)="openOverviewTab($event)"
+          (closeTab)="closeOverviewTab($event)"
+          (tabMenu)="openOverviewMenu($event.ev, $event.row)"
           (openAgent)="focusAgent($event)"
           (openTicket)="openTicket($event.workspaceId, $event.ticketId)"
           (login)="focusAgent($event.id); agentLogin($event)"

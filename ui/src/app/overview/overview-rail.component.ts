@@ -37,7 +37,7 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
           @if (!g.folded) {
             @for (r of g.rows; track r.key) {
               @if (!r.under) {
-                <button type="button" class="it" [class.on]="isOn(r)" [attr.data-agent]="r.agent?.id" [attr.aria-label]="r.title + (r.time ? ', ' + r.time : '')" (click)="open.emit(r)" (pointerover)="tip($event, r.title, r.time)" (focusin)="tip($event, r.title, r.time)">
+                <button type="button" class="it" [class.on]="isOn(r)" (contextmenu)="tabMenu.emit({ ev: $event, row: r })" [attr.data-agent]="r.agent?.id" [attr.aria-label]="r.title + (r.time ? ', ' + r.time : '')" (click)="open.emit(r)" (pointerover)="tip($event, r.title, r.time)" (focusin)="tip($event, r.title, r.time)">
                   @if (r.agent; as a) { <hmx-agent-icon [agent]="a" [connecting]="false" [heat]="heats.tabHeat(a)" /> }
                   @else if (r.sim; as x) { <hmx-sim-icon [tablet]="x.name.includes('iPad')" /> }
                   @else { <hmx-ticket-tab-icon [ticket]="null" /> }
@@ -76,6 +76,7 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
 })
 export class OverviewRailComponent {
   readonly model = input.required<SidebarModel>();
+  readonly tabMenu = output<{ ev: MouseEvent; row: WorkRow }>();
   readonly open = output<WorkRow | NeedCard>();
 
   protected readonly view = inject(OverviewViewService);

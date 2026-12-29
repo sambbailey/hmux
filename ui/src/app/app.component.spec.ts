@@ -1817,6 +1817,101 @@ describe('AppComponent', () => {
 
       });
 
+      describe('closing, renaming and ⌘ numbers', () => {
+        const key = (code: string, over: object = {}) => press({ code, key: '', metaKey: true, ...over });
+        const label = (f: any) => ov(f)!.querySelector('hmx-overview-panel')!.getAttribute('aria-label');
+        async function open(state: StateDto = twoProjects, confirm = true) {
+          const h = setup(state, {}, confirm);
+          const f = await render();
+          await settle(f);
+          toggle();
+          await settle(f);
+          return { h, f, c: f.componentInstance as any };
+        }
+
+        it('⌘W removes the open agent after a confirm, and stays in Overview', async () => {
+          const { h, f, c } = await open();
+          c.overview.show('a1');
+          await settle(f);
+          key('KeyW');
+          await settle(f);
+          expect(menu.confirmRemove).toHaveBeenCalledWith(expect.objectContaining({ id: 'a1' }));
+          expect(h.api.removeAgent).toHaveBeenCalledWith('a1');
+          expect(ov(f)).toBeTruthy();
+          expect(label(f)).toBe('agent 2');
+        });
+
+        it('cancelled, nothing changes; under Settings ⌘W does nothing', async () => {
+          const { h, f, c } = await open(twoProjects, false);
+          c.overview.show('b1');
+          await settle(f);
+          key('KeyW');
+          await settle(f);
+          expect(h.api.removeAgent).not.toHaveBeenCalled();
+          expect(label(f)).toBe('agent b');
+          c.toggleSettings();
+          await settle(f);
+          key('KeyW');
+          await settle(f);
+          expect(menu.confirmRemove).toHaveBeenCalledTimes(1);
+        });
+
+        it('right-click offers the tab’s menu, without the ones for its neighbours', async () => {
+          const { h, f } = await open();
+          ov(f)!.querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+          await settle(f);
+          const call = (menu as any).show.mock.calls[0];
+          expect(call[0].id).toBe('a1');
+          expect(call[3]).toBeUndefined();
+          menu.pick!('rename');
+          await settle(f);
+          const box = ov(f)!.querySelector<HTMLInputElement>('.row input')!;
+          box.value = 'New name';
+          box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+          await settle(f);
+          expect(h.api.renameAgent).toHaveBeenCalledWith('a1', 'New name');
+        });
+
+        it('Esc while renaming only ends that', async () => {
+          const { f, c } = await open();
+          c.editingId.set('a1');
+          await settle(f);
+          const box = ov(f)!.querySelector<HTMLInputElement>('.row input')!;
+          box.value = '';
+          box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+          await settle(f);
+          expect(c.editingId()).toBeNull();
+          expect(ov(f)).toBeTruthy();
+        });
+
+        it('closing a teammate’s tab stops it, shows its lead and stays', async () => {
+          const { h, f, c } = await open({ ...twoAgents, workspaces: [{ ...twoAgents.workspaces[0], agents: [{ id: 'c1', name: 'Claude', status: 'idle', kind: 'claude' }, { id: 's1', name: 'tests', status: 'idle', kind: 'claude', parentId: 'c1' }] }] } as any);
+          c.openSubTabIds.set(new Set(['s1']));
+          c.store.select('s1');
+          c.overview.show('s1');
+          await settle(f);
+          key('KeyW');
+          await settle(f);
+          expect(h.api.stopAgent).toHaveBeenCalledWith('s1');
+          expect(h.api.removeAgent).not.toHaveBeenCalled();
+          expect(ov(f)).toBeTruthy();
+          expect(label(f)).toBe('Claude');
+        });
+
+        it('⌘2 and ⌥⌘2 pick in Overview', async () => {
+          const { f, c } = await open();
+          c.overview.show('a1');
+          await settle(f);
+          key('Digit2');
+          await settle(f);
+          expect(label(f)).toBe('agent 2');
+          key('Digit2', { altKey: true });
+          await settle(f);
+          expect(label(f)).toBe('agent b');
+          expect(ov(f)).toBeTruthy();
+        });
+      });
+
       it('the title bar starts beside its sidebar, and says whose agent is open', async () => {
         setup(twoProjects);
         const f = await render();
@@ -1922,10 +2017,12 @@ describe('AppComponent', () => {
         const f = await render();
         toggle();
         await settle(f);
+        (f.componentInstance as any).overview.show('a2');
+        await settle(f);
         press({ code: 'KeyW', key: 'w', metaKey: true });
         press({ code: 'KeyR', key: 'r', metaKey: true });
         await settle(f);
-        expect(h.api.removeAgent).not.toHaveBeenCalled();
+        expect(h.api.removeAgent).not.toHaveBeenCalledWith('a1');
         expect(h.api.restartAgent).not.toHaveBeenCalled();
       });
 
