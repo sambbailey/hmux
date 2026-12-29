@@ -81,6 +81,10 @@ This Mac needs Claude Code, signed in; the remote
 needs neither Claude Code nor the adapter for these tabs. Both machines need a
 version of hmux that has this setting: an older remote shows it switched off.
 
+**Alerts** for a tab go to one Mac, whichever account it uses: the one you last
+opened, messaged or answered it from. A tab nobody has used yet alerts where hmux was
+last in front. If that Mac is not connected, the remote's own app alerts.
+
 **Changing it** affects new tabs: a tab keeps the choice it was made with. Turning
 it off also stops the Claudes running on this Mac for that remote, and the tabs
 made while it was on cannot run until it is on again. A tab's Claude runs only on

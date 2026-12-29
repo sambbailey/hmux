@@ -95,17 +95,27 @@ impl ClientOut {
 /// Every client that asked for events.
 #[derive(Default)]
 pub struct Hub {
-    subs: Mutex<Vec<ClientOut>>,
+    /// With the connection each is of.
+    subs: Mutex<Vec<(u64, ClientOut)>>,
 }
 
 impl Hub {
-    pub fn subscribe(&self, c: ClientOut) {
-        self.subs.lock().unwrap_or_else(|p| p.into_inner()).push(c);
+    pub fn subscribe(&self, conn: u64, c: ClientOut) {
+        let mut subs = self.subs.lock().unwrap_or_else(|p| p.into_inner());
+        subs.push((conn, c));
     }
 
     pub fn publish(&self, event: &str, data: Value) {
+        self.publish_to(event, data, |_| true);
+    }
+
+    /// To the connections `wanted` says yes to.
+    pub fn publish_to(&self, event: &str, data: Value, wanted: impl Fn(u64) -> bool) {
         let mut subs = self.subs.lock().unwrap_or_else(|p| p.into_inner());
-        subs.retain(|c| {
+        subs.retain(|(conn, c)| {
+            if !wanted(*conn) {
+                return true;
+            }
             c.push(Out::Frame(ServerFrame::Event {
                 event: event.to_string(),
                 data: data.clone(),
@@ -142,8 +152,8 @@ mod tests {
         let hub = Hub::default();
         let (a, rx_a) = ClientOut::channel(8);
         let (b, rx_b) = ClientOut::channel(8);
-        hub.subscribe(a);
-        hub.subscribe(b);
+        hub.subscribe(1, a);
+        hub.subscribe(2, b);
         hub.publish("workspaces-changed", json!({}));
         assert_eq!(drain(&rx_a), ["workspaces-changed"]);
         assert_eq!(drain(&rx_b), ["workspaces-changed"]);
@@ -154,8 +164,8 @@ mod tests {
         let hub = Hub::default();
         let (slow, _never_read) = ClientOut::channel(2);
         let (fast, rx_fast) = ClientOut::channel(64);
-        hub.subscribe(slow.clone());
-        hub.subscribe(fast);
+        hub.subscribe(3, slow.clone());
+        hub.subscribe(4, fast);
         for i in 0..5 {
             hub.publish(&format!("e{i}"), json!({}));
         }
@@ -168,7 +178,7 @@ mod tests {
     fn a_closed_subscriber_is_dropped() {
         let hub = Hub::default();
         let (a, rx) = ClientOut::channel(8);
-        hub.subscribe(a);
+        hub.subscribe(5, a);
         drop(rx);
         hub.publish("x", json!({}));
         assert_eq!(hub.subscriber_count(), 0);

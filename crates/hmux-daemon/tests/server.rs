@@ -807,6 +807,84 @@ fn watching(f: &Fx, agent: &str) -> (Client, Client) {
     (link, page)
 }
 
+/// The alerts among a connection's events: the event and its tab.
+fn alerted(c: &mut Client) -> Vec<String> {
+    let of = |(event, data): (String, Value)| match event.as_str() {
+        "agent-toast" | "remote-banner" => Some(format!("{event} {}", data["agentId"])),
+        _ => None,
+    };
+    events(c).into_iter().filter_map(of).collect()
+}
+
+/// This machine's app and window, and another Mac's window: a tab alerts on the
+/// one it is used from.
+#[test]
+fn a_tabs_alerts_go_only_to_the_mac_it_is_used_from() {
+    let at = Attended::new();
+    let f = &at.f;
+    let agent = running_agent(f);
+    let mut link = Client::connect(f.handle.addr());
+    link.send(ClientFrame::Hello {
+        protocol: PROTOCOL_VERSION,
+        token: TOKEN.into(),
+        client: hmux_daemon::attention::APP_LINK.into(),
+    });
+    assert!(matches!(link.recv(), ServerFrame::Welcome { .. }));
+    let (mut page, mut far) = (
+        Client::connect(f.handle.addr()),
+        Client::connect(f.handle.addr()),
+    );
+    page.hello();
+    far.hello();
+    for c in [&mut link, &mut page, &mut far] {
+        c.send(ClientFrame::Subscribe);
+        events(c);
+    }
+    far.call(1, "claude_wanted", json!({ "appId": "far-1" }));
+    let ask = || {
+        let tool_name = "Bash".into();
+        hook(f, &agent, HookEvent::ToolFinished);
+        hook(f, &agent, HookEvent::PermissionRequested { tool_name });
+    };
+    let both = ["remote-banner", "agent-toast"].map(|e| format!("{e} \"{agent}\""));
+    let toast = both.to_vec();
+    let away = |link: &mut Client| {
+        let ServerFrame::Result { ok, .. } = link.call(2, "get_state", json!({})) else {
+            panic!("no state")
+        };
+        let agents = ok["workspaces"][0]["agents"].as_array().unwrap().clone();
+        let a = agents.iter().find(|a| a["id"] == agent.as_str()).unwrap();
+        a["alertsElsewhere"] == true
+    };
+
+    // Nobody has used it, and nobody was in front: this machine's.
+    ask();
+    assert_eq!(
+        (alerted(&mut page), alerted(&mut far)),
+        (toast.clone(), vec![])
+    );
+    assert!(!away(&mut link));
+
+    // Whether the call itself works does not matter here.
+    far.call(3, "acp_prompt", json!({ "agentId": agent, "text": "hi" }));
+    ask();
+    assert_eq!(alerted(&mut far), toast);
+    assert_eq!((alerted(&mut page), alerted(&mut link)), (vec![], vec![]));
+    assert!(away(&mut link));
+
+    // That Mac goes: nothing is lost.
+    drop(far);
+    eventually("the other Mac is gone", || {
+        f.host.hub().subscriber_count() < 3 || {
+            f.host.hub().publish("tick", json!({}));
+            false
+        }
+    });
+    ask();
+    assert_eq!(alerted(&mut page), toast);
+    assert!(!away(&mut link));
+}
+
 /// What the server holds: active, the agent in front, overlay open.
 fn view(f: &Fx) -> (bool, Option<String>, bool) {
     let v = f.host.state().view.lock().unwrap();

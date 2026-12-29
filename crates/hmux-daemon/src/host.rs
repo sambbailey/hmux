@@ -16,6 +16,7 @@ use hmux_runtime::tickets::TicketState;
 use hmux_runtime::usage_poller::Poller;
 use serde_json::Value;
 
+use crate::alert_route::{AlertRoute, Tab, To};
 use crate::attention::{Attention, Server};
 use crate::hub::Hub;
 use crate::sim::SimHub;
@@ -43,6 +44,7 @@ pub struct DaemonHost {
     attention: Option<Arc<Attention>>,
     /// The connections that are an app's own link.
     links: Arc<Mutex<HashSet<u64>>>,
+    route: Arc<Mutex<AlertRoute>>,
     /// None where there can be no simulators.
     sims: Option<SimHub>,
 }
@@ -62,6 +64,7 @@ impl DaemonHost {
             reporters: Arc::default(),
             attention: None,
             links: Arc::default(),
+            route: Arc::default(),
             sims: None,
         }
     }
@@ -89,8 +92,72 @@ impl DaemonHost {
         self.attention.as_ref()
     }
 
+    /// `conn` is the app `app_id` on another Mac.
+    pub fn is_app(&self, conn: u64, app_id: &str) {
+        lock(&self.route).is_app(conn, app_id);
+    }
+
+    /// The owner opened, wrote to or answered the tab over `conn`.
+    pub fn tab_used(&self, conn: u64, agent_id: &str) {
+        lock(&self.route).used(conn, agent_id);
+    }
+
+    /// The owner may have typed into the terminal over `conn`.
+    pub fn tab_typed(&self, conn: u64, agent_id: &str) {
+        lock(&self.route).typed(conn, agent_id);
+    }
+
+    /// Who alerts for the tab. Whoever asks may hold the store: then the tabs
+    /// are those of the last time.
+    fn alerts_to(&self, agent_id: &str) -> To {
+        let tabs = self.state.core.store.try_lock().ok().map(|store| {
+            let all = store.workspaces.iter().flat_map(|w| &w.agents);
+            all.map(|a| {
+                let acp = a.acp.as_ref();
+                let tab = Tab {
+                    parent: acp.and_then(|i| i.parent_id.as_ref()).cloned(),
+                    run_on: acp
+                        .and_then(|i| i.run_on.as_ref())
+                        .map(|r| r.app_id.clone()),
+                };
+                (a.id.0.clone(), tab)
+            })
+            .collect()
+        });
+        let mut route = lock(&self.route);
+        if let Some(tabs) = tabs {
+            route.set_tabs(tabs);
+        }
+        route.to(agent_id)
+    }
+
+    /// An alert, to the machine it is for.
+    fn publish_alert(&self, event: &str, payload: Value) {
+        let to = self.alerts_to(payload["agentId"].as_str().unwrap_or(""));
+        let route = lock(&self.route);
+        self.hub.publish_to(event, payload, |conn| match &to {
+            To::Everyone => true,
+            To::Only(side) => route.side(conn) == *side,
+        });
+    }
+
+    /// In a `get_state` answer for this Mac's own app, mark the tabs that
+    /// another Mac alerts for: they are not in its count.
+    pub fn mark_elsewhere(&self, state: &mut Value) {
+        let workspaces = state["workspaces"].as_array_mut();
+        for w in workspaces.into_iter().flatten() {
+            for a in w["agents"].as_array_mut().into_iter().flatten() {
+                let to = self.alerts_to(a["id"].as_str().unwrap_or(""));
+                if matches!(to, To::Only(Some(_))) {
+                    a["alertsElsewhere"] = true.into();
+                }
+            }
+        }
+    }
+
     /// `conn` is an app's own link, and receives events from now on.
     pub fn app_link_up(&self, conn: u64) {
+        lock(&self.route).link_up(conn);
         if let Some(a) = &self.attention {
             if lock(&self.links).insert(conn) {
                 eventlog::log("app link up");
@@ -124,6 +191,9 @@ impl DaemonHost {
     pub fn report_active(&self, conn: u64, active: bool) {
         let mut r = self.reporters();
         r.active = Some(conn);
+        if active {
+            lock(&self.route).in_front(conn);
+        }
         self.state
             .set_app_active(active, &mut AppSink(self.clone()));
     }
@@ -182,6 +252,11 @@ impl DaemonHost {
             self.clear_view();
         }
         drop(r);
+        if lock(&self.route).ended(conn) {
+            // What it alerted for is this one's again.
+            self.hub
+                .publish("workspaces-changed", serde_json::json!({}));
+        }
         // Last: from here on an ask is a banner, up to here one the app showed.
         self.app_link_down(conn);
     }
@@ -189,7 +264,11 @@ impl DaemonHost {
 
 impl Host for DaemonHost {
     fn emit(&self, event: &str, payload: Value) {
-        self.hub.publish(event, payload);
+        if event == "agent-toast" {
+            self.publish_alert(event, payload);
+        } else {
+            self.hub.publish(event, payload);
+        }
     }
 
     fn state(&self) -> &AppState {
@@ -216,13 +295,16 @@ impl Server for DaemonHost {
 
     fn still_needed(&self, about: &About) -> bool {
         match about {
-            About::Agent(id) => lock(&self.state.core.store)
-                .agent(&AgentId(id.clone()))
-                .is_some_and(|a| {
-                    // The Mac that runs a tab's Claude shows its alerts.
-                    let elsewhere = a.acp.as_ref().is_some_and(|i| i.run_on.is_some());
-                    a.status == Status::NeedsYou && !elsewhere
-                }),
+            About::Agent(id) => {
+                let needed = lock(&self.state.core.store)
+                    .agent(&AgentId(id.clone()))
+                    .is_some_and(|a| {
+                        // The Mac that runs a tab's Claude shows its alerts.
+                        let elsewhere = a.acp.as_ref().is_some_and(|i| i.run_on.is_some());
+                        a.status == Status::NeedsYou && !elsewhere
+                    });
+                needed && !matches!(self.alerts_to(id), To::Only(Some(_)))
+            }
             About::Ticket(t) => {
                 let Some(engine) = self.engine.get() else {
                     return true;
@@ -240,8 +322,7 @@ impl Server for DaemonHost {
     }
 
     fn send(&self, banner: &Banner, alert_id: Option<&str>) {
-        self.hub
-            .publish(REMOTE_BANNER_EVENT, banner_payload(banner, alert_id));
+        self.publish_alert(REMOTE_BANNER_EVENT, banner_payload(banner, alert_id));
     }
 }
 

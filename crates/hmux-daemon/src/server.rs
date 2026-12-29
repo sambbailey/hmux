@@ -367,7 +367,7 @@ fn run(
                     }
                     Outcome::Proceed(f) => {
                         let subscribed = matches!(f, ClientFrame::Subscribe);
-                        act(f, host, out, ptys, &mut sims, conn, gone);
+                        act(f, host, out, ptys, &mut sims, conn, app_link, gone);
                         // Not before: it would miss what is sent to a new link.
                         if subscribed && app_link {
                             host.app_link_up(conn);
@@ -458,6 +458,27 @@ fn session_key(host: &DaemonHost, agent_id: &str) -> Option<String> {
         .ok()
 }
 
+/// Calls that show the owner is using the tab they name.
+const USES: [&str; 6] = [
+    "acp_prompt",
+    "acp_permission",
+    "acp_answer_question",
+    "acp_send_now",
+    "acp_resume",
+    "restart_agent",
+];
+
+/// What a call says of who is calling, and from where a tab is used.
+fn note_use(host: &DaemonHost, conn: u64, method: &str, args: &serde_json::Value) {
+    // Every app that has this machine as a remote asks this first.
+    if let ("claude_wanted", Some(app)) = (method, args["appId"].as_str()) {
+        host.is_app(conn, app);
+    }
+    if let (true, Some(agent)) = (USES.contains(&method), args["agentId"].as_str()) {
+        host.tab_used(conn, agent);
+    }
+}
+
 /// Carry out one authenticated frame.
 /// The stream id → (pane key, attach generation) of one connection. The key
 /// is unique per connection and stream, so another client opening the same
@@ -466,6 +487,7 @@ fn pane_key(agent_id: &str, conn: u64, stream: u32) -> String {
     format!("{agent_id}#{conn}.{stream}")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn act(
     f: ClientFrame,
     host: &DaemonHost,
@@ -473,6 +495,7 @@ fn act(
     ptys: &mut HashMap<u32, (String, u64)>,
     sims: &mut HashMap<u32, SimView>,
     conn: u64,
+    app_link: bool,
     gone: &Arc<AtomicBool>,
 ) {
     match f {
@@ -497,14 +520,25 @@ fn act(
                 out.push(Out::Frame(guarded(id, || alert_shown(a, args))));
                 return;
             }
+            note_use(host, conn, &method, &args);
             let (host, out) = (host.clone(), out.clone());
             // A call may take long (git, a login): never hold up the socket.
             std::thread::spawn(move || {
-                let frame = guarded(id, || api::dispatch(&host, &method, args));
+                let frame = guarded(id, || {
+                    let mut answer = api::dispatch(&host, &method, args)?;
+                    match method.as_str() {
+                        "create_agent" => {
+                            host.tab_used(conn, answer["id"].as_str().unwrap_or(""));
+                        }
+                        "get_state" if app_link => host.mark_elsewhere(&mut answer),
+                        _ => {}
+                    }
+                    Ok(answer)
+                });
                 out.push(Out::Frame(frame));
             });
         }
-        ClientFrame::Subscribe => host.hub().subscribe(out.clone()),
+        ClientFrame::Subscribe => host.hub().subscribe(conn, out.clone()),
         ClientFrame::PtyOpen {
             id,
             agent_id,
@@ -546,6 +580,7 @@ fn act(
         }
         ClientFrame::PtyInput { id, data, binary } => match ptys.get(&id) {
             Some((agent_id, _)) => {
+                host.tab_typed(conn, agent_id.split('#').next().unwrap_or(""));
                 if let Err(m) = api::write_pane(
                     host,
                     api::WritePaneArgs {

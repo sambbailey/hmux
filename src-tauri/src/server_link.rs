@@ -368,6 +368,8 @@ fn agents(state: &Value) -> impl Iterator<Item = &Value> {
 pub fn needs_you(state: &Value) -> usize {
     agents(state)
         .filter(|a| a["status"] == "needs_you" && a["runOn"].is_null())
+        // The server says so of a tab that is used from another Mac.
+        .filter(|a| a["alertsElsewhere"] != true)
         .count()
 }
 
@@ -1340,6 +1342,7 @@ mod tests {
             { "agents": [{ "status": "needs_you" }, { "status": "running" }] },
             { "agents": [
                 { "status": "needs_you" },
+                { "status": "needs_you", "alertsElsewhere": true },
                 { "id": "far", "status": "needs_you", "runOn": { "appId": "app-1", "name": "Studio" } },
             ] },
         ]})
