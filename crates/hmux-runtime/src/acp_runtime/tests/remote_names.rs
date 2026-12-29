@@ -220,7 +220,141 @@ fn allow_always_covers_the_tool_as_named() {
     f.rt.answer_card(&f.id, &card.card_id, CardReply::Option(shown[1].id.clone()))
         .unwrap();
     wait_for("answer", || !answers(&h).is_empty());
-    assert_eq!(answers(&h), [(900, "allow-with-updates".to_string())]);
+    // Claude Code would save the rule where it never looks: hmux remembers instead.
+    assert_eq!(answers(&h), [(900, "allow-once".to_string())]);
+}
+
+/// The answer to request `n` about a call of `tool`, if hmux gave one; the card if not
+/// is answered No.
+fn answers_itself(f: &Fx, h: &mut Attached, n: u64, tool: &str) -> bool {
+    let id = format!("c{n}");
+    let name = format!("mcp__remote__{tool}");
+    let title = format!("remote: {tool}");
+    let input = json!({"command": "ls", "file_path": "a", "old_string": "x", "new_string": "y"});
+    announce(h, &id, &name, &title, input);
+    feed(f, h, request(n, &id, &title, options(tool)));
+    let given = answers(h).into_iter().find(|(rpc, _)| *rpc == n);
+    if let Some((_, option)) = given {
+        assert_eq!(option, "allow-once");
+        return true;
+    }
+    pick(f, h, n, "reject");
+    false
+}
+
+fn pick(f: &Fx, h: &Attached, n: u64, option: &str) {
+    let card = one_card(f);
+    f.rt.answer_card(&f.id, &card.card_id, CardReply::Option(option.into()))
+        .unwrap();
+    wait_for("answer", || answers(h).iter().any(|(rpc, _)| *rpc == n));
+}
+
+/// Ask about `tool` as request `n` and pick "don't ask again".
+fn not_again(f: &Fx, h: &mut Attached, n: u64, tool: &str) {
+    let id = format!("c{n}");
+    let title = format!("remote: {tool}");
+    announce(
+        h,
+        &id,
+        &format!("mcp__remote__{tool}"),
+        &title,
+        json!({"command": "ls"}),
+    );
+    feed(f, h, request(n, &id, &title, options(tool)));
+    pick(f, h, n, "allow-with-updates");
+}
+
+fn mode_is(mode: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess-1",
+        "update": {"sessionUpdate": "config_option_update", "configOptions": config(mode)}}})
+}
+
+#[test]
+fn dont_ask_again_holds_for_that_tool_in_that_tab() {
+    let (f, mut h) = live("default", true);
+    assert!(!answers_itself(&f, &mut h, 900, "Bash"), "before");
+    not_again(&f, &mut h, 901, "Bash");
+    assert!(answers_itself(&f, &mut h, 902, "Bash"));
+    assert!(!answers_itself(&f, &mut h, 903, "Edit"), "another tool");
+    // Other kinds of card still ask, also ones that claim the tool's name.
+    let plan = json!([
+        {"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
+        {"optionId": "always", "name": "Yes, and don't ask again", "kind": "allow_always"}]);
+    for (n, title, name) in [
+        (904, "Ready to code?", "ExitPlanMode"),
+        (905, "remote: Bash", "ExitPlanMode"),
+    ] {
+        let id = format!("p{n}");
+        announce(&mut h, &id, name, title, json!({}));
+        feed(&f, &mut h, request(n, &id, title, plan.clone()));
+        pick(&f, &h, n, "always");
+        // Passed on as picked, and not remembered.
+        assert!(answers(&h).contains(&(n, "always".to_string())));
+    }
+    // After Stop, it asks until the next prompt.
+    f.rt.cancel(&f.id);
+    assert!(!answers_itself(&f, &mut h, 906, "Bash"));
+}
+
+#[test]
+fn dont_ask_again_is_not_kept_for_a_local_tab() {
+    let (f, mut h) = live("default", false);
+    for n in [900, 901] {
+        let id = format!("c{n}");
+        announce(&mut h, &id, "Bash", "ls", json!({"command": "ls"}));
+        feed(&f, &mut h, request(n, &id, "ls", options("Bash")));
+        pick(&f, &h, n, "allow-with-updates");
+        assert!(answers(&h).contains(&(n, "allow-with-updates".to_string())));
+    }
+}
+
+#[test]
+fn dont_ask_again_is_forgotten_with_the_mode() {
+    let (f, mut h) = live("default", true);
+    not_again(&f, &mut h, 900, "Bash");
+    assert!(answers_itself(&f, &mut h, 901, "Bash"));
+    // Picked mid-turn: it waits, and the choice is over at once.
+    let mode = f.rt.config(&f.id)[0].id.clone();
+    f.rt.set_config(&f.id, &mode, "plan", false).unwrap();
+    assert!(!answers_itself(&f, &mut h, 902, "Bash"));
+
+    // Claude went into plan mode and back.
+    not_again(&f, &mut h, 903, "Bash");
+    feed(&f, &mut h, mode_is("plan"));
+    assert!(!answers_itself(&f, &mut h, 904, "Bash"));
+    // Nothing is remembered in plan mode either.
+    not_again_in_plan(&f, &mut h, 905);
+    assert!(!answers_itself(&f, &mut h, 906, "Bash"));
+    feed(&f, &mut h, mode_is("default"));
+    assert!(!answers_itself(&f, &mut h, 907, "Bash"));
+}
+
+fn not_again_in_plan(f: &Fx, h: &mut Attached, n: u64) {
+    not_again(f, h, n, "Bash");
+    assert!(answers(h).contains(&(n, "allow-with-updates".to_string())));
+}
+
+#[test]
+fn dont_ask_again_survives_a_dropped_connection() {
+    let f = fx(Script::default());
+    let studio = RunOn {
+        app_id: "app-1".into(),
+        name: "Studio".into(),
+    };
+    set_run_on(&f, &f.id, studio);
+    let lines = [log("default"), vec![LIVE.into()]].concat();
+    let (mut h, calls) = attach_seq(&f, &f.id, vec![(lines.clone(), false), (lines, false)]);
+    lock(&f.core.store).set_acp_session_id(&AgentId(f.id.clone()), Some("sess-1"));
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    not_again(&f, &mut h[0], 900, "Bash");
+    h[0].live = None;
+    wait_for("reconnected", || calls.load(Ordering::SeqCst) == 2);
+    // What the first connection said past its log is skipped as already seen.
+    for _ in 0..4 {
+        h[1].send(&out(chunk("seen")));
+    }
+    assert!(answers_itself(&f, &mut h[1], 901, "Bash"));
 }
 
 #[test]

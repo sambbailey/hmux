@@ -1248,3 +1248,33 @@ fn a_lead_cannot_clear_a_run_on_subagent() {
         Err(AcpError::NoClear)
     ));
 }
+
+/// The Mac came back: another adapter, which starts in its own mode first.
+#[test]
+fn dont_ask_again_holds_in_the_tabs_next_claude() {
+    let mode = json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+        "options": [{"value": "default", "name": "Manual"}, {"value": "acceptEdits", "name": "Edits"}]});
+    let (f, bridge) = remote(Script {
+        load: true,
+        config: vec![mode],
+        ..Script::default()
+    });
+    f.rt.set_start_pick(&f.id, "mode", "acceptEdits").unwrap();
+    chat(&f, &[&f.id]);
+    let in_mode = |rt: &AcpRuntime| {
+        let mode = rt.config(&f.id)[0].current.clone();
+        rt.tabs()
+            .get(&f.id)
+            .is_some_and(|t| t.allowed.holds(&mode, "Bash"))
+    };
+    let mode = f.rt.config(&f.id)[0].current.clone();
+    f.rt.tabs()
+        .get_mut(&f.id)
+        .unwrap()
+        .allowed
+        .add(mode, "Bash");
+    f.rt.claude_here_reload("app-1");
+    wait_state(&f, &f.id, AcpTabState::Ready);
+    assert_eq!(launched(&bridge), 2);
+    assert!(in_mode(&f.rt));
+}

@@ -274,6 +274,8 @@ struct Tab {
     last_reattach: Option<std::time::Instant>,
     /// When the adapter last said something, or was last prompted.
     heard: Option<std::time::Instant>,
+    /// The remote's tools the owner said not to ask about again.
+    allowed: remote_names::Allowed,
     /// Where the current turn starts in `conv`.
     turn_from: usize,
     /// When its adapter last went down with the tmux server.

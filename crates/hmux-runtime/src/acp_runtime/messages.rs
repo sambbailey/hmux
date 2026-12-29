@@ -175,6 +175,7 @@ impl AcpRuntime {
                         let first = tab.permissions.is_empty();
                         let mut open = Card::new(rpc.clone(), card.clone());
                         open.about = call.map(str::to_string).zip(asked.tool);
+                        open.sure = asked.sure;
                         tab.permissions.push_back(open);
                         if first {
                             self.set_state(agent_id, tab, card);

@@ -36,6 +36,9 @@ impl AcpRuntime {
             _ => return Err(AcpError::UnknownAgent),
         };
         *slot = Some(value.to_string());
+        if category == "mode" {
+            tab.allowed.forget();
+        }
         Ok(())
     }
 
@@ -53,9 +56,15 @@ impl AcpRuntime {
         let sid = self.session_id(agent_id).ok_or(AcpError::UnknownAgent)?;
         let mut tabs = self.tabs();
         let tab = tabs.get_mut(agent_id).ok_or(AcpError::UnknownAgent)?;
+        if tab.state() == AcpTabState::Starting || tab.quiet || tab.reattaching {
+            return Err(AcpError::Busy);
+        }
+        let of = |c: &AcpConfigOption| c.id == config_id && c.category.as_deref() == Some("mode");
+        if tab.config.iter().any(of) {
+            // Also while the pick waits for the turn to end.
+            tab.allowed.forget();
+        }
         match tab.state() {
-            AcpTabState::Starting => return Err(AcpError::Busy),
-            _ if tab.quiet || tab.reattaching => return Err(AcpError::Busy),
             AcpTabState::Running
             | AcpTabState::Permission { .. }
             | AcpTabState::Question { .. } => {
@@ -150,7 +159,12 @@ impl AcpRuntime {
     pub(super) fn apply_config(&self, agent_id: &str, tab: &mut Tab, v: &Value) {
         if let Some(opts) = AcpConfigOption::parse_all(v) {
             if opts != tab.config {
+                let before = remote_names::mode(tab).to_string();
                 tab.config = opts;
+                // A session that starts goes through its own mode to the tab's.
+                if tab.state() != AcpTabState::Starting && remote_names::mode(tab) != before {
+                    tab.allowed.forget();
+                }
                 self.0.sink.config_changed(agent_id, &tab.config);
             }
         }

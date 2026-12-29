@@ -185,6 +185,76 @@ pub(super) fn auto_answer(mode: &str, tool: &str) -> bool {
     }
 }
 
+/// The tab's permission mode; empty when the adapter has not said.
+pub(super) fn mode(tab: &Tab) -> &str {
+    tab.config
+        .iter()
+        .find(|o| o.category.as_deref() == Some("mode"))
+        .map_or("", |o| o.current.as_str())
+}
+
+/// The tools the owner said not to ask about again in this tab. Claude Code can't
+/// remember that itself: it saves the rule where a `run_on` session never looks.
+/// Only their answer to a card adds one; it holds in the mode they gave it in and
+/// goes when the mode changes, with the tab, or when hmux restarts.
+#[derive(Debug, Default)]
+pub(super) struct Allowed {
+    mode: String,
+    tools: Vec<&'static str>,
+}
+
+impl Allowed {
+    pub(super) fn holds(&self, mode: &str, tool: &str) -> bool {
+        self.mode == mode && can_allow(mode) && self.tools.contains(&tool)
+    }
+
+    pub(super) fn add(&mut self, mode: String, tool: &'static str) {
+        if self.mode != mode {
+            self.tools.clear();
+            self.mode = mode;
+        }
+        if !self.tools.contains(&tool) {
+            self.tools.push(tool);
+        }
+    }
+
+    pub(super) fn forget(&mut self) {
+        self.tools.clear();
+    }
+}
+
+/// Nothing is allowed ahead in plan mode, nor while the mode is not known.
+fn can_allow(mode: &str) -> bool {
+    !matches!(mode, "" | "plan")
+}
+
+/// A "don't ask again" that hmux keeps for Claude.
+pub(super) struct NotAgain {
+    pub(super) mode: String,
+    pub(super) tool: &'static str,
+    /// What Claude is told instead: only this call is allowed.
+    pub(super) once: String,
+}
+
+/// What picking `option` on the shown card asks hmux to remember, if anything.
+pub(super) fn not_again(tab: &Tab, option: &str) -> Option<NotAgain> {
+    let open = tab.permissions.front()?;
+    let (_, tool) = open.about.as_ref().filter(|_| open.sure)?;
+    let AcpTabState::Permission { options, .. } = &open.card else {
+        return None;
+    };
+    options
+        .iter()
+        .find(|o| o.id == option && o.kind == "allow_always")?;
+    let once = options.iter().find(|o| o.kind == "allow_once")?;
+    let mode = mode(tab);
+    can_allow(mode).then(|| NotAgain {
+        mode: mode.to_string(),
+        tool,
+        once: once.id.clone(),
+    })
+}
+
 /// A call of the `remote` server's that has not ended.
 #[derive(Debug, Default)]
 pub(super) struct RemoteCall {
@@ -200,6 +270,8 @@ pub(super) struct RemoteCall {
 pub(super) struct Asked {
     /// The remote's tool it is for.
     pub(super) tool: Option<&'static str>,
+    /// Nothing contradicts that it is for that tool.
+    pub(super) sure: bool,
     /// The tool's name for banners and the event log. Never the title: for Bash
     /// that is the command.
     pub(super) name: String,
@@ -226,17 +298,15 @@ pub(super) fn asked(
         Some(k) => agrees && !k.changed,
         None => named.is_none(),
     };
-    let mode = tab
-        .config
-        .iter()
-        .find(|o| o.category.as_deref() == Some("mode"))
-        .map_or("", |o| o.current.as_str());
+    let mode = mode(tab);
+    let allowed = |tool: &str| auto_answer(mode, tool) || tab.allowed.holds(mode, tool);
     let auto = requested
-        .filter(|tool| clear && !tab.after.stopped && auto_answer(mode, tool))
+        .filter(|tool| clear && !tab.after.stopped && allowed(tool))
         .and_then(|_| options.iter().find(|o| o.kind == "allow_once"))
         .map(|o| o.id.clone());
     Asked {
         tool: requested,
+        sure: clear,
         name: requested
             .or(named.filter(|_| known.is_none()))
             .unwrap_or("a tool")

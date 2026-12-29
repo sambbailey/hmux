@@ -115,7 +115,10 @@ ClientAliveCountMax 3
 - `/clear` is not available: open a new tab instead.
 - Claude Code commands are limited to `/compact` and `/context`, and `@` does not
   attach a file.
-- **Don't ask again** on a card does not hold: the next edit or command asks again.
+- **Don't ask again** on a card is remembered by hmux on the remote: for that one tab
+  and that one tool (Edit, Write or Bash, any file or command). It lasts through a
+  disconnect, never applies in plan mode, and is forgotten when the permission mode
+  changes, the tab closes or the remote's daemon restarts.
 - A new tab starts in the same permission mode as a local one. With **Use default
   settings** on, that is the mode Claude Code starts in on this Mac, which may not
   ask before it acts.

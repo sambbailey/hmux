@@ -17,6 +17,8 @@ pub(super) struct Card {
     changes: u32,
     /// The remote's call it is about, by id, and the tool the request named.
     pub(super) about: Option<(String, &'static str)>,
+    /// Nothing contradicts that it is about that tool.
+    pub(super) sure: bool,
 }
 
 impl Card {
@@ -29,6 +31,7 @@ impl Card {
             opened_ms: now_ms(),
             changes: 0,
             about: None,
+            sure: false,
         }
     }
 
@@ -128,7 +131,8 @@ impl AcpRuntime {
             (AcpTabState::Permission { options, .. }, CardReply::Option(id))
                 if options.iter().any(|o| o.id == id) =>
             {
-                option_result(&id)
+                self.answer_option(agent_id, tab, &id)?;
+                return Ok(true);
             }
             (AcpTabState::Question { fields, .. }, CardReply::Fields(content)) => {
                 question_result(fields, QuestionAnswer::Accept(content))?
@@ -140,6 +144,23 @@ impl AcpRuntime {
         };
         self.settle_card(agent_id, tab, result)?;
         Ok(true)
+    }
+
+    /// Answer the shown permission with the owner's pick, and remember a "don't ask
+    /// again" that Claude Code can't (see [`remote_names::Allowed`]).
+    pub(super) fn answer_option(
+        &self,
+        agent_id: &str,
+        tab: &mut Tab,
+        option: &str,
+    ) -> Result<(), AcpError> {
+        let again = remote_names::not_again(tab, option);
+        let sent = again.as_ref().map_or(option, |a| &a.once);
+        self.settle_card(agent_id, tab, option_result(sent))?;
+        if let Some(a) = again {
+            tab.allowed.add(a.mode, a.tool);
+        }
+        Ok(())
     }
 
     /// Send `result` as the answer to the shown card, and show the next one.
