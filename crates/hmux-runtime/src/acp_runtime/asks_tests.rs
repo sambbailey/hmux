@@ -136,7 +136,7 @@ fn only_other_chat_tabs_of_the_workspace_can_be_asked() {
     // Nor may a planner, or a Codex tab, ask anyone.
     let codex = add(&f, "codex", None);
     for asker in [&planner, &codex] {
-        f.rt.grant_asks(asker, &[f.id.clone()]);
+        f.rt.grant_asks(asker, std::slice::from_ref(&f.id));
         assert!(f.rt.ask_agent(asker, &f.id, "hi").is_err());
     }
 }
