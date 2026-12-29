@@ -921,3 +921,126 @@ fn epic_create_is_quiet_with_a_check_command() {
     let out = call(&e, "board_create", json!({"title": "Big", "kind": "epic"})).unwrap();
     assert!(!out.contains("No check command"), "{out}");
 }
+
+fn epic_with_subs(e: &Env, extra: &[Value]) -> Vec<String> {
+    call(e, "board_create", json!({"title": "Big", "kind": "epic"})).unwrap();
+    let out = extra
+        .iter()
+        .map(|x| {
+            let mut args = json!({"title": "Part", "parent_id": 1});
+            args.as_object_mut()
+                .unwrap()
+                .extend(x.as_object().unwrap().clone());
+            call(e, "board_create", args).unwrap()
+        })
+        .collect();
+    e.eng.idle();
+    out
+}
+
+fn running(e: &Env) -> Vec<u32> {
+    e.eng
+        .tickets(P)
+        .unwrap()
+        .iter()
+        .filter(|t| t.kind == crate::tickets::TicketKind::Task)
+        .filter(|t| t.state == TicketState::InProgress)
+        .map(|t| t.id)
+        .collect()
+}
+
+fn finish(e: &Env, id: u32) {
+    e.eng
+        .with_db(|db| {
+            db.transition(P, id, |t| {
+                t.state = TicketState::Done;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    e.eng.after(P);
+    e.eng.idle();
+}
+
+fn auto_env() -> Option<Env> {
+    env(json!({"auto_start": true, "max_concurrent": 4, "agent_ticket_mode": "auto"}))
+}
+
+#[test]
+fn chat_sub_tasks_start_one_at_a_time() {
+    let Some(e) = auto_env() else {
+        return;
+    };
+    let out = epic_with_subs(&e, &[json!({}), json!({}), json!({}), json!({})]);
+    assert!(!out[0].contains("starts after"), "{}", out[0]);
+    assert!(out[1].contains("T-1.2 starts after T-1.1."), "{}", out[1]);
+    assert!(out[3].contains("T-1.4 starts after T-1.3."), "{}", out[3]);
+    for id in 2..=5 {
+        assert_eq!(running(&e), [id]);
+        finish(&e, id);
+    }
+}
+
+#[test]
+fn parallel_sub_tasks_start_together_within_the_limit() {
+    let Some(e) = env(json!({
+        "auto_start": true, "max_concurrent": 2, "agent_ticket_mode": "auto"
+    })) else {
+        return;
+    };
+    let p = json!({"parallel": true});
+    let out = epic_with_subs(&e, &[p.clone(), p.clone(), p]);
+    assert!(out.iter().all(|o| !o.contains("starts after")), "{out:?}");
+    assert_eq!(running(&e), [2, 3]);
+}
+
+#[test]
+fn deleting_a_link_does_not_start_the_rest_early() {
+    let Some(e) = auto_env() else {
+        return;
+    };
+    epic_with_subs(&e, &[json!({}), json!({}), json!({})]);
+    e.eng.delete(P, 3).unwrap();
+    e.eng.idle();
+    assert_eq!(running(&e), [2]);
+    assert_eq!(ticket(&e, 4).unwrap().starts_after, Some(2));
+}
+
+#[test]
+fn after_names_what_to_wait_for_and_refuses_bad_references() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    epic_with_subs(&e, &[json!({}), json!({})]);
+    let top = call(&e, "board_create", json!({"title": "Alone"})).unwrap();
+    assert!(!top.contains("starts after"), "{top}");
+    assert_eq!(ticket(&e, 4).unwrap().starts_after, None);
+    let out = call(
+        &e,
+        "board_create",
+        json!({"title": "Later", "after": "T-4"}),
+    )
+    .unwrap();
+    assert!(out.contains("T-5 starts after T-4."), "{out}");
+    let out = call(
+        &e,
+        "board_create",
+        json!({"title": "Part", "parent_id": 1, "after": "T-1.1"}),
+    )
+    .unwrap();
+    assert!(out.contains("T-1.3 starts after T-1.1."), "{out}");
+    let before = e.eng.tickets(P).unwrap().len();
+    for (args, want) in [
+        (json!({"after": "T-99"}), "no T-99"),
+        (json!({"after": "T-1.9"}), "no T-1.9"),
+        (json!({"after": "soon"}), "ticket number"),
+        (json!({"after": "T-4", "parent_id": 1}), "sibling"),
+        (json!({"after": "T-1.1", "parallel": true}), "not both"),
+    ] {
+        let mut a = args.clone();
+        a["title"] = json!("Bad");
+        let err = call(&e, "board_create", a).unwrap_err();
+        assert!(err.contains(want), "{args}: {err}");
+    }
+    assert_eq!(e.eng.tickets(P).unwrap().len(), before);
+}

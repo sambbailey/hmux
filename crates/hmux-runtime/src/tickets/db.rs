@@ -802,6 +802,14 @@ impl Db {
             "DELETE FROM ticket_plans WHERE project_id = ?1 AND ticket_id = ?2",
             params![project, id],
         )?;
+        // Whatever waited for it now waits for what it waited for, so
+        // deleting a link does not start the rest of a chain early.
+        tx.execute(
+            "UPDATE tickets SET starts_after = \
+             (SELECT starts_after FROM tickets WHERE project_id = ?1 AND id = ?2) \
+             WHERE project_id = ?1 AND starts_after = ?2",
+            params![project, id],
+        )?;
         tx.execute(
             "DELETE FROM tickets WHERE project_id = ?1 AND id = ?2",
             params![project, id],
