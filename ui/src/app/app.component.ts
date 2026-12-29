@@ -783,7 +783,14 @@ export class AppComponent implements OnInit, OnDestroy {
     void this.remotes.init();
     this.phoneAlerts.start();
     const subs = await Promise.all([
-      this.api.onAgentStatus((e) => this.store.setStatus(e.agentId, e.status, e.claudeActive, e.runEnd)),
+      this.api.onAgentStatus((e) => {
+        const before = this.store.workspaceOf(e.agentId)?.agents.find((a) => a.id === e.agentId)?.status;
+        this.store.setStatus(e.agentId, e.status, e.claudeActive, e.runEnd);
+        // Read or answered, maybe on another Mac: the bell here has nothing new to say of it.
+        // Done and working again, or an ask that lapsed, is neither.
+        const seen = (before === 'done' && e.status === 'idle') || (before === 'needs_you' && e.status === 'running');
+        if (seen) this.notifications.markAgentRead(e.agentId);
+      }),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
       this.api.onPaneRestarted((e) => this.remountPane(e.agentId)),
       this.api.onAgentToast((e) => this.onAgentToast(e)),

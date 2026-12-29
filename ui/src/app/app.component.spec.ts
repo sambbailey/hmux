@@ -5836,6 +5836,24 @@ describe('Claude tab subagents', () => {
     const unread = () => TestBed.inject(NotificationCenter).items().filter((n) => !n.read);
     beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
 
+    it('a tab read or answered on another Mac is read in the bell here too', async () => {
+      const { h } = await open();
+      const say = (status: string) => h['status']({ agentId: 'a2', status, claudeActive: true });
+      const alert = () => TestBed.inject(NotificationCenter).add({ kind: 'done', title: 'agent 2', body: 'Finished', agentId: 'a2' });
+      say('running');
+      say('done');
+      alert();
+      say('running');
+      expect(unread().length).toBe(1); // started again by itself: not seen
+      say('done');
+      say('idle');
+      expect(unread()).toEqual([]);
+      say('needs_you');
+      alert();
+      say('running');
+      expect(unread()).toEqual([]);
+    });
+
     it('is a burner under its lead in the sidebar; a teammate is not', async () => {
       const two: StateDto = structuredClone(withSub);
       two.workspaces[0].agents.push({ id: 'm1', name: 'mate', status: 'running', kind: 'acp', parentId: 'c1' });
