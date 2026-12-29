@@ -14,3 +14,4 @@ Needs: a QA build of branch `hmux/t-9-local-chat-privately-with-an-ollama-mode`,
 8. Pick a text-only model (if installed) and send an image. Expect the refusal, with the draft kept.
 9. In a Claude tab type `@`: the Local tab is not listed. In a remote project: Local is not offered.
 10. Check a Claude, a Codex and a Grok tab still work.
+11. With a saved Local chat, quit hmux, quit Ollama, reopen hmux. Expect "Not loaded", "Ollama isn't running" and Open Ollama; click it and the conversation loads by itself.

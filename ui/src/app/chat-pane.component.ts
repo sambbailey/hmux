@@ -74,6 +74,8 @@ import { isVoiceHotkey, joinVoiceText, spliceDraft } from './voice';
 /** How long one spinner verb stays up. */
 const VERB_MS = 4000;
 const BRIEF_FAILED = "Couldn't get a brief. Try again.";
+/** How often a pane waiting for Ollama looks for it. */
+const OLLAMA_LOOK_MS = 3000;
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** The composer grows to this height, then scrolls. */
 const MAX_INPUT_PX = 200;
@@ -955,6 +957,7 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   constructor() {
     this.initVoice();
+    this.watchOllama();
     effect(() => this.draftChange.emit(this.hasDraft()));
     effect(() => {
       if (!this.foldReply()) return;
@@ -1184,8 +1187,16 @@ export class ChatPaneComponent implements OnInit, Findable {
     try {
       if (await this.api.acpResume(this.agent().id)) this.resuming.set(true);
       this.loadError.set(null);
+      if (this.localStop()?.kind === 'ollama') this.localStop.set(null);
     } catch (e) {
-      this.loadError.set(`Could not load it: ${e instanceof Error ? e.message : e}`);
+      if (this.harness()?.id === 'local' && errText(e).startsWith('Ollama ')) {
+        const stored = !!this.agent().stored;
+        this.explainOllama(errText(e), stored ? 'Open it and this conversation loads.' : 'Open it to start chatting.');
+        // The notice has the reason; a stored chat shows as not loaded, not as new.
+        this.loadError.set(stored ? '' : null);
+      } else {
+        this.loadError.set(`Could not load it: ${errText(e)}`);
+      }
     } finally {
       this.loading.set(false);
     }
@@ -1419,13 +1430,49 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** Put the runtime's refusal of a Local message into words, with what to do. */
   private explainLocal(why: string): void {
     if (why.includes('Ollama isn\'t running')) {
-      this.localStop.set({ kind: 'ollama', title: 'Ollama isn’t running', text: 'Local needs it to reach your models. Open it, then send your message again.' });
+      this.explainOllama(why, 'Open it, then send your message again.');
     } else if (why.includes('is no longer in Ollama')) {
       const model = why.slice(0, why.indexOf(' is no longer'));
       this.localStop.set({ kind: 'model', title: `${model} is no longer in Ollama`, text: 'Pick another model to carry on. Local never swaps one by itself.' });
     } else {
       this.actionNote.set(why);
     }
+  }
+
+  private explainOllama(why: string, then: string): void {
+    const slow = why.includes('didn\'t answer');
+    this.localStop.set({
+      kind: 'ollama',
+      title: slow ? 'Ollama didn’t answer' : 'Ollama isn’t running',
+      text: `Local needs it to reach your models. ${then}`,
+    });
+  }
+
+  /** While the notice says Ollama is away, look for it; then load what waited. */
+  private watchOllama(): void {
+    const away = computed(() => this.localStop()?.kind === 'ollama');
+    effect((onCleanup) => {
+      if (!away()) return;
+      const timer = setInterval(() => {
+        this.api.localModels().then(
+          () => {
+            if (!away()) return;
+            this.localStop.set(null);
+            if (this.state().type === 'not_started') void this.load();
+          },
+          () => {},
+        );
+      }, OLLAMA_LOOK_MS);
+      onCleanup(() => clearInterval(timer));
+    });
+    // Another model picked: the one the notice asked for.
+    const model = computed(() => this.agent().acpModel);
+    effect(() => {
+      model();
+      untracked(() => {
+        if (this.localStop()?.kind === 'model') this.localStop.set(null);
+      });
+    });
   }
 
   protected openOllama(): void {

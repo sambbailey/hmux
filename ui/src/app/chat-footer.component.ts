@@ -232,6 +232,8 @@ export class ChatFooterComponent {
 
   /** A Local tab's model or mode: hmux's own, not OpenCode's options. */
   protected async chooseLocal(category: string, value: string): Promise<void> {
+    // Unchanged: nothing would come back to settle the pick.
+    if (this.pickers().find((p) => p.category === category)?.current === value) return;
     const key = category === 'mode' ? 'mode' : 'model';
     this.localPicks.update((p) => ({ ...p, [key]: value }));
     try {

@@ -11871,7 +11871,12 @@ fn nothing_goes_to_a_model_opencode_did_not_take() {
 fn opening_a_local_tab_starts_nothing_while_ollama_is_away() {
     let f = fx_local(Script::default());
     f.rt.set_ollama("http://127.0.0.1:1");
-    assert!(!f.rt.resume(&f.id));
+    // Said why, for the tab to show.
+    assert_eq!(f.rt.try_resume(&f.id), Err(AcpError::OllamaNotRunning));
+    let garbled = crate::ollama::tests::fake(|_, _| "not json".to_string());
+    f.rt.set_ollama(&garbled);
+    let why = f.rt.try_resume(&f.id).unwrap_err().to_string();
+    assert!(why.starts_with("Ollama didn't answer"), "{why}");
     assert!(lock(&f.fake.seen).launch_agents.is_empty());
 }
 
@@ -11924,12 +11929,7 @@ fn ollama_gone_mid_turn_ends_the_turn() {
     });
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     // Gone: refused. Back: it goes out.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    f.rt.set_ollama(&format!("http://127.0.0.1:{port}"));
+    f.rt.set_ollama("http://127.0.0.1:1");
     assert!(matches!(
         f.rt.prompt(&f.id, "again"),
         Err(AcpError::OllamaNotRunning)

@@ -494,6 +494,16 @@ describe('a Local tab’s footer', () => {
     expect(t.pills().map((p) => p.disabled)).toEqual([true, true]);
   });
 
+  it('asks for nothing when the pick is what the tab is on', async () => {
+    const t = await local();
+    t.pills()[1].click();
+    await t.settle();
+    t.options()[0].click();
+    await t.settle();
+    expect(api.acpSetConfig).not.toHaveBeenCalled();
+    expect(t.pills()[1].classList).not.toContain('pending');
+  });
+
   it('picks a mode for this tab', async () => {
     const t = await local();
     t.pills()[1].click();
