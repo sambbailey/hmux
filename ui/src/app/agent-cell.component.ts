@@ -88,7 +88,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
     } @else if (agent().kind === 'acp') {
       <div class="pane-body sub-body">
         @for (k of [agent().id]; track k) {
-          <hmx-chat-pane #chat [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" (login)="login.emit()" />
+          <hmx-chat-pane #chat [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [peek]="peek()" (login)="login.emit()" />
         }
       </div>
     } @else {
@@ -141,7 +141,7 @@ export class AgentCellComponent {
   protected readonly bg = inject(BgTasks);
   private readonly heats = inject(HeatService);
   private readonly pane = viewChild<Findable>('pane');
-  private readonly chat = viewChild<Findable>('chat');
+  private readonly chat = viewChild<ChatPaneComponent>('chat');
   private readonly findBar = viewChild(FindBarComponent);
   private readonly api = inject(HmuxApi);
   private readonly injector = inject(Injector);
@@ -236,10 +236,15 @@ export class AgentCellComponent {
     return o && o.agentId === this.agent().id ? this.bg.task(o.agentId, o.taskId) : null;
   });
 
-  /** Hand the keyboard back to the terminal (after a picker). A no-op for a chat cell: it has no pane handle, and the composer keeps its own DOM focus. */
+  /** Hand the keyboard back to the terminal (after a picker). A no-op for a chat in its workspace: the composer keeps its own DOM focus. */
   focus(): void {
     if (this.finding()) this.findBar()?.focus();
-    else this.pane()?.focus();
+    else (this.pane() ?? (this.peek() ? this.chat() : undefined))?.focus();
+  }
+
+  /** Back from the subagent a chat shows to its lead. False when it shows none. */
+  leaveSubagent(): boolean {
+    return this.chat()?.leaveSubagent() ?? false;
   }
 
   /** ⌘F: open the find bar, or go back to its field. */

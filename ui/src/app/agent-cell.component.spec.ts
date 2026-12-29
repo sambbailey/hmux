@@ -26,6 +26,8 @@ class StubPane {
 
 @Component({ selector: 'hmx-chat-pane', template: '<i class="chat-stub"></i>' })
 class StubChat {
+  peek = input(false);
+  focus = vi.fn();
   agent = input.required<{ id: string }>();
   leadName = input<string | null>(null);
   hasTeammates = input(false);
@@ -49,6 +51,17 @@ function render(agent: Record<string, unknown>) {
 }
 
 describe('AgentCellComponent', () => {
+  it('in Overview it shows a chat too, and gives it the keyboard', () => {
+    const f = render({ kind: 'acp' });
+    const chat = f.debugElement.query((d) => d.name === 'hmx-chat-pane').componentInstance as StubChat;
+    f.componentInstance.focus();
+    expect([chat.peek(), chat.focus.mock.calls.length]).toEqual([false, 0]); // its workspace: the box keeps its own
+    f.componentRef.setInput('peek', true);
+    f.detectChanges();
+    f.componentInstance.focus();
+    expect([chat.peek(), chat.focus.mock.calls.length]).toEqual([true, 1]);
+  });
+
   it('lets go of its terminal while Overview shows it, and takes it back', () => {
     const f = render({ kind: 'shell' });
     const pane = () => (f.nativeElement as HTMLElement).querySelector('hmx-terminal-pane');

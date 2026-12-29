@@ -2404,7 +2404,7 @@ export class AppComponent implements OnInit, OnDestroy {
       if (typingInField(active) && (!active?.closest('hmx-overview') || (active as HTMLInputElement).value)) return;
       if (this.burnerPopup.shown() || active?.closest('hmx-new-agent-menu, hmx-group-menu, hmx-confirm-dialog')) return;
       e.preventDefault();
-      if (!this.overviewRef()?.back()) this.overview.close();
+      this.overviewRef()?.back(); // it never closes Overview: ⌥⌘0 does
       return;
     }
     if (e.key === 'Escape' && this.gitOpen() && !this.paletteOpen() && !this.overview.visible()) {

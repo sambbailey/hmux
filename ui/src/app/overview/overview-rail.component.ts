@@ -58,7 +58,7 @@ import { Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-m
     @if (!burners.shown() && label(); as l) { <hmx-rail-label [label]="l" /> }
   `,
   styles: `
-    :host { flex: none; position: relative; z-index: 1; width: 52px; box-sizing: border-box; padding-bottom: 12px; display: flex; flex-direction: column; align-items: center; gap: 8px; background: var(--sidebar-bg); border-right: 1px solid var(--hairline); --icon-cut: var(--sidebar-bg); }
+    :host { flex: none; position: relative; z-index: 1; width: 52px; box-sizing: border-box; padding-bottom: 12px; display: flex; flex-direction: column; align-items: center; gap: 8px; background: var(--sidebar-bg); border-right: 1px solid var(--hairline); --icon-cut: var(--sidebar-bg); user-select: none; -webkit-user-select: none; }
     .list { flex: 1 1 0; min-height: 0; width: 100%; box-sizing: border-box; padding: 10px 0 4px; overflow: hidden auto; scrollbar-width: none; display: flex; flex-direction: column; align-items: center; gap: 4px; }
     .list::-webkit-scrollbar { display: none; }
     .line { flex: none; width: 24px; height: 1px; margin: 6px 0; background: var(--divider); }

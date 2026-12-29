@@ -1720,14 +1720,15 @@ describe('AppComponent', () => {
           expect(calls.slice(-2)).toEqual(['focus null', 'focus b1']);
         });
 
-        it('Esc closes Overview and gives the focus back', async () => {
+        it('Esc never closes Overview', async () => {
           const { f, calls } = await open();
           await pick(f, 'agent b');
           calls.length = 0;
           esc();
+          panel(f)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
           await settle(f);
-          expect(ov(f)).toBeNull();
-          expect(calls).toEqual(['covered', 'focus a1', 'uncovered']);
+          expect(panel(f)!.getAttribute('aria-label')).toBe('agent b');
+          expect(calls).toEqual([]);
         });
 
         it('swapping agents never covers, and ends on the last one', async () => {
@@ -1780,7 +1781,7 @@ describe('AppComponent', () => {
           expect((f.componentInstance as any).selectedId()).toBe('b1');
         });
 
-        it('a subagent picked in the burners’ list opens in the panel; Esc goes list, subagent, Overview', async () => {
+        it('a subagent picked in the burners’ list opens in the panel; Esc goes list, subagent, and stays', async () => {
           const { f } = await open();
           const c = f.componentInstance as any;
           const s = { id: 's1', agentType: 'Explore', label: 'find it', startedMs: 1, running: true };
@@ -1803,7 +1804,7 @@ describe('AppComponent', () => {
           expect(panel(f)!.querySelector('hmx-subagent-panel')).toBeNull();
           esc();
           await settle(f);
-          expect(ov(f)).toBeNull();
+          expect(ov(f)).toBeTruthy();
         });
 
         it('a file dropped on it is typed into its own terminal, not the one underneath', async () => {
@@ -2066,7 +2067,7 @@ describe('AppComponent', () => {
         await settle(f);
         toggle();
         await settle(f);
-        esc();
+        toggle();
         await settle(f);
         expect(ov(f)).toBeNull();
         expect(board(f)).toBeTruthy();
@@ -2157,7 +2158,7 @@ describe('AppComponent', () => {
         expect(ov(f)).toBeTruthy();
         key();
         await settle(f);
-        expect(ov(f)).toBeNull();
+        expect(ov(f)).toBeTruthy();
       });
     });
 
@@ -5738,6 +5739,7 @@ describe('AppComponent', () => {
 
 @Component({ selector: 'hmx-chat-pane', template: '<i class="chat-stub"></i>' })
 class StubChat {
+  peek = input(false);
   agent = input.required<{ id: string }>();
   leadName = input<string | null>(null);
   hasTeammates = input(false);
