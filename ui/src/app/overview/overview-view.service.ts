@@ -11,7 +11,8 @@ export const WIDTH = { usual: 320, min: 260, max: 480 };
  */
 @Injectable({ providedIn: 'root' })
 export class OverviewViewService {
-  readonly visible = signal(false);
+  /** Open when hmux quit: open again, on the same agent. */
+  readonly visible = signal(read('open') === true);
   /** The agent open beside the sidebar. */
   readonly panel = signal<string | null>(null);
   /** The subagent of a terminal tab shown there instead of its output. */
@@ -32,6 +33,7 @@ export class OverviewViewService {
 
   constructor() {
     addEventListener('resize', () => this.window.set(innerWidth));
+    if (this.visible() && !this.narrow()) this.panel.set(this.last());
   }
 
   isFolded(wsId: string): boolean {
@@ -58,6 +60,7 @@ export class OverviewViewService {
   open(agentId: string | null = null): void {
     if (agentId && !this.visible() && !this.narrow()) this.show(agentId);
     this.visible.set(true);
+    write('open', true);
   }
 
   /** Open an agent beside the sidebar, or one of a terminal tab's subagents. */
@@ -82,6 +85,7 @@ export class OverviewViewService {
   close(): void {
     this.panel.set(null);
     this.visible.set(false);
+    write('open', null);
   }
 }
 

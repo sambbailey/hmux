@@ -44,7 +44,7 @@ It has failed if an answer reaches the wrong question, folding hides a question,
 
 ### The view
 
-- Opened and closed as today: ⌥⌘0, the workspace menu, ⌘K. Esc does not close it.
+- Opened and closed as today: ⌥⌘0, the workspace menu, ⌘K. Esc does not close it. Open when hmux quits, it is open again at the next launch, on the same agent.
 - The sidebar runs to the top of the window and holds the window buttons and "Search agents…". 320px, draggable, width remembered.
 - The bar on the right shows the open agent's workspace, its branch if it is on a ticket, name and ticket ID, then Open ticket, Open in workspace (an arrow icon, ⌘O) and usage per account. Update, Reconnecting and ⌘K stay there. The workspace name opens the workspace menu.
 - The state filters go. Search matches agent, ticket and workspace names, in folded workspaces too.
