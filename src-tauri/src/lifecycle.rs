@@ -17,11 +17,13 @@ use crate::eventlog;
 
 pub const TRAY_ID: &str = "hmux-tray";
 pub const BACKGROUND_ARG: &str = "--background";
-const MENU_OPEN: &str = "open";
-const MENU_QUIT: &str = "quit";
-const MENU_STOP: &str = "stop";
+// Tauri sends every menu's clicks to the tray's handler, the UI's context menus
+// too: the prefix keeps these ids apart from theirs.
+const MENU_OPEN: &str = "tray-open";
+const MENU_QUIT: &str = "tray-quit";
+const MENU_STOP: &str = "tray-stop";
 /// Our own ⌘Q item, in client mode.
-const MENU_QUIT_KEY: &str = "quit-key";
+const MENU_QUIT_KEY: &str = "tray-quit-key";
 /// In the data folder once the owner has read that agents keep running.
 const NOTE_FILE: &str = "quit-note-shown";
 
@@ -412,7 +414,7 @@ fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
                 eventlog::log("quit requested from tray");
                 quit_asked(app);
             }
-            // The tray's handler hears the app menu too.
+            // From the app menu, which this handler hears too.
             MENU_QUIT_KEY => {
                 eventlog::log("quit requested with the keyboard");
                 quit_asked(app);
@@ -727,6 +729,29 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
 
 #[cfg(test)]
 mod tests {
+    /// The tray's handler hears every menu, so a tab menu's "stop" once asked
+    /// to stop all agents.
+    #[test]
+    fn our_menu_ids_are_not_used_by_the_ui_menus() {
+        let ui = [
+            include_str!("../../ui/src/app/agent-menu.service.ts"),
+            include_str!("../../ui/src/app/workspace-menu.service.ts"),
+        ];
+        for id in [
+            super::MENU_OPEN,
+            super::MENU_QUIT,
+            super::MENU_STOP,
+            super::MENU_QUIT_KEY,
+        ] {
+            assert!(id.starts_with("tray-"), "{id} needs the tray- prefix");
+        }
+        for src in ui {
+            for quote in ['\'', '"', '`'] {
+                assert!(!src.contains(&format!("{quote}tray-")));
+            }
+        }
+    }
+
     #[test]
     fn the_badge_is_logged_only_when_it_changes() {
         let mut shown = None;
