@@ -122,7 +122,11 @@ describe('ProjectMenuComponent', () => {
     expect(trigger().getAttribute('aria-expanded')).toBe('true');
     expect(panel()!.querySelector('[role=listbox]')!.getAttribute('aria-label')).toBe('Workspaces');
     expect(rows().map((r) => r.querySelector('.tile')!.textContent!.trim())).toEqual(['Re', 'Sc', 'Ce', 'Qu']);
-    expect(rows()[0].querySelector('.path')!.textContent).toBe('~/dev/w1');
+    // a busy row says its status where the path goes, and keeps the path in the tooltip
+    expect(rows()[0].querySelector('.path')).toBeNull();
+    expect(rows()[0].title).toBe('~/dev/w1');
+    expect(rows()[3].querySelector('.path')!.textContent!.trim()).toBe('~/dev/w4');
+    expect(rows()[3].title).toBe('');
     expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘1', '⌥⌘2', '⌥⌘3', '⌥⌘4']);
     expect(rows()[0].dataset['state']).toBe('needs_you');
     expect(rows()[0].querySelector('.status .first')!.textContent!.trim()).toBe('2 need you');

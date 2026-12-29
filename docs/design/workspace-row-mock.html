@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · workspace menu rows (options)</title>
+<style>
+@font-face { font-family: 'Geist Sans'; font-weight: 400; src: url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2'); }
+@font-face { font-family: 'Geist Sans'; font-weight: 500; src: url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-500-normal.woff2'); }
+@font-face { font-family: 'Geist Sans'; font-weight: 600; src: url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-600-normal.woff2'); }
+@font-face { font-family: 'Geist Mono'; font-weight: 400; src: url('../../ui/node_modules/@fontsource/geist-mono/files/geist-mono-latin-400-normal.woff2'); }
+/* Tokens as in workspace-favorites-mock.html (dark). */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --hairline: #1c1c20; --border: #232328;
+  --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85; --selected: #1a1a1e;
+  --st-running: #ededef; --st-needs-you: #f5a524; --st-done: #45c46e;
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --font-sans: 'Geist Sans', Geist, sans-serif; --font-mono: 'Geist Mono', monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 28px 32px 48px; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+h1 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.caption { color: var(--text-3); font-size: 12px; margin: 0 0 14px; max-width: 90ch; }
+section .caption { min-height: 70px; }
+.grid { display: flex; gap: 32px; flex-wrap: wrap; align-items: flex-start; margin-top: 24px; }
+section { width: var(--w, 340px); }
+.mono { font-family: var(--font-mono); }
+.panel { padding: 6px; background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-pop); }
+.head { padding: 6px 10px; font-size: 11px; font-weight: 500; color: var(--text-3); }
+.head.g { padding-top: 10px; }
+.row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 6px 0 8px; border-radius: 8px; }
+.row.active { background: var(--selected); }
+.tile { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; font-size: 11px; font-weight: 600; color: var(--tint);
+  background: color-mix(in srgb, var(--tint) 13%, var(--sidebar-bg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 18%, transparent); }
+.text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.name { min-width: 0; font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.active .name, .current .name { color: var(--text); }
+.cur { flex: none; font-size: 11px; color: var(--text-3); }
+.line { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.line .p { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.parts { display: flex; gap: 12px; }
+.col { flex: none; display: flex; flex-direction: column; gap: 1px; font-size: 11.5px; color: var(--text-3); white-space: nowrap; }
+.col.right { align-items: flex-end; }
+.part { display: flex; align-items: center; gap: 6px; }
+.needs { color: var(--st-needs-you); }
+.dot { flex: none; width: 6px; height: 6px; border-radius: 50%; }
+.dot.done { background: var(--st-done); } .dot.run { background: var(--st-running); }
+.end { flex: none; display: flex; justify-content: flex-end; width: 48px; font-size: 11px; color: var(--text-3); }
+.end.hint { padding-right: 4px; }
+.ic { display: grid; place-items: center; width: 24px; height: 24px; color: var(--text-3); }
+svg { flex: none; }
+</style>
+</head>
+<body>
+<h1>Workspace menu: rows with room for the name</h1>
+<p class="caption">The pointer is on hmux, the crowded row in your screenshot. In every option the star and ⋯ take the shortcut's place on the row under the pointer, so nothing is reserved for them on the others.</p>
+<div class="grid" id="opts"></div>
+<script>
+const GIT = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M11.5 7.5c0 2.5-3 2-7 3.5"/></svg>';
+const STAR = '<span class="ic"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg></span>';
+const MORE = '<span class="ic"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></span>';
+const done = (t) => `<span class="part"><span class="dot done"></span>Done · ${t}</span>`;
+const run = (t) => `<span class="part"><span class="dot run"></span>${t}</span>`;
+const need = (t) => `<span class="part needs">${t}</span>`;
+const ROWS = [
+  { h: 'Favorites', n: 'hmux', i: 'Hm', c: '#7aa2f7', k: 2, cur: 1, act: 1, s: [done('just now'), run('1 running')] },
+  { n: 'census', i: 'Ce', c: '#e0af68', k: 3 },
+  { h: 'Active', n: 'new-dawn', i: 'Ne', c: '#bb9af7', k: 4, s: [need('2 need you'), run('3 running')] },
+  { n: 'customer-portal-api', i: 'Cu', c: '#9ece6a', k: 5, s: [run('Running')] },
+  { h: 'Workspaces', n: 'bulwark', i: 'Bu', c: '#c0a36e', k: 6 },
+];
+const row = (r, o) => {
+  const path = `<span class="line"><span class="p mono">~/Development/${r.n}</span>${GIT}</span>`;
+  const s = r.s || [];
+  const second = o === 'A' && s.length ? `<span class="line parts">${s.join('')}</span>` : path;
+  const icons = `<span class="end">${STAR}${MORE}</span>`, hint = `<span class="end hint mono">⌥⌘${r.k}</span>`;
+  let right = r.act ? icons : hint;
+  if (o === 'B') right = r.act ? icons : s.length ? `<span class="col right">${s.join('')}</span>` : hint;
+  if (o === 'C' && s.length) right = `<span class="col">${s.join('')}</span>` + right;
+  return (r.h ? `<div class="head g">${r.h}</div>` : '') + `<div class="row${r.act ? ' active' : ''}${r.cur ? ' current' : ''}"><span class="tile" style="--tint:${r.c}">${r.i}</span><span class="text"><span class="title"><span class="name">${r.n}</span>${r.cur ? '<span class="cur">current</span>' : ''}</span>${second}</span>${right}</div>`;
+};
+const OPTS = [
+  ['A', 'A · Status under the name', 'A busy workspace says what it is doing where its path was; the path is in the tooltip. Quiet ones keep their path. Same width as today.', 340],
+  ['B', 'B · One thing on the right', 'The path always stays. The right side shows the status, or the shortcut when quiet, or the star and ⋯ under the pointer: pointing at a row hides its status.', 340],
+  ['C', 'C · Wider menu', 'Everything stays where it is today, in a menu 80px wider. Nothing is hidden, but it is still the busiest of the three.', 420],
+];
+document.getElementById('opts').innerHTML = OPTS.map(([o, t, n, w]) => `<section style="--w:${w}px"><h2>${t}</h2><p class="caption">${n}</p><div class="panel">${ROWS.map((r) => row(r, o)).join('')}</div></section>`).join('');
+</script>
+</body>
+</html>
