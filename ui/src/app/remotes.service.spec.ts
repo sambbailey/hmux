@@ -13,10 +13,12 @@ import type { ConnState } from './transport';
 let RoutingTransport: typeof import('./transport-routing').RoutingTransport;
 let REMOTE_LINK: typeof import('./remotes.service').REMOTE_LINK;
 let RemotesService: typeof import('./remotes.service').RemotesService;
+let ClaudeHere: typeof import('./claude-here.service').ClaudeHere;
 beforeAll(async () => {
   vi.resetModules();
   ({ RoutingTransport } = await import('./transport-routing'));
   ({ REMOTE_LINK, RemotesService } = await import('./remotes.service'));
+  ({ ClaudeHere } = await import('./claude-here.service'));
 });
 
 class FakeLink {
@@ -32,10 +34,15 @@ class FakeLink {
   close() {
     this.closed = true;
   }
-  async call() {
-    return undefined;
+  calls: [string, unknown][] = [];
+  answer: (method: string) => unknown = () => undefined;
+  listeners = new Map<string, (d: unknown) => void>();
+  async call<T>(method: string, args?: object): Promise<T> {
+    this.calls.push([method, args]);
+    return (await this.answer(method)) as T;
   }
-  async on() {
+  async on<T>(event: string, cb: (d: T) => void) {
+    this.listeners.set(event, cb as (d: unknown) => void);
     return () => {};
   }
   async openPty() {
@@ -48,9 +55,10 @@ const box = { id: 'r1', name: 'Box', sshHost: 'box', daemonPort: 7777 };
 function setup() {
   const links: FakeLink[] = [];
   const ports: [number, string][] = [];
+  const local = new FakeLink();
   TestBed.configureTestingModule({
     providers: [
-      { provide: RoutingTransport, useValue: new RoutingTransport(new FakeLink() as never) },
+      { provide: RoutingTransport, useValue: new RoutingTransport(local as never) },
       {
         provide: REMOTE_LINK,
         useValue: (port: number, token: string) => {
@@ -62,7 +70,7 @@ function setup() {
       },
     ],
   });
-  return { svc: TestBed.inject(RemotesService), router: TestBed.inject(RoutingTransport), links, ports };
+  return { svc: TestBed.inject(RemotesService), router: TestBed.inject(RoutingTransport), links, ports, local, here: TestBed.inject(ClaudeHere) };
 }
 
 describe('RemotesService', () => {
@@ -141,5 +149,149 @@ describe('RemotesService', () => {
     expect(invoke).toHaveBeenCalledWith('remote_update', { id: 'r1', input: { name: 'Box', sshHost: 'box2', daemonPort: 7777 }, token: null });
     expect(links[0].closed).toBe(true);
     await vi.waitFor(() => expect(links.length).toBe(2));
+  });
+});
+
+const me = { id: 'app-1', name: 'Studio' };
+const waiting = (agentId: string) => ({ agentId, root: '/srv', dir: '/d', hook: '/h', mcpEnv: { HMUX_MCP_TOKEN: 's' }, projectRules: '' });
+
+describe('RemotesService: Claude run on this Mac', () => {
+  let remote: { id: string; claudeHere: boolean };
+  let startFails: string | null;
+  beforeEach(() => {
+    remote = { ...box, claudeHere: true };
+    startFails = null;
+    invoke.mockReset();
+    invoke.mockImplementation(async (cmd: unknown) => {
+      if (cmd === 'app_install_id') return me;
+      if (cmd === 'remotes_list') return [remote];
+      if (cmd === 'remote_connect') return { port: 5555, token: 'tok' };
+      if (cmd === 'remote_claude_start' && startFails) throw startFails;
+      return undefined;
+    });
+  });
+
+  const starts = () => invoke.mock.calls.filter((c) => c[0] === 'remote_claude_start').map((c) => c[1]);
+  const tick = () => new Promise((r) => setTimeout(r));
+
+  /** A connected remote with workspace w9, whose `claude_wanted` lists `list`. */
+  async function connected(list: ReturnType<typeof waiting>[] = [], wanted?: () => unknown) {
+    const t = setup();
+    await t.svc.init();
+    const link = t.links[0];
+    link.answer = (m) => {
+      if (m === 'claude_wanted') return wanted ? wanted() : list;
+      if (m === 'get_state') return { workspaces: [{ id: 'w9', agents: [] }] };
+      if (m === 'create_agent') return { id: 'a9' };
+      return undefined;
+    };
+    t.local.answer = (m) => (m === 'get_state' ? { workspaces: [{ id: 'w1', agents: [] }] } : { id: 'a1' });
+    link.state.next('connected');
+    await tick();
+    await t.router.call('get_state');
+    return { ...t, link };
+  }
+  const created = (link: FakeLink) => link.calls.filter((c) => c[0] === 'create_agent').map((c) => c[1]);
+
+  it('create_agent for a Claude chat on a claudeHere remote sends runOn', async () => {
+    const { svc, router, link } = await connected();
+    expect(svc.claudeHere('r1')).toBe(true);
+    expect(svc.supportsClaudeHere()).toEqual({ r1: true });
+    await router.call('create_agent', { workspaceId: 'w9', kind: 'acp' });
+    await router.call('create_agent', { workspaceId: 'w9', kind: 'acp', acpAgent: 'claude' });
+    expect(created(link)).toEqual([
+      { workspaceId: 'w9', kind: 'acp', runOn: { appId: 'app-1', name: 'Studio' } },
+      { workspaceId: 'w9', kind: 'acp', acpAgent: 'claude', runOn: { appId: 'app-1', name: 'Studio' } },
+    ]);
+  });
+
+  it('Codex, Claude Code and local tabs send none', async () => {
+    const { router, link, local } = await connected();
+    const others = [{ kind: 'acp', acpAgent: 'codex' }, { kind: 'acp', acpAgent: 'grok' }, { kind: 'claude' }, { kind: 'shell' }];
+    for (const o of others) await router.call('create_agent', { workspaceId: 'w9', ...o });
+    await router.call('create_agent', { workspaceId: 'w1', kind: 'acp' });
+    expect(created(link)).toEqual(others.map((o) => ({ workspaceId: 'w9', ...o })));
+    expect(created(local)).toEqual([{ workspaceId: 'w1', kind: 'acp' }]);
+  });
+
+  it('a remote with claudeHere off sends none', async () => {
+    remote.claudeHere = false;
+    const { svc, router, link } = await connected();
+    expect(svc.claudeHere('r1')).toBe(false);
+    await router.call('create_agent', { workspaceId: 'w9', kind: 'acp' });
+    expect(created(link)).toEqual([{ workspaceId: 'w9', kind: 'acp' }]);
+  });
+
+  it('claude-wanted for this app starts it, for another app does not', async () => {
+    const list: ReturnType<typeof waiting>[] = [];
+    const { link } = await connected(list);
+    list.push(waiting('a1'), waiting('a2'));
+    link.listeners.get('claude-wanted')!({ appId: 'other', agentId: 'a1' });
+    await tick();
+    expect(starts()).toEqual([]);
+    link.listeners.get('claude-wanted')!({ appId: 'app-1', agentId: 'a2' });
+    await tick();
+    expect(link.calls.at(-1)).toEqual(['claude_wanted', { appId: 'app-1' }]);
+    expect(starts()).toEqual([{ id: 'r1', wanted: waiting('a2') }]);
+  });
+
+  it('a tab that has joined meanwhile is not started', async () => {
+    const { link } = await connected([]);
+    link.listeners.get('claude-wanted')!({ appId: 'app-1', agentId: 'a1' });
+    await tick();
+    expect(starts()).toEqual([]);
+  });
+
+  it('a reconnect asks claude_wanted and starts what waits', async () => {
+    const list: ReturnType<typeof waiting>[] = [];
+    const { link } = await connected(list);
+    list.push(waiting('a1'), waiting('a2'));
+    link.state.next('reconnecting');
+    link.state.next('connected');
+    await tick();
+    expect(starts()).toEqual([{ id: 'r1', wanted: waiting('a1') }, { id: 'r1', wanted: waiting('a2') }]);
+  });
+
+  it('an old remote that does not know claude_wanted is unsupported, and tabs open without runOn', async () => {
+    const { svc, router, link } = await connected([], () => Promise.reject('no such method: claude_wanted'));
+    expect(svc.supportsClaudeHere()).toEqual({ r1: false });
+    await router.call('create_agent', { workspaceId: 'w9', kind: 'acp' });
+    expect(created(link)).toEqual([{ workspaceId: 'w9', kind: 'acp' }]);
+  });
+
+  it('a network error leaves support unknown', async () => {
+    const { svc } = await connected([], () => Promise.reject('not connected'));
+    expect(svc.supportsClaudeHere()).toEqual({});
+    expect(svc.claudeHere('r1')).toBe(false);
+  });
+
+  it('a failed start is kept for its tab and not tried again', async () => {
+    startFails = 'no such remote';
+    const list: ReturnType<typeof waiting>[] = [];
+    const { link, here } = await connected(list);
+    list.push(waiting('a1'));
+    link.listeners.get('claude-wanted')!({ appId: 'app-1', agentId: 'a1' });
+    await tick();
+    await tick();
+    expect(starts().length).toBe(1);
+    expect(here.failures()['a1']).toEqual({ reason: 'start', detail: 'no such remote' });
+  });
+
+  it('a crash tells the remote the reason only and shows the detail here', async () => {
+    const { local, link, here } = await connected();
+    const ended = { remoteId: 'r1', agentId: 'a1', reason: 'crashed', detail: 'secret path' };
+    local.listeners.get('remote-claude-ended')!(ended);
+    local.listeners.get('remote-claude-ended')!(ended);
+    await tick();
+    expect(link.calls.filter((c) => c[0] === 'claude_here_failed')[0]).toEqual(['claude_here_failed', { agentId: 'a1', reason: 'crashed' }]);
+    expect(here.failures()['a1']).toEqual({ reason: 'crashed', detail: 'secret path' });
+  });
+
+  it('a lost link is not reported to the remote', async () => {
+    const { local, link, here } = await connected();
+    local.listeners.get('remote-claude-ended')!({ remoteId: 'r1', agentId: 'a1', reason: 'link_lost' });
+    await tick();
+    expect(link.calls.map((c) => c[0])).not.toContain('claude_here_failed');
+    expect(here.failures()['a1']).toEqual({ reason: 'link_lost', detail: undefined });
   });
 });

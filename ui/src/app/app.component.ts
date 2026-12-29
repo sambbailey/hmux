@@ -18,6 +18,7 @@ import {
 } from '@angular/core';
 import { PhoneAlertsService } from './phone-alerts.service';
 import { RemotesService } from './remotes.service';
+import { ClaudeHere } from './claude-here.service';
 import { Phase, SERVER_STATUS } from './server-state';
 import { StartError } from './transport-server';
 import { StartScreenComponent } from './start-screen.component';
@@ -163,6 +164,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly voice = inject(VoiceService);
   private readonly pickerShortcuts = inject(PickerShortcuts);
   private readonly remotes = inject(RemotesService);
+  private readonly claudeHere = inject(ClaudeHere);
   private readonly phoneAlerts = inject(PhoneAlertsService);
   /** Set where the runtime may be a server (see `server-state.ts`). */
   protected readonly server = inject(SERVER_STATUS, { optional: true });
@@ -2107,7 +2109,8 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** A Claude tab isn't logged in: open a Terminal tab running Claude Code, where the user logs in. */
   async agentLogin(agent: AgentDto): Promise<void> {
-    const ws = this.workspace();
+    // A remote's tab whose Claude runs here signs in here.
+    const ws = this.claudeHere.mine(agent) ? this.toLocalWorkspace() : this.workspace();
     if (!ws) return;
     const harness = harnessOf(agent);
     try {

@@ -1,4 +1,5 @@
 import { SimStore } from './sim/sim-store';
+import { ClaudeHere } from './claude-here.service';
 import { BurnerPopup } from './burner-popup';
 import { SubagentNames } from './subagent-names.service';
 import { PhoneAlertsService } from './phone-alerts.service';
@@ -7065,6 +7066,17 @@ describe('sidebar groups', () => {
       expect(api.acpPrompt).not.toHaveBeenCalled();
       expect(c.workspace()!.agents).toEqual([]);
       expect(c.error()).toBe('No project notes to read yet.');
+      f.destroy();
+    });
+
+    it("a tab whose Claude runs here opens its login on this Mac, though its workspace is a remote's", async () => {
+      const acpLogin = vi.fn(async () => ({ ...agent, id: 'l1', kind: 'shell' as const }));
+      const { f, c } = await open({ acpLogin, aboutYouFind: vi.fn(async () => Promise.reject('no')) }, 'w2', [remote, local]);
+      TestBed.inject(ClaudeHere).install.set({ id: 'app-1', name: 'Studio' });
+      c.switchWorkspace('w2');
+      await c.agentLogin({ ...agent, id: 'c1', kind: 'acp', runOn: { appId: 'app-1', name: 'Studio' } });
+      expect(acpLogin).toHaveBeenCalledExactlyOnceWith('w1', undefined);
+      expect(c.workspace()!.id).toBe('w1');
       f.destroy();
     });
 

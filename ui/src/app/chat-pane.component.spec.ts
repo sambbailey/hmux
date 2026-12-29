@@ -14,6 +14,7 @@ import { WorkspaceStore } from './workspace-store';
 import { VoiceService } from './voice.service';
 import { fakeVoice } from './voice.testing';
 import { DONE_MS, SubagentNames } from './subagent-names.service';
+import { ClaudeHere } from './claude-here.service';
 
 const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status, kind: 'acp', statusChangedMs: Date.now() });
 
@@ -2615,5 +2616,106 @@ describe('ChatPaneComponent @ list', () => {
     type(t.el, '@bo');
     await pause(t.f);
     expect(qa(t.el, '.at .row').length).toBe(2);
+  });
+});
+
+describe('ChatPaneComponent: a tab whose Claude runs on a Mac', () => {
+  const mine = { appId: 'app-1', name: 'Studio' };
+  async function open(state: AcpTabState, runOn = mine, over: Record<string, unknown> = {}) {
+    const t = setup(state, [], over);
+    const here = TestBed.inject(ClaudeHere);
+    here.install.set({ id: 'app-1', name: 'Studio' });
+    t.f.componentInstance.agent.set({ ...agent(), runOn });
+    await flush(t.f);
+    const send = async (text: string) => {
+      type(t.el, text);
+      await flush(t.f);
+      input(t.el).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await flush(t.f);
+    };
+    const notice = () => q(t.el, '.notice')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    return { ...t, here, send, notice };
+  }
+
+  it('says which Mac it waits for', async () => {
+    const t = await open({ type: 'waiting_for_app', name: 'Studio' });
+    expect(q(t.el, '.n-title')!.textContent).toBe('Waiting for Studio');
+    expect(q(t.el, '.n-text')!.textContent).toBe('Claude runs on Studio. Send a message to carry on once it is connected.');
+  });
+
+  it('leaves a message the runtime holds out of the box', async () => {
+    const t = await open({ type: 'waiting_for_app', name: 'Studio' });
+    await t.send('carry on');
+    expect(q(t.el, '.pending')).not.toBeNull();
+    t.pushState({ type: 'waiting_for_app', name: 'Studio' });
+    await flush(t.f);
+    expect(q(t.el, '.pending')).toBeNull();
+    expect(input(t.el).value).toBe('');
+  });
+
+  it('shows the detail of a crash here, though the remote shows it waiting', async () => {
+    const t = await open({ type: 'waiting_for_app', name: 'Studio' });
+    t.here.fail('a1', { reason: 'crashed', detail: 'boom at line 3' });
+    await flush(t.f);
+    expect(q(t.el, '.n-title')!.textContent).toBe('Claude stopped.');
+    expect(q(t.el, '.n-detail pre')!.textContent).toBe('boom at line 3');
+    expect(q(t.el, '.notice .restart')).toBeNull();
+    t.pushState({ type: 'crashed', stderr_tail: 'Claude stopped on Studio. The details are shown there.' });
+    await flush(t.f);
+    expect(q(t.el, '.n-detail pre')!.textContent).toBe('boom at line 3');
+    expect(q(t.el, '.notice .restart')).not.toBeNull();
+    t.pushState({ type: 'running' });
+    await flush(t.f);
+    expect(q(t.el, '.notice')).toBeNull();
+  });
+
+  it('shows why it could not start', async () => {
+    const t = await open({ type: 'starting' });
+    t.here.fail('a1', { reason: 'start', detail: 'no such remote' });
+    await flush(t.f);
+    expect(q(t.el, '.n-title')!.textContent).toBe("Claude couldn't start on this Mac.");
+    expect(q(t.el, '.n-text')!.textContent).toBe('no such remote');
+  });
+
+  it('says when Claude Code is missing here', async () => {
+    const t = await open({ type: 'crashed', stderr_tail: "Claude Code isn't installed on Studio." });
+    t.here.fail('a1', { reason: 'not_installed' });
+    await flush(t.f);
+    expect(t.notice()).toContain("Claude Code isn't installed on this Mac.");
+    expect(t.notice()).not.toContain('Restart');
+  });
+
+  it('signs in here, and the next message restarts the adapter first', async () => {
+    const order: string[] = [];
+    const t = await open({ type: 'not_logged_in' }, mine, {
+      acpReload: vi.fn(async () => void order.push('reload')),
+      acpPrompt: vi.fn(async () => void order.push('prompt')),
+    });
+    expect(t.notice()).toContain("Claude isn't logged in on this Mac.");
+    q(t.el, '.notice button')!.click();
+    expect(t.f.componentInstance.logins).toBe(1);
+    await t.send('hello');
+    expect(order).toEqual(['reload', 'prompt']);
+  });
+
+  it("in another Mac's app, names that Mac and offers no sign-in", async () => {
+    const t = await open({ type: 'not_logged_in' }, { appId: 'app-2', name: 'Laptop' });
+    expect(t.notice()).toContain("Claude isn't logged in on Laptop.");
+    expect(q(t.el, '.notice button')).toBeNull();
+    t.here.fail('a1', { reason: 'crashed', detail: 'not for this Mac' });
+    await t.send('/login');
+    expect(t.api.authLogin).not.toHaveBeenCalled();
+    expect(t.notice()).not.toContain('not for this Mac');
+  });
+
+  it('a local tab that is not logged in sends without restarting', async () => {
+    const t = setup({ type: 'not_logged_in' });
+    await flush(t.f);
+    type(t.el, 'hi');
+    await flush(t.f);
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalled();
+    expect(t.api.acpReload).not.toHaveBeenCalled();
   });
 });

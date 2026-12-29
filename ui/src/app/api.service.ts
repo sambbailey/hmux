@@ -37,6 +37,11 @@ export interface RunEnd {
   tookMs: number;
 }
 
+/** An app's Mac: its install id and computer name. */
+export interface RunOn {
+  appId: string;
+  name: string;
+}
 export interface AgentDto {
   id: string;
   name: string;
@@ -70,6 +75,8 @@ export interface AgentDto {
   teammates?: TeammateDto[];
   /** Background subagents of this agent (running first); absent when none. */
   subagents?: SubagentDto[];
+  /** A remote's Claude tab whose Claude runs on the Mac of the app that made it. */
+  runOn?: RunOn;
   /** Which ACP agent a chat tab runs; absent for terminal tabs. */
   acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok';
   /** A chat tab's conversation is stored, so opening it loads one; absent from an older runtime. */
@@ -151,7 +158,9 @@ export type AcpTabState =
   | { type: 'cursor_not_installed' }
   | { type: 'codex_not_installed' }
   | { type: 'grok_not_installed' }
-  | { type: 'crashed'; stderr_tail: string };
+  | { type: 'crashed'; stderr_tail: string }
+  /** A remote's tab whose Mac is not connected; the next message starts it again. */
+  | { type: 'waiting_for_app'; name: string };
 export interface AcpBlocksPage {
   blocks: ChatBlock[];
   /** Ask from here next time. */

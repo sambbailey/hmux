@@ -192,6 +192,7 @@ mod tests {
         "open-ticket",
         "update-available",
         "voice:event",
+        "remote-claude-ended",
     ];
 
     fn rust_sources(dir: &std::path::Path, out: &mut String) {

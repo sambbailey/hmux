@@ -1,4 +1,5 @@
 import { Observable, Subject } from 'rxjs';
+import type { RunOn } from './api.service';
 import { SimMsg } from './sim/sim-wire';
 import { ConnState, PtyHandle, SimHandle, Transport } from './transport';
 
@@ -10,8 +11,8 @@ interface StateLike {
   heats?: unknown[];
 }
 
-/** Events about this machine (its agents' accounts, its settings, its installed agents, its mic, its simulators): a remote's are not ours. */
-const LOCAL_ONLY_EVENTS = new Set(['usage-changed', 'usage-status', 'agent-limits-changed', 'settings-changed', 'voice:event', 'about-you-changed', 'simulators-changed', 'agents-setup-changed', 'owner_here', 'owner_left']);
+/** Events about this machine (its agents' accounts, its settings, its installed agents, its mic, its simulators, the Claude it runs for remotes): a remote's are not ours. */
+const LOCAL_ONLY_EVENTS = new Set(['usage-changed', 'usage-status', 'agent-limits-changed', 'settings-changed', 'voice:event', 'about-you-changed', 'simulators-changed', 'agents-setup-changed', 'owner_here', 'owner_left', 'remote-claude-ended']);
 /** Confirm ids are per runtime, so a remote's are shifted into their own range. */
 const CONFIRM_RANGE = 1_000_000_000;
 
@@ -46,6 +47,8 @@ export class RoutingTransport implements Transport {
   private readonly slot = new Map<string, number>();
   private nextSlot = 1;
   private readonly confirmLists = new Map<string, ConfirmLike[]>();
+  /** The Mac that runs Claude for a remote's new Claude chats (set by `RemotesService`). */
+  runOn: (connection: string) => RunOn | undefined = () => undefined;
 
   constructor(private readonly local: Transport) {
     this.local.resync$.subscribe(() => this.resync.next());
@@ -115,6 +118,9 @@ export class RoutingTransport implements Transport {
       const reordered = method === 'reorder_workspaces' ? (a['ids'] as string[])[0] : undefined;
       connection = this.connectionOf((a['workspaceId'] ?? a['agentId'] ?? a['leadId'] ?? reordered) as string | undefined);
     }
+    const claudeChat = method === 'create_agent' && a['kind'] === 'acp' && (a['acpAgent'] ?? 'claude') === 'claude';
+    const runOn = claudeChat && connection !== LOCAL ? this.runOn(connection) : undefined;
+    if (runOn) sent = { ...sent, runOn };
     const result = await this.transport(connection).call<T>(method, sent);
     this.learn(method, connection, a, result);
     return result;

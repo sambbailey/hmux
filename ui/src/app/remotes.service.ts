@@ -1,5 +1,6 @@
 import { Injectable, InjectionToken, inject, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
+import { ClaudeHere, HereFailure, Install } from './claude-here.service';
 import { ConnState, Transport } from './transport';
 import { RoutingTransport } from './transport-routing';
 import { WsTransport } from './transport-ws';
@@ -10,12 +11,25 @@ export interface RemoteDto {
   sshHost: string;
   sshUser?: string;
   daemonPort: number;
+  /** Claude for this remote's new tabs runs on this Mac. */
+  claudeHere?: boolean;
 }
 export interface RemoteInput {
   name: string;
   sshHost: string;
   sshUser?: string;
   daemonPort: number;
+}
+/** A tab of a remote waiting for this Mac's Claude. Holds a token: passed on, never logged or kept. */
+interface Wanted {
+  agentId: string;
+}
+/** `remote-claude-ended`: a Claude run here for a remote is over. */
+interface Ended {
+  remoteId: string;
+  agentId: string;
+  reason: Exclude<HereFailure['reason'], 'start'>;
+  detail?: string;
 }
 /** What the chip shows: the link, or why there is none. */
 export interface RemoteStatus {
@@ -41,12 +55,34 @@ export class RemotesService {
   private readonly router = inject(RoutingTransport);
   private readonly makeLink = inject(REMOTE_LINK);
   private readonly links = new Map<string, Link>();
+  private readonly here = inject(ClaudeHere);
 
   readonly remotes = signal<RemoteDto[]>([]);
   readonly status = signal<Record<string, RemoteStatus>>({});
+  /** Whether each remote can have its Claude run here; absent until it has said. */
+  readonly supportsClaudeHere = signal<Record<string, boolean>>({});
+
+  constructor() {
+    this.router.runOn = (id) => {
+      const install = this.here.install();
+      return install && this.claudeHere(id) ? { appId: install.id, name: install.name } : undefined;
+    };
+  }
+
+  /** New Claude chats on this remote run their Claude on this Mac. */
+  claudeHere(connectionId: string): boolean {
+    return this.supportsClaudeHere()[connectionId] === true && !!this.remotes().find((r) => r.id === connectionId)?.claudeHere;
+  }
 
   /** Load the list and bring every remote up. A failure shows on its chip only. */
   async init(): Promise<void> {
+    // Before any remote connects: what waits there is asked for by this id.
+    try {
+      this.here.install.set((await invoke<Install>('app_install_id')) ?? null);
+      await this.router.on<Ended>('remote-claude-ended', (e) => this.ended(e));
+    } catch {
+      /* no app around the page: nothing runs here */
+    }
     try {
       this.remotes.set(await invoke<RemoteDto[]>('remotes_list'));
     } catch {
@@ -82,6 +118,7 @@ export class RemotesService {
     this.links.get(id)?.close();
     this.links.delete(id);
     this.router.removeRemote(id);
+    this.supportsClaudeHere.update(({ [id]: _gone, ...rest }) => rest);
   }
 
   private set(id: string, s: RemoteStatus): void {
@@ -102,16 +139,66 @@ export class RemotesService {
     const link = this.makeLink(conn.port, conn.token);
     this.links.set(id, link);
     this.router.addRemote(id, link);
+    // Heard on the link itself, so it counts for this remote only.
+    void link.on<{ appId: string; agentId: string }>('claude-wanted', (e) => {
+      if (this.links.get(id) !== link || e.appId !== this.here.install()?.id) return;
+      this.here.clear(e.agentId);
+      void this.start(id, link, e.agentId);
+    });
+    link.resync$.subscribe(() => void this.startWaiting(id, link));
     let seenUp = false;
     link.state$.subscribe((state) => {
       if (this.links.get(id) !== link) return;
       this.set(id, link.failure ? { state, error: link.failure } : { state });
+      if (state === 'connected') void this.startWaiting(id, link);
       if (state === 'connected' && !seenUp) {
         seenUp = true;
         this.router.notifyResync();
       }
     });
     link.connect();
+  }
+
+  /** The tabs of a remote that wait for this Mac now; null when it can't say. */
+  private async wanted(id: string, link: Link): Promise<Wanted[] | null> {
+    const appId = this.here.install()?.id;
+    if (!appId) return null;
+    let list: Wanted[] | null = null;
+    let supports = true;
+    try {
+      list = await link.call<Wanted[]>('claude_wanted', { appId });
+    } catch (e) {
+      // Anything else (a lost link) says nothing about what it knows.
+      if (!String(e).startsWith('no such method')) return null;
+      supports = false;
+    }
+    if (this.links.get(id) !== link) return null;
+    this.supportsClaudeHere.update((m) => ({ ...m, [id]: supports }));
+    return list;
+  }
+
+  private async startWaiting(id: string, link: Link): Promise<void> {
+    const list = (await this.wanted(id, link)) ?? [];
+    await Promise.all(list.map((w) => this.start(id, link, w.agentId)));
+  }
+
+  /** Asks again just before starting: a second start would replace a Claude that has joined. */
+  private async start(id: string, link: Link, agentId: string): Promise<void> {
+    const wanted = (await this.wanted(id, link))?.find((w) => w.agentId === agentId);
+    if (!wanted) return;
+    this.here.clear(agentId);
+    try {
+      await invoke('remote_claude_start', { id, wanted });
+    } catch (e) {
+      this.here.fail(agentId, { reason: 'start', detail: String(e) });
+    }
+  }
+
+  /** Every window hears it, so it may repeat. The remote gets the reason only. */
+  private ended({ remoteId, agentId, reason, detail }: Ended): void {
+    // A lost link the remote sees by itself.
+    if (reason !== 'link_lost') void this.links.get(remoteId)?.call('claude_here_failed', { agentId, reason }).catch(() => {});
+    this.here.fail(agentId, { reason, detail });
   }
 
   /**
