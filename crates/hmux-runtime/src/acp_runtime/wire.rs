@@ -247,10 +247,12 @@ impl AcpRuntime {
                 let conn = tab.conn.as_mut().expect("checked above");
                 conn.pending.insert(n, kind);
                 conn.next_id = conn.next_id.max(n);
-                if kind == Pending::Prompt && tab.parent.is_some() && tab.quiet {
+                if kind == Pending::Prompt && tab.quiet {
                     // The turn the previous hmux saved and never saw end: its origin is back, so
                     // its end (live or later in this replay) reaches the lead as it would have.
-                    tab.turn_origin = self.saved_turn_origin(agent_id, n);
+                    tab.turn_origin = self
+                        .saved_turn_origin(agent_id, n)
+                        .filter(|o| tab.parent.is_some() || matches!(o, Origin::Agent(_)));
                     if tab.turn_origin == Some(Origin::Owner) {
                         // The owner typed to it before the restart (a store from before
                         // `owner_touched` was kept may not say so): it stays open.
@@ -288,6 +290,7 @@ impl AcpRuntime {
                         self.prompt_written(agent_id, n, true);
                     }
                     let at = tab.conv.len();
+                    tab.turn_from = at;
                     tab.conv.push_prompt(&text);
                     tab.conv.split_notes_in_last_prompt();
                     self.set_state(agent_id, tab, AcpTabState::Running);
@@ -329,7 +332,7 @@ impl AcpRuntime {
             }
             tab.quiet = false;
             tab.reattaching = false;
-            if tab.parent.is_some() && tab.turn_origin.is_none() {
+            if tab.turn_origin.is_none() {
                 // The replay did not find the saved turn's prompt still running (it ended in
                 // the log, or never got there): nothing is left to wait for.
                 self.save_turn(agent_id, None);

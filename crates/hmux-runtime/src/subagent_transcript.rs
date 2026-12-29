@@ -16,6 +16,8 @@ const MAX_LINE: usize = 64 * 1024;
 const CHUNK: u64 = 4 * 1024 * 1024;
 /// Longest text kept per block.
 pub const MAX_TEXT: usize = 2000;
+/// Room for a whole `ask_agent` message (4,000 characters at most) and who it is for.
+const ASK_MAX: usize = 4_200;
 /// Record types that carry whole prompts or tool schemas: skipped unparsed.
 const HEAVY: [&[u8]; 3] = [
     b"{\"type\":\"api-request",
@@ -139,6 +141,13 @@ fn count(n: u64, one: &str) -> String {
 /// The telling argument of a call: the pattern or query in quotes, else the
 /// command, path or url as is. Empty when the input has none.
 pub fn arg_summary(name: &str, input: &serde_json::Value) -> String {
+    if name == "mcp__hmux__ask_agent" {
+        // Who, then the whole message: the chat shows it as one (hmux refuses long ones).
+        let get = |k: &str| input.get(k).and_then(|v| v.as_str());
+        if let (Some(who), Some(text)) = (get("agent"), get("text")) {
+            return clip_to(&format!("{who}\n{text}"), ASK_MAX);
+        }
+    }
     let Some(arg) = ARG_KEYS
         .iter()
         .find_map(|k| input.get(*k).and_then(|v| v.as_str()))
@@ -844,6 +853,17 @@ mod tests {
         );
         assert_eq!(arg_summary("Mystery", &j(r#"{"other":1}"#)), "");
         assert_eq!(arg_summary("Mystery", &serde_json::Value::Null), "");
+    }
+
+    /// The chat shows the whole message on a click (`transcript-view.ts` splits it).
+    #[test]
+    fn arg_summary_of_ask_agent_is_who_and_the_whole_message() {
+        let text = format!("first\n{}", "x".repeat(3000));
+        let input = serde_json::json!({"agent": "Codex", "text": text});
+        assert_eq!(
+            arg_summary("mcp__hmux__ask_agent", &input),
+            format!("Codex\n{text}")
+        );
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub mod agent_model;
 pub mod agent_setup;
 pub mod api;
 pub mod app_state;
+pub mod ask_usage;
 pub mod boot;
 pub mod chat_copy;
 pub mod claude_skill_setup;

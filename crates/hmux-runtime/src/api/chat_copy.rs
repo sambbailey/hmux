@@ -60,7 +60,14 @@ pub fn chat_copy<H: Host>(host: &H, a: ChatCopyArgs) -> Result<String, String> {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
-        chat_copy::chat_text(&about, &rt.blocks(&a.of, 0)).ok_or("it has no messages to read")?
+        match chat_copy::chat_text(&about, &rt.blocks(&a.of, 0)) {
+            Some(t) => t,
+            // Nothing said yet; one whose stored chat did not load is not called empty.
+            None if rt.state(&a.of) == AcpTabState::Ready || rt.session_id(&a.of).is_none() => {
+                chat_copy::no_messages(&about)
+            }
+            None => return Err("it has no messages to read".into()),
+        }
     } else {
         let args = TerminalTextArgs {
             agent_id: a.of.clone(),

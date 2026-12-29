@@ -3842,7 +3842,7 @@ mod agent_setup {
 }
 
 #[test]
-fn chat_copy_is_for_agents_of_the_same_workspace_with_something_to_read() {
+fn chat_copy_is_for_agents_of_the_same_workspace() {
     use crate::acp_runtime::{app::AppAcpSink, AcpRuntime, LaunchError};
     let (h, ..) = sim_agent("");
     let never =
@@ -3863,6 +3863,17 @@ fn chat_copy_is_for_agents_of_the_same_workspace_with_something_to_read() {
     };
     assert!(ask(&far, "x").contains("another workspace"));
     assert!(ask(&json!("nope"), "x").contains("closed"));
-    assert!(ask(&other, "x").contains("no messages"));
     assert!(ask(&other, "../x").contains("not a file name"));
+    // Nothing said yet: it can still be mentioned, and so asked.
+    let args = json!({"agentId": me, "of": other, "name": "x"});
+    let copy = dispatch(&h, "chat_copy", args).unwrap();
+    let text = std::fs::read_to_string(copy.as_str().unwrap()).unwrap();
+    assert!(text.ends_with("No messages yet.\n"), "{text}");
+    // A chat that is there but did not load is not called empty.
+    let id = hmux_core::ids::AgentId(other.as_str().unwrap().into());
+    let mut store = h.state.store.lock().unwrap();
+    let info = store.agent_mut(&id).unwrap().acp.as_mut().unwrap();
+    info.session_id = Some("sess-1".into());
+    drop(store);
+    assert!(ask(&other, "x").contains("no messages to read"));
 }

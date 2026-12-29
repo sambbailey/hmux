@@ -31,4 +31,14 @@ pub enum NoteKind {
     },
     /// The user removed a subagent.
     OwnerRemoved { sub: String },
+    /// The user mentioned an agent, which this tab may now message.
+    MayAsk { agent: String, id: String },
+    /// Another agent's question (shown to the one asked).
+    AgentAsked { from: String, text: String },
+    /// What the asked agent answered, or why it did not.
+    AgentReplied {
+        agent: String,
+        text: String,
+        failed: bool,
+    },
 }

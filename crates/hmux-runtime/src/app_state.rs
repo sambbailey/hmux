@@ -93,6 +93,8 @@ pub struct CoreState {
     pub settings: Mutex<Settings>,
     /// Latest Claude plan usage (`paths.usage`), if any was ever observed.
     pub usage: Mutex<Option<Usage>>,
+    /// What the Codex and Grok Build accounts have left.
+    pub agent_limits: crate::agent_limits::AgentLimits,
     /// When Claude was last seen working on usage credits, past the plan's limit
     /// (Unix ms; 0: it isn't). Trusted for [`CREDITS_FRESH_MS`]: they can run out
     /// while every agent is silent.
@@ -168,6 +170,7 @@ impl CoreState {
             notifier,
             settings: Mutex::new(Settings::default()),
             usage: Mutex::new(usage::load(&paths.usage)),
+            agent_limits: Default::default(),
             credits_ms: Default::default(),
             refused_until: Default::default(),
             left_account: Default::default(),

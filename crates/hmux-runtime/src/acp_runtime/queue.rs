@@ -280,13 +280,24 @@ impl AcpRuntime {
         let Some(q) = self.unqueue(agent_id, id) else {
             return Ok(());
         };
+        if matches!(q.origin, Origin::Agent(_)) {
+            // Another agent still waits for the answer.
+            return self.prompt_from(agent_id, &q.text, &q.files, q.origin);
+        }
         self.prompt_with_files(agent_id, &q.text, &q.files)
+    }
+
+    /// Another agent asked for the running turn: a message that joined it would
+    /// change, or replace, the answer sent back.
+    fn answers_an_agent(tab: &Tab) -> bool {
+        matches!(tab.turn_origin, Some(Origin::Agent(_)))
     }
 
     /// A turn is running that a message can join: the adapter takes steering,
     /// the turn's prompt is in flight and the user hasn't stopped it.
     pub(super) fn can_steer(tab: &Tab) -> bool {
         !tab.hold_queue
+            && !Self::answers_an_agent(tab)
             && tab
                 .conn
                 .as_ref()
@@ -300,6 +311,7 @@ impl AcpRuntime {
         QUEUE_AHEAD
             && !tab.hold_queue
             && tab.parent.is_none()
+            && !Self::answers_an_agent(tab)
             && tab.conn.as_ref().is_some_and(|c| {
                 c.prompt_queueing && c.pending.values().any(|k| *k == Pending::Prompt)
             })
@@ -316,7 +328,13 @@ impl AcpRuntime {
         if titles::is_clear(&q.text) {
             tab.clear_sent = Some(std::time::SystemTime::now());
         }
-        let params = json!({"sessionId": sid, "prompt": prompt_content(&q.text, &q.files)});
+        // Told once Claude takes it in (see `take_in_next`): until then it can come back.
+        let text = if q.text.trim_start().starts_with('/') {
+            q.text.clone()
+        } else {
+            with_notes(self.mention_notes(agent_id).as_deref(), &q.text)
+        };
+        let params = json!({"sessionId": sid, "prompt": prompt_content(&text, &q.files)});
         if !Self::request(conn, "session/prompt", Pending::Queued(id), params) {
             conn.pending.remove(&id);
             tab.queue.push_back(q);
@@ -358,6 +376,10 @@ impl AcpRuntime {
         }
         let at = tab.conv.len();
         tab.conv.push_prompt(&shown_prompt(&q.text, &q.files));
+        tab.conv.split_notes_in_last_prompt();
+        if !tab.quiet && !q.text.trim_start().starts_with('/') {
+            self.mentions_told(agent_id);
+        }
         self.0.sink.blocks_changed(agent_id, at);
         self.announce_queue(agent_id, tab);
     }
@@ -558,13 +580,18 @@ impl AcpRuntime {
         let carries = tab.parent.is_none() || tab.teammate;
         // The id `request` gives the prompt below: what it carries is in flight under it.
         let prompt_id = tab.conn.as_ref().map_or(0, |c| c.next_id + 1);
+        let mut mentions = None;
         let text = if carries {
             let kind = match tab.next_kind.take() {
                 Some(k) => k,
                 None if tab.skip_auto_compact => TurnKind::Handoff,
                 None => TurnKind::Ordinary,
             };
-            self.take_for_prompt(agent_id, kind, text, prompt_id)
+            if kind == TurnKind::Ordinary && !text.trim_start().starts_with('/') {
+                mentions = self.mention_notes(agent_id);
+            }
+            let text = self.take_for_prompt(agent_id, kind, text, prompt_id);
+            with_notes(mentions.as_deref(), &text)
         } else {
             text
         };
@@ -584,9 +611,12 @@ impl AcpRuntime {
             // Only now are the reports and notes it carries delivered (a prompt that never
             // got written leaves them owed; a crash before this leaves them in flight).
             self.prompt_written(agent_id, prompt_id, written);
+            if written && mentions.is_some() {
+                self.mentions_told(agent_id);
+            }
         }
-        if tab.parent.is_some() {
-            // Saved so the turn still reaches the lead the same way if hmux restarts before it ends.
+        if tab.parent.is_some() || matches!(tab.turn_origin, Some(Origin::Agent(_))) {
+            // Saved so the turn still reaches the lead (or who asked) the same way if hmux restarts before it ends.
             let prompt_id = conn.next_id;
             self.save_turn(agent_id, tab.turn_origin.map(|o| (o, prompt_id)));
         }
@@ -633,4 +663,8 @@ impl AcpRuntime {
         self.send_queue_ahead(agent_id, tab);
         sent
     }
+}
+
+fn with_notes(notes: Option<&str>, text: &str) -> String {
+    notes.map_or_else(|| text.to_string(), |n| format!("{n}\n\n{text}"))
 }
