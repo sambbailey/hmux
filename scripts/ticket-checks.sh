@@ -3,13 +3,15 @@
 # priority, stopping at the first failure. Runs in any worktree of the repo.
 set -eu
 
-# Up to nice 19, never past it: a caller already niced adds to it, and at 20
-# zsh can't lower a background job further and says so in its output.
+# Low priority, nice 15 at most: a caller already niced adds to it, and close
+# to 20 zsh can't lower a background job further and says so in its output
+# (two hmux-hook tests read that output).
 if [ -z "${HMUX_CHECKS_NICED:-}" ]; then
   now=$(ps -o ni= -p $$ | tr -d ' ')
   export HMUX_CHECKS_NICED=1
-  [ "${now:-0}" -ge 19 ] || exec nice -n $((19 - ${now:-0})) "$0" "$@"
+  [ "${now:-0}" -ge 15 ] || exec nice -n $((15 - ${now:-0})) "$0" "$@"
 fi
+printf '== nice %s\n' "$(ps -o ni= -p $$ | tr -d ' ')"
 
 cd "$(dirname "$0")/.."
 export CARGO_BUILD_JOBS=3
