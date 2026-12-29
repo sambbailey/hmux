@@ -564,6 +564,8 @@ pub fn run() {
             commands::acp_set_start_pick,
             commands::acp_resume,
             commands::acp_reload,
+            commands::claude_wanted,
+            commands::claude_here_failed,
             commands::acp_last_reply,
             commands::acp_rollover,
             commands::acp_hold_auto_compact,

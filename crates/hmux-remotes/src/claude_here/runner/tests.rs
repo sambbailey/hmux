@@ -780,3 +780,12 @@ fn a_refusal_that_cannot_be_sent_is_a_lost_link() {
     let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
     assert_eq!(end, End::LinkLost);
 }
+
+/// The same literal stands in `hmux-runtime`, which writes it.
+const WANTED_JSON: &str = r#"{"agentId":"a1","root":"/srv/project","dir":"/data/acp/a1","hook":"/opt/hmux-hook","mcpEnv":{"HMUX_MCP_TOKEN":"t"},"projectRules":"Use tabs."}"#;
+
+#[test]
+fn wanted_has_the_json_a_remote_writes() {
+    let w: Wanted = serde_json::from_str(WANTED_JSON).unwrap();
+    assert_eq!(serde_json::to_string(&w).unwrap(), WANTED_JSON);
+}

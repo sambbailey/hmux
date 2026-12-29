@@ -377,10 +377,25 @@ impl AcpRuntime {
         }
     }
 
+    /// The token the agent's MCP server presents now, or a new one if none.
+    pub(super) fn current_token(&self, agent_id: &str) -> String {
+        let current = lock(&self.0.subs.tokens).get(agent_id).cloned();
+        current.unwrap_or_else(|| self.issue_token(agent_id))
+    }
+
+    pub(super) fn keep_token(&self, agent_id: &str, token: &str) {
+        lock(&self.0.subs.tokens).insert(agent_id.to_string(), token.to_string());
+    }
+
     /// A new token for the lead's next session; the previous one stops working.
     pub fn issue_token(&self, lead: &str) -> String {
         let t = random_token();
         lock(&self.0.subs.tokens).insert(lead.to_string(), t.clone());
+        if self.run_on(lead).is_some() {
+            self.with_info(lead, |i| {
+                i.run_token_hash = Some(super::run_on::token_hash(&t))
+            });
+        }
         t
     }
 
@@ -455,21 +470,46 @@ impl AcpRuntime {
     }
 
     pub(crate) fn token_ok(&self, lead: &str, token: &str) -> bool {
-        !token.is_empty()
-            && lock(&self.0.subs.tokens)
-                .get(lead)
-                .is_some_and(|t| t == token)
+        if token.is_empty() {
+            return false;
+        }
+        if let Some(t) = lock(&self.0.subs.tokens).get(lead) {
+            return t == token;
+        }
+        self.run_token_known(lead, token)
     }
 
     /// `mcpServers` for the agent's `session/new` / `session/load`: hmux's
     /// server for a lead when enabled, nothing otherwise (and for subagents).
     pub(super) fn mcp_servers(&self, agent_id: &str) -> Value {
-        if !self.is_claude(agent_id) {
+        // A `run_on` tab's servers are written by the Mac that runs it, from
+        // [`Self::mcp_env`]: here the token would only end up in the relay's log.
+        if !self.is_claude(agent_id) || self.run_on(agent_id).is_some() {
             return json!([]);
         }
-        let Some((socket, hook)) = lock(&self.0.subs.mcp).clone() else {
+        let Some(hook) = lock(&self.0.subs.mcp).as_ref().map(|m| m.1.clone()) else {
             return json!([]);
         };
+        let Some(env) = self.mcp_env(agent_id, || self.issue_token(agent_id)) else {
+            return json!([]);
+        };
+        let env: Vec<Value> = env
+            .into_iter()
+            .map(|(name, value)| json!({"name": name, "value": value}))
+            .collect();
+        json!([{"name": "hmux", "command": hook, "args": ["mcp"], "env": env}])
+    }
+
+    /// The environment of the agent's hmux MCP server; `None` when it gets none.
+    pub(super) fn mcp_env(
+        &self,
+        agent_id: &str,
+        token: impl FnOnce() -> String,
+    ) -> Option<Vec<(&'static str, String)>> {
+        if !self.is_claude(agent_id) {
+            return None;
+        }
+        let (socket, _) = lock(&self.0.subs.mcp).clone()?;
         let (role, features) = if self.parent_of(agent_id).is_none() {
             let st = self.0.core.settings();
             let mut f = Vec::new();
@@ -516,21 +556,15 @@ impl AcpRuntime {
         } else if self.is_teammate(agent_id) {
             ("teammate", "teams".to_string())
         } else {
-            return json!([]);
+            return None;
         };
-        let token = self.issue_token(agent_id);
-        json!([{
-            "name": "hmux",
-            "command": hook,
-            "args": ["mcp"],
-            "env": [
-                {"name": "HMUX_SOCKET", "value": socket},
-                {"name": "HMUX_AGENT_ID", "value": agent_id},
-                {"name": "HMUX_MCP_TOKEN", "value": token},
-                {"name": "HMUX_MCP_ROLE", "value": role},
-                {"name": "HMUX_MCP_FEATURES", "value": features},
-            ],
-        }])
+        Some(vec![
+            ("HMUX_SOCKET", socket),
+            ("HMUX_AGENT_ID", agent_id.to_string()),
+            ("HMUX_MCP_TOKEN", token()),
+            ("HMUX_MCP_ROLE", role.to_string()),
+            ("HMUX_MCP_FEATURES", features),
+        ])
     }
 
     /// The role a request's caller acts in, from the store alone: a lead has no parent,
@@ -709,18 +743,17 @@ impl AcpRuntime {
     /// The adapter died: a subagent turn it was running is over, and the lead
     /// hears of it unless it is waiting on the call (that returns the error).
     pub(super) fn report_crash(&self, agent_id: &str, tab: &mut Tab) {
+        self.report_lost_turn(agent_id, tab, "its adapter stopped");
+    }
+
+    /// The tab's turn will never end: its lead hears `why`.
+    pub(super) fn report_lost_turn(&self, agent_id: &str, tab: &mut Tab, why: &str) {
         let Some(origin) = tab.turn_origin.take() else {
             return;
         };
         self.0.subs.cv.notify_all();
         match tab.parent.clone() {
-            Some(lead) => self.route_to_lead(
-                agent_id,
-                &lead,
-                origin,
-                "its adapter stopped".to_string(),
-                true,
-            ),
+            Some(lead) => self.route_to_lead(agent_id, &lead, origin, why.to_string(), true),
             None => self.save_turn(agent_id, None),
         }
     }
@@ -1513,7 +1546,12 @@ impl AcpRuntime {
                     return Err(e);
                 }
             };
+            let run_on = store
+                .agent(&lead_id)
+                .and_then(|a| a.acp.as_ref())
+                .and_then(|i| i.run_on.clone());
             if let Some(info) = store.agent_mut(&id).and_then(|a| a.acp.as_mut()) {
+                info.run_on = run_on;
                 info.worktree = wt.clone();
                 info.teammate = opts.teammate;
             }
@@ -1652,6 +1690,7 @@ impl AcpRuntime {
                         matches!(
                             t.state(),
                             AcpTabState::Crashed { .. }
+                                | AcpTabState::WaitingForApp { .. }
                                 | AcpTabState::NotLoggedIn
                                 | AcpTabState::ClaudeNotInstalled
                                 | AcpTabState::CursorNotInstalled

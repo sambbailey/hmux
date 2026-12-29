@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use hmux_core::ids::{AgentId, WorkspaceId};
+use hmux_core::store::RunOn;
 use hmux_core::store::{AgentKind, Group};
 use serde::Deserialize;
 
@@ -168,6 +169,40 @@ pub struct CreateAgentArgs {
     pub name: Option<String>,
     pub kind: Option<AgentKind>,
     pub acp_agent: Option<String>,
+    /// The app whose Mac is to run this Claude chat.
+    pub run_on: Option<RunOn>,
+}
+
+/// The longest name of a Mac kept for showing.
+const MAC_NAME_CHARS: usize = 64;
+
+/// What the client says of its Mac, fit to be stored and shown.
+fn checked(run_on: RunOn) -> Result<RunOn, String> {
+    let id = &run_on.app_id;
+    let plain = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    if !plain {
+        return Err("not a valid app id".into());
+    }
+    let name: String = run_on
+        .name
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAC_NAME_CHARS)
+        .collect();
+    if name.is_empty() {
+        return Err("the Mac has no name".into());
+    }
+    Ok(RunOn {
+        app_id: run_on.app_id,
+        name,
+    })
 }
 
 pub fn create_agent<H: Host>(host: &H, a: CreateAgentArgs) -> Result<AgentDto, String> {
@@ -175,8 +210,14 @@ pub fn create_agent<H: Host>(host: &H, a: CreateAgentArgs) -> Result<AgentDto, S
     let name = a.name.filter(|n| !n.trim().is_empty());
     let ws = WorkspaceId(a.workspace_id);
     let kind = a.kind.unwrap_or(AgentKind::Claude);
+    let run_on = a.run_on.map(checked).transpose()?;
+    if run_on.is_some() && (kind != AgentKind::Acp || a.acp_agent.as_deref() != Some("claude")) {
+        return Err("only a Claude chat can run on another Mac".into());
+    }
     let id = match (kind, a.acp_agent.as_deref()) {
-        (AgentKind::Acp, Some(agent)) => state.spawn_acp_agent(&ws, name.as_deref(), agent),
+        (AgentKind::Acp, Some(agent)) => {
+            state.spawn_acp_agent_on(&ws, name.as_deref(), agent, run_on)
+        }
         _ => state.spawn_agent_kind(&ws, name.as_deref(), kind, None),
     }
     .map_err(msg)?;

@@ -181,7 +181,7 @@ impl AcpRuntime {
         }
     }
 
-    fn project_trusted(&self, agent_id: &str) -> bool {
+    pub(super) fn project_trusted(&self, agent_id: &str) -> bool {
         // The owner's answer for the project covers the worktrees hmux makes of it.
         let by_owner = {
             let store = lock(&self.0.core.store);

@@ -247,6 +247,7 @@ pub fn finish_acp<H: Host>(
         rt.set_attacher(Arc::new(move |id: &str| attach.attach(id)));
         let kill = h.clone();
         rt.set_killer(Arc::new(move |id: &str| kill.kill(id)));
+        rt.set_bridge(acp_runtime::host::Host::bridge(h.clone()));
         let (core, tmux) = (state.core.clone(), state.tmux.clone());
         rt.set_server_died(Arc::new(move || tmux_recovery::server_died(&core, &tmux)));
         // After a stop of everything they are left over too.

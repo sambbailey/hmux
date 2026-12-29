@@ -3852,3 +3852,149 @@ fn chat_copy_is_for_agents_of_the_same_workspace_with_something_to_read() {
     assert!(ask(&other, "x").contains("no messages"));
     assert!(ask(&other, "../x").contains("not a file name"));
 }
+
+/// [`host`] with a Claude runtime whose adapters never answer.
+fn host_with_chats() -> TestHost {
+    let h = host();
+    let launcher: crate::acp_runtime::Launcher =
+        Arc::new(|_: &str, _: &std::path::Path, _: &str| {
+            Err(crate::acp_runtime::LaunchError::ClaudeNotInstalled)
+        });
+    let rt = crate::acp_runtime::AcpRuntime::new(
+        h.state.core.clone(),
+        Arc::new(crate::acp_runtime::app::AppAcpSink(h.clone())),
+        launcher,
+    );
+    assert!(h.state.acp.set(rt).is_ok());
+    h
+}
+
+fn studio() -> Value {
+    json!({"appId": "app-1", "name": "Studio"})
+}
+
+fn new_chat(h: &TestHost, extra: Value) -> Result<Value, ApiError> {
+    let mut args = json!({"workspaceId": first_ws_id(h), "kind": "acp", "acpAgent": "claude"});
+    args.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    dispatch(h, "create_agent", args)
+}
+
+#[test]
+fn run_on_survives_a_reload() {
+    let h = host();
+    let agent = new_chat(&h, json!({"runOn": studio()})).unwrap();
+    assert_eq!(agent["runOn"], studio());
+    let id = agent["id"].as_str().unwrap();
+    let again = Store::load(&h.state.core.paths.store).unwrap();
+    let info = again.agent(&hmux_core::ids::AgentId(id.into())).unwrap();
+    let run_on = info.acp.as_ref().unwrap().run_on.clone().unwrap();
+    assert_eq!(
+        (run_on.app_id.as_str(), run_on.name.as_str()),
+        ("app-1", "Studio")
+    );
+    // A tab without it says nothing.
+    assert_eq!(new_chat(&h, json!({})).unwrap().get("runOn"), None);
+}
+
+#[test]
+fn run_on_is_refused_for_codex() {
+    let h = host();
+    let before = dispatch(&h, "get_state", json!({})).unwrap();
+    for extra in [
+        json!({"acpAgent": "codex"}),
+        json!({"acpAgent": null}),
+        json!({"kind": "claude"}),
+        json!({"kind": "shell", "acpAgent": null}),
+    ] {
+        let mut args = extra.clone();
+        args["runOn"] = studio();
+        let err = new_chat(&h, args).unwrap_err();
+        assert!(err.message.contains("Claude chat"), "{extra}: {err:?}");
+    }
+    assert_eq!(dispatch(&h, "get_state", json!({})).unwrap(), before);
+}
+
+#[test]
+fn run_on_takes_a_plain_app_id_and_a_short_name() {
+    let h = host();
+    let long = "x".repeat(65);
+    for (app_id, name) in [
+        ("", "Studio"),
+        ("a/b", "Studio"),
+        (long.as_str(), "Studio"),
+        ("app-1", "  "),
+        ("app-1", "\u{7}\n"),
+    ] {
+        let run_on = json!({"appId": app_id, "name": name});
+        assert!(
+            new_chat(&h, json!({"runOn": run_on.clone()})).is_err(),
+            "{run_on}"
+        );
+    }
+    let run_on = json!({"appId": "app-1", "name": format!(" Sam's\nMac {long}")});
+    let agent = new_chat(&h, json!({"runOn": run_on})).unwrap();
+    let name = agent["runOn"]["name"].as_str().unwrap();
+    assert_eq!(name, format!("Sam'sMac {}", "x".repeat(55)));
+}
+
+#[test]
+fn tickets_reviewers_and_planners_never_get_run_on() {
+    use crate::acp_runtime::subagents::StartPicks;
+    use crate::tickets::host::{AppTicketHost, TicketHost};
+    let h = host_with_chats();
+    let lead = new_chat(&h, json!({"runOn": studio()})).unwrap();
+    let lead = lead["id"].as_str().unwrap();
+    let project = first_ws_id(&h);
+    let cwd = h._dir.path();
+    let cfg = Default::default();
+    let tickets = AppTicketHost::new(h.clone());
+    let made = [
+        tickets
+            .create_ticket_tab(&project, "T-1", cwd, &cfg)
+            .unwrap(),
+        tickets
+            .create_reviewer_tab(&project, "Review", cwd, &cfg, lead)
+            .unwrap(),
+        tickets
+            .create_planner_tab(
+                &project,
+                "Plan",
+                cwd,
+                "T-1",
+                StartPicks {
+                    mode: None,
+                    model: None,
+                    effort: None,
+                },
+            )
+            .unwrap(),
+    ];
+    let store = lock(&h.state.store);
+    for id in made {
+        let a = store.agent(&hmux_core::ids::AgentId(id)).unwrap();
+        assert_eq!(a.acp.as_ref().unwrap().run_on, None);
+    }
+}
+
+#[test]
+fn claude_wanted_and_claude_here_failed_take_the_apps_words_for_run_on() {
+    let h = host_with_chats();
+    assert_eq!(
+        dispatch(&h, "claude_wanted", json!({"appId": "app-1"})).unwrap(),
+        json!([])
+    );
+    for reason in ["not_installed", "crashed"] {
+        let args = json!({"agentId": "gone", "reason": reason});
+        assert_eq!(
+            dispatch(&h, "claude_here_failed", args).unwrap(),
+            Value::Null
+        );
+    }
+    let args = json!({"agentId": "gone", "reason": "my account is sam"});
+    assert_eq!(
+        dispatch(&h, "claude_here_failed", args).unwrap_err().code,
+        "invalid_args"
+    );
+}

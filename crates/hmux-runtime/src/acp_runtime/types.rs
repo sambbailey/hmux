@@ -54,6 +54,10 @@ pub enum AcpTabState {
     CursorNotInstalled,
     CodexNotInstalled,
     GrokNotInstalled,
+    /// Claude runs on the app's Mac, which isn't there: the next message asks again.
+    WaitingForApp {
+        name: String,
+    },
     Crashed {
         stderr_tail: String,
     },
@@ -275,6 +279,8 @@ impl AcpConfigOption {
 pub trait AcpSink: Send + Sync {
     /// Blocks from index `from` on were added or changed.
     fn blocks_changed(&self, agent_id: &str, from: usize);
+    /// A tab's bridge waits for the app `app_id` to join it (as `claude-wanted`).
+    fn claude_wanted(&self, _app_id: &str, _wanted: &Wanted) {}
     fn state_changed(&self, agent_id: &str, state: &AcpTabState);
     /// The adapter advertised a new list of slash commands.
     fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]);

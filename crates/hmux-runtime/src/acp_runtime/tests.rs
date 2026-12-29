@@ -15,6 +15,8 @@ use super::*;
 use crate::app_state::{lock, CoreState};
 use crate::notify::{Banner, Notifier};
 
+mod run_on;
+
 /// How the fake adapter behaves.
 #[derive(Clone, Default)]
 struct Script {
@@ -92,6 +94,8 @@ struct Script {
     fold_after_ms: Option<u64>,
     /// The prompt asks this question (`elicitation/create` params, sent with id 950).
     question: Option<Value>,
+    /// The adapter's output ends right after it asks for permission.
+    lose_after_permission: bool,
 }
 
 #[derive(Default)]
@@ -397,6 +401,9 @@ fn fake_adapter(
                             "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
                                         {"optionId": "reject", "name": "No", "kind": "reject_once"}]}}),
                         );
+                        if script.lose_after_permission {
+                            break;
+                        }
                     } else if !script.hang {
                         if script.reply_delay_ms > 0 {
                             std::thread::sleep(Duration::from_millis(script.reply_delay_ms));
@@ -564,6 +571,7 @@ struct RecSink {
     /// `turn_ended` / `permission_*` / `tab_exited` calls, as short strings.
     ticket_events: Mutex<Vec<String>>,
     toasts: Mutex<Vec<crate::hooks_runtime::AgentToastEvent>>,
+    wanted: Mutex<Vec<(String, Wanted)>>,
     /// What the real window would report on a refresh; `None` leaves the view alone.
     window_active: Mutex<Option<bool>>,
     /// Runs on every view refresh (as the app's hop to the main thread does).
@@ -571,6 +579,9 @@ struct RecSink {
 }
 
 impl AcpSink for RecSink {
+    fn claude_wanted(&self, app_id: &str, wanted: &Wanted) {
+        lock(&self.wanted).push((app_id.into(), wanted.clone()));
+    }
     fn refresh_view(&self, core: &CoreState) {
         let probe = lock(&self.refresh_probe).clone();
         if let Some(p) = probe {
@@ -2551,7 +2562,7 @@ fn reload_flag_does_not_survive_a_crash() {
         .unwrap()
         .gen;
     assert!(lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn);
-    f.rt.on_exit(&f.id, gen, false, super::Seen::default());
+    f.rt.on_exit(&f.id, gen, None, super::Seen::default());
     assert!(matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
     assert!(
         !lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn,

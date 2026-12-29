@@ -32,6 +32,7 @@ pub mod notes;
 mod own_turn;
 mod queue;
 mod reconnect;
+mod run_on;
 mod session_config;
 pub mod subagents;
 pub mod teams;
@@ -65,6 +66,7 @@ pub use elicit::{FieldKind, QuestionField, QuestionOption};
 pub use launch::LaunchError;
 pub use notes::Origin;
 use notes::TurnKind;
+pub use run_on::{Bridge, HereFailed, Wanted};
 pub(crate) use subagents::random_token;
 pub use subagents::SpawnOpts;
 pub use types::*;
@@ -253,6 +255,10 @@ struct Tab {
     reattaching: bool,
     /// Recent reconnects after dropped connections (see [`MAX_REATTACHES`]).
     reattaches: u32,
+    /// The generation of the latest bridge launch or reconnect of a `run_on` tab.
+    bridge_run: u64,
+    /// The bridge was lost before anything on the app's Mac answered it.
+    never_joined: bool,
     last_reattach: Option<std::time::Instant>,
     /// When the adapter last said something, or was last prompted.
     heard: Option<std::time::Instant>,
@@ -360,6 +366,8 @@ struct Inner {
     home: Option<PathBuf>,
     attacher: Mutex<Option<Attacher>>,
     killer: Mutex<Option<Killer>>,
+    /// What starts a `run_on` tab's bridge; none without a tmux host.
+    bridge: Mutex<Option<Bridge>>,
     /// Whether the tmux server the adapters run in just died.
     server_died: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     tabs: Mutex<HashMap<String, Tab>>,
@@ -482,6 +490,7 @@ impl AcpRuntime {
             home,
             attacher: Mutex::new(None),
             killer: Mutex::new(None),
+            bridge: Mutex::new(None),
             server_died: Mutex::new(None),
             tabs: Mutex::new(HashMap::new()),
             next_gen: Mutex::new(0),

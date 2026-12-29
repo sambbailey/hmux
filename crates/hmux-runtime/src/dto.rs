@@ -59,6 +59,9 @@ pub struct AgentDto {
     /// The ticket this tab is the planning chat of (`T-12`); the strip leaves it out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_of: Option<String>,
+    /// The app a chat tab's Claude runs on; absent when it runs here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_on: Option<hmux_core::store::RunOn>,
     /// Which ACP agent a chat tab runs (`"claude"`, `"cursor"`, `"codex"` or `"grok"`); absent for
     /// terminal tabs.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,6 +142,7 @@ impl From<&Agent> for AgentDto {
             parent_id: a.acp.as_ref().and_then(|i| i.parent_id.clone()),
             review_of: a.acp.as_ref().and_then(|i| i.review_of.clone()),
             plan_of: a.acp.as_ref().and_then(|i| i.plan_of.clone()),
+            run_on: a.acp.as_ref().and_then(|i| i.run_on.clone()),
             acp_agent: a.acp.as_ref().map(|i| i.agent.clone()),
             stored: a.acp.as_ref().map(|i| i.session_id.is_some()),
             run_name: a.run.as_ref().map(|r| r.name.clone()),

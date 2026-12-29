@@ -163,6 +163,17 @@ pub fn adapter_spec(i: &LaunchInputs<'_>) -> Result<LaunchSpec, LaunchError> {
     })
 }
 
+/// `hmux-hook acp-bridge`, standing in for the adapter of a tab whose Claude
+/// runs on the app's Mac; `dir` is the tab's folder, where it listens.
+pub fn bridge_spec(hook: &Path, dir: &Path, cwd: &Path) -> LaunchSpec {
+    LaunchSpec {
+        program: hook.to_path_buf(),
+        args: vec!["acp-bridge".into(), "--dir".into(), dir.into()],
+        cwd: cwd.to_path_buf(),
+        env: scrub_env(std::env::vars_os()),
+    }
+}
+
 /// The user's installed `cursor-agent`: the first on `path_env`, then
 /// `~/.local/bin/cursor-agent`. Never `agent`: that name belongs to other
 /// tools. Nor the `cursor-agent` that Grok Build's installer links to itself.

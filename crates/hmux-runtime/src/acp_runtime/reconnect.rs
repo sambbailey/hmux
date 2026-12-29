@@ -146,7 +146,9 @@ impl AcpRuntime {
             tab.reconnected = true;
             self.set_state(&id, tab, AcpTabState::Starting);
             eventlog::log(format!("acp {id} reconnect gen {gen}"));
+            tab.bridge_run = gen;
             self.spawn_readers(&id, gen, sp.stdout, sp.stderr, Resume::Fresh);
+            self.watch_for_join(&id, gen);
             n += 1;
         }
         n
@@ -296,9 +298,9 @@ impl AcpRuntime {
         true
     }
 
-    /// The adapter's stdout closed: `exited` when its host said the adapter
-    /// ended; `seen` is how much of the host's log was handled.
-    pub(super) fn on_exit(&self, agent_id: &str, gen: u64, exited: bool, seen: Seen) {
+    /// The adapter's stdout closed: `exited` is its exit code when its host said
+    /// it ended; `seen` is how much of the host's log was handled.
+    pub(super) fn on_exit(&self, agent_id: &str, gen: u64, exited: Option<i64>, seen: Seen) {
         let (crashed, last_words, top_level) = {
             let mut tabs = self.tabs();
             let Some(tab) = tabs
@@ -315,7 +317,7 @@ impl AcpRuntime {
             let host_pid = tab
                 .conn
                 .as_ref()
-                .filter(|c| c.persistent && !exited)
+                .filter(|c| c.persistent && exited.is_none())
                 .map(|c| c.host_pid);
             if let Some(host_pid) = host_pid.filter(|_| self.may_reattach(tab)) {
                 tab.reattaching = true;
@@ -340,6 +342,18 @@ impl AcpRuntime {
             // Reap the exited child (kill on an exited process is harmless, and waits);
             // for a tmux host, end its session and remove its files.
             tab.reattaching = false;
+            // A bridge that ends any other way is the app gone, not a failure.
+            // 1 and 2 are a bridge that could not run.
+            if !matches!(exited, Some(1 | 2)) {
+                if let Some(run_on) = self.run_on(agent_id) {
+                    self.wait_for_app(agent_id, tab, run_on.name);
+                    drop(tabs);
+                    self.notify_waiters();
+                    self.deliver_due();
+                    self.set_status(agent_id, Status::Idle, "waiting for app", false);
+                    return;
+                }
+            }
             if let Some(mut conn) = tab.conn.take() {
                 (conn.kill)();
             }

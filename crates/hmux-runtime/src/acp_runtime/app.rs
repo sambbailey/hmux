@@ -10,7 +10,9 @@ use hmux_core::store::Status;
 use serde::Serialize;
 
 use super::launch::{adapter_spec, dev_override_for, LaunchInputs, ADAPTER_OVERRIDE_ENV};
-use super::{AcpCommand, AcpConfigOption, AcpQueued, AcpSink, AcpTabState, Launcher, Spawned};
+use super::{
+    AcpCommand, AcpConfigOption, AcpQueued, AcpSink, AcpTabState, Launcher, Spawned, Wanted,
+};
 use crate::eventlog;
 use crate::hooks_runtime::{AppSink, EventSink};
 use crate::tickets::engine::AgentEvent;
@@ -63,7 +65,14 @@ pub struct AcpConfigEvent {
     pub options: Vec<AcpConfigOption>,
 }
 
-/// Emits `acp-blocks`, `acp-state`, `acp-commands`, `acp-config` and `agent-status`.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeWantedEvent {
+    pub app_id: String,
+    pub wanted: Wanted,
+}
+
+/// Emits `claude-wanted`, `acp-blocks`, `acp-state`, `acp-commands`, `acp-config` and `agent-status`.
 pub struct AppAcpSink<H: Host>(pub H);
 
 impl<H: Host> AppAcpSink<H> {
@@ -96,6 +105,15 @@ impl<H: Host> AcpSink for AppAcpSink<H> {
             AcpBlocksEvent {
                 agent_id: agent_id.into(),
                 from,
+            },
+        );
+    }
+    fn claude_wanted(&self, app_id: &str, wanted: &Wanted) {
+        self.emit(
+            "claude-wanted",
+            ClaudeWantedEvent {
+                app_id: app_id.into(),
+                wanted: wanted.clone(),
             },
         );
     }

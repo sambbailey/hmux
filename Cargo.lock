@@ -1826,6 +1826,7 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-foundation",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

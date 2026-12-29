@@ -28,6 +28,7 @@ const NO_APP_EXIT: i32 = 75;
 const ACCEPTED: u8 = b'+';
 const REFUSED: u8 = b'-';
 const SOCK: &str = "bridge.sock";
+const JOINED: &str = "joined";
 
 /// Entry point for both commands; returns the process exit code.
 pub fn run(name: &str) -> i32 {
@@ -106,14 +107,17 @@ fn read_ahead(
     rx
 }
 
-/// Hand the first client over; refuse the rest.
-fn accept(listener: UnixListener, events: mpsc::Sender<Event>) {
+/// Hand the first client over; refuse the rest. `joined` is left behind then:
+/// hmux stops asking the app for one.
+fn accept(listener: UnixListener, joined: PathBuf, events: mpsc::Sender<Event>) {
     let mut taken = false;
     for conn in listener.incoming() {
         let Ok(mut stream) = conn else { continue };
         let answer = if taken { REFUSED } else { ACCEPTED };
         if stream.write_all(&[answer]).is_ok() && !taken {
             taken = true;
+            // Before anything of the client's is read, so before any answer.
+            let _ = std::fs::write(&joined, "");
             let _ = events.send(Event::Joined(stream));
         }
     }
@@ -144,7 +148,9 @@ fn bridge(
     let (events, rx) = mpsc::channel();
     let pending = read_ahead(input, events.clone());
     let accepting = events.clone();
-    std::thread::spawn(move || accept(listener, accepting));
+    let joined = dir.join(JOINED);
+    let _ = std::fs::remove_file(&joined);
+    std::thread::spawn(move || accept(listener, joined, accepting));
     let code = relay(&rx, wait, pending, output, events);
     unlink_if_mine(&path, mine);
     code
@@ -384,6 +390,19 @@ mod tests {
         b.stdin = None;
         assert_eq!(b.code(), 0);
         assert!(!d.path().join(SOCK).exists());
+    }
+
+    #[test]
+    fn a_join_leaves_word_and_a_new_bridge_takes_it_away() {
+        let d = tempfile::tempdir().unwrap();
+        let mark = d.path().join(JOINED);
+        std::fs::write(&mark, "").unwrap();
+        let mut b = bridge_in(d.path(), PATIENCE);
+        assert!(!mark.exists(), "left by the bridge before");
+        let mut j = join_in(d.path());
+        b.send(b"to mac\n");
+        j.expect(b"to mac\n");
+        assert!(mark.exists());
     }
 
     #[test]

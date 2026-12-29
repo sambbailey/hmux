@@ -78,7 +78,14 @@ impl AcpRuntime {
             .agent(&AgentId(agent_id.to_string()))
             .and_then(|a| a.acp.as_ref().map(|i| i.agent.clone()))
             .unwrap_or_else(|| "claude".to_string());
-        let launched = (self.0.launcher)(agent_id, cwd, &acp_agent);
+        let run_on = self.run_on(agent_id).is_some();
+        let launched = if run_on {
+            // A fresh token for the Mac that joins this bridge.
+            self.issue_token(agent_id);
+            self.launch_bridge(agent_id, cwd)
+        } else {
+            (self.0.launcher)(agent_id, cwd, &acp_agent)
+        };
         let mut tabs = self.tabs();
         let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.launching == Some(gen)) else {
             // Nobody wants this adapter any more. The lock above keeps any newer
@@ -119,6 +126,11 @@ impl AcpRuntime {
                     }),
                 );
                 tab.conn = Some(conn);
+                tab.never_joined = false;
+                tab.bridge_run = gen;
+                if run_on {
+                    self.watch_for_join(agent_id, gen);
+                }
                 eventlog::log(format!("acp {agent_id} start gen {gen}"));
                 self.spawn_readers(agent_id, gen, sp.stdout, sp.stderr, Resume::Fresh);
             }
@@ -243,6 +255,10 @@ impl AcpRuntime {
                         | AcpTabState::Permission { .. }
                         | AcpTabState::Question { .. }
                 );
+                // Its Claude uses the app's account, not this machine's.
+                if self.run_on(id).is_some() {
+                    continue;
+                }
                 if (tab.conn.is_some() || tab.launching.is_some()) && busy {
                     tab.reload_after_turn = true;
                 } else if tab.conn.is_some() || tab.state() == AcpTabState::NotLoggedIn {

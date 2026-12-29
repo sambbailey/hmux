@@ -90,6 +90,7 @@ fn list_text(subs: &[super::subagents::SubagentInfo]) -> String {
                 S::CursorNotInstalled => "cursor-agent is not installed",
                 S::CodexNotInstalled => "Codex is not installed",
                 S::GrokNotInstalled => "Grok Build is not installed",
+                S::WaitingForApp { .. } => "waiting for the Mac that runs it",
             };
             let mark = if s.teammate { " [teammate]" } else { "" };
             format!("- {} (id {}){mark}: {what}", s.name, s.id)

@@ -19,11 +19,26 @@ pub enum AgentKind {
     Acp,
 }
 
+/// The app a tab's Claude runs on: its install id, and what to call its Mac.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOn {
+    pub app_id: String,
+    pub name: String,
+}
+
 /// What an [`AgentKind::Acp`] agent runs, and the ACP session to resume.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpAgentInfo {
     /// Which ACP agent (`"claude"`, `"cursor"`, `"codex"` or `"grok"`).
     pub agent: String,
+    /// The app whose Mac runs this tab's Claude; absent, it runs here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_on: Option<RunOn>,
+    /// SHA-256 (hex) of the MCP token a `run_on` tab's Mac holds. Its adapter's
+    /// log never has the token, so this is how a restarted hmux knows it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_token_hash: Option<String>,
     /// The ACP session id, once one was created; `session/load` resumes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,

@@ -66,7 +66,8 @@ impl AcpRuntime {
                 Resume::Replay { seen } => seen,
             };
             let mut replaying = true;
-            let mut exited = false;
+            // The adapter's exit code, when its host says it ended.
+            let mut exited = None;
             loop {
                 raw.clear();
                 match r.read_until(b'\n', &mut raw) {
@@ -127,7 +128,7 @@ impl AcpRuntime {
                         }
                         Some(m) if m.get("jsonrpc").is_none() && m.get("exited").is_some() => {
                             eventlog::log(format!("acp {id} host reports exit {}", m["exited"]));
-                            exited = true;
+                            exited = Some(m["exited"].as_i64().unwrap_or(-1));
                             break;
                         }
                         Some(m) => rt.on_message(&id, gen, &m),
