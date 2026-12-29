@@ -3,7 +3,6 @@ import { AGENT_IDS } from '../agent-setup.service';
 import { AgentDto, SimTabDto, AgentId, HmuxApi, NewAgentKind, SubagentDto, WorkspaceDto } from '../api.service';
 import { Burner } from '../burners';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
-import { HeatService } from '../heat.service';
 import type { Reply } from '../open-question';
 import { LOCAL } from '../transport-routing';
 import { OpenQuestionsService } from './open-questions.service';
@@ -11,23 +10,14 @@ import { OpenTicketsService, TicketAt } from './open-tickets.service';
 import { OverviewEmptyComponent } from './overview-empty.component';
 import { OverviewPanelComponent } from './overview-panel.component';
 import { OverviewRailComponent } from './overview-rail.component';
+import type { TabHost } from '../side-tab.component';
 import { OverviewSidebarComponent } from './overview-sidebar.component';
 import type { ResolvedTheme } from '../theme';
 import { OverviewViewService } from './overview-view.service';
 import { buildSidebar, NeedCard, numbered, SidebarContext, SidebarModel, WorkRow } from './sidebar-model';
 
 /** What the app knows of an agent that its state does not say. */
-export interface OverviewHost extends Pick<SidebarContext, 'elapsed' | 'reason' | 'tabOpen' | 'sims' | 'ticketTabs'> {
-  /** A teammate's own colour. */
-  mateColor(a: AgentDto): string | null;
-  renaming(a: AgentDto): boolean;
-  /** null: as it was. */
-  rename(a: AgentDto, name: string | null): void;
-  simTablet(s: SimTabDto): boolean;
-  /** Its working subagents that have no tab. */
-  burners(a: AgentDto): Burner[];
-  /** Its finished ones that are still listed. */
-  finished(a: AgentDto): number;
+export interface OverviewHost extends TabHost, Pick<SidebarContext, 'reason' | 'tabOpen' | 'sims' | 'ticketTabs'> {
   /** The machine a workspace is on; null for this Mac. */
   machine(ws: WorkspaceDto): string | null;
   /** Changes when its terminal has to attach afresh. */
@@ -86,11 +76,11 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
         [style.display]="covered() || (view.narrow() && open()) ? 'none' : null"
         [model]="model()" [host]="host()" [now]="now()" [agents]="agents()" [simulators]="simulators()"
         [held]="held() > 0" [busy]="busy()" [notes]="noteTexts()"
-        (open)="show($event)" (jump)="openAgent.emit($event)" (reply)="answer($event.card, $event.reply)" (approve)="confirming.set($event)" (openTicket)="toTicket($event)" (closeTab)="closeTab.emit($event)" (tabMenu)="tabMenu.emit($event)"
+        (open)="show($event)" (jump)="openAgent.emit($event)" (reply)="answer($event.card, $event.reply)" (approve)="confirming.set($event)" (openTicket)="toTicket($event)" (closeTab)="closeTab.emit($event)" (restart)="runAgain.emit($event)" (tabMenu)="tabMenu.emit($event)"
         (openWorkspace)="openWorkspace.emit($event)" (create)="create.emit($event)" (createSim)="createSim.emit($event)" (addAgent)="addAgent.emit()" (menuOpened)="menuOpened.emit()"
       />
     } @else {
-      <hmx-overview-rail [model]="model()" (open)="show($event)" (tabMenu)="tabMenu.emit($event)" />
+      <hmx-overview-rail [model]="model()" [host]="host()" (open)="show($event)" (jump)="openAgent.emit($event)" (closeTab)="closeTab.emit($event)" (restart)="runAgain.emit($event)" (tabMenu)="tabMenu.emit($event)" />
     }
     @if (open(); as o) {
       <hmx-overview-panel
@@ -113,7 +103,7 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
   `,
 })
 export class OverviewComponent {
-  readonly workspaces = input.required<WorkspaceDto[]>();
+  readonly workspaces = input<WorkspaceDto[]>([]);
   readonly now = input.required<number>();
   readonly host = input.required<OverviewHost>();
   /** The workspace underneath. */
@@ -144,7 +134,6 @@ export class OverviewComponent {
 
   protected readonly view = inject(OverviewViewService);
   private readonly api = inject(HmuxApi);
-  private readonly heats = inject(HeatService);
   private readonly questions = inject(OpenQuestionsService);
   private readonly tickets = inject(OpenTicketsService);
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
@@ -163,8 +152,8 @@ export class OverviewComponent {
 
   protected readonly model = computed<SidebarModel>(() => {
     const now = this.now();
-    const { elapsed, reason, tabOpen, sims, ticketTabs } = this.host();
-    const m = buildSidebar(this.workspaces(), this.tickets.tickets(), this.questions.open(), { now, elapsed, reason, tabOpen, sims, ticketTabs, quiet: (a) => this.heats.tabQuiet(a, now) });
+    const { elapsed, quiet, reason, tabOpen, sims, ticketTabs } = this.host();
+    const m = buildSidebar(this.workspaces(), this.tickets.tickets(), this.questions.open(), { now, elapsed, reason, tabOpen, sims, ticketTabs, quiet });
     const gone = this.notes().flatMap((n) => (n.gone && !m.needs.some((c) => c.key === n.key) ? [n.gone] : []));
     return gone.length ? { ...m, needs: [...gone, ...m.needs].sort((a, b) => (a.sinceMs ?? Infinity) - (b.sinceMs ?? Infinity) || 0) } : m;
   });
@@ -205,6 +194,15 @@ export class OverviewComponent {
     destroy.onDestroy(this.tickets.watch());
     destroy.onDestroy(() => this.timers.forEach(clearTimeout));
     this.later(READY_MS, () => this.waited.set(true));
+
+    // Opened on the agent the workspace was on: its row is in view and it has the keyboard, as there.
+    let start = this.view.panel();
+    effect(() => {
+      const row = start && this.rows().find((r) => r.agent?.id === start);
+      if (!row) return;
+      start = null;
+      untracked(() => this.go(row));
+    });
 
     // Never without an agent beside it, except in a narrow window.
     let before: WorkRow[] = [];
@@ -291,7 +289,7 @@ export class OverviewComponent {
     this.show(row);
     const id = row.agent?.id;
     if (!id) return;
-    this.later(0, () => this.el.querySelector(`.pick[data-agent="${id}"], .it[data-agent="${id}"]`)?.scrollIntoView?.({ block: 'nearest' }));
+    this.later(0, () => this.el.querySelector(`hmx-side-tab [data-agent="${id}"]`)?.scrollIntoView?.({ block: 'nearest' }));
   }
 
   private pickFirst(needs: NeedCard[], rows: WorkRow[]): void {
@@ -311,9 +309,9 @@ export class OverviewComponent {
     else this.openTab.emit(r);
   }
 
-  /** ⌘F. */
-  find(): void {
-    if (this.confirming()) return;
+  /** ⌘F: in the terminal that has the keyboard, else among the agents. */
+  find(from: Element | null = null): void {
+    if (this.confirming() || this.panel()?.find(from)) return;
     if (this.view.rail() && !this.view.narrow()) this.view.toggleRail();
     this.later(0, () => this.sidebar()?.find());
   }
