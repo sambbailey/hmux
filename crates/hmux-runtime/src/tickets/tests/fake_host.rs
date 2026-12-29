@@ -71,6 +71,8 @@ pub type NeedsYouHook = Box<dyn FnOnce(&str, bool) + Send>;
 pub struct FakeHost {
     /// Planning chats' conversations, by agent (see `set_chat`).
     chats: Mutex<std::collections::HashMap<String, Vec<(bool, String)>>>,
+    /// Each chat's newest item (see `set_mark`).
+    marks: Mutex<std::collections::HashMap<String, String>>,
     pub project_dir: Mutex<Option<PathBuf>>,
     pub worktree_root: PathBuf,
     calls: Mutex<Vec<HostCall>>,
@@ -103,6 +105,7 @@ impl FakeHost {
     pub fn new(project_dir: Option<PathBuf>, worktree_root: PathBuf) -> FakeHost {
         FakeHost {
             chats: Mutex::new(std::collections::HashMap::new()),
+            marks: Default::default(),
             project_dir: Mutex::new(project_dir),
             worktree_root,
             calls: Mutex::new(Vec::new()),
@@ -126,6 +129,13 @@ impl FakeHost {
 
     pub fn set_chat(&self, agent: &str, lines: Vec<(bool, String)>) {
         self.chats.lock().unwrap().insert(agent.to_string(), lines);
+    }
+
+    pub fn set_mark(&self, agent: &str, mark: &str) {
+        self.marks
+            .lock()
+            .unwrap()
+            .insert(agent.to_string(), mark.to_string());
     }
 
     pub fn set_now(&self, ms: u64) {
@@ -156,6 +166,10 @@ impl FakeHost {
 }
 
 impl TicketHost for FakeHost {
+    fn chat_mark(&self, agent_id: &str) -> Option<String> {
+        self.marks.lock().unwrap().get(agent_id).cloned()
+    }
+
     fn fresh_base(&self, project: &str) {
         if let Some(f) = self.on_fresh_base.lock().unwrap().as_ref() {
             f(project);

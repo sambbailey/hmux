@@ -20,6 +20,7 @@ pub mod prompt;
 pub mod reconcile;
 pub mod review;
 pub mod screenshots;
+pub mod stops;
 pub mod tools;
 pub mod trigger;
 mod trigger_run;

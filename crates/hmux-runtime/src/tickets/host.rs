@@ -67,6 +67,10 @@ pub trait TicketHost: Send + Sync {
     /// The planning chat's conversation, oldest first: `(true, owner text)` or
     /// `(false, Claude's text)`. Tool calls, thinking and the opening brief are left out.
     fn chat_lines(&self, agent_id: &str) -> Vec<(bool, String)>;
+    /// Where the chat is now: the position of its newest item.
+    fn chat_mark(&self, _agent_id: &str) -> Option<String> {
+        None
+    }
     /// Send `text` with `files` (absolute paths; images go inline) attached.
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()>;
     /// True while the agent is mid-turn (running, or waiting on a permission
@@ -194,6 +198,12 @@ impl<H: Host> AppTicketHost<H> {
 }
 
 impl<H: Host> TicketHost for AppTicketHost<H> {
+    fn chat_mark(&self, agent_id: &str) -> Option<String> {
+        let rt = self.rt().ok()?;
+        let newest = rt.blocks(agent_id, 0).len().checked_sub(1)?;
+        Some(newest.to_string())
+    }
+
     fn fresh_base(&self, project: &str) {
         crate::link::remote_side::ask_mac(&self.app, project, &now_ms);
     }

@@ -293,6 +293,23 @@ pub fn ticket_delete(app: AppHandle, workspace_id: String, id: u32) -> Result<()
 }
 
 #[tauri::command(async)]
+pub fn ticket_stops(
+    app: AppHandle,
+    workspace_id: String,
+) -> Result<Vec<hmux_runtime::tickets::stops::Stop>, String> {
+    api::ticket_stops(&TauriHost(app), api::ProjectArgs { workspace_id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_debug_report(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+) -> Result<String, String> {
+    api::ticket_debug_report(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
 pub fn ticket_detail(
     app: AppHandle,
     workspace_id: String,

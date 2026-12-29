@@ -20,6 +20,7 @@ use super::confirm::Confirms;
 use super::db::Db;
 use super::host::TicketHost;
 use super::machine::{self, block_kind, Input, BLOCK_ASK, BLOCK_ERROR};
+use super::stops::{self, EndedBy, StopKind};
 use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
 use crate::eventlog;
 use crate::stop_all::Stopped;
@@ -152,6 +153,31 @@ fn stopped_reason() -> String {
     format!(
         "{}: stopped by you; resume or reset",
         machine::BLOCK_STOPPED
+    )
+}
+
+/// The stops of a change made without the state machine.
+pub(super) fn settle_direct(
+    db: &mut Db,
+    before: &Ticket,
+    after: &Ticket,
+    (by, outcome): (EndedBy, &str),
+    now_ms: u64,
+) -> Result<()> {
+    let run = db.active_run(&after.project_id, after.id)?;
+    stops::settle(
+        db,
+        stops::Change {
+            before,
+            after,
+            events: &[],
+            by,
+            outcome,
+            run_id: run.as_ref().map(|r| r.id),
+            agent_id: run.as_ref().map(|r| r.agent_id.as_str()),
+            chat_mark: None,
+            now_ms,
+        },
     )
 }
 
@@ -417,7 +443,8 @@ impl TicketEngine {
     pub(super) fn block_stopped(&self, project: &str, id: u32, from: TicketState) {
         let now = self.host().now_ms();
         let done = self.with_db(|db| {
-            db.transition(project, id, |t| {
+            let before = db.ticket(project, id)?;
+            let after = db.transition(project, id, |t| {
                 if t.state != from {
                     return Ok(vec![]);
                 }
@@ -428,7 +455,11 @@ impl TicketEngine {
                 let reason = Stopped.to_string();
                 let change = json!({"from": from.as_str(), "to": "blocked", "reason": reason});
                 Ok(vec![("state".to_string(), change)])
-            })
+            })?;
+            match &before {
+                Some(before) => settle_direct(db, before, &after, (EndedBy::Owner, "stopped"), now),
+                None => Ok(()),
+            }
         });
         if let Err(e) = done {
             eventlog::log(format!("ticket {project}/T-{id} not blocked: {e:#}"));
@@ -556,6 +587,11 @@ impl TicketEngine {
         let facts = (is_submit || is_send_back || matches!(input, Input::ChecksPassed))
             .then(|| self.branch_facts(project, id))
             .flatten();
+        // Where each stop and decision happened in the chat, also read unlocked.
+        let mark = self
+            .with_db(|db| db.active_run(project, id))?
+            .and_then(|r| self.host().chat_mark(&r.agent_id));
+        let (by, outcome) = stops::ender(&input);
         let (prev, new, run, step) = {
             let mut db = lock(&self.inner.db);
             let prev = db
@@ -608,6 +644,23 @@ impl TicketEngine {
                 }
             }
             let now = self.host().now_ms();
+            let agent = run.as_ref().map(|r| r.agent_id.clone());
+            for (kind, payload) in &mut step.events {
+                if kind == "ask" || matches!(kind.as_str(), "decided" | "plan_change_applied") {
+                    payload["agent"] = json!(agent);
+                    payload["mark"] = json!(mark);
+                }
+            }
+            // A merge that keeps waiting is one stop with a count, not an
+            // event every retry.
+            let mut logged = step.events.clone();
+            if db
+                .open_stops(project, id)?
+                .iter()
+                .any(|s| s.kind == StopKind::MergeWaiting)
+            {
+                logged.retain(|(kind, _)| kind != "merge_waiting");
+            }
             let mut run_update = None;
             if let Some(r) = &run {
                 let mut r2 = r.clone();
@@ -666,9 +719,23 @@ impl TicketEngine {
                         t.rebase_at = None;
                     }
                     t.updated_ms = now;
-                    Ok(step.events.clone())
+                    Ok(logged)
                 },
                 run_update.as_ref(),
+            )?;
+            stops::settle(
+                &mut db,
+                stops::Change {
+                    before: &prev,
+                    after: &new,
+                    events: &step.events,
+                    by,
+                    outcome: &outcome,
+                    run_id: run.as_ref().map(|r| r.id),
+                    agent_id: agent.as_deref(),
+                    chat_mark: mark.as_deref(),
+                    now_ms: now,
+                },
             )?;
             // A plan change is only open while the ticket waits on that ask. Any
             // other move (answer, resume, send-back, reset) drops it, in the same
@@ -776,6 +843,7 @@ impl TicketEngine {
             let cfg = config::load(db, project)?;
             let mut was_blocked = false;
             let mut changed = false;
+            let before = db.ticket(project, id)?;
             let t = db.transition(project, id, |t| {
                 if matches!(t.state, TicketState::Backlog | TicketState::Done) {
                     return Ok(vec![]);
@@ -795,6 +863,9 @@ impl TicketEngine {
                     ("error".to_string(), json!({"error": msg})),
                 ])
             })?;
+            if let (Some(before), true) = (&before, changed) {
+                settle_direct(db, before, &t, (EndedBy::Hmux, "failed"), now)?;
+            }
             Ok::<_, anyhow::Error>((t, run, cfg, changed, was_blocked))
         });
         match res {
@@ -1136,7 +1207,9 @@ impl TicketEngine {
             for t in all.into_iter().rev() {
                 let run = db.active_run(project, t.id)?;
                 let planner = db.plan_agent(project, t.id)?;
-                db.delete_ticket(project, t.id)?;
+                let now = self.host().now_ms();
+                db.close_stops(project, t.id, EndedBy::Owner, "deleted", now)?;
+                db.delete_ticket(project, t.id, now)?;
                 gone.push((t, run, planner));
             }
             Ok::<_, anyhow::Error>(gone)

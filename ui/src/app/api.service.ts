@@ -1077,6 +1077,34 @@ export interface OpenAskDto {
   /** Absent from a server that predates options. */
   options?: AskOptionDto[];
 }
+export type StopKind =
+  | 'question'
+  | 'permission'
+  | 'stopped'
+  | 'tab_exited'
+  | 'checks'
+  | 'review_rounds'
+  | 'reviewer_failed'
+  | 'merge_waiting'
+  | 'merge_failed';
+/** One time a ticket stopped. `closedMs` is null while it is still stopped. */
+export interface StopDto {
+  id: number;
+  projectId: string;
+  ticketId: number;
+  title: string;
+  runId: number | null;
+  kind: StopKind;
+  level: number | null;
+  reason: string;
+  tries: number;
+  agentId: string | null;
+  chatMark: string | null;
+  openedMs: number;
+  closedMs: number | null;
+  endedBy: 'owner' | 'agent' | 'hmux' | null;
+  outcome: string | null;
+}
 export interface TicketDetailDto {
   ticket: TicketDto;
   run: TicketRunDto | null;
@@ -2083,6 +2111,14 @@ export class HmuxApi {
   /** When a schedule would first run (ms). */
   triggerPreview(workspaceId: string, schedule: ScheduleDto): Promise<number> {
     return this.t.call<number>('trigger_preview', { workspaceId, schedule });
+  }
+  /** The workspace's stops, open first. */
+  ticketStops(workspaceId: string): Promise<StopDto[]> {
+    return this.t.call<StopDto[]>('ticket_stops', { workspaceId });
+  }
+  /** One ticket's whole history as text. */
+  ticketDebugReport(workspaceId: string, id: number): Promise<string> {
+    return this.t.call<string>('ticket_debug_report', { workspaceId, id });
   }
   ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
     return this.t.call<TicketDetailDto>('ticket_detail', { workspaceId, id });

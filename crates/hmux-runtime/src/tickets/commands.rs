@@ -12,6 +12,7 @@ use super::engine::{parent_ready, snapshot, StartOutcome, TicketEngine};
 use super::git::{self, FileChange};
 use super::machine::{block_kind, Input, BLOCK_ASK};
 use super::screenshots;
+use super::stops::Stop;
 use super::trigger::{next_due, Schedule, Trigger, TriggerInput};
 use super::{
     is_waiting, plan_stage, CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run,
@@ -886,6 +887,16 @@ pub fn ticket_move(eng: &TicketEngine, project: &str, id: u32, to: &str) -> Resu
         TicketState::Backlog => eng.input(project, id, Input::ResetToBacklog).map(|_| ()),
         to => eng.input(project, id, Input::ManualMove { to }).map(|_| ()),
     }
+}
+
+/// The workspace's stops, open first.
+pub fn ticket_stops(eng: &TicketEngine, project: &str) -> Result<Vec<Stop>> {
+    eng.with_db(|db| db.stops(project))
+}
+
+/// One ticket's whole history as text.
+pub fn ticket_debug_report(eng: &TicketEngine, project: &str, id: u32) -> Result<String> {
+    super::stops::debug_report(eng, project, id)
 }
 
 pub fn ticket_answer(eng: &TicketEngine, project: &str, id: u32, text: &str) -> Result<()> {

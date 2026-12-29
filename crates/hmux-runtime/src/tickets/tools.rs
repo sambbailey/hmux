@@ -17,6 +17,7 @@ use super::machine::{
     SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
 use super::plan::{ground_steps, StepInput};
+use super::stops::{EndedBy, StopKind};
 use super::{
     CreatedBy, NewTicket, PlanChange, PlanStep, Run, StepStatus, Ticket, TicketKind, TicketState,
 };
@@ -362,6 +363,10 @@ impl TicketEngine {
                     return Err(format!("{lbl}'s question is for the owner to answer."));
                 }
                 self.answer(project, n, text).map_err(|e| e.to_string())?;
+                self.with_db(|db| {
+                    db.set_stop_ender(project, n, StopKind::Question, EndedBy::Agent)
+                })
+                .map_err(|e| e.to_string())?;
                 Ok(format!("Answered {lbl}."))
             }
             other => Err(format!("unknown tool {other}")),

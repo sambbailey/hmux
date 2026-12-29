@@ -535,6 +535,8 @@ pub fn run() {
             ticket_cmds::ticket_delete,
             ticket_cmds::ticket_archive_done,
             ticket_cmds::ticket_detail,
+            ticket_cmds::ticket_stops,
+            ticket_cmds::ticket_debug_report,
             ticket_cmds::ticket_changes,
             ticket_cmds::ticket_commits,
             ticket_cmds::ticket_commit_changes,

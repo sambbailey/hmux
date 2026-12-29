@@ -261,6 +261,8 @@ rpc_commands! {
     ticket_archive_done(ProjectArgs) => ticket_archive_done;
     ticket_delete(TicketArgs) => ticket_delete;
     ticket_detail(TicketArgs) => ticket_detail;
+    ticket_stops(ProjectArgs) => ticket_stops;
+    ticket_debug_report(TicketArgs) => ticket_debug_report;
     ticket_changes(TicketChangesArgs) => ticket_changes;
     ticket_commits(TicketArgs) => ticket_commits;
     ticket_commit_changes(TicketCommitChangesArgs) => ticket_commit_changes;

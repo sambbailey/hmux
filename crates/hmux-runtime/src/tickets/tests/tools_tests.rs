@@ -2362,7 +2362,10 @@ fn ask_within_the_limit_goes_with_the_agents_decision() {
     assert!(ev.run_id.is_some());
     assert_eq!(
         ev.payload,
-        json!({"question": "which db?", "detail": "both work", "decision": "sqlite", "level": 5})
+        json!({
+            "question": "which db?", "detail": "both work", "decision": "sqlite", "level": 5,
+            "agent": "agent-1", "mark": null
+        })
     );
 }
 

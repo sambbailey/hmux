@@ -165,6 +165,26 @@ ALTER TABLE tickets ADD COLUMN merge_sha TEXT;
     r#"
 ALTER TABLE tickets ADD COLUMN merge_in TEXT;
 "#,
+    r#"
+CREATE TABLE ticket_stops (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL,
+    ticket_id  INTEGER NOT NULL,
+    title      TEXT NOT NULL,
+    run_id     INTEGER,
+    kind       TEXT NOT NULL,
+    level      INTEGER,
+    reason     TEXT NOT NULL,
+    tries      INTEGER NOT NULL,
+    agent_id   TEXT,
+    chat_mark  TEXT,
+    opened_ms  INTEGER NOT NULL,
+    closed_ms  INTEGER,
+    ended_by   TEXT,
+    outcome    TEXT
+);
+CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
+"#,
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -182,7 +202,7 @@ const TRIGGER_COLS: &str = "id, project_id, name, spec, description, acceptance,
      next_run_ms, last_ticket_id, last_ms, skipped_ms";
 
 pub struct Db {
-    conn: Connection,
+    pub(super) conn: Connection,
     /// Unreadable schedule rows already logged.
     bad_triggers: RefCell<HashSet<u32>>,
 }
@@ -782,21 +802,23 @@ impl Db {
 
     /// Remove a ticket and all its rows (runs, checks, events). Storage only:
     /// whether a ticket may go, and tearing down its run, is the engine's call.
-    pub fn delete_ticket(&mut self, project: &str, id: u32) -> Result<()> {
+    pub fn delete_ticket(&mut self, project: &str, id: u32, now_ms: u64) -> Result<()> {
         let tx = self.conn.transaction()?;
-        load_ticket(&tx, project, id)?.ok_or_else(|| anyhow!("no ticket T-{id}"))?;
-        tx.execute(
-            "DELETE FROM ticket_checks WHERE run_id IN \
-             (SELECT id FROM ticket_runs WHERE project_id = ?1 AND ticket_id = ?2)",
-            params![project, id],
+        let t = load_ticket(&tx, project, id)?.ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        // Runs, checks, events and stops stay: they are the ticket's history.
+        insert_event(
+            &tx,
+            project,
+            id,
+            None,
+            now_ms,
+            "deleted",
+            &serde_json::json!({ "title": t.title }),
         )?;
         tx.execute(
-            "DELETE FROM ticket_runs WHERE project_id = ?1 AND ticket_id = ?2",
-            params![project, id],
-        )?;
-        tx.execute(
-            "DELETE FROM ticket_events WHERE project_id = ?1 AND ticket_id = ?2",
-            params![project, id],
+            "UPDATE ticket_runs SET ended_ms = ?3, outcome = 'deleted', review_agent_id = NULL \
+             WHERE project_id = ?1 AND ticket_id = ?2 AND ended_ms IS NULL",
+            params![project, id, now_ms],
         )?;
         tx.execute(
             "DELETE FROM ticket_plans WHERE project_id = ?1 AND ticket_id = ?2",
@@ -841,6 +863,15 @@ impl Db {
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Every run of the ticket, oldest first.
+    pub fn runs(&self, project: &str, ticket: u32) -> Result<Vec<Run>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {RUN_COLS} FROM ticket_runs WHERE project_id = ?1 AND ticket_id = ?2 ORDER BY id"
+        ))?;
+        let rows = st.query_map(params![project, ticket], row_run)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Latest run of the ticket, ended or not.
@@ -1507,7 +1538,7 @@ mod tests {
         let mut db = Db::open_in_memory().unwrap();
         let t = db.create_ticket("A", nt("one"), 1).unwrap();
         db.set_plan_agent("A", t.id, "p1").unwrap();
-        db.delete_ticket("A", t.id).unwrap();
+        db.delete_ticket("A", t.id, 9).unwrap();
         assert_eq!(db.plan_by_agent("p1").unwrap(), None);
     }
 
@@ -1528,7 +1559,7 @@ mod tests {
         db.create_ticket("A", nt("one"), 1).unwrap();
         db.create_ticket("A", nt("two"), 2).unwrap();
         to_state(&mut db, 2, TicketState::Done);
-        db.delete_ticket("A", 2).unwrap();
+        db.delete_ticket("A", 2, 9).unwrap();
         assert_eq!(db.create_ticket("A", nt("three"), 3).unwrap().id, 3);
     }
 
@@ -1618,10 +1649,11 @@ mod tests {
         let mut db = Db::open_in_memory().unwrap();
         db.create_ticket("A", nt("one"), 1).unwrap();
         to_state(&mut db, 1, TicketState::InProgress);
-        db.delete_ticket("A", 1).unwrap();
+        db.delete_ticket("A", 1, 9).unwrap();
         assert!(db.ticket("A", 1).unwrap().is_none());
-        assert!(db.events("A", 1).unwrap().is_empty());
-        assert!(db.delete_ticket("A", 1).is_err(), "already gone");
+        let events = db.events("A", 1).unwrap();
+        assert_eq!(events.last().unwrap().kind, "deleted", "history is kept");
+        assert!(db.delete_ticket("A", 1, 9).is_err(), "already gone");
     }
 
     #[test]
@@ -2214,7 +2246,7 @@ mod tests {
         let mut db = Db::open_in_memory().unwrap();
         let id = due_trigger(&mut db);
         let first = created(db.fire_trigger(id, "QA", 150, 700).unwrap());
-        db.delete_ticket("A", first.id).unwrap();
+        db.delete_ticket("A", first.id, 9).unwrap();
         let second = created(db.fire_trigger(id, "QA", 800, 900).unwrap());
         assert_ne!(first.id, second.id);
     }

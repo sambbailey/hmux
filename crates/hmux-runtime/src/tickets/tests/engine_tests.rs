@@ -4234,3 +4234,302 @@ fn a_fix_ticket_that_did_not_merge_goes_back_on_submit() {
     assert!(err.contains(&sha), "{err}");
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
 }
+
+// The stop log.
+
+use crate::tickets::stops::{EndedBy, Stop, StopKind};
+
+fn stops(e: &Env) -> Vec<Stop> {
+    e.eng.with_db(|db| db.stops(P)).unwrap()
+}
+
+fn stop_of(e: &Env, id: u32) -> Stop {
+    let mut all: Vec<Stop> = stops(e).into_iter().filter(|s| s.ticket_id == id).collect();
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
+}
+
+fn ask(question: &str, level: Option<u32>) -> Input {
+    Input::Ask {
+        question: question.into(),
+        detail: None,
+        file: None,
+        approval: false,
+        level,
+    }
+}
+
+/// Started tickets 1..=n, all In Progress.
+fn running(cfg: Value, n: u32) -> Option<Env> {
+    let mut cfg = cfg;
+    cfg["max_concurrent"] = json!(10);
+    let e = env(cfg)?;
+    for i in 1..=n {
+        e.eng.create(P, nt(&format!("job {i}"), false)).unwrap();
+    }
+    e.eng.idle();
+    Some(e)
+}
+
+fn force(e: &Env, id: u32, state: TicketState, sub: Option<&str>) {
+    e.eng
+        .with_db(|db| {
+            db.transition(P, id, |t| {
+                t.state = state;
+                t.sub_status = sub.map(String::from);
+                t.blocked_reason = None;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+}
+
+#[test]
+fn asking_opens_a_stop_and_answering_closes_it() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    e.host.set_now(5_000);
+    e.eng.input(P, 1, ask("which way?", Some(8))).unwrap();
+    let s = stop_of(&e, 1);
+    assert_eq!(s.kind, StopKind::Question);
+    assert_eq!(s.level, Some(8));
+    assert_eq!(s.reason, "which way?");
+    assert_eq!(s.title, "job 1");
+    assert_eq!(s.opened_ms, 5_000);
+    assert_eq!(s.agent_id.as_deref(), Some(agent_of(&e, 1).as_str()));
+    assert!(s.run_id.is_some());
+    assert_eq!((s.closed_ms, s.ended_by), (None, None));
+
+    e.host.set_now(9_000);
+    e.eng.answer(P, 1, "left").unwrap();
+    let s = stop_of(&e, 1);
+    assert_eq!(s.closed_ms, Some(9_000));
+    assert_eq!(s.ended_by, Some(EndedBy::Owner));
+    assert_eq!(s.outcome.as_deref(), Some("left"));
+}
+
+#[test]
+fn each_block_kind_opens_its_stop() {
+    let Some(e) = running(
+        json!({"max_nudges": 0, "max_check_retries": 1, "auto_rebase_on_behind": false}),
+        6,
+    ) else {
+        return;
+    };
+    e.eng.input(P, 1, ask("?", None)).unwrap();
+    e.eng.input(P, 2, Input::PermissionStale).unwrap();
+    e.eng.input(P, 3, Input::TurnEnded).unwrap();
+    force(&e, 4, TicketState::InProgress, Some("running checks"));
+    let output_tail = "boom".to_string();
+    e.eng
+        .input(P, 4, Input::ChecksFailed { output_tail })
+        .unwrap();
+    let error = Some("tab died".to_string());
+    e.eng.input(P, 5, Input::TabExited { error }).unwrap();
+    force(&e, 6, TicketState::Review, Some("merging"));
+    let error = "conflict in a.txt".to_string();
+    let conflict = true;
+    e.eng
+        .input(P, 6, Input::MergeFailed { error, conflict })
+        .unwrap();
+    let kinds: Vec<_> = (1..=6).map(|id| stop_of(&e, id).kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            StopKind::Question,
+            StopKind::Permission,
+            StopKind::Stopped,
+            StopKind::Checks,
+            StopKind::TabExited,
+            StopKind::MergeFailed
+        ]
+    );
+    assert_eq!(stop_of(&e, 5).reason, "tab died");
+}
+
+#[test]
+fn a_waiting_merge_is_one_stop() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    force(&e, 1, TicketState::Review, Some("merging"));
+    for _ in 0..3 {
+        let error = "main checkout has edits".to_string();
+        e.eng.input(P, 1, Input::MergeWaiting { error }).unwrap();
+        e.eng.input(P, 1, Input::MergeResume).unwrap();
+    }
+    let s = stop_of(&e, 1);
+    assert_eq!(s.kind, StopKind::MergeWaiting);
+    assert_eq!(s.tries, 3);
+    assert_eq!(s.closed_ms, None);
+    let events = e.eng.detail(P, 1).unwrap().events;
+    let waits = events
+        .iter()
+        .filter(|ev| ev.kind == "merge_waiting")
+        .count();
+    assert_eq!(waits, 1);
+}
+
+#[test]
+fn review_gave_up_and_reviewer_failed_open_stops() {
+    let Some(e) = running(json!({"reviewer_max_rounds": 0}), 2) else {
+        return;
+    };
+    force(&e, 1, TicketState::Review, Some("reviewing"));
+    let notes = "still wrong".to_string();
+    e.eng.input(P, 1, Input::ReviewSendBack { notes }).unwrap();
+    force(&e, 2, TicketState::Review, Some("reviewing"));
+    let error = "reviewer died".to_string();
+    e.eng.input(P, 2, Input::ReviewerFailed { error }).unwrap();
+    assert_eq!(stop_of(&e, 1).kind, StopKind::ReviewRounds);
+    assert_eq!(stop_of(&e, 1).reason, "still wrong");
+    assert_eq!(stop_of(&e, 2).kind, StopKind::ReviewerFailed);
+    assert_eq!(stop_of(&e, 2).reason, "reviewer died");
+
+    let notes = "fix it".to_string();
+    e.eng.input(P, 1, Input::SendBack { notes }).unwrap();
+    assert_eq!(stop_of(&e, 1).ended_by, Some(EndedBy::Owner));
+}
+
+#[test]
+fn a_stop_closed_by_a_merge_is_ended_by_hmux() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    force(&e, 1, TicketState::Review, Some("merging"));
+    let error = "edits".to_string();
+    e.eng.input(P, 1, Input::MergeWaiting { error }).unwrap();
+    e.eng.input(P, 1, Input::MergeResume).unwrap();
+    e.eng.input(P, 1, Input::MergeOk).unwrap();
+    let s = stop_of(&e, 1);
+    assert_eq!(s.ended_by, Some(EndedBy::Hmux));
+    assert_eq!(s.outcome.as_deref(), Some("merged"));
+}
+
+#[test]
+fn an_agent_that_carries_on_closes_its_own_stop() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    e.eng.input(P, 1, Input::PermissionStale).unwrap();
+    e.eng.input(P, 1, submit()).unwrap();
+    assert_eq!(stop_of(&e, 1).ended_by, Some(EndedBy::Agent));
+}
+
+#[test]
+fn decided_events_keep_the_chat_mark() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    let agent = agent_of(&e, 1);
+    e.host.set_mark(&agent, "41");
+    e.eng
+        .input(
+            P,
+            1,
+            Input::Decided {
+                event: "decided",
+                payload: json!({"question": "q", "decision": "d"}),
+                step: None,
+            },
+        )
+        .unwrap();
+    e.eng.input(P, 1, ask("?", None)).unwrap();
+    let events = e.eng.detail(P, 1).unwrap().events;
+    for kind in ["decided", "ask"] {
+        let ev = events.iter().find(|ev| ev.kind == kind).unwrap();
+        assert_eq!(ev.payload["agent"], agent.as_str(), "{kind}");
+        assert_eq!(ev.payload["mark"], "41", "{kind}");
+    }
+    assert_eq!(stop_of(&e, 1).chat_mark.as_deref(), Some("41"));
+}
+
+#[test]
+fn deleting_a_ticket_keeps_its_history() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    e.eng
+        .with_db(|db| {
+            db.add_check(&crate::tickets::CheckRecord {
+                run_id: run.id,
+                command: "true".into(),
+                exit_code: Some(0),
+                timed_out: false,
+                output_tail: "ok".into(),
+                started_ms: 1,
+                ended_ms: 2,
+            })
+        })
+        .unwrap();
+    e.eng.input(P, 1, ask("?", None)).unwrap();
+    e.eng.delete(P, 1).unwrap();
+    e.eng.idle();
+    e.eng
+        .with_db(|db| {
+            assert!(db.ticket(P, 1)?.is_none());
+            let events = db.events(P, 1)?;
+            assert_eq!(events.last().unwrap().kind, "deleted");
+            assert!(events.iter().any(|ev| ev.kind == "ask"));
+            assert_eq!(db.checks(run.id)?.len(), 1);
+            let last = db.last_run(P, 1)?.unwrap();
+            assert_eq!(last.outcome.as_deref(), Some("deleted"));
+            assert!(last.ended_ms.is_some());
+            assert!(db.active_run(P, 1)?.is_none());
+            assert!(db.run_by_agent(&run.agent_id)?.is_none());
+            assert!(db.reviewing_runs(P)?.is_empty());
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    let s = stop_of(&e, 1);
+    assert_eq!(s.ended_by, Some(EndedBy::Owner));
+    assert_eq!(s.outcome.as_deref(), Some("deleted"));
+    assert_eq!(s.title, "job 1");
+    let report = crate::tickets::stops::debug_report(&e.eng, P, 1).unwrap();
+    assert!(
+        report.contains("job 1") && report.contains("deleted"),
+        "{report}"
+    );
+}
+
+#[test]
+fn the_debug_report_has_everything_in_order() {
+    let Some(e) = running(json!({}), 1) else {
+        return;
+    };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    e.eng
+        .with_db(|db| {
+            db.add_check(&crate::tickets::CheckRecord {
+                run_id: run.id,
+                command: "cargo test".into(),
+                exit_code: Some(101),
+                timed_out: false,
+                output_tail: "test boom ... FAILED".into(),
+                started_ms: 2_000,
+                ended_ms: 3_000,
+            })
+        })
+        .unwrap();
+    e.host.set_now(86_400_000 + 3_600_000);
+    e.eng.input(P, 1, ask("which way?", Some(8))).unwrap();
+    e.eng.answer(P, 1, "left").unwrap();
+    let report = crate::tickets::stops::debug_report(&e.eng, P, 1).unwrap();
+    let at = |needle: &str| {
+        report
+            .find(needle)
+            .unwrap_or_else(|| panic!("no {needle} in:\n{report}"))
+    };
+    assert!(at("T-1 job 1") < at("Runs"));
+    assert!(at("Runs") < at("Events"));
+    assert!(at("Events") < at("Checks"));
+    assert!(at("Checks") < at("Stops"));
+    at(&run.branch);
+    at("1970-01-02 01:00:00");
+    at(r#""question":"which way?""#);
+    at("test boom ... FAILED");
+    at("exit 101");
+    at("ended by owner: left");
+}

@@ -304,6 +304,17 @@ pub fn ticket_delete<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {
     c::ticket_delete(engine(host)?, &a.workspace_id, a.id).map_err(msg)
 }
 
+pub fn ticket_stops<H: Host>(
+    host: &H,
+    a: ProjectArgs,
+) -> Result<Vec<crate::tickets::stops::Stop>, String> {
+    c::ticket_stops(engine(host)?, &a.workspace_id).map_err(msg)
+}
+
+pub fn ticket_debug_report<H: Host>(host: &H, a: TicketArgs) -> Result<String, String> {
+    c::ticket_debug_report(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
 pub fn ticket_detail<H: Host>(host: &H, a: TicketArgs) -> Result<TicketDetailDto, String> {
     c::ticket_detail(engine(host)?, &a.workspace_id, a.id).map_err(msg)
 }

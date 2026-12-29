@@ -7,6 +7,7 @@ use hmux_core::store::AgentWorktree;
 use serde_json::json;
 
 use super::config::{self, BoardConfig, OnRestart};
+use super::engine::settle_direct;
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
 use super::machine::{
@@ -14,6 +15,7 @@ use super::machine::{
     SUB_MERGING, SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
 use super::review::STARTING;
+use super::stops::EndedBy;
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;
@@ -276,11 +278,18 @@ impl TicketEngine {
     fn clear_sub_status(&self, project: &str, id: u32) {
         let now = self.host().now_ms();
         let res = self.with_db(|db| {
-            db.transition(project, id, |t| {
+            let before = db.ticket(project, id)?;
+            let after = db.transition(project, id, |t| {
                 t.sub_status = None;
                 t.updated_ms = now;
                 Ok(vec![("restart".to_string(), json!({}))])
-            })
+            })?;
+            match &before {
+                Some(before) => {
+                    settle_direct(db, before, &after, (EndedBy::Hmux, "restarted"), now)
+                }
+                None => Ok(()),
+            }
         });
         if let Err(e) = res {
             eventlog::log(format!("reconcile {project}/T-{id} clear failed: {e:#}"));
