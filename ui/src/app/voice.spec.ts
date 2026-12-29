@@ -1,4 +1,4 @@
-import { isVoiceEligible, isVoiceHotkey, spliceDraft } from './voice';
+import { countWords, dropWords, isVoiceEligible, isVoiceHotkey, spliceDraft } from './voice';
 
 const key = (o: Partial<KeyboardEvent>) => ({ code: 'Space', altKey: true, metaKey: false, ctrlKey: false, shiftKey: false, ...o });
 
@@ -41,5 +41,21 @@ describe('spliceDraft', () => {
   });
   it('empty text removes a previous span (cancel)', () => {
     expect(spliceDraft('fix the bug', 3, 8, '')).toEqual({ draft: 'fix', len: 0 });
+  });
+});
+
+describe('dropWords', () => {
+  it('drops the first words and the punctuation that closes them', () => {
+    expect(dropWords('fix the bug. Then test', 3)).toBe('Then test');
+    expect(dropWords("don't stop", 1)).toBe('stop');
+    expect(dropWords('say "hello"', 1)).toBe('"hello"');
+    expect(dropWords('one two', 5)).toBe('');
+    expect(dropWords('one two', 0)).toBe('one two');
+  });
+
+  it('counts words in languages written without spaces', () => {
+    const first = '今日は天気がいい';
+    expect(countWords(first)).toBeGreaterThan(1);
+    expect(dropWords(first + '。明日', countWords(first))).toBe('明日');
   });
 });

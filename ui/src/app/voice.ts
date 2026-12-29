@@ -27,6 +27,22 @@ export function joinVoiceText(settled: string, volatile: string): string {
   return [settled.trim(), volatile.trim()].filter(Boolean).join(' ');
 }
 
+function words(text: string): Intl.SegmentData[] {
+  return [...new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text)].filter((s) => s.isWordLike);
+}
+
+export function countWords(text: string): number {
+  return words(text).length;
+}
+
+/** `text` without its first `n` words and the punctuation that closes them. */
+export function dropWords(text: string, n: number): string {
+  if (n <= 0) return text;
+  const last = words(text)[n - 1];
+  if (!last) return '';
+  return text.slice(last.index + last.segment.length).replace(/^["'”’)\]]*[\s.,!?;:…。、，！？；：]+/, '');
+}
+
 /**
  * What to send a terminal that already holds `typed` so it reads `next`: one
  * DEL per code point past the common start, then the new tail. Null when that

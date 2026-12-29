@@ -1184,6 +1184,13 @@ export class ChatPaneComponent implements OnInit, Findable {
     });
   }
 
+  /** The box was emptied into a message: dictation carries on into the next one. */
+  private cutVoice(): void {
+    if (!this.mineVoice()) return;
+    this.voice.cut();
+    this.voicing = false;
+  }
+
   private applyVoice(text: string): void {
     if (!this.voicing) {
       this.unpin(); // the words go to the message box
@@ -1510,6 +1517,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     const named = this.files().filter(chipAgent).map((f) => `@${baseName(f)}`);
     const out = { text: [this.draft().trim(), named.join(' ')].filter(Boolean).join('\n\n'), files: this.files().filter((f) => !chipAgent(f)) };
     this.setFiles([]);
+    this.cutVoice();
     this.setDraft('');
     return out;
   }
@@ -1526,6 +1534,7 @@ export class ChatPaneComponent implements OnInit, Findable {
       return;
     }
     this.sent.emit();
+    this.cutVoice();
     const asked = this.dock() ? this.question() : null;
     const key = this.typedKey();
     if (asked && key) {

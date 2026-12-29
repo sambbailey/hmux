@@ -1,6 +1,6 @@
 import { inject, Injectable, signal } from '@angular/core';
 import { HmuxApi } from './api.service';
-import { joinVoiceText, typingDelta, VoiceEvent } from './voice';
+import { countWords, dropWords, joinVoiceText, typingDelta, VoiceEvent } from './voice';
 import { VoiceSounds, voiceSounds } from './voice-sounds';
 
 /** What the service needs from the backend (HmuxApi in the app, a fake in tests). */
@@ -49,6 +49,9 @@ export class VoiceService {
   private finals: ((ownerId: string, text: string) => void)[] = [];
   private cancels: ((ownerId: string) => void)[] = [];
   private cancelled = false;
+  /** All the engine has heard this session, and how many of its words `cut` has let go. */
+  private heard = '';
+  private cutWords = 0;
   /** What this session has typed into its pane. */
   private typed = '';
   private detached = false;
@@ -95,6 +98,8 @@ export class VoiceService {
     this.level.set(0);
     this.elapsedMs.set(0);
     this.cancelled = false;
+    this.heard = '';
+    this.cutWords = 0;
     this.typed = '';
     this.detached = false;
     this.blocked.set(false);
@@ -132,6 +137,18 @@ export class VoiceService {
     void this.api.voiceCancel().catch(() => this.end());
   }
 
+  /**
+   * The words so far were sent: keep listening, but report only what comes
+   * after them. The engine repeats the whole session in every update and may
+   * still revise its last words, so they are dropped by count, not by text.
+   */
+  cut(): void {
+    if (this.phase() === 'idle') return;
+    this.cutWords = countWords(this.heard);
+    this.settled.set('');
+    this.volatile.set('');
+  }
+
   /** The user took over the pane: write nothing more this session. */
   detach(): void {
     this.detached = true;
@@ -158,8 +175,9 @@ export class VoiceService {
     switch (e.t) {
       case 'text':
         if (this.cancelled) break;
-        this.settled.set(e.settled);
-        this.volatile.set(e.volatile);
+        this.heard = joinVoiceText(e.settled, e.volatile);
+        this.settled.set(dropWords(e.settled, this.cutWords));
+        this.volatile.set(this.cutWords ? dropWords(e.volatile, this.cutWords - countWords(e.settled)) : e.volatile);
         // An empty update never erases: only Esc takes words back out.
         if (joinVoiceText(e.settled, e.volatile)) this.type(joinVoiceText(e.settled, e.volatile));
         break;
