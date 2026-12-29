@@ -18,7 +18,7 @@ const group = (w: WorkspaceDto, rows: WorkRow[] = []): Group => {
 const host: OverviewHost = {
   elapsed: () => null, reason: () => null, tabOpen: () => false, burners: () => [], finished: () => 0,
   machine: (w) => (w.connectionId ? 'studio' : null), leadName: () => null, hasTeammates: () => false,
-  sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null, renaming: () => false, rename: () => {},
+  sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null, renaming: () => false, rename: () => {}, paneKey: (a) => a.id, fontSize: () => 13, theme: () => 'dark', waitingOnBg: () => false,
 };
 
 describe('OverviewSidebarComponent', () => {

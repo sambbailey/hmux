@@ -6,6 +6,8 @@ Mock: [canvas](https://claude.ai/artifact/FRXrJy8gzjYg1fbjXPwBVb), boards [one w
 > **Changed by the owner, 2026-12-29, after using it.** Overview lists each workspace's tabs exactly as the workspace's own sidebar does: every tab, idle ones too, one line each, same order, Home like any other. Clicking the heading folds it; nothing folds, hides or moves by itself. So these parts below no longer hold: sorting by state, "N idle", Clear completed, the second line (last action, ticket number), workspaces folded while idle, and "No agents running".
 >
 > **Closing and keys, 2026-12-29.** A tab closes from Overview as in its workspace (× on hover, ⌘W for the open one, right-click menu with Rename) and Overview stays; the next tab of that workspace opens. ⌘1–9 pick a tab in the open agent's workspace, counted as there; ⌥⌘1–9 go to a workspace, on the agent last looked at in it.
+>
+> **Typing, 2026-12-29.** Opening an agent puts the keyboard in its message box or terminal. A terminal tab shows its workspace's own agent view (`hmx-agent-cell`), so it can be typed in; the "read-only terminals" and "typing in a terminal from Overview" parts below no longer hold. A window attaches a terminal once, so the pane underneath lets go of it meanwhile. Esc in a terminal is the program's; ⌥⌘0 leaves Overview, and ⌘O opens the agent in its workspace.
 Replaces the wall in `2026-12-28-overview-design.md`. What that spec says about safe answers and read-only terminals still holds.
 
 ## Intent

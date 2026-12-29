@@ -1,3 +1,4 @@
+import { By } from '@angular/platform-browser';
 import { Component, input, output, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
@@ -26,7 +27,13 @@ const LIST = [
 class PanelStub {
   readonly agent = input.required<AgentDto>();
   readonly where = input('');
-  readonly machine = input<string | null>(null);
+  readonly path = input('');
+  readonly paneKey = input('');
+  readonly fontSize = input(13);
+  readonly theme = input('dark');
+  readonly elapsed = input<string | null>(null);
+  readonly waitingOnBg = input(false);
+  readonly runAgain = output<void>();
   readonly leadName = input<string | null>(null);
   readonly hasTeammates = input(false);
   readonly head = input(false);
@@ -34,6 +41,10 @@ class PanelStub {
   readonly jump = output<void>();
   readonly login = output<void>();
   readonly messageLead = output<unknown>();
+  focused = 0;
+  focus(): void {
+    this.focused++;
+  }
   back(): boolean {
     return false;
   }
@@ -81,7 +92,7 @@ describe('OverviewComponent', () => {
     const f = TestBed.createComponent(OverviewComponent);
     const host: OverviewHost = {
       elapsed: () => '3:05', reason: () => 'Needs permission: Bash', tabOpen: () => false, burners: () => [], finished: () => 0,
-      machine: (w) => (w.connectionId ? 'build-box' : null), sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null, renaming: () => false, rename: () => {}, leadName: () => null, hasTeammates: () => false, ...over,
+      machine: (w) => (w.connectionId ? 'build-box' : null), sims: () => [], ticketTabs: () => [], simTablet: () => false, mateColor: () => null, renaming: () => false, rename: () => {}, paneKey: (a) => a.id, fontSize: () => 13, theme: () => 'dark', waitingOnBg: () => false, leadName: () => null, hasTeammates: () => false, ...over,
     };
     const set = (l: WorkspaceDto[]) => (f.componentRef.setInput('workspaces', l), f.detectChanges());
     f.componentRef.setInput('now', NOW);
@@ -411,6 +422,19 @@ describe('OverviewComponent', () => {
       const c = f.componentInstance.title()!;
       expect([c.ws.name, c.branch, c.name, c.ticket]).toEqual(['store', null, 'Cart', null]);
     });
+  });
+
+  it('a click on an agent, open already or not, puts the keyboard in its chat', async () => {
+    const { f, pick, settle } = render();
+    await settle();
+    const stub = () => f.debugElement.query(By.directive(PanelStub)).componentInstance as PanelStub;
+    const before = stub().focused;
+    pick('Panes');
+    await settle();
+    expect(stub().focused).toBe(before + 1);
+    pick('Panes');
+    await settle();
+    expect(stub().focused).toBe(before + 2);
   });
 
   describe('closing and ⌘ numbers', () => {

@@ -2274,17 +2274,6 @@ export function mockServerStatus(which: string | null): ServerStatus | null {
   };
 }
 
-const MOCK_TERMINAL = `$ npm test
-
- RUN  v4 ui
- ✓ src/app/sync/backoff.spec.ts (14 tests)
- ✓ src/app/sync/queue.spec.ts (31 tests)
-
- Test Files  2 passed (2)
-      Tests  45 passed (45)
-
-$ `;
-
 /** One of each kind, for the `crowd` scenario. */
 function mockQuestions(): OpenQuestion[] {
   const base = (key: string, min: number, agentId: string) => ({ key, agentId, askedMs: Date.now() - min * 60_000, workspaceId: 'w1', workspaceName: 'hmux', from: key });
@@ -2325,7 +2314,6 @@ export class MockTransport implements Transport {
         { agentId: 'c1', action: 'Edit session.rs' },
         { agentId: 'a13', action: 'Bash cargo test -p sync backoff' },
       ],
-      terminal_text: MOCK_TERMINAL,
       open_tickets: this.tickets,
       open_questions: this.questions,
     };

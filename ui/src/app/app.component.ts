@@ -2065,8 +2065,9 @@ export class AppComponent implements OnInit, OnDestroy {
    * its own drops; an open subagent panel takes none.
    */
   private onFileDrop(e: FileDropEvent): void {
-    const a = this.selectedAgent();
-    if (this.paneCovered() || e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
+    const id = this.overviewInFront() ? this.panelAgent() : null;
+    const a = id ? this.store.agentById(id) : this.selectedAgent();
+    if ((id ? this.overview.sub() : this.paneCovered()) || e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || (!id && this.openSubFor(a))) return;
     // Dictation must not go on to erase what is about to be typed.
     if (this.voice.ownerId() === a.id) this.voice.detach();
     void this.api.writePane(a.id, shellPaths(e.paths)).catch((err: unknown) => this.error.set(`Could not drop files: ${errText(err)}`));
@@ -2105,6 +2106,10 @@ export class AppComponent implements OnInit, OnDestroy {
     sims: (ws) => this.sims.tabs(ws),
     simTablet: (s) => this.simTablet(s),
     ticketTabs: (ws) => this.ticketTabs.tabs(ws.id).map((id) => ({ id, name: (ws.id === this.workspace()?.id && this.ticketTitle(id)) || null })),
+    paneKey: (a) => this.paneKey(a.id),
+    fontSize: () => this.settings().fontSize,
+    theme: () => this.resolvedTheme(),
+    waitingOnBg: (a) => this.waitingOnBg(a),
     renaming: (a) => this.editingId() === a.id,
     rename: (a, name) => (name === null ? this.cancelRename() : void this.commitRename(a, name)),
     mateColor: (a) => {
@@ -2506,6 +2511,13 @@ export class AppComponent implements OnInit, OnDestroy {
     if (s.kind === 'jump') {
       e.preventDefault();
       if (!e.repeat) this.jumpToLatest();
+      return;
+    }
+    if (s.kind === 'openInWorkspace') {
+      const id = this.overviewInFront() ? this.panelAgent() : null;
+      if (!id) return;
+      e.preventDefault();
+      this.focusAgent(id);
       return;
     }
     if (s.kind === 'overview') {
