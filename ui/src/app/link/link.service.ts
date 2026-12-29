@@ -13,4 +13,7 @@ export const LINK_CALLS = [
   'link_undo',
   'link_push',
   'link_dismiss',
+  'link_fix',
+  'link_here',
+  'link_base_ready',
 ] as const;

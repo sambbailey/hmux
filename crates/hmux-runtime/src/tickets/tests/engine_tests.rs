@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::*;
+use crate::acp_runtime::TicketTools;
 use crate::tickets::fake_host::{FakeHost, HostCall};
 use crate::tickets::machine::Input;
 use crate::tickets::{config, git};
@@ -4122,4 +4123,109 @@ fn a_sub_task_records_none() {
     e.eng.idle();
     let t = state(&e, 2);
     assert_eq!((t.state, t.merge_sha), (TicketState::Done, None));
+}
+
+/// Count the starts that asked for fresh code; each one commits `fresh.txt` to
+/// the base, as a Mac's work arriving would.
+fn count_fresh_base(e: &Env) -> Arc<std::sync::atomic::AtomicUsize> {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (n, repo) = (asked.clone(), e.repo_path.clone());
+    *e.host.on_fresh_base.lock().unwrap() = Some(Box::new(move |_| {
+        n.fetch_add(1, Ordering::SeqCst);
+        std::fs::write(repo.join("fresh.txt"), "mac\n").unwrap();
+        run_git(&repo, &["add", "."]);
+        run_git(
+            &repo,
+            &["commit", "-q", "--allow-empty", "-m", "from the mac"],
+        );
+    }));
+    asked
+}
+
+#[test]
+fn start_cuts_the_worktree_after_fresh_code_arrives() {
+    let Some(e) = env(json!({})) else { return };
+    let asked = count_fresh_base(&e);
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(run.worktree_path.join("fresh.txt").exists());
+    assert_eq!(run.base_sha, base_sha(&e));
+}
+
+#[test]
+fn start_of_a_sub_task_does_not_ask() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let asked = count_fresh_base(&e);
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    assert!(
+        e.eng.detail(P, 2).unwrap().run.is_some(),
+        "sub-task started"
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "only the epic asked");
+}
+
+/// A commit on a side branch, standing for the remote's tip.
+fn remote_tip(e: &Env) -> String {
+    run_git(&e.repo_path, &["checkout", "-q", "-b", "theirs"]);
+    std::fs::write(e.repo_path.join("theirs.txt"), "t\n").unwrap();
+    run_git(&e.repo_path, &["add", "."]);
+    run_git(&e.repo_path, &["commit", "-q", "-m", "theirs"]);
+    let sha = git::rev(&e.repo_path, "HEAD").unwrap();
+    run_git(&e.repo_path, &["checkout", "-q", "main"]);
+    sha
+}
+
+fn fix_ticket(e: &Env) -> String {
+    let sha = remote_tip(e);
+    e.eng
+        .create(P, nt("Bring in work from devbox", true))
+        .unwrap();
+    e.eng.with_db(|db| db.set_merge_in(P, 1, &sha)).unwrap();
+    crate::tickets::commands::ticket_ready(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    sha
+}
+
+#[test]
+fn a_fix_ticket_lands_as_a_merge_commit() {
+    let Some(e) = env(json!({"merge_style": "squash"})) else {
+        return;
+    };
+    let sha = fix_ticket(&e);
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    run_git(
+        &run.worktree_path,
+        &["merge", "-q", "--no-ff", "--no-edit", &sha],
+    );
+    e.eng.input(P, 1, submit()).unwrap();
+    e.eng.idle();
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(git::contains(&e.repo_path, "refs/heads/main", &sha));
+}
+
+#[test]
+fn a_fix_ticket_that_did_not_merge_goes_back_on_submit() {
+    let Some(e) = env(json!({})) else { return };
+    let sha = fix_ticket(&e);
+    work(&e, 1, "other.txt", "o\n");
+    let agent = agent_of(&e, 1);
+    let err = e
+        .eng
+        .call(
+            &agent,
+            "ticket_submit_for_review",
+            &json!({"summary": "done"}),
+        )
+        .unwrap_err();
+    assert!(err.contains(&sha), "{err}");
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
 }

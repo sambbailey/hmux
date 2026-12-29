@@ -864,3 +864,89 @@ fn undo_sets_skip_tip() {
     let skip = link_of(&mac, &mac.ws).unwrap().skip_tip;
     assert_eq!(skip, Some(head(&t.boxed)));
 }
+
+#[test]
+fn link_fix_twice_returns_the_open_ticket() {
+    let t = twin();
+    let (mac, _) = linked(&t);
+    commit(&t.boxed, "shared.txt", "box\n");
+    fetched(&t);
+    commit(&t.mac, "shared.txt", "mac\n");
+    assert!(matches!(bring(&mac), Some(Outcome::Clash { .. })));
+    let first = fix::fix(&mac, &mac.ws, false).unwrap();
+    assert_eq!(fix::fix(&mac, &mac.ws, false).unwrap(), first);
+    let ticket = mac
+        .engine
+        .with_db(|db| db.ticket(&mac.ws, first))
+        .unwrap()
+        .unwrap();
+    assert_eq!(ticket.title, "Bring in work from devbox");
+    assert_eq!(ticket.merge_in, Some(head(&t.boxed)));
+    let text = ticket.description;
+    assert!(
+        text.contains(&format!("git merge {}", head(&t.boxed))),
+        "{text}"
+    );
+    assert!(text.contains("- shared.txt"), "{text}");
+}
+
+/// A clock the test moves.
+fn clock(
+    at: u64,
+) -> (
+    Arc<std::sync::atomic::AtomicU64>,
+    impl Fn() -> u64 + Send + 'static,
+) {
+    let c = Arc::new(std::sync::atomic::AtomicU64::new(at));
+    let read = c.clone();
+    (c, move || read.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+fn wants_base(h: &TestHost) -> Option<u64> {
+    let events = h.events.lock().unwrap();
+    let e = events.iter().find(|(e, _)| e == "link-wants-base")?;
+    e.1["nonce"].as_u64()
+}
+
+/// Start asking on a thread and wait for the event.
+fn asking(h: &TestHost, now: impl Fn() -> u64 + Send + 'static) -> std::thread::JoinHandle<()> {
+    let asker = h.clone();
+    let thread = std::thread::spawn(move || remote_side::ask_mac(&asker, &asker.ws, &now));
+    while wants_base(h).is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    thread
+}
+
+#[test]
+fn start_asks_a_mac_that_is_here() {
+    let t = twin();
+    let h = host_for(&t.boxed, true);
+    remote_side::here(&h, &h.ws, 1_000);
+    let (_, now) = clock(2_000);
+    let thread = asking(&h, now);
+    assert!(!thread.is_finished(), "waits for the answer");
+    remote_side::base_ready(&h, wants_base(&h).unwrap());
+    thread.join().unwrap();
+}
+
+#[test]
+fn start_goes_on_after_10_seconds() {
+    let t = twin();
+    let h = host_for(&t.boxed, true);
+    remote_side::here(&h, &h.ws, 1_000);
+    let (at, now) = clock(2_000);
+    let thread = asking(&h, now);
+    at.store(12_000, std::sync::atomic::Ordering::SeqCst);
+    thread.join().unwrap();
+}
+
+#[test]
+fn start_does_not_ask_when_no_mac_was_here_for_90_seconds() {
+    let t = twin();
+    let h = host_for(&t.boxed, true);
+    remote_side::ask_mac(&h, &h.ws, &|| 5_000);
+    remote_side::here(&h, &h.ws, 1_000);
+    remote_side::ask_mac(&h, &h.ws, &|| 91_001);
+    assert_eq!(wants_base(&h), None);
+}

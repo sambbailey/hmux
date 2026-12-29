@@ -1,11 +1,14 @@
 //! What the remote runs for a linked Mac.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use super::state::LinkTicket;
 use super::{base_of, folder, repo_of, LinkInfo};
+use crate::app_state::lock;
 use crate::host::Host;
 use crate::tickets::config::MergeStyle;
 use crate::tickets::git::{self, MergeError};
@@ -97,5 +100,58 @@ pub fn receive(repo: &Path, base: &str, sha: &str) -> Result<Received, String> {
         Err(MergeError::Conflict(paths)) => Ok(Received::Clash { paths }),
         Err(MergeError::Dirty(_, paths)) => Ok(Received::Dirty { paths }),
         Err(MergeError::Other(m)) => Err(m),
+    }
+}
+
+/// A Mac that said `link_here` this recently is asked before a ticket starts.
+const HERE_MS: u64 = 90_000;
+/// How long a starting ticket waits for the Mac's work.
+const WAIT_MS: u64 = 10_000;
+
+/// Linked Macs, as this remote sees them. Runtime only.
+#[derive(Debug, Default)]
+pub struct MacWatch {
+    here: HashMap<String, u64>,
+    asked: u64,
+    waiting: HashSet<u64>,
+}
+
+/// The linked Mac is connected.
+pub fn here<H: Host>(host: &H, workspace_id: &str, now_ms: u64) {
+    lock(&host.state().mac)
+        .here
+        .insert(workspace_id.to_string(), now_ms);
+}
+
+/// The Mac has sent what it has (or couldn't).
+pub fn base_ready<H: Host>(host: &H, nonce: u64) {
+    lock(&host.state().mac).waiting.remove(&nonce);
+}
+
+/// Ask a Mac that is here for its latest base and wait for the answer, ten
+/// seconds at most. With no Mac, the remote carries on from what it has.
+pub fn ask_mac<H: Host>(host: &H, workspace_id: &str, now: &dyn Fn() -> u64) {
+    let started = now();
+    let nonce = {
+        let mut mac = lock(&host.state().mac);
+        let here = mac.here.get(workspace_id);
+        if !here.is_some_and(|at| started.saturating_sub(*at) <= HERE_MS) {
+            return;
+        }
+        mac.asked += 1;
+        let nonce = mac.asked;
+        mac.waiting.insert(nonce);
+        nonce
+    };
+    host.emit(
+        "link-wants-base",
+        serde_json::json!({ "workspaceId": workspace_id, "nonce": nonce }),
+    );
+    while lock(&host.state().mac).waiting.contains(&nonce) {
+        if now().saturating_sub(started) >= WAIT_MS {
+            lock(&host.state().mac).waiting.remove(&nonce);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }

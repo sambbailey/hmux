@@ -87,6 +87,9 @@ mod tests {
         "link_undo",
         "link_push",
         "link_dismiss",
+        "link_fix",
+        "link_here",
+        "link_base_ready",
     ];
 
     /// The iPhone app's: it talks to the server without this app.

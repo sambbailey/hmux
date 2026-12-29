@@ -573,6 +573,13 @@ impl TicketEngine {
             cfg.base_branch = Some(parent_run.branch);
         }
         let base = start_point;
+        if ticket.parent_id.is_none() {
+            self.host().fresh_base(project);
+        }
+        if ticket.merge_in.is_some() {
+            // A squash would make the same work look new on the next Bring in.
+            cfg.merge_style = config::MergeStyle::NoFf;
+        }
         let branch = prompt::branch_name(&cfg.branch_template, id, &ticket.title);
         let root = self.worktree_root_for(project, &cfg);
         let wt = worktree::create_from(&repo, &root, &branch, &base, &dir)?;

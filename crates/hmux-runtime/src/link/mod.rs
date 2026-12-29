@@ -17,6 +17,7 @@ use crate::tickets::config::{self, BoardConfig};
 use crate::tickets::git as tgit;
 
 pub mod bring;
+pub mod fix;
 pub mod git;
 pub mod remote_side;
 pub mod state;

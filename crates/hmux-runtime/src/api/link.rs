@@ -117,3 +117,33 @@ pub fn link_push<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<(), String> {
 pub fn link_dismiss<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<(), String> {
     link::bring::dismiss(host, &a.workspace_id)
 }
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fixing {
+    pub ticket_id: u32,
+}
+
+pub fn link_fix<H: Host>(host: &H, a: LinkBringInArgs) -> Result<Fixing, String> {
+    link::fix::fix(host, &a.workspace_id, a.accept_rewritten).map(|ticket_id| Fixing { ticket_id })
+}
+
+/// Run by the remote: the linked Mac is connected.
+pub fn link_here<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<(), String> {
+    link::remote_side::here(host, &a.workspace_id, crate::app_state::now_ms());
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkBaseReadyArgs {
+    pub workspace_id: String,
+    pub nonce: u64,
+}
+
+/// Run by the remote: the Mac answered `link-wants-base`.
+pub fn link_base_ready<H: Host>(host: &H, a: LinkBaseReadyArgs) -> Result<(), String> {
+    let _ = a.workspace_id;
+    link::remote_side::base_ready(host, a.nonce);
+    Ok(())
+}

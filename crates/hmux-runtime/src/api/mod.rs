@@ -147,6 +147,9 @@ rpc_commands! {
     link_undo(WorkspaceIdArgs) => link_undo;
     link_push(WorkspaceIdArgs) => link_push;
     link_dismiss(WorkspaceIdArgs) => link_dismiss;
+    link_fix(LinkBringInArgs) => link_fix;
+    link_here(WorkspaceIdArgs) => link_here;
+    link_base_ready(LinkBaseReadyArgs) => link_base_ready;
     remove_workspace(WorkspaceIdArgs) => remove_workspace;
     list_simulators(NoArgs) => list_simulators;
     open_simulator(OpenSimulatorArgs) => open_simulator;
