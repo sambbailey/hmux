@@ -142,6 +142,14 @@ impl Client {
             .unwrap();
     }
 
+    /// Subscribe, and wait until it has taken effect. It has no reply, and a
+    /// hook goes over another socket, so it could overtake it: the answer to a
+    /// call made after it on this connection proves it landed.
+    fn subscribe(&mut self) {
+        self.send(ClientFrame::Subscribe);
+        self.call(0, "get_state", json!({}));
+    }
+
     fn recv(&mut self) -> ServerFrame {
         loop {
             match self.ws.read().unwrap() {
@@ -394,7 +402,7 @@ fn only_a_local_daemon_keeps_an_ask_until_it_is_shown() {
     let mut d = env.start();
     let mut c = Client::connect(d.addr, &env.token());
     let (_, agent) = one_shell(&env, &mut c);
-    c.send(ClientFrame::Subscribe);
+    c.subscribe();
     let sent = asks(&env, &mut c, &agent);
     assert_eq!(sent["needsOwner"], json!({ "agent": agent }));
     assert!(sent.get("alertId").is_none(), "{sent}");
@@ -402,7 +410,7 @@ fn only_a_local_daemon_keeps_an_ask_until_it_is_shown() {
     d.kill();
     let d = start_local(&env);
     let mut c = Client::connect(d.addr, &env.token());
-    c.send(ClientFrame::Subscribe);
+    c.subscribe();
     c.call(1, "restart_agent", json!({ "agentId": agent }));
     let sent = asks(&env, &mut c, &agent);
     let id = sent["alertId"].as_str().expect("no alertId");
