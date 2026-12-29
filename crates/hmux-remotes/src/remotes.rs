@@ -49,6 +49,15 @@ pub struct RemoteInput {
     pub claude_here: Option<bool>,
 }
 
+/// A saved edit.
+#[derive(Debug)]
+pub struct Edited {
+    pub remote: Remote,
+    /// The Claudes run here for it are to stop: it is reached another way now,
+    /// or no longer runs them here.
+    pub stop_runs: bool,
+}
+
 /// Where tokens are kept.
 pub trait SecretStore: Send + Sync {
     fn get(&self, id: &str) -> Option<String>;
@@ -246,16 +255,17 @@ impl Remotes {
         Ok(r)
     }
 
-    /// Edit a remote; a new `token` replaces the stored one. An open tunnel
-    /// is dropped so the next connect uses the new address. Nothing changes
-    /// unless the file was saved.
+    /// Edit a remote; a new `token` replaces the stored one. With a new address
+    /// or token an open tunnel is dropped, so the next connect uses them.
+    /// Nothing changes unless the file was saved.
     pub fn update(
         &self,
         id: &str,
         input: &RemoteInput,
         token: Option<&str>,
-    ) -> Result<Remote, String> {
+    ) -> Result<Edited, String> {
         let i = check(input)?;
+        let token = token.map(str::trim).filter(|t| !t.is_empty());
         let mut list = lock(&self.list);
         if list.iter().any(|r| r.id != id && r.name == i.name) {
             return Err(format!("a remote named {:?} already exists", i.name));
@@ -275,17 +285,23 @@ impl Remotes {
         let mut next = list.clone();
         next[at] = updated.clone();
         self.save(&next)?;
-        if let Some(t) = token.map(str::trim).filter(|t| !t.is_empty()) {
+        if let Some(t) = token {
             if let Err(e) = self.secrets.set(id, t) {
                 // Put the file back as it was: the edit did not happen.
                 let _ = self.save(&list);
                 return Err(e);
             }
         }
-        *list = next;
+        let old = std::mem::replace(&mut *list, next).swap_remove(at);
         drop(list);
-        lock(&self.tunnels).remove(id);
-        Ok(updated)
+        let moved = token.is_some() || old.target() != updated.target();
+        if moved {
+            lock(&self.tunnels).remove(id);
+        }
+        Ok(Edited {
+            stop_runs: moved || (old.claude_here && !updated.claude_here),
+            remote: updated,
+        })
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
@@ -542,7 +558,8 @@ mod tests {
         r.connect(&a.id).unwrap();
         let b = r
             .update(&a.id, &input("Box2", "box2"), Some("new"))
-            .unwrap();
+            .unwrap()
+            .remote;
         assert_eq!((b.name.as_str(), b.ssh_host.as_str()), ("Box2", "box2"));
         assert_eq!(mem.get(&a.id).as_deref(), Some("new"));
         assert_eq!(r.status(&a.id), None, "old tunnel dropped");
@@ -554,6 +571,37 @@ mod tests {
         assert!(r.remove(&a.id).is_err());
         let file = std::fs::read_to_string(d.path().join("remotes.json")).unwrap();
         assert_eq!(file.trim(), "[]");
+    }
+
+    #[test]
+    fn only_a_new_address_or_token_drops_the_tunnel() {
+        let same = || input("Box", "box");
+        // Whether the tunnel is still there, on its port, after the edit.
+        let kept = |edit: &RemoteInput, token: Option<&str>| {
+            let (_d, _mem, r) = fx();
+            let id = r.add(&same(), "t").unwrap().id;
+            let port = r.connect(&id).unwrap().port;
+            r.update(&id, edit, token).unwrap();
+            let kept = r.status(&id).is_some();
+            assert!(!kept || r.connect(&id).unwrap().port == port);
+            kept
+        };
+        let here = |on| RemoteInput {
+            claude_here: Some(on),
+            ..same()
+        };
+        assert!(kept(&same(), None), "no change");
+        assert!(kept(&same(), Some(" ")), "no new token");
+        assert!(kept(&input("Renamed", "box"), None), "a rename");
+        assert!(kept(&here(true), None), "Claude here on");
+        assert!(kept(&here(false), None), "Claude here off");
+        let (mut user, mut port) = (same(), same());
+        user.ssh_user = None;
+        port.daemon_port = 7778;
+        assert!(!kept(&input("Box", "box2"), None), "host");
+        assert!(!kept(&user, None), "user");
+        assert!(!kept(&port, None), "port");
+        assert!(!kept(&same(), Some("new")), "token");
     }
 
     #[test]
@@ -612,12 +660,12 @@ mod tests {
         let mut edit = input("Box", "box");
         assert_eq!(edit.claude_here, None);
         edit.claude_here = Some(true);
-        assert!(r.update("r1", &edit, None).unwrap().claude_here);
+        assert!(r.update("r1", &edit, None).unwrap().remote.claude_here);
         // A form that does not say keeps what was saved.
         edit.claude_here = None;
-        assert!(r.update("r1", &edit, None).unwrap().claude_here);
+        assert!(r.update("r1", &edit, None).unwrap().remote.claude_here);
         edit.claude_here = Some(false);
-        assert!(!r.update("r1", &edit, None).unwrap().claude_here);
+        assert!(!r.update("r1", &edit, None).unwrap().remote.claude_here);
         assert!(!r.add(&input("New", "new"), "t").unwrap().claude_here);
         edit = input("Here", "here");
         edit.claude_here = Some(true);

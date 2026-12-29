@@ -52,6 +52,10 @@ export const REMOTE_LINK = new InjectionToken<(port: number, token: string) => L
   factory: () => (port, token) => new WsTransport({ url: `ws://127.0.0.1:${port}`, token }),
 });
 
+function sameAddress(a: RemoteDto, b: RemoteDto): boolean {
+  return a.sshHost === b.sshHost && (a.sshUser ?? '') === (b.sshUser ?? '') && a.daemonPort === b.daemonPort;
+}
+
 /** The remotes this app knows, and a live link to each. */
 @Injectable({ providedIn: 'root' })
 export class RemotesService {
@@ -105,11 +109,15 @@ export class RemotesService {
     return r;
   }
 
+  /** Only a new address or token makes a new link: the app dropped the tunnel then. */
   async update(id: string, input: RemoteInput, token?: string): Promise<RemoteDto> {
     const r = await invoke<RemoteDto>('remote_update', { id, input, token: token ?? null });
-    this.drop(id);
+    const old = this.remotes().find((x) => x.id === id);
     this.remotes.update((l) => l.map((x) => (x.id === id ? r : x)));
-    void this.connect(id);
+    const link = this.links.get(id);
+    if (token?.trim() || !old || !sameAddress(old, r)) void this.connect(id);
+    // Tabs may wait since it was off.
+    else if (link && r.claudeHere && !old.claudeHere) void this.startWaiting(id, link);
     return r;
   }
 
@@ -125,6 +133,7 @@ export class RemotesService {
   async remove(id: string): Promise<void> {
     await invoke('remote_remove', { id });
     this.drop(id);
+    this.owed.delete(id);
     this.remotes.update((l) => l.filter((x) => x.id !== id));
     this.status.update(({ [id]: _gone, ...rest }) => rest);
     this.router.notifyResync();
@@ -255,9 +264,10 @@ export class RemotesService {
   /**
    * Test a remote: resolves with an error text, or null when it works.
    * `onTunnel` runs once the SSH tunnel is up, before the daemon is asked.
+   * A link that is up is asked as it is; any other is made anew.
    */
   async test(id: string, onTunnel?: () => void): Promise<string | null> {
-    await this.connect(id);
+    if (this.status()[id]?.state !== 'connected') await this.connect(id);
     const link = this.links.get(id);
     if (!link) return this.status()[id]?.error ?? 'could not connect';
     onTunnel?.();

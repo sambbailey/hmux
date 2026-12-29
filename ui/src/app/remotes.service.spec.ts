@@ -486,3 +486,93 @@ describe('RemotesService.sshHosts', () => {
     expect(await svc.sshHosts()).toEqual([]);
   });
 });
+
+describe('RemotesService: editing a remote', () => {
+  const plain = { name: 'Box', sshHost: 'box', daemonPort: 7777 };
+  let saved: Record<string, unknown>;
+  beforeEach(() => {
+    saved = { ...box, claudeHere: true };
+    invoke.mockReset();
+    invoke.mockImplementation(async (cmd: unknown, args: unknown) => {
+      if (cmd === 'app_install_id') return me;
+      if (cmd === 'remotes_list') return [saved];
+      if (cmd === 'remote_connect') return { port: 5555, token: 'tok' };
+      if (cmd === 'remote_add') return box;
+      if (cmd === 'remote_update') return (saved = { ...saved, ...(args as { input: object }).input });
+      return undefined;
+    });
+  });
+
+  const tick = () => new Promise((r) => setTimeout(r));
+
+  async function up() {
+    const t = setup();
+    await t.svc.init();
+    t.links[0].answer = () => [];
+    t.links[0].state.next('connected');
+    await tick();
+    return t;
+  }
+
+  it.each<[string, object]>([
+    ['no change', plain],
+    ['a rename', { ...plain, name: 'Renamed' }],
+    ['Claude here off', { ...plain, claudeHere: false }],
+    ['Claude here on', { ...plain, claudeHere: true }],
+  ])('%s keeps the link', async (_, input) => {
+    const { svc, links } = await up();
+    await svc.update('r1', input as never);
+    await tick();
+    expect(links.length).toBe(1);
+    expect(links[0].closed).toBe(false);
+    expect(svc.status()['r1']).toEqual({ state: 'connected' });
+    expect(svc.remotes()).toEqual([saved]);
+  });
+
+  it.each<[string, object, string | undefined]>([
+    ['host', { ...plain, sshHost: 'box2' }, undefined],
+    ['user', { ...plain, sshUser: 'me' }, undefined],
+    ['port', { ...plain, daemonPort: 7778 }, undefined],
+    ['token', plain, 'new'],
+  ])('a new %s reconnects', async (_, input, token) => {
+    const { svc, links } = await up();
+    await svc.update('r1', input as never, token);
+    await tick();
+    expect(links[0].closed).toBe(true);
+    expect(links.length).toBe(2);
+  });
+
+  it('turning Claude here on starts the tabs that wait', async () => {
+    saved['claudeHere'] = false;
+    const { svc, links } = await up();
+    links[0].answer = () => [waiting('a1')];
+    await svc.update('r1', { ...plain, claudeHere: true } as never);
+    await tick();
+    expect(invoke).toHaveBeenCalledWith('remote_claude_start', { id: 'r1', wanted: waiting('a1') });
+  });
+
+  it('save and connect keeps a link that works, and makes a new one for a remote that is offline', async () => {
+    const { svc, links } = await up();
+    await svc.update('r1', plain);
+    expect(await svc.test('r1')).toBeNull();
+    expect(links.length).toBe(1);
+    links[0].state.next('offline');
+    await svc.update('r1', plain);
+    expect(await svc.test('r1')).toBeNull();
+    expect(links[0].closed).toBe(true);
+    expect(links.length).toBe(2);
+  });
+
+  it('a removed remote is owed nothing', async () => {
+    const { svc, links, local } = await up();
+    links[0].answer = () => Promise.reject('not connected');
+    local.listeners.get('claude-account-changed')!(null);
+    await tick();
+    await svc.remove('r1');
+    await svc.add(plain, 't');
+    await tick();
+    links[1].state.next('connected');
+    await tick();
+    expect(links[1].calls.map((c) => c[0])).not.toContain('claude_here_reload');
+  });
+});

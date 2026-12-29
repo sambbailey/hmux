@@ -213,6 +213,15 @@ impl ClaudeHere {
             })
     }
 
+    /// Save an edit of a remote. Its runs go on unless the edit is about them.
+    pub fn update(&self, id: &str, input: &RemoteInput, token: Option<&str>) -> CmdResult<Remote> {
+        let edited = self.remotes.update(id, input, token)?;
+        if edited.stop_runs {
+            self.stop_remote(id);
+        }
+        Ok(edited.remote)
+    }
+
     /// Stop a remote's runs: it is gone, changed or out of reach.
     pub fn stop_remote(&self, remote_id: &str) {
         let _gate = lock(&self.gate);
@@ -311,20 +320,13 @@ pub fn remote_add(
 
 #[tauri::command]
 pub async fn remote_update(
-    remotes: State<'_, Arc<Remotes>>,
     here: State<'_, Arc<ClaudeHere>>,
     id: String,
     input: RemoteInput,
     token: Option<String>,
 ) -> CmdResult<Remote> {
-    let (remotes, here) = (remotes.inner().clone(), here.inner().clone());
-    blocking(move || {
-        let updated = remotes.update(&id, &input, token.as_deref())?;
-        // Its tunnel was dropped, and Claude here may be off now.
-        here.stop_remote(&id);
-        Ok(updated)
-    })
-    .await?
+    let here = here.inner().clone();
+    blocking(move || here.update(&id, &input, token.as_deref())).await?
 }
 
 #[tauri::command]
@@ -615,6 +617,41 @@ exec sleep 100
         unsafe { libc::kill(ssh.parse().unwrap(), libc::SIGKILL) };
         until("the adapter to end", || !alive(&rig.lines("adapters")[0]));
         assert!(rig.ends.recv_timeout(Duration::from_secs(2)).is_err());
+    }
+
+    /// Whether a joined run is still there after the remote is edited.
+    fn runs_after(edit: impl Fn(&mut RemoteInput), token: Option<&str>) -> bool {
+        let rig = Rig::new();
+        rig.speak();
+        rig.start().unwrap();
+        until("the adapter", || rig.lines("adapters").len() == 1);
+        let mut to = input("box", true);
+        edit(&mut to);
+        let saved = rig.here.update(&rig.id, &to, token).unwrap();
+        assert_eq!(saved.name, to.name);
+        // A stop returns once the run is gone.
+        alive(&rig.lines("adapters")[0])
+    }
+
+    #[test]
+    fn an_edit_that_keeps_the_address_keeps_the_runs() {
+        assert!(runs_after(|_| {}, None), "no change");
+        assert!(runs_after(|_| {}, Some("  ")), "no new token");
+        assert!(runs_after(|i| i.name = "Renamed".into(), None), "a rename");
+        assert!(runs_after(|i| i.claude_here = None, None), "not said");
+    }
+
+    #[test]
+    fn an_edit_of_the_address_or_token_stops_the_runs() {
+        assert!(!runs_after(|i| i.ssh_host = "new.example".into(), None));
+        assert!(!runs_after(|i| i.ssh_user = Some("me".into()), None));
+        assert!(!runs_after(|i| i.daemon_port = 7778, None));
+        assert!(!runs_after(|_| {}, Some("new")));
+    }
+
+    #[test]
+    fn turning_claude_here_off_stops_the_runs() {
+        assert!(!runs_after(|i| i.claude_here = Some(false), None));
     }
 
     #[test]
