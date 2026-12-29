@@ -53,6 +53,13 @@ impl AcpRuntime {
         value: &str,
         remember: bool,
     ) -> Result<(), AcpError> {
+        if config_id == "model" && self.is_local(agent_id) {
+            self.pick_local(agent_id, value)?;
+            // Not running: the next start takes it.
+            if self.tabs().get(agent_id).is_none_or(|t| t.conn.is_none()) {
+                return Ok(());
+            }
+        }
         let sid = self.session_id(agent_id).ok_or(AcpError::UnknownAgent)?;
         let mut tabs = self.tabs();
         let tab = tabs.get_mut(agent_id).ok_or(AcpError::UnknownAgent)?;
@@ -423,6 +430,18 @@ impl AcpRuntime {
     /// now) and not already current.
     pub(super) fn next_saved_set(&self, agent_id: &str, tab: &mut Tab) -> Option<(String, String)> {
         let s = self.0.core.settings();
+        if self.is_local(agent_id) {
+            // The tab's own model, also on a resumed session: OpenCode may have moved.
+            if std::mem::replace(&mut tab.apply_model_tried, true) {
+                return None;
+            }
+            let want = format!("{}{}", super::local::PROVIDER, self.local_model(agent_id)?);
+            let o = tab
+                .config
+                .iter()
+                .find(|o| o.category.as_deref() == Some("model"))?;
+            return (o.current != want).then(|| (o.id.clone(), want));
+        }
         if !self.is_claude(agent_id) {
             return Self::next_own_model(self.own_defaults(agent_id).0, tab);
         }

@@ -42,6 +42,9 @@ pub struct AcpAgentInfo {
     /// The ACP session id, once one was created; `session/load` resumes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The Ollama model a Local tab chats with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// The lead's agent id when this is a subagent of a Claude tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,

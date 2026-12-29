@@ -330,15 +330,17 @@ pub fn spec_for(
             home.as_deref(),
         );
     }
-    if acp_agent == "local" {
+    // `local`, or `local:<model>` for the tab's own model.
+    if acp_agent == "local" || acp_agent.starts_with("local:") {
         let paths = hmux_core::paths::Paths::from_env_for(flavor)
             .map_err(|e| super::LaunchError::AdapterMissing(e.to_string().into()))?;
         let settings = hmux_core::settings::Settings::load(&paths.settings);
         let path = hmux_core::paths::login_path();
+        let model = acp_agent.strip_prefix("local:").map(String::from);
         return super::local::spec(
             cwd,
             &paths.data_dir,
-            settings.local_model.as_deref(),
+            model.or(settings.local_model).as_deref(),
             &settings.local_mode,
             std::env::vars_os().collect(),
             Some(std::ffi::OsStr::new(&path)),

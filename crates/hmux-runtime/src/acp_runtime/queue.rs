@@ -37,6 +37,10 @@ impl AcpRuntime {
         origin: Origin,
     ) -> Result<(), AcpError> {
         let cwd = self.agent_cwd(agent_id).ok_or(AcpError::UnknownAgent)?;
+        // Before the tabs lock: it asks Ollama.
+        if self.is_local(agent_id) {
+            self.check_local(agent_id, files)?;
+        }
         let mut tabs = self.tabs();
         // Under the tabs lock: a stop of everything then finds what starts here.
         if self.0.core.quiet() {

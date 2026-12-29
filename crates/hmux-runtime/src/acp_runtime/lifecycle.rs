@@ -78,6 +78,11 @@ impl AcpRuntime {
             .agent(&AgentId(agent_id.to_string()))
             .and_then(|a| a.acp.as_ref().map(|i| i.agent.clone()))
             .unwrap_or_else(|| "claude".to_string());
+        // A Local tab's OpenCode is configured for the tab's model.
+        let acp_agent = match self.local_model(agent_id) {
+            Some(m) if acp_agent == "local" => format!("local:{m}"),
+            _ => acp_agent,
+        };
         let run_on = self.run_on(agent_id).is_some();
         let launched = if run_on {
             // A fresh token for the Mac that joins this bridge.

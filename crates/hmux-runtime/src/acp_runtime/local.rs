@@ -14,7 +14,21 @@ use serde_json::{json, Map, Value};
 
 use super::auth::run_auth;
 use super::launch::{cli_spec, is_executable, LaunchError, LaunchSpec};
+use super::{lock, AcpError, AcpRuntime};
+use hmux_core::ids::AgentId;
 use crate::ollama;
+
+/// How OpenCode names Ollama's models.
+pub(super) const PROVIDER: &str = "ollama/";
+
+fn is_image(path: &str) -> bool {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str());
+    ext.is_some_and(|e| {
+        ["png", "jpg", "jpeg", "gif", "webp"]
+            .iter()
+            .any(|i| e.eq_ignore_ascii_case(i))
+    })
+}
 
 /// The context assumed until Ollama says what it gave the model: its own
 /// default on a Mac with 24 to 48 GB. OpenCode would assume far more.
@@ -213,6 +227,70 @@ fn spec_on(
             .push((format!("OPENCODE_DISABLE_{flag}").into(), "1".into()));
     }
     Ok(spec)
+}
+
+impl AcpRuntime {
+    /// Ask this Ollama instead of the one on [`ollama::BASE`].
+    pub fn set_ollama(&self, base: &str) {
+        *lock(&self.0.ollama) = base.to_string();
+    }
+
+    pub(super) fn is_local(&self, agent_id: &str) -> bool {
+        lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref())
+            .is_some_and(|i| i.agent == "local")
+    }
+
+    /// The model a Local tab is on: its own, else the default for new ones.
+    pub(super) fn local_model(&self, agent_id: &str) -> Option<String> {
+        let own = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref())
+            .and_then(|i| i.model.clone());
+        own.or_else(|| self.0.core.settings().local_model)
+    }
+
+    fn local_models(&self) -> Result<Vec<ollama::LocalModel>, AcpError> {
+        let base = lock(&self.0.ollama).clone();
+        ollama::models(&base).map_err(|e| match e {
+            ollama::OllamaError::Failed(_) => AcpError::Io(e.to_string()),
+            _ => AcpError::OllamaNotRunning,
+        })
+    }
+
+    fn keep_model(&self, agent_id: &str, model: &str) {
+        self.with_info(agent_id, |i| i.model = Some(model.to_string()));
+    }
+
+    /// Before a prompt: the tab's model is in Ollama and takes what is sent.
+    /// Never another one in its place; a tab with none yet takes the first.
+    pub(super) fn check_local(&self, agent_id: &str, files: &[String]) -> Result<(), AcpError> {
+        let models = self.local_models()?;
+        let want = self.local_model(agent_id);
+        let found = match &want {
+            Some(w) => models.iter().find(|m| m.id == *w),
+            None => models.first(),
+        };
+        let Some(m) = found else {
+            return Err(AcpError::LocalModelGone(want.unwrap_or_default()));
+        };
+        if !m.vision && files.iter().any(|f| is_image(f)) {
+            return Err(AcpError::NoVision(m.id.clone()));
+        }
+        self.keep_model(agent_id, &m.id);
+        Ok(())
+    }
+
+    /// The owner picked `value` (`ollama/<model>`): only a model on this Mac.
+    pub(super) fn pick_local(&self, agent_id: &str, value: &str) -> Result<(), AcpError> {
+        let id = value.strip_prefix(PROVIDER).unwrap_or(value);
+        if !self.local_models()?.iter().any(|m| m.id == id) {
+            return Err(AcpError::LocalModelGone(id.to_string()));
+        }
+        self.keep_model(agent_id, id);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
