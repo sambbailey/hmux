@@ -21,7 +21,8 @@ use hmux_core::pty::{self, PtySession};
 use hmux_core::settings::Settings;
 use hmux_core::status::{on_viewed, Status};
 use hmux_core::store::{
-    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, Store, MAX_WORKSPACE_NAME,
+    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, Store, WorkspaceLink,
+    MAX_WORKSPACE_NAME,
 };
 use hmux_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
 use hmux_core::usage::{self, Usage};
@@ -904,6 +905,30 @@ impl CoreState {
             store.save()?;
         }
         eventlog::log(format!("workspace favorite={favorite} {workspace_id}"));
+        sink.workspaces_changed();
+        Ok(())
+    }
+
+    /// Change the workspace's link with `f`, persist and emit
+    /// `workspaces-changed`.
+    pub fn update_link(
+        &self,
+        workspace_id: &str,
+        f: impl FnOnce(&mut Option<WorkspaceLink>) -> anyhow::Result<()>,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<()> {
+        {
+            let mut store = lock(&self.store);
+            let id = WorkspaceId(workspace_id.to_string());
+            let mut link = store
+                .workspace(&id)
+                .ok_or_else(|| anyhow::anyhow!("unknown workspace {workspace_id}"))?
+                .link
+                .clone();
+            f(&mut link)?;
+            store.set_link(&id, link)?;
+            store.save()?;
+        }
         sink.workspaces_changed();
         Ok(())
     }

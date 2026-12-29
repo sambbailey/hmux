@@ -74,6 +74,9 @@ mod tests {
         "open_questions",
         "answer_open_question",
         "open_tickets",
+        "link_info",
+        "link_remove",
+        "link_options",
     ];
 
     /// The iPhone app's: it talks to the server without this app.
@@ -163,6 +166,7 @@ mod tests {
             include_str!("../../ui/src/app/overview/server-calls.service.ts"),
             include_str!("../../ui/src/app/overview/open-questions.service.ts"),
             include_str!("../../ui/src/app/overview/open-tickets.service.ts"),
+            include_str!("../../ui/src/app/link/link.service.ts"),
         ]
         .concat();
         for m in EACH_SERVER {
