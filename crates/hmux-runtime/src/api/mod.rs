@@ -170,6 +170,7 @@ rpc_commands! {
     set_focused_agent(FocusedAgentArgs) => set_focused_agent;
     set_overlay_open(OverlayArgs) => set_overlay_open;
     stop_agent(AgentIdArgs) => stop_agent;
+    close_teammate(AgentIdArgs) => close_teammate;
     remove_agent(AgentIdArgs) => remove_agent;
     rename_agent(RenameAgentArgs) => rename_agent;
     set_model_choice(ModelChoiceArgs) => set_model_choice;

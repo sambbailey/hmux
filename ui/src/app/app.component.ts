@@ -1414,7 +1414,8 @@ export class AppComponent implements OnInit, OnDestroy {
       n.delete(s.id);
       return n;
     });
-    void this.api.stopAgent(s.id).catch(() => {});
+    // A remote running an older hmux cannot remember it: stop it as before.
+    void this.api.closeTeammate(s.id).catch(() => this.api.stopAgent(s.id).catch(() => {}));
     if (!s.parentId) return;
     if (this.overview.visible()) {
       // Overview stays: `pickAgent` would leave it.

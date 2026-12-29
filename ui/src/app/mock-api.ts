@@ -1175,6 +1175,9 @@ export class MockHmuxApi implements Api {
   async stopAgent(agentId: string): Promise<void> {
     this.setStatus(agentId, 'stopped', false);
   }
+  async closeTeammate(agentId: string): Promise<void> {
+    this.setStatus(agentId, 'stopped', false);
+  }
   async removeAgent(agentId: string): Promise<void> {
     this.state.workspaces.forEach((w) => {
       w.agents = w.agents.filter((a) => a.id !== agentId);

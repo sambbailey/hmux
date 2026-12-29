@@ -162,6 +162,11 @@ impl AcpRuntime {
     /// End the adapter (Stop, Restart); the conversation stays until the
     /// next start replays or replaces it.
     pub fn stop(&self, agent_id: &str) {
+        self.stop_then(agent_id, || {});
+    }
+
+    /// [`Self::stop`], running `after` while the tabs lock is still held.
+    pub(super) fn stop_then(&self, agent_id: &str, after: impl FnOnce()) {
         self.0.core.forget_revival(agent_id);
         // Stopping a lead blocked in a foreground call ends that subagent turn too.
         self.cancel_foreground_subs(agent_id);
@@ -176,6 +181,7 @@ impl AcpRuntime {
                 // Never opened since hmux started: a host may still run for it.
                 None => self.kill_unconnected(agent_id),
             }
+            after();
         }
         // A subagent stopped mid-turn may owe its lead a report.
         self.deliver_due();

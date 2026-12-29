@@ -11638,3 +11638,34 @@ fn spawn_keeps_a_teammates_job_and_no_other() {
     assert_eq!(spawn(tm("wizard")), None);
     assert_eq!(spawn(json!({"prompt": "go", "job": "tests"})), None);
 }
+
+#[test]
+fn closed_teammate_stays_ended_until_spoken_to() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let s = spawn_tm(&f, "alpha");
+    sub_ready(&f, &s);
+    f.rt.close_teammate(&s.id).unwrap();
+    assert_eq!(f.rt.state(&s.id), AcpTabState::NotStarted);
+    assert!(f.rt.subagents(&f.id)[0].ended);
+    let disk = Store::load(&f.core.paths.store).unwrap();
+    let saved = disk.agent(&AgentId(s.id.clone())).unwrap();
+    assert!(saved.acp.as_ref().unwrap().ended);
+    f.rt.message_subagent(&f.id, "alpha", "again").unwrap();
+    assert!(!sub_info(&f, &s.id).ended);
+}
+
+#[test]
+fn close_teammate_refuses_anyone_else() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let plain =
+        f.rt.spawn_subagent(&f.id, Some("helper"), "go", None)
+            .unwrap();
+    sub_ready(&f, &plain);
+    let before = f.rt.state(&plain.id);
+    assert!(f.rt.close_teammate(&plain.id).is_err());
+    assert!(f.rt.close_teammate(&f.id).is_err());
+    assert_eq!(f.rt.state(&plain.id), before);
+    assert!(!sub_info(&f, &plain.id).ended);
+}

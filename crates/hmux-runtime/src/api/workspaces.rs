@@ -272,6 +272,12 @@ pub fn stop_agent<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
     Ok(())
 }
 
+pub fn close_teammate<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
+    host.state()
+        .close_teammate(&a.agent_id, &mut AppSink(host.clone()))
+        .map_err(msg)
+}
+
 /// Kill the agent's session and delete it; emits `agent-removed`.
 pub fn remove_agent<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
     host.state()

@@ -1352,6 +1352,10 @@ export class HmuxApi {
   stopAgent(agentId: string): Promise<void> {
     return this.t.call('stop_agent', { agentId });
   }
+  /** Close a teammate's tab: stopped, and remembered as ended. */
+  closeTeammate(agentId: string): Promise<void> {
+    return this.t.call('close_teammate', { agentId });
+  }
   removeAgent(agentId: string): Promise<void> {
     return this.t.call('remove_agent', { agentId });
   }

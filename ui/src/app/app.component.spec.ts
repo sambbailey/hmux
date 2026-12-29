@@ -150,6 +150,7 @@ function setup(
     restartAgent: vi.fn(async () => {}),
     listCommands: vi.fn(async () => ({ commands: [], errors: [] })),
     stopAgent: vi.fn(async () => {}),
+    closeTeammate: vi.fn(async () => {}),
     getState: async () => state,
     appVersion: async () => '0.1.0 · abc1234',
     appFlavor: async () => 'prod',
@@ -2045,7 +2046,7 @@ describe('AppComponent', () => {
           await settle(f);
           key('KeyW');
           await settle(f);
-          expect(h.api.stopAgent).toHaveBeenCalledWith('s1');
+          expect(h.api.closeTeammate).toHaveBeenCalledWith('s1');
           expect(h.api.removeAgent).not.toHaveBeenCalled();
           expect(ov(f)).toBeTruthy();
           expect(label(f)).toBe('Claude');
@@ -6057,11 +6058,12 @@ describe('Claude tab subagents', () => {
     expect(f.nativeElement.querySelector('.sub-chip')).toBeNull();
   });
 
-  it("closing a teammate's tab stops it and leaves a chip; the chip reopens it", async () => {
+  it("closing a teammate's tab closes it and leaves a chip; the chip reopens it", async () => {
     const { f, h } = await open(withSub, [member('s1', 'tests')]);
     rows(f)[1].querySelector<HTMLButtonElement>('.close')!.click();
     await settle(f);
-    expect(h.api.stopAgent).toHaveBeenCalledWith('s1');
+    expect(h.api.closeTeammate).toHaveBeenCalledWith('s1');
+    expect(h.api.stopAgent).not.toHaveBeenCalled();
     expect(h.api.removeAgent).not.toHaveBeenCalled();
     expect(names(f)).toEqual(['Claude', 'agent 2']);
     const chip = (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.sub-chip')!;
@@ -6168,6 +6170,29 @@ describe('Claude tab subagents', () => {
       await settle(f);
       expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
       expect(f.componentInstance.selectedId()).toBe('s1');
+    });
+
+    it('a teammate closed before a relaunch is a chip until it starts again', async () => {
+      const subs: unknown[] = [mate({ ...idle, ended: true })];
+      const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+      stubChat();
+      const f = await render();
+      await settle(f);
+      expect(names(f)).toEqual(['Claude', 'agent 2']);
+      expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')!.textContent).toContain('tests');
+      subs[0] = mate({ ended: false });
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
+    });
+
+    it('closing on an older remote, which cannot remember it, still stops it', async () => {
+      const { f, h } = await open(withSub, [mate()]);
+      h.api.closeTeammate.mockRejectedValueOnce(new Error('not_found'));
+      rows(f)[1].querySelector<HTMLButtonElement>('.close')!.click();
+      await settle(f);
+      expect(h.api.stopAgent).toHaveBeenCalledWith('s1');
+      expect(names(f)).toEqual(['Claude', 'agent 2']);
     });
 
     it('teammate restored after restart opens as a tab', async () => {

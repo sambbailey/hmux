@@ -1862,6 +1862,23 @@ impl AcpRuntime {
         }
     }
 
+    /// The owner closed a teammate's tab: stop it, and remember it as ended so it
+    /// stays a chip until it is spoken to again.
+    pub fn close_teammate(&self, agent_id: &str) -> Result<(), AcpError> {
+        let lead = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref())
+            .filter(|i| i.teammate)
+            .and_then(|i| i.parent_id.clone())
+            .ok_or(AcpError::UnknownAgent)?;
+        // Under the tabs lock: a prompt arriving now sees `ended` and clears it after.
+        self.stop_then(agent_id, || {
+            self.with_info(agent_id, |i| i.ended = true);
+        });
+        self.0.sink.subagents_changed(&lead);
+        Ok(())
+    }
+
     /// Stop a member's adapter and mark it ended; a lead waiting on a running turn is
     /// released as for any stopped subagent. Talking to it starts it again.
     pub fn stop_member(&self, lead: &str, who: &str) -> Result<(), AcpError> {

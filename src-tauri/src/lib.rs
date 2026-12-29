@@ -630,6 +630,7 @@ pub fn run() {
             commands::set_focused_agent,
             commands::set_overlay_open,
             commands::stop_agent,
+            commands::close_teammate,
             commands::remove_agent,
             commands::rename_agent,
             commands::set_agent_job,
