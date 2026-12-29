@@ -8,8 +8,12 @@ use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
 
-/// Set on the adapter here: no prompt attaches a file of this Mac.
-pub const ADAPTER_ENV: [(&str, &str); 1] = [("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1")];
+/// Set on the adapter here: no prompt attaches a file of this Mac, and Claude
+/// is not told of a memory folder in the owner's home.
+pub const ADAPTER_ENV: [(&str, &str); 2] = [
+    ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"),
+    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+];
 
 /// Stops Claude Code reading `@` as a mention and `/` as a command.
 const JOINER: char = '\u{2060}';
@@ -19,6 +23,7 @@ const COMMANDS: [&str; 2] = ["compact", "context"];
 const CONFIG_IDS: [&str; 4] = ["mode", "model", "effort", "fast"];
 const MAX_RULES: usize = 64 * 1024;
 
+const ID_IN_USE: i64 = -32600;
 const NOT_FOUND: i64 = -32601;
 const BAD_PARAMS: i64 = -32602;
 
@@ -56,10 +61,15 @@ impl ToAdapter {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FromAdapter {
-    pub line: String,
-    /// A conversation the adapter just started: the caller saves it.
-    pub new_session: Option<String>,
+pub enum FromAdapter {
+    Pass {
+        line: String,
+        /// A conversation the adapter just started: the caller saves it.
+        new_session: Option<String>,
+    },
+    /// A JSON-RPC error line to send back to the adapter.
+    Answer(String),
+    Drop,
 }
 
 /// A request of the adapter's that the remote may answer.
@@ -71,16 +81,14 @@ enum Open {
         fields: BTreeSet<String>,
         offered: BTreeSet<String>,
     },
-    /// Answered with an error only.
-    Other,
 }
 
 pub struct Guard {
     config: GuardConfig,
     /// The adapter's unanswered requests, by id as JSON.
     open: BTreeMap<String, Open>,
-    /// The remote's unanswered `session/new` requests, by id as JSON.
-    starting: BTreeSet<String>,
+    /// The methods of the remote's unanswered requests, by id as JSON.
+    asked: BTreeMap<String, String>,
 }
 
 impl Guard {
@@ -88,7 +96,7 @@ impl Guard {
         Guard {
             config,
             open: BTreeMap::new(),
-            starting: BTreeSet::new(),
+            asked: BTreeMap::new(),
         }
     }
 
@@ -123,11 +131,16 @@ impl Guard {
                 _ => ToAdapter::Drop,
             };
         };
-        match self.request(method, params) {
+        let key = id.to_string();
+        // Two answers to one id could not be told apart.
+        let built = if self.asked.contains_key(&key) {
+            Err(ID_IN_USE)
+        } else {
+            self.request(method, params)
+        };
+        match built {
             Ok(params) => {
-                if method == "session/new" {
-                    self.starting.insert(id.to_string());
-                }
+                self.asked.insert(key, method.to_string());
                 ToAdapter::Pass(to_line(
                     &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
                 ))
@@ -137,48 +150,55 @@ impl Guard {
                     NOT_FOUND => "not allowed on this Mac",
                     _ => "refused by this Mac",
                 };
-                ToAdapter::Refuse(to_line(&json!({
-                    "jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message},
-                })))
+                ToAdapter::Refuse(error_line(id, code, message))
             }
         }
     }
 
-    /// A line from the adapter.
+    /// A line from the adapter. The remote gets what its hmux reads and no
+    /// more: the adapter also tells of the owner's account and this Mac.
     pub fn from_adapter(&mut self, line: &str) -> FromAdapter {
-        let mut out = FromAdapter {
-            line: line.to_string(),
-            new_session: None,
+        let Ok(Value::Object(msg)) = serde_json::from_str::<Value>(line) else {
+            return FromAdapter::Drop;
         };
-        let Ok(mut msg) = serde_json::from_str::<Value>(line) else {
-            return out;
-        };
-        let id = msg.get("id").map(Value::to_string);
-        match (msg.get("method").and_then(Value::as_str), id) {
-            (Some(method), Some(id)) => {
-                let open = open_request(method, &msg["params"]);
-                self.open.insert(id, open);
-            }
-            (Some("session/update"), None) => {
-                if let Some(update) = msg
-                    .pointer_mut("/params/update")
-                    .filter(|u| u["sessionUpdate"] == "available_commands_update")
-                {
-                    if let Some(list) = update["availableCommands"].as_array_mut() {
-                        list.retain(|c| c["name"].as_str().is_some_and(|n| COMMANDS.contains(&n)));
-                    }
-                    out.line = to_line(&msg);
+        let null = Value::Null;
+        let params = msg.get("params").unwrap_or(&null);
+        match (msg.get("method"), msg.get("id")) {
+            (None, Some(id)) => self.answer(id, &msg),
+            (Some(Value::String(method)), Some(id)) => match ask(method, params) {
+                Some((open, params)) => {
+                    self.open.insert(id.to_string(), open);
+                    pass(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
                 }
-            }
-            (None, Some(id)) if msg.get("method").is_none() && self.starting.remove(&id) => {
-                if let Some(sid) = msg["result"]["sessionId"].as_str() {
-                    self.config.sessions.insert(sid.to_string());
-                    out.new_session = Some(sid.to_string());
-                }
-            }
-            _ => {}
+                None => FromAdapter::Answer(error_line(id, NOT_FOUND, "not supported by hmux")),
+            },
+            (Some(Value::String(method)), None) => match notice(method, params) {
+                Some(p) => pass(json!({"jsonrpc": "2.0", "method": method, "params": p})),
+                None => FromAdapter::Drop,
+            },
+            _ => FromAdapter::Drop,
         }
-        out
+    }
+
+    /// The adapter's answer to a request of the remote's.
+    fn answer(&mut self, id: &Value, msg: &Map<String, Value>) -> FromAdapter {
+        let Some(method) = self.asked.remove(&id.to_string()) else {
+            return FromAdapter::Drop;
+        };
+        if let Some(error) = msg.get("error") {
+            let error = pick(error, &["code", "message"]);
+            return pass(json!({"jsonrpc": "2.0", "id": id, "error": error}));
+        }
+        let result = answered(&method, msg.get("result").unwrap_or(&Value::Null));
+        let new_session = match result["sessionId"].as_str() {
+            Some(sid) if method == "session/new" => Some(sid.to_string()),
+            _ => None,
+        };
+        self.config.sessions.extend(new_session.clone());
+        FromAdapter::Pass {
+            line: to_line(&json!({"jsonrpc": "2.0", "id": id, "result": result})),
+            new_session,
+        }
     }
 
     /// The `sessionId` of `params`, if it is one of this tab's.
@@ -310,31 +330,228 @@ impl Guard {
     }
 }
 
-fn open_request(method: &str, params: &Value) -> Open {
+fn pass(msg: Value) -> FromAdapter {
+    FromAdapter::Pass {
+        line: to_line(&msg),
+        new_session: None,
+    }
+}
+
+fn error_line(id: &Value, code: i64, message: &str) -> String {
+    to_line(&json!({
+        "jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message},
+    }))
+}
+
+/// The strings, numbers and booleans of `v` under `keys`.
+fn pick(v: &Value, keys: &[&str]) -> Map<String, Value> {
+    keys.iter()
+        .filter_map(|k| Some((k.to_string(), v.get(k)?.clone())))
+        .filter(|(_, v)| v.is_string() || v.is_number() || v.is_boolean())
+        .collect()
+}
+
+/// `out[key]`, unless there is nothing to say.
+fn put(out: &mut Map<String, Value>, key: &str, v: Map<String, Value>) {
+    if !v.is_empty() {
+        out.insert(key.into(), v.into());
+    }
+}
+
+/// The result of the remote's `method`, with the fields hmux reads.
+fn answered(method: &str, result: &Value) -> Value {
+    let mut out = match method {
+        "initialize" => {
+            let caps = &result["agentCapabilities"];
+            let mut out = pick(result, &["protocolVersion"]);
+            let mut kept = pick(caps, &["loadSession"]);
+            let queueing = pick(&caps["_meta"]["claudeCode"], &["promptQueueing"]);
+            kept.insert("_meta".into(), json!({"claudeCode": queueing}));
+            out.insert("agentCapabilities".into(), kept.into());
+            let steering = pick(&result["_meta"]["steering"], &["supported"]);
+            out.insert("_meta".into(), json!({"steering": steering}));
+            out
+        }
+        "session/new" | "session/load" => pick(result, &["sessionId"]),
+        "session/prompt" => pick(result, &["stopReason"]),
+        "_session/steering" => pick(result, &["outcome"]),
+        _ => Map::new(),
+    };
+    if matches!(
+        method,
+        "session/new" | "session/load" | "session/set_config_option"
+    ) {
+        out.extend(config_options(result));
+    }
+    out.into()
+}
+
+/// `configOptions` of `v`, for the options the remote may set.
+fn config_options(v: &Value) -> Option<(String, Value)> {
+    let options: Vec<Value> = v["configOptions"]
+        .as_array()?
+        .iter()
+        .filter(|o| o["id"].as_str().is_some_and(|id| CONFIG_IDS.contains(&id)))
+        .map(|o| {
+            let mut kept = pick(o, &["id", "name", "category", "type", "currentValue"]);
+            let choices = o["options"].as_array().into_iter().flatten();
+            let choices: Vec<Value> = choices
+                .map(|c| pick(c, &["value", "name"]).into())
+                .collect();
+            kept.insert("options".into(), choices.into());
+            kept.into()
+        })
+        .collect();
+    Some(("configOptions".into(), options.into()))
+}
+
+/// The params of a notification hmux handles, with the fields it reads.
+fn notice(method: &str, params: &Value) -> Option<Value> {
     match method {
-        "session/request_permission" => Open::Permission {
-            options: params["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|o| o["optionId"].as_str().map(str::to_string))
-                .collect(),
+        "session/update" => {
+            let mut p = pick(params, &["sessionId"]);
+            p.insert("update".into(), update(&params["update"])?);
+            Some(p.into())
+        }
+        // Comes with the account's address and organization.
+        "auth/status_update" | "_auth/status_update" => match params["state"].as_str()? {
+            s @ ("authenticated" | "unauthenticated" | "not_required" | "unknown") => {
+                Some(json!({"state": s}))
+            }
+            _ => None,
         },
+        _ => None,
+    }
+}
+
+fn update(u: &Value) -> Option<Value> {
+    let mut meta = Map::new();
+    put(
+        &mut meta,
+        "claudeCode",
+        pick(&u["_meta"]["claudeCode"], &["toolName", "parentToolUseId"]),
+    );
+    let mut out = match u["sessionUpdate"].as_str()? {
+        "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk" => {
+            let mut out = pick(u, &["messageId"]);
+            out.extend(content(&u["content"]).map(|c| ("content".into(), c)));
+            out
+        }
+        "tool_call" | "tool_call_update" => {
+            let mut out = pick(u, &["toolCallId", "name", "title", "status", "rawOutput"]);
+            out.extend(content(&u["content"]).map(|c| ("content".into(), c)));
+            // What Claude gave the tool, whole: hmux shows a part per tool.
+            out.extend(u.get("rawInput").map(|i| ("rawInput".into(), i.clone())));
+            out
+        }
+        "usage_update" => {
+            meta.extend(pick(&u["_meta"], &["_claude/model"]));
+            // hmux only asks whether it is there.
+            if u["_meta"].get("_claude/origin").is_some() {
+                meta.insert("_claude/origin".into(), json!({}));
+            }
+            if let Some(limit) = u["_meta"].get("_claude/rateLimit") {
+                let limit = pick(
+                    limit,
+                    &["status", "resetsAt", "rateLimitType", "isUsingOverage"],
+                );
+                meta.insert("_claude/rateLimit".into(), limit.into());
+            }
+            pick(u, &["used", "size"])
+        }
+        "session_info_update" => pick(u, &["title"]),
+        "config_option_update" => config_options(u).into_iter().collect(),
+        "available_commands_update" => {
+            let list = u["availableCommands"].as_array().into_iter().flatten();
+            let list: Vec<Value> = list
+                .filter(|c| c["name"].as_str().is_some_and(|n| COMMANDS.contains(&n)))
+                .map(|c| {
+                    let mut kept = pick(c, &["name", "description"]);
+                    put(&mut kept, "input", pick(&c["input"], &["hint"]));
+                    kept.into()
+                })
+                .collect();
+            Map::from_iter([("availableCommands".into(), list.into())])
+        }
+        _ => return None,
+    };
+    out.insert("sessionUpdate".into(), u["sessionUpdate"].clone());
+    put(&mut out, "_meta", meta);
+    Some(out.into())
+}
+
+/// A message's content block, or a tool call's list: text and file diffs.
+fn content(v: &Value) -> Option<Value> {
+    if let Some(items) = v.as_array() {
+        return Some(items.iter().filter_map(content).collect());
+    }
+    let mut out = match v["type"].as_str()? {
+        "text" => pick(v, &["text"]),
+        "diff" => pick(v, &["path", "oldText", "newText"]),
+        "content" => Map::from_iter([("content".into(), content(&v["content"])?)]),
+        _ => return None,
+    };
+    out.insert("type".into(), v["type"].clone());
+    Some(out.into())
+}
+
+/// A request of the adapter's that hmux answers: what may come back, and its
+/// params with the fields hmux reads.
+fn ask(method: &str, params: &Value) -> Option<(Open, Value)> {
+    match method {
+        "session/request_permission" => {
+            let offered = || params["options"].as_array().into_iter().flatten();
+            let open = Open::Permission {
+                options: offered()
+                    .filter_map(|o| o["optionId"].as_str().map(str::to_string))
+                    .collect(),
+            };
+            let options: Vec<Value> = offered()
+                .map(|o| pick(o, &["optionId", "name", "kind"]).into())
+                .collect();
+            let mut p = pick(params, &["sessionId"]);
+            let call = pick(&params["toolCall"], &["toolCallId", "title"]);
+            p.insert("toolCall".into(), call.into());
+            p.insert("options".into(), options.into());
+            Some((open, p.into()))
+        }
         "elicitation/create" => {
             let schema = &params["requestedSchema"];
             let mut offered = BTreeSet::new();
             offered_values(schema, &mut offered);
-            Open::Form {
-                fields: schema["properties"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|p| p.keys().cloned())
-                    .collect(),
+            let fields = || schema["properties"].as_object().into_iter().flatten();
+            let open = Open::Form {
+                fields: fields().map(|(k, _)| k.clone()).collect(),
                 offered,
-            }
+            };
+            let mut p = pick(params, &["sessionId", "mode", "message"]);
+            let mut form = pick(schema, &["type"]);
+            let properties: Map<String, Value> =
+                fields().map(|(k, f)| (k.clone(), field(f))).collect();
+            form.insert("properties".into(), properties.into());
+            p.insert("requestedSchema".into(), form.into());
+            Some((open, p.into()))
         }
-        _ => Open::Other,
+        _ => None,
     }
+}
+
+/// A form's field, the `items` of one, or a choice.
+fn field(f: &Value) -> Value {
+    const OPTION: &str = "_claude/askUserQuestionOption";
+    let mut out = pick(f, &["type", "title", "description", "const"]);
+    out.extend(f.get("enum").map(|e| ("enum".into(), e.clone())));
+    out.extend(f.get("items").map(|i| ("items".into(), field(i))));
+    for key in ["oneOf", "anyOf"] {
+        if let Some(choices) = f[key].as_array() {
+            out.insert(key.into(), choices.iter().map(field).collect());
+        }
+    }
+    let preview = pick(&f["_meta"][OPTION], &["preview"]);
+    if !preview.is_empty() {
+        out.insert("_meta".into(), json!({OPTION: preview}));
+    }
+    out.into()
 }
 
 /// Every choice a form's schema offers (`const` and `enum` strings).
@@ -405,7 +622,6 @@ fn result_for(open: &Open, result: &Value) -> Option<Value> {
             }
             _ => None,
         },
-        Open::Other => None,
     }
 }
 

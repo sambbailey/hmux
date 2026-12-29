@@ -60,6 +60,22 @@ fn text(t: &str) -> String {
     texts(json!([{"type": "text", "text": t}])).remove(0)
 }
 
+/// What the remote gets of a line from the adapter, and the session it started.
+fn heard(g: &mut Guard, v: Value) -> (Value, Option<String>) {
+    match g.from_adapter(&v.to_string()) {
+        FromAdapter::Pass { line, new_session } => (parse(&line), new_session),
+        other => panic!("not passed: {other:?}"),
+    }
+}
+
+fn updated(update: Value) -> Value {
+    let v = json!({"jsonrpc": "2.0", "method": "session/update",
+        "params": {"sessionId": "s1", "update": update, "_meta": {"x": 1}}});
+    let (out, _) = heard(&mut guard(), v);
+    assert_eq!(out["params"].as_object().unwrap().len(), 2);
+    out["params"]["update"].clone()
+}
+
 fn refused(out: ToAdapter) -> Value {
     match out {
         ToAdapter::Refuse(line) => parse(&line),
@@ -193,16 +209,18 @@ fn a_new_session_becomes_known() {
     refused(send(&mut g, load.clone()));
     send(&mut g, request("session/new", json!({}))).unwrap();
     // Neither another request's answer nor the adapter's own request names a session.
-    let other = g.from_adapter(r#"{"jsonrpc":"2.0","id":8,"result":{"sessionId":"s2"}}"#);
-    assert_eq!(other.new_session, None);
-    let ask =
-        g.from_adapter(r#"{"jsonrpc":"2.0","id":7,"method":"x","result":{"sessionId":"s2"}}"#);
-    assert_eq!(ask.new_session, None);
-    let line = r#"{"jsonrpc":"2.0","id":7,"result":{"sessionId":"s2"}}"#;
-    let back = g.from_adapter(line);
-    assert_eq!(back.new_session.as_deref(), Some("s2"));
-    assert_eq!(back.line, line);
-    assert_eq!(g.from_adapter(line).new_session, None);
+    let sid = json!({"sessionId": "s2"});
+    assert_eq!(
+        g.from_adapter(&json!({"id": 8, "result": sid}).to_string()),
+        FromAdapter::Drop
+    );
+    let ask = g.from_adapter(&json!({"id": 7, "method": "x", "result": sid}).to_string());
+    assert!(matches!(ask, FromAdapter::Answer(_)));
+    let reply = json!({"id": 7, "result": sid});
+    let (line, new) = heard(&mut g, reply.clone());
+    assert_eq!(new.as_deref(), Some("s2"));
+    assert_eq!(line, json!({"jsonrpc": "2.0", "id": 7, "result": sid}));
+    assert_eq!(g.from_adapter(&reply.to_string()), FromAdapter::Drop);
     send(&mut g, load).unwrap();
 }
 
@@ -335,8 +353,7 @@ fn form_answers_and_errors_are_rebuilt() {
         );
         assert_eq!(out["result"], json!({"action": action}));
     }
-    g.from_adapter(r#"{"id":"z","method":"fs/read_text_file","params":{}}"#);
-    // A result answers only what the remote's hmux knows how to answer.
+    g.from_adapter(r#"{"id":"z","method":"elicitation/create","params":{}}"#);
     assert_eq!(
         send(&mut g, json!({"id": "z", "result": {"content": "x"}})),
         ToAdapter::Drop
@@ -354,7 +371,6 @@ fn form_answers_and_errors_are_rebuilt() {
 
 #[test]
 fn extra_fields_do_not_pass() {
-    let mut g = guard();
     let extra = |mut p: Value| {
         p["additionalDirectories"] = json!(["/"]);
         p["systemPrompt"] = json!({"mode": "override"});
@@ -384,7 +400,7 @@ fn extra_fields_do_not_pass() {
             ),
         );
         v["extra"] = json!(1);
-        let out = send(&mut g, v).unwrap();
+        let out = send(&mut guard(), v).unwrap();
         for bad in [
             "extra",
             "additionalRoots",
@@ -403,7 +419,7 @@ fn extra_fields_do_not_pass() {
         }
     }
     let out = passed(
-        &mut g,
+        &mut guard(),
         json!({"method": "session/cancel", "params": extra(json!({"sessionId": "s1"}))}),
     );
     assert_eq!(
@@ -434,9 +450,8 @@ fn initialize_offers_the_adapter_nothing_of_the_remotes() {
 
 #[test]
 fn modes_and_config_options_pass() {
-    let mut g = guard();
     let out = passed(
-        &mut g,
+        &mut guard(),
         request(
             "session/set_mode",
             json!({"sessionId": "s1", "modeId": "acceptEdits"}),
@@ -452,7 +467,10 @@ fn modes_and_config_options_pass() {
         ("fast", "on"),
     ] {
         let p = json!({"sessionId": "s1", "configId": id, "value": value});
-        let out = passed(&mut g, request("session/set_config_option", p.clone()));
+        let out = passed(
+            &mut guard(),
+            request("session/set_config_option", p.clone()),
+        );
         assert_eq!(out["params"], p);
     }
     // `agent` picks a main agent with tools of its own.
@@ -461,7 +479,7 @@ fn modes_and_config_options_pass() {
         json!({"sessionId": "s1", "configId": "model", "value": {"a": 1}}),
         json!({"sessionId": "s1", "configId": "model", "value": "--x"}),
     ] {
-        refused(send(&mut g, request("session/set_config_option", p)));
+        refused(send(&mut guard(), request("session/set_config_option", p)));
     }
 }
 
@@ -606,25 +624,338 @@ fn steering_is_defused_too() {
 
 #[test]
 fn the_command_list_names_only_those_two() {
-    let line = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1",
-        "update": {"sessionUpdate": "available_commands_update", "availableCommands": [
-            {"name": "compact"}, {"name": "config"}, {"name": "context", "description": "d"},
-            {"name": "plugin"}]}}})
-    .to_string();
-    let out = parse(&guard().from_adapter(&line).line);
-    assert_eq!(
-        out["params"]["update"]["availableCommands"],
-        json!([{"name": "compact"}, {"name": "context", "description": "d"}])
+    let out = updated(
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+        {"name": "compact", "input": {"hint": "h", "x": 1}}, {"name": "config"},
+        {"name": "context", "description": "d", "_meta": {}}, {"name": "plugin"}]}),
     );
-    let other = r#"{"method":"session/update","params":{"update":{"sessionUpdate":"x"}}}"#;
-    assert_eq!(guard().from_adapter(other).line, other);
-    for odd in [
+    assert_eq!(
+        out["availableCommands"],
+        json!([{"name": "compact", "input": {"hint": "h"}},
+            {"name": "context", "description": "d"}])
+    );
+}
+
+#[test]
+fn the_remote_learns_nothing_about_the_account() {
+    for method in ["auth/status_update", "_auth/status_update"] {
+        for state in ["authenticated", "unauthenticated"] {
+            let (out, new) = heard(
+                &mut guard(),
+                json!({"jsonrpc": "2.0", "method": method, "params": {"state": state,
+                    "accounts": [{"label": "Claude Max", "active": true,
+                        "email": "someone@example.com",
+                        "organization": "someone@example.com's Organization"}],
+                    "authStatus": {"label": "someone@example.com"}}}),
+            );
+            assert_eq!(
+                out,
+                json!({"jsonrpc": "2.0", "method": method, "params": {"state": state}})
+            );
+            assert_eq!(new, None);
+        }
+        // As the adapter really sends the underscore one: no state, nothing for hmux.
+        let line = json!({"method": method, "params": {"authStatus": {"kind": "account",
+            "label": "Claude Max", "account": {"plan": "max", "email": "someone@example.com",
+                "organization": "someone@example.com's Organization"}}}});
+        assert_eq!(guard().from_adapter(&line.to_string()), FromAdapter::Drop);
+        for state in [json!("someone@example.com"), json!({"a": 1}), Value::Null] {
+            let line = json!({"method": method, "params": {"state": state}}).to_string();
+            assert_eq!(guard().from_adapter(&line), FromAdapter::Drop);
+        }
+    }
+}
+
+#[test]
+fn what_the_adapter_says_unknown_to_hmux_stays_here() {
+    let mut g = guard();
+    for line in [
+        r#"{"jsonrpc":"2.0","method":"_claude/sdkMessage","params":{"email":"a@example.com"}}"#,
+        r#"{"method":"x_auth/status_update","params":{"state":"authenticated"}}"#,
+        r#"{"method":"session/update","params":{"update":{"sessionUpdate":"new_kind"}}}"#,
         r#"{"method":"session/update","params":"x"}"#,
+        r#"{"method":"session/request_permission","params":{}}"#,
+        r#"{"id":1,"result":{}}"#,
+        r#"{"id":null,"error":{"code":1,"message":"m"}}"#,
+        r#"{"id":1,"method":5,"result":{}}"#,
+        r#"{"live":true}"#,
         "[1]",
         "not json",
     ] {
-        assert_eq!(guard().from_adapter(odd).line, odd);
+        assert_eq!(g.from_adapter(line), FromAdapter::Drop, "{line}");
     }
+    // A request is answered, or the adapter waits forever; the remote's reply is nobody's.
+    for method in ["fs/read_text_file", "session/update", "auth/status_update"] {
+        let ask = json!({"id": "q", "method": method, "params": {"path": "/x"}}).to_string();
+        let FromAdapter::Answer(line) = g.from_adapter(&ask) else {
+            panic!("{method} not answered");
+        };
+        let v = parse(&line);
+        assert_eq!(
+            (&v["id"], &v["error"]["code"]),
+            (&json!("q"), &json!(-32601))
+        );
+        assert_eq!(
+            send(&mut g, json!({"id": "q", "error": {"code": 1}})),
+            ToAdapter::Drop
+        );
+    }
+}
+
+#[test]
+fn replies_carry_only_what_hmux_reads() {
+    let mut g = guard();
+    let config = json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select",
+         "currentValue": "opus", "description": "x",
+         "options": [{"value": "opus", "name": "Opus", "description": "x", "_meta": {}}]},
+        {"id": "agent", "name": "Agent", "type": "select", "currentValue": "mine",
+         "options": [{"value": "mine", "name": "mine"}]},
+    ]);
+    let kept = json!([{"id": "model", "name": "Model", "category": "model", "type": "select",
+        "currentValue": "opus", "options": [{"value": "opus", "name": "Opus"}]}]);
+    let who = json!({"email": "someone@example.com"});
+    for (method, result, want) in [
+        (
+            "initialize",
+            json!({"protocolVersion": 1, "agentInfo": who, "authMethods": [who],
+                "agentCapabilities": {"loadSession": true, "auth": who,
+                    "_meta": {"claudeCode": {"promptQueueing": true, "x": 1}, "authStatus": who}},
+                "_meta": {"steering": {"supported": true, "x": 1}, "who": who}}),
+            json!({"protocolVersion": 1,
+                "agentCapabilities": {"loadSession": true,
+                    "_meta": {"claudeCode": {"promptQueueing": true}}},
+                "_meta": {"steering": {"supported": true}}}),
+        ),
+        (
+            "session/new",
+            json!({"sessionId": "s3", "configOptions": config, "modes": who, "_meta": who}),
+            json!({"sessionId": "s3", "configOptions": kept}),
+        ),
+        (
+            "session/load",
+            json!({"configOptions": config, "modes": who, "_meta": who}),
+            json!({"configOptions": kept}),
+        ),
+        ("session/set_mode", who.clone(), json!({})),
+        (
+            "session/set_config_option",
+            json!({"configOptions": config, "_meta": who}),
+            json!({"configOptions": kept}),
+        ),
+        (
+            "session/prompt",
+            json!({"stopReason": "end_turn", "usage": {"a": 1}, "_meta": who}),
+            json!({"stopReason": "end_turn"}),
+        ),
+        (
+            "_session/steering",
+            json!({"outcome": "injected", "_meta": who}),
+            json!({"outcome": "injected"}),
+        ),
+    ] {
+        let params = json!({"sessionId": "s1", "modeId": "plan", "configId": "mode",
+            "value": "plan", "prompt": [{"type": "text", "text": "hi"}]});
+        send(&mut g, request(method, params.clone())).unwrap();
+        let (out, _) = heard(&mut g, json!({"id": 7, "result": result}));
+        assert_eq!(
+            out,
+            json!({"jsonrpc": "2.0", "id": 7, "result": want}),
+            "{method}"
+        );
+        send(&mut g, request(method, params)).unwrap();
+        let (out, new) = heard(
+            &mut g,
+            json!({"id": 7, "error": {"code": -32000, "message": "m", "data": who}}),
+        );
+        assert_eq!(
+            out,
+            json!({"jsonrpc": "2.0", "id": 7, "error": {"code": -32000, "message": "m"}})
+        );
+        assert_eq!(new, None);
+    }
+}
+
+#[test]
+fn updates_carry_only_what_hmux_reads() {
+    let who = json!({"email": "someone@example.com"});
+    let text = json!({"type": "text", "text": "hi"});
+    for (sent, want) in [
+        (
+            json!({"sessionUpdate": "agent_message_chunk", "messageId": "m", "who": who,
+                "content": {"type": "text", "text": "hi", "annotations": who},
+                "_meta": {"who": who, "claudeCode": {"parentToolUseId": "p", "who": who}}}),
+            json!({"sessionUpdate": "agent_message_chunk", "messageId": "m", "content": text,
+                "_meta": {"claudeCode": {"parentToolUseId": "p"}}}),
+        ),
+        (
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "title": "T",
+                "status": "completed", "rawInput": {"command": "ls"}, "rawOutput": "o",
+                "locations": [who], "content": [
+                    {"type": "content", "content": text, "_meta": who},
+                    {"type": "diff", "path": "/p", "oldText": null, "newText": "n", "_meta": who},
+                    {"type": "terminal", "terminalId": "x"}],
+                "_meta": {"claudeCode": {"toolName": "Bash", "toolResponse": who}}}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "title": "T",
+                "status": "completed", "rawInput": {"command": "ls"}, "rawOutput": "o",
+                "content": [{"type": "content", "content": text},
+                    {"type": "diff", "path": "/p", "newText": "n"}],
+                "_meta": {"claudeCode": {"toolName": "Bash"}}}),
+        ),
+        (
+            json!({"sessionUpdate": "usage_update", "used": 5, "size": 9, "cost": who, "_meta": {
+                "_claude/model": "haiku", "_claude/origin": {"kind": "human"}, "who": who,
+                "_claude/rateLimit": {"status": "rejected", "resetsAt": 3, "who": who,
+                    "rateLimitType": "five_hour", "isUsingOverage": false, "utilization": 1}}}),
+            json!({"sessionUpdate": "usage_update", "used": 5, "size": 9, "_meta": {
+                "_claude/model": "haiku", "_claude/origin": {},
+                "_claude/rateLimit": {"status": "rejected", "resetsAt": 3,
+                    "rateLimitType": "five_hour", "isUsingOverage": false}}}),
+        ),
+        (
+            json!({"sessionUpdate": "session_info_update", "title": "T", "_meta": who}),
+            json!({"sessionUpdate": "session_info_update", "title": "T"}),
+        ),
+        (
+            json!({"sessionUpdate": "config_option_update", "configOptions": [], "x": who}),
+            json!({"sessionUpdate": "config_option_update", "configOptions": []}),
+        ),
+    ] {
+        assert_eq!(updated(sent), want);
+    }
+}
+
+#[test]
+fn questions_carry_only_what_hmux_shows() {
+    let (out, _) = heard(
+        &mut guard(),
+        json!({"id": 1, "method": "session/request_permission", "params": {"sessionId": "s1",
+            "_meta": {"x": 1}, "toolCall": {"toolCallId": "t", "title": "T", "locations": [1]},
+            "options": [{"optionId": "a", "name": "Yes", "kind": "allow_once", "_meta": {}}]}}),
+    );
+    assert_eq!(
+        out["params"],
+        json!({"sessionId": "s1", "toolCall": {"toolCallId": "t", "title": "T"},
+            "options": [{"optionId": "a", "name": "Yes", "kind": "allow_once"}]})
+    );
+    let option = |extra: bool| {
+        let mut o = json!({"const": "A", "title": "A", "description": "d",
+            "_meta": {"_claude/askUserQuestionOption": {"preview": "p"}}});
+        if extra {
+            o["x"] = json!(1);
+            o["_meta"]["x"] = json!(1);
+        }
+        o
+    };
+    let form = |extra: bool| {
+        let mut p = json!({"sessionId": "s1", "mode": "form", "message": "m", "requestedSchema": {
+            "type": "object", "properties": {
+                "one": {"type": "string", "title": "t", "oneOf": [option(extra)]},
+                "many": {"type": "array", "items": {"anyOf": [option(extra)]}},
+                "list": {"type": "string", "enum": ["a", "b"]},
+                "odd": {"type": "number"}}}});
+        if extra {
+            p["_meta"] = json!({"x": 1});
+            p["requestedSchema"]["x"] = json!(1);
+        }
+        p
+    };
+    let (out, _) = heard(
+        &mut guard(),
+        json!({"id": 1, "method": "elicitation/create", "params": form(true)}),
+    );
+    assert_eq!(out["params"], form(false));
+}
+
+#[test]
+fn an_id_still_open_is_refused() {
+    let mut g = guard();
+    send(&mut g, request("session/new", json!({}))).unwrap();
+    for method in ["session/new", "initialize"] {
+        let v = refused(send(&mut g, request(method, json!({}))));
+        assert_eq!(v["error"]["code"], -32600);
+    }
+    let (_, new) = heard(&mut g, json!({"id": 7, "result": {"sessionId": "s2"}}));
+    assert_eq!(new.as_deref(), Some("s2"));
+    send(&mut g, request("initialize", json!({}))).unwrap();
+    // A refused request leaves its id free.
+    let mut g = guard();
+    refused(send(&mut g, request("x", json!({}))));
+    send(&mut g, request("session/new", json!({}))).unwrap();
+}
+
+/// Recorded sessions of the real adapter: all that hmux's runtime reads gets through.
+#[test]
+fn a_recorded_session_keeps_what_hmux_reads() {
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../hmux-runtime/tests/fixtures/acp"
+    );
+    let mut lines = 0;
+    for file in std::fs::read_dir(dir).unwrap() {
+        let log = std::fs::read_to_string(file.unwrap().path()).unwrap();
+        let mut c = config();
+        for line in log.lines().filter(|l| l.contains("session/load")) {
+            let sid = parse(&line[3..])["params"]["sessionId"].clone();
+            c.sessions.extend(sid.as_str().map(str::to_string));
+        }
+        let mut g = Guard::new(c);
+        for line in log.lines() {
+            let msg = parse(&line[3..]);
+            if line.starts_with(">>") {
+                let out = g.to_adapter(&line[3..]);
+                assert!(matches!(out, ToAdapter::Pass(_)), "{line}: {out:?}");
+                continue;
+            }
+            let out = match g.from_adapter(&line[3..]) {
+                FromAdapter::Pass { line, .. } => line,
+                // Names the account and has no state.
+                FromAdapter::Drop if msg["method"] == "_auth/status_update" => continue,
+                other => panic!(
+                    "{other:?} for {} {}",
+                    msg["method"], msg["params"]["update"]
+                ),
+            };
+            assert!(!out.contains("email") && !out.contains("rganization"));
+            let out = parse(&out);
+            lines += 1;
+            for at in [
+                "/id",
+                "/method",
+                "/result/sessionId",
+                "/result/stopReason",
+                "/result/agentCapabilities/loadSession",
+                "/result/agentCapabilities/_meta/claudeCode/promptQueueing",
+                "/result/_meta/steering/supported",
+                "/result/configOptions/0/currentValue",
+                "/params/options/0/optionId",
+                "/params/toolCall/toolCallId",
+                "/params/toolCall/title",
+                "/params/message",
+                "/params/requestedSchema/properties/question_0/oneOf/0/const",
+                "/params/requestedSchema/properties/question_0/items/anyOf/0/const",
+                "/params/update/sessionUpdate",
+                "/params/update/messageId",
+                "/params/update/content/text",
+                "/params/update/content/0/content/text",
+                "/params/update/content/0/newText",
+                "/params/update/toolCallId",
+                "/params/update/title",
+                "/params/update/status",
+                "/params/update/rawInput",
+                "/params/update/used",
+                "/params/update/size",
+                "/params/update/configOptions/0/currentValue",
+                "/params/update/_meta/claudeCode/toolName",
+                "/params/update/_meta/claudeCode/parentToolUseId",
+                "/params/update/_meta/_claude~1model",
+                "/params/update/_meta/_claude~1rateLimit/status",
+            ] {
+                assert_eq!(out.pointer(at), msg.pointer(at), "{at} in {line}");
+            }
+        }
+    }
+    assert!(lines > 200);
 }
 
 #[test]
@@ -648,6 +979,12 @@ fn project_rules_go_in_the_system_prompt() {
 }
 
 #[test]
-fn attachments_are_off_in_the_adapters_environment() {
-    assert_eq!(ADAPTER_ENV, [("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1")]);
+fn attachments_and_memory_are_off_in_the_adapters_environment() {
+    assert_eq!(
+        ADAPTER_ENV,
+        [
+            ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"),
+            ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+        ]
+    );
 }
