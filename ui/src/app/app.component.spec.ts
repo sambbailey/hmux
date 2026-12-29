@@ -6176,6 +6176,35 @@ describe('Claude tab subagents', () => {
       expect(f.componentInstance.selectedId()).toBe('s1');
     });
 
+    describe('the box round a lead and its team', () => {
+      const boxes = (f: { nativeElement: HTMLElement }) => f.nativeElement.querySelectorAll('.agent-side .grp.tray').length;
+      const collapse = async (f: Awaited<ReturnType<typeof render>>) => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Backslash', key: '\\', metaKey: true, bubbles: true }));
+        await settle(f);
+        expect(f.nativeElement.querySelector('nav.agent-side.rail')).toBeTruthy();
+      };
+      beforeEach(() => localStorage.removeItem('hmux.sideRail'));
+      afterEach(() => localStorage.removeItem('hmux.sideRail'));
+
+      it('goes from the rail once every teammate is closed', async () => {
+        const { f } = await open(withSub, [mate({ ...idle, ended: true })]);
+        expect(boxes(f)).toBe(1);
+        await collapse(f);
+        expect(boxes(f)).toBe(0);
+      });
+
+      it('stays on the rail round an open teammate', async () => {
+        const { f } = await open(withSub, [mate()]);
+        await collapse(f);
+        expect(boxes(f)).toBe(1);
+      });
+
+      it('goes from the open sidebar too when the closed ones are tidied away', async () => {
+        const { f } = await open(withSub, [mate({ ...idle, ended: true, tidied: true })]);
+        expect(boxes(f)).toBe(0);
+      });
+    });
+
     it('a teammate closed before a relaunch is a chip until it starts again', async () => {
       const subs: unknown[] = [mate({ ...idle, ended: true })];
       const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
