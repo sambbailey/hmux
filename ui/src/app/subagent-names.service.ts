@@ -1,6 +1,7 @@
 import { Injectable, signal } from '@angular/core';
 import type { AcpSubagentDto, AcpTabState } from './api.service';
 import { Job, MateDot, jobOf } from './mate/job';
+import { Look, lookOf } from './mate/looks';
 
 export type SubState = 'working' | 'needs_you' | 'done' | 'failed';
 
@@ -18,6 +19,7 @@ export interface PartyMember {
   id: string;
   name: string;
   job: Job;
+  look: Look;
   dot: MateDot;
 }
 
@@ -64,7 +66,7 @@ export class SubagentNames {
   update(leadId: string, dtos: AcpSubagentDto[]): void {
     const team = dtos
       .filter((d) => d.teammate && !d.ended)
-      .map((d): PartyMember => ({ id: d.id, name: d.name, job: jobOf({ name: d.name, job: d.agent?.job }), dot: dotOf(d) }));
+      .map((d): PartyMember => ({ id: d.id, name: d.name, job: jobOf({ name: d.name, job: d.agent?.job }), look: lookOf({ name: d.name, look: d.agent?.look }), dot: dotOf(d) }));
     this.teams.update((all) => ({ ...all, [leadId]: team }));
     const subs = dtos.filter((d) => !d.teammate).map((d): SubName => ({ id: d.id, name: d.name, state: stateOf(d), tab: d.state }));
     const gone = (this.leads()[leadId]?.subs ?? []).filter((p) => !subs.some((s) => s.id === p.id));

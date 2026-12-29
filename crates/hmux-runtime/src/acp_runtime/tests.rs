@@ -11640,6 +11640,24 @@ fn spawn_keeps_a_teammates_job_and_no_other() {
 }
 
 #[test]
+fn each_teammate_starts_with_a_character_of_its_own() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let tok = f.rt.issue_token(&f.id);
+    let spawn = |args: Value| {
+        let req = mcp_req(&f.id, "spawn_agent", &tok, args);
+        assert!(super::mcp::handle(&f.rt, &req).unwrap().ok);
+        let id = f.rt.subagents(&f.id).pop().unwrap().id;
+        sub_info(&f, &id).look
+    };
+    let a = spawn(json!({"prompt": "go", "teammate": true})).unwrap();
+    let b = spawn(json!({"prompt": "go", "teammate": true})).unwrap();
+    assert_ne!(a, b);
+    assert!(hmux_core::look::LOOKS.contains(&a.as_str()));
+    assert_eq!(spawn(json!({"prompt": "go"})), None, "a plain subagent");
+}
+
+#[test]
 fn closed_teammate_stays_ended_until_spoken_to() {
     let f = fx(Script::default());
     teams_on(&f);

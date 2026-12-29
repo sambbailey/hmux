@@ -1,4 +1,4 @@
-import { GRIDS, JOBS, jobFromName, jobOf, mateDot } from './job';
+import { JOBS, jobFromName, jobOf, mateDot } from './job';
 
 describe('jobs', () => {
   it('matches whole words of a name, a tests word winning', () => {
@@ -17,12 +17,8 @@ describe('jobs', () => {
     expect(jobOf({ name: 'ui' })).toBe('frontend');
   });
 
-  it('has a 10×10 grid for each of the nine', () => {
+  it('has nine', () => {
     expect(JOBS.map((j) => j.label)).toEqual(['Frontend', 'Backend', 'Tests', 'Docs', 'Security', 'DevOps', 'Design', 'Data', 'Plain']);
-    for (const { job } of JOBS) {
-      expect(GRIDS[job]).toHaveLength(10);
-      for (const row of GRIDS[job]) expect(row).toMatch(/^[#.]{10}$/);
-    }
   });
 
   it('maps a status to a dot', () => {

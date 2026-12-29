@@ -1,14 +1,15 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import { GRIDS, Job, MateDot } from './job';
+import type { Job, MateDot } from './job';
+import { GRIDS, Look } from './looks';
 
 /**
- * A teammate's pixel character, with a status dot on its corner when given one, cut out
+ * A teammate's pixel character in the colour of its job, with a status dot on its corner when given one, cut out
  * of the surface it sits on (`--icon-cut`). Decorative: the name beside it speaks.
  */
 @Component({
   selector: 'hmx-mate-icon',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { 'aria-hidden': 'true', '[attr.data-job]': 'job()' },
+  host: { 'aria-hidden': 'true', '[attr.data-job]': 'job()', '[attr.data-look]': 'look()' },
   template: `
     <svg [attr.width]="size()" [attr.height]="size()" viewBox="0 0 10 10" shape-rendering="crispEdges">
       @for (r of runs(); track $index) {
@@ -44,10 +45,11 @@ import { GRIDS, Job, MateDot } from './job';
 })
 export class MateIconComponent {
   readonly job = input.required<Job>();
+  readonly look = input.required<Look>();
   readonly size = input(20);
   readonly dot = input<MateDot | null>(null);
 
   protected readonly runs = computed(() =>
-    GRIDS[this.job()].flatMap((row, y) => [...row.matchAll(/#+/g)].map((m) => ({ x: m.index, y, width: m[0].length }))),
+    GRIDS[this.look()].flatMap((row, y) => [...row.matchAll(/#+/g)].map((m) => ({ x: m.index, y, width: m[0].length }))),
   );
 }

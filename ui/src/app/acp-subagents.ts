@@ -1,11 +1,13 @@
 import type { AcpSubagentDto, AgentDto } from './api.service';
 import { Job, jobOf } from './mate/job';
+import { Look, lookOf } from './mate/looks';
 
 /** A closed subagent tab, kept as a chip on its lead so it can be reopened. */
 export interface SubChip {
   id: string;
   name: string;
   job: Job;
+  look: Look;
   running: boolean;
   needsYou: boolean;
 }
@@ -61,5 +63,5 @@ export function isTeammateTab(s: AcpSubagentDto): boolean {
 
 /** Chips for the subagents whose tab is not open, leaving out ones hmux tidied away. */
 export function chipsFor(subs: AcpSubagentDto[], open: ReadonlySet<string>): SubChip[] {
-  return subs.filter((s) => !open.has(s.id) && !s.tidied).map((s) => ({ id: s.id, name: s.name, job: jobOf({ name: s.name, job: s.agent?.job }), running: s.running, needsYou: s.needsYou }));
+  return subs.filter((s) => !open.has(s.id) && !s.tidied).map((s) => ({ id: s.id, name: s.name, job: jobOf({ name: s.name, job: s.agent?.job }), look: lookOf({ name: s.name, look: s.agent?.look }), running: s.running, needsYou: s.needsYou }));
 }

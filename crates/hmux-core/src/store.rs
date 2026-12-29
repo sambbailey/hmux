@@ -72,6 +72,9 @@ pub struct AcpAgentInfo {
     /// The owner's choice of job, over the lead's and the name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_job: Option<crate::job::Job>,
+    /// The teammate's character (see `look`), picked at its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<String>,
     /// The subagent was removed (or its adapter ended) but its tab is kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
@@ -1095,6 +1098,17 @@ impl Store {
             .iter()
             .flat_map(|w| w.agents.iter())
             .find(|a| &a.id == id)
+    }
+
+    /// The characters of a lead's teammates, also those that left (they may be back).
+    pub fn team_looks(&self, lead: &str) -> Vec<String> {
+        self.workspaces
+            .iter()
+            .flat_map(|w| &w.agents)
+            .filter_map(|a| a.acp.as_ref())
+            .filter(|i| i.parent_id.as_deref() == Some(lead))
+            .filter_map(|i| i.look.clone())
+            .collect()
     }
 
     pub fn agent_mut(&mut self, id: &AgentId) -> Option<&mut Agent> {

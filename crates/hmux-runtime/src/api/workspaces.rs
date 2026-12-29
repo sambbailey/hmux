@@ -327,22 +327,51 @@ pub struct AgentJobArgs {
 /// Record the owner's choice of a teammate's job (`null` clears it); emits
 /// `agent-updated` and the lead's subagents-changed. Returns the agent.
 pub fn set_agent_job<H: Host>(host: &H, a: AgentJobArgs) -> Result<AgentDto, String> {
-    let state = host.state();
+    change_teammate(host, &a.agent_id, |info, _| info.owner_job = a.job)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLookArgs {
+    pub agent_id: String,
+}
+
+/// Give a teammate another random character, one nobody on its team has; emits
+/// as `set_agent_job` does. Returns the agent.
+pub fn new_agent_look<H: Host>(host: &H, a: AgentLookArgs) -> Result<AgentDto, String> {
+    change_teammate(host, &a.agent_id, |info, taken| {
+        info.look = Some(hmux_core::look::pick(taken));
+    })
+}
+
+/// Change what is stored of a teammate, given the characters its team has.
+fn change_teammate<H: Host>(
+    host: &H,
+    agent_id: &str,
+    change: impl FnOnce(&mut hmux_core::store::AcpAgentInfo, &[String]),
+) -> Result<AgentDto, String> {
     let (dto, lead) = {
-        let mut store = lock(&state.store);
-        let id = AgentId(a.agent_id.clone());
-        let info = store
-            .agent_mut(&id)
-            .and_then(|x| x.acp.as_mut())
+        let mut store = lock(&host.state().store);
+        let id = AgentId(agent_id.to_string());
+        let lead = store
+            .agent(&id)
+            .and_then(|x| x.acp.as_ref())
             .filter(|i| i.teammate)
-            .ok_or_else(|| format!("{} is not a teammate", a.agent_id))?;
-        info.owner_job = a.job;
-        let lead = info.parent_id.clone();
+            .ok_or_else(|| format!("{agent_id} is not a teammate"))?
+            .parent_id
+            .clone();
+        let taken = lead
+            .as_deref()
+            .map(|l| store.team_looks(l))
+            .unwrap_or_default();
+        if let Some(info) = store.agent_mut(&id).and_then(|x| x.acp.as_mut()) {
+            change(info, &taken);
+        }
         store.save().map_err(msg)?;
         let dto = store
             .agent(&id)
             .map(AgentDto::from)
-            .ok_or_else(|| format!("unknown agent {}", a.agent_id))?;
+            .ok_or_else(|| format!("unknown agent {agent_id}"))?;
         (dto, lead)
     };
     AppSink(host.clone()).agent_renamed(&dto.id, &dto.name);

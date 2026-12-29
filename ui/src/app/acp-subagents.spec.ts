@@ -1,4 +1,5 @@
 import { AcpSubagentDto, AgentDto } from './api.service';
+import { lookOf } from './mate/looks';
 import { chipsFor, isTeammateTab, landing, orderTabs, reviewsOf, subsOf, topLevel } from './acp-subagents';
 
 const ag = (id: string, parentId?: string): AgentDto => ({ id, name: id, status: 'idle', kind: 'acp', ...(parentId ? { parentId } : {}) });
@@ -44,8 +45,8 @@ describe('acp subagent tabs', () => {
     const subs = [dto('s1', { running: true }), dto('s2', { needsYou: true }), dto('s3')];
     const chips = chipsFor(subs, new Set(['s3']));
     expect(chips).toEqual([
-      { id: 's1', name: 's1', job: 'plain', running: true, needsYou: false },
-      { id: 's2', name: 's2', job: 'plain', running: false, needsYou: true },
+      { id: 's1', name: 's1', job: 'plain', look: lookOf({ name: 's1' }), running: true, needsYou: false },
+      { id: 's2', name: 's2', job: 'plain', look: lookOf({ name: 's2' }), running: false, needsYou: true },
     ]);
   });
 

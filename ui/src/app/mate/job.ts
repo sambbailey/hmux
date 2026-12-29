@@ -1,4 +1,4 @@
-/** A teammate's job and the pixel character that stands for it. */
+/** A teammate's job, which gives its character (`looks.ts`) its colour. */
 export type Job = 'frontend' | 'backend' | 'tests' | 'docs' | 'security' | 'devops' | 'design' | 'data' | 'plain';
 
 export type MateDot = 'running' | 'idle' | 'needs_you' | 'stopped';
@@ -46,19 +46,3 @@ export function jobOf(a: { name: string; job?: Job | null }): Job {
 export function mateDot(status: string): MateDot {
   return status === 'needs_you' || status === 'running' || status === 'stopped' ? status : 'idle';
 }
-
-const HEAD = ['..........', '.########.', '.##.##.##.', '.##.##.##.', '.########.', '..######..'];
-const hat = (...rows: string[]): readonly string[] => [...rows, ...HEAD];
-
-/** Ten rows of ten, `#` filled: a head, two eyes and one piece of headgear. */
-export const GRIDS: Record<Job, readonly string[]> = {
-  frontend: hat('.....#....', '..######..', '.########.', '#########.'),
-  backend: hat('#........#', '#..####..#', '##########', '..######..'),
-  tests: ['..........', '..######..', '.########.', '..........', '####..####', '#..####..#', '#..####..#', '####..####', '..........', '..######..'],
-  docs: hat('.....##...', '....###...', '...#####..', '##########'),
-  security: ['...####...', '.########.', '###....###', '##......##', '##.#..#.##', '##.#..#.##', '##......##', '###....###', '.########.', '..######..'],
-  devops: hat('...####...', '..#.##.#..', '.##.##.##.', '##########'),
-  design: hat('..........', '.#..##..#.', '.########.', '.########.'),
-  data: ['....##....', '....##....', '..........', '..######..', '.########.', '.########.', '.##.##.##.', '.##.##.##.', '.########.', '..######..'],
-  plain: hat('..........', '..........', '..........', '..........'),
-};

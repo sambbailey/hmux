@@ -634,6 +634,7 @@ pub fn run() {
             commands::remove_agent,
             commands::rename_agent,
             commands::set_agent_job,
+            commands::new_agent_look,
             commands::set_model_choice,
             commands::restart_agent,
             commands::list_commands,

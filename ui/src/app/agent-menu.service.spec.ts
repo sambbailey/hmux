@@ -158,6 +158,15 @@ describe('AgentMenuService', () => {
     expect(sub.close).toHaveBeenCalledTimes(1);
   });
 
+  it('Character ▸ ends with New Character when that is handled', async () => {
+    const onLook = vi.fn();
+    await new AgentMenuService().show({ ...agent, kind: 'shell', teammate: true }, () => {}, undefined, undefined, () => {}, onLook);
+    const last = menu.items[2].items.at(-1)!;
+    expect(last.text).toBe('New Character');
+    last.action();
+    expect(onLook).toHaveBeenCalledTimes(1);
+  });
+
   it('with a model handler, a Claude tab gets Model ▸ after Restart; picking calls back', async () => {
     const picked: string[] = [];
     const idle = { ...agent, status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5', modelChoice: 'claude-opus-5-5' };

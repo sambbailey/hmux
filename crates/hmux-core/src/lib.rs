@@ -13,6 +13,7 @@ pub mod ids;
 pub mod installer;
 pub mod ipc;
 pub mod job;
+pub mod look;
 pub mod migrate;
 pub mod models;
 pub mod notes_model;
