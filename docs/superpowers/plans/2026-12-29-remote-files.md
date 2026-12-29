@@ -156,10 +156,11 @@ fn the_remote_cannot_choose_programs_tools_or_settings() {
 **Interfaces:**
 - Produces: `AcpAgentInfo.run_on: Option<RunOn>`, `struct RunOn { app_id: String, name: String }`; absent in old files.
 - Produces: `create_agent` argument `runOn`; refused unless `kind` is `acp` and `acpAgent` is `claude`.
-- Produces: event `claude-wanted` with `{appId, wanted: Wanted}`; command `claude_wanted {appId} -> Wanted[]` for tabs whose bridge is waiting.
+- Produces: event `claude-wanted` with `{appId, wanted: Wanted}`; command `claude_wanted {appId} -> Wanted[]` for tabs whose bridge is waiting. Both only name a tab once its `bridge.sock` exists.
+- Produces: command `claude_here_failed {agentId, reason: "not_installed" | "crashed"}`: ends the wait and shows the tab as failed with a fixed sentence for that reason. The app keeps the adapter's own words to itself, as they can name its account or files.
 - Produces: `AcpTabState::WaitingForApp { name: String }`.
 
-- [ ] **Step 1: Write failing tests** in `api/tests.rs` and `acp_runtime/tests.rs`: `run_on_survives_a_reload`; `run_on_is_refused_for_codex`; `a_run_on_tab_launches_the_bridge_and_no_local_claude_is_needed`; `claude_wanted_lists_only_that_apps_tabs`; `subagents_run_where_their_lead_does`; `exit_75_or_a_lost_bridge_is_waiting_for_app`; `the_next_message_after_waiting_loads_the_same_session`; `tickets_and_reviewers_never_get_run_on`.
+- [ ] **Step 1: Write failing tests** in `api/tests.rs` and `acp_runtime/tests.rs`: `run_on_survives_a_reload`; `run_on_is_refused_for_codex`; `a_run_on_tab_launches_the_bridge_and_no_local_claude_is_needed`; `claude_wanted_lists_only_that_apps_tabs`; `subagents_run_where_their_lead_does`; `exit_75_or_a_lost_bridge_is_waiting_for_app`; `the_next_message_after_waiting_loads_the_same_session`; `tickets_reviewers_and_planners_never_get_run_on`; `claude_wanted_waits_for_the_bridge_socket`; `claude_here_failed_ends_the_wait`; `claude_here_failed_is_ignored_for_a_tab_without_run_on`.
 - [ ] **Step 2:** `cargo test -p hmux-runtime run_on` and `cargo test -p hmux-runtime waiting_for_app` → FAIL.
 - [ ] **Step 3: Implement.** `launch.rs` gains `bridge_spec(hook: &Path, dir: &Path, cwd: &Path) -> LaunchSpec`. `Wanted.project_rules` is `CLAUDE.md` plus `.claude/CLAUDE.md` of the agent's folder, only when the workspace is trusted. `mcp_env` is what `mcp_servers` builds today.
 - [ ] **Step 4:** Same commands → PASS.
@@ -194,7 +195,7 @@ fn the_remote_cannot_choose_programs_tools_or_settings() {
 - [ ] **Step 1: Write failing Rust tests:** `claude_here_defaults_off_for_saved_remotes`; `ssh_config_hosts_skips_patterns_and_saved_remotes` (`Host *`, `Host a b`, `!x`, `Include` not followed).
 - [ ] **Step 2: Write failing UI tests:** `create_agent for a Claude chat on a claudeHere remote sends runOn`; `Codex, Claude Code and local tabs send none`; `claude-wanted for this app starts it, for another app does not`; `a reconnect asks claude_wanted and starts what waits`; `an old remote that does not know claude_wanted is unsupported, and tabs open without runOn`.
 - [ ] **Step 3:** `cargo test -p hmux-remotes remotes` and, in `ui`, `npx ng test --watch=false --include='src/app/remotes.service.spec.ts'` (likewise `transport-routing.spec.ts`) → FAIL.
-- [ ] **Step 4: Implement.** For a `runOn` tab, sign-in, the account card and Switch Account act on the local connection. `waiting_for_app` shows "Waiting for *name*", then "Claude runs on *name*. Send a message to carry on once it is connected." `remote_connect` going down or the app quitting calls `Runner::stop_all` for that remote.
+- [ ] **Step 4: Implement.** The adapter `Command` sets `CLAUDE_CODE_EXECUTABLE`, as `launch.rs` does. One `Runner` for the app. `End::Crashed` calls `claude_here_failed` with the reason only and shows its `detail` on this Mac. For a `runOn` tab, sign-in, the account card and Switch Account act on the local connection. `waiting_for_app` shows "Waiting for *name*", then "Claude runs on *name*. Send a message to carry on once it is connected." `remote_connect` going down or the app quitting calls `Runner::stop_all` for that remote.
 - [ ] **Step 5:** Same commands → PASS.
 - [ ] **Step 6: Commit** `feat(remotes): start Claude here when a remote's tab needs it`.
 
