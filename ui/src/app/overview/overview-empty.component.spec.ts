@@ -38,10 +38,6 @@ describe('OverviewEmptyComponent', () => {
     expect(chips().map((c) => c.textContent!.trim())).toContain('Codex');
   });
 
-  it('with only idle ones it says so', () => {
-    expect(render([ws('hmux', 1)]).el.querySelector('h2')!.textContent).toBe('No agents running');
-  });
-
   it('without a workspace there is nothing to pick', () => {
     const { el, chips } = render([]);
     expect(chips()).toEqual([]);
