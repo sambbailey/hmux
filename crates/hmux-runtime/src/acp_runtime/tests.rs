@@ -11827,6 +11827,55 @@ fn an_unstarted_local_tab_can_pick_a_model_and_never_a_cloud_one() {
 }
 
 #[test]
+fn another_model_means_a_new_opencode() {
+    let f = fx_local(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || status(&f) == Status::Done);
+    f.rt.set_config(&f.id, "model", "ollama/qwen3:14b", false)
+        .unwrap();
+    f.rt.prompt(&f.id, "again").unwrap();
+    wait_for("second reply", || texts(&f).len() == 4);
+    assert_eq!(
+        lock(&f.fake.seen).launch_agents,
+        ["local:ask:gemma4:26b", "local:ask:qwen3:14b"]
+    );
+}
+
+#[test]
+fn a_model_is_not_picked_mid_reply() {
+    let f = fx_local(Script {
+        hang: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "one").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    assert_eq!(
+        f.rt.set_config(&f.id, "model", "ollama/qwen3:14b", false),
+        Err(AcpError::Busy)
+    );
+}
+
+#[test]
+fn nothing_goes_to_a_model_opencode_did_not_take() {
+    let f = fx_local(Script {
+        config_error: Some("no such model".into()),
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "secret").unwrap();
+    wait_for("held", || f.rt.queue(&f.id).len() == 1);
+    assert_eq!(f.rt.queue(&f.id)[0].text, "secret");
+    assert!(lock(&f.fake.seen).prompt_texts.is_empty());
+}
+
+#[test]
+fn opening_a_local_tab_starts_nothing_while_ollama_is_away() {
+    let f = fx_local(Script::default());
+    f.rt.set_ollama("http://127.0.0.1:1");
+    assert!(!f.rt.resume(&f.id));
+    assert!(lock(&f.fake.seen).launch_agents.is_empty());
+}
+
+#[test]
 fn an_image_needs_a_model_that_sees() {
     let f = fx_local(Script::default());
     let shot = f._dir.path().join("shot.png");

@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 
 use super::auth::run_auth;
 use super::launch::{cli_spec, is_executable, LaunchError, LaunchSpec};
-use super::{lock, AcpError, AcpRuntime, AcpTabState};
+use super::{lock, AcpError, AcpQueued, AcpRuntime, AcpTabState, Tab};
 use crate::ollama;
 use hmux_core::ids::AgentId;
 
@@ -123,6 +123,21 @@ pub fn sandbox_profile() -> &'static str {
 "#
 }
 
+/// Each mode and model has its own config folder: a running OpenCode may read
+/// it again, and must not find another tab's permissions there.
+fn config_home(own: &Path, mode: &str, model: Option<&str>) -> PathBuf {
+    let dir = own.join("config").join(mode);
+    let Some(model) = model else { return dir };
+    let safe: String = model
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' => (b as char).to_string(),
+            _ => format!("_{b:02x}"),
+        })
+        .collect();
+    dir.join(safe)
+}
+
 /// `opencode acp` in `cwd`, sandboxed, with its config and data under
 /// `<data_dir>/local-agent`.
 pub fn spec(
@@ -166,7 +181,7 @@ fn spec_on(
 
     let own = data_dir.join("local-agent");
     let folders = [
-        ("XDG_CONFIG_HOME", own.join("config")),
+        ("XDG_CONFIG_HOME", config_home(&own, mode, model)),
         ("XDG_DATA_HOME", own.join("data")),
         ("XDG_STATE_HOME", own.join("state")),
         ("XDG_CACHE_HOME", own.join("cache")),
@@ -252,7 +267,7 @@ impl AcpRuntime {
         own.or_else(|| self.0.core.settings().local_model)
     }
 
-    fn local_models(&self) -> Result<Vec<ollama::LocalModel>, AcpError> {
+    pub(super) fn local_models(&self) -> Result<Vec<ollama::LocalModel>, AcpError> {
         let base = lock(&self.0.ollama).clone();
         ollama::models(&base).map_err(|e| match e {
             ollama::OllamaError::Failed(_) => AcpError::Io(e.to_string()),
@@ -288,28 +303,100 @@ impl AcpRuntime {
         if self.local_mode(agent_id) == mode {
             return Ok(());
         }
+        self.change_local(agent_id, |i| i.mode = Some(mode.to_string()))
+    }
+
+    /// What the launcher gets for a Local tab: `local:<mode>:<model>`.
+    pub(super) fn local_launch(&self, agent_id: &str) -> String {
+        let mode = self.local_mode(agent_id);
+        let model = self.local_model(agent_id).unwrap_or_default();
+        format!("local:{mode}:{model}")
+    }
+
+    /// A new mode or model: OpenCode takes both when it starts, so an idle one
+    /// is ended and the next message starts another. Refused mid-turn.
+    fn change_local(
+        &self,
+        agent_id: &str,
+        change: impl FnOnce(&mut hmux_core::store::AcpAgentInfo),
+    ) -> Result<(), AcpError> {
         let mut tabs = self.tabs();
-        if let Some(tab) = tabs.get_mut(agent_id) {
-            if tab.launching.is_some()
-                || matches!(
-                    tab.state(),
-                    AcpTabState::Starting
-                        | AcpTabState::Running
-                        | AcpTabState::Permission { .. }
-                        | AcpTabState::Question { .. }
-                )
-            {
-                return Err(AcpError::Busy);
-            }
-            if tab.conn.is_some() {
-                self.end_host(agent_id, tab);
-                self.set_state(agent_id, tab, AcpTabState::NotStarted);
-            }
+        // Also a tab hmux hasn't reconnected yet: its host still runs the old one.
+        let tab = tabs.entry(agent_id.to_string()).or_default();
+        if Self::local_busy(tab) {
+            return Err(AcpError::Busy);
         }
-        self.with_info(agent_id, |i| i.mode = Some(mode.to_string()));
+        self.end_local(agent_id, tab);
+        self.with_info(agent_id, change);
         drop(tabs);
+        // The tab's row carries both: the view reads the workspaces again.
         self.0.sink.limit_waits_changed();
         Ok(())
+    }
+
+    fn local_busy(tab: &Tab) -> bool {
+        tab.launching.is_some()
+            || tab.quiet
+            || tab.reattaching
+            || matches!(
+                tab.state(),
+                AcpTabState::Starting
+                    | AcpTabState::Running
+                    | AcpTabState::Permission { .. }
+                    | AcpTabState::Question { .. }
+            )
+    }
+
+    fn end_local(&self, agent_id: &str, tab: &mut Tab) {
+        self.end_host(agent_id, tab);
+        self.set_state(agent_id, tab, AcpTabState::NotStarted);
+    }
+
+    /// Before a message: an idle OpenCode started for another mode or model
+    /// (or by an earlier hmux, so unknown) is ended.
+    pub(super) fn end_stale_local(&self, agent_id: &str, tab: &mut Tab) {
+        if tab.conn.is_some()
+            && !Self::local_busy(tab)
+            && tab.local_launched.as_deref() != Some(self.local_launch(agent_id).as_str())
+        {
+            self.end_local(agent_id, tab);
+        }
+    }
+
+    /// OpenCode's current model is the tab's: else it could answer from another,
+    /// so the message waits. `true`: held, not to be sent.
+    pub(super) fn hold_for_model(
+        &self,
+        agent_id: &str,
+        tab: &mut Tab,
+        text: &str,
+        files: &[String],
+    ) -> bool {
+        let model = self.local_model(agent_id).unwrap_or_default();
+        let current = tab
+            .config
+            .iter()
+            .find(|o| o.category.as_deref() == Some("model"))
+            .and_then(|o| o.current.strip_prefix(PROVIDER));
+        if current == Some(model.as_str()) {
+            return false;
+        }
+        tab.next_queued_id += 1;
+        let held = AcpQueued {
+            id: tab.next_queued_id,
+            text: text.to_string(),
+            files: files.to_vec(),
+            origin: tab.next_origin.take().unwrap_or_default(),
+            sent: false,
+        };
+        tab.queue.push_front(held);
+        tab.hold_queue = true;
+        self.announce_queue(agent_id, tab);
+        self.0.sink.config_error(
+            agent_id,
+            &format!("OpenCode didn't take {model}. Pick another model."),
+        );
+        true
     }
 
     /// Before a prompt: the tab's model is in Ollama and takes what is sent.
@@ -337,8 +424,7 @@ impl AcpRuntime {
         if !self.local_models()?.iter().any(|m| m.id == id) {
             return Err(AcpError::LocalModelGone(id.to_string()));
         }
-        self.keep_model(agent_id, id);
-        Ok(())
+        self.change_local(agent_id, |i| i.model = Some(id.to_string()))
     }
 }
 
@@ -460,7 +546,35 @@ mod tests {
             std::fs::metadata(&own).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        assert!(own.join("config/opencode/opencode.json").is_file());
+        assert!(own.join("config/ask/opencode/opencode.json").is_file());
+    }
+
+    #[test]
+    fn tabs_that_differ_do_not_share_a_config() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        exe(&home.join(".opencode/bin/opencode"), "2.7.0");
+        let config_home = |model, mode| {
+            let s = spec_on(
+                "http://127.0.0.1:1",
+                Path::new("/p"),
+                &d.path().join("data"),
+                Some(model),
+                mode,
+                vec![],
+                None,
+                Some(&home),
+            )
+            .unwrap();
+            let (_, v) = s.env.iter().find(|(n, _)| n == "XDG_CONFIG_HOME").unwrap();
+            PathBuf::from(v)
+        };
+        let ask = config_home("gemma4:26b", "ask");
+        assert_ne!(ask, config_home("gemma4:26b", "full"));
+        assert_ne!(ask, config_home("hf.co/a/b:q4", "ask"));
+        // What the first was started with is still what it reads.
+        let kept = std::fs::read_to_string(ask.join("opencode/opencode.json")).unwrap();
+        assert!(kept.contains("ollama/gemma4:26b") && kept.contains("\"ask\""));
     }
 
     #[test]

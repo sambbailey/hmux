@@ -17,6 +17,10 @@ impl AcpRuntime {
         let Some(cwd) = self.agent_cwd(agent_id) else {
             return false;
         };
+        // A Local OpenCode is set up from what Ollama says: not without it.
+        if self.is_local(agent_id) && self.local_models().is_err() {
+            return false;
+        }
         let mut tabs = self.tabs();
         // Under the tabs lock: a stop of everything then finds what starts here.
         if self.0.core.quiet() {
@@ -79,10 +83,9 @@ impl AcpRuntime {
             .and_then(|a| a.acp.as_ref().map(|i| i.agent.clone()))
             .unwrap_or_else(|| "claude".to_string());
         // A Local tab's OpenCode is configured for the tab's model.
-        let acp_agent = if acp_agent == "local" {
-            let mode = self.local_mode(agent_id);
-            let model = self.local_model(agent_id).unwrap_or_default();
-            format!("local:{mode}:{model}")
+        let local = acp_agent == "local";
+        let acp_agent = if local {
+            self.local_launch(agent_id)
         } else {
             acp_agent
         };
@@ -107,6 +110,7 @@ impl AcpRuntime {
             return;
         };
         tab.launching = None;
+        tab.local_launched = local.then(|| acp_agent.clone());
         match launched {
             Ok(sp) => {
                 let mut conn = Conn {

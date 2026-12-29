@@ -487,6 +487,13 @@ describe('a Local tab’s footer', () => {
     expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'model', 'ollama/qwen3:14b', false);
   });
 
+  it('picks neither mid-reply: each restarts the agent', async () => {
+    const t = await local();
+    t.f.componentInstance.busy.set(true);
+    await t.settle();
+    expect(t.pills().map((p) => p.disabled)).toEqual([true, true]);
+  });
+
   it('picks a mode for this tab', async () => {
     const t = await local();
     t.pills()[1].click();

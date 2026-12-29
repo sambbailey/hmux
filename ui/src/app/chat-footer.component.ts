@@ -247,7 +247,8 @@ export class ChatFooterComponent {
     const settings = this.settings();
     const picks = this.localPicks();
     const models = this.localModels();
-    const base = { local: true, opt: undefined, disabled: this.starting(), hint: BUSY_HINT };
+    // Both restart OpenCode: not mid-reply.
+    const base = { local: true, opt: undefined, disabled: this.starting() || this.busy(), hint: BUSY_HINT };
     return [
       {
         ...base,

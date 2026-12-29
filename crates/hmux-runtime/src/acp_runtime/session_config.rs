@@ -58,11 +58,7 @@ impl AcpRuntime {
             return self.pick_local_mode(agent_id, value);
         }
         if config_id == "model" && self.is_local(agent_id) {
-            self.pick_local(agent_id, value)?;
-            // Not running: the next start takes it.
-            if self.tabs().get(agent_id).is_none_or(|t| t.conn.is_none()) {
-                return Ok(());
-            }
+            return self.pick_local(agent_id, value);
         }
         let sid = self.session_id(agent_id).ok_or(AcpError::UnknownAgent)?;
         let mut tabs = self.tabs();

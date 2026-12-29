@@ -213,6 +213,8 @@ struct Tab {
     auto_compact_blocked: bool,
     /// Which remembered picks the current session start already tried.
     apply_model_tried: bool,
+    /// What a Local tab's OpenCode was started for (`local_launch`).
+    local_launched: Option<String>,
     apply_effort_tried: bool,
     /// This Codex or Grok session is brand new (not `session/load`ed): the
     /// saved model for that agent may be applied to it.
