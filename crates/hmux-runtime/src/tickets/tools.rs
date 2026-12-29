@@ -692,7 +692,7 @@ impl TicketEngine {
             r.review_raised += 1;
             db.update_run(&r)?;
             db.transition(project, id, |_| {
-                Ok(vec![("review_raised".to_string(), json!({"ticket": t.id}))])
+                Ok(vec![("review_raised".to_string(), json!({"ticket": t.id, "label": t.label()}))])
             })?;
             Ok::<_, anyhow::Error>(Ok(t.label()))
         });

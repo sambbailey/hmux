@@ -14,6 +14,7 @@ import { GitNewBranchComponent } from './git-new-branch.component';
 import { GitSidebarComponent } from './git-sidebar.component';
 import { GitStripComponent } from './git-strip.component';
 import { GitViewService } from './git-view.service';
+import { ticketLabel } from '../board/ticket-card.component';
 
 /** Commits per page of history. */
 export const GRAPH_PAGE = 400;
@@ -146,7 +147,7 @@ function segPath(s: GraphSeg): string {
                   <span class="ref tag mono">{{ t }}</span>
                 }
               </span>
-              <span class="tk mono">{{ r.ticket ? 'T-' + r.ticket.id : '' }}</span>
+              <span class="tk mono">{{ r.ticket ? label(r.ticket) : '' }}</span>
               <span class="sha mono">{{ r.c.short }}</span>
               <span class="when mono">{{ r.working ? 'now' : when(r.c.timeSecs) }}</span>
             </div>
@@ -215,7 +216,7 @@ function segPath(s: GraphSeg): string {
           </dl>
           @if (selectedRow()?.ticket; as t) {
             <button type="button" class="tchip" (click)="openTicket.emit(t.id)">
-              <span class="mono muted">T-{{ t.id }}</span>
+              <span class="mono muted">{{ label(t) }}</span>
               <span class="tt">{{ t.title }}</span>
               <span class="muted">Open ›</span>
             </button>
@@ -759,6 +760,8 @@ export class GitViewComponent implements OnDestroy {
     this.svc.tick.update((n) => n + 1);
   }
 
+  protected readonly label = ticketLabel;
+
   protected isRemote(ref: string): boolean {
     return !!this.graph()?.branches.some((b) => b.remote && b.name === ref);
   }
@@ -766,7 +769,7 @@ export class GitViewComponent implements OnDestroy {
   /** `hmux/t-35-prefetch…` shows as `T-35` when it is a ticket's branch. */
   protected refLabel(ref: string): string {
     const t = this.ticketByBranch().get(ref);
-    return t ? `T-${t.id}` : ref;
+    return t ? ticketLabel(t) : ref;
   }
 
   protected refColor(ref: string, r: LogRow | null): string {

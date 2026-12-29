@@ -747,6 +747,7 @@ impl TicketEngine {
             agent_id: agent_id.to_string(),
             project: project.to_string(),
             ticket_id: id,
+            ticket_label: lbl.clone(),
             ticket_title: ticket.title.clone(),
             action: action.clone(),
             expires_ms: self.host().now_ms() + secs * 1000,

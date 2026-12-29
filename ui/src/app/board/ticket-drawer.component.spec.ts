@@ -272,6 +272,8 @@ describe('TicketDrawerComponent', () => {
   });
 
   it('shows a merge waiting for the main checkout', async () => {
+    expect(eventLine(ev(1, 'review_raised', { ticket: 9, label: 'T-2.3' })).label).toBe('Reviewer raised T-2.3');
+    expect(eventLine(ev(1, 'review_raised', { ticket: 9 })).label).toBe('Reviewer raised T-9');
     expect(eventLine(ev(1, 'merge_waiting', { error: 'commit or stash your changes to a.txt' }))).toEqual({
       label: 'Waiting for main checkout', detail: 'commit or stash your changes to a.txt',
     });

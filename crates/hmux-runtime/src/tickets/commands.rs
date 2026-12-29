@@ -1736,6 +1736,7 @@ pub struct BoardConfirmDto {
     pub agent_id: String,
     pub workspace_id: String,
     pub ticket_id: u32,
+    pub ticket_label: String,
     pub ticket_title: String,
     /// `start`, `resume`, `move`, `send_back`, `reset` or `delete`.
     pub action: String,
@@ -1758,6 +1759,7 @@ pub fn confirm_dto(r: &ConfirmRequest) -> BoardConfirmDto {
         agent_id: r.agent_id.clone(),
         workspace_id: r.project.clone(),
         ticket_id: r.ticket_id,
+        ticket_label: r.ticket_label.clone(),
         ticket_title: r.ticket_title.clone(),
         action: r.action.kind().to_string(),
         to,

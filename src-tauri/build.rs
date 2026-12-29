@@ -4,7 +4,7 @@ use std::path::PathBuf;
 /// `cargo build --workspace` the real sidecar may not have been copied yet
 /// (`scripts/copy-hook.sh` does that for `npm run dev/build`), so drop in a
 /// harmless placeholder that exits 0. The copy script always overwrites it
-/// (`scripts/fetch-acp-adapter.sh` and `scripts/fetch-codex-adapter.sh` for the ACP adapters).
+/// (`scripts/build-acp-adapters.sh` for the ACP adapters).
 fn ensure_sidecar_placeholder() {
     let triple = std::env::var("TARGET").expect("TARGET set by cargo");
     let ext = if triple.contains("windows") {
@@ -17,8 +17,7 @@ fn ensure_sidecar_placeholder() {
     for name in [
         "hmux-hook",
         "hmux-cli",
-        "claude-agent-acp",
-        "codex-acp",
+        "hmux-acp",
         "hmux-voice",
         "hmux-sim",
         "hmux-daemon",

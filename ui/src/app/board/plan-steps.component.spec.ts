@@ -39,6 +39,14 @@ describe('PlanStepsComponent', () => {
     expect(el.querySelectorAll('ol')[0].querySelectorAll('li').length).toBe(2);
   });
 
+  it('heads a sub-task’s steps with its T-<epic>.<n> label', () => {
+    const { el } = setup((h) => {
+      h.subs.set([{ id: 85, title: 'Runner', parentId: 80, subtaskIndex: 1 }] as TicketDto[]);
+      h.steps.set([step(1, { sub: 85 })]);
+    });
+    expect(el.querySelector('.hmx-plan-sub')!.textContent!.trim()).toBe('T-80.1 · Runner');
+  });
+
   it('marks_new_files', () => {
     const { el } = setup((h) => h.steps.set([step(1, { files: ['pty.rs', 'run.rs'], newFiles: ['run.rs'], check: 'cargo test' })]));
     const chips = Array.from(el.querySelectorAll('.hmx-plan-file')).map((e) => e.textContent!.trim());

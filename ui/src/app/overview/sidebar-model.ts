@@ -72,7 +72,7 @@ export interface SidebarContext {
   tabOpen(a: AgentDto): boolean;
   sims(ws: WorkspaceDto): SimTabDto[];
   /** The open ticket tabs; `name` is null when only the number is known. */
-  ticketTabs(ws: WorkspaceDto): { id: number; name: string | null }[];
+  ticketTabs(ws: WorkspaceDto): { id: number; name: string | null; label?: string }[];
 }
 
 /** Groups keep the order given: what an agent does never moves a workspace. */
@@ -151,10 +151,11 @@ function rowsOf(ws: WorkspaceDto, ticketOf: (a: AgentDto) => TicketAt | null, ti
         : [agentRow(a), ...[...subsOf(ws.agents, a.id).filter((s) => ctx.tabOpen(s)), ...reviewsOf(ws.agents, a.id)].map((s) => agentRow(s, a.id))];
       return rows.map((r) => ({ ...r, section, split: i.grouped ? i.key : null }));
     }));
-  const open = ctx.ticketTabs(ws).map(({ id, name }): WorkRow => {
+  const open = ctx.ticketTabs(ws).map(({ id, name, label }): WorkRow => {
     const ticket = tickets.find((x) => x.t.id === id) ?? null;
     const title = name ?? ticket?.t.title;
-    return { ...blank, key: `t:${id}`, section: 'tickets', ticketTab: id, ticket, title: id === NEW_TICKET ? 'New ticket' : title ? `T-${id} ${title}` : `T-${id}` };
+    const num = ticket?.t.label ?? label ?? `T-${id}`;
+    return { ...blank, key: `t:${id}`, section: 'tickets', ticketTab: id, ticket, title: id === NEW_TICKET ? 'New ticket' : title ? `${num} ${title}` : num };
   });
   return [...rows('chats'), ...rows('tickets'), ...open, ...rows('terminals')];
 }

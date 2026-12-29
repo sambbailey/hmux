@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
 import { PlanChangeDto, PlanStepDto, TicketDto } from '../api.service';
+import { ticketLabel } from './ticket-card.component';
 
 interface Group {
   sub: number | null;
@@ -117,6 +118,6 @@ export class PlanStepsComponent {
   private subTitle(id: number | null): string {
     if (id === null) return '';
     const t = this.subtasks().find((x) => x.id === id);
-    return t ? `T-${id} · ${t.title}` : `T-${id}`;
+    return t ? `${ticketLabel(t)} · ${t.title}` : `T-${id}`;
   }
 }

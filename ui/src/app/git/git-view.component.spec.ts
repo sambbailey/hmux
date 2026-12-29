@@ -37,7 +37,7 @@ async function flush(f: { detectChanges(): void; whenStable(): Promise<unknown> 
   }
 }
 
-async function setup(opts: { dirty?: boolean; graph?: GraphDto | null } = {}) {
+async function setup(opts: { dirty?: boolean; graph?: GraphDto | null; tickets?: TicketDto[] } = {}) {
   const api = {
     gitGraph: vi.fn(async () => (opts.graph === undefined ? GRAPH : opts.graph)),
     gitStatus: vi.fn(async () => ({ branch: 'master', detached: false, upstream: 'origin/master', base: 'origin/master', ahead: 0, behind: 0, files: opts.dirty ? [{ path: 'a', dir: '', name: 'a', status: 'modified', added: 1, removed: 0, tracked: true, origPath: null }] : [] })),
@@ -56,7 +56,7 @@ async function setup(opts: { dirty?: boolean; graph?: GraphDto | null } = {}) {
     gitMergeAbort: vi.fn(async (_w: string) => undefined),
     gitRenameBranch: vi.fn(async (_w: string, _o: string, _n: string) => undefined),
     gitDeleteRemoteBranch: vi.fn(async (_w: string, _n: string) => undefined),
-    boardState: vi.fn(async () => ({ tickets: [ticket(35, 'hmux/t-35-prefetch', 'Prefetch git log'), ticket(39, null, 'Notification opens ticket')] })),
+    boardState: vi.fn(async () => ({ tickets: opts.tickets ?? [ticket(35, 'hmux/t-35-prefetch', 'Prefetch git log'), ticket(39, null, 'Notification opens ticket')] })),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   const svc = TestBed.inject(GitViewService);
@@ -106,6 +106,18 @@ describe('GitViewComponent', () => {
     expect(rows[1].querySelector('.ref.remote')!.textContent).toBe('origin/master');
     expect(rows[2].querySelector('.ref.tag')!.textContent).toBe('v1');
     expect(rows.every((r) => r.querySelector('svg.g circle'))).toBe(true);
+  });
+
+  it('names a sub-task’s branch T-<epic>.<n> everywhere', async () => {
+    const subTask = { ...ticket(35, 'hmux/t-35-prefetch', 'Prefetch git log'), parentId: 30, subtaskIndex: 1 };
+    const { f, el } = await setup({ tickets: [subTask] });
+    const row = el.querySelector('.crow:not(.working)')!;
+    expect(row.querySelector('.ref')!.textContent).toBe('T-30.1');
+    expect(row.querySelector('.tk')!.textContent).toBe('T-30.1');
+    expect(el.querySelector('.branches')!.textContent).toContain('T-30.1');
+    (row as HTMLElement).click();
+    await flush(f);
+    expect(el.querySelector('.tchip')!.textContent).toContain('T-30.1');
   });
 
   it('names ticket branches by ticket in the sidebar', async () => {

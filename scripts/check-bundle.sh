@@ -9,12 +9,12 @@ fail() { echo "check-bundle: $*" >&2; exit 1; }
 [ -d "$app" ] || fail "bundle missing: $app"
 got="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
 [ "$got" = "$id" ] || fail "unexpected bundle id $got"
-# The Claude tab's adapter must survive signing (it needs the JIT entitlements
-# in src-tauri/entitlements.plist).
-"$app/Contents/MacOS/claude-agent-acp" --version >/dev/null 2>&1 ||
-  fail "bundled claude-agent-acp does not start (signing/entitlements?)"
-"$app/Contents/MacOS/codex-acp" --version >/dev/null 2>&1 ||
-  fail "bundled codex-acp does not start (signing/entitlements?)"
+# The Claude and Codex adapters must survive signing (they need the JIT
+# entitlements in src-tauri/entitlements.plist).
+for adapter in claude codex; do
+  "$app/Contents/MacOS/hmux-acp" "$adapter" --version >/dev/null 2>&1 ||
+    fail "bundled hmux-acp $adapter does not start (signing/entitlements?)"
+done
 # The simulator helper: a check without Xcode still answers in JSON.
 { "$app/Contents/MacOS/hmux-sim" check 2>/dev/null || true; } | grep -q '"ok"' ||
   fail "bundled hmux-sim does not start (signing?)"

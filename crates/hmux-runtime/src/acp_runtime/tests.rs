@@ -1546,7 +1546,7 @@ fn fresh_claude_tab_stays_lazy_on_open() {
 
 /// The real adapter and the user's real Claude Code: one trivial prompt.
 /// Spends a little quota, so it only runs on request:
-/// `HMUX_ACP_ADAPTER=<path to claude-agent-acp> cargo test -p hmux --lib real_adapter -- --ignored`
+/// `HMUX_ACP_ADAPTER=<path to hmux-acp> cargo test -p hmux-runtime --lib real_adapter -- --ignored`
 #[test]
 #[ignore]
 fn real_adapter_answers_a_prompt() {
@@ -1606,11 +1606,19 @@ fn real_adapter_answers_a_prompt() {
 
 /// The real adapter and the user's real Codex: runs one command, then a second
 /// runtime loads the stored session. Spends a little quota, so only on request:
-/// `HMUX_CODEX_DIR=<folder with codex-acp> cargo test -p hmux-runtime --lib real_codex -- --ignored`
+/// `HMUX_ACP_DIR=<folder with hmux-acp> cargo test -p hmux-runtime --lib real_codex -- --ignored`
 #[test]
 #[ignore]
 fn real_codex_runs_a_command_and_resumes() {
     real_agent_runs_a_command_and_resumes("codex");
+}
+
+/// The same with the user's real Claude Code:
+/// `HMUX_ACP_DIR=<folder with hmux-acp> cargo test -p hmux-runtime --lib real_claude -- --ignored`
+#[test]
+#[ignore]
+fn real_claude_runs_a_command_and_resumes() {
+    real_agent_runs_a_command_and_resumes("claude");
 }
 
 /// The same with the user's real Grok Build:
@@ -1622,7 +1630,7 @@ fn real_grok_runs_a_command_and_resumes() {
 }
 
 fn real_agent_runs_a_command_and_resumes(agent: &'static str) {
-    let exe_dir = std::path::PathBuf::from(std::env::var_os("HMUX_CODEX_DIR").unwrap_or_default());
+    let exe_dir = std::path::PathBuf::from(std::env::var_os("HMUX_ACP_DIR").unwrap_or_default());
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::at(dir.path());
     paths.ensure().unwrap();
@@ -1641,6 +1649,14 @@ fn real_agent_runs_a_command_and_resumes(agent: &'static str) {
         let (path, home) = (Some(std::ffi::OsStr::new(&path)), dirs::home_dir());
         let spec = match agent {
             "grok" => grok::spec(cwd, env, path, home.as_deref())?,
+            "claude" => launch::adapter_spec(&launch::LaunchInputs {
+                exe_dir: &exe_dir,
+                dev_override: None,
+                cwd,
+                base_env: env,
+                path_env: path,
+                home: home.as_deref(),
+            })?,
             _ => codex::spec(&exe_dir, cwd, env, path, home.as_deref())?,
         };
         Ok(app::spawn_adapter(spec.command()).unwrap())
@@ -1664,8 +1680,11 @@ fn real_agent_runs_a_command_and_resumes(agent: &'static str) {
             .any(|b| matches!(&b.block, Block::ToolResult { text, .. } if text.contains("hmux-ok")))
     };
     let rt = AcpRuntime::new(core.clone(), Arc::new(RecSink::default()), launcher.clone());
-    assert!(rt.resume(&id), "starts on open");
-    wait(&rt, "start", 0);
+    // A fresh Claude tab starts with its first prompt instead.
+    if agent != "claude" {
+        assert!(rt.resume(&id), "starts on open");
+        wait(&rt, "start", 0);
+    }
     // Whatever model Codex's own config names, the tab must be able to answer.
     println!("MODEL {:?}", rt.config(&id).first());
     rt.prompt(&id, "Run exactly this command, then stop: echo hmux-ok")
