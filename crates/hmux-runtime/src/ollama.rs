@@ -123,7 +123,7 @@ pub fn models(base: &str) -> Result<Vec<LocalModel>, OllamaError> {
     models_with(base, installed())
 }
 
-fn models_with(base: &str, installed: bool) -> Result<Vec<LocalModel>, OllamaError> {
+pub(crate) fn models_with(base: &str, installed: bool) -> Result<Vec<LocalModel>, OllamaError> {
     let fail = |e| error(e, installed);
     let mut out = Vec::new();
     for m in tags(base).map_err(fail)? {

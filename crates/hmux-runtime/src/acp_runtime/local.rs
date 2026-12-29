@@ -251,6 +251,12 @@ impl AcpRuntime {
         *lock(&self.0.ollama) = base.to_string();
     }
 
+    /// Tests answer for whether this Mac has Ollama.
+    #[cfg(test)]
+    pub(super) fn set_ollama_installed(&self, installed: fn() -> bool) {
+        *lock(&self.0.ollama_installed) = installed;
+    }
+
     pub(super) fn is_local(&self, agent_id: &str) -> bool {
         lock(&self.0.core.store)
             .agent(&AgentId(agent_id.to_string()))
@@ -269,9 +275,11 @@ impl AcpRuntime {
 
     pub(super) fn local_models(&self) -> Result<Vec<ollama::LocalModel>, AcpError> {
         let base = lock(&self.0.ollama).clone();
-        ollama::models(&base).map_err(|e| match e {
+        let installed = *lock(&self.0.ollama_installed);
+        ollama::models_with(&base, installed()).map_err(|e| match e {
+            ollama::OllamaError::NotInstalled => AcpError::OllamaNotInstalled,
+            ollama::OllamaError::NotRunning => AcpError::OllamaNotRunning,
             ollama::OllamaError::Failed(_) => AcpError::Io(e.to_string()),
-            _ => AcpError::OllamaNotRunning,
         })
     }
 

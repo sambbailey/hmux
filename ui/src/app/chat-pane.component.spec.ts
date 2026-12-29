@@ -906,10 +906,11 @@ describe('ChatPaneComponent', () => {
     const openedAway = async (why: string, stored = true) => {
       const acpResume = vi.fn().mockRejectedValue(why);
       const localModels = vi.fn().mockRejectedValue('not_running');
-      const t = setup({ type: 'not_started' }, [], { acpResume, localModels, openOllama: vi.fn().mockResolvedValue(undefined) });
+      const openUrl = vi.fn().mockResolvedValue(undefined);
+      const t = setup({ type: 'not_started' }, [], { acpResume, localModels, openUrl, openOllama: vi.fn().mockResolvedValue(undefined) });
       t.f.componentInstance.agent.set({ ...agent(), name: 'Local', acpAgent: 'local', acpModel: 'gemma4:26b', stored });
       await flush(t.f);
-      return { ...t, acpResume, localModels };
+      return { ...t, acpResume, localModels, openUrl };
     };
 
     it('a_stored_chat_opened_without_ollama_says_so_and_loads_on_retry', async () => {
@@ -952,9 +953,41 @@ describe('ChatPaneComponent', () => {
       }
     });
 
+    it('says_open_it_once_a_missing_ollama_is_installed', async () => {
+      vi.useFakeTimers();
+      try {
+        const acpResume = vi.fn().mockRejectedValue('Ollama isn\'t installed');
+        const localModels = vi.fn().mockRejectedValue('not_running');
+        const t = setup({ type: 'not_started' }, [], { acpResume, localModels });
+        t.f.componentInstance.agent.set({ ...agent(), name: 'Local', acpAgent: 'local' });
+        t.f.detectChanges();
+        await vi.advanceTimersByTimeAsync(10);
+        await vi.advanceTimersByTimeAsync(3000);
+        t.f.detectChanges();
+        expect(q(t.el, '.notice')!.textContent).toContain('Ollama isn’t running');
+        expect(q(t.el, '.notice button')!.textContent!.trim()).toBe('Open Ollama');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('a_slow_ollama_is_a_reason_too', async () => {
       const t = await openedAway('Ollama didn\'t answer: timed out');
       expect(q(t.el, '.notice')!.textContent).toContain('Ollama didn’t answer');
+    });
+
+    it('a_tab_without_ollama_installed_offers_to_get_it', async () => {
+      const t = await openedAway('Ollama isn\'t installed');
+      expect(q(t.el, '.notice')!.textContent).toContain('Local needs Ollama');
+      expect(q(t.el, '.notice button')!.textContent!.trim()).toBe('Get Ollama');
+      q(t.el, '.notice button')!.click();
+      expect(t.openUrl).toHaveBeenCalledWith('https://ollama.com/download');
+    });
+
+    it('a_message_refused_without_ollama_installed_offers_to_get_it', async () => {
+      const t = await refused('Ollama isn\'t installed');
+      expect(q(t.el, '.notice')!.textContent).toContain('Local needs Ollama');
+      expect(q(t.el, '.notice button')!.textContent!.trim()).toBe('Get Ollama');
     });
 
     it('a_new_tab_without_ollama_keeps_its_welcome_and_says_why', async () => {

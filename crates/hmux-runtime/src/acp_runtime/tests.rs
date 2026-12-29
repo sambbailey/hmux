@@ -11722,6 +11722,7 @@ fn fx_local(script: Script) -> Fx {
         },
     );
     f.rt.set_ollama(&ollama_with(&["gemma4:26b", "qwen3:14b"]));
+    f.rt.set_ollama_installed(|| true);
     f.core
         .update_settings(hmux_core::settings::Settings {
             local_model: Some("gemma4:26b".into()),
@@ -11877,6 +11878,19 @@ fn opening_a_local_tab_starts_nothing_while_ollama_is_away() {
     f.rt.set_ollama(&garbled);
     let why = f.rt.try_resume(&f.id).unwrap_err().to_string();
     assert!(why.starts_with("Ollama didn't answer"), "{why}");
+    assert!(lock(&f.fake.seen).launch_agents.is_empty());
+}
+
+#[test]
+fn a_missing_ollama_is_not_called_a_stopped_one() {
+    let f = fx_local(Script::default());
+    f.rt.set_ollama("http://127.0.0.1:1");
+    f.rt.set_ollama_installed(|| false);
+    assert_eq!(f.rt.try_resume(&f.id), Err(AcpError::OllamaNotInstalled));
+    assert_eq!(
+        f.rt.prompt(&f.id, "hi").unwrap_err().to_string(),
+        "Ollama isn't installed"
+    );
     assert!(lock(&f.fake.seen).launch_agents.is_empty());
 }
 

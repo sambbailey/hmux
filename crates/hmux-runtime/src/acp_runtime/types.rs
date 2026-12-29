@@ -108,6 +108,8 @@ pub enum AcpError {
     LocalModelGone(String),
     /// An image for a Local tab whose model can't see.
     NoVision(String),
+    /// Ollama isn't on this Mac.
+    OllamaNotInstalled,
     /// Ollama doesn't answer.
     OllamaNotRunning,
     Io(String),
@@ -152,6 +154,7 @@ impl std::fmt::Display for AcpError {
                 f,
                 "{m} can't see images. Remove the image or pick a model that does."
             ),
+            AcpError::OllamaNotInstalled => write!(f, "Ollama isn't installed"),
             AcpError::OllamaNotRunning => write!(f, "Ollama isn't running"),
             AcpError::Io(e) => write!(f, "{e}"),
         }

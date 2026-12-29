@@ -383,6 +383,7 @@ struct Inner {
     launcher: Launcher,
     /// Where Local tabs ask Ollama (tests point it at a fake).
     ollama: Mutex<String>,
+    ollama_installed: Mutex<fn() -> bool>,
     /// The owner's home folder, where Claude Code keeps which projects they trust.
     home: Option<PathBuf>,
     attacher: Mutex<Option<Attacher>>,
@@ -511,6 +512,7 @@ impl AcpRuntime {
             sink,
             launcher,
             ollama: Mutex::new(crate::ollama::BASE.to_string()),
+            ollama_installed: Mutex::new(crate::ollama::installed),
             home,
             attacher: Mutex::new(None),
             killer: Mutex::new(None),

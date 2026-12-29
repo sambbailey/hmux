@@ -76,6 +76,7 @@ const VERB_MS = 4000;
 const BRIEF_FAILED = "Couldn't get a brief. Try again.";
 /** How often a pane waiting for Ollama looks for it. */
 const OLLAMA_LOOK_MS = 3000;
+const OLLAMA_DOWNLOAD = 'https://ollama.com/download';
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** The composer grows to this height, then scrolls. */
 const MAX_INPUT_PX = 200;
@@ -233,6 +234,8 @@ function cannotRun(type: AcpTabState['type']): boolean {
           <button type="button" class="secondary" [disabled]="acting() === 'login'" (click)="login.emit()">Log in</button>
         } @else if (n.kind === 'ollama') {
           <button type="button" class="secondary" (click)="openOllama()">Open Ollama</button>
+        } @else if (n.kind === 'no-ollama') {
+          <button type="button" class="secondary" (click)="getOllama()">Get Ollama</button>
         } @else if (n.kind === 'model') {
           <button type="button" class="secondary" (click)="openPicker('model')">Choose a model</button>
         } @else if (n.kind === 'install' && harness()?.id === 'local') {
@@ -820,7 +823,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   private readonly calls = signal<ServerCalls | null>(null);
   private readonly footer = viewChild(ChatFooterComponent);
   /** Why a Local tab's last message wasn't sent, when there is something to do about it. */
-  private readonly localStop = signal<(Notice & { kind: 'ollama' | 'model' }) | null>(null);
+  private readonly localStop = signal<(Notice & { kind: 'no-ollama' | 'ollama' | 'model' }) | null>(null);
   private readonly claudeHere = inject(ClaudeHere);
   /** The other Mac this tab's Claude runs on: its account is not ours to sign in. */
   private readonly elsewhere = computed(() => this.claudeHere.elsewhere(this.agent()));
@@ -1187,11 +1190,12 @@ export class ChatPaneComponent implements OnInit, Findable {
     try {
       if (await this.api.acpResume(this.agent().id)) this.resuming.set(true);
       this.loadError.set(null);
-      if (this.localStop()?.kind === 'ollama') this.localStop.set(null);
+      if (this.ollamaAway()) this.localStop.set(null);
     } catch (e) {
       if (this.harness()?.id === 'local' && errText(e).startsWith('Ollama ')) {
         const stored = !!this.agent().stored;
-        this.explainOllama(errText(e), stored ? 'Open it and this conversation loads.' : 'Open it to start chatting.');
+        const then = stored ? 'this conversation loads' : 'you can start chatting';
+        this.explainOllama(errText(e), `Open it and ${then}.`, `Install it and ${then}.`);
         // The notice has the reason; a stored chat shows as not loaded, not as new.
         this.loadError.set(stored ? '' : null);
       } else {
@@ -1429,8 +1433,8 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   /** Put the runtime's refusal of a Local message into words, with what to do. */
   private explainLocal(why: string): void {
-    if (why.includes('Ollama isn\'t running')) {
-      this.explainOllama(why, 'Open it, then send your message again.');
+    if (why.includes('Ollama isn\'t running') || why.includes('Ollama isn\'t installed')) {
+      this.explainOllama(why, 'Open it, then send your message again.', 'Install it, then send your message again.');
     } else if (why.includes('is no longer in Ollama')) {
       const model = why.slice(0, why.indexOf(' is no longer'));
       this.localStop.set({ kind: 'model', title: `${model} is no longer in Ollama`, text: 'Pick another model to carry on. Local never swaps one by itself.' });
@@ -1439,18 +1443,27 @@ export class ChatPaneComponent implements OnInit, Findable {
     }
   }
 
-  private explainOllama(why: string, then: string): void {
+  private explainOllama(why: string, open: string, install: string): void {
+    if (why.includes('isn\'t installed')) {
+      this.localStop.set({ kind: 'no-ollama', title: 'Local needs Ollama', text: `It runs the models on this Mac. ${install}` });
+      return;
+    }
     const slow = why.includes('didn\'t answer');
     this.localStop.set({
       kind: 'ollama',
       title: slow ? 'Ollama didn’t answer' : 'Ollama isn’t running',
-      text: `Local needs it to reach your models. ${then}`,
+      text: `Local needs it to reach your models. ${open}`,
     });
+  }
+
+  private ollamaAway(): boolean {
+    const kind = this.localStop()?.kind;
+    return kind === 'ollama' || kind === 'no-ollama';
   }
 
   /** While the notice says Ollama is away, look for it; then load what waited. */
   private watchOllama(): void {
-    const away = computed(() => this.localStop()?.kind === 'ollama');
+    const away = computed(() => this.ollamaAway());
     effect((onCleanup) => {
       if (!away()) return;
       const timer = setInterval(() => {
@@ -1460,7 +1473,12 @@ export class ChatPaneComponent implements OnInit, Findable {
             this.localStop.set(null);
             if (this.state().type === 'not_started') void this.load();
           },
-          () => {},
+          (e: unknown) => {
+            // Installed since: now it only needs opening.
+            if (errText(e) === 'not_running' && this.localStop()?.kind === 'no-ollama') {
+              this.explainOllama('Ollama isn\'t running', 'Open it to carry on.', '');
+            }
+          },
         );
       }, OLLAMA_LOOK_MS);
       onCleanup(() => clearInterval(timer));
@@ -1473,6 +1491,10 @@ export class ChatPaneComponent implements OnInit, Findable {
         if (this.localStop()?.kind === 'model') this.localStop.set(null);
       });
     });
+  }
+
+  protected getOllama(): void {
+    void this.api.openUrl(OLLAMA_DOWNLOAD).catch(() => {});
   }
 
   protected openOllama(): void {
@@ -2135,7 +2157,7 @@ function readBase64(file: Blob): Promise<string> {
 
 /** The banner above the message box. */
 interface Notice {
-  kind: 'login' | 'install' | 'crashed' | 'failed' | 'waiting' | 'action' | 'ollama' | 'model';
+  kind: 'login' | 'install' | 'crashed' | 'failed' | 'waiting' | 'action' | 'no-ollama' | 'ollama' | 'model';
   title: string;
   text: string;
   detail?: string;
