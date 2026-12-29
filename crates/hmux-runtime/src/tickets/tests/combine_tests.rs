@@ -239,7 +239,7 @@ fn planned() -> (tempfile::TempDir, String, String, Vec<Combined>) {
     fs::write(p.join("b.txt"), lines(&[(9, "mine too")])).unwrap();
     let old = out(p, &["rev-parse", "main"]).trim().to_string();
     let new = out(p, &["rev-parse", "topic"]).trim().to_string();
-    let files = plan(p, &old, &new, &["a.txt".into(), "b.txt".into()]).unwrap();
+    let files = plan(p, &old, &new, &["a.txt".into(), "b.txt".into()], &[]).unwrap();
     (d, old, new, files)
 }
 

@@ -12,8 +12,8 @@ use super::engine::settle_direct;
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
 use super::machine::{
-    Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_CONFLICT, SUB_INTEGRATING, SUB_MERGE_WAIT,
-    SUB_MERGING, SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
+    Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_APPLY, SUB_CONFLICT, SUB_INTEGRATING,
+    SUB_MERGE_WAIT, SUB_MERGING, SUB_READY, SUB_RESOLVING, SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
 use super::review::STARTING;
 use super::stops::EndedBy;
@@ -147,6 +147,14 @@ impl TicketEngine {
             if let Err(e) = self.apply(project, id, Input::MergeOk) {
                 self.fail(project, id, &e);
             }
+            return;
+        }
+        if t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_RESOLVING) {
+            self.reconcile_resolving(project, id);
+            return;
+        }
+        if t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_APPLY) {
+            // Waiting on the owner, not in flight.
             return;
         }
         if t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_REVIEWING) {

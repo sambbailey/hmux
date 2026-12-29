@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 
 use super::commands::AskOption;
-use super::config::{BoardConfig, EpicQuestionsTo};
+use super::config::{BoardConfig, EpicQuestionsTo, MergerFor};
 use super::{
     CreatedBy, PlanStep, Run, Ticket, TicketKind, TicketState, REBASE_QUEUED, REBASE_SENT,
 };
@@ -23,6 +23,37 @@ pub const SUB_MERGING: &str = "merging";
 /// A top-level merge is blocked by uncommitted changes in the base checkout and
 /// retries. Not busy: the owner may still Approve, Send back or Reset.
 pub const SUB_MERGE_WAIT: &str = "waiting for main checkout";
+/// The merger agent is settling a conflict.
+pub const SUB_RESOLVING: &str = "resolving conflict";
+/// The merger's result waits for the owner. Not busy: they may send it back.
+pub const SUB_APPLY: &str = "waiting for you to apply";
+
+/// What a ticket's merge conflicts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictWith {
+    /// Commits on the base branch.
+    Base,
+    /// Uncommitted edits in its checkout.
+    LocalEdits,
+}
+
+impl ConflictWith {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConflictWith::Base => "base",
+            ConflictWith::LocalEdits => "local_edits",
+        }
+    }
+
+    pub fn parse(s: &str) -> ConflictWith {
+        match s {
+            "local_edits" => ConflictWith::LocalEdits,
+            _ => ConflictWith::Base,
+        }
+    }
+}
+
 /// A reviewer agent is reviewing the ticket in Review.
 pub const SUB_REVIEWING: &str = "reviewing";
 /// A sub-task passed review (or was approved) and waits for the lead's merge.
@@ -122,6 +153,23 @@ pub enum Input {
     },
     /// The wait is over and the merge runs again.
     MergeResume,
+    /// The merge conflicts and the merger takes over.
+    ConflictFound {
+        with: ConflictWith,
+        paths: Vec<String>,
+    },
+    /// The merger settled it.
+    MergerDone {
+        with: ConflictWith,
+    },
+    /// The merger's result is for the owner to apply.
+    MergerHeld {
+        why: String,
+    },
+    /// The attempt ended without a result; `alert` once none are left.
+    MergerFailed {
+        alert: Option<String>,
+    },
     SendBack {
         notes: String,
     },
@@ -198,6 +246,10 @@ impl Input {
             Input::MergeFailed { .. } => "merge_failed",
             Input::MergeWaiting { .. } => "merge_waiting",
             Input::MergeResume => "merge_resume",
+            Input::ConflictFound { .. } => "conflict_found",
+            Input::MergerDone { .. } => "merger_done",
+            Input::MergerHeld { .. } => "merger_held",
+            Input::MergerFailed { .. } => "merger_failed",
             Input::SendBack { .. } => "send_back",
             Input::BaseMoved { .. } => "base_moved",
             Input::CaughtUp { .. } => "caught_up",
@@ -225,6 +277,13 @@ pub enum Effect {
     StartReviewer,
     /// Stop and archive the ticket's reviewer tab (no-op without one).
     StopReviewer,
+    /// Start the merger agent's tab on a conflict.
+    StartMerger {
+        with: ConflictWith,
+        paths: Vec<String>,
+    },
+    /// Stop and archive the merger's tab (no-op without one).
+    StopMerger,
     ArchiveTab,
     RemoveWorktree {
         delete_branch: bool,
@@ -319,7 +378,7 @@ fn not_allowed(t: &Ticket, input: &Input) -> MachineError {
 pub(super) fn busy(t: &Ticket) -> bool {
     matches!(
         t.sub_status.as_deref(),
-        Some(SUB_RUNNING_CHECKS) | Some(SUB_MERGING) | Some(SUB_REVIEWING)
+        Some(SUB_RUNNING_CHECKS) | Some(SUB_MERGING) | Some(SUB_REVIEWING) | Some(SUB_RESOLVING)
     )
 }
 
@@ -416,6 +475,9 @@ impl Step {
     }
 
     fn reset(&mut self) {
+        if self.sub_status.as_deref() == Some(SUB_RESOLVING) {
+            self.effects.push(Effect::StopMerger);
+        }
         self.go(TicketState::Backlog);
         self.behind_base = false;
         self.base_conflicts.clear();
@@ -866,6 +928,71 @@ fn apply(
             }
             Ok("")
         }
+        Input::ConflictFound { with, paths } => {
+            if in_review && t.parent_id.is_none() && t.sub_status.as_deref() == Some(SUB_MERGING) {
+                s.sub_status = Some(SUB_RESOLVING.into());
+                s.event("merger_started", json!({"with": with, "paths": paths}));
+                s.effects.push(Effect::StartMerger {
+                    with: *with,
+                    paths: paths.clone(),
+                });
+            }
+            Ok("")
+        }
+        Input::MergerDone { with } => {
+            let resolving = matches!(t.sub_status.as_deref(), Some(SUB_RESOLVING | SUB_APPLY));
+            if !in_review || !resolving {
+                return Ok("");
+            }
+            s.event("merger_done", json!({"with": with}));
+            s.effects.push(Effect::StopMerger);
+            match with {
+                ConflictWith::LocalEdits => {
+                    s.sub_status = Some(SUB_MERGING.into());
+                    s.effects.push(Effect::Merge);
+                    Ok("")
+                }
+                // The branch changed, so it is checked and reviewed again.
+                ConflictWith::Base => {
+                    s.resume_agent();
+                    s.behind_base = false;
+                    s.base_conflicts.clear();
+                    if cfg.check_command.trim().is_empty() {
+                        s.enter_review(cfg);
+                        Ok("conflict settled")
+                    } else {
+                        s.sub_status = Some(SUB_RUNNING_CHECKS.into());
+                        s.effects.push(Effect::RunChecks);
+                        Ok("")
+                    }
+                }
+            }
+        }
+        Input::MergerHeld { why } => {
+            if in_review && t.sub_status.as_deref() == Some(SUB_RESOLVING) {
+                s.sub_status = Some(SUB_APPLY.into());
+                s.event("merger_held", json!({"why": why}));
+                s.effects.push(Effect::StopMerger);
+                s.effects
+                    .push(Effect::NotifyMergeWaiting { error: why.clone() });
+            }
+            Ok("")
+        }
+        Input::MergerFailed { alert } => {
+            if in_review && t.sub_status.as_deref() == Some(SUB_RESOLVING) {
+                // Back to the merge: it starts the merger again, or waits.
+                s.sub_status = Some(SUB_MERGING.into());
+                s.event("merger_failed", json!({"report": alert}));
+                s.effects.push(Effect::StopMerger);
+                if let Some(report) = alert {
+                    s.effects.push(Effect::NotifyMergeWaiting {
+                        error: report.clone(),
+                    });
+                }
+                s.effects.push(Effect::Merge);
+            }
+            Ok("")
+        }
         Input::MergeResume => {
             if in_review && t.sub_status.as_deref() == Some(SUB_MERGE_WAIT) {
                 s.sub_status = Some(SUB_MERGING.into());
@@ -1023,7 +1150,14 @@ fn apply(
                 s.event("base_conflict", json!({"paths": conflicts}));
             }
             let changed = *conflicts != t.base_conflicts;
-            if !conflicts.is_empty() && cfg.auto_rebase_on_behind && !busy(t) && !waiting_on_lead(t)
+            // While the merger handles committed work, it settles this at
+            // merge time; a sub-task's conflicts are still the lead's.
+            let merger = cfg.merger_for != MergerFor::Off && t.parent_id.is_none();
+            if !conflicts.is_empty()
+                && cfg.auto_rebase_on_behind
+                && !merger
+                && !busy(t)
+                && !waiting_on_lead(t)
             {
                 if in_review {
                     // The agent is idle with the ticket parked in Review: take it
@@ -1216,8 +1350,43 @@ mod tests {
         }
     }
 
+    /// The merger off: conflicts go to the ticket's agent.
     fn cfg() -> BoardConfig {
-        BoardConfig::default()
+        BoardConfig {
+            merger_for: MergerFor::Off,
+            ..BoardConfig::default()
+        }
+    }
+
+    #[test]
+    fn sub_tasks_never_go_to_the_merger() {
+        let mut t = ticket(TicketState::Review);
+        t.sub_status = Some(SUB_MERGING.into());
+        t.parent_id = Some(9);
+        let found = Input::ConflictFound {
+            with: ConflictWith::Base,
+            paths: vec!["a.rs".into()],
+        };
+        let s = step(&t, Some(&run(0, 0)), &BoardConfig::default(), found).unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+        assert!(s.effects.is_empty());
+    }
+
+    #[test]
+    fn with_the_merger_on_a_base_conflict_is_not_sent_to_the_agent() {
+        for state in [TicketState::InProgress, TicketState::Review] {
+            let conflicts = vec!["a.rs".into()];
+            let input = Input::BaseMoved { conflicts };
+            let s = step(
+                &ticket(state),
+                Some(&run(0, 0)),
+                &BoardConfig::default(),
+                input,
+            )
+            .unwrap();
+            assert_eq!(s.to, state);
+            assert!(s.effects.is_empty(), "{:?}", s.effects);
+        }
     }
 
     fn cfg_checks() -> BoardConfig {

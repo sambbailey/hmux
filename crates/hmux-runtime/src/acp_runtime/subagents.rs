@@ -543,6 +543,9 @@ impl AcpRuntime {
                 if t.is_planner_agent(agent_id) {
                     f.clear();
                     f.push("plan");
+                } else if t.is_merger_agent(agent_id) {
+                    f.clear();
+                    f.push("merger");
                 } else if t.is_reviewer_agent(agent_id) {
                     f.clear();
                     f.push("review");

@@ -63,6 +63,7 @@ pub(super) fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
         "rebase_prompt" => &cfg.rebase_prompt,
         "send_back_prompt" => &cfg.send_back_prompt,
         "reviewer_prompt" => &cfg.reviewer_prompt,
+        "merger_prompt" => &cfg.merger_prompt,
         "epic_prompt" => &cfg.epic_prompt,
         "epic_ready_prompt" => &cfg.epic_ready_prompt,
         "epic_conflict_prompt" => &cfg.epic_conflict_prompt,
@@ -161,6 +162,14 @@ impl TicketEngine {
                 }
                 Effect::StartReviewer => self.schedule_reviewers(project),
                 Effect::StopReviewer => self.stop_reviewer(project, ticket.id),
+                Effect::StartMerger { with, paths } => {
+                    let (p, id) = (project.to_string(), ticket.id);
+                    let (with, paths) = (with.to_owned(), paths.to_owned());
+                    self.spawn_worker(project, ticket.id, move |eng| {
+                        eng.start_merger(&p, id, with, &paths)
+                    })?;
+                }
+                Effect::StopMerger => self.stop_merger(project, ticket.id),
                 Effect::FlagBehindBaseOthers => {
                     let base = run
                         .and_then(snapshot)

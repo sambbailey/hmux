@@ -328,6 +328,42 @@ fn plan_tools() -> Vec<Value> {
     ]
 }
 
+fn ask_agent_tool() -> Value {
+    json!({
+        "name": "ask_agent",
+        "description": "Message an agent the user mentioned with @ (by name or id). It works in its own tab and you are told when it replies, so don't wait or check. You get 3 messages per mention, and each costs that agent's usage: ask one complete question, point to files and branches instead of pasting them. If this is refused, tell the user why.",
+        "inputSchema": {"type": "object", "properties": {
+            "agent": {"type": "string", "description": "The mentioned agent's name or id."},
+            "text": {"type": "string", "description": "The question or task, complete on its own."}
+        }, "required": ["agent", "text"]}
+    })
+}
+
+/// The tools of a ticket's merger tab (feature `merger`).
+fn merge_tools() -> Vec<Value> {
+    let report = json!({"type": "string", "description": "Four parts: what clashed, what each side wanted, what you chose, why."});
+    vec![
+        json!({
+            "name": "merge_context",
+            "description": "The clashing files and everything to read about both sides. Call this first.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "merge_resolved",
+            "description": "Call once, last, when the conflict markers are gone and the nearest tests pass. hmux commits or lands the result; you never do.",
+            "inputSchema": {"type": "object", "properties": {
+                "report": report,
+                "level": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Keeping both sides' behaviour: 1-7. Dropping or changing what one side does: 8 or more. Losing work that can't be undone: 10."}
+            }, "required": ["report", "level"]}
+        }),
+        json!({
+            "name": "merge_give_up",
+            "description": "Call once, last, when you can't settle the conflict.",
+            "inputSchema": {"type": "object", "properties": {"report": report}, "required": ["report"]}
+        }),
+    ]
+}
+
 fn review_tools() -> Vec<Value> {
     vec![
         json!({
@@ -581,6 +617,12 @@ pub fn tools_for(role: &str, features: &str) -> Value {
         // A planner edits only its own ticket: nothing else.
         return Value::Array(plan_tools());
     }
+    if has("merger") {
+        // A merger settles its one conflict, asking either side.
+        let mut tools = merge_tools();
+        tools.push(ask_agent_tool());
+        return Value::Array(tools);
+    }
     if has("review") {
         // A reviewer is read-only: no subagents, no tickets, no board.
         let mut tools = review_tools();
@@ -642,14 +684,7 @@ pub fn tools_for(role: &str, features: &str) -> Value {
                 "agent": {"type": "string", "description": "The subagent's name or id."}
             }, "required": ["agent"]}
         }),
-        json!({
-            "name": "ask_agent",
-            "description": "Message an agent the user mentioned with @ (by name or id). It works in its own tab and you are told when it replies, so don't wait or check. You get 3 messages per mention, and each costs that agent's usage: ask one complete question, point to files and branches instead of pasting them. If this is refused, tell the user why.",
-            "inputSchema": {"type": "object", "properties": {
-                "agent": {"type": "string", "description": "The mentioned agent's name or id."},
-                "text": {"type": "string", "description": "The question or task, complete on its own."}
-            }, "required": ["agent", "text"]}
-        }),
+        ask_agent_tool(),
     ];
     if teams {
         tools.extend(team_tools());
@@ -1643,11 +1678,30 @@ mod tests {
             ("lead", "tickets,board", true),
             ("lead", "plan", false),
             ("lead", "review", false),
+            ("lead", "merger", true),
             ("teammate", "teams", false),
             (TAB_ROLE, "board", false),
         ] {
             let got = names(&listed(role, features)).contains(&"ask_agent");
             assert_eq!(got, has, "{role} {features}");
+        }
+    }
+
+    #[test]
+    fn a_merger_gets_only_its_tools_and_ask_agent() {
+        assert_eq!(
+            names(&listed("lead", "merger,tickets,board")),
+            [
+                "merge_context",
+                "merge_resolved",
+                "merge_give_up",
+                "ask_agent"
+            ]
+        );
+        for features in ["tickets", "review", "board"] {
+            assert!(!names(&listed("lead", features))
+                .iter()
+                .any(|n| n.starts_with("merge_")));
         }
     }
 

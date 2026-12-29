@@ -143,6 +143,7 @@ pub fn plan(
     old: &str,
     new: &str,
     paths: &[String],
+    resolved: &[Combined],
 ) -> Result<Vec<Combined>, Vec<Clash>> {
     let all_clash = |why| {
         let clash = |p: &String| Clash {
@@ -174,10 +175,15 @@ pub fn plan(
     let mut done = Vec::new();
     let mut clashes = Vec::new();
     for path in paths {
+        let settled = resolved
+            .iter()
+            .find(|c| c.path == *path && fs::read(root.join(path)).ok().as_ref() == Some(&c.local));
         let why = if staged.contains(path) {
             Err(ClashWhy::Staged)
         } else if untracked.contains(path) {
             Err(ClashWhy::Untracked)
+        } else if let Some(c) = settled {
+            Ok(c.clone())
         } else {
             one(checkout, &root, old, new, path, &scratch)
         };
@@ -250,6 +256,38 @@ fn one(
         local,
         result: merged.stdout,
     })
+}
+
+/// `path`'s merged version (`new`) and the checkout's `local` one combined,
+/// with conflict markers where they disagree.
+pub(super) fn marked(
+    checkout: &Path,
+    old: &str,
+    new: &str,
+    path: &str,
+    local: &[u8],
+    scratch: &Path,
+) -> Result<Vec<u8>, MergeError> {
+    let at = |name: &str, bytes: &[u8]| {
+        let at = scratch.join(name);
+        fs::write(&at, bytes).map(|()| at).map_err(io)
+    };
+    let merged = Command::new("git")
+        .args(["merge-file", "-p", "--quiet"])
+        .args([
+            "-L",
+            "your uncommitted edits",
+            "-L",
+            "before",
+            "-L",
+            "the ticket",
+        ])
+        .arg(at("local", local)?)
+        .arg(at("base", &checked_out(checkout, old, path)?)?)
+        .arg(at("theirs", &checked_out(checkout, new, path)?)?)
+        .output()
+        .map_err(io)?;
+    Ok(merged.stdout)
 }
 
 fn sync_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

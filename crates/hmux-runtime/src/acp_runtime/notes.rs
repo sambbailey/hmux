@@ -153,6 +153,7 @@ fn plain_note(n: &NoteKind) -> String {
         NoteKind::OwnerRemoved { sub } => {
             format!("[The user removed subagent \"{}\".]", clean(sub))
         }
+        NoteKind::FilesMerged { text } => format!("[hmux, not the user: {}]", clean(text)),
         NoteKind::MayAsk { agent, id } => format!(
             "[The user mentioned agent \"{}\" (id {}). You may message it with ask_agent, up to {} times. Its chat copy is attached; read it only if you need it.]",
             clean(agent),

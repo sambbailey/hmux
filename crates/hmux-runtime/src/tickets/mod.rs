@@ -14,6 +14,7 @@ pub mod git;
 pub mod host;
 pub mod machine;
 pub mod merge;
+pub mod merger;
 pub mod open_tickets;
 pub mod overview;
 pub mod plan;

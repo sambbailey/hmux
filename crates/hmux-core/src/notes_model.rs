@@ -36,6 +36,8 @@ pub enum NoteKind {
     },
     /// The user removed a subagent.
     OwnerRemoved { sub: String },
+    /// hmux merged a ticket into files this tab had edited.
+    FilesMerged { text: String },
     /// The user mentioned an agent, which this tab may now message.
     MayAsk { agent: String, id: String },
     /// Another agent's question (shown to the one asked).

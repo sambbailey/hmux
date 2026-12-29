@@ -1717,6 +1717,14 @@ impl TicketTools for TicketEngine {
         }
     }
 
+    fn is_merger_agent(&self, agent_id: &str) -> bool {
+        matches!(self.with_db(|db| db.merge_of_agent(agent_id)), Ok(Some(_)))
+    }
+
+    fn merge_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
+        self.merger_call(agent_id, tool, args)
+    }
+
     fn is_reviewer_agent(&self, agent_id: &str) -> bool {
         matches!(
             self.with_db(|db| db.run_by_review_agent(agent_id)),

@@ -292,6 +292,21 @@ impl BoardConfig {
         }
     }
 
+    /// Every merger key is read live: a change reaches tickets already running.
+    pub(super) fn take_live_merger(&mut self, live: &BoardConfig) {
+        let l = live.clone();
+        self.combine_local_edits = l.combine_local_edits;
+        self.merger_for = l.merger_for;
+        self.merger_model = l.merger_model;
+        self.merger_effort = l.merger_effort;
+        self.merger_decides_up_to = l.merger_decides_up_to;
+        self.merger_show_first = l.merger_show_first;
+        self.merger_quiet_mins = l.merger_quiet_mins;
+        self.merger_max_attempts = l.merger_max_attempts;
+        self.merger_undo_days = l.merger_undo_days;
+        self.merger_prompt = l.merger_prompt;
+    }
+
     /// The model to escalate to now, if advisor mode is on and the agent is
     /// not already on it. A run's snapshot records the escalation by setting
     /// `model` to the advisor model, so this is `None` afterwards.

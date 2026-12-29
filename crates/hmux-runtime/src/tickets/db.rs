@@ -185,6 +185,24 @@ CREATE TABLE ticket_stops (
 );
 CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
 "#,
+    "CREATE TABLE ticket_merges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id TEXT NOT NULL,
+        ticket_id INTEGER NOT NULL,
+        run_id INTEGER NOT NULL,
+        with_kind TEXT NOT NULL,
+        paths TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        level INTEGER,
+        report TEXT NOT NULL,
+        status TEXT NOT NULL,
+        land_id TEXT,
+        agent_id TEXT,
+        work TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        ended_ms INTEGER
+    );
+    CREATE INDEX ticket_merges_ticket ON ticket_merges (project_id, ticket_id);",
 ];
 
 /// `board_config.project_id` value for the global defaults row.

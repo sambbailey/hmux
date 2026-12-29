@@ -42,9 +42,11 @@ impl AcpRuntime {
                 && i.parent_id.is_none()
                 && i.review_of.is_none()
                 && i.plan_of.is_none()
-        }) && !self
-            .ticket_tools()
-            .is_some_and(|t| t.is_planner_agent(&a.id.0) || t.is_reviewer_agent(&a.id.0))
+        }) && !self.ticket_tools().is_some_and(|t| {
+            t.is_planner_agent(&a.id.0)
+                || t.is_reviewer_agent(&a.id.0)
+                || t.is_merger_agent(&a.id.0)
+        })
     }
 
     /// The owner mentioned `targets` in a message to `asker`: a Claude tab may
@@ -72,6 +74,30 @@ impl AcpRuntime {
             .filter(|a| a.workspace_id == me.workspace_id && self.is_plain_chat(a))
             .map(|a| (a.id.0, a.name))
             .collect();
+        self.add_asks(asker, named);
+    }
+
+    /// hmux lets `asker` (the merger) message `targets`, as if the owner had
+    /// mentioned them. A Local chat is never one of them.
+    pub fn allow_asks(&self, asker: &str, targets: &[String]) {
+        let named: Vec<(String, String)> = {
+            let store = lock(&self.0.core.store);
+            targets
+                .iter()
+                .filter_map(|t| store.agent(&AgentId(t.clone())))
+                .filter(|a| a.acp.as_ref().is_some_and(|i| i.agent != "local"))
+                .map(|a| (a.id.0.clone(), a.name.clone()))
+                .collect()
+        };
+        self.add_asks(asker, named);
+    }
+
+    /// Tell `agent_id` `note` with its next message.
+    pub fn queue_note(&self, agent_id: &str, note: NoteKind) {
+        self.with_info(agent_id, |i| i.pending_notes.push(note));
+    }
+
+    fn add_asks(&self, asker: &str, named: Vec<(String, String)>) {
         if named.is_empty() {
             return;
         }

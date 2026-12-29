@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 
-use super::combine::{self, Clash, ClashWhy};
+use super::combine::{self, Clash, ClashWhy, Combined, LandId};
 use super::config::MergeStyle;
 
 use std::process::{Command, Output};
@@ -385,7 +385,7 @@ pub fn merge(
     style: MergeStyle,
     message: &str,
 ) -> Result<String, MergeError> {
-    merge_as(repo, base, tip, style, message, false)
+    merge_as(repo, base, tip, style, message, None).map(|(sha, _)| sha)
 }
 
 /// As [`merge`], and uncommitted edits to the files it changes are combined
@@ -397,7 +397,20 @@ pub fn merge_combining(
     style: MergeStyle,
     message: &str,
 ) -> Result<String, MergeError> {
-    merge_as(repo, base, tip, style, message, true)
+    merge_resolved(repo, base, tip, style, message, &[]).map(|(sha, _)| sha)
+}
+
+/// As [`merge_combining`], taking the merger's `resolved` versions for files it
+/// settled; also returns the combine's journal when one was needed.
+pub fn merge_resolved(
+    repo: &Path,
+    base: &str,
+    tip: &str,
+    style: MergeStyle,
+    message: &str,
+    resolved: &[Combined],
+) -> Result<(String, Option<LandId>), MergeError> {
+    merge_as(repo, base, tip, style, message, Some(resolved))
 }
 
 fn merge_as(
@@ -406,14 +419,14 @@ fn merge_as(
     tip: &str,
     style: MergeStyle,
     message: &str,
-    combine: bool,
-) -> Result<String, MergeError> {
+    combine: Option<&[Combined]>,
+) -> Result<(String, Option<LandId>), MergeError> {
     let other = |e: anyhow::Error| MergeError::Other(e.to_string());
     let base_ref = format!("refs/heads/{base}");
     let old = rev(repo, &base_ref).map_err(other)?;
     let tip = rev(repo, tip).map_err(other)?;
     if contains(repo, &base_ref, &tip) {
-        return Ok(old); // already merged
+        return Ok((old, None)); // already merged
     }
     match checked_out_at(repo, base) {
         // Untracked files count too: a real merge would stop on one it would
@@ -421,9 +434,14 @@ fn merge_as(
         Some(p) if is_dirty(&p) => {
             merge_around_local_changes(&p, base, &old, &tip, style, message, combine)
         }
-        Some(p) => merge_in_checkout(&p, &tip, style, message),
-        None => merge_ref_only(repo, base, &old, &tip, style, message),
+        Some(p) => merge_in_checkout(&p, &tip, style, message).map(|sha| (sha, None)),
+        None => merge_ref_only(repo, base, &old, &tip, style, message).map(|sha| (sha, None)),
     }
+}
+
+/// `git -C dir args`: its stdout, or what it said on failure.
+pub(super) fn output(dir: &Path, args: &[&str]) -> Result<String> {
+    git(dir, args)
 }
 
 /// `git merge-tree --write-tree` of `a` and `b`: `Ok(tree)` when they merge
@@ -641,7 +659,7 @@ pub fn merge_completed(wt: &Path, epic_branch: &str, branch: &str) -> Result<boo
 
 /// Build the commit `base` should move to when `tip` is merged into `old`,
 /// without moving any ref. For ff-only that is `tip` itself.
-fn build_merge_commit(
+pub(super) fn build_merge_commit(
     repo: &Path,
     base: &str,
     old: &str,
@@ -720,8 +738,8 @@ fn merge_around_local_changes(
     tip: &str,
     style: MergeStyle,
     message: &str,
-    combine: bool,
-) -> Result<String, MergeError> {
+    combine: Option<&[Combined]>,
+) -> Result<(String, Option<LandId>), MergeError> {
     let moved = || MergeError::Other(format!("{base} moved while merging; rebase needed"));
     let new = build_merge_commit(p, base, old, tip, style, message)?;
     let touched = diff_names(p, &[old, &new])?;
@@ -740,7 +758,7 @@ fn merge_around_local_changes(
     overlap.dedup();
     if !overlap.is_empty() {
         let clash = |c| MergeError::Clash(p.to_path_buf(), c);
-        if !combine {
+        let Some(resolved) = combine else {
             let why = ClashWhy::Overlap;
             return Err(clash(
                 overlap
@@ -748,10 +766,11 @@ fn merge_around_local_changes(
                     .map(|path| Clash { path, why })
                     .collect(),
             ));
-        }
-        let files = combine::plan(p, old, &new, &overlap).map_err(clash)?;
-        combine::land(p, old, &new, &files, message)?;
-        return rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string()));
+        };
+        let files = combine::plan(p, old, &new, &overlap, resolved).map_err(clash)?;
+        let landed = combine::land(p, old, &new, &files, message)?;
+        let sha = rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string()))?;
+        return Ok((sha, Some(landed)));
     }
     // The fast-forward only lands where `new` was built for.
     if !rev(p, "HEAD").is_ok_and(|h| h == old) {
@@ -768,7 +787,8 @@ fn merge_around_local_changes(
             stderr_of(&o)
         )));
     }
-    rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string()))
+    let sha = rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string()))?;
+    Ok((sha, None))
 }
 
 /// `base` is checked out at `p` with no tracked changes: merge there. On
@@ -1238,7 +1258,7 @@ mod tests {
         let tip = rev(d, "topic").unwrap();
         dirty_a(d, false);
         let head = rev(d, "HEAD").unwrap();
-        let r = merge_around_local_changes(d, "main", &stale, &tip, MergeStyle::NoFf, "m", false);
+        let r = merge_around_local_changes(d, "main", &stale, &tip, MergeStyle::NoFf, "m", None);
         match r {
             Err(MergeError::Other(m)) => assert!(m.contains("main moved"), "{m}"),
             other => panic!("expected base moved, got {other:?}"),

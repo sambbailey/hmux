@@ -1,5 +1,6 @@
 //! Recording `TicketHost` for engine tests.
 
+use crate::tickets::host::EditSession;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,6 +19,19 @@ pub enum HostCall {
     CreateTab {
         name: String,
         cwd: PathBuf,
+    },
+    CreateMergerTab {
+        agent: String,
+        cwd: PathBuf,
+        model: Option<String>,
+    },
+    Note {
+        agent: String,
+        text: String,
+    },
+    AllowAsks {
+        asker: String,
+        targets: Vec<String>,
     },
     CreateReviewerTab {
         name: String,
@@ -80,6 +94,8 @@ pub struct FakeHost {
     clock: AtomicU64,
     pub zone: Mutex<TimeZone>,
     dead: Mutex<HashSet<String>>,
+    editors: Mutex<Vec<EditSession>>,
+    texts: Mutex<std::collections::HashMap<String, String>>,
     /// The agents' tmux server died.
     pub tmux_died: std::sync::atomic::AtomicBool,
     /// When the usage limit lifts, while it is hit.
@@ -113,6 +129,8 @@ impl FakeHost {
             clock: AtomicU64::new(1_000),
             zone: Mutex::new(TimeZone::UTC),
             dead: Mutex::new(HashSet::new()),
+            editors: Default::default(),
+            texts: Default::default(),
             tmux_died: Default::default(),
             limited_until: Mutex::new(None),
             busy: Mutex::new(HashSet::new()),
@@ -129,6 +147,21 @@ impl FakeHost {
 
     pub fn set_chat(&self, agent: &str, lines: Vec<(bool, String)>) {
         self.chats.lock().unwrap().insert(agent.to_string(), lines);
+    }
+
+    pub fn set_editors(&self, editors: Vec<EditSession>) {
+        *self.editors.lock().unwrap() = editors;
+    }
+
+    pub fn set_text(&self, agent: &str, text: &str) {
+        self.texts
+            .lock()
+            .unwrap()
+            .insert(agent.to_string(), text.to_string());
+    }
+
+    pub fn kill(&self, agent: &str) {
+        self.dead.lock().unwrap().insert(agent.to_string());
     }
 
     pub fn set_mark(&self, agent: &str, mark: &str) {
@@ -255,6 +288,45 @@ impl TicketHost for FakeHost {
             "planner-{}",
             self.next_agent.fetch_add(1, Ordering::SeqCst)
         ))
+    }
+
+    fn create_merger_tab(
+        &self,
+        _project: &str,
+        _name: &str,
+        cwd: &Path,
+        cfg: &BoardConfig,
+        _parent: &str,
+    ) -> anyhow::Result<String> {
+        let agent = format!("merger-{}", self.next_agent.fetch_add(1, Ordering::SeqCst));
+        self.rec(HostCall::CreateMergerTab {
+            agent: agent.clone(),
+            cwd: cwd.to_path_buf(),
+            model: cfg.merger_model.clone(),
+        });
+        Ok(agent)
+    }
+
+    fn sessions_that_edited(&self, _project: &str, _paths: &[String]) -> Vec<EditSession> {
+        self.editors.lock().unwrap().clone()
+    }
+
+    fn chat_copy(&self, agent_id: &str) -> Option<String> {
+        self.texts.lock().unwrap().get(agent_id).cloned()
+    }
+
+    fn note_agent(&self, agent_id: &str, text: &str) {
+        self.rec(HostCall::Note {
+            agent: agent_id.to_string(),
+            text: text.to_string(),
+        });
+    }
+
+    fn allow_asks(&self, asker: &str, targets: &[String]) {
+        self.rec(HostCall::AllowAsks {
+            asker: asker.to_string(),
+            targets: targets.to_vec(),
+        });
     }
 
     fn chat_lines(&self, agent_id: &str) -> Vec<(bool, String)> {

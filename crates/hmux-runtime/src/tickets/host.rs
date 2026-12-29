@@ -23,6 +23,16 @@ use crate::hooks_runtime::{refresh_app_active, AgentToastEvent, AppSink, EventSi
 use crate::notify::{About, Banner, TicketRef};
 use crate::stop_all::Stopped;
 
+/// A chat tab that edited files a merge clashes with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditSession {
+    pub agent_id: String,
+    pub name: String,
+    /// A Local chat: nothing of it goes to the merger.
+    pub private: bool,
+    pub last_ms: u64,
+}
+
 pub trait TicketHost: Send + Sync {
     /// The project's folder; `None` when it is gone or the owner has not
     /// trusted it: every caller goes on to run git there.
@@ -53,6 +63,25 @@ pub trait TicketHost: Send + Sync {
         cfg: &BoardConfig,
         parent: &str,
     ) -> anyhow::Result<String>;
+    /// Create the merger's tab in `cwd`, on `cfg.merger_model` and
+    /// `cfg.merger_effort`; `parent` is the ticket agent's tab.
+    fn create_merger_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        cfg: &BoardConfig,
+        parent: &str,
+    ) -> anyhow::Result<String>;
+    /// The chat tabs of `project` that edited any of `paths`.
+    fn sessions_that_edited(&self, project: &str, paths: &[String]) -> Vec<EditSession>;
+    /// The tab's conversation as text, or `None` when it has none or is private.
+    fn chat_copy(&self, agent_id: &str) -> Option<String>;
+    /// Tell the tab something with its next message, starting no turn.
+    fn note_agent(&self, agent_id: &str, text: &str);
+    /// Let `asker` message each of `targets` with `ask_agent`, as if the owner
+    /// had mentioned them.
+    fn allow_asks(&self, asker: &str, targets: &[String]);
     /// Create a Backlog ticket's planning chat: a read-only ACP tab in the
     /// project folder, kept out of the tab strip (`plan_of`), on `picks`
     /// (the planner model and effort). Returns its id.
@@ -297,6 +326,124 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
         }
         AppSink(self.app.clone()).workspaces_changed();
         Ok(id)
+    }
+
+    fn create_merger_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        cfg: &BoardConfig,
+        parent: &str,
+    ) -> anyhow::Result<String> {
+        let id = self.create_tab(
+            project,
+            name,
+            cwd,
+            StartPicks {
+                mode: Some(cfg.permission_mode.acp_id().to_string()),
+                model: cfg.merger_model.clone(),
+                effort: cfg.merger_effort.clone(),
+            },
+        )?;
+        {
+            let state = self.state();
+            let mut store = lock(&state.store);
+            if let Some(info) = store
+                .agent_mut(&AgentId(id.clone()))
+                .and_then(|a| a.acp.as_mut())
+            {
+                // Attached to the ticket's tab, like its reviewer.
+                info.review_of = Some(parent.to_string());
+                info.worktree = None;
+            }
+            store.save()?;
+        }
+        AppSink(self.app.clone()).workspaces_changed();
+        Ok(id)
+    }
+
+    fn sessions_that_edited(&self, project: &str, paths: &[String]) -> Vec<EditSession> {
+        let Ok(rt) = self.rt() else {
+            return Vec::new();
+        };
+        let Some(dir) = self.project_dir(project) else {
+            return Vec::new();
+        };
+        let chats: Vec<(String, String, bool)> = lock(&self.state().store)
+            .workspace(&WorkspaceId(project.to_string()))
+            .map(|w| {
+                w.agents
+                    .iter()
+                    .filter_map(|a| {
+                        let i = a.acp.as_ref()?;
+                        let plain =
+                            i.parent_id.is_none() && i.review_of.is_none() && i.plan_of.is_none();
+                        plain.then(|| (a.id.0.clone(), a.name.clone(), i.agent == "local"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let files: Vec<_> = paths.iter().map(|p| dir.join(p)).collect();
+        let changed = files
+            .iter()
+            .filter_map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok())
+            .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .max()
+            .unwrap_or(0);
+        chats
+            .into_iter()
+            .filter(|(id, _, _)| {
+                rt.blocks(id, 0).iter().any(|b| {
+                    b.diff
+                        .as_ref()
+                        .is_some_and(|d| files.iter().any(|f| Path::new(&d.path) == f))
+                })
+            })
+            .map(|(agent_id, name, private)| EditSession {
+                agent_id,
+                name,
+                private,
+                last_ms: changed,
+            })
+            .collect()
+    }
+
+    fn chat_copy(&self, agent_id: &str) -> Option<String> {
+        let (name, workspace) = {
+            let store = lock(&self.state().store);
+            let a = store.agent(&AgentId(agent_id.to_string()))?;
+            if a.acp.as_ref().is_some_and(|i| i.agent == "local") {
+                return None;
+            }
+            let w = store.workspace(&a.workspace_id);
+            (
+                a.name.clone(),
+                w.map(|w| w.name.clone()).unwrap_or_default(),
+            )
+        };
+        let about = crate::chat_copy::About {
+            agent: &name,
+            workspace: &workspace,
+            now_ms: self.now_ms(),
+        };
+        crate::chat_copy::chat_text(&about, &self.rt().ok()?.blocks(agent_id, 0))
+    }
+
+    fn note_agent(&self, agent_id: &str, text: &str) {
+        if let Ok(rt) = self.rt() {
+            let note = hmux_core::notes_model::NoteKind::FilesMerged {
+                text: text.to_string(),
+            };
+            rt.queue_note(agent_id, note);
+        }
+    }
+
+    fn allow_asks(&self, asker: &str, targets: &[String]) {
+        if let Ok(rt) = self.rt() {
+            rt.allow_asks(asker, targets);
+        }
     }
 
     fn create_planner_tab(

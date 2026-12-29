@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use super::*;
 use crate::acp_runtime::TicketTools;
 use crate::tickets::fake_host::{FakeHost, HostCall};
+use crate::tickets::host::EditSession;
 use crate::tickets::machine::Input;
 use crate::tickets::{config, git};
 use crate::tickets::{CreatedBy, NewTicket, TicketKind, TicketState};
@@ -75,6 +76,8 @@ fn env_with(cfg: Value, project_dir: Option<&dyn Fn(&Path) -> std::path::PathBuf
     let dir = project_dir.map_or(repo_path.clone(), |f| f(&repo_path));
     let host = Arc::new(FakeHost::new(Some(dir), wt.path().to_path_buf()));
     let mut db = Db::open_in_memory().unwrap();
+    // Off unless a test turns it on: conflicts go to the ticket's agent.
+    config::save_override(&mut db, Some(P), &json!({"merger_for": "off"})).unwrap();
     config::save_override(&mut db, Some(P), &cfg).unwrap();
     let eng = TicketEngine::new(db, host.clone());
     Some(Env {
@@ -4311,6 +4314,321 @@ fn a_fix_ticket_that_did_not_merge_goes_back_on_submit() {
 }
 
 // The stop log.
+
+/// A board whose base `c.txt` has six lines, and ticket 1 in Review having
+/// changed the first.
+fn merger_board(cfg: Value) -> Option<Env> {
+    let mut all = json!({"merger_for": "all", "merger_quiet_mins": 0});
+    for (k, v) in cfg.as_object().unwrap() {
+        all[k] = v.clone();
+    }
+    let e = env(all)?;
+    std::fs::write(e.repo_path.join("c.txt"), "one\n2\n3\n4\n5\nsix\n").unwrap();
+    run_git(&e.repo_path, &["add", "c.txt"]);
+    run_git(&e.repo_path, &["commit", "-q", "-m", "c"]);
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "c.txt", "TICKET\n2\n3\n4\n5\nsix\n");
+    Some(e)
+}
+
+fn commit_on_base(e: &Env, text: &str) {
+    std::fs::write(e.repo_path.join("c.txt"), text).unwrap();
+    run_git(&e.repo_path, &["commit", "-q", "-a", "-m", "base side"]);
+}
+
+fn owner_edits(e: &Env) {
+    std::fs::write(e.repo_path.join("c.txt"), "OWNER\n2\n3\n4\n5\nsix\n").unwrap();
+}
+
+fn file(e: &Env) -> String {
+    std::fs::read_to_string(e.repo_path.join("c.txt")).unwrap()
+}
+
+/// Every merger tab created so far: `(agent id, folder)`.
+fn mergers(e: &Env) -> Vec<(String, std::path::PathBuf)> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::CreateMergerTab { agent, cwd, .. } => Some((agent, cwd)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn approve_and_wait_for_merger(e: &Env, nth: usize) -> (String, std::path::PathBuf) {
+    if nth == 1 {
+        e.eng.approve(P, 1).unwrap();
+    }
+    wait_until("a merger tab", || mergers(e).len() >= nth);
+    e.eng.idle();
+    mergers(e)[nth - 1].clone()
+}
+
+fn resolve(e: &Env, agent: &str, level: u32) -> Result<String, String> {
+    let args = json!({"report": "What clashed: c.txt", "level": level});
+    let out = e.eng.merge_call(agent, "merge_resolved", &args);
+    e.eng.idle();
+    out
+}
+
+#[test]
+fn a_base_conflict_starts_the_merger_not_the_agent() {
+    let Some(e) = merger_board(json!({})) else {
+        return;
+    };
+    commit_on_base(&e, "BASE\n2\n3\n4\n5\nsix\n");
+    let prompted = prompts(&e).len();
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    assert_eq!(
+        state(&e, 1).sub_status.as_deref(),
+        Some("resolving conflict")
+    );
+    assert!(std::fs::read_to_string(cwd.join("c.txt"))
+        .unwrap()
+        .contains("<<<<<<<"));
+    // Only the merger was prompted: the ticket's agent gets no rebase prompt.
+    assert_eq!(prompts(&e).len(), prompted + 1);
+    let listed = e
+        .eng
+        .merge_call(&agent, "merge_context", &json!({}))
+        .unwrap();
+    assert!(
+        listed.contains("ticket.md") && listed.contains("other-side.md"),
+        "{listed}"
+    );
+}
+
+#[test]
+fn a_resolved_base_conflict_is_checked_and_reviewed_again() {
+    let Some(e) = merger_board(json!({"check_command": "true"})) else {
+        return;
+    };
+    commit_on_base(&e, "BASE\n2\n3\n4\n5\nsix\n");
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    let checks = |e: &Env| {
+        let d = e.eng.detail(P, 1).unwrap();
+        d.events
+            .iter()
+            .filter(|ev| ev.kind == "checks_passed")
+            .count()
+    };
+    let before = checks(&e);
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    resolve(&e, &agent, 3).unwrap();
+    assert_eq!(checks(&e), before + 1);
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    assert_eq!(file(&e), "BASE\n2\n3\n4\n5\nsix\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_eq!(file(&e), "BOTH\n2\n3\n4\n5\nsix\n");
+}
+
+#[test]
+fn a_local_clash_lands_the_reviewed_commit() {
+    let Some(e) = merger_board(json!({})) else {
+        return;
+    };
+    owner_edits(&e);
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    assert!(std::fs::read_to_string(cwd.join("c.txt"))
+        .unwrap()
+        .contains("<<<<<<<"));
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    resolve(&e, &agent, 3).unwrap();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_eq!(file(&e), "BOTH\n2\n3\n4\n5\nsix\n");
+    // The commit is the reviewed ticket; the owner's edit stays uncommitted.
+    let committed = std::process::Command::new("git")
+        .args(["show", "HEAD:c.txt"])
+        .current_dir(&e.repo_path)
+        .output()
+        .unwrap();
+    assert_eq!(committed.stdout, b"TICKET\n2\n3\n4\n5\nsix\n");
+    assert!(!cwd.exists(), "the merger's worktree is removed");
+}
+
+#[test]
+fn the_merger_may_only_change_the_clashing_files() {
+    let Some(e) = merger_board(json!({})) else {
+        return;
+    };
+    owner_edits(&e);
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    let err = resolve(&e, &agent, 3).unwrap_err();
+    assert!(err.contains("markers") && err.contains("c.txt"), "{err}");
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    std::fs::write(cwd.join("a.txt"), "extra\n").unwrap();
+    let err = resolve(&e, &agent, 3).unwrap_err();
+    assert!(err.contains("a.txt"), "{err}");
+    assert_eq!(file(&e), "OWNER\n2\n3\n4\n5\nsix\n");
+}
+
+#[test]
+fn it_waits_until_files_are_quiet() {
+    let Some(e) = merger_board(json!({"merger_quiet_mins": 2})) else {
+        return;
+    };
+    let real = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    e.host.set_now(real);
+    owner_edits(&e);
+    e.eng.approve(P, 1).unwrap();
+    wait_for_merge_waiting(&e);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(mergers(&e).is_empty());
+    e.host.set_now(real + 3 * 60 * 1000);
+    wait_until("a merger tab", || mergers(&e).len() == 1);
+}
+
+#[test]
+fn edits_during_the_work_start_it_again() {
+    let Some(e) = merger_board(json!({"merger_max_attempts": 1})) else {
+        return;
+    };
+    owner_edits(&e);
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    std::fs::write(e.repo_path.join("c.txt"), "OWNER 2\n2\n3\n4\n5\nsix\n").unwrap();
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    let said = resolve(&e, &agent, 3).unwrap();
+    assert!(said.contains("changed"), "{said}");
+    let (_, cwd) = approve_and_wait_for_merger(&e, 2);
+    assert!(std::fs::read_to_string(cwd.join("c.txt"))
+        .unwrap()
+        .contains("OWNER 2"));
+}
+
+#[test]
+fn two_failed_attempts_alert_once_with_the_report() {
+    let Some(e) = merger_board(json!({})) else {
+        return;
+    };
+    owner_edits(&e);
+    for nth in 1..=2 {
+        let (agent, _) = approve_and_wait_for_merger(&e, nth);
+        let args = json!({"report": "Why: they disagree"});
+        e.eng.merge_call(&agent, "merge_give_up", &args).unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(mergers(&e).len(), 2);
+    let alerts = waiting_alerts(&e);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("they disagree"), "{alerts:?}");
+    discard(&e, "c.txt");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn a_level_above_the_limit_waits_for_the_owner() {
+    for (cfg, level) in [
+        (json!({"merger_decides_up_to": 4}), 8),
+        (json!({"merger_show_first": true}), 2),
+    ] {
+        let Some(e) = merger_board(cfg) else { return };
+        owner_edits(&e);
+        let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+        std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+        resolve(&e, &agent, level).unwrap();
+        assert_eq!(state(&e, 1).state, TicketState::Review);
+        assert_eq!(
+            state(&e, 1).sub_status.as_deref(),
+            Some("waiting for you to apply")
+        );
+        assert_eq!(file(&e), "OWNER\n2\n3\n4\n5\nsix\n");
+        assert_eq!(waiting_alerts(&e).len(), 1);
+    }
+}
+
+#[test]
+fn a_restart_starts_the_merger_again() {
+    let Some(e) = merger_board(json!({"merger_max_attempts": 1})) else {
+        return;
+    };
+    owner_edits(&e);
+    let (agent, _) = approve_and_wait_for_merger(&e, 1);
+    e.host.kill(&agent);
+    e.eng.reconcile_all();
+    wait_until("a second merger", || mergers(&e).len() == 2);
+}
+
+#[test]
+fn a_private_chat_never_reaches_the_merger() {
+    let Some(e) = merger_board(json!({})) else {
+        return;
+    };
+    e.host.set_editors(vec![
+        EditSession {
+            agent_id: "secret-tab".into(),
+            name: "diary".into(),
+            private: true,
+            last_ms: 1,
+        },
+        EditSession {
+            agent_id: "open-tab".into(),
+            name: "helper".into(),
+            private: false,
+            last_ms: 2,
+        },
+    ]);
+    e.host.set_text("secret-tab", "MY PRIVATE WORDS");
+    e.host.set_text("open-tab", "public words");
+    owner_edits(&e);
+    let (agent, _) = approve_and_wait_for_merger(&e, 1);
+    let listed = e
+        .eng
+        .merge_call(&agent, "merge_context", &json!({}))
+        .unwrap();
+    let mut all = String::new();
+    for path in listed.lines().filter_map(|l| l.strip_prefix("- ")) {
+        all.push_str(&std::fs::read_to_string(path).unwrap());
+    }
+    assert!(
+        !all.contains("MY PRIVATE WORDS") && !all.contains("diary"),
+        "{all}"
+    );
+    assert!(all.contains("a private chat edited this"), "{all}");
+    assert!(all.contains("public words"), "{all}");
+    // Both sides can be asked; the private one can't.
+    let asked: Vec<String> = e
+        .host
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            HostCall::AllowAsks { asker, targets } if asker == agent => Some(targets),
+            _ => None,
+        })
+        .unwrap();
+    let ticket_agent = e.eng.detail(P, 1).unwrap().ticket;
+    assert_eq!(asked.len(), 2, "{asked:?} {ticket_agent:?}");
+    assert!(asked.contains(&"open-tab".to_string()));
+    assert!(!asked.contains(&"secret-tab".to_string()));
+}
+
+#[test]
+fn sessions_are_told_what_the_merger_changed() {
+    let Some(e) = merger_board(json!({})) else {
+        return;
+    };
+    e.host.set_editors(vec![EditSession {
+        agent_id: "open-tab".into(),
+        name: "helper".into(),
+        private: false,
+        last_ms: 2,
+    }]);
+    owner_edits(&e);
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    resolve(&e, &agent, 3).unwrap();
+    let told = e.host.calls().into_iter().any(|c| {
+        matches!(c, HostCall::Note { agent, text } if agent == "open-tab" && text.contains("c.txt"))
+    });
+    assert!(told);
+}
 
 use crate::tickets::stops::{EndedBy, Stop, StopKind};
 

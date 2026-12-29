@@ -601,10 +601,11 @@ impl TicketEngine {
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             let run = db.active_run(project, id)?;
-            let cfg = match run.as_ref().and_then(snapshot) {
+            let mut cfg = match run.as_ref().and_then(snapshot) {
                 Some(c) => c,
                 None => config::load(&db, project)?,
             };
+            cfg.take_live_merger(&config::load(&db, project)?);
             // An epic never merges to base past sub-tasks that are not Done.
             let open_children = if prev.kind == TicketKind::Epic
                 && matches!(
@@ -1018,7 +1019,12 @@ impl TicketEngine {
     pub fn on_agent_event(&self, agent_id: &str, ev: AgentEvent) {
         let run = match self.with_db(|db| db.run_by_agent(agent_id)) {
             Ok(Some(r)) => r,
-            Ok(None) => return self.on_reviewer_event(agent_id, ev),
+            Ok(None) => {
+                return match self.with_db(|db| db.merge_of_agent(agent_id)) {
+                    Ok(Some(_)) => self.on_merger_event(agent_id, ev),
+                    _ => self.on_reviewer_event(agent_id, ev),
+                };
+            }
             Err(e) => {
                 eventlog::log(format!("agent event lookup {agent_id} failed: {e:#}"));
                 return;

@@ -452,6 +452,14 @@ pub trait TicketTools: Send + Sync {
     fn reviewer_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
         Vec::new()
     }
+    /// True when this agent is a ticket's merger tab.
+    fn is_merger_agent(&self, _agent_id: &str) -> bool {
+        false
+    }
+    /// Run one `merge_*` tool for merger tab `agent_id`, on its conflict only.
+    fn merge_call(&self, _agent_id: &str, _tool: &str, _args: &Value) -> Result<String, String> {
+        Err("merge tools are not available here".into())
+    }
     /// True when this agent is the planning chat of a Backlog ticket.
     fn is_planner_agent(&self, _agent_id: &str) -> bool {
         false

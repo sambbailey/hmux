@@ -277,6 +277,19 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
         };
         return Some(with_id(r, req.id));
     }
+    if tool.starts_with("merge_") {
+        // Only a merger's own tab, as the engine knows it.
+        let r = match (role, rt.ticket_tools()) {
+            (CallerRole::Lead, Some(tools)) if tools.is_merger_agent(lead) => {
+                match tools.merge_call(lead, tool, args) {
+                    Ok(body) => text(rt, lead, body),
+                    Err(e) => Response::err(0, "merge", e),
+                }
+            }
+            _ => Response::err(0, "unsupported", "merge tools are not available here"),
+        };
+        return Some(with_id(r, req.id));
+    }
     if tool.starts_with("review_") {
         // Only a reviewer's own tab, as the engine knows it.
         let r = match (role, rt.ticket_tools()) {
