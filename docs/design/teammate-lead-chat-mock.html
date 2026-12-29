@@ -1,0 +1,78 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Teammates in the lead's chat</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;600&display=swap">
+<style>
+/* Token values copied from ui/src/styles.css (Dark and Light). */
+:root{--pane-bg:#0a0a0b;--pop-bg:#111113;--hairline:#1c1c20;--border:#232328;--field-border:#3a3a40;--text:#ededef;--text-2:#a1a1a8;--text-3:#7c7c85;--hover:#141417;--selected:#1a1a1e;--wash-5:rgba(255,255,255,.05);--st-running:#ededef;--st-needs-you:#f5a524;--st-done:#45c46e;--st-idle:#4a4a52;--primary-bg:#ededef;--primary-fg:#0a0a0b;--bot:#d3d3da;--bot-eye:#17171b}
+[data-theme=light]{--pane-bg:#fff;--pop-bg:#fff;--hairline:#ececef;--border:#e2e2e6;--field-border:#8e8e96;--text:#1b1b1f;--text-2:#4d4d55;--text-3:#66666e;--hover:#f2f2f4;--selected:#ececef;--wash-5:rgba(0,0,0,.035);--st-running:#1b1b1f;--st-needs-you:#965400;--st-done:#177a40;--st-idle:#a3a3ab;--primary-bg:#1b1b1f;--primary-fg:#fff;--bot:#b4b4bd;--bot-eye:#1b1b1f;--ident:78%}
+*{box-sizing:border-box}
+body{margin:0;background:var(--pane-bg);color:var(--text);font:400 13px/1.45 Geist,sans-serif;padding:32px 36px 48px}
+main,header{max-width:1200px;margin:0 auto}
+header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;margin-bottom:28px}
+h1{font-size:20px;font-weight:600;margin:0 auto 0 0}h2{font-size:15px;font-weight:600;margin:0 0 4px}
+.d{margin:0 0 12px;color:var(--text-2);min-height:57px;max-width:66ch}
+.seg{display:flex;border:1px solid var(--border);border-radius:8px;padding:2px;gap:2px}
+.seg button{font:12px Geist,sans-serif;height:24px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--text-3)}
+.seg button[aria-pressed=true]{background:var(--selected);color:var(--text)}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr));gap:36px 24px}
+.pane{display:flex;flex-direction:column;height:510px;padding:14px 20px 4px;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.work{flex:1;min-height:0;overflow:hidden;font:12.5px/1.55 'Geist Mono',monospace}
+.prompt{background:var(--wash-5);border-radius:6px;padding:8px 12px;margin-bottom:8px}
+.say{padding:5px 12px}.res{padding:0 12px 4px 28px;color:var(--text-3)}
+.line{display:flex;justify-content:center;align-items:center;gap:6px;padding:9px 0;color:var(--text-3);font:12px/1.5 Geist,sans-serif}
+.line .who,.party .who{display:inline-flex;align-items:center;gap:6px}
+svg{display:block;flex:none}
+.talk{display:grid;grid-template-columns:30px 1fr;gap:0 12px;padding:9px 12px;font:13px/1.45 Geist,sans-serif}
+.talk b{font-weight:600}.talk time{color:var(--text-3);font:11px 'Geist Mono',monospace;margin-left:8px}.talk p{margin:1px 0 0;color:var(--text-2)}
+.box{display:flex;min-height:72px;padding:8px 8px 8px 14px;background:var(--pop-bg);border:1px solid var(--field-border);border-radius:8px;color:var(--text-3)}
+.box span{flex:1;padding-top:3px}.send{align-self:flex-end;display:grid;place-items:center;width:26px;height:26px;border-radius:5px;background:var(--primary-bg);color:var(--primary-fg);opacity:.25}
+.foot{display:flex;align-items:center;gap:16px;min-height:36px;color:var(--text-3);font:11.5px 'Geist Mono',monospace;white-space:nowrap}
+.party{display:flex;gap:16px;font:12px Geist,sans-serif;color:var(--text-2)}
+.ic{position:relative;display:block}.st{position:absolute;right:-3px;bottom:-3px;width:7px;height:7px;border-radius:50%;background:var(--s);box-shadow:0 0 0 2px var(--pane-bg)}
+.run{animation:p 1.8s ease-in-out infinite}@keyframes p{50%{opacity:.4}}
+@media (prefers-reduced-motion:reduce){.run{animation:none}}
+.party .ask{color:var(--text)}.bang{color:var(--st-needs-you);font-weight:700}
+@media (max-width:560px){body{padding:24px 16px}.d{min-height:0}.party .nm{display:none}}
+</style>
+<header><h1>Teammates in the lead's chat</h1>
+<div class="seg" id="theme" role="group" aria-label="Theme"></div></header>
+<main id="out"></main>
+<script>
+const C={frontend:'#5b9dff',backend:'#a78bfa',tests:'#3fbf9b',docs:'#d9a441',security:'#e0709a',devops:'#e8824f',design:'#c77ae0',data:'#58b8d8'};
+const N={frontend:'Frontend',backend:'Backend',tests:'Tests',docs:'Docs',security:'Security',devops:'DevOps',design:'Design',data:'Data'};
+const head=['..........','.########.','.##.##.##.','.##.##.##.','.########.','..######..'];
+const P={
+frontend:['.....#....','..######..','.########.','#########.',...head],
+backend:['#........#','#..####..#','##########','..######..',...head],
+tests:['..........','..######..','.########.','..........','####..####','#..####..#','#..####..#','####..####','..........','..######..'],
+docs:['.....##...','....###...','...#####..','##########',...head],
+security:['...####...','.########.','###....###','##......##','##.#..#.##','##.#..#.##','##......##','###....###','.########.','..######..'],
+devops:['...####...','..#.##.#..','.##.##.##.','##########',...head],
+design:['..........','.#..##..#.','.########.','.########.',...head],
+data:['....##....','....##....','..........','..######..','.########.','.########.','.##.##.##.','.##.##.##.','.########.','..######..']};
+const pix=c=>(r,s)=>`<svg width="${s}" height="${s}" viewBox="0 0 10 10" shape-rendering="crispEdges" style="fill:${c?`color-mix(in srgb,${C[r]} var(--ident,100%),var(--text))`:'currentColor'}">${P[r].map((row,y)=>[...row.matchAll(/#+/g)].map(m=>`<rect x="${m.index}" y="${y}" width="${m[0].length}" height="1"/>`).join('')).join('')}</svg>`;
+let theme='Dark';
+const i=pix(1);
+const who=r=>`<span class="who" style="color:var(--text-2)">${i(r,20)}${N[r]}</span>`;
+const line=h=>`<div class="line">${h}</div>`;
+const talk=(r,t,m)=>`<div class="talk">${i(r,30)}<div><b>${N[r]}</b><time>${t}</time><p>${m}</p></div></div>`;
+const ask='<div class="prompt">Add sign-in by email link. Use a team.</div>';
+const plan='<div class="say">I\'ll split this three ways and check it at the end.</div>';
+const next='<div class="say">Good, the page can use that as it is. Waiting for the tests.</div>';
+const joined=line(`<span style="display:flex;gap:14px">${who('frontend')}${who('backend')}${who('tests')}</span><span>joined</span>`);
+const S={run:'--st-running',ask:'--st-needs-you',idle:'--st-idle'};
+const party=()=>`<div class="party">${[['frontend','run'],['backend','idle'],['tests','ask']].map(([r,s])=>`<span class="who ${s}" title="${N[r]}"><span class="ic">${i(r,20)}<i class="st ${s==='run'?'run':''}" style="--s:var(${S[s]})"></i></span><span class="nm">${N[r]}</span>${s==='ask'?'<span class="bang">!</span>':''}</span>`).join('')}</div>`;
+const send='<div class="box"><span>Message Claude…</span><i class="send"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M6 10V2M2.500 5.500 6 2l3.500 3.500" fill="none" stroke="currentColor" stroke-width="1.600" stroke-linecap="round" stroke-linejoin="round"/></svg></i></div>';
+const pane=(t,d,w,p)=>`<section><h2>${t}</h2><p class="d">${d}</p><div class="pane"><div class="work">${w}</div>${send}<div class="foot"><span>Working 2:14</span>${p?party():''}</div></div></section>`;
+const tool=n=>`<div class="say">● <b>spawn_agent</b>(${n})</div>`;
+function draw(){
+document.documentElement.dataset.theme=theme.toLowerCase();
+const seg=(el,o,v,f)=>{el.innerHTML=o.map(x=>`<button type="button" aria-pressed="${x===v}">${x}</button>`).join('');[...el.children].forEach(b=>b.onclick=()=>{f(b.textContent);draw()})};
+seg(document.getElementById('theme'),['Dark','Light'],theme,v=>theme=v);
+document.getElementById('out').innerHTML=
+pane('Now','Plain tool rows. What teammates say to the lead is not shown, and nothing here says who is on the team.',ask+plan+tool('Frontend')+tool('Backend')+tool('Tests')+next)+
+pane('1. Lines','Joining and messages are one quiet line in the middle, as for messages between agents today. A click opens the text.',ask+plan+joined+line('Messaged '+who('frontend'))+line('Message from '+who('backend'))+next)+
+pane('2. Lines and party','The same lines, plus the team under the message box, always in view, each with its status. A click opens that teammate. My pick.',ask+plan+joined+line('Messaged '+who('frontend'))+line('Message from '+who('backend'))+next,1)+
+pane('3. Group chat','Teammates speak in the chat with their character and words, plus the party. Liveliest, but a busy team fills the chat.',ask+plan+joined+talk('backend','1:38','Links are sent with POST /auth/link. They work once and run out after 15 minutes.')+next+talk('tests','2:10','Two tests are ready. I need to know which mail server to use.'),1);
+}
+draw();
+</script></html>
