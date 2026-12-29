@@ -729,6 +729,200 @@ fn a_remote_tab_runs_its_claude_here() {
     ));
 }
 
+// ---- the real adapter, by hand ----
+
+/// This test binary between the Runner and the real adapter: it picks the model
+/// and notes what hmux is to show, and nothing else of what is said.
+fn proxied_adapter(real: &Path, claude: &Path, log: &Path) -> Command {
+    let mut c = Command::new(std::env::current_exe().unwrap());
+    c.args(["--exact", "child_adapter", "--ignored", "--nocapture"]);
+    // Run from inside Claude Code, its variables must not reach this one.
+    for (k, _) in std::env::vars_os() {
+        let k = k.to_string_lossy().into_owned();
+        if k.starts_with("CLAUDE") || k.starts_with("ANTHROPIC") || k.starts_with("HMUX_") {
+            c.env_remove(k);
+        }
+    }
+    c.env("HMUX_TEST_PROXY", real)
+        .env("HMUX_TEST_NOTES", log)
+        .env("CLAUDE_CODE_EXECUTABLE", claude);
+    c
+}
+
+fn noted_of_it(v: &Value) -> Option<Value> {
+    let params = &v["params"];
+    if let Some(mode) = v["result"]["configOptions"]
+        .as_array()
+        .and_then(|all| all.iter().find(|o| o["id"] == "mode"))
+    {
+        return Some(json!({"kind": "answered", "mode": mode["currentValue"]}));
+    }
+    if v["method"] == "session/request_permission" {
+        return Some(
+            json!({"kind": "permission", "title": params["toolCall"]["title"],
+                           "options": params["options"]}),
+        );
+    }
+    let u = &params["update"];
+    match u["sessionUpdate"].as_str()? {
+        "config_option_update" | "current_mode_update" => {
+            let mode = u["configOptions"].as_array().into_iter().flatten();
+            let mode = mode
+                .filter(|o| o["id"] == "mode")
+                .map(|o| o["currentValue"].clone())
+                .next();
+            Some(json!({"kind": u["sessionUpdate"], "mode": mode,
+                        "current": u["currentModeId"]}))
+        }
+        "tool_call" => Some(json!({"kind": "tool",
+                                   "name": u["_meta"]["claudeCode"]["toolName"]})),
+        _ => None,
+    }
+}
+
+fn proxy(real: &Path, log: &Path) {
+    let mut child = Command::new(real)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = child.stdin.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            let line = match serde_json::from_str::<Value>(&line) {
+                Ok(mut v)
+                    if matches!(v["method"].as_str(), Some("session/new" | "session/load")) =>
+                {
+                    v["params"]["_meta"]["claudeCode"]["options"]["model"] = "haiku".into();
+                    v.to_string()
+                }
+                _ => line,
+            };
+            if writeln!(to, "{line}").is_err() {
+                return;
+            }
+        }
+    });
+    let from = BufReader::new(child.stdout.take().unwrap());
+    for line in from.lines().map_while(Result::ok) {
+        if let Some(seen) = serde_json::from_str::<Value>(&line)
+            .ok()
+            .and_then(|v| noted_of_it(&v))
+        {
+            note(log, seen);
+        }
+        let mut o = std::io::stdout().lock();
+        if writeln!(o, "{line}").and_then(|_| o.flush()).is_err() {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Wait for the turn to end, allowing each card: "don't ask again" for a
+/// command where offered. Each card's title and the label of the choice made.
+fn turn(client: &mut Client, agent: &str) -> Vec<(String, String)> {
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut asked: Vec<(String, String)> = Vec::new();
+    let mut answered = Value::Null;
+    loop {
+        let state = client.state(agent);
+        match state["type"].as_str().unwrap() {
+            "ready" => return asked,
+            "permission" if state["request_id"] != answered => {
+                let title = state["title"].as_str().unwrap().to_string();
+                let options = state["options"].as_array().unwrap();
+                say(&format!("card {title:?} with {}", state["options"]));
+                let of = |k: &str| options.iter().find(|o| o["kind"] == k);
+                let kind = if title.starts_with("echo") {
+                    "allow_always"
+                } else {
+                    "allow_once"
+                };
+                let pick = of(kind).or_else(|| of("allow_once")).expect("allow");
+                client.call(
+                    "acp_permission",
+                    json!({"agentId": agent, "requestId": state["request_id"],
+                           "optionId": pick["id"]}),
+                );
+                asked.push((title, pick["label"].as_str().unwrap().to_string()));
+                answered = state["request_id"].clone();
+            }
+            "crashed" | "waiting_for_app" | "not_logged_in" => {
+                panic!("the turn failed: {}", state["type"])
+            }
+            _ => {}
+        }
+        assert!(Instant::now() < end, "the turn did not end");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn mode_of(config: &Value) -> Value {
+    let all = config.as_array().into_iter().flatten();
+    let mode = all.into_iter().find(|o| o["id"] == "mode");
+    mode.map_or(Value::Null, |m| m["current"].clone())
+}
+
+/// One short prompt with the real adapter, over the private sshd.
+#[test]
+#[ignore = "uses the real adapter and this Mac's Claude login; see the module docs"]
+fn real_adapter_asks_as_claudes_own_tools_do() {
+    let var = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
+    let (adapter, claude) = (var("HMUX_REAL_ADAPTER"), var("HMUX_REAL_CLAUDE"));
+    let world = World::start().expect("a private sshd");
+    let project = world.path("remote/project");
+    fs::remove_file(project.join("CLAUDE.md")).unwrap();
+    let log = world.path("mac/log");
+    fs::create_dir_all(&log).unwrap();
+    let mut client = Client::connect(&world);
+    let mut mac = Mac::new(&world);
+    let mut settings = client.call("get_settings", json!({}));
+    settings["useDefaultSettings"] = false.into();
+    settings["claudeMode"] = "default".into();
+    client.call("update_settings", json!({"settings": settings}));
+    let agent = client.open_tab(&project);
+
+    client.prompt(
+        &agent,
+        "Do these four things in order, then reply with one word. 1: your Read tool on \
+         notes.txt. 2: your Edit tool, to change alpha to beta in it. 3: your Bash tool, \
+         exactly: echo one > one.txt . 4: your Bash tool again, a separate call, exactly: \
+         echo one > two.txt",
+    );
+    mac.run(
+        &mut client,
+        &agent,
+        proxied_adapter(&adapter, &claude, &log),
+    );
+    let asked = turn(&mut client, &agent);
+    say(&format!("asked: {asked:?}"));
+    assert_eq!(read(&project.join("notes.txt")), "beta\n");
+    assert_eq!(read(&project.join("two.txt")), "one\n");
+
+    for mode in ["acceptEdits", "default"] {
+        client.call(
+            "acp_set_config",
+            json!({"agentId": agent, "configId": "mode", "value": mode}),
+        );
+        until(mode, PATIENCE, || {
+            (mode_of(&client.call("acp_config", json!({"agentId": agent}))) == mode).then_some(())
+        });
+        say(&format!("hmux shows the mode {mode}"));
+    }
+    let tools: Vec<Value> = noted(&log, "tool");
+    say(&format!("tools: {tools:?}"));
+    for p in noted(&log, "permission") {
+        say(&format!("from the adapter: {p}"));
+    }
+    for kind in ["answered", "config_option_update", "current_mode_update"] {
+        say(&format!("from the adapter: {:?}", noted(&log, kind)));
+    }
+    assert!(mac.ends.try_recv().is_err(), "the run ended");
+    mac.runner.stop_all();
+}
+
 // ---- the adapter, as a program ----
 
 fn note(log: &Path, v: Value) {
@@ -952,7 +1146,11 @@ impl Adapter {
 #[test]
 #[ignore = "a program the other tests start"]
 fn child_adapter() {
-    if let Some(log) = std::env::var_os("HMUX_TEST_ADAPTER") {
+    if let Some(real) = std::env::var_os("HMUX_TEST_PROXY") {
+        println!();
+        let log = std::env::var_os("HMUX_TEST_NOTES").unwrap();
+        proxy(real.as_ref(), log.as_ref());
+    } else if let Some(log) = std::env::var_os("HMUX_TEST_ADAPTER") {
         // libtest has printed half a line: end it before the first message.
         println!();
         Adapter {
