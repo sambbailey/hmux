@@ -3636,13 +3636,13 @@ mod agent_setup {
     struct Fake(Arc<Mac>);
     impl Probe for Fake {
         fn presence(&self, id: &str) -> Presence {
-            match self.0.here.lock().unwrap().iter().any(|x| *x == id) {
+            match self.0.here.lock().unwrap().contains(&id) {
                 true => Presence::At("/x".into()),
                 false => Presence::Missing,
             }
         }
         fn signed_in(&self, id: &str) -> Result<bool, String> {
-            Ok(self.0.signed_in.lock().unwrap().iter().any(|x| *x == id))
+            Ok(self.0.signed_in.lock().unwrap().contains(&id))
         }
         /// Runs until the test says how it ends, or until it is cancelled.
         fn install(&self, _: &str, _: &Path, cancel: &AtomicBool) -> Outcome {

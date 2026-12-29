@@ -78,7 +78,10 @@ function errText(e: unknown): string {
     .mark { flex: none; width: 16px; height: 16px; color: var(--icon-dim); }
     .mark.claude { color: var(--brand-claude); }
     .t { flex: 1; min-width: 0; color: var(--text); }
-    .st { display: flex; align-items: center; gap: 7px; margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    .st { display: flex; align-items: flex-start; gap: 7px; margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    /* On the first line, also when the words wrap. */
+    .st > :first-child:not(:last-child) { margin-top: calc(0.725em - 3px); }
+    .st > .hmx-spin:first-child { margin-top: calc(0.725em - 6px); }
     .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-done); }
     .dot[data-tone='warn'] { background: var(--st-needs-you); }
     .dot[data-tone='err'] { background: var(--danger); }

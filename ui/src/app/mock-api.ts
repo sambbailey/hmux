@@ -1381,7 +1381,7 @@ export class MockHmuxApi implements Api {
   /** `?agents=`: `some` (only Claude added), `none`, or `broken` (installs fail, Codex is too old). Without it all three are added. */
   private readonly agentsKind = new URLSearchParams(window.location.search).get('agents');
   private agentStates: Record<AgentId, AgentSetupDto['state']> = {
-    claude: 'ready',
+    claude: this.agentsKind === 'none' ? 'found' : 'ready',
     codex: !this.agentsKind ? 'ready' : this.agentsKind === 'broken' ? 'too_old' : 'found',
     grok: this.agentsKind ? 'not_found' : 'ready',
   };
