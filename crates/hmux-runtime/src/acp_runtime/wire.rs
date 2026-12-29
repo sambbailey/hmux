@@ -179,6 +179,14 @@ impl AcpRuntime {
             return false;
         };
         let id = msg.get("id");
+        if matches!(
+            msg.get("method").and_then(Value::as_str),
+            Some("session/prompt" | "_session/steering")
+        ) {
+            if let Some(n) = id.and_then(Value::as_u64) {
+                tab.replayed.insert(n);
+            }
+        }
         let prompting = tab
             .conn
             .as_ref()
@@ -200,6 +208,7 @@ impl AcpRuntime {
                 files: Vec::new(),
                 origin: Origin::Owner,
                 sent: true,
+                request: Some(n),
             };
             tab.waiting.push_back((n, q));
             self.announce_queue(agent_id, tab);
@@ -234,6 +243,7 @@ impl AcpRuntime {
                                 files: Vec::new(),
                                 origin: Origin::Owner,
                                 sent: false,
+                                request: None,
                             };
                             tab.steers.insert(n, (q, shown));
                             Pending::Steer(n)

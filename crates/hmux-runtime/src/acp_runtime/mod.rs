@@ -37,6 +37,7 @@ mod reconnect;
 mod remote_names;
 mod restart_wait;
 mod run_on;
+mod saved_queue;
 mod session_config;
 pub mod subagents;
 pub mod teams;
@@ -55,6 +56,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use hmux_core::hook_event::{HookEvent, HookMessage};
 use hmux_core::ids::AgentId;
+use hmux_core::store::SavedMessage;
 use hmux_core::store::Status;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -283,6 +285,18 @@ struct Tab {
     turn_from: usize,
     /// When its adapter last went down with the tmux server.
     server_lost: Option<std::time::Instant>,
+    /// The last run's queue was read (see [`saved_queue`]): only then is it written.
+    restored: bool,
+    /// The last run's messages, until they are back in `queue`.
+    unrestored: Vec<SavedMessage>,
+    /// Request ids of the messages found in a replayed log.
+    replayed: HashSet<u64>,
+    /// Queued messages (ids) that waited through a stop or a crash: held after a restart.
+    parked: HashSet<u64>,
+    /// A queued message being written to the adapter right now.
+    sending: Option<SavedMessage>,
+    /// What the store holds for this tab's queue.
+    on_disk: Vec<SavedMessage>,
 }
 
 impl Tab {
@@ -347,6 +361,8 @@ thread_local! {
 pub(crate) struct Held<'a, T> {
     guard: Option<MutexGuard<'a, T>>,
     rt: &'a AcpRuntime,
+    /// Run just before the lock is released.
+    release: Option<fn(&AcpRuntime, &mut T)>,
 }
 
 impl<T> Deref for Held<'_, T> {
@@ -364,6 +380,9 @@ impl<T> DerefMut for Held<'_, T> {
 
 impl<T> Drop for Held<'_, T> {
     fn drop(&mut self) {
+        if let (Some(f), Some(guard)) = (self.release, self.guard.as_mut()) {
+            f(self.rt, guard);
+        }
         // The lock is released before the effects run.
         drop(self.guard.take());
         let left = HELD.with(|h| {
@@ -577,12 +596,15 @@ impl AcpRuntime {
         Held {
             guard: Some(guard),
             rt: self,
+            release: None,
         }
     }
 
     /// The tabs lock (see [`Held`]).
     fn tabs(&self) -> Held<'_, HashMap<String, Tab>> {
-        self.held(&self.0.tabs)
+        let mut tabs = self.held(&self.0.tabs);
+        tabs.release = Some(Self::persist_queues);
+        tabs
     }
 
     /// Queue a status change and run it now unless this thread holds a runtime lock.

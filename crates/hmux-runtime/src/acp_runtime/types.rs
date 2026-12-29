@@ -206,6 +206,9 @@ pub struct AcpQueued {
     /// Already in Claude Code's own queue: Claude takes it in at its next step.
     /// It can't be edited or removed any more.
     pub sent: bool,
+    /// The adapter request that carried it, if it was ever written to one.
+    #[serde(skip)]
+    pub request: Option<u64>,
 }
 
 /// A slash command the adapter advertises (`available_commands_update`).
