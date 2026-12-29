@@ -18,6 +18,7 @@ mod acp_host;
 mod mcp;
 mod origin;
 mod relaunch;
+mod remote_tools;
 mod statusline;
 mod usage;
 
@@ -51,6 +52,10 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some(mcp::ARG) {
         mcp::run();
+        std::process::exit(0);
+    }
+    if std::env::args().nth(1).as_deref() == Some(remote_tools::ARG) {
+        remote_tools::run();
         std::process::exit(0);
     }
     if std::env::args().nth(1).as_deref() == Some(usage::ARG) {
