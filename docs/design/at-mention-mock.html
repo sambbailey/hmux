@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>hmux: @ folders and files</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;600&display=swap">
+<style>
+/* Tokens from ui/src/styles.css (Dark, Light). */
+:root { --pane-bg:#0a0a0b; --pop-bg:#111113; --hairline:#1c1c20; --border:#232328; --field-border:#3a3a40; --text:#ededef; --text-2:#a1a1a8; --text-3:#7c7c85; --hover-strong:#26262b; --row-active:#1f1f24; --wash:#fff; --primary-bg:#ededef; --primary-fg:#0a0a0b; --brand-claude:#d97757; --shadow-pop:0 16px 48px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.4); }
+[data-theme=light] { --pane-bg:#fff; --pop-bg:#fff; --hairline:#ececef; --border:#e2e2e6; --field-border:#8e8e96; --text:#1b1b1f; --text-2:#4d4d55; --text-3:#66666e; --hover-strong:#dcdce0; --row-active:#e6e6ea; --wash:#000; --primary-bg:#1b1b1f; --primary-fg:#fff; --shadow-pop:0 12px 32px rgba(15,15,25,.16),0 2px 6px rgba(15,15,25,.1); }
+* { box-sizing:border-box; }
+body { margin:0 auto; padding:28px 32px 40px; max-width:1184px; background:var(--pane-bg); color:var(--text); font:13px/1.45 Geist,sans-serif; }
+header { display:flex; align-items:center; margin-bottom:24px; } h1 { font-size:15px; font-weight:600; margin:0; }
+header button { margin-left:auto; height:30px; padding:0 12px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--text-2); font:12px Geist,sans-serif; }
+section { margin-bottom:40px; } section > p { margin:0 0 10px; color:var(--text-2); font-size:12px; max-width:860px; } p b { color:var(--text); font-weight:600; margin-right:6px; }
+.pane { border:1px solid var(--border); border-radius:10px; padding:0 24px 16px; overflow:hidden; }
+.pane .chat { height:44px; padding-top:14px; color:var(--text-2); font-size:12.5px; }
+.menus { display:flex; align-items:flex-end; gap:8px; margin-bottom:6px; }
+.pop { background:var(--pop-bg); border:1px solid var(--border); border-radius:10px; box-shadow:var(--shadow-pop); padding:4px; min-width:0; }
+.r { display:flex; align-items:center; gap:8px; height:30px; padding:0 10px; border-radius:6px; font-size:12.5px; white-space:nowrap; }
+.r.on { background:var(--row-active); } .r svg { flex:none; color:var(--text-3); }
+.r .n { flex:none; } .r .p { min-width:0; overflow:hidden; text-overflow:ellipsis; } .r .k { margin-left:auto; padding-left:16px; }
+.mono, .p { font-family:"Geist Mono",monospace; font-size:11.5px; color:var(--text-3); } .r b { font-weight:600; } .r .n, .crumb { color:var(--text-2); } .r.on .n, .crumb b { color:var(--text); }
+.crumb { display:flex; align-items:center; height:30px; padding:0 10px; margin-bottom:4px; border-bottom:1px solid var(--hairline); font:11.5px "Geist Mono",monospace; } .crumb b { font-weight:400; }
+.hint { display:flex; gap:14px; margin-top:4px; padding:7px 10px 4px; border-top:1px solid var(--hairline); font-size:11px; color:var(--text-3); white-space:nowrap; overflow:hidden; }
+.hint i { font:normal 11px "Geist Mono",monospace; color:var(--text-2); margin-right:4px; }
+.card { padding:10px 12px; font-size:12.5px; } .card .t { font:12px "Geist Mono",monospace; margin-bottom:2px; } .card .s { color:var(--text-3); font-size:11.5px; margin-bottom:8px; } .card .f { color:var(--text-2); font:11.5px/1.75 "Geist Mono",monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.box { display:flex; min-height:66px; padding:8px 8px 8px 14px; border:1px solid var(--field-border); border-radius:8px; background:var(--pop-bg); }
+.box .b { flex:1; min-width:0; padding-top:2px; line-height:1.6; } .send { align-self:flex-end; flex:none; display:grid; place-items:center; width:26px; height:26px; border-radius:6px; background:var(--primary-bg); color:var(--primary-fg); }
+.cur { display:inline-block; width:1px; height:15px; margin-left:1px; vertical-align:-3px; background:var(--text); }
+.at { padding:1px 3px; margin:0 -1px; border-radius:4px; background:var(--hover-strong); overflow-wrap:anywhere; }
+.chips { display:flex; gap:6px; margin-bottom:6px; } .chip { display:flex; align-items:center; gap:6px; height:24px; padding:0 8px; border:1px solid var(--border); border-radius:6px; font-size:12px; color:var(--text-2); }
+.grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; } .cap { display:block; margin-bottom:8px; color:var(--text-3); font-size:11.5px; } .cap b { color:var(--text); font-weight:600; }
+.none { padding:7px 10px; color:var(--text-3); font-size:12.5px; }
+@media (max-width:760px) { body { padding:20px 14px; } .grid { grid-template-columns:minmax(0,1fr); } .pane { padding:0 12px 12px; } .menus { flex-direction:column; align-items:stretch; } .menus .pop { width:100% !important; } }
+</style></head><body>
+<header><h1>@ folders and files in the message box</h1><button type="button" onclick="const r=document.documentElement;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark'">Dark / Light</button></header>
+<main></main>
+<script>
+const svg = (d) => `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+const D = svg('M2 12.5v-9h4l1.5 2H14v7z'), F = svg('M4 2h5l3 3v9H4zM9 2v3h3'), UP = svg('M8 13V3M4 7l4-4 4 4');
+const cur = '<span class="cur"></span>';
+const row = (ic, n, p = '', on = 0, k = '') => `<div class="r ${on ? 'on' : ''}">${ic}<span class="n">${n}</span>${p ? `<span class="p">${p}</span>` : ''}${k ? `<span class="k mono">${k}</span>` : ''}</div>`;
+const pop = (h, w) => `<div class="pop" style="width:${w}">${h}</div>`;
+const hint = (...a) => `<div class="hint">${a.map(([k, t]) => `<span><i>${k}</i>${t}</span>`).join('')}</div>`;
+const box = (t, chips = '') => `<div class="box"><div class="b">${chips}${t}</div><span class="send">${UP}</span></div>`;
+const pane = (menus, t) => `<div class="pane"><div class="chat">Merged. The board tests pass.</div><div class="menus">${menus}</div>${box(t)}</div>`;
+const sec = (t, d, h) => `<section><p><b>${t}</b>${d}</p>${h}</section>`;
+const b = '<b>board</b>';
+const typed = `Tidy up the empty states in @board${cur}`;
+const flat = row(D, b + '/', 'ui/src/app', 1) + row(F, b + '.component.ts', 'ui/src/app/board') + row(F, b + '.service.ts', 'ui/src/app/board') + row(F, '2026-12-03-ticket-' + b + '.md', 'docs/superpowers/plans') + row(F, '2026-12-03-ticket-' + b + '-design.md', 'docs/superpowers/specs');
+document.querySelector('main').innerHTML =
+  sec('A · One search list', 'Type any part of a name; folders and files come in one list, best match first, folders ahead on a tie. Enter puts it in. Tab goes into the folder, so the list then shows what is inside.', pane(pop(flat + hint(['↵', 'add'], ['⇥', 'look inside'], ['esc', 'close']), '520px'), typed)) +
+  sec('B · Folder by folder', 'Opens at the top of the workspace and shows one folder at a time, with where you are on top. → goes in, ← goes up, typing filters this folder only. Good when you know the way, slower when you only know the name.', pane(pop(`<div class="crumb">hmux/ui/src/<b>app/</b></div>` + row(D, 'board/', '', 1, '→') + row(D, 'files/', '', 0, '→') + row(D, 'git/', '', 0, '→') + row(D, 'overview/', '', 0, '→') + row(F, 'app.component.ts') + hint(['↵', 'add'], ['→', 'open'], ['←', 'up']), '360px'), `Tidy up the empty states in @ui/src/app/${cur}`)) +
+  sec('C · Search list with a look inside', 'As A, and the folder you are on shows its contents beside the list, like the / menu shows a command’s details. You can tell two folders with the same name apart before you add one. Takes the most room.', pane(pop(flat + hint(['↵', 'add'], ['⇥', 'look inside']), '460px') + `<div class="pop card" style="flex:1"><div class="t">ui/src/app/board/</div><div class="s">What is inside</div><div class="f">agent-ask.service.ts</div><div class="f">backlog-page.component.ts</div><div class="f">board-confirm-card.component.ts</div><div class="f">board-confirm-stack.component.ts</div><div class="f">board-confirm.service.ts</div><div class="s" style="margin:4px 0 0">and 56 more</div></div>`, typed)) +
+  sec('Once it is added', 'A separate choice; either goes with A, B or C.', `<div class="grid"><div><span class="cap"><b>1 · In the sentence</b> &nbsp;Stays where you typed it; one Backspace removes it whole.</span>${box(`Tidy up the empty states in <span class="at">@ui/src/app/board/</span> to match <span class="at">@ui/src/app/overview/</span>${cur}`)}</div><div><span class="cap"><b>2 · As a chip</b> &nbsp;Like dropped files today; the sentence loses the name.</span>${box(`Tidy up the empty states in the board to match overview${cur}`, `<div class="chips"><span class="chip">${D}board/ ✕</span><span class="chip">${D}overview/ ✕</span></div>`)}</div></div>`) +
+  sec('States', 'The same in every option; shown on A.', `<div class="grid"><div><span class="cap">Just typed @: folders at the top of the workspace, then files</span>${pop(row(D, 'crates/', '', 1) + row(D, 'docs/') + row(D, 'ui/') + row(F, 'CLAUDE.md') + row(F, 'README.md'), '100%')}</div><div><span class="cap">@~/ or @../ reaches folders outside the workspace</span>${pop(row(D, 'Desktop/', '~', 1) + row(D, 'Development/', '~') + row(D, 'Documents/', '~') + row(D, 'Downloads/', '~'), '100%')}</div><div><span class="cap">Nothing found</span>${pop('<div class="none">Nothing matches “bord2”</div>', '100%')}</div><div><span class="cap">Sent, in the chat</span><div class="box" style="min-height:0;border-color:transparent;background:color-mix(in srgb,var(--wash) 5%,transparent)"><div class="b">Tidy up the empty states in <span class="at">@ui/src/app/board/</span></div></div></div></div>`);
+</script></body></html>

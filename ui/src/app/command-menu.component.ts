@@ -8,6 +8,10 @@ export interface MenuRow {
   hint?: string;
   enabled: boolean;
   mono?: boolean;
+  /** A folder or file (the `@` list): its icon, the folder it is in, and the part of the name to show in bold. */
+  icon?: 'folder' | 'file';
+  path?: string;
+  match?: string;
 }
 
 export interface MenuSection {
@@ -62,9 +66,23 @@ export interface MenuSection {
               (mousedown)="$event.preventDefault()"
               (click)="r.enabled && picked.emit(r.id)"
             >
-              <span class="label" [class.mono]="r.mono">{{ r.label }}</span>
+              @if (r.icon) {
+                <svg class="ic" [attr.data-kind]="r.icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path [attr.d]="r.icon === 'folder' ? 'M2 12.5v-9h4l1.5 2H14v7z' : 'M4 2h5l3 3v9H4zM9 2v3h3'" /></svg>
+                @let p = parts(r);
+                <span class="name">{{ p[0] }}<b>{{ p[1] }}</b>{{ p[2] }}</span>
+                @if (r.path) { <span class="path">{{ r.path }}</span> }
+              } @else {
+                <span class="label" [class.mono]="r.mono">{{ r.label }}</span>
+              }
             </button>
           }
+        </div>
+      }
+      @if (empty()) {
+        <div class="empty" role="status">{{ empty() }}</div>
+      } @else if (hints().length) {
+        <div class="hints" aria-hidden="true">
+          @for (h of hints(); track h[0]) { <span><i>{{ h[0] }}</i>{{ h[1] }}</span> }
         </div>
       }
     </div>
@@ -95,6 +113,14 @@ export interface MenuSection {
     .note { padding: 2px 10px 4px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
     .row { gap: 10px; }
     .label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ic { flex: none; color: var(--text-3); }
+    .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+    .name b { font-weight: 600; }
+    .active .name { color: var(--text); }
+    .path { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
+    .empty { padding: 7px 10px; color: var(--text-3); overflow-wrap: anywhere; }
+    .hints { position: sticky; bottom: -4px; display: flex; gap: 14px; margin: 4px 0 -4px; padding: 7px 10px; border-top: 1px solid var(--hairline); background: var(--pop-bg); font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; }
+    .hints i { margin-right: 4px; font-family: var(--font-mono); font-style: normal; color: var(--text-2); }
     .card {
       position: static; flex: 1 1 0; min-width: 0; max-height: 50vh; overflow-y: auto; padding: 10px 12px;
       line-height: 1.45; user-select: text; -webkit-user-select: text; overflow-wrap: anywhere;
@@ -116,12 +142,16 @@ export class CommandMenuComponent {
   /** DOM id of the listbox, for `aria-controls` on a textarea that keeps focus. */
   readonly listId = input<string>('hmx-cmd-list');
   readonly ariaLabel = input<string>('Commands');
+  /** Said in place of rows. */
+  readonly empty = input<string>('');
+  /** Keys shown under the rows: [key, what it does]. */
+  readonly hints = input<[string, string][]>([]);
   readonly picked = output<string>();
   readonly closed = output<void>();
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly active = signal<string | null>(null);
-  protected readonly activeId = this.active.asReadonly();
+  readonly activeId = this.active.asReadonly();
   /** DOM id of the active row, for `aria-activedescendant` on a textarea that keeps focus. */
   readonly activeDomId = computed(() => (this.active() ? 'hmx-cmd-' + this.active() : null));
 
@@ -149,6 +179,14 @@ export class CommandMenuComponent {
       if (!id) return;
       queueMicrotask(() => this.host.nativeElement.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView?.({ block: 'nearest' }));
     });
+  }
+
+  /** A name around its matched part. */
+  protected parts(r: MenuRow): [string, string, string] {
+    const i = r.match ? r.label.toLowerCase().indexOf(r.match.toLowerCase()) : -1;
+    if (i < 0) return [r.label, '', ''];
+    const end = i + r.match!.length;
+    return [r.label.slice(0, i), r.label.slice(i, end), r.label.slice(end)];
   }
 
   private enabledIds(): string[] {

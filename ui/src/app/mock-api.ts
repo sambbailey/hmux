@@ -22,7 +22,7 @@ import type {
   BoardChangedEvent,
   RemoteBannerEvent,
   FsListingDto,
-  FileEntryDto,
+  FileEntryDto, FoundFileDto,
   FileTextDto,
   FileWriteDto,
   BoardConfirmDto,
@@ -887,6 +887,18 @@ export class MockHmuxApi implements Api {
     return [...seen]
       .map(([name, isDir]) => ({ name, dir: isDir, ignored: false }))
       .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+  }
+  async filesSearch(_agentId: string, query: string): Promise<FoundFileDto[]> {
+    const found = (path: string): FoundFileDto => {
+      const parts = path.split('/').filter(Boolean);
+      const dir = path.endsWith('/');
+      return { path: '/home/dev/demo/' + path, name: parts.at(-1)! + (dir ? '/' : ''), dir, detail: parts.slice(0, -1).join('/') };
+    };
+    const all = ['src/', 'src/app/', 'src/app/board/', 'docs/', 'docs/board/', 'src/app/board/board.component.ts', 'src/app/board/board.service.ts', 'docs/ticket-board.md', 'README.md', 'src/main.ts'].map(found);
+    const cut = query.lastIndexOf('/') + 1;
+    const inside = query.slice(0, cut).replace(/\/$/, '');
+    const part = query.slice(cut).toLowerCase();
+    return all.filter((f) => (part ? `${f.detail}/`.startsWith(inside) && f.name.toLowerCase().includes(part) : f.detail === inside));
   }
   async fileRead(_workspaceId: string, path: string): Promise<FileTextDto> {
     const f = this.mockFiles.get(path);

@@ -2440,3 +2440,105 @@ describe('ChatPaneComponent subagent names', () => {
     });
   });
 });
+
+describe('ChatPaneComponent @ list', () => {
+  const found = (path: string, detail = '') => ({ path, detail, dir: path.endsWith('/'), name: path.split('/').filter(Boolean).pop()! + (path.endsWith('/') ? '/' : '') });
+  const rows = [found('/p/ui/board/', 'ui'), found('/p/board.ts')];
+  const pause = async (f: Parameters<typeof flush>[0]) => {
+    await flush(f);
+    await new Promise((r) => setTimeout(r, 100));
+    await flush(f);
+  };
+  async function open(value: string, over: Record<string, unknown> = {}) {
+    const t = setup({ type: 'ready' }, [], { filesSearch: vi.fn().mockResolvedValue(rows), ...over });
+    await flush(t.f);
+    type(t.el, value);
+    await pause(t.f);
+    return t;
+  }
+
+  it('Enter adds the row as a chip and takes the @ out of the text', async () => {
+    const t = await open('tidy @bo');
+    expect(t.api['filesSearch' as keyof typeof t.api]).toHaveBeenCalledWith('a1', 'bo');
+    expect(qa(t.el, '.at .row').map((r) => r.textContent!.trim())).toEqual(['board/ui', 'board.ts']);
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['board/']);
+    expect(input(t.el).value).toBe('tidy ');
+    expect(q(t.el, '.at')).toBeNull();
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'tidy', ['/p/ui/board/']);
+  });
+
+  it('Tab looks inside a folder and adds a file', async () => {
+    const t = await open('@bo');
+    key(t.el, 'Tab');
+    await pause(t.f);
+    expect(input(t.el).value).toBe('@ui/board/');
+    expect(t.api['filesSearch' as keyof typeof t.api]).toHaveBeenLastCalledWith('a1', 'ui/board/');
+    key(t.el, 'ArrowDown');
+    key(t.el, 'Tab');
+    await flush(t.f);
+    expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['board.ts']);
+  });
+
+  it('Esc closes it, keeps the text and does not stop the turn', async () => {
+    const t = await open('@bo');
+    t.pushState({ type: 'running' } as AcpTabState);
+    await flush(t.f);
+    key(t.el, 'Escape');
+    await flush(t.f);
+    expect(q(t.el, '.at')).toBeNull();
+    expect(input(t.el).value).toBe('@bo');
+    expect(t.api.acpCancel).not.toHaveBeenCalled();
+  });
+
+  it('says when nothing matches, and Enter sends', async () => {
+    const t = await open('@bord2', { filesSearch: vi.fn().mockResolvedValue([]) });
+    expect(q(t.el, '.at .empty')!.textContent).toBe('Nothing matches “bord2”');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', '@bord2', []);
+  });
+
+  it('drops a late answer to older text, and Enter waits for the newest', async () => {
+    const answers: ((r: unknown[]) => void)[] = [];
+    const t = await open('@', { filesSearch: vi.fn(() => new Promise((r) => answers.push(r))) });
+    answers[0](rows);
+    await flush(t.f);
+    type(t.el, '@x');
+    await pause(t.f);
+    type(t.el, '@xy');
+    await flush(t.f);
+    key(t.el, 'Enter');
+    answers[1](rows);
+    await pause(t.f);
+    expect(q(t.el, '.f-name')).toBeNull();
+    answers[2]([found('/p/xy.ts')]);
+    await flush(t.f);
+    expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['xy.ts']);
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+  });
+
+  it('stays away when the machine cannot search, and for an email address', async () => {
+    const t = await open('@bo', { filesSearch: vi.fn().mockRejectedValue('unknown method') });
+    expect(q(t.el, '.at')).toBeNull();
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', '@bo', []);
+    type(t.el, 'sam@bo');
+    await pause(t.f);
+    expect(t.api['filesSearch' as keyof typeof t.api]).toHaveBeenCalledTimes(1);
+  });
+
+  it('works in a Cursor tab', async () => {
+    const t = await open('');
+    t.f.componentInstance.agent.set({ ...agent(), acpAgent: 'cursor' });
+    await flush(t.f);
+    type(t.el, '@bo');
+    await pause(t.f);
+    expect(qa(t.el, '.at .row').length).toBe(2);
+  });
+});
