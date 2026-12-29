@@ -925,54 +925,54 @@ describe('ChatPaneComponent', () => {
     expect(harnessAuthStatus).toHaveBeenCalledWith('grok');
   });
 
-  describe('Cursor tab', () => {
-    const asCursor = (t: ReturnType<typeof setup>) => t.f.componentInstance.agent.set({ ...agent(), name: 'Cursor', acpAgent: 'cursor' });
+  describe('Codex tab', () => {
+    const asCodex = (t: ReturnType<typeof setup>) => t.f.componentInstance.agent.set({ ...agent(), name: 'Codex', acpAgent: 'codex' });
 
-    it('cursor_not_installed_state_shows_install_hint', async () => {
-      const t = setup({ type: 'cursor_not_installed' });
-      asCursor(t);
+    it('codex_not_installed_state_shows_install_hint', async () => {
+      const t = setup({ type: 'codex_not_installed' });
+      asCodex(t);
       await flush(t.f);
       const n = q(t.el, '.notice')!;
-      expect(n.textContent).toContain("cursor-agent isn't installed");
+      expect(n.textContent).toContain("Codex isn't installed");
       expect(n.textContent).not.toContain('Claude');
     });
 
-    it('cursor_welcome_uses_the_cursor_mark_not_the_claude_logo', async () => {
+    it('codex_welcome_uses_the_codex_mark_not_the_claude_logo', async () => {
       const t = setup({ type: 'not_started' });
-      asCursor(t);
+      asCodex(t);
       await flush(t.f);
-      expect(q(t.el, '.welcome .ic-cursor')).not.toBeNull();
+      expect(q(t.el, '.welcome .ic-codex')).not.toBeNull();
       expect(q(t.el, '.welcome .logo.claude')).toBeNull();
-      expect(q(t.el, '.welcome')!.textContent).toContain('Cursor');
+      expect(q(t.el, '.welcome')!.textContent).toContain('Codex');
     });
 
-    it('cursor_logged_out_shows_login_hint', async () => {
+    it('codex_logged_out_shows_login_hint', async () => {
       const t = setup({ type: 'not_logged_in' }, [], { harnessAuthStatus: vi.fn().mockResolvedValue(false) });
-      asCursor(t);
+      asCodex(t);
       await flush(t.f);
       const n = q(t.el, '.notice')!;
-      expect(n.textContent).toContain("Cursor isn't logged in");
-      expect(n.textContent).toContain('cursor-agent login');
+      expect(n.textContent).toContain("Codex isn't logged in");
+      expect(n.textContent).toContain('codex login');
       q(n, 'button')!.click();
       expect(t.f.componentInstance.logins).toBe(1);
     });
 
-    it('cursor_login_noticed_without_restart', async () => {
+    it('codex_login_noticed_without_restart', async () => {
       const t = setup({ type: 'not_logged_in' }, [], { harnessAuthStatus: vi.fn().mockResolvedValue(true) });
-      asCursor(t);
+      asCodex(t);
       await flush(t.f);
       expect(q(t.el, '.notice')!.textContent).toContain("You're logged in now");
     });
 
-    it('cursor_tab_hides_claude_only_controls', async () => {
+    it('codex_tab_hides_claude_only_controls', async () => {
       const t = setup({ type: 'ready' });
-      asCursor(t);
+      asCodex(t);
       await flush(t.f);
       expect(q(t.el, 'button.more')).toBeNull();
       type(t.el, '/');
       await flush(t.f);
       expect(q(t.el, '.slash')).toBeNull();
-      expect(q(t.el, 'textarea')!.getAttribute('placeholder')).toBe('Message Cursor…');
+      expect(q(t.el, 'textarea')!.getAttribute('placeholder')).toBe('Message Codex…');
     });
 
     it('claude_tab_keeps_its_controls', async () => {
@@ -2637,9 +2637,9 @@ describe('ChatPaneComponent @ list', () => {
     });
   });
 
-  it('works in a Cursor tab', async () => {
+  it('works in a Codex tab', async () => {
     const t = await open('');
-    t.f.componentInstance.agent.set({ ...agent(), acpAgent: 'cursor' });
+    t.f.componentInstance.agent.set({ ...agent(), acpAgent: 'codex' });
     await flush(t.f);
     type(t.el, '@bo');
     await pause(t.f);

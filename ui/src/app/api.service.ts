@@ -71,7 +71,7 @@ export interface AgentDto {
   /** Background subagents of this agent (running first); absent when none. */
   subagents?: SubagentDto[];
   /** Which ACP agent a chat tab runs; absent for terminal tabs. */
-  acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok';
+  acpAgent?: 'claude' | 'codex' | 'grok';
   /** A chat tab's conversation is stored, so opening it loads one; absent from an older runtime. */
   stored?: boolean;
   /** The Claude tab this agent is an hmux-owned subagent of. */
@@ -148,7 +148,6 @@ export type AcpTabState =
   | { type: 'question'; request_id: string; message: string; fields: QuestionField[] }
   | { type: 'not_logged_in' }
   | { type: 'claude_not_installed' }
-  | { type: 'cursor_not_installed' }
   | { type: 'codex_not_installed' }
   | { type: 'grok_not_installed' }
   | { type: 'crashed'; stderr_tail: string };
@@ -555,10 +554,6 @@ export interface SettingsDto {
   agentFolders: 'same' | 'lead' | 'always';
   /** Permission mode Claude tabs start in (the last one picked in a tab's footer); `default` = Manual. */
   claudeMode?: string;
-  /** Model new Cursor tabs start on (a cursor-agent model id); absent or null = Auto. */
-  cursorModel?: string | null;
-  /** Mode new Cursor tabs start in: `agent`, `plan` or `ask`. */
-  cursorMode?: string;
   /** Model new Codex tabs start on; absent or null = Auto (what Codex's own config says). */
   codexModel?: string | null;
   /** Mode new Codex tabs start in: `read-only`, `workspace-write`, `agent` or `agent-full-access`. */
@@ -601,7 +596,7 @@ export interface ClaudeModelDto {
   name: string;
   description?: string;
 }
-/** A model a new Cursor, Codex or Grok Build tab offers. */
+/** A model a new Codex or Grok Build tab offers. */
 export interface HarnessModelDto {
   id: string;
   name: string;
@@ -1442,7 +1437,7 @@ export class HmuxApi {
     return this.t.call<AcpTabState>('acp_state', { agentId });
   }
   /** Open a Terminal tab running the user's Claude Code, to log in. */
-  acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok'): Promise<AgentDto> {
+  acpLogin(workspaceId: string, acpAgent?: 'claude' | 'codex' | 'grok'): Promise<AgentDto> {
     return this.t.call<AgentDto>('acp_login', { workspaceId, acpAgent });
   }
   /** Claude, Codex and Grok Build: whether each is here, signed in and added. Takes a second or two. */
@@ -1468,8 +1463,8 @@ export class HmuxApi {
     return this.on<AgentSetupDto[]>('agents-setup-changed', cb);
   }
   /** Whether that agent is logged in (rejects when it isn't installed). */
-  harnessAuthStatus(id: 'cursor' | 'codex' | 'grok'): Promise<boolean> {
-    const cmd = { cursor: 'cursor_auth_status', codex: 'codex_auth_status', grok: 'grok_auth_status' }[id];
+  harnessAuthStatus(id: 'codex' | 'grok'): Promise<boolean> {
+    const cmd = { codex: 'codex_auth_status', grok: 'grok_auth_status' }[id];
     return this.t.call<boolean>(cmd);
   }
   /** The models the user's Claude Code offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
@@ -1477,8 +1472,8 @@ export class HmuxApi {
     return this.t.call<ClaudeModelDto[]>('claude_models');
   }
   /** The models a new tab of that agent offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
-  harnessModels(id: 'cursor' | 'codex' | 'grok'): Promise<HarnessModelDto[]> {
-    const cmd = { cursor: 'cursor_models', codex: 'codex_models', grok: 'grok_models' }[id];
+  harnessModels(id: 'codex' | 'grok'): Promise<HarnessModelDto[]> {
+    const cmd = { codex: 'codex_models', grok: 'grok_models' }[id];
     return this.t.call<HarnessModelDto[]>(cmd);
   }
   /** Commands Claude Code advertises for this tab (empty until its adapter starts). */

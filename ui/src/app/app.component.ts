@@ -2297,7 +2297,7 @@ export class AppComponent implements OnInit, OnDestroy {
         return this.removeMany(closeTargets(this.stripOrder(), [agent.id], scope));
       }
       case 'close-agents':
-        // Every agent tab (Claude, Claude Code, Cursor); Terminal and command tabs stay. One confirm.
+        // Every agent tab (Claude, Claude Code, Codex, Grok Build); Terminal and command tabs stay. One confirm.
         return this.removeMany(this.agentTabIds());
       case 'remove': {
         if (!(await this.menu.confirmRemove(agent))) return;

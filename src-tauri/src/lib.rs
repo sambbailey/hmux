@@ -571,8 +571,6 @@ pub fn run() {
             commands::acp_rollover,
             commands::acp_hold_auto_compact,
             commands::acp_login,
-            commands::cursor_auth_status,
-            commands::cursor_models,
             commands::codex_auth_status,
             commands::agents_setup,
             commands::agent_add,

@@ -25,8 +25,6 @@ pub enum LaunchError {
     AdapterMissing(PathBuf),
     /// No Claude Code install was found.
     ClaudeNotInstalled,
-    /// No `cursor-agent` install was found.
-    CursorNotInstalled,
     /// No `codex` install new enough for the adapter was found.
     CodexNotInstalled,
     /// No `grok` install was found.
@@ -40,7 +38,6 @@ impl std::fmt::Display for LaunchError {
                 write!(f, "the agent adapter is missing: {}", p.display())
             }
             LaunchError::ClaudeNotInstalled => write!(f, "Claude Code isn't installed"),
-            LaunchError::CursorNotInstalled => write!(f, "cursor-agent isn't installed"),
             LaunchError::CodexNotInstalled => write!(f, "no recent enough Codex is installed"),
             LaunchError::GrokNotInstalled => write!(f, "Grok Build isn't installed"),
         }
@@ -68,7 +65,7 @@ pub struct LaunchInputs<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchSpec {
     pub program: PathBuf,
-    /// Arguments after the program (`["acp"]` for cursor-agent).
+    /// Arguments after the program (`agent stdio` for Grok Build).
     pub args: Vec<OsString>,
     pub cwd: PathBuf,
     /// The complete environment (the child gets nothing else).
@@ -163,24 +160,6 @@ pub fn adapter_spec(i: &LaunchInputs<'_>) -> Result<LaunchSpec, LaunchError> {
     })
 }
 
-/// The user's installed `cursor-agent`: the first on `path_env`, then
-/// `~/.local/bin/cursor-agent`. Never `agent`: that name belongs to other
-/// tools. Nor the `cursor-agent` that Grok Build's installer links to itself.
-pub fn find_cursor_agent(path_env: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
-    let on_path = path_env
-        .into_iter()
-        .flat_map(std::env::split_paths)
-        .map(|d| d.join("cursor-agent"));
-    let in_home = home.into_iter().map(|h| h.join(".local/bin/cursor-agent"));
-    let is_grok = |p: &Path| {
-        let real = std::fs::canonicalize(p).unwrap_or_default();
-        real.components().any(|c| c.as_os_str() == ".grok")
-    };
-    on_path
-        .chain(in_home)
-        .find(|p| is_executable(p) && !is_grok(p))
-}
-
 /// An agent's own command line `program` in `cwd`, with a scrubbed environment
 /// plus the login `PATH`.
 pub(crate) fn cli_spec(
@@ -203,18 +182,6 @@ pub(crate) fn cli_spec(
         cwd: cwd.to_path_buf(),
         env,
     }
-}
-
-/// `cursor-agent acp` in `cwd`, with a scrubbed environment plus the login
-/// `PATH`. The user's own Cursor login is used; hmux never handles it.
-pub fn cursor_spec(
-    cwd: &Path,
-    base_env: Vec<(OsString, OsString)>,
-    path_env: Option<&OsStr>,
-    home: Option<&Path>,
-) -> Result<LaunchSpec, LaunchError> {
-    let program = find_cursor_agent(path_env, home).ok_or(LaunchError::CursorNotInstalled)?;
-    Ok(cli_spec(program, &["acp"], cwd, base_env, path_env))
 }
 
 #[cfg(test)]
@@ -388,42 +355,6 @@ mod tests {
     }
 
     #[test]
-    fn find_cursor_agent_prefers_path_then_local_bin() {
-        let d = tempfile::tempdir().unwrap();
-        let on_path = exe(&d.path().join("p"), "cursor-agent");
-        let home = d.path().join("home");
-        let local = exe(&home, ".local/bin/cursor-agent");
-        let path = OsString::from(format!("/nonexistent:{}", d.path().join("p").display()));
-        assert_eq!(find_cursor_agent(Some(&path), Some(&home)), Some(on_path));
-        assert_eq!(
-            find_cursor_agent(Some(OsStr::new("/nonexistent")), Some(&home)),
-            Some(local)
-        );
-    }
-
-    /// Grok Build's installer takes the name when no Cursor has it.
-    #[test]
-    fn groks_cursor_agent_is_not_cursor() {
-        let d = tempfile::tempdir().unwrap();
-        let home = d.path().join("home");
-        let grok = exe(&home, ".grok/bin/agent-host");
-        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
-        let link = home.join(".local/bin/cursor-agent");
-        std::os::unix::fs::symlink(grok, link).unwrap();
-        assert_eq!(find_cursor_agent(None, Some(&home)), None);
-    }
-
-    #[test]
-    fn agent_binary_is_never_used() {
-        let d = tempfile::tempdir().unwrap();
-        exe(&d.path().join("p"), "agent");
-        let home = d.path().join("home");
-        exe(&home, ".local/bin/agent");
-        let path = d.path().join("p").into_os_string();
-        assert_eq!(find_cursor_agent(Some(&path), Some(&home)), None);
-    }
-
-    #[test]
     fn adapter_waits_out_usage_limits() {
         let d = tempfile::tempdir().unwrap();
         exe(d.path(), ADAPTER_NAME);
@@ -450,76 +381,5 @@ mod tests {
             all("CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS"),
             ["600000"]
         );
-    }
-
-    #[test]
-    fn cursor_gets_no_watchdog() {
-        let d = tempfile::tempdir().unwrap();
-        exe(&d.path().join("p"), "cursor-agent");
-        let path = d.path().join("p").into_os_string();
-        let spec = cursor_spec(
-            d.path(),
-            env(&[("CLAUDE_CODE_RETRY_WATCHDOG", "1")]),
-            Some(&path),
-            None,
-        )
-        .unwrap();
-        assert!(!keys(&spec.env)
-            .iter()
-            .any(|k| k.starts_with("CLAUDE_CODE_RETRY_WATCHDOG")));
-    }
-
-    #[test]
-    fn no_cursor_is_cursor_not_installed() {
-        let r = cursor_spec(
-            Path::new("/tmp"),
-            env(&[("HOME", "/nowhere")]),
-            Some(OsStr::new("/nonexistent")),
-            Some(Path::new("/nowhere")),
-        );
-        assert_eq!(r.unwrap_err(), LaunchError::CursorNotInstalled);
-    }
-
-    #[test]
-    fn cursor_spec_runs_acp_in_cwd_with_login_path() {
-        let d = tempfile::tempdir().unwrap();
-        let bin = exe(&d.path().join("p"), "cursor-agent");
-        let path = d.path().join("p").into_os_string();
-        let spec = cursor_spec(
-            d.path(),
-            env(&[("PATH", "/usr/bin"), ("HOME", "/h")]),
-            Some(&path),
-            None,
-        )
-        .unwrap();
-        assert_eq!(spec.program, bin);
-        assert_eq!(spec.args, vec![OsString::from("acp")]);
-        assert_eq!(spec.cwd, d.path());
-        let paths: Vec<_> = spec.env.iter().filter(|(k, _)| k == "PATH").collect();
-        assert_eq!(paths.len(), 1);
-        assert_eq!(paths[0].1, path);
-        let cmd = spec.command();
-        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["acp"]);
-    }
-
-    #[test]
-    fn scrub_env_still_drops_claude_vars_for_cursor() {
-        let d = tempfile::tempdir().unwrap();
-        exe(&d.path().join("p"), "cursor-agent");
-        let path = d.path().join("p").into_os_string();
-        let spec = cursor_spec(
-            d.path(),
-            env(&[
-                ("CLAUDECODE", "1"),
-                ("ANTHROPIC_API_KEY", "k"),
-                ("HMUX_X", "1"),
-                ("TMUX", "t"),
-                ("LANG", "C"),
-            ]),
-            Some(&path),
-            None,
-        )
-        .unwrap();
-        assert_eq!(keys(&spec.env), ["LANG", "PATH"]);
     }
 }

@@ -362,23 +362,11 @@ pub struct LoginArgs {
     pub acp_agent: Option<String>,
 }
 
-/// Open a Terminal tab running the user's Claude Code (or `cursor-agent login`,
-/// `codex login`, `grok login`) so they can log in.
+/// Open a Terminal tab running the user's Claude Code (or `codex login`,
+/// `grok login`) so they can log in.
 pub fn acp_login<H: Host>(host: &H, a: LoginArgs) -> Result<AgentDto, String> {
     let state = host.state();
     let path = hmux_core::paths::login_path();
-    if a.acp_agent.as_deref() == Some("cursor") {
-        let bin = crate::acp_runtime::launch::find_cursor_agent(
-            Some(std::ffi::OsStr::new(&path)),
-            dirs::home_dir().as_deref(),
-        )
-        .ok_or_else(|| "cursor-agent isn't installed".to_string())?;
-        let id = state
-            .open_agent_login(&WorkspaceId(a.workspace_id), "Cursor login", &bin)
-            .map_err(|e| format!("{e:#}"))?;
-        let store = lock(&state.store);
-        return Ok(AgentDto::from(store.agent(&id).expect("just added")));
-    }
     if a.acp_agent.as_deref() == Some("codex") {
         let bin = crate::acp_runtime::codex::find(
             Some(std::ffi::OsStr::new(&path)),

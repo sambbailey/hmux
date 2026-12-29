@@ -51,7 +51,6 @@ pub enum AcpTabState {
     },
     NotLoggedIn,
     ClaudeNotInstalled,
-    CursorNotInstalled,
     CodexNotInstalled,
     GrokNotInstalled,
     Crashed {
@@ -85,7 +84,7 @@ pub enum AcpError {
     Released,
     /// A teammate was asked for while Agent teams are off in Settings.
     TeamsOff,
-    /// The tab's agent (Cursor, Codex) has no subagents or teams.
+    /// The tab's agent (Codex, Grok) has no subagents or teams.
     NotSupported,
     /// The teammate is stopped: only the lead (or the owner) starts it again.
     MemberStopped(String),
@@ -333,7 +332,7 @@ pub struct Spawned {
 }
 
 /// Starts the adapter for an agent in a folder.
-/// The third argument is the tab's ACP agent (`"claude"`, `"cursor"`, `"codex"` or `"grok"`).
+/// The third argument is the tab's ACP agent (`"claude"`, `"codex"` or `"grok"`).
 pub type Launcher = Arc<dyn Fn(&str, &Path, &str) -> Result<Spawned, LaunchError> + Send + Sync>;
 
 /// Reconnects to an agent's still-running adapter (a tmux host); `None` when

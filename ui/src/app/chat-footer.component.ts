@@ -134,7 +134,7 @@ export class ChatFooterComponent {
   readonly handoff = output<void>();
 
   protected readonly menuOpen = signal(false);
-  /** A Cursor, Codex or Grok tab: nothing of Claude's shows or is remembered. */
+  /** A Codex or Grok tab: nothing of Claude's shows or is remembered. */
   private readonly harness = computed(() => harnessOf(this.agent()));
   /** The saved defaults, to name what a not-yet-started tab will use. */
   private readonly settings = signal<SettingsDto | null>(null);
@@ -181,7 +181,7 @@ export class ChatFooterComponent {
       // Started: the adapter's own config now names what the tab runs with.
       if (cfg.length) startPicks.delete(untracked(this.agent).id);
       const next = { ...untracked(this.resolved) };
-      // Claude's "last model" memory: a Cursor, Codex or Grok tab's models must not overwrite it.
+      // Claude's "last model" memory: a Codex or Grok tab's models must not overwrite it.
       if (this.harness()) return;
       for (const [category, key] of [['model', 'model'], ['thought_level', 'effort']] as const) {
         const o = cfg.find((x) => x.category === category);
@@ -203,7 +203,7 @@ export class ChatFooterComponent {
     const atStart = this.atStart();
     const mk = (category: PickerCategory, label: string, key: 'model' | 'effort' | 'mode', beforeStart = true) => {
       const opt = cfg.find((o) => o.category === category);
-      // A Cursor, Codex or Grok tab has no Claude defaults to show before its adapter reports its own options.
+      // A Codex or Grok tab has no Claude defaults to show before its adapter reports its own options.
       if (this.harness() && !cfg.length) return null;
       if (cfg.length ? !opt : !beforeStart) return null;
       const pick = opt ? picks[opt.id] : undefined;

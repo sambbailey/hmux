@@ -1385,9 +1385,9 @@ export class MockHmuxApi implements Api {
   async acpState(agentId: string): Promise<AcpTabState> {
     return this.acpTab(agentId).state;
   }
-  async acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor' | 'codex' | 'grok'): Promise<AgentDto> {
+  async acpLogin(workspaceId: string, acpAgent?: 'claude' | 'codex' | 'grok'): Promise<AgentDto> {
     // The mock signs in by itself.
-    if (acpAgent && acpAgent !== 'cursor' && this.agentStates[acpAgent] === 'signed_out') this.setAgent(acpAgent, 'ready', true);
+    if (acpAgent && this.agentStates[acpAgent] === 'signed_out') this.setAgent(acpAgent, 'ready', true);
     return this.createAgent(workspaceId, `${acpAgent && acpAgent !== 'claude' ? HARNESSES[acpAgent].label : 'Claude'} login`, 'shell');
   }
   async harnessAuthStatus(): Promise<boolean> {
@@ -1443,18 +1443,11 @@ export class MockHmuxApi implements Api {
   async claudeModels(): Promise<ClaudeModelDto[]> {
     return MOCK_CLAUDE_MODELS;
   }
-  async harnessModels(id: 'cursor' | 'codex' | 'grok'): Promise<HarnessModelDto[]> {
+  async harnessModels(id: 'codex' | 'grok'): Promise<HarnessModelDto[]> {
     if (id === 'grok') return [{ id: 'grok-4.7', name: 'Grok 4.7' }];
-    if (id === 'codex') {
-      return [
-        { id: 'gpt-6-luna', name: '6 Luna' },
-        { id: 'gpt-5.6-luna', name: '5.6 Luna' },
-      ];
-    }
     return [
-      { id: 'auto', name: 'Auto' },
-      { id: 'composer-2.5', name: 'Composer 2.5' },
-      { id: 'gpt-5.2', name: 'GPT-5.2' },
+      { id: 'gpt-6-luna', name: '6 Luna' },
+      { id: 'gpt-5.6-luna', name: '5.6 Luna' },
     ];
   }
   async acpCommands(_agentId: string): Promise<AcpCommand[]> {

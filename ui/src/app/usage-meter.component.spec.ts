@@ -400,7 +400,7 @@ describe('UsageMeterComponent follows the open tab', () => {
   });
 
   it('is hidden in a tab whose agent reports nothing, and works without Claude usage', async () => {
-    expect((await open('cursor')).pill()).toBeNull();
+    expect((await open('codex', [])).pill()).toBeNull();
     TestBed.resetTestingModule();
     expect((await open('codex', [grok])).pill()).toBeNull();
     TestBed.resetTestingModule();

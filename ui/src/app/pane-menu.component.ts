@@ -136,7 +136,7 @@ export class PaneMenuComponent {
   /** An account action in flight: its rows are disabled. */
   private readonly acting = signal(false);
 
-  /** Claude chat (not Cursor). */
+  /** Claude chat (not Codex or Grok). */
   private readonly chat = computed(() => isClaudeTab(this.agent()));
   /** Claude Code in a terminal tab. */
   private readonly code = computed(() => this.agent().kind !== 'acp' && showsModel(this.agent()));

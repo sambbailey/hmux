@@ -714,7 +714,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly tabModeOptions: SelectOption[] = CLAUDE_TAB_MODES.map((m) => ({ value: m.value, label: m.label }));
   protected readonly harnesses = HARNESSES;
   /** Each agent page's model list: loaded when the page first shows. */
-  protected readonly harnessLists = signal<Record<HarnessId, ModelList>>({ cursor: { state: 'idle' }, codex: { state: 'idle' }, grok: { state: 'idle' } });
+  protected readonly harnessLists = signal<Record<HarnessId, ModelList>>({ codex: { state: 'idle' }, grok: { state: 'idle' } });
   protected savedModel(h: Harness): string {
     return this.local()[h.modelKey] ?? '';
   }
@@ -734,7 +734,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
       if (saved && !models.some((m) => m.id === saved)) opts.push({ value: saved, label: saved });
       return opts;
     };
-    return { cursor: of(HARNESSES.cursor), codex: of(HARNESSES.codex), grok: of(HARNESSES.grok) };
+    return { codex: of(HARNESSES.codex), grok: of(HARNESSES.grok) };
   });
   protected harnessModelOptions(h: Harness): SelectOption[] {
     return this.modelOptions()[h.id];
