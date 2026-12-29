@@ -16,7 +16,11 @@
 //!
 //! `hmux-hook remote-tools` runs on a remote machine and serves its file and
 //! command tools over stdio (see [`remote_tools`]).
+//!
+//! `hmux-hook acp-bridge` and `acp-join` carry a chat's adapter to the user's
+//! Mac and back (see [`acp_bridge`]).
 
+mod acp_bridge;
 mod acp_host;
 mod mcp;
 mod origin;
@@ -52,6 +56,11 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some(acp_host::ARG) {
         std::process::exit(acp_host::run());
+    }
+    if let Some(name @ (acp_bridge::BRIDGE_ARG | acp_bridge::JOIN_ARG)) =
+        std::env::args().nth(1).as_deref()
+    {
+        std::process::exit(acp_bridge::run(name));
     }
     if std::env::args().nth(1).as_deref() == Some(mcp::ARG) {
         mcp::run();
