@@ -5575,7 +5575,8 @@ fn the_owners_send_back_waits_too_but_can_start_right_away() {
 
 #[test]
 fn a_base_conflict_does_not_bring_a_waiting_ticket_back() {
-    let Some((e, a1)) = full_board_with_a_review(json!({"rebase_prompt": "REBASE {{notes}}"})) else {
+    let Some((e, a1)) = full_board_with_a_review(json!({"rebase_prompt": "REBASE {{notes}}"}))
+    else {
         return;
     };
     reviewer_says_no(&e, 1);
