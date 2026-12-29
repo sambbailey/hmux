@@ -876,6 +876,9 @@ export class MockHmuxApi implements Api {
   private readonly mockFiles = new Map<string, { text: string; v: number }>([
     ['README.md', { text: '# demo\n', v: 1 }],
     ['src/main.ts', { text: "console.log('hmux');\n", v: 1 }],
+    // One of each common kind, so the icons can be looked at.
+    ...['.github/ci.yml', 'crates/core/lib.rs', 'design/board.png', 'docs/plan.md', 'phone/App.swift', 'scripts/build.sh', 'tests/demo.spec.ts', 'ui/index.html', 'ui/styles.css', '.gitignore', 'Cargo.lock', 'Cargo.toml', 'CLAUDE.md', 'hook.c', 'LICENSE', 'notes', 'package.json', 'ping.wav', 'settings.json', 'setup.py']
+      .map((p): [string, { text: string; v: number }] => [p, { text: `${p}\n`, v: 1 }]),
   ]);
   async filesList(_workspaceId: string, dir: string): Promise<FileEntryDto[]> {
     const pre = dir ? dir + '/' : '';

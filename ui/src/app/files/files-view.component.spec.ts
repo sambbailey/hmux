@@ -1,6 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { HmuxApi } from '../api.service';
+import { loadFileIcons } from '../file-icon.component';
 import { FilesViewComponent } from './files-view.component';
 import { FilesViewService } from './files-view.service';
 
@@ -14,7 +15,7 @@ describe('FilesViewComponent: a file asked for', () => {
   let fileRead: ReturnType<typeof vi.fn>;
 
   // Loaded once up front: the first import is slower than `flush` waits.
-  beforeAll(async () => void (await import('./cm')));
+  beforeAll(async () => void (await Promise.all([import('./cm'), loadFileIcons()])));
 
   beforeEach(() => {
     [a, b] = [`a-asked${n}`, `b-asked${n}`];
@@ -67,6 +68,25 @@ describe('FilesViewComponent: a file asked for', () => {
     await flush(f);
     await goTo(f, a);
     expect(f.componentInstance.openFiles()).toEqual([]);
+  });
+
+  it('shows each row with the icon its name gets; a folded chain goes by its first folder', async () => {
+    const tree: Record<string, { name: string; dir: boolean; ignored: boolean }[]> = {
+      '': [
+        { name: 'docs/plans', dir: true, ignored: false },
+        { name: 'main.rs', dir: false, ignored: false },
+        { name: 'odd', dir: false, ignored: false },
+      ],
+    };
+    const api = TestBed.inject(HmuxApi) as unknown as { filesList: ReturnType<typeof vi.fn> };
+    api.filesList.mockImplementation(async (_ws: string, dir: string) => tree[dir] ?? []);
+    const f = show(a);
+    await flush(f);
+    const icons = () => [...(f.nativeElement as HTMLElement).querySelectorAll('.row img')].map((i) => i.getAttribute('src'));
+    expect(icons()).toEqual(['file-icons/folder_type_docs.svg', 'file-icons/file_type_rust.svg', 'file-icons/default_file.svg']);
+    (f.nativeElement as HTMLElement).querySelector<HTMLElement>('.row')!.click();
+    await flush(f);
+    expect(icons()[0]).toBe('file-icons/folder_type_docs_opened.svg');
   });
 
   it('is read again when its tab only holds an error', async () => {
