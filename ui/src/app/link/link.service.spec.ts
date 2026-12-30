@@ -254,4 +254,70 @@ describe('LinkService', () => {
     await svc.link('w1', 'box', 'r1');
     expect(named('board_config_set')[0].args).toEqual({ connectionId: 'box', workspaceId: 'r1', partial: { base_branch: 'master' } });
   });
+
+  describe('git name and email on the remote', () => {
+    const mac = { name: 'Mac Person', email: 'mac@example.com' };
+
+    it('gives the remote the Mac\'s once the link is made', async () => {
+      answers['link_identity'] = () => mac;
+      answers['link_identity_fill'] = () => ({ name: 'copied', email: 'copied' });
+      await start();
+      calls = [];
+      await expect(svc.link('w1', 'box', 'r1')).resolves.toBeNull();
+      expect(calls.map((c) => c.method)).toEqual(['link_info', 'link_set', 'board_config_set', 'link_identity', 'link_identity_fill']);
+      expect(named('link_identity')[0].args).toEqual({ connectionId: LOCAL, workspaceId: 'w1' });
+      expect(named('link_identity_fill')[0].args).toEqual({ connectionId: 'box', workspaceId: 'r1', name: 'Mac Person', email: 'mac@example.com' });
+    });
+
+    it('leaves the remote alone when the link is refused', async () => {
+      answers['link_set'] = () => Promise.reject('These two folders are different projects.');
+      await start();
+      await expect(svc.link('w1', 'box', 'r1')).rejects.toBe('These two folders are different projects.');
+      expect(named('link_identity')).toHaveLength(0);
+      expect(named('link_identity_fill')).toHaveLength(0);
+    });
+
+    it('says nothing when the remote has both', async () => {
+      answers['link_identity'] = () => mac;
+      answers['link_identity_fill'] = () => ({ name: 'had', email: 'had' });
+      await start();
+      await expect(svc.link('w1', 'box', 'r1')).resolves.toBeNull();
+    });
+
+    it('links and says what to set when the Mac has none either', async () => {
+      answers['link_identity'] = () => ({ name: null, email: null });
+      answers['link_identity_fill'] = () => ({ name: 'missing', email: 'missing' });
+      await start();
+      const note = await svc.link('w1', 'box', 'r1');
+      expect(named('link_set')).toHaveLength(1);
+      expect(named('link_identity_fill')[0].args).toMatchObject({ name: null, email: null });
+      expect(note).toContain('devbox has no user.name or user.email');
+      expect(note).toContain('git config --global user.name "Your Name"');
+      expect(note).toContain('git config --global user.email "you@example.com"');
+    });
+
+    it('names only what is still missing', async () => {
+      answers['link_identity'] = () => ({ name: 'Mac Person' });
+      answers['link_identity_fill'] = () => ({ name: 'copied', email: 'missing' });
+      await start();
+      const note = await svc.link('w1', 'box', 'r1');
+      expect(note).toContain('no user.email');
+      expect(note).not.toContain('user.name');
+    });
+
+    it('still links to a remote that cannot check', async () => {
+      answers['link_identity'] = () => mac;
+      answers['link_identity_fill'] = () => Promise.reject({ code: 'not_found', message: 'no such method: link_identity_fill' });
+      await start();
+      await expect(svc.link('w1', 'box', 'r1')).resolves.toBeNull();
+      expect(named('link_set')).toHaveLength(1);
+    });
+
+    it('says when the remote could not be checked', async () => {
+      answers['link_identity_fill'] = () => Promise.reject('no space left on device');
+      await start();
+      const note = await svc.link('w1', 'box', 'r1');
+      expect(note).toBe("Linked, but git's name and email on devbox could not be checked: no space left on device");
+    });
+  });
 });

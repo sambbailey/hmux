@@ -4,12 +4,38 @@ use serde::Deserialize;
 
 use super::WorkspaceIdArgs;
 use crate::host::Host;
+use crate::link::identity::{Filled, Identity};
 use crate::link::remote_side::Received;
 use crate::link::state::{LinkState, LinkTicket};
 use crate::link::{self, LinkInfo, RemoteEnd};
 
 pub fn link_info<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<LinkInfo, String> {
     link::remote_side::info(host, &a.workspace_id)
+}
+
+/// Run by the Mac: its git name and email, for a remote that has none.
+pub fn link_identity<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<Identity, String> {
+    link::identity::mine(host, &a.workspace_id)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkIdentityFillArgs {
+    pub workspace_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+}
+
+/// Run by the remote: set the git name and email it lacks from the Mac's, in
+/// the repo's own config, and say what each one was. Nothing already set changes.
+pub fn link_identity_fill<H: Host>(host: &H, a: LinkIdentityFillArgs) -> Result<Filled, String> {
+    let from = Identity {
+        name: a.name,
+        email: a.email,
+    };
+    link::identity::fill_in(host, &a.workspace_id, &from)
 }
 
 /// Unlink. Nothing is deleted but the private refs. Emits `workspaces-changed`.

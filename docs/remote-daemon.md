@@ -153,6 +153,11 @@ must be connected and running a version of hmux that knows linking.
 - The remote never pushes to GitHub. The Mac pushes only when you click **Push**, or
   if **Push master after bringing work in** is on (off by default).
 - Uncommitted changes on either machine are never overwritten.
+- A ticket merge on the remote makes a commit there, which fails where git has no
+  name or email. Linking checks both on the remote (from any git config level) and
+  sets a missing one from your Mac's git config, in that repo's own config only. A
+  value that is already set is never changed. If your Mac has none either, the link
+  still works and says what to set on the remote.
 - The Mac's hmux has to be open to carry work across. With it closed the remote
   carries on, and nothing is lost.
 

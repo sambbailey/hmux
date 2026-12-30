@@ -176,7 +176,11 @@ export class LinkSettingsComponent {
 
   protected async link(): Promise<void> {
     this.busy.set(true);
-    await this.tried(() => this.links.link(this.workspaceId(), this.remoteId(), this.folderId()));
+    await this.tried(async () => {
+      // A linked workspace with something left to do shows it where a refusal would show.
+      const todo = await this.links.link(this.workspaceId(), this.remoteId(), this.folderId());
+      if (todo) this.error.set(todo);
+    });
     this.busy.set(false);
   }
 

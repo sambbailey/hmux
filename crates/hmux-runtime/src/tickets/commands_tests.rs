@@ -2401,6 +2401,7 @@ mod plan_steps {
         own.sub = Some(sub);
         plan_save_steps(&eng, P, id, vec![own]).unwrap();
         ticket_plan_approve(&eng, P, id).unwrap();
+        eng.idle();
         let after = get(&eng, id);
         assert_eq!(
             after.state,
