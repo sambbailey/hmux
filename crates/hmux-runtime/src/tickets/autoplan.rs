@@ -1,10 +1,34 @@
 //! Tickets agents make are planned before they start. This holds where each
 //! one stands and drives the planner chat.
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 
-use super::engine::TicketEngine;
-use super::{CreatedBy, Ticket, TicketState};
+use super::config::{self, AgentTicketMode};
+use super::engine::{AgentEvent, TicketEngine};
+use super::plan::{auto_approve, check_plan, open_planner};
+use super::{is_waiting, CreatedBy, Ticket, TicketState};
+use crate::acp_runtime::subagents::StartPicks;
+use crate::eventlog;
+
+const CARRY_ON: &str = "Carry on planning this ticket.";
+const OWNER_JOINED: &str =
+    "The owner joined. Plan with them in the chat from here and wait for them to approve.";
+const DENIED: &str = "Planning is read-only. Use another way, or plan_ask.";
+
+/// A planner is at work on it, or its plan is being checked.
+fn at_work(phase: Phase) -> bool {
+    matches!(phase, Phase::Running | Phase::Checking)
+}
+
+/// Planning is under way or waits on the owner: parking changes nothing.
+pub(super) fn in_hand(a: Option<&AutoPlan>) -> bool {
+    a.is_some_and(|a| {
+        matches!(
+            a.phase,
+            Phase::Queued | Phase::Running | Phase::Checking | Phase::Asking
+        )
+    })
+}
 
 /// Where a ticket's auto plan stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +153,356 @@ impl TicketEngine {
     }
 }
 
+impl TicketEngine {
+    /// Plan the top ticket that waits for it, unless one is being planned:
+    /// one at a time per workspace.
+    pub(super) fn autoplan_next(&self, project: &str) {
+        if self.host().quiet() || self.held_by_limit() || self.host().project_dir(project).is_none()
+        {
+            return;
+        }
+        let held = self.host().holds_project(project);
+        let next = self.with_db(|db| {
+            let tickets = db.tickets(project)?;
+            let mut plans = db.auto_plans(project)?;
+            let busy = tickets.iter().any(|t| {
+                let a = plans.get(&t.id);
+                unplanned(t, a) && a.is_some_and(|a| at_work(a.phase))
+            });
+            let next = tickets.iter().find(|t| {
+                let a = plans.get(&t.id);
+                // A queued one may hold part of a plan: its planner goes on.
+                let waits_for_us = match a {
+                    None => t.plan.is_empty(),
+                    Some(a) => a.phase == Phase::Queued && a.chat.is_none(),
+                };
+                unplanned(t, a)
+                    && waits_for_us
+                    && held.is_none_or(|at| t.created_ms > at)
+                    && !is_waiting(t, &tickets)
+            });
+            let Some(t) = next.filter(|_| !busy) else {
+                return Ok::<_, anyhow::Error>(None);
+            };
+            let mut a = plans
+                .remove(&t.id)
+                .unwrap_or_else(|| AutoPlan::new(Phase::Queued));
+            a.phase = Phase::Running;
+            db.set_auto_plan(project, t.id, &a)?;
+            Ok(Some(t.id))
+        });
+        match next {
+            Ok(Some(id)) => self.planner_worker(project, id, CARRY_ON.to_string()),
+            Ok(None) => {}
+            Err(e) => eventlog::log(format!("auto plan {project} failed: {e:#}")),
+        }
+    }
+
+    /// Open or resume the planner off this thread. `again` is what a planner
+    /// that already exists is told.
+    fn planner_worker(&self, project: &str, id: u32, again: String) {
+        let p = project.to_string();
+        let spawned = self.spawn_worker(project, id, move |eng| {
+            if let Err(e) = eng.run_planner(&p, id, &again) {
+                eng.planner_failed(&p, id, &format!("{e:#}"));
+            }
+            Ok(())
+        });
+        if let Err(e) = spawned {
+            eventlog::log(format!("auto plan {project}/T-{id} failed: {e:#}"));
+        }
+    }
+
+    fn auto_phase(&self, project: &str, id: u32) -> Option<Phase> {
+        self.with_db(|db| db.auto_plan(project, id))
+            .ok()
+            .flatten()
+            .map(|a| a.phase)
+    }
+
+    fn run_planner(&self, project: &str, id: u32, again: &str) -> Result<()> {
+        // Taken over or started by hand since.
+        if self.auto_phase(project, id) != Some(Phase::Running) {
+            return Ok(());
+        }
+        let brief = super::prompt::DEFAULT_PLAN_PROMPT;
+        let (agent, new) = open_planner(self, project, id, StartPicks::default(), brief, &[])?;
+        if self.auto_phase(project, id) != Some(Phase::Running) {
+            self.host().stop_agent(&agent);
+        } else if !new {
+            self.host().prompt(&agent, again, &[])?;
+        }
+        Ok(())
+    }
+
+    /// A planner that gave neither a plan nor a question: once more, then the
+    /// owner hears.
+    fn planner_failed(&self, project: &str, id: u32, reason: &str) {
+        eventlog::log(format!("auto plan {project}/T-{id}: {reason}"));
+        let done = self.with_db(|db| {
+            let Some(mut a) = db.auto_plan(project, id)? else {
+                return Ok(None);
+            };
+            let Some(t) = db.ticket(project, id)? else {
+                return Ok(None);
+            };
+            if a.phase != Phase::Running {
+                return Ok(None);
+            }
+            a.attempts += 1;
+            if a.attempts > 1 {
+                a.phase = Phase::Failed;
+            }
+            db.set_auto_plan(project, id, &a)?;
+            Ok::<_, anyhow::Error>(Some((t, a.phase, db.plan_agent(project, id)?)))
+        });
+        match done {
+            Ok(Some((t, Phase::Failed, agent))) => {
+                self.host().notify_planning(
+                    project,
+                    &t,
+                    agent.as_deref(),
+                    format!("{} couldn't be planned", t.label()),
+                    reason.to_string(),
+                );
+                self.after(project);
+            }
+            Ok(Some(_)) => self.planner_worker(
+                project,
+                id,
+                format!(
+                    "Planning is not finished: {reason}. Finish it, or call plan_ask if the \
+                     owner must decide."
+                ),
+            ),
+            Ok(None) => {}
+            Err(e) => eventlog::log(format!("auto plan {project}/T-{id} failed: {e:#}")),
+        }
+    }
+
+    /// Cut off by something that is not the planner's doing: it waits its turn
+    /// again.
+    fn requeue_planner(&self, project: &str, id: u32) {
+        let done = self.with_db(|db| {
+            if let Some(mut a) = db.auto_plan(project, id)? {
+                a.phase = Phase::Queued;
+                db.set_auto_plan(project, id, &a)?;
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+        if let Err(e) = done {
+            eventlog::log(format!("auto plan {project}/T-{id} failed: {e:#}"));
+        }
+        self.after(project);
+    }
+
+    /// The owner joined the chat: from here the planning is theirs.
+    fn take_over_planner(&self, agent: &str, project: &str, id: u32) {
+        let done = self.with_db(|db| {
+            if let Some(mut a) = db.auto_plan(project, id)? {
+                a.phase = Phase::Manual;
+                a.question = None;
+                db.set_auto_plan(project, id, &a)?;
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+        if let Err(e) = done {
+            eventlog::log(format!("auto plan {project}/T-{id} failed: {e:#}"));
+            return;
+        }
+        self.host().note_agent(agent, OWNER_JOINED);
+        self.after(project);
+    }
+
+    /// The auto plan `agent` is the planner of.
+    fn planner_of(&self, agent: &str) -> Option<(String, u32, Option<Phase>)> {
+        let (project, id) = self.with_db(|db| db.plan_by_agent(agent)).ok().flatten()?;
+        let phase = self.auto_phase(&project, id);
+        Some((project, id, phase))
+    }
+
+    /// A tab event of a planner's; false when `agent_id` is no planner.
+    pub(super) fn on_planner_event(&self, agent_id: &str, ev: AgentEvent) -> bool {
+        let Some((project, id, phase)) = self.planner_of(agent_id) else {
+            return false;
+        };
+        let Some(phase) = phase else {
+            return true;
+        };
+        let running = phase == Phase::Running;
+        match ev {
+            AgentEvent::PermissionOpened if at_work(phase) || phase == Phase::Asking => {
+                self.host().deny_permission(agent_id, DENIED);
+            }
+            AgentEvent::TurnEnded | AgentEvent::Exited { .. }
+                if running && self.held_by_limit() =>
+            {
+                self.requeue_planner(&project, id)
+            }
+            AgentEvent::TurnEnded if running => self.plan_turn_ended(&project, id),
+            AgentEvent::Exited { error } if running => {
+                let why = error.unwrap_or_else(|| "the planner stopped".to_string());
+                self.planner_failed(&project, id, &why);
+            }
+            AgentEvent::OwnerStopped if at_work(phase) => {
+                self.take_over_planner(agent_id, &project, id)
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// A turn was stopped: the owner's stop takes the planning over, hmux's
+    /// stop of everything does not. A chat's stop ends its epics' wait.
+    pub fn on_planner_cancelled(&self, agent_id: &str) {
+        self.release_planning_chat(agent_id);
+        let Some((project, id, Some(phase))) = self.planner_of(agent_id) else {
+            return;
+        };
+        if !at_work(phase) {
+            return;
+        }
+        if self.host().quiet() || self.host().holds_agent(agent_id) {
+            self.requeue_planner(&project, id);
+        } else {
+            self.take_over_planner(agent_id, &project, id);
+        }
+    }
+
+    /// The chat that was making an epic is done with its turn.
+    pub(super) fn release_planning_chat(&self, chat: &str) {
+        match self.with_db(|db| db.release_auto_plan_chat(chat)) {
+            Ok(projects) => projects.iter().for_each(|p| self.after(p)),
+            Err(e) => eventlog::log(format!("auto plan release {chat} failed: {e:#}")),
+        }
+    }
+
+    /// The owner typed in a planner's chat; false when `agent_id` is no planner.
+    pub(super) fn on_planner_message(&self, agent_id: &str) -> bool {
+        let Some((project, id, phase)) = self.planner_of(agent_id) else {
+            return false;
+        };
+        match phase {
+            Some(Phase::Asking) => {
+                let done = self.with_db(|db| {
+                    if let Some(mut a) = db.auto_plan(&project, id)? {
+                        a.phase = Phase::Running;
+                        a.question = None;
+                        a.attempts = 0;
+                        db.set_auto_plan(&project, id, &a)?;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                });
+                if let Err(e) = done {
+                    eventlog::log(format!("auto plan {project}/T-{id} failed: {e:#}"));
+                }
+                self.host().set_needs_you(agent_id, false);
+                self.host().board_changed(&project);
+            }
+            Some(p) if at_work(p) => self.take_over_planner(agent_id, &project, id),
+            _ => {}
+        }
+        true
+    }
+
+    fn plan_turn_ended(&self, project: &str, id: u32) {
+        let looked = self.with_db(|db| {
+            let t = db
+                .ticket(project, id)?
+                .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+            let kids = db.children(project, id)?;
+            let parked = db
+                .events(project, id)?
+                .iter()
+                .any(|e| e.kind == super::commands::PARKED_EVENT);
+            Ok::<_, anyhow::Error>((t, kids, config::load(db, project)?, parked))
+        });
+        let (t, kids, cfg, parked) = match looked {
+            Ok(x) => x,
+            Err(e) => return self.planner_failed(project, id, &format!("{e:#}")),
+        };
+        if let Err(e) = check_plan(&t, &kids) {
+            return self.planner_failed(project, id, &format!("{e:#}"));
+        }
+        let approves_itself = matches!(t.created_by, CreatedBy::Chat | CreatedBy::Ticket(_))
+            && cfg.agent_ticket_mode == AgentTicketMode::Auto
+            && !parked;
+        if approves_itself {
+            self.finish_auto_plan(project, id);
+            return;
+        }
+        let done = self.with_db(|db| {
+            if let Some(mut a) = db.auto_plan(project, id)? {
+                a.phase = Phase::Ready;
+                db.set_auto_plan(project, id, &a)?;
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+        if let Err(e) = done {
+            eventlog::log(format!("auto plan {project}/T-{id} failed: {e:#}"));
+        }
+        self.after(project);
+    }
+
+    pub(super) fn finish_auto_plan(&self, project: &str, id: u32) {
+        if let Err(e) = auto_approve(self, project, id) {
+            self.planner_failed(project, id, &format!("{e:#}"));
+        }
+    }
+
+    /// Restart: no planner is mid-turn any more, and no chat is making an epic.
+    pub(super) fn reconcile_auto_plans(&self, project: &str) {
+        let asking = self.with_db(|db| {
+            let mut asking = Vec::new();
+            for (id, mut a) in db.auto_plans(project)? {
+                if at_work(a.phase) {
+                    a.phase = Phase::Queued;
+                }
+                a.chat = None;
+                db.set_auto_plan(project, id, &a)?;
+                if a.phase == Phase::Asking {
+                    asking.extend(db.plan_agent(project, id)?);
+                }
+            }
+            Ok::<_, anyhow::Error>(asking)
+        });
+        match asking {
+            Ok(agents) => agents
+                .iter()
+                .for_each(|a| self.host().set_needs_you(a, true)),
+            Err(e) => eventlog::log(format!("reconcile auto plans {project} failed: {e:#}")),
+        }
+    }
+
+    /// The owner opened the planner: the planning is theirs.
+    pub(super) fn set_plan_manual(&self, project: &str, id: u32) -> Result<()> {
+        let asking = self.with_db(|db| {
+            let Some(t) = db.ticket(project, id)? else {
+                return Ok(None);
+            };
+            let old = db.auto_plan(project, id)?;
+            if old.is_none() && !unplanned(&t, None) {
+                return Ok(None);
+            }
+            let mut a = old.unwrap_or_else(|| AutoPlan::new(Phase::Manual));
+            let asked = a.phase == Phase::Asking;
+            a.phase = Phase::Manual;
+            a.question = None;
+            db.set_auto_plan(project, id, &a)?;
+            Ok::<_, anyhow::Error>(if asked {
+                db.plan_agent(project, id)?
+            } else {
+                None
+            })
+        })?;
+        if let Some(agent) = asking {
+            self.host().set_needs_you(&agent, false);
+        }
+        self.host().board_changed(project);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,3 +560,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/autoplan_tests.rs"]
+mod engine_tests;

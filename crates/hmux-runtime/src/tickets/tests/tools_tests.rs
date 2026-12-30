@@ -2166,6 +2166,7 @@ mod planning {
 
     #[test]
     fn park_takes_a_queued_ticket_out_of_the_queue() {
+        use crate::tickets::autoplan::{AutoPlan, Phase};
         use crate::tickets::commands::{ticket_park, ticket_ready};
         let Some(e) = env_with(json!({"auto_start": false}), false) else {
             return;
@@ -2174,6 +2175,10 @@ mod planning {
             let mut t = new_ticket("Queued", true, None);
             t.created_by = by;
             let id = e.eng.create(P, t).unwrap().id;
+            // Planning is over for it: parking is the owner's again.
+            e.eng
+                .with_db(|db| db.set_auto_plan(P, id, &AutoPlan::new(Phase::Skipped)))
+                .unwrap();
             ticket_ready(&e.eng, P, id).unwrap();
             ticket_park(&e.eng, P, id).unwrap();
             // Parked already: nothing to do, no error.

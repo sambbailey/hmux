@@ -152,6 +152,16 @@ pub trait TicketHost: Send + Sync {
             self.alert(agent_id, title, why.to_string(), "needs-you", Some(tref));
         }
     }
+    /// Alert the owner that planning `ticket` needs them; `agent_id` is its
+    /// planner.
+    fn notify_planning(
+        &self,
+        project: &str,
+        ticket: &Ticket,
+        agent_id: Option<&str>,
+        title: String,
+        body: String,
+    );
     /// Refuse `agent_id`'s open permission prompt, telling it `why`. False when
     /// none was open.
     fn deny_permission(&self, _agent_id: &str, _why: &str) -> bool {
@@ -640,6 +650,35 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
             return;
         };
         self.alert(agent_id, title, ticket.title.clone(), kind, Some(tref));
+    }
+
+    fn notify_planning(
+        &self,
+        project: &str,
+        ticket: &Ticket,
+        agent_id: Option<&str>,
+        title: String,
+        body: String,
+    ) {
+        let tref = TicketRef {
+            workspace_id: project.to_string(),
+            ticket_id: ticket.id,
+        };
+        let Some(agent_id) = agent_id else {
+            // No planner tab: it still lands in the notification center.
+            AppSink(self.app.clone()).agent_toast(AgentToastEvent {
+                agent_id: None,
+                title,
+                body,
+                kind: "needs-you".into(),
+                sound: false,
+                tone: Default::default(),
+                toast: false,
+                ticket: Some(tref),
+            });
+            return;
+        };
+        self.alert(agent_id, title, body, "needs-you", Some(tref));
     }
 
     fn alert(

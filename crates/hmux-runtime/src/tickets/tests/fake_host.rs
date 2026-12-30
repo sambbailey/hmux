@@ -77,6 +77,16 @@ pub enum HostCall {
         agent: String,
         on: bool,
     },
+    NotifyPlanning {
+        id: u32,
+        agent: Option<String>,
+        title: String,
+        body: String,
+    },
+    Deny {
+        agent: String,
+        why: String,
+    },
 }
 
 pub type PromptHook = Box<dyn Fn(&str) + Send>;
@@ -94,6 +104,7 @@ pub struct FakeHost {
     clock: AtomicU64,
     pub zone: Mutex<TimeZone>,
     dead: Mutex<HashSet<String>>,
+    gone: Mutex<HashSet<String>>,
     editors: Mutex<Vec<EditSession>>,
     texts: Mutex<std::collections::HashMap<String, String>>,
     /// The agents' tmux server died.
@@ -107,6 +118,8 @@ pub struct FakeHost {
     pub fail_set_model: AtomicBool,
     pub panic_on_create_tab: AtomicBool,
     pub fail_reviewer_tab: AtomicBool,
+    /// Everything is stopped.
+    pub quiet: Mutex<bool>,
     /// Runs on every prompt, before it is recorded (agent id).
     pub on_prompt: Mutex<Option<PromptHook>>,
     /// Runs on every stop (agent id), before it is recorded.
@@ -131,6 +144,8 @@ impl FakeHost {
             clock: AtomicU64::new(1_000),
             zone: Mutex::new(TimeZone::UTC),
             dead: Mutex::new(HashSet::new()),
+            gone: Default::default(),
+            quiet: Default::default(),
             editors: Default::default(),
             texts: Default::default(),
             tmux_died: Default::default(),
@@ -172,6 +187,11 @@ impl FakeHost {
             .lock()
             .unwrap()
             .insert(agent.to_string(), mark.to_string());
+    }
+
+    /// The tab is closed: it cannot even be resumed.
+    pub fn gone(&self, agent: &str) {
+        self.gone.lock().unwrap().insert(agent.to_string());
     }
 
     pub fn set_now(&self, ms: u64) {
@@ -377,7 +397,35 @@ impl TicketHost for FakeHost {
     }
 
     fn resume(&self, agent_id: &str) -> bool {
-        self.dead.lock().unwrap().remove(agent_id)
+        !self.gone.lock().unwrap().contains(agent_id) && self.dead.lock().unwrap().remove(agent_id)
+    }
+
+    fn quiet(&self) -> bool {
+        *self.quiet.lock().unwrap()
+    }
+
+    fn deny_permission(&self, agent_id: &str, why: &str) -> bool {
+        self.rec(HostCall::Deny {
+            agent: agent_id.to_string(),
+            why: why.to_string(),
+        });
+        true
+    }
+
+    fn notify_planning(
+        &self,
+        _project: &str,
+        ticket: &Ticket,
+        agent_id: Option<&str>,
+        title: String,
+        body: String,
+    ) {
+        self.rec(HostCall::NotifyPlanning {
+            id: ticket.id,
+            agent: agent_id.map(String::from),
+            title,
+            body,
+        });
     }
 
     fn holds_project(&self, _project: &str) -> Option<u64> {

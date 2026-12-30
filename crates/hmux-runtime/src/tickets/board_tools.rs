@@ -313,7 +313,7 @@ impl TicketEngine {
                         .unwrap_or(false),
                 )
             }),
-            "board_create" => self.board_create(project, args),
+            "board_create" => self.board_create(agent_id, project, args),
             "board_update" => id().and_then(|id| {
                 let order = Order::from_edit(args)?;
                 commands::ticket_edit(
@@ -576,7 +576,7 @@ impl TicketEngine {
     /// Chat-created tickets follow `agent_ticket_mode`: `hold` parks them
     /// (`proposed`) so auto-start never picks them up and the owner starts
     /// them or Allows `board_start`; `auto` leaves them for auto-start.
-    fn board_create(&self, project: &str, args: &Value) -> Result<String, String> {
+    fn board_create(&self, agent_id: &str, project: &str, args: &Value) -> Result<String, String> {
         let title = arg(args, "title").trim();
         if title.is_empty() {
             return Err("a ticket needs a title".into());
@@ -604,6 +604,7 @@ impl TicketEngine {
                 kind,
                 parent_id,
                 &order,
+                Some(agent_id),
             )
             .map_err(err)?;
         let backlog = column_name(&cfg.columns, TicketState::Backlog);
@@ -634,6 +635,7 @@ impl TicketEngine {
         kind: TicketKind,
         parent_id: Option<u32>,
         order: &Order,
+        chat: Option<&str>,
     ) -> Result<Ticket> {
         self.create_ordered(
             project,
@@ -649,6 +651,7 @@ impl TicketEngine {
                 parent_id,
             },
             Some(order),
+            chat,
         )
     }
 

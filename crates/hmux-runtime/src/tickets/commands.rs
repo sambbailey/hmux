@@ -833,6 +833,12 @@ pub fn ticket_park(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
             Some(epic) => !parent_ready(db, project, epic)?,
             None => false,
         };
+        // Answering from the ticket page parks first; the plan still approves itself.
+        if super::autoplan::in_hand(db.auto_plan(project, id)?.as_ref()) {
+            return db
+                .ticket(project, id)?
+                .ok_or_else(|| anyhow!("no ticket T-{id}"));
+        }
         db.transition(project, id, |t| {
             if t.state != TicketState::Backlog || super::machine::busy(t) {
                 bail!("{} has already started", t.label());
