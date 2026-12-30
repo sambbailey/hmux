@@ -1512,7 +1512,7 @@ hmx-chat-pane .body { scrollbar-gutter: stable; overflow-x: hidden; }
 .hmx-tb.strong { color: var(--text); }
 .hmx-ib:focus-visible, .hmx-tb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* The `@` list over a chat's message box. */
-hmx-chat-pane .slash.at { max-width: 520px; }
+hmx-message-box .slash.at { max-width: 520px; }
 /* The line above the box: what Claude is doing, or what went wrong. */
 .hmx-dockline { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 4px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); animation: hmx-rise 160ms var(--ease); }
 .hmx-dockline .t { min-width: 0; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1752,7 +1752,7 @@ describe('ChatPaneComponent', () => {
       const t = setup({ type: 'running' }, [], { acpRestartWaits: vi.fn().mockResolvedValue(true), acpCancelRestart });
       await flush(t.f);
       const line = q(t.el, '.composer hmx-restart-line')!;
-      expect(line.nextElementSibling!.classList).toContain('hmx-msgbox');
+      expect(line.nextElementSibling!.querySelector('.hmx-msgbox')).not.toBeNull();
       expect(line.querySelector('[role=status]')!.textContent).toBe('Restarts when Claude finishes');
       const [now, cancel] = qa(line, 'button');
       expect([now.textContent, cancel.textContent]).toEqual(['Restart now', 'Cancel']);
@@ -2852,7 +2852,7 @@ describe('ChatPaneComponent @ list', () => {
 
     it('are named once each, and files are not named', async () => {
       const t = await withTeam('');
-      t.f.componentInstance.pane()['attach'](['/p/a.ts', 'agent:fix/Fix board', 'agent:rel/Release']);
+      t.f.componentInstance.pane()['box']()!['attach'](['/p/a.ts', 'agent:fix/Fix board', 'agent:rel/Release']);
       type(t.el, 'compare');
       key(t.el, 'Enter');
       await flush(t.f);
